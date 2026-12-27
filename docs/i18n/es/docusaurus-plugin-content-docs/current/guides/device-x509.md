@@ -283,6 +283,8 @@ eventSources:
 
 Esto crea el Service `event-sources-device-https`, un balanceador de carga en el puerto 443. Un `sourceRanges` vacío permite cualquier dirección de origen. Un Secret renovado se aplica sin reiniciar. La versión debe haber terminado de desplegarse antes de que los dispositivos usen la dirección.
 
+Esto requiere una nube que aprovisione Services `LoadBalancer`, u otro controlador en el clúster que les dé una dirección. Sin ello, el Service nunca recibe una dirección, y `dcctl upgrade` la espera 10 minutos y luego falla por tiempo de espera agotado.
+
 ```bash
 curl --cert device.crt --key device.key \
   -H 'Content-Type: application/json' \

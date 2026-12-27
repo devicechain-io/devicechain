@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -163,10 +164,28 @@ func judgePendingOperations(ops []unstructured.Unstructured, readErr error, inst
 	return fmt.Errorf("refusing %s while InstanceOperations may be live:\n  %s\n%s This is detection, not a lock", verb, strings.Join(lines, "\n  "), recovery)
 }
 
+type executingOperationKey struct{}
+
+// withExecutingOperation marks ctx as the run of one request, by its UID.
+func withExecutingOperation(ctx context.Context, uid string) context.Context {
+	return context.WithValue(ctx, executingOperationKey{}, uid)
+}
+
+// executingOperation is the UID of the request ctx runs, or "".
+func executingOperation(ctx context.Context) string {
+	uid, _ := ctx.Value(executingOperationKey{}).(string)
+	return uid
+}
+
 // RefuseForPendingOperation checks both records independently of enrollment.
 // An empty instance selects the whole cluster for install, reclaim and unenrollment.
 func RefuseForPendingOperation(ctx context.Context, dyn dynamic.Interface, instance, verb string) error {
 	ops, err := listExecutorResource(ctx, dyn, operationGVR)
+	// The run of a request does not stand in its own way. Every other request still does, one for
+	// the same instance included, and the match is by UID: nothing else can name itself out.
+	if own := executingOperation(ctx); own != "" {
+		ops = slices.DeleteFunc(ops, func(op unstructured.Unstructured) bool { return string(op.GetUID()) == own })
+	}
 	if err := judgePendingOperations(ops, err, instance, verb, time.Now()); err != nil {
 		return err
 	}

@@ -4,9 +4,12 @@
 package commitpoint
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-microservice/approval"
 
@@ -51,4 +54,21 @@ func TestBoundRequiresActionAuthority(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Seventeen sign-ins of one approver are one question, about the latest of them.
+func TestOneApproverIsAskedAboutOnce(t *testing.T) {
+	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	var rows []approvalRow
+	for i := range 17 {
+		rows = append(rows, approvalRow{ApproverIssuer: "i", ApproverSubject: "ada", ApproverIncarnation: "one",
+			ApproverSid: fmt.Sprintf("sid-%02d", i), At: at.Add(time.Duration((i+5)%17) * time.Minute)})
+	}
+	rows = append(rows, approvalRow{ApproverIssuer: "i", ApproverSubject: "ada", ApproverIncarnation: "two", ApproverSid: "new", At: at},
+		approvalRow{ApproverIssuer: "i", ApproverSubject: "bob", ApproverIncarnation: "one", ApproverSid: "bob", At: at})
+	require.Equal(t, []Session{
+		{Issuer: "i", Subject: "ada", Incarnation: "one", Sid: "sid-11"},
+		{Issuer: "i", Subject: "ada", Incarnation: "two", Sid: "new"},
+		{Issuer: "i", Subject: "bob", Incarnation: "one", Sid: "bob"},
+	}, latestSessions(rows))
 }

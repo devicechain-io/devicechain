@@ -304,7 +304,7 @@ func Race(t *testing.T, db *gorm.DB, replay func(), protected []string) {
 	admin := db.Begin()
 	require.NoError(t, admin.Error)
 	defer admin.Rollback()
-	require.NoError(t, admin.Exec(raise).Error)
+	Raise(t, admin, func(tx *gorm.DB) error { return tx.Exec(raise).Error })
 	for _, w := range waits {
 		tx := w.tx
 		go func() {
@@ -477,7 +477,7 @@ func SnapshotBeforeInstall(t *testing.T, fresh func(*testing.T) (db *gorm.DB, in
 	require.EqualValues(t, 1, result.RowsAffected)
 	require.True(t, rdb.IsLockNotAvailable(tryRaise(t, db)), "a raise passed an open pre-install writer")
 	require.NoError(t, writer.Commit().Error)
-	require.NoError(t, db.Exec(raise).Error)
+	Raise(t, db, func(tx *gorm.DB) error { return tx.Exec(raise).Error })
 
 	imported := db.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	require.NoError(t, imported.Error)
@@ -502,7 +502,7 @@ func SnapshotBeforeInstall(t *testing.T, fresh func(*testing.T) (db *gorm.DB, in
 END $do$;
 CREATE OR REPLACE TRIGGER dc_admit_control_writer BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON control_admission_policies FOR EACH STATEMENT EXECUTE FUNCTION dc_admit_control_writer();
 ALTER TABLE control_admission_policies ENABLE ALWAYS TRIGGER dc_admit_control_writer`).Error)
-	require.NoError(t, db.Exec(raise).Error)
+	Raise(t, db, func(tx *gorm.DB) error { return tx.Exec(raise).Error })
 	require.Equal(t, "DCA01", rdb.SQLState(db.Exec(legacyUpsert).Error), "control: the planted guard still refuses a current snapshot")
 	require.NoError(t, old.Exec(legacyUpsert).Error)
 	require.NoError(t, old.Commit().Error, "control: the unregistered writer commits under floor 3")

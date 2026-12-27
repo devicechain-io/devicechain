@@ -117,6 +117,12 @@ func (api *Api) ProposeCommand(ctx context.Context, proposer actiongate.Proposer
 	if err != nil {
 		return nil, err
 	}
+	if req.DryRun {
+		// The digest covers the submitted cutoff too: fix it, so that submitting what this dry
+		// run answers gives the same digest whenever it is sent.
+		s := cutoff.Format(time.RFC3339)
+		i.ExpiresAt = &s
+	}
 	if api.AgentDecider == nil {
 		return nil, actiongate.ErrPolicyUnavailable
 	}
@@ -148,6 +154,9 @@ func (api *Api) ProposeCommand(ctx context.Context, proposer actiongate.Proposer
 	f.Effective.UnitGeneration = generation
 	payload, targets, deps, digest, err := f.canonical()
 	if err != nil {
+		return nil, err
+	}
+	if err := actiongate.CheckExpectedDigest(req.ExpectedDigest, digest); err != nil {
 		return nil, err
 	}
 	out := &CommandProposalOutcome{Verdict: dec.Verdict, RequiredApprovals: dec.RequiredApprovals, Reasons: actiongate.PersistedReasons(dec.Reasons), Digest: digest, TargetCount: 1, Preview: f.preview(target.Hold)}

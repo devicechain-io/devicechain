@@ -1201,6 +1201,8 @@ eventSources:
   ingestMetering: legacy
   # deviceHttps (Preview) opens an HTTPS address on which a device authenticates with its client
   # certificate. Off while secretName is empty. It renders a LoadBalancer Service, port 443.
+  # The cluster must give LoadBalancer Services an address: without one, an upgrade waits for it and
+  # times out.
   deviceHttps:
     # A kubernetes.io/tls Secret in the instance's namespace, holding the certificate devices
     # verify this address by. You create it (cert-manager, for example); a renewal is picked up
@@ -1311,6 +1313,15 @@ claimReadinessCensus:
 # it opens, the replica drives no bulk change. Drain or abort snapshot bulk changes before
 # turning this off.
 fleetSnapshotScalePreview:
+  enabled: false
+
+# Preview. Publish this instance's sealed daily usage per tenant (events, registered devices,
+# accepted commands) for a provider to collect. On, event-management runs under a dedicated
+# ServiceAccount that may only get and patch 62 ConfigMaps, dc-<instance.id>-usage-00 to -61,
+# one per closed UTC day in rotation. The chart also creates the Role
+# dc-<instance.id>-usage-reader; bind it to the provider's identity to let it read them.
+# Anyone who can read ConfigMaps in the namespace sees the tenants' IDs and counts.
+usageReports:
   enabled: false
 
 # NetworkPolicy for outbound-connectors: a SECOND, network-level layer over the tenant
@@ -2254,6 +2265,9 @@ functionalAreas:
     # tables at startup, and an old pod still delivering must have stopped first. Every
     # rollout of this area pauses notifications; replicas above 1 are still honoured.
     config: {}
+    # Tenants that may set up board reports (Preview). Empty leaves them off.
+    boardReports:
+      tenants: []
   event-processing:
     config: {}
     # ADR-051: the DETECT engine must run as ONE active instance per deployment (no two

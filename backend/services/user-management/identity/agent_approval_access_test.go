@@ -9,6 +9,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-user-management/agentpolicy"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
 )
@@ -54,9 +55,33 @@ func TestAgentApprovalAccess(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, ApprovalAccess{InstanceEnabled: tc.name != "disabled", CanApprove: tc.want}, got)
+			want := ApprovalAccess{InstanceEnabled: tc.name != "disabled", CanApprove: tc.want}
+			if tc.want {
+				want.Kinds = []agentpolicy.Kind{agentpolicy.KindAlarmAck, agentpolicy.KindAlarmClear}
+			}
+			require.Equal(t, want, got)
 		})
 	}
+}
+
+// A bulk change and an intent each need two authorities of their approver; one is not enough.
+func TestApprovalAccessNeedsEveryAuthorityOfTheKind(t *testing.T) {
+	x := newExecEnv(t)
+	kinds := func(authorities ...auth.Authority) []agentpolicy.Kind {
+		x.role.Authorities = nil
+		for _, a := range authorities {
+			x.role.Authorities = append(x.role.Authorities, string(a))
+		}
+		require.NoError(t, x.m.db.Database.Save(x.role).Error)
+		got, err := x.m.AgentApprovalAccess(context.Background(), personClaims("boss@example.invalid"))
+		require.NoError(t, err)
+		return got.Kinds
+	}
+	require.Empty(t, kinds(auth.FleetOperate))
+	require.Empty(t, kinds(auth.DeviceWrite))
+	require.Equal(t, []agentpolicy.Kind{agentpolicy.KindBulkChange}, kinds(auth.FleetOperate, auth.DeviceWrite))
+	require.Empty(t, kinds(auth.IntentWrite))
+	require.Equal(t, []agentpolicy.Kind{agentpolicy.KindIntentPublish}, kinds(auth.IntentWrite, auth.DeviceRead))
 }
 
 func TestAgentApprovalAccessReturnsStoreError(t *testing.T) {

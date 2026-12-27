@@ -419,3 +419,74 @@ func TestTenantActuationOffFlagRefusesEnabledDocument(t *testing.T) {
 	require.Equal(t, []string{ReasonActuationOff}, d.Reasons)
 	require.Equal(t, st.Version, d.PolicyVersion)
 }
+
+// A bulk change and an intent are refused until a policy names them, are never automatic, and
+// keep the platform's two-person floors.
+func TestDecisionBulkChangesAndIntents(t *testing.T) {
+	bulk := func(policy string, n int, impact Impact) Decision {
+		return Decide(enabledState(policy), Request{Kind: KindBulkChange, Impact: impact, TargetCount: n, Client: "agent", Attested: true})
+	}
+	intent := func(policy string) Decision {
+		return Decide(enabledState(policy), Request{Kind: KindIntentPublish, TargetCount: 1, Client: "agent", Attested: true})
+	}
+	require.Equal(t, VerdictRefuse, bulk(openPolicy, 1, ImpactNormal).Verdict, "a policy that never named them")
+	require.Equal(t, VerdictRefuse, intent(openPolicy).Verdict, "a policy that never named them")
+
+	const on = `{"actuation":"enabled","clients":["agent"],"approvers":{"roles":["r"]},"tools":{` +
+		`"bulkChanges":{"mode":"approve","maxDevices":300,"twoPersonOverDevices":%s},"intents":{"mode":"approve"}}}`
+	require.Equal(t, 1, intent(fmt.Sprintf(on, "10")).RequiredApprovals)
+	for _, tc := range []struct {
+		over      string
+		n         int
+		impact    Impact
+		approvals int
+		reason    string
+	}{
+		{"10", 10, ImpactDisruptive, 1, ""},
+		{"10", 11, ImpactNormal, 2, ReasonPolicyTwoPerson},
+		{"500", 100, ImpactNormal, 1, ""},
+		{"500", 101, ImpactNormal, 2, ReasonFloorTwoPerson},
+		{"500", 1, ImpactDestructive, 2, ReasonFloorTwoPerson},
+	} {
+		d := bulk(fmt.Sprintf(on, tc.over), tc.n, tc.impact)
+		require.Equal(t, VerdictApprove, d.Verdict, "%+v", tc)
+		require.Equal(t, tc.approvals, d.RequiredApprovals, "%+v", tc)
+		if tc.reason != "" {
+			require.Contains(t, d.Reasons, tc.reason)
+		}
+	}
+	require.Contains(t, bulk(fmt.Sprintf(on, "10"), 301, ImpactNormal).Reasons, ReasonOverBulkChangeSize)
+
+	for _, bad := range []string{`{"bulkChanges":{"mode":"auto"}}`, `{"intents":{"mode":"auto"}}`, `{"bulkChanges":{"maxDevices":-1}}`} {
+		_, err := Parse([]byte(`{"tools":` + bad + `}`))
+		require.ErrorIs(t, err, ErrInvalid, bad)
+	}
+}
+
+// Only a document that uses the new keys takes the new format name, so a pod of the earlier
+// release keeps reading every other policy; naming them is a loosening.
+func TestBulkChangeAndIntentDocumentVersion(t *testing.T) {
+	for doc, want := range map[string]string{
+		`{"version":"v1alpha2","actuation":"enabled"}`:                    DocumentVersion,
+		`{"tools":{"intents":{"mode":"approve"}}}`:                        DocumentVersion2,
+		`{"version":"v1alpha1","tools":{"bulkChanges":{"maxDevices":5}}}`: DocumentVersion2,
+	} {
+		b, err := mustParse(t, doc).Canonical()
+		require.NoError(t, err)
+		require.Contains(t, string(b), `"version":"`+want+`"`, doc)
+		_, err = ParseStored(b)
+		require.NoError(t, err)
+	}
+	base := `{"tools":{"bulkChanges":{"mode":"approve","maxDevices":10,"twoPersonOverDevices":5}}}`
+	for next, loosens := range map[string]bool{
+		`{"tools":{"bulkChanges":{"mode":"approve","maxDevices":11,"twoPersonOverDevices":5}}}`:                              true,
+		`{"tools":{"bulkChanges":{"mode":"approve","twoPersonOverDevices":5}}}`:                                              true,
+		`{"tools":{"bulkChanges":{"mode":"approve","maxDevices":10,"twoPersonOverDevices":6}}}`:                              true,
+		`{"tools":{"bulkChanges":{"mode":"approve","maxDevices":10,"twoPersonOverDevices":5},"intents":{"mode":"approve"}}}`: true,
+		`{"tools":{"bulkChanges":{"mode":"approve","maxDevices":9,"twoPersonOverDevices":4}}}`:                               false,
+		`{"tools":{"bulkChanges":{"mode":"refuse","maxDevices":10,"twoPersonOverDevices":5}}}`:                               false,
+	} {
+		require.Equal(t, loosens, len(Loosenings(mustParse(t, base), mustParse(t, next))) > 0, next)
+	}
+	require.NotEmpty(t, Loosenings(mustParse(t, `{}`), mustParse(t, base)))
+}

@@ -51,7 +51,7 @@ const ChartTimeBrush = brush.component<never, ChartTimeBrushProps>(
 const BucketTimeSeries = lazyChunk<typeof import('./bucket-time-series')>(() => import('./bucket-time-series'))
   .component<never, { widget: WidgetProps['widget'] }>('BucketTimeSeries', undefined, ChunkLoadingFrame);
 
-// `markers` is supplied by the event-marker feed (a chart with markAlarms / markCommands on) and by
+// `markers` is supplied by the event-marker feed (a chart with markAlarms, markCommands or markNotes on) and by
 // nothing else; without it the chart is drawn exactly as it always was.
 type ChartData = MeasurementStreamState & { buckets?: ReadingLoad; exactSeed?: ReadingLoad };
 type TimeSeriesProps = WidgetProps & { markers?: EventMarkersView };

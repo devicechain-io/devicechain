@@ -27,6 +27,11 @@ publicado. Cuando se activa Profundidad, el visor respeta tus preferencias de te
 tema oscuro y movimiento reducido. Los enlaces anteriores mantienen el aspecto plano.
 Crea un nuevo enlace para compartir el aspecto Profundidad.
 
+Un enlace nuevo se abre con el intervalo de tiempo propio del panel: la última hora, las últimas 6 horas
+o las últimas 24 horas, el más corto que lo cubra. Un panel con un intervalo mayor se abre con las últimas
+24 horas. Puedes elegir otro de los tres en cualquier momento. Los enlaces anteriores siguen abriéndose
+con la última hora.
+
 ## Iniciar sesión
 
 El visor tiene su propio formulario de inicio de sesión, con **Correo electrónico**, **Contraseña**,

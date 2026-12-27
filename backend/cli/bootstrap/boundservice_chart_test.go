@@ -74,6 +74,9 @@ func containsAny(s string, subs ...string) bool {
 // the same endpoint as an area-bound area, but it is not part of an instance: no profile, full
 // included, may mount its credential, create its Secret or name it at all. Only the fleet manager's
 // own deployment does.
+//
+// The two callers an area of the instance hosts (hostedCallers) are mounted only with the stamp dcctl
+// gives their credential, which these values do not carry; tests of their own render that.
 func TestNoProfileRendersABoundServiceCaller(t *testing.T) {
 	st := mintState(t)
 	st.ImageRegistry, st.ImageVersion = DefaultImageRegistry, "v0.0.0-test"

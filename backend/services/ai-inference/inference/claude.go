@@ -27,8 +27,6 @@ const (
 	// maxInferenceResponseBytes caps the response read so a misbehaving endpoint cannot
 	// exhaust memory. A rule candidate is small; 1 MiB is generous headroom.
 	maxInferenceResponseBytes = 1 << 20
-	// errSnippetBytes bounds the provider error body echoed for diagnosis.
-	errSnippetBytes = 512
 )
 
 // noFollowRedirect returns a 3xx as the response rather than following it, so an
@@ -119,7 +117,7 @@ type claudeResponse struct {
 func (p *claudeProvider) Infer(ctx context.Context, in Input) (Output, error) {
 	body, err := json.Marshal(claudeRequest{
 		Model:     p.model,
-		MaxTokens: p.maxTokens,
+		MaxTokens: in.outputCap(p.maxTokens),
 		System:    in.System,
 		Messages:  []claudeMessage{{Role: "user", Content: in.Prompt}},
 	})
@@ -152,10 +150,9 @@ func (p *claudeProvider) Infer(ctx context.Context, in Input) (Output, error) {
 		// in the returned error: the body is the ENDPOINT's, not ours, and a reflecting
 		// proxy/gateway/WAF error page could echo the request header and leak the key into
 		// the tenant-facing error and the logs. This mirrors core/httpsink's suppression
-		// of a secret-bearing call's body. A redacted snippet is logged server-side for
-		// operator diagnosis; the caller learns only the status code.
-		log.Warn().Int("status", resp.StatusCode).Str("body", redact(snippet(raw), p.apiKey)).
-			Msg("Inference provider returned a non-success status")
+		// of a secret-bearing call's body. The log gets the provider's error type and code
+		// (logProviderError); the caller learns only the status code.
+		logProviderError(resp.StatusCode, raw)
 		return Output{}, fmt.Errorf("inference provider returned %d", resp.StatusCode)
 	}
 
@@ -183,13 +180,43 @@ func (p *claudeProvider) Infer(ctx context.Context, in Input) (Output, error) {
 	}, nil
 }
 
-// snippet returns a whitespace-trimmed, length-bounded view of a provider error body
-// for diagnostics (server-side logs only).
-func snippet(raw []byte) string {
-	if len(raw) > errSnippetBytes {
-		raw = raw[:errSnippetBytes]
+// knownProviderErrors are the error types and codes the providers document. A log line carries one
+// of these or "other": an answer can put the person's own words in either field.
+var knownProviderErrors = map[string]bool{
+	"account_deactivated": true, "api_error": true, "authentication_error": true, "billing_error": true,
+	"billing_hard_limit_reached": true, "conflict_error": true, "content_filter": true,
+	"content_policy_violation": true, "context_length_exceeded": true, "insufficient_quota": true,
+	"invalid_api_key": true, "invalid_request_error": true, "invalid_type": true, "invalid_value": true,
+	"missing_required_parameter": true, "model_not_found": true, "not_found_error": true,
+	"overloaded_error": true, "permission_error": true, "rate_limit_error": true,
+	"rate_limit_exceeded": true, "request_too_large": true, "server_error": true,
+	"string_above_max_length": true, "timeout_error": true, "unsupported_parameter": true,
+	"unsupported_value": true,
+}
+
+// logProviderError records a non-success answer for the operator: the status and the provider's error
+// type and code, when known. Never the body: providers quote the prompt in their messages, and the prompt
+// holds a person's words.
+func logProviderError(status int, raw []byte) {
+	var parsed struct {
+		Error struct {
+			Type any `json:"type"`
+			Code any `json:"code"`
+		} `json:"error"`
 	}
-	return strings.TrimSpace(string(raw))
+	_ = json.Unmarshal(raw, &parsed) // Another shape leaves both empty.
+	event := log.Warn().Int("status", status)
+	for field, value := range map[string]any{"errorType": parsed.Error.Type, "errorCode": parsed.Error.Code} {
+		if value == nil {
+			continue
+		}
+		name, _ := value.(string)
+		if !knownProviderErrors[name] {
+			name = "other"
+		}
+		event = event.Str(field, name)
+	}
+	event.Msg("Inference provider returned a non-success status")
 }
 
 // redact replaces any occurrence of secret in s with a placeholder, so a provider

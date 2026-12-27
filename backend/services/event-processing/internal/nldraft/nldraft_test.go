@@ -143,10 +143,10 @@ func TestDraft_StripsMarkdownFence(t *testing.T) {
 }
 
 func TestExtractJSON(t *testing.T) {
-	assert.Equal(t, `{"a":1}`, extractJSON(`{"a":1}`))
-	assert.Equal(t, `{"a":1}`, extractJSON("```json\n{\"a\":1}\n```"))
-	assert.Equal(t, `{"a":1}`, extractJSON("```\n{\"a\":1}\n```"))
-	assert.Equal(t, `{"a":1}`, extractJSON("  \n {\"a\":1} \n "))
+	assert.Equal(t, `{"a":1}`, ExtractJSON(`{"a":1}`))
+	assert.Equal(t, `{"a":1}`, ExtractJSON("```json\n{\"a\":1}\n```"))
+	assert.Equal(t, `{"a":1}`, ExtractJSON("```\n{\"a\":1}\n```"))
+	assert.Equal(t, `{"a":1}`, ExtractJSON("  \n {\"a\":1} \n "))
 }
 
 func TestBuildSystemPrompt_MetricHints(t *testing.T) {

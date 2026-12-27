@@ -261,6 +261,46 @@ cuando un dispositivo cada vez sea demasiado lento y todos a la vez sea demasiad
 disponibles), un **Grupo de dispositivos**, **Dispositivos actualizándose a la vez** y un **Umbral de
 fallos** opcional. El despliegue se crea como borrador y todavía no se envía nada a ningún dispositivo.
 
+### Desplegar por etapas {#rollout-stages}
+
+Activa **Desplegar por etapas** para actualizar primero unos pocos dispositivos y después el resto:
+
+- **Añadir grupo canario** añade una etapa con los miembros actuales de un grupo de dispositivos. Todos ellos
+  deben estar también en el grupo de dispositivos del despliegue.
+- **Añadir porcentaje** añade una etapa que alcanza una parte de todos los dispositivos del despliegue,
+  contando las etapas anteriores.
+- **Esperar aprobación antes de la siguiente etapa** hace que el despliegue se pause cuando la etapa
+  termina, hasta que alguien elija **Continuar con la siguiente etapa**. Sin ella, la siguiente etapa empieza
+  sola.
+
+La última etapa es siempre **Todos los dispositivos restantes**. La siguiente etapa nunca empieza sola
+mientras un dispositivo de la actual haya fallado o tenga un resultado desconocido.
+
+**Pausar cuando la tasa de fallos sea demasiado alta** añade un límite sobre la parte de los resultados
+recientes que fallaron, además o en lugar de un **Umbral de fallos** fijo.
+
+La página del despliegue muestra entonces **Etapas y barreras de seguridad**: cada etapa, por dónde va el
+despliegue y el botón para continuar. En la API, una etapa es una [cohorte](../concepts/over-the-air-updates.md#stages).
+
+### Definir cuándo puede trabajar un despliegue {#rollout-schedule}
+
+- **No empezar antes de** es una fecha y hora en tu hora local. El despliegue la espera después de que elijas **Iniciar**.
+- **Actualizar solo en una ventana de mantenimiento** muestra el resto: la **Zona horaria**, las aperturas semanales (un
+  día, una hora de inicio y una duración en minutos) y las **Fechas cerradas**, en las que no empieza ninguna apertura.
+- **Usar la zona horaria de cada dispositivo** lee las aperturas en la zona que indica el atributo `timezone` de cada
+  dispositivo o de su área. La zona que elegiste se usa para un dispositivo que no tiene ninguno.
+
+Fuera de la ventana, ningún dispositivo recibe la orden de actualizar y ninguno empieza a instalar. Un dispositivo que está
+descargando cuando la ventana se cierra termina la descarga y espera a la siguiente apertura. La programación no se puede cambiar una vez creado el
+despliegue. Consulta [Una hora de inicio y una ventana de mantenimiento](../concepts/over-the-air-updates.md#rollout-windows) para los
+detalles y para lo que un dispositivo debe admitir.
+
+La página del despliegue muestra la **Programación** y, mientras espera, **En espera hasta** junto a su estado. Con las zonas
+horarias de los dispositivos, esa espera se muestra para cada uno en la tabla **Dispositivos**. La [pestaña Actualizaciones](#assigning-an-update-to-a-device)
+de un dispositivo dice cuándo se abre o se cierra su ventana.
+
+### Controlar un despliegue {#controlling-a-rollout}
+
 En la página del despliegue:
 
 - **Iniciar** fija los miembros actuales del grupo como dispositivos del despliegue y da a los primeros

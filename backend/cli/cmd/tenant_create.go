@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-microservice/userclient"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dcctl/apiclient"
@@ -70,7 +71,7 @@ func runTenantCreate(cmd *cobra.Command, _ []string) error {
 	flags := cmd.Flags()
 	email, _ := flags.GetString("email")
 	password, _ := flags.GetString("password")
-	email, err := iam.CanonicalEmail(email)
+	email, err := emailaddr.Canonical(email)
 	if err != nil || password == "" {
 		return fmt.Errorf("a valid --email and --password are required")
 	}
