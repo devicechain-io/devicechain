@@ -1727,14 +1727,14 @@ ocsp_switch_state() {
 }
 
 # upgrade_with <values file> [dcctl flags...]: an operator's upgrade onto one more tuning file. dcctl
-# replaces the recorded overlay as a whole, so every file this run applied is given again, the one
-# the instance was bootstrapped with first.
-overlays=("$repo_root/hack/lib/rig-small-node-values.yaml")
+# replaces the recorded overlay as a whole, so every file this run applied is given again, after the
+# one the instance was bootstrapped with.
+overlays=()
 upgrade_with() {
   local f
   overlays+=("$1")
   shift
-  local -a args=(upgrade local "$instance" "$@")
+  local -a args=(upgrade local "$instance" --values "$(winpath "$repo_root/hack/lib/rig-small-node-values.yaml")" "$@")
   for f in "${overlays[@]}"; do args+=(--values "$(winpath "$f")"); done
   if [[ -n "$release" ]]; then args+=(--version "$release"); else args+=(--registry localhost:5000 --version "$(tr -d '\r\n' <"$state_dir/image-tag")"); fi
   note "dcctl ${args[*]}"

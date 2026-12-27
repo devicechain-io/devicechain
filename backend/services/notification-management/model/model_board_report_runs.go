@@ -66,6 +66,23 @@ type BoardReportRun struct {
 	Deliveries []BoardReportDelivery `gorm:"foreignKey:RunID"`
 }
 
+// DefaultOrder implements rdb.Sortable: the newest firing first, tiebroken on the row id.
+func (BoardReportRun) DefaultOrder() string {
+	return "board_report_runs.scheduled_for DESC, board_report_runs.id DESC"
+}
+
+// BoardReportRunSearchCriteria pages one report's runs.
+type BoardReportRunSearchCriteria struct {
+	rdb.Pagination
+	ReportToken string
+}
+
+// BoardReportRunSearchResults is a page of runs.
+type BoardReportRunSearchResults struct {
+	Results    []BoardReportRun
+	Pagination rdb.SearchResultsPagination
+}
+
 // BoardReportDelivery is one person's mail of a run.
 type BoardReportDelivery struct {
 	ID uint `gorm:"primarykey"`
