@@ -5,7 +5,9 @@ package processor
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -57,6 +59,46 @@ func TestReportEmailCarriesBothForms(t *testing.T) {
 		require.Equal(t, want.body, string(body))
 	}
 	_, err = parts.NextRawPart()
+	require.ErrorIs(t, err, io.EOF)
+}
+
+func TestReportEmailAttachesThePDF(t *testing.T) {
+	pdf := bytes.Repeat([]byte("%PDF \x00\xff\r\n"), 5000)
+	raw, err := buildReportEmail("reports@x.io", "eva@x.io", model.ReportEmail{Subject: "s", Text: "text", HTML: "<p>html</p>", PDF: pdf, PDFName: "board-report-2027-06-07.pdf"})
+	require.NoError(t, err)
+	for _, l := range strings.Split(string(raw), "\r\n") {
+		require.LessOrEqual(t, len(l), 78+len("Content-Type: multipart/alternative; boundary="))
+		require.NotContains(t, l, "\n")
+	}
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	require.NoError(t, err)
+	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	require.NoError(t, err)
+	require.Equal(t, "multipart/mixed", kind)
+	parts := multipart.NewReader(msg.Body, params["boundary"])
+
+	message, err := parts.NextPart()
+	require.NoError(t, err)
+	kind, params, err = mime.ParseMediaType(message.Header.Get("Content-Type"))
+	require.NoError(t, err)
+	require.Equal(t, "multipart/alternative", kind)
+	forms := multipart.NewReader(message, params["boundary"])
+	for _, want := range []string{"text", "<p>html</p>"} {
+		form, err := forms.NextPart()
+		require.NoError(t, err)
+		body, err := io.ReadAll(form)
+		require.NoError(t, err)
+		require.Equal(t, want, string(body))
+	}
+
+	file, err := parts.NextPart()
+	require.NoError(t, err)
+	require.Equal(t, "application/pdf", file.Header.Get("Content-Type"))
+	require.Equal(t, "board-report-2027-06-07.pdf", file.FileName())
+	got, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, file))
+	require.NoError(t, err)
+	require.Equal(t, pdf, got)
+	_, err = parts.NextPart()
 	require.ErrorIs(t, err, io.EOF)
 }
 
