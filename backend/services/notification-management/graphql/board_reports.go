@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	util "github.com/devicechain-io/dc-microservice/graphql"
@@ -33,7 +34,7 @@ func (r *SchemaResolver) BoardReport(ctx context.Context, args struct{ Token str
 	if err := authorizeReport(ctx, auth.DashboardRead); err != nil {
 		return nil, err
 	}
-	return boardReport(ctx)(r.GetApi(ctx).BoardReport(ctx, args.Token))
+	return r.boardReport(ctx)(r.GetApi(ctx).BoardReport(ctx, args.Token))
 }
 
 // BoardReports pages the reports the caller may see.
@@ -50,6 +51,20 @@ func (r *SchemaResolver) BoardReports(ctx context.Context, args struct {
 	return &BoardReportSearchResultsResolver{M: *found, S: r, C: ctx}, nil
 }
 
+// BoardReportRuns pages what became of one report's firings.
+func (r *SchemaResolver) BoardReportRuns(ctx context.Context, args struct {
+	Criteria model.BoardReportRunSearchCriteria
+}) (*BoardReportRunSearchResultsResolver, error) {
+	if err := authorizeReport(ctx, auth.DashboardRead); err != nil {
+		return nil, err
+	}
+	found, err := r.GetApi(ctx).BoardReportRuns(ctx, args.Criteria)
+	if err != nil {
+		return nil, err
+	}
+	return &BoardReportRunSearchResultsResolver{M: *found, S: r, C: ctx}, nil
+}
+
 // SaveBoardReport creates a report or replaces its definition.
 func (r *SchemaResolver) SaveBoardReport(ctx context.Context, args struct {
 	Request model.BoardReportSaveRequest
@@ -57,7 +72,7 @@ func (r *SchemaResolver) SaveBoardReport(ctx context.Context, args struct {
 	if err := authorizeReport(ctx, auth.ReportWrite); err != nil {
 		return nil, err
 	}
-	return boardReport(ctx)(r.GetApi(ctx).SaveBoardReport(ctx, &args.Request))
+	return r.boardReport(ctx)(r.GetApi(ctx).SaveBoardReport(ctx, &args.Request))
 }
 
 // PauseBoardReport stops a report for everybody.
@@ -65,7 +80,7 @@ func (r *SchemaResolver) PauseBoardReport(ctx context.Context, args struct{ Toke
 	if err := authorizeReport(ctx, auth.DashboardRead); err != nil {
 		return nil, err
 	}
-	return boardReport(ctx)(r.GetApi(ctx).PauseBoardReport(ctx, args.Token))
+	return r.boardReport(ctx)(r.GetApi(ctx).PauseBoardReport(ctx, args.Token))
 }
 
 // DeleteBoardReport removes a report.
@@ -84,7 +99,7 @@ func (r *SchemaResolver) SetBoardReportDelivery(ctx context.Context, args struct
 	if err := authorizeReport(ctx, auth.DashboardRead); err != nil {
 		return nil, err
 	}
-	return boardReport(ctx)(r.GetApi(ctx).SetBoardReportDelivery(ctx, args.Token, args.Receive))
+	return r.boardReport(ctx)(r.GetApi(ctx).SetBoardReportDelivery(ctx, args.Token, args.Receive))
 }
 
 // TestBoardReport sends the report now, to its owner alone.
@@ -111,12 +126,12 @@ func (r *BoardReportTestResolver) Withheld() *[]string {
 	return &r.M.Withheld
 }
 
-func boardReport(ctx context.Context) func(*model.BoardReport, error) (*BoardReportResolver, error) {
+func (r *SchemaResolver) boardReport(ctx context.Context) func(*model.BoardReport, error) (*BoardReportResolver, error) {
 	return func(m *model.BoardReport, err error) (*BoardReportResolver, error) {
 		if err != nil || m == nil {
 			return nil, err
 		}
-		return &BoardReportResolver{M: *m, manages: model.ManagesBoardReport(ctx, m)}, nil
+		return &BoardReportResolver{M: *m, manages: model.ManagesBoardReport(ctx, m), enabled: r.GetApi(ctx).BoardReportsEnabled(ctx)}, nil
 	}
 }
 
@@ -124,6 +139,7 @@ func boardReport(ctx context.Context) func(*model.BoardReport, error) (*BoardRep
 type BoardReportResolver struct {
 	M       model.BoardReport
 	manages bool
+	enabled bool // for the tenant
 }
 
 func (r *BoardReportResolver) Token() string          { return r.M.Token }
@@ -147,6 +163,15 @@ func (r *BoardReportResolver) ChannelToken() *string {
 		return nil
 	}
 	return &r.M.Channel.Token
+}
+
+// NextSendAt is null while the report is paused, and in a tenant reports are switched off for.
+func (r *BoardReportResolver) NextSendAt() *string {
+	next := model.NextBoardReport(&r.M)
+	if next == nil || !r.enabled {
+		return nil
+	}
+	return util.FormatTime(*next)
 }
 
 func (r *BoardReportResolver) PausedAt() *string {
@@ -179,13 +204,71 @@ type BoardReportSearchResultsResolver struct {
 
 func (r *BoardReportSearchResultsResolver) Results() []*BoardReportResolver {
 	out := make([]*BoardReportResolver, 0, len(r.M.Results))
+	enabled := r.S.GetApi(r.C).BoardReportsEnabled(r.C)
 	for i := range r.M.Results {
 		m := &r.M.Results[i]
-		out = append(out, &BoardReportResolver{M: *m, manages: model.ManagesBoardReport(r.C, m)})
+		out = append(out, &BoardReportResolver{M: *m, manages: model.ManagesBoardReport(r.C, m), enabled: enabled})
 	}
 	return out
 }
 
+// Enabled reports whether reports can be saved and are sent in the caller's tenant.
+func (r *BoardReportSearchResultsResolver) Enabled() bool {
+	return r.S.GetApi(r.C).BoardReportsEnabled(r.C)
+}
+
 func (r *BoardReportSearchResultsResolver) Pagination() *SearchResultsPaginationResolver {
 	return &SearchResultsPaginationResolver{M: r.M.Pagination, S: r.S, C: r.C}
+}
+
+// BoardReportRunSearchResultsResolver resolves a page of runs.
+type BoardReportRunSearchResultsResolver struct {
+	M model.BoardReportRunSearchResults
+	S *SchemaResolver
+	C context.Context
+}
+
+func (r *BoardReportRunSearchResultsResolver) Results() []*BoardReportRunResolver {
+	out := make([]*BoardReportRunResolver, 0, len(r.M.Results))
+	for _, run := range r.M.Results {
+		out = append(out, &BoardReportRunResolver{M: run})
+	}
+	return out
+}
+
+func (r *BoardReportRunSearchResultsResolver) Pagination() *SearchResultsPaginationResolver {
+	return &SearchResultsPaginationResolver{M: r.M.Pagination, S: r.S, C: r.C}
+}
+
+// BoardReportRunResolver resolves one firing of a report.
+type BoardReportRunResolver struct{ M model.BoardReportRun }
+
+func (r *BoardReportRunResolver) ScheduledFor() string   { return *util.FormatTime(r.M.ScheduledFor) }
+func (r *BoardReportRunResolver) Status() string         { return r.M.Status }
+func (r *BoardReportRunResolver) Reason() *string        { return r.M.Reason }
+func (r *BoardReportRunResolver) Attempts() int32        { return int32(r.M.Attempts) }
+func (r *BoardReportRunResolver) NextAttemptAt() *string { return optionalTime(r.M.NextAttemptAt) }
+func (r *BoardReportRunResolver) FinishedAt() *string    { return optionalTime(r.M.FinishedAt) }
+
+func (r *BoardReportRunResolver) Deliveries() []*BoardReportDeliveryResolver {
+	out := make([]*BoardReportDeliveryResolver, 0, len(r.M.Deliveries))
+	for _, mail := range r.M.Deliveries {
+		out = append(out, &BoardReportDeliveryResolver{M: mail})
+	}
+	return out
+}
+
+// BoardReportDeliveryResolver resolves one person's mail of a run.
+type BoardReportDeliveryResolver struct{ M model.BoardReportDelivery }
+
+func (r *BoardReportDeliveryResolver) Email() string        { return r.M.Email }
+func (r *BoardReportDeliveryResolver) Status() string       { return r.M.Status }
+func (r *BoardReportDeliveryResolver) Reason() *string      { return r.M.Reason }
+func (r *BoardReportDeliveryResolver) AttemptedAt() *string { return optionalTime(r.M.AttemptedAt) }
+
+func optionalTime(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	return util.FormatTime(*t)
 }
