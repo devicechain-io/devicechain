@@ -221,11 +221,11 @@ describe('the approvals inbox', () => {
       return open;
     };
 
-    it('lists planned bulk changes, rollouts paused at a cohort and intent reviews', async () => {
+    it('lists planned bulk changes, rollouts paused at a stage and intent reviews', async () => {
       show();
       await waitFor(() => expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(3));
       expect(headings()).toEqual(['Bulk change: New interval', 'Intent review: comfort', 'Update rollout: Pump firmware']);
-      expect(within(item(/Pump firmware/)).getByText('Cohort finished, ready to promote')).toBeTruthy();
+      expect(within(item(/Pump firmware/)).getByText('Stage complete, ready to continue')).toBeTruthy();
       expect(within(item(/Pump firmware/)).getByRole('link').getAttribute('href')).toBe('/updates/rollouts/roll-1');
       expect(within(item(/comfort/)).queryByRole('link')).toBeNull();
       expect(within(item(/comfort/)).getByText('1 of 2 approvals')).toBeTruthy();
@@ -276,7 +276,7 @@ describe('the approvals inbox', () => {
       await waitFor(() => expect(sent('query BulkChangesWaiting').length).toBeGreaterThan(1));
     });
 
-    it('promotes a rollout in place, naming the cohort on screen', async () => {
+    it('promotes a rollout in place, naming the stage on screen', async () => {
       const cohort = (name: string) => ({ name, deviceTokens: ['a'], percentage: null, manualPromotion: true, progress });
       const full = { ...rollout, groupToken: 'pumps', groupVersion: 1, maxInFlight: 5, failureThreshold: null, targetCount: 25, failureRate: null, haltSequence: 0, haltFailures: 0, haltSamples: 0,
         cohorts: [cohort('first'), cohort('rest')], artifact: { token: 'fw', name: 'fw', version: '2' }, progress };
@@ -284,9 +284,30 @@ describe('the approvals inbox', () => {
       answers['query UpdateRolloutTargets('] = () => ({ updateRolloutTargets: { results: [], pagination: { totalRecords: 0 } } });
       answers['mutation PromoteUpdateRollout('] = () => ({ promoteUpdateRollout: full });
       show('/approvals?kind=rollout-stage&id=roll-1');
-      fireEvent.click(await screen.findByRole('button', { name: 'Promote to next cohort' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Continue to the next stage' }));
       await waitFor(() => expect(sent('mutation PromoteUpdateRollout')[0]?.[2]).toEqual({ token: 'roll-1', expectedCohort: 0 }));
       await waitFor(() => expect(sent('query UpdateRollouts(').length).toBeGreaterThan(1));
+    });
+
+    it('leaves out a rollout that only waits for its maintenance window, and shows the window of one that waits for a person', async () => {
+      const window = { timezone: 'Europe/Berlin', useDeviceTimezone: false, slots: [{ day: 'SUNDAY', start: '02:00', durationMinutes: 120 }], holidays: [] };
+      const cohort = (name: string) => ({ name, deviceTokens: ['a'], percentage: null, manualPromotion: true, progress });
+      const full = { ...rollout, groupToken: 'pumps', groupVersion: 1, maxInFlight: 5, failureThreshold: null, targetCount: 25, failureRate: null, haltSequence: 0, haltFailures: 0, haltSamples: 0,
+        cohorts: [cohort('first'), cohort('rest')], artifact: { token: 'fw', name: 'fw', version: '2' }, progress, startAt: null, window, waitingUntil: null };
+      const waiting = { ...full, state: 'RUNNING', pauseReason: null, waitingUntil: '2099-01-04T01:00:00Z' };
+      answers['query UpdateRolloutTargets('] = () => ({ updateRolloutTargets: { results: [], pagination: { totalRecords: 0 } } });
+      // Nobody has to decide anything about a rollout between two openings: not in the list, nor by its link.
+      answers['query UpdateRollouts('] = () => ({ updateRollouts: { results: [waiting], pagination: { totalRecords: 500 } } });
+      answers['query UpdateRollout('] = () => ({ updateRollout: waiting });
+      show('/approvals?kind=rollout-stage&id=roll-1');
+      await screen.findByText(/no longer waits for you/);
+      expect(headings().filter(heading => /Pump firmware/.test(heading!))).toEqual([]);
+      cleanup(); h.session++;
+      answers['query UpdateRollouts('] = () => ({ updateRollouts: { results: [full], pagination: { totalRecords: 1 } } });
+      answers['query UpdateRollout('] = () => ({ updateRollout: full });
+      show('/approvals?kind=rollout-stage&id=roll-1');
+      expect((await screen.findByTestId('rollout-schedule')).textContent).toContain('Europe/Berlin');
+      expect(screen.getByRole('button', { name: 'Continue to the next stage' })).toBeTruthy();
     });
 
     it('votes on an intent with the version, digest and round that were read', async () => {
