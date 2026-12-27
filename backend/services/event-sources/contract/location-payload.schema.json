@@ -16,6 +16,7 @@
   "$defs": {
     "entry": {
       "type": "object",
+      "description": "One position fix. The name `local` is reserved for a position in a local frame; it is ignored today.",
       "properties": {
         "latitude": {
           "type": "string",

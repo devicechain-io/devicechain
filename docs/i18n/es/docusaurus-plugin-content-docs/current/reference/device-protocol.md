@@ -173,6 +173,8 @@ Cada campo de ubicación es un **string** JSON, incluidos los numéricos. Cada u
 | `entries[].heading` | string | no | Grados en sentido horario desde el norte verdadero | desde 0 hasta 360 sin incluirlo; 359.99995 o más se rechaza |
 | `entries[].occurredTime` | string, RFC 3339 | no | El instante de esta posición | |
 
+El nombre `local` está reservado en una entrada de ubicación para una posición en un [marco local](../concepts/geofencing.md#local-frames). Hoy se ignora, como cualquier miembro desconocido; no lo uses para tus propios datos.
+
 #### Alert {#alert-payload}
 
 | Campo | Tipo | Obligatorio | Significado | Ejemplo |
