@@ -62,6 +62,29 @@ func (s *Store) ReportPermission(ctx context.Context, tenant, token string) (*Re
 	return &p, nil
 }
 
+// WholeTenantMembers returns which of emails are the stored address of an enabled person whose
+// membership in tenant is enabled and not limited to a customer or group. An address is matched
+// exactly, so the caller passes its canonical form (emailaddr.Canonical). The list is short: the
+// caller bounds it.
+func (s *Store) WholeTenantMembers(ctx context.Context, tenant string, emails []string) ([]string, error) {
+	if len(emails) == 0 {
+		return nil, nil
+	}
+	var identities []Identity
+	err := s.sys(ctx).Preload("Memberships", "tenant_id = ? AND enabled = ?", tenant, true).
+		Where("email IN ? AND enabled = ?", emails, true).Order("email").Find(&identities).Error
+	if err != nil {
+		return nil, err
+	}
+	var members []string
+	for _, id := range identities {
+		if len(id.Memberships) == 1 && !id.Memberships[0].IsScoped() {
+			members = append(members, id.Email)
+		}
+	}
+	return members, nil
+}
+
 // RevokeReportPermission ends tenant's permission and reports whether it was active.
 func (s *Store) RevokeReportPermission(ctx context.Context, tenant, token string, at time.Time) (bool, error) {
 	// Read first so the journal row names the permission; the condition decides.

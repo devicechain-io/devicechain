@@ -100,8 +100,9 @@ func (m *Manager) CreateReportPermission(ctx context.Context, tenant string, own
 }
 
 // IssueReportToken returns a read-only access token carrying what the owner of a permission may
-// see NOW, or the reason there is none. Every record it rests on is read in one snapshot. A store
-// failure is an error, never a refusal and never a token.
+// see NOW and which of recipients may be sent it, or the reason there is no token. Every record
+// it rests on is read in one snapshot. A store failure is an error, never a refusal and never a
+// token.
 //
 // The token is a service account's in form (IssueServiceAccountAccess): it lives the scoped
 // access lifetime, has no refresh token, and its subject names the permission.
@@ -109,13 +110,14 @@ func (m *Manager) CreateReportPermission(ctx context.Context, tenant string, own
 // 🔴 ITS SUBJECT MUST NEVER BE THE OWNER'S ADDRESS. Self-service operations (me, updateProfile,
 // step-up) act on whoever "username" names and check no authority, so a read-only token carrying
 // the address could still act as the person there.
-func (m *Manager) IssueReportToken(ctx context.Context, tenant, permission string) (boardreport.Token, error) {
+func (m *Manager) IssueReportToken(ctx context.Context, tenant, permission string, recipients []string) (boardreport.Token, error) {
 	if m.providerOnly {
 		return boardreport.Token{}, errInstanceOnly
 	}
 	var standing *reportStanding
 	var refusal boardreport.Refusal
 	var owner string
+	var admitted []string
 	err := m.iam.ReadSnapshot(ctx, func(ctx context.Context) error {
 		p, err := m.iam.ReportPermission(ctx, tenant, permission)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -156,6 +158,10 @@ func (m *Manager) IssueReportToken(ctx context.Context, tenant, permission strin
 		if err == nil && refusal == "" && !sameAnchors(p.Scope, mem.Scope) {
 			refusal = boardreport.RefusalScope
 		}
+		if err != nil || refusal != "" {
+			return err
+		}
+		admitted, err = m.iam.WholeTenantMembers(ctx, tenant, recipients)
 		return err
 	})
 	if err != nil {
@@ -178,7 +184,7 @@ func (m *Manager) IssueReportToken(ctx context.Context, tenant, permission strin
 	if err := m.db.RecordAuthEventLabeled(ctx, rdb.AuditOpReportToken, subject, tenant, owner); err != nil {
 		return boardreport.Token{}, err
 	}
-	return boardreport.Token{Token: issued.Token, ExpiresAt: issued.ExpiresAt}, nil
+	return boardreport.Token{Token: issued.Token, ExpiresAt: issued.ExpiresAt, Recipients: admitted}, nil
 }
 
 // RevokeReportPermission ends a permission for good.
