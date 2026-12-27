@@ -188,6 +188,29 @@ func TestAMailThatMayHaveGoneIsNotSentAgain(t *testing.T) {
 	require.Equal(t, "PARTIAL MAIL_NOT_CONFIRMED: ana UNKNOWN MAIL_NOT_CONFIRMED, eva UNKNOWN MAIL_NOT_CONFIRMED, zoe SENT", s.only())
 }
 
+// The mails went out, but the store refused to say so. With somebody still waiting the run goes on and
+// leaves them to the next attempt. A run that ends has none, and must not look as if nothing was sent.
+func TestAMailWhoseOutcomeWasNotStoredIsNotKnown(t *testing.T) {
+	s := schedule7(t)
+	require.NoError(t, s.api.RDB.DB(s.base).Exec(`CREATE TRIGGER sent_is_not_stored BEFORE UPDATE ON board_report_deliveries
+		WHEN NEW.status = 'SENT' BEGIN SELECT RAISE(ABORT, 'no'); END`).Error)
+	s.peers.mail = func(to string) error {
+		if to == "zoe@x.io" {
+			return errors.New("421 later")
+		}
+		return nil
+	}
+	s.run()
+	require.Equal(t, "PENDING MAIL_NOT_ACCEPTED: ana SENDING, eva SENDING, zoe PENDING MAIL_NOT_ACCEPTED", s.only())
+
+	s.peers.mail = nil
+	s.clock = s.clock.Add(10 * time.Minute)
+	s.run()
+	require.Equal(t, []string{"ana", "eva", "zoe"}, s.mailedTo())
+	require.Equal(t, "FAILED MAIL_NOT_CONFIRMED: ana UNKNOWN MAIL_NOT_CONFIRMED, eva UNKNOWN MAIL_NOT_CONFIRMED, zoe UNKNOWN MAIL_NOT_CONFIRMED", s.only())
+	require.NotNil(t, s.runs()[0].FinishedAt)
+}
+
 // Whatever changes between planning, reading and each mail, the latest answer decides.
 func TestNothingIsSentOnAnEarlierAnswer(t *testing.T) {
 	stop := func(s *scheduled, who string) {

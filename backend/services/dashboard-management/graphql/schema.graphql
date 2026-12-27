@@ -322,7 +322,8 @@ input DashboardShareLinkInput {
 
 """
 Preview. A short text a person pinned to a time on a dashboard's charts. Everybody who can open
-the dashboard sees it. Publishing or rolling back the dashboard changes no note.
+the dashboard sees it, except that a member whose access is limited to part of the tenant sees
+only notes about the whole dashboard. Publishing or rolling back the dashboard changes no note.
 Public share links never show notes.
 """
 type DashboardNote {
@@ -334,6 +335,8 @@ type DashboardNote {
     startsAt: String!
     """Preview. When the note's time range ends (RFC 3339), or null for a note about a moment."""
     endsAt: String
+    """Preview. Token of the device the note is about, or null for a note about the whole dashboard."""
+    deviceToken: String
     """
     Preview. Sign-in name of the person who wrote the note. Null for a member whose access is
     limited to part of the tenant.
@@ -343,6 +346,8 @@ type DashboardNote {
     createdAt: String!
     """Preview. When the note was last changed (RFC 3339)."""
     updatedAt: String!
+    """Preview. Whether the caller can change this note: it is their own."""
+    canEdit: Boolean!
     """Preview. Whether the caller can delete this note: it is their own, or they hold dashboard:write."""
     canDelete: Boolean!
 }
@@ -369,12 +374,16 @@ input DashboardNoteSearchCriteria {
     from: String
     """Preview. End of the time range (RFC 3339). Omit it to leave the range open."""
     to: String
+    """Preview. Token of the device whose chart is drawn."""
+    deviceToken: String
 }
 
 """Preview. A new note."""
 input DashboardNoteCreateRequest {
     """Preview. Token of the dashboard."""
     dashboardToken: String!
+    """Preview. Token of the device the note is about. Omit it for a note about the whole dashboard. Requires device:read."""
+    deviceToken: String
     """Preview. The moment the note is about, or when its time range starts (RFC 3339)."""
     startsAt: String!
     """Preview. When the time range ends (RFC 3339), later than startsAt. Omit it for a moment."""
@@ -383,12 +392,26 @@ input DashboardNoteCreateRequest {
     text: String!
 }
 
+"""
+Preview. A partial update to a note. Omit a field to leave the stored value alone. The dashboard
+and the device of a note cannot change.
+"""
+input DashboardNoteUpdateRequest {
+    """Preview. New start (RFC 3339). An explicit null is refused."""
+    startsAt: String
+    """Preview. New end (RFC 3339), or null to make it a note about a moment."""
+    endsAt: String
+    """Preview. New text. An explicit null is refused."""
+    text: String
+}
 
 type Query {
     """
     Preview. Returns a dashboard's notes that touch a time range, the latest first, one page at a time, or
-    null if there is no such dashboard. A member whose access is limited to part of the tenant reads
-    the notes of a published dashboard shared with a customer or group in its scope.
+    null if there is no such dashboard. With deviceToken the result is what a chart of that device
+    shows: the notes about the whole dashboard and those about the device. Without it, every note.
+    A member whose access is limited to part of the tenant reads the notes of a published dashboard
+    shared with a customer or group in its scope, and only those about the whole dashboard.
     Requires dashboard:read.
     """
     dashboardNotes(
@@ -470,6 +493,16 @@ type Mutation {
     createDashboardNote(
         """Preview. The new note."""
         request: DashboardNoteCreateRequest!
+    ): DashboardNote!
+    """
+    Preview. Changes a note and returns it. Only its author can. Requires what createDashboardNote
+    requires.
+    """
+    updateDashboardNote(
+        """Preview. Identifier of the note."""
+        id: ID!
+        """Preview. The fields to change."""
+        request: DashboardNoteUpdateRequest!
     ): DashboardNote!
     """
     Preview. Deletes a note: the caller's own, or anybody's for a caller holding dashboard:write.
