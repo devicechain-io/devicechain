@@ -522,6 +522,7 @@ The entry says which device a certificate belongs to. The certificate must **als
 
 Limits:
 
+- **Upgrading an instance from an earlier version:** finish the upgrade to v2.1 first, then add certificate entries in a second `dcctl upgrade`. An LwM2M pod of the earlier version that restarts on a configuration with `certificateSha256` refuses it and does not start.
 - A device does not enrol or renew over LwM2M, and `autoRegister` does not apply. After a renewal, add the new certificate to the file and run the upgrade again. Two entries can name the same device while it changes over.
 - A certificate entry without a server certificate stops the service from starting, and the log names the missing setting.
 

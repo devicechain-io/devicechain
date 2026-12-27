@@ -555,6 +555,7 @@ La entrada dice a qué dispositivo pertenece un certificado. El certificado debe
 
 Límites:
 
+- **Al actualizar una instancia desde una versión anterior:** termina primero la actualización a v2.1 y añade después las entradas con certificado en un segundo `dcctl upgrade`. Un pod LwM2M de la versión anterior que se reinicie con una configuración que contenga `certificateSha256` la rechaza y no arranca.
 - Un dispositivo no se da de alta ni renueva por LwM2M, y `autoRegister` no se aplica. Tras una renovación, añade el certificado nuevo al archivo y ejecuta otra vez la actualización. Dos entradas pueden nombrar el mismo dispositivo mientras cambia.
 - Una entrada con certificado sin un certificado de servidor impide que el servicio arranque, y el registro nombra el ajuste que falta.
 
