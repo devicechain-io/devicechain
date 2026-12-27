@@ -311,6 +311,7 @@ READERS = [
     # and the chart templates for accidental executor installation.
     ("backend/k8s", "config", ["deploy/helm/**"], [], "config/executor_security_test.go; config/fleetmanager_chart_test.go"),
     # The fleetpg chart-login test applies the provider grants from the chart README's sql block.
+    # observe_only_test.go reads ../usage, inside the module.
     ("backend/fleet", "provider", ["deploy/helm/devicechain-fleet/README.md"], [], "provider/adoption_fleetpg_test.go"),
     # Both tests copy/read the current CLI refusal probe; git baseline trees are
     # mocked temporary fixtures, not additional current-tree dependencies.
