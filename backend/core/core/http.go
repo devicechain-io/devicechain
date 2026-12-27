@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -275,6 +276,8 @@ type HttpServerOptions struct {
 	// goroutine, once per accepted connection, so it must be cheap and must not block:
 	// Shutdown and Close wait for that goroutine to exit.
 	ConnContext func(context.Context, net.Conn) context.Context
+	// TLS, when non-nil, makes the listener speak TLS with it, HTTP/1.1 only.
+	TLS *tls.Config
 }
 
 // NewHttpServerForHandlerWithOptions builds an HTTP server for an arbitrary handler,
@@ -308,7 +311,11 @@ func NewHttpServerAt(addr string, handler http.Handler, opts HttpServerOptions) 
 	if opts.IdleTimeout > 0 {
 		srv.IdleTimeout = opts.IdleTimeout
 	}
-	return &HttpServer{server: srv, listen: net.Listen}
+	listen := net.Listen
+	if opts.TLS != nil {
+		listen = func(network, addr string) (net.Listener, error) { return tls.Listen(network, addr, opts.TLS) }
+	}
+	return &HttpServer{server: srv, listen: listen}
 }
 
 // Start binds the listening socket and then serves in the background.
