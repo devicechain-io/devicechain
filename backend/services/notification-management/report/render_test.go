@@ -89,6 +89,7 @@ func TestComposeAttachesThePDFOrSaysWhyNot(t *testing.T) {
 	got, err = Compose(foreign, letter)
 	require.NoError(t, err)
 	require.Empty(t, got.PDF)
+	require.Empty(t, got.PDFName)
 	for _, form := range []string{got.Text, got.HTML} {
 		require.Contains(t, form, "水泵")
 		require.Contains(t, form, "characters its font cannot draw")
