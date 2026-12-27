@@ -303,7 +303,7 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 
 	// On the HTTPS device listener the credential is the client certificate, and only it.
 	if es.certificates != nil && r.TLS != nil {
-		es.acceptCertificateEvent(w, r, tenant, eventId, event, payload, readings)
+		es.acceptCertificateEvent(w, r, tenant, eventId, event, payload)
 		return
 	}
 
