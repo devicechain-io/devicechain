@@ -59,7 +59,7 @@ type fakeMetrics struct {
 
 func newFakeMetrics() *fakeMetrics { return &fakeMetrics{rejected: map[RejectReason]int{}} }
 
-func (m *fakeMetrics) RecordFanout(int, int)                   {}
+func (m *fakeMetrics) RecordFanout(int, int, int)              {}
 func (m *fakeMetrics) RecordDerivedPublished()                 { m.published++ }
 func (m *fakeMetrics) RecordDerivedRejected(r RejectReason)    { m.rejected[r]++ }
 func (m *fakeMetrics) RecordDerivedPublishAck(d time.Duration) { m.ackWaits = append(m.ackWaits, d) }
