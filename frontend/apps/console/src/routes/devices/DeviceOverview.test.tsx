@@ -237,7 +237,7 @@ describe('device Overview', () => {
     open();
     await screen.findByRole('heading', { name: 'Current readings' });
     fireEvent.click(screen.getByRole('button', { name: 'Open events link' }));
-    expect(screen.getByRole('tab', { name: 'Events' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tab', { name: 'Readings and events' }).getAttribute('aria-selected')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: 'Browser back' }));
     expect(screen.getByRole('tab', { name: 'Overview' }).getAttribute('aria-selected')).toBe('true');
   });
