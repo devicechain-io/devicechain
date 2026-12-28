@@ -76,7 +76,7 @@ async function pick(page: Page, scope: string, value: string) {
 const DEVICE_DETAIL = 'routes/devices/DeviceDetailPage.tsx';
 const DEVICES_PAGE = 'routes/devices/DevicesPage.tsx';
 
-/** A tab of a device's detail page, opened by its tab key. */
+/** A tab, or a section of a tab, of a device's detail page, opened by its address. */
 function deviceTab(
   id: string,
   token: string,
@@ -87,9 +87,9 @@ function deviceTab(
   return {
     id,
     session: 'tenant',
-    route: `/devices/${token}`,
+    route: `/devices/${token}?tab=${tab}`,
     setup: async (page) => {
-      await page.locator(`[data-shot-tab="${tab}"]`).click();
+      await page.locator(`[data-shot-tab="${tab}"][data-state="active"]`).waitFor({ timeout: 30_000 });
       await then?.(page);
     },
     anchor: `[data-shot-tab="${tab}"][data-state="active"]`,
@@ -375,13 +375,7 @@ export const recipes: Recipe[] = [
     keepToasts: true,
     sources: ['components/ExportCsvButton.tsx'],
   },
-  {
-    id: 'device-detail-basic',
-    session: 'tenant',
-    route: '/devices/bp-therm-001',
-    anchor: '[data-shot-tab="basic"][data-state="active"]',
-    sources: [DEVICE_DETAIL],
-  },
+  deviceTab('device-detail-basic', 'bp-therm-001', 'basic'),
   deviceTab('device-detail-assignment', 'bp-therm-001', 'assignment'),
   deviceTab('device-detail-facets', 'bp-therm-001', 'facets'),
   deviceTab('device-detail-connectivity', 'bp-therm-001', 'connectivity', { mask: true }),

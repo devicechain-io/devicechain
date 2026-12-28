@@ -191,9 +191,9 @@ async function renderDetail(
       </ConfirmProvider>
     </MemoryRouter>,
   );
-  // Connectivity is not the default tab, and Radix mounts only the active one. It
-  // switches on mouseDown, so use that interaction to open Connectivity.
-  fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Connectivity' }));
+  // Connectivity is the first section of the Connection tab, and Radix mounts only the active tab.
+  // It switches on mouseDown, so use that interaction to open it.
+  fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Connection' }));
   await waitFor(() => expect(screen.getAllByText('Presence source').length).toBeGreaterThan(0));
 }
 
@@ -280,8 +280,8 @@ describe('event history more affordances', () => {
     const presenceMore = i18n.t('devices:showingRecentTransitions');
     expect(screen.queryByText(presenceMore) !== null).toBe(hasMore);
 
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Events' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Events' }));
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Readings and events' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Readings and events' }));
     await screen.findByText('test');
     // The Events tab pages its history: Next follows the server's hasMore, whatever the count.
     const next = screen.getByRole('button', { name: i18n.t('common:paginationNext') }) as HTMLButtonElement;

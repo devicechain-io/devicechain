@@ -3,7 +3,7 @@
 
 // The discarded-keys notice on the device page: a device that sends a measurement key the
 // platform cannot store (the text value of an undeclared key, say) gets a notice above the tabs
-// and a table on the Connectivity tab, so the person who owns the device can find out which
+// and a table in the Connectivity section, so the person who owns the device can find out which
 // key is being lost without reading a pod's log.
 import '@/i18n/config';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -90,7 +90,7 @@ describe('the discarded-keys notice on the device page', () => {
     const notice = await screen.findByTestId('dropped-measurements-notice');
     expect(notice.textContent).toContain('2 metric keys from this device are being discarded');
     expect(notice.textContent).toContain('Declare a key as a numeric metric');
-    // The table is on the Connectivity tab, which is not open yet.
+    // The table is in the Connectivity section, which is not open yet.
     expect(screen.queryByTestId('dropped-measurements-table')).toBeNull();
 
     fireEvent.click(screen.getByRole('link', { name: 'Show the keys' }));
@@ -115,10 +115,10 @@ describe('the discarded-keys notice on the device page', () => {
   it('shows nothing for a device that loses nothing', async () => {
     serve([]);
     renderPage();
-    await screen.findByRole('tab', { name: 'Connectivity' });
+    await screen.findByRole('tab', { name: 'Connection' });
     await waitFor(() => expect(gqlMock.mock.calls.some((c) => /query DroppedMeasurements/.test(String(c[1])))).toBe(true));
     expect(screen.queryByTestId('dropped-measurements-notice')).toBeNull();
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Connectivity' }));
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Connection' }));
     await screen.findByText('Latest readings');
     expect(screen.queryByTestId('dropped-measurements-table')).toBeNull();
   });
@@ -126,7 +126,7 @@ describe('the discarded-keys notice on the device page', () => {
   it('shows nothing, and does not break the page, when the read is refused', async () => {
     serve(new Error('forbidden: state:read required'));
     renderPage();
-    await screen.findByRole('tab', { name: 'Connectivity' });
+    await screen.findByRole('tab', { name: 'Connection' });
     await waitFor(() => expect(gqlMock.mock.calls.some((c) => /query DroppedMeasurements/.test(String(c[1])))).toBe(true));
     expect(screen.queryByTestId('dropped-measurements-notice')).toBeNull();
   });
@@ -134,7 +134,7 @@ describe('the discarded-keys notice on the device page', () => {
   it('shows nothing when the service answers with something that is not a list', async () => {
     serve(undefined);
     renderPage();
-    await screen.findByRole('tab', { name: 'Connectivity' });
+    await screen.findByRole('tab', { name: 'Connection' });
     expect(screen.queryByTestId('dropped-measurements-notice')).toBeNull();
   });
 
