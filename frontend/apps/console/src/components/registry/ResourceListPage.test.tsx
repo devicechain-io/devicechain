@@ -11,7 +11,7 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => auth }));
 import { ResourceListPage } from './ResourceListPage';
 import type { RegistryResource } from './types';
 
-const resource = (createRequires?: string) => ({
+const resource = (createRequires?: string[]) => ({
   basePath: '/areas', i18nKey: 'area', createRequires, columns: [], list: async () => pageOf([]), renderForm: () => null,
 }) as unknown as RegistryResource<unknown>;
 
@@ -21,7 +21,9 @@ it.each([
   ['a reader', ['device:read'], undefined, 0],
   // In the header and in the empty list.
   ['a writer', ['device:write'], undefined, 2],
-  ['a writer of something else', ['device:write'], 'notification:write', 0],
+  ['a writer of something else', ['device:write'], ['notification:write'], 0],
+  ['a writer without the second authority', ['device:write'], ['device:write', 'location:read'], 0],
+  ['a writer with both', ['device:write', 'location:read'], ['device:write', 'location:read'], 2],
 ])('an empty list seen by %s', async (_, authorities, requires, buttons) => {
   auth.claims.authorities = authorities;
   renderListPage(<ResourceListPage resource={resource(requires)} />);

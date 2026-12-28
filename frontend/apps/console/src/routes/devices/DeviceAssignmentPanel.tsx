@@ -22,7 +22,7 @@ import {
   DataTableRow,
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage, useReload } from '@/routes/common';
 import { listCustomers } from '@/lib/api/customers';
@@ -68,13 +68,13 @@ async function loadTargets(type: AssignmentTargetType): Promise<{ value: string;
 export function DeviceAssignmentPanel({ deviceToken, onChanged }: { deviceToken: string; onChanged?: () => void }) {
   const { t } = useTranslation('devices');
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const [targetType, setTargetType] = useState<AssignmentTargetType>('customer');
   const [target, setTarget] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [version, reload] = useReload();
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listDeviceAssignments(deviceToken),
     [deviceToken, version],
   );
@@ -107,27 +107,22 @@ export function DeviceAssignmentPanel({ deviceToken, onChanged }: { deviceToken:
     }
   };
 
-  const remove = async (edge: EntityRelationship) => {
-    if (
-      !(await confirm({
+  const remove = (edge: EntityRelationship) =>
+    confirmed(
+      {
         title: t('unassignDeviceTitle'),
         description: t('unassignDeviceConfirm', {
           token: edge.target?.token ?? t('unknownTarget'),
         }),
         confirmLabel: t('unassign'),
-      }))
-    ) {
-      return;
-    }
-    try {
-      await unassignDevice(edge.token);
-      toast(t('assignmentRemoved'));
-      reload();
-      onChanged?.();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => unassignDevice(edge.token),
+      t('assignmentRemoved'),
+      () => {
+        reload();
+        onChanged?.();
+      },
+    );
 
   const assignments = data ?? [];
 
@@ -167,7 +162,7 @@ export function DeviceAssignmentPanel({ deviceToken, onChanged }: { deviceToken:
       {loading ? (
         <LoadingState description={t('loadingAssignments')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : assignments.length === 0 ? (
         <EmptyState description={t('noAssignments')} />
       ) : (

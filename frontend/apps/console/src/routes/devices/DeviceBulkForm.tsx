@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { AsyncCombobox } from '@/components/ui/async-combobox';
 import { resolveDeviceType, searchDeviceTypes } from '@/lib/api/pickers';
@@ -141,7 +142,7 @@ export function DeviceBulkForm({ onDone }: { onDone: (message: string) => void }
           />
         </FormField>
 
-        <div className="grid grid-cols-2 gap-3">
+        <FormRow>
           <FormField label={t('countLabel')} htmlFor="b-count" description={`1 – ${MAX_COUNT}`}>
             <NumberField emptyOnInvalid
               id="b-count"
@@ -159,7 +160,7 @@ export function DeviceBulkForm({ onDone }: { onDone: (message: string) => void }
               onValueChange={(raw) => setStartIndex(Math.floor(Number(raw)))}
             />
           </FormField>
-        </div>
+        </FormRow>
 
         <FormField
           label={t('tokenTemplateLabel')}
