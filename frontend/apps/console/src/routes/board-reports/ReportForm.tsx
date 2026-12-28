@@ -27,7 +27,7 @@ import { Input } from '@/components/ui/input';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select, SelectItem } from '@/components/ui/select';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import '@/i18n/lazy/boardReports';
 import { cronOf, DEFAULT_SCHEDULE, scheduleOf, weekdayName, WINDOW_FOR, type Repeat } from './schedule';
 
@@ -119,13 +119,7 @@ export function ReportForm({ report, onDone }: { report?: BoardReport; onDone: (
       <FormField label={t('common:colName')} htmlFor="br-name">
         <Input id="br-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
-      <FormField label={t('common:colToken')} htmlFor="br-token">
-        {report ? (
-          <Input id="br-token" value={token} disabled />
-        ) : (
-          <TokenField id="br-token" entityType={ENTITY} value={token} onChange={setToken} seed={name} />
-        )}
-      </FormField>
+      <IdField id="br-token" entityType={ENTITY} value={token} onChange={setToken} seed={name} locked={!!report} />
       <FormField label={t('colDashboard')} htmlFor="br-dashboard" description={t('dashboardHint')}>
         <Combobox
           id="br-dashboard"

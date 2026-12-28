@@ -124,7 +124,7 @@ it('marks a quarantined create token unavailable before submit', async () => {
     return answer(...args);
   });
   render(<DeviceForm onDone={vi.fn()} />);
-  const token = screen.getByLabelText('Token');
+  const token = screen.getByLabelText('ID');
   fireEvent.change(token, { target: { value: 'retired-meter' } });
   await waitFor(() => expect(token.getAttribute('aria-invalid')).toBe('true'));
 });
@@ -188,7 +188,7 @@ describe('a device shown read-only (a member without device:write)', () => {
     expect(name.disabled).toBe(true);
     expect(name.value).not.toBe('');
     expect((screen.getByLabelText('Description') as HTMLTextAreaElement).disabled).toBe(true);
-    expect((screen.getByLabelText('Token') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('ID') as HTMLInputElement).disabled).toBe(true);
     // The type picker is a button, not an input, so it is found by its id; with a type
     // on offer it is disabled by the read-only form alone.
     expect((document.getElementById('r-type') as HTMLButtonElement).disabled).toBe(true);

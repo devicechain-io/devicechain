@@ -137,7 +137,7 @@ func TestInstanceSecretCheckRefusals(t *testing.T) {
 				d["infrastructure"].(map[string]any)["messaging"].(map[string]any)["failedEventReplay"] = true
 			})
 			*sum = instanceConfigChecksum(c.Data[instanceRuntimeConfigKey])
-		}, "not available"},
+		}, "dcctl upgrade --failed-event-replay"},
 		{"runtime entry carries the root key", func(t *testing.T, c, _ *corev1.Secret, sum *string) {
 			c.Data[instanceRuntimeConfigKey] = c.Data["instance"]
 			*sum = instanceConfigChecksum(c.Data[instanceRuntimeConfigKey])

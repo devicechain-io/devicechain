@@ -400,11 +400,18 @@ func (api *Api) attributeControlBudget() time.Duration {
 	return attributeControlReadBudget
 }
 
+func (api *Api) attributeControlReaderEnabled() bool {
+	return api.ControlJournal != nil && api.RDB.Database.Dialector.Name() == "postgres"
+}
+
 func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope string, id uint) *attributeControlRead {
-	if api.ControlJournal == nil || !attributeOriginStamped(entityType, scope) ||
-		api.RDB.Database.Dialector.Name() != "postgres" {
+	if !attributeOriginStamped(entityType, scope) || !api.attributeControlReaderEnabled() {
 		return nil
 	}
+	return api.startAttributeControl(ctx, id, false)
+}
+
+func (api *Api) startAttributeControl(ctx context.Context, id uint, bulk bool) *attributeControlRead {
 	read := &attributeControlRead{placement: api.RDB.EvidencePlacementOf(ctx), ready: make(chan struct{})}
 	if base := api.RDB.EvidenceStores()[read.placement.Group]; base != nil {
 		read.livePool = base.Config.ConnPool
@@ -417,7 +424,11 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 	case read.livePool == nil || tenant == "":
 		read.snapshot.failure = control.ReasonClaimStoreUnavailable
 	default:
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= budget {
+		deadline, ok := ctx.Deadline()
+		if bulk {
+			// fleetAttributeEvidence started the budget before it looked up the line.
+			read.deadline = deadline
+		} else if ok && time.Until(deadline) <= budget {
 			read.snapshot.failure = control.ReasonBudgetExhausted
 		} else if !api.commandEvidence.trySlot() {
 			read.snapshot.failure = control.ReasonClaimStoreUnavailable
@@ -427,22 +438,30 @@ func (api *Api) prefetchAttributeControl(ctx context.Context, entityType, scope 
 		close(read.ready)
 		return read
 	}
-	// One 100 ms budget from launch, including scheduling and the writer's
+	// One 100 ms budget, including a bulk line's target lookup, scheduling and the writer's
 	// join before its transaction (awaitAttributeControl). A retry of the
 	// write reuses this read, so it cannot start a second budget.
-	read.deadline = time.Now().Add(budget)
+	if read.deadline.IsZero() {
+		read.deadline = time.Now().Add(budget)
+	}
 	go func() {
-		defer api.commandEvidence.releaseSlot()
 		readCtx, cancel := context.WithDeadline(core.WithTenant(context.Background(), tenant), read.deadline)
 		defer cancel()
-		if attributeControlReadHook != nil {
-			attributeControlReadHook()
-		}
 		var snapshot attributeControlSnapshot
-		snapshot.failure = attributeReadFailure(func() error {
+		run := func() error {
+			if attributeControlReadHook != nil {
+				attributeControlReadHook()
+			}
 			return api.controlReadOnPlacement(readCtx, read.placement, func(tx *gorm.DB) error {
 				return api.readAttributeControlSnapshot(tx, tenant, id, &snapshot)
 			})
+		}
+		snapshot.failure = attributeReadFailure(func() error {
+			if bulk {
+				return api.commandEvidence.withSlotWithin(readCtx, run)
+			}
+			defer api.commandEvidence.releaseSlot()
+			return run()
 		})
 		read.publish(snapshot)
 	}()
@@ -523,8 +542,9 @@ func (read *attributeControlRead) publish(snapshot attributeControlSnapshot) {
 // awaitAttributeControl joins a SHADOW prefetch before the caller opens its write
 // transaction, so the wait never holds the device lock or a before-image row lock.
 // It waits only for what is left of the budget set at launch, so a retry of the
-// write cannot start a second one. Paths that read inside their own transaction
-// (bulk posting, facet import) do not call it and keep a non-blocking capture.
+// write cannot start a second one. Paths that read inside their own transaction (facet
+// import, a bulk line of a tenant without claims) do not call it and keep a non-blocking
+// capture.
 func (api *Api) awaitAttributeControl(ctx context.Context, read *attributeControlRead) {
 	if read == nil {
 		return
@@ -658,7 +678,7 @@ func (api *Api) verifyAttributeControl(ctx context.Context, e controlObservedEff
 		if api.RDB.EvidencePlacementOf(ctx) != proof.placement {
 			return controljournal.ErrStoreUnavailable
 		}
-		return api.commandEvidence.withSlot(func() error {
+		check := func() error {
 			return api.controlReadOnPlacement(ctx, proof.placement, func(tx *gorm.DB) error {
 				var err error
 				version, _, err = readAttributeControlVersion(tx, e.tenant)
@@ -667,7 +687,11 @@ func (api *Api) verifyAttributeControl(ctx context.Context, e controlObservedEff
 				}
 				return version.readScopes(tx, e.device, proof.scopes)
 			})
-		})
+		}
+		if control.KindOf(e.stamp) == control.KindBulk && proof.version.present {
+			return api.commandEvidence.withSlotWithin(ctx, check)
+		}
+		return api.commandEvidence.withSlot(check)
 	})
 	if reason != "" {
 		return time.Time{}, reason

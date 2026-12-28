@@ -17,7 +17,6 @@
   "colSeen": "Veces visto",
   "connectDescription": "Qué introducir en el remitente. El token de portador se muestra una sola vez, al generarlo o rotarlo, y no se puede volver a mostrar.",
   "connectTitle": "Conectar el remitente",
-  "copyManually": "No fue posible copiar aquí. Selecciona el campo y cópialo a mano.",
   "createAction": "Crear integración",
   "createDeviceWithAlias": "Crear un dispositivo con este alias",
   "createdToast": "Integración «{{token}}» creada",
