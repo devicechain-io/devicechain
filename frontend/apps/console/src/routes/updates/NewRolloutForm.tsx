@@ -14,7 +14,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isValidToken } from '@devicechain/client';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { IntegerInput } from '@/components/ui/integer-input';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
@@ -174,10 +174,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
         {!thresholdOk && <p className="mt-1 text-sm text-destructive">{t('rolloutThresholdInvalid')}</p>}
       </FormField>
       <div className="space-y-3">
-        <label className="flex items-center gap-2 text-sm font-medium">
-          <Checkbox checked={rateOn} onCheckedChange={(on) => setRateOn(on === true)} />
-          {t('rolloutRateToggle')}
-        </label>
+        <CheckboxField label={t('rolloutRateToggle')} checked={rateOn} onChange={setRateOn} />
         {rateOn && (
           <div className="grid items-end gap-3 sm:grid-cols-3">
             <FormField label={t('rolloutRatePercentage')} htmlFor="rollout-rate-percentage">
@@ -198,10 +195,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
       <ScheduleEditor schedule={schedule} onChange={setSchedule} onStartInvalid={setStartInvalid} />
       <section aria-labelledby="rollout-stages" className="space-y-3 border-t pt-4">
         <h3 id="rollout-stages" className="text-sm font-semibold">{t('rolloutStagesTitle')}</h3>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={staged} onCheckedChange={(on) => toggleStaged(on === true)} />
-          {t('rolloutStagedToggle')}
-        </label>
+        <CheckboxField label={t('rolloutStagedToggle')} checked={staged} onChange={toggleStaged} />
         <HintText size="md">{t('rolloutStagedHelp')}</HintText>
         {staged && <CohortEditor cohorts={cohorts} groupOptions={groupOptions} onChange={setCohorts} />}
       </section>

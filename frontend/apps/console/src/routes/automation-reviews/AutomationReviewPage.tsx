@@ -19,6 +19,7 @@ import { useToast } from '@/components/ui/toast';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { ErrorBanner } from '@/components/ui/error-banner';
 import { FACTS, ReviewFrame, useReviewChanged } from '@/routes/approvals/ReviewFrame';
 import { StepUpPrompt } from '@/routes/approvals/shared';
 import { Outcome, ReviewTable, reviewErrorKey, reviewPath } from './shared';
@@ -46,7 +47,7 @@ function Detail({ token }: { token: string }) {
   const [version, reread] = useReload();
   const changed = useReviewChanged();
   const reload = () => { reread(); changed(); };
-  const { data: review, current, loading, error } = useQuery(() => getAutomationReview(token), [token, version]);
+  const { data: review, current, loading, error, refetch } = useQuery(() => getAutomationReview(token), [token, version]);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const [stepUp, setStepUp] = useState(false);
@@ -75,7 +76,7 @@ function Detail({ token }: { token: string }) {
     catch { setMutationError(t('copyFailed')); }
   };
   if (!review) return <ReviewFrame title={t('title')}>{loading ? <LoadingState description={t('loading')} />
-    : <ErrorState description={error || t('notFound')} />}</ReviewFrame>;
+    : <ErrorState description={error || t('notFound')} onRetry={error ? refetch : undefined} />}</ReviewFrame>;
   const outcomeStyle = review.outcome === 'PASSED' ? 'border-success bg-success/10' : review.outcome === 'FAILED'
     ? 'border-destructive bg-destructive/10' : review.outcome === 'INCONCLUSIVE' ? 'border-warning bg-warning/10' : 'border-border bg-muted';
   return <ReviewFrame title={t('title')} description={token} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
@@ -83,7 +84,7 @@ function Detail({ token }: { token: string }) {
       {write && approvable(review) && <Button disabled={!current || busy} onClick={() => void act(true)}>{t('approve')}</Button>}
       {write && rejectable(review) && <Button variant="destructive" disabled={!current || busy} onClick={() => setRejecting(true)}>{t('reject')}</Button>}</>}
     notices={<>
-      {error && <ErrorState description={error} />}{mutationError && <ErrorState description={mutationError} />}
+      {error && <ErrorState description={error} onRetry={refetch} />}{mutationError && <ErrorBanner message={mutationError} />}
       {stepUp && <StepUpPrompt path={reviewPath(token)} />}
       {write && approvable(review) && !rejecting && <p className="text-sm text-muted-foreground">{t('decisionEffect', { count: review.requiredApprovals })}</p>}
       {write && rejecting && <SectionPanel title={t('reject')}><form className="space-y-3" onSubmit={e => { e.preventDefault(); void act(false); }}>

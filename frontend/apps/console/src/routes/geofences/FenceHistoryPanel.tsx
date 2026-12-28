@@ -20,7 +20,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
-import { ErrorBanner } from '@/components/ui/error-banner';
+import { ErrorState } from '@/components/ui/error-state';
 import { useQuery } from '@/lib/hooks/use-query';
 import {
   getCurrentFenceSetVersion,
@@ -66,7 +66,7 @@ export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
   // which only unwraps Error instances — replaced every failure with the generic
   // "Could not reach the server.", making a not-found and a refusal
   // indistinguishable from a dead network.
-  if (current.error) return <ErrorBanner message={current.error} />;
+  if (current.error) return <ErrorState description={current.error} onRetry={current.refetch} />;
   if (current.loading && !current.data) {
     return <p className="text-muted-foreground text-sm">{t('common:loading')}</p>;
   }
@@ -162,7 +162,7 @@ export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
         </div>
       </FormField>
 
-      {snapshot.error && <ErrorBanner message={snapshot.error} />}
+      {snapshot.error && <ErrorState description={snapshot.error} onRetry={snapshot.refetch} />}
 
       {!snapshot.error && !answered && (
         <p className="text-muted-foreground text-sm" data-testid="fence-history-loading">

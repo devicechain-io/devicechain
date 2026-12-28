@@ -114,7 +114,7 @@ describe('run review panel', () => {
   });
   it('refuses 51 devices', async () => {
     show(true); await screen.findByRole('link', { name: 'review-1' });
-    fireEvent.change(screen.getByLabelText('Device tokens'), { target: { value: Array.from({ length: 51 }, (_, i) => `device-${i}`).join(',') } });
+    fireEvent.change(screen.getByLabelText('Device IDs'), { target: { value: Array.from({ length: 51 }, (_, i) => `device-${i}`).join(',') } });
     expect(screen.getByRole('alert').textContent).toContain('Select at most 50 devices.');
     expect((screen.getByRole('button', { name: 'Run review' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.submit(screen.getByRole('button', { name: 'Run review' }).closest('form')!);
@@ -123,7 +123,7 @@ describe('run review panel', () => {
   it('submits UTC windows and a fresh request ID, then navigates to the review', async () => {
     h.run.mockResolvedValue({ token: 'review-1' }); show(true);
     await screen.findByRole('link', { name: 'review-1' });
-    fireEvent.change(screen.getByLabelText('Device tokens'), { target: { value: 'device-1' } });
+    fireEvent.change(screen.getByLabelText('Device IDs'), { target: { value: 'device-1' } });
     for (const role of ['INCIDENT', 'NORMAL']) {
       fireEvent.change(document.getElementById(`review-${role}-start`)!, { target: { value: '2026-11-10T10:00' } });
       fireEvent.change(document.getElementById(`review-${role}-end`)!, { target: { value: '2026-11-10T11:00' } });

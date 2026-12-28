@@ -1,7 +1,7 @@
 {
   "kind_ota.assign": "Firmware aktualisieren",
   "kind_commands.send": "Befehl senden",
-  "artifactToken": "Artefakt-Token",
+  "artifactToken": "Artefakt-ID",
   "digest": "Artefakt-Prüfsumme",
   "signerToken": "Erfasster Signierer",
   "maxInFlight": "Gleichzeitig aktualisierte Geräte",
@@ -13,7 +13,7 @@
   "command": "Befehl",
   "commandPayload": "Parameter",
   "commandNoPayload": "Keine",
-  "commandToken": "Befehls-Token",
+  "commandToken": "Befehls-ID",
   "canaryFailed": "Erstellen und genehmigen Sie eine neue Änderung für die verbleibenden Geräte.",
   "canaryAmbiguous": "Das Ergebnis des ersten Geräts ist unbekannt. Klären Sie seine Zeile und setzen Sie dann fort. Wenn Sie sie als fehlgeschlagen werten, erstellen Sie eine neue Änderung.",
   "title": "Massenänderungen",
@@ -127,12 +127,11 @@
   "emptyList": "Es gibt noch keine Massenänderungen.",
   "noMatches": "Keine Massenänderung entspricht diesen Filtern.",
   "emptyLines": "Auf dieser Seite gibt es keine Änderungszeilen.",
-  "notFound": "Diese Massenänderung wurde nicht gefunden.",
   "newChange": "Änderung starten",
   "addDevice": "Gerät suchen und hinzufügen",
-  "tokens": "Geräte-Tokens",
-  "tokenHelp": "Oben Geräte auswählen oder bis zu 10.000 Tokens einfügen, eines pro Zeile.",
-  "tooMany": "Höchstens 10.000 Tokens eingeben.",
+  "tokens": "Geräte-IDs",
+  "tokenHelp": "Wählen Sie oben Geräte aus oder fügen Sie eine ID pro Zeile ein, höchstens 10.000.",
+  "tooMany": "Verwenden Sie höchstens 10.000 IDs.",
   "setting": "Gemeinsamer Konfigurationsschlüssel",
   "valueType": "Werttyp",
   "value": "Wert",
@@ -198,5 +197,6 @@
   "summary": "Zusammenfassung dieser Änderung",
   "summaryDevices": "Geräte",
   "summaryNewValue": "Neuer Wert",
-  "summaryRemove": "Einstellung entfernen"
+  "summaryRemove": "Einstellung entfernen",
+  "listDescription": "Eine Änderung an vielen Geräten, in dem Tempo, das Sie festlegen, mit einem Plan, den Sie vorher prüfen."
 }

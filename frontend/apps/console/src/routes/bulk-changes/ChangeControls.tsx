@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import type { BulkChangeReversalRequest, BulkChangeSafetyInput } from '@/gql/bulk-changes/graphql';
@@ -34,10 +34,7 @@ export function StartReady({ change, refresh, action }: Props) {
     {(state?.planChanged || state?.contractChanged) && <p role="alert" className="font-medium text-destructive">
       {t(state.planChanged ? 'planChanged' : 'contractChanged')}
     </p>}
-    <label className="flex items-center gap-2">
-      <Checkbox checked={reviewed} onCheckedChange={value => setReviewed(value === true)} />
-      {t('reviewed')}
-    </label>
+    <CheckboxField label={t('reviewed')} checked={reviewed} onChange={setReviewed} />
     <p className="text-muted-foreground">{t('startEffect', { count: change.targetCount })}</p>
     {expired && <p role="note">{t('startExpired')}</p>}
     <Button disabled={!reviewed || expired || action.busy}
@@ -141,10 +138,7 @@ function Reversal({ change, action }: Omit<Props, 'refresh'>) {
         <Input name="name" required pattern={/.*\S.*/.source} defaultValue={t('reversalName', { name: change.name })} />
       </FormField>
       <SafetyLimits />
-      <label className="flex items-center gap-2">
-        <Checkbox checked={override} disabled={action.busy || !!review} onCheckedChange={v => setOverride(v === true)} />
-        {t('override')}
-      </label>
+      <CheckboxField label={t('override')} checked={override} disabled={action.busy || !!review} onChange={setOverride} />
       <p className="text-muted-foreground">{t('overrideHelp')}</p>
     </fieldset>
     {review && <>

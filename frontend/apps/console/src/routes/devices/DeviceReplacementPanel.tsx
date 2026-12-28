@@ -8,7 +8,7 @@ import { Copy, Replace } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
 import { Badge } from '@/components/ui/badge';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
@@ -197,10 +197,7 @@ export function DeviceReplacementPanel({
         {refusal && (
           <div className="space-y-2">
             <ErrorBanner message={refusal} />
-            <label className="flex items-center gap-2 text-xs text-foreground">
-              <Checkbox checked={accepted} onCheckedChange={(on) => setAccepted(on === true)} />
-              {t('replacementAccept')}
-            </label>
+            <CheckboxField label={t('replacementAccept')} checked={accepted} onChange={setAccepted} />
           </div>
         )}
         <Button onClick={submit} loading={submitting} disabled={submitting || (accepted && !reason.trim())}>
