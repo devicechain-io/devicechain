@@ -45,25 +45,25 @@ what people ask for, so tell us if it should change.
 - **Certificate sign-in for the edge agent.** The agent's uplink authenticates with an `MQTT_BASIC`
   credential today and has no client-certificate setting. See
   [edge services](https://docs.devicechain.io/deployment/edge-services).
-- **Text telemetry kept as history.** Numeric and boolean readings are stored as time series;
-  a text-valued reading is not. We intend to store them so they can be queried and charted.
-- **Duplicate detection keyed per device.** The `altId` key is matched per tenant today; scoping it
-  to the device is planned. See the
-  [device protocol](https://docs.devicechain.io/reference/device-protocol).
+- **Text readings in charts.** A reading from a `STRING` metric is stored in history and kept as
+  the latest value, but it cannot be charted or aggregated. We intend to make it chartable. See
+  [text readings](https://docs.devicechain.io/guides/connecting-a-device#text-readings).
 
 **Commands and updates**
 
-- **Rollouts with waves, canaries and schedules.** Update rollouts to a device group run a capped
-  number of devices at a time, with pause, resume, abort and a failure threshold. Waves, canary
-  promotion and scheduled starts are not there yet. See
+- **Scheduled rollouts.** Update rollouts to a device group run a capped number of devices at a
+  time, with pause, resume, abort and a failure threshold. An operator can also turn on staged
+  rollouts, with a manual approval between stages. Scheduled starts are not there yet. See
   [over-the-air updates](https://docs.devicechain.io/concepts/over-the-air-updates).
 - **Managed updates beyond MQTT devices.** Only a device connected over MQTT can receive a managed
   update today.
-- **Campaign controls for command batches.** A command to many devices is already tracked per
-  device. Scheduled start, pacing, staged cohorts, a failure-rate halt, and retrying only the
-  unsuccessful targets are planned. See
+- **Campaign controls for command batches.** A command to many devices is tracked per device,
+  can be scheduled as a campaign, and its unsuccessful targets can be retried. Pacing, staged
+  cohorts and a failure-rate halt are planned. See
   [commanding a fleet](https://docs.devicechain.io/guides/commanding-a-fleet).
-- **Scheduled jobs.** Cron-style and interval schedules for platform actions.
+- **Scheduled jobs beyond commands.** A campaign sends commands on a cron, calendar or sun
+  schedule. Interval schedules, and schedules for other platform actions, are not there yet. See
+  [scheduling a fleet](https://docs.devicechain.io/guides/scheduling-a-fleet).
 
 **Rules and alarms**
 
@@ -71,20 +71,15 @@ what people ask for, so tell us if it should change.
   [event processing](https://docs.devicechain.io/concepts/event-processing).
 - **Alarm operations views.** Queries over alarm history for noisy sources, flapping, time to
   acknowledge and clear, and the aging backlog.
-- **Delivery history for notifications.** An answer, from the platform, to "was this alarm paged, to
-  whom, and why did it fail". See
-  [notification policies](https://docs.devicechain.io/user-guide/notification-policies).
 - **Device-reported alerts that raise alarms** without a rule in between.
 
 **Dashboards and the console**
 
-- **Drill-down from a widget to the device behind it,** and layouts authored per screen size. See
+- **Layouts authored per screen size.** The console editor writes one layout, which is
+  rearranged automatically in narrower containers. See
   [dashboards](https://docs.devicechain.io/concepts/dashboards).
-- **Public dashboards through scoped share links,** for showing a board to someone without an
-  account.
-- **A tabular event history** with time-range and relationship filters.
-- **Widget text in your language.** The built-in widgets still carry English strings, while the rest
-  of the console follows the tenant's language.
+- **Widget text in German.** The built-in widgets have Spanish and Chinese text. In German, much of
+  it is still English.
 
 **Accounts and operations**
 
@@ -93,12 +88,12 @@ what people ask for, so tell us if it should change.
   screens. See [single sign-on](https://docs.devicechain.io/concepts/single-sign-on).
 - **More per-tenant limits:** retention windows per tenant, and API and subscription rate ceilings.
   See [governance](https://docs.devicechain.io/concepts/governance).
-- **Distributed tracing** across services, over OTLP. See
-  [observability](https://docs.devicechain.io/deployment/observability).
 - **Tenant data export,** so a tenant's entities and events can leave as a portable archive.
-- **Write tools for AI assistants over MCP,** each behind an elevated scope and a human
-  confirmation. The server is read-only today. See [MCP](https://docs.devicechain.io/concepts/mcp).
-- **More console languages.** German, Brazilian Portuguese and Japanese are the candidates.
+- **More actions for AI assistants over MCP.** In Preview, and off by default, an assistant can
+  propose acknowledging or clearing alarms, or sending one command to one device, and a person
+  approves it in the console. Proposals for other changes, such as rules and update rollouts, are
+  not there yet. See [MCP](https://docs.devicechain.io/concepts/mcp#agent-actions).
+- **More console languages.** Brazilian Portuguese and Japanese are the candidates.
 - **A Unity package that installs without staging assemblies by hand.**
 
 ## Later
@@ -111,14 +106,16 @@ these as open questions, not promises.
 - **Three-dimensional regions and location heatmaps,** extending
   [geofencing](https://docs.devicechain.io/concepts/geofencing).
 - **Geospatial search** over stored locations, if a use case needs more than rule-time geofencing.
-- **SCADA-style symbol widgets** on the dashboard canvas.
 - **Cloud and edge as one:** the same rules and entities running at the edge and in the cloud, with
   synchronization between them. See [edge services](https://docs.devicechain.io/deployment/edge-services).
 - **Plain CoAP and WebSocket device transports.** CoAP reaches the platform through LwM2M only, and
   WebSocket ingest is not available. See the
   [transport matrix](https://docs.devicechain.io/reference/transport-matrix).
 - **Sharding detection by tenant,** for instances with very large numbers of tenants.
-- **A control plane over many clusters,** for a provider operating DeviceChain for several customers.
+- **A control plane over many clusters,** for a provider operating DeviceChain for several
+  customers. A Preview console can view an inventory and accept plans for observation only.
+  Creating and operating instances from it is not there yet. See the
+  [fleet manager](https://docs.devicechain.io/deployment/fleet-manager).
 - **A support "sign in as" action** for operators debugging a permission problem, with an audit
   record.
 - **A second, hourly rollup tier** for long-range charts, and a **store-and-forward spool** for
