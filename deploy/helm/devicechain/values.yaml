@@ -141,6 +141,7 @@ instance:
   # carries no shared credential, the shared service secret included.
   # With update-management installed, the fleet-ota entry names device-management's peer
   # credential. Supply its stamp below to project it into device-management and user-management.
+  # With command-delivery installed, the fleet-commands entry does the same for bulk command changes.
   areaMintSecrets: {}
   # Per-area relational-store logins: a map of area name to the name of the Secret holding THAT
   # area's own database login (keys `username` and `password`). Only the areas whose serving pods

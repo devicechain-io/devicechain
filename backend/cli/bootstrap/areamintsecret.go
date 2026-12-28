@@ -66,6 +66,7 @@ var hostedCallers = []struct {
 	needs  functionalarea.FunctionalArea
 }{
 	{auth.FleetOTACaller, functionalarea.DeviceManagement, functionalarea.UpdateMgmt},
+	{auth.FleetCommandsCaller, functionalarea.DeviceManagement, functionalarea.CommandDelivery},
 	{auth.BoardReportCaller, functionalarea.NotificationMgmt, functionalarea.NotificationMgmt},
 }
 
@@ -294,7 +295,9 @@ func awaitAreaMintRollouts(ctx context.Context, typed kubernetes.Interface, st *
 				area = string(h.host)
 			}
 		}
-		deployments = append(deployments, area)
+		if !slices.Contains(deployments, area) {
+			deployments = append(deployments, area)
+		}
 	}
 	return awaitCredentialRollouts(ctx, typed, st, deployments,
 		"the mint credential of "+strings.Join(areas, ", "), deadline)
