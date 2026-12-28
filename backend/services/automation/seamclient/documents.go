@@ -9,7 +9,7 @@ package seamclient
 type Document struct {
 	// Op is the metric label for calls that send it (one of Ops).
 	Op string
-	// Field is the one top-level Query field it selects; its answer is data[Field].
+	// Field is the one top-level field it selects; its answer is data[Field].
 	Field string
 	// Text is the document, exactly as sent.
 	Text string
@@ -118,6 +118,32 @@ const (
     ready
   }
 }`
+
+	permitsQuery = `query IntentPermits {
+  intentPermits {
+    permitId
+    intentToken
+    approvalDigest
+    approvalRound
+  }
+}`
+
+	offerMutation = `mutation OfferIntentExecution($input: IntentExecutionOfferInput!) {
+  offerIntentExecution(input: $input) {
+    state
+    termsDigest
+  }
+}`
+
+	waveMutation = `mutation RunIntentWave($permitId: String!, $stopCode: String) {
+  runIntentWave(permitId: $permitId, stopCode: $stopCode) {
+    code
+  }
+}`
+
+	withdrawMutation = `mutation WithdrawIntentPermits($permitIds: [String!]!) {
+  withdrawIntentPermits(permitIds: $permitIds)
+}`
 )
 
 var (
@@ -130,12 +156,20 @@ var (
 	previewDocument         = Document{Op: OpPreview, Field: "previewIntentBulkChange", Text: previewQuery}
 	standingDocument        = Document{Op: OpStanding, Field: "bulkChangeGranteeStanding", Text: standingQuery}
 	readinessDocument       = Document{Op: OpReadiness, Field: "intentBulkChangeReadiness", Text: readinessQuery}
+	permitsDocument         = Document{Op: OpPermits, Field: "intentPermits", Text: permitsQuery}
+	offerDocument           = Document{Op: OpOffer, Field: "offerIntentExecution", Text: offerMutation}
+	waveDocument            = Document{Op: OpWave, Field: "runIntentWave", Text: waveMutation}
+	withdrawDocument        = Document{Op: OpWithdraw, Field: "withdrawIntentPermits", Text: withdrawMutation}
 )
 
 // Documents is the registry: every document the client sends, one per seam query device-management
 // serves, plus the bounded form of the digest query and the legacy intersection document (the same
 // query without the overlap size) that Intersect falls back to when an older device-management does
 // not serve the size fields.
+//
+// Exactly three are mutations. None confers authority: device-management keeps the first until a person
+// starts it, judges the second on the permit that person opened, and the third only closes permits.
 func Documents() []Document {
-	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument}
+	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument,
+		permitsDocument, offerDocument, waveDocument, withdrawDocument}
 }

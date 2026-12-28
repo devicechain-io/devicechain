@@ -17,6 +17,10 @@ const (
 	OpStanding  = "standing"
 	OpReadiness = "readiness"
 	OpCounts    = "counts"
+	OpPermits   = "permits"
+	OpOffer     = "offer"
+	OpWave      = "wave"
+	OpWithdraw  = "withdraw"
 )
 
 // The outcomes of one call, as the result label. A 200 is not "ok" by itself: an answer missing
@@ -49,7 +53,7 @@ const (
 // Ops and Results are the label vocabularies, fixed: no tenant, token, query text or message is
 // ever a label.
 var (
-	Ops     = []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts}
+	Ops     = []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpPermits, OpOffer, OpWave, OpWithdraw}
 	Results = []string{ResultOK, ResultRejected, ResultBusy, ResultTimeout, ResultUnserved, ResultRefused,
 		ResultUnavailable, ResultOversize, ResultMalformed, ResultDeadline, ResultError}
 )
