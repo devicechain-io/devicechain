@@ -24,7 +24,7 @@
 # directory keeps the two equal), and each architecture's archive is verified against a SHA-256
 # taken from the release's own SHA256SUMS.
 
-FROM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS toolchain
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS toolchain
 
 FROM toolchain AS roots
 
