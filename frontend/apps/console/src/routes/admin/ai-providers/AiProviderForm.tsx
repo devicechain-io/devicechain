@@ -7,13 +7,14 @@
 // cleartext key — only whether one exists (`existingHasSecret`) — matching the
 // ADR-059 write-only contract.
 
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Combobox } from '@/components/ui/combobox';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Textarea } from '@/components/ui/textarea';
 import type { AiProvider } from '@/lib/api/ai-inference-admin';
 import '@/routes/admin/ai-providers/catalog';
@@ -127,10 +128,13 @@ export function ProviderBasicFields({
   state,
   onChange,
   kinds,
+  idField,
 }: {
   state: ProviderEditorState;
   onChange: (next: ProviderEditorState) => void;
   kinds: string[];
+  /** The ID row of a new provider; it follows the name, which it is filled in from. */
+  idField?: ReactNode;
 }) {
   const { t } = useTranslation('aiProviders');
   const set = (patch: Partial<ProviderEditorState>) => onChange({ ...state, ...patch });
@@ -164,6 +168,7 @@ export function ProviderBasicFields({
       <FormField label={t('common:colName')} htmlFor="ai-name">
         <Input id="ai-name" value={state.name} onChange={(e) => set({ name: e.target.value })} />
       </FormField>
+      {idField}
 
       <FormField label={t('common:colDescription')} htmlFor="ai-description">
         <Textarea
@@ -173,11 +178,12 @@ export function ProviderBasicFields({
         />
       </FormField>
 
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox checked={state.enabled} onCheckedChange={(c) => set({ enabled: (c === true) })} />
-        <span>{t('common:enabled')}</span>
-        <span className="text-muted-foreground">{t('enabledHint')}</span>
-      </label>
+      <CheckboxField
+        label={t('common:enabled')}
+        hint={t('enabledHint')}
+        checked={state.enabled}
+        onChange={(c) => set({ enabled: c })}
+      />
     </div>
   );
 }
@@ -217,14 +223,13 @@ export function ProviderConnectionFields({
       </FormField>
 
       <FormField label={t('paramsLabel')} htmlFor="ai-params" description={t('paramsDescription')}>
-        <Textarea
+        <Textarea code
           id="ai-params"
           value={state.params}
           placeholder={t('paramsPlaceholder')}
           onChange={(e) => set({ params: e.target.value })}
           disabled
           rows={3}
-          className="font-mono text-xs"
         />
       </FormField>
     </div>
@@ -240,19 +245,21 @@ export function AiProviderForm({
   kinds,
   mode,
   existingHasSecret,
+  idField,
 }: {
   state: ProviderEditorState;
   onChange: (next: ProviderEditorState) => void;
   kinds: string[];
   mode: 'create' | 'edit';
   existingHasSecret: boolean;
+  idField?: ReactNode;
 }) {
   const setSecret = (next: Partial<SecretState>) =>
     onChange({ ...state, secret: { ...state.secret, ...next } });
 
   return (
     <div className="space-y-4">
-      <ProviderBasicFields state={state} onChange={onChange} kinds={kinds} />
+      <ProviderBasicFields state={state} onChange={onChange} kinds={kinds} idField={idField} />
       <ProviderConnectionFields state={state} onChange={onChange} />
       <ProviderApiKeyControl
         mode={mode}

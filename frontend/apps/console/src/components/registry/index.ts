@@ -11,9 +11,8 @@ export type {
 export { ResourceListPage } from './ResourceListPage';
 export { ResourceDetailPage } from './ResourceDetailPage';
 export {
-  tokenColumn,
-  nameColumn,
-  nameWithTokenColumn,
+  recordColumn,
+  typeColumns,
   descriptionColumn,
   createdColumn,
   groupColumns,

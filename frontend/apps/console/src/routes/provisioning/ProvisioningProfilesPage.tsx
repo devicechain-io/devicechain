@@ -28,13 +28,14 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { ProvisioningProfileForm } from './ProvisioningProfileForm';
 import { ProfileBadges } from './ProfileBadges';
 import { SecretReveal, type RevealedSecret } from './SecretReveal';
+import { recordName } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -49,7 +50,7 @@ export default function ProvisioningProfilesPage() {
   // page drops it too; nothing else reads it and nothing persists it.
   const [revealed, setRevealed] = useState<RevealedSecret | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listProvisioningProfiles({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -71,7 +72,7 @@ export default function ProvisioningProfilesPage() {
       <FormDrawer shot="provisioning-profile-new" open={creating} onOpenChange={setCreating} title={t('newProfile')}>
         <ProvisioningProfileForm
           onCreated={({ profile, issuedSecret }) => {
-            toast(t('createdToast', { token: profile.token }));
+            toast(t('createdToast', { token: recordName(profile) }));
             setCreating(false);
             reload();
             // A certificate profile has no secret (issuedSecret is null): there is nothing to reveal.
@@ -90,15 +91,14 @@ export default function ProvisioningProfilesPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('listEmpty')} />
+        <EmptyState description={t('listEmpty')} create={canWrite ? { label: t('newProfile'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>
             <DataTableHead>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colType')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colStrategy')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colRegistered')}</DataTableHeaderCell>
@@ -110,13 +110,8 @@ export default function ProvisioningProfilesPage() {
                   key={p.id}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={`/provisioning-profiles/${encodeURIComponent(p.token)}`}>
-                      {p.name || p.token}
-                    </DataTableLink>
-                  </DataTableCell>
                   <DataTableCell>
-                    <span className="font-mono text-xs text-foreground">{p.token}</span>
+                    <RecordCell record={p} to={`/provisioning-profiles/${encodeURIComponent(p.token)}`} />
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">{p.deviceType.name || p.deviceType.token}</DataTableCell>
                   <DataTableCell className="text-muted-foreground">{t(`strategy_${p.strategy}`, { defaultValue: p.strategy })}</DataTableCell>

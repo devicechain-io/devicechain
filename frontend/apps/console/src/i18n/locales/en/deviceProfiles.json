@@ -298,7 +298,6 @@
   "profileCategoryPlaceholder": "thermostat",
   "profileCreateButton": "Create device profile",
   "profileCreatedToast": "Device profile “{{token}}” created",
-  "profileTokenLockedHint": "The profile id; it cannot change.",
   "profileTokenPlaceholder": "thermostat-v2",
   "profileUpdatedToast": "Device profile “{{token}}” updated",
   "ruleActionGuardNote": "Runs only when <mono>{{guard}}</mono> — a branch condition authored on the Canvas. It is preserved here; switch to the Canvas to change or remove it.",

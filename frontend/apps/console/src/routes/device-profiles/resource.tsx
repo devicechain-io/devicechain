@@ -4,10 +4,10 @@
 // The device-profile registry resource (ADR-045). A profile is the reusable
 // capability contract a device type adopts: it owns the metric and command
 // definitions, versioned as one unit. The Basic tab edits the profile header; the
-// Metrics / Commands / Decoder / Detection Rules tabs author its draft definitions; the Versions
+// Metrics / Commands / Decoder / Detection rules tabs author its draft definitions; the Versions
 // tab publishes/rolls back what devices actually resolve. Alarm authoring moved off the
 // profile-owned AlarmDefinition to the DETECT DetectionRule path (ADR-057); the
-// Detection Rules tab is that path's console form (slice 7a).
+// Detection rules tab is that path's console form (slice 7a).
 
 import '@/i18n/lazy/devices';
 import { Suspense, useState } from 'react';
@@ -17,7 +17,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ENTITY_TYPE } from '@/lib/entity-types';
 import { SuggestField } from '@/components/ui/suggest-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -25,7 +25,7 @@ import { errMessage, StatusBadge } from '@/routes/common';
 import { typeCountLabel } from '@/routes/type-count';
 import { Textarea } from '@/components/ui/textarea';
 import {
-  nameWithTokenColumn,
+  recordColumn,
   descriptionColumn,
   createdColumn,
   type RegistryResource,
@@ -59,6 +59,7 @@ import {
   type DetectionRule,
 } from '@/lib/api/device-management';
 import '@/i18n/lazy/deviceProfiles';
+import { recordName } from '@/lib/record-name';
 
 // The change-review panel and its catalog load only when the tab is opened, so the profile page's
 // first download does not carry a Preview feature most visits never open.
@@ -123,7 +124,7 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
           description: description.trim() || null,
           category: category.trim() || null,
         });
-        onDone(t('deviceProfiles:profileUpdatedToast', { token: entity.token }));
+        onDone(t('deviceProfiles:profileUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const request: Required<DeviceProfileCreateRequest> = {
           token: token.trim(),
@@ -134,7 +135,7 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
           location: null,
         };
         await createDeviceProfile(request);
-        onDone(t('deviceProfiles:profileCreatedToast', { token: request.token }));
+        onDone(t('deviceProfiles:profileCreatedToast', { token: recordName(request) }));
       }
     } catch (err) {
       setFormError(errMessage(err));
@@ -146,26 +147,17 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="p-token"
-        description={editing ? t('deviceProfiles:profileTokenLockedHint') : undefined}
-      >
-        {editing ? (
-          <Input id="p-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="p-token"
-            entityType={ENTITY_TYPE.deviceProfile}
-            value={token}
-            onChange={setToken}
-            seed={name}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="p-name">
         <Input id="p-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField
+        id="p-token"
+        entityType={ENTITY_TYPE.deviceProfile}
+        value={token}
+        onChange={setToken}
+        seed={name}
+        locked={editing}
+      />
       <FormField
         label={t('entities:deviceProfileColCategory')}
         htmlFor="p-category"
@@ -199,7 +191,7 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
 // like the top-level registry `columns` config in this file. Declared as plain
 // consts rather than inline in the JSX below so they're outside the JSX tree the
 // (b)-sweep lint scans (mode: jsx-only) — matching how `@/components/registry`'s
-// own tokenColumn()/descriptionColumn() are plain functions, not inline literals.
+// own recordColumn()/descriptionColumn() are plain functions, not inline literals.
 const metricColumns: DefinitionColumn<MetricDefinition>[] = [
   {
     header: 'deviceProfiles:defColKey',
@@ -317,7 +309,7 @@ export const deviceProfileResource: RegistryResource<DeviceProfile> = {
   tokenOf: (p) => p.token,
   nameOf: (p) => p.name ?? null,
   columns: [
-    nameWithTokenColumn<DeviceProfile>(),
+    recordColumn<DeviceProfile>(),
     { header: 'entities:deviceProfileColCategory', cell: (p) => p.category || <Dash /> },
     {
       header: 'entities:deviceProfileColUsedBy',

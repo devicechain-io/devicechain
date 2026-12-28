@@ -8,7 +8,7 @@
   "colTarget": "Target",
   "colTime": "Time",
   "description": "Every change to this tenant's registry, recorded by construction.",
-  "empty": "No audit records match.",
+  "empty": "No audit records.",
   "loading": "Loading audit log…",
   "opCreate": "Create",
   "opDelete": "Delete",

@@ -298,7 +298,6 @@
   "profileCategoryPlaceholder": "thermostat",
   "profileCreateButton": "Crear perfil de dispositivo",
   "profileCreatedToast": "Perfil de dispositivo “{{token}}” creado",
-  "profileTokenLockedHint": "El id del perfil; no se puede cambiar.",
   "profileTokenPlaceholder": "thermostat-v2",
   "profileUpdatedToast": "Perfil de dispositivo “{{token}}” actualizado",
   "ruleActionGuardNote": "Se ejecuta solo cuando <mono>{{guard}}</mono> — una condición de bifurcación creada en el Lienzo. Se conserva aquí; cambia al Lienzo para modificarla o quitarla.",

@@ -29,21 +29,6 @@ import {
 } from '@/lib/api/members';
 import { memberErrorMessage } from './memberErrors';
 
-/** What the sheet is for: inviting someone (optionally limited to preset customers), or editing a member's access. */
-export type MemberAccessMode =
-  | { kind: 'invite'; presetCustomers?: string[] }
-  | { kind: 'edit'; member: Member };
-
-/** Open the sheet to invite someone, optionally limited to the given customers from the start. */
-export function inviteMode(presetCustomers?: string[]): MemberAccessMode {
-  return { kind: 'invite', presetCustomers };
-}
-
-/** Open the sheet to change a member's roles and scope. */
-export function editMode(member: Member): MemberAccessMode {
-  return { kind: 'edit', member };
-}
-
 /**
  * The link an invitee opens. The code rides the URL FRAGMENT, which a browser never sends
  * to a server: it cannot land in an access log, a proxy log or a Referer header on the way
@@ -63,77 +48,56 @@ function sameSet(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((x) => b.includes(x));
 }
 
-export function MemberAccessSheet({
-  open,
-  onOpenChange,
-  mode,
+/** Invites someone, optionally limited to the given customers from the start. */
+export function MemberInviteSheet({
+  onClose,
+  presetCustomers,
   onDone,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  mode: MemberAccessMode;
-  /** Called with a confirmation to show once the change is saved (or the invitation link has been shown). */
+  onClose: () => void;
+  presetCustomers?: string[];
+  /** Called with a confirmation to show once the invitation link has been shown. */
   onDone: (message: string) => void;
 }) {
   const { t } = useTranslation('members');
-  const editing = mode.kind === 'edit' ? mode.member : null;
   const [issued, setIssued] = useState<{ email: string; code: string } | null>(null);
   if (issued) {
-    return (
-      <InvitationIssued
-        email={issued.email}
-        code={issued.code}
-        onDone={() => {
-          setIssued(null);
-          onDone(t('invitedToast', { email: issued.email }));
-        }}
-      />
-    );
+    return <InvitationIssued email={issued.email} code={issued.code} onDone={() => onDone(t('invitedToast', { email: issued.email }))} />;
   }
-  const title = editing ? t('editAccessTitle', { email: editing.email }) : t('inviteTitle');
   return (
-    <FormDrawer
-      shot={editing ? 'member-access' : 'member-invite'}
-      open={open}
-      onOpenChange={onOpenChange}
-      title={title}
-      description={editing ? t('editAccessDescription') : t('inviteDescription')}
-    >
+    <FormDrawer shot="member-invite" open onOpenChange={(open) => !open && onClose()} title={t('inviteTitle')} description={t('inviteDescription')}>
       {/* The form unmounts on close or issuance; the reveal owns the one-time link. */}
-      <MemberAccessForm mode={mode} onDone={onDone} onIssued={setIssued} />
+      <MemberAccessForm presetCustomers={presetCustomers} onIssued={setIssued} />
     </FormDrawer>
   );
 }
 
-function MemberAccessForm({ mode, onDone, onIssued }: {
-  mode: MemberAccessMode;
-  onDone: (message: string) => void;
-  onIssued: (value: { email: string; code: string }) => void;
+const NONE: string[] = [];
+
+/** The roles and scope of a member, or of a person to invite when there is no member yet. */
+export function MemberAccessForm({ member: editing, pending = false, presetCustomers = NONE, onDone, onIssued }: {
+  member?: Member;
+  /** The stored access is being read again: a change made now would be lost. */
+  pending?: boolean;
+  presetCustomers?: string[];
+  onDone?: (message: string) => void;
+  onIssued?: (value: { email: string; code: string }) => void;
 }) {
   const { t } = useTranslation('members');
-  const editing = mode.kind === 'edit' ? mode.member : null;
-  const initialRoles = useMemo(() => (editing ? editing.roles.map((r) => r.token) : []), [editing]);
-  const initialCustomers = useMemo(
-    () =>
-      editing
-        ? editing.scope.filter((a) => a.kind === 'CUSTOMER').map((a) => a.token)
-        : mode.kind === 'invite'
-          ? (mode.presetCustomers ?? [])
-          : [],
-    [editing, mode],
-  );
-  const initialGroups = useMemo(
-    () => (editing ? editing.scope.filter((a) => a.kind === 'GROUP').map((a) => a.token) : []),
-    [editing],
-  );
+  // What the server holds as far as this form knows: what it was opened with, then what it saved.
+  const [stored, setStored] = useState(() => ({
+    roles: editing?.roles.map((r) => r.token) ?? NONE,
+    customers: editing?.scope.filter((a) => a.kind === 'CUSTOMER').map((a) => a.token) ?? presetCustomers,
+    groups: editing?.scope.filter((a) => a.kind === 'GROUP').map((a) => a.token) ?? NONE,
+  }));
 
   const [email, setEmail] = useState('');
-  const [roles, setRoles] = useState<string[]>(initialRoles);
+  const [roles, setRoles] = useState<string[]>(stored.roles);
   const [scopeMode, setScopeMode] = useState<ScopeMode>(
-    initialCustomers.length + initialGroups.length > 0 ? 'limited' : 'all',
+    stored.customers.length + stored.groups.length > 0 ? 'limited' : 'all',
   );
-  const [customers, setCustomers] = useState<string[]>(initialCustomers);
-  const [groups, setGroups] = useState<string[]>(initialGroups);
+  const [customers, setCustomers] = useState<string[]>(stored.customers);
+  const [groups, setGroups] = useState<string[]>(stored.groups);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -167,6 +131,7 @@ function MemberAccessForm({ mode, onDone, onIssued }: {
     return [...known, ...extra];
   }, [accessGroups, groups]);
 
+  const locked = busy || pending;
   const limited = scopeMode === 'limited';
   const scope = limited ? [...customers.map(customerAnchor), ...groups.map(groupAnchor)] : [];
   const scopeIncomplete = limited && customers.length + groups.length === 0;
@@ -178,19 +143,20 @@ function MemberAccessForm({ mode, onDone, onIssued }: {
     try {
       if (!editing) {
         const res = await inviteMember({ email: email.trim(), roleTokens: roles, scope });
-        onIssued({ email: email.trim(), code: res.invitationCode });
+        onIssued?.({ email: email.trim(), code: res.invitationCode });
         return;
       }
-      const sameRoles = sameSet(roles, initialRoles);
-      const sameScope =
-        sameSet(limited ? customers : [], initialCustomers) && sameSet(limited ? groups : [], initialGroups);
+      const next = { roles, customers: limited ? customers : NONE, groups: limited ? groups : NONE };
+      const sameRoles = sameSet(next.roles, stored.roles);
+      const sameScope = sameSet(next.customers, stored.customers) && sameSet(next.groups, stored.groups);
       // When both change they go in ONE call, so a refusal of either leaves both unchanged
       // — the state the form still shows — instead of saving the roles and then failing on
       // the scope. A single change keeps its own call.
       if (!sameRoles && !sameScope) await setMemberAccess(editing.email, roles, scope);
       else if (!sameRoles) await setMemberRoles(editing.email, roles);
       else if (!sameScope) await setMemberScope(editing.email, scope);
-      onDone(t('accessSavedToast', { email: editing.email }));
+      setStored(next);
+      onDone?.(t('accessSavedToast', { email: editing.email }));
     } catch (err) {
       setFormError(memberErrorMessage(err, t, { CONFLICT: 'members:errorAlreadyMember', NOT_FOUND: 'members:errorUnknownRoleOrScope' }));
     } finally {
@@ -226,6 +192,7 @@ function MemberAccessForm({ mode, onDone, onIssued }: {
           options={roleOptions}
           value={roles}
           onChange={setRoles}
+          disabled={locked}
           placeholder={t('rolesPlaceholder')}
           searchPlaceholder={t('rolesSearchPlaceholder')}
           emptyMessage={t('rolesEmpty')}
@@ -236,6 +203,7 @@ function MemberAccessForm({ mode, onDone, onIssued }: {
           options={scopeOptions}
           value={scopeMode}
           onValueChange={setScopeMode}
+          disabled={locked}
           ariaLabel={t('scopeLabel')}
           tone="joined"
           size="sm"
@@ -249,6 +217,7 @@ function MemberAccessForm({ mode, onDone, onIssued }: {
               options={customerOptions}
               value={customers}
               onChange={setCustomers}
+              disabled={locked}
               placeholder={t('scopeCustomersPlaceholder')}
               searchPlaceholder={t('scopeCustomersSearchPlaceholder')}
               emptyMessage={t('scopeCustomersEmpty')}
@@ -260,6 +229,7 @@ function MemberAccessForm({ mode, onDone, onIssued }: {
               options={groupOptions}
               value={groups}
               onChange={setGroups}
+              disabled={locked}
               placeholder={t('scopeGroupsPlaceholder')}
               searchPlaceholder={t('scopeGroupsSearchPlaceholder')}
               emptyMessage={t('scopeGroupsEmpty')}
@@ -279,7 +249,7 @@ function MemberAccessForm({ mode, onDone, onIssued }: {
         <Button
           onClick={submit}
           loading={busy}
-          disabled={busy || scopeIncomplete || scopeTooLong || (!editing && (!email.trim() || roles.length === 0))}
+          disabled={locked || scopeIncomplete || scopeTooLong || (!editing && (!email.trim() || roles.length === 0))}
         >
           {editing ? t('common:saveChanges') : t('inviteButton')}
         </Button>
