@@ -110,7 +110,7 @@ async function findRevealDialog(): Promise<HTMLElement> {
 
 async function createProfile() {
   fireEvent.click(await screen.findByRole('button', { name: 'New provisioning profile' }));
-  fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'acme-fleet' } });
+  fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'acme-fleet' } });
   fireEvent.change(screen.getByLabelText('Provision key'), { target: { value: 'acme-sensors-2026' } });
   fireEvent.click(document.getElementById('pp-type') as HTMLButtonElement);
   fireEvent.click(await screen.findByText('Gateway'));

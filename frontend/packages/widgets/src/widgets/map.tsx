@@ -34,6 +34,7 @@ import { useDeviceNavigation } from '../board-navigation';
 // 🔴 ABSENT IS NOT ZERO. A marker describes only what its device reported; an
 // unreported heading is not due north. See describePosition.
 
+import { inLanguage } from '../in-language';
 import { sharedStrings } from '../shared-strings';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { renderableBasemap, resolveBasemap } from '@devicechain/client';
@@ -511,6 +512,9 @@ function LiveMap({
   }>());
   const fitted = useRef<string | undefined>(undefined);
   const [status, setStatus] = useState<MapStatus>('loading');
+  // Counts the maps built. A rebuild's 'loading' and 'ready' can land in one render, leaving
+  // `status` unchanged, so whatever draws on the map keys on this too.
+  const [mapGeneration, setMapGeneration] = useState(0);
   const [selected, setSelected] = useState<string | undefined>();
   const [opened, setOpened] = useState<{ key: string; members: readonly string[]; cameraKey: string }>();
   const [viewport, setViewport] = useState(0);
@@ -597,6 +601,7 @@ function LiveMap({
         mapRef.current = { map, renderer: maplibre };
         stopWatchingTheme = theme?.watch(map);
         setStatus('ready');
+        setMapGeneration((value) => value + 1);
       })
       .catch(() => {
         // The renderer or the bundled geometry could not be fetched (offline viewer,
@@ -637,7 +642,7 @@ function LiveMap({
     map.on('rotate', rotate);
     rotate();
     return () => { map.off('rotate', rotate); };
-  }, [status, heading, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [status, mapGeneration, heading]);
 
   useLayoutEffect(() => {
     const map = mapRef.current?.map;
@@ -649,7 +654,7 @@ function LiveMap({
       map.off('moveend', moved);
       map.off('resize', moved);
     };
-  }, [clustered, status, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [clustered, status, mapGeneration]);
 
   const fenceData = fences?.data;
   useEffect(() => {
@@ -659,10 +664,11 @@ function LiveMap({
       setGeofenceLayer(map, fenceData ?? { type: 'FeatureCollection', features: [] });
       fenceMap.current = map;
     };
+    // Not 'load': it fires once, and may have fired while the style still reads as loading.
     if (fenceMap.current === map || map.isStyleLoaded()) update();
-    else map.on('load', update);
-    return () => { map.off('load', update); };
-  }, [status, JSON.stringify(fenceData), tileUrl, attribution, landAttribution, runtime.workerUrl]);
+    else map.once('idle', update);
+    return () => { map.off('idle', update); };
+  }, [status, mapGeneration, JSON.stringify(fenceData)]);
 
   const tripMap = useRef<MapLibreMap | null>(null);
   useEffect(() => {
@@ -673,9 +679,9 @@ function LiveMap({
       tripMap.current = map;
     };
     if (tripMap.current === map || map.isStyleLoaded()) update();
-    else map.on('load', update);
-    return () => { map.off('load', update); };
-  }, [status, JSON.stringify(lines), tileUrl, attribution, landAttribution, runtime.workerUrl]);
+    else map.once('idle', update);
+    return () => { map.off('idle', update); };
+  }, [status, mapGeneration, JSON.stringify(lines)]);
 
   // Position and presentation can change independently. Keep each DOM element so a
   // viewer focused on its marker remains there while either feed updates.
@@ -751,8 +757,8 @@ function LiveMap({
       ]);
       map.fitBounds(bounds, { padding: 40, animate: false, ...(clustered ? { maxZoom: SINGLE_DEVICE_ZOOM } : {}) });
     }
-  }, [status, JSON.stringify(positions), selectable, selected, cameraKey, clustered, enhanced, viewport,
-    openCluster?.key, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [status, mapGeneration, JSON.stringify(positions), selectable, selected, cameraKey, clustered, enhanced, viewport,
+    openCluster?.key]);
 
   const panel = status === 'unavailable'
     ? <PlainPanel positions={clustered ? clusterPoints(positions, (point) => ({
@@ -997,27 +1003,34 @@ function Marker({
   return <div ref={ref} style={style} />;
 }
 
-function mapWords() {
-  const language = viewerLocale()?.toLowerCase().split('-')[0];
-  if (language === 'es') return {
+const MAP_WORDS = {
+  es: {
     asset: 'Activo instalado', area: 'Límite de área', alarmUnknown: 'Gravedad de alarma no disponible',
     minuteAverage: 'promedio de un minuto',
     empty: 'No hay ubicaciones de activos ni áreas', partial: 'Solo se muestran algunas ubicaciones de activos y áreas',
     forbidden: 'No tiene permiso para ver las ubicaciones instaladas', unavailable: 'Ubicaciones de activos y áreas no disponibles',
-  };
-  if (language === 'zh') return {
+  },
+  de: {
+    asset: 'Installiertes Asset', area: 'Bereichsgrenze', alarmUnknown: 'Alarmschweregrad nicht verfügbar',
+    minuteAverage: 'Mittel über eine Minute',
+    empty: 'Keine Standorte von Assets oder Bereichen', partial: 'Nur einige Standorte von Assets und Bereichen sind verfügbar',
+    forbidden: 'Sie dürfen die Einbauorte nicht ansehen', unavailable: 'Standorte von Assets und Bereichen nicht verfügbar',
+  },
+  'zh-CN': {
     asset: '已安装资产', area: '区域边界', alarmUnknown: '告警严重程度不可用',
     minuteAverage: '一分钟平均值',
     empty: '没有资产或区域位置', partial: '仅显示部分资产和区域位置',
     forbidden: '您无权查看安装位置', unavailable: '资产和区域位置不可用',
-  };
-  return {
+  },
+  en: {
     asset: 'Installed asset', area: 'Area boundary', alarmUnknown: 'Alarm severity unavailable',
     minuteAverage: 'one-minute average',
     empty: 'No asset or area locations', partial: 'Only some asset and area locations are available',
     forbidden: 'You do not have permission to view installed locations', unavailable: 'Asset and area locations unavailable',
-  };
-}
+  },
+};
+
+const mapWords = () => inLanguage(MAP_WORDS);
 
 // MapNotice is the widget's non-map state: permission, loading, empty. One component so
 // the three read as siblings — a viewer should be able to tell them apart by their words,

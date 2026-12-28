@@ -423,7 +423,7 @@ function CanvasEditorInner({
           {editing ? (
             <Input id="canvas-token" value={token} disabled />
           ) : (
-            <TokenField id="canvas-token" entityType={ENTITY_TYPE.detectionRule} value={token} onChange={setToken} seed={conditionMeta(nodes).name ?? ''} placeholder={t('canvasTokenPlaceholder')} />
+            <TokenField id="canvas-token" entityType={ENTITY_TYPE.detectionRule} value={token} onChange={setToken} seed={conditionMeta(nodes).name ?? ''} />
           )}
         </FormField>
         <label className="flex items-center gap-2 pb-2 text-sm">

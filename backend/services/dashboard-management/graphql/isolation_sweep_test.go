@@ -32,6 +32,7 @@ func TestIsolationSweep(t *testing.T) {
 		Unscoped: f.author("acme-tenant"),
 		Probe:    "d-globex",
 		Hidden:   []string{"globex"},
+		Literals: map[string]string{"ids": `"2"`}, // d-globex is the second dashboard.
 	})
 	counts := map[string]int{}
 	for _, o := range out {
@@ -75,6 +76,7 @@ func TestIsolationSweepForAGroupMember(t *testing.T) {
 		Unscoped: f.author("acme-tenant"),
 		Probe:    "d-yard",
 		Hidden:   []string{"yard"},
+		Literals: map[string]string{"ids": `"2"`}, // d-yard is the second dashboard.
 	})
 	t.Logf("swept %d operations as group:north's member", len(out))
 	for _, op := range []string{"query dashboards", "query publishedDashboard"} {

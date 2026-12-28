@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { parseDashboardDefinition, type AlarmRow, type LocationSample, type WidgetDataSource, type WidgetInstance } from '@devicechain/dashboards';
 import { act, cleanup, render as rtlRender, screen, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -699,6 +700,33 @@ function basemapOf(index = 0) {
 }
 
 describe('MapWidget — the tenant basemap', () => {
+  // The tenant's basemap is read separately from the positions and can arrive after them. Drawn
+  // outside act(), which would render the rebuild's 'loading' and 'ready' apart; a browser does not.
+  it('puts the markers back on the map it rebuilds when the basemap arrives after the data', async () => {
+    const data = twoDevices();
+    const ui = (basemap: { tileUrl: string; attribution: string } | null) => (
+      <MapRuntimeProvider runtime={TEST_RUNTIME}>
+        <TenantBasemapProvider basemap={basemap}>
+          <MapWidget widget={widget() as never} data={data} />
+        </TenantBasemapProvider>
+      </MapRuntimeProvider>
+    );
+    const shown = () => m.markers.filter((marker) => !marker.removed);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+      root.render(ui(null));
+      await waitFor(() => expect(shown()).toHaveLength(2));
+      root.render(ui({ tileUrl: TENANT_TILES, attribution: '© Tenant Tiles' }));
+      await waitFor(() => expect(m.maps).toHaveLength(2));
+      await waitFor(() => expect(shown()).toHaveLength(2));
+    } finally {
+      root.unmount();
+      container.remove();
+    }
+  });
+
   it('inherits the tenant tile source when the widget configures none', async () => {
     render(
       <TenantBasemapProvider basemap={{ tileUrl: TENANT_TILES, attribution: '© Tenant Tiles' }}>

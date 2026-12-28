@@ -891,7 +891,6 @@ export function DetectionRuleForm({
               value={token}
               onChange={setToken}
               seed={name}
-              placeholder={t('ruleTokenPlaceholder')}
             />
           )}
         </FormField>

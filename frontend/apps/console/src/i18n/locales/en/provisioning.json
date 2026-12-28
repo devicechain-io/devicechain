@@ -34,7 +34,6 @@
   "registeredUncapped": "{{count}}",
   "revealClose": "I have copied it, close",
   "revealCopyKey": "Copy provision key",
-  "revealCopyManually": "Could not copy automatically. The field is selected; copy it by hand.",
   "revealCopySecret": "Copy provision secret",
   "revealCreatedBody": "“{{token}}” was created. Give devices this key and secret to register with.",
   "revealCreatedTitle": "Copy the provision secret now",

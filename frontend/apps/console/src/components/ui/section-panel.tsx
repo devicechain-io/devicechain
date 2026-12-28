@@ -37,18 +37,20 @@ export function SectionPanel({
     <div className={cn('flex flex-col', open && 'mb-4')}>
       <div className="flex items-center justify-between gap-3 max-sm:flex-wrap">
         {collapsible && title ? (
-          <button
-            type="button"
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            className="flex items-center gap-1.5 text-lg font-semibold text-foreground transition-colors hover:text-muted-foreground max-sm:min-h-10 max-sm:text-start"
-          >
-            {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-            {title}
-          </button>
-        ) : (
+          <h2 className="min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              aria-expanded={open}
+              className="flex w-full items-center gap-1.5 text-start text-lg font-semibold text-foreground transition-colors hover:text-muted-foreground max-sm:min-h-10"
+            >
+              {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              {title}
+            </button>
+          </h2>
+        ) : title ? (
           <h2 className="text-lg font-semibold text-foreground max-sm:wrap-anywhere">{title}</h2>
-        )}
+        ) : <span />}
         {action && (
           <div data-section-actions="" className="flex items-center gap-2">
             {action}

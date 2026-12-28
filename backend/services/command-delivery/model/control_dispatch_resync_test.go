@@ -53,6 +53,8 @@ func TestDispatchHoldExpiryUsesPullCaptureTime(t *testing.T) {
 		{name: "pull hold refresh due before capture", pull: true, validUntil: later, refreshAfter: earlier},
 		{name: "pull hold read after capture with unchanged revision", pull: true, readAfterCapture: true, validUntil: later, refreshAfter: later},
 		{name: "pull hold for another status", pull: true, mismatch: "status", validUntil: between, refreshAfter: between},
+		{name: "queued hold before a sent reclaim", pull: true, mismatch: "sent", validUntil: later, refreshAfter: later},
+		{name: "queued hold before a parked pull", pull: true, mismatch: "parked", validUntil: later, refreshAfter: later},
 		{name: "pull hold for another nonce", pull: true, mismatch: "nonce", validUntil: between, refreshAfter: between},
 		{name: "pull hold on superseded device coverage", pull: true, mismatch: "coverage", validUntil: between, refreshAfter: between},
 		{name: "admitted pull uses observation time", pull: true, admitted: true, validUntil: between, refreshAfter: between},
@@ -84,6 +86,10 @@ func TestDispatchHoldExpiryUsesPullCaptureTime(t *testing.T) {
 			switch tt.mismatch {
 			case "status":
 				verdict.Status = CommandSent.String()
+			case "sent":
+				cmd.Status = CommandSent.String()
+			case "parked":
+				cmd.Status = CommandParked.String()
 			case "nonce":
 				verdict.DispatchNonce = sql.NullString{String: "superseded", Valid: true}
 			case "coverage":
@@ -95,7 +101,7 @@ func TestDispatchHoldExpiryUsesPullCaptureTime(t *testing.T) {
 				verdict.Decision.DeviceCoverage = &control.DeviceCoverageVersion{Device: 1, Generation: 2}
 				state.publishVerdict(dispatchFloorKey{tenant: key.tenant, id: key.id + 1}, verdict)
 			}
-			capture := dispatchCapture{at: capturedAt, revision: state.version(), resyncHold: tt.pull}
+			capture := dispatchCapture{at: capturedAt, revision: state.version(), resyncHold: tt.pull, directPull: tt.pull}
 			got, _ := state.observe(key, &cmd, cmd.Status, cmd.DispatchNonce, capture, observedAt)
 			if tt.wantHold {
 				require.Equal(t, control.OutcomeWouldRefuse, got.Result)
@@ -115,6 +121,9 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 		name           string
 		route          string
 		held           bool
+		holdCommand    bool
+		cachedStatus   string
+		changedNonce   bool
 		churn          bool
 		stale          bool
 		wrongEffect    bool
@@ -125,6 +134,14 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 		result         control.Outcome
 		reason         control.Reason
 	}{
+		{name: "pull just after HoldCommand", held: true, holdCommand: true, result: control.OutcomeWouldRefuse, reason: control.ReasonControlHold},
+		{name: "pull just after HoldCommand with revision change", held: true, holdCommand: true, churn: true, result: control.OutcomeWouldRefuse, reason: control.ReasonControlHold},
+		{name: "changed nonce after hold", held: true, holdCommand: true, changedNonce: true, result: control.OutcomeWouldDefer, reason: control.ReasonVerdictExpired},
+		{name: "expired queued hold", held: true, holdCommand: true, expired: true, result: control.OutcomeWouldDefer, reason: control.ReasonVerdictExpired},
+		{name: "queued admission for held command", holdCommand: true, result: control.OutcomeWouldDefer, reason: control.ReasonVerdictExpired},
+		{name: "held verdict for queued command", held: true, cachedStatus: CommandHeld.String(), result: control.OutcomeWouldDefer, reason: control.ReasonVerdictExpired},
+		{name: "parked verdict for held command", held: true, holdCommand: true, cachedStatus: CommandParked.String(), result: control.OutcomeWouldDefer, reason: control.ReasonVerdictExpired},
+		{name: "sent verdict for held command", held: true, holdCommand: true, cachedStatus: CommandSent.String(), result: control.OutcomeWouldDefer, reason: control.ReasonVerdictExpired},
 		{name: "held after revision moves", held: true, churn: true, result: control.OutcomeWouldRefuse, reason: control.ReasonControlHold},
 		{name: "unheld after revision moves", churn: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
 		{name: "unheld after floor expires", stale: true, result: control.OutcomeWouldDefer, reason: control.ReasonFloorStale},
@@ -186,8 +203,27 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 			if tt.refreshDue {
 				verdict.RefreshAfter = now
 			}
+			if tt.cachedStatus != "" {
+				verdict.Status = tt.cachedStatus
+			}
+			if tt.changedNonce {
+				verdict.DispatchNonce = sql.NullString{String: "previous", Valid: true}
+			}
 			api.dispatchFloor.publishVerdict(key, verdict)
 			before := api.dispatchFloor.version()
+
+			if tt.holdCommand {
+				held, err := api.HoldCommand(ctx, cmd.ID)
+				require.NoError(t, err)
+				require.True(t, held)
+				cmd = loadOrFail(t, api, ctx, cmd.ID)
+				require.Equal(t, CommandHeld.String(), cmd.Status)
+				// A non-pull with the same prior status and nonce still needs an exact match.
+				got, _ := api.dispatchFloor.observe(key, cmd, cmd.Status, cmd.DispatchNonce,
+					dispatchCapture{at: now, revision: before}, now)
+				require.Equal(t, control.OutcomeWouldDefer, got.Result)
+				require.Equal(t, control.ReasonVerdictExpired, got.Reason)
+			}
 
 			if tt.churn {
 				require.NoError(t, db.Callback().Update().After("gorm:update").Register("test:dispatch-floor-churn", func(tx *gorm.DB) {
@@ -220,6 +256,7 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, pulled)
 				require.Equal(t, CommandSent.String(), pulled.Status)
+				require.EqualValues(t, 1, pulled.DeliveryAttempts.Int32)
 				want := 4
 				if control.Enforced {
 					want = 13 // and the route fence's, with the command's history and activation
@@ -241,9 +278,13 @@ func TestPullDispatchResyncsOnlyForControlHold(t *testing.T) {
 			require.Zero(t, reads.floorReads, "claiming from the floor never calls the floor reader")
 			require.NoError(t, api.ControlJournal.Close(context.Background()))
 
-			var row controljournal.Row
-			require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND effect_id = ?", controljournal.StageCommandDispatch,
-				cmd.Token+"/"+nonce).Take(&row).Error)
+			var rows []controljournal.Row
+			require.NoError(t, api.RDB.DB(ctx).Where("stage = ? AND related_effect_id = ?", controljournal.StageCommandDispatch,
+				cmd.Token).Find(&rows).Error)
+			require.Len(t, rows, 1)
+			row := rows[0]
+			require.Equal(t, cmd.Token+"/"+nonce, row.EffectID)
+			require.Equal(t, control.ModeShadow, row.Mode)
 			require.Equal(t, tt.reason, row.Decision.Reason)
 			require.Equal(t, tt.result, row.Decision.Result)
 			require.Equal(t, control.ActionContinue, row.Action)
