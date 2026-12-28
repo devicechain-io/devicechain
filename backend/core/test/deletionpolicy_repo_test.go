@@ -11,6 +11,8 @@ import "testing"
 var repositoryDeletionPolicies = map[string]deletionPolicy{
 	"backend/services/command-delivery/model/model.go:Command": {
 		deletionTerminate, "DeletionConsumer calls CancelDeletedDeviceCommands: unsent commands created through DeletedTime become CANCELLED/NOT_DELIVERED. Late inserts remain an incarnation gap; sent/terminal rows retain their recorded outcome."},
+	"backend/services/command-delivery/model/bulk_command_receipts.go:bulkCommandReceipt": {
+		deletionHistory, "The receipt keeps the original decision so a late retry after device deletion cannot send a second command. The command itself is cancelled by CancelDeletedDeviceCommands. The tenant purge erases receipts by tenant_id."},
 	"backend/services/command-delivery/model/model_campaign.go:CampaignElement": {
 		deletionBounded, "No device-deletion hook for planned elements. PruneCampaignHistory removes finished elements of cycles older than 30 days; pending/claimed work is excluded, so that retention is not a bound on live work."},
 	"backend/services/command-delivery/model/model_device_gate.go:DeviceGate": {
