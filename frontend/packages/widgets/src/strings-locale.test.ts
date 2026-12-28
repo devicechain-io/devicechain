@@ -67,8 +67,7 @@ describe.each([
     expect(read()).toBe(chinese);
   });
 
-  // The event markers have no German yet. This turns red when they get it: then use `it` for all.
-  (read === eventMarkerStrings ? it.fails : it)('selects a complete German table', () => {
+  it('selects a complete German table', () => {
     document.documentElement.lang = 'en';
     const english = read();
     document.documentElement.lang = 'de-AT';

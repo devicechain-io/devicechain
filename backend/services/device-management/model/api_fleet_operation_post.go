@@ -153,6 +153,28 @@ func (api *Api) runFleetPostTx(ctx context.Context, opID uint, write func(*gorm.
 	})
 }
 
+// fleetAttributeEvidence starts the SHADOW evidence read of one configuration line before its
+// transaction, and returns the unlocked target the read is for. It returns no read for a tenant
+// that has never held a claim, another kind of operation, or a line with too little time left:
+// those keep the read that the posting transaction starts and never waits for.
+func (api *Api) fleetAttributeEvidence(ctx context.Context, opID, lineID uint) (hint FleetOperationLine, _ *attributeControlRead) {
+	budget := api.attributeControlBudget()
+	if deadline, ok := ctx.Deadline(); !api.attributeControlReaderEnabled() || ok && time.Until(deadline) <= budget {
+		return hint, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	db := api.RDB.DB(ctx)
+	shared := db.Model(&FleetOperation{}).Select("id").Where("id = ? AND kind IN ?", opID, []string{FleetKindConfigSet, FleetKindFacetsSet})
+	claimed := db.WithContext(controlFactContext(ctx)).Model(&ControlClaimHead{}).Select("1")
+	if err := db.Select("target_id", "target_key", "target_incarnation").
+		Where("id = ? AND operation_id IN (?) AND posting = ? AND EXISTS (?)", lineID, shared, FleetPostingPlanned, claimed).
+		Limit(1).Find(&hint).Error; err != nil || hint.TargetId.Int64 <= 0 {
+		return hint, nil
+	}
+	return hint, api.startAttributeControl(ctx, uint(hint.TargetId.Int64), true)
+}
+
 // PostFleetLine tries to apply one PLANNED line of a RUNNING operation under a lease.
 func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease FleetLease) (FleetPostResult, error) {
 	tenant, ok := core.TenantFromContext(ctx)
@@ -193,6 +215,9 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		result = FleetPostResult{Outcome: o}
 		return errPostAbandoned
 	}
+	// Join once, before any posting fence, including across attribute retries.
+	hint, evidence := api.fleetAttributeEvidence(postCtx, opID, lineID)
+	api.awaitAttributeControl(postCtx, evidence)
 	err := api.runFleetPostTx(postCtx, opID, func(tx *gorm.DB) (postErr error) {
 		postCtx := tx.Statement.Context
 		result, decided, minted, change, devID = FleetPostResult{}, nil, nil, membershipChange{}, 0
@@ -288,8 +313,8 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			}
 		}
 		devID = uint(line.TargetId.Int64)
-		var read *attributeControlRead
-		if !enablePost && !membershipPost {
+		read := evidence
+		if evidence == nil && !enablePost && !membershipPost {
 			read = api.prefetchAttributeControl(postCtx, "device", string(AttributeScopeShared), devID)
 		}
 		got, err := fleetTryDeviceLock(postCtx, tx, devID)
@@ -308,6 +333,9 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return err
 		}
 		line = *expected
+		if evidence != nil && (line.TargetId != hint.TargetId || line.TargetKey != hint.TargetKey || line.TargetIncarnation != hint.TargetIncarnation) {
+			read = nil
+		}
 		var snapshot *fleetSnapshotPatch
 		if op.TargetKind == fleetTargetKindSnapshot {
 			snapshot, err = fleetPostingPatch(tx, &op, tenant)

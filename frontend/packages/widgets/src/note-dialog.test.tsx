@@ -149,3 +149,11 @@ it('has every string in every language', () => {
   }
   expect(NOTE_DIALOG_STRINGS.es.save).not.toBe(NOTE_DIALOG_STRINGS.en.save);
 });
+
+it('keeps the focus in the dialog when the question opens and when it is cancelled', () => {
+  open(note());
+  press('Delete note');
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
+  press('Cancel');
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Delete note' }));
+});

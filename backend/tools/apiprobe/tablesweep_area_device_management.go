@@ -242,6 +242,16 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"instance sentinel. Nothing in device-management writes a tenant-scoped secret, so no tenant " +
 			"can own a row here. The table carries tenant_id only because it is core's shared " +
 			"secret-store table.",
+		"device-management.intent_execution_policies": "the tenant's switch for acting intents, written only by " +
+			"setIntentExecutionPolicy, which refuses to turn it on while the operator has not enabled acting intents on the " +
+			"instance. That is off by default and off on the drill, so there is no row and no row reads as off.",
+		"device-management.intent_offers": "terms that wait for a person, written only when the automation service hands " +
+			"over an approved review while acting intents are on. They are off on the drill, and the probe's intent is a " +
+			"draft that nobody reviewed.",
+		"device-management.intent_permits": "written only when a person with a recent second factor starts offered terms. " +
+			"The probe signs in with a password only and nothing is offered. The Postgres permit tests write and close them.",
+		"device-management.intent_permit_devices": "the reviewed devices of an open permit, written with intent_permits and " +
+			"deleted when it closes. The drill opens no permit.",
 		"device-management.solution_receipts": "one row per solution setup, written only by stageSolutionDevices " +
 			"with the profile and device type it creates. The seed creates its profiles and types through their own " +
 			"mutations and sets up no solution. The model tests prove the write, the replay and the rollback, and " +
