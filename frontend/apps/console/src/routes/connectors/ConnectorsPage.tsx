@@ -228,7 +228,6 @@ function ConnectorCreateForm({ onDone }: { onDone: (token: string) => void }) {
           value={token}
           onChange={setToken}
           seed={name}
-          placeholder={t('tokenPlaceholder')}
           checkAvailability={(tok) => getConnector(tok).then((c) => c === null)}
         />
       </FormField>

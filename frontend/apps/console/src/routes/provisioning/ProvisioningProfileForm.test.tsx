@@ -107,7 +107,7 @@ describe('creating a provisioning profile', () => {
 
   it('needs a token, a key and a device type before it can be submitted', async () => {
     render(<ProvisioningProfileForm onCreated={vi.fn()} />);
-    fill('Token', 'acme-fleet');
+    fill('ID', 'acme-fleet');
     expect(submit('Create provisioning profile').disabled).toBe(true);
     fill('Provision key', 'acme-sensors-2026');
     expect(submit('Create provisioning profile').disabled).toBe(true);
@@ -120,7 +120,7 @@ describe('creating a provisioning profile', () => {
 
   it('refuses a device limit that is not a whole number of at least one, and says so', async () => {
     render(<ProvisioningProfileForm onCreated={vi.fn()} />);
-    fill('Token', 'acme-fleet');
+    fill('ID', 'acme-fleet');
     fill('Provision key', 'k');
     await chooseType();
     for (const bad of ['0', '-3', '2.5', 'many']) {
@@ -135,7 +135,7 @@ describe('creating a provisioning profile', () => {
   it('sends exactly the request a filled secret profile describes, and hands the issued secret to the caller', async () => {
     const onCreated = vi.fn();
     render(<ProvisioningProfileForm onCreated={onCreated} />);
-    fill('Token', ' acme-fleet ');
+    fill('ID', ' acme-fleet ');
     fill('Name', ' Acme fleet ');
     fill('Provision key', 'acme-sensors-2026');
     await chooseType();
@@ -173,7 +173,7 @@ describe('creating a provisioning profile', () => {
     render(<ProvisioningProfileForm onCreated={onCreated} />);
     fireEvent.click(screen.getByRole('radio', { name: 'Certificate' }));
     expect(screen.queryByLabelText('Provision key')).toBeNull();
-    fill('Token', 'acme-certs');
+    fill('ID', 'acme-certs');
     await chooseType();
     // No anchor yet: still blocked.
     expect(submit('Create provisioning profile').disabled).toBe(true);
@@ -204,7 +204,7 @@ describe('creating a provisioning profile', () => {
     ]);
     const onCreated = vi.fn();
     render(<ProvisioningProfileForm onCreated={onCreated} />);
-    fill('Token', 'acme-fleet');
+    fill('ID', 'acme-fleet');
     fill('Provision key', 'acme-sensors-2026');
     await chooseType();
     await waitFor(() => expect(submit('Create provisioning profile').disabled).toBe(false));
@@ -219,7 +219,7 @@ describe('creating a provisioning profile', () => {
 describe('editing a provisioning profile', () => {
   it('is prefilled, fixes the token and the authentication method, and offers no save until something changes', () => {
     render(<ProvisioningProfileForm entity={STORED} onSaved={vi.fn()} />);
-    const token = screen.getByLabelText('Token') as HTMLInputElement;
+    const token = screen.getByLabelText('ID') as HTMLInputElement;
     expect(token.value).toBe('acme-fleet');
     expect(token.disabled).toBe(true);
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Acme fleet');
