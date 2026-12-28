@@ -3,8 +3,16 @@
 
 package main
 
+const buildingStorageOnly = "Building storage has no API writer yet. Piece 12 replaces this exemption with the create, publish, placement and picture probe."
+
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{
+		"device-management.buildings":         buildingStorageOnly,
+		"device-management.building_versions": buildingStorageOnly,
+		"device-management.building_spaces":   buildingStorageOnly,
+		"device-management.placements":        buildingStorageOnly,
+		"device-management.building_pictures": buildingStorageOnly,
+
 		"device-management.fleet_operation_counters": "the trigger counts protocol-2 lines here for legacy operations, " +
 			"and snapshot verification uses the generation field. The probe posts protocol-1 config.set device lists, " +
 			"which have neither protocol-2 accounting nor a snapshot to verify.",

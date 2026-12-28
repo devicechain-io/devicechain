@@ -48,6 +48,21 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	             VALUES (?, ?, ?, ?)`, base+2, tenant, tenant+"-area", base+1)
 	mustExec(t, db, `INSERT INTO "device-management".devices (id, tenant_id, token)
 	             VALUES (?, ?, ?)`, base+3, tenant, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".buildings
+		(id,tenant_id,created_at,updated_at,token,name,frame_id,draft,published_version)
+		VALUES (?,?,now(),now(),'office','Office',?,'{}',1)`, base, tenant, base)
+	mustExec(t, db, `INSERT INTO "device-management".building_versions
+		(tenant_id,building_id,created_at,version,document,published_by)
+		VALUES (?,?,now(),1,'{}','drill')`, tenant, base)
+	mustExec(t, db, `INSERT INTO "device-management".building_spaces
+		(tenant_id,building_id,created_at,version,floor_key,space_key,area_id)
+		VALUES (?,?,now(),1,'ground','hall',?)`, tenant, base, base+2)
+	mustExec(t, db, `INSERT INTO "device-management".placements
+		(tenant_id,building_id,created_at,updated_at,device_id,device_token,floor_key,space_key,x_mm,y_mm,z_mm,updated_by)
+		VALUES (?,?,now(),now(),?,?,'ground','hall',0,0,0,'drill')`, tenant, base, base+3, tenant+"-dev")
+	mustExec(t, db, `INSERT INTO "device-management".building_pictures
+		(tenant_id,building_id,created_at,token,status,sha256,size_bytes,width_px,height_px,object_ref,created_by)
+		VALUES (?,?,now(),'plan','READY',repeat('a',64),100,1,1,'drill','drill')`, tenant, base)
 	// One current raise through the legacy writer, plus a previous cycle
 	// with the same ID in both tenants to exercise the composite cascade.
 	mustExec(t, db, `INSERT INTO "device-management".alarms
