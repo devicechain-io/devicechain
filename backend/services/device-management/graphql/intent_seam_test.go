@@ -95,6 +95,25 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 				_, err := r.PreviewIntentExecution(ctx, executionArgs{})
 				return err
 			},
+			"offerIntentExecution": func() error {
+				_, err := r.OfferIntentExecution(ctx, struct{ Input IntentExecutionOfferInput }{})
+				return err
+			},
+			"runIntentWave": func() error {
+				_, err := r.RunIntentWave(ctx, struct {
+					PermitId string
+					StopCode *string
+				}{PermitId: "1"})
+				return err
+			},
+			"withdrawIntentPermits": func() error {
+				_, err := r.WithdrawIntentPermits(ctx, struct{ PermitIds []string }{[]string{"1"}})
+				return err
+			},
+			"intentPermits": func() error {
+				_, err := r.IntentPermits(ctx)
+				return err
+			},
 			"previewIntentBulkChange": func() error {
 				_, err := r.PreviewIntentBulkChange(ctx, struct {
 					Kind         string
