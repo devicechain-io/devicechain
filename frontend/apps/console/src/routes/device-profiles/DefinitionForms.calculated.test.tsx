@@ -61,7 +61,7 @@ function install(testAnswer: (vars: Record<string, unknown>) => unknown = () => 
 
 function fill() {
   fireEvent.change(screen.getByLabelText('Metric key'), { target: { value: 'power_kw' } });
-  fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'power-kw' } });
+  fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'power-kw' } });
 }
 
 describe('MetricDefinitionForm: calculated metrics', () => {

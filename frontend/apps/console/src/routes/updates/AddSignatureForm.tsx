@@ -119,9 +119,8 @@ export function AddSignatureForm({
         {keyProblem && <p className="mt-1 text-sm text-destructive">{keyProblem}</p>}
       </FormField>
       <FormField label={t('fieldSignature')} htmlFor="signature-value" description={t('fieldSignatureHelp')}>
-        <Textarea
+        <Textarea code
           id="signature-value"
-          className="font-mono"
           rows={4}
           value={signature}
           onChange={(e) => setSignature(e.target.value)}

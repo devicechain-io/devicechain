@@ -229,7 +229,6 @@ function ImportFlow({ source, onCreated }: { source: ImportSource; onCreated: (t
               value={token}
               onChange={setToken}
               seed={name}
-              placeholder={t('createTokenPlaceholder')}
               checkAvailability={(candidate) => getDashboard(candidate).then((d) => d === null)}
             />
           </FormField>

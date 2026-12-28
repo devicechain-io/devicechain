@@ -106,7 +106,7 @@ export default function RolloutsPage() {
       ) : error && !data ? (
         <ErrorState description={error} onRetry={refetch} />
       ) : (data?.results.length ?? 0) === 0 ? (
-        <EmptyState description={t('emptyRollouts')} />
+        <EmptyState description={t('emptyRollouts')} create={canWrite ? { label: t('newRollout'), onClick: () => setCreating(true) } : undefined} onClearFilters={state ? () => setState('') : undefined} />
       ) : (
         <>
           <DataTable>

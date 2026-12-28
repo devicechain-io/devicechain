@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -237,7 +238,7 @@ func s5Lease(op *FleetOperation) FleetLease {
 }
 
 func TestAttributeJournalHoldBracketsFleetPostingOnPostgres(t *testing.T) {
-	for _, order := range []string{"hold-first", "overlap", "post-first", "held-group"} {
+	for _, order := range []string{"hold-first", "overlap", "overlap-claimed", "before-lock", "post-first", "held-group"} {
 		t.Run(order, func(t *testing.T) {
 			f := newReversalPG(t)
 			dev := f.devs[0]
@@ -258,11 +259,24 @@ func TestAttributeJournalHoldBracketsFleetPostingOnPostgres(t *testing.T) {
 
 			if order == "hold-first" || order == "held-group" {
 				place()
+			} else if order == "overlap-claimed" || order == "before-lock" {
+				// A released hold leaves a claim head, so the line reads before its transaction.
+				prior, err := f.api.PlaceControlHold(f.ctx, hold)
+				require.NoError(t, err)
+				_, err = f.api.ReleaseControlHold(f.ctx, prior.Token)
+				require.NoError(t, err)
 			}
 			enablePGAttributeJournal(t, f.api)
 			requireReadyAttributePrefetch(t)
 			op, line := startS5Forward(t, f.api, f.ctx, dev.Token, "post")
-			if order == "overlap" {
+			if order == "before-lock" {
+				// The hold commits after the read finished and before the line takes any lock.
+				attributeControlPrefetchHook = func(ready <-chan struct{}) {
+					<-ready
+					place()
+				}
+			}
+			if order == "overlap" || order == "overlap-claimed" {
 				// The read is complete before this hook. A device hold can commit
 				// while K_dev is held, but it cannot become the captured decision.
 				fleetEffectHook = place
@@ -289,11 +303,131 @@ func TestAttributeJournalHoldBracketsFleetPostingOnPostgres(t *testing.T) {
 			case "hold-first", "held-group":
 				require.Equal(t, control.OutcomeWouldRefuse, rows[0].Decision.Result)
 				require.Equal(t, control.ReasonControlHold, rows[0].Decision.Reason)
-			case "overlap":
+			case "overlap", "overlap-claimed", "before-lock":
 				require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
 				require.Equal(t, control.ReasonGenerationRaced, rows[0].Decision.Reason)
 			case "post-first":
 				require.Equal(t, control.OutcomeAdmitted, rows[0].Decision.Result)
+			}
+		})
+	}
+}
+
+// Without a claim head, or without time for the budget, a line keeps the read that its transaction
+// starts and never waits for: it takes no turn in the queue and records the same reasons as before.
+func TestFleetEvidenceWithoutPrereadOnPostgres(t *testing.T) {
+	for scenario, want := range map[string]control.Reason{
+		"never held, busy slots": control.ReasonClaimStoreUnavailable,
+		"held, short lease":      control.ReasonBudgetExhausted,
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newReversalPG(t)
+			enablePGAttributeJournal(t, f.api)
+			op, line := startS5Forward(t, f.api, f.ctx, f.devs[0].Token, "post")
+			lease := s5Lease(op)
+			if want == control.ReasonBudgetExhausted {
+				_, err := f.api.PlaceControlHold(f.ctx, pgDeviceHold(f.devs[0].Token))
+				require.NoError(t, err)
+				lease.Deadline = time.Now().Add(attributeJournalTestReadBudget)
+			} else {
+				defer holdBoth(t, &f.api.commandEvidence)()
+			}
+			busy, waited := slotCount("busy"), slotCount("waited")
+			result, err := f.api.PostFleetLine(f.ctx, op.ID, line.ID, lease)
+			require.NoError(t, err)
+			require.Equal(t, FleetPosted, result.Outcome)
+			rows := finishAttributeJournal(t, f.api, f.ctx)
+			require.Len(t, rows, 1)
+			require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
+			require.Equal(t, want, rows[0].Decision.Reason)
+			require.Equal(t, busy, slotCount("busy"))
+			require.Equal(t, waited, slotCount("waited"))
+		})
+	}
+}
+
+func TestFleetEvidenceContentionOnPostgres(t *testing.T) {
+	for _, scenario := range []string{"slow", "busy", "timeout", "pause"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newReversalPG(t)
+			dev := f.devs[0]
+			hold, err := f.api.PlaceControlHold(f.ctx, pgDeviceHold(dev.Token))
+			require.NoError(t, err)
+			enablePGAttributeJournal(t, f.api)
+			op, line := startS5Forward(t, f.api, f.ctx, dev.Token, "post")
+			switch scenario {
+			case "busy":
+				free := holdBoth(t, &f.api.commandEvidence)
+				defer free()
+				attributeControlPrefetchHook = func(<-chan struct{}) { time.AfterFunc(10*time.Millisecond, free) }
+				t.Cleanup(func() { attributeControlPrefetchHook = nil })
+			case "slow":
+				attributeControlReadHook = func() { time.Sleep(10 * time.Millisecond) }
+				t.Cleanup(func() { attributeControlReadHook = nil })
+			case "timeout":
+				f.api.attributeControlReadBudgetForTest = attributeControlReadBudget
+				attributeControlReadHook = func() { time.Sleep(2 * attributeControlReadBudget) }
+				t.Cleanup(func() { attributeControlReadHook = nil })
+			case "pause":
+				reading, resume := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
+				defer release()
+				var first atomic.Bool
+				attributeControlReadHook = func() {
+					if first.CompareAndSwap(false, true) {
+						close(reading)
+						<-resume
+					}
+				}
+				t.Cleanup(func() { attributeControlReadHook = nil })
+				done := make(chan FleetPostResult, 1)
+				go func() {
+					result, postErr := f.api.PostFleetLine(f.ctx, op.ID, line.ID, s5Lease(op))
+					if postErr != nil {
+						t.Errorf("posting: %v", postErr)
+					}
+					done <- result
+				}()
+				select {
+				case <-reading:
+				case result := <-done:
+					t.Fatalf("post finished before the evidence read: %+v", result)
+				case <-time.After(attributeJournalTestReadBudget):
+					t.Fatal("no evidence read")
+				}
+				setShared(t, f.api, f.ctx, dev.Token, "k", AttributeValueString, "concurrent")
+				_, err := f.api.PauseFleetOperation(f.ctx, op.Token, alice.Name)
+				require.NoError(t, err)
+				select {
+				case result := <-done:
+					t.Fatalf("post finished while evidence was parked: %+v", result)
+				default:
+				}
+				release()
+				require.Equal(t, FleetPostFenceRefused, (<-done).Outcome)
+				require.Equal(t, FleetPostingPlanned, f.line(t, op, 1).Posting)
+				require.Equal(t, "concurrent", *f.k(t, dev))
+				rows := finishAttributeJournal(t, f.api, f.ctx)
+				require.Len(t, rows, 1)
+				require.Equal(t, control.KindDirect, rows[0].Kind)
+				return
+			}
+			result, err := f.api.PostFleetLine(f.ctx, op.ID, line.ID, s5Lease(op))
+			require.NoError(t, err)
+			require.Equal(t, FleetPosted, result.Outcome)
+			require.Equal(t, FleetPostingPosted, f.line(t, op, 1).Posting)
+			require.Equal(t, "post", *f.k(t, dev))
+			rows := finishAttributeJournal(t, f.api, f.ctx)
+			require.Len(t, rows, 1)
+			require.Equal(t, fmt.Sprintf("fleet/%d", line.ID), rows[0].EffectID)
+			require.Equal(t, control.ActionContinue, rows[0].Action)
+			if scenario == "timeout" {
+				require.Equal(t, control.OutcomeUnknown, rows[0].Decision.Result)
+				require.Equal(t, control.ReasonTimeout, rows[0].Decision.Reason)
+			} else {
+				require.Equal(t, control.OutcomeWouldRefuse, rows[0].Decision.Result)
+				require.Equal(t, control.ReasonControlHold, rows[0].Decision.Reason)
+				require.Equal(t, hold.Token, rows[0].Decision.ClaimToken)
 			}
 		})
 	}

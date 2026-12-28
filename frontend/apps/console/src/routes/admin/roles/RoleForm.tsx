@@ -132,7 +132,6 @@ export function RoleForm({ role, onDone }: { role?: AdminRole; onDone: (message:
             value={token}
             onChange={setToken}
             seed={name}
-            placeholder={t('tokenPlaceholder')}
           />
         )}
       </FormField>

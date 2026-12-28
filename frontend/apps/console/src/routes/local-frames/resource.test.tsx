@@ -42,7 +42,7 @@ beforeEach(() => {
 
 it('creates a frame only from a complete placement', async () => {
   render(<>{localFrameResource.renderForm(undefined, vi.fn())}</>);
-  type('Token', 'race-course');
+  type('ID', 'race-course');
   type('Latitude', '35.25');
   type('Longitude', '-115.75');
   const create = screen.getByRole('button', { name: 'Create local frame' }) as HTMLButtonElement;
