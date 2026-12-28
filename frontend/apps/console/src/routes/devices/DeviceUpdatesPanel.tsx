@@ -387,7 +387,6 @@ function CurrentAssignment({
               <FormField label={t('updReasonLabel')} htmlFor={`abandon-reason-${a.token}`} description={t('updReasonHint')}>
                 <Textarea
                   id={`abandon-reason-${a.token}`}
-                  className="font-sans"
                   rows={2}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}

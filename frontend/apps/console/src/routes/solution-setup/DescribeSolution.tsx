@@ -58,7 +58,6 @@ export function DescribeSolution({ onDraft }: { onDraft: (recipe: Recipe) => voi
           <Textarea
             id="solution-text"
             className="min-h-32"
-            style={{ fontFamily: 'inherit' }} // Prose, in the page's own font.
             value={text}
             disabled={busy}
             aria-invalid={tooLong || undefined}

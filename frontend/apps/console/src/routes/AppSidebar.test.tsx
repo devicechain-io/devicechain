@@ -166,19 +166,19 @@ describe('the Settings group', () => {
 
   // Whether the tenant requires a second factor changes who can get in, so it is gated on
   // the member grant and not on a cosmetic one.
-  it('shows Sign-in Security to a holder of member:write, and not to the cosmetic grants', () => {
+  it('shows Sign-in security to a holder of member:write, and not to the cosmetic grants', () => {
     renderWith(['member:write'], '/tenant-security');
-    expect(entry('Sign-in Security')).toBeTruthy();
+    expect(entry('Sign-in security')).toBeTruthy();
     cleanup();
     renderWith(['branding:write', 'basemap:write', 'locale:write'], '/branding');
-    expect(entry('Sign-in Security')).toBeNull();
+    expect(entry('Sign-in security')).toBeNull();
   });
 
   // The page refuses a member limited to part of the tenant, so the entry is not advertised to one.
-  it('hides Sign-in Security from a scoped member even with member:write', () => {
+  it('hides Sign-in security from a scoped member even with member:write', () => {
     scope.value = ['customer:acme'];
     renderWith(['member:write', 'member:read'], '/members');
-    expect(entry('Sign-in Security')).toBeNull();
+    expect(entry('Sign-in security')).toBeNull();
   });
 
   // 🔴 The empty-group case. A group whose children are all filtered away must
@@ -260,13 +260,13 @@ describe('the Updates group', () => {
   });
 });
 
-describe('the Notification Policies entry', () => {
+describe('the Notification policies entry', () => {
   it('shows to a notification:read holder and to nobody else', () => {
     renderWith(['notification:read']);
-    expect(entry('Notification Policies')).toBeTruthy();
+    expect(entry('Notification policies')).toBeTruthy();
     cleanup();
     renderWith(['alarm:read', 'device:read']);
-    expect(entry('Notification Policies')).toBeNull();
+    expect(entry('Notification policies')).toBeNull();
   });
 });
 
@@ -290,12 +290,12 @@ describe('a scoped member', () => {
     // The Devices group, and inside it only the Devices leaf.
     expect(screen.getAllByText('Devices', { exact: true }).length).toBeGreaterThan(0);
     for (const hidden of [
-      'Device Types',
-      'Device Profiles',
-      'Device Groups',
-      'Provisioning Profiles',
-      'Maintenance Windows',
-      'Command Batches',
+      'Device types',
+      'Device profiles',
+      'Device groups',
+      'Provisioning profiles',
+      'Maintenance windows',
+      'Command batches',
       'Assets',
       'Customers',
       'Areas',
@@ -303,7 +303,7 @@ describe('a scoped member', () => {
       'Browse',
       'Audit',
       'Connectors',
-      'Notification Policies',
+      'Notification policies',
       'Updates',
       'Connect',
       'Organization',
@@ -318,7 +318,7 @@ describe('a scoped member', () => {
   it('is the scope, not the authorities: the same token unscoped sees everything', () => {
     openEverything();
     renderWith(EVERYTHING, '/devices');
-    for (const shown of ['Device Types', 'Provisioning Profiles', 'Customers', 'Audit', 'Settings', 'Connectors']) {
+    for (const shown of ['Device types', 'Provisioning profiles', 'Customers', 'Audit', 'Settings', 'Connectors']) {
       expect(entry(shown), shown).toBeTruthy();
     }
   });
@@ -346,13 +346,13 @@ describe('Members and Roles', () => {
 
 // Provisioning profiles live in the Connect section, behind the device authority, and are never
 // offered to a scoped member (the server refuses them the profile list and every profile field).
-describe('the Provisioning Profiles entry', () => {
+describe('the Provisioning profiles entry', () => {
   it('sits in the Connect section for a device:read holder and for nobody without it', () => {
     renderWith(['device:read'], '/provisioning-profiles');
-    expect(entry('Provisioning Profiles')).toBeTruthy();
+    expect(entry('Provisioning profiles')).toBeTruthy();
     cleanup();
     renderWith(['alarm:read'], '/');
-    expect(entry('Provisioning Profiles')).toBeNull();
+    expect(entry('Provisioning profiles')).toBeNull();
   });
 });
 
@@ -367,7 +367,7 @@ const sectionHeaders = () =>
     .map((b) => b.textContent?.trim());
 const link = (name: string | RegExp) => screen.queryByRole('link', { name });
 const expanded = (name: string) => header(name)?.getAttribute('aria-expanded');
-const ALL_SECTIONS = ['Monitor', 'Devices', 'Connect', 'Organization', 'Access', 'Settings'];
+const ALL_SECTIONS = ['Monitor', 'Devices', 'Operate', 'Connect', 'Organization', 'Access', 'Settings'];
 
 describe('section visibility', () => {
   // Each row: what the caller holds, and the ONLY sections they are offered. A section with
@@ -375,10 +375,10 @@ describe('section visibility', () => {
   it.each<[string[], string[]]>([
     [[], []],
     [['dashboard:read'], ['Monitor']],
-    [['alarm:read'], ['Monitor', 'Settings']],
+    [['alarm:read'], ['Monitor', 'Operate']],
     [['notification:read'], ['Monitor']],
-    [['device:read'], ['Devices', 'Connect', 'Organization']],
-    [['command:read'], ['Devices']],
+    [['device:read'], ['Devices', 'Operate', 'Connect', 'Organization']],
+    [['command:read'], ['Operate']],
     [['connector:read'], ['Connect']],
     [['member:read'], ['Access']],
     [['role:read'], ['Access']],
@@ -400,7 +400,7 @@ describe('section visibility', () => {
     expect(link('Home')).toBeTruthy();
   });
 
-  it('shows Updates only when the OTA area is deployed, inside Devices', () => {
+  it('shows Updates only when the OTA area is deployed, inside Operate', () => {
     area.status = 'available';
     renderWith(['*'], '/devices');
     expect(entry('Updates')).toBeTruthy();
@@ -408,7 +408,7 @@ describe('section visibility', () => {
     area.status = 'absent';
     renderWith(['*'], '/devices');
     expect(entry('Updates')).toBeNull();
-    expect(header('Devices')).toBeTruthy();
+    expect(header('Operate')).toBeTruthy();
   });
 
   // The customer-scoped member: Home, Monitor (Dashboards, Alarms, Event history) and Devices (Devices), and nothing else.
@@ -416,40 +416,40 @@ describe('section visibility', () => {
     scope.value = anchors;
     renderWith(['*'], '/');
 
-    expect(sectionHeaders()).toEqual(['Monitor', 'Devices', 'Settings']);
+    expect(sectionHeaders()).toEqual(['Monitor', 'Devices', 'Operate']);
     expect(link('Home')).toBeTruthy();
     const monitor = within(header('Monitor')!.closest('li') as HTMLElement);
     expect(monitor.getAllByRole('link').map((a) => a.textContent)).toEqual(['Dashboards', 'Alarms', 'Event history']);
     const devices = within(header('Devices')!.closest('li') as HTMLElement);
     expect(devices.getAllByRole('link').map((a) => a.textContent)).toEqual(['Devices']);
-    fireEvent.click(header('Settings')!);
-    const settings = within(header('Settings')!.closest('li') as HTMLElement);
-    expect(settings.getAllByRole('link').map((a) => a.textContent)).toEqual(['Alarm maintenance']);
+    const operate = within(header('Operate')!.closest('li') as HTMLElement);
+    expect(operate.getAllByRole('link').map((a) => a.textContent)).toEqual(['Alarm maintenance']);
   });
 });
 
 describe('expansion defaults and the active section', () => {
-  it('opens Monitor and Devices, and closes the rest, when nothing is stored', () => {
+  it('opens Monitor, Devices and Operate, and closes the rest, when nothing is stored', () => {
     renderWith(['*'], '/');
     expect(Object.fromEntries(ALL_SECTIONS.map((n) => [n, expanded(n)]))).toEqual({
       Monitor: 'true',
       Devices: 'true',
+      Operate: 'true',
       Connect: 'false',
       Organization: 'false',
       Access: 'false',
       Settings: 'false',
     });
     // Collapsed sections do not render their links.
-    expect(link('Trust Anchors')).toBeNull();
+    expect(link('Trust anchors')).toBeNull();
     expect(link('Dashboards')).toBeTruthy();
   });
 
   it.each([
     ['/audit', 'Access', 'Audit'],
-    ['/trust-anchors', 'Connect', 'Trust Anchors'],
+    ['/trust-anchors', 'Connect', 'Trust anchors'],
     ['/facets', 'Organization', 'Facets'],
     ['/branding', 'Settings', 'Branding'],
-    ['/tenant-security', 'Access', 'Sign-in Security'],
+    ['/tenant-security', 'Access', 'Sign-in security'],
   ])('expands the section holding %s', (route, section, leaf) => {
     renderWith(['*'], route);
     expect(expanded(section)).toBe('true');
@@ -473,7 +473,7 @@ describe('expansion defaults and the active section', () => {
     expect(expanded('Areas')).toBe('true');
     expect(link('Geofences')).toBeTruthy();
     expect(expanded('Assets')).toBe('false');
-    expect(link('Asset Types')).toBeNull();
+    expect(link('Asset types')).toBeNull();
   });
 });
 
@@ -482,7 +482,7 @@ describe('remembering the expansion', () => {
     renderWith(['*'], '/');
     fireEvent.click(header('Connect')!);
     expect(expanded('Connect')).toBe('true');
-    expect(link('Trust Anchors')).toBeTruthy();
+    expect(link('Trust anchors')).toBeTruthy();
     fireEvent.click(header('Monitor')!);
     expect(expanded('Monitor')).toBe('false');
     expect(JSON.parse(window.localStorage.getItem(NAV_STATE_KEY) as string)).toEqual({
@@ -529,7 +529,7 @@ describe('remembering the expansion', () => {
 
     fireEvent.click(header('Connect')!);
     expect(expanded('Connect')).toBe('true');
-    expect(link('Trust Anchors')).toBeTruthy();
+    expect(link('Trust anchors')).toBeTruthy();
   });
 });
 
@@ -557,11 +557,11 @@ describe('section headers as accessible disclosure buttons', () => {
   });
 });
 
-describe('Device Profiles', () => {
+describe('Device profiles', () => {
   it('says what is inside a profile', async () => {
     renderWith(['device:read'], '/');
-    const profile = screen.getByRole('link', { name: 'Device Profiles', description: 'rules, metrics, commands' });
-    expect(profile.textContent).toBe('Device Profiles');
+    const profile = screen.getByRole('link', { name: 'Device profiles', description: 'rules, metrics, commands' });
+    expect(profile.textContent).toBe('Device profiles');
     expect(profile.getAttribute('aria-describedby')).toBeTruthy();
     expect(profile.hasAttribute('title')).toBe(false);
     expect(screen.queryByRole('tooltip')).toBeNull();

@@ -169,7 +169,7 @@
   "targetKindLabel": "Target",
   "targetSummary_one": "{{count, number}} device will be targeted.",
   "targetSummary_other": "{{count, number}} devices will be targeted.",
-  "title": "Command Batches",
+  "title": "Command batches",
   "typeAgainstHint": "The command form is typed against one device's published vocabulary. It follows the first device you named; change it to type against another.",
   "typeAgainstLabel": "Type the command against",
   "typeAgainstPlaceholder": "No device — write the command key and payload by hand",
