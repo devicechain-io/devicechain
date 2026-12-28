@@ -29,7 +29,7 @@
   "colorBorder": "Border",
   "colorText": "Text",
   "copyAria": "Copy {{value}} to clipboard",
-  "copyFailed": "Could not copy to clipboard",
+  "copyFailed": "Could not copy. Copy it by hand.",
   "copyTitle": "Copy “{{value}}”",
   "dateTimeApply": "Apply",
   "dateTimeCalendarKeys": "Use the arrow keys to move by day or week. Use Page Up or Page Down to change month. Hold Shift to change year.",

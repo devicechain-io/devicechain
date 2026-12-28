@@ -45,7 +45,7 @@ type BulkChangeMetricFactory interface {
 
 // The closed label vocabularies.
 var (
-	bulkChangeKinds       = []string{FleetKindConfigSet}
+	bulkChangeKinds       = []string{FleetKindConfigSet, FleetKindCommandsSend}
 	bulkChangePostResults = []string{"posted", "refused", "skipped", "busy", "lost_race", "fence_refused", "fence_busy",
 		"lease_expired", "not_activated", "retryable"}
 	bulkChangeDispatches = []string{FleetDispatchPlanning, FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused,
@@ -252,7 +252,8 @@ func bulkChangeLabel(vocabulary []string, value string) bool {
 // ---- recording ----
 
 func bulkChangePostResult(result FleetPostResult, err error) string {
-	if err != nil || result.Outcome == FleetPostRetry {
+	// A handoff the other service has not answered yet is asked again.
+	if err != nil || result.Outcome == FleetPostRetry || result.Outcome == FleetPostReserved {
 		return "retryable"
 	}
 	return strings.ToLower(string(result.Outcome))

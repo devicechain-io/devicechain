@@ -103,7 +103,10 @@ export const FRESHNESS_STRINGS: Record<'en' | 'es' | 'zh-CN', FreshnessStrings> 
   'zh-CN': { stale: '已过期', ageLabel: '最新样本' },
 };
 
+// Kept apart so the published record keeps its key type.
+const DE_FRESHNESS_STRINGS: FreshnessStrings = { stale: 'veraltet', ageLabel: 'Letzter Messwert' };
+
 export function freshnessStrings(locale: string | undefined = viewerLocale()): FreshnessStrings {
   const base = locale?.toLowerCase().split('-')[0];
-  return base === 'es' ? FRESHNESS_STRINGS.es : base === 'zh' ? FRESHNESS_STRINGS['zh-CN'] : FRESHNESS_STRINGS.en;
+  return base === 'de' ? DE_FRESHNESS_STRINGS : base === 'es' ? FRESHNESS_STRINGS.es : base === 'zh' ? FRESHNESS_STRINGS['zh-CN'] : FRESHNESS_STRINGS.en;
 }

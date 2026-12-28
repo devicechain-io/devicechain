@@ -943,10 +943,11 @@ type MessagingConfiguration struct {
 }
 
 // FailedEventReplayUnavailableMessage is what a caller is told while replay is off.
-const FailedEventReplayUnavailableMessage = "Failed-event replay is not available in this release; it is planned for a later release."
+const FailedEventReplayUnavailableMessage = "Failed-event replay is off on this instance. An operator switches it on with dcctl upgrade --failed-event-replay."
 
-// FailedEventReplaySettingMessage refuses a setting that would switch replay on.
-const FailedEventReplaySettingMessage = FailedEventReplayUnavailableMessage
+// FailedEventReplaySettingMessage refuses a setting that would switch replay on without the
+// restart dcctl makes first.
+const FailedEventReplaySettingMessage = "Failed-event replay cannot be set in the configuration document, Helm values or a values overlay. Switch it on with dcctl upgrade --failed-event-replay."
 
 // EnvelopesConfiguration is MessagingConfiguration.Envelopes.
 type EnvelopesConfiguration struct {

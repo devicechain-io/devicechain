@@ -366,14 +366,17 @@ func TestIntegrationTimeLeadingKeysWaitBoundedlyForALockAndResume(t *testing.T) 
 // not attempted at all: no ACCESS EXCLUSIVE queued on it (which would hold its ingest for
 // a lock wait to no purpose), the run ends inside its budget with no slack, and the error
 // is this start's budget being spent, not a busy table.
+//
+// The "not attempted" half is read from the statements the migration executed, not from
+// how long it took. The timing only has to leave a slow machine room: events' first attempt
+// may start up to 3s into the run (budget - lockAttempt - minBuild), its swap then has over
+// 6s (budget - holdFirst), and since holdFirst is longer than those 3s, what is left after
+// events can never hold a second table, however fast the machine.
 func TestIntegrationTimeLeadingKeysStartNoAttemptTheBudgetCannotHold(t *testing.T) {
-	const holdFirst = 500 * time.Millisecond
-	timing := timeLeadingKeysTiming{lockTimeout: time.Second, lockAttempt: time.Second,
+	const holdFirst = 3500 * time.Millisecond
+	timing := timeLeadingKeysTiming{lockTimeout: 7 * time.Second, lockAttempt: 7 * time.Second,
 		pause: 100 * time.Millisecond, tableBuild: 30 * time.Second, minBuild: 10 * time.Millisecond,
-		// Room for events' first attempt to start (a lock wait and the least swap, plus
-		// 390 ms for the catalog reads and the row count), but not for a second table once
-		// events has waited holdFirst.
-		budget: 1400 * time.Millisecond, countTimeout: 10 * time.Second, maxRows: 1_000_000, maxChunks: eventStoreMaxChunks, buildMemory: "64MB"}
+		budget: 10 * time.Second, countTimeout: 10 * time.Second, maxRows: 1_000_000, maxChunks: eventStoreMaxChunks, buildMemory: "64MB"}
 
 	inst := freshInstance(t, "itrekeybudget")
 	mgr := newPostgresManagerWith(t, inst, migrationsBefore(t, rekeyID()))
@@ -388,6 +391,11 @@ func TestIntegrationTimeLeadingKeysStartNoAttemptTheBudgetCannotHold(t *testing.
 	require.NoError(t, err)
 	defer func() { _, _ = second.Exec(context.Background(), `ROLLBACK`) }()
 
+	// Every LOCK TABLE the migration executes, whether it succeeds or not.
+	locks := rdbtest.NewStatementCounter("LOCK TABLE")
+	locks.Record(true)
+	sys = sys.Session(&gorm.Session{Logger: locks})
+
 	released := make(chan error, 1)
 	start := time.Now()
 	go func() {
@@ -401,7 +409,10 @@ func TestIntegrationTimeLeadingKeysStartNoAttemptTheBudgetCannotHold(t *testing.
 
 	require.Error(t, err, "a budget spent before the second table must fail the migration")
 	msg := err.Error()
-	for _, want := range []string{`"event-management".measurement_events`, "budget of 1.4s was spent",
+	require.NotContains(t, msg, `"event-management".events, because`,
+		"events was not re-keyed: the machine took over 3s to reach its first attempt or over 6s for its swap, "+
+			"or the budget check refused a table that fits")
+	for _, want := range []string{`"event-management".measurement_events`, "budget of 10s was spent",
 		"already re-keyed: events", "continues from here on the next start"} {
 		assert.Contains(t, msg, want)
 	}
@@ -409,8 +420,8 @@ func TestIntegrationTimeLeadingKeysStartNoAttemptTheBudgetCannotHold(t *testing.
 	assert.NotContains(t, msg, "dcctl destroy")
 	assert.GreaterOrEqual(t, elapsed, holdFirst, "events must have waited for its holder")
 	assert.Less(t, elapsed, timing.budget, "the run must end inside its budget, with no slack")
-	assert.Less(t, elapsed-holdFirst, timing.lockAttempt/2,
-		"after events, nothing may wait on measurement_events' lock")
+	require.Len(t, locks.MarkedSQL(), 1, "one lock, events'; nothing may queue on measurement_events")
+	assert.Contains(t, locks.MarkedSQL()[0], `"event-management".events IN ACCESS EXCLUSIVE MODE`)
 
 	assert.Equal(t, afterRekeyIndexes["events"], hypertableIndexes(t, sys, "events"))
 	for _, table := range []string{"measurement_events", "location_events", "alert_events", "event_anchors"} {

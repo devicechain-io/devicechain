@@ -511,6 +511,9 @@ function LiveMap({
   }>());
   const fitted = useRef<string | undefined>(undefined);
   const [status, setStatus] = useState<MapStatus>('loading');
+  // Counts the maps built. A rebuild's 'loading' and 'ready' can land in one render, leaving
+  // `status` unchanged, so whatever draws on the map keys on this too.
+  const [mapGeneration, setMapGeneration] = useState(0);
   const [selected, setSelected] = useState<string | undefined>();
   const [opened, setOpened] = useState<{ key: string; members: readonly string[]; cameraKey: string }>();
   const [viewport, setViewport] = useState(0);
@@ -597,6 +600,7 @@ function LiveMap({
         mapRef.current = { map, renderer: maplibre };
         stopWatchingTheme = theme?.watch(map);
         setStatus('ready');
+        setMapGeneration((value) => value + 1);
       })
       .catch(() => {
         // The renderer or the bundled geometry could not be fetched (offline viewer,
@@ -637,7 +641,7 @@ function LiveMap({
     map.on('rotate', rotate);
     rotate();
     return () => { map.off('rotate', rotate); };
-  }, [status, heading, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [status, mapGeneration, heading]);
 
   useLayoutEffect(() => {
     const map = mapRef.current?.map;
@@ -649,7 +653,7 @@ function LiveMap({
       map.off('moveend', moved);
       map.off('resize', moved);
     };
-  }, [clustered, status, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [clustered, status, mapGeneration]);
 
   const fenceData = fences?.data;
   useEffect(() => {
@@ -659,10 +663,11 @@ function LiveMap({
       setGeofenceLayer(map, fenceData ?? { type: 'FeatureCollection', features: [] });
       fenceMap.current = map;
     };
+    // Not 'load': it fires once, and may have fired while the style still reads as loading.
     if (fenceMap.current === map || map.isStyleLoaded()) update();
-    else map.on('load', update);
-    return () => { map.off('load', update); };
-  }, [status, JSON.stringify(fenceData), tileUrl, attribution, landAttribution, runtime.workerUrl]);
+    else map.once('idle', update);
+    return () => { map.off('idle', update); };
+  }, [status, mapGeneration, JSON.stringify(fenceData)]);
 
   const tripMap = useRef<MapLibreMap | null>(null);
   useEffect(() => {
@@ -673,9 +678,9 @@ function LiveMap({
       tripMap.current = map;
     };
     if (tripMap.current === map || map.isStyleLoaded()) update();
-    else map.on('load', update);
-    return () => { map.off('load', update); };
-  }, [status, JSON.stringify(lines), tileUrl, attribution, landAttribution, runtime.workerUrl]);
+    else map.once('idle', update);
+    return () => { map.off('idle', update); };
+  }, [status, mapGeneration, JSON.stringify(lines)]);
 
   // Position and presentation can change independently. Keep each DOM element so a
   // viewer focused on its marker remains there while either feed updates.
@@ -751,8 +756,8 @@ function LiveMap({
       ]);
       map.fitBounds(bounds, { padding: 40, animate: false, ...(clustered ? { maxZoom: SINGLE_DEVICE_ZOOM } : {}) });
     }
-  }, [status, JSON.stringify(positions), selectable, selected, cameraKey, clustered, enhanced, viewport,
-    openCluster?.key, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [status, mapGeneration, JSON.stringify(positions), selectable, selected, cameraKey, clustered, enhanced, viewport,
+    openCluster?.key]);
 
   const panel = status === 'unavailable'
     ? <PlainPanel positions={clustered ? clusterPoints(positions, (point) => ({
