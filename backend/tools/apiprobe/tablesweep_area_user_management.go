@@ -5,6 +5,7 @@ package main
 
 var tableSweepExemptionsUserManagement = tableSweepArea{
 	exemptions: map[string]string{
+		"user-management.iam_favourites":                      "Private pins require a live personal session. The tenant purge drill seeds both memberships.",
 		"user-management.iam_control_activation_events":       "operator-only activation audit trail. The enforcement build gate prevents a live PREPARE.",
 		"user-management.iam_control_activation_requests":     "operator-only activation and return requests. The purge drill covers both tenants.",
 		"user-management.iam_control_activation_returns":      "operator-only SHADOW return queued behind an unfinished activation. The purge drill seeds both tenants.",

@@ -48,6 +48,15 @@ const headCell: CSSProperties = {
   letterSpacing: '0.04em',
   color: css('muted-foreground'),
   borderBottom: `1px solid ${css('border')}`,
+  zIndex: 1,
+};
+// The row's actions stay at the right edge while the rest scrolls under them.
+const stickyActions: CSSProperties = {
+  position: 'sticky',
+  right: 0,
+  textAlign: 'right',
+  background: css('card'),
+  boxShadow: `inset 1px 0 ${css('border')}`,
 };
 
 // statusLabel collapses the 4-state model (state × acknowledged) into the one signal an
@@ -416,7 +425,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                   </th>
                 ) : null}
                 {canAct ? (
-                  <th scope="col" style={{ ...headCell, textAlign: 'right' }}>
+                  <th scope="col" style={{ ...compactHead, ...stickyActions, zIndex: 2 }}>
                     {rowStrings.actions}
                   </th>
                 ) : null}
@@ -473,9 +482,9 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                         </td>
                       ) : null}
                       {canAct ? (
-                        <td style={{ ...cell, textAlign: 'right' }}>
+                        <td style={{ ...cell, ...(narrow && { padding: narrowCell.padding }), ...stickyActions }}>
                           {/* actions is defined whenever canAct is true. */}
-                          <AlarmRowActions alarm={alarm} actions={actions as WidgetActions} strings={rowStrings} />
+                          <AlarmRowActions alarm={alarm} actions={actions as WidgetActions} strings={rowStrings} stacked={narrow} />
                         </td>
                       ) : null}
                     </tr>
@@ -563,10 +572,12 @@ const actionButton: CSSProperties = {
 // an ACTIVE alarm is actionable (a cleared — or any future non-active — state shows
 // "—"); an acknowledged one still shows Clear. After a successful mutation the hub
 // reconciles the table, so the row updates itself.
-function AlarmRowActions({ alarm, actions, strings }: {
+function AlarmRowActions({ alarm, actions, strings, stacked }: {
   alarm: AlarmRow;
   actions: WidgetActions;
   strings: AlarmStrings['rows'];
+  /** One button above the other, where the table has no room for both side by side. */
+  stacked: boolean;
 }) {
   const severity = useSeverityColors();
   const [pending, setPending] = useState<'ack' | 'clear' | null>(null);
@@ -593,7 +604,7 @@ function AlarmRowActions({ alarm, actions, strings }: {
   };
 
   return (
-    <span style={{ display: 'inline-flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center' }}>
+    <span style={{ display: 'inline-flex', gap: 6, justifyContent: 'flex-end', ...(stacked ? { flexDirection: 'column' } : { alignItems: 'center' }) }}>
       {failed ? (
         <Tooltip text={strings.failed}><span
           role="img"

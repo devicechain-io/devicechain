@@ -3,6 +3,7 @@
 
 // Keep the selector's words with its lazy implementation, outside the shared viewer catalog.
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage } from './in-language';
 
 const SELECTION_STRINGS = {
   en: {
@@ -15,6 +16,11 @@ const SELECTION_STRINGS = {
     liveSelection: 'La selección está disponible en el panel en vivo.', selectTarget: (target: string) => `Seleccionar ${target}`,
     loading: 'Cargando…', noOptions: 'No hay opciones', select: 'Seleccionar…', optionsFailed: 'No se pudieron cargar las opciones.',
   },
+  de: {
+    selectionUnavailable: 'Eine Auswahl ist hier nicht verfügbar.', noTarget: 'Kein Zielplatz konfiguriert.',
+    liveSelection: 'Die Auswahl ist auf dem Live-Dashboard verfügbar.', selectTarget: (target: string) => `${target} auswählen`,
+    loading: 'Wird geladen…', noOptions: 'Keine Optionen', select: 'Auswählen…', optionsFailed: 'Die Optionen konnten nicht geladen werden.',
+  },
   'zh-CN': {
     selectionUnavailable: '此处无法进行选择。', noTarget: '尚未配置目标槽位。',
     liveSelection: '可在实时仪表板中进行选择。', selectTarget: (target: string) => `选择 ${target}`,
@@ -23,6 +29,5 @@ const SELECTION_STRINGS = {
 };
 
 export function selectionStrings(locale: string | undefined = viewerLocale()) {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? SELECTION_STRINGS.es : language === 'zh' ? SELECTION_STRINGS['zh-CN'] : SELECTION_STRINGS.en;
+  return inLanguage(SELECTION_STRINGS, locale);
 }
