@@ -47,6 +47,7 @@ import { Button } from '@/components/ui/button';
 import { IconButton } from '@/components/ui/icon-button';
 
 import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -517,17 +518,12 @@ function BooleanField({
   ctx: OptionFieldContext;
 }) {
   return (
-    <label className="flex cursor-pointer items-start gap-2 text-sm text-foreground">
-      <Checkbox
-        className="mt-0.5"
-        checked={ctx.widget.options?.[option] === true}
-        onCheckedChange={(c) => ctx.setOption(option, c === true)}
-      />
-      <span>
-        <span className="font-medium">{label}</span>
-        {hint && <span className="mt-0.5 block text-xs text-muted-foreground">{hint}</span>}
-      </span>
-    </label>
+    <CheckboxField
+      label={label}
+      hint={hint}
+      checked={ctx.widget.options?.[option] === true}
+      onChange={(c) => ctx.setOption(option, c)}
+    />
   );
 }
 

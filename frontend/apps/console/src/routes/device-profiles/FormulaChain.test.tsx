@@ -93,7 +93,7 @@ describe('FormulaEditor: chained calculated metrics', () => {
   it('sends a calculated input to the history preview with its declared type', async () => {
     const { historyCalls } = install();
     renderEditor();
-    fireEvent.change(await screen.findByLabelText('Device token'), { target: { value: 'meter-001' } });
+    fireEvent.change(await screen.findByLabelText('Device ID'), { target: { value: 'meter-001' } });
     fireEvent.click(screen.getByRole('button', { name: 'Run on history' }));
     await waitFor(() => expect(historyCalls).toHaveLength(1));
     expect(historyCalls[0].inputs).toEqual([{ key: 'kva', dataType: 'DOUBLE' }]);

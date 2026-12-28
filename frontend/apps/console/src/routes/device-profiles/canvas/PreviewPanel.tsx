@@ -17,6 +17,7 @@ import { Trans, useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { ToggleButton } from '@/components/ui/toggle-button';
+import { Notice } from '@/components/ui/notice';
 import { errMessage } from '@/routes/common';
 import { previewRule, type PreviewResult, type PreviewFiring, type NodeTraceStep } from '@/lib/api/event-processing';
 import { listMetricDefinitions } from '@/lib/api/device-management';
@@ -167,7 +168,7 @@ export function PreviewPanel({
       <p className="text-xs text-muted-foreground">{t('previewDescription')}</p>
 
       {state.status === 'error' && (
-        <p className="rounded-md border border-destructive/50 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">{state.message}</p>
+        <Notice tone="error">{state.message}</Notice>
       )}
 
       {state.status === 'done' && (
@@ -199,9 +200,9 @@ function PreviewOutcome({
           <p className="text-xs text-muted-foreground">{t('previewCouldNotRun')}</p>
         ) : (
           result.diagnostics.map((d, i) => (
-            <p key={i} className="rounded-md border border-destructive/50 bg-destructive/10 px-2 py-1.5 text-xs text-destructive">
+            <Notice tone="error" key={i}>
               {d.message}
-            </p>
+            </Notice>
           ))
         )}
       </div>
@@ -236,7 +237,7 @@ function PreviewOutcome({
       )}
 
       {degraded && (
-        <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-400">{degraded}</p>
+        <Notice>{degraded}</Notice>
       )}
 
       {firings.length === 0 ? (

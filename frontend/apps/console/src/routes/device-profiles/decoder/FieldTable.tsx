@@ -14,7 +14,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2, Code2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Combobox } from '@/components/ui/combobox';
 import { IconButton } from '@/components/ui/icon-button';
@@ -166,16 +166,13 @@ function FieldRowEditor({ f, onChange, metrics, base }: { f: Field; onChange: (f
               <SelectItem value="boolean">{t('decJsonBoolean')}</SelectItem>
             </Select>
           </Cell>
-          <div className="flex items-end gap-2 pb-2">
-            <Checkbox
-              id={`${base}-absent`}
-              checked={f.skipIfAbsent}
-              onCheckedChange={(c) => onChange({ ...f, skipIfAbsent: c === true })}
-            />
-            <label htmlFor={`${base}-absent`} className="text-xs text-muted-foreground">
-              {t('decSkipIfAbsent')}
-            </label>
-          </div>
+          <CheckboxField
+            className="self-end pb-2"
+            id={`${base}-absent`}
+            label={t('decSkipIfAbsent')}
+            checked={f.skipIfAbsent}
+            onChange={(c) => onChange({ ...f, skipIfAbsent: c })}
+          />
         </>
       )}
       <ShapeCells f={f} onChange={onChange} base={base} />
@@ -239,7 +236,7 @@ function RowEditor(props: {
             <KeyPicker id={`${base}-key`} label={t('decMetric')} value={row.key} metrics={metrics} onChange={(key) => onChange({ ...row, key })} />
           </Cell>
           <Cell label={t('decExpression')} htmlFor={`${base}-expr`} className="sm:col-span-4">
-            <Textarea id={`${base}-expr`} rows={2} value={row.expr} onChange={(e) => onChange({ ...row, expr: e.target.value })} placeholder={EXAMPLE.celExpr} />
+            <Textarea code id={`${base}-expr`} rows={2} value={row.expr} onChange={(e) => onChange({ ...row, expr: e.target.value })} placeholder={EXAMPLE.celExpr} />
           </Cell>
           <Cell label={t('decRowWhen')} htmlFor={`${base}-when`} className="sm:col-span-6">
             <Input id={`${base}-when`} className="font-mono" value={row.when} onChange={(e) => onChange({ ...row, when: e.target.value })} />
@@ -249,7 +246,7 @@ function RowEditor(props: {
       {row.kind === 'map' && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-6">
           <Cell label={t('decMapExpression')} htmlFor={`${base}-map`} className="sm:col-span-6">
-            <Textarea id={`${base}-map`} rows={2} value={row.map} onChange={(e) => onChange({ ...row, map: e.target.value })} placeholder={EXAMPLE.mapExpr} />
+            <Textarea code id={`${base}-map`} rows={2} value={row.map} onChange={(e) => onChange({ ...row, map: e.target.value })} placeholder={EXAMPLE.mapExpr} />
           </Cell>
           <Cell label={t('decMapPrefix')} htmlFor={`${base}-prefix`} className="sm:col-span-2">
             <Input id={`${base}-prefix`} className="font-mono" value={row.prefix} onChange={(e) => onChange({ ...row, prefix: e.target.value })} placeholder={EXAMPLE.prefix} />
@@ -330,13 +327,13 @@ function SectionEditor(props: {
           </IconButton>
         </div>
       </div>
-      <div className="flex items-center gap-2">
-        <Checkbox id={`${base}-ignore`} checked={s.ignore} onCheckedChange={(c) => patch({ ...s, ignore: c === true })} />
-        <label htmlFor={`${base}-ignore`} className="text-sm">
-          {t('decIgnore')}
-        </label>
-        <span className="text-xs text-muted-foreground">{t('decIgnoreHint')}</span>
-      </div>
+      <CheckboxField
+        id={`${base}-ignore`}
+        label={t('decIgnore')}
+        hint={t('decIgnoreHint')}
+        checked={s.ignore}
+        onChange={(c) => patch({ ...s, ignore: c })}
+      />
       {sectionIssues.length > 0 && (
         <ul className="space-y-0.5 text-xs text-destructive">
           {sectionIssues.map((i, n) => (

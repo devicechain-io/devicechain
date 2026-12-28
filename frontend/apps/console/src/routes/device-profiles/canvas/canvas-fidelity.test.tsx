@@ -420,7 +420,7 @@ describe('opening a rule the canvas CAN show in full', () => {
   it('checks nothing when creating a rule', async () => {
     compilesFaithfully();
     open();
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'new-rule' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'new-rule' } });
     addNode('Threshold');
     await settled();
 
