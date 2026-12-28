@@ -205,7 +205,7 @@ export default function AdminAuditPage() {
         ) : error ? (
           <ErrorState description={error} onRetry={refetch} />
         ) : results.length === 0 ? (
-          <EmptyState description={t('noAuditRecordsMatch')} />
+          <EmptyState description={t('noAuditRecordsMatch')} onClearFilters={category || tenant || actor ? () => { setCategory(''); setTenant(''); setActorInput(''); } : undefined} />
         ) : (
           <>
             <DataTable>

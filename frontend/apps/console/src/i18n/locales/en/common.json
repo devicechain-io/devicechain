@@ -177,5 +177,9 @@
   "rolloutPauseReason_ARTIFACT_NOT_ASSIGNABLE": "Artifact can no longer be assigned",
   "rolloutPauseReason_FAILURE_RATE": "Failure rate threshold reached",
   "rolloutPauseReason_COHORT_READY": "Stage complete, ready to continue",
-  "rolloutPauseReason_COHORT_FAILED": "Stage finished with failures"
+  "rolloutPauseReason_COHORT_FAILED": "Stage finished with failures",
+  "recordNotFound": "Nothing with the ID “{{id}}” was found. It may have been deleted, or you may not be allowed to see it.",
+  "backToList": "Back to the list",
+  "noFilterMatches": "Nothing matches these filters.",
+  "clearFilters": "Clear filters"
 }

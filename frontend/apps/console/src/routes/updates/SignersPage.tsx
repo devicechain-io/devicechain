@@ -65,7 +65,7 @@ function SignersList({ canTrust }: { canTrust: boolean }) {
   const [reload, setReload] = useState(0);
   const [revokeError, setRevokeError] = useState<string | null>(null);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listArtifactSigners({ pageNumber, pageSize }),
     [pageNumber, reload],
   );
@@ -133,9 +133,9 @@ function SignersList({ canTrust }: { canTrust: boolean }) {
       {loading && !data ? (
         <LoadingState description={t('loading')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} create={canTrust ? { label: t('registerSigner'), onClick: () => setRegistering(true) } : undefined} />
       ) : (
         <>
           <DataTable>
