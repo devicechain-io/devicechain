@@ -7,7 +7,7 @@ title: Geofencing
 A **geofence** is a named boundary on the Earth's surface. Devices report where they are, and detection rules ask whether a reported position is inside a fence. Both halves move over time — *where the device was* and *what the fence was* — so an honest answer depends on comparing the right version of each.
 
 :::note Status
-Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`) and [boxes in a local frame](#boxes) (`BOX_3D`), which an operator turns on. Planned: `VOXEL_3D` and `PRISM_3D`, reserved names that are rejected on write today.
+Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), [boxes in a local frame](#boxes) (`BOX_3D`) and [gate crossings](#gate-crossings), which an operator turns on. Planned: `VOXEL_3D` and `PRISM_3D`, reserved names that are rejected on write today.
 :::
 
 ## Drawing a fence {#drawing-a-fence}
@@ -226,6 +226,46 @@ Nothing is lost from history when that happens. Every version's snapshot is stor
 The engine also re-reads each tenant's current fence set from stored history every few minutes. Normally that changes nothing, because a fence edit is announced to the engine as it happens. It matters in one uncommon case: saving a fence never fails because the announcement could not be sent, so if the announcement is lost, the engine would otherwise keep evaluating against the older version until it next restarted. The periodic re-read closes that gap, so **a fence edit takes effect within a few minutes at the outside, even if its announcement never arrives** — no restart, and no need to re-save the fence.
 
 For how detection rules are authored and evaluated, see [event processing](./event-processing.md). For the location data itself, see [connecting a device](../guides/connecting-a-device.md).
+
+## Reading a device's path (Preview) {#device-path}
+
+`devicePath` on event-management returns where one device was over a span of time, oldest first. Give it a local frame and each position is also returned in metres of that frame:
+
+```graphql
+query Path {
+  devicePath(
+    deviceToken: "drone-1"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    frame: { latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0 }
+    pageSize: 1000
+  ) {
+    points { location { occurredTime } x y z }
+    hasMore
+    endCursor
+  }
+}
+```
+
+Copy the frame's numbers from the local frame or one of its revisions. `z` is null when the device reported no elevation. To read the next page, pass `endCursor` as `after`. The query requires `location:read`.
+
+## Gate crossings (Preview) {#gate-crossings}
+
+`geo.inFence` says whether a position is inside a fence. A drone at racing speed can report one position before a gate and the next one after it, and never one inside. A **gate crossing** rule looks at the path between two positions, so it finds that passage, the time of it and its direction.
+
+The gate is a [box](#boxes) in force. Its heading is the forward direction. In the console, create a detection rule of type **Gate crossing**, or write the definition over GraphQL:
+
+```json
+{ "name": "Lap", "type": "crossing", "gate": "start", "direction": "forward", "gap": "300ms" }
+```
+
+- **direction** is `forward`, `reverse` or `any`. Left out, it means any.
+- **gap** is the longest time between two positions that are still joined, at most 10 seconds. Three times the device's reporting interval is a good start, and 300 ms is used when you leave it out. Two positions further apart are not joined, so a passage while the device was silent is not guessed and not recorded.
+- Both positions need an `elevation`, and both must be judged against the same placement of the gate. A position without one, or one that arrives while the gate is missing or is not a box, ends the path: the positions before and after it are not joined. A path that goes beside, over or under the opening is not a passage.
+
+The rule's actions run once for each passage. An alarm it raises is lowered again at the device's next position, because a passage is a moment and not a state. Publishing such a rule needs the [same setting](#height-range-turn-on) as saving a box. Turning the setting off also stops the published crossing rules, and turning it on again starts them.
+
+Publishing a new version of the profile drops the results that are still waiting for late positions, as it does for every rule type: a passage in the last few seconds before you publish may not be recorded.
 
 ## Permissions {#permissions}
 

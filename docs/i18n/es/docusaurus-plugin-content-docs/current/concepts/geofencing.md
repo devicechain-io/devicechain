@@ -7,7 +7,7 @@ title: Geocercas
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`) y [cajas en un marco local](#boxes) (`BOX_3D`), que activa un operador. Planeado: `VOXEL_3D` y `PRISM_3D`, nombres reservados que hoy se rechazan en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), [cajas en un marco local](#boxes) (`BOX_3D`) y [pasos por una puerta](#gate-crossings), que activa un operador. Planeado: `VOXEL_3D` y `PRISM_3D`, nombres reservados que hoy se rechazan en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -226,6 +226,46 @@ No se pierde nada del historial cuando eso ocurre. La instantánea de cada versi
 El motor también vuelve a leer el conjunto de geocercas actual de cada inquilino desde el historial almacenado cada pocos minutos. Normalmente eso no cambia nada, porque una edición de geocerca se le anuncia al motor en el momento. Importa en un caso poco común: guardar una geocerca nunca falla porque no se haya podido enviar el anuncio, así que si ese anuncio se pierde, el motor seguiría evaluando contra la versión anterior hasta su siguiente reinicio. La relectura periódica cierra ese hueco, así que **una edición de geocerca surte efecto en unos pocos minutos como mucho, incluso si su anuncio nunca llega** — sin reinicio y sin necesidad de volver a guardar la geocerca.
 
 Para saber cómo se autoran y evalúan las reglas de detección, consulta [procesamiento de eventos](./event-processing.md). Para los datos de ubicación en sí, consulta [conectar un dispositivo](../guides/connecting-a-device.md).
+
+## Leer la trayectoria de un dispositivo (vista previa) {#device-path}
+
+`devicePath`, en event-management, devuelve dónde estuvo un dispositivo durante un intervalo, empezando por lo más antiguo. Si le das un marco local, cada posición se devuelve también en metros de ese marco:
+
+```graphql
+query Path {
+  devicePath(
+    deviceToken: "drone-1"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    frame: { latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0 }
+    pageSize: 1000
+  ) {
+    points { location { occurredTime } x y z }
+    hasMore
+    endCursor
+  }
+}
+```
+
+Copia los números del marco local o de una de sus revisiones. `z` es null cuando el dispositivo no informó su elevación. Para leer la página siguiente, pasa `endCursor` como `after`. La consulta requiere `location:read`.
+
+## Pasos por una puerta (vista previa) {#gate-crossings}
+
+`geo.inFence` dice si una posición está dentro de una geocerca. Un dron a velocidad de carrera puede enviar una posición antes de una puerta y la siguiente después, y ninguna dentro. Una regla de **paso por una puerta** mira el trayecto entre dos posiciones, así que encuentra ese paso, su momento y su sentido.
+
+La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la consola, crea una regla de detección del tipo **Paso por una puerta**, o escribe la definición mediante GraphQL:
+
+```json
+{ "name": "Lap", "type": "crossing", "gate": "start", "direction": "forward", "gap": "300ms" }
+```
+
+- **direction** es `forward` (directo), `reverse` (inverso) o `any` (cualquiera). Si se omite, vale cualquiera.
+- **gap** es el tiempo máximo entre dos posiciones que aún se unen, como mucho 10 segundos. Tres veces el intervalo de envío del dispositivo es un buen comienzo, y si lo omites se usan 300 ms. Dos posiciones más separadas no se unen, así que un paso mientras el dispositivo callaba no se adivina ni se registra.
+- Las dos posiciones necesitan una `elevation`, y ambas deben evaluarse con la misma ubicación de la puerta. Una posición sin elevación, o que llega cuando la puerta no existe o no es una caja, termina el trayecto: las posiciones anterior y posterior no se unen. Un trayecto que pasa al lado, por encima o por debajo de la abertura no es un paso.
+
+Las acciones de la regla se ejecutan una vez por cada paso. Una alarma que genere se retira en la siguiente posición del dispositivo, porque un paso es un instante y no un estado. Publicar una regla así requiere el [mismo ajuste](#height-range-turn-on) que guardar una caja. Al desactivar el ajuste también se detienen las reglas de paso por una puerta ya publicadas, y al volver a activarlo se ponen en marcha de nuevo.
+
+Publicar una nueva versión del perfil descarta los resultados que aún esperan posiciones tardías, como ocurre con todos los tipos de regla: es posible que no se registre un paso de los últimos segundos antes de publicar.
 
 ## Permisos {#permissions}
 
