@@ -5,6 +5,7 @@ package host
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -230,11 +231,19 @@ func TestCommandsOnTheWire(t *testing.T) {
 	cl := mqtt.NewClient(mqtt.NewClientOptions().AddBroker(rig.mqttURL).SetClientID("retain-control"))
 	require.True(t, cl.Connect().WaitTimeout(15*time.Second))
 	t.Cleanup(func() { cl.Disconnect(100) })
-	// QoS 1: the broker has PROCESSED it (and retained it) before the late subscriber arrives.
+	// The PUBACK says the broker stored it. Subscribers are served from an index the broker fills
+	// afterwards, and only at the moment they subscribe, so one that arrives in between never
+	// receives it. Each attempt below is therefore a new subscriber.
 	pub := cl.Publish("spBv1.0/plant-a/NCMD/retained-control", 1, true, []byte{0x08, 0x01})
 	require.True(t, pub.WaitTimeout(15*time.Second))
-	ctl := watchWire(t, rig.mqttURL, "cmd-late-2", "spBv1.0/plant-a/NCMD/retained-control")
-	got := awaitMsgs(t, ctl, 1)
+	var got []wireMsg
+	for i := 0; len(got) == 0 && i < 40; i++ {
+		ctl := watchWire(t, rig.mqttURL, fmt.Sprintf("cmd-late-control-%d", i), "spBv1.0/plant-a/NCMD/retained-control")
+		for end := time.Now().Add(500 * time.Millisecond); len(got) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			got = ctl.all()
+		}
+	}
+	require.NotEmpty(t, got, "control: no late subscriber received the retained publish")
 	assert.True(t, got[0].retained, "control: a retained publish IS seen as retained by a late subscriber")
 }
 
