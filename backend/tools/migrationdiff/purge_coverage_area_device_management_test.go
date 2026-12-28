@@ -119,6 +119,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		"device-management.local_frames":                         representedTenantPredicate,
 		"device-management.maintenance_windows":                  representedTenantPredicate,
 		"device-management.metric_definitions":                   representedTenantPredicate,
+		"device-management.package_receipts":                     representedTenantPredicate,
 		"device-management.pending_attribute_repairs":            representedTenantPredicate,
 		"device-management.pending_alarm_events":                 representedTenantPredicate,
 		"device-management.pending_entity_deletions":             representedTenantPredicate,
