@@ -31,10 +31,11 @@ const commandEvidenceMaxQueued = 8
 
 var errCommandEvidenceBusy = errors.New("command evidence reader is at capacity")
 
-// commandEvidenceSlotTotal counts the enqueue-time (coverage) reads by how they got a slot: immediate,
+// commandEvidenceSlotTotal counts the reads that may wait (enqueue-time coverage, and the bulk
+// configuration lines of a tenant with claims) by how they got a slot: immediate,
 // waited, or busy (refused, none came free in time or the queue was full). Both busy and a broken store end
 // as CLAIM_STORE_UNAVAILABLE in the journal; only this counter says which. The readiness probe, the relay
-// and the attribute writers are not counted here: they never wait.
+// and the other attribute writers are not counted here: they never wait.
 var commandEvidenceSlotTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "dc_command_evidence_slot_total",
 	Help: "Enqueue-time command evidence reads by how they got a slot: immediate, waited, or busy.",
@@ -63,8 +64,8 @@ func (p *commandEvidencePools) line() chan struct{} {
 	return p.slots
 }
 
-// withSlot refuses at once when both slots are taken: the readiness probe, the relay and the writers use
-// it, and none may wait.
+// withSlot refuses at once when both slots are taken: the readiness probe, the relay and the direct
+// writers use it, and none may wait.
 func (p *commandEvidencePools) withSlot(run func() error) error {
 	if !p.trySlot() {
 		return errCommandEvidenceBusy
@@ -73,8 +74,8 @@ func (p *commandEvidencePools) withSlot(run func() error) error {
 	return run()
 }
 
-// withSlotWithin is for the enqueue-time read. Such reads hold at most one of the slots between them (the
-// "turn"), so a slot always remains for the readers that never wait. A read takes the turn and then a slot,
+// withSlotWithin is for the enqueue-time read and for the bulk configuration lines of a tenant with
+// claims. Such reads hold at most one of the slots between them (the "turn"), so a slot always remains for the readers that never wait. A read takes the turn and then a slot,
 // waiting for each as long as ctx lives and no longer than commandEvidenceSlotWait in all, and at most
 // commandEvidenceMaxQueued reads may be queued: the rest are refused at once. A refusal is
 // errCommandEvidenceBusy alone, never the context's error: it is capacity, not time. A context that ended is
