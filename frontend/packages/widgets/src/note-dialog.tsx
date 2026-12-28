@@ -53,6 +53,8 @@ export default function NoteDialog({ note, deviceToken, at, source, onClose }: N
   const [about, setAbout] = useState('');
   const readOnly = note !== undefined && !note.canEdit;
   const [removing, setRemoving] = useState(readOnly);
+  // The button that had the focus goes away with its view, so the next view's button takes it.
+  const [kept, setKept] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
@@ -99,7 +101,11 @@ export default function NoteDialog({ note, deviceToken, at, source, onClose }: N
     </div>
   );
   const alert = problem && <div role="alert" style={{ color: css('destructive') }}>{problem}</div>;
-  const cancel = <Button onClick={() => (removing && !readOnly ? setRemoving(false) : onClose())}>{words.cancel}</Button>;
+  const cancel = <Button autoFocus={removing && !readOnly} onClick={() => {
+    if (!removing || readOnly) return onClose();
+    setKept(true);
+    setRemoving(false);
+  }}>{words.cancel}</Button>;
 
   return (
     <Modal
@@ -154,7 +160,7 @@ export default function NoteDialog({ note, deviceToken, at, source, onClose }: N
             </div>
             {alert}
             <div style={buttons}>
-              {note?.canDelete && <Button onClick={() => { setProblem(null); setRemoving(true); }} style={{ marginInlineEnd: 'auto' }}>{words.remove}</Button>}
+              {note?.canDelete && <Button autoFocus={kept} onClick={() => { setProblem(null); setRemoving(true); }} style={{ marginInlineEnd: 'auto' }}>{words.remove}</Button>}
               {cancel}
               <Button type="submit" disabled={busy || !text.trim()} style={primary}>{words.save}</Button>
             </div>

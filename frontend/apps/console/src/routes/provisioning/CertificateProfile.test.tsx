@@ -145,7 +145,7 @@ describe('creating a certificate profile', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'New provisioning profile' }));
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'cert-fleet' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'cert-fleet' } });
     fireEvent.click(screen.getByRole('radio', { name: 'Certificate' }));
     // No key to choose for a certificate profile.
     expect(screen.queryByLabelText('Provision key')).toBeNull();
@@ -183,7 +183,7 @@ describe('creating a certificate profile', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'New provisioning profile' }));
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'cert-fleet' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'cert-fleet' } });
     fireEvent.click(screen.getByRole('radio', { name: 'Certificate' }));
     fireEvent.click(document.getElementById('pp-type') as HTMLButtonElement);
     fireEvent.click(await screen.findByText('Gateway'));

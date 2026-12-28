@@ -413,3 +413,13 @@ describe('Spanish (es) proof locale', () => {
     );
   });
 });
+
+describe('a browser language that is not a valid tag', () => {
+  it.each([['en-US@posix', 'en-US'], ['es_ES.UTF-8', 'es-ES'], ['C', 'en']])('reads %s as %s', async (reported, used) => {
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue([reported]);
+    vi.spyOn(window.navigator, 'language', 'get').mockReturnValue(reported);
+    await i18n.changeLanguage();
+    expect(i18n.language).toBe(used);
+    expect(() => new Date(0).toLocaleString(i18n.language)).not.toThrow();
+  });
+});
