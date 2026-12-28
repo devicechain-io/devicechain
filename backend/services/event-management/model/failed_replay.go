@@ -30,6 +30,9 @@ const (
 	ReplayPayloadGone   = "PAYLOAD_GONE"
 )
 
+// ReplayInProgress is the detail code of a waiting item while a worker holds its claim.
+const ReplayInProgress = "IN_PROGRESS"
+
 var (
 	ErrReplayRequestConflict  = errors.New("requestId was already used with different selectors")
 	ErrReplayQueueFull        = errors.New("tenant has too many outstanding replay items")
@@ -64,8 +67,12 @@ type ReplayItem struct {
 	EventOccurredTime *time.Time
 }
 
-// ReplayCutoff records the first broker head observed after tracking was rolled
-// out. A source at or below that head may already have run without a receipt.
+// ReplayCutoff records the broker head observed when tracking was switched on. A source at
+// or below that head may already have run without a receipt.
+//
+// The activation itself is a row of the same table, under replayActivationRoute: Generation is
+// the activation number dcctl issued and LastSequence is replayActivationOpen or
+// replayActivationClosed.
 type ReplayCutoff struct {
 	Route        string `gorm:"primaryKey"`
 	Generation   int64  `gorm:"primaryKey;autoIncrement:false"`
@@ -78,32 +85,84 @@ type ReplayCutoff struct {
 
 func (ReplayCutoff) AuditExempt() bool { return true }
 
-func (api *Api) RecordReplayCutoff(ctx context.Context, cutoff ReplayCutoff) error {
-	if cutoff.Generation == replayQuotaFenceGeneration {
-		return errors.New("replay cutoff uses the reserved quota holder fence generation")
+const (
+	replayActivationRoute         = "activation"
+	replayActivationOpen   uint64 = 0
+	replayActivationClosed uint64 = 1
+)
+
+// ErrReplayActivationClosed says a pod ran with replay off since this activation was issued, so
+// events may have been stored without a receipt. Only a new activation can cover later events.
+var ErrReplayActivationClosed = errors.New("failed-event replay was off after it was switched on; switch it off and on again with dcctl upgrade")
+
+// ActivateReplay records the source heads of an activation. The first call for a number moves
+// every cutoff up to its head, in the transaction that inserts the activation. A later call
+// (another replica, a restart, the periodic refresh) only adds the heads of streams the
+// activation has not seen, so an existing cutoff never moves while the activation is open.
+func (api *Api) ActivateReplay(ctx context.Context, activation int64, heads []ReplayCutoff) error {
+	if activation <= 0 {
+		return errors.New("failed-event replay has no activation number")
 	}
-	return api.RDB.DB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&cutoff).Error
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// A concurrent first call waits here for this transaction to end.
+		first := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&ReplayCutoff{
+			Route: replayActivationRoute, Generation: activation, LastSequence: replayActivationOpen})
+		if first.Error != nil {
+			return first.Error
+		}
+		if first.RowsAffected == 0 {
+			open, err := replayActivationIsOpen(tx, activation)
+			if err != nil {
+				return err
+			}
+			if !open {
+				return ErrReplayActivationClosed
+			}
+		}
+		for _, head := range heads {
+			if head.Route == replayActivationRoute {
+				return errors.New("a replay cutoff cannot name the activation row")
+			}
+			onHeld := clause.OnConflict{DoNothing: true}
+			if first.RowsAffected == 1 {
+				onHeld = clause.OnConflict{Columns: []clause.Column{{Name: "route"}, {Name: "generation"}},
+					DoUpdates: clause.AssignmentColumns([]string{"last_sequence"})}
+			}
+			if err := tx.Clauses(onHeld).Create(&head).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
-func (api *Api) ReplaySourceCovered(ctx context.Context, route string, generation int64, sequence uint64) (bool, error) {
-	cutoff, found, err := api.ReplayCutoff(ctx, route, generation)
-	return found && sequence > cutoff.LastSequence, err
+// CloseReplayActivations is the mark a pod leaves when it starts with replay off, before it
+// stores anything. A closed activation is never opened again.
+func (api *Api) CloseReplayActivations(ctx context.Context) error {
+	return api.RDB.DB(ctx).Model(&ReplayCutoff{}).
+		Where("route = ? AND last_sequence = ?", replayActivationRoute, replayActivationOpen).
+		Update("last_sequence", replayActivationClosed).Error
 }
 
-func (api *Api) ReplayCutoff(ctx context.Context, route string, generation int64) (ReplayCutoff, bool, error) {
+// replayActivationIsOpen holds the row against CloseReplayActivations until db's transaction ends.
+func replayActivationIsOpen(db *gorm.DB, activation int64) (bool, error) {
+	var row ReplayCutoff
+	res := db.Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("route = ? AND generation = ?", replayActivationRoute, activation).Limit(1).Find(&row)
+	return res.RowsAffected == 1 && row.LastSequence == replayActivationOpen, res.Error
+}
+
+// ReplaySourceCovered reports whether every store of this source since the activation claimed a
+// receipt. Inside a transaction the answer holds until it ends.
+func ReplaySourceCovered(ctx context.Context, db *gorm.DB, activation int64, route string, generation int64, sequence uint64) (bool, error) {
+	db = db.WithContext(ctx)
+	open, err := replayActivationIsOpen(db, activation)
+	if err != nil || !open || route == replayActivationRoute {
+		return false, err
+	}
 	var cutoff ReplayCutoff
-	if generation == replayQuotaFenceGeneration {
-		return cutoff, false, nil
-	}
-	result := api.RDB.DB(ctx).
-		Where("route = ? AND generation = ?", route, generation).Limit(1).Find(&cutoff)
-	return cutoff, result.RowsAffected == 1, result.Error
-}
-
-func (api *Api) ReplayCutoffs(ctx context.Context) ([]ReplayCutoff, error) {
-	var cutoffs []ReplayCutoff
-	err := api.RDB.DB(ctx).Where("generation <> ?", replayQuotaFenceGeneration).Find(&cutoffs).Error
-	return cutoffs, err
+	res := db.Where("route = ? AND generation = ?", route, generation).Limit(1).Find(&cutoff)
+	return res.RowsAffected == 1 && sequence > cutoff.LastSequence, res.Error
 }
 
 type ReplayReceipt struct {
@@ -162,6 +221,59 @@ func ReplayReceiptsHeld(ctx context.Context, tx *gorm.DB, receipts []*ReplayRece
 	return held, nil
 }
 
+// lockReplayWrites holds the tenant's replay lock until tx ends: shared for a live write that is
+// about to look at the receipts, exclusive for a replay that is about to look at the store. An
+// advisory lock exists before the tenant's first replay does, which a row would not. The erasure
+// fence is read first by both, so a deletion waiting for one of them never stands between them.
+//
+// Not a row lock: PostgreSQL lets new FOR SHARE holders join while a FOR UPDATE waits, so live
+// batches that overlap all the time would hold a replay off for ever. An advisory lock queues them
+// behind the waiting replay.
+func lockReplayWrites(ctx context.Context, tx *gorm.DB, exclusive bool) error {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return core.ErrNoTenant
+	}
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
+		return err
+	}
+	key := rdb.AdvisoryLockKey("event-management/failed-replay/tenant/" + tenant)
+	db := tx.WithContext(ctx)
+	if !exclusive {
+		return db.Exec("SELECT pg_advisory_xact_lock_shared(?)", key).Error
+	}
+	// The tenant's later live batches wait behind this one, so its own wait is bounded.
+	if err := db.Exec("SET LOCAL lock_timeout = '" + replayLockWait + "'").Error; err != nil {
+		return err
+	}
+	if err := db.Exec("SELECT pg_advisory_xact_lock(?)", key).Error; err != nil {
+		return err
+	}
+	return db.Exec("SET LOCAL lock_timeout TO DEFAULT").Error
+}
+
+// replayLockWait bounds how long a replay waits for the tenant's open live batches.
+const replayLockWait = "2s"
+
+// ReplayedSources returns which of a live batch's sources a replay has already written, for the
+// tenant in ctx. A replay writes under LockReplayWrites, and this holds the same lock shared until
+// tx ends, so a live write and a replay of one source are never both undecided.
+func ReplayedSources(ctx context.Context, tx *gorm.DB, receipts []*ReplayReceipt) (map[ReplayReceiptKey]bool, error) {
+	if err := lockReplayWrites(ctx, tx, false); err != nil {
+		return nil, err
+	}
+	return ReplayReceiptsHeld(ctx, tx, receipts)
+}
+
+// LockReplayWrites waits for the tenant's live batches that looked at the receipts, and holds
+// back later ones, until tx ends. It gives up after replayLockWait (rdb.IsLockNotAvailable).
+func LockReplayWrites(ctx context.Context, tx *gorm.DB) error {
+	return lockReplayWrites(ctx, tx, true)
+}
+
 // ReplayReceiptRetention keeps source receipts through the latest broker retry
 // plus the full archive replay window and an in-flight transaction margin.
 const ReplayReceiptRetention = streams.ReplaySourceMaxResidence + MaxFailedEventSummarySpan + time.Hour
@@ -178,15 +290,41 @@ func (api *Api) PruneReplayReceipts(ctx context.Context, now time.Time) (int64, 
 	return result.RowsAffected, result.Error
 }
 
+const ReplayJobPruneBatch = 100
+
+// PruneReplayJobs deletes finished jobs and their items once no failure they name can be
+// replayed any more. A job that still has a waiting item is left alone.
+func (api *Api) PruneReplayJobs(ctx context.Context, now time.Time) (int64, error) {
+	var removed int64
+	ctx = core.WithSystemContext(ctx)
+	err := api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		var ids []string
+		if err := tx.Model(&ReplayJob{}).Where("created_at < ?", now.Add(-ReplayReceiptRetention)).
+			Where("NOT EXISTS (SELECT 1 FROM replay_items WHERE replay_items.job_id = replay_jobs.id AND replay_items.status = ?)", ReplayPending).
+			Limit(ReplayJobPruneBatch).Pluck("id", &ids).Error; err != nil || len(ids) == 0 {
+			return err
+		}
+		return rdb.ForEachKeyBatch(ids, func(batch []string) error {
+			if err := tx.Where("job_id IN ?", batch).Delete(&ReplayItem{}).Error; err != nil {
+				return err
+			}
+			res := tx.Where("id IN ?", batch).Delete(&ReplayJob{})
+			removed += res.RowsAffected
+			return res.Error
+		})
+	})
+	return removed, err
+}
+
 func HasReplayReceipt(ctx context.Context, db *gorm.DB, incarnation uint64, source string) (bool, error) {
 	var found ReplayReceipt
 	res := db.WithContext(ctx).Where("incarnation = ? AND source = ?", incarnation, source).Limit(1).Find(&found)
 	return res.RowsAffected == 1, res.Error
 }
 
-// ReplayBudget is locked by every admission and item claim for the same tenant. Readings are
-// counted by the reading quota (replay_quota.go); the row's reading_* columns are no longer
-// read or written. Dry runs have their own allowance so that previews, however many replicas
+// ReplayBudget is locked by every admission and item claim for the same tenant. A replayed
+// reading is not charged to the tenant again: it was counted when it arrived. The row's
+// reading_* columns are no longer read or written. Dry runs have their own allowance so that previews, however many replicas
 // serve them, never spend the submission allowance or each other's.
 type ReplayBudget struct {
 	TenantId  string       `gorm:"primaryKey;size:128"`
@@ -313,18 +451,13 @@ func (api *Api) SubmitReplay(ctx context.Context, job ReplayJob, items []ReplayI
 			job.ID = prior.ID
 			return nil
 		}
-		var newPending int64
-		for _, item := range items {
-			if item.Status == ReplayPending {
-				newPending++
-			}
-		}
-		if newPending != 0 {
+		// Items that ended at once count too: they are written like the others.
+		if len(items) != 0 {
 			var pending int64
 			if err := tx.Model(&ReplayItem{}).Where("status = ?", ReplayPending).Count(&pending).Error; err != nil {
 				return err
 			}
-			if pending+newPending > MaxReplayItems {
+			if pending+int64(len(items)) > MaxReplayItems {
 				return ErrReplayQueueFull
 			}
 		}
@@ -377,15 +510,20 @@ func (api *Api) PendingReplayTenants(ctx context.Context, after string) ([]strin
 	return tenants, err
 }
 
+// ClaimReplayItem claims the tenant's next item, or none while one is in flight on any replica.
 func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error) {
 	var claimed *ReplayItem
 	var actor string
 	err := api.PersistInTx(ctx, func(tx *gorm.DB) error {
 		budget, now, err := lockReplayBudget(ctx, tx)
-		if err != nil || !budget.Attempt.Debit(now, 10, 10, 1) {
+		if err != nil {
 			return err
 		}
 		var item ReplayItem
+		busy := tx.Where("status = ? AND detail_code = ? AND claim_until > ?", ReplayPending, ReplayInProgress, now).Limit(1).Find(&item)
+		if busy.Error != nil || busy.RowsAffected != 0 || !budget.Attempt.Debit(now, 10, 10, 1) {
+			return busy.Error
+		}
 		res := tx.Where("status = ? AND claim_until <= ?", ReplayPending, now).
 			Order("claim_until, job_id, position").Limit(1).Find(&item)
 		if res.Error != nil || res.RowsAffected == 0 {
@@ -402,7 +540,7 @@ func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error
 		// the update so an expired claim cannot take an item that has just settled.
 		updated := tx.WithContext(claimCtx).Model(&ReplayItem{}).
 			Where("job_id = ? AND position = ? AND generation = ? AND status = ?", item.JobID, item.Position, item.Generation-1, ReplayPending).
-			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil})
+			Updates(map[string]any{"generation": item.Generation, "claim_until": item.ClaimUntil, "detail_code": ReplayInProgress})
 		if updated.Error != nil || updated.RowsAffected == 0 {
 			return updated.Error
 		}
@@ -415,6 +553,16 @@ func (api *Api) ClaimReplayItem(ctx context.Context) (*ReplayItem, string, error
 		return nil
 	})
 	return claimed, actor, err
+}
+
+// ReleaseReplayItem ends an attempt that settled nothing, so the tenant's other items need not wait
+// for the claim to run out. The item itself still does.
+func (api *Api) ReleaseReplayItem(ctx context.Context, item ReplayItem) error {
+	return api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		return tx.Model(&ReplayItem{}).
+			Where("job_id = ? AND position = ? AND generation = ? AND status = ?", item.JobID, item.Position, item.Generation, ReplayPending).
+			Update("detail_code", "").Error
+	})
 }
 
 // DebitReplayAdmission bounds archive queries and journal admissions across replicas.
@@ -472,28 +620,4 @@ func (api *Api) HasRecoveredFailure(ctx context.Context, id string) (bool, error
 	res := api.RDB.DB(ctx).Where("failure_id = ? AND status IN ?", id, []string{ReplayReplayed, ReplayDuplicate}).
 		Limit(1).Find(&item)
 	return res.RowsAffected == 1, res.Error
-}
-
-func (api *Api) ReplayEventExists(ctx context.Context, tx *gorm.DB, parent *Event, altID *string) (bool, error) {
-	var found Event
-	res := tx.WithContext(ctx).Select("event_id").
-		Where("event_id = ? AND occurred_time = ?", parent.EventId, parent.OccurredTime).Limit(1).Find(&found)
-	if res.Error != nil || res.RowsAffected != 0 || altID == nil {
-		return res.RowsAffected != 0, res.Error
-	}
-	return api.EventExistsByAltId(ctx, tx, parent.DeviceToken, *altID, parent.OccurredTime)
-}
-
-// The activation watermark occupies an instance-scoped row outside the broker
-// route namespace. IDs already allocated when Preview starts keep legacy keys
-// forever, including across a later flag change or stream recreation.
-const replayDeviceSequence = "device-incarnation"
-
-func (api *Api) RecordReplayIdentityWatermark(ctx context.Context, last uint64) error {
-	return api.RecordReplayCutoff(ctx, ReplayCutoff{Route: replayDeviceSequence, Generation: 1, LastSequence: last})
-}
-
-func (api *Api) ReplayIdentityWatermark(ctx context.Context) (uint64, bool, error) {
-	marker, found, err := api.ReplayCutoff(ctx, replayDeviceSequence, 1)
-	return marker.LastSequence, found, err
 }

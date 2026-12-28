@@ -29,30 +29,18 @@ type ReplaySelection struct {
 	Limit      int
 }
 
-// ReplayCeilingSource reads the tenant's current reading ceiling directly from the
-// tier authority. A zero ceiling leaves admission closed while the authority is unavailable.
-type ReplayCeilingSource func(ctx context.Context, tenant string) model.ReplayQuotaCeiling
-
 type FailedReplay struct {
-	API              *model.Api
-	Instance         string
-	Read             func(context.Context, uint64) (messaging.StoredMessage, error)
-	Resolve          func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
-	Inactive         func(string) bool
-	Ceiling          ReplayCeilingSource
-	SourceHeads      func(context.Context) ([]messaging.ReplaySourceHead, error)
-	WritersDrained   func(context.Context) error
-	IncarnationFloor uint64
-	DeviceLock       func(context.Context, string, func(context.Context) error) error
-	Unavailable      error
-}
-
-func (r *FailedReplay) quotaCeiling(ctx context.Context, tenant string) model.ReplayQuotaCeiling {
-	if r.Ceiling == nil {
-		return model.ReplayQuotaCeiling{}
-	}
-	resolve := func(ctx context.Context) model.ReplayQuotaCeiling { return r.Ceiling(ctx, tenant) }
-	return resolve(ctx).WithAuthority(resolve)
+	API      *model.Api
+	Instance string
+	// Activation is the number dcctl issued when it switched replay on, after every writer
+	// that claimed no receipts had stopped. Source coverage belongs to it.
+	Activation  int64
+	Read        func(context.Context, uint64) (messaging.StoredMessage, error)
+	Resolve     func(context.Context, resolvedevent.ReplayResolveRequest) (resolvedevent.ReplayResolveResponse, error)
+	Inactive    func(string) bool
+	SourceHeads func(context.Context) ([]messaging.ReplaySourceHead, error)
+	DeviceLock  func(context.Context, string, func(context.Context) error) error
+	Unavailable error
 }
 
 func replayDeviceVerdict(p *resolvedevent.PFailureProvenance, current resolvedevent.ReplayDevice) resolvedevent.ReplayReason {
@@ -69,32 +57,23 @@ func replayArchivePosition(row model.FailedEventRecord, subject string, archive 
 }
 
 func (r *FailedReplay) RecordSourceCoverage(ctx context.Context) error {
-	if r.WritersDrained == nil {
-		return errors.New("failed-event replay requires proof that previous writers have drained")
-	}
-	if err := r.WritersDrained(ctx); err != nil {
-		return err
-	}
 	heads, err := r.SourceHeads(ctx)
 	if err != nil {
 		return err
 	}
-	for _, head := range heads {
-		if err := r.API.RecordReplayCutoff(ctx, model.ReplayCutoff{
-			Route: head.Route, Generation: head.Generation, LastSequence: head.LastSequence,
-		}); err != nil {
-			return err
-		}
+	cutoffs := make([]model.ReplayCutoff, len(heads))
+	for i, head := range heads {
+		cutoffs[i] = model.ReplayCutoff{Route: head.Route, Generation: head.Generation, LastSequence: head.LastSequence}
 	}
-	return nil
+	return r.API.ActivateReplay(ctx, r.Activation, cutoffs)
 }
 
-func (r *FailedReplay) sourceCovered(ctx context.Context, source string) (bool, error) {
+func (r *FailedReplay) sourceCovered(ctx context.Context, db *gorm.DB, source string) (bool, error) {
 	route, generation, sequence, ok := messaging.ReplaySourcePosition(source)
 	if !ok {
 		return false, nil
 	}
-	return r.API.ReplaySourceCovered(ctx, route, generation, sequence)
+	return model.ReplaySourceCovered(ctx, db, r.Activation, route, generation, sequence)
 }
 
 func (r *FailedReplay) Submit(ctx context.Context, selection ReplaySelection, job model.ReplayJob, dryRun bool) (*model.ReplayJob, []model.ReplayItem, error) {
@@ -272,7 +251,7 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 		if _, ok := messaging.ReplaySourceRoute(peerRequest.Source); !ok {
 			return finish(model.ReplayNotReplayable, "SOURCE_ID_UNAVAILABLE")
 		}
-		covered, err := r.sourceCovered(lookupCtx, peerRequest.Source)
+		covered, err := r.sourceCovered(lookupCtx, r.API.RDB.DB(lookupCtx), peerRequest.Source)
 		if err != nil {
 			return finish(model.ReplayPending, "SOURCE_COVERAGE_UNAVAILABLE")
 		}
@@ -321,7 +300,7 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 		if _, ok := messaging.ReplaySourceRoute(event.RecoverySource); !ok {
 			return finish(model.ReplayNotReplayable, "SOURCE_ID_UNAVAILABLE")
 		}
-		covered, err := r.sourceCovered(lookupCtx, event.RecoverySource)
+		covered, err := r.sourceCovered(lookupCtx, r.API.RDB.DB(lookupCtx), event.RecoverySource)
 		if err != nil {
 			return finish(model.ReplayPending, "SOURCE_COVERAGE_UNAVAILABLE")
 		}
@@ -336,13 +315,19 @@ func (r *FailedReplay) prepare(ctx context.Context, row model.FailedEventRecord,
 			return finish(model.ReplayDuplicate, "RECOVERY_RECEIPT")
 		}
 	}
-	worker := EventPersistenceWorker{Api: r.API, replayEnabled: true, incarnationFloor: r.IncarnationFloor}
+	worker := EventPersistenceWorker{Api: r.API, replayEnabled: true}
 	parent, err := worker.baseEvent(ctx, *event)
 	if err == nil {
-		var exists bool
-		exists, err = r.API.ReplayEventExists(ctx, r.API.RDB.DB(ctx), &parent, event.AltId)
-		if exists && err == nil && (preview || event.RecoverySource == "") {
+		var rows model.EventRows
+		stored := model.ReplayStoredNone
+		if err = buildRows(parent, *event, &rows); err == nil {
+			stored, err = r.API.ReplayStored(ctx, r.API.RDB.DB(ctx), &parent, &rows)
+		}
+		if err == nil && preview && stored == model.ReplayStoredAll {
 			return finish(model.ReplayDuplicate, "EVENT_ALREADY_STORED")
+		}
+		if err == nil && preview && stored == model.ReplayStoredPart {
+			return finish(model.ReplayNotReplayable, replayPartlyStored)
 		}
 	}
 	if err != nil && preview {
@@ -383,17 +368,10 @@ func (r *FailedReplay) Run(ctx context.Context) {
 			nextPrune = now.Add(time.Minute)
 			if err != nil {
 				log.Warn().Err(err).Msg("Pruning failed-event replay receipts")
-			} else if deleted == model.ReplayReceiptPruneBatch {
+			} else if jobs, err := r.API.PruneReplayJobs(prune, now); err != nil {
+				log.Warn().Err(err).Msg("Pruning finished failed-event replays")
+			} else if deleted == model.ReplayReceiptPruneBatch || jobs == model.ReplayJobPruneBatch {
 				nextPrune = now
-			}
-			// Only an enabled replay keeps a reading quota, so only it has reservations to prune.
-			if r.Ceiling != nil {
-				closed, err := r.API.PruneReplayQuotaReservations(prune, now)
-				if err != nil {
-					log.Warn().Err(err).Msg("Pruning closed reading-quota reservations")
-				} else if closed == model.ReplayQuotaPruneBatch {
-					nextPrune = now
-				}
 			}
 			cancel()
 		}
@@ -410,29 +388,37 @@ func (r *FailedReplay) Run(ctx context.Context) {
 		} else {
 			cursor = tenants[len(tenants)-1]
 		}
-		for _, tenant := range tenants {
-			if ctx.Err() != nil {
-				return
-			}
+		// Each failure is logged for its tenant, so the pass has nothing left to report.
+		_, _ = core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
 			if r.Inactive(tenant) {
-				continue
+				return nil
 			}
-			attempt, cancel := context.WithTimeout(core.WithTenant(ctx, tenant), 10*time.Second)
-			err = r.runItem(attempt, tenant)
-			cancel()
+			err := r.runItem(ctx, tenant)
 			if err != nil && !errors.Is(err, rdb.ErrTenantPurged) {
 				log.Warn().Err(err).Str("tenant", tenant).Msg("Attempting failed-event replay")
 			}
-		}
+			return err
+		})
 	}
 }
 
+// runItem attempts one of the tenant's items for at most ten seconds, well inside its claim.
 func (r *FailedReplay) runItem(ctx context.Context, tenant string) error {
-	item, _, err := r.API.ClaimReplayItem(ctx)
+	attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	item, _, err := r.API.ClaimReplayItem(attempt)
 	if err != nil || item == nil {
 		return err
 	}
-	ctx = model.ReplayWorkerContext(ctx, item.JobID)
+	claimed := *item
+	err = r.attemptItem(model.ReplayWorkerContext(attempt, item.JobID), tenant, item)
+	// After a settled item this matches nothing. If it fails, the claim runs out by itself.
+	release, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer done()
+	return errors.Join(err, r.API.ReleaseReplayItem(model.ReplayWorkerContext(release, claimed.JobID), claimed))
+}
+
+func (r *FailedReplay) attemptItem(ctx context.Context, tenant string, item *model.ReplayItem) error {
 	since := time.Now().Add(-model.MaxFailedEventSummarySpan)
 	rows, err := r.API.SelectReplayFailures(ctx, model.FailedEventSearchCriteria{Since: &since}, nil, []string{item.FailureID}, 1)
 	if err != nil {
@@ -454,6 +440,10 @@ func (r *FailedReplay) runItem(ctx context.Context, tenant string) error {
 }
 
 var errReplayWait = errors.New("replay item must wait")
+var errReplayPartlyStored = errors.New("part of the replayed event is already stored")
+
+const replayPartlyStored = "PARTLY_STORED"
+
 var errReplayIgnored = errors.New("replay event has no stored readings")
 
 func replayReadingCount(event *resolvedevent.ResolvedEvent) int {
@@ -525,28 +515,8 @@ func (r *FailedReplay) commitItem(ctx context.Context, tenant string, item model
 	})
 }
 
-// AdmitLiveReadings spends free tokens from the reading quota the replay transaction debits.
-// It is the per-event live path until ingest processes hold reservations of their own.
-func (r *FailedReplay) AdmitLiveReadings(ctx context.Context, tenant string, readings int) (bool, error) {
-	if r.Inactive != nil && r.Inactive(tenant) {
-		return false, nil
-	}
-	ctx = core.WithTenant(ctx, tenant)
-	ceiling := r.quotaCeiling(ctx, tenant)
-	var allowed bool
-	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
-		if err := rdb.ReadFenceIfEnforced(ctx, tx, tenant); err != nil {
-			return err
-		}
-		var err error
-		allowed, err = model.DebitLiveQuota(ctx, tx, ceiling, readings)
-		return err
-	})
-	return allowed && err == nil, err
-}
-
 func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item model.ReplayItem, event *resolvedevent.ResolvedEvent, record *model.FailedEventRecord) error {
-	worker := EventPersistenceWorker{Api: r.API, replayEnabled: true, incarnationFloor: r.IncarnationFloor}
+	worker := EventPersistenceWorker{Api: r.API, replayEnabled: true}
 	var writeErr error
 	err := r.API.PersistInTx(ctx, func(tx *gorm.DB) error {
 		if event != nil {
@@ -561,24 +531,17 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 				}
 				return completeReplayClaim(ctx, tx, item)
 			}
-			// The debit, the event write and the claim settlement commit together: the
-			// account's generation and ceiling are read here under its row lock, and a lost
-			// settlement rolls the debit back with the write. The debit is the admission,
-			// at the timestamp used for refill. Commit makes the event visible.
-			allowed, err := model.DebitReplayQuota(ctx, tx, r.quotaCeiling(ctx, tenant), replayReadingCount(event))
-			if errors.Is(err, model.ErrReplayQuotaOversize) {
-				code := int32(resolvedevent.FailureReason_Invalid)
-				item.Status, item.NewReason, item.DetailCode = model.ReplayStillFailing, &code, "READING_BURST_EXCEEDED"
-				return completeReplayClaim(ctx, tx, item)
-			}
+			// Asked again here: a pod that started with replay off since the item was
+			// prepared may be storing events without receipts.
+			covered, err := r.sourceCovered(ctx, tx, event.RecoverySource)
 			if err != nil {
 				return err
 			}
-			if !allowed {
-				// There is no event or settlement to undo. Commit the account update so
-				// the next attempt can refill at the newly persisted ceiling.
-				return nil
+			if !covered {
+				item.Status, item.DetailCode = model.ReplayNotReplayable, "SOURCE_COVERAGE_UNVERIFIED"
+				return completeReplayClaim(ctx, tx, item)
 			}
+			// The event write and the claim settlement commit together.
 			outcome, err := worker.replayWrite(ctx, tx, *event)
 			if err != nil {
 				writeErr = err
@@ -603,6 +566,8 @@ func (r *FailedReplay) commitFencedItem(ctx context.Context, tenant string, item
 		return nil
 	case errors.Is(err, errReplayIgnored):
 		item.Status, item.DetailCode = model.ReplayNotReplayable, "NO_STORED_READINGS"
+	case errors.Is(err, errReplayPartlyStored):
+		item.Status, item.DetailCode = model.ReplayNotReplayable, replayPartlyStored
 	case writeErr != nil && errors.Is(classifyPersistFailure(writeErr), ErrDeterministic):
 		code := int32(resolvedevent.FailureReason_Invalid)
 		item.Status, item.NewReason, item.DetailCode = model.ReplayStillFailing, &code, "PERSISTENCE_FAILED"

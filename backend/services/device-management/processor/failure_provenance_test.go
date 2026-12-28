@@ -95,7 +95,7 @@ func (suite *EventResolverTestSuite) TestTransportFailureRecordsItsActualAuthori
 		want        resolvedevent.PrincipalKind
 		reason      resolvedevent.ReplayReason
 	}{
-		{"Sparkplug topic", presence.StateConnected, "", resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED, resolvedevent.ReplayBrokerAsserted},
+		{"Sparkplug topic", presence.StateConnected, "", resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED, resolvedevent.ReplayAllowed},
 		{"device-state demotion preserving Sparkplug source", presence.StateDemoted, "", resolvedevent.PrincipalKind_PLATFORM, resolvedevent.ReplayPlatformAuthored},
 		{"platform reconciliation", presence.StateDisconnected, "reconcile-timeout", resolvedevent.PrincipalKind_PLATFORM, resolvedevent.ReplayPlatformAuthored},
 	} {
@@ -119,23 +119,27 @@ func (suite *EventResolverTestSuite) TestTransportFailureRecordsItsActualAuthori
 			require.Equal(t, "dev", p.TargetDeviceToken)
 			require.EqualValues(t, 1, p.TargetDeviceIncarnation)
 			ok, reason := resolvedevent.ReplayEligible(p, resolvedevent.ReplayDevice{Token: "dev", Incarnation: 1})
-			require.False(t, ok)
+			require.Equal(t, tc.reason == resolvedevent.ReplayAllowed, ok)
 			require.Equal(t, tc.reason, reason)
 		})
 	}
 }
 
 func (suite *EventResolverTestSuite) TestBrokerAssertionCannotProveTheCapturedIncarnation() {
-	suite.API.Mock.On("DevicesByToken").Return([]*dmodel.Device{deviceWithToken("reused")}, nil)
+	device := deviceWithToken("reused")
+	device.CreatedAt = time.Now()
+	suite.API.Mock.On("DevicesByToken").Return([]*dmodel.Device{device}, nil)
 	rez := suite.resolver(config.AuthModeRequired)
 	event := &esmodel.UnresolvedEvent{Device: "reused", BrokerAsserted: true, EventType: eventtype.NewRelationship}
 	p := &resolvedevent.PFailureProvenance{Stage: resolvedevent.FailureStage_PRE_AUTH}
 	_, _, err := rez.resolveEvent(credCtx(), event, p)
 	require.Error(suite.T(), err)
 	require.Empty(suite.T(), p.PrincipalId, "a token lookup cannot establish a broker principal")
-	ok, reason := resolvedevent.ReplayEligible(p, resolvedevent.ReplayDevice{Token: "reused", Incarnation: 1})
-	require.False(suite.T(), ok, "the token lookup can select a successor of the authenticated device")
-	require.Equal(suite.T(), resolvedevent.ReplayBrokerAsserted, reason)
+	// The lookup can have selected a successor of the device that sent it, so the record alone
+	// does not decide: the message must be newer than the device (replayFailed).
+	got := rez.replayFailed(credCtx(), resolvedevent.ReplayResolveRequest{
+		Tenant: "acme", Provenance: p, Admitted: device.CreatedAt.Add(-time.Second)})
+	require.Equal(suite.T(), string(resolvedevent.ReplayBeforeDevice), got.Detail)
 }
 
 func requirePreAuthFailure(t *testing.T, provenance *resolvedevent.PFailureProvenance) {

@@ -172,9 +172,5 @@ func DeriveEventIdForPayload(tenantId string, event *Event, payload any) ([]byte
 	// The derivation is core/eventidentity/eventid's, shared with event-processing's duplicate
 	// guard: the common shapes are written straight into the digest input, byte-identical to
 	// the json.Marshal document; anything else takes that path.
-	legacy, err := eventid.Derive(tenantId, eventidEvent(event), payload)
-	if err != nil {
-		return nil, err
-	}
-	return eventIDWithIncarnation(legacy, event), nil
+	return eventid.Derive(tenantId, eventidEvent(event), payload)
 }

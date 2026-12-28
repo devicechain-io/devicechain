@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func TestHarborpulseHoldAwaitsHeldCommand(t *testing.T) {
 		{"never held", []string{"QUEUED"}, 200 * time.Millisecond, "still QUEUED after 200ms, want HELD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reads := 0
+			var reads atomic.Int32 // the request the deadline cuts off can still be in the handler
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					Query     string
@@ -42,8 +43,7 @@ func TestHarborpulseHoldAwaitsHeldCommand(t *testing.T) {
 				}
 				data := map[string]any{}
 				if strings.Contains(req.Query, "commands(") {
-					status := tc.statuses[min(reads, len(tc.statuses)-1)]
-					reads++
+					status := tc.statuses[min(int(reads.Add(1)), len(tc.statuses))-1]
 					results := []any{}
 					if status != "" {
 						results = append(results, map[string]any{"status": status})
@@ -61,8 +61,8 @@ func TestHarborpulseHoldAwaitsHeldCommand(t *testing.T) {
 			if tc.fails == "" && err != nil || tc.fails != "" && (err == nil || !strings.Contains(err.Error(), tc.fails)) {
 				t.Fatalf("got %v, want failure %q", err, tc.fails)
 			}
-			if reads < len(tc.statuses) {
-				t.Fatalf("stopped after %d reads, want at least %d", reads, len(tc.statuses))
+			if got := int(reads.Load()); got < len(tc.statuses) {
+				t.Fatalf("stopped after %d reads, want at least %d", got, len(tc.statuses))
 			}
 		})
 	}

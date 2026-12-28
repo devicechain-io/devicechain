@@ -29,7 +29,7 @@ Un elemento aparece solo cuando puedes decidirlo ahora. No se muestra lo que pro
 
 Todos requieren una membresía para el inquilino completo. Las sesiones de agentes no ven nada aquí. Las partes de la plataforma que no están instaladas se omiten.
 
-Primero aparece el elemento que vence antes. Los que no vencen van después, del más reciente al más antiguo.
+Primero aparece el elemento que vence antes. Los que no vencen van después, del más reciente al más antiguo. El número junto a **Aprobaciones** en la barra lateral es el número de elementos de esta página. Muestra un signo más cuando puede haber otros.
 
 ## Decidir un elemento {#decide}
 
