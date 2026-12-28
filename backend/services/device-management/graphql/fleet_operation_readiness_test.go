@@ -177,3 +177,15 @@ func TestBulkChangeOTAReadiness(t *testing.T) {
 	require.Empty(t, errs)
 	require.JSONEq(t, `{"bulkChangeReadiness":{"driverProtocol":4,"enforcement":"UNREADABLE","executableKinds":["ota.assign"]}}`, string(data))
 }
+
+// An acting intent's bulk change needs protocol 6, which counts only where the operator lets intents act.
+func TestReadinessCountsTheIntentProtocolOnlyWhenIntentsMayAct(t *testing.T) {
+	ctx, _ := fleetWireCtx(t, person(auth.FleetOperate))
+	api := (&SchemaResolver{}).GetApi(ctx)
+	for acting, want := range map[bool]string{false: "2", true: "6"} {
+		api.IntentActing = acting
+		data, errs := execFleet(t, ctx, `{ bulkChangeReadiness { driverProtocol } }`, nil)
+		require.Empty(t, errs)
+		require.JSONEq(t, `{"bulkChangeReadiness":{"driverProtocol":`+want+`}}`, string(data))
+	}
+}
