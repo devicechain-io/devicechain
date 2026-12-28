@@ -121,7 +121,7 @@ function fixtureValue(name: string, scalar: string, parent: string, row: Fixture
     const day = String(index + 20).padStart(2, '0');
     return `2026-12-${day}T${name === 'start' ? '08:00' : '09:30'}:00Z`;
   }
-  if (name.endsWith('At') || /DateTime|Timestamp/.test(scalar)) return date;
+  if (name.endsWith('At') || /DateTime|Timestamp/.test(scalar)) return new Date(Date.parse(date) - index * 26 * 3_600_000).toISOString();
   return undefined;
 }
 
@@ -154,6 +154,8 @@ const fieldResolver: GraphQLFieldResolver<FixtureRecord, FixtureContext> = (sour
   if (isEnumType(type)) {
     const values = type.getValues();
     if (name === 'scope') return (values.find((value) => /^tenant$/i.test(value.name)) ?? values[0]).value;
+    // Later rows walk the vocabulary, so a list shows its different status words and colours.
+    if (index > 0 && !root) return values[index % values.length].value;
     const preferred = /^(ACTIVE|ENABLED|READY|SUCCEEDED|PUBLISHED|ONLINE|OPEN|MEDIUM|STANDARD)$/i;
     return (values.find((value) => preferred.test(value.name)) ?? values[0]).value;
   }
@@ -177,7 +179,7 @@ const fieldResolver: GraphQLFieldResolver<FixtureRecord, FixtureContext> = (sour
     const value = fixtureValue(name, type.name, parentType.name, { ...source, index }, context);
     if (value !== undefined) return value;
     if (!required) return null;
-    return name.toLowerCase().includes('url') ? 'https://harbor.example.test' : `review-${name}`;
+    return name.toLowerCase().includes('url') ? 'https://harbor.example.test' : `review-${name}${index || ''}`;
   }
   if (root && !required && context.state === 'empty' && (args.token || args.email || args.id)) return null;
   if (!required && /Override$|^(draft|deletedBy|branding|basemap)$/.test(name)) return null;

@@ -58,5 +58,7 @@
   "alarmMaintenance": "Mantenimiento de alarmas",
   "eventHistory": "Historial de eventos",
   "apiExplorer": "Explorador de API",
-  "solutionSetup": "Configurar una solución"
+  "operate": "Operar",
+  "solutionSetup": "Configurar una solución",
+  "path": "Ruta"
 }
