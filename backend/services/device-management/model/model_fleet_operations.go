@@ -75,7 +75,8 @@ type FleetOperation struct {
 	Grantee          string `gorm:"not null;size:320;default:''"`
 	GrantBoundAt     sql.NullTime
 	ReversalOf       sql.NullInt64
-	BrokerFailClosed bool `gorm:"not null;default:false"`
+	IntentPermitId   sql.NullInt64 // the permit of an acting intent this wave runs under
+	BrokerFailClosed bool          `gorm:"not null;default:false"`
 
 	ExpiresAt     sql.NullTime
 	StartedAt     sql.NullTime
@@ -151,6 +152,7 @@ type FleetOperationLine struct {
 	TargetKey         string        `gorm:"not null;size:128;default:''"`
 	TargetId          sql.NullInt64 `gorm:"type:bigint;index:idx_fleet_operation_lines_tenant_target,priority:2"`
 	TargetIncarnation sql.NullInt64
+	IntentPermitId    sql.NullInt64
 	RefusedAtPlan     bool `gorm:"not null;default:false"`
 	WaveNo            sql.NullInt32
 	ImageVersion      int32 `gorm:"not null;default:1"`
