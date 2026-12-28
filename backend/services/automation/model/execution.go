@@ -285,8 +285,12 @@ func (api *Api) withdrawPermits(ctx context.Context, tenant string, off IntentAc
 
 // stopActing tells device-management at once that a person suspended, retired or revoked, or published
 // another version. It is best effort: the next pass says it again, and with neither the permit stops posting by itself.
+// A tenant that never opted into review has no permit, so its people do not wait for the answer.
 func (api *Api) stopActing(ctx context.Context, tenant, token string) {
 	if api.Execution == nil {
+		return
+	}
+	if policy, err := readActuationPolicy(api.RDB.DB(ctx), tenant); err == nil && policy.Generation == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
