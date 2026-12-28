@@ -22,6 +22,7 @@ import { Input } from '@/components/ui/input';
 import { Combobox } from '@/components/ui/combobox';
 import { HintText } from '@/components/ui/hint-text';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { CommandParameterForm } from './CommandParameterForm';
 import { HeldWhileDisabledNotice } from './HeldWhileDisabledNotice';
 import { CommandReissueDetails } from './CommandReissueDetails';
@@ -151,7 +152,7 @@ export function DeviceCommandsPanel({
   // keys the held-while-disabled notice, which must not re-read every few seconds.
   const [pollTick, setPollTick] = useState(0);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => canRead ? listCommands({ deviceToken, pageNumber: 1, pageSize }) : Promise.resolve(null),
     [deviceToken, canRead, version, pollTick],
   );
@@ -500,7 +501,7 @@ export function DeviceCommandsPanel({
                 label={t('payloadLabel')}
                 description={t('payloadStructuredHint')}
               >
-                <Textarea
+                <Textarea code
                   className="min-h-[4rem] py-1.5"
                   rows={3}
                   value={payload}
@@ -524,7 +525,7 @@ export function DeviceCommandsPanel({
           </>
         ) : (
           <>
-            <div className="grid gap-3 sm:grid-cols-2">
+            <FormRow>
               <FormField
                 label={t('commandNameLabel')}
                 description={t('commandNameHint')}
@@ -553,7 +554,7 @@ export function DeviceCommandsPanel({
                   onChange={(e) => setPayload(e.target.value)}
                 />
               </FormField>
-            </div>
+            </FormRow>
             {vocabularyKnown ? (
               <HintText>{t('noCommandsDeclaredHint')}</HintText>
             ) : (
@@ -593,7 +594,7 @@ export function DeviceCommandsPanel({
       {canRead && (loading && !history ? (
         <LoadingState description={t('loadingCommands')} />
       ) : error && !history ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : commands.length === 0 && shownLinked?.state !== 'found' ? (
         <EmptyState description={t('noCommandsIssued')} />
       ) : (

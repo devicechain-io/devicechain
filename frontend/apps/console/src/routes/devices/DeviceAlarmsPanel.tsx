@@ -48,7 +48,7 @@ export function DeviceAlarmsPanel({ deviceToken }: { deviceToken: string }) {
   const [version, reload] = useReload();
   const [acting, setActing] = useState<string | null>(null);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listAlarms({ pageNumber, pageSize, originatorType: 'device', originatorToken: deviceToken }),
     [deviceToken, pageNumber, version],
     [deviceToken],
@@ -79,7 +79,7 @@ export function DeviceAlarmsPanel({ deviceToken }: { deviceToken: string }) {
   };
 
   if (!data && loading) return <LoadingState description={t('alarms:loading')} />;
-  if (!data && error) return <ErrorState description={error} />;
+  if (!data && error) return <ErrorState description={error} onRetry={refetch} />;
 
   return (
     <div className="space-y-3">

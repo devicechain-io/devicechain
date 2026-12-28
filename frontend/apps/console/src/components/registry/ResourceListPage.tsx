@@ -47,7 +47,7 @@ export function ResourceListPage<T>({ resource }: { resource: RegistryResource<T
 
   const results = data?.results ?? [];
   const { claims } = useAuth();
-  const canCreate = mayWrite(claims, resource.createRequires ?? 'device:write');
+  const canCreate = (resource.createRequires ?? ['device:write']).every((authority) => mayWrite(claims, authority));
 
   return (
     <PageShell
