@@ -25,6 +25,7 @@
 /** Every entity type that mints tokens through a TokenField. */
 export const ENTITY_TYPES = [
   'ai-provider',
+  'alarm-maintenance',
   'area',
   'area-group',
   'area-type',
@@ -45,6 +46,7 @@ export const ENTITY_TYPES = [
   'device-type',
   'geofence',
   'group',
+  'identity-provider',
   'integration',
   'local-frame',
   'maintenance-window',
@@ -53,6 +55,7 @@ export const ENTITY_TYPES = [
   'notification-policy',
   'provisioning-profile',
   'role',
+  'service-account',
   'tenant',
   'tenant-tier',
   'trust-anchor',

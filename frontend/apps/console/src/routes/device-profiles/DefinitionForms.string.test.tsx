@@ -74,7 +74,7 @@ describe('MetricDefinitionForm: STRING', () => {
     const created = install();
     render(<MetricDefinitionForm profileToken="p" onDone={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Metric key'), { target: { value: 'mode' } });
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'mode' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'mode' } });
     fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'Cel' } });
     fireEvent.change(screen.getByLabelText('Min'), { target: { value: '1' } });
     fireEvent.change(screen.getByLabelText('Max'), { target: { value: '9' } });

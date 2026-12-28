@@ -120,10 +120,13 @@ func fleetSnapshotV2(op *FleetOperation) bool {
 }
 
 // fleetMonitoredScope is what the bulk-change gauges count: every operation this release
-// drives, and every snapshot operation whether or not activation is open right now. A
-// withdrawn census or an unconverged replica must not make running work vanish from them.
+// drives, every snapshot operation whether or not activation is open right now, and every bulk
+// command change whether or not this replica can reach command-delivery. A withdrawn census, an
+// unconverged replica or a missing credential must not make running work vanish from them.
+// Firmware assignment is left out: it waits for devices between lines by design, which the
+// not-advancing age would report as a stall.
 func fleetMonitoredScope(db *gorm.DB) *gorm.DB {
-	return db.Where("(" + fleetDrivableSQL + ") OR (" + fleetSnapshotV2SQL + ")")
+	return db.Where("(" + fleetDrivableSQL + ") OR (" + fleetSnapshotV2SQL + ") OR (" + fleetCommandsSQL + ")")
 }
 
 func (api *Api) fleetExecutableScope(db *gorm.DB) *gorm.DB {

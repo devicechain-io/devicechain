@@ -230,6 +230,18 @@ const lazyCatalogs: BackendModule = {
 };
 
 /**
+ * A detected language as a tag that `Intl` accepts. A browser started from a system locale can report
+ * `en-US@posix`; i18next would keep that in `i18n.language`, and every date and number then throws.
+ */
+function validLanguage(detected: string): string {
+  try {
+    return Intl.getCanonicalLocales(detected.replace(/_/g, '-').replace(/[@.].*$/, ''))[0] ?? DEFAULT_LOCALE;
+  } catch {
+    return DEFAULT_LOCALE;
+  }
+}
+
+/**
  * Resolves once the catalogs for the language in effect are loaded (immediately for English).
  * main.tsx holds the first render on it, so a Spanish operator never sees English flash first;
  * a failed load (offline, a purged chunk) resolves anyway and the app renders in the English
@@ -277,6 +289,7 @@ export const i18nReady = i18n
       order: ['localStorage', 'navigator'],
       lookupLocalStorage: LOCALE_STORAGE_KEY,
       caches: [],
+      convertDetectedLanguage: validLanguage,
     },
     react: {
       // Left off on purpose: a Suspense boundary per component would flash a fallback on every

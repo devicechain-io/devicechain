@@ -27,9 +27,12 @@ var (
 
 	upgradeMqttFailClosed    bool
 	upgradeMqttDeviceUplinks bool
-	upgradeTrustedProxies    []string
-	upgradeMQTTExposure      string
-	upgradeMQTTHost          string
+	// upgradeFailedReplay is --failed-event-replay; upgradeFailedReplayChoice is nil when omitted.
+	upgradeFailedReplay       bool
+	upgradeFailedReplayChoice *bool
+	upgradeTrustedProxies     []string
+	upgradeMQTTExposure       string
+	upgradeMQTTHost           string
 	// upgradeDevAllowEgress is --dev-allow-egress; upgradeDevAllowEgressList its parsed form.
 	upgradeDevAllowEgress     []string
 	upgradeDevAllowEgressList []string
@@ -60,6 +63,10 @@ var (
 	upgradeAlerts       alertFlags
 	upgradeAlertRequest bootstrap.AlertRoutingRequest
 )
+
+const failedReplayUsage = "let members replay failed events (Preview). Off by default. Switching it on or off stops device-management and " +
+	"event-management together: devices keep sending and their messages wait, but Console calls to these services and new device sign-ins fail for about 1 to 2 minutes. " +
+	"Only events that fail after the switch can be replayed. =false turns it off. Recorded on the instance and kept by upgrade when omitted"
 
 const (
 	ingressControllerUsage = "which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik) or auto, which also selects gateway. nginx was removed in v2.0: this release's chart renders no Ingress objects for ingress-nginx, and the flag refuses it, naming gateway as its replacement"
@@ -105,6 +112,7 @@ func upgradeOptions(instance string, mqttFailClosed, mqttDeviceUplinks *bool, va
 			MQTTExposure:      upgradeMQTTExposure,
 			MQTTHost:          upgradeMQTTHost,
 			DevAllowEgress:    upgradeDevAllowEgressList,
+			FailedEventReplay: upgradeFailedReplayChoice,
 
 			BrokerMaxConnections: bootstrap.BrokerMaxConnectionsFromFlag(upgradeBrokerMaxConnectionsGiven, upgradeBrokerMaxConnections),
 			ValuesOverlay:        valuesOverlay,
@@ -360,6 +368,7 @@ store), says so when it rises, and warns when the volume has less free space tha
 		if err := bootstrap.CheckSparkplugFlags(upgradeSparkplugSources, upgradeWithdrawSparkplug); err != nil {
 			return err
 		}
+		upgradeFailedReplayChoice = bootstrap.MqttDeviceUplinksFromFlag(cmd.Flags().Changed("failed-event-replay"), upgradeFailedReplay)
 		opts := upgradeOptions(args[1], mqttFailClosed, mqttDeviceUplinksFlag(cmd.Flags().Changed, upgradeMqttDeviceUplinks), valuesOverlay)
 		return bootstrap.Upgrade(cmd.Context(), provider, opts)
 	},
@@ -383,6 +392,7 @@ func init() {
 	upgradeCmd.Flags().StringVar(&upgradeSparkplugSource, "sparkplug-source", "", sparkplugSourceUsage)
 	upgradeCmd.Flags().BoolVar(&upgradeWithdrawSparkplug, "withdraw-sparkplug-sources", false, withdrawSparkplugUsage)
 	upgradeCmd.Flags().BoolVar(&upgradeMqttDeviceUplinks, "mqtt-device-uplinks", false, mqttDeviceUplinksUsage)
+	upgradeCmd.Flags().BoolVar(&upgradeFailedReplay, "failed-event-replay", false, failedReplayUsage)
 	upgradeCmd.Flags().BoolVar(&upgradeMqttFailClosed, "mqtt-fail-closed", false, mqttFailClosedUsage)
 	upgradeCmd.Flags().StringSliceVar(&upgradeTrustedProxies, "trusted-proxies", nil, trustedProxiesUsage)
 	upgradeCmd.Flags().IntVar(&upgradeBrokerMaxConnections, "broker-max-connections", 0, brokerMaxConnectionsUsage)

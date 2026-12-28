@@ -143,7 +143,6 @@ function RoleForm({ role, vocabulary }: { role: TenantRole | null; vocabulary: s
                 value={token}
                 onChange={setToken}
                 seed={name}
-                placeholder={t('roleTokenPlaceholder')}
               />
             )}
           </FormField>

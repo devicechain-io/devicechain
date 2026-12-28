@@ -7,6 +7,7 @@
 // chunk), never by a board without a compare chart.
 
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface CompareStrings {
   // The group is larger than the lines drawn: say how many, and which ones.
@@ -26,7 +27,7 @@ export interface CompareStrings {
   historyFailedShort: (n: number) => string;
 }
 
-export const COMPARE_STRINGS: Record<'en' | 'es' | 'zh-CN', CompareStrings> = {
+export const COMPARE_STRINGS: ByLanguage<CompareStrings> = {
   en: {
     capped: (shown, total) => `Showing ${shown} of ${total} devices (the first ${shown}); raise Most lines, up to 12, to see more.`,
     cappedPage: (shown, read, total) =>
@@ -55,6 +56,19 @@ export const COMPARE_STRINGS: Record<'en' | 'es' | 'zh-CN', CompareStrings> = {
     thresholdShort: 'umbrales son referencias',
     historyFailedShort: (n) => `${n} sin leer`,
   },
+  de: {
+    capped: (shown, total) => `${shown} von ${total} Geräten angezeigt (die ersten ${shown}). Erhöhen Sie die Höchstzahl der Linien auf bis zu 12, um mehr zu sehen.`,
+    cappedPage: (shown, read, total) =>
+      `${shown} von ${total} Geräten angezeigt: Die Gruppe ist größer als die ${read} gelesenen Geräte; die ersten ${shown} werden gezeichnet.`,
+    bucketed: (bucket) => `Mittel je ${bucket}`,
+    bucketedTitle: (bucket) =>
+      `Gespeicherte Werte werden als Mittelwert je Intervall von ${bucket} gezeichnet, ein Punkt je Intervall. Seither live eingegangene Messwerte werden ungemittelt gezeichnet.`,
+    thresholdNote: 'Schwellenwerte sind Bezugslinien; ein gezeichneter Verlaufspunkt ist ein Mittelwert, kein Messwert.',
+    historyFailed: (n) => (n === 1 ? 'Der Verlauf von 1 Gerät konnte nicht gelesen werden; seine Linie beginnt mit den Live-Messwerten.' : `Der Verlauf von ${n} Geräten konnte nicht gelesen werden; ihre Linien beginnen mit den Live-Messwerten.`),
+    cappedShort: (shown, total) => `${shown} von ${total} Geräten`,
+    thresholdShort: 'Schwellenwerte sind Bezugslinien',
+    historyFailedShort: (n) => `${n} nicht gelesen`,
+  },
   'zh-CN': {
     capped: (shown, total) => `显示 ${total} 台设备中的前 ${shown} 台；提高“最多曲线数”（最多 12 条）可查看更多。`,
     cappedPage: (shown, read, total) => `显示 ${total} 台设备中的 ${shown} 台：此组的设备数超过已读取的 ${read} 台，仅绘制前 ${shown} 台。`,
@@ -68,6 +82,5 @@ export const COMPARE_STRINGS: Record<'en' | 'es' | 'zh-CN', CompareStrings> = {
 };
 
 export function compareStrings(locale: string | undefined = viewerLocale()): CompareStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? COMPARE_STRINGS.es : language === 'zh' ? COMPARE_STRINGS['zh-CN'] : COMPARE_STRINGS.en;
+  return inLanguage(COMPARE_STRINGS, locale);
 }

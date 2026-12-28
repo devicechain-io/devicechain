@@ -14,6 +14,7 @@ import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Pause, Play, Square, Rocket } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { PendingRecord } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { CopyToken } from '@/components/ui/copy-token';
 import { Button } from '@/components/ui/button';
@@ -69,7 +70,6 @@ export default function RolloutDetailPage() {
 
 /** One rollout with its controls, on its own page or in the approvals inbox. */
 export function RolloutReview({ token }: { token: string }) {
-  const { t } = useTranslation('updates');
   const [reloadKey, reload] = useReload();
   const changed = useReviewChanged();
   const query = useQuery(() => getRollout(token), [token, reloadKey]);
@@ -87,27 +87,7 @@ export function RolloutReview({ token }: { token: string }) {
     return () => clearInterval(id);
   }, [running, reload]);
 
-  if (query.loading && !data) {
-    return (
-      <ReviewFrame title={token} banner="devices">
-        <LoadingState description={t('loadingRollout')} />
-      </ReviewFrame>
-    );
-  }
-  if (query.error && !data) {
-    return (
-      <ReviewFrame title={token} banner="devices">
-        <ErrorState description={query.error} />
-      </ReviewFrame>
-    );
-  }
-  if (!data) {
-    return (
-      <ReviewFrame title={token} banner="devices">
-        <ErrorState description={t('rolloutNotFound', { token })} />
-      </ReviewFrame>
-    );
-  }
+  if (!data) return <ReviewFrame title={token} banner="devices"><PendingRecord id={token} query={query} back="/updates/rollouts" /></ReviewFrame>;
   return (
     <RolloutDetail key={data.token} rollout={data} actionable={actionable} reloadKey={reloadKey} onChanged={() => { reload(); changed(); }} />
   );
@@ -363,7 +343,7 @@ function TargetsPanel({ rollout, reloadKey }: { rollout: UpdateRollout; reloadKe
   const [cohort, setCohort] = useState('');
   const staged = rollout.cohorts.length > 0;
   useEffect(() => setPageNumber(1), [outcome, cohort]);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () =>
       listRolloutTargets(rollout.token, {
         pageNumber,
@@ -403,7 +383,7 @@ function TargetsPanel({ rollout, reloadKey }: { rollout: UpdateRollout; reloadKe
       {loading && !data ? (
         <LoadingState description={t('loadingRolloutTargets')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : (data?.results.length ?? 0) === 0 ? (
         <EmptyState description={t('emptyRolloutTargets')} />
       ) : (

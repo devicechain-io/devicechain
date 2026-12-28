@@ -64,7 +64,7 @@ export function RegisterSignerForm({ onRegistered }: { onRegistered: (signer: Ar
         <Input id="signer-name" value={name} onChange={(e) => setName(e.target.value)} required />
       </FormField>
       <FormField label={t('fieldPublicKey')} htmlFor="signer-pem" description={t('fieldPublicKeyHint')}>
-        <Textarea
+        <Textarea code
           id="signer-pem"
           rows={8}
           value={pem}
