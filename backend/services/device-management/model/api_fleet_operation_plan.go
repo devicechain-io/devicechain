@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/typedvalue"
@@ -102,6 +103,8 @@ type FleetOperationCreateRequest struct {
 	CommandsSend      *FleetCommandsSendIntent
 	DeviceTokens      []string
 	Safety            FleetSafetyRequest
+	// permit makes this a wave of an acting intent. Only RunIntentWave sets it; no API input reaches it.
+	permit *IntentPermit
 }
 
 // FleetPlanLine is one planned line: admitted when Code is empty, refused at plan time otherwise.
@@ -141,6 +144,7 @@ type FleetPlan struct {
 	PlanDigest     string
 	ContractDigest string
 	ContractBody   string
+	ApprovalKind   string
 }
 
 // fleetNormalized is a validated request: everything that does not need the database.
@@ -153,6 +157,14 @@ type fleetNormalized struct {
 	requestDigest string
 	// reversal is set when the request reverses an earlier operation.
 	reversal *fleetReversalNormalized
+	permit   *IntentPermit
+}
+
+func (n *fleetNormalized) approvalKind() string {
+	if n.permit != nil {
+		return string(approval.KindIntentStanding)
+	}
+	return FleetApprovalHumanDirect
 }
 
 // normalizeFleetRequest computes the stable request digest before create probes for
@@ -202,7 +214,7 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 	if err != nil {
 		return nil, err
 	}
-	return &fleetNormalized{kind: req.Kind, intent: intent, intentJSON: string(intentJSON), tokens: tokens, safety: safety, requestDigest: digest}, nil
+	return &fleetNormalized{kind: req.Kind, intent: intent, intentJSON: string(intentJSON), tokens: tokens, safety: safety, requestDigest: digest, permit: req.permit}, nil
 }
 
 func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {
@@ -521,7 +533,8 @@ func sealFleetPlan(plan *FleetPlan, n *fleetNormalized, digestLines []ledger.Pla
 		return err
 	}
 	contract := ledger.ContractDigestInput{V: 1, Kind: n.kind, Intent: n.intent, PlanDigest: plan.PlanDigest, Safety: n.safety,
-		Overrides: overrides, Approval: ledger.Approval{Kind: FleetApprovalHumanDirect, PolicyVersion: 1}}
+		Overrides: overrides, Approval: ledger.Approval{Kind: n.approvalKind(), PolicyVersion: 1}}
+	plan.ApprovalKind = contract.Approval.Kind
 	if plan.ContractDigest, err = ledger.ContractDigest(contract); err != nil {
 		return err
 	}
@@ -533,7 +546,8 @@ func sealFleetPlan(plan *FleetPlan, n *fleetNormalized, digestLines []ledger.Pla
 	return nil
 }
 
-// FleetApprovalHumanDirect is the only approval kind this release writes.
+// FleetApprovalHumanDirect is the approval of a bulk change a person started. An acting intent's
+// wave carries approval.KindIntentStanding instead.
 const FleetApprovalHumanDirect = "HUMAN_DIRECT"
 
 // intentFrom decodes a stored intent.
