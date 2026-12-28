@@ -204,7 +204,11 @@ const (
 	// time precision). sql_go1.27.go (ScanColumn, isSQLScanDestination), OpenDB and
 	// GetConnector are byte-identical, so the 2026-11-13 measurement in pgx_classic_scan.go
 	// still holds and the exit condition is not met.
-	pgxClassicPgxVersion = "v5.13.0"
+	// v5.14.0 re-read against v5.13.0: OpenDB is unchanged; GetConnector connects as before
+	// through a closure; ScanColumn now unwraps pgtype.Map.SQLScanner and is still the
+	// per-column path; Rows.Next is unchanged. BenchmarkPgxScan (PostgreSQL 16, n=10): 47 ms/op
+	// with this workaround, 53 ms/op without it, so the exit condition is still not met.
+	pgxClassicPgxVersion = "v5.14.0"
 )
 
 // TestPgxClassicScanUpstreamPins is the drift guard for what the method-set tests cannot
