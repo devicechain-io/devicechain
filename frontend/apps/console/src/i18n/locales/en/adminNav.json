@@ -6,10 +6,10 @@
   "adminIdentities": "Identities",
   "adminRoles": "Roles",
   "adminIdentityProviders": "Identity providers",
-  "adminAiProviders": "AI Providers",
-  "adminAiPackaging": "AI Packaging",
+  "adminAiProviders": "AI providers",
+  "adminAiPackaging": "AI packaging",
   "adminSettings": "Settings",
   "adminBadge": "Admin",
   "adminTooltip": "DeviceChain Admin",
-  "adminDeletions": "Deletions"
+  "adminDeletions": "Tenant deletions"
 }
