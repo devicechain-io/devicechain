@@ -78,7 +78,7 @@ export function CommandFields({ fields: f, disabled }: { fields: ReturnType<type
       <CommandParameterForm params={f.params} values={f.values} errors={f.errors} disabled={disabled}
         onChange={(name, value) => f.setValues(prev => ({ ...prev, [name]: value }))} />
     </NumberValidityScope> : <FormField label={t('commandPayload')} description={f.t('payloadFreeformHint')}>
-      <Textarea rows={3} value={f.raw} onChange={event => f.setRaw(event.target.value)} placeholder={f.t('payloadPlaceholder')} />
+      <Textarea code rows={3} value={f.raw} onChange={event => f.setRaw(event.target.value)} placeholder={f.t('payloadPlaceholder')} />
     </FormField>}
     {(f.missing || invalid) && <p role="alert" className="text-destructive">
       {f.t(f.missing ? 'commandKeyRequired' : 'fixHighlightedParameters')}
