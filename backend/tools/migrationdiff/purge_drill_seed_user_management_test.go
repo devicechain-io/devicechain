@@ -45,6 +45,8 @@ func seedTenantUserManagement(t *testing.T, db *gorm.DB, tenant string, base int
 	mustExec(t, db, `INSERT INTO "user-management".iam_agent_policy_versions (id, tenant_id, version, document, origin, published_by) VALUES (?, ?, 1, '{}', 'TENANT', 'drill')`, base+21, tenant)
 	mustExec(t, db, `INSERT INTO "user-management".iam_memberships (id, identity_id, tenant_id)
 	             VALUES (?, ?, ?)`, base+5, sharedIdentityID, tenant)
+	mustExec(t, db, `INSERT INTO "user-management".iam_favourites (tenant_id, membership_id, kind, page_key, record_id)
+	             VALUES (?, ?, 'PAGE', 'home', 0)`, tenant, base+5)
 	mustExec(t, db, `INSERT INTO "user-management".iam_membership_tenant_roles (membership_id, role_id)
 	             VALUES (?, ?)`, base+5, sharedRoleID)
 }
