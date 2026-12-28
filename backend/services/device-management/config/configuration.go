@@ -27,6 +27,19 @@ func FleetMembershipPreviewEnabled(getenv func(string) string) (bool, error) {
 	}
 }
 
+// IntentExecutionPreviewEnabled is this process's opt-in to intents that act, kept out of the
+// configuration document for the same reason. Off, an intent only observes.
+func IntentExecutionPreviewEnabled(getenv func(string) string) (bool, error) {
+	switch getenv("DC_INTENT_EXECUTION_PREVIEW_ENABLED") {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DC_INTENT_EXECUTION_PREVIEW_ENABLED must be true or false")
+	}
+}
+
 // Device authentication policy applied to inbound events (transport security,
 // ADR-014).
 const (

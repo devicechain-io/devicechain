@@ -635,11 +635,24 @@ func (api *Api) PauseFleetOperation(ctx context.Context, token, actor string) (*
 // AbortFleetOperation cancels planned lines. Committed OTA handoffs can
 // still post after abort, and previously posted lines keep settling.
 func (api *Api) AbortFleetOperation(ctx context.Context, token, actor string) (*FleetOperation, error) {
+	return api.abortFleetOperation(ctx, token, actor, true)
+}
+
+// abortFleetOperation with byPerson also ends the permission of the intent that made the bulk change, in
+// the transaction that aborts it: whatever a pass concluded before, it can neither renew that permit nor
+// make another wave under it. The permit is locked after the operation's fence and row, as a start and a
+// post lock it, and before the lines. Nothing that holds a permit waits for a fence or an operation row.
+func (api *Api) abortFleetOperation(ctx context.Context, token, actor string, byPerson bool) (*FleetOperation, error) {
 	return api.fleetControl(ctx, token, fleetEventAbort, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
 		switch op.Dispatch {
 		case FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused:
 		default:
 			return nil, nil, illegal(op, "aborted")
+		}
+		if byPerson && op.IntentPermitId.Valid {
+			if _, err := closeIntentPermits(tx, tx.Where("id = ?", op.IntentPermitId.Int64), IntentWaveAborted, actor); err != nil {
+				return nil, nil, err
+			}
 		}
 		return fleetAbortChanges(tx, op, now, actor, "", fleetEventAbort)
 	})
