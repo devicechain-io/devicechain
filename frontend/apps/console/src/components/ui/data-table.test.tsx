@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { createPortal } from 'react-dom';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DataTable, DataTableBody, DataTableCell, DataTableLink, DataTableRow, dataTableLinkedRow } from './data-table';
@@ -26,6 +27,7 @@ function renderRow() {
                   <DataTableCell>plain text</DataTableCell>
                   <DataTableCell>
                     <button type="button">row action</button>
+                    {createPortal(<p>question of the row</p>, document.body)}
                   </DataTableCell>
                 </DataTableRow>
               </DataTableBody>
@@ -55,6 +57,12 @@ describe('a linked row', () => {
   it('leaves a control inside the row alone', () => {
     renderRow();
     fireEvent.click(screen.getByRole('button', { name: 'row action' }));
+    expect(screen.queryByTestId('where')).toBeNull();
+  });
+
+  it('ignores a click in a dialog the row opened, which React passes on to it', () => {
+    renderRow();
+    fireEvent.click(screen.getByText('question of the row'));
     expect(screen.queryByTestId('where')).toBeNull();
   });
 });

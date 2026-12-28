@@ -162,6 +162,32 @@ tests:
               summary: "Bulk change drivers are silent"
               description: "Running bulk changes exist and no device-management pod has completed a bulk change driver pass in the last sixty seconds, for two minutes; their executor reads UNKNOWN. Check that the device-management pods are running and ready, and look in their logs for driver errors or database connection failures. Nothing is applied while the driver is silent, and lines continue where they stopped once a pod completes a pass."
 
+  # Only bulk commands run: no config.set line was ever tried, and the running change is a commands.send. The driver stops, and it fires the same.
+  - interval: 1m
+    input_series:
+      - series: 'devicechain_devicemanagement_bulk_change_operations{namespace="dci-devicechain", pod="dc-device-management-aaaaa", dispatch="RUNNING"}'
+        values: '1x30'
+      - series: 'devicechain_devicemanagement_bulk_change_post_attempts_total{namespace="dci-devicechain", pod="dc-device-management-aaaaa", kind="config.set", result="posted"}'
+        values: '0x30'
+      - series: 'devicechain_devicemanagement_bulk_change_post_attempts_total{namespace="dci-devicechain", pod="dc-device-management-aaaaa", kind="commands.send", result="posted"}'
+        values: '0+20x5 100x25'
+      - series: 'devicechain_devicemanagement_bulk_change_driver_last_pass_timestamp_seconds{namespace="dci-devicechain", pod="dc-device-management-aaaaa"}'
+        values: '0+60x5 300x25'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BulkChangesDriverSilent
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: BulkChangesDriverSilent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              devicechain_instance: devicechain
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#bulkchangesdriversilent"
+              summary: "Bulk change drivers are silent"
+              description: "Running bulk changes exist and no device-management pod has completed a bulk change driver pass in the last sixty seconds, for two minutes; their executor reads UNKNOWN. Check that the device-management pods are running and ready, and look in their logs for driver errors or database connection failures. Nothing is applied while the driver is silent, and lines continue where they stopped once a pod completes a pass."
+
   # One replica's driver stops, another keeps passing: the newest pass decides. Quiet.
   - interval: 1m
     input_series:

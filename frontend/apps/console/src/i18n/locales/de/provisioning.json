@@ -34,7 +34,6 @@
   "registeredUncapped": "{{count}}",
   "revealClose": "Ich habe es kopiert, schließen",
   "revealCopyKey": "Bereitstellungsschlüssel kopieren",
-  "revealCopyManually": "Automatisches Kopieren war nicht möglich. Das Feld ist markiert; kopieren Sie es von Hand.",
   "revealCopySecret": "Bereitstellungs-Secret kopieren",
   "revealCreatedBody": "„{{token}}“ wurde erstellt. Geben Sie Geräten diesen Schlüssel und dieses Secret für die Registrierung.",
   "revealCreatedTitle": "Kopieren Sie jetzt das Bereitstellungs-Secret",

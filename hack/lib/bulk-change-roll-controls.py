@@ -48,11 +48,11 @@ UNIT = {
                         "posted[ch.Key] = fleetAttributeImage(ch.After, ch.Generation)",
                         "posted[ch.Key] = fleetAttributeImage(ch.After, ch.Generation+1)"),
     "fail-threshold": ("TestAFailureLimitAtItsCountPausesBeforeAnotherLineIsPosted",
-                       "api_fleet_operation_drive.go", "if n >= int64(op.EffFailureThreshold.Int32) {",
-                       "if n > int64(op.EffFailureThreshold.Int32) {"),
+                       "api_fleet_operation_drive.go", "err != nil || n >= int64(op.EffFailureThreshold.Int32) {",
+                       "err != nil || n > int64(op.EffFailureThreshold.Int32) {"),
     "ambiguity-threshold": ("TestAnAmbiguityLimitPausesToo", "api_fleet_operation_drive.go",
-                            "if n >= int64(op.EffAmbiguityThreshold.Int32) {",
-                            "if n > int64(op.EffAmbiguityThreshold.Int32) {"),
+                            "err != nil || n >= int64(op.EffAmbiguityThreshold.Int32) {",
+                            "err != nil || n > int64(op.EffAmbiguityThreshold.Int32) {"),
     "copy-100k": ("TestSnapshotCopy100K", *PLANNER["PLANTS"]["checkpoint"][1:]),
 }
 ASSERTIONS = {

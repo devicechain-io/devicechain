@@ -81,7 +81,9 @@ export const DataTableRow = forwardRef<HTMLTableRowElement, React.HTMLAttributes
 // get a real link beside any row actions, with the browser's normal link behavior.
 // True when a click landed on plain row content, not on a control inside the row.
 export function isPlainRowClick(event: React.MouseEvent<HTMLTableRowElement>): boolean {
-  return !event.defaultPrevented && !(event.target as Element).closest('a,button,input,[role="button"]');
+  const target = event.target as Element;
+  // React also passes on a click in a menu or dialog the row opened. That is not a click on the row.
+  return !event.defaultPrevented && event.currentTarget.contains(target) && !target.closest('a,button,input,[role="button"]');
 }
 
 export const dataTableLinkedRow = {
@@ -93,7 +95,7 @@ export const dataTableLinkedRow = {
 };
 
 export function DataTableLink({ className, ...props }: React.ComponentProps<typeof Link>) {
-  return <Link {...props} data-row-link className={cn('hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', className)} />;
+  return <Link {...props} data-row-link className={cn('hover:underline in-[tr.cursor-pointer:hover]:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring', className)} />;
 }
 
 export function DataTableCell({

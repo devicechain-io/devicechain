@@ -120,7 +120,7 @@ func TestBulkChangeMetricsStartAtZeroWithClosedLabels(t *testing.T) {
 
 	// Every post outcome this release can return maps onto the vocabulary.
 	for _, outcome := range []FleetPostOutcome{FleetPosted, FleetPostRefused, FleetPostSkipped, FleetPostBusy, FleetPostLostRace,
-		FleetPostFenceRefused, FleetPostFenceBusy, FleetPostNotActivated, FleetPostLeaseExpired, FleetPostRetry} {
+		FleetPostFenceRefused, FleetPostFenceBusy, FleetPostNotActivated, FleetPostLeaseExpired, FleetPostRetry, FleetPostReserved} {
 		require.Contains(t, bulkChangePostResults, bulkChangePostResult(FleetPostResult{Outcome: outcome}, nil), outcome)
 	}
 	require.Equal(t, "retryable", bulkChangePostResult(FleetPostResult{}, errors.New("undecided")))
@@ -351,6 +351,51 @@ func TestBulkChangeGaugesAggregateAcrossTenants(t *testing.T) {
 	require.Equal(t, 1.0, testutil.ToFloat64(bulkMetrics.operations.WithLabelValues(FleetDispatchAborted)))
 	require.Zero(t, testutil.ToFloat64(bulkMetrics.oldestRunnable))
 	require.Zero(t, testutil.ToFloat64(bulkMetrics.holds.WithLabelValues(FleetHoldPostError)))
+}
+
+// 🔴 An instance that runs nothing but bulk commands is watched like any other: BulkChangesDriverSilent
+// needs its running change in the operations gauge, and the stall and authority alerts need its age and
+// its hold. A replica that cannot reach command-delivery counts them too.
+func TestBulkChangeGaugesAndPostsCountCommands(t *testing.T) {
+	api, ctx, _ := commandFixture(t)
+	op := startCommands(t, api, ctx, "d1", "d2")
+	db := api.RDB.DB(ctx)
+	now, err := fleetDBNow(db)
+	require.NoError(t, err)
+	ago := func(d time.Duration) sql.NullTime { return sql.NullTime{Time: now.Add(-d), Valid: true} }
+	require.NoError(t, db.Model(op).Update("state_changed_at", ago(7*time.Minute)).Error)
+	gauges := func() (running, age, held float64) {
+		t.Helper()
+		require.NoError(t, api.refreshFleetMetrics(ctx))
+		return testutil.ToFloat64(bulkMetrics.operations.WithLabelValues(FleetDispatchRunning)), testutil.ToFloat64(bulkMetrics.oldestRunnable),
+			testutil.ToFloat64(bulkMetrics.holds.WithLabelValues(FleetHoldAuthorityUnavailable))
+	}
+	owner := api.CommandHandoff
+	for _, reachable := range []bool{true, false} {
+		if api.CommandHandoff = nil; reachable {
+			api.CommandHandoff = owner
+		}
+		running, age, held := gauges()
+		require.Equal(t, 1.0, running)
+		require.InDelta(t, 420, age, 5)
+		require.Zero(t, held)
+	}
+	api.CommandHandoff = owner
+	runtime := db.Model(&FleetOperationRuntime{}).Where("operation_id = ?", op.ID)
+	require.NoError(t, runtime.Updates(map[string]any{"hold_code": FleetHoldAuthorityUnavailable, "hold_seen_at": ago(time.Second)}).Error)
+	_, age, held := gauges()
+	require.Zero(t, age)
+	require.Equal(t, 1.0, held)
+
+	posted := bulkMetrics.postAttempts.WithLabelValues(FleetKindCommandsSend, "posted")
+	before, took := testutil.ToFloat64(posted), histogramCount(t, bulkMetrics.postDuration.WithLabelValues(FleetKindCommandsSend))
+	require.NoError(t, driveCommands(t, api, ctx, op))
+	require.Equal(t, before+2, testutil.ToFloat64(posted))
+	require.Equal(t, took+2, histogramCount(t, bulkMetrics.postDuration.WithLabelValues(FleetKindCommandsSend)))
+	running, _, held := gauges()
+	require.Zero(t, running)
+	require.Zero(t, held)
+	require.Equal(t, 1.0, testutil.ToFloat64(bulkMetrics.operations.WithLabelValues(FleetDispatchDispatched)))
 }
 
 func TestBulkChangeDriverPassStampsAndThrottlesTheGauges(t *testing.T) {
