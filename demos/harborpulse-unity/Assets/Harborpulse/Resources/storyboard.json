@@ -4481,6 +4481,1717 @@
         ]
       },
       "context": "East Quay · its street lights, late in the evening"
+    },
+    {
+      "id": "12",
+      "priority": 2,
+      "windowSim": [
+        14,
+        16
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "12a",
+          "from": "pose:home",
+          "to": "pose:home",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 14.1,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        }
+      ],
+      "captions": [
+        {
+          "id": "due",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "due",
+          "lines": [
+            "Port Alder. A storm is due tonight."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "disclosure",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "disclosure",
+          "lines": [
+            "A simulated day on a live DeviceChain",
+            "instance, recorded and sped up"
+          ],
+          "needs": null,
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [],
+        "links": []
+      },
+      "context": "Port Alder · the harbour"
+    },
+    {
+      "id": "13",
+      "priority": 2,
+      "windowSim": [
+        14,
+        18
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "13a",
+          "from": "pose:film:basin",
+          "to": "pose:film:basin",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 14.1,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        },
+        {
+          "id": "13b",
+          "from": "pose:pump-basin:pair",
+          "to": "pose:pump-basin:pair",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 14.1,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        },
+        {
+          "id": "13c",
+          "from": "pose:pump-basin:pair",
+          "to": "pose:pump-basin:close",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 14.1,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        }
+      ],
+      "captions": [
+        {
+          "id": "job",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "job",
+          "lines": [
+            "This pump needs cleaning before the storm.",
+            "Cleaning it means stopping it."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "waits",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "waits",
+          "lines": [
+            "It waits until the crew is on site.",
+            "Until then the pump stays ready."
+          ],
+          "needs": {
+            "all": [
+              {
+                "command": {
+                  "status": "QUEUED",
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "flush-well",
+                  "as": "order",
+                  "fields": {
+                    "held": "true"
+                  },
+                  "present": [
+                    "windowToken"
+                  ]
+                }
+              },
+              {
+                "maintenance": {
+                  "status": "DECLARED",
+                  "mode": "occurred",
+                  "identity": "$match.order.windowToken",
+                  "fromSim": 6,
+                  "toSim": 18
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        },
+        {
+          "id": "sent",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "sent",
+          "lines": [
+            "Sent at {sent}, when the crew came on.",
+            "Clean before the storm."
+          ],
+          "needs": {
+            "all": [
+              {
+                "command": {
+                  "status": "QUEUED",
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "flush-well",
+                  "as": "order",
+                  "fields": {
+                    "held": "true"
+                  },
+                  "present": [
+                    "windowToken"
+                  ]
+                }
+              },
+              {
+                "command": {
+                  "status": "SENT",
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "flush-well",
+                  "command": "$match.order.command",
+                  "fields": {
+                    "inWindow": "true"
+                  },
+                  "bind": {
+                    "sent": "clock"
+                  }
+                }
+              },
+              {
+                "command": {
+                  "status": "SUCCESSFUL",
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "flush-well",
+                  "command": "$match.order.command"
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [
+          {
+            "id": "order",
+            "family": "other",
+            "label": "Cleaning ordered at {ordered}",
+            "source": "PLATFORM",
+            "needs": {
+              "command": {
+                "status": "QUEUED",
+                "mode": "occurred",
+                "device": "hp-pump-basin",
+                "key": "flush-well",
+                "as": "order",
+                "fields": {
+                  "held": "true"
+                },
+                "present": [
+                  "windowToken"
+                ],
+                "bind": {
+                  "ordered": "clock"
+                }
+              }
+            }
+          },
+          {
+            "id": "hours",
+            "family": "other",
+            "label": "Waits for the crew's hours",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "command": {
+                    "status": "QUEUED",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "as": "order",
+                    "fields": {
+                      "held": "true"
+                    },
+                    "present": [
+                      "windowToken"
+                    ]
+                  }
+                },
+                {
+                  "maintenance": {
+                    "status": "DECLARED",
+                    "mode": "occurred",
+                    "identity": "$match.order.windowToken",
+                    "fromSim": 6,
+                    "toSim": 18
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "go",
+            "family": "other",
+            "label": "Cleaning sent at {sent}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "command": {
+                    "status": "QUEUED",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "as": "order",
+                    "fields": {
+                      "held": "true"
+                    },
+                    "present": [
+                      "windowToken"
+                    ]
+                  }
+                },
+                {
+                  "command": {
+                    "status": "SENT",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "command": "$match.order.command",
+                    "fields": {
+                      "inWindow": "true"
+                    },
+                    "bind": {
+                      "sent": "clock"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "done",
+            "family": "other",
+            "label": "Cleaning done",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "command": {
+                    "status": "QUEUED",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "as": "order",
+                    "fields": {
+                      "held": "true"
+                    },
+                    "present": [
+                      "windowToken"
+                    ]
+                  }
+                },
+                {
+                  "command": {
+                    "status": "SUCCESSFUL",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "flush-well",
+                    "command": "$match.order.command"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "links": [
+          [
+            "order",
+            "hours"
+          ],
+          [
+            "hours",
+            "go"
+          ],
+          [
+            "go",
+            "done"
+          ]
+        ]
+      },
+      "context": "The Basin · its storm pump"
+    },
+    {
+      "id": "14",
+      "priority": 2,
+      "windowSim": [
+        16.9,
+        19
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "14a",
+          "from": "pose:storm-home",
+          "to": "pose:storm-home",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 17.0,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        }
+      ],
+      "captions": [
+        {
+          "id": "rising",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "rising",
+          "lines": [
+            "The storm is here,",
+            "and the water is rising on every quay."
+          ],
+          "needs": {
+            "tally": {
+              "of": {
+                "any": [
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-north-1",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  },
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-north-2",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  },
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-north-3",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  },
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-east-1",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  },
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-east-2",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  },
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-east-3",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  },
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-basin-1",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  },
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-basin-2",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  },
+                  {
+                    "measure": {
+                      "mode": "occurred",
+                      "device": "hp-gauge-basin-3",
+                      "key": "water_level_m",
+                      "fields": {
+                        "rising": "true"
+                      }
+                    }
+                  }
+                ]
+              },
+              "field": "device",
+              "bind": "n",
+              "min": 9
+            }
+          },
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [
+          {
+            "id": "surge",
+            "family": "other",
+            "label": "Water rising fast at {n} gauges",
+            "source": "PLATFORM",
+            "needs": {
+              "tally": {
+                "of": {
+                  "any": [
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-north-1",
+                        "key": "surge-rising"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-north-2",
+                        "key": "surge-rising"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-north-3",
+                        "key": "surge-rising"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-east-1",
+                        "key": "surge-rising"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-east-2",
+                        "key": "surge-rising"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-east-3",
+                        "key": "surge-rising"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-basin-1",
+                        "key": "surge-rising"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-basin-2",
+                        "key": "surge-rising"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "device": "hp-gauge-basin-3",
+                        "key": "surge-rising"
+                      }
+                    }
+                  ]
+                },
+                "field": "device",
+                "bind": "n",
+                "min": 9
+              }
+            }
+          }
+        ],
+        "links": []
+      },
+      "context": "Port Alder · the harbour"
+    },
+    {
+      "id": "15",
+      "priority": 2,
+      "windowSim": [
+        16.9,
+        18.6
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "15a",
+          "from": "pose:film:well",
+          "to": "pose:film:well",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 17.0,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        },
+        {
+          "id": "15b",
+          "from": "pose:film:outflow",
+          "to": "pose:film:outflow",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 17.0,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        }
+      ],
+      "captions": [
+        {
+          "id": "filling",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "filling",
+          "lines": [
+            "The same pump. Its well is filling up."
+          ],
+          "needs": {
+            "measure": {
+              "mode": "occurred",
+              "device": "hp-pump-basin",
+              "key": "wet_well_m",
+              "fields": {
+                "rising": "true"
+              },
+              "maxAgeS": 12
+            }
+          },
+          "holdS": 3
+        },
+        {
+          "id": "starts",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "starts",
+          "lines": [
+            "DeviceChain starts the pump."
+          ],
+          "needs": {
+            "all": [
+              {
+                "alarm": {
+                  "status": "RAISED",
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "wet-well-high",
+                  "as": "high"
+                }
+              },
+              {
+                "command": {
+                  "status": "SENT",
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "start-pump",
+                  "as": "start",
+                  "fields": {
+                    "alarmToken": "$match.high.identity"
+                  }
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        },
+        {
+          "id": "drains",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "drains",
+          "lines": [
+            "DeviceChain starts the pump,",
+            "and the water goes down."
+          ],
+          "needs": {
+            "all": [
+              {
+                "alarm": {
+                  "status": "RAISED",
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "wet-well-high",
+                  "as": "high"
+                }
+              },
+              {
+                "command": {
+                  "status": "SENT",
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "start-pump",
+                  "as": "start",
+                  "fields": {
+                    "alarmToken": "$match.high.identity"
+                  }
+                }
+              },
+              {
+                "measure": {
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "pump_running",
+                  "fields": {
+                    "value": "1"
+                  },
+                  "fromSim": 17.52,
+                  "toSim": 18.6
+                }
+              },
+              {
+                "measure": {
+                  "mode": "occurred",
+                  "device": "hp-pump-basin",
+                  "key": "wet_well_m",
+                  "fields": {
+                    "falling": "true"
+                  },
+                  "fromSim": 17.56,
+                  "toSim": 18.6
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [
+          {
+            "id": "high",
+            "family": "other",
+            "label": "Water at the alarm level, {at}",
+            "source": "PLATFORM",
+            "needs": {
+              "alarm": {
+                "status": "RAISED",
+                "mode": "occurred",
+                "device": "hp-pump-basin",
+                "key": "wet-well-high",
+                "as": "high",
+                "bind": {
+                  "at": "clock"
+                }
+              }
+            }
+          },
+          {
+            "id": "start",
+            "family": "other",
+            "label": "Start order sent at {at}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "alarm": {
+                    "status": "RAISED",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "wet-well-high",
+                    "as": "high"
+                  }
+                },
+                {
+                  "command": {
+                    "status": "SENT",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "start-pump",
+                    "as": "start",
+                    "fields": {
+                      "alarmToken": "$match.high.identity"
+                    },
+                    "bind": {
+                      "at": "clock"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "running",
+            "family": "other",
+            "label": "Pump running",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "alarm": {
+                    "status": "RAISED",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "wet-well-high",
+                    "as": "high"
+                  }
+                },
+                {
+                  "command": {
+                    "status": "SENT",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "start-pump",
+                    "as": "start",
+                    "fields": {
+                      "alarmToken": "$match.high.identity"
+                    }
+                  }
+                },
+                {
+                  "measure": {
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "pump_running",
+                    "fields": {
+                      "value": "1"
+                    },
+                    "fromSim": 17.52,
+                    "toSim": 18.6
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "over",
+            "family": "other",
+            "label": "Alarm over at {at}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "alarm": {
+                    "status": "RAISED",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "wet-well-high",
+                    "as": "high"
+                  }
+                },
+                {
+                  "command": {
+                    "status": "SENT",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "start-pump",
+                    "as": "start",
+                    "fields": {
+                      "alarmToken": "$match.high.identity"
+                    }
+                  }
+                },
+                {
+                  "measure": {
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "pump_running",
+                    "fields": {
+                      "value": "1"
+                    },
+                    "fromSim": 17.52,
+                    "toSim": 18.6
+                  }
+                },
+                {
+                  "alarm": {
+                    "status": "CLEARED",
+                    "mode": "occurred",
+                    "device": "hp-pump-basin",
+                    "key": "wet-well-high",
+                    "cycle": "$match.high.cycle",
+                    "identity": "$match.high.identity",
+                    "bind": {
+                      "at": "clock"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "links": [
+          [
+            "high",
+            "start"
+          ],
+          [
+            "start",
+            "running"
+          ],
+          [
+            "running",
+            "over"
+          ]
+        ]
+      },
+      "context": "The Basin · its storm pump and well"
+    },
+    {
+      "id": "16",
+      "priority": 2,
+      "windowSim": [
+        19.5,
+        21.7
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "16a",
+          "from": "pose:film:east",
+          "to": "pose:film:east",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 19.6,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        },
+        {
+          "id": "16b",
+          "from": "pose:film:east",
+          "to": "pose:film:east",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 19.6,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        },
+        {
+          "id": "16c",
+          "from": "pose:film:east",
+          "to": "pose:film:east",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 19.6,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        }
+      ],
+      "captions": [
+        {
+          "id": "dark",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "dark",
+          "lines": [
+            "19:45. East Quay loses power."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "told",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "told",
+          "lines": [
+            "{n} have gone quiet.",
+            "The duty crew is told which ones."
+          ],
+          "needs": {
+            "all": [
+              {
+                "tally": {
+                  "of": {
+                    "any": [
+                      {
+                        "alarm": {
+                          "status": "RAISED",
+                          "mode": "occurred",
+                          "key": "light-silent"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "RAISED",
+                          "mode": "occurred",
+                          "key": "charger-offline"
+                        }
+                      }
+                    ]
+                  },
+                  "field": "device",
+                  "bind": "n",
+                  "min": 6
+                }
+              },
+              {
+                "tally": {
+                  "of": {
+                    "attempt": {
+                      "status": "SENT",
+                      "mode": "occurred",
+                      "key": "absence"
+                    }
+                  },
+                  "field": "alarmToken",
+                  "bind": "m",
+                  "min": 6
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        },
+        {
+          "id": "power",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "power",
+          "lines": [
+            "21:15. Power is back."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "back",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "back",
+          "lines": [
+            "Power is back,",
+            "and all {n} are reporting again."
+          ],
+          "needs": {
+            "tally": {
+              "of": {
+                "any": [
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "key": "light-silent"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "key": "charger-offline"
+                    }
+                  }
+                ]
+              },
+              "field": "device",
+              "bind": "n",
+              "min": 6
+            }
+          },
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [
+          {
+            "id": "quiet",
+            "family": "other",
+            "label": "{n} stopped reporting, {at}",
+            "source": "PLATFORM",
+            "needs": {
+              "tally": {
+                "of": {
+                  "any": [
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "key": "light-silent"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "RAISED",
+                        "mode": "occurred",
+                        "key": "charger-offline"
+                      }
+                    }
+                  ]
+                },
+                "field": "device",
+                "bind": "n",
+                "min": 6,
+                "lastClock": "at"
+              }
+            }
+          },
+          {
+            "id": "told",
+            "family": "other",
+            "label": "Duty crew told, {at}",
+            "source": "PLATFORM",
+            "needs": {
+              "tally": {
+                "of": {
+                  "attempt": {
+                    "status": "SENT",
+                    "mode": "occurred",
+                    "key": "absence"
+                  }
+                },
+                "field": "alarmToken",
+                "bind": "m",
+                "min": 6,
+                "lastClock": "at"
+              }
+            }
+          },
+          {
+            "id": "back",
+            "family": "other",
+            "label": "{n} reporting again, {at}",
+            "source": "PLATFORM",
+            "needs": {
+              "tally": {
+                "of": {
+                  "any": [
+                    {
+                      "alarm": {
+                        "status": "CLEARED",
+                        "mode": "occurred",
+                        "key": "light-silent"
+                      }
+                    },
+                    {
+                      "alarm": {
+                        "status": "CLEARED",
+                        "mode": "occurred",
+                        "key": "charger-offline"
+                      }
+                    }
+                  ]
+                },
+                "field": "device",
+                "bind": "n",
+                "min": 6,
+                "lastClock": "at"
+              }
+            }
+          }
+        ],
+        "links": [
+          [
+            "quiet",
+            "told"
+          ],
+          [
+            "told",
+            "back"
+          ]
+        ]
+      },
+      "context": "East Quay · its street lights and chargers"
+    },
+    {
+      "id": "17",
+      "priority": 2,
+      "windowSim": [
+        6,
+        24
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "17a",
+          "from": "pose:film:east",
+          "to": "pose:film:east",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 6.1,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        }
+      ],
+      "captions": [
+        {
+          "id": "down",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "down",
+          "lines": [
+            "The water is down and the quay is empty."
+          ],
+          "needs": {
+            "tally": {
+              "of": {
+                "any": [
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-north-1",
+                      "key": "flood-level"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-north-2",
+                      "key": "flood-level"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-north-3",
+                      "key": "flood-level"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-east-1",
+                      "key": "flood-level"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-east-2",
+                      "key": "flood-level"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-east-3",
+                      "key": "flood-level"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-basin-1",
+                      "key": "flood-level"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-basin-2",
+                      "key": "flood-level"
+                    }
+                  },
+                  {
+                    "alarm": {
+                      "status": "CLEARED",
+                      "mode": "occurred",
+                      "device": "hp-gauge-basin-3",
+                      "key": "flood-level"
+                    }
+                  }
+                ]
+              },
+              "field": "device",
+              "bind": "n",
+              "min": 9
+            }
+          },
+          "holdS": 3
+        },
+        {
+          "id": "dimmed",
+          "kind": "claim",
+          "source": "PLATFORM",
+          "slot": "dimmed",
+          "lines": [
+            "The water is down and the quay is empty.",
+            "The {n} lights dim to save power."
+          ],
+          "needs": {
+            "all": [
+              {
+                "tally": {
+                  "of": {
+                    "any": [
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-north-1",
+                          "key": "flood-level"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-north-2",
+                          "key": "flood-level"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-north-3",
+                          "key": "flood-level"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-east-1",
+                          "key": "flood-level"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-east-2",
+                          "key": "flood-level"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-east-3",
+                          "key": "flood-level"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-basin-1",
+                          "key": "flood-level"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-basin-2",
+                          "key": "flood-level"
+                        }
+                      },
+                      {
+                        "alarm": {
+                          "status": "CLEARED",
+                          "mode": "occurred",
+                          "device": "hp-gauge-basin-3",
+                          "key": "flood-level"
+                        }
+                      }
+                    ]
+                  },
+                  "field": "device",
+                  "bind": "m",
+                  "min": 9
+                }
+              },
+              {
+                "campaign": {
+                  "status": "FIRED",
+                  "mode": "occurred",
+                  "key": "set-dim",
+                  "as": "dim",
+                  "present": [
+                    "level",
+                    "title"
+                  ],
+                  "bind": {
+                    "level": "level"
+                  }
+                }
+              },
+              {
+                "tally": {
+                  "of": {
+                    "any": [
+                      {
+                        "measure": {
+                          "mode": "occurred",
+                          "device": "hp-light-east-1",
+                          "key": "dim_pct",
+                          "fields": {
+                            "falling": "true",
+                            "value": "$match.dim.level"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "mode": "occurred",
+                          "device": "hp-light-east-2",
+                          "key": "dim_pct",
+                          "fields": {
+                            "falling": "true",
+                            "value": "$match.dim.level"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "mode": "occurred",
+                          "device": "hp-light-east-3",
+                          "key": "dim_pct",
+                          "fields": {
+                            "falling": "true",
+                            "value": "$match.dim.level"
+                          }
+                        }
+                      },
+                      {
+                        "measure": {
+                          "mode": "occurred",
+                          "device": "hp-light-east-4",
+                          "key": "dim_pct",
+                          "fields": {
+                            "falling": "true",
+                            "value": "$match.dim.level"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "field": "device",
+                  "bind": "n",
+                  "min": 4
+                }
+              }
+            ]
+          },
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [
+          {
+            "id": "plan",
+            "family": "other",
+            "label": "Dim order, set that morning",
+            "source": "PLATFORM",
+            "needs": {
+              "campaign": {
+                "status": "DECLARED",
+                "mode": "occurred",
+                "key": "set-dim",
+                "fromSim": 6,
+                "toSim": 12
+              }
+            }
+          },
+          {
+            "id": "dim",
+            "family": "other",
+            "label": "{n} lights at {level} % by {at}",
+            "source": "PLATFORM",
+            "needs": {
+              "all": [
+                {
+                  "campaign": {
+                    "status": "FIRED",
+                    "mode": "occurred",
+                    "key": "set-dim",
+                    "as": "dim",
+                    "present": [
+                      "level",
+                      "title"
+                    ],
+                    "bind": {
+                      "level": "level"
+                    }
+                  }
+                },
+                {
+                  "tally": {
+                    "of": {
+                      "any": [
+                        {
+                          "measure": {
+                            "mode": "occurred",
+                            "device": "hp-light-east-1",
+                            "key": "dim_pct",
+                            "fields": {
+                              "falling": "true",
+                              "value": "$match.dim.level"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "mode": "occurred",
+                            "device": "hp-light-east-2",
+                            "key": "dim_pct",
+                            "fields": {
+                              "falling": "true",
+                              "value": "$match.dim.level"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "mode": "occurred",
+                            "device": "hp-light-east-3",
+                            "key": "dim_pct",
+                            "fields": {
+                              "falling": "true",
+                              "value": "$match.dim.level"
+                            }
+                          }
+                        },
+                        {
+                          "measure": {
+                            "mode": "occurred",
+                            "device": "hp-light-east-4",
+                            "key": "dim_pct",
+                            "fields": {
+                              "falling": "true",
+                              "value": "$match.dim.level"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "field": "device",
+                    "bind": "n",
+                    "min": 4,
+                    "lastClock": "at"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "links": [
+          [
+            "plan",
+            "dim"
+          ]
+        ]
+      },
+      "context": "East Quay · its street lights"
+    },
+    {
+      "id": "18",
+      "priority": 2,
+      "windowSim": [
+        21,
+        26
+      ],
+      "plannedSim": null,
+      "preRollS": 0,
+      "triggerTimeoutS": 30,
+      "queueTtlS": 0,
+      "once": true,
+      "cutsOnly": true,
+      "watch": null,
+      "trigger": null,
+      "terminal": null,
+      "shots": [
+        {
+          "id": "18a",
+          "from": "pose:night-home",
+          "to": "pose:night-home",
+          "moveS": 0,
+          "holdMinS": 6,
+          "holdMaxS": 20,
+          "cueSim": 21.1,
+          "until": null,
+          "captions": [],
+          "followDeviceFromTrigger": "none",
+          "tags": []
+        }
+      ],
+      "captions": [
+        {
+          "id": "ready",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "ready",
+          "lines": [
+            "Ready before the storm."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "bridge",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "bridge",
+          "lines": [
+            "Ready before the storm."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "subline",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "subline",
+          "lines": [
+            "DeviceChain: open-source IoT platform,",
+            "ready for AI agents."
+          ],
+          "needs": null,
+          "holdS": 3
+        },
+        {
+          "id": "fiction",
+          "kind": "scenario",
+          "source": "SCENARIO",
+          "slot": "fiction",
+          "lines": [
+            "Port Alder is a fictional harbour",
+            "with simulated devices."
+          ],
+          "needs": null,
+          "holdS": 3
+        }
+      ],
+      "chain": {
+        "nodes": [],
+        "links": []
+      },
+      "context": "Port Alder · the harbour"
     }
   ],
   "cuts": [
@@ -7200,6 +8911,604 @@
             "full"
           ],
           "push": 0.06
+        }
+      ]
+    },
+    {
+      "id": "storm",
+      "targetS": 158,
+      "chapters": [
+        {
+          "id": "before"
+        },
+        {
+          "id": "pump"
+        },
+        {
+          "id": "storm"
+        },
+        {
+          "id": "well"
+        },
+        {
+          "id": "dark"
+        },
+        {
+          "id": "quiet"
+        },
+        {
+          "id": "back"
+        },
+        {
+          "id": "dim"
+        },
+        {
+          "id": "end"
+        }
+      ],
+      "segments": [
+        {
+          "page": "12",
+          "shot": "12a",
+          "chapter": "before",
+          "durS": 12,
+          "moveS": 0,
+          "recordedWallFromS": 508.4,
+          "recordedWallToS": 520.4,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "due",
+              "atS": 0.0,
+              "holdS": 5
+            }
+          ],
+          "overlays": [
+            {
+              "id": "disclosure",
+              "atS": 0.35,
+              "holdS": 5
+            }
+          ],
+          "nodes": [],
+          "pins": [],
+          "push": 0.06,
+          "vo": {
+            "id": "S01",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S01-line",
+                "text": "This is Port Alder, a small harbour town. A storm is due tonight, on a very high tide, and the harbour manager has one afternoon to get ready.",
+                "durS": 8.17,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "13",
+          "shot": "13a",
+          "chapter": "pump",
+          "durS": 14,
+          "moveS": 0,
+          "recordedWallFromS": 526.4,
+          "recordedWallToS": 540.4,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "job",
+              "atS": 0.0,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "order"
+          ],
+          "pins": [],
+          "push": 0.03,
+          "vo": {
+            "id": "S02",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S02-line",
+                "text": "This pump keeps the Basin clear of water. It needs cleaning before tonight, but cleaning means stopping it, and the crew isn't here yet.",
+                "durS": 7.43,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "13",
+          "shot": "13b",
+          "chapter": "pump",
+          "durS": 12,
+          "moveS": 0,
+          "recordedWallFromS": 540.4,
+          "recordedWallToS": 600.4,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "waits",
+              "atS": 0.0,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "order",
+            "hours"
+          ],
+          "pins": [],
+          "push": 0.04,
+          "vo": {
+            "id": "S03",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S03-line",
+                "text": "So the order goes in now, and it waits for the crew's hours. If the rain comes early, the pump is still there.",
+                "durS": 6.13,
+                "claims": [
+                  {
+                    "id": "waits"
+                  }
+                ]
+              },
+              {
+                "id": "S03-floor",
+                "text": "The order waits for the crew.",
+                "durS": 3,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "13",
+          "shot": "13c",
+          "chapter": "pump",
+          "durS": 12,
+          "moveS": 12,
+          "recordedWallFromS": 601.6,
+          "recordedWallToS": 613.6,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "sent",
+              "atS": 0.0,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "hours",
+            "go",
+            "done"
+          ],
+          "pins": [],
+          "vo": {
+            "id": "S04",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S04-line",
+                "text": "Just after four the crew comes on, the order goes out, and the pump is cleaned. That leaves about an hour.",
+                "durS": 5.99,
+                "claims": [
+                  {
+                    "id": "sent"
+                  }
+                ]
+              },
+              {
+                "id": "S04-floor",
+                "text": "The afternoon goes on.",
+                "durS": 3,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "14",
+          "shot": "14a",
+          "chapter": "storm",
+          "durS": 14,
+          "moveS": 0,
+          "recordedWallFromS": 659.6,
+          "recordedWallToS": 673.6,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "rising",
+              "atS": 0.0,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "surge"
+          ],
+          "pins": [
+            "surge-rising"
+          ],
+          "push": 0.06,
+          "vo": {
+            "id": "S05",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S05-line",
+                "text": "By a quarter past five it's raining hard, and the wind is pushing the tide in. The water is climbing on every quay.",
+                "durS": 6.78,
+                "claims": [
+                  {
+                    "id": "rising"
+                  }
+                ]
+              },
+              {
+                "id": "S05-floor",
+                "text": "The storm is here.",
+                "durS": 3,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "15",
+          "shot": "15a",
+          "chapter": "well",
+          "durS": 10,
+          "moveS": 0,
+          "recordedWallFromS": 673.6,
+          "recordedWallToS": 683.6,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "filling",
+              "atS": 0.0,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "high"
+          ],
+          "pins": [],
+          "push": 0.05,
+          "vo": {
+            "id": "S06",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S06-line",
+                "text": "Back at the Basin, rainwater is filling the pump's well. Once it reaches the yellow ring, somebody has to start that pump.",
+                "durS": 7.38,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "15",
+          "shot": "15b",
+          "chapter": "well",
+          "durS": 18,
+          "moveS": 0,
+          "recordedWallFromS": 683.7,
+          "recordedWallToS": 701.7,
+          "seamPose": "pose:home",
+          "dissolveS": 0,
+          "captions": [
+            {
+              "id": "starts",
+              "atS": 0.0,
+              "holdS": 3
+            },
+            {
+              "id": "drains",
+              "atS": 3.25,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "high",
+            "start",
+            "running",
+            "over"
+          ],
+          "pins": [],
+          "push": 0.05,
+          "vo": {
+            "id": "S07",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S07-line",
+                "text": "DeviceChain has seen it too, and it starts the pump. Out of the pipe in the wall, the water goes back into the harbour, and the well drains.",
+                "durS": 7.57,
+                "claims": [
+                  {
+                    "id": "drains"
+                  },
+                  {
+                    "id": "running"
+                  },
+                  {
+                    "id": "over"
+                  }
+                ]
+              },
+              {
+                "id": "S07-floor",
+                "text": "The evening goes on.",
+                "durS": 3,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "16",
+          "shot": "16a",
+          "chapter": "dark",
+          "durS": 14,
+          "moveS": 0,
+          "recordedWallFromS": 815.6,
+          "recordedWallToS": 829.6,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "dark",
+              "atS": 1.45,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [],
+          "pins": [],
+          "vo": {
+            "id": "S08",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S08-line",
+                "text": "Then, at a quarter to eight, the storm takes out the power on East Quay. The street lights go dark, and the car chargers stop.",
+                "durS": 6.69,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "16",
+          "shot": "16b",
+          "chapter": "quiet",
+          "durS": 16,
+          "moveS": 0,
+          "recordedWallFromS": 878.8,
+          "recordedWallToS": 894.8,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "told",
+              "atS": 0.0,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "quiet",
+            "told"
+          ],
+          "pins": [
+            "light-silent",
+            "charger-offline"
+          ],
+          "vo": {
+            "id": "S09",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S09-line",
+                "text": "With no power they can't report that anything is wrong. DeviceChain notices who has gone quiet, and the duty crew gets a message for each one: four lights and two chargers.",
+                "durS": 10.12,
+                "claims": [
+                  {
+                    "id": "told",
+                    "bound": {
+                      "n": "6"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "S09-floor",
+                "text": "East Quay is still dark.",
+                "durS": 3,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "16",
+          "shot": "16c",
+          "chapter": "back",
+          "durS": 12,
+          "moveS": 0,
+          "recordedWallFromS": 910,
+          "recordedWallToS": 922,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "power",
+              "atS": 0.0,
+              "holdS": 3
+            },
+            {
+              "id": "back",
+              "atS": 3.05,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "back"
+          ],
+          "pins": [
+            "light-silent",
+            "charger-offline"
+          ],
+          "vo": {
+            "id": "S10",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S10-line",
+                "text": "At a quarter past nine the power comes back. All six report in, and their alarms close without anyone touching them.",
+                "durS": 6.41,
+                "claims": [
+                  {
+                    "id": "back",
+                    "bound": {
+                      "n": "6"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "S10-floor",
+                "text": "The lights are on again.",
+                "durS": 3,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "17",
+          "shot": "17a",
+          "chapter": "dim",
+          "durS": 14,
+          "moveS": 0,
+          "recordedWallFromS": 958,
+          "recordedWallToS": 972,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "down",
+              "atS": 0.0,
+              "holdS": 3
+            },
+            {
+              "id": "dimmed",
+              "atS": 3.65,
+              "holdS": 5
+            }
+          ],
+          "overlays": [],
+          "nodes": [
+            "plan",
+            "dim"
+          ],
+          "pins": [],
+          "vo": {
+            "id": "S11",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S11-line",
+                "text": "By ten the water is down and there's nobody on the quay. Those same four lights turn themselves down to save power. That order was set in the morning.",
+                "durS": 8.96,
+                "claims": [
+                  {
+                    "id": "plan"
+                  },
+                  {
+                    "id": "dimmed",
+                    "bound": {
+                      "n": "4"
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "S11-floor",
+                "text": "It is late, and the quay is quiet.",
+                "durS": 3,
+                "claims": []
+              }
+            ]
+          }
+        },
+        {
+          "page": "18",
+          "shot": "18a",
+          "chapter": "end",
+          "durS": 10,
+          "moveS": 0,
+          "recordedWallFromS": 1000.4,
+          "recordedWallToS": 1010.4,
+          "seamPose": "pose:home",
+          "dissolveS": 0.5,
+          "captions": [
+            {
+              "id": "ready",
+              "atS": 0.0,
+              "holdS": 3
+            }
+          ],
+          "overlays": [
+            {
+              "id": "bridge",
+              "atS": 4.6,
+              "holdS": 5
+            },
+            {
+              "id": "subline",
+              "atS": 5.4,
+              "holdS": 4
+            },
+            {
+              "id": "fiction",
+              "atS": 5.4,
+              "holdS": 4
+            }
+          ],
+          "nodes": [],
+          "pins": [],
+          "endCard": true,
+          "push": 0.03,
+          "vo": {
+            "id": "S12",
+            "atS": 0.35,
+            "takes": [
+              {
+                "id": "S12-line",
+                "text": "All of this was set up before the rain started. When the storm came, Port Alder was ready for it.",
+                "durS": 5.71,
+                "claims": []
+              }
+            ]
+          }
         }
       ]
     }

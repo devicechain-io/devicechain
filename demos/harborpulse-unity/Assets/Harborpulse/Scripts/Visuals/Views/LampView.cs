@@ -19,7 +19,7 @@ namespace DeviceChain.Harborpulse.Visuals
         public void Apply(LampState p, HarborFrame frame, SkyState sky, Vector3 camera, bool showDimmed)
         {
             var on = p.Condition == LampCondition.On;
-            rig["Lantern"].GetComponent<MeshRenderer>().sharedMaterial = on ? mats.LampOn : p.Condition == LampCondition.Off ? mats.LampOff : p.Condition == LampCondition.Silent ? mats.LampSilent : mats.LampUnknown;
+            rig["Lantern"].GetComponent<MeshRenderer>().sharedMaterial = on ? mats.LampOn : p.Condition == LampCondition.Off ? mats.LampOff : p.Condition == LampCondition.Silent ? (showDimmed ? mats.LampOff : mats.LampSilent) : mats.LampUnknown;
             var power = (float)frame.World.FeederPower(rig.Placement.Device.Quay);
             var lantern = rig["Lantern"].GetComponent<MeshRenderer>();
             // A dimmed lamp is seen to be dimmed: its halo goes down with the light it throws, and its glass, far brighter than white at full level, by the square of it. At its full level nothing differs.

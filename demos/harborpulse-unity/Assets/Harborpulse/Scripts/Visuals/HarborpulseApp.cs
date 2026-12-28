@@ -43,7 +43,7 @@ namespace DeviceChain.Harborpulse.Visuals
         public const string EyeFlag = "-hp-eye";
         /// <summary>
         /// REPLAY: <c>-hp-replay DIR</c> plays a recorded live day (a recording directory, or one compact file) with no network, and
-        /// <c>-hp-cut c90|c300|additions</c> renders that authored cut of the storyboard over it: every frame is one step of
+        /// <c>-hp-cut c90|c300|additions|storm</c> renders that authored cut of the storyboard over it: every frame is one step of
         /// <c>-hp-render-fps</c> (30), whatever the machine's speed, and is written as a PNG into <c>-hp-render-dir</c> beside
         /// <c>render.json</c> (the segments and their rates), <c>frame_check.json</c> (every caption, shown or not, and the records
         /// behind each claim; every voice-over line, its takes and the claims that license each), <c>vo_cues.json</c> (for the audio
@@ -343,9 +343,10 @@ namespace DeviceChain.Harborpulse.Visuals
         {
             try
             {
-                if (File.Exists(path)) using (var one = new StreamReader(path)) replayDay = RecordedDay.Load(one);
+                var cutName = CommandLineArgs.Get(args, CutFlag, out _) ?? "c90"; var platformTimes = StoryCut.OnPlatformTimes(cutName);
+                if (File.Exists(path)) using (var one = new StreamReader(path)) replayDay = RecordedDay.Load(platformTimes, one);
                 else using (var observed = new StreamReader(Path.Combine(path, "observed.ndjson"))) using (var worldSamples = new StreamReader(Path.Combine(path, "world.ndjson")))
-                    replayDay = RecordedDay.Load(observed, worldSamples);
+                    replayDay = RecordedDay.Load(platformTimes, observed, worldSamples);
                 replaySource = new ReplaySource(replayDay, layout);
                 views.ShowDimmed = replayDay.Records.Any(o => o.Kind == "campaign");
                 var lookPath = CommandLineArgs.Get(args, LookFlag, out _);
@@ -359,7 +360,7 @@ namespace DeviceChain.Harborpulse.Visuals
                     StartCoroutine(CaptureLook());
                     return;
                 }
-                cut = new CutPlayer(storyboard, CommandLineArgs.Get(args, CutFlag, out _) ?? "c90", replayDay, map);
+                cut = new CutPlayer(storyboard, cutName, replayDay, map);
                 // The voice-over's frame check, before a frame is drawn: the takes an assembly plays (or, with none named, the cut's
                 // own) are decided again from the recording, and a take that plays while its claim is unmet stops the render.
                 var playedCues = CommandLineArgs.Get(args, VoCuesFlag, out _);
@@ -474,7 +475,7 @@ namespace DeviceChain.Harborpulse.Visuals
         void ApplyCut()
         {
             directorView = DirectorView.ForCut(cutFrame);
-            Hud?.Apply(new HudFrame { View = directorView, Badge = "RECORDED", Sim = cutFrame.Sim, ClockS = cutFrame.ShowS, Pins = HudModel.Pins(frame),
+            Hud?.Apply(new HudFrame { View = directorView, Badge = "RECORDED", Sim = cutFrame.Sim, ClockS = cutFrame.ShowS, Pins = HudModel.Pins(frame, cutFrame.Authored.Pins),
                 Tags = HudModel.Tags(layout, directorView.Tags, sceneCamera.aspect < 1 ? 2 : 4),
                 ExtraProblem = string.Join(" | ", new[] { digestProblem }.Concat(map.ReadinessWarnings).Where(p => !string.IsNullOrEmpty(p))) });
             // The text audit: what the HUD drew and what the world's tags drew, as drawn (the clock's digits aside). A tag that names

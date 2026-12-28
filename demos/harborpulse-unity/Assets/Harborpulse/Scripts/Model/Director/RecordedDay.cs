@@ -51,7 +51,12 @@ namespace DeviceChain.Harborpulse.Model.Director
         public DateTimeOffset At(double wallS) => Epoch.AddSeconds(wallS);
 
         /// <summary>Reads recorder streams (or one compact file holding every row). Checkpoints are not needed.</summary>
-        public static RecordedDay Load(params TextReader[] streams)
+        public static RecordedDay Load(params TextReader[] streams) => Load(false, streams);
+        /// <summary>
+        /// With <paramref name="platformTimes"/>, an alarm's, a command's and a notification's record stands from the instant the platform
+        /// put on it, where the recorder read it later (its reads are seconds apart). Everything else, and every value, is as recorded.
+        /// </summary>
+        public static RecordedDay Load(bool platformTimes, params TextReader[] streams)
         {
             var day = new RecordedDay(); var all = new List<Observation>();
             foreach (var input in streams)
@@ -86,6 +91,7 @@ namespace DeviceChain.Harborpulse.Model.Director
             day.Run = started.Run;
             day.StartedAt = DateTimeOffset.Parse(day.Run, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
             day.Epoch = day.StartedAt.AddSeconds(-started.OccurredAtS);
+            if (platformTimes) { day.PlatformTimes = true; all = all.Select(AtItsTime).ToList(); }
             foreach (var o in all.OrderBy(o => o.ObservedAtS))
             {
                 if (o.Run != day.Run) throw new FormatException("the recording holds more than one run");
@@ -98,6 +104,25 @@ namespace DeviceChain.Harborpulse.Model.Director
                 series.Rows.Add(o); series.Newest.Add(newest);
             }
             return day;
+        }
+        /// <summary>See <see cref="Load(bool, TextReader[])"/>.</summary>
+        public bool PlatformTimes { get; private set; }
+        static Observation AtItsTime(Observation o)
+            => (o.Kind == "alarm" || o.Kind == "command" || o.Kind == "attempt") && o.Source == EvidenceSource.Platform && o.HasOccurrence && o.OccurredAtS < o.ObservedAtS
+                ? new Observation(o.Run, o.Kind, o.Identity, o.Device, o.Key, o.Cycle, o.Command, o.Attempt, o.Status, o.OccurredAtS, o.OccurredAtS, o.Sim, o.Source, o.Fields, o.Sets) : o;
+        /// <summary>
+        /// An alarm's sampled severity and acknowledgement at an instant. On the platform's times an alarm can stand a few seconds before
+        /// the recorder's next sample holds it: it then has the first one that does.
+        /// </summary>
+        public bool TryAlarmSample(string alarm, double wallS, out KeyValuePair<string, bool> sample)
+        {
+            sample = default;
+            for (var i = WorldIndex(wallS); i < world.Count && world[i].WallS <= wallS + 20; i++)
+            {
+                if (world[i].Alarms != null && world[i].Alarms.TryGetValue(alarm, out sample)) return true;
+                if (!PlatformTimes) return false;
+            }
+            return false;
         }
         static WorldSample ReadWorld(double at, JsonElement data)
         {
@@ -255,13 +280,13 @@ namespace DeviceChain.Harborpulse.Model.Director
             get
             {
                 if (alarms != null) return alarms;
-                alarms = new List<HarborAlarm>(); var sampled = day.WorldAt(wallS).Alarms;
+                alarms = new List<HarborAlarm>();
                 foreach (var cycle in Seen("alarm").GroupBy(o => o.Identity + "|" + o.Cycle))
                 {
                     var raised = cycle.FirstOrDefault(o => o.Status == "RAISED"); if (raised == null) continue;
                     var cleared = cycle.FirstOrDefault(o => o.Status == "CLEARED"); var id = External(raised.Device);
                     var severity = UnrecordedSeverity; var acknowledged = false;
-                    if (sampled != null && sampled.TryGetValue(id + "|" + raised.Key, out var s)) { severity = s.Key; acknowledged = s.Value; }
+                    if (day.TryAlarmSample(id + "|" + raised.Key, wallS, out var s)) { severity = s.Key; acknowledged = s.Value; }
                     var last = cycle.OrderBy(o => o.OccurredAtS).Last();
                     alarms.Add(new HarborAlarm(id, raised.Key, cleared != null ? "CLEARED" : "ACTIVE", severity, acknowledged, day.At(last.OccurredAtS), day.At(cycle.Max(o => o.ObservedAtS))));
                 }

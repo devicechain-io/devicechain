@@ -414,6 +414,10 @@ namespace DeviceChain.Harborpulse.Model.Director
             poses.Add(StoryPoses.EastLamps, lamps);
             poses.Add(StoryPoses.EastLamps + StoryPoses.TallSuffix, tallLamps);
             tall.Add(lamps, tallLamps);
+            poses.Add(StoryPoses.FilmBasin, new CameraPose(new Point3(-165, 7, -18), new Point3(-178, 4.2, -3), 50));
+            poses.Add(StoryPoses.FilmWell, new CameraPose(new Point3(-167.5, 8.5, -6.6), new Point3(-177, 1.2, -6.6), 38));
+            poses.Add(StoryPoses.FilmOutflow, new CameraPose(new Point3(-120, 14, -40), new Point3(-180, 3, 4), 36));
+            poses.Add(StoryPoses.FilmEast, new CameraPose(new Point3(162, 2.6, -56), new Point3(151, 9.5, 10), 44));
             // Outside the quay the eye sits just above the water and the look is flattened to put the horizon about a third of the way down.
             // from inside the harbour, over the water off the basin, looking east-south-east across the quay's devices: no breakwater or lighthouse is
             // in front of the subject, and the east light stands at the right edge in the middle distance

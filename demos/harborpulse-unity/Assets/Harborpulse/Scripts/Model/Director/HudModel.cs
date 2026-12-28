@@ -112,10 +112,11 @@ namespace DeviceChain.Harborpulse.Model.Director
         /// One pin per device with an active alarm: its worst recorded severity, how many alarms it has, and whether all of them are
         /// acknowledged. A cleared alarm is not active: the pin board turns it into a tick by itself.
         /// </summary>
-        public static IReadOnlyList<PinInput> Pins(HarborFrame frame)
+        /// <param name="keys">The alarms to show, or null for all of them: a film's shot shows only its own scene's.</param>
+        public static IReadOnlyList<PinInput> Pins(HarborFrame frame, IReadOnlyList<string> keys = null)
         {
             if (frame == null) return Array.Empty<PinInput>();
-            return frame.Beacons.Where(b => !b.Cleared).GroupBy(b => b.Device, StringComparer.Ordinal)
+            return frame.Beacons.Where(b => !b.Cleared && (keys == null || keys.Contains(b.Key))).GroupBy(b => b.Device, StringComparer.Ordinal)
                 .Select(g => new PinInput(g.Key, g.Max(b => AlarmPins.Severity(b.Severity)), g.Count(), g.All(b => b.Acknowledged))).ToArray();
         }
         /// <summary>The top strip's one line: what the picture is, the place, the scene's clock, and the chips.</summary>

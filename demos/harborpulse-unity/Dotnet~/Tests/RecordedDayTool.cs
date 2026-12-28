@@ -21,11 +21,11 @@ namespace DeviceChain.Harborpulse.Tests
     /// </summary>
     public class RecordedDayTool
     {
-        public static RecordedDay Load(string dir)
+        public static RecordedDay Load(string dir, bool platformTimes = false)
         {
-            if (File.Exists(dir)) using (var one = new StreamReader(dir)) return RecordedDay.Load(one);
+            if (File.Exists(dir)) using (var one = new StreamReader(dir)) return RecordedDay.Load(platformTimes, one);
             using (var observed = new StreamReader(Path.Combine(dir, "observed.ndjson"))) using (var world = new StreamReader(Path.Combine(dir, "world.ndjson")))
-                return RecordedDay.Load(observed, world);
+                return RecordedDay.Load(platformTimes, observed, world);
         }
         [Test]
         public void TraceBothCutsOverARecordedDay()
@@ -38,7 +38,7 @@ namespace DeviceChain.Harborpulse.Tests
             Console.WriteLine("run " + day.Run + " · " + day.EndS.ToString("0.0") + " s · sim " + day.SimAt(0).ToString("0.00") + " to " + day.SimAt(day.EndS).ToString("0.00"));
             foreach (var cut in story.Cuts.Select(c => c.Id))
             {
-                var player = new CutPlayer(story, cut, day, map);
+                var player = new CutPlayer(story, cut, StoryCut.OnPlatformTimes(cut) ? Load(dir, true) : day, map);
                 for (var t = 0.0; t < player.DurationS; t += 1.0 / 30) player.Frame(t);
                 Console.WriteLine("== " + cut);
                 foreach (var e in player.Trace)

@@ -158,6 +158,8 @@ namespace DeviceChain.Harborpulse.Model.Director
         public double DissolveS { get; internal set; }
         public IReadOnlyList<CutCaption> Overlays { get; internal set; }
         public string Borrowed { get; internal set; }
+        /// <summary>The alarms whose markers this shot shows (alarm keys), or null for every active one. A shot of a film shows only the markers of its own scene.</summary>
+        public IReadOnlyList<string> Pins { get; internal set; }
         public IReadOnlyList<CutCaption> Captions { get; internal set; }
         public IReadOnlyList<string> Nodes { get; internal set; }
         public double Rate => (RecordedWallToS - RecordedWallFromS) / DurS;
@@ -170,6 +172,16 @@ namespace DeviceChain.Harborpulse.Model.Director
         /// film of its own (no cold open, no end card, no voice), and a storyboard may be without it.
         /// </summary>
         public const string Additions = "additions";
+        /// <summary>The film of the storm evening: one story in twelve scenes, with its own voice and end card. A storyboard may be without it.</summary>
+        public const string Storm = "storm";
+        public const double StormS = 158;
+        static readonly string[] Optional = { Additions, Storm };
+        public static bool IsOptional(string cut) => Optional.Contains(cut);
+        /// <summary>
+        /// The cut reads each alarm, command and notification at the time the platform put on it, not at the later instant the recorder's
+        /// next read brought it (up to twenty seconds): its shots show the clock and the record side by side.
+        /// </summary>
+        public static bool OnPlatformTimes(string cut) => cut == Storm;
         /// <summary>No shot of the short cut is under four seconds, and none of the long one under five.</summary>
         public static double MinShotS(string cut) => cut == "c90" ? 4 : 5;
         /// <summary>How long a chapter's tag takes the kicker's place.</summary>
@@ -210,7 +222,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                     if (pages.Length == 0) throw new FormatException("no pages");
                     var cuts = StrictJson.Array(root, "cuts").Select(e => ReadCut(e, pages, map)).ToArray();
                     Unique(cuts.Select(c => c.Id), "cut");
-                    if (!cuts.Select(c => c.Id).Where(id => id != StoryCut.Additions).OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "c300", "c90" })) throw new FormatException("cuts require c90 and c300");
+                    if (!cuts.Select(c => c.Id).Where(id => !StoryCut.IsOptional(id)).OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "c300", "c90" })) throw new FormatException("cuts require c90 and c300");
                     return new Storyboard { Pages = pages, Cuts = cuts };
                 }
             }
@@ -365,15 +377,15 @@ namespace DeviceChain.Harborpulse.Model.Director
         static StoryCut ReadCut(JsonElement e, IReadOnlyList<StoryPage> pages, PresentationMap map)
         {
             StrictJson.Keys(e, "id", "targetS", "segments", "chapters", "loopSeamS"); var id = StrictJson.Str(e, "id");
-            if (id != "c90" && id != "c300" && id != StoryCut.Additions) throw new FormatException("unknown cut " + id);
-            var target = StrictJson.Num(e, "targetS"); if (target != (id == "c90" ? 90 : id == "c300" ? 300 : 54)) throw new FormatException("cut target " + id);
+            if (id != "c90" && id != "c300" && !StoryCut.IsOptional(id)) throw new FormatException("unknown cut " + id);
+            var target = StrictJson.Num(e, "targetS"); if (target != (id == "c90" ? 90 : id == "c300" ? 300 : id == StoryCut.Storm ? StoryCut.StormS : 54)) throw new FormatException("cut target " + id);
             var chapters = StrictJson.Array(e, "chapters").Select(c => { StrictJson.Keys(c, "id", "tag"); return new CutChapter { Id = StrictJson.Str(c, "id"), Tag = StrictJson.Str(c, "tag", "") }; }).ToArray();
             Unique(chapters.Select(c => c.Id), "chapter");
             var seam = StrictJson.Num(e, "loopSeamS", 0); if (seam < 0 || seam > 3) throw new FormatException("loop seam " + id);
             var minShot = StoryCut.MinShotS(id); var voIds = new HashSet<string>(StringComparer.Ordinal); string previousChapter = null; var chapterOrder = 0;
             var segments = StrictJson.Array(e, "segments").Select(s =>
             {
-                StrictJson.Keys(s, "seamPose", "dissolveS", "overlays", "page", "shot", "durS", "moveS", "recordedWallFromS", "recordedWallToS", "borrowed", "captions", "nodes", "chapter", "from", "to", "push", "cardDock", "vo", "endCard", "chart");
+                StrictJson.Keys(s, "seamPose", "dissolveS", "overlays", "page", "shot", "durS", "moveS", "recordedWallFromS", "recordedWallToS", "borrowed", "captions", "nodes", "chapter", "from", "to", "push", "cardDock", "vo", "endCard", "chart", "pins");
                 var segment = new CutSegment { Page = StrictJson.Str(s, "page"), Shot = StrictJson.Str(s, "shot"), DurS = StrictJson.Num(s, "durS"), MoveS = StrictJson.Num(s, "moveS"), RecordedWallFromS = StrictJson.Num(s, "recordedWallFromS"), RecordedWallToS = StrictJson.Num(s, "recordedWallToS"), Borrowed = StrictJson.Str(s, "borrowed", "none") };
                 segment.SeamPose = StrictJson.Str(s, "seamPose"); segment.DissolveS = StrictJson.Num(s, "dissolveS");
                 if (segment.SeamPose != "pose:home" || segment.DissolveS < 0 || segment.DissolveS > segment.DurS) throw new FormatException("invalid seam");
@@ -392,6 +404,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                 segment.Push = StrictJson.Num(s, "push", 0); if (segment.Push < 0 || segment.Push > 0.4) throw new FormatException("cut push " + segment.Shot);
                 segment.CardDock = StrictJson.Str(s, "cardDock", "br"); if (!new[] { "br", "tr", "bl" }.Contains(segment.CardDock)) throw new FormatException("unknown card dock " + segment.CardDock);
                 segment.Chart = ShowsChart(s, page, segment.Shot);
+                if (s.TryGetProperty("pins", out _)) segment.Pins = StrictJson.Array(s, "pins").Select(v => v.GetString()).ToArray();
                 segment.EndCard = s.TryGetProperty("endCard", out _) && Bool(s, "endCard");
                 if (s.TryGetProperty("vo", out var voElement) && voElement.ValueKind != JsonValueKind.Null)
                 {

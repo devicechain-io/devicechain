@@ -184,6 +184,18 @@ Shader "Harborpulse/Water"
                 return best;
             }
 
+            // How far inside a quay's rectangle a point is (m); negative outside all three.
+            float QuayDepth(float2 xz)
+            {
+                float best = -1e6;
+                [unroll] for (int q = 0; q < 3; q++)
+                {
+                    float2 d = min(xz - _TideRects[q].xy, _TideRects[q].zw - xz);
+                    best = max(best, min(d.x, d.y));
+                }
+                return best;
+            }
+
             // The planar reflection, softened: a small vertical-biased kernel on a blurred mip. blur is in screen UV.
             // The pass clears to transparent black, so filtering has already weighted each sample's colour by its coverage:
             // sum the samples as they are and divide by the summed coverage once.
@@ -223,6 +235,8 @@ Shader "Harborpulse/Water"
                         clip(dot(delta, delta) - _HarborWellDiscs[well].z * _HarborWellDiscs[well].z);
                     }
                 }
+                // A storm's wave can stand higher than the deck: behind the wall the quay is solid, so the surface ends just inside it.
+                clip(1.2 - QuayDepth(i.positionWS.xz));
                 float3 offset, n;
                 HarborWaves(i.restXZ, i.waveScale, offset, n);
                 // the fine ripples and the rain rings are smaller than a pixel a few hundred metres out: fade them before they sparkle

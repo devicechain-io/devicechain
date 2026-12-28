@@ -165,6 +165,8 @@ namespace DeviceChain.Harborpulse.Model.Director
                 }
                 for (var i = 0; i < plan.Captions.Count; i++)
                     plan.Captions[i].EndS = i + 1 < plan.Captions.Count ? plan.Captions[i + 1].AppearS : segment.DurS;
+                // the end card takes the frame when its first line comes: a caption shown before it leaves then
+                if (segment.EndCard && segment.Overlays.Count > 0) foreach (var line in plan.Captions) line.EndS = Math.Min(line.EndS, segment.Overlays.Min(o => o.AtS));
                 foreach (var at in segment.Overlays) { var line = Resolve(plan, at, true, pageShown, at.AtS, null); if (line != null) { line.EndS = segment.DurS; plan.Overlays.Add(line); } }
                 if (plan.Shot.FollowDeviceFromTrigger != "none" && triggers.TryGetValue(page.Id, out var trigger) && trigger != null) plan.FollowDevice = trigger.Device;
                 if (segment.Vo != null) { plan.Vo = Decide(plan, plans.Count); cues.Add(plan.Vo); }
@@ -178,7 +180,7 @@ namespace DeviceChain.Harborpulse.Model.Director
                 var continues = i + 1 < plans.Count && plans[i + 1].Page == p.Page && plans[i + 1].Segment.Nodes.Count > 0;
                 if (continues) continue;
                 var latest = p.StartS + p.Segment.DurS - ChainCardState.ExitFadeS;
-                p.CardExitAtS = p.Vo == null ? latest : Math.Min(latest, p.Vo.EndS + CardLingerS);
+                p.CardExitAtS = p.Vo == null || cut == StoryCut.Storm ? latest : Math.Min(latest, p.Vo.EndS + CardLingerS);
             }
         }
         static string N(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);

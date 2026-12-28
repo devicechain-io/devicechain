@@ -43,6 +43,9 @@ namespace DeviceChain.Harborpulse.Model.Director
         /// <summary>A cut's own view: along East Quay's edge from its southern steps, all four street lights one behind the other.</summary>
         public const string EastLamps = "pose:east-quay:lamps";
 
+        /// <summary>The storm film's own views: the Basin's pump house with its well, down into that well, the pump's outflow from over the water, and East Quay's lamps from inland.</summary>
+        public const string FilmBasin = "pose:film:basin", FilmWell = "pose:film:well", FilmOutflow = "pose:film:outflow", FilmEast = "pose:film:east";
+
         public static readonly string[] Home = { "pose:home", "pose:home:portrait", "pose:night-home", "pose:storm-home" };
 
         public static IEnumerable<string> GroundLevel()
