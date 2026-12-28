@@ -1,16 +1,16 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/tiers';
 import { AreaGate } from '@/components/AreaUnavailable';
 import { AREA } from '@/lib/capabilities';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Trash2, Users } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -20,6 +20,7 @@ import { TierForm } from '@/routes/admin/tiers/TierForm';
 import { TierAiModelsPanel } from '@/routes/admin/tiers/TierAiModelsPanel';
 import { TierPill } from '@/components/tiers/TierPill';
 import { CopyToken } from '@/components/ui/copy-token';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 // Keyed by the route: the entity is found in a list that does not reload when only the
 // token changes, and the form below seeds its fields from the tier it is first handed.
@@ -40,39 +41,13 @@ function TierDetail() {
   const confirm = useConfirm();
 
   const [version, reload] = useReload();
-  const { data: tiers, loading, error } = useQuery(listTenantTierCatalog, [version]);
+  const query = useQuery(listTenantTierCatalog, [version]);
+  const { data: tiers } = query;
 
   const tier = tiers?.find((t) => t.token === token) ?? null;
 
 
-  // Gate the spinner and error on the FIRST load only (no data yet). Saving reloads this
-  // query, and useQuery re-enters `loading` on every refetch while keeping the prior
-  // `tiers` — so a bare `if (loading)` unmounted the whole page (and TierForm) to a
-  // spinner after every save, remounting the form on the default Basic tab and dumping an
-  // operator who saved from Settings back to Basic. With `!tiers` the form stays mounted
-  // and the active tab is preserved; the refetch repaints in place. (Same first-load
-  // gating the matrix page and TierAiModelsPanel use.)
-  if (loading && !tiers) {
-    return (
-      <PageShell title={token}>
-        <LoadingState description={t('loadingTier')} />
-      </PageShell>
-    );
-  }
-  if (error && !tiers) {
-    return (
-      <PageShell title={token}>
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!tier) {
-    return (
-      <PageShell title={token}>
-        <ErrorState description={t('tierNotFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!tier) return <PendingPage id={token} query={query} />;
 
   const inUse = tier.tenantCount > 0;
 
@@ -84,7 +59,7 @@ function TierDetail() {
     if (
       !(await confirm({
         title: t('deleteTierTitle'),
-        description: t('deleteTierConfirm', { token: tier.token }),
+        description: t('deleteTierConfirm', { token: quotedRecord(tier) }),
         confirmLabel: t('delete'),
       }))
     )
@@ -92,7 +67,7 @@ function TierDetail() {
     try {
       const ok = await deleteTenantTier(tier.token);
       toast(
-        ok ? t('tierDeletedToast', { token: tier.token }) : t('tierDeleteNotFoundToast', { token: tier.token }),
+        ok ? t('tierDeletedToast', { token: recordName(tier) }) : t('tierDeleteNotFoundToast', { token: recordName(tier) }),
       );
       navigate('/admin/tiers');
     } catch (err) {
@@ -102,6 +77,7 @@ function TierDetail() {
 
   return (
     <PageShell
+      query={query}
       // The display name is the title; its token rides on the same line as a copyable
       // chip. Below sit the colored tier pill (the color is the tier's identity) and the
       // tenant count (a tier can be unnamed, so fall back to the token as the title too).

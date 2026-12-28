@@ -9,6 +9,7 @@
 // containing the other (ADR-065 rejected a tier ordinal for exactly that reason). It is a
 // shelf, not a ladder.
 
+import '@/i18n/lazy/tiers';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, GripVertical } from 'lucide-react';
@@ -62,7 +63,7 @@ export default function TiersPage() {
   const navigate = useNavigate();
   const { toast } = useToast();
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(listTenantTierCatalog, [version]);
+  const { data, loading, error, refetch } = useQuery(listTenantTierCatalog, [version]);
 
   // Local working copy so a drag reorders instantly. Reset from the server on every
   // (re)load, so a rejected reorder — or another operator's change — snaps back to truth.
@@ -128,9 +129,9 @@ export default function TiersPage() {
         {loading && order.length === 0 ? (
           <LoadingState description={t('loading')} />
         ) : error && order.length === 0 ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : order.length === 0 ? (
-          <EmptyState description={t('empty')} />
+          <EmptyState description={t('empty')} create={{ label: t('newTier'), onClick: () => navigate('/admin/tiers/new') }} />
         ) : (
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
             <SortableContext items={order.map((tr) => tr.token)} strategy={verticalListSortingStrategy}>

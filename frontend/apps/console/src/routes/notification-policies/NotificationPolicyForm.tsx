@@ -16,11 +16,12 @@ import { NumberField } from '@/components/ui/number-field';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { FormRow } from '@/components/ui/form-row';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox } from '@/components/ui/combobox';
 import { Select, SelectItem } from '@/components/ui/select';
@@ -51,6 +52,7 @@ import {
   policyEditRequest,
   type PolicyDraft,
 } from './policyRequest';
+import { recordName } from '@/lib/record-name';
 
 function browserTimeZone(): string {
   try {
@@ -154,11 +156,11 @@ export function NotificationPolicyForm({
     try {
       if (editing) {
         await updateNotificationPolicy(entity.token, request ?? {}, entity.updatedAt);
-        onDone(t('entities:notificationPolicyUpdatedToast', { token: entity.token }));
+        onDone(t('entities:notificationPolicyUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const trimmed = token.trim();
         await createNotificationPolicy(policyCreateRequest(trimmed, draft));
-        onDone(t('entities:notificationPolicyCreatedToast', { token: trimmed }));
+        onDone(t('entities:notificationPolicyCreatedToast', { token: recordName({ token: trimmed, name }) }));
       }
     } catch (err) {
       const message = errMessage(err);
@@ -180,27 +182,18 @@ export function NotificationPolicyForm({
       <div className="space-y-4">
         {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
         {!canWrite && <HintText size="md">{t('entities:notificationPolicyReadOnly')}</HintText>}
-        <fieldset disabled={!canWrite} className="contents">
-        <FormField
-          label={t('common:colToken')}
-          htmlFor="np-token"
-          description={editing ? t('entities:notificationPolicyTokenFixed') : undefined}
-        >
-          {editing ? (
-            <Input id="np-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="np-token"
-              entityType="notification-policy"
-              value={token}
-              onChange={setToken}
-              seed={name}
-            />
-          )}
-        </FormField>
+        <fieldset disabled={!canWrite} className="min-w-0 space-y-4">
         <FormField label={t('common:colName')} htmlFor="np-name">
           <Input id="np-name" value={name} onChange={(ev) => setName(ev.target.value)} />
         </FormField>
+        <IdField
+          id="np-token"
+          entityType="notification-policy"
+          value={token}
+          onChange={setToken}
+          seed={name}
+          locked={editing}
+        />
         <FormField label={t('common:colDescription')} htmlFor="np-description">
           <Textarea
             id="np-description"
@@ -208,17 +201,19 @@ export function NotificationPolicyForm({
             onChange={(ev) => setDescription(ev.target.value)}
           />
         </FormField>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
-          <span>{t('common:enabled')}</span>
-          <span className="text-muted-foreground">{t('entities:notificationPolicyEnabledHint')}</span>
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={notifyOnClear} onCheckedChange={(c) => setNotifyOnClear(c === true)} />
-          <span>{t('entities:notificationPolicyNotifyOnClear')}</span>
-          <span className="text-muted-foreground">{t('entities:notificationPolicyNotifyOnClearHint')}</span>
-        </label>
-        <div className="grid gap-4 sm:grid-cols-3">
+        <CheckboxField
+          label={t('common:enabled')}
+          hint={t('entities:notificationPolicyEnabledHint')}
+          checked={enabled}
+          onChange={setEnabled}
+        />
+        <CheckboxField
+          label={t('entities:notificationPolicyNotifyOnClear')}
+          hint={t('entities:notificationPolicyNotifyOnClearHint')}
+          checked={notifyOnClear}
+          onChange={setNotifyOnClear}
+        />
+        <FormRow cols={3}>
           <FormField
             label={t('entities:notificationPolicyThrottle')}
             htmlFor="np-throttle"
@@ -258,7 +253,7 @@ export function NotificationPolicyForm({
               onValueChange={(raw) => setMaxEsc(raw)}
             />
           </FormField>
-        </div>
+        </FormRow>
 
         <section className="space-y-3" data-testid="quiet-hours">
           <h3 className="text-sm font-semibold">{t('entities:notificationPolicyQuietHours')}</h3>
@@ -266,15 +261,12 @@ export function NotificationPolicyForm({
             <ErrorBanner message={t('entities:notificationPolicyUnreadableQuietHours')} />
           ) : (
             <>
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  checked={quietOn}
-                  onCheckedChange={(c) => toggleQuiet(c === true)}
-                  disabled={busy}
-                  aria-label={t('entities:notificationPolicyQuietHoursOn')}
-                />
-                <span>{t('entities:notificationPolicyQuietHoursOn')}</span>
-              </label>
+              <CheckboxField
+                label={t('entities:notificationPolicyQuietHoursOn')}
+                checked={quietOn}
+                disabled={busy}
+                onChange={toggleQuiet}
+              />
               <HintText size="md">{t('entities:notificationPolicyQuietHoursHelp')}</HintText>
               {quietOn && (
                 <div className="space-y-4">

@@ -15,7 +15,7 @@
   "description": "整个实例范围内的认证事件，以及身份、角色和租户管理操作。",
   "filterByActorPlaceholder": "按操作者筛选…",
   "loadingAuditLog": "正在加载审计日志…",
-  "noAuditRecordsMatch": "没有符合条件的审计记录。",
+  "noAuditRecordsMatch": "没有审计记录。",
   "opCreate": "创建",
   "opDelete": "删除",
   "opLogin": "登录",

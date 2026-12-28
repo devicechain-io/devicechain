@@ -28,7 +28,6 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
@@ -36,6 +35,8 @@ import { IntegrationForm } from './IntegrationForm';
 import { IntegrationBadges } from './IntegrationBadges';
 import { IntegrationTokenReveal, type RevealedToken } from './IntegrationTokenReveal';
 import '@/i18n/lazy/integrations';
+import { recordName } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -50,7 +51,7 @@ export default function IntegrationsPage() {
   // drops it too; nothing else reads it and nothing persists it.
   const [revealed, setRevealed] = useState<RevealedToken | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listIntegrations({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -72,7 +73,7 @@ export default function IntegrationsPage() {
       <FormDrawer shot="integration-new" open={creating} onOpenChange={setCreating} title={t('newIntegration')}>
         <IntegrationForm
           onCreated={({ integration, issuedToken }) => {
-            toast(t('createdToast', { token: integration.token }));
+            toast(t('createdToast', { token: recordName(integration) }));
             setCreating(false);
             reload();
             setRevealed({ integration, token: issuedToken, rotated: false });
@@ -83,15 +84,14 @@ export default function IntegrationsPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('listEmpty')} />
+        <EmptyState description={t('listEmpty')} create={canWrite ? { label: t('newIntegration'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>
             <DataTableHead>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colType')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colScope')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colLastAuthFailure')}</DataTableHeaderCell>
@@ -103,13 +103,8 @@ export default function IntegrationsPage() {
                   key={i.id}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={`/integrations/${encodeURIComponent(i.token)}`}>
-                      {i.name || i.token}
-                    </DataTableLink>
-                  </DataTableCell>
                   <DataTableCell>
-                    <span className="font-mono text-xs text-foreground">{i.token}</span>
+                    <RecordCell record={i} to={`/integrations/${encodeURIComponent(i.token)}`} />
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">{t(`type_${i.type}`, { defaultValue: i.type })}</DataTableCell>
                   <DataTableCell className="text-muted-foreground">

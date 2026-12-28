@@ -14,6 +14,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { LoadingState } from '@/components/ui/loading-state';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
 import { Logo } from '@/components/brand/Logo';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { QrCode } from '@/components/mfa/QrCode';
@@ -123,7 +124,7 @@ function SecurityContent({ identityToken }: { identityToken: string }) {
 
   // `current` rather than `data`: the buttons below act on whether the account is enrolled, so
   // they must answer to THIS token's read and not a previous one.
-  const { current: status, loading, error: loadError } = useQuery(
+  const { current: status, loading, error: loadError, refetch } = useQuery(
     () => getMfaStatus(identityToken),
     [identityToken, version],
   );
@@ -202,7 +203,7 @@ function SecurityContent({ identityToken }: { identityToken: string }) {
   } else if (loading && !status) {
     body = <LoadingState description={t('loading')} />;
   } else if (loadError || !status) {
-    body = <ErrorState description={loadError ?? t('loadFailed')} />;
+    body = <ErrorState description={loadError ?? t('loadFailed')} onRetry={refetch} />;
   } else {
     body = (
       <div className="space-y-4">
@@ -472,9 +473,9 @@ function PasswordCodeForm({
       <h2 className="text-base font-semibold text-foreground">{title}</h2>
       <p className="text-sm text-muted-foreground">{description}</p>
       {warning && (
-        <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        <Notice tone="error">
           {warning}
-        </p>
+        </Notice>
       )}
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
       <FormField label={t('passwordLabel')} htmlFor="mfa-password">

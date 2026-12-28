@@ -29,7 +29,7 @@ import { tenantName } from './tenants/TenantName';
 export default function TenantsPage() {
   const { t } = useTranslation('tenants');
   const navigate = useNavigate();
-  const { data: tenants, loading, error } = useQuery(listTenants, []);
+  const { data: tenants, loading, error, refetch } = useQuery(listTenants, []);
 
   return (
     <PageShell
@@ -45,9 +45,9 @@ export default function TenantsPage() {
         {loading ? (
           <LoadingState description={t('loading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : !tenants || tenants.length === 0 ? (
-          <EmptyState description={t('empty')} />
+          <EmptyState description={t('empty')} create={{ label: t('newTenant'), onClick: () => navigate('/admin/tenants/new') }} />
         ) : (
           <DataTable>
             <DataTableHead>

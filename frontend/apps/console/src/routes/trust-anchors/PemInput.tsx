@@ -54,7 +54,7 @@ export function PemInput({
 
   return (
     <div className="space-y-2">
-      <Textarea
+      <Textarea code
         id={id}
         aria-label={label}
         value={value}
@@ -62,7 +62,6 @@ export function PemInput({
         spellCheck={false}
         disabled={disabled}
         placeholder={placeholder}
-        className="font-mono text-xs"
         onChange={(e) => onChange(e.target.value)}
       />
       <FilePicker onPick={(f) => void pick(f)} accept=".pem,.crt,.cer,text/plain" disabled={disabled}>

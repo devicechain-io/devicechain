@@ -298,7 +298,6 @@
   "profileCategoryPlaceholder": "thermostat",
   "profileCreateButton": "创建设备配置文件",
   "profileCreatedToast": "已创建设备配置文件“{{token}}”",
-  "profileTokenLockedHint": "配置文件标识符，不可更改。",
   "profileTokenPlaceholder": "thermostat-v2",
   "profileUpdatedToast": "已更新设备配置文件“{{token}}”",
   "ruleActionGuardNote": "仅当 <mono>{{guard}}</mono> 时运行，这是在画布上编写的分支条件。它在此处被保留；如需更改或移除，请切换到画布。",
