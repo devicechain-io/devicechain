@@ -24,7 +24,6 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
@@ -39,6 +38,7 @@ import { LinkRequestsPanel } from './LinkRequestsPanel';
 import { needsReapproval } from './idpForm';
 import { identityProviderPath } from './paths';
 import '@/i18n/lazy/identityProviders';
+import { RecordCell } from '@/components/ui/record-cell';
 
 export default function IdentityProvidersPage() {
   const { t } = useTranslation('identityProviders');
@@ -46,7 +46,7 @@ export default function IdentityProvidersPage() {
   const { toast } = useToast();
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(listIdpConnections, [version]);
+  const { data, loading, error, refetch } = useQuery(listIdpConnections, [version]);
 
   return (
     <PageShell
@@ -74,9 +74,9 @@ export default function IdentityProvidersPage() {
         {loading && !data ? (
           <LoadingState description={t('loadingConnections')} />
         ) : error && !data ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : !data || data.length === 0 ? (
-          <EmptyState description={t('emptyConnections')} />
+          <EmptyState description={t('emptyConnections')} create={{ label: t('newButton'), onClick: () => setCreating(true) }} />
         ) : (
           <DataTable>
             <DataTableHead>
@@ -93,10 +93,8 @@ export default function IdentityProvidersPage() {
                   key={c.token}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={identityProviderPath(c.token)}>
-                      {c.name || c.token}
-                    </DataTableLink>
+                  <DataTableCell>
+                    <RecordCell record={c} to={identityProviderPath(c.token)} />
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">
                     {t(`kind_${c.kind === 'instance' ? 'instance' : 'tenant'}`)}

@@ -18,12 +18,12 @@
 // here.
 
 import { useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Trash2 } from 'lucide-react';
 import { Trans, useTranslation } from 'react-i18next';
 import { isStaleWrite } from '@devicechain/client';
 import { PageShell } from '@/components/ui/page-shell';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
+import { PendingPage } from '@/components/ui/pending-page';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -33,7 +33,9 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
+import { recordName } from '@/lib/record-name';
 import { useQuery } from '@/lib/hooks/use-query';
+import { useRemoveAiProvider } from './useRemoveAiProvider';
 import {
   getAiProvider,
   listAiProviderKinds,
@@ -80,33 +82,13 @@ import '@/routes/admin/ai-providers/catalog';
 // data-loss risk — which is the whole point of writing it down rather than leaving the
 // next reader to infer a hazard that no longer exists.
 export default function AiProviderDetailPage() {
-  const { t } = useTranslation('aiProviders');
   // The router hands the param over already decoded. Decoding it again turned a token
   // holding a '%' into a different token, or threw on one such as "a%zz".
   const token = useParams<{ token: string }>().token ?? '';
-  const { data, loading, error } = useQuery(() => getAiProvider(token), [token]);
+  const query = useQuery(() => getAiProvider(token), [], [token]);
+  const { data } = query;
   const { data: kinds } = useQuery(listAiProviderKinds, []);
-  if (loading) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <LoadingState description={t('loadingProvider')} />
-      </PageShell>
-    );
-  }
-  if (error) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!data) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={t('providerNotFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!data) return <PendingPage id={token} query={query} banner="dashboard" />;
   // Remount the editor on token change so its state re-seeds from the loaded provider.
   return <AiProviderEditor key={token} loaded={data} kinds={kinds ?? []} />;
 }
@@ -140,6 +122,8 @@ function baselineFrom(p: AiProvider): Baseline {
 function AiProviderEditor({ loaded, kinds }: { loaded: AiProvider; kinds: string[] }) {
   const { t } = useTranslation('aiProviders');
   const { toast } = useToast();
+  const navigate = useNavigate();
+  const remove = useRemoveAiProvider();
 
   const [editor, setEditor] = useState<ProviderEditorState>(() => providerStateFrom(loaded));
   const [baseline, setBaseline] = useState<Baseline>(() => baselineFrom(loaded));
@@ -242,11 +226,18 @@ function AiProviderEditor({ loaded, kinds }: { loaded: AiProvider; kinds: string
     </div>
   );
 
+  // As saved last, not as it was when the page opened.
+  const saved = { token: loaded.token, name: baseline.name || null };
   return (
     <PageShell
-      title={loaded.name || loaded.token}
-      titleAdornment={loaded.name ? <CopyToken value={loaded.token} /> : undefined}
+      title={recordName(saved)}
+      titleAdornment={saved.name ? <CopyToken value={loaded.token} /> : undefined}
       banner="dashboard"
+      action={
+        <Button variant="destructive" size="sm" onClick={() => remove(saved, () => navigate('/admin/ai-providers'))}>
+          <Trash2 size={14} /> {t('common:delete')}
+        </Button>
+      }
     >
       <div className="space-y-4">
         {/* Above the tabs so a validation error (which may belong to a field on the other

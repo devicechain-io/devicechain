@@ -1,10 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useTranslation } from 'react-i18next';
 import {
-  tokenColumn,
-  nameColumn,
+  recordColumn,
   type RegistryResource,
 } from '@/components/registry';
 import {
@@ -14,16 +12,13 @@ import {
   type NotificationPolicyRecord,
 } from '@/lib/api/notifications';
 import { AREA } from '@/lib/capabilities';
+import { StatusBadge } from '@/routes/common';
 import { NotificationPolicyForm } from './NotificationPolicyForm';
-
-function EnabledCell({ enabled }: { enabled: boolean }) {
-  const { t } = useTranslation('common');
-  return <span>{enabled ? t('enabled') : t('disabled')}</span>;
-}
 
 // The notification-policy registry, described once for the generic list/detail/new pages.
 export const notificationPolicyResource: RegistryResource<NotificationPolicyRecord> = {
   basePath: '/notification-policies',
+  createRequires: 'notification:write',
   i18nKey: 'notificationPolicy',
   banner: 'dashboard',
   // notification-management is absent from the telemetry and ingest-only profiles.
@@ -35,11 +30,10 @@ export const notificationPolicyResource: RegistryResource<NotificationPolicyReco
   tokenOf: (p) => p.token,
   nameOf: (p) => p.name,
   columns: [
-    tokenColumn<NotificationPolicyRecord>(),
-    nameColumn<NotificationPolicyRecord>(),
+    recordColumn<NotificationPolicyRecord>(),
     {
       header: 'entities:notificationPolicyColEnabled',
-      cell: (p) => <EnabledCell enabled={p.enabled} />,
+      cell: (p) => <StatusBadge enabled={p.enabled} />,
     },
     {
       header: 'entities:notificationPolicyColRules',

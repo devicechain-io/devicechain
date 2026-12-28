@@ -15,7 +15,7 @@
   "description": "Authentication events and identity, role & tenant administration across the instance.",
   "filterByActorPlaceholder": "Filter by actor…",
   "loadingAuditLog": "Loading audit log…",
-  "noAuditRecordsMatch": "No audit records match.",
+  "noAuditRecordsMatch": "No audit records.",
   "opCreate": "Create",
   "opDelete": "Delete",
   "opLogin": "Login",

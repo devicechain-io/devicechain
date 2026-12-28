@@ -28,7 +28,6 @@ import enTheme from './locales/en/theme.json';
 import enApprovals from './locales/en/approvals.json';
 import enAlarms from './locales/en/alarms.json';
 import enTenants from './locales/en/tenants.json';
-import enTiers from './locales/en/tiers.json';
 import enConnectors from './locales/en/connectors.json';
 import enProvisioning from './locales/en/provisioning.json';
 import enUpdateSigners from './locales/en/updateSigners.json';
@@ -179,7 +178,6 @@ const enResources = {
     alarms: enAlarms,
     approvals: enApprovals,
     tenants: enTenants,
-    tiers: enTiers,
     connectors: enConnectors,
     provisioning: enProvisioning,
     updateSigners: enUpdateSigners,

@@ -67,6 +67,6 @@
   "tenantRequireLabel": "Require two-factor authentication",
   "tenantRequires": "{{tenant}} requires two-factor authentication. Set it up to continue.",
   "tenantSsoNote": "Single sign-on is governed by its connection's requirements and is not affected by this setting.",
-  "tenantTitle": "Security",
+  "tenantTitle": "Sign-in security",
   "title": "Account security"
 }

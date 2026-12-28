@@ -6,12 +6,12 @@
 // credential is write-only: the editor is told only whether one exists.
 
 import { useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { CopyToken } from '@/components/ui/copy-token';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,7 +20,9 @@ import { ErrorBanner } from '@/components/ui/error-banner';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
+import { recordName } from '@/lib/record-name';
 import { useQuery } from '@/lib/hooks/use-query';
+import { useRemoveConnector } from './useRemoveConnector';
 import { useAuth } from '@/auth/AuthProvider';
 import { isStaleWrite, hasAuthority } from '@devicechain/client';
 import { getConnector, updateConnector, type Connector } from '@/lib/api/connectors';
@@ -35,32 +37,12 @@ import {
 import { ConnectorVersionsPanel } from './ConnectorVersionsPanel';
 
 export default function ConnectorDetailPage() {
-  const { t } = useTranslation('connectors');
   const { token: rawToken } = useParams<{ token: string }>();
   const token = rawToken ?? '';
-  const { data, loading, error } = useQuery(() => getConnector(token), [token]);
+  const query = useQuery(() => getConnector(token), [], [token]);
+  const { data } = query;
 
-  if (loading) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <LoadingState description={t('loadingConnector')} />
-      </PageShell>
-    );
-  }
-  if (error) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!data) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={t('notFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!data) return <PendingPage id={token} query={query} banner="dashboard" />;
   // Remount the editor on token change so its state re-seeds from the loaded draft.
   return <ConnectorEditor key={token} loaded={data} />;
 }
@@ -68,6 +50,8 @@ export default function ConnectorDetailPage() {
 function ConnectorEditor({ loaded }: { loaded: Connector }) {
   const { t } = useTranslation('connectors');
   const { toast } = useToast();
+  const navigate = useNavigate();
+  const remove = useRemoveConnector();
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, 'connector:write');
 
@@ -177,11 +161,18 @@ function ConnectorEditor({ loaded }: { loaded: Connector }) {
     setBaseline((b) => ({ ...b, config: editorConfigJSON(next), updatedAt: draft.updatedAt }));
   };
 
+  // As saved last, not as it was when the page opened.
+  const saved = { token: loaded.token, name: baseline.name || null };
   return (
     <PageShell
-      title={loaded.name || loaded.token}
-      titleAdornment={loaded.name ? <CopyToken value={loaded.token} /> : undefined}
+      title={recordName(saved)}
+      titleAdornment={saved.name ? <CopyToken value={loaded.token} /> : undefined}
       banner="dashboard"
+      action={canWrite && (
+        <Button variant="destructive" size="sm" onClick={() => remove(saved, () => navigate('/connectors'))}>
+          <Trash2 size={14} /> {t('common:delete')}
+        </Button>
+      )}
     >
       <Tabs defaultValue="config">
         <TabsList>

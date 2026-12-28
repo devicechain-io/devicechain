@@ -11,24 +11,18 @@ import { useNavigate } from 'react-router-dom';
 import { Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
-import {
-  listConnectors,
-  createConnector,
-  deleteConnector,
-  getConnector,
-} from '@/lib/api/connectors';
+import { listConnectors, createConnector, getConnector } from '@/lib/api/connectors';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority } from '@devicechain/client';
 import { errMessage, useReload } from '@/routes/common';
@@ -40,7 +34,6 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
@@ -53,6 +46,9 @@ import {
   editorSecretArg,
   type ConnectorEditorState,
 } from './ConnectorConfigForm';
+import { type NamedRecord } from '@/lib/record-name';
+import { useRemoveConnector } from './useRemoveConnector';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -64,37 +60,24 @@ export default function ConnectorsPage() {
   const { t } = useTranslation('connectors');
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, 'connector:write');
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listConnectors({ pageNumber, pageSize }),
     [pageNumber, version],
   );
 
   const results = data?.results ?? [];
 
-  const remove = async (token: string) => {
-    if (
-      !(await confirm({
-        title: t('deleteTitle'),
-        description: t('deleteConfirm', { token }),
-        confirmLabel: t('delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteConnector(token);
-      toast(t('deleted', { token }));
+  const removeRecord = useRemoveConnector();
+  const remove = (record: NamedRecord) =>
+    removeRecord(record, () => {
       if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
       else reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+    });
 
   return (
     <PageShell
@@ -122,9 +105,9 @@ export default function ConnectorsPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} create={canWrite ? { label: t('newConnector'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>
@@ -140,10 +123,8 @@ export default function ConnectorsPage() {
                   key={c.token}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={`/connectors/${encodeURIComponent(c.token)}`}>
-                      {c.name || c.token}
-                    </DataTableLink>
+                  <DataTableCell>
+                    <RecordCell record={c} to={`/connectors/${encodeURIComponent(c.token)}`} />
                   </DataTableCell>
                   <DataTableCell className="text-muted-foreground">{typeLabel(c.type)}</DataTableCell>
                   <DataTableCell className="max-w-xs truncate text-muted-foreground">
@@ -156,7 +137,7 @@ export default function ConnectorsPage() {
                         size="sm"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void remove(c.token);
+                          void remove(c);
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
                       >
@@ -221,19 +202,17 @@ function ConnectorCreateForm({ onDone }: { onDone: (token: string) => void }) {
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField label={t('common:colToken')} htmlFor="cx-token">
-        <TokenField
-          id="cx-token"
-          entityType="connector"
-          value={token}
-          onChange={setToken}
-          seed={name}
-          checkAvailability={(tok) => getConnector(tok).then((c) => c === null)}
-        />
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="cx-name">
         <Input id="cx-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField
+        id="cx-token"
+        entityType="connector"
+        value={token}
+        onChange={setToken}
+        seed={name}
+        checkAvailability={(tok) => getConnector(tok).then((c) => c === null)}
+      />
       <FormField label={t('common:colDescription')} htmlFor="cx-description">
         <Textarea
           id="cx-description"
