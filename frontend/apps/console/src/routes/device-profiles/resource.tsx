@@ -191,7 +191,7 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
 // like the top-level registry `columns` config in this file. Declared as plain
 // consts rather than inline in the JSX below so they're outside the JSX tree the
 // (b)-sweep lint scans (mode: jsx-only) — matching how `@/components/registry`'s
-// own recordColumn()/descriptionColumn() are plain functions, not inline literals.
+// own tokenColumn()/descriptionColumn() are plain functions, not inline literals.
 const metricColumns: DefinitionColumn<MetricDefinition>[] = [
   {
     header: 'deviceProfiles:defColKey',

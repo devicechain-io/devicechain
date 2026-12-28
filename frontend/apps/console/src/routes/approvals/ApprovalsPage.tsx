@@ -44,7 +44,7 @@ function KillSwitch({ onChanged }: { onChanged: () => void }) {
   const { toast } = useToast();
   const confirm = useConfirm();
   const [version, reload] = useReload();
-  const { data, current, error } = useQuery(getAgentPolicy, [version]);
+  const { data, current, error, refetch } = useQuery(getAgentPolicy, [version]);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const [stepUp, setStepUp] = useState(false);
@@ -65,11 +65,11 @@ function KillSwitch({ onChanged }: { onChanged: () => void }) {
       else toast(errMessage(err), 'error');
     } finally { inFlight.current = false; setBusy(false); }
   };
-  if (!data) return error ? <ErrorState description={error} /> : <LoadingState description={t('loading')} />;
+  if (!data) return error ? <ErrorState description={error} onRetry={refetch} /> : <LoadingState description={t('loading')} />;
   const status = !data?.instanceEnabled ? 'notEnabled' : data.operatorSuspended ? 'suspended'
     : data.actuationOff ? 'off' : data.actuationInEffect ? 'inEffect' : 'policyOff';
   return <SectionPanel title={t('agentActions')}>
-    {error && <ErrorState description={error} />}
+    {error && <ErrorState description={error} onRetry={refetch} />}
     <p className="mb-3">{t(status)}</p>
     <Button variant={data?.actuationOff ? 'outline' : 'destructive'} disabled={!current || busy} loading={busy} onClick={change}>
       {t(data?.actuationOff ? 'turnOn' : 'turnOff')}
@@ -104,7 +104,7 @@ function Inbox() {
   const [version, reload] = useReload();
   // The rows are the answer to THIS filter and page only: `current`, never the sticky `data`, so a
   // failed or slow re-read can not leave another state's proposals on screen.
-  const { current: data, loading, error } = useQuery<AgentProposalPage>(() => area === 'device-management' ? listAgentProposals({ pageNumber, pageSize, state }) : listAgentProposals(area, { pageNumber, pageSize, state }), [area, pageNumber, state, version], [area]);
+  const { current: data, loading, error, refetch } = useQuery<AgentProposalPage>(() => area === 'device-management' ? listAgentProposals({ pageNumber, pageSize, state }) : listAgentProposals(area, { pageNumber, pageSize, state }), [area, pageNumber, state, version], [area]);
   return <PageShell title={t('title')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}>
     <div className="space-y-4">
       {isAdmin && <KillSwitch onChanged={reload} />}
@@ -116,7 +116,7 @@ function Inbox() {
         <Combobox value={state} allowClear={false} aria-label={t('state')} options={STATES.map(value => ({ value, label: t(value) }))}
           onChange={value => { setState(value as AgentProposalState); setPageNumber(1); }} />
       </ListFilters>
-      {loading ? <LoadingState description={t('loading')} /> : error ? <ErrorState description={error} />
+      {loading ? <LoadingState description={t('loading')} /> : error ? <ErrorState description={error} onRetry={refetch} />
         : !data?.results.length ? <EmptyState description={t('empty')} /> : <>
           <DataTable><DataTableHead>
             {COLUMNS.map(key => <DataTableHeaderCell key={key}>{t(key)}</DataTableHeaderCell>)}

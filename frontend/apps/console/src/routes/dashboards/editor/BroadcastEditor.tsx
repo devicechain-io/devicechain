@@ -11,7 +11,7 @@ import '@devicechain/host-widgets/broadcast.css';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Combobox } from '@/components/ui/combobox';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -90,10 +90,11 @@ export default function BroadcastEditor({ renderer, close, apply }: {
       <DialogContent className="max-w-5xl">
         <DialogTitle>{t('broadcastEdit')}</DialogTitle>
         <DialogDescription>{t('broadcastDescription')}</DialogDescription>
-        <label className="flex items-center gap-2 text-sm font-medium">
-          <Checkbox checked={enabled} onCheckedChange={(on) => { setEnabled(on === true); setPreview(false); }} />
-          {t('broadcastEnable')}
-        </label>
+        <CheckboxField
+          label={t('broadcastEnable')}
+          checked={enabled}
+          onChange={(on) => { setEnabled(on); setPreview(false); }}
+        />
         {enabled && preview && valid ? (
           <div className="h-[min(64vh,680px)] min-h-72 overflow-hidden rounded-md border">
             {/* The keyboard scope is a prop value, not prose. */}
@@ -144,24 +145,27 @@ export default function BroadcastEditor({ renderer, close, apply }: {
                 </div>
                 <fieldset className="grid max-h-36 gap-1 overflow-auto text-sm">
                   <legend className="font-medium">{t('broadcastFrame')}</legend>
-                  <label className="flex items-center gap-2">
-                    <Checkbox checked={scene.widgetIds === undefined} onCheckedChange={() => sceneChange({ widgetIds: undefined })} />
-                    {t('broadcastWhole')}
-                  </label>
+                  <CheckboxField
+                    label={t('broadcastWhole')}
+                    checked={scene.widgetIds === undefined}
+                    onChange={() => sceneChange({ widgetIds: undefined })}
+                  />
                   {[...new Set([...definition.widgets.map((widget) => widget.id), ...(scene.widgetIds ?? [])])].map((id) => {
                     const widget = definition.widgets.find((item) => item.id === id);
                     const title = widget?.options?.title;
                     const selectedIds = scene.widgetIds ?? [];
                     const included = selectedIds.includes(id);
                     return (
-                      <label key={id} className="flex items-center gap-2">
-                        <Checkbox checked={included} disabled={!included && selectedIds.length >= BROADCAST_MAX_WIDGETS}
-                          onCheckedChange={() => {
+                      <CheckboxField
+                        key={id}
+                        label={widget ? (typeof title === 'string' && title) || id : t('broadcastMissingWidget', { id })}
+                        checked={included}
+                        disabled={!included && selectedIds.length >= BROADCAST_MAX_WIDGETS}
+                        onChange={() => {
                             const widgetIds = included ? selectedIds.filter((key) => key !== id) : [...selectedIds, id];
                             sceneChange({ widgetIds: widgetIds.length > 0 ? widgetIds : undefined });
-                          }} />
-                        {widget ? (typeof title === 'string' && title) || id : t('broadcastMissingWidget', { id })}
-                      </label>
+                          }}
+                      />
                     );
                   })}
                 </fieldset>
@@ -172,12 +176,13 @@ export default function BroadcastEditor({ renderer, close, apply }: {
                 </div>
               </div>
             </div>
-            <label className="flex items-center gap-2 text-sm font-medium">
-              <Checkbox checked={!!show.alarm} onCheckedChange={(on) => setShow({ ...show,
-                alarm: on === true ? { minimumSeverity: 'MAJOR', holdSeconds: 8 } : undefined,
-              })} />
-              {t('broadcastCut')}
-            </label>
+            <CheckboxField
+              label={t('broadcastCut')}
+              checked={!!show.alarm}
+              onChange={(on) => setShow({ ...show,
+                alarm: on ? { minimumSeverity: 'MAJOR', holdSeconds: 8 } : undefined,
+              })}
+            />
             {show.alarm && (
               <div className="grid grid-cols-2 gap-3">
                 <label className={fieldClass}>{t('broadcastMinimum')}

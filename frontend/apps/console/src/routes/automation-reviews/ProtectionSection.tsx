@@ -13,9 +13,10 @@ import { formatTime } from '@/lib/utils';
 import { useReload } from '@/routes/common';
 import { StepUpPrompt } from '@/routes/approvals/shared';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { ErrorState } from '@/components/ui/error-state';
+import { ErrorBanner } from '@/components/ui/error-banner';
 import { PolicyChangeReview, SettingsSummary, policyNotice, protectionPath, useReviewAction, type Settings } from './PolicyChangeReview';
 
 const ANY_STEP = 'any';
@@ -24,8 +25,8 @@ export function ProtectionSection({ profileToken }: { profileToken: string }) {
   const { claims } = useAuth();
   const write = hasAuthority(claims, 'device:write') && !isScoped(claims);
   const [revision, reload] = useReload();
-  const { current: policy, error } = useQuery(() => getAutomationReviewPolicy(profileToken), [profileToken, revision]);
-  const { current: records, error: recordError } = useQuery(() => listAutomationReviewBreakGlass(profileToken), [profileToken, revision]);
+  const { current: policy, error, refetch } = useQuery(() => getAutomationReviewPolicy(profileToken), [profileToken, revision]);
+  const { current: records, error: recordError, refetch: refetchRecords } = useQuery(() => listAutomationReviewBreakGlass(profileToken), [profileToken, revision]);
   const [editing, setEditing] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const action = useReviewAction();
@@ -39,7 +40,7 @@ export function ProtectionSection({ profileToken }: { profileToken: string }) {
     reload();
   });
   return <SectionPanel title={t('protection')}>
-    {error && <ErrorState description={error} />}{failure && <ErrorState description={failure} />}
+    {error && <ErrorState description={error} onRetry={refetch} />}{failure && <ErrorBanner message={failure} />}
     {message && <p role="status">{message}</p>}
     {action.stepUp && <StepUpPrompt path={protectionPath(profileToken)} />}
     {policy && <div className="space-y-3">
@@ -48,10 +49,10 @@ export function ProtectionSection({ profileToken }: { profileToken: string }) {
       <p>{t('policyRevision', { revision: policy.revision })} · {policy.updatedBy} · {formatTime(policy.updatedAt)}</p>
       {write && <Button disabled={busy} onClick={() => { setSettings({ ...policy.effective }); setEditing(true); }}>{t('editProtection')}</Button>}
       {write && editing && settings && <form className="space-y-3" onSubmit={e => { e.preventDefault(); void save(); }}>
-        <label className="block"><Checkbox checked={settings.required} onCheckedChange={checked => setSettings({ ...settings, required: checked === true })} /> {t('requireReview')}</label>
+        <CheckboxField label={t('requireReview')} checked={settings.required} onChange={(checked) => setSettings({ ...settings, required: checked })} />
         <label className="block">{t('requiredApprovals')}<NumberField min={1} max={2} required value={settings.requiredApprovals}
           onValueChange={(raw) => setSettings({ ...settings, requiredApprovals: Number(raw) })} /></label>
-        <label className="block"><Checkbox checked={settings.allowSelfApproval} onCheckedChange={checked => setSettings({ ...settings, allowSelfApproval: checked === true })} /> {t('allowSelfApproval')}</label>
+        <CheckboxField label={t('allowSelfApproval')} checked={settings.allowSelfApproval} onChange={(checked) => setSettings({ ...settings, allowSelfApproval: checked })} />
         <label className="block">{t('approvalHours')}<NumberField min={0.25} max={168} step={ANY_STEP} required value={settings.approvalTtlSeconds / 3600}
           onValueChange={(raw) => setSettings({ ...settings, approvalTtlSeconds: Math.round(Number(raw) * 3600) })} /></label>
         <label className="block">{t('factorMinutes')}<NumberField min={1} max={60} step={ANY_STEP} required value={settings.stepUpMaxAgeSeconds / 60}
@@ -64,7 +65,7 @@ export function ProtectionSection({ profileToken }: { profileToken: string }) {
       </div>}
     </div>}
     <h3 className="mt-4 font-medium">{t('breakGlassRecord')}</h3>
-    {recordError && <ErrorState description={recordError} />}
+    {recordError && <ErrorState description={recordError} onRetry={refetchRecords} />}
     {records && !records.length && <p>{t('noBreakGlass')}</p>}
     <ul>{records?.slice(0, 10).map((r, i) => <li key={i} className="border-b py-2">
       {t(r.action)} · {r.target} · {r.reason} · {r.actor} · {formatTime(r.at)}

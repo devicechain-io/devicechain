@@ -72,7 +72,7 @@ export function BackfillJobs({
   const confirm = useConfirm();
   const [tick, setTick] = useState(0);
   const [cancelling, setCancelling] = useState<ReadonlySet<string>>(() => new Set());
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listCalculatedMetricBackfills(profileToken),
     [profileToken, reloadKey, tick],
   );
@@ -111,7 +111,7 @@ export function BackfillJobs({
   };
 
   if (loading && !data) return <LoadingState description={t('backfillJobsLoading')} />;
-  if (error && !data) return <ErrorState description={error} />;
+  if (error && !data) return <ErrorState description={error} onRetry={refetch} />;
   const jobs = data ?? [];
   if (jobs.length === 0) {
     return (
@@ -145,7 +145,7 @@ export function BackfillJobs({
                   {formatDateTime(j.from)} – {formatDateTime(j.to)}
                 </div>
                 {j.warnings.map((w) => (
-                  <div key={w} className="text-xs text-amber-600 dark:text-amber-500">
+                  <div key={w} className="text-xs text-warning">
                     {w}
                   </div>
                 ))}
@@ -170,7 +170,7 @@ export function BackfillJobs({
                 </div>
               </DataTableCell>
               <DataTableCell className="text-xs tabular-nums">
-                <div>{t('backfillWritten', { count: formatNumber(j.written) })}</div>
+                <div>{t('backfillWritten', { count: j.written })}</div>
                 <div className="text-muted-foreground">
                   {t('backfillSamplesPresent', { samples: formatNumber(j.samples), present: formatNumber(j.alreadyPresent) })}
                 </div>
@@ -183,11 +183,11 @@ export function BackfillJobs({
                   </div>
                 ))}
                 {j.windowsCompressed > 0 && (
-                  <div className="text-muted-foreground">{t('backfillCompressed', { count: formatNumber(j.windowsCompressed) })}</div>
+                  <div className="text-muted-foreground">{t('backfillCompressed', { count: j.windowsCompressed })}</div>
                 )}
                 {j.windowsBeyondRetention > 0 && (
                   <div className="text-muted-foreground">
-                    {t('backfillBeyondRetention', { count: formatNumber(j.windowsBeyondRetention) })}
+                    {t('backfillBeyondRetention', { count: j.windowsBeyondRetention })}
                   </div>
                 )}
               </DataTableCell>

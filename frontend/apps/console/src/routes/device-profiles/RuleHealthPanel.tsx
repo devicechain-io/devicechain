@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The rule-health view rendered in a device-profile detail tab (ADR-051 slice 7c): the
-// "Observe" companion to the Detection Rules authoring tab. It answers "is my rule firing?"
+// "Observe" companion to the Detection rules authoring tab. It answers "is my rule firing?"
 // with two joined surfaces — a per-rule health table (status / last-fired / lifetime fire
 // count, from the durable ruleHealth query over the profile's ACTIVE version) and a live
 // detection feed (the detectionStream subscription, every firing raised or resolved). The
@@ -40,7 +40,7 @@ const FEED_CAP = 50;
 
 type FeedItem = DetectionEvent & { key: number };
 
-function StatusBadge({ status }: { status: string }) {
+function RuleStatusBadge({ status }: { status: string }) {
   const { t } = useTranslation('deviceProfiles');
   if (status === 'ACTIVE') return <Badge variant="success">{t('healthStatusActive')}</Badge>;
   if (status === 'COMPILE_ERROR') return <Badge variant="destructive">{t('healthStatusCompileError')}</Badge>;
@@ -59,7 +59,7 @@ function EdgeBadge({ edge }: { edge: string }) {
 export function RuleHealthPanel({ profileToken }: { profileToken: string }) {
   const { t } = useTranslation(['deviceProfiles', 'common']);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(() => listRuleHealth(profileToken), [profileToken, version]);
+  const { data, loading, error, refetch } = useQuery(() => listRuleHealth(profileToken), [profileToken, version]);
 
   // Live feed: a capped, newest-first tail of firings. A monotonic counter gives each row a
   // stable React key (two firings can share every wire field — same rule/edge/series/time).
@@ -104,7 +104,7 @@ export function RuleHealthPanel({ profileToken }: { profileToken: string }) {
         {loading && !data ? (
           <LoadingState description={t('healthLoading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : rules.length === 0 ? (
           <p className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
             {t('healthEmpty')}
@@ -130,7 +130,7 @@ export function RuleHealthPanel({ profileToken }: { profileToken: string }) {
                     )}
                   </DataTableCell>
                   <DataTableCell>
-                    <StatusBadge status={r.status} />
+                    <RuleStatusBadge status={r.status} />
                   </DataTableCell>
                   <DataTableCell>
                     {r.lastFiredAt ? (

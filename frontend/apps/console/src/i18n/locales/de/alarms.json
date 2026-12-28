@@ -42,5 +42,5 @@
   "alarmAcknowledged": "Alarm quittiert",
   "alarmCleared": "Alarm zurückgesetzt",
   "loading": "Alarme werden geladen…",
-  "empty": "Keine passenden Alarme."
+  "empty": "Keine Alarme. Ein Alarm erscheint hier, sobald eine Erkennungsregel ihn auslöst."
 }

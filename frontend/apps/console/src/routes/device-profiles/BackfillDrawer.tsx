@@ -14,8 +14,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { errorCode } from '@devicechain/client';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { HintText } from '@/components/ui/hint-text';
 import { Input } from '@/components/ui/input';
 import { DateTimePicker } from '@/components/ui/date-time-field';
@@ -23,6 +24,7 @@ import { Select, SelectItem } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/registry';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
 import { errMessage } from '@/routes/common';
 import { useQuery } from '@/lib/hooks/use-query';
 import { getCalculatedMetricPlan, listDeviceProfileVersions } from '@/lib/api/device-management';
@@ -154,9 +156,9 @@ export function BackfillDrawer({
     >
       <div className="space-y-5">
         {unavailable && (
-          <p role="alert" className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+          <Notice role="alert">
             {t('backfillUnavailable', { reason: unavailable })}
-          </p>
+          </Notice>
         )}
 
         <FormField label={t('backfillVersion')} htmlFor="bf-version">
@@ -185,17 +187,14 @@ export function BackfillDrawer({
           )}
           {calculated.map((m) => (
             <div key={m.key} className="space-y-0.5">
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  checked={selected.has(m.key)}
-                  onCheckedChange={(c) => toggle(m.key, c === true)}
-                  aria-label={m.key}
-                />
-                <span className="font-mono">{m.key}</span>
-                {m.newInVersion && <span className="text-xs text-muted-foreground">{t('backfillMetricNew')}</span>}
-              </label>
+              <CheckboxField
+                label={<span className="font-mono">{m.key}</span>}
+                hint={m.newInVersion && t('backfillMetricNew')}
+                checked={selected.has(m.key)}
+                onChange={(c) => toggle(m.key, c)}
+              />
               {m.changedSinceEarlier && (
-                <p className="ml-6 text-xs text-amber-600 dark:text-amber-500" data-testid={`bf-changed-${m.key}`}>
+                <p className="ml-6 text-xs text-warning" data-testid={`bf-changed-${m.key}`}>
                   {t('backfillMetricChanged')}
                 </p>
               )}
@@ -204,14 +203,14 @@ export function BackfillDrawer({
         </fieldset>
 
         <div className="space-y-2">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <FormRow>
             <FormField label={t('backfillFrom')} htmlFor="bf-from">
               <DateTimePicker id="bf-from" value={from} onChange={setFrom} onInvalidChange={setFromInvalid} />
             </FormField>
             <FormField label={t('backfillTo')} htmlFor="bf-to">
               <DateTimePicker id="bf-to" value={to} onChange={setTo} onInvalidChange={setToInvalid} />
             </FormField>
-          </div>
+          </FormRow>
           <HintText size="md">{t('backfillRangeHint', { days: BACKFILL_MAX_DAYS })}</HintText>
           {range && (
             <p role="alert" className="text-sm text-destructive">
@@ -225,7 +224,7 @@ export function BackfillDrawer({
           htmlFor="bf-devices"
           description={t('backfillDevicesHint', { max: BACKFILL_MAX_DEVICES })}
         >
-          <Textarea id="bf-devices" value={devices} onChange={(e) => setDevices(e.target.value)} />
+          <Textarea code id="bf-devices" value={devices} onChange={(e) => setDevices(e.target.value)} />
         </FormField>
         {tooManyDevices && (
           <p role="alert" className="text-sm text-destructive">

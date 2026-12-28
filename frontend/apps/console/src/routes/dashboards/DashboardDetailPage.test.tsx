@@ -138,9 +138,9 @@ describe('DashboardDetailPage', () => {
       expect(h.preload.mock.calls[0][1]).toEqual(['alarm-table', 'battery']);
       // Still loading: the definition below is only fit for reading types, so what replaces the
       // loading state afterwards (a parse error) is beside the point -- that it waits is the point.
-      expect(screen.getByText(i18n.t('dashboards:detailLoading'))).toBeTruthy();
+      expect(screen.getByText(i18n.t('common:loading'))).toBeTruthy();
       release();
-      await waitFor(() => expect(screen.queryByText(i18n.t('dashboards:detailLoading'))).toBeNull());
+      await waitFor(() => expect(screen.queryByText(i18n.t('common:loading'))).toBeNull());
     });
   }
 });

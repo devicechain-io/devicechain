@@ -14,7 +14,12 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { gqlMock, navigateMock } = vi.hoisted(() => ({ gqlMock: vi.fn(), navigateMock: vi.fn() }));
+const { gqlMock, navigateMock, auth } = vi.hoisted(() => ({
+  gqlMock: vi.fn(),
+  navigateMock: vi.fn(),
+  auth: { claims: { authorities: ['*'], scopeAnchors: [] as string[] } },
+}));
+vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => auth }));
 
 vi.mock('@devicechain/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@devicechain/client')>();
@@ -230,4 +235,13 @@ describe('CommandBatchesPage create action', () => {
 
     expect(await screen.findByText('If some devices cannot receive it')).toBeTruthy();
   });
+});
+
+it('offers no New batch in an empty list to a reader', async () => {
+  respondWith([]);
+  auth.claims.authorities = ['command:read'];
+  render(<MemoryRouter><CommandBatchesPage /></MemoryRouter>);
+  await waitFor(() => expect(document.querySelector('[data-shot="empty"]')).not.toBeNull());
+  expect(screen.queryByRole('button', { name: 'New batch' })).toBeNull();
+  auth.claims.authorities = ['*'];
 });
