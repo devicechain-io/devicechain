@@ -165,7 +165,6 @@ function BoardFlow({
           onChange={setToken}
           seed={name}
           autoGenerate
-          placeholder={t('createTokenPlaceholder')}
           checkAvailability={(candidate) => getDashboard(candidate).then((d) => d === null)}
         />
       </FormField>

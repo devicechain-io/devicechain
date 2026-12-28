@@ -262,7 +262,6 @@ function AiProviderCreateForm({ kinds, onDone }: { kinds: string[]; onDone: (tok
           value={token}
           onChange={setToken}
           seed={editor.name}
-          placeholder={t('tokenPlaceholder')}
           checkAvailability={(candidate) => getAiProvider(candidate).then((p) => p === null)}
         />
       </FormField>

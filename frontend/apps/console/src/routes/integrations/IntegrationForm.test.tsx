@@ -109,7 +109,7 @@ describe('creating an integration', () => {
   it('needs a token and a device type, and sends exactly the request the draft describes', async () => {
     const onCreated = vi.fn();
     render(<IntegrationForm onCreated={onCreated} />);
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: ' eu868-gw ' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: ' eu868-gw ' } });
     expect(submitButton('Create integration').disabled).toBe(true);
     await chooseScope('Meter', 'Pump');
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: ' EU868 gateway fleet ' } });
@@ -144,7 +144,7 @@ describe('creating an integration', () => {
     render(<IntegrationForm onCreated={vi.fn()} />);
     await chooseType('The Things Stack v3');
     fireEvent.click(await screen.findByRole('radio', { name: 'Device id' }));
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'tts' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'tts' } });
     await chooseScope('Meter');
     await waitFor(() => expect(submitButton('Create integration').disabled).toBe(false));
     fireEvent.click(submitButton('Create integration'));
@@ -156,7 +156,7 @@ describe('creating an integration', () => {
     render(<IntegrationForm onCreated={vi.fn()} />);
     await chooseType('Generic JSON');
     expect(await screen.findByText('Where the data is')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'webhook' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'webhook' } });
     await chooseScope('Meter');
     // Nothing typed yet: the scheme name and the identifier location are required.
     expect(submitButton('Create integration').disabled).toBe(true);
@@ -208,13 +208,13 @@ describe('creating an integration', () => {
     ]);
     const onCreated = vi.fn();
     render(<IntegrationForm onCreated={onCreated} />);
-    fireEvent.change(screen.getByLabelText('Token'), { target: { value: 'eu868-gw' } });
+    fireEvent.change(screen.getByLabelText('ID'), { target: { value: 'eu868-gw' } });
     await chooseScope('Meter');
     await waitFor(() => expect(submitButton('Create integration').disabled).toBe(false));
     fireEvent.click(submitButton('Create integration'));
     expect(await screen.findByText(/integrations limit reached/)).toBeTruthy();
     expect(onCreated).not.toHaveBeenCalled();
-    expect((screen.getByLabelText('Token') as HTMLInputElement).value).toBe('eu868-gw');
+    expect((screen.getByLabelText('ID') as HTMLInputElement).value).toBe('eu868-gw');
     expect(submitButton('Create integration').disabled).toBe(false);
   });
 });
@@ -223,7 +223,7 @@ describe('editing an integration', () => {
   it('is prefilled, fixes the type and token, and offers no save until something changes', async () => {
     render(<IntegrationForm entity={STORED} onSaved={vi.fn()} />);
     expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('EU868 gateway fleet');
-    const token = screen.getByLabelText('Token') as HTMLInputElement;
+    const token = screen.getByLabelText('ID') as HTMLInputElement;
     expect(token.value).toBe('eu868-gw');
     expect(token.disabled).toBe(true);
     expect(document.getElementById('ig-type')?.textContent).toContain('ChirpStack v4');
