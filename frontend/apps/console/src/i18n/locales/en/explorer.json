@@ -1,5 +1,5 @@
 {
-  "title": "API Explorer",
+  "title": "API explorer",
   "description": "Write a GraphQL query or mutation for one area of this instance and run it with your own sign-in. Suggestions and checks come from the published schema; nothing is sent until you run.",
   "areaLabel": "Area",
   "planeTenant": "Tenant access token",

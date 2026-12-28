@@ -339,12 +339,14 @@ for (const [route, slug] of [['/alarms', 'alarms'], ['/dashboards/:token', 'dash
       await page.goto(reviewPath(route, 'populated'));
       const heading = page.locator('main h1').first();
       const header = heading.locator('xpath=ancestor::div[contains(@class, "border-b")][1]');
-      if (slug === 'alarms') await expect(header.getByRole('button').or(header.getByRole('combobox'))).toHaveCount(5);
+      // The four filters stand under the header, above the list.
+      const filters = page.locator('main [data-shot="combobox"]');
+      if (slug === 'alarms') await expect(filters).toHaveCount(4);
       else await expect(header.locator('[data-shot="dashboard-edit"]')).toBeVisible();
       await expect.poll(session.quiet).toBe(true);
       await page.evaluate(() => document.fonts.ready);
       await shot(page, `${slug}-1024-${lang}-${theme}`, true);
-      const controls = header.locator('h1, button:visible, a[href]:visible, [role="combobox"]:visible');
+      const controls = header.locator('h1, button:visible, a[href]:visible, [role="combobox"]:visible').or(filters);
       await expect(controls).toHaveCount(slug === 'alarms' ? 6 : 17);
       for (const control of await controls.all()) {
         expect.soft(await control.evaluate(clippingOf), await control.textContent() ?? '').toEqual([]);

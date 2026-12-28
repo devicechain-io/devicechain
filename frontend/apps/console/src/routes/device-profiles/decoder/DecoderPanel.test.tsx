@@ -389,7 +389,7 @@ describe('DecoderPanel: test panel', () => {
     const result = await screen.findByTestId('test-result');
     expect(result.textContent).toContain('21.5');
     expect(result.textContent).toContain('Cost 7');
-    expect(result.textContent).toContain('1 readings of up to 1');
+    expect(result.textContent).toContain('1 reading of up to 1');
     const call = calls.filter((c) => c.op === 'TestPayloadDecoder').pop();
     expect(call?.vars.input.profileToken).toBe('thermostat');
     expect(call?.vars.input.frameHex).toBe('01 00 D7');
