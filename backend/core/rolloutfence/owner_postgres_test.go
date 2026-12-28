@@ -357,13 +357,15 @@ func testPostgresFenceEvidence(t *testing.T, instance string, ops *Ledger, owner
 		require.NoError(t, registrarDB.Exec("SELECT dc_rollout_fence.advertise(?, ?, ?, ?, ?, ?, ?, true)",
 			instance, p.Area, p.PodUID, p.PodName, p.Incarnation, p.ImageDigest, level).Error)
 	}
-	age := func(p Process, duration time.Duration) {
+	// age returns the database time the heartbeat was aged from.
+	age := func(p Process, duration time.Duration) int64 {
 		t.Helper()
 		now, err := databaseMillis(ownerDB)
 		require.NoError(t, err)
 		require.NoError(t, ownerDB.Exec(
 			"UPDATE dc_rollout_fence.rollout_protocol_advertisements SET last_seen = ? WHERE area = ? AND pod_uid = ? AND incarnation = ?",
 			now-duration.Milliseconds(), p.Area, p.PodUID, p.Incarnation).Error)
+		return now
 	}
 	assertBlocked := func(t *testing.T, target map[string]int64, p Process, reason Reason, processes ...Process) {
 		t.Helper()
@@ -458,17 +460,40 @@ func testPostgresFenceEvidence(t *testing.T, instance string, ops *Ledger, owner
 	t.Run("status freshness uses the database snapshot before observation", func(t *testing.T) {
 		pod := process("slow-observation", "current")
 		advertise(pod, 2)
-		age(pod, 59*time.Second)
-		observe := func(context.Context, string, []string, []Evidence) ([]Process, error) {
-			return []Process{pod}, ownerDB.Exec("SELECT pg_sleep(1.1)").Error
+		// The heartbeat is one second short of expiry: fresh at the snapshot, stale once the
+		// 1.1s observation ends. An attempt where the database took that second before the
+		// snapshot proves nothing, so it is repeated. The observation starts after the
+		// snapshot's clock reading, so reaching it in time shows the reading was in time.
+		judge := func(read func(Observe) ([]Blocker, error)) []Blocker {
+			t.Helper()
+			for range 5 {
+				var reached int64
+				aged := age(pod, 59*time.Second)
+				blockers, err := read(func(context.Context, string, []string, []Evidence) ([]Process, error) {
+					var err error
+					if reached, err = databaseMillis(ownerDB); err != nil {
+						return nil, err
+					}
+					return []Process{pod}, ownerDB.Exec("SELECT pg_sleep(1.1)").Error
+				})
+				require.NoError(t, err)
+				require.NotZero(t, reached, "the inventory was not observed")
+				if reached-aged < 900 {
+					return blockers
+				}
+				t.Logf("repeating: the database took %dms to reach the observation", reached-aged)
+			}
+			require.FailNow(t, "the database was too slow in every attempt to take a snapshot of a fresh heartbeat")
+			return nil
 		}
-		status, err := ops.Status(ctx, map[string]int64{pod.Area: 2}, observe)
-		require.NoError(t, err)
-		require.Empty(t, status.Blockers)
-		age(pod, 59*time.Second)
-		inspection, err := ops.Inspect(ctx, []string{pod.Area}, observe)
-		require.NoError(t, err)
-		for _, blocker := range inspection.Blockers {
+		require.Empty(t, judge(func(observe Observe) ([]Blocker, error) {
+			status, err := ops.Status(ctx, map[string]int64{pod.Area: 2}, observe)
+			return status.Blockers, err
+		}))
+		for _, blocker := range judge(func(observe Observe) ([]Blocker, error) {
+			inspection, err := ops.Inspect(ctx, []string{pod.Area}, observe)
+			return inspection.Blockers, err
+		}) {
 			require.NotEqual(t, pod.Area, blocker.Area)
 		}
 	})

@@ -57,7 +57,6 @@ export function TrustAnchorForm({ onCreated }: { onCreated: (token: string) => v
           value={token}
           onChange={setToken}
           seed={name}
-          placeholder={t('trustAnchors:tokenPlaceholder')}
           checkAvailability={(tok) => getTrustAnchor(tok).then((a) => a === null)}
         />
       </FormField>

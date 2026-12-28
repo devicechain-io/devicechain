@@ -309,7 +309,6 @@ function ChannelForm({
               value={token}
               onChange={setToken}
               seed={draft.name}
-              placeholder={t('entities:notificationChannelTokenPlaceholder')}
             />
           )}
         </FormField>

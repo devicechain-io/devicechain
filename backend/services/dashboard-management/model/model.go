@@ -127,6 +127,7 @@ type DashboardUpdateRequest struct {
 type DashboardSearchCriteria struct {
 	rdb.Pagination
 	Name *string
+	Ids  *[]string
 }
 
 // DashboardSearchResults is a page of dashboards plus its pagination info.

@@ -31,7 +31,7 @@
 # Keep this pin rolling anyway: `make docker-build` in this module is a real
 # local path, and Dependabot's `docker` ecosystem covers this directory. It is
 # hygiene for a developer convenience, not a supply-chain control.
-FROM golang:1.27.5@sha256:6db9523eb7ed8157357b9730693b4f860d7b087b22b3beda68c31f222a90f3c4 AS builder
+FROM golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS builder
 
 WORKDIR /workspace
 # Copy the Go Modules manifests

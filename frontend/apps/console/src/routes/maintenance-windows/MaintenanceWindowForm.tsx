@@ -148,7 +148,6 @@ export function MaintenanceWindowForm({
               value={token}
               onChange={setToken}
               seed={name}
-              placeholder={t('entities:maintenanceWindowTokenPlaceholder')}
             />
           )}
         </FormField>

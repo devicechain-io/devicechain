@@ -108,7 +108,7 @@ export function VersionsPanel<V extends PublishedVersion>({
   const { toast } = useToast();
   const confirm = useConfirm();
   const [reloadKey, reload] = useReload();
-  const { data, loading, error } = useQuery(() => list(token), [token, reloadKey]);
+  const { data, loading, error, refetch } = useQuery(() => list(token), [token, reloadKey]);
   const [publishing, setPublishing] = useState(false);
   const [label, setLabel] = useState('');
   const [description, setDescription] = useState('');
@@ -226,7 +226,7 @@ export function VersionsPanel<V extends PublishedVersion>({
       {loading && !data ? (
         <LoadingState description={t('versions:loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : versions.length === 0 ? (
         <p className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
           {t('versions:empty')}

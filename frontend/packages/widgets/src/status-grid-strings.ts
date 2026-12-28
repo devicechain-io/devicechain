@@ -6,6 +6,7 @@
 // (modelled on fleet-strings.ts); option labels are translated in the console's catalogs.
 
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface StatusGridStrings {
   ok: string;
@@ -18,7 +19,7 @@ export interface StatusGridStrings {
   tile: (device: string, reading: string, group: string) => string;
 }
 
-export const STATUS_GRID_STRINGS: Record<'en' | 'es' | 'zh-CN', StatusGridStrings> = {
+export const STATUS_GRID_STRINGS: ByLanguage<StatusGridStrings> = {
   en: {
     ok: 'OK',
     none: 'No reading',
@@ -33,6 +34,13 @@ export const STATUS_GRID_STRINGS: Record<'en' | 'es' | 'zh-CN', StatusGridString
     levels: { critical: 'Crítico', major: 'Mayor', minor: 'Menor', warning: 'Aviso', info: 'Información', normal: 'Correcto' },
     tile: (device, reading, group) => `${device}: ${reading}, ${group}`,
   },
+  de: {
+    ok: 'OK',
+    none: 'Kein Messwert',
+    chooseMeasurement: 'Wählen Sie die Messgröße, die die Kacheln zeigen',
+    levels: { critical: 'Kritisch', major: 'Schwerwiegend', minor: 'Gering', warning: 'Warnung', info: 'Info', normal: 'OK' },
+    tile: (device, reading, group) => `${device}: ${reading}, ${group}`,
+  },
   'zh-CN': {
     ok: '正常', none: '暂无读数', chooseMeasurement: '请选择方格显示的测量项',
     levels: { critical: '危急', major: '严重', minor: '次要', warning: '警告', info: '提示', normal: '正常' },
@@ -41,6 +49,5 @@ export const STATUS_GRID_STRINGS: Record<'en' | 'es' | 'zh-CN', StatusGridString
 };
 
 export function statusGridStrings(locale: string | undefined = viewerLocale()): StatusGridStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? STATUS_GRID_STRINGS.es : language === 'zh' ? STATUS_GRID_STRINGS['zh-CN'] : STATUS_GRID_STRINGS.en;
+  return inLanguage(STATUS_GRID_STRINGS, locale);
 }
