@@ -118,7 +118,7 @@ func NewBulkChangeMetrics(f BulkChangeMetricFactory) *BulkChangeMetrics {
 		operations: f.NewGaugeVec("bulk_change_operations",
 			"Bulk changes this release can drive, by dispatch state, across the instance.", []string{"dispatch"}),
 		intentInitiated: f.NewGauge("bulk_change_intent_initiated",
-			"Stored bulk changes whose initiator starts with intent:, in any dispatch state, across the instance. These must not exist while intents only observe."),
+			"Stored bulk changes whose initiator starts with intent: but that no acting intent started, in any dispatch state, across the instance. These must not exist."),
 		holds: f.NewGaugeVec("bulk_change_holds",
 			"Running bulk changes whose hold was reported in the last 60 seconds, by hold code.", []string{"code"}),
 		oldestRunnable: f.NewGauge("bulk_change_oldest_runnable_line_age_seconds",
@@ -492,10 +492,10 @@ func (api *Api) refreshFleetMetrics(ctx context.Context) error {
 
 func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample) error {
 	db := api.RDB.DB(ctx)
-	// Deliberately independent of dispatch and the driver protocol: even an operation this
-	// release cannot drive violates the observe-only intent boundary.
+	// An acting intent's own waves carry its protocol. Any other operation naming an intent did not
+	// come from one, whatever its dispatch and even when this release cannot drive it.
 	var intentInitiated int64
-	if err := db.Model(&FleetOperation{}).Where("initiator LIKE ?", "intent:%").Count(&intentInitiated).Error; err != nil {
+	if err := db.Model(&FleetOperation{}).Where("initiator LIKE ? AND driver_protocol <> ?", "intent:%", int32(fleetProtocolIntent)).Count(&intentInitiated).Error; err != nil {
 		return err
 	}
 	sample.intentInitiated += float64(intentInitiated)

@@ -369,6 +369,12 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			}
 			return err
 		}
+		if decided, err = api.intentLineGate(tx, &op, &line, devID); err != nil {
+			return err
+		}
+		if decided != nil {
+			return errPostDecided
+		}
 		var declared *configurationDeclaration
 		var reversing *fleetReversalPost
 		overridden := false
@@ -680,7 +686,11 @@ func fleetClaimImagesOnTx(tx *gorm.DB, op *FleetOperation, lineID uint, prior, p
 	if verdict.Valid {
 		claim["claim_verdict"] = verdict
 	}
-	return fleetClaimLineOnTx(tx, lineID, claim, expected)
+	q := tx
+	if fleetIntentStarted(op) {
+		q = underIntentPermit(tx, tx)
+	}
+	return fleetClaimLineOnTx(q, lineID, claim, expected)
 }
 
 // The claim is last: losing it rolls back the effect and derived writes.

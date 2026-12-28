@@ -252,6 +252,54 @@ func TestAnApprovalStartsAnIntentOnce(t *testing.T) {
 	require.Equal(t, IntentExecutionStopped, row.State)
 }
 
+func TestAPersonCannotTakeOverAnIntentsWave(t *testing.T) {
+	e := actingFixture(t, 1)
+	req := setReq("w1", e.devs[0].Token)
+	req.ConfigSet.Key = "k"
+	e.start(t)
+	permit := e.row(t).Permit
+	req.permit = &permit
+	op, err := e.api.CreateFleetOperation(e.ctx, req, "intent:x@1")
+	require.NoError(t, err)
+	_, err = e.api.StartFleetOperation(e.ctx, "w1", op.ContractDigest, alice)
+	requireFleetCode(t, err, FleetCodeInvalidRequest)
+	req.permit = nil
+	_, err = e.api.CreateFleetOperation(e.ctx, req, alice.Name)
+	requireFleetCode(t, err, FleetCodeConflict)
+}
+
+// create asks for a wave directly, past the unlocked look RunIntentWave takes first.
+func (e *actingEnv) create(token string, permit IntentPermit) error {
+	req := setReq(token, e.devs[0].Token)
+	req.ConfigSet.Key, req.permit = "k", &permit
+	_, err := e.api.CreateFleetOperation(e.ctx, req, "intent:x@1")
+	return err
+}
+
+// The create itself asks again, under the tenant's lock.
+func TestTheCreateItselfAdmitsTheWave(t *testing.T) {
+	e := actingFixture(t, 1)
+	permit := e.start(t).Permit
+	require.NoError(t, e.create("a", permit))
+	requireFleetCode(t, e.create("b", permit), IntentWaveOpen)
+	_, err := e.api.abortFleetOperation(e.ctx, "a", "", false)
+	require.NoError(t, err)
+	requireFleetCode(t, e.create("c", permit), IntentWaveInterval)
+	e.now = e.now.Add(time.Hour)
+	seedIntentWaves(t, e, intentWavesPerTenantDay-1) // and "a"
+	requireFleetCode(t, e.create("d", permit), IntentWaveTenantLimit)
+	require.NoError(t, e.api.closeIntentPermitID(e.ctx, permit.ID, IntentExecutionUserStop))
+	requireFleetCode(t, e.create("e", permit), IntentExecutionNotActive)
+}
+
+func seedIntentWaves(t *testing.T, e *actingEnv, n int) {
+	t.Helper()
+	for i := range n {
+		op := seedExpiryOperation(t, e.api, e.ctx, "old"+string(rune('A'+i/26))+string(rune('a'+i%26)), FleetDispatchAborted, e.now)
+		require.NoError(t, e.api.RDB.DB(e.ctx).Model(op).Updates(map[string]any{"driver_protocol": int32(fleetProtocolIntent), "created_at": e.now.Add(-12 * time.Hour)}).Error)
+	}
+}
+
 func TestPermitsAreListedInOrder(t *testing.T) {
 	e := actingFixture(t, 1)
 	db := e.api.RDB.DB(e.ctx)
@@ -261,4 +309,15 @@ func TestPermitsAreListedInOrder(t *testing.T) {
 	rows, err := e.api.IntentPermits(e.ctx)
 	require.NoError(t, err)
 	require.Equal(t, "bac", rows[0].IntentToken+rows[1].IntentToken+rows[2].IntentToken)
+}
+
+func TestAWaveMadeBeforeTheStopDoesNotStart(t *testing.T) {
+	e := actingFixture(t, 1)
+	permit := e.start(t).Permit
+	require.NoError(t, e.create("late", permit))
+	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&IntentPermit{ID: permit.ID}).Update("closed_at", e.now).Error)
+	op, err := e.api.fleetOperationByToken(e.ctx, "late")
+	require.NoError(t, err)
+	_, err = e.api.StartFleetOperation(e.ctx, "late", op.ContractDigest, FleetApprover{Name: alice.Name, permit: &permit})
+	requireFleetCode(t, err, IntentExecutionNotActive)
 }
