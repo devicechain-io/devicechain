@@ -14,6 +14,8 @@ import (
 )
 
 // Favourites binds both operations to a person's live sign-in, including scoped members.
+// A superuser is held to a member's rules: su is false below, so only an enabled
+// membership of an enabled tenant has a list.
 // A pin grants no access. Target names are resolved by the owning service at display time.
 func (m *Manager) Favourites(ctx context.Context, target *iam.Favourite, pinned bool) ([]iam.Favourite, error) {
 	tenant, ok := core.TenantFromContext(ctx)
@@ -22,7 +24,7 @@ func (m *Manager) Favourites(ctx context.Context, target *iam.Favourite, pinned 
 		return nil, errInstanceOnly
 	}
 	if !ok || tenant == "" || !signed || c.TokenType != auth.TokenTypeAccess || c.Tenant != tenant ||
-		auth.IsAgentOrigin(c) || c.ActingAsSuperuser || c.Email == "" || c.Username != c.Email || c.SessionID == "" ||
+		auth.IsAgentOrigin(c) || c.Email == "" || c.Username != c.Email || c.SessionID == "" ||
 		strings.HasPrefix(c.Username, auth.ServiceAccountSubjectPrefix) || strings.HasPrefix(c.Subject, auth.ServiceAccountSubjectPrefix) {
 		return nil, auth.ErrForbidden
 	}

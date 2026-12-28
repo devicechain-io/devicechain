@@ -121,6 +121,52 @@ func TestFavouriteLiveMember(t *testing.T) {
 	}
 }
 
+// A superuser's token says it acts as one. Its pins are a member's: it needs an
+// enabled membership of a live tenant, and sees no one else's.
+func TestFavouriteSuperuser(t *testing.T) {
+	w, a, b, mem := favouriteWire(t)
+	ctx := context.Background()
+	require.NoError(t, w.store.CreateRole(ctx, &iam.Role{Scope: iam.ScopeSystem, Token: iam.SuperuserRoleToken, Authorities: []string{"*"}}))
+	roles, err := w.store.CatalogueRolesByScopeTokens(ctx, iam.ScopeSystem, []string{iam.SuperuserRoleToken})
+	require.NoError(t, err)
+	id, err := w.store.IdentityByEmail(ctx, a.Email)
+	require.NoError(t, err)
+	require.NoError(t, w.store.AssignSystemRoles(ctx, id, roles))
+	a.ActingAsSuperuser = true
+
+	_, ext := w.exec(t, b, pinDoc("PAGE", "theirs", true), nil)
+	require.Nil(t, ext)
+	data, ext := w.exec(t, a, pinDoc("PAGE", "home", true), nil)
+	require.Nil(t, ext)
+	require.Equal(t, []any{map[string]any{"kind": "PAGE", "key": "home"}}, data["setFavourite"])
+	data, ext = w.exec(t, a, myPins, nil)
+	require.Nil(t, ext)
+	require.Equal(t, []any{map[string]any{"kind": "PAGE", "key": "home"}}, data["myFavourites"])
+
+	refused := func(why string) {
+		t.Helper()
+		for _, doc := range []string{myPins, pinDoc("PAGE", "home", true)} {
+			_, ext := w.exec(t, a, doc, nil)
+			require.Equal(t, "FORBIDDEN", ext["code"], "%s: %v", why, ext)
+		}
+	}
+	require.NoError(t, w.store.SetMembershipEnabled(ctx, mem, false))
+	refused("disabled membership")
+	require.NoError(t, w.store.SetMembershipEnabled(ctx, mem, true))
+
+	tenant, err := w.store.TenantByToken(ctx, a.Tenant)
+	require.NoError(t, err)
+	require.NoError(t, w.store.SetTenantEnabled(ctx, tenant, false))
+	refused("disabled tenant")
+	require.NoError(t, w.store.SetTenantEnabled(ctx, tenant, true))
+	require.NoError(t, w.db.Model(&iam.Tenant{}).Where("token = ?", a.Tenant).Update("purge_state", iam.PurgePurging).Error)
+	refused("purging tenant")
+	require.NoError(t, w.db.Model(&iam.Tenant{}).Where("token = ?", a.Tenant).Update("purge_state", iam.PurgeActive).Error)
+
+	require.NoError(t, w.store.RemoveMembership(ctx, mem))
+	refused("no membership")
+}
+
 func TestFavouriteOrderAndLimit(t *testing.T) {
 	w, a, _, _ := favouriteWire(t)
 	for _, target := range [][2]string{{"PAGE", "https://example.org"}, {"PAGE", ""}, {"DEVICE", "0"}, {"DASHBOARD", "abc"}} {
