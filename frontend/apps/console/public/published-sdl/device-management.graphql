@@ -11993,7 +11993,7 @@ enum FleetOperationEnforcement {
 type BulkChangeReadiness {
   """Device attribute writer protocol version of the answering service build."""
   protocolVersion: Int!
-  """Highest bulk change driver protocol supported by the answering service build."""
+  """Highest bulk change driver protocol in use on the answering pod. A Preview feature that is off there is not counted."""
   driverProtocol: Int!
   """Availability of each known kind for explicit device targets on the answering pod. An absent answer or entry leaves that kind unavailable."""
   kindAvailability: [BulkChangeKindAvailability!]!
