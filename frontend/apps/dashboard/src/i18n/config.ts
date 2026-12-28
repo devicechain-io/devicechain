@@ -91,6 +91,18 @@ const resources = {
   zh: { view: zhView },
 } as const;
 
+/**
+ * A detected language as a tag that `Intl` accepts. A browser started from a system locale can report
+ * `en-US@posix`; i18next would keep that in `i18n.language`, and every date and number then throws.
+ */
+function validLanguage(detected: string): string {
+  try {
+    return Intl.getCanonicalLocales(detected.replace(/_/g, '-').replace(/[@.].*$/, ''))[0] ?? DEFAULT_LOCALE;
+  } catch {
+    return DEFAULT_LOCALE;
+  }
+}
+
 void i18n
   .use(LanguageDetector)
   .use(initReactI18next)
@@ -121,6 +133,7 @@ void i18n
       order: ['localStorage', 'navigator'],
       lookupLocalStorage: LOCALE_STORAGE_KEY,
       caches: [],
+      convertDetectedLanguage: validLanguage,
     },
     react: {
       // Resources are bundled (no async load), so a Suspense boundary would only

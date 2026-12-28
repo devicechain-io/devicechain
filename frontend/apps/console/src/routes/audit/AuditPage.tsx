@@ -152,7 +152,7 @@ export default function AuditPage() {
       ) : error ? (
         <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} onClearFilters={operation || actor ? () => { setOperation(''); setActorInput(''); } : undefined} />
       ) : (
         <>
           <DataTable>

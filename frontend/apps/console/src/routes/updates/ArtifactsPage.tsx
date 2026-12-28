@@ -161,7 +161,7 @@ export default function ArtifactsPage() {
       ) : error && !data ? (
         <ErrorState description={error} onRetry={refetch} />
       ) : (data?.results.length ?? 0) === 0 ? (
-        <EmptyState description={t('emptyArtifacts')} />
+        <EmptyState description={t('emptyArtifacts')} create={canWrite ? { label: t('newArtifact'), onClick: () => setCreating(true) } : undefined} onClearFilters={trust || state ? () => { setTrust(''); setState(''); } : undefined} />
       ) : (
         <>
           {results.length === 0 ? (
