@@ -94,8 +94,8 @@ export function TenantAiModelsPanel({ tenant }: { tenant: AdminTenant }) {
   };
 
   if (loading) return <LoadingState description={t('loadingAiModels')} />;
-  if (error) return <ErrorState description={error} />;
-  if (!model) return <ErrorState description={t('aiModelsLoadError')} />;
+  if (error) return <ErrorState description={error} onRetry={reload} />;
+  if (!model) return <ErrorState description={t('aiModelsLoadError')} onRetry={reload} />;
 
   const menuEmpty = model.menu.length === 0;
 

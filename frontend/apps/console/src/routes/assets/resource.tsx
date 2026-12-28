@@ -3,11 +3,11 @@
 
 import { StartMaintenanceAction, MaintenanceBanner } from '@/routes/alarm-maintenance/EntityMaintenance';
 import { listAll } from '@/lib/api/list-all';
-import { RegistryInstanceForm, tokenColumn, nameColumn, createdColumn, type RegistryResource } from '@/components/registry';
+import { RegistryInstanceForm, recordColumn, createdColumn, type RegistryResource } from '@/components/registry';
 import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
 import { AssetHierarchyPanel } from '@/routes/assets/AssetHierarchyPanel';
-import { AssetDevicesPanel } from '@/routes/assets/AssetDevicesPanel';
+import { AssignedDevices } from '@/components/AssignedDevices';
 import { AssetPropertiesPanel } from '@/routes/assets/AssetPropertiesPanel';
 import {
   listAssets,
@@ -34,8 +34,7 @@ export const assetResource: RegistryResource<Asset> = {
   renderHeaderAction: item => <StartMaintenanceAction target={{ type: 'ASSET', token: item.token }} />,
   renderDetailNotice: item => <MaintenanceBanner target={{ type: 'ASSET', token: item.token }} />,
   columns: [
-    tokenColumn<Asset>(),
-    nameColumn<Asset>(),
+    recordColumn<Asset>(),
     {
       header: 'common:colType',
       cell: (a) =>
@@ -113,7 +112,7 @@ export const assetResource: RegistryResource<Asset> = {
     {
       value: 'devices',
       label: 'entities:assetDevicesTab',
-      render: (a) => <AssetDevicesPanel assetToken={a.token} />,
+      render: (a) => <AssignedDevices type="asset" token={a.token} />,
     },
   ],
 };

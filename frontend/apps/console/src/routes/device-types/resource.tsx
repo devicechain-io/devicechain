@@ -1,8 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { tokenColumn, descriptionColumn, createdColumn, type RegistryResource } from '@/components/registry';
-import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
+import { typeColumns, type RegistryResource } from '@/components/registry';
 import { TypeAppearanceForm } from '@/components/TypeAppearanceForm';
 import { ProfilePanel } from './ProfilePanel';
 import { TypeIdentityForm } from './TypeIdentityForm';
@@ -26,15 +25,7 @@ export const deviceTypeResource: RegistryResource<DeviceType> = {
   idOf: (dt) => dt.id,
   tokenOf: (dt) => dt.token,
   nameOf: (dt) => dt.name,
-  columns: [
-    {
-      header: 'common:colAppearance',
-      cell: (dt) => <TypeCapsule appearance={appearanceOf(dt)} />,
-    },
-    tokenColumn<DeviceType>(),
-    descriptionColumn<DeviceType>(),
-    createdColumn<DeviceType>(),
-  ],
+  columns: typeColumns<DeviceType>(),
   // The form carries the maintenance-window picker, so it is its own component rather than
   // the shared registry type form.
   renderForm: (dt, onDone) => <DeviceTypeForm entity={dt} onDone={onDone} />,
