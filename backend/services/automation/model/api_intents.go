@@ -63,6 +63,8 @@ type Api struct {
 	Seam Seam
 	// PromotionStanding checks current human review standing through user-management.
 	PromotionStanding PromotionStanding
+	// Execution is device-management's side of an acting intent; nil sends it nothing.
+	Execution Executor
 	// PromotionInstallation identifies this deployment of the automation area.
 	PromotionInstallation func() (string, error)
 	// AgentDecider asks the tenant's agent policy under the caller's own token. Nil refuses every
@@ -96,6 +98,9 @@ type Api struct {
 	tick tickHooks
 	// countAfter is this pod's discovery position after a blocked configuration count pass.
 	countAfter atomic.Pointer[configurationCountRow]
+	// permitTurns is, per tenant with open permits, how many confirmation passes this pod made. It says
+	// where the next one starts; after a restart that may be anywhere.
+	permitTurns sync.Map
 }
 
 // NewApi builds the intent resource over a relational manager.
@@ -600,6 +605,9 @@ func (api *Api) move(ctx context.Context, token string, op Op, actor string, not
 	})
 	if err != nil {
 		return nil, err
+	}
+	if op != OpResume {
+		api.stopActing(ctx, tenant, token)
 	}
 	return in, nil
 }

@@ -127,6 +127,9 @@ func (api *Api) publish(ctx context.Context, op Op, token string, rollbackTo int
 	if err != nil {
 		return nil, err
 	}
+	if in.PublishedVersion.Valid { // it replaced a version that may be acting
+		api.stopActing(ctx, tenant, token)
+	}
 	return out, nil
 }
 
