@@ -38,6 +38,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { getLatestLocation, type LatestLocation, type LatestLocationResult } from '@/lib/api/device-state';
 import { getDeviceLocationDeclaration, type DeviceLocationCapability } from '@/lib/api/device-management';
 import { formatTime } from '@/lib/utils';
@@ -85,7 +86,7 @@ export function DeviceLocationPanel({ deviceToken }: { deviceToken: string }) {
   // the claim can say yes where the server says no.
   const mayReadLocation = hasAuthority(claims, LOCATION_READ);
 
-  const { data, loading, error } = useQuery<LatestLocationResult>(
+  const { data, loading, error, refetch } = useQuery<LatestLocationResult>(
     () =>
       mayReadLocation
         ? getLatestLocation(deviceToken)
@@ -117,7 +118,7 @@ export function DeviceLocationPanel({ deviceToken }: { deviceToken: string }) {
 
   return (
     <SectionPanel title={t('latestPositionTitle')}>
-      <LocationBody data={data} loading={loading} error={error} />
+      <LocationBody data={data} loading={loading} error={error} onRetry={refetch} />
     </SectionPanel>
   );
 }
@@ -127,15 +128,17 @@ function LocationBody({
   data,
   loading,
   error,
+  onRetry,
 }: {
   data: LatestLocationResult | null;
   loading: boolean;
   error: string | null;
+  onRetry: () => void;
 }) {
   const { t } = useTranslation('devices');
 
   if (loading) return <LoadingState description={t('loadingLocation')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={onRetry} />;
   if (!data) return <EmptyState description={t('noLocationRecorded')} />;
   if (data.kind === 'forbidden') {
     return (
@@ -182,16 +185,14 @@ function LocationFix({ fix }: { fix: LatestLocation }) {
   }
 
   return (
-    <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+    <DetailList>
       {rows.map((row) => (
         <div key={row.labelKey} className="contents">
-          <dt className="text-muted-foreground">{t(row.labelKey)}</dt>
-          <dd className="font-mono text-foreground">{row.value}</dd>
+          <Detail label={t(row.labelKey)} className="font-mono">{row.value}</Detail>
         </div>
       ))}
-      <dt className="text-muted-foreground">{t('locationReportedAt')}</dt>
-      <dd className="text-foreground">{formatTime(fix.occurredTime)}</dd>
-    </dl>
+      <Detail label={t('locationReportedAt')}>{formatTime(fix.occurredTime)}</Detail>
+    </DetailList>
   );
 }
 
