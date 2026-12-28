@@ -14,10 +14,11 @@ import { useTranslation } from 'react-i18next';
 import { Plus, X } from 'lucide-react';
 import { createIdpConnection, type IdpClaim } from '@/lib/api/identity-providers';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
 import { IconButton } from '@/components/ui/icon-button';
+import { IdField } from '@/components/ui/id-field';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { errMessage } from '@/routes/common';
@@ -86,18 +87,18 @@ export function IdpCreateForm({ onDone }: { onDone: (token: string) => void }) {
         />
       </FormField>
 
-      <FormField label={t('common:colToken')} htmlFor="idp-token" description={t('tokenDescription')}>
-        <Input
-          id="idp-token"
-          value={state.token}
-          onChange={(e) => set({ token: e.target.value })}
-          autoComplete="off"
-        />
-      </FormField>
-
       <FormField label={t('common:colName')} htmlFor="idp-name">
         <Input id="idp-name" value={state.name} onChange={(e) => set({ name: e.target.value })} />
       </FormField>
+
+      <IdField
+        id="idp-token"
+        entityType="identity-provider"
+        value={state.token}
+        onChange={(token) => set({ token })}
+        seed={state.name}
+        description={t('tokenDescription')}
+      />
 
       <FormField label={t('issuerLabel')} htmlFor="idp-issuer" description={t('issuerDescription')}>
         <Input
@@ -174,17 +175,12 @@ export function IdpCreateForm({ onDone }: { onDone: (token: string) => void }) {
       </FormField>
 
       {needsMfaAck && (
-        <label className="flex items-start gap-2 text-sm">
-          <Checkbox
-            checked={state.mfaEnforcedByIdp}
-            onCheckedChange={(c) => set({ mfaEnforcedByIdp: c === true })}
-            aria-label={t('mfaAckLabel')}
-          />
-          <span>
-            <span className="font-medium text-foreground">{t('mfaAckLabel')}</span>
-            <span className="block text-muted-foreground">{t('mfaAckDescription')}</span>
-          </span>
-        </label>
+        <CheckboxField
+          label={t('mfaAckLabel')}
+          hint={t('mfaAckDescription')}
+          checked={state.mfaEnforcedByIdp}
+          onChange={(c) => set({ mfaEnforcedByIdp: c })}
+        />
       )}
 
       <div className="flex gap-2">

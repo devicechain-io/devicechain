@@ -42,6 +42,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { useToast } from '@/components/ui/toast';
+import { formatTime } from '@/lib/utils';
 import { errMessage, useReload } from '@/routes/common';
 import '@/i18n/lazy/identityProviders';
 
@@ -52,7 +53,7 @@ const DISPOSITIONS: Disposition[] = ['convert', 'keep_manual'];
 export function LinkRequestsPanel() {
   const { t } = useTranslation('identityProviders');
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(listSsoLinkRequests, [version]);
+  const { data, loading, error, refetch } = useQuery(listSsoLinkRequests, [version]);
   const { data: tenants } = useQuery(listTenants, [version]);
   const labels = new Map(tenants?.map((tenant) => [tenant.token, tenantOption(tenant).label]));
   const [actionError, setActionError] = useState<string | null>(null);
@@ -69,7 +70,7 @@ export function LinkRequestsPanel() {
       {loading && !data ? (
         <LoadingState description={t('loadingLinkRequests')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : !data || data.length === 0 ? (
         <EmptyState description={t('emptyLinkRequests')} />
       ) : (
@@ -181,7 +182,7 @@ function LinkRequestRow({
       <DataTableCell className="break-all font-mono text-xs text-muted-foreground">
         {r.subject}
       </DataTableCell>
-      <DataTableCell className="text-muted-foreground">{r.createdAt ?? ''}</DataTableCell>
+      <DataTableCell className="text-muted-foreground">{formatTime(r.createdAt)}</DataTableCell>
       <DataTableCell>
         {hasManual ? (
           <div className="space-y-1">

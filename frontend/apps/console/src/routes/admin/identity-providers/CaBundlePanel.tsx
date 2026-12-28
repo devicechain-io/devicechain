@@ -61,7 +61,7 @@ export function CaBundleInput({
 
   return (
     <div className="space-y-2">
-      <Textarea
+      <Textarea code
         id={id}
         aria-label={t('caBundleLabel')}
         value={value}
@@ -69,7 +69,6 @@ export function CaBundleInput({
         spellCheck={false}
         disabled={disabled}
         placeholder={t('caBundlePlaceholder')}
-        className="text-xs"
         onChange={(e) => onChange(e.target.value)}
       />
       <div className="flex items-center gap-2">

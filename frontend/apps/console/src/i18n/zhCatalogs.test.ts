@@ -72,7 +72,7 @@ describe('the zh-CN catalogs', () => {
     await i18n.changeLanguage('zh-CN');
     expect(i18n.resolvedLanguage).toBe('zh-CN');
     expect(i18n.t('identities:title')).toBe('身份');
-    expect(i18n.t('identities:notFound', { email: 'a@example.com' })).toBe('未找到身份“a@example.com”。');
+    expect(i18n.t('common:recordNotFound', { id: 'a@example.com' })).toContain('未找到 ID 为“a@example.com”');
     expect(i18n.t('devices:title')).toBe(bundle('zh-CN', 'devices')!.title);
     expect(i18n.t('devices:title')).not.toBe(bundle('en', 'devices')!.title);
     expect(i18n.t('adminSettings:title')).toBe('系统设置');

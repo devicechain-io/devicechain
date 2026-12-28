@@ -1,7 +1,7 @@
 {
   "brandingIssueHeightNotANumber": "Die Logohöhe muss eine Zahl sein.",
   "defaultBadge": "Standard",
-  "description": "Instanzweite Konfiguration. Standardwerte liegen im Code; nur Ihre Überschreibungen werden gespeichert, sodass eine Einstellung auch vor ihrer ersten Festlegung stets einen Wert hat.",
+  "description": "Einstellungen für die ganze Instanz. Eine Einstellung, die Sie nicht geändert haben, verwendet ihren Standardwert.",
   "loadingSettings": "Einstellungen werden geladen…",
   "localeIssueNotATag": "„{{tag}}“ ist kein Sprach-Tag. Verwenden Sie ein BCP-47-Tag wie en, es oder pt-BR.",
   "localeIssueRequired": "Hier ist ein Sprach-Tag erforderlich. Um gar keinen instanzweiten Standard zu haben, leeren Sie das Feld, statt einen leeren Wert zu speichern.",

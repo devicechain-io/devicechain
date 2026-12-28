@@ -27,7 +27,7 @@ import { StatusBadge } from '@/routes/common';
 export default function IdentitiesPage() {
   const { t } = useTranslation('identities');
   const navigate = useNavigate();
-  const { data: identities, loading, error } = useQuery(listIdentities, []);
+  const { data: identities, loading, error, refetch } = useQuery(listIdentities, []);
 
   return (
     <PageShell
@@ -43,9 +43,9 @@ export default function IdentitiesPage() {
         {loading ? (
           <LoadingState description={t('loading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : !identities || identities.length === 0 ? (
-          <EmptyState description={t('empty')} />
+          <EmptyState description={t('empty')} create={{ label: t('newIdentity'), onClick: () => navigate('/admin/identities/new') }} />
         ) : (
           <DataTable>
             <DataTableHead>
