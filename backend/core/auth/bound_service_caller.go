@@ -16,6 +16,9 @@ const FleetOTACaller = "fleet-ota"
 // else (core/boardreport). Its other calls keep that area's own name and the shared secret.
 const BoardReportCaller = "board-report"
 
+// FleetCommandsCaller is device-management's bound subject for bulk command changes.
+const FleetCommandsCaller = "fleet-commands"
+
 // The BOUND SERVICE callers: callers that obtain service tokens only through the bound mint
 // (AreaServiceTokenPath), under the same three rules as an area-bound area (the subject is the
 // caller whose mounted credential matched, the ceiling is enforced, the shared secret is not read),
@@ -37,15 +40,17 @@ const BoardReportCaller = "board-report"
 // are still to be built. Until then nothing can mint as it, which is the point of listing it: the
 // shared secret must never be the way.
 //
-// The OTA peer and the board-report caller belong to an instance too: device-management and
+// The two fleet peers and the board-report caller belong to an instance too: device-management and
 // notification-management host them. The instance chart mounts each one's credential into its host
 // and user-management alone, once dcctl has written and stamped it.
 //
-// svcclient permits tenant queries for the OTA peer. Other bound callers use explicit tokens.
+// svcclient permits tenant queries for the fleet peers and the board-report caller. Other bound
+// callers use explicit tokens.
 var boundServiceCallers = map[string]struct{}{
 	BoardReportCaller:        {},
 	FleetManagerCaller:       {},
 	FleetOTACaller:           {},
+	FleetCommandsCaller:      {},
 	DispatchReconcilerCaller: {},
 }
 
@@ -71,6 +76,12 @@ func BoundCallerNames() []string {
 // IsBoundCaller reports whether name mints only through the bound mint. The match is exact.
 func IsBoundCaller(name string) bool {
 	return IsAreaBoundCaller(name) || IsBoundServiceCaller(name)
+}
+
+// IsFleetPeer reports whether name is one of device-management's bound peers on another area's
+// tenant plane.
+func IsFleetPeer(name string) bool {
+	return name == FleetOTACaller || name == FleetCommandsCaller
 }
 
 func sortedNames(set map[string]struct{}) []string {
