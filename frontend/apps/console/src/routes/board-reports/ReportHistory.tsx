@@ -28,7 +28,7 @@ const VARIANT: Record<string, 'success' | 'warning' | 'destructive'> = {
 export function ReportHistory({ token }: { token: string }) {
   const { t } = useTranslation('boardReports');
   const [pageNumber, setPageNumber] = useState(1);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listBoardReportRuns({ reportToken: token, pageNumber, pageSize }),
     [token, pageNumber],
   );
@@ -37,7 +37,7 @@ export function ReportHistory({ token }: { token: string }) {
   const reasonText = (value: string) => t(`reason_${value}`, { defaultValue: value });
 
   if (loading && !data) return <LoadingState description={t('common:loading')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
   if (!data || data.results.length === 0) return <EmptyState description={t('historyEmpty')} />;
   return (
     <>

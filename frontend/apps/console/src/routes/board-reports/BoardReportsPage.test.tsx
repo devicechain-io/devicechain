@@ -124,7 +124,7 @@ it('offers a recipient only what concerns themselves', async () => {
   show();
   expect(itemsOf(await menuOf('Weekly plant'))).toEqual(['Stop sending it to me']);
   expect(screen.queryByRole('button', { name: 'New report', hidden: true })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Weekly plant', hidden: true })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Weekly plant/, hidden: true })).toBeNull();
   fireEvent.click(screen.getByRole('menuitem'));
   await waitFor(() => expect(of('SetBoardReportDelivery')).toEqual([{ token: 'weekly', receive: false }]));
 });
@@ -134,7 +134,7 @@ it('does not open a report for a member who may write reports but not manage thi
   reports = [report({ canManage: false, channelToken: null, recipients: [{ email: OTHER, stopped: false }] })];
   show();
   expect(itemsOf(await menuOf('Weekly plant'))).toEqual(['Stop sending it to me']);
-  expect(screen.queryByRole('button', { name: 'Weekly plant', hidden: true })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^Weekly plant/, hidden: true })).toBeNull();
 });
 
 it('lets a recipient who stopped a report receive it again', async () => {
@@ -211,7 +211,7 @@ it('shows what became of each sending, and a value it does not know as it is', a
 
 it('replaces a report as it was read, without touching what was not changed', async () => {
   show();
-  fireEvent.click(await screen.findByRole('button', { name: 'Weekly plant' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Weekly plant/ }));
   fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Renamed' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(of('SaveBoardReport')).toHaveLength(1));
@@ -250,7 +250,7 @@ it('offers only published dashboards, enabled mail channels and members who may 
 
 it('sets the period that fits the schedule', async () => {
   show();
-  fireEvent.click(await screen.findByRole('button', { name: 'Weekly plant' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Weekly plant/ }));
   fireEvent.click(await screen.findByRole('radio', { name: 'Monthly' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await waitFor(() => expect(of('SaveBoardReport')).toHaveLength(1));

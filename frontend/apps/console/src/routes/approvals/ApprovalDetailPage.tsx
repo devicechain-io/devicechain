@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { ErrorBanner } from '@/components/ui/error-banner';
 import { Digest, FACTS, ReviewFrame, useReviewChanged } from './ReviewFrame';
 import { UntrustedText } from './UntrustedText';
 import { leftToAnother, mayApproveKind } from './inbox/awaits';
@@ -42,7 +43,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const [version, reread] = useReload();
   const changed = useReviewChanged();
   const reload = () => { reread(); changed(); };
-  const { data: proposal, current, loading, error } = useQuery(() => area === 'device-management' ? getAgentProposal(token) : getAgentProposal(area, token), [area, token, version], [area, token]);
+  const { data: proposal, current, loading, error, refetch } = useQuery(() => area === 'device-management' ? getAgentProposal(token) : getAgentProposal(area, token), [area, token, version], [area, token]);
   const snapshot = proposal?.kind === 'COMMAND_SEND' ? commandSnapshot(proposal) : null;
   const access = useApprovalAccess();
   const standing = proposal ? mayApproveKind(access, proposal.kind) : null;
@@ -60,14 +61,14 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   const expired = useExpired(proposal?.expiresAt);
   const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload, change?.valuesSeen);
   const canAct = ready && (!command || snapshot !== null) && !expired;
-  if (!proposal) return <ReviewFrame title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</ReviewFrame>;
+  if (!proposal) return <ReviewFrame title={t('detailTitle')}>{loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} onRetry={refetch} />}</ReviewFrame>;
   return <ReviewFrame title={t('detailTitle')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>}
     description={token} action={<>
       <Button disabled={!canAct || !mayApprove || change?.valuesChanged} disabledReason={selfApproval ? t('selfApprovalNotAllowed') : mayApprove == null ? t('approvalsInbox:approvalUnknown') : null} onClick={() => void act(true)}>{t('approve')}</Button>
       <Button variant="destructive" disabled={!canAct} onClick={() => setRejecting(true)}>{t('reject')}</Button>
     </>} notices={<>
-      {error && <ErrorState description={error} />}
-      {mutationError && <ErrorState description={mutationError} />}
+      {error && <ErrorState description={error} onRetry={refetch} />}
+      {mutationError && <ErrorBanner message={mutationError} />}
       {stepUp && <StepUpPrompt path={proposalPath(area, token)} />}
       {info && <p role="status">{info}</p>}
       {selfApproval && proposal.state === 'PROPOSED' && <p role="note">{t('selfApprovalNotAllowed')}</p>}

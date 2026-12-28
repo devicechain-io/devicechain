@@ -103,7 +103,7 @@ function fill(label: string, value: string) {
 async function create() {
   visit(true);
   await click('Start a change');
-  fill('Device tokens', 'meter-1\nretired');
+  fill('Device IDs', 'meter-1\nretired');
   fill('Name', 'Meter mode');
   fill('Shared setting key', 'mode');
   fill('Value', 'eco');
@@ -121,7 +121,7 @@ it('preserves empty strings, omits unset values and replans edits under a new to
   await click('Start a change');
   expect(screen.getByRole('heading', { name: 'Set configuration' })).toBeTruthy();
   expect(screen.queryByText('Preview')).toBeNull();
-  fill('Device tokens', ' meter-1\nmeter-1\nretired');
+  fill('Device IDs', ' meter-1\nmeter-1\nretired');
   fill('Name', 'Meter mode');
   fill('Shared setting key', 'mode');
   await click('Preview plan');
@@ -420,9 +420,9 @@ it('retries the same OTA create, then requires sealed review when only the signe
   await click('Start a change');
   fireEvent.keyDown(await screen.findByRole('combobox', { name: /Change type/ }), { key: 'Enter' });
   fireEvent.click(screen.getByRole('option', { name: 'Update firmware' }));
-  fill('Device tokens', 'meter-2\nmeter-1');
+  fill('Device IDs', 'meter-2\nmeter-1');
   fill('Name', 'Meter firmware');
-  fill('Artifact token', 'firmware');
+  fill('Artifact ID', 'firmware');
   fireEvent.click(screen.getByRole('checkbox', { name: /first device/ }));
   await click('Preview plan');
   expect(await screen.findByText('signer-old')).toBeTruthy();
@@ -528,7 +528,7 @@ it('writes a command against the first device, says it cannot be reversed, and c
   fireEvent.keyDown(await screen.findByRole('combobox', { name: /Change type/ }), { key: 'Enter' });
   fireEvent.click(screen.getByRole('option', { name: 'Send a command' }));
   expect(screen.getByText(/cannot be reversed/)).toBeTruthy();
-  fill('Device tokens', 'lamp-1\nretired');
+  fill('Device IDs', 'lamp-1\nretired');
   fill('Name', 'Dim lamps');
   await waitFor(() => expect(screen.queryByPlaceholderText('{"setpoint": 21.5}')).toBeTruthy());
   await click('Preview plan');
@@ -573,5 +573,5 @@ it('shows each device its command and outcome, and offers no reversal of a sent 
   cleanup();
   auth.claims.authorities = ['device:read', 'device:write', 'fleet:operate'];
   visit();
-  expect(await screen.findByText('This bulk change was not found.')).toBeTruthy();
+  expect(await screen.findByText(/^Nothing with the ID/)).toBeTruthy();
 });

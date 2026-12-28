@@ -29,6 +29,7 @@ import { HintText } from '@/components/ui/hint-text';
 import { PageShell } from '@/components/ui/page-shell';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { RecordCell } from '@/components/ui/record-cell';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
@@ -110,7 +111,7 @@ export default function BoardReportsPage() {
   const [open, setOpen] = useState<Open | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(() => listBoardReports({ pageNumber, pageSize }), [pageNumber, version]);
+  const { data, loading, error, refetch } = useQuery(() => listBoardReports({ pageNumber, pageSize }), [pageNumber, version]);
   const results = data?.results ?? [];
 
   const openForm = (report?: BoardReport) => setOpen({ view: 'form', report });
@@ -210,11 +211,11 @@ export default function BoardReportsPage() {
       {loading && !data ? (
         <LoadingState description={t('common:loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : data === null ? (
         <EmptyState description={t('upgrading')} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('listEmpty')} />
+        <EmptyState description={t('listEmpty')} create={canWrite && data?.enabled ? { label: t('newReport'), onClick: () => openForm() } : undefined} />
       ) : (
         <>
           <DataTable>
@@ -234,18 +235,8 @@ export default function BoardReportsPage() {
                 const canEdit = report.canManage && canWrite && data!.enabled;
                 return (
                   <DataTableRow key={report.token}>
-                    <DataTableCell className="font-medium text-foreground">
-                      {canEdit ? (
-                        <Button
-                          variant="link"
-                          className="h-auto p-0 font-medium text-foreground"
-                          onClick={() => openForm(report)}
-                        >
-                          {report.name}
-                        </Button>
-                      ) : (
-                        report.name
-                      )}
+                    <DataTableCell>
+                      <RecordCell record={report} onOpen={canEdit ? () => openForm(report) : undefined} />
                     </DataTableCell>
                     <DataTableCell className="font-mono text-xs text-muted-foreground">{report.dashboardToken}</DataTableCell>
                     <DataTableCell className="text-muted-foreground" data-shot-pii>{report.owner}</DataTableCell>

@@ -6,7 +6,7 @@ import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AsyncCombobox } from '@/components/ui/async-combobox';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { NumberField } from '@/components/ui/number-field';
 import { useAuth } from '@/auth/AuthProvider';
 import { tenantSession } from '@/auth/tenantSession';
@@ -144,7 +144,7 @@ export function StartChange({ cancel }: { cancel: () => void }) {
               placeholder={t('addDevice')} disabled={busy}
               onChange={token => setTokens([...deviceTokens, token].join('\n'))} />
             <FormField label={t('tokens')} description={t('tokenHelp')}>
-              <Textarea rows={6} required value={tokens} onChange={e => setTokens(e.target.value)} />
+              <Textarea code rows={6} required value={tokens} onChange={e => setTokens(e.target.value)} />
             </FormField>
             {tooMany && <p role="alert" className="text-destructive">{t('tooMany')}</p>}
           </div>
@@ -159,10 +159,7 @@ export function StartChange({ cancel }: { cancel: () => void }) {
             {ota ? <>
               <FormField label={t('artifactToken')}><Input name="artifactToken" required pattern={/.*\S.*/.source} /></FormField>
               <FormField label={t('maxInFlight')}><NumberField name="maxInFlight" min={1} max={1000} defaultValue={1} required /></FormField>
-              <label className="flex items-center gap-2">
-                <Checkbox checked={canaryFirst} onCheckedChange={value => setCanaryFirst(value === true)} />
-                {t('canaryFirst')}
-              </label>
+              <CheckboxField label={t('canaryFirst')} checked={canaryFirst} onChange={setCanaryFirst} />
             </> : commands ? <CommandFields fields={command} disabled={busy || !!review} /> : <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <FormField label={t('setting')}><Input name="key" required pattern={/.*\S.*/.source} /></FormField>
@@ -174,7 +171,7 @@ export function StartChange({ cancel }: { cancel: () => void }) {
                 </FormField>
               </div>
               {valueType !== 'unset' && <FormField label={t('value')}>
-                <Textarea name="value" rows={2} required={valueType !== 'STRING'} />
+                <Textarea code name="value" rows={2} required={valueType !== 'STRING'} />
               </FormField>}
             </div>}
           </div>

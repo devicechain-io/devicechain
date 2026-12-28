@@ -7,7 +7,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { FormField } from '@/components/ui/form-field';
 import { HintText } from '@/components/ui/hint-text';
@@ -69,10 +69,7 @@ export function CohortEditor({
                   <IntegerInput id={`${id}-percentage`} value={c.percentage} onChange={(percentage) => edit(c.id, { percentage })} />
                 </FormField>
               )}
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox checked={c.approval} onCheckedChange={(on) => edit(c.id, { approval: on === true })} />
-                {t('cohortFieldApproval')}
-              </label>
+              <CheckboxField label={t('cohortFieldApproval')} checked={c.approval} onChange={(on) => edit(c.id, { approval: on })} />
               {problems[i] && <p className="text-sm text-destructive">{t(problems[i])}</p>}
             </li>
           );

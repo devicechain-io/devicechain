@@ -23,10 +23,10 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
+import { RecordCell } from '@/components/ui/record-cell';
 import '@/i18n/lazy/edgeAgents';
 
 const pageSize = 20;
@@ -65,7 +65,7 @@ export default function EdgeAgentsPage() {
     const timer = setInterval(reload, refreshEvery);
     return () => clearInterval(timer);
   }, [reload]);
-  const { data, loading, error } = useQuery(() => listEdgeAgents({ pageNumber, pageSize }), [pageNumber, version]);
+  const { data, loading, error, refetch } = useQuery(() => listEdgeAgents({ pageNumber, pageSize }), [pageNumber, version]);
   const results = data?.results ?? [];
 
   return (
@@ -73,7 +73,7 @@ export default function EdgeAgentsPage() {
       {loading && !data ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : data === null ? (
         <EmptyState description={t('upgrading')} />
       ) : results.length === 0 ? (
@@ -95,10 +95,8 @@ export default function EdgeAgentsPage() {
                 const { gateway, status } = agent;
                 return (
                   <DataTableRow key={gateway.id} {...dataTableLinkedRow}>
-                    <DataTableCell className="font-medium text-foreground">
-                      <DataTableLink to={`/devices/${encodeURIComponent(gateway.token)}`}>
-                        {gateway.name || gateway.token}
-                      </DataTableLink>
+                    <DataTableCell>
+                      <RecordCell record={gateway} to={`/devices/${encodeURIComponent(gateway.token)}`} />
                     </DataTableCell>
                     <DataTableCell>
                       {status && (

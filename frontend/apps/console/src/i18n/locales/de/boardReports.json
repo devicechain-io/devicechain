@@ -60,7 +60,7 @@
   "days_other": "{{count}} Tage",
   "channel": "E-Mail-Kanal",
   "channelHint": "Ein aktiver SMTP-Benachrichtigungskanal mit verschlüsselter Verbindung.",
-  "channelTokenHint": "Ihre Rolle kann die Kanäle nicht auflisten. Geben Sie das Token eines aktiven SMTP-Kanals mit verschlüsselter Verbindung ein.",
+  "channelTokenHint": "Ihre Rolle kann die Kanäle nicht auflisten. Geben Sie die ID eines aktiven SMTP-Kanals mit verschlüsselter Verbindung ein.",
   "noChannels": "Kein aktiver SMTP-Kanal.",
   "recipients": "Empfänger",
   "recipientsHint": "Bis zu {{max}} Mitglieder, die den ganzen Mandanten sehen können. Jedes kann den Bericht für sich abbestellen.",
