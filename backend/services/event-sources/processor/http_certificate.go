@@ -155,7 +155,7 @@ func (es *HttpEventSource) certificateVerdict(w http.ResponseWriter, r *http.Req
 // is decoded and within its tenant's ceiling. Unlike a credential in a body, which the resolver
 // checks again, this check of the named device is the only one.
 func (es *HttpEventSource) acceptCertificateEvent(w http.ResponseWriter, r *http.Request, tenant, eventId string,
-	event *model.UnresolvedEvent, payload interface{}, readings int) {
+	event *model.UnresolvedEvent, payload interface{}) {
 	if credentialInBody(event) {
 		http.Error(w, "the client certificate is the credential on this address; send none in the body", http.StatusBadRequest)
 		return
@@ -172,9 +172,6 @@ func (es *HttpEventSource) acceptCertificateEvent(w http.ResponseWriter, r *http
 	if err := es.admit(tenant, es.Id); err != nil {
 		writeBackpressured(w)
 		return
-	}
-	if es.liveReadings != nil && readings > 0 {
-		es.liveReadings.bind(event, tenant, es.Id, readings)
 	}
 	es.publishEvent(w, r, tenant, eventId, event, payload)
 }

@@ -375,7 +375,7 @@ func TestLoadInstanceConfigurationAcceptsMqttDeviceUplinks(t *testing.T) {
 	assert.False(t, load(``), "it must default to off")
 }
 
-func TestMountedFailedReplayIsLockedOff(t *testing.T) {
+func TestAFailedReplayValueInTheDocumentIsIgnored(t *testing.T) {
 	for _, area := range []string{"device-management", "event-management", "event-sources", "lwm2m-ingest", "sparkplug-ingest"} {
 		t.Run(area, func(t *testing.T) {
 			keepGlobalLevel(t)
@@ -392,7 +392,7 @@ func TestMountedFailedReplayIsLockedOff(t *testing.T) {
 				require.NoError(t, ms.loadInstanceConfiguration(path, config.PurposeRuntime, &logger))
 				require.False(t, ms.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay)
 			}
-			require.Equal(t, 1, strings.Count(logs.String(), `"level":"warn","message":"Failed-event replay is not available in this release; it is planned for a later release."`))
+			require.Equal(t, 1, strings.Count(logs.String(), `"level":"warn","message":"Failed-event replay is not available in this release`))
 			if area == "device-management" || area == "event-management" {
 				name := METRICS_NAMESPACE + "_" + ms.MetricsSubsystem() + "_failed_event_replay_unavailable"
 				want := "# HELP " + name + " Whether configured failed-event replay is unavailable.\n" +
@@ -401,5 +401,27 @@ func TestMountedFailedReplayIsLockedOff(t *testing.T) {
 				require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), name))
 			}
 		})
+	}
+}
+
+// The switch is the activation number in the pod's environment, whatever the document says.
+func TestFailedReplayFollowsTheActivation(t *testing.T) {
+	load := func(activation string) (bool, error) {
+		t.Setenv(config.EnvFailedReplayActivation, activation)
+		serveAs(t, "event-management", "acme_dm-serve", "pw")
+		ms := &Microservice{InstanceId: "acme", FunctionalArea: "event-management"}
+		ms.UseMetricsRegistry(prometheus.NewRegistry())
+		err := ms.LoadInstanceConfigurationFrom(instanceDoc(t, storeDoc))
+		return ms.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay, err
+	}
+	on, err := load("1766620800000")
+	require.NoError(t, err)
+	require.True(t, on)
+	on, err = load("")
+	require.NoError(t, err)
+	require.False(t, on)
+	for _, bad := range []string{"0", "-1", "true", "1.7e+12"} {
+		_, err = load(bad)
+		require.ErrorContains(t, err, config.EnvFailedReplayActivation, bad)
 	}
 }
