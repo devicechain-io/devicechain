@@ -276,8 +276,8 @@ func TestReplayWriterUsesOriginalSourceAndCanonicalEventKeys(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.ReplayDuplicate, write(legacy))
 
-	// Resolve the same original source after a change in the decoder. Its payload
-	// digest changes, and only the receipt shared with normal ingestion can dedup it.
+	// Resolve the same original source after a change that gives a reading another value.
+	// An ordinary reading has no receipt, so only the values can say it is stored: refused.
 	const source = "inbound-events:1:2:0"
 	direct := resolvedevent.PrincipalKind_DEVICE_DIRECT
 	original := batchEvent(2, false, batchT0)
@@ -287,7 +287,10 @@ func TestReplayWriterUsesOriginalSourceAndCanonicalEventKeys(t *testing.T) {
 	changed := batchEvent(2, false, batchT0)
 	changed.DeviceIncarnation, changed.SenderPrincipalKind, changed.RecoverySource = 4, &direct, source
 	changed.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries[0].Entries[0].Value = "42"
-	require.Equal(t, model.ReplayDuplicate, write(changed))
+	require.ErrorIs(t, api.PersistInTx(ctx, func(tx *gorm.DB) error {
+		_, err := worker.replayWrite(ctx, tx, changed)
+		return err
+	}), errReplayPartlyStored)
 
 	empty := batchEvent(3, false, batchT0)
 	empty.DeviceIncarnation, empty.SenderPrincipalKind, empty.RecoverySource = 4, &direct, "inbound-events:1:3:0"

@@ -60,6 +60,9 @@ func TestIntegrationReplayRacesNormalIngestAndOtherWorkers(t *testing.T) {
 				group.Go(func() {
 					results <- api.PersistInTx(ctx, func(tx *gorm.DB) error {
 						_, err := worker.replayWrite(ctx, tx, retry)
+						if variant != "exact" && errors.Is(err, errReplayPartlyStored) {
+							return nil // the delivery won, with the value before the change
+						}
 						return err
 					})
 				})
@@ -270,6 +273,8 @@ func TestIntegrationReplayWorkerPrunesOnlyExpiredReceipts(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, claimed)
 	}
+	require.NoError(t, mgr.DB(ctx).Create(&model.ReplayJob{ID: tenant, RequestID: "old", Actor: "a", CreatedAt: time.Now().Add(-120 * 24 * time.Hour)}).Error)
+	require.NoError(t, mgr.DB(ctx).Create(&model.ReplayItem{JobID: tenant, Status: model.ReplayReplayed}).Error)
 	replay := FailedReplay{API: api}
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -283,7 +288,9 @@ func TestIntegrationReplayWorkerPrunesOnlyExpiredReceipts(t *testing.T) {
 	})
 	require.Eventually(t, func() bool {
 		found, err := model.HasReplayReceipt(ctx, mgr.DB(ctx), 7, oldSource)
-		return err == nil && !found
+		var left int64
+		jobs := mgr.DB(ctx).Model(&model.ReplayItem{}).Count(&left).Error
+		return err == nil && jobs == nil && !found && left == 0
 	}, 5*time.Second, 50*time.Millisecond)
 	found, err := model.HasReplayReceipt(ctx, mgr.DB(ctx), 7, recentSource)
 	require.NoError(t, err)
