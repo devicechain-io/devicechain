@@ -6,17 +6,17 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Ban, Power, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import {
@@ -62,11 +62,12 @@ export default function IdentityDetailPage() {
   const email = useParams<{ email: string }>().email ?? '';
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
 
   const { refreshMemberships } = useAuth();
   const [version, reload] = useReload();
-  const { data: identities, loading, error } = useQuery(listIdentities, [version]);
+  const query = useQuery(listIdentities, [version]);
+  const { data: identities } = query;
 
   // After a membership change, also refresh the signed-in identity's own
   // memberships so a change to itself (e.g. a superuser granting itself a tenant)
@@ -86,27 +87,7 @@ export default function IdentityDetailPage() {
   const identity = identities?.find((i) => i.email === email) ?? null;
 
 
-  if (loading) {
-    return (
-      <PageShell title={email}>
-        <LoadingState description={t('loadingIdentity')} />
-      </PageShell>
-    );
-  }
-  if (error) {
-    return (
-      <PageShell title={email}>
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!identity) {
-    return (
-      <PageShell title={email}>
-        <ErrorState description={t('notFound', { email })} />
-      </PageShell>
-    );
-  }
+  if (!identity) return <PendingPage id={email} query={query} />;
 
   const toggleEnabled = async () => {
     try {
@@ -122,28 +103,23 @@ export default function IdentityDetailPage() {
     }
   };
 
-  const remove = async () => {
-    if (
-      !(await confirm({
+  const remove = () =>
+    confirmed(
+      {
         title: t('deleteIdentityTitle'),
         description: t('deleteIdentityConfirm', { email: identity.email }),
         confirmLabel: t('common:delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteIdentity(identity.email);
-      toast(t('identityDeletedToast', { email: identity.email }));
-      navigate('/admin/identities');
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteIdentity(identity.email),
+      t('identityDeletedToast', { email: identity.email }),
+      () => navigate('/admin/identities'),
+    );
 
   const fullName = [identity.firstName, identity.lastName].filter(Boolean).join(' ');
 
   return (
     <PageShell
+      query={query}
       // The full name is the title, with the email as the copyable id chip beside it. An
       // identity may have no name entered, in which case the email IS the title and no chip
       // is shown (the chip carries the id only when the title is a human name).
@@ -163,7 +139,8 @@ export default function IdentityDetailPage() {
       }
     >
       <IdentityDetail
-        key={identity.email}
+        // The role pickers are filled once, so a change of the stored roles starts them again.
+        key={JSON.stringify([identity.email, identity.systemRoles])}
         identity={identity}
         tenants={tenants ?? []}
         systemRoleOptions={systemRoleOptions}
@@ -211,7 +188,7 @@ function IdentityDetail({
       {memberError && <ErrorBanner message={memberError} onDismiss={() => setMemberError(null)} />}
 
       <SectionPanel title={t('accessSectionTitle')}>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <FormRow>
           <FormField label={t('systemRoles')} description={t('systemRolesDescription')}>
             <div className="flex gap-2">
               <MultiSelect
@@ -253,7 +230,7 @@ function IdentityDetail({
               </Button>
             </div>
           </FormField>
-        </div>
+        </FormRow>
       </SectionPanel>
 
       <IdentityMfaPanel email={identity.email} enabled={identity.mfaEnabled} onChanged={onChanged} />
@@ -265,7 +242,7 @@ function IdentityDetail({
           <div className="space-y-2">
             {identity.memberships.map((m) => (
               <MembershipRow
-                key={m.tenant}
+                key={JSON.stringify([m.tenant, m.roles])}
                 email={identity.email}
                 membership={m}
                 tenantName={tenants.find((tenant) => tenant.token === m.tenant)?.name}
