@@ -51,7 +51,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'event-processing': {
-    path: 'published-sdl/event-processing.graphql?v=9760b1a26503',
+    path: 'published-sdl/event-processing.graphql?v=03955af12258',
     plane: 'tenant',
   },
   'notification-management': {
