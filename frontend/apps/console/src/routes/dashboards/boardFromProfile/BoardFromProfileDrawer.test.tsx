@@ -23,8 +23,8 @@ vi.mock('@/lib/api/device-management', () => ({
   getProfilePublishedVocabulary: vi.fn(),
 }));
 vi.mock('@/components/ui/token-field', () => ({
-  TokenField: (p: { id?: string; value: string; onChange: (v: string) => void; autoGenerate?: boolean }) => (
-    <input data-auto={String(!!p.autoGenerate)} aria-label="token" id={p.id} value={p.value} onChange={(e) => p.onChange(e.target.value)} />
+  TokenField: (p: { id?: string; value: string; onChange: (v: string) => void; seed?: string }) => (
+    <input data-seed={p.seed} aria-label="token" id={p.id} value={p.value} onChange={(e) => p.onChange(e.target.value)} />
   ),
 }));
 
@@ -194,12 +194,12 @@ describe('BoardFromProfileDrawer', () => {
     expect(createDashboard).not.toHaveBeenCalled();
   });
 
-  it('asks the token field to mint a token, so the user is not left with a raw pattern to replace', async () => {
+  it('has the ID filled in from the suggested name', async () => {
     vi.mocked(listDevices).mockResolvedValue(asReturn({ results: [] }));
     vi.mocked(listMetricDefinitions).mockResolvedValue(asReturn([draftMetric('temperature')]));
     renderDrawer();
     await screen.findByText('1 measurement card');
-    expect(screen.getByLabelText('token').getAttribute('data-auto')).toBe('true');
+    expect(screen.getByLabelText('token').getAttribute('data-seed')).toBeTruthy();
   });
 
   it('shows a failed create and stays on the form', async () => {

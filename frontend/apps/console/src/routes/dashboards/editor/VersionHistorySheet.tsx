@@ -47,6 +47,7 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
+import { Notice } from '@/components/ui/notice';
 import { formatTime } from '@/lib/utils';
 import { validateDefinitionOptions } from '@devicechain/widgets';
 import { OPTION_ISSUE_MESSAGE_KEYS, UNRESOLVED_REASON_KEYS, widgetLabel } from './optionIssues';
@@ -192,7 +193,7 @@ function VersionHistoryBody({
   // the list asks for a growing prefix and offers "load more" while the last page came back
   // full. At the server's maximum it says so rather than implying that is everything.
   const [limit, setLimit] = useState(VERSION_PAGE);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listDashboardVersions(token, limit),
     [token, refreshKey, limit],
   );
@@ -382,11 +383,7 @@ function VersionHistoryBody({
             <p className="text-sm text-muted-foreground">{t('versionSaveBeforePublish')}</p>
           ) : null}
           {unresolved.length > 0 && (
-            <div
-              className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3"
-              data-testid="publish-blocked-unresolved"
-            >
-              <p className="text-sm font-medium">{t('versionUnresolvedBlocked', { count: unresolved.length })}</p>
+            <Notice tone="error" data-testid="publish-blocked-unresolved" title={t('versionUnresolvedBlocked', { count: unresolved.length })}>
               <ul className="space-y-1 text-sm text-muted-foreground">
                 {unresolved.map((u) => (
                   <li key={u.widgetId}>
@@ -397,14 +394,10 @@ function VersionHistoryBody({
                   </li>
                 ))}
               </ul>
-            </div>
+            </Notice>
           )}
           {layoutBlockers.length > 0 && (
-            <div
-              className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3"
-              data-testid="publish-blocked-layout"
-            >
-              <p className="text-sm font-medium">{t('versionLayoutBlocked', { count: layoutBlockers.length })}</p>
+            <Notice tone="error" data-testid="publish-blocked-layout" title={t('versionLayoutBlocked', { count: layoutBlockers.length })}>
               <ul className="space-y-1 text-sm text-muted-foreground">
                 {layoutBlockers.map((f) => (
                   <li key={`${f.widgetId}:${f.code}:${f.breakpoint ?? ''}`}>
@@ -419,13 +412,10 @@ function VersionHistoryBody({
                   {t('layoutFitToLimits')}
                 </Button>
               )}
-            </div>
+            </Notice>
           )}
           {issues.length > 0 && (
-            <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-3">
-              <p className="text-sm font-medium">
-                {t('versionPublishBlocked', { count: issues.length })}
-              </p>
+            <Notice tone="error" title={t('versionPublishBlocked', { count: issues.length })}>
               <ul className="space-y-1 text-sm text-muted-foreground">
                 {issues.map((issue) => (
                   // Keyed by widget + option + code: one widget can carry several
@@ -452,7 +442,7 @@ function VersionHistoryBody({
                   {t('versionStripUnknownOptions')}
                 </Button>
               )}
-            </div>
+            </Notice>
           )}
           <Button
             size="sm"
@@ -472,7 +462,7 @@ function VersionHistoryBody({
         {loading ? (
           <LoadingState description={t('versionLoading')} />
         ) : error ? (
-          <ErrorState description={error} />
+          <ErrorState description={error} onRetry={refetch} />
         ) : !data || data.length === 0 ? (
           <EmptyState description={t('versionEmpty')} />
         ) : (

@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Combobox } from '@/components/ui/combobox';
 import { DatePicker, DateTimePicker } from '@/components/ui/date-time-field';
 import { FormField } from '@/components/ui/form-field';
@@ -48,10 +48,7 @@ export function ScheduleEditor({
       </FormField>
       <section aria-labelledby="rollout-window" className="space-y-3 border-t pt-4">
         <h3 id="rollout-window" className="text-sm font-semibold">{t('scheduleWindow')}</h3>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={schedule.windowed} onCheckedChange={(on) => patch({ windowed: on === true })} />
-          {t('scheduleWindowToggle')}
-        </label>
+        <CheckboxField label={t('scheduleWindowToggle')} checked={schedule.windowed} onChange={(on) => patch({ windowed: on })} />
         <HintText size="md">{t('scheduleWindowHelp')}</HintText>
         {schedule.windowed && (
           <div className="space-y-3 rounded-md border border-border p-3">
@@ -65,13 +62,7 @@ export function ScheduleEditor({
                 ariaLabel={t('scheduleTimezone')}
               />
             </FormField>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={schedule.useDeviceTimezone}
-                onCheckedChange={(on) => patch({ useDeviceTimezone: on === true })}
-              />
-              {t('scheduleDeviceTimezone')}
-            </label>
+            <CheckboxField label={t('scheduleDeviceTimezone')} checked={schedule.useDeviceTimezone} onChange={(on) => patch({ useDeviceTimezone: on })} />
             {schedule.useDeviceTimezone && <HintText size="md">{t('scheduleDeviceTimezoneHelp')}</HintText>}
             <FormField label={t('entities:maintenanceWindowSlots')}>
               <SlotEditor slots={schedule.slots} onChange={(slots) => patch({ slots })} help={t('scheduleSlotsHelp')} />

@@ -62,7 +62,7 @@ export default function BulkChangesPage() {
     return <PageShell title={t('title')} banner="devices"><StartChange cancel={() => setStarting(false)} /></PageShell>;
   }
   return (
-    <PageShell title={t('title')} banner="devices">
+    <PageShell title={t('title')} description={t('listDescription')} banner="devices">
       <div className="space-y-4">
         {operate && <Button onClick={() => setStarting(true)}><Plus />{t('newChange')}</Button>}
         <ListFilters values={[criteria.dispatch, criteria.evidence, criteria.kind]}>

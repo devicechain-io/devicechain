@@ -21,14 +21,14 @@ import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { errMessage, useReload } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { FormDrawer } from '@/components/registry';
@@ -42,11 +42,12 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   DataTableRow,
   dataTableLinkedRow,
 } from '@/components/ui/data-table';
 import '@/i18n/lazy/dashboards';
+import { recordName, quotedRecord, type NamedRecord } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -54,7 +55,7 @@ export default function DashboardsPage() {
   const { t } = useTranslation('dashboards');
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   // Clone reads the source's DRAFT and creates a dashboard, both of which need
   // dashboard:write -- the check the editor's own Clone item uses. A read-only member is
   // not offered a button that can only fail.
@@ -83,33 +84,29 @@ export default function DashboardsPage() {
   // The import drawer's input: pasted/uploaded JSON (no text), a template, or a clone.
   const [importing, setImporting] = useState<ImportSource | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listDashboards({ pageNumber, pageSize }),
     [pageNumber, version],
   );
 
   const results = data?.results ?? [];
 
-  const remove = async (token: string) => {
-    if (
-      !(await confirm({
+  const remove = (record: NamedRecord) =>
+    confirmed(
+      {
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token }),
+        description: t('deleteConfirm', { token: quotedRecord(record) }),
         confirmLabel: t('delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteDashboard(token);
-      toast(t('deleted', { token }));
-      // Removing the last row of a page > 1 would strand the user on an empty
-      // page (rendered as the misleading "no dashboards" state); step back.
-      if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
-      else reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteDashboard(record.token),
+      t('deleted', { token: recordName(record) }),
+      () => {
+        // Removing the last row of a page > 1 would strand the user on an empty
+        // page (rendered as the misleading "no dashboards" state); step back.
+        if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
+        else reload();
+      },
+    );
 
   // Clone reads the stored draft and hands it to the import flow, so a clone is checked,
   // given a new token and created as a draft exactly like any other import.
@@ -192,7 +189,7 @@ export default function DashboardsPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
         <EmptyState description={scoped ? t('emptyShared') : t('empty')} />
       ) : (
@@ -207,10 +204,8 @@ export default function DashboardsPage() {
             <DataTableBody>
               {results.map((dashboard) => (
                 <DataTableRow key={dashboard.token} {...dataTableLinkedRow}>
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={`/dashboards/${encodeURIComponent(dashboard.token)}`}>
-                      {dashboard.name || dashboard.token}
-                    </DataTableLink>
+                  <DataTableCell>
+                    <RecordCell record={dashboard} to={`/dashboards/${encodeURIComponent(dashboard.token)}`} />
                   </DataTableCell>
                   <DataTableCell className="max-w-xs truncate text-muted-foreground">
                     {dashboard.description || '—'}
@@ -248,7 +243,7 @@ export default function DashboardsPage() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => void remove(dashboard.token)}
+                        onClick={() => void remove(dashboard)}
                       >
                         <Trash2 size={14} /> {t('delete')}
                       </Button>
@@ -303,19 +298,17 @@ function DashboardCreateForm({ onDone }: { onDone: (token: string) => void }) {
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField label={t('common:colToken')} htmlFor="d-token">
-        <TokenField
-          id="d-token"
-          entityType="dashboard"
-          value={token}
-          onChange={setToken}
-          seed={name}
-          checkAvailability={(token) => getDashboard(token).then((d) => d === null)}
-        />
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="d-name">
         <Input id="d-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField
+        id="d-token"
+        entityType="dashboard"
+        value={token}
+        onChange={setToken}
+        seed={name}
+        checkAvailability={(token) => getDashboard(token).then((d) => d === null)}
+      />
       <FormField label={t('common:colDescription')} htmlFor="d-description">
         <Textarea
           id="d-description"

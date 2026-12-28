@@ -71,13 +71,13 @@ function sinceFor(hours: number): string {
 function IngestFailuresView() {
   const { t } = useTranslation('ingestFailures');
   const [pageNumber, setPageNumber] = useState(1);
-  // The device page links here with the device it is about, and a profile's Decoder tab with the reason.
+  // The device page links here with the device it is about and the period it looked at, and a profile's Decoder tab with the reason.
   const [params] = useSearchParams();
   const [reason, setReason] = useState<FailedEventReason | ''>(() => {
     const r = params.get('reason');
     return REASONS.find((x) => x === r) ?? '';
   });
-  const [range, setRange] = useState('24');
+  const [range, setRange] = useState(() => RANGES.find((r) => r.value === params.get('range'))?.value ?? '24');
   const [deviceInput, setDeviceInput] = useState(params.get('device') ?? '');
   const device = useDebouncedValue(deviceInput.trim(), 300);
 
@@ -93,7 +93,7 @@ function IngestFailuresView() {
   const hours = RANGES.find((r) => r.value === range)?.hours ?? 24;
 
   const summary = useQuery(() => getFailedEventSummary(sinceFor(hours)), [hours]);
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () =>
       listFailedEvents({
         pageNumber,
@@ -148,11 +148,11 @@ function IngestFailuresView() {
     <PageShell
       title={t('title')}
       description={t('description')}
-      action={
-        <div className="flex items-center gap-2">
+      filters={
+        <>
           <ListFilters values={[range !== '24', reason]} mobileExtra={reasonControls}>
             <Combobox
-              className="h-9 w-44"
+              filter
               ariaLabel={t('rangeLabel')}
               allowClear={false}
               value={range}
@@ -167,7 +167,7 @@ function IngestFailuresView() {
             value={deviceInput}
             onChange={(e) => setDeviceInput(e.target.value)}
           />
-        </div>
+        </>
       }
     >
       <div className="hidden sm:contents">{reasonControls}</div>
@@ -196,9 +196,9 @@ function IngestFailuresView() {
       {loading && !data ? (
         <LoadingState description={t('loading')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} onClearFilters={reason || device ? () => { setReason(''); setDeviceInput(''); } : undefined} />
       ) : (
         <>
           <DataTable>

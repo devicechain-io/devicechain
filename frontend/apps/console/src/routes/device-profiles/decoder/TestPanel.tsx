@@ -17,12 +17,14 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { Badge } from '@/components/ui/badge';
 import { Combobox } from '@/components/ui/combobox';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Select, SelectItem } from '@/components/ui/select';
 import { LoadingState } from '@/components/ui/loading-state';
 import { DataTable, DataTableHead, DataTableHeaderCell, DataTableBody, DataTableRow, DataTableCell } from '@/components/ui/data-table';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import { errorCode } from '@devicechain/client';
@@ -117,14 +119,14 @@ function WebhookInputs(props: {
         )}
       </FormField>
       <FormField label={t('decTestWebhookBody')} htmlFor="dec-test-body">
-        <Textarea id="dec-test-body" rows={8} value={props.body} onChange={(e) => props.setBody(e.target.value)} spellCheck={false} />
+        <Textarea code id="dec-test-body" rows={8} value={props.body} onChange={(e) => props.setBody(e.target.value)} spellCheck={false} />
       </FormField>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <FormRow>
         <FormField label={t('decTestHeaders')} htmlFor="dec-test-headers" description={t('decTestHeadersHint')}>
-          <Textarea id="dec-test-headers" rows={3} value={props.headers} onChange={(e) => props.setHeaders(e.target.value)} spellCheck={false} />
+          <Textarea code id="dec-test-headers" rows={3} value={props.headers} onChange={(e) => props.setHeaders(e.target.value)} spellCheck={false} />
         </FormField>
         <FormField label={t('decTestQuery')} htmlFor="dec-test-query" description={t('decTestQueryHint')}>
-          <Textarea id="dec-test-query" rows={3} value={props.query} onChange={(e) => props.setQuery(e.target.value)} spellCheck={false} />
+          <Textarea code id="dec-test-query" rows={3} value={props.query} onChange={(e) => props.setQuery(e.target.value)} spellCheck={false} />
         </FormField>
         <FormField label={t('decTestMessageType')} htmlFor="dec-test-mt">
           <Input id="dec-test-mt" value={props.messageType} onChange={(e) => props.setMessageType(e.target.value)} />
@@ -132,7 +134,7 @@ function WebhookInputs(props: {
         <FormField label={t('decTestContentType')} htmlFor="dec-test-ct">
           <Input id="dec-test-ct" value={props.contentType} onChange={(e) => props.setContentType(e.target.value)} placeholder={EXAMPLE.contentType} />
         </FormField>
-      </div>
+      </FormRow>
     </div>
   );
 }
@@ -243,7 +245,7 @@ export function TestPanel({ profileToken, documentText, inputKind, canWriteSampl
 
       {mode === 'frame' && (
         <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <FormRow cols={4}>
             <FormField label={t('decTestEncoding')} htmlFor="dec-test-enc">
               <Select id="dec-test-enc" value={enc} onChange={(v) => setEnc(v as 'hex' | 'base64')}>
                 <SelectItem value="hex">{t('decTestHex')}</SelectItem>
@@ -256,15 +258,15 @@ export function TestPanel({ profileToken, documentText, inputKind, canWriteSampl
             <FormField label={t('decTestFCnt')} htmlFor="dec-test-fcnt">
               <Input id="dec-test-fcnt" inputMode="numeric" value={fCnt} onChange={(e) => setFCnt(e.target.value)} />
             </FormField>
-          </div>
+          </FormRow>
           <FormField label={t('decTestFrame')} htmlFor="dec-test-frame" description={t('decTestFrameHint')}>
-            <Textarea id="dec-test-frame" rows={3} value={frame} onChange={(e) => setFrame(e.target.value)} spellCheck={false} placeholder={EXAMPLE.frameHex} />
+            <Textarea code id="dec-test-frame" rows={3} value={frame} onChange={(e) => setFrame(e.target.value)} spellCheck={false} placeholder={EXAMPLE.frameHex} />
           </FormField>
         </div>
       )}
       {mode === 'json' && (
         <FormField label={t('decTestJson')} htmlFor="dec-test-json" description={t('decTestJsonHint')}>
-          <Textarea id="dec-test-json" rows={8} value={jsonText} onChange={(e) => setJsonText(e.target.value)} spellCheck={false} />
+          <Textarea code id="dec-test-json" rows={8} value={jsonText} onChange={(e) => setJsonText(e.target.value)} spellCheck={false} />
         </FormField>
       )}
       {mode === 'webhook' && (
@@ -297,9 +299,9 @@ export function TestPanel({ profileToken, documentText, inputKind, canWriteSampl
 
       <div aria-live="polite" className="space-y-3">
         {failure && (
-          <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          <Notice tone="error" role="alert">
             {failure}
-          </p>
+          </Notice>
         )}
         {result && (
           <div className="space-y-3" data-testid="test-result">
@@ -321,8 +323,7 @@ export function TestPanel({ profileToken, documentText, inputKind, canWriteSampl
             </div>
 
             {result.error && (
-              <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
-                <p className="font-medium text-destructive">{t(`decReason.${result.error.reason}`, { defaultValue: result.error.reason })}</p>
+              <Notice tone="error" role="alert" title={t(`decReason.${result.error.reason}`, { defaultValue: result.error.reason })}>
                 <p className="mt-1">{result.error.message}</p>
                 {result.error.path && (
                   <p className="mt-1 text-xs text-muted-foreground">
@@ -337,7 +338,7 @@ export function TestPanel({ profileToken, documentText, inputKind, canWriteSampl
                 {result.error.offset != null && (
                   <p className="text-xs text-muted-foreground">{t('decTestOffset', { offset: result.error.offset })}</p>
                 )}
-              </div>
+              </Notice>
             )}
 
             {result.readings.length > 0 && (

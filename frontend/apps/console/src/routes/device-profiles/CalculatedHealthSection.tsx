@@ -102,7 +102,7 @@ export function CalculatedHealthSection({
       {health.loading && !health.data ? (
         <LoadingState description={t('calcHealthLoading')} />
       ) : health.error ? (
-        <ErrorState description={health.error} />
+        <ErrorState description={health.error} onRetry={health.refetch} />
       ) : health.data ? (
         <>
           <p className="text-xs text-muted-foreground" data-testid="calc-health-basis">

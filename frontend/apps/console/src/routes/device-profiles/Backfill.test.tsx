@@ -234,7 +234,7 @@ describe('the backfill dialog', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Backfill every device' })).toHaveProperty("disabled", false));
     expect(tryOne).toHaveProperty("disabled", true);
 
-    fireEvent.change(screen.getByLabelText('Device token'), { target: { value: ' meter-17 ' } });
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: ' meter-17 ' } });
     expect(tryOne).toHaveProperty("disabled", false);
     fireEvent.click(tryOne);
 
@@ -278,7 +278,7 @@ describe('the backfill dialog', () => {
     await screen.findByRole('checkbox', { name: 'power_kw' });
     expect(screen.getByText(/Backfill is not available right now: the backfill worker is not running/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Backfill every device' })).toHaveProperty("disabled", true);
-    fireEvent.change(screen.getByLabelText('Device token'), { target: { value: 'meter-1' } });
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: 'meter-1' } });
     expect(screen.getByRole('button', { name: 'Try one device first' })).toHaveProperty("disabled", true);
   });
 
@@ -319,7 +319,7 @@ describe('the backfill dialog', () => {
     drawer();
     await screen.findByRole('checkbox', { name: 'power_kw' });
     fireEvent.change(screen.getByLabelText('Devices (optional)'), { target: { value: 'a, b, c' } });
-    fireEvent.change(screen.getByLabelText('Device token'), { target: { value: 'meter-17' } });
+    fireEvent.change(screen.getByLabelText('Device ID'), { target: { value: 'meter-17' } });
     const tryOne = screen.getByRole('button', { name: 'Try one device first' });
     await waitFor(() => expect(tryOne).toHaveProperty('disabled', false));
     fireEvent.click(tryOne);

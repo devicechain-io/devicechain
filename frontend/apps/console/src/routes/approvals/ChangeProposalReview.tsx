@@ -33,7 +33,7 @@ export function useChangeReview(proposal: AgentProposal | null, version: number)
   const bulk = proposal?.kind === 'BULK_CHANGE';
   const intent = proposal && 'intent' in proposal ? proposal : null;
   const token = proposal?.token;
-  const { data, current, error } = useQuery(() => bulk ? getBulkChangeProposal(token!) : Promise.resolve(null), [bulk, token, proposal?.state, version], [bulk, token]);
+  const { data, current, error, refetch } = useQuery(() => bulk ? getBulkChangeProposal(token!) : Promise.resolve(null), [bulk, token, proposal?.state, version], [bulk, token]);
   if (intent) return { planShown: true, resultRef: intent.resultRef, body: <IntentReview proposal={intent} /> };
   if (!proposal || !bulk) return null;
   const change = data?.bulkChange;
@@ -43,7 +43,7 @@ export function useChangeReview(proposal: AgentProposal | null, version: number)
     valuesSeen: current?.bulkChange?.currentValues?.digest,
     resultRef: data?.resultRef,
     body: change ? <BulkChangeReview proposal={proposal} change={change} />
-      : error || data ? <ErrorState description={error ?? t('planUnavailable')} /> : <LoadingState description={t('loading')} />,
+      : error || data ? <ErrorState description={error ?? t('planUnavailable')} onRetry={error ? refetch : undefined} /> : <LoadingState description={t('loading')} />,
   };
 }
 
