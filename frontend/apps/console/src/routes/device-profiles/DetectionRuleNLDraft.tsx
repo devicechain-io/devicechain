@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
+import { Notice } from '@/components/ui/notice';
 import { listMetricDefinitions } from '@/lib/api/device-management';
 import {
   draftDetectionRuleFromText,
@@ -153,7 +154,7 @@ export function DetectionRuleNLDraft({
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
       {unavailable && (
-        <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400" data-shot="nl-unavailable">
+        <Notice data-shot="nl-unavailable">
           {/* The console's own (translated) message leads. The server's reason is English-only
               prose, so it is kept as secondary detail rather than replacing the message. */}
           <p>{t('nlUnavailableDefaultReason')}</p>
@@ -162,7 +163,7 @@ export function DetectionRuleNLDraft({
               {t('nlUnavailableServerDetail', { reason: result.unavailableReason })}
             </p>
           ) : null}
-        </div>
+        </Notice>
       )}
 
       {rejected && (
@@ -173,13 +174,10 @@ export function DetectionRuleNLDraft({
             </p>
             <ul className="space-y-1">
               {result?.diagnostics.map((d, i) => (
-                <li
-                  key={i}
-                  className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-                >
+                <li key={i}><Notice tone="error">
                   {d.field ? <span className="font-medium">{d.field}: </span> : null}
                   {d.message}
-                </li>
+                </Notice></li>
               ))}
             </ul>
           </div>

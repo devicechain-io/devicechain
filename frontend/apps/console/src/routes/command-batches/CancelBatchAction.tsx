@@ -43,6 +43,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { HintText } from '@/components/ui/hint-text';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import {
@@ -345,8 +346,8 @@ function CancelOutcomePanel({
       )}
 
       {needsSecondCancel(outcome) ? (
-        <div className="mt-4 space-y-2 rounded-md border border-destructive/40 bg-destructive/5 p-4">
-          <p className="text-sm text-foreground">{t('cancelAgainNeeded', { count: missed })}</p>
+        <Notice tone="error" className="mt-4">
+          <p>{t('cancelAgainNeeded', { count: missed })}</p>
           <HintText size="md">{t('cancelAgainHow')}</HintText>
           <HintText size="md">{t('cancelAgainFirstWins')}</HintText>
           {/* 🔴 NOT GATED ON `cancelledAt`. By the time this renders the batch IS cancelled,
@@ -370,7 +371,7 @@ function CancelOutcomePanel({
               {t('cancelAgain')}
             </Button>
           )}
-        </div>
+        </Notice>
       ) : (
         <HintText size="md" className="mt-3">{t('cancelSettled')}</HintText>
       )}

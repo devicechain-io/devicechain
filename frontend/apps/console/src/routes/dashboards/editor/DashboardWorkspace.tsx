@@ -10,7 +10,7 @@
 
 import { NumberField } from '@/components/ui/number-field';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -120,6 +120,7 @@ import {
 import { useIsMobile } from '@/lib/hooks/use-mobile';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useAuth } from '@/auth/AuthProvider';
 import { updateDashboard, deleteDashboard } from '@/lib/api/dashboards';
 import type { DashboardSetting } from '@/gql/dashboard-management/graphql';
@@ -139,6 +140,7 @@ import { useEditHistory, type EditAction, type EditHistoryControls, type EditLab
 import { editorShortcut, isEditorSurfaceTarget } from './editorShortcuts';
 import { readWidgetClipboard, writeWidgetClipboard } from './widgetClipboard';
 import '@/i18n/lazy/dashboards';
+import { quotedRecord } from '@/lib/record-name';
 
 const BroadcastEditor = lazy(() => import('./BroadcastEditor'));
 const StateEditor = lazy(() => import('./StateEditor'));
@@ -321,13 +323,11 @@ function CanvasSettings({
           className="h-9 w-40"
         />
       </div>
-      <label className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Checkbox
-          checked={definition.wallboardEvidence === true}
-          onCheckedChange={(on) => commit({ ...definition, wallboardEvidence: on === true }, 'wallboard-evidence')}
-        />
-        {t('workspaceWallboardEvidence')}
-      </label>
+      <CheckboxField
+        label={t('workspaceWallboardEvidence')}
+        checked={definition.wallboardEvidence === true}
+        onChange={(on) => commit({ ...definition, wallboardEvidence: on }, 'wallboard-evidence')}
+      />
       <div className="flex items-center gap-2">
         <label htmlFor="board-page-layout" className="text-sm text-muted-foreground">{t('statePageLayout')}</label>
         <Select id="board-page-layout" value={definition.canvas.fullPage ? 'full' : 'standard'}
@@ -547,6 +547,7 @@ export function DashboardWorkspace({
   const { t } = useTranslation(['dashboards', 'common']);
   const navigate = useNavigate();
   const { toast } = useToast();
+  const confirmed = useConfirmedAction();
   const confirm = useConfirm();
   const compact = useIsMobile(640);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -1023,24 +1024,18 @@ export function DashboardWorkspace({
     }
   };
 
-  const remove = async () => {
-    if (
-      !(await confirm({
+  const remove = () =>
+    confirmed(
+      {
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token }),
+        description: t('deleteConfirm', { token: quotedRecord({ token, name: heading }) }),
         confirmLabel: t('delete'),
         returnFocusTo: actionsTrigger.current,
-      }))
-    )
-      return;
-    try {
-      await deleteDashboard(token);
-      toast(t('deleted', { token }));
-      navigate('/dashboards');
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteDashboard(token),
+      t('deleted', { token: heading }),
+      () => navigate('/dashboards'),
+    );
 
   // Shown in BOTH modes so an unsaved edit is never disguised: after Done, view
   // mode still renders `working` (the dirty copy), so without this the user sees

@@ -76,7 +76,7 @@ describe('the event history page', () => {
     renderPage(['event:read'], [], '/events?device=acme-1');
     await screen.findByRole('link', { name: 'acme-1' });
     expect(criteria().deviceToken).toBe('acme-1');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Device token' }), { target: { value: ' acme-2 ' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Device ID' }), { target: { value: ' acme-2 ' } });
     await waitFor(() => expect(criteria().deviceToken).toBe('acme-2'));
   });
 

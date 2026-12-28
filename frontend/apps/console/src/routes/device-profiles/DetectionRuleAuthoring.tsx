@@ -201,7 +201,7 @@ function PresetPicker({
           <p className="text-xs text-muted-foreground">
             {t(`preset${active[0].toUpperCase()}${active.slice(1)}Help`, values[active])}
           </p>
-          {metricToConfirm && <p className="text-xs text-amber-600 dark:text-amber-500">{t('presetConfirmMetric')}</p>}
+          {metricToConfirm && <p className="text-xs text-warning">{t('presetConfirmMetric')}</p>}
         </div>
       )}
     </div>

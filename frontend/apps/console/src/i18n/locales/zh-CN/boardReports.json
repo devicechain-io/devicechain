@@ -60,7 +60,7 @@
   "days_other": "{{count}} 天",
   "channel": "邮件渠道",
   "channelHint": "已启用且使用加密连接的 SMTP 通知渠道。",
-  "channelTokenHint": "您的角色无法列出渠道。请输入一个已启用且使用加密连接的 SMTP 渠道的令牌。",
+  "channelTokenHint": "您的角色无法列出渠道。请输入一个已启用且使用加密连接的 SMTP 渠道的 ID。",
   "noChannels": "没有已启用的 SMTP 渠道。",
   "recipients": "收件人",
   "recipientsHint": "最多 {{max}} 名可以查看整个租户的成员。每个人都可以自行停止接收。",
