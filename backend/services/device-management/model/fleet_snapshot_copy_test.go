@@ -18,8 +18,6 @@ import (
 	"gorm.io/gorm"
 )
 
-const fleetTestStepBudget = 2 * time.Minute
-
 func fleetTestStep(t *testing.T, parent context.Context, name string, run func(context.Context)) {
 	t.Helper()
 	start := time.Now()
