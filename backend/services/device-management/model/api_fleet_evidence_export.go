@@ -114,6 +114,9 @@ func (api *Api) FleetEvidenceExtraAuthorities(ctx context.Context, token string)
 }
 
 func fleetEvidenceEligibility(op FleetOperation, capturedAt time.Time) error {
+	if op.Kind == FleetKindCommandsSend {
+		return ErrFleetEvidenceUnavailable // the signed body has no form for this kind yet
+	}
 	if op.LinesPurgedAt.Valid || op.PurgedLineCount != 0 || op.PauseReason == fleetRetentionExpired {
 		return ErrFleetEvidencePurged
 	}

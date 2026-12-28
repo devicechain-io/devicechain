@@ -260,7 +260,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return abandon(FleetPostLostRace)
 		}
 		if fleetHandedOver(&op) {
-			outcome, err := api.reserveFleetOTA(tx, &op, &line)
+			outcome, err := api.reserveFleetHandoff(tx, &op, &line)
 			result.Outcome = outcome
 			if err != nil {
 				return err

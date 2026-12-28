@@ -139,6 +139,8 @@ type Api struct {
 	// The peer can recover committed reservations while new admission is closed.
 	OTAEligibility func(context.Context, string) (FleetOTAArtifact, []string, error)
 	OTAHandoff     fleetOTAPeer
+	// CommandHandoff reaches command-delivery for bulk commands; nil leaves the kind unavailable.
+	CommandHandoff fleetCommandPeer
 	// IntentSeam runs the automation area's observation statements under this process's seam
 	// limits. NewApi sets it; an Api without it refuses every seam question.
 	IntentSeam *intentseam.Seam
