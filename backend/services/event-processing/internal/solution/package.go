@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -55,6 +56,17 @@ func CompilePackage(text string) (*CompiledPackage, error) {
 	if len(text) > maxRecipeBytes {
 		return nil, errors.New("the package exceeds 32 KiB")
 	}
+	// Inspect the array sizes before decoding individual measurements or alarms.
+	var lists struct {
+		Metrics []json.RawMessage `json:"metrics"`
+		Alarms  []json.RawMessage `json:"alarms"`
+	}
+	if json.Unmarshal([]byte(text), &lists) != nil {
+		return nil, errors.New("use a JSON package with measurement and alarm lists")
+	}
+	if len(lists.Metrics) > solutionwire.MaxMetrics || len(lists.Alarms) > solutionwire.MaxRules {
+		return nil, errors.New("select at most eight measurements and eight alarms")
+	}
 	var p automationPackage
 	issues, err := strict.UnmarshalStrict([]byte(text), &p)
 	if err != nil || len(issues) != 0 || !utf8.ValidString(text) {
@@ -84,7 +96,8 @@ func CompilePackage(text string) (*CompiledPackage, error) {
 	}
 	c, diags := r.compile()
 	if len(diags) != 0 {
-		return nil, fmt.Errorf("the recipe compiler refused the package at %s (%s)", diags[0].Path, diags[0].Code)
+		reason := strings.ToLower(strings.ReplaceAll(diags[0].Code, "_", " "))
+		return nil, fmt.Errorf("check %s in the package (%s)", diags[0].Path, reason)
 	}
 	return &CompiledPackage{Compiled: c, Revision: p.Revision}, nil
 }
