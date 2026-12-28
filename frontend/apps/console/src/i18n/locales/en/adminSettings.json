@@ -1,7 +1,7 @@
 {
   "brandingIssueHeightNotANumber": "The logo height must be a number.",
   "defaultBadge": "Default",
-  "description": "Instance-wide configuration. Defaults live in code; only your overrides are stored, so a setting always resolves even before it is ever set.",
+  "description": "Settings for the whole instance. A setting you have not changed uses its default.",
   "loadingSettings": "Loading settings…",
   "localeIssueNotATag": "“{{tag}}” is not a language tag. Use a BCP-47 tag such as en, es or pt-BR.",
   "localeIssueRequired": "A language tag is required here. To have no instance-wide default at all, clear the field rather than storing a blank.",

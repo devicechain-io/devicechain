@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { listAll } from '@/lib/api/list-all';
-import { RegistryInstanceForm, tokenColumn, nameColumn, createdColumn, type RegistryResource } from '@/components/registry';
+import { RegistryInstanceForm, recordColumn, createdColumn, type RegistryResource } from '@/components/registry';
 import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
-import { CustomerDevicesPanel } from './CustomerDevicesPanel';
+import { AssignedDevices } from '@/components/AssignedDevices';
 import { CustomerUsersPanel } from './CustomerUsersPanel';
 import {
   listCustomers,
@@ -29,8 +29,7 @@ export const customerResource: RegistryResource<Customer> = {
   nameOf: (c) => c.name,
   typeOf: (c) => (c.customerType ? appearanceOf(c.customerType) : null),
   columns: [
-    tokenColumn<Customer>(),
-    nameColumn<Customer>(),
+    recordColumn<Customer>(),
     {
       header: 'common:colType',
       cell: (c) =>
@@ -89,7 +88,7 @@ export const customerResource: RegistryResource<Customer> = {
     {
       value: 'devices',
       label: 'members:customerDevicesTab',
-      render: (c) => <CustomerDevicesPanel customerToken={c.token} />,
+      render: (c) => <AssignedDevices type="customer" token={c.token} />,
     },
     // The people limited to this customer — its own users — and the door to invite one.
     // Left out for a caller who may not read members, rather than shown to fail.

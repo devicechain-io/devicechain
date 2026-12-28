@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The AI Providers list (ADR-056 §4). Providers are INSTANCE-scoped, operator-managed
+// The AI providers list (ADR-056 §4). Providers are INSTANCE-scoped, operator-managed
 // {kind, endpoint, model, write-only API key} configs. Registering a model here does
 // not offer it to anyone: which tenants may use it is decided by granting it to a
 // tenant TIER (ADR-065 decision 10), which is its own screen — /admin/ai-packaging.
@@ -21,25 +21,17 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Package, Plus, Trash2 } from 'lucide-react';
 import { useQuery } from '@/lib/hooks/use-query';
-import {
-  listAiProviders,
-  listAiProviderKinds,
-  createAiProvider,
-  deleteAiProvider,
-  getAiProvider,
-} from '@/lib/api/ai-inference-admin';
+import { listAiProviders, listAiProviderKinds, createAiProvider, getAiProvider } from '@/lib/api/ai-inference-admin';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
 import { errMessage, StatusBadge, useReload } from '@/routes/common';
 import { FormDrawer } from '@/components/registry';
 import {
@@ -48,7 +40,6 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
@@ -61,6 +52,9 @@ import {
 } from './AiProviderForm';
 import { aiProviderPath } from './paths';
 import '@/routes/admin/ai-providers/catalog';
+import { type NamedRecord } from '@/lib/record-name';
+import { useRemoveAiProvider } from './useRemoveAiProvider';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -68,12 +62,11 @@ export default function AiProvidersPage() {
   const { t } = useTranslation('aiProviders');
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listAiProviders({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -81,26 +74,14 @@ export default function AiProvidersPage() {
 
   const results = data?.results ?? [];
 
-  const remove = async (token: string) => {
-    if (
-      !(await confirm({
-        title: t('deleteProviderTitle'),
-        description: t('deleteProviderDescription', { token }),
-        confirmLabel: t('common:delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteAiProvider(token);
-      toast(t('providerDeletedToast', { token }));
+  const removeRecord = useRemoveAiProvider();
+  const remove = (record: NamedRecord) =>
+    removeRecord(record, () => {
       // On the last-row-of-a-later-page case, step back a page; the list keys on both
       // page and version, so it refetches once.
       if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
       reload();
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+    });
 
   return (
     <PageShell
@@ -133,9 +114,9 @@ export default function AiProvidersPage() {
       {loading ? (
         <LoadingState description={t('loadingProviders')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('emptyProviders')} />
+        <EmptyState description={t('emptyProviders')} create={{ label: t('newProviderButton'), onClick: () => setCreating(true) }} />
       ) : (
         <>
           <DataTable>
@@ -153,10 +134,8 @@ export default function AiProvidersPage() {
                   key={p.token}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={aiProviderPath(p.token)}>
-                      {p.name || p.token}
-                    </DataTableLink>
+                  <DataTableCell>
+                    <RecordCell record={p} to={aiProviderPath(p.token)} />
                   </DataTableCell>
                   {/* p.kind is the wire enum with no separate display name — see
                       AiProviderForm's ProviderBasicFields. */}
@@ -181,7 +160,7 @@ export default function AiProvidersPage() {
                         size="sm"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void remove(p.token);
+                          void remove(p);
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
                       >
@@ -255,22 +234,22 @@ function AiProviderCreateForm({ kinds, onDone }: { kinds: string[]; onDone: (tok
   return (
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField label={t('common:colToken')} htmlFor="ai-token">
-        <TokenField
-          id="ai-token"
-          entityType="ai-provider"
-          value={token}
-          onChange={setToken}
-          seed={editor.name}
-          checkAvailability={(candidate) => getAiProvider(candidate).then((p) => p === null)}
-        />
-      </FormField>
       <AiProviderForm
         state={editor}
         onChange={setEditor}
         kinds={kinds}
         mode="create"
         existingHasSecret={false}
+        idField={
+          <IdField
+            id="ai-token"
+            entityType="ai-provider"
+            value={token}
+            onChange={setToken}
+            seed={editor.name}
+            checkAvailability={(candidate) => getAiProvider(candidate).then((p) => p === null)}
+          />
+        }
       />
       <div className="flex gap-2">
         <Button onClick={submit} loading={busy} disabled={busy || !token.trim()}>

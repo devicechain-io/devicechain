@@ -298,7 +298,7 @@ function SettingPanel({
         </p>
       )}
 
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button onClick={save} loading={busy} disabled={busy || !dirty || issue !== null || numbers.unreadable}
           disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
           {t('saveOverrideButton')}
