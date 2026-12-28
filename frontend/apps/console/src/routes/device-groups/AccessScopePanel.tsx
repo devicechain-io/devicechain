@@ -7,7 +7,7 @@ import { errorCode, isStaleWrite } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -23,6 +23,7 @@ import {
   publishEntityGroup,
   setGroupAccessScope,
 } from '@/lib/api/device-management';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 // AccessScopePanel is a device group's "Use as access scope" switch. Only a published dynamic
 // group of devices can be one — its members are fixed by a published filter, and follow that
@@ -40,10 +41,10 @@ export function AccessScopePanel({ token }: { token: string }) {
   const [version, reload] = useReload();
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const { data: group, loading, error } = useQuery(() => getGroupAccess(token), [token, version]);
+  const { data: group, loading, error, refetch } = useQuery(() => getGroupAccess(token), [token, version]);
 
   if (loading && !group) return <LoadingState description={t('groupAccessLoading')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
   if (!group) return null;
 
   const eligibility = accessScopeEligibility(group);
@@ -53,7 +54,7 @@ export function AccessScopePanel({ token }: { token: string }) {
       !enabled &&
       !(await confirm({
         title: t('groupAccessDisableTitle'),
-        description: t('groupAccessDisableConfirm', { token }),
+        description: t('groupAccessDisableConfirm', { token: quotedRecord(group) }),
         confirmLabel: t('groupAccessDisableTitle'),
       }))
     )
@@ -62,7 +63,7 @@ export function AccessScopePanel({ token }: { token: string }) {
     setBusy(true);
     try {
       await setGroupAccessScope(token, enabled);
-      toast(t(enabled ? 'groupAccessEnabledToast' : 'groupAccessDisabledToast', { token }));
+      toast(t(enabled ? 'groupAccessEnabledToast' : 'groupAccessDisabledToast', { token: recordName(group) }));
       reload();
     } catch (err) {
       setFormError(
@@ -80,7 +81,7 @@ export function AccessScopePanel({ token }: { token: string }) {
       // The version this view was drawn from: a publish by someone else since then is refused
       // by the server instead of stacking a second version on top of theirs.
       const published = await publishEntityGroup(token, group.activeVersion ?? 0);
-      toast(t('groupAccessPublishedToast', { token, version: published }));
+      toast(t('groupAccessPublishedToast', { token: recordName(group), version: published }));
       reload();
     } catch (err) {
       if (isStaleWrite(err)) {
@@ -100,15 +101,13 @@ export function AccessScopePanel({ token }: { token: string }) {
         {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
         {eligibility === 'eligible' ? (
           <>
-            <label className="flex items-center gap-2 text-sm font-medium text-foreground">
-              <Checkbox
-                id="group-access-scope"
-                checked={group.accessScope}
-                disabled={!canWrite || busy}
-                onCheckedChange={(checked) => void toggle(checked === true)}
-              />
-              {t('groupAccessToggle')}
-            </label>
+            <CheckboxField
+              id="group-access-scope"
+              label={t('groupAccessToggle')}
+              checked={group.accessScope}
+              disabled={!canWrite || busy}
+              onChange={(checked) => void toggle(checked)}
+            />
             <p className="text-sm text-muted-foreground">
               {group.accessScope ? t('groupAccessEnabled') : t('groupAccessDisabled')}{' '}
               {group.activeVersion != null && t('groupAccessVersion', { version: group.activeVersion })}

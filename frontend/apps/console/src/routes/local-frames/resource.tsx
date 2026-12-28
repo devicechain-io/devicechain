@@ -5,9 +5,8 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   createdColumn,
-  nameColumn,
+  recordColumn,
   RegistryTypeForm,
-  tokenColumn,
   type RegistryResource,
 } from '@/components/registry';
 import {
@@ -19,6 +18,7 @@ import {
   DataTableRow,
 } from '@/components/ui/data-table';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { NumberField } from '@/components/ui/number-field';
 import { QueryBoundary } from '@/components/ui/query-boundary';
 import {
@@ -76,7 +76,7 @@ function LocalFrameForm({ entity, onDone }: { entity?: LocalFrame; onDone: (mess
       renderExtra={(disabled) => (
         <div className="space-y-3">
           <p className="text-muted-foreground text-xs">{t('entities:localFrameHelp')}</p>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <FormRow>
             {FIELDS.map((field) => (
               <FormField key={field.key} label={t(field.label)} htmlFor={`lf-${field.key}`}>
                 <NumberField
@@ -91,7 +91,7 @@ function LocalFrameForm({ entity, onDone }: { entity?: LocalFrame; onDone: (mess
                 />
               </FormField>
             ))}
-          </div>
+          </FormRow>
         </div>
       )}
     />
@@ -140,8 +140,7 @@ export const localFrameResource: RegistryResource<LocalFrame> = {
   tokenOf: (f) => f.token,
   nameOf: (f) => f.name,
   columns: [
-    tokenColumn<LocalFrame>(),
-    nameColumn<LocalFrame>(),
+    recordColumn<LocalFrame>(),
     {
       header: 'entities:localFrameOrigin',
       cell: (f) => <span className="tabular-nums">{`${f.latitude}, ${f.longitude}`}</span>,

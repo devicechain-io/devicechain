@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { listAll } from '@/lib/api/list-all';
-import { RegistryInstanceForm, tokenColumn, nameColumn, createdColumn, type RegistryResource } from '@/components/registry';
+import { RegistryInstanceForm, recordColumn, createdColumn, type RegistryResource } from '@/components/registry';
 import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
 import { CustomerDevicesPanel } from './CustomerDevicesPanel';
@@ -29,8 +29,7 @@ export const customerResource: RegistryResource<Customer> = {
   nameOf: (c) => c.name,
   typeOf: (c) => (c.customerType ? appearanceOf(c.customerType) : null),
   columns: [
-    tokenColumn<Customer>(),
-    nameColumn<Customer>(),
+    recordColumn<Customer>(),
     {
       header: 'common:colType',
       cell: (c) =>
