@@ -47,7 +47,7 @@ PLANTS = {
                             "dropped, err := api.expireFleetSnapshotPlans(ctx, seen, 100)",
                             "dropped, err := 0, error(nil); _ = seen"),
     "recovery-discovery": ("SealedRecovery", "api_fleet_expiry_sweep.go",
-                           "{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates}", "{fleetExpiryCandidates}"),
+                           "{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates, ", "{fleetExpiryCandidates, "),
     "tombstone-retention": ("AbandonedRecovery", "api_fleet_retention.go",
                             "err := fleetRetentionProtocol(db).Select", "err := fleetDrivableScope(db).Select"),
     "foreground-erasure": ("ForegroundErasure", "api_fleet_erasure.go",
