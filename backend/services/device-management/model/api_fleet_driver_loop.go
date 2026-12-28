@@ -91,14 +91,18 @@ type fleetDriverCandidate struct {
 func (api *Api) fleetDriverCandidatesQuery(db *gorm.DB, after string) *gorm.DB {
 	ranking := "row_number() OVER (PARTITION BY fleet_operations.tenant_id ORDER BY runtime.driver_seen_at NULLS FIRST, fleet_operations.id) AS tenant_rank"
 	running := db.Model(&FleetOperation{}).Scopes(api.fleetDriverScope).Select("fleet_operations.tenant_id, token, " + ranking).Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
-	if api.OTAHandoff != nil {
-		// Firmware operations are found by a query of their own: one OR'd predicate over every
+	if kinds := api.fleetWiredHandoffs(); len(kinds) != 0 {
+		// Each handoff kind is found by a query of its own: one OR'd predicate over every
 		// kind would cost every ordinary pass a read of the retained headers.
 		pick := "fleet_operations.tenant_id, token, runtime.driver_seen_at, fleet_operations.id AS operation_id"
-		ordinary := db.Model(&FleetOperation{}).Scopes(api.fleetOrdinaryDriverScope).Select(pick).Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
-		firmware := db.Model(&FleetOperation{}).Scopes(api.fleetOTAOnlyDriverScope).Select(pick).Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
-		running = db.Raw("SELECT tenant_id, token, row_number() OVER (PARTITION BY tenant_id ORDER BY driver_seen_at NULLS FIRST, operation_id) AS tenant_rank FROM (? UNION ALL ?) AS picked",
-			ordinary, firmware)
+		arm := func(scope func(*gorm.DB) *gorm.DB) *gorm.DB {
+			return db.Model(&FleetOperation{}).Scopes(scope).Select(pick).Joins("LEFT JOIN fleet_operation_runtime AS runtime ON runtime.operation_id = fleet_operations.id AND runtime.tenant_id = fleet_operations.tenant_id")
+		}
+		picked := arm(api.fleetOrdinaryDriverScope)
+		for _, kind := range kinds {
+			picked = db.Raw("? UNION ALL ?", picked, arm(api.fleetHandoffOnlyDriverScope(kind)))
+		}
+		running = db.Raw("SELECT tenant_id, token, row_number() OVER (PARTITION BY tenant_id ORDER BY driver_seen_at NULLS FIRST, operation_id) AS tenant_rank FROM (?) AS picked", picked)
 	}
 	// The outer query is literal SQL over the ranked subquery, which the model builds (and scopes).
 	return db.Raw("SELECT tenant_id, token FROM (?) AS runnable ORDER BY tenant_rank, CASE WHEN tenant_id > ? THEN 0 ELSE 1 END, tenant_id LIMIT ?",
