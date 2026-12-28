@@ -1,22 +1,26 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import '@/i18n/lazy/tiers';
 import { NumberField } from '@/components/ui/number-field';
 import { useState, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { FormRow } from '@/components/ui/form-row';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { TierPill, tierSwatch } from '@/components/tiers/TierPill';
 import { isEditConflict, useEditFields } from '../useEditFields';
+import { isCreateAddress } from '@/lib/create-address';
 import { cn } from '@/lib/utils';
 import { useQuery } from '@/lib/hooks/use-query';
 import {
@@ -29,6 +33,7 @@ import {
 import { errMessage, dimensionLabel, dimensionUnit } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import { tierValues, parseTierConfig, buildTierConfigPatch, invalidTierScalar, tierScalarMin, TIER_FLAGS, TIER_SCALARS } from '@/routes/admin/tiers/tierConfig';
+import { recordName } from '@/lib/record-name';
 
 function tierFields(tier?: AdminTenantTierDetail) {
   return { name: tier?.name ?? '', description: tier?.description ?? '', color: tier?.color ?? '' };
@@ -125,7 +130,7 @@ export function TierForm({
         });
         identity.accept(updated);
         limits.accept(updated);
-        onDone(t('tierUpdatedToast', { token: tier.token }));
+        onDone(t('tierUpdatedToast', { token: recordName({ token: tier.token, name }) }));
       } else {
         await createTenantTier({
           token: token.trim(),
@@ -134,7 +139,7 @@ export function TierForm({
           config,
           color,
         });
-        onDone(t('tierCreatedToast', { token: token.trim() }));
+        onDone(t('tierCreatedToast', { token: recordName({ token: token.trim(), name }) }));
       }
     } catch (err) {
       if (editing && isEditConflict(err)) {
@@ -152,23 +157,6 @@ export function TierForm({
   // color. Held as a fragment so create renders it inline and edit renders it in a tab.
   const identityFields = (
     <>
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="tier-token"
-        description={editing ? t('tokenDescription') : undefined}
-      >
-        {editing ? (
-          <Input id="tier-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="tier-token"
-            entityType="tenant-tier"
-            value={token}
-            onChange={setToken}
-            seed={name}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="tier-name">
         <Input
           id="tier-name"
@@ -177,6 +165,15 @@ export function TierForm({
           onChange={(e) => identity.edit({ name: e.target.value })}
         />
       </FormField>
+      <IdField
+        id="tier-token"
+        entityType="tenant-tier"
+        value={token}
+        onChange={setToken}
+        seed={name}
+        locked={editing}
+        besideCreatePage
+      />
       <FormField
         label={t('common:colDescription')}
         htmlFor="tier-description"
@@ -247,7 +244,7 @@ export function TierForm({
       ) : !settingsEditorReady ? (
         <p className="text-sm text-muted-foreground">{t('loadingSettings')}</p>
       ) : (
-        <div className="grid grid-cols-2 gap-2">
+        <FormRow>
           {(dimensions ?? []).map((d) => (
             <FormFieldPair
               key={d.name}
@@ -280,20 +277,16 @@ export function TierForm({
             </FormField>
           ))}
           {TIER_FLAGS.map((f) => (
-            <label key={f.key} className="col-span-2 flex items-start gap-2 text-sm text-foreground">
-              <Checkbox
-                checked={settings[f.key] === 'true'}
-                onCheckedChange={(v) => setFlag(f.key, v === true)}
-                aria-label={t(f.labelKey)}
-                className="mt-0.5"
-              />
-              <span className="space-y-0.5">
-                <span className="block font-medium">{t(f.labelKey)}</span>
-                <span className="block text-muted-foreground">{t(f.descriptionKey)}</span>
-              </span>
-            </label>
+            <CheckboxField
+              key={f.key}
+              className="col-span-2"
+              label={t(f.labelKey)}
+              hint={t(f.descriptionKey)}
+              checked={settings[f.key] === 'true'}
+              onChange={(v) => setFlag(f.key, v)}
+            />
           ))}
-        </div>
+        </FormRow>
       )}
     </div>
     </NumberValidityScope>
@@ -302,10 +295,15 @@ export function TierForm({
   // One handler, so the button is the same act wherever it is rendered (both edit tabs).
   const saveButton = (
     <div className="flex gap-2">
-      <Button onClick={submit} loading={busy} disabled={busy || (!editing && !token.trim()) || numbers.unreadable}
+      <Button onClick={submit} loading={busy} disabled={busy || (!editing && (!token.trim() || isCreateAddress(token))) || numbers.unreadable}
         disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTierButton')}
       </Button>
+      {!editing && (
+        <Button asChild variant="ghost">
+          <Link to="/admin/tiers">{t('common:cancel')}</Link>
+        </Button>
+      )}
     </div>
   );
 

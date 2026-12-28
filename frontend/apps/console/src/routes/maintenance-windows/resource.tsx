@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  tokenColumn,
-  nameColumn,
+  recordColumn,
   createdColumn,
   type RegistryResource,
 } from '@/components/registry';
@@ -28,8 +27,7 @@ export const maintenanceWindowResource: RegistryResource<MaintenanceWindow> = {
   tokenOf: (w) => w.token,
   nameOf: (w) => w.name,
   columns: [
-    tokenColumn<MaintenanceWindow>(),
-    nameColumn<MaintenanceWindow>(),
+    recordColumn<MaintenanceWindow>(),
     {
       header: 'entities:maintenanceWindowColTimezone',
       cell: (w) => <span className="font-mono text-xs">{w.timezone}</span>,

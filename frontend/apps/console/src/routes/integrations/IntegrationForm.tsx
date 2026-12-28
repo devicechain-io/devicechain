@@ -11,9 +11,9 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { MultiSelect } from '@/components/ui/multi-select';
@@ -43,6 +43,7 @@ import {
   type IntegrationDraft,
 } from './integrationDraft';
 import '@/i18n/lazy/integrations';
+import { recordName } from '@/lib/record-name';
 
 const POINTER_EXAMPLE = { items: '/uplinks', time: '/time', frame: '/frame' };
 
@@ -98,7 +99,7 @@ export function IntegrationForm({
     try {
       if (editing) {
         await updateIntegration(entity.token, request ?? {});
-        onSaved?.(t('integrations:updatedToast', { token: entity.token }));
+        onSaved?.(t('integrations:updatedToast', { token: recordName({ token: entity.token, name: draft.name }) }));
       } else {
         onCreated?.(await createIntegration(integrationCreateRequest(token, draft)));
       }
@@ -133,27 +134,19 @@ export function IntegrationForm({
           allowClear={false}
         />
       </FormField>
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="ig-token"
-        description={editing ? t('integrations:tokenFixed') : t('integrations:tokenHelp')}
-      >
-        {editing ? (
-          <Input id="ig-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="ig-token"
-            entityType="integration"
-            value={token}
-            onChange={setToken}
-            seed={draft.name}
-            checkAvailability={(tok) => getIntegration(tok).then((i) => i === null)}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="ig-name">
         <Input id="ig-name" value={draft.name} disabled={disabled} onChange={(e) => set({ name: e.target.value })} />
       </FormField>
+      <IdField
+        id="ig-token"
+        entityType="integration"
+        value={token}
+        onChange={setToken}
+        seed={draft.name}
+        locked={editing}
+        description={t('integrations:tokenHelp')}
+        checkAvailability={(tok) => getIntegration(tok).then((i) => i === null)}
+      />
       <FormField label={t('common:colDescription')} htmlFor="ig-description">
         <Textarea
           id="ig-description"
@@ -193,26 +186,20 @@ export function IntegrationForm({
       {generic && (
         <GenericSettings draft={draft} set={set} problems={problems} disabled={disabled} />
       )}
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox
-          checked={draft.linkMetrics}
-          disabled={disabled}
-          onCheckedChange={(c) => set({ linkMetrics: c === true })}
-          aria-label={t('integrations:linkMetricsLabel')}
-        />
-        <span>{t('integrations:linkMetricsLabel')}</span>
-        <span className="text-muted-foreground">{t('integrations:linkMetricsHelp')}</span>
-      </label>
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox
-          checked={draft.enabled}
-          disabled={disabled}
-          onCheckedChange={(c) => set({ enabled: c === true })}
-          aria-label={t('integrations:enabledLabel')}
-        />
-        <span>{t('integrations:enabledLabel')}</span>
-        <span className="text-muted-foreground">{t('integrations:enabledHelp')}</span>
-      </label>
+      <CheckboxField
+        label={t('integrations:linkMetricsLabel')}
+        hint={t('integrations:linkMetricsHelp')}
+        checked={draft.linkMetrics}
+        disabled={disabled}
+        onChange={(c) => set({ linkMetrics: c })}
+      />
+      <CheckboxField
+        label={t('integrations:enabledLabel')}
+        hint={t('integrations:enabledHelp')}
+        checked={draft.enabled}
+        disabled={disabled}
+        onChange={(c) => set({ enabled: c })}
+      />
       {!readOnly && (
         <div className="flex gap-2">
           <Button

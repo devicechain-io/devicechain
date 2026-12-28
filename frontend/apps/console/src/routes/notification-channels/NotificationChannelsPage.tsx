@@ -21,11 +21,11 @@ import {
 } from '@/lib/api/notifications';
 import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { HintText } from '@/components/ui/hint-text';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -36,7 +36,7 @@ import { Select, SelectItem } from '@/components/ui/select';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/auth/AuthProvider';
-import { errMessage, useReload } from '@/routes/common';
+import { StatusBadge, errMessage, useReload } from '@/routes/common';
 import { FormDrawer } from '@/components/registry';
 import {
   DataTable,
@@ -58,6 +58,8 @@ import {
   isNative,
   type ChannelDraft,
 } from './channelRequest';
+import { recordName, quotedRecord, type NamedRecord } from '@/lib/record-name';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 // Technical identifiers, named so the literal-string lint does not read them as UI text.
@@ -74,7 +76,7 @@ export default function NotificationChannelsPage() {
   const [pageNumber, setPageNumber] = useState(1);
   const [editing, setEditing] = useState<NotificationChannelRecord | typeof NEW | null>(null);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listNotificationChannelRecords({ pageNumber, pageSize }),
     [pageNumber, version],
   );
@@ -83,23 +85,23 @@ export default function NotificationChannelsPage() {
 
   const results = data?.results ?? [];
 
-  const remove = async (token: string) => {
+  const remove = async (record: NamedRecord) => {
     if (
       !(await confirm({
         title: t('entities:notificationChannelDeleteTitle'),
-        description: t('entities:notificationChannelRemoveConfirm', { token }),
+        description: t('entities:notificationChannelRemoveConfirm', { token: quotedRecord(record) }),
         confirmLabel: t('common:delete'),
       }))
     )
       return;
     try {
       // false, with no error, means the row was not deleted (it changed under the request).
-      if (!(await deleteNotificationChannel(token))) {
-        toast(t('common:notDeletedToast', { token }), 'error');
+      if (!(await deleteNotificationChannel(record.token))) {
+        toast(t('common:notDeletedToast', { token: recordName(record) }), 'error');
         reload();
         return;
       }
-      toast(t('entities:notificationChannelDeletedToast', { token }));
+      toast(t('entities:notificationChannelDeletedToast', { token: recordName(record) }));
       if (results.length === 1 && pageNumber > 1) setPageNumber(pageNumber - 1);
       else reload();
     } catch (err) {
@@ -127,7 +129,7 @@ export default function NotificationChannelsPage() {
         title={
           editing === NEW || editing === null
             ? t('entities:notificationChannelNew')
-            : t('entities:notificationChannelEdit', { token: editing.token })
+            : t('entities:notificationChannelEdit', { token: recordName(editing) })
         }
       >
         {editing !== null && (
@@ -147,15 +149,14 @@ export default function NotificationChannelsPage() {
       {loading && !data ? (
         <LoadingState description={t('common:loading')} />
       ) : error && !data ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('entities:notificationChannelListEmpty')} />
+        <EmptyState description={t('entities:notificationChannelListEmpty')} create={canWrite ? { label: t('entities:notificationChannelNew'), onClick: () => setEditing(NEW) } : undefined} />
       ) : (
         <>
           <DataTable>
             <DataTableHead>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colType')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('entities:notificationChannelColEnabled')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('entities:notificationChannelColSecret')}</DataTableHeaderCell>
@@ -171,14 +172,11 @@ export default function NotificationChannelsPage() {
                     setEditing(c);
                   }}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <Button variant="link" className="h-auto p-0 font-medium text-foreground" onClick={() => setEditing(c)}>
-                      {c.name || c.token}
-                    </Button>
+                  <DataTableCell>
+                    <RecordCell record={c} onOpen={() => setEditing(c)} />
                   </DataTableCell>
-                  <DataTableCell className="font-mono text-xs text-muted-foreground">{c.token}</DataTableCell>
                   <DataTableCell className="text-muted-foreground">{labelOf(c.channelType)}</DataTableCell>
-                  <DataTableCell>{c.enabled ? t('common:enabled') : t('common:disabled')}</DataTableCell>
+                  <DataTableCell><StatusBadge enabled={c.enabled} /></DataTableCell>
                   <DataTableCell className="text-muted-foreground">
                     {c.hasSecret ? t('entities:notificationChannelSecretStored') : '—'}
                   </DataTableCell>
@@ -189,7 +187,7 @@ export default function NotificationChannelsPage() {
                         size="sm"
                         onClick={(e) => {
                           e.stopPropagation();
-                          void remove(c.token);
+                          void remove(c);
                         }}
                         onKeyDown={(e) => e.stopPropagation()}
                       >
@@ -246,11 +244,11 @@ function ChannelForm({
     try {
       if (entity && request) {
         await updateNotificationChannel(entity.token, request);
-        onDone(t('entities:notificationChannelUpdatedToast', { token: entity.token }));
+        onDone(t('entities:notificationChannelUpdatedToast', { token: recordName({ token: entity.token, name: draft.name }) }));
       } else {
         const trimmed = token.trim();
         await createNotificationChannel(createRequest(trimmed, draft));
-        onDone(t('entities:notificationChannelCreatedToast', { token: trimmed }));
+        onDone(t('entities:notificationChannelCreatedToast', { token: recordName({ token: trimmed, name: draft.name }) }));
       }
     } catch (err) {
       setFormError(errMessage(err));
@@ -278,7 +276,7 @@ function ChannelForm({
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       {!canWrite && <HintText size="md">{t('entities:notificationChannelReadOnly')}</HintText>}
-      <fieldset disabled={!canWrite} className="contents">
+      <fieldset disabled={!canWrite} className="min-w-0 space-y-4">
         <FormField label={t('common:colType')} htmlFor="nc-type">
           <Select
             id="nc-type"
@@ -295,26 +293,17 @@ function ChannelForm({
               ))}
           </Select>
         </FormField>
-        <FormField
-          label={t('common:colToken')}
-          htmlFor="nc-token"
-          description={editing ? t('entities:notificationChannelTokenFixed') : undefined}
-        >
-          {editing ? (
-            <Input id="nc-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="nc-token"
-              entityType="notification-channel"
-              value={token}
-              onChange={setToken}
-              seed={draft.name}
-            />
-          )}
-        </FormField>
         <FormField label={t('common:colName')} htmlFor="nc-name">
           <Input id="nc-name" value={draft.name} onChange={(e) => set({ name: e.target.value })} />
         </FormField>
+        <IdField
+          id="nc-token"
+          entityType="notification-channel"
+          value={token}
+          onChange={setToken}
+          seed={draft.name}
+          locked={editing}
+        />
         <FormField label={t('common:colDescription')} htmlFor="nc-description">
           <Textarea
             id="nc-description"
@@ -322,11 +311,12 @@ function ChannelForm({
             onChange={(e) => set({ description: e.target.value })}
           />
         </FormField>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={draft.enabled} onCheckedChange={(c) => set({ enabled: c === true })} />
-          <span>{t('common:enabled')}</span>
-          <span className="text-muted-foreground">{t('entities:notificationChannelEnabledHint')}</span>
-        </label>
+        <CheckboxField
+          label={t('common:enabled')}
+          hint={t('entities:notificationChannelEnabledHint')}
+          checked={draft.enabled}
+          onChange={(c) => set({ enabled: c })}
+        />
 
         <FormField
           label={secretLabel}
@@ -375,13 +365,11 @@ function ChannelForm({
           </>
         )}
         {!native && entity?.hasSecret && (
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox
-              checked={draft.clearSecret}
-              onCheckedChange={(c) => set({ clearSecret: c === true })}
-            />
-            <span>{t('entities:notificationChannelClearSecret')}</span>
-          </label>
+          <CheckboxField
+            label={t('entities:notificationChannelClearSecret')}
+            checked={draft.clearSecret}
+            onChange={(c) => set({ clearSecret: c })}
+          />
         )}
         {(native || draft.channelType === 'webhook') && (
           <FormField
@@ -407,9 +395,8 @@ function ChannelForm({
             htmlFor="nc-config"
             description={t('entities:notificationChannelConfigHelp')}
           >
-            <Textarea
+            <Textarea code
               id="nc-config"
-              className="font-mono text-xs"
               value={draft.rawConfig}
               onChange={(e) => set({ rawConfig: e.target.value })}
             />

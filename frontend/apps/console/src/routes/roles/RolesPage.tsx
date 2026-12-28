@@ -16,7 +16,6 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
@@ -24,6 +23,7 @@ import { useAuth } from '@/auth/AuthProvider';
 import { useQuery } from '@/lib/hooks/use-query';
 import { mayWrite } from '@/lib/scope';
 import { listTenantRoles } from '@/lib/api/members';
+import { RecordCell } from '@/components/ui/record-cell';
 
 // The roles that can be given to this tenant's members: the ones the instance operator
 // defined (shown and assignable, but changed only by the operator) and the ones this
@@ -33,7 +33,7 @@ export default function RolesPage() {
   const navigate = useNavigate();
   const { claims } = useAuth();
   const canWrite = mayWrite(claims, 'role:write');
-  const { data, loading, error } = useQuery(listTenantRoles, []);
+  const { data, loading, error, refetch } = useQuery(listTenantRoles, []);
   const roles = [...(data ?? [])].sort(
     (a, b) => a.owner.localeCompare(b.owner) || (a.name || a.token).localeCompare(b.name || b.token),
   );
@@ -53,9 +53,9 @@ export default function RolesPage() {
       {loading ? (
         <LoadingState description={t('rolesLoading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : roles.length === 0 ? (
-        <EmptyState description={t('rolesEmpty')} />
+        <EmptyState description={t('rolesEmpty')} create={canWrite ? { label: t('newRole'), onClick: () => navigate('/roles/new') } : undefined} />
       ) : (
         <DataTable>
           <DataTableHead>
@@ -67,12 +67,7 @@ export default function RolesPage() {
             {roles.map((r) => (
               <DataTableRow key={r.token} {...dataTableLinkedRow}>
                 <DataTableCell>
-                  <DataTableLink to={`/roles/${encodeURIComponent(r.token)}`}>
-  <div className="flex flex-col">
-                      <span className="font-medium text-foreground">{r.name || r.token}</span>
-                      {r.name && <span className="font-mono text-xs text-muted-foreground">{r.token}</span>}
-                    </div>
-                  </DataTableLink>
+                  <RecordCell record={r} to={`/roles/${encodeURIComponent(r.token)}`} />
                 </DataTableCell>
                 <DataTableCell>
                   <Badge variant={r.owner === 'INSTANCE' ? 'secondary' : 'outline'}>

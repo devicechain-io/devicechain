@@ -80,7 +80,7 @@ describe('NotificationChannelsPage', () => {
     renderListPage(<NotificationChannelsPage />);
     const rowEl = await screen.findByRole('button', { name: /Ops email/ });
     fireEvent.click(rowEl);
-    expect(await screen.findByText(t('entities:notificationChannelEdit', { token: row().token }))).toBeTruthy();
+    expect(await screen.findByText(t('entities:notificationChannelEdit', { token: row().name }))).toBeTruthy();
   });
 
   it('offers create and delete to a writer', async () => {
@@ -109,8 +109,8 @@ describe('NotificationChannelsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: t('common:delete') }));
     const buttons = await screen.findAllByRole('button', { name: t('common:delete') });
     fireEvent.click(buttons[buttons.length - 1]);
-    expect(await screen.findByText(t('common:notDeletedToast', { token: row().token }))).toBeTruthy();
-    expect(screen.queryByText(t('entities:notificationChannelDeletedToast', { token: row().token }))).toBeNull();
+    expect(await screen.findByText(t('common:notDeletedToast', { token: row().name }))).toBeTruthy();
+    expect(screen.queryByText(t('entities:notificationChannelDeletedToast', { token: row().name }))).toBeNull();
     await waitFor(() => expect(h.list).toHaveBeenCalledTimes(2));
   });
 });

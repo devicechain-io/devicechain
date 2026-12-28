@@ -10,13 +10,14 @@ import { Button } from '@/components/ui/button';
 import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { CopyToken } from '@/components/ui/copy-token';
 import { useAuth } from '@/auth/AuthProvider';
 import { Combobox } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { useQuery } from '@/lib/hooks/use-query';
 import { isEditConflict, useEditFields } from '../useEditFields';
 import { optNum } from '@/lib/utils';
@@ -86,6 +87,7 @@ export function TenantForm({
   tenant,
   onDone,
   onConflict,
+  securityPanel,
   effectiveSettingsPanel,
   aiModelsPanel,
   deletionPanel,
@@ -96,6 +98,8 @@ export function TenantForm({
   // When provided (edit only), the form renders tabbed and this is the read-only
   // Effective-settings tab.
   effectiveSettingsPanel?: ReactNode;
+  /** How the tenant's people must sign in. Saved on its own, not with the form. */
+  securityPanel?: ReactNode;
   // The AI-models tab (edit only): the operator's per-function model assignment for this
   // tenant (ADR-065 S5c′). Its own mutations, not part of the tenant save — like the
   // Effective tab, the caller passes it in.
@@ -228,7 +232,7 @@ export function TenantForm({
       </FormField>
       <FormField label={t('common:colName')} htmlFor="t-name">
         <Input id="t-name" value={name} placeholder={t('namePlaceholder')} onChange={(e) => edit({ name: e.target.value })} />
-        {sameName && <p className="mt-1 text-sm text-amber-600 dark:text-amber-500">{t('sameNameWarning')}</p>}
+        {sameName && <p className="mt-1 text-sm text-warning">{t('sameNameWarning')}</p>}
       </FormField>
       {/* The tenant's packaging tier (ADR-065) — one fact that several subsystems
           read: how the tenant is treated under contention, which AI models it may
@@ -261,7 +265,7 @@ export function TenantForm({
         )}
       </FormField>
       <FormField label={t('configLabel')} htmlFor="t-config" description={t('configDescription')}>
-        <Textarea
+        <Textarea code
           id="t-config"
           value={config}
           placeholder={t('configPlaceholder')}
@@ -274,7 +278,7 @@ export function TenantForm({
   // The governance ceilings + AI consent (Settings tab / lower half of the create form).
   const settingsFields = (
     <NumberValidityScope validity={numbers}>
-      <div className="grid grid-cols-2 gap-2">
+      <FormRow>
         <FormField label={t('ingestRateLabel')} htmlFor="t-ingest-rate" description={t('inheritDefaultHint')}>
           <NumberField emptyOnInvalid inputMode="decimal"
             id="t-ingest-rate"
@@ -317,8 +321,8 @@ export function TenantForm({
             onValueChange={(raw) => edit({ outboundBurst: raw })}
           />
         </FormField>
-      </div>
-      <div className="grid grid-cols-2 gap-2">
+      </FormRow>
+      <FormRow>
         <FormField
           label={t('provisioningRateLabel')}
           htmlFor="t-provisioning-rate"
@@ -346,15 +350,16 @@ export function TenantForm({
             onValueChange={(raw) => edit({ provisioningBurst: raw })}
           />
         </FormField>
-      </div>
+      </FormRow>
       {/* The per-tenant external-model consent gate (ADR-056 §6). */}
       <FormField label={t('aiRoutingLabel')} htmlFor="t-ai-external" description={t('aiRoutingDescription')}>
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={aiExternalEnabled} onCheckedChange={(c) => edit({ aiExternalEnabled: c === true })} />
-          <span>{t('aiRoutingCheckboxLabel')}</span>
-        </label>
+        <CheckboxField
+          label={t('aiRoutingCheckboxLabel')}
+          checked={aiExternalEnabled}
+          onChange={(c) => edit({ aiExternalEnabled: c })}
+        />
       </FormField>
-      <div className="grid grid-cols-2 gap-2">
+      <FormRow>
         <FormField label={t('aiRateLabel')} htmlFor="t-ai-rate" description={t('aiRateDescription')}>
           <NumberField emptyOnInvalid inputMode="decimal"
             id="t-ai-rate"
@@ -374,7 +379,7 @@ export function TenantForm({
             onValueChange={(raw) => edit({ aiInferenceBurst: raw })}
           />
         </FormField>
-      </div>
+      </FormRow>
       <FormField
         label={t('heldCeilingLabel')}
         htmlFor="t-held-ceiling"
@@ -408,7 +413,7 @@ export function TenantForm({
           budget's description alone, which told an operator that only that one had a firm maximum
           — so a refusal on either of the others contradicted the copy that had just described it. */}
       <p className="text-sm text-muted-foreground">{t('fenceCapMaximumHint')}</p>
-      <div className="grid gap-4 sm:grid-cols-2">
+      <FormRow>
         <FormField
           label={t('fencePositionCeilingLabel')}
           htmlFor="t-fence-position-ceiling"
@@ -437,7 +442,7 @@ export function TenantForm({
             onValueChange={(raw) => edit({ geoFenceCeiling: raw })}
           />
         </FormField>
-      </div>
+      </FormRow>
       <FormField
         label={t('fencePositionBudgetLabel')}
         htmlFor="t-fence-position-budget"
@@ -464,6 +469,11 @@ export function TenantForm({
         disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}>
         {editing ? t('common:saveChanges') : t('createTenantButton')}
       </Button>
+      {!editing && (
+        <Button asChild variant="ghost">
+          <Link to="/admin/tenants">{t('common:cancel')}</Link>
+        </Button>
+      )}
       {retired && (
         <Button variant="outline" onClick={startAgain}>
           {t('newAttemptButton')}
@@ -505,6 +515,7 @@ export function TenantForm({
       <Tabs defaultValue="basic">
         <TabsList>
           <TabsTrigger value="basic">{t('tabBasic')}</TabsTrigger>
+          {securityPanel !== undefined && <TabsTrigger value="security">{t('tabSecurity')}</TabsTrigger>}
           <TabsTrigger value="settings">{t('tabSettings')}</TabsTrigger>
           <TabsTrigger value="effective">{t('tabEffective')}</TabsTrigger>
           {aiModelsPanel !== undefined && <TabsTrigger value="ai-models">{t('tabAiModels')}</TabsTrigger>}
@@ -518,6 +529,9 @@ export function TenantForm({
             </div>
           </SectionPanel>
         </TabsContent>
+        {securityPanel !== undefined && (
+          <TabsContent value="security" className="space-y-6">{securityPanel}</TabsContent>
+        )}
         <TabsContent value="settings">
           <SectionPanel>
             <div className="space-y-4">

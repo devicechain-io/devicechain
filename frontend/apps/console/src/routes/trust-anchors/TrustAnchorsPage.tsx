@@ -29,12 +29,12 @@ import {
   DataTableCell,
   DataTableHead,
   DataTableHeaderCell,
-  DataTableLink,
   dataTableLinkedRow,
   DataTableRow,
 } from '@/components/ui/data-table';
 import { TrustAnchorForm } from './TrustAnchorForm';
 import { AnchorBadges } from './AnchorBadges';
+import { RecordCell } from '@/components/ui/record-cell';
 
 const pageSize = 20;
 
@@ -46,7 +46,7 @@ export default function TrustAnchorsPage() {
   const [pageNumber, setPageNumber] = useState(1);
   const [creating, setCreating] = useState(false);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(() => listTrustAnchors({ pageNumber, pageSize }), [pageNumber, version]);
+  const { data, loading, error, refetch } = useQuery(() => listTrustAnchors({ pageNumber, pageSize }), [pageNumber, version]);
   const results = data?.results ?? [];
 
   return (
@@ -74,15 +74,14 @@ export default function TrustAnchorsPage() {
       {loading ? (
         <LoadingState description={t('loading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('listEmpty')} />
+        <EmptyState description={t('listEmpty')} create={canWrite ? { label: t('newAnchor'), onClick: () => setCreating(true) } : undefined} />
       ) : (
         <>
           <DataTable>
             <DataTableHead>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colSubject')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colExpires')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('colInUse')}</DataTableHeaderCell>
@@ -94,13 +93,8 @@ export default function TrustAnchorsPage() {
                   key={a.id}
                   {...dataTableLinkedRow}
                 >
-                  <DataTableCell className="font-medium text-foreground">
-                    <DataTableLink to={`/trust-anchors/${encodeURIComponent(a.token)}`}>
-                      {a.name || a.token}
-                    </DataTableLink>
-                  </DataTableCell>
                   <DataTableCell>
-                    <span className="font-mono text-xs text-foreground">{a.token}</span>
+                    <RecordCell record={a} to={`/trust-anchors/${encodeURIComponent(a.token)}`} />
                   </DataTableCell>
                   <DataTableCell className="max-w-64 text-muted-foreground">
                     <TruncatedText>{a.subject}</TruncatedText>

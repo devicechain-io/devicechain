@@ -5,6 +5,7 @@ import '@/i18n/config';
 import i18n from 'i18next';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import en from '@/i18n/locales/en/connectors.json';
@@ -40,9 +41,9 @@ afterEach(async () => {
 
 async function editAndSave(saveLabel: string) {
   render(
-    <MemoryRouter initialEntries={['/connectors/pager']}>
+    <MemoryRouter initialEntries={['/connectors/pager']}><ConfirmProvider>
       <Routes><Route path="/connectors/:token" element={<ConnectorDetailPage />} /></Routes>
-    </MemoryRouter>,
+    </ConfirmProvider></MemoryRouter>,
   );
   const name = await screen.findByLabelText(i18n.t('common:colName'));
   fireEvent.change(name, { target: { value: 'My unsaved name' } });
@@ -100,4 +101,12 @@ it('recognizes an older server and retains the unsaved draft', async () => {
   await screen.findByText(en.staleWrite);
   expect(toast).toHaveBeenCalledWith(en.staleWrite, 'error');
   expectDraftRetained(en.saveDraft);
+});
+
+it('asks to delete the connector by the name it was saved with', async () => {
+  updateConnector.mockResolvedValue({ updatedAt: '2026-11-10T13:00:00Z' });
+  await editAndSave(en.saveDraft);
+  expect(await screen.findByRole('heading', { name: 'My unsaved name' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  expect((await screen.findByRole('dialog')).textContent).toContain('My unsaved name');
 });
