@@ -76,7 +76,7 @@ export function AssetTypeSchemaPanel({
         {t('entities:assetSchemaExplain')}
       </p>
       {assetType.activeVersion == null ? (
-        <p className="max-w-prose text-sm font-medium text-amber-600 dark:text-amber-500">
+        <p className="max-w-prose text-sm font-medium text-warning">
           {t('entities:assetSchemaNotPublished')}
         </p>
       ) : (
@@ -89,10 +89,9 @@ export function AssetTypeSchemaPanel({
         htmlFor="asset-property-schema"
         description={t('entities:assetSchemaFieldHint')}
       >
-        <Textarea
+        <Textarea code
           id="asset-property-schema"
           rows={14}
-          className="font-mono text-xs"
           value={schema}
           disabled={!canWrite}
           onChange={(e) => setSchema(e.target.value)}

@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox } from '@/components/ui/combobox';
 import { errMessage } from '@/routes/common';
@@ -37,6 +37,7 @@ import {
 } from './slots';
 import { SlotEditor } from './SlotEditor';
 import { OpeningPanel } from './OpeningPanel';
+import { recordName } from '@/lib/record-name';
 
 /**
  * The update request for an edit: ONLY what differs from the stored window. Pure so the
@@ -100,7 +101,7 @@ export function MaintenanceWindowForm({
     try {
       if (editing) {
         await updateMaintenanceWindow(entity.token, request ?? {});
-        onDone(t('entities:maintenanceWindowUpdatedToast', { token: entity.token }));
+        onDone(t('entities:maintenanceWindowUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const trimmed = token.trim();
         await createMaintenanceWindow({
@@ -111,7 +112,7 @@ export function MaintenanceWindowForm({
           slots: serializeSlots(slots),
           metadata: null,
         });
-        onDone(t('entities:maintenanceWindowCreatedToast', { token: trimmed }));
+        onDone(t('entities:maintenanceWindowCreatedToast', { token: recordName({ token: trimmed, name }) }));
       }
     } catch (err) {
       setFormError(errMessage(err));
@@ -134,26 +135,17 @@ export function MaintenanceWindowForm({
             token={entity.token}
           />
         )}
-        <FormField
-          label={t('common:colToken')}
-          htmlFor="mw-token"
-          description={editing ? t('entities:maintenanceWindowTokenFixed') : undefined}
-        >
-          {editing ? (
-            <Input id="mw-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="mw-token"
-              entityType="maintenance-window"
-              value={token}
-              onChange={setToken}
-              seed={name}
-            />
-          )}
-        </FormField>
         <FormField label={t('common:colName')} htmlFor="mw-name">
           <Input id="mw-name" value={name} onChange={(ev) => setName(ev.target.value)} />
         </FormField>
+        <IdField
+          id="mw-token"
+          entityType="maintenance-window"
+          value={token}
+          onChange={setToken}
+          seed={name}
+          locked={editing}
+        />
         <FormField label={t('common:colDescription')} htmlFor="mw-description">
           <Textarea
             id="mw-description"

@@ -19,6 +19,7 @@ import {
   DataTableHead,
   DataTableHeaderCell,
   DataTableRow,
+  dataTableLinkedRow,
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -30,6 +31,7 @@ import {
   setAssetParent,
   clearAssetParent,
 } from '@/lib/api/assets';
+import { RecordCell } from '@/components/ui/record-cell';
 
 // AssetHierarchyPanel is the asset side of the parent/child tree: where this asset
 // sits (a breadcrumb up to the root), what sits directly under it, and the controls
@@ -108,7 +110,7 @@ export function AssetHierarchyPanel({ assetToken }: { assetToken: string }) {
         {ancestorsQuery.loading ? (
           <LoadingState description={t('assetPathLoading')} />
         ) : ancestorsQuery.error ? (
-          <ErrorState description={ancestorsQuery.error} />
+          <ErrorState description={ancestorsQuery.error} onRetry={ancestorsQuery.refetch} />
         ) : breadcrumb.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('assetIsRoot')}</p>
         ) : (
@@ -129,7 +131,7 @@ export function AssetHierarchyPanel({ assetToken }: { assetToken: string }) {
       {/* Move it. Placing under a parent REPLACES whatever parent it had, so there
           is one control for "place" and one for "detach", not three. */}
       <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-4">
-        {candidatesQuery.error && <ErrorState description={candidatesQuery.error} />}
+        {candidatesQuery.error && <ErrorState description={candidatesQuery.error} onRetry={candidatesQuery.refetch} />}
         <FormField label={t('assetParentLabel')} description={t('assetParentHint')}>
           <Combobox
             options={candidates.map((a) => ({ value: a.token, label: a.name || a.token }))}
@@ -155,24 +157,20 @@ export function AssetHierarchyPanel({ assetToken }: { assetToken: string }) {
         {childrenQuery.loading ? (
           <LoadingState description={t('assetChildrenLoading')} />
         ) : childrenQuery.error ? (
-          <ErrorState description={childrenQuery.error} />
+          <ErrorState description={childrenQuery.error} onRetry={childrenQuery.refetch} />
         ) : children.length === 0 ? (
           <EmptyState description={t('assetNoChildren')} />
         ) : (
           <DataTable>
             <DataTableHead>
-              <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
             </DataTableHead>
             <DataTableBody>
               {children.map((c) => (
-                <DataTableRow key={c.id}>
+                <DataTableRow key={c.id} {...dataTableLinkedRow}>
                   <DataTableCell>
-                    <Link to={`/assets/${c.token}`} className="text-primary hover:underline">
-                      {c.token}
-                    </Link>
+                    <RecordCell record={c} to={`/assets/${encodeURIComponent(c.token)}`} />
                   </DataTableCell>
-                  <DataTableCell className="text-muted-foreground">{c.name || '—'}</DataTableCell>
                 </DataTableRow>
               ))}
             </DataTableBody>

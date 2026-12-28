@@ -35,6 +35,7 @@ import {
   type DeviceType,
 } from '@/lib/api/device-management';
 import '@/i18n/lazy/dashboards';
+import { quotedRecord, recordName } from '@/lib/record-name';
 
 // The attached-profile shape carried on DeviceType.profile ({token,name,category}).
 type AttachedProfile = NonNullable<DeviceType['profile']>;
@@ -112,8 +113,8 @@ export function ProfilePanel({
     setBusy('attach');
     try {
       if (!await setProfile(token)) return;
-      toast(t('devices:typeProfileAttached', { token }));
       const picked = profiles.find((p) => p.token === token);
+      toast(t('devices:typeProfileAttached', { token: recordName({ token, name: picked?.name }) }));
       setOverride({
         profile: { token, name: picked?.name ?? null, category: picked?.category ?? null },
       });
@@ -132,7 +133,7 @@ export function ProfilePanel({
     if (
       !(await confirm({
         title: t('devices:typeProfileDetachTitle'),
-        description: t('devices:typeProfileDetachConfirm', { token: attached.token }),
+        description: t('devices:typeProfileDetachConfirm', { token: quotedRecord(attached) }),
         confirmLabel: t('devices:typeProfileDetachAction'),
       }))
     )
@@ -160,7 +161,7 @@ export function ProfilePanel({
         name: entity.name ? `${entity.name} Profile` : undefined,
       });
       if (!await setProfile(created.token)) return;
-      toast(t('devices:typeProfileCreatedAttached', { token: created.token }));
+      toast(t('devices:typeProfileCreatedAttached', { token: recordName(created) }));
       setOverride({
         profile: { token: created.token, name: created.name ?? null, category: created.category ?? null },
       });
@@ -206,7 +207,7 @@ export function ProfilePanel({
             )}
           </div>
           {attachedCount != null && attachedCount > 1 && (
-            <p className="text-xs text-amber-600 dark:text-amber-500">
+            <p className="text-xs text-warning">
               {t('devices:typeProfileShared', { count: attachedCount })}
             </p>
           )}
@@ -240,7 +241,7 @@ export function ProfilePanel({
         >
           {!attached && (
             <div className="space-y-1">
-              <p className="flex items-center gap-2 text-sm font-medium text-amber-600 dark:text-amber-500">
+              <p className="flex items-center gap-2 text-sm font-medium text-warning">
                 <AlertTriangle size={16} /> {t('devices:typeProfileCapabilityLimited')}
               </p>
               <p className="text-sm text-muted-foreground">

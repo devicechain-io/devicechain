@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -22,7 +22,6 @@ import { errMessage, useReload } from '@/routes/common';
 
 const MAX_GRACE_SECONDS = 604_800;
 const GRACE_HELP_ID = 'pp-renewal-grace-help';
-const KEY_CHANGE_HELP_ID = 'pp-renewal-key-change-help';
 const UNIT_SECONDS = { hours: 3_600, days: 86_400 } as const;
 type Unit = keyof typeof UNIT_SECONDS;
 
@@ -90,16 +89,13 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
       <div className="space-y-4">
         {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
         <p className="text-sm text-muted-foreground">{t('renewalDefaults')}</p>
-        <div className="flex items-start gap-2">
-          <Checkbox
-            id="pp-renewal-enabled"
-            className="mt-0.5"
-            checked={enabled}
-            disabled={disabled}
-            onCheckedChange={(value) => setDraft((current) => ({ ...current, enabled: value === true }))}
-          />
-          <label htmlFor="pp-renewal-enabled" className="text-sm font-medium">{t('renewalEnabled')}</label>
-        </div>
+        <CheckboxField
+          id="pp-renewal-enabled"
+          label={t('renewalEnabled')}
+          checked={enabled}
+          disabled={disabled}
+          onChange={(value) => setDraft((current) => ({ ...current, enabled: value }))}
+        />
         <FormField label={t('renewalGrace')} htmlFor="pp-renewal-grace">
           <div className="flex items-start gap-2">
             <Input
@@ -146,31 +142,22 @@ export function CertificateRenewalForm({ profile, canWrite }: { profile: Provisi
           </p>
           {!validGrace && <p role="alert" className="mt-1 text-sm text-destructive">{t('renewalGraceInvalid')}</p>}
         </FormField>
-        <div className="flex items-start gap-2">
-          <Checkbox
-            id="pp-renewal-retire"
-            className="mt-0.5"
-            checked={retireOnFirstUse}
-            disabled={disabled}
-            onCheckedChange={(value) => setDraft((current) => ({ ...current, retireOnFirstUse: value === true }))}
-          />
-          <label htmlFor="pp-renewal-retire" className="text-sm font-medium">{t('renewalRetire')}</label>
-        </div>
+        <CheckboxField
+          id="pp-renewal-retire"
+          label={t('renewalRetire')}
+          checked={retireOnFirstUse}
+          disabled={disabled}
+          onChange={(value) => setDraft((current) => ({ ...current, retireOnFirstUse: value }))}
+        />
         {typeof keyChange.data === 'boolean' && (
-          <div className="flex items-start gap-2">
-            <Checkbox
-              id="pp-renewal-key-change"
-              className="mt-0.5"
-              checked={allowKeyChange}
-              disabled={disabled}
-              aria-describedby={KEY_CHANGE_HELP_ID}
-              onCheckedChange={(value) => setDraft((current) => ({ ...current, allowKeyChange: value === true }))}
-            />
-            <div>
-              <label htmlFor="pp-renewal-key-change" className="text-sm font-medium">{t('renewalKeyChange')}</label>
-              <p id={KEY_CHANGE_HELP_ID} className="mt-1 text-sm text-muted-foreground">{t('renewalKeyChangeHelp')}</p>
-            </div>
-          </div>
+          <CheckboxField
+            id="pp-renewal-key-change"
+            label={t('renewalKeyChange')}
+            hint={t('renewalKeyChangeHelp')}
+            checked={allowKeyChange}
+            disabled={disabled}
+            onChange={(value) => setDraft((current) => ({ ...current, allowKeyChange: value }))}
+          />
         )}
         {canWrite && <Button disabled={!canSave} onClick={save}>{t('renewalSave')}</Button>}
       </div>

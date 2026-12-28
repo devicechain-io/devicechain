@@ -98,6 +98,16 @@ updates:
       # by TestDependencyPins in backend/cli/internal/installtui. Revisit with that pin.
       - dependency-name: "charm.land/bubbletea/v2"
         versions: [">= 2.1.3"]
+      # nats-server 2.15.4 sends the max-delivery advisory without another pull, which
+      # TestAdvisoryWaitsForTheNextPull guards against, and the broker image and chart pins must
+      # move with it. Only this version is held, so later ones, security fixes included, stay eligible.
+      - dependency-name: "github.com/nats-io/nats-server/v2"
+        versions: ["2.15.4"]
+      # go-coap 3.10.0 makes Serve wait for every close callback and return an error on a stopped
+      # server, and changes how DTLS sessions drop datagrams. Take it on purpose, after reading
+      # that against lwm2m-ingest. Later versions stay eligible.
+      - dependency-name: "github.com/plgd-dev/go-coap/v3"
+        versions: ["3.10.0"]
     commit-message:
       prefix: "chore(deps)"
 

@@ -61,7 +61,7 @@ export function ConnectorVersionsPanel({
   const { toast } = useToast();
   const confirm = useConfirm();
   const [reloadKey, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listConnectorVersions(token),
     [token, reloadKey],
   );
@@ -126,7 +126,7 @@ export function ConnectorVersionsPanel({
       <div className="flex items-start justify-between gap-4">
         <div className="max-w-prose space-y-1 text-sm">
           {latest == null ? (
-            <p className="font-medium text-amber-600 dark:text-amber-500">{t('notPublished')}</p>
+            <p className="font-medium text-warning">{t('notPublished')}</p>
           ) : (
             <p>{t('dispatchVersion', { version: latest })}</p>
           )}
@@ -180,7 +180,7 @@ export function ConnectorVersionsPanel({
       {loading && !data ? (
         <LoadingState description={t('loadingVersions')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : versions.length === 0 ? (
         <p className="rounded-md border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
           {t('noVersionsYet')}

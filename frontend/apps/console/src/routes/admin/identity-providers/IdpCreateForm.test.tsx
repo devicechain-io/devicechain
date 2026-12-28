@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({ createIdpConnection: vi.fn() }));
 vi.mock('@/lib/api/identity-providers', () => ({ createIdpConnection: api.createIdpConnection }));
 
+vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ isAuthenticated: false, isIdentityAuthenticated: true }) }));
+
 import { IdpCreateForm } from './IdpCreateForm';
 
 const CERT = '-----BEGIN CERTIFICATE-----\nMIIBabc\n-----END CERTIFICATE-----';
@@ -63,9 +65,9 @@ describe('IdpCreateForm', () => {
       expect(api.createIdpConnection).not.toHaveBeenCalled();
     };
 
-    await expectRefusal('Token is required.');
+    await expectRefusal('An ID is required.');
     fill('ID', 'acme sso');
-    await expectRefusal('Token may contain only letters, digits and hyphens.');
+    await expectRefusal('The ID may contain only letters, digits and hyphens.');
     fill('ID', 'acme-sso');
     await expectRefusal('Name is required.');
     fill('Name', 'Acme SSO');

@@ -12,14 +12,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DateTimePicker } from '@/components/ui/date-time-field';
 import { Textarea } from '@/components/ui/textarea';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { AsyncCombobox } from '@/components/ui/async-combobox';
 import { resolveDeviceType, searchDeviceTypes } from '@/lib/api/pickers';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import { listTrustAnchors } from '@/lib/api/trust-anchors';
@@ -40,6 +41,7 @@ import {
   type ProfileDraft,
 } from './profileForm';
 import { DERIVED_TOKEN_PREFIX } from '@/routes/trust-anchors/anchorRules';
+import { recordName } from '@/lib/record-name';
 
 export function ProvisioningProfileForm({
   entity,
@@ -89,7 +91,7 @@ export function ProvisioningProfileForm({
     try {
       if (editing) {
         await updateProvisioningProfile(entity.token, request ?? {});
-        onSaved?.(t('provisioning:updatedToast', { token: entity.token }));
+        onSaved?.(t('provisioning:updatedToast', { token: recordName({ token: entity.token, name: draft.name }) }));
       } else {
         const issued = await createProvisioningProfile(profileCreateRequest(token, draft));
         onCreated?.(issued);
@@ -107,31 +109,22 @@ export function ProvisioningProfileForm({
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       {editing && !entity.secretIssued && !draft.certificate && (
-        <p className="rounded-md border border-warning/40 bg-warning/5 p-3 text-sm text-foreground">
+        <Notice>
           {t('provisioning:rotateRequiredNotice')}
-        </p>
+        </Notice>
       )}
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="pp-token"
-        description={editing ? t('provisioning:tokenFixed') : undefined}
-      >
-        {editing ? (
-          <Input id="pp-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="pp-token"
-            entityType="provisioning-profile"
-            value={token}
-            onChange={setToken}
-            seed={draft.name}
-            checkAvailability={(tok) => getProvisioningProfile(tok).then((p) => p === null)}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="pp-name">
         <Input id="pp-name" value={draft.name} disabled={disabled} onChange={(e) => set({ name: e.target.value })} />
       </FormField>
+      <IdField
+        id="pp-token"
+        entityType="provisioning-profile"
+        value={token}
+        onChange={setToken}
+        seed={draft.name}
+        locked={editing}
+        checkAvailability={(tok) => getProvisioningProfile(tok).then((p) => p === null)}
+      />
       <FormField label={t('common:colDescription')} htmlFor="pp-description">
         <Textarea
           id="pp-description"
@@ -255,16 +248,13 @@ export function ProvisioningProfileForm({
           onInvalidChange={setExpiryInvalid}
         />
       </FormField>
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox
-          checked={draft.enabled}
-          disabled={disabled}
-          onCheckedChange={(c) => set({ enabled: c === true })}
-          aria-label={t('provisioning:enabledLabel')}
-        />
-        <span>{t('provisioning:enabledLabel')}</span>
-        <span className="text-muted-foreground">{t('provisioning:enabledHelp')}</span>
-      </label>
+      <CheckboxField
+        label={t('provisioning:enabledLabel')}
+        hint={t('provisioning:enabledHelp')}
+        checked={draft.enabled}
+        disabled={disabled}
+        onChange={(c) => set({ enabled: c })}
+      />
       {!readOnly && (
         <div className="flex gap-2">
           <Button
