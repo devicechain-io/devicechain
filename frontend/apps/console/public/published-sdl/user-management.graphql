@@ -1304,6 +1304,32 @@ type PrincipalIncarnationStanding {
     qualifies: Boolean!
 }
 
+"""The kind of destination pinned by a member."""
+enum FavouriteKind {
+    """A Console navigation destination."""
+    PAGE
+    """A device record."""
+    DEVICE
+    """A dashboard record."""
+    DASHBOARD
+}
+
+"""One private pin. Resolve record names and access through the owning service."""
+type Favourite {
+    """The destination's category."""
+    kind: FavouriteKind!
+    """The page key or positive decimal record ID."""
+    key: String!
+}
+
+"""A canonical destination in the current tenant."""
+input FavouriteTarget {
+    """The category that determines how to interpret the key."""
+    kind: FavouriteKind!
+    """A page key of up to 64 ASCII letters, digits, underscores or hyphens starting with a letter, or a positive decimal record ID without leading zeros."""
+    key: String!
+}
+
 """
 Sign-in, session and self-service reads, and this tenant's own members, invitations and
 roles. Everything here is scoped to the caller's own tenant or identity; instance-level
@@ -1314,6 +1340,9 @@ administration is a separate API.
 # roles. The identity directory, the role catalogue and the tenant registry stay on the
 # instance-scoped admin API (admin_schema.graphql).
 type Query {
+    """The signed-in person's private pins in this tenant, newest first."""
+    myFavourites: [Favourite!]!
+
     """Liveness check. Always returns the string "pong". Needs no token."""
     ping: String!
     """
@@ -1619,6 +1648,17 @@ Sign in, choose a tenant, refresh the session, sign out, edit the signed-in user
 their tenant's look and defaults, and manage the tenant's members, invitations and roles.
 """
 type Mutation {
+    """
+    Pin or remove a destination for the signed-in member and return the updated list,
+    newest first. Repeating a pin preserves its place. Up to ten pins per membership.
+    """
+    setFavourite(
+        """The page or record to change."""
+        target: FavouriteTarget!
+        """True to pin, false to remove."""
+        pinned: Boolean!
+    ): [Favourite!]!
+
     """
     Signs in with an email address and password. Returns an identity token and the tenants
     the identity may enter; call selectTenant next to obtain a tenant-scoped session. Needs

@@ -102,7 +102,8 @@ func deletionHoldersUnder(root string) ([]string, error) {
 				}
 			}
 			holder := fields["DeviceToken"] || fields["OriginatorToken"] || fields["EntityToken"] ||
-				fields["SourceDeviceToken"] || fields["AnchorToken"] && (fields["AnchorKind"] || fields["AnchorType"])
+				fields["SourceDeviceToken"] || fields["AnchorToken"] && (fields["AnchorKind"] || fields["AnchorType"]) ||
+				fields["RecordID"] && fields["Kind"] && fields["MembershipID"]
 			if strings.HasPrefix(rel, "backend/services/device-management/") {
 				// The owner uses row IDs for its entity graph and alarms. Its own
 				// deletion/session outboxes and device request/event shapes are not
