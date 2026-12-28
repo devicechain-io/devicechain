@@ -17,7 +17,6 @@
   "colSeen": "Anzahl gesehen",
   "connectDescription": "Was im Sender einzugeben ist. Das Bearer-Token wird einmalig angezeigt, wenn es erzeugt oder rotiert wird, und kann nicht erneut angezeigt werden.",
   "connectTitle": "Sender verbinden",
-  "copyManually": "Kopieren war hier nicht möglich. Markieren Sie das Feld und kopieren Sie es von Hand.",
   "createAction": "Integration erstellen",
   "createDeviceWithAlias": "Gerät mit diesem Alias anlegen",
   "createdToast": "Integration „{{token}}“ erstellt",

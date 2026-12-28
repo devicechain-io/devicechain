@@ -6,9 +6,9 @@
 // are translated in the console's catalogs, not here. Loaded with the history table's chunk, never by a
 // board without one.
 
-import { viewerLocale } from '@devicechain/widget-sdk';
 
 import { ACCESS_STRINGS } from './access-strings';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface HistoryStrings {
   time: string;
@@ -32,7 +32,7 @@ export interface HistoryStrings {
   next: string;
 }
 
-export const HISTORY_STRINGS: Record<'en' | 'es' | 'zh-CN', HistoryStrings> = {
+export const HISTORY_STRINGS: ByLanguage<HistoryStrings> = {
   en: {
     time: 'Time',
     exportTime: 'Bucket start (UTC)',
@@ -71,6 +71,25 @@ export const HISTORY_STRINGS: Record<'en' | 'es' | 'zh-CN', HistoryStrings> = {
     previous: 'Página anterior',
     next: 'Página siguiente',
   },
+  de: {
+    time: 'Zeit',
+    exportTime: 'Intervallbeginn (UTC)',
+    average: (bucket) => `Mittel je ${bucket}`,
+    averageTitle: (bucket) =>
+      `Jede Zahl ist der Mittelwert der Messwerte in einem Intervall von ${bucket}, kein einzelner Messwert. Die Zeit ist der Beginn des Intervalls.`,
+    loading: 'Wird geladen',
+    unbound: 'Wählen Sie ein Gerät für dieses Widget',
+    forbidden: ACCESS_STRINGS.de.forbidden,
+    unsupported: 'Diese Datenquelle kann keine gespeicherten Werte lesen',
+    failed: 'Der Verlauf konnte nicht gelesen werden',
+    empty: 'Keine Messwerte in diesem Zeitraum',
+    noReadings: 'keine Messwerte in diesem Intervall',
+    newestFirst: 'neueste zuerst',
+    oldestFirst: 'älteste zuerst',
+    range: (from, to, of) => `${from}–${to} von ${of}`,
+    previous: 'Vorherige Seite',
+    next: 'Nächste Seite',
+  },
   'zh-CN': {
     time: '时间', exportTime: '时间桶起点（UTC）', average: (bucket) => `每 ${bucket} 的平均值`,
     averageTitle: (bucket) => `每个数值是 ${bucket} 时间桶内读数的平均值，而非单次读数；时间为该时间桶的起点。`,
@@ -82,6 +101,5 @@ export const HISTORY_STRINGS: Record<'en' | 'es' | 'zh-CN', HistoryStrings> = {
 };
 
 export function historyStrings(): HistoryStrings {
-  const language = viewerLocale()?.toLowerCase().split('-')[0];
-  return language === 'es' ? HISTORY_STRINGS.es : language === 'zh' ? HISTORY_STRINGS['zh-CN'] : HISTORY_STRINGS.en;
+  return inLanguage(HISTORY_STRINGS);
 }

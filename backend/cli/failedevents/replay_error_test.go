@@ -26,6 +26,12 @@ func TestReplayOnAnOldServerNamesTheUpgrade(t *testing.T) {
 			}
 		})
 	}
+	for _, field := range []string{"failedEventReplayAvailable", "failedEventReplays"} {
+		got := replayServerError(&userclient.GraphQLError{Messages: []string{`Cannot query field "` + field + `" on type "Query".`}, Codes: []string{""}})
+		if got == nil || !strings.Contains(got.Error(), "does not support failed-event replay") {
+			t.Fatalf("%s: expected the unsupported message, got %v", field, got)
+		}
+	}
 	other := &userclient.GraphQLError{Messages: []string{"permission denied"}}
 	if got := replayServerError(other); !errors.Is(got, other) {
 		t.Fatalf("an unrelated refusal must pass through, got %v", got)

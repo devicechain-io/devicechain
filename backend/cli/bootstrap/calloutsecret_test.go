@@ -250,13 +250,16 @@ func TestPublisherObserverSecretSurvivesUntilDeviceManagementRolls(t *testing.T)
 	_, err = ensureAreaDatabaseSecrets(ctx, c, st, need.Areas)
 	require.NoError(t, err)
 	mintPurgeSecret(t, c, st)
+	submitted := false
 	run := func(retired bool, submitErr error) error {
+		submitted = false
 		vals, doc, err := releaseValues(ctx, shippedChart(t), st, nil)
 		require.NoError(t, err)
 		set, err := prepareInstanceConfigSecrets(st, doc)
 		require.NoError(t, err)
 		return applyRelease(ctx, c, st, nil, nil, set, vals, func(context.Context, map[string]any) error {
 			check(retired)
+			submitted = true
 			return submitErr
 		})
 	}
@@ -267,6 +270,9 @@ func TestPublisherObserverSecretSurvivesUntilDeviceManagementRolls(t *testing.T)
 	// Helm has succeeded, but an older ReplicaSet still has one pod.
 	reads := 0
 	c.PrependReactor("get", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if !submitted { // the failed-event replay check reads both event areas before the release
+			return false, nil, nil
+		}
 		require.Equal(t, "device-management", a.(k8stesting.GetAction).GetName())
 		check(false)
 		reads++
