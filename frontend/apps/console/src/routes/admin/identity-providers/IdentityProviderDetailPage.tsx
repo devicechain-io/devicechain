@@ -23,15 +23,14 @@ import {
   updateIdpConnection,
   type IdpConnection,
 } from '@/lib/api/identity-providers';
-import { useQuery } from '@/lib/hooks/use-query';
+import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { CopyToken } from '@/components/ui/copy-token';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { ErrorState } from '@/components/ui/error-state';
-import { LoadingState } from '@/components/ui/loading-state';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useToast } from '@/components/ui/toast';
 import { StatusBadge, useReload } from '@/routes/common';
@@ -42,48 +41,31 @@ import { SettingsPanel } from './SettingsPanel';
 import { needsReapproval } from './idpForm';
 import { IDENTITY_PROVIDERS_BASE } from './paths';
 import '@/i18n/lazy/identityProviders';
+import { recordName } from '@/lib/record-name';
 
 export default function IdentityProviderDetailPage() {
-  const { t } = useTranslation('identityProviders');
   // The router hands the param over already decoded. Decoding it again turned a token
   // holding a '%' into a different token, or threw on one such as "a%zz".
   const token = useParams<{ token: string }>().token ?? '';
   const [version, reload] = useReload();
-  const { data: loaded, loading, error } = useQuery(() => getIdpConnection(token), [token, version]);
+  const query = useQuery(() => getIdpConnection(token), [token, version]);
+  const { data: loaded } = query;
   // Sticky results belong to this detail only when their token matches the route.
   const data = loaded?.token === token ? loaded : null;
 
-  if (loading && !data) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <LoadingState description={t('loadingConnection')} />
-      </PageShell>
-    );
-  }
-  if (error && !data) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!data) {
-    return (
-      <PageShell title={token} banner="dashboard">
-        <ErrorState description={t('connectionNotFound', { token })} />
-      </PageShell>
-    );
-  }
-  return <Editor key={token} connection={data} reading={loading} onChanged={reload} />;
+  if (!data) return <PendingPage id={token} query={query} banner="dashboard" />;
+  return <Editor key={token} connection={data} reading={query.loading} onChanged={reload} query={query} />;
 }
 
 function Editor({
   connection: c,
   reading,
+  query,
   onChanged,
 }: {
   connection: IdpConnection;
   reading: boolean;
+  query: QueryState<unknown>;
   onChanged: () => void;
 }) {
   const { t } = useTranslation('identityProviders');
@@ -131,7 +113,7 @@ function Editor({
     setBusy(true);
     try {
       await deleteIdpConnection(c.token);
-      toast(t('deletedToast', { token: c.token }));
+      toast(t('deletedToast', { token: recordName(c) }));
       navigate(IDENTITY_PROVIDERS_BASE);
     } catch (err) {
       setError(idpErrorMessage(err, t));
@@ -146,6 +128,7 @@ function Editor({
 
   return (
     <PageShell
+      query={query}
       title={c.name || c.token}
       titleAdornment={c.name ? <CopyToken value={c.token} /> : undefined}
       description={
