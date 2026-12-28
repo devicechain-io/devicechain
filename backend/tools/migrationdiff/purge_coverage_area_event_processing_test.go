@@ -15,6 +15,7 @@ var purgeCoverageEventProcessing = purgeCoverageArea{
 		"event-processing.device_attribute_deletions":  representedTenantPredicate,
 		"event-processing.device_attributes":           representedTenantPredicate,
 		"event-processing.event_processing_migrations": migrationTable,
+		"event-processing.gate_crossings":              representedTenantPredicate,
 		"event-processing.profile_actives":             representedTenantPredicate,
 		"event-processing.purged_tenants":              purgeTombstone,
 		"event-processing.rule_stat_sweeps":            representedTenantPredicate,

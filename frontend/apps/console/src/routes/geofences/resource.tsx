@@ -9,6 +9,7 @@ import {
 } from '@/components/registry';
 import { listGeoFences, getGeoFence, deleteGeoFence, type GeoFence } from '@/lib/api/geofences';
 import { GeoFenceForm } from './GeoFenceForm';
+import { CrossingsPanel } from './CrossingsPanel';
 import { FenceHistoryPanel } from './FenceHistoryPanel';
 import { fromGeometryDocument, heightRangeOf } from './geometry';
 import { HeightRangeText } from './HeightRangeField';
@@ -61,6 +62,13 @@ export const geofenceResource: RegistryResource<GeoFence> = {
     <GeoFenceForm key={fence?.id ?? 'new'} entity={fence} onDone={onDone} />
   ),
   detailTabs: [
+    {
+      value: 'crossings',
+      label: 'entities:geofenceCrossingsTab',
+      // eslint-disable-next-line i18next/no-literal-string -- an authority, not text.
+      requires: 'location:read',
+      render: (fence) => <CrossingsPanel key={fence.id} entity={fence} />,
+    },
     {
       value: 'history',
       label: 'entities:geofenceHistoryTab',

@@ -69,6 +69,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "getIntentApprovalsWaiting",
 		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
 	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#FailedEventReplayAvailable": {
+		Probe:  "frontend/apps/console/src/lib/api/ingest-failures.ts",
+		Symbol: "getReplayAvailable",
+		Why:    "An older pod refuses the whole document because it does not serve failedEventReplayAvailable. getReplayAvailable recognises that refusal and answers no, so the page shows the failure list as before, without replay controls.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#FailedEventReplays": {
+		Probe:  "frontend/apps/console/src/lib/api/ingest-failures.ts",
+		Symbol: "listReplays",
+		Why:    "Sent only by the replay panel, which is rendered after a pod answered failedEventReplayAvailable with yes. If an older pod refuses this read during the upgrade, listReplays returns no jobs and the rest of the panel works.",
+	},
 	"frontend/apps/console/src/gql/approval-standing/graphql.ts#ApprovalStanding": {
 		Probe:  "frontend/apps/console/src/lib/api/approval-standing.ts",
 		Symbol: "getApprovalStanding",
@@ -108,6 +118,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
 		Symbol: "servedAfterUpgrade",
 		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#GateCrossings": {
+		Probe:  "frontend/apps/console/src/lib/api/event-processing.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod does not serve gateCrossings. servedAfterUpgrade recognises that refusal and the crossings tab says it is available after the upgrade.",
 	},
 	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollouts": {
 		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
