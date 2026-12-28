@@ -3,7 +3,7 @@
 
 import { createContext, useContext, type ReactNode } from 'react';
 import { CopyToken } from '@/components/ui/copy-token';
-import { PageShell } from '@/components/ui/page-shell';
+import { PageShell, type PageShellProps } from '@/components/ui/page-shell';
 
 /**
  * Set by the approvals inbox around a review it shows in place. A review drawn without it is on its own page.
@@ -33,8 +33,10 @@ export const useReviewChanged = () => useContext(EmbeddedReview)?.onChanged ?? n
  * first and the decision last, with `notices` (refusals, the second factor, a rejection note) next to the
  * buttons that caused them.
  */
-export function ReviewFrame({ title, titleAdornment, description, action, notices, banner, children }: {
+export function ReviewFrame({ title, parent, titleAdornment, description, action, notices, banner, children }: {
   title: string;
+  /** On its own page: where the top bar leads back to. */
+  parent?: PageShellProps['parent'];
   titleAdornment?: ReactNode;
   description?: ReactNode;
   action?: ReactNode;
@@ -49,7 +51,7 @@ export function ReviewFrame({ title, titleAdornment, description, action, notice
       {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
     </section>;
   }
-  return <PageShell title={title} titleAdornment={titleAdornment} description={description} action={action} banner={banner}>
+  return <PageShell title={title} parent={parent} titleAdornment={titleAdornment} description={description} action={action} banner={banner}>
     <div className="space-y-4">{notices}{children}</div>
   </PageShell>;
 }
