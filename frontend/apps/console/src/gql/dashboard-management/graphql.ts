@@ -19,6 +19,12 @@ export type DashboardCreateRequest = {
 /** Criteria for searching dashboards. */
 export type DashboardSearchCriteria = {
   /**
+   * Restrict matches to these dashboard record IDs before paging. Accepts up to 100
+   * decimal IDs, including duplicates. An empty list matches nothing. Omit this field
+   * to search without an ID filter. Only editors can look up unpublished dashboards by ID.
+   */
+  ids?: Array<string | number> | null | undefined;
+  /**
    * Return only dashboards whose name contains this text. The match is a case-sensitive
    * literal substring match: % and _ in the text are ordinary characters, not wildcards.
    * At most 256 UTF-8 bytes, measured before any trimming; longer input is refused

@@ -17,7 +17,7 @@ import (
 type FleetOperationReadinessResolver struct {
 	protocolVersion int32
 	enforcement     string
-	otaAvailable    bool
+	handoffs        func(kind string) bool
 	executableKinds []string
 	orphans         func() (int64, error)
 
@@ -32,10 +32,13 @@ func (r *FleetOperationReadinessResolver) ProtocolVersion() int32 { return r.pro
 func (r *FleetOperationReadinessResolver) Enforcement() string    { return r.enforcement }
 
 func (r *FleetOperationReadinessResolver) DriverProtocol() int32 {
-	if r.otaAvailable {
-		return int32(ledger.RequiredProtocol(ledger.ProtocolFeatures{OTAAssignment: true}))
+	protocol := int32(ledger.SupportedDriverProtocol)
+	for _, kind := range model.FleetOperationKindAvailability(nil, r.handoffs) {
+		if kind.Available {
+			protocol = max(protocol, kind.RequiredDriverProtocol)
+		}
 	}
-	return int32(ledger.SupportedDriverProtocol)
+	return protocol
 }
 
 type FleetKindAvailabilityResolver struct {
@@ -77,13 +80,13 @@ func (r *FleetOperationReadinessResolver) ExecutableKinds() []string {
 
 func (r *FleetOperationReadinessResolver) kindAvailability() []model.FleetKindAvailability {
 	if r.enforcement != "ENFORCED" {
-		return model.FleetOperationKindAvailability(nil, r.otaAvailable)
+		return model.FleetOperationKindAvailability(nil, r.handoffs)
 	}
 	r.once.Do(func() { r.orphanRows, r.orphanErr = r.orphans() })
 	if r.orphanErr != nil || r.orphanRows != 0 {
-		return model.FleetOperationKindAvailability(nil, r.otaAvailable)
+		return model.FleetOperationKindAvailability(nil, r.handoffs)
 	}
-	return model.FleetOperationKindAvailability(r.executableKinds, r.otaAvailable)
+	return model.FleetOperationKindAvailability(r.executableKinds, r.handoffs)
 }
 
 // OrphanedAttributeRows is read at its own field so a count that cannot be read becomes a null
@@ -115,7 +118,7 @@ func (r *SchemaResolver) BulkChangeReadiness(ctx context.Context) (*FleetOperati
 	return &FleetOperationReadinessResolver{
 		protocolVersion: model.FleetOperationWriterProtocolVersion,
 		enforcement:     enforcement,
-		otaAvailable:    api.FleetOTAActive(),
+		handoffs:        api.FleetHandoffActive,
 		executableKinds: ledger.ExecutableKinds(),
 		orphans:         func() (int64, error) { return api.CountOrphanedDeviceAttributes(ctx) },
 	}, nil

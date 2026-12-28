@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
@@ -365,6 +366,14 @@ func TestBulkProposalStopsAtTheLastDecision(t *testing.T) {
 				return actiongate.ExecutionDecision{}, errors.New("down")
 			}
 		}, actiongate.StateProposed, actiongate.CodePolicyUnavailable},
+		// The deadline of the call itself does not hold a policy service that ignores it.
+		"policy answered too long ago": {func(r *bulkRig) {
+			r.decider.second = func() (actiongate.ExecutionDecision, error) {
+				time.Sleep(actiongate.CommitPointIdleBound) // sleep-ok: the late answer under test, on synctest's clock
+				r.api.KillFeed.Beat(r.api.KillFeed.Now())
+				return r.decider.exec, nil
+			}
+		}, actiongate.StateProposed, actiongate.CodePolicyUnavailable},
 		"more approvers": {func(r *bulkRig) {
 			r.decider.second = func() (actiongate.ExecutionDecision, error) { return execApprove(2, boss), nil }
 		}, actiongate.StateProposed, actiongate.CodeConcurrentApproval},
@@ -376,29 +385,31 @@ func TestBulkProposalStopsAtTheLastDecision(t *testing.T) {
 		}, actiongate.StateProposed, actiongate.CodeFenceClosed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newBulkRig(t)
-			p := r.ask(t, bulkReq("r1", "d1")).Proposal
-			tc.arrange(r)
-			_, err := r.approve(p)
-			if tc.code == "" {
+			synctest.Test(t, func(t *testing.T) {
+				r := newBulkRig(t)
+				p := r.ask(t, bulkReq("r1", "d1")).Proposal
+				tc.arrange(r)
+				_, err := r.approve(p)
+				if tc.code == "" {
+					require.NoError(t, err)
+				} else {
+					require.True(t, actiongate.IsCode(err, tc.code), "got %v", err)
+				}
+				now, err := r.api.AgentProposalByToken(r.ctx, p.Token, nil)
 				require.NoError(t, err)
-			} else {
-				require.True(t, actiongate.IsCode(err, tc.code), "got %v", err)
-			}
-			now, err := r.api.AgentProposalByToken(r.ctx, p.Token, nil)
-			require.NoError(t, err)
-			require.Equal(t, string(tc.state), now.State)
-			ops := r.changes(t)
-			require.Len(t, ops, 1)
-			if tc.state == actiongate.StateRefused {
-				require.NotEqual(t, FleetDispatchReady, ops[0].Dispatch, "the unstarted change is not left startable")
-			} else {
-				// 🔴 It waits for the approval: a person who may start bulk changes cannot start this one.
-				_, err = r.api.StartFleetOperation(r.ctx, ops[0].Token, ops[0].ContractDigest, FleetApprover{Name: "operator"})
-				requireFleetCode(t, err, FleetCodeIllegalTransition)
-				require.Equal(t, FleetDispatchReady, r.changes(t)[0].Dispatch)
-			}
-			require.False(t, r.changes(t)[0].StartedAt.Valid)
+				require.Equal(t, string(tc.state), now.State)
+				ops := r.changes(t)
+				require.Len(t, ops, 1)
+				if tc.state == actiongate.StateRefused {
+					require.NotEqual(t, FleetDispatchReady, ops[0].Dispatch, "the unstarted change is not left startable")
+				} else {
+					// 🔴 It waits for the approval: a person who may start bulk changes cannot start this one.
+					_, err = r.api.StartFleetOperation(r.ctx, ops[0].Token, ops[0].ContractDigest, FleetApprover{Name: "operator"})
+					requireFleetCode(t, err, FleetCodeIllegalTransition)
+					require.Equal(t, FleetDispatchReady, r.changes(t)[0].Dispatch)
+				}
+				require.False(t, r.changes(t)[0].StartedAt.Valid)
+			})
 		})
 	}
 }
