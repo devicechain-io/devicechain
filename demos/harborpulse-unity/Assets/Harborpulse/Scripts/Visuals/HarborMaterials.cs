@@ -116,6 +116,8 @@ namespace DeviceChain.Harborpulse.Visuals
             Rain = SeeThrough(Emissive("rain", RainCool, 0.3f), 3100);
             // the sea thrown over the wall: lit by the day and the lamps, with no light of its own
             Spray = SeeThrough(Matte(Make("spray", new Color(0.82f, 0.88f, 0.90f, 0.30f), 0.1f)), 3050);
+            // the thin water that comes over the wall and lies on the deck: like the spray it has no light of its own, so it goes dark with the quay
+            Overtop = SeeThrough(Make("overtop", new Color(0.20f, 0.29f, 0.32f, 0.45f), 0.8f), 3040);
             Failed = Emissive("failed", new Color(1f, 0.32f, 0.25f), 1.2f);
             EastWindows = Emissive("east-windows", new Color(1f, 0.78f, 0.48f), 0);
             WellGlass = Make("well-glass", new Color(0.55f, 0.8f, 0.85f, 0.12f), 0.85f);
@@ -173,6 +175,7 @@ namespace DeviceChain.Harborpulse.Visuals
         /// <summary>The rain in the air: the WORLD cue's cool white, warmed when the low sun lights it through the break under the deck.</summary>
         public Material Rain { get; }
         public Material Spray { get; }
+        public Material Overtop { get; }
         static readonly Color RainCool = new Color(0.55f, 0.75f, 0.88f);
         public Material Failed { get; }
         public Material EastWindows { get; }

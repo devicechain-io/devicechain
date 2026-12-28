@@ -75,7 +75,7 @@ namespace DeviceChain.Harborpulse.Visuals
                 var t = spray.Spawn("SeawallSpray", world.Root, mats.Spray, false).transform;
                 t.position = localFrame.World(new Vector3(anchor.x - 10, 2.8f, .6f));
                 t.rotation = localFrame.Rotation;
-                var over = new MeshKit().Box(Vector3.zero, new Vector3(65, 0.04f, 4)).Spawn("ObservedOvertopping", world.Root, mats.Flow, false).transform;
+                var over = new MeshKit().Box(Vector3.zero, new Vector3(65, 0.04f, 4)).Spawn("ObservedOvertopping", world.Root, mats.Overtop, false).transform;
                 over.position = localFrame.World(new Vector3(anchor.x, (float)SitePlan.DeckHeightM + .08f, -2));
                 over.rotation = localFrame.Rotation;
                 sea.Add((placement.Device.Quay, t, over));
