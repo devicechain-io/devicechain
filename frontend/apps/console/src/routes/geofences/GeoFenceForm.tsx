@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
@@ -49,6 +49,7 @@ import {
   type GeometryProblem,
   type Vertex,
 } from './geometry';
+import { recordName } from '@/lib/record-name';
 
 // The basemap now cascades (ADR-079): the tenant owns one, and these two keys are a
 // PERSONAL override on top of it — how someone tries a provider in their own browser
@@ -184,7 +185,7 @@ export function GeoFenceForm({
         };
         const changed = (Object.keys(edited) as (keyof typeof edited)[]).filter((key) => edited[key] !== before[key]);
         await updateGeoFence(entity.token, Object.fromEntries(changed.map((key) => [key, edited[key]])));
-        onDone(t('entities:geofenceUpdatedToast', { token: entity.token }));
+        onDone(t('entities:geofenceUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const created: Required<GeoFenceCreateRequest> = {
           token: token.trim(),
@@ -192,7 +193,7 @@ export function GeoFenceForm({
           ...edited,
         };
         await createGeoFence(created);
-        onDone(t('entities:geofenceCreatedToast', { token: created.token }));
+        onDone(t('entities:geofenceCreatedToast', { token: recordName(created) }));
       }
     } catch (err) {
       setFormError(errMessage(err));
@@ -239,28 +240,10 @@ export function GeoFenceForm({
     <div className="space-y-4">
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
 
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="gf-token"
-        description={editing ? t('entities:geofenceTokenFixed') : undefined}
-      >
-        {editing ? (
-          <Input id="gf-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="gf-token"
-            entityType="geofence"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('entities:geofenceTokenPlaceholder')}
-          />
-        )}
-      </FormField>
-
       <FormField label={t('common:colName')} htmlFor="gf-name">
         <Input id="gf-name" value={name} onChange={(ev) => setName(ev.target.value)} />
       </FormField>
+      <IdField id="gf-token" entityType="geofence" value={token} onChange={setToken} seed={name} locked={editing} />
 
       <FormField label={t('common:colDescription')} htmlFor="gf-description">
         <Textarea

@@ -195,7 +195,6 @@ export function NotificationPolicyForm({
               value={token}
               onChange={setToken}
               seed={name}
-              placeholder={t('entities:notificationPolicyTokenPlaceholder')}
             />
           )}
         </FormField>

@@ -194,7 +194,7 @@ describe('creating a connection', () => {
 
   async function fillValid() {
     await openCreate();
-    fill('Token', 'acme-sso');
+    fill('ID', 'acme-sso');
     fill('Name', 'Acme SSO');
     fill('Issuer', 'https://login.example.com');
     fill('Client ID', 'client-1');
@@ -209,7 +209,7 @@ describe('creating a connection', () => {
 
   it('refuses a non-https issuer before any request is made', async () => {
     await openCreate();
-    fill('Token', 'acme-sso');
+    fill('ID', 'acme-sso');
     fill('Name', 'Acme SSO');
     fill('Issuer', 'http://login.example.com');
     fill('Client ID', 'client-1');

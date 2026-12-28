@@ -166,7 +166,6 @@ export function TierForm({
             value={token}
             onChange={setToken}
             seed={name}
-            placeholder={t('tokenPlaceholder')}
           />
         )}
       </FormField>
