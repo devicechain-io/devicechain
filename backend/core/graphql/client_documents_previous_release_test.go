@@ -119,6 +119,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
 	},
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#GateCrossings": {
+		Probe:  "frontend/apps/console/src/lib/api/event-processing.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod does not serve gateCrossings. servedAfterUpgrade recognises that refusal and the crossings tab says it is available after the upgrade.",
+	},
 	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollouts": {
 		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
 		Symbol: "gqlWithSchedule",
