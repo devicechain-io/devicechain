@@ -9715,9 +9715,9 @@ type Mutation {
     ): SolutionDeviceDraft!
     """
     Preview: may change in a minor release. Allows or forbids intents to change devices in this tenant.
-    Forbidding it stops every acting intent, and allowing it again restarts none. Refused with
-    INTENT_EXECUTION_OFF while the operator has not enabled acting intents on this instance. Requires
-    intent:actuation-policy.
+    Forbidding it stops every acting intent, and allowing it again restarts none. Allowing it is refused
+    with INTENT_EXECUTION_OFF while the operator has not enabled acting intents on this instance;
+    forbidding it is always accepted and recorded. Requires intent:actuation-policy.
     """
     setIntentExecutionPolicy(
         """True to allow, false to forbid and stop."""
