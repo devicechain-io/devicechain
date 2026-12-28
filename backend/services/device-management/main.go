@@ -646,6 +646,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if err := configureSnapshotScalePreview(api, os.Getenv); err != nil {
 		return nil, nil, err
 	}
+	if api.IntentActing, err = config.IntentExecutionPreviewEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}

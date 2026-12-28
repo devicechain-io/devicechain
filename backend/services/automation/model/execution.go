@@ -254,6 +254,35 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 	return errors.Join(errs...)
 }
 
+// withdrawPermits closes, in one device-management transaction, every permit open once review is off. A
+// permit started later has no lease and is judged under the new policy before it gets one.
+func (api *Api) withdrawPermits(ctx context.Context, tenant string, off IntentActuationPolicy) error {
+	if api.Execution == nil {
+		return errors.New("device-management is not configured on this pod")
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), withdrawTimeout)
+	defer cancel()
+	permits, err := api.Execution.Permits(ctx)
+	if err != nil {
+		return err
+	}
+	current, err := readActuationPolicy(api.RDB.DB(ctx), tenant)
+	if err != nil {
+		return err
+	}
+	if current.Generation != off.Generation {
+		return errors.New("the review policy was changed again")
+	}
+	if len(permits) == 0 {
+		return nil
+	}
+	ids := make([]string, len(permits))
+	for i, permit := range permits {
+		ids[i] = permit.ID
+	}
+	return api.Execution.WithdrawPermits(ctx, ids)
+}
+
 // stopActing tells device-management at once that a person suspended, retired or revoked, or published
 // another version. It is best effort: the next pass says it again, and with neither the permit stops posting by itself.
 func (api *Api) stopActing(ctx context.Context, tenant, token string) {

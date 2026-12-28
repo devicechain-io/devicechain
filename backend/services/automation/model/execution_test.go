@@ -293,6 +293,78 @@ func TestAnUnknownStandingConfirmsAndStopsNothing(t *testing.T) {
 	require.NoError(t, r.api.ConfirmPermits(context.Background()), "an older device-management has no permits")
 }
 
+// Turning review off withdraws every open permit at once, and says so when that is not confirmed.
+func TestTurningReviewOffWithdrawsEveryPermit(t *testing.T) {
+	ctx := tenantCtx(tenantA)
+	rig := func(t *testing.T) (*executionRig, []string) {
+		r := approvedRig(t)
+		r.approve()
+		var ids []string
+		for i := range 26 {
+			id := strconv.Itoa(100 + i)
+			r.exec.permits = append(r.exec.permits, ExecutionPermit{ID: id, Token: "quiet" + id})
+		}
+		slices.Reverse(r.exec.permits) // the running one is last
+		for _, p := range r.exec.permits {
+			ids = append(ids, p.ID)
+		}
+		return r, ids
+	}
+	off := func(r *executionRig) error {
+		_, err := r.api.SetIntentActuationPolicy(ctx, false, person)
+		return err
+	}
+	enabled := func(r *executionRig) bool {
+		policy, err := r.api.IntentActuationPolicy(ctx)
+		require.NoError(r.t, err)
+		return policy.Enabled
+	}
+	t.Run("in one call", func(t *testing.T) {
+		r, ids := rig(t)
+		require.NoError(t, off(r))
+		require.Equal(t, [][]string{ids}, r.exec.withdrawn)
+		require.Empty(t, r.exec.waves)
+		require.Equal(t, 1, r.exec.reads)
+	})
+	t.Run("a lost answer is said, and repeating works", func(t *testing.T) {
+		r, ids := rig(t)
+		r.exec.lost = errors.New("connection reset")
+		wantCode(t, off(r), CodeWithdrawalUnconfirmed)
+		require.False(t, enabled(r), "review itself is off")
+		r.exec.lost = nil
+		require.NoError(t, off(r))
+		require.Equal(t, [][]string{ids, ids}, r.exec.withdrawn)
+	})
+	for name, err := range map[string]error{"unreachable": errors.New("unreachable"), "an older pod answered": ErrSeamUnserved} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := rig(t)
+			r.exec.err = err
+			wantCode(t, off(r), CodeWithdrawalUnconfirmed)
+			require.False(t, enabled(r))
+		})
+	}
+	t.Run("no device-management on this pod", func(t *testing.T) {
+		r, _ := rig(t)
+		r.api.Execution = nil
+		wantCode(t, off(r), CodeWithdrawalUnconfirmed)
+	})
+	t.Run("turned on again meanwhile", func(t *testing.T) {
+		r, _ := rig(t)
+		r.exec.listed = func() {
+			_, err := r.api.SetIntentActuationPolicy(ctx, true, person)
+			require.NoError(t, err)
+		}
+		wantCode(t, off(r), CodeWithdrawalUnconfirmed)
+		require.Empty(t, r.exec.withdrawn, "a permit of the new opt-in may be on the list")
+	})
+	t.Run("nothing open", func(t *testing.T) {
+		r, _ := rig(t)
+		r.exec.permits = nil
+		require.NoError(t, off(r))
+		require.Empty(t, r.exec.withdrawn)
+	})
+}
+
 // 23 permits whose check times out every time use up the pass. The healthy one behind them is still
 // confirmed within as many passes as there are permits.
 func TestAPermitBehindFailingOnesIsConfirmed(t *testing.T) {
