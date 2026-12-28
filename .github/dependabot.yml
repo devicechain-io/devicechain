@@ -70,6 +70,20 @@ updates:
         versions: [">= 0.21.3"]
       - dependency-name: "sigs.k8s.io/kustomize/kyaml"
         versions: [">= 0.21.3"]
+      # k8s.io 0.38 moves to structured-merge-diff/v7 and changes the Secret and ConfigMap
+      # interfaces, so helm.sh/helm/v3 3.22.2 and controller-runtime 0.25.3 do not compile against
+      # it (backend/cli and backend/k8s). Lift these, and the kustomize holds above, once a Helm
+      # and a controller-runtime release support 0.38.
+      - dependency-name: "k8s.io/api"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/apiextensions-apiserver"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/apimachinery"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/cli-runtime"
+        versions: [">= 0.38.0"]
+      - dependency-name: "k8s.io/client-go"
+        versions: [">= 0.38.0"]
       # pflag 1.1.0 renders every bool flag in help as `--flag[=true|false]` (dcctl
       # `--help` and the generated CLI reference included), unconditionally and with no
       # opt-out; parsing is unchanged. Held at 1.0.10. Revisit when upstream issue
