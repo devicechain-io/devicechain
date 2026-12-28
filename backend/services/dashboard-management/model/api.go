@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/limit"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/datatypes"
@@ -118,6 +119,11 @@ type Api struct {
 	// ShareLinks enables public dashboard share links for the tenants it names. Nil
 	// leaves them off for every tenant, which is the default.
 	ShareLinks *ShareLinkPolicy
+	// NoteDevices names the device a note is about. Nil refuses notes about a device
+	// (ErrNoteDevicesUnverifiable); notes about the whole dashboard need no lookup.
+	NoteDevices DeviceIdentifier
+	// noteLimit is a test seam; zero uses the fixed production cap.
+	noteLimit int64
 }
 
 // refuseDeletedTenant is the lifecycle gate every dashboard write passes through.
@@ -720,6 +726,9 @@ func (api *Api) DashboardsByToken(ctx context.Context, tokens []string) ([]*Dash
 // whitespace padding cannot evade the work bound.
 const MaxNameContainsBytes = 256
 
+// maxDashboardIDs bounds a lookup independently of the requested page size.
+const maxDashboardIDs = 100
+
 func validateNameContains(text *string) error {
 	if text != nil && len(*text) > MaxNameContainsBytes {
 		return limit.Exceeded("name bytes", len(*text), MaxNameContainsBytes)
@@ -727,30 +736,44 @@ func validateNameContains(text *string) error {
 	return nil
 }
 
-// Dashboards searches dashboards by criteria (name substring + pagination).
+// Dashboards searches dashboard metadata by name and record IDs.
 func (api *Api) Dashboards(ctx context.Context, criteria DashboardSearchCriteria) (*DashboardSearchResults, error) {
 	if err := validateNameContains(criteria.Name); err != nil {
 		return nil, err
 	}
 	results := make([]Dashboard, 0)
-	db, pag := api.RDB.ListOf(ctx, &Dashboard{}, func(result *gorm.DB) *gorm.DB {
+	filters := func(result *gorm.DB) *gorm.DB {
 		if criteria.Name != nil {
 			result = result.Where(`name LIKE ? ESCAPE '\'`, rdb.ContainsPattern(*criteria.Name))
 		}
-		// A member limited to part of the tenant (ADR-081) lists only dashboards it can open:
-		// the shares are its scope predicate (Dashboard.ScopedBy), and a draft nobody has
-		// published is not something a viewer can open, shared or not.
-		if _, scoped := auth.ScopeFromContext(ctx); scoped {
+		// Dashboard.ScopedBy enforces shares. ID lookups also require publication
+		// for tenant-wide viewers. Authorize refuses scoped writers too.
+		_, scoped := auth.ScopeFromContext(ctx)
+		if scoped || (criteria.Ids != nil && auth.Authorize(ctx, auth.DashboardWrite) != nil) {
 			result = result.Where("published_version IS NOT NULL")
 		}
-		return result
-	}, criteria.Pagination)
-	// The list is metadata only: a definition is up to 1 MiB, and a page of them is the
-	// read this service must not make on a table view's behalf. The resolver refuses a
-	// `definition` selection on a row read this way (see DashboardResolver.Definition).
-	db.Omit("definition").Find(&results)
-	if db.Error != nil {
-		return nil, db.Error
+		return result.Omit("definition")
+	}
+	if criteria.Ids != nil {
+		if n := len(*criteria.Ids); n > maxDashboardIDs {
+			return nil, limit.Exceeded("dashboard ids", n, maxDashboardIDs)
+		}
+		ids, err := dcgraphql.AsUintIds(*criteria.Ids)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dashboard id: %w", err)
+		}
+		// At most 100 keys. Read the ordered matches once so the total
+		// and page reflect exactly the same shares and publication state.
+		query := filters(api.RDB.DB(ctx)).Order(Dashboard{}.DefaultOrder())
+		if err := rdb.FindByKeys(query, &results, "id", ids); err != nil {
+			return nil, err
+		}
+		page, pag := rdb.PageSlice(results, criteria.Pagination)
+		return &DashboardSearchResults{Results: page, Pagination: pag}, nil
+	}
+	db, pag := api.RDB.ListOf(ctx, &Dashboard{}, filters, criteria.Pagination)
+	if err := db.Find(&results).Error; err != nil {
+		return nil, err
 	}
 
 	return &DashboardSearchResults{
@@ -799,6 +822,10 @@ func (api *Api) DeleteDashboard(ctx context.Context, token string) (bool, error)
 		// keeps the statement that removes a dashboard the one that says what it removes,
 		// and holds on a database that enforces no foreign keys.
 		if err := tx.Where("dashboard_id = ?", dashboardID).Delete(&DashboardShare{}).Error; err != nil {
+			return err
+		}
+		// So do its notes, for the same reasons.
+		if err := tx.Where("dashboard_id = ?", dashboardID).Delete(&DashboardNote{}).Error; err != nil {
 			return err
 		}
 		// Its public links are revoked with it, in this transaction, so the list says why they

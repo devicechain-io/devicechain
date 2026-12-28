@@ -17,7 +17,6 @@
   "colSeen": "Times seen",
   "connectDescription": "What to enter in the sender. The bearer token is shown once, when it is generated or rotated, and cannot be shown again.",
   "connectTitle": "Connect the sender",
-  "copyManually": "Copying was not possible here. Select the field and copy it by hand.",
   "createAction": "Create integration",
   "createDeviceWithAlias": "Create a device with this alias",
   "createdToast": "Integration “{{token}}” created",

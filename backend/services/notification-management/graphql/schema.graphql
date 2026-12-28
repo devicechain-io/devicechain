@@ -673,6 +673,38 @@ type Query {
         """Filters and paging."""
         criteria: NotificationAttemptSearchCriteria!
     ): NotificationAttemptSearchResults!
+
+    # Board reports (Preview).
+    """
+    (Preview: may change in a minor release.) Returns the board report with the token, or null if
+    there is none the caller may see: a report is visible to its owner, to the people it is sent
+    to, and to a holder of both member:write and report:write. Requires dashboard:read; a member
+    limited to a customer or group is refused.
+    """
+    boardReport(
+        """Token of the report."""
+        token: String!
+    ): BoardReport
+    """
+    (Preview: may change in a minor release.) Searches the board reports the caller may see (see
+    boardReport), newest created first. Requires dashboard:read; a member limited to a customer or
+    group is refused.
+    """
+    boardReports(
+        """Filters and paging."""
+        criteria: BoardReportSearchCriteria!
+    ): BoardReportSearchResults!
+    """
+    (Preview: may change in a minor release.) Searches what became of one board report each time it
+    was due, newest first. Records are kept for 90 days, and deleted with the report. It names
+    everybody the report is sent to, so it is for the report's owner and for a holder of both
+    member:write and report:write; for anybody else there is no such report. Requires
+    dashboard:read; a member limited to a customer or group is refused.
+    """
+    boardReportRuns(
+        """The report, and paging."""
+        criteria: BoardReportRunSearchCriteria!
+    ): BoardReportRunSearchResults!
 }
 
 """
@@ -830,6 +862,78 @@ type Mutation {
         """Token of the policy to delete."""
         token: String!
     ): Boolean!
+
+    """
+    (Preview: may change in a minor release.) Creates the board report named by the request's
+    token, or replaces its whole definition when expectedUpdatedAt is given. The caller becomes
+    the report's owner: it is read with the rights they hold each time it is sent. Saving renews
+    the owner's permission and ends a pause, also one an administrator set. Replacing somebody
+    else's report also needs member:write.
+
+    The report is sent at each time of its schedule from now on, to the people on its list who are
+    then members who can see the whole tenant. A mail server that refuses is tried again for about
+    an hour. After an outage only the newest report that was due is sent, if that was at most 12
+    hours ago.
+
+    Fails with extensions.code BOARD_REPORTS_DISABLED if the operator has not enabled board
+    reports for the tenant, CONFLICT if the token is taken and expectedUpdatedAt was left out, and
+    STALE_WRITE if the report changed or was deleted since it was read. The caller must be a
+    person signed in to this tenant, not a service account or an AI agent. Requires report:write,
+    and member:read to name anybody but yourself as a recipient; a member limited to a customer or
+    group is refused.
+    """
+    saveBoardReport(
+        """The report's whole definition."""
+        request: BoardReportSaveRequest!
+    ): BoardReport!
+    """
+    (Preview: may change in a minor release.) Pauses a board report for everybody until it is
+    saved again. Its owner can do that also when an administrator paused it: to end a report for
+    good, delete it with deleteBoardReport. Pausing a paused report changes nothing. The owner needs only dashboard:read,
+    so they can stop their report after losing report:write; anybody else needs member:write and
+    report:write. Fails if there is no such report the caller may pause. Works also where board
+    reports are not enabled. An AI agent or an application acting for a member is refused.
+    """
+    pauseBoardReport(
+        """Token of the report."""
+        token: String!
+    ): BoardReport!
+    """
+    (Preview: may change in a minor release.) Permanently deletes a board report and ends its
+    owner's permission. The owner needs only dashboard:read; anybody else needs member:write and
+    report:write. Returns false if there is no such report the caller may delete. Works also where
+    board reports are not enabled. An AI agent or an application acting for a member is refused.
+    """
+    deleteBoardReport(
+        """Token of the report."""
+        token: String!
+    ): Boolean!
+    """
+    (Preview: may change in a minor release.) Stops or resumes a board report for the caller
+    alone. Only the caller can change it back: the choice is kept when the report's owner saves
+    it, also when they take the caller off the list and add them again. Fails if the report is not
+    sent to the caller. Requires dashboard:read. An AI agent or an application acting for a member
+    is refused.
+    """
+    setBoardReportDelivery(
+        """Token of the report."""
+        token: String!
+        """False to stop receiving the report, true to receive it again."""
+        receive: Boolean!
+    ): BoardReport!
+    """
+    (Preview: may change in a minor release.) Sends the report by email now, to its owner alone, as
+    it would look on its schedule. It is marked as a test. Only the owner may ask, because the
+    report shows what they may see, and at most five times an hour for one report. It works while
+    the report is paused, and changes nothing about it. Fails if the owner's access changed so that the report
+    can no longer be read, if the dashboard is gone, or if the mail server does not accept it.
+    Requires report:write; a member limited to a customer or group is refused, and so is an AI
+    agent or an application acting for a member.
+    """
+    testBoardReport(
+        """Token of the report."""
+        token: String!
+    ): BoardReportTest!
 }
 
 schema {
@@ -920,6 +1024,194 @@ input NotificationAttemptSearchCriteria {
 type NotificationAttemptSearchResults {
     """The records on this page, newest first."""
     results: [NotificationAttempt!]!
+    """Position of this page within the full result set."""
+    pagination: SearchResultsPagination!
+}
+
+"""
+(Preview: may change in a minor release.) A published dashboard to be emailed on a schedule, read
+with the rights its owner holds at the time.
+"""
+type BoardReport {
+    """Unique, caller-chosen identifier of the report within the tenant."""
+    token: String!
+    """Human-readable name of the report."""
+    name: String!
+    """When the report was created, as an RFC 3339 timestamp."""
+    createdAt: String
+    """
+    When the report was last saved or paused, as an RFC 3339 timestamp. Pass it back as
+    expectedUpdatedAt to replace the report.
+    """
+    updatedAt: String
+    """
+    Token of the dashboard. The report stays with the dashboard that had this token when it was
+    saved, not with another one created later under the same token.
+    """
+    dashboardToken: String!
+    """Token of the channel the report is sent through; null for a caller who may not change the report."""
+    channelToken: String
+    """Sign-in address of the member whose rights the report is read with."""
+    owner: String!
+    """When the owner's permission ends unless the report is saved again, as an RFC 3339 timestamp."""
+    permissionExpiresAt: String!
+    """The people the report is sent to. A caller who may not change the report sees only themselves."""
+    recipients: [BoardReportRecipient!]!
+    """When the report is sent: a five-field cron expression, read in timeZone."""
+    cron: String!
+    """IANA name of the time zone the schedule is read in."""
+    timeZone: String!
+    """How many days of readings the report covers: 1, 7 or 31."""
+    windowDays: Int!
+    """
+    When the report is sent next, as an RFC 3339 timestamp. Null while it is paused, if the operator
+    switched board reports off for the tenant, or if the schedule does not fire within about a year.
+    """
+    nextSendAt: String
+    """When the report was paused, as an RFC 3339 timestamp, or null if it is not."""
+    pausedAt: String
+    """
+    Why the report is paused, or null if it is not: OWNER (its owner paused it) or ADMINISTRATOR
+    (somebody else did). New values may be added.
+    """
+    pauseReason: String
+    """Whether the caller may pause and delete the report, and, with report:write, replace it."""
+    canManage: Boolean!
+}
+
+"""(Preview: may change in a minor release.) One person a board report is sent to."""
+type BoardReportRecipient {
+    """The person's sign-in address."""
+    email: String!
+    """True if this person stopped receiving the report. Only they can change it back."""
+    stopped: Boolean!
+}
+
+"""(Preview: may change in a minor release.) What a test of a board report did."""
+type BoardReportTest {
+    """The address the test was sent to."""
+    sentTo: String!
+    """
+    The people on the report's list who would get nothing now, because they are not currently
+    enabled members who can see the whole tenant. People who stopped the report are left out. Null
+    if the caller lacks member:read.
+    """
+    withheld: [String!]
+}
+
+"""(Preview: may change in a minor release.) One time a board report was due."""
+type BoardReportRun {
+    """When the report was due, as an RFC 3339 timestamp. The period it covers ends then."""
+    scheduledFor: String!
+    """
+    What became of it: PENDING (waiting for its next attempt), SENT, PARTIAL (some people did not get
+    it because of a fault), FAILED, SKIPPED (nobody was to get it) or MISSED (it was more than 12
+    hours late). New values may be added.
+    """
+    status: String!
+    """
+    Why it was not simply sent, or null. OWNER_NOT_ALLOWED: the owner may no longer own a report.
+    AGREEMENT_ENDED: the owner has to save the report again. REPORTS_DISABLED: the operator switched
+    board reports off. DASHBOARD_UNAVAILABLE: the dashboard is gone, is not published, or its owner
+    may not open it. NOT_READABLE_NOW: another service did not answer. MAIL_NOT_ACCEPTED: the channel
+    or its mail server refused. MAIL_NOT_CONFIRMED: the connection ended before the server answered,
+    and the mail is not sent again. NOT_A_MEMBER: not a current member who can see the whole tenant
+    (null instead if the caller lacks member:read). STOPPED: the person stopped the report or was
+    taken off its list. PAUSED: the report was paused or changed meanwhile. TOO_LATE. New values may
+    be added.
+    """
+    reason: String
+    """How many attempts were made, at most 4."""
+    attempts: Int!
+    """When it is tried again, as an RFC 3339 timestamp, or null if it is finished."""
+    nextAttemptAt: String
+    """When it was finished, as an RFC 3339 timestamp, or null if it is not."""
+    finishedAt: String
+    """One entry for each person who was on the list when it was due and had not stopped it."""
+    deliveries: [BoardReportDelivery!]!
+}
+
+"""(Preview: may change in a minor release.) One person's mail of a board report."""
+type BoardReportDelivery {
+    """The person's sign-in address."""
+    email: String!
+    """
+    What became of it: PENDING, SENDING, SENT (the mail server accepted it; a later bounce goes to
+    the channel's From address), FAILED, UNKNOWN (the server did not confirm it, so it may have
+    arrived), SKIPPED or MISSED. New values may be added.
+    """
+    status: String!
+    """Why, or null. The values are those of BoardReportRun.reason."""
+    reason: String
+    """When it was last handed to the mail server, as an RFC 3339 timestamp, or null."""
+    attemptedAt: String
+}
+
+"""(Preview: may change in a minor release.) One board report, and paging for its runs."""
+input BoardReportRunSearchCriteria {
+    """Page to return, starting at 1. A value below 1 is treated as 1."""
+    pageNumber: Int!
+    """Records per page. A value below 1 is treated as 100; a value above 1000 is capped at 1000."""
+    pageSize: Int!
+    """Token of the report."""
+    reportToken: String!
+}
+
+"""(Preview: may change in a minor release.) A page of a board report's runs."""
+type BoardReportRunSearchResults {
+    """The runs on this page, newest first."""
+    results: [BoardReportRun!]!
+    """Position of this page within the full result set."""
+    pagination: SearchResultsPagination!
+}
+
+"""(Preview: may change in a minor release.) A board report's whole definition."""
+input BoardReportSaveRequest {
+    """Token of the report to create or replace."""
+    token: String!
+    """
+    The updatedAt last read, to replace that report. Leave it out to create a report. The save is
+    refused if the report changed since.
+    """
+    expectedUpdatedAt: String
+    """Human-readable name, at most 256 bytes."""
+    name: String!
+    """Token of a published dashboard the caller may open."""
+    dashboardToken: String!
+    """Token of an enabled smtp channel whose connection is encrypted."""
+    channelToken: String!
+    """Sign-in addresses of 1 to 20 members of the tenant. Letter case and repeats are ignored."""
+    recipients: [String!]!
+    """
+    When to send: a five-field cron expression that names one minute and one hour, so a report is
+    sent at most once a day.
+    """
+    cron: String!
+    """IANA name of the time zone the schedule is read in, such as Europe/Madrid."""
+    timeZone: String!
+    """How many days of readings the report covers: 1, 7 or 31."""
+    windowDays: Int!
+}
+
+"""(Preview: may change in a minor release.) Filters and paging for board reports."""
+input BoardReportSearchCriteria {
+    """Page to return, starting at 1. A value below 1 is treated as 1."""
+    pageNumber: Int!
+    """Records per page. A value below 1 is treated as 100; a value above 1000 is capped at 1000."""
+    pageSize: Int!
+    """Return only reports of this dashboard."""
+    dashboardToken: String
+}
+
+"""(Preview: may change in a minor release.) A page of board reports."""
+type BoardReportSearchResults {
+    """
+    Whether the operator enabled board reports for the tenant. While false, none is sent and none can
+    be saved; reading, pausing, stopping and deleting still work.
+    """
+    enabled: Boolean!
+    """The reports on this page, newest created first."""
+    results: [BoardReport!]!
     """Position of this page within the full result set."""
     pagination: SearchResultsPagination!
 }

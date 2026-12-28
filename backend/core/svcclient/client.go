@@ -205,7 +205,7 @@ func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLa
 // rather than retrying the endpoint that would let the caller name any subject and any authority.
 //
 // A bound SERVICE caller (auth.IsBoundServiceCaller, such as the fleet manager) mints the same way,
-// with its own mounted credential. Only the fleet OTA subject also supports tenant queries.
+// with its own mounted credential. Only the fleet OTA and board-report subjects also support tenant queries.
 // NewExplicitToken returns a client that never mints. It sends only a credential its
 // caller issued, through QueryWithServiceToken; Query and QueryOnBehalfOfScopedCaller
 // fail with ErrServiceToken rather than fall back to a minted token. subject labels
@@ -323,7 +323,7 @@ func (c *Client) QueryWithServiceToken(ctx context.Context, baseURL, tenant, que
 // query is the call itself, with the scoped-caller decision already made by the caller.
 func (c *Client) query(ctx context.Context, baseURL, tenant, query string, variables map[string]any, out any, token string) (err error) {
 	defer observeQuery(time.Now(), &err)
-	if auth.IsBoundServiceCaller(c.subject) && c.subject != auth.FleetOTACaller {
+	if auth.IsBoundServiceCaller(c.subject) && !auth.IsFleetPeer(c.subject) && c.subject != auth.BoardReportCaller {
 		return fmt.Errorf("%w: %s", ErrNoTenantPlane, c.subject)
 	}
 	if strings.TrimSpace(tenant) == "" {

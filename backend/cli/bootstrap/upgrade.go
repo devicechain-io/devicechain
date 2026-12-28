@@ -216,6 +216,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return err
 	}
 	st.Evolving = true
+	st.OperationUID = executingOperation(ctx)
 	st.AlertRouting = opts.AlertRouting
 	// 🔴 A RELEASE AN EARLIER RUN LEFT PART-WAY THROUGH A HELM APPLY IS REFUSED FIRST, before any
 	// step that writes: Helm itself refuses only at the submit, after this run had removed areas,
@@ -312,6 +313,7 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 	}
 	sayMqttFailClosed(out(ctx), st)
 	sayMqttDeviceUplinks(out(ctx), st)
+	sayFailedReplay(out(ctx), st)
 	sayUpdateStoreMountless(out(ctx), st)
 	// 🔴 THE OPERATOR IS NOT LISTED AS SOMETHING THIS RUN WILL MOVE, because it is
 	// not. hydrateUpgradeState has already refused unless the cluster's operator is
@@ -351,6 +353,10 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return err
 	}
 	paused := st.majorPause
+	if paused && st.FailedReplayChange && st.FailedReplayActivation != 0 {
+		return fmt.Errorf("this upgrade moves the instance to a new major version. Run it without --failed-event-replay, " +
+			"then run dcctl upgrade again with it. Nothing has been changed")
+	}
 	if paused {
 		if pause == nil {
 			if err := planPauseTarget(ctx, st); err != nil {
@@ -1014,6 +1020,11 @@ func recordUpgradedVersion(ctx context.Context, dyn dynamic.Interface, instance 
 		if st.MqttFailClosedChange && st.MqttFailClosed != nil {
 			wouldDo(fmt.Sprintf("record mqttFailClosed=%t in the instance declaration", *st.MqttFailClosed))
 		}
+		if st.FailedReplayChange {
+			wouldDo(fmt.Sprintf("record failed-event replay as %s in the instance declaration, and stop "+
+				"device-management and event-management together before the release",
+				map[bool]string{true: "on", false: "off"}[st.FailedReplayActivation != 0]))
+		}
 		if st.TrustedProxiesChange {
 			wouldDo(fmt.Sprintf("record trustedProxies=%s in the instance declaration", strings.Join(st.TrustedProxies, ",")))
 		}
@@ -1144,7 +1155,7 @@ func validateUpgradePlan(instance string, inst *dcv1beta1.Instance, st *State) e
 	if !apiequality.Semantic.DeepEqual(planned.shardGroups, inst.Spec.ShardGroups) ||
 		!maps.Equal(planned.annotations, planAnnotationsOf(inst.Annotations)) {
 		return fmt.Errorf("the declaration for instance %q changed while this upgrade was starting (its shard groups, "+
-			"values overlay, egress allowance, front-end choice or envelope record). Nothing has been applied; "+
+			"values overlay, egress allowance, front-end choice, failed-event replay or envelope record). Nothing has been applied; "+
 			"re-run to plan from the new declaration", instance)
 	}
 	return nil
@@ -1223,13 +1234,17 @@ func prepareUpgradeDeclaration(dyn dynamic.Interface, instance string, inst *dcv
 }
 
 // setUpgradeAnnotations puts the choices an upgrade keeps in annotations into a: the values
-// overlay, the envelope record, the development egress allowance and the front-end choice.
+// overlay, the envelope record, the development egress allowance, failed-event replay and the
+// front-end choice.
 //
 // 🔴 THEY GO IN THE SAME WRITE AS THE VERSION. As writes of their own after it, a run that died in
 // between left a declaration naming the new version and the OLD overlay, and the flagless re-run
 // deployed exactly that: the setting the operator had asked for was gone, on a run that reported
 // success.
 func setUpgradeAnnotations(a map[string]string, st *State) error {
+	if st.OperationUID != "" {
+		a[dcv1beta1.AnnotationLastOperation] = st.OperationUID
+	}
 	// Turning envelopes on must be on record before the move that does it. See envelopedowngrade.go.
 	if overlayEnvelopesOn(st.ValuesOverlay) {
 		setEnvelopesEnabled(a, !st.EnvelopesResolvedOn)
@@ -1241,6 +1256,9 @@ func setUpgradeAnnotations(a map[string]string, st *State) error {
 	}
 	if st.DevAllowEgressChange {
 		setOrDelete(a, AnnotationDevAllowEgress, strings.Join(st.DevAllowEgress, ","))
+	}
+	if st.FailedReplayChange {
+		setOrDelete(a, AnnotationFailedReplayActivation, formatActivation(st.FailedReplayActivation))
 	}
 	if st.IngressControllerChange {
 		setOrDelete(a, AnnotationIngressController, st.IngressControllerOverride)

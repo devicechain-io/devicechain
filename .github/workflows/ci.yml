@@ -629,8 +629,8 @@ jobs:
       - name: release-highlights guard self-test
         run: hack/check-release-highlights.sh --self-test
 
-      # The release job's changelog base runs only on a tag, and a wrong base publishes a
-      # changelog that starts a minor too early (v1.5.0's started at v1.3.0). The self-test is
+      # The release's base runs only on a tag, and a wrong base publishes a commit range
+      # that starts a minor too early (v1.5.0's started at v1.3.0). The self-test is
       # the part that runs on every PR, before a release needs the base.
       - name: changelog base self-test
         run: hack/changelog-base.sh --self-test
@@ -647,11 +647,10 @@ jobs:
         run: hack/stamp-chart-prerelease.sh --self-test
 
       # Same reasoning as the guard above, and the same blast radius: this builds the
-      # header of the GitHub Release body, runs ONLY on a tag, and a break in it fails
-      # the `cli` job after every image has already been pushed. The self-test is the
-      # part that runs on every PR.
-      - name: release-notes header self-test
-        run: hack/build-release-notes-header.sh --self-test
+      # GitHub Release body and runs ONLY on a tag. The self-test is the part that runs on
+      # every PR; it also holds the committed release page to the highlights' version.
+      - name: release body self-test
+        run: hack/build-release-notes.sh --self-test
 
       # The website's download manifest (devicechain.io/releases.json) is built in the
       # release workflow's last job, after the Release is already public — so a break here is
@@ -730,6 +729,10 @@ jobs:
       # release candidate's cluster run. Needs no cluster.
       - name: sharelink-rig self-test
         run: hack/sharelink-rig.sh selftest
+
+      # The failed-event replay rig's judges against recorded evidence. Needs no cluster.
+      - name: replay-rig self-test
+        run: hack/replay-rig.sh selftest
 
       # The device replacement rig's judges against recorded evidence, plus a check that its switch-on
       # and each planted source defect still apply exactly once to this tree. Needs no cluster.
@@ -2608,7 +2611,7 @@ jobs:
         run: hack/check-docs-adr-refs.sh
 
       # Same rule, one surface the guard above does not scan: .github/release-highlights.json
-      # publishes `theme` and `highlights[]` verbatim into the GitHub release body and into
+      # publishes `theme` and `highlights[]` verbatim into
       # devicechain.io/releases.json, while its `_comment` block is maintainer prose that
       # cites ADRs on purpose — so the check is two fields, not a file, and it lives with the
       # rest of that file's rules. The guard proper needs a tag and therefore runs only on a

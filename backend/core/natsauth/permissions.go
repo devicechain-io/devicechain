@@ -145,6 +145,9 @@ const (
 	// (the capture reader's settle), or shed at the tenant's ceiling: a core publish on the
 	// gateway's own accepts and notices subjects.
 	gatewayAcceptArea = "event-sources"
+	// gatewayCommandArea sends the commands of devices behind a gateway on the gateway's own
+	// subjects, reads the answers the gateway sends for them, and hears when its agent connects.
+	gatewayCommandArea = "command-delivery"
 	// tenantPurgeArea erases a deleted tenant's data across every stream and bucket.
 	tenantPurgeArea = "user-management"
 )
@@ -179,12 +182,6 @@ func AreaPermissions(instanceId, area string) (Permissions, error) {
 	}
 	controlGrant(g, instanceId, area)
 	exceptionGrant(g, instanceId, area)
-	if messaging.RequestsIngestReadingAdmission(area) {
-		g.publish(messaging.IngestReadingAdmissionSubject(instanceId))
-	}
-	if area == "event-management" {
-		g.subscribe(messaging.IngestReadingAdmissionSubject(instanceId))
-	}
 
 	// Every area may answer a request it received (a census, a purge, a kick, an authorization):
 	// the reply goes to the requester's own inbox through allow_responses, not through a grant on
@@ -363,6 +360,11 @@ func controlGrant(g *grant, instance, area string) {
 	if area == gatewayAcceptArea {
 		g.publish(messaging.GatewayAcceptsWildcard(instance))
 		g.publish(messaging.GatewayNoticesWildcard(instance))
+	}
+	if area == gatewayCommandArea {
+		g.publish(messaging.GatewayCommandsWildcard(instance))
+		g.subscribe(messaging.GatewayResponsesWildcard(instance))
+		g.subscribe(messaging.DeviceReportsWildcard(instance))
 	}
 	if area == detectPurgeResponderArea {
 		g.subscribe(messaging.DetectPurgeSubject(instance))
@@ -674,10 +676,8 @@ func ServiceUsersWithSharedLogin(instanceId string, areas []string) (map[string]
 	}
 	shared := ServicePermissions()
 	shared.Publish.Deny = append(shared.Publish.Deny, messaging.ReplayResolveSubject(instanceId),
-		messaging.IngestReadingAdmissionSubject(instanceId),
 		messaging.InboxPrefix(config.NatsReplayRequester)+".>", messaging.InboxPrefix(config.NatsReplayResolver)+".>")
-	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId),
-		messaging.IngestReadingAdmissionSubject(instanceId)}}
+	shared.Subscribe = &Rules{Deny: []string{messaging.InboxPrefix(config.NatsReplayRequester) + ".>", messaging.ReplayResolveSubject(instanceId)}}
 	users[AppAccount][ServiceUser] = shared
 	return users, nil
 }

@@ -88,9 +88,11 @@ vi.mock('./FenceMap', () => ({
     attribution,
     initialCenter,
     initialZoom,
+    vertices,
   }: FenceMapProps) => (
     <div
       data-testid="fake-map"
+      data-first-lat={vertices[0]?.lat ?? ''}
       data-disabled={String(!!disabled)}
       data-closed={String(!!closed)}
       data-tile-url={tileUrl ?? ''}
@@ -194,7 +196,9 @@ function fence(overrides: Partial<GeoFence> = {}): GeoFence {
 // The mutation calls actually sent to device-management. TokenField's mask lookup
 // goes to a different service, so filtering by service keeps that noise out.
 function fenceCalls(): unknown[][] {
-  return gqlMock.mock.calls.filter((call) => call[0] === 'device-management');
+  return gqlMock.mock.calls.filter(
+    (call) => call[0] === 'device-management' && !String(call[1]).includes('geoFenceKinds'),
+  );
 }
 
 function requestFrom(call: unknown[]): { token: string; geometry: string; metadata?: unknown } {
@@ -210,6 +214,196 @@ function draw(vertices: Vertex[]) {
   staged.vertices = vertices;
   fireEvent.click(screen.getByTestId('fake-map-emit'));
 }
+
+describe('GeoFenceForm height range', () => {
+  const TOGGLE = 'Limit by height (Preview)';
+  const LOWEST = 'Lowest height (m)';
+  const HIGHEST = 'Highest height (m)';
+  const prism = JSON.stringify({
+    kind: 'POLYGON_2_5D',
+    geometry: { type: 'Polygon', coordinates: [ROME_RING] },
+    altitude: { minMeters: 10, maxMeters: 120 },
+  });
+  function serve(geoFenceKinds: string[]) {
+    gqlMock.mockImplementation((service: string) =>
+      Promise.resolve(service === 'user-management/settings'
+        ? { tokenMasks: '{}' }
+        : { geoFenceKinds, createGeoFence: {}, updateGeoFence: {} }));
+  }
+
+  it('is not offered where the instance does not accept it', async () => {
+    serve(['POLYGON_2D']);
+    render(<GeoFenceForm onDone={vi.fn()} />);
+    await waitFor(() => expect(gqlMock.mock.calls.some((c) => String(c[1]).includes('geoFenceKinds'))).toBe(true));
+    await screen.findByTestId('fake-map');
+    expect(screen.queryByLabelText(TOGGLE)).toBeNull();
+  });
+
+  it('saves a flat fence, with no error, while a pod of the previous release answers', async () => {
+    const message = 'Cannot query field "geoFenceKinds" on type "Query".';
+    gqlMock.mockImplementation((service: string, document: unknown) =>
+      service === 'user-management/settings'
+        ? Promise.resolve({ tokenMasks: '{}' })
+        : String(document).includes('geoFenceKinds')
+          ? Promise.reject(new GraphQLRequestError(message, 200, [{ message }]))
+          : Promise.resolve({ createGeoFence: {} }));
+    const done = vi.fn();
+    render(<GeoFenceForm onDone={done} />);
+    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'yard' } });
+    draw(ROME);
+    fireEvent.click(button(CREATE_ACTION));
+    await waitFor(() => expect(done).toHaveBeenCalled());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByLabelText(TOGGLE)).toBeNull();
+  });
+
+  it('sends the range, and refuses to save one that is incomplete or upside down', async () => {
+    serve(['POLYGON_2D', 'POLYGON_2_5D']);
+    render(<GeoFenceForm onDone={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'air' } });
+    draw(ROME);
+    fireEvent.click(await screen.findByLabelText(TOGGLE));
+    expect(button(CREATE_ACTION).disabled, 'no heights yet').toBe(true);
+    fireEvent.change(screen.getByLabelText(LOWEST), { target: { value: '120' } });
+    fireEvent.change(screen.getByLabelText(HIGHEST), { target: { value: '10' } });
+    expect(button(CREATE_ACTION).disabled, 'upside down').toBe(true);
+    expect(screen.getByTestId('fence-height-problem')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(LOWEST), { target: { value: '-5.5' } });
+    fireEvent.click(button(CREATE_ACTION));
+    await waitFor(() => expect(fenceCalls()).toHaveLength(1));
+    expect(JSON.parse(requestFrom(fenceCalls()[0]).geometry)).toEqual({
+      kind: 'POLYGON_2_5D',
+      geometry: { type: 'Polygon', coordinates: [ROME_RING] },
+      altitude: { minMeters: -5.5, maxMeters: 10 },
+    });
+  });
+
+  it('keeps an existing range when a corner moves, even where new ones are refused', async () => {
+    serve(['POLYGON_2D']);
+    render(<GeoFenceForm entity={fence({ geometry: prism, kind: 'POLYGON_2_5D' })} onDone={vi.fn()} />);
+    draw([{ lng: 12.4, lat: 41.8 }, ...ROME.slice(1)]);
+    fireEvent.click(await screen.findByRole('button', { name: SAVE_ACTION }));
+    await waitFor(() => expect(fenceCalls()).toHaveLength(1));
+    expect(JSON.parse(requestFrom(fenceCalls()[0]).geometry).altitude).toEqual({ minMeters: 10, maxMeters: 120 });
+  });
+
+  it('names only what was changed, for a flat fence too', async () => {
+    render(<GeoFenceForm entity={fence({ name: 'Yard', description: 'Old' })} onDone={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'North yard' } });
+    fireEvent.click(button(SAVE_ACTION));
+    await waitFor(() => expect(fenceCalls()).toHaveLength(1));
+    expect(requestFrom(fenceCalls()[0])).toEqual({ name: 'North yard' });
+  });
+
+  it('compares with what the form opened on, not with a later read of the fence', async () => {
+    const view = render(<GeoFenceForm entity={fence({})} onDone={vi.fn()} />);
+    view.rerender(<GeoFenceForm entity={fence({ geometry: prism, kind: 'POLYGON_2_5D', name: 'Elsewhere' })} onDone={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: SAVE_ACTION }));
+    await waitFor(() => expect(fenceCalls()).toHaveLength(1));
+    expect(requestFrom(fenceCalls()[0])).toEqual({});
+  });
+
+  it('does not name an unchanged shape, so a rename is not refused', async () => {
+    serve(['POLYGON_2D']);
+    render(<GeoFenceForm entity={fence({ geometry: prism, kind: 'POLYGON_2_5D' })} onDone={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: SAVE_ACTION }));
+    await waitFor(() => expect(fenceCalls()).toHaveLength(1));
+    expect('geometry' in requestFrom(fenceCalls()[0])).toBe(false);
+  });
+
+  it('refuses to edit a fence whose range it cannot read', async () => {
+    render(<GeoFenceForm entity={fence({ geometry: prism.replace('"maxMeters":120', '"top":120') })} onDone={vi.fn()} />);
+    expect(await screen.findByText(UNREADABLE)).toBeTruthy();
+  });
+});
+
+describe('GeoFenceForm box in a local frame', () => {
+  const FRAME = {
+    id: 'lf-1', token: 'race-course', name: 'Race course', description: null, revision: 3,
+    latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0, createdAt: '2026-12-01T12:00:00Z',
+  };
+  const size = { depth: 1.4, width: 9, height: 6 };
+  const stored = JSON.stringify({
+    kind: 'BOX_3D',
+    geometry: { type: 'Polygon', coordinates: [ROME_RING] },
+    box: { frame: { token: 'race-course', revision: 2 }, center: { x: 40, y: 0, z: 3 }, headingDegrees: 90, size },
+  }).replace('"revision":2', '"revision":2,"latitude":35.5,"longitude":-115.75,"elevationMeters":800,"yawDegrees":0');
+  const boxFence = (geometry = stored) => fence({ geometry, kind: 'BOX_3D' });
+  function serve(geoFenceKinds: string[]) {
+    gqlMock.mockImplementation((service: string) =>
+      Promise.resolve(service === 'user-management/settings'
+        ? { tokenMasks: '{}' }
+        : {
+            geoFenceKinds, createGeoFence: {}, updateGeoFence: {},
+            localFrames: { results: [FRAME], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } },
+          }));
+  }
+  const saves = () => fenceCalls().filter((c) => (c[2] as { request?: unknown } | undefined)?.request);
+  const type = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+  it('is offered only where the instance accepts it', async () => {
+    serve(['POLYGON_2D', 'POLYGON_2_5D']);
+    render(<GeoFenceForm onDone={vi.fn()} />);
+    await screen.findByLabelText('Limit by height (Preview)');
+    expect(screen.queryByText('Box in a local frame (Preview)')).toBeNull();
+  });
+
+  it('sends the frame, centre, heading and size, and no outline of its own', async () => {
+    serve(['POLYGON_2D', 'POLYGON_2_5D', 'BOX_3D']);
+    render(<GeoFenceForm onDone={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'gate-1' } });
+    fireEvent.click(await screen.findByText('Box in a local frame (Preview)'));
+    fireEvent.click(await screen.findByLabelText('Local frame'));
+    fireEvent.click(await screen.findByRole('button', { name: /Race course/ }));
+    type('Centre x (m)', '40');
+    type('Centre z (m)', '3');
+    type('Heading (degrees)', '90');
+    type('Depth (m)', '1.4');
+    type('Width (m)', '9');
+    expect(button(CREATE_ACTION).disabled, 'no height yet').toBe(true);
+    type('Height (m)', '6');
+    fireEvent.click(button(CREATE_ACTION));
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    expect(JSON.parse(requestFrom(saves()[0]).geometry)).toEqual({
+      kind: 'BOX_3D',
+      box: { frame: { token: 'race-course' }, center: { x: 40, y: 0, z: 3 }, headingDegrees: 90, size },
+    });
+  });
+
+  it('says when the frame has moved, and a rename leaves the box where it was saved', async () => {
+    serve(['POLYGON_2D']);
+    render(<GeoFenceForm entity={boxFence()} onDone={vi.fn()} />);
+    expect((await screen.findByTestId('fence-box-frame-moved')).textContent).toMatch(/has moved/);
+    fireEvent.click(button(SAVE_ACTION));
+    await waitFor(() => expect(saves()).toHaveLength(1));
+    expect('geometry' in requestFrom(saves()[0])).toBe(false);
+  });
+
+  it('draws the box where it was saved, and where a change would put it', async () => {
+    serve(['BOX_3D']);
+    // The same token and revision number on another site: a frame deleted and made again.
+    render(<GeoFenceForm entity={boxFence(stored.replace('"revision":2', '"revision":3'))} onDone={vi.fn()} />);
+    await screen.findByTestId('fence-box-frame-moved');
+    const drawnAt = () => Number(screen.getByTestId('fake-map').dataset.firstLat).toFixed(2);
+    expect(drawnAt()).toBe('35.50');
+    type('Centre z (m)', '4');
+    expect(drawnAt()).toBe('35.25');
+  });
+
+  it('does not say a frame has moved when only its revision number differs', async () => {
+    serve(['BOX_3D']);
+    render(<GeoFenceForm entity={boxFence(stored.replace('"latitude":35.5', '"latitude":35.25'))} onDone={vi.fn()} />);
+    await screen.findByText('Race course');
+    expect(screen.queryByTestId('fence-box-frame-moved')).toBeNull();
+  });
+
+  it('refuses to edit a box it cannot read', async () => {
+    serve(['BOX_3D']);
+    render(<GeoFenceForm entity={fence({ geometry: stored.replace('"depth":1.4', '"length":1.4'), kind: 'BOX_3D' })} onDone={vi.fn()} />);
+    expect(await screen.findByText(UNREADABLE)).toBeTruthy();
+  });
+});
 
 describe('GeoFenceForm', () => {
   // ── 1. THE SAFETY CASE ────────────────────────────────────────────────────
@@ -328,11 +522,17 @@ describe('GeoFenceForm', () => {
 
     const request = requestFrom(call);
     expect('metadata' in request).toBe(false);
-    // 🔴 THE COUNTERWEIGHT, and it is what keeps "omitted" from meaning "the form sends
-    // nothing at all". The ring the operator did not touch still goes out — geometry is
-    // a field this editor OWNS, and leaving it out would mean a fence could never be
-    // reshaped. Absence has to be selective to mean anything.
-    expect(JSON.parse(request.geometry)).toEqual(JSON.parse(polygonDoc([OUTER_RING])));
+    // Neither is the ring the operator did not touch: someone may have reshaped the fence since.
+    expect('geometry' in request).toBe(false);
+  });
+
+  it('sends a reshaped ring', async () => {
+    render(<GeoFenceForm entity={fence({})} onDone={vi.fn()} />);
+    draw([{ lng: 12.4, lat: 41.8 }, ...ROME.slice(1)]);
+    fireEvent.click(await screen.findByRole('button', { name: SAVE_ACTION }));
+    await waitFor(() => expect(fenceCalls()).toHaveLength(1));
+    const { geometry } = JSON.parse(requestFrom(fenceCalls()[0]).geometry);
+    expect(geometry.coordinates[0]).toEqual([[12.4, 41.8], ...ROME_RING.slice(1, 3), [12.4, 41.8]]);
   });
 
   // ── 5. A SERVER REFUSAL IS VISIBLE AND RECOVERABLE ────────────────────────
@@ -629,7 +829,7 @@ describe('the personal basemap pair', () => {
 
       await waitFor(() => expect(onDone).toHaveBeenCalled());
       expect(fenceCalls()).toHaveLength(1);
-      expect(requestFrom(fenceCalls()[0]).geometry).toBe(polygonDoc([ROME_RING]));
+      expect(requestFrom(fenceCalls()[0]).geometry).toBe(editing ? undefined : polygonDoc([ROME_RING]));
       expect(window.localStorage.getItem('dc.geofence.tileUrl')).toBeNull();
       expect(window.localStorage.getItem('dc.geofence.tileAttribution')).toBeNull();
     });

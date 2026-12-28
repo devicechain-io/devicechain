@@ -1,11 +1,11 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { hasAuthority, type DecodedClaims } from '@devicechain/client';
+import type { DecodedClaims } from '@devicechain/client';
 import { getAgentProposal, listAgentProposals, type AgentProposalRow } from '@/lib/api/agent-proposals';
 import { getApprovalStanding } from '@/lib/api/approval-standing';
 import { getAutomationApprovalsWaiting, getBulkChangesWaiting, getBulkChangeWaiting } from '@/lib/api/approvals-inbox';
-import { OTA_KIND } from '@/lib/api/bulk-changes';
+import { COMMANDS_KIND, OTA_KIND } from '@/lib/api/bulk-changes';
 import { getIntentApprovalsWaiting } from '@/lib/api/intent-approvals';
 import { getRollout, listRollouts, type UpdateRollout } from '@/lib/api/update-management';
 import { bulkAccess } from '@/routes/bulk-changes/access';
@@ -77,14 +77,12 @@ async function changeReviews() {
 }
 
 function bulkChanges(claims: DecodedClaims): Omit<WaitingSource, 'id'> {
-  const { otaOperate } = bulkAccess(claims);
-  const mayStart: Record<string, boolean> = { 'config.set': true, [OTA_KIND]: otaOperate,
-    'commands.send': hasAuthority(claims, 'command:read') && hasAuthority(claims, 'command:write') };
+  const { otaOperate, commandOperate } = bulkAccess(claims);
   type Row = Awaited<ReturnType<typeof getBulkChangesWaiting>>['results'][number];
   // Only what the review can start: a device list, in time and of a kind this person may operate. A change
   // that an intent (`intent:`) or an agent's proposal (`agp_`) made is started by its own service, never here.
   const waiting = (rows: Row[]) => rows
-    .filter(c => c.dispatch === 'READY' && !c.initiator.startsWith('intent:') && !c.token.startsWith('agp_') && !hasExpired(c.expiresAt) && c.targetKind === 'DEVICE_LIST' && mayStart[c.kind])
+    .filter(c => c.dispatch === 'READY' && !c.initiator.startsWith('intent:') && !c.token.startsWith('agp_') && !hasExpired(c.expiresAt) && c.targetKind === 'DEVICE_LIST' && (c.kind === 'config.set' || (c.kind === OTA_KIND && otaOperate) || (c.kind === COMMANDS_KIND && commandOperate)))
     .map((c): WaitingItem => ({
       kind: 'bulk-change', id: c.token, subject: c.name, note: c.kind, scope: c.targetCount,
       proposer: { name: c.initiator }, createdAt: c.createdAt ?? undefined, deadline: c.expiresAt ?? undefined,

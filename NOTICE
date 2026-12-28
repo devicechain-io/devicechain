@@ -38,6 +38,26 @@ The MQTT 5 listener (event-sources, Preview) encodes and decodes MQTT 5 packets 
   Dual licensed under the Eclipse Public License 2.0 and the Eclipse
   Distribution License 1.0 (a BSD 3-Clause license).
 
+The notification-management service draws the PDF of a board report (Preview) with:
+
+  fpdf - https://codeberg.org/go-pdf/fpdf
+  Copyright (c) The Go-PDF authors, David Barnes, Kurt Jung and contributors
+  Licensed under the MIT License.
+
+and embeds two fonts for it:
+
+  Noto Sans - https://github.com/notofonts/latin-greek-cyrillic
+  Copyright 2022 The Noto Project Authors
+  Licensed under the SIL Open Font License 1.1, reproduced in
+  backend/services/notification-management/report/fonts/OFL.txt.
+
+  Noto Sans SC - https://github.com/notofonts/noto-cjk
+  Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'
+  Licensed under the SIL Open Font License 1.1, reproduced in
+  backend/services/notification-management/report/fonts/OFL-NotoSansSC.txt.
+  Modified: the Regular weight of the variable font, without the tables a PDF
+  does not use.
+
 Each of these licenses is compatible with the Apache License, Version 2.0, under
 which DeviceChain is distributed.
 

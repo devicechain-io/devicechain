@@ -1,4 +1,5 @@
 {
+  "availableAfterUpgrade": "Este servidor todavía no ofrece esta función. Estará disponible cuando termine la actualización.",
   "notifications": "Notificaciones",
   "skipToContent": "Saltar al contenido",
   "add": "Añadir",
@@ -28,7 +29,7 @@
   "colorBorder": "Borde",
   "colorText": "Texto",
   "copyAria": "Copiar {{value}} al portapapeles",
-  "copyFailed": "No se pudo copiar al portapapeles",
+  "copyFailed": "No se pudo copiar. Cópialo a mano.",
   "copyTitle": "Copiar “{{value}}”",
   "dateTimeApply": "Aplicar",
   "dateTimeCalendarKeys": "Usa las flechas para moverte por días o semanas. Usa Re Pág o Av Pág para cambiar de mes. Mantén pulsada Mayús para cambiar de año.",
@@ -175,6 +176,6 @@
   "rolloutPauseReason_FAILURE_THRESHOLD": "Se alcanzó el umbral de fallos",
   "rolloutPauseReason_ARTIFACT_NOT_ASSIGNABLE": "El artefacto ya no se puede asignar",
   "rolloutPauseReason_FAILURE_RATE": "Se alcanzó el umbral de tasa de fallos",
-  "rolloutPauseReason_COHORT_READY": "Cohorte completada, lista para promover",
-  "rolloutPauseReason_COHORT_FAILED": "La cohorte terminó con fallos"
+  "rolloutPauseReason_COHORT_READY": "Etapa completada, lista para continuar",
+  "rolloutPauseReason_COHORT_FAILED": "La etapa terminó con fallos"
 }

@@ -1601,6 +1601,14 @@ export type EsimInventorySource =
   /** Inventory seeded by an operator. */
   | 'OPERATOR_SEED';
 
+/** Paging for the edge agents list. */
+export type EdgeAgentSearchCriteria = {
+  /** 1-based page number. */
+  pageNumber: number;
+  /** Rows per page. */
+  pageSize: number;
+};
+
 /** Criteria for listing entity attributes. Every facet is optional and they AND together. */
 export type EntityAttributeSearchCriteria = {
   /** Only attributes whose key is one of these, at most 1000 keys. */
@@ -1818,8 +1826,8 @@ export type GeoFenceCreateRequest = {
   /** Free-text description, up to 1024 characters. */
   description?: string | null | undefined;
   /**
-   * The geometry document, as described on GeoFence.geometry. Must declare kind POLYGON_2D; reserved
-   * kinds are refused.
+   * The geometry document, as described on GeoFence.geometry. Must declare a kind geoFenceKinds
+   * lists.
    */
   geometry: string;
   /** Caller-defined metadata. Must be valid JSON; an empty string means none. */
@@ -1929,6 +1937,48 @@ export type IntegrationUpdateRequest = {
   metadata?: string | null | undefined;
   /** Human-readable name. Null clears it. */
   name?: string | null | undefined;
+};
+
+/** Preview. Fields for a new local frame. */
+export type LocalFrameCreateRequest = {
+  /** Free-text description, up to 1024 characters. */
+  description?: string | null | undefined;
+  /** Height of the origin in metres above the WGS84 ellipsoid, within 100000 of zero. */
+  elevationMeters: number;
+  /** Latitude of the origin, WGS84 decimal degrees. */
+  latitude: number;
+  /** Longitude of the origin, WGS84 decimal degrees. */
+  longitude: number;
+  /** Human-readable name, up to 128 characters. */
+  name?: string | null | undefined;
+  /** Identifier for the new frame. A token already in use in the tenant is refused with CONFLICT. */
+  token: string;
+  /** The compass heading the y axis points at, 0 up to but not including 360. Omitted means 0. */
+  yawDegrees?: number | null | undefined;
+};
+
+/** Preview. Criteria for searching local frames. Results are newest first. */
+export type LocalFrameSearchCriteria = {
+  /** Page to return, starting at 1. Values below 1 are read as 1. */
+  pageNumber: number;
+  /** Results per page. Below 1 means the default of 100; above 1000 is capped at 1000. */
+  pageSize: number;
+};
+
+/** Preview. A partial update to a local frame: omit a field to leave it alone. */
+export type LocalFrameUpdateRequest = {
+  /** New description, or null to clear it. */
+  description?: string | null | undefined;
+  /** New height of the origin above the ellipsoid, in metres. An explicit null is refused. */
+  elevationMeters?: number | null | undefined;
+  /** New latitude of the origin. An explicit null is refused. */
+  latitude?: number | null | undefined;
+  /** New longitude of the origin. An explicit null is refused. */
+  longitude?: number | null | undefined;
+  /** New name, or null to clear it. */
+  name?: string | null | undefined;
+  /** New heading of the y axis. An explicit null is refused. */
+  yawDegrees?: number | null | undefined;
 };
 
 /** Fields for a new maintenance window. */
@@ -2320,6 +2370,11 @@ export type UnregisteredIntegrationDeviceSearchCriteria = {
  * their stored values. Explicit nulls are refused.
  */
 export type X509RenewalPolicyInput = {
+  /**
+   * Preview. Allow a renewal to change the device's key, when the current key signed for it. The old
+   * certificate is then always retired on first use, whatever retireOnFirstUse says. Defaults to false.
+   */
+  allowKeyChange?: boolean | null | undefined;
   /** Enable or disable in-place certificate renewal. New profiles default to disabled. */
   enabled?: boolean | null | undefined;
   /** Seconds after expiry during which renewal is allowed, from 0 to 604800. Defaults to zero. */
@@ -3389,6 +3444,13 @@ export type CalculatedMetricPlanQueryVariables = Exact<{
 
 export type CalculatedMetricPlanQuery = { calculatedMetricPlan: { version: number, activeSince: string | null, calculated: Array<{ key: string, unit: string | null, expression: string, dataType: string, minValue: number | null, maxValue: number | null, newInVersion: boolean, changedSinceEarlier: boolean, nameSharedWithOtherProfiles: boolean, inputs: Array<string> | null, measuredInputs: Array<string> | null, constants: Array<string> | null }>, measured: Array<{ key: string, dataType: string }> } };
 
+export type EdgeAgentsQueryVariables = Exact<{
+  criteria: EdgeAgentSearchCriteria;
+}>;
+
+
+export type EdgeAgentsQuery = { edgeAgents: { results: Array<{ deviceCount: number, gateway: { id: string, token: string, name: string | null, enabled: boolean }, status: { version: string, os: string, arch: string, reportedAt: string, overdue: boolean, backlogEvents: number, backlogBytes: number, droppedEvents: number, commandsEnabled: boolean, waitingCommands: number } | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
 export type EntityAttributesQueryVariables = Exact<{
   criteria: EntityAttributeSearchCriteria;
 }>;
@@ -3449,6 +3511,11 @@ export type GeoFencesQueryVariables = Exact<{
 
 
 export type GeoFencesQuery = { geoFences: { results: Array<{ id: string, token: string, name: string | null, description: string | null, geometry: string, kind: string, metadata: string | null, createdAt: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type GeoFenceKindsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type GeoFenceKindsQuery = { geoFenceKinds: Array<string> };
 
 export type GeoFenceByTokenQueryVariables = Exact<{
   tokens: Array<string> | string;
@@ -3548,6 +3615,49 @@ export type ClearUnregisteredIntegrationDevicesMutationVariables = Exact<{
 
 
 export type ClearUnregisteredIntegrationDevicesMutation = { clearUnregisteredIntegrationDevices: number };
+
+export type LocalFramesQueryVariables = Exact<{
+  criteria: LocalFrameSearchCriteria;
+}>;
+
+
+export type LocalFramesQuery = { localFrames: { results: Array<{ id: string, token: string, name: string | null, description: string | null, revision: number, latitude: number, longitude: number, elevationMeters: number, yawDegrees: number, createdAt: string | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type LocalFrameByTokenQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type LocalFrameByTokenQuery = { localFramesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, revision: number, latitude: number, longitude: number, elevationMeters: number, yawDegrees: number, createdAt: string | null }> };
+
+export type LocalFrameRevisionsQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type LocalFrameRevisionsQuery = { localFrameRevisions: Array<{ revision: number, createdAt: string | null, latitude: number, longitude: number, elevationMeters: number, yawDegrees: number }> };
+
+export type CreateLocalFrameMutationVariables = Exact<{
+  request: LocalFrameCreateRequest;
+}>;
+
+
+export type CreateLocalFrameMutation = { createLocalFrame: { token: string } };
+
+export type UpdateLocalFrameMutationVariables = Exact<{
+  token: string;
+  request: LocalFrameUpdateRequest;
+}>;
+
+
+export type UpdateLocalFrameMutation = { updateLocalFrame: { token: string, revision: number } };
+
+export type DeleteLocalFrameMutationVariables = Exact<{
+  token: string;
+}>;
+
+
+export type DeleteLocalFrameMutation = { deleteLocalFrame: boolean };
 
 export type MaintenanceWindowsQueryVariables = Exact<{
   criteria: MaintenanceWindowSearchCriteria;
@@ -3655,6 +3765,13 @@ export type ProvisioningProfileByTokenQueryVariables = Exact<{
 
 
 export type ProvisioningProfileByTokenQuery = { provisioningProfilesByToken: Array<{ id: string, token: string, name: string | null, description: string | null, provisionKey: string, strategy: string, credentialType: string, enabled: boolean, expiresAt: string | null, maxDevices: number | null, provisionedDeviceCount: number, secretIssued: boolean, x509RenewalEnabled: boolean, x509RenewalGraceSeconds: number, x509RetireOnFirstUse: boolean, createdAt: string | null, updatedAt: string | null, deviceType: { id: string, token: string, name: string | null }, trustAnchor: { token: string, name: string | null } | null }> };
+
+export type ProvisioningProfileRenewalKeyChangeQueryVariables = Exact<{
+  tokens: Array<string> | string;
+}>;
+
+
+export type ProvisioningProfileRenewalKeyChangeQuery = { provisioningProfilesByToken: Array<{ x509RenewalKeyChange: boolean }> };
 
 export type SetProvisioningProfileRenewalMutationVariables = Exact<{
   token: string;
@@ -6327,6 +6444,38 @@ export const CalculatedMetricPlanDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<CalculatedMetricPlanQuery, CalculatedMetricPlanQueryVariables>;
+export const EdgeAgentsDocument = new TypedDocumentString(`
+    query EdgeAgents($criteria: EdgeAgentSearchCriteria!) {
+  edgeAgents(criteria: $criteria) {
+    results {
+      gateway {
+        id
+        token
+        name
+        enabled
+      }
+      deviceCount
+      status {
+        version
+        os
+        arch
+        reportedAt
+        overdue
+        backlogEvents
+        backlogBytes
+        droppedEvents
+        commandsEnabled
+        waitingCommands
+      }
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<EdgeAgentsQuery, EdgeAgentsQueryVariables>;
 export const EntityAttributesDocument = new TypedDocumentString(`
     query EntityAttributes($criteria: EntityAttributeSearchCriteria!) {
   entityAttributes(criteria: $criteria) {
@@ -6433,6 +6582,11 @@ export const GeoFencesDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GeoFencesQuery, GeoFencesQueryVariables>;
+export const GeoFenceKindsDocument = new TypedDocumentString(`
+    query GeoFenceKinds {
+  geoFenceKinds
+}
+    `) as unknown as TypedDocumentString<GeoFenceKindsQuery, GeoFenceKindsQueryVariables>;
 export const GeoFenceByTokenDocument = new TypedDocumentString(`
     query GeoFenceByToken($tokens: [String!]!) {
   geoFencesByToken(tokens: $tokens) {
@@ -6679,6 +6833,77 @@ export const ClearUnregisteredIntegrationDevicesDocument = new TypedDocumentStri
   clearUnregisteredIntegrationDevices(integration: $integration)
 }
     `) as unknown as TypedDocumentString<ClearUnregisteredIntegrationDevicesMutation, ClearUnregisteredIntegrationDevicesMutationVariables>;
+export const LocalFramesDocument = new TypedDocumentString(`
+    query LocalFrames($criteria: LocalFrameSearchCriteria!) {
+  localFrames(criteria: $criteria) {
+    results {
+      id
+      token
+      name
+      description
+      revision
+      latitude
+      longitude
+      elevationMeters
+      yawDegrees
+      createdAt
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<LocalFramesQuery, LocalFramesQueryVariables>;
+export const LocalFrameByTokenDocument = new TypedDocumentString(`
+    query LocalFrameByToken($tokens: [String!]!) {
+  localFramesByToken(tokens: $tokens) {
+    id
+    token
+    name
+    description
+    revision
+    latitude
+    longitude
+    elevationMeters
+    yawDegrees
+    createdAt
+  }
+}
+    `) as unknown as TypedDocumentString<LocalFrameByTokenQuery, LocalFrameByTokenQueryVariables>;
+export const LocalFrameRevisionsDocument = new TypedDocumentString(`
+    query LocalFrameRevisions($token: String!) {
+  localFrameRevisions(token: $token) {
+    revision
+    createdAt
+    latitude
+    longitude
+    elevationMeters
+    yawDegrees
+  }
+}
+    `) as unknown as TypedDocumentString<LocalFrameRevisionsQuery, LocalFrameRevisionsQueryVariables>;
+export const CreateLocalFrameDocument = new TypedDocumentString(`
+    mutation CreateLocalFrame($request: LocalFrameCreateRequest!) {
+  createLocalFrame(request: $request) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<CreateLocalFrameMutation, CreateLocalFrameMutationVariables>;
+export const UpdateLocalFrameDocument = new TypedDocumentString(`
+    mutation UpdateLocalFrame($token: String!, $request: LocalFrameUpdateRequest!) {
+  updateLocalFrame(token: $token, request: $request) {
+    token
+    revision
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateLocalFrameMutation, UpdateLocalFrameMutationVariables>;
+export const DeleteLocalFrameDocument = new TypedDocumentString(`
+    mutation DeleteLocalFrame($token: String!) {
+  deleteLocalFrame(token: $token)
+}
+    `) as unknown as TypedDocumentString<DeleteLocalFrameMutation, DeleteLocalFrameMutationVariables>;
 export const MaintenanceWindowsDocument = new TypedDocumentString(`
     query MaintenanceWindows($criteria: MaintenanceWindowSearchCriteria!) {
   maintenanceWindows(criteria: $criteria) {
@@ -6939,6 +7164,13 @@ export const ProvisioningProfileByTokenDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<ProvisioningProfileByTokenQuery, ProvisioningProfileByTokenQueryVariables>;
+export const ProvisioningProfileRenewalKeyChangeDocument = new TypedDocumentString(`
+    query ProvisioningProfileRenewalKeyChange($tokens: [String!]!) {
+  provisioningProfilesByToken(tokens: $tokens) {
+    x509RenewalKeyChange
+  }
+}
+    `) as unknown as TypedDocumentString<ProvisioningProfileRenewalKeyChangeQuery, ProvisioningProfileRenewalKeyChangeQueryVariables>;
 export const SetProvisioningProfileRenewalDocument = new TypedDocumentString(`
     mutation SetProvisioningProfileRenewal($token: String!, $input: X509RenewalPolicyInput!) {
   setProvisioningProfileRenewal(token: $token, input: $input) {

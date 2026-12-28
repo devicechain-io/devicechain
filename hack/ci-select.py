@@ -149,7 +149,7 @@ READERS = [
         "docs/**", "README.md", "**/go.mod", SDL,
         "backend/services/event-management/model/analytics.go",
         "backend/core/config/instance-config.schema.json",  # config_schema_test.go: the released schema asset
-    ], [], "cmd/docs_*_test.go, cmd/config_schema_test.go, cmd/relationship_test.go via apitest"),
+    ], [], "cmd/docs_*_test.go, cmd/config_schema_test.go, cmd/events_test.go, cmd/relationship_test.go via apitest"),
     # bootstrap: README.md and deployment docs (fence/backupsizing/diskbudget/size_docs), every service's non-test
     # source (install_test.go:432), service configs (sizing/sparkplug), user-management go.mod
     # (breakglass), core/rdb/postgres.go (install_test.go:473), the broker's main.go/go.mod
@@ -187,7 +187,7 @@ READERS = [
     ("backend/cli", "bulkchange", ["backend/services/device-management/graphql/**"], [], "bulkchange/documents_test.go:16"),
     ("backend/cli", "product", [
         SDL,
-        "backend/core/graphql/testdata/previous-release/dashboard-management/schema.graphql",
+        "backend/core/graphql/testdata/v1.18/dashboard-management/schema.graphql",
     ], [], "product/documents_test.go: served schemas and dashboard clear retry"),
     # internal/apitest/capabilities.go:44-48 serves the real SDL from every service's graphql dir; the cmd and
     # sim tests (cmd/product_rotate_test.go, sim/*_test.go) call it through their fixtures.
@@ -311,6 +311,7 @@ READERS = [
     # and the chart templates for accidental executor installation.
     ("backend/k8s", "config", ["deploy/helm/**"], [], "config/executor_security_test.go; config/fleetmanager_chart_test.go"),
     # The fleetpg chart-login test applies the provider grants from the chart README's sql block.
+    # observe_only_test.go reads ../usage, inside the module.
     ("backend/fleet", "provider", ["deploy/helm/devicechain-fleet/README.md"], [], "provider/adoption_fleetpg_test.go"),
     # Both tests copy/read the current CLI refusal probe; git baseline trees are
     # mocked temporary fixtures, not additional current-tree dependencies.
@@ -364,7 +365,7 @@ READERS = [
     ("backend/services/event-sources", "integration", ["backend/services/device-management/graphql/**"], [], "integration/backend_test.go:32"),
     ("backend/services/mcp", "server", [
         SDL,
-        "backend/core/graphql/testdata/previous-release/device-management/schema.graphql",
+        "backend/core/graphql/testdata/v1.18/device-management/schema.graphql",
     ], [], "server/documents_test.go:35, alarm_suppression_test.go:27, command_cause_test.go:25, tools_device_rolling_test.go:27, tools_device_esim_test.go:21"),
     ("backend/services/notification-management", "processor", ["backend/services/device-management/graphql/**"], [], "processor/alarm_lookup_wire_test.go:25"),
     # Each peer client's recorded documents, validated against the SDL its target serves
@@ -401,7 +402,7 @@ READERS = [
     ], [], "downlink/documents_test.go"),
     # lpwan: also "../etc/passwd" and "../x" as refused-id fixtures (chirpstack_test.go, tts_test.go).
     ("backend/services/outbound-connectors", "lpwan", ["backend/services/device-management/graphql/**"], [], "lpwan/documents_test.go"),
-    ("backend/services/update-management", "profilecheck", ["backend/services/device-management/graphql/**"], [], "profilecheck/documents_test.go"),
+    ("backend/services/update-management", "profilecheck", ["backend/services/device-management/graphql/**"], [], "profilecheck/documents_test.go, timezone_test.go"),
     ("backend/services/sparkplug-ingest", "downlink", ["frontend/apps/console/src/routes/devices/sparkplugCommands.ts"], [], "downlink/reasons_test.go:89"),
     ("backend/services/update-management", "model", ["deploy/opentofu/modules/traefik/**"], [], "model/edge_lockstep_test.go:31"),
     ("backend/services/user-management", ".", ["deploy/helm/devicechain-fleet/files/identity-nats.conf"], [], "provider_test.go"),
@@ -415,6 +416,7 @@ READERS = [
     ("backend/sims/dc-simulator", "loadtest", [SDL, "backend/testdata/authored-rules/**"], [], "loadtest/*_test.go"),
     ("backend/sims/dc-simulator", "sim", [
         SDL,
+        "backend/services/event-processing/internal/runtime/testdata/drone-race.json.gz",
         "frontend/packages/widgets/src/builtin-descriptors.ts",
         "frontend/packages/dashboards/src/types.ts",
         "frontend/testdata/**",
@@ -827,6 +829,7 @@ class Selection:
 FRONTEND_INPUTS = [
     "frontend/**",
     "backend/services/*/graphql/**",
+    "backend/services/mcp/server/testdata/views/**",     # mcp-views/host.ts loads the served views
     # The published-SDL generator, which the console mirrors into src/gql/published-sdl for its
     # API explorer (apps/console/scripts/published-sdl.mjs); a sanitizer change moves that copy.
     "docs/scripts/generate-schema.mjs",
@@ -838,6 +841,10 @@ FRONTEND_INPUTS = [
     "backend/services/user-management/basemap/**",       # basemap/placeholders.test.ts:50
     "backend/services/user-management/iam/tierconfig.go",  # admin/tiers/tierConfig.test.ts:191
     "backend/core/governance/**",                        # admin/tiers/tierConfig.test.ts:190-225
+    # routes/ingest-failures/replayDetails.test.ts reads the replay detail codes
+    "backend/core/resolvedevent/replay.go",
+    "backend/services/*/processor/*replay*.go",
+    "backend/services/event-management/model/failed_replay.go",
     "backend/fleet/provider/openapi.yaml",                # apps/fleet/scripts/generate.mjs reads it
     "docs/src/**",                                       # packages/brand/tools/verify.mjs:107
     "deploy/helm/**",

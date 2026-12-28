@@ -5,6 +5,7 @@
   "approvals": "Approvals",
   "home": "Home",
   "dashboards": "Dashboards",
+  "boardReports": "Board reports",
   "alarms": "Alarms",
   "notificationPolicies": "Notification Policies",
   "connectors": "Connectors",
@@ -25,6 +26,7 @@
   "areaTypes": "Area Types",
   "areaGroups": "Area Groups",
   "geofences": "Geofences",
+  "localFrames": "Local Frames",
   "maintenanceWindows": "Maintenance Windows",
   "facets": "Facets",
   "browse": "Browse",
@@ -45,6 +47,7 @@
   "provisioningProfiles": "Provisioning Profiles",
   "trustAnchors": "Trust Anchors",
   "integrations": "Integrations",
+  "edgeAgents": "Edge agents",
   "security": "Sign-in Security",
   "monitor": "Monitor",
   "connect": "Connect",
@@ -54,5 +57,6 @@
   "notificationChannels": "Notification Channels",
   "alarmMaintenance": "Alarm maintenance",
   "eventHistory": "Event history",
-  "apiExplorer": "API Explorer"
+  "apiExplorer": "API Explorer",
+  "solutionSetup": "Set up a solution"
 }

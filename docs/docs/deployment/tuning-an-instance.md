@@ -109,10 +109,12 @@ An overlay may set only the values below. Anything else is refused.
 | `instance.config.infrastructure.nats.streamDesignRate`, `.streamRunwayMinutes`, `.streamMaxBytes`, `.streamMaxBytesCold`, `.streamMaxMsgs` | The outage runway the event streams are sized for, and their byte and message ceilings. The reservation is checked against the broker's volume before anything is written |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | Opt-in raw-payload MQTT uplinks. A choice recorded with `--mqtt-device-uplinks` takes precedence; a fresh conflicting overlay is refused. Change the recorded choice with the flag |
 | `instance.config.infrastructure.tracing` | Distributed tracing (OpenTelemetry), off by default; see [Observability](./observability.md). Enable it in an upgrade of its own after the release rollout completes: pods from an earlier release refuse this key |
+| `areas3dPreview.enabled` | Whether geofences with a height range and boxes in a local frame, and gate crossing rules, may be saved (Preview), off by default; see [Geofencing](../concepts/geofencing.md#height-range). Enable it in an upgrade of its own after every pod runs v2.1 or later |
 | `instance.config.infrastructure.messaging.envelopes.resolved`, `.inbound`, `.inboundLingerMillis` | Whether events are written as envelopes, off by default |
 | `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Token audiences are always enforced. Leave enforcement unset or set it to `enforce`; `v1.4` refuses `observe`. `externalResources` lists resource servers outside the platform. The chart derives and owns the other two keys. |
 | `instance.config.infrastructure.mcp.commandProposals` | FIXED, default off. Turns on agent command proposals (Preview). Enable it in an upgrade of its own after the release rollout completes: pods from an earlier release refuse this key. While it is off, command-delivery refuses command proposals and approvals; rejecting, reading, expiry and the kill path keep working, and MCP offers `propose_command` only while it is on. |
 | `eventSources.ingestMetering` | Opt-in lag-credited ingest metering; see [Ingest metering](#ingest-metering). Default `legacy` |
+| `eventSources.deviceHttps` | The HTTPS address for [devices with a client certificate](../guides/device-x509.md#https) (Preview): the TLS Secret that opens it, and its load balancer's annotations and allowed source ranges. Off by default |
 | `brokerAdmin.allowCeilingShrink` | Lets one upgrade lower a stream ceiling below what the stream holds. Set it for that upgrade and remove it after |
 
 `functionalAreas.event-management.replicas` is not tunable even though the rest of that area is:
@@ -169,7 +171,7 @@ The event store is the one volume whose growth is set by traffic, so size it for
   applies to a profile adds one measurement row per reading, not another whole event. Measure the
   incremental bytes per measurement row for your data and add that cost separately; the 756 B
   figure does not establish that increment. The tier ceiling `calculatedMetricsPerProfile` is
-  0 (off) by default and at most 32; actual cost depends on the formulas used.
+  8 by default and at most 32 (0 turns them off); actual cost depends on the formulas used.
 - **Retention.** `lifecycle.retentionDays` is 0 by default, which keeps data forever. Set a
   retention window for indefinite operation and account separately for compressed history and
   the uncompressed window within that retention period.

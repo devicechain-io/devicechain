@@ -5,6 +5,7 @@
   "approvals": "Aprobaciones",
   "home": "Inicio",
   "dashboards": "Paneles",
+  "boardReports": "Informes de paneles",
   "notificationPolicies": "Políticas de notificación",
   "alarms": "Alarmas",
   "connectors": "Conectores",
@@ -26,6 +27,7 @@
   "areaTypes": "Tipos de área",
   "areaGroups": "Grupos de áreas",
   "geofences": "Geocercas",
+  "localFrames": "Marcos locales",
   "facets": "Facetas",
   "browse": "Explorar",
   "audit": "Auditoría",
@@ -45,6 +47,7 @@
   "provisioningProfiles": "Perfiles de aprovisionamiento",
   "trustAnchors": "Anclas de confianza",
   "integrations": "Integraciones",
+  "edgeAgents": "Agentes de borde",
   "security": "Seguridad de inicio de sesión",
   "monitor": "Supervisión",
   "connect": "Conectar",
@@ -54,5 +57,6 @@
   "notificationChannels": "Canales de notificación",
   "alarmMaintenance": "Mantenimiento de alarmas",
   "eventHistory": "Historial de eventos",
-  "apiExplorer": "Explorador de API"
+  "apiExplorer": "Explorador de API",
+  "solutionSetup": "Configurar una solución"
 }

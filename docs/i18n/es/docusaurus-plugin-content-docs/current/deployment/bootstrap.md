@@ -2052,7 +2052,7 @@ el hardware real; consulta
 
 Todos los comandos que hablan con la API de plataforma de una instancia (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` y `device register`) aceptan los mismos indicadores de selección. `--server` (`-s`) indica el host. `--instance` (`-i`) indica la instancia: en `sim` es el id de instancia en la ruta de ingreso de eventos y, en los demás, cuando no se indica `--server`, usa el host (y la configuración de TLS, salvo que se indique `--tls`) con el que se declaró la instancia. Por ejemplo, `dcctl events failed -i my-instance -t acme ...`.
 
-Dos manifiestos integrados ejercitan distintos paneles y tipos de telemetría. Usa `--manifest officepulse` para una oficina inteligente con dos plantas, ocho salas y medidores de electricidad y agua en un día comprimido de 24 minutos. Usa `--manifest drone-race` para una carrera reproducible de ocho dispositivos con datos de altitud y tiempos de referencia por puerta y vuelta. Ejecuta `dc-simulator --handshake <file>` con el archivo indicado por `dcctl sim create`. Crear la simulación requiere el superusuario de la plataforma. `dcctl` puede leer su contraseña del Secret de la instancia si tienes acceso a ese Secret en Kubernetes.
+Tres manifiestos integrados ejercitan distintos paneles y tipos de telemetría. Usa `--manifest officepulse` para una oficina inteligente con dos plantas, ocho salas y medidores de electricidad y agua en un día comprimido de 24 minutos. Usa `--manifest campuspulse` para un campus de ocho edificios con el mismo día de 24 minutos, con paneles de electricidad y de agua y una pantalla de pared que pasa a un edificio cuando se activa una alarma. Usa `--manifest drone-race` para una carrera reproducible de ocho dispositivos con datos de altitud y tiempos de referencia por puerta y vuelta. Ejecuta `dc-simulator --handshake <file>` con el archivo indicado por `dcctl sim create`. Crear la simulación requiere el superusuario de la plataforma. `dcctl` puede leer su contraseña del Secret de la instancia si tienes acceso a ese Secret en Kubernetes.
 
 ### Añadir un área funcional más adelante {#enable-area}
 
@@ -2093,7 +2093,7 @@ dcctl enable-area local my-instance outbound-connectors
   antes de escribir nada. (El perfil `default` ya incluye `update-management`; en una instancia así,
   con ese tipo de almacén, se ejecuta sin almacén de objetos y rechaza los artefactos, y el
   bootstrap o la actualización lo avisa.) `lwm2m-ingest` autentica los dispositivos con las claves precompartidas
-  indicadas con `--lwm2m-identities`; si se añade después, se ejecuta y rechaza
+  y los certificados indicados con `--lwm2m-identities`; si se añade después, se ejecuta y rechaza
   todos los handshakes.
 
 ### Quitar un área de nuevo {#disable-area}

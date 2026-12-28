@@ -101,6 +101,7 @@ func TestServiceCeilingTableIsPinned(t *testing.T) {
 	want := map[string][]string{
 		"ai-inference":            {"tenant:read"},
 		"automation":              {"device:read", "tenant:read"},
+		"board-report":            {"report:token"},
 		"command-delivery":        {"device:read", "location:installed:read", "state:read", "tenant:read"},
 		"dashboard-management":    {"device:read", "member:verify", "share-link:read", "tenant:read"},
 		"device-management":       {"device:read", "tenant:read"},
@@ -109,6 +110,7 @@ func TestServiceCeilingTableIsPinned(t *testing.T) {
 		"event-management":        {"device:read", "tenant:read", "usage:read"},
 		"event-processing":        {"ai:infer", "command:write", "device:read", "tenant:read"},
 		"event-sources":           {"command:claim", "command:wake", "device:read", "state:read", "tenant:read"},
+		"fleet-commands":          {"command:fleet-handoff"},
 		"fleet-manager":           {"identity:session-standing"},
 		"fleet-ota":               {"ota:eligibility-read", "ota:fleet-handoff"},
 		"lwm2m-ingest":            {"command:claim", "command:park", "command:read", "device:read", "device:write", "state:read", "tenant:read"},

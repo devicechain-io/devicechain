@@ -6,9 +6,10 @@ package processor
 import (
 	"context"
 	"encoding/json"
-	"strconv"
+	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
 	esproto "github.com/devicechain-io/dc-event-sources/proto"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -23,23 +24,17 @@ import (
 // ServeFailedReplay accepts capabilities only on the dedicated broker login's
 // subject. The tenant, source and payload come from the stored broker record.
 func ServeFailedReplay(conn *nats.Conn, instance string, resolver *EventResolver,
-	read func(context.Context, uint64) (messaging.StoredMessage, error), key string,
-	deviceIDWatermark func(context.Context) (uint64, error)) error {
+	read func(context.Context, uint64) (messaging.StoredMessage, error), key string) error {
 	sub, err := messaging.QueueSubscribeSynced(conn, messaging.ReplayResolveSubject(instance), "failed-replay", func(msg *nats.Msg) {
 		if !messaging.ReplayReply(msg.Reply) || len(msg.Data) != 0 {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if msg.Header.Get(messaging.HeaderReplayWatermark) == "request" && msg.Header.Get(messaging.HeaderReplayMeta) == "" {
-			if deviceIDWatermark != nil {
-				last, err := deviceIDWatermark(ctx)
-				if err == nil {
-					reply := nats.NewMsg(msg.Reply)
-					reply.Header.Set(messaging.HeaderReplayWatermark, strconv.FormatUint(last, 10))
-					_ = conn.PublishMsg(reply)
-				}
-			}
+		if msg.Header.Get(messaging.HeaderReplayProbe) != "" {
+			reply := nats.NewMsg(msg.Reply)
+			reply.Header.Set(messaging.HeaderReplayProbe, "1")
+			_ = conn.PublishMsg(reply)
 			return
 		}
 		var capability messaging.ReplayCapability
@@ -81,6 +76,7 @@ func archivedReplayRequest(instance, key string, capability messaging.ReplayCapa
 		return req, false
 	}
 	req.Tenant, req.Provenance = tenant, envelope.Provenance
+	req.Admitted = admittedAt(&envelope)
 	switch capability.Ref.Mode {
 	case "lookup":
 		return req, envelope.Service == "event-management" || envelope.Service == "device-management"
@@ -95,6 +91,46 @@ func archivedReplayRequest(instance, key string, capability messaging.ReplayCapa
 	default:
 		return req, false
 	}
+}
+
+// admittedAt is the platform's receipt time of the message a failure record holds, or zero.
+// device-management archives the message as it arrived, event-management as it was resolved.
+func admittedAt(envelope *resolvedevent.PFailedEvent) time.Time {
+	switch envelope.Service {
+	case "device-management":
+		if event, err := esproto.UnmarshalUnresolvedEvent(envelope.Payload); err == nil {
+			return event.ProcessedTime
+		}
+	case "event-management":
+		if event, err := resolvedevent.UnmarshalResolvedEvent(envelope.Payload); err == nil {
+			return event.ProcessedTime
+		}
+	}
+	return time.Time{}
+}
+
+// NewReplayResolver builds the resolver that answers replay requests. It reads through the
+// uncached Api, so a deleted or replaced device row is seen at once.
+func NewReplayResolver(api *model.Api, eventTime EventTimePolicy) *EventResolver {
+	rez := NewEventResolver(0, api, "", eventTime, nil, nil, nil, nil, nil, nil)
+	rez.deviceGeneration = func(ctx context.Context, device *model.Device, admitted time.Time) (bool, string, error) {
+		current, err := api.EventInDeviceGeneration(ctx, device, admitted)
+		return current, "", err
+	}
+	return rez
+}
+
+// heldByDevice reports whether the current device already held its token when the broker took
+// the message. A device created later, or given the token later, did not send it.
+func (rez *EventResolver) heldByDevice(ctx context.Context, device *model.Device, admitted time.Time) (bool, error) {
+	if !admitted.After(device.CreatedAt) {
+		return false, nil
+	}
+	if rez.deviceGeneration == nil {
+		return false, errors.New("this resolver cannot read device token history")
+	}
+	current, _, err := rez.deviceGeneration(ctx, device, admitted)
+	return current, err
 }
 
 func (rez *EventResolver) replayFailed(ctx context.Context, req resolvedevent.ReplayResolveRequest) resolvedevent.ReplayResolveResponse {
@@ -124,6 +160,17 @@ func (rez *EventResolver) replayFailed(ctx context.Context, req resolvedevent.Re
 	if ok, reason := resolvedevent.ReplayEligible(p, out.Device); !ok {
 		out.Detail = string(reason)
 		return out
+	}
+	if p.PrincipalKind == resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED {
+		held, err := rez.heldByDevice(ctx, device, req.Admitted)
+		if err != nil {
+			out.Unavailable = true
+			return out
+		}
+		if !held {
+			out.Detail = string(resolvedevent.ReplayBeforeDevice)
+			return out
+		}
 	}
 	if device.IsDisabled() {
 		out.Detail = "DEVICE_DISABLED"
@@ -184,7 +231,9 @@ func prepareReplayInput(req resolvedevent.ReplayResolveRequest) (*esmodel.Unreso
 		return nil, "ARCHIVE_MISMATCH"
 	}
 	switch event.EventType {
-	case eventtype.Measurement, eventtype.Location, eventtype.Alert, eventtype.StateChange:
+	case eventtype.StateChange:
+		return nil, resolvedevent.ReplayPresenceRefused
+	case eventtype.Measurement, eventtype.Location, eventtype.Alert:
 		if req.Provenance.Stage != resolvedevent.FailureStage_POST_AUTH_RESOLVE {
 			return nil, "ARCHIVE_MISMATCH"
 		}

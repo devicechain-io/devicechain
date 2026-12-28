@@ -122,8 +122,15 @@ const (
 	CommandReconcile Authority = "command:reconcile"
 	// OTAEligibilityRead is reserved for device-management's read-only assignment preview.
 	OTAEligibilityRead Authority = "ota:eligibility-read"
+	// ReportToken is reserved for the board-report caller's operations on user-management's
+	// internal listener (core/boardreport). It has no role tier, and the shared secret never
+	// mints it.
+	ReportToken Authority = "report:token"
 	// OTAFleetHandoff authorizes the fleet receipt operations and exact-attempt reads.
 	OTAFleetHandoff Authority = "ota:fleet-handoff"
+	// CommandFleetHandoff is reserved for device-management's bulk command changes: handing one
+	// approved line to command-delivery and reading what became of it.
+	CommandFleetHandoff Authority = "command:fleet-handoff"
 
 	// Tenant control plane (user-management admin API, ADR-033).
 	TenantRead  Authority = "tenant:read"
@@ -354,6 +361,12 @@ const (
 	// paged is an administrative concern, separate from acknowledging an alarm.
 	NotificationRead  Authority = "notification:read"
 	NotificationWrite Authority = "notification:write"
+
+	// Scheduled board reports (Preview). report:write lets a member have a published dashboard
+	// emailed on a schedule, read with that member's own rights (core/boardreport). It is checked
+	// again each time a report is read, so removing it stops the member's reports. It is not in
+	// the viewer baseline: sending readings out of the platform is granted on purpose.
+	ReportWrite Authority = "report:write"
 
 	// Audit journal read (ADR-019). Gates the read-side query over the audit_events
 	// table; the journal is written by construction and is never mutated through the
@@ -602,6 +615,7 @@ var vocabulary = map[Authority]Tiers{
 	DashboardWrite:        tenant,
 	NotificationRead:      tenant,
 	NotificationWrite:     tenant,
+	ReportWrite:           tenant,
 	ConnectorRead:         tenant,
 	ConnectorWrite:        tenant,
 	ArtifactRead:          tenant,
@@ -651,7 +665,7 @@ func ValidAuthority(s string) bool {
 
 // reservedServiceAuthorities are known only to service tokens: no role grants them, and the
 // mint ceiling limits which caller may name each one.
-var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile, OTAEligibilityRead, OTAFleetHandoff}
+var reservedServiceAuthorities = []Authority{MemberVerify, ShareLinkRead, IdentitySessionStanding, CommandReconcile, OTAEligibilityRead, OTAFleetHandoff, ReportToken, CommandFleetHandoff}
 
 // ReservedServiceAuthorities returns the authorities reserved to service tokens.
 func ReservedServiceAuthorities() []string {

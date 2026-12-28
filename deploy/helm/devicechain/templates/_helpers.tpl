@@ -390,7 +390,7 @@ device-management
 
 {{/*
 The Secret holding a bound mint credential (key `credential`), mounted into the caller's
-Deployment and user-management at /etc/dci-mint/<subject>. Device-management hosts fleet-ota.
+Deployment and user-management at /etc/dci-mint/<subject>. Device-management hosts fleet-ota and fleet-commands.
 dcctl writes it under dci-<id>-mint-<subject>; instance.areaMintSecrets can name a Secret for
 an install that manages its own credentials.
 
@@ -451,6 +451,10 @@ Empty when the census is off or dcctl supplied no catalogue. */}}
 
 {{- define "devicechain.ownerRPCPort" -}}
 8445
+{{- end -}}
+
+{{- define "devicechain.usageReportsName" -}}
+{{- printf "dc-%s-usage" .Values.instance.id -}}
 {{- end -}}
 
 {{- define "devicechain.snapshotScaleCensusName" -}}
@@ -2308,7 +2312,7 @@ so a restarting v1.11 pod can still read them during the roll. */}}
   {{- end -}}
 {{- end -}}
 {{- if $requested -}}
-  {{- fail "Failed-event replay is not available in this release; it is planned for a later release." -}}
+  {{- fail "Failed-event replay cannot be set in the configuration document, Helm values or a values overlay. Switch it on with dcctl upgrade --failed-event-replay." -}}
 {{- end -}}
 {{- end -}}
 

@@ -1,0 +1,12 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# The requests --compact gives every service, for rigs that install a full-size instance. The default
+# profile requests more CPU than a 4-CPU CI runner has, so its pods never all schedule. Limits, TLS and
+# stream sizes stay the default's, which is why these rigs do not use --compact.
+# `dcctl upgrade --values` replaces the recorded overlay: pass this file there too.
+useMeasuredRequests: false
+resources:
+  requests:
+    cpu: 25m
+    memory: 64Mi

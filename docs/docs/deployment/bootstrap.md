@@ -1910,7 +1910,7 @@ uses — see [Trying it with simulated data](../intro.md#trying-it-with-simulate
 
 Every command that talks to an instance's platform API (`sim`, `events failed`, `dead-letters`, `attr`, `presence`, `product`, `tenant-deletion`, `test` and `device register`) takes the same selector flags. `--server` (`-s`) names the host. `--instance` (`-i`) names the instance: on `sim` it is the instance id in the event-ingress path, and on the others, when `--server` is not given, it uses the host (and TLS setting, unless `--tls` is given) the instance was declared with. For example, `dcctl events failed -i my-instance -t acme ...`.
 
-Two built-in manifests exercise different dashboards and telemetry. Use `--manifest officepulse` for a smart office with two floors, eight rooms, and electricity and water meters on a compressed 24-minute day. Use `--manifest drone-race` for a seeded eight-device race with elevation data and reference gate and lap times. Run `dc-simulator --handshake <file>` with the file printed by `dcctl sim create`. Creating the simulation requires the platform superuser. `dcctl` can read its password from the instance Secret if you have Kubernetes access to that Secret.
+Three built-in manifests exercise different dashboards and telemetry. Use `--manifest officepulse` for a smart office with two floors, eight rooms, and electricity and water meters on a compressed 24-minute day. Use `--manifest campuspulse` for a campus of eight buildings on the same 24-minute day, with boards for its electricity and its water and a wall screen that turns to a building when an alarm is raised. Use `--manifest drone-race` for a seeded eight-device race with elevation data and reference gate and lap times. Run `dc-simulator --handshake <file>` with the file printed by `dcctl sim create`. Creating the simulation requires the platform superuser. `dcctl` can read its password from the instance Secret if you have Kubernetes access to that Secret.
 
 ### Adding a functional area later {#enable-area}
 
@@ -1948,7 +1948,7 @@ dcctl enable-area local my-instance outbound-connectors
   `user-management` is refused before anything is written. (The `default` profile already
   includes `update-management`; on such an instance with that kind of store it runs without an
   object store and refuses artifacts, and the bootstrap or upgrade says so.) `lwm2m-ingest` authenticates devices
-  against the pre-shared keys given with `--lwm2m-identities`; added later, it runs and
+  against the pre-shared keys and certificates given with `--lwm2m-identities`; added later, it runs and
   refuses every handshake.
 
 ### Taking an area out again {#disable-area}

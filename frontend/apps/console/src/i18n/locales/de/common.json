@@ -1,4 +1,5 @@
 {
+  "availableAfterUpgrade": "Dieser Server bietet diese Funktion noch nicht an. Sie ist nach Abschluss des Upgrades verfügbar.",
   "notifications": "Benachrichtigungen",
   "skipToContent": "Zum Inhalt springen",
   "add": "Hinzufügen",
@@ -28,7 +29,7 @@
   "colorBorder": "Rahmen",
   "colorText": "Text",
   "copyAria": "{{value}} in die Zwischenablage kopieren",
-  "copyFailed": "Kopieren in die Zwischenablage fehlgeschlagen",
+  "copyFailed": "Kopieren nicht möglich. Bitte von Hand kopieren.",
   "copyTitle": "„{{value}}“ kopieren",
   "dateTimeApply": "Übernehmen",
   "dateTimeCalendarKeys": "Wechseln Sie mit den Pfeiltasten den Tag oder die Woche. Wechseln Sie mit Bild auf und Bild ab den Monat. Halten Sie die Umschalttaste gedrückt, um das Jahr zu wechseln.",
@@ -175,6 +176,6 @@
   "rolloutPauseReason_FAILURE_THRESHOLD": "Fehlerschwelle erreicht",
   "rolloutPauseReason_ARTIFACT_NOT_ASSIGNABLE": "Artefakt kann nicht mehr zugewiesen werden",
   "rolloutPauseReason_FAILURE_RATE": "Schwelle der Fehlerrate erreicht",
-  "rolloutPauseReason_COHORT_READY": "Kohorte abgeschlossen, bereit zur Freigabe",
-  "rolloutPauseReason_COHORT_FAILED": "Kohorte mit Fehlern beendet"
+  "rolloutPauseReason_COHORT_READY": "Stufe abgeschlossen, bereit zum Fortfahren",
+  "rolloutPauseReason_COHORT_FAILED": "Stufe mit Fehlern beendet"
 }

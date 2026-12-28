@@ -7,10 +7,10 @@ title: 使用证书连接设备
 
 设备可以用 X.509 客户端证书而不是令牌或密码向平台消息代理认证。本指南带你从证书颁发机构（CA）一直走到设备发布第一个事件，并展示证书成为设备的两种方式：为已存在的设备创建的**固定凭据**，以及在设备首次连接时为其注册的**证书配置**。
 
-平台如何决定信任一张证书，以及这种信任到哪里为止，见[证书身份](../concepts/device-certificates.md)。在围绕它规划设备群之前，请先阅读其中的[限制](../concepts/device-certificates.md#not-supported)：不获取 CRL（吊销列表是上传的），OCSP 是按信任锚配置的可选检查且默认关闭，带名称约束的 CA 会被拒绝。
+平台如何决定信任一张证书，以及这种信任到哪里为止，见[证书身份](../concepts/device-certificates.md)。在围绕它规划设备群之前，请先阅读其中的[限制](../concepts/device-certificates.md#not-supported)：CRL 由你上传或从你配置的地址获取，从不使用证书内的地址，OCSP 是按信任锚配置的可选检查且默认关闭，带名称约束的 CA 会被拒绝。
 
 :::note 状态
-在平台消息代理上的 MQTT 中可用。HTTP 和 LwM2M 不接受客户端证书。
+在平台消息代理上的 MQTT 中可用，也可用于[通过 HTTPS](#https) 发送事件（预览）。LwM2M 设备[也可以](../deployment/edge-services.md#lwm2m-certificates)使用证书（预览）。
 :::
 
 ## 你需要什么 {#what-you-need}
@@ -219,9 +219,88 @@ mutation EnableCertificateRenewal($token: String!) {
 
 如果私钥泄露，请撤销续期历史中使用该密钥的最早证书。同一续期链中共享该密钥的所有固定凭据都会被撤销，包括已使用的替换凭据。请使用新密钥签发证书并手动固定。
 
-若要更换密钥或信任锚，或信任锚启用了 OCSP，请[手动固定证书](#pinned)。每台设备最多可以持有三个固定证书。滚动升级期间，v1.11 Pod 可以使用已固定的证书，但会拒绝尚未固定的替换证书。
+若要同时更换密钥，请参见[使用新密钥续期](#renewal-new-key)。若要更换信任锚，或信任锚启用了 OCSP，请[手动固定证书](#pinned)。每台设备最多可以持有三个固定证书。滚动升级期间，v1.11 Pod 可以使用已固定的证书，但会拒绝尚未固定的替换证书。
 
 使用 GraphQL 的 `deviceCredentials` 和 `deviceCertificateRenewals` 或运行 `dcctl device credentials DEVICE_TOKEN` 查看凭据和续期历史。这些查询要求 `device:write` 权限。
+
+### 使用新密钥续期 {#renewal-new-key}
+
+:::note 状态
+预览。
+:::
+
+续期也可以让设备改用新的私钥，这样密钥就不必与设备同寿命。在配置文件中打开**允许续期时更换设备密钥**，或在变更操作的 `input` 中传入 `allowKeyChange: true`。该设置默认关闭，并且必须同时启用就地续期。
+
+仅有证书颁发机构的签发还不够：持有设备**当前**密钥的一方必须为新证书签名。设备在一次连接中完成：
+
+1. 生成新密钥，让 CA 在同一信任锚下签发通用名称相同、到期时间更晚的证书。
+2. 用**当前**私钥对下面的声明签名。
+3. 使用**新**证书和新密钥、相同的客户端 ID 和用户名通过 MQTT 连接，并把签名作为密码。
+
+```bash
+fingerprint() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+
+# 共五行，末尾没有换行：固定的首行、租户、通用名称，
+# 以及当前证书和新证书的 SHA-256。
+printf 'devicechain x509 key change v1\n%s\n%s\n%s\n%s' \
+  "acme" "SN-000123" "$(fingerprint device.crt)" "$(fingerprint device-new.crt)" > statement.txt
+
+# 使用当前密钥签名。Ed25519 密钥请使用：openssl pkeyutl -sign -rawin -inkey device.key -in statement.txt
+signature=$(openssl dgst -sha256 -sign device.key statement.txt | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+mosquitto_pub -h mqtt.example.com -p 8883 --cafile instance-ca.crt \
+  --cert device-new.crt --key device-new.key \
+  -i "devicechain:acme:pv-SN-000123-06e08144e3e8" -u "acme:@x509" -P "dc-key-change-v1.$signature" \
+  -t "devicechain/acme/devices/pv-SN-000123-06e08144e3e8/events" \
+  -m '{"device":"pv-SN-000123-06e08144e3e8","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}'
+```
+
+RSA 密钥使用 SHA-256 和 PKCS #1 v1.5 签名，ECDSA 密钥使用 SHA-256 签名，Ed25519 密钥直接对声明签名。密码为 `dc-key-change-v1.` 加上不带填充的 base64url 签名。之后的连接不需要密码；继续发送该证明的设备不会被拒绝。
+
+- **新密钥首次使用时，旧密钥即失效。** 无论 `retireOnFirstUse` 如何设置，旧证书都会在接纳新证书的同一步骤中移除；设备上持有旧密钥的其他固定凭据会在此之前移除。仍使用旧证书的已打开会话由下一次会话清理结束，约在 30 秒之内，随后的一次清理会再检查一遍。在首次使用之前，设备仍可使用旧证书连接，因此中断的更换可以重试。
+- **被盗的旧密钥无法夺回设备。** 更换之后，只有新密钥才能为下一个密钥签名；即使 CA 又为旧密钥签发了更新的证书，也会被拒绝。
+- **缺少签名或签名错误**会被拒绝，并计为 `jit_certificate_key_change_refused`。不会写入任何数据。
+- **之后撤销旧证书也会停用新证书**，因为持有旧密钥的人也可能发起更换。旧证书本来就已不可用，因此只有在要停用该设备时才撤销它。
+
+## 通过 HTTPS 发送事件（预览） {#https}
+
+证书已注册的设备也可以用该证书通过 HTTPS 发送事件，请求体中无需令牌。此地址默认关闭，并且与实例平常的 Web 地址分开，因为平台必须自己终止 TLS 连接，才能看到设备证明其持有密钥。平台从不读取代理在请求头中转述的证书。
+
+要开启它，请在实例的命名空间中创建一个 `kubernetes.io/tls` Secret，其中包含设备信任的服务器证书，并在[调优覆盖文件](../deployment/tuning-an-instance.md)中写上它的名称：
+
+```yaml
+eventSources:
+  deviceHttps:
+    secretName: device-https-tls
+    loadBalancer:
+      sourceRanges:
+        - 203.0.113.0/24
+```
+
+这会创建 `event-sources-device-https` Service，即端口 443 上的负载均衡器。`sourceRanges` 为空时允许任何来源地址。Secret 续期后无需重启即可生效。必须等该版本完成滚动部署后，设备才能使用此地址。
+
+这需要能够提供 `LoadBalancer` Service 的云，或集群中能为此类 Service 分配地址的其他控制器。否则该 Service 永远得不到地址，`dcctl upgrade` 会等待 10 分钟，然后因超时而失败。
+
+```bash
+curl --cert device.crt --key device.key \
+  -H 'Content-Type: application/json' \
+  -d '{"device":"sensor-001","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}' \
+  https://devices.example.com/{instanceId}/{tenant}/events
+```
+
+请求体必须写明设备，并且证书必须正好注册给该设备。信任锚、证书链、撤销和 OCSP 的检查与 MQTT 相同。
+
+| 响应 | 含义 |
+| --- | --- |
+| `202` | 已接受。 |
+| `400` | 请求体没有写明设备，或带有凭据。在这里证书是唯一的凭据。 |
+| `401` | 该证书不能认证此设备。响应不说明原因。 |
+| `429` | 租户超出其摄取上限。请稍后重试。 |
+| `503` | 无法检查证书，或摄取正在施加背压。请在 `Retry-After` 给出的时间后重试。 |
+
+- 已撤销或已禁用的证书会在大约 10 秒后被拒绝，即使连接一直保持打开。
+- 设备不能通过 HTTPS 注册自己或续期证书。请通过 MQTT 完成这两项操作，或先固定证书。续期后，请先用新证书通过 MQTT 连接一次：在此之前 HTTPS 会拒绝它。
+- 这里只提供 `/events`。命令轮询和原始负载仍使用平常的地址以及令牌或基本凭据。
 
 ## 从 C# SDK 连接 {#csharp-sdk}
 
@@ -261,9 +340,9 @@ await session.StartAsync(handler, cancellationToken);
 
 ## 它不做什么 {#limits}
 
-- **不获取 CRL；OCSP 是可选的，且有限制。** 把 CA 的吊销列表上传到信任锚，或按指纹撤销某张证书；两者都会从其下一次连接起拒绝它，并结束它所影响的打开的会话（请查看结果中的 `sessionsEnded`）。撤销 CA 会让该信任锚下的所有设备重新连接。要在不撤销证书的情况下停用一台设备，请禁用它的凭据（或该设备，或信任锚）。信任锚也可以在连接时询问证书的 OCSP 响应方（`ocspMode` 为 `ENFORCE_KNOWN` 或 `REQUIRE_CURRENT`；默认为 `OFF`，实例开关 `deviceManagement.callout.ocsp.enabled` 在运营方打开之前保持关闭）。已撤销的响应会拒绝该次连接，但目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](../concepts/device-certificates.md#revocation)。
+- **吊销列表由你提供；OCSP 是可选的，且有限制。** 把 CA 的吊销列表上传到信任锚，[配置获取地址](../concepts/device-certificates.md#crl-fetch)，或按指纹撤销某张证书；每种方式都会从其下一次连接起拒绝它，并结束它所影响的打开的会话（请查看结果中的 `sessionsEnded`）。撤销 CA 会让该信任锚下的所有设备重新连接。要在不撤销证书的情况下停用一台设备，请禁用它的凭据（或该设备，或信任锚）。信任锚也可以在连接时询问证书的 OCSP 响应方（`ocspMode` 为 `ENFORCE_KNOWN` 或 `REQUIRE_CURRENT`；默认为 `OFF`，实例开关 `deviceManagement.callout.ocsp.enabled` 在运营方打开之前保持关闭）。已撤销的响应会拒绝该次连接，但目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](../concepts/device-certificates.md#revocation)。
 - **带名称约束的 CA 会被拒绝。** 信任锚是身份的边界。
 - **重置后重新采用。** 使用固定证书恢复访问。
-- **HTTP 或 LwM2M 上没有证书认证。**
+- **HTTPS 上没有注册、续期或命令，LwM2M 上没有证书注册或续期。**
 
 原因见[概念页](../concepts/device-certificates.md#not-supported)。消息代理一侧的内容，包括升级现有实例时会发生什么变化，见[证书认证](../deployment/device-certificates.md)。

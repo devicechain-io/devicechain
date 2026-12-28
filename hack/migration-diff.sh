@@ -219,7 +219,7 @@ report_postgres_failure() {
 }
 
 cleanup() {
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker rm -fv "$CONTAINER" >/dev/null 2>&1 || true
 }
 finish() {
   local rc="$1"
@@ -509,7 +509,7 @@ stage_fleetpg() {
   #
   # 🔴 The COUNT of passed TestFleetPG* tests is asserted, not just the exit status: without the
   # tag the tests are not compiled, so a mistyped tag reports success over an empty suite. The floor
-  # is per PACKAGE (schema, provider, writerslot, opjournal, commitpoint): one package's tests running does not vouch for the other's,
+  # is per PACKAGE (schema, provider, usage, writerslot, opjournal, commitpoint): one package's tests running does not vouch for the other's,
   # and `provider` includes its fleet-provider command, whose startup check needs a real server too,
   # and a package that stopped compiling its tagged files would otherwise hide behind the rest.
   # Raise a floor when tests are added; never lower it.
@@ -520,10 +520,11 @@ stage_fleetpg() {
       go build -tags fleetpg ./... &&
       go vet -tags fleetpg ./... &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./schema | record_fleetpg_count schema TestFleetPG 11 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 123 41 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./provider/... | record_fleetpg_count provider TestFleetPG 136 52 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./usage | record_fleetpg_count usage TestFleetPG 1 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./writerslot | record_fleetpg_count writerslot TestFleetPG 59 &&
       go test -tags fleetpg -count=1 -timeout 20m -json ./opjournal | record_fleetpg_count opjournal TestFleetPG 14 &&
-      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 41 22 &&
+      go test -tags fleetpg -count=1 -timeout 20m -json ./commitpoint | record_fleetpg_count commitpoint TestFleetPG 43 24 &&
       go test -tags fleetpg -count=1 -timeout 20m ./internal/... ) || {
     echo "the fleet module's real-Postgres suite FAILED" >&2
     exit 1
@@ -628,8 +629,8 @@ stage_bulk_change() {
       cd "$ROOT/backend/services/device-management" &&
       # The dormant ota.assign create: replay after a lost reply, and both orders of a device
       # delete against the seal. They need row locks, so SQLite cannot stand in for them.
-      DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPGOTA' ./model |
-      record_fleetpg_count fleet_ota TestFleetPGOTA 15 15
+      DC_FLEET_PG_DSN="$f6s_dsn" go test -tags fleetpg -count=1 -timeout 15m -json -run '^TestFleetPG(OTA|Commands)' ./model |
+      record_fleetpg_count fleet_ota TestFleetPG 16 16
   ) || {
     echo "device-management's bulk-change real-Postgres suite FAILED" >&2
     exit 1

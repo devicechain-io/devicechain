@@ -45,6 +45,8 @@ var scopedRefusals = map[string]string{
 	"pullCommands":               `mutation { pullCommands(deviceToken: "device-1") { token } }`,
 	"acknowledgeCommandDelivery": `mutation { acknowledgeCommandDelivery(token: "c", deviceToken: "device-1") }`,
 	"respondToPulledCommand":     `mutation { respondToPulledCommand(token: "c", deviceToken: "device-1", success: true) }`,
+	"decideBulkCommand":          `mutation { decideBulkCommand(request: {operation: {sourceInstance: "i", operationID: "1", tenantEpoch: "2027-06-01T00:00:00Z"}, lineID: "1", changeToken: "c", approver: "a", deviceToken: "device-1", deviceIncarnation: "d", command: "reboot", ttlSeconds: 60}, action: SEND) { commandToken } }`,
+	"bulkCommandOutcomes":        `query { bulkCommandOutcomes(operation: {sourceInstance: "i", operationID: "1", tenantEpoch: "2027-06-01T00:00:00Z"}, lineIDs: ["1"]) { lineID } }`,
 	"campaign":                   `query { campaign(token: "c") { token } }`,
 	"campaigns":                  `query { campaigns { token } }`,
 	"campaignCycles":             `query { campaignCycles(campaignToken: "c") { key } }`,

@@ -79,6 +79,7 @@ import { statusGridStrings } from '../status-grid-strings';
 import { severityColor } from './severity';
 import { Button } from '../controls/base';
 import { TooltipScope } from '../controls/tooltip';
+import { setTripLayer, TripBar, useTripPlayback, type TripPlayback } from './map-trip';
 import { clusterMapFixes, fixAge, fleetMapWords, longitudeNear, setGeofenceLayer, useMapGeofences } from './map-fleet';
 
 // The MapLibre pieces this widget drives. A TYPE-only import is erased at build time,
@@ -156,17 +157,21 @@ const SINGLE_DEVICE_ZOOM = 14;
 
 export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
   const title = optString(widget.options, 'title');
-  const positions = data.forbidden ? [] : placeable(data.locations);
+  const playback = useTripPlayback(!data.forbidden && optBoolean(widget.options, 'tripPlayback') === true, widget.datasource);
+  // Along a trip the marker stands where the device was. A past range with no path has no position.
+  const replaying = playback !== undefined && (playback.fix !== undefined || playback.past);
+  const positions = data.forbidden ? [] : replaying ? (playback.fix ? [playback.fix] : []) : placeable(data.locations);
   const colorBy = optString(widget.options, 'colorBy');
-  const colour: MapColour = colorBy === 'measurement' || colorBy === 'alarmSeverity' || colorBy === 'presence'
+  // Colours and labels tell the present state, so a marker in the past goes without them.
+  const colour: MapColour = replaying ? 'none' : colorBy === 'measurement' || colorBy === 'alarmSeverity' || colorBy === 'presence'
     ? colorBy : 'none';
   const measurement = optString(widget.options, 'measurement') || widget.datasource?.measurements[0];
-  const labelMeasurement = optString(widget.options, 'labelMeasurement')?.trim() || undefined;
+  const labelMeasurement = (!replaying && optString(widget.options, 'labelMeasurement')?.trim()) || undefined;
   const heading = optBoolean(widget.options, 'rotateByHeading') === true;
   const installed = optBoolean(widget.options, 'showInstalledLocations') === true;
   const clustered = optBoolean(widget.options, 'clusterLocations') === true;
   const fences = useMapGeofences(data.forbidden && !installed ? undefined : optString(widget.options, 'geofenceTokens'));
-  const enhanced = clustered || fences !== undefined;
+  const enhanced = clustered || fences !== undefined || playback !== undefined;
   const thresholds = optThresholds(widget.options, 'thresholds');
   const signals = useMarkerSignals(widget.datasource, [...new Set(positions.map((p) => p.deviceToken))], colour, measurement, labelMeasurement);
   const layer = useMapEntityLocations(installed);
@@ -344,7 +349,7 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
       ? (points.some((point) => point.kind) ? undefined : words.empty)
       : words[layer.status],
   ].filter(Boolean).join(' · ') : enhanced && positions.length === 0
-    ? (data.loading ? sharedStrings().loading : data.error ? sharedStrings().dataUnavailable : sharedStrings().noPositions)
+    ? (playback?.notice ? undefined : data.loading ? sharedStrings().loading : data.error ? sharedStrings().dataUnavailable : sharedStrings().noPositions)
     : undefined;
   if (!enhanced && points.length === 0) {
     return <WidgetFrame title={title}><MapNotice heading={notices || sharedStrings().noPositions} /></WidgetFrame>;
@@ -360,8 +365,9 @@ export function MapWidget({ widget, data }: WidgetProps<LocationStreamState>) {
         clustered={clustered}
         staleAfter={Math.max(1, optNumber(widget.options, 'fixStaleAfterSeconds') ?? 300)}
         fences={fences}
-        notice={notices}
-        cameraKey={JSON.stringify([widget.datasource, installed && layer !== undefined])}
+        notice={[playback?.notice, notices].filter(Boolean).join(' · ') || undefined}
+        playback={playback}
+        cameraKey={JSON.stringify([widget.datasource, installed && layer !== undefined, playback?.trip && 'trip'])}
       />
     </WidgetFrame>
   );
@@ -474,6 +480,7 @@ function LiveMap({
   clustered,
   staleAfter,
   fences,
+  playback,
 }: {
   basemap: { tileUrl: string; attribution: string | null } | null;
   positions: MapPoint[];
@@ -485,6 +492,7 @@ function LiveMap({
   clustered: boolean;
   staleAfter: number;
   fences: ReturnType<typeof useMapGeofences>;
+  playback: TripPlayback | undefined;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -503,13 +511,17 @@ function LiveMap({
   }>());
   const fitted = useRef<string | undefined>(undefined);
   const [status, setStatus] = useState<MapStatus>('loading');
+  // Counts the maps built. A rebuild's 'loading' and 'ready' can land in one render, leaving
+  // `status` unchanged, so whatever draws on the map keys on this too.
+  const [mapGeneration, setMapGeneration] = useState(0);
   const [selected, setSelected] = useState<string | undefined>();
   const [opened, setOpened] = useState<{ key: string; members: readonly string[]; cameraKey: string }>();
   const [viewport, setViewport] = useState(0);
   const firstMemberRef = useRef<HTMLButtonElement>(null);
   const openCluster = clustered && opened?.cameraKey === cameraKey ? opened : undefined;
   const members = openCluster?.members.flatMap((key) => positions.find((point) => point.key === key) ?? []);
-  const enhanced = clustered || fences !== undefined;
+  const enhanced = clustered || fences !== undefined || playback !== undefined;
+  const lines = playback?.trip?.lines;
   const words = fleetMapWords();
   const range = useWidgetTimeRange();
   // Fixes are the latest known positions, so an absolute window (which pauses at its end)
@@ -588,6 +600,7 @@ function LiveMap({
         mapRef.current = { map, renderer: maplibre };
         stopWatchingTheme = theme?.watch(map);
         setStatus('ready');
+        setMapGeneration((value) => value + 1);
       })
       .catch(() => {
         // The renderer or the bundled geometry could not be fetched (offline viewer,
@@ -628,7 +641,7 @@ function LiveMap({
     map.on('rotate', rotate);
     rotate();
     return () => { map.off('rotate', rotate); };
-  }, [status, heading, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [status, mapGeneration, heading]);
 
   useLayoutEffect(() => {
     const map = mapRef.current?.map;
@@ -640,7 +653,7 @@ function LiveMap({
       map.off('moveend', moved);
       map.off('resize', moved);
     };
-  }, [clustered, status, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [clustered, status, mapGeneration]);
 
   const fenceData = fences?.data;
   useEffect(() => {
@@ -650,10 +663,24 @@ function LiveMap({
       setGeofenceLayer(map, fenceData ?? { type: 'FeatureCollection', features: [] });
       fenceMap.current = map;
     };
+    // Not 'load': it fires once, and may have fired while the style still reads as loading.
     if (fenceMap.current === map || map.isStyleLoaded()) update();
-    else map.on('load', update);
-    return () => { map.off('load', update); };
-  }, [status, JSON.stringify(fenceData), tileUrl, attribution, landAttribution, runtime.workerUrl]);
+    else map.once('idle', update);
+    return () => { map.off('idle', update); };
+  }, [status, mapGeneration, JSON.stringify(fenceData)]);
+
+  const tripMap = useRef<MapLibreMap | null>(null);
+  useEffect(() => {
+    const map = mapRef.current?.map;
+    if (status !== 'ready' || !map || (!lines && tripMap.current !== map)) return;
+    const update = () => {
+      setTripLayer(map, lines ?? []);
+      tripMap.current = map;
+    };
+    if (tripMap.current === map || map.isStyleLoaded()) update();
+    else map.once('idle', update);
+    return () => { map.off('idle', update); };
+  }, [status, mapGeneration, JSON.stringify(lines)]);
 
   // Position and presentation can change independently. Keep each DOM element so a
   // viewer focused on its marker remains there while either feed updates.
@@ -711,9 +738,16 @@ function LiveMap({
       (replacement?.element ?? containerRef.current?.querySelector('canvas'))?.focus();
     }
 
-    if (fitted.current === cameraKey || positions.length === 0) return;
+    if (fitted.current === cameraKey || (positions.length === 0 && !lines?.length)) return;
     fitted.current = cameraKey;
-    if (positions.length === 1) {
+    if (lines?.length) {
+      // The control under the map has just taken some of its height.
+      map.resize();
+      const bounds = new renderer.LngLatBounds();
+      const [reference] = lines[0]![0]!;
+      for (const line of lines) for (const [longitude, latitude] of line) bounds.extend([longitudeNear(longitude, reference), latitude]);
+      map.fitBounds(bounds, { padding: 40, animate: false, maxZoom: SINGLE_DEVICE_ZOOM + 2 });
+    } else if (positions.length === 1) {
       map.jumpTo({ center: [positions[0].longitude, positions[0].latitude], zoom: SINGLE_DEVICE_ZOOM });
     } else if (positions.length > 1) {
       const bounds = new renderer.LngLatBounds();
@@ -722,8 +756,8 @@ function LiveMap({
       ]);
       map.fitBounds(bounds, { padding: 40, animate: false, ...(clustered ? { maxZoom: SINGLE_DEVICE_ZOOM } : {}) });
     }
-  }, [status, JSON.stringify(positions), selectable, selected, cameraKey, clustered, enhanced, viewport,
-    openCluster?.key, tileUrl, attribution, landAttribution, runtime.workerUrl]);
+  }, [status, mapGeneration, JSON.stringify(positions), selectable, selected, cameraKey, clustered, enhanced, viewport,
+    openCluster?.key]);
 
   const panel = status === 'unavailable'
     ? <PlainPanel positions={clustered ? clusterPoints(positions, (point) => ({
@@ -735,7 +769,7 @@ function LiveMap({
     : fences.incomplete || status === 'unavailable' ? words.unavailableFences : undefined);
   const fenceNames = status === 'ready' && fenceData?.features.map(({ properties }) => properties.name).join(', ');
   const body = (
-    <div ref={bodyRef} style={{ position: 'relative', height: '100%' }}>
+    <div ref={bodyRef} style={{ position: 'relative', height: '100%', ...(playback?.trip ? { flex: 1, minHeight: 0 } : {}) }}>
       {panel}
       {(notice || detail || fenceNotice || fenceNames) && (
         <div role="status" tabIndex={fenceNames ? 0 : undefined} style={{
@@ -778,7 +812,15 @@ function LiveMap({
       )}
     </div>
   );
-  return <TooltipScope>{body}</TooltipScope>;
+  if (!playback?.trip) return <TooltipScope>{body}</TooltipScope>;
+  return (
+    <TooltipScope>
+      <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+        {body}
+        <TripBar playback={playback} />
+      </div>
+    </TooltipScope>
+  );
 }
 
 // ---- Shared bits ------------------------------------------------------------

@@ -48,9 +48,6 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/core/secrets/selftest.go":                  {"SelfTest"},
 	"backend/core/secrets/store.go":                     {"gormStore.ctxDB"},
 	"backend/services/ai-inference/model/api.go":        {"Api.AIProviders", "Api.sys"},
-	// Reads one scalar, the device ID sequence's last value, which is instance-wide and holds no
-	// tenant row; the replay fence compares it to bound which device IDs a replay may see.
-	"backend/services/device-management/model/api.go": {"Api.ReplayDeviceIDWatermark"},
 	// Locks and reads one profile row by the id a type of this tenant already names, because a
 	// dangling reference can name another tenant's profile and the review trigger locks it by id.
 	"backend/services/device-management/model/api_automation_review_break_glass.go": {"holdDeadProfile"},
@@ -73,6 +70,8 @@ var sanctionedSystemContexts = map[string][]string{
 		"CommandDeliveryProcessor.deliverPendingCommands", "CommandDeliveryProcessor.sweepLocked",
 		"CommandDeliveryProcessor.failUnacknowledgedPulls",
 	},
+	// One bounded read of the gateway dispatches of every tenant that are due to be sent again;
+	// each is then claimed, sent and rescheduled under that row's own core.WithTenant.
 	// The downlink acknowledgement sweep lists overdue pending downlinks across tenants (one read), then
 	// answers, claims and deletes each under that row's own core.WithTenant.
 	"backend/services/outbound-connectors/lpwan/pending.go":    {"DBPending.Expired"},
@@ -181,16 +180,16 @@ var sanctionedSystemContexts = map[string][]string{
 	"backend/services/device-state/processor/StateProcessor.go": {"StateProcessor.runInactivityMonitor"},
 	// The deletion resweep reads due watermark keys of every tenant in one bounded read (no event or anchor data); every cleanup and schedule write runs under that row's own core.WithTenant.
 	"backend/services/event-management/model/entity_deletion_watermarks.go": {"Api.DueEntityDeletionWatermarks"},
-	// Replay schedules across tenant IDs and removes expired receipt keys in bounded batches.
+	// Replay schedules across tenant IDs and removes expired receipt keys and finished jobs in bounded batches.
 	// Claims, archive reads and event writes stay tenant scoped.
-	"backend/services/event-management/model/failed_replay.go": {"Api.PendingReplayTenants", "Api.PruneReplayReceipts"},
-	// Closed quota reservations are pruned across tenants in bounded batches after the retry window.
-	"backend/services/event-management/model/replay_quota.go": {"Api.PruneReplayQuotaReservations"},
+	"backend/services/event-management/model/failed_replay.go": {"Api.PendingReplayTenants", "Api.PruneReplayJobs", "Api.PruneReplayReceipts"},
 	// The analytics surface (functions, views, grants and its generation row) is instance-wide DDL with no tenant rows; the reconcile runs under one advisory lock for the whole instance.
 	"backend/services/event-management/model/analytics_generation.go": {"withAnalyticsGeneration"},
 	"backend/services/event-management/model/lifecycle.go":            {"ApplyDataLifecyclePolicies"},
 	"backend/services/event-management/model/usage.go": {"Api.PruneUsageWorkingTables", "Api.RollupUsageHours",
 		"Api.RollupUsagePass"},
+	// The usage report publisher reads the database clock and no table; each tenant's usage and epoch are read under its own core.WithTenant.
+	"backend/services/event-management/usagepublish/publisher.go":    {"New"},
 	"backend/services/event-management/processor/backfill/worker.go": {"Worker.pass"},
 	"backend/services/event-management/processor/backfill/tail.go":   {"TailSweeper.sweep", "TailSweeper.refreshWithLock"},
 	"backend/services/event-management/processor/backfill/hourly.go": {"hourlyDBProgress.scoped"},

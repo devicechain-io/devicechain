@@ -9,8 +9,10 @@ import {
 } from '@/components/registry';
 import { listGeoFences, getGeoFence, deleteGeoFence, type GeoFence } from '@/lib/api/geofences';
 import { GeoFenceForm } from './GeoFenceForm';
+import { CrossingsPanel } from './CrossingsPanel';
 import { FenceHistoryPanel } from './FenceHistoryPanel';
-import { fromGeometryDocument } from './geometry';
+import { fromGeometryDocument, heightRangeOf } from './geometry';
+import { HeightRangeText } from './HeightRangeField';
 
 /** The vertex count an operator drew — the closing position is not one of them. */
 function vertexCount(fence: GeoFence): number | null {
@@ -45,6 +47,10 @@ export const geofenceResource: RegistryResource<GeoFence> = {
         );
       },
     },
+    {
+      header: 'entities:geofenceColHeight',
+      cell: (f) => <HeightRangeText range={heightRangeOf(f.geometry)} />,
+    },
     createdColumn<GeoFence>(),
   ],
   // 🔴 Keyed on the entity. The form seeds its ring and closed-state from the
@@ -56,6 +62,13 @@ export const geofenceResource: RegistryResource<GeoFence> = {
     <GeoFenceForm key={fence?.id ?? 'new'} entity={fence} onDone={onDone} />
   ),
   detailTabs: [
+    {
+      value: 'crossings',
+      label: 'entities:geofenceCrossingsTab',
+      // eslint-disable-next-line i18next/no-literal-string -- an authority, not text.
+      requires: 'location:read',
+      render: (fence) => <CrossingsPanel key={fence.id} entity={fence} />,
+    },
     {
       value: 'history',
       label: 'entities:geofenceHistoryTab',

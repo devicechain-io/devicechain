@@ -7,7 +7,7 @@ title: Geocercas
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Planeado: tipos de geometría adicionales — el esquema reserva `POLYGON_2_5D` y `VOXEL_3D`, ambos rechazados hoy en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), [cajas en un marco local](#boxes) (`BOX_3D`) y [pasos por una puerta](#gate-crossings), que activa un operador. Planeado: `VOXEL_3D` y `PRISM_3D`, nombres reservados que hoy se rechazan en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -76,6 +76,69 @@ Esto importa más de lo que parece. Antes de que la comprobación se ejecutara e
 :::tip La consola advierte antes de que el servidor rechace
 Mientras dibujas, la consola señala de inmediato una forma que se autointerseca. Su comprobación es una aproximación plana de la esférica que realiza el servidor, así que ambas pueden discrepar en geocercas muy grandes o en las que cruzan el antimeridiano. Por eso la consola solo *advierte*; la respuesta del servidor es la que decide.
 :::
+
+## Geocercas con un rango de altura (vista previa) {#height-range}
+
+Una geocerca puede llevar una altura mínima y una máxima, de modo que una regla distinga un dron que está dentro de una capa de aire permitida de otro que está por encima. En la consola, selecciona **Limitar por altura** e introduce ambas alturas. A través de GraphQL, el tipo del documento es `POLYGON_2_5D` y lleva un `altitude`:
+
+```json
+{
+  "kind": "POLYGON_2_5D",
+  "geometry": { "type": "Polygon", "coordinates": [[[8.54, 47.37], [8.55, 47.37], [8.55, 47.38], [8.54, 47.37]]] },
+  "altitude": { "minMeters": 400, "maxMeters": 520 }
+}
+```
+
+- Las alturas son **metros sobre el elipsoide WGS84**, la altura que informa un receptor de satélite. No son alturas sobre el suelo ni sobre el nivel del mar, que pueden diferir en decenas de metros.
+- Ambos extremos están dentro de la geocerca. La mínima debe ser menor que la máxima, y ambas deben estar a menos de 100 000 m de cero.
+- Una regla usa la misma prueba, `geo.inFence("token")`, y el historial muestra las alturas que tenía cada versión.
+- Los mapas dibujan la huella y nombran el rango junto a la geocerca.
+
+**Una posición sin altura no se puede comprobar.** Si el dispositivo está fuera de la huella, la respuesta es "fuera" sea cual sea su altura. Si está sobre la huella y el evento no lleva elevación, la plataforma no adivina: la muestra se omite y se cuenta como un error de evaluación, y también en `devicechain_eventprocessing_detect_fence_missing_height_total`. La vista previa de autoría indica las alturas que faltan como motivo. Para corregirlo, haz que el dispositivo envíe `elevation` con su posición.
+
+### Activarlo {#height-range-turn-on}
+
+Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después, en una actualización propia, pasa esta [superposición de valores](../deployment/tuning-an-instance.md) con `--values`:
+
+```yaml title="areas-3d.yaml"
+areas3dPreview:
+  enabled: true
+```
+
+La consulta `geoFenceKinds` enumera los tipos que acepta una instancia, y la consola muestra el control solo cuando el tipo está ahí. Volver a desactivar el ajuste rechaza nuevos rangos de altura; los guardados siguen en vigor y se pueden renombrar o eliminar.
+
+## Cajas en un marco local (vista previa) {#boxes}
+
+Algunos lugares son más fáciles de describir en metros que en grados: una puerta de un circuito de carreras, un muelle de carga, un nivel de estanterías. Un **marco local** da a un sitio sus propias coordenadas, y una **caja** es una geocerca situada en ellas.
+
+### Marcos locales {#local-frames}
+
+Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84) y un rumbo. El eje y apunta en la dirección del rumbo, el eje x a su derecha, y z es la altura en metros sobre el origen del marco. Con rumbo 0, x es el este e y es el norte. Los tres están en metros. Crea uno en la consola en **Organización → Áreas → Marcos locales**, o con `createLocalFrame`.
+
+Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Al eliminar un marco se eliminan también sus revisiones, y no se rechaza porque haya una caja dibujada en él. Una versión posterior puede rechazarlo mientras otra cosa use el marco. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
+
+### Dibujar una caja {#box-fence}
+
+En una geocerca nueva, elige **Caja en un marco local**, selecciona el marco e introduce el centro, el rumbo y el tamaño. El contorno aparece en el mapa mientras escribes. A través de GraphQL, el tipo es `BOX_3D`:
+
+```json
+{
+  "kind": "BOX_3D",
+  "box": {
+    "frame": { "token": "race-course" },
+    "center": { "x": 40, "y": 0, "z": 3 },
+    "headingDegrees": 90,
+    "size": { "depth": 1.4, "width": 9, "height": 6 }
+  }
+}
+```
+
+- La **profundidad** se mide a lo largo del rumbo de la caja, la **anchura** a través de él y la **altura** hacia arriba. El rumbo gira en el sentido de las agujas del reloj desde el eje y del marco.
+- El centro es el punto medio de la caja, así que la puerta anterior va desde la altura del origen del marco hasta 6 m por encima.
+- Cada lado mide entre 0,1 m y 10 000 m, y el centro está a menos de 10 000 m del origen.
+- La plataforma añade al documento guardado la posición del marco y el contorno. Lo que envíes en su lugar se reemplaza.
+
+Las reglas usan el mismo `geo.inFence("token")`. Una caja necesita la altura de cada posición cercana a su contorno, igual que un [rango de altura](#height-range), y el [mismo ajuste](#height-range-turn-on) permite guardarla.
 
 ## Contención esférica {#the-maths-is-spherical}
 
@@ -163,6 +226,68 @@ No se pierde nada del historial cuando eso ocurre. La instantánea de cada versi
 El motor también vuelve a leer el conjunto de geocercas actual de cada inquilino desde el historial almacenado cada pocos minutos. Normalmente eso no cambia nada, porque una edición de geocerca se le anuncia al motor en el momento. Importa en un caso poco común: guardar una geocerca nunca falla porque no se haya podido enviar el anuncio, así que si ese anuncio se pierde, el motor seguiría evaluando contra la versión anterior hasta su siguiente reinicio. La relectura periódica cierra ese hueco, así que **una edición de geocerca surte efecto en unos pocos minutos como mucho, incluso si su anuncio nunca llega** — sin reinicio y sin necesidad de volver a guardar la geocerca.
 
 Para saber cómo se autoran y evalúan las reglas de detección, consulta [procesamiento de eventos](./event-processing.md). Para los datos de ubicación en sí, consulta [conectar un dispositivo](../guides/connecting-a-device.md).
+
+## Leer la trayectoria de un dispositivo (vista previa) {#device-path}
+
+`devicePath`, en event-management, devuelve dónde estuvo un dispositivo durante un intervalo, empezando por lo más antiguo. Si le das un marco local, cada posición se devuelve también en metros de ese marco:
+
+```graphql
+query Path {
+  devicePath(
+    deviceToken: "drone-1"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    frame: { latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0 }
+    pageSize: 1000
+  ) {
+    points { location { occurredTime } x y z }
+    hasMore
+    endCursor
+  }
+}
+```
+
+Copia los números del marco local o de una de sus revisiones. `z` es null cuando el dispositivo no informó su elevación. Para leer la página siguiente, pasa `endCursor` como `after`. La consulta requiere `location:read`.
+
+## Pasos por una puerta (vista previa) {#gate-crossings}
+
+`geo.inFence` dice si una posición está dentro de una geocerca. Un dron a velocidad de carrera puede enviar una posición antes de una puerta y la siguiente después, y ninguna dentro. Una regla de **paso por una puerta** mira el trayecto entre dos posiciones, así que encuentra ese paso, su momento y su sentido.
+
+La puerta es una [caja](#boxes) en vigor. Su rumbo es el sentido directo. En la consola, crea una regla de detección del tipo **Paso por una puerta**, o escribe la definición mediante GraphQL:
+
+```json
+{ "name": "Lap", "type": "crossing", "gate": "start", "direction": "forward", "gap": "300ms" }
+```
+
+- **direction** es `forward` (directo), `reverse` (inverso) o `any` (cualquiera). Si se omite, vale cualquiera.
+- **gap** es el tiempo máximo entre dos posiciones que aún se unen, como mucho 10 segundos. Tres veces el intervalo de envío del dispositivo es un buen comienzo, y si lo omites se usan 300 ms. Dos posiciones más separadas no se unen, así que un paso mientras el dispositivo callaba no se adivina ni se registra.
+- Las dos posiciones necesitan una `elevation`, y ambas deben evaluarse con la misma ubicación de la puerta. Una posición sin elevación, o que llega cuando la puerta no existe o no es una caja, termina el trayecto: las posiciones anterior y posterior no se unen. Un trayecto que pasa al lado, por encima o por debajo de la abertura no es un paso.
+
+Las acciones de la regla se ejecutan una vez por cada paso. Una alarma que genere se retira en la siguiente posición del dispositivo, porque un paso es un instante y no un estado. Publicar una regla así requiere el [mismo ajuste](#height-range-turn-on) que guardar una caja. Al desactivar el ajuste también se detienen las reglas de paso por una puerta ya publicadas, y al volver a activarlo se ponen en marcha de nuevo.
+
+Publicar una nueva versión del perfil descarta los resultados que aún esperan posiciones tardías, como ocurre con todos los tipos de regla: es posible que no se registre un paso de los últimos segundos antes de publicar.
+
+### Tiempos de vuelta {#lap-times}
+
+Cada paso que encuentra una regla publicada se registra una sola vez, por muchas reglas que vigilen la puerta, y se conserva 90 días. La pestaña **Pasos** de la puerta en la consola los muestra, empezando por el más reciente, con el tiempo desde que el mismo dispositivo pasó por última vez en el mismo sentido: en una puerta de salida, el tiempo de vuelta. `gateCrossings`, en event-processing, devuelve la misma lista y requiere `location:read`:
+
+```graphql
+query Laps {
+  gateCrossings(
+    gateToken: "start"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    pageSize: 100
+  ) {
+    crossings { deviceToken crossedAt direction speed }
+    hasMore
+    endCursor
+  }
+}
+```
+
+- El tiempo se calcula a partir de las dos posiciones a cada lado de la puerta, como si el dispositivo volara recto y a velocidad constante entre ellas. **Es para demostración, no un cronometraje certificado.** En nuestro simulador de carreras, con diez posiciones por segundo a unos 34 m/s, cada paso quedó a menos de un milisegundo del registrado por el propio simulador. Un receptor real añade su error de posición.
+- Un paso aparece unos segundos después de ocurrir, normalmente antes de 15. El motor espera primero las posiciones que llegan tarde, así que la respuesta es definitiva: un reinicio del motor, o posiciones enviadas dos veces o desordenadas dentro de esa espera, dan los mismos pasos en los mismos momentos.
 
 ## Permisos {#permissions}
 

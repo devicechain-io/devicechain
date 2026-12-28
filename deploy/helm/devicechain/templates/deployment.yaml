@@ -24,6 +24,7 @@ ADR-022 review hardening:
 {{- $enabledAreas := splitList "," (include "devicechain.enabledAreas" .) }}
 {{- $areaBound := splitList "," (include "devicechain.areaBoundAreas" .) }}
 {{- $otaPeer := has "update-management" $enabledAreas }}
+{{- $commandsPeer := has "command-delivery" $enabledAreas }}
 {{- $mintStamps := .Values.instance.areaMintCredentialStamps | default dict }}
 {{- $rootKeyAreas := splitList "," (include "devicechain.areasUsingRootKey" .) }}
 {{- $dbLoginAreas := splitList "," (include "devicechain.areaDatabaseLoginAreas" .) }}
@@ -37,6 +38,7 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- range $area := $enabledAreas }}
 {{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
 {{- $snapshotScale := and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
+{{- $usageReports := and (eq $area "event-management") (($root.Values.usageReports | default dict).enabled) }}
 {{- $enrol := include "devicechain.claimReadinessReleaseName" $root }}
 {{- $owner := and $enrol (has $area (list "device-management" "command-delivery")) }}
 {{- $issuer := and $enrol $claimReadinessCensus }}
@@ -52,6 +54,13 @@ Deployment mounts any. */}}
 {{- end }}
 {{- if and $otaPeer (get $mintStamps "fleet-ota") (has $area (list "device-management" "user-management")) }}
 {{- $mintAreas = append $mintAreas "fleet-ota" }}
+{{- end }}
+{{- if and $commandsPeer (get $mintStamps "fleet-commands") (has $area (list "device-management" "user-management")) }}
+{{- $mintAreas = append $mintAreas "fleet-commands" }}
+{{- end }}
+{{- /* The board-report caller: notification-management hosts it. */}}
+{{- if and (has "notification-management" $enabledAreas) (get $mintStamps "board-report") (has $area (list "notification-management" "user-management")) }}
+{{- $mintAreas = append $mintAreas "board-report" }}
 {{- end }}
 {{- $areaCfg := get ($root.Values.functionalAreas | default dict) $area | default dict }}
 {{/*
@@ -160,21 +169,11 @@ spec:
   source, the others stand by) and needs no rollout strategy.
   */}}
   {{- /*
-  Failed-event replay intent lives OUTSIDE the shared instance config, in
-  failedEventReplayEnabled, on both the inline and the existing-Secret path: the instance
-  config is also read by older pods during a roll, and the chart strips the key from both
-  documents it writes (devicechain.lockFailedEventReplay).
-
-  🔴 The intent does NOT choose the rollout strategy. Whether the event writers must be
-  recreated depends on whether the event-identity watermark is already sealed, which only
-  the running instance knows; the chart renders offline and cannot. dcctl decides it and
-  supplies functionalAreas.<area>.strategy, and the chart renders what it was given, so the
-  same values render the same Deployment under install, upgrade and `helm template` alike.
-  Deriving Recreate here would recreate both writer areas on every rollout for as long as
-  replay is on. Pinned by TestReplayWritersRenderTheSuppliedStrategy
-  (backend/cli/bootstrap/replay_render_test.go).
+  Failed-event replay is switched on by dcctl, which stops both areas together before it changes
+  the activation (backend/cli/bootstrap/failedreplay.go). It travels as an environment variable
+  and never in the shared instance config, which older pods read during a roll.
   */}}
-  {{- $replayArea := and $root.Values.failedEventReplayEnabled (has $area (list "event-management" "device-management")) }}
+  {{- $replayArea := and $root.Values.failedEventReplayActivation (has $area (list "event-management" "device-management")) }}
   {{- $strategy := get $areaCfg "strategy" | default "RollingUpdate" }}
   {{- /* v1.17: notification-management migrates at pod startup. Recreate scales
   every old ReplicaSet to zero and waits for its pods to terminate before the
@@ -217,7 +216,7 @@ spec:
   {{- if and (hasKey $singleServingAreas $area) (eq $strategy "RollingUpdate") (not (has (toString $maxSurge) (list "0" "0%"))) }}
   {{- fail (printf "functionalAreas.%s: strategy RollingUpdate with rollingUpdate.maxSurge %v starts the new pod before the old one stops, so every rollout briefly runs two serving pods of an area that can only run ONE. Use strategy Recreate (what this area ships with), or set rollingUpdate.maxSurge to 0 and rollingUpdate.maxUnavailable to 1 (chart-wide settings) so the old pod stops first. %s" $area $maxSurge (get $singleServingAreas $area)) }}
   {{- end }}
-  {{- if and (eq $strategy "Recreate") (gt $replicas 1) (not $replayArea) (not $drainNotifications) }}
+  {{- if and (eq $strategy "Recreate") (gt $replicas 1) (not $drainNotifications) }}
   {{- fail (printf "functionalAreas.%s: strategy Recreate stops every pod before starting any, so replicas above 1 buys nothing during a rollout and leaves the area down for the whole gap — and outside a rollout it is simply N permanent pods. Use replicas:1 with Recreate, or RollingUpdate if this area supports warm standbys (got replicas:%v)." $area $replicas) }}
   {{- end }}
   {{- if and (eq $strategy "Recreate") (eq $area "event-sources") }}
@@ -336,6 +335,9 @@ spec:
       {{- else if $snapshotScale }}
       serviceAccountName: {{ include "devicechain.snapshotScaleCensusName" $root }}
       automountServiceAccountToken: false
+      {{- else if $usageReports }}
+      serviceAccountName: {{ include "devicechain.usageReportsName" $root }}
+      automountServiceAccountToken: false
       {{- else }}
       {{- if $root.Values.serviceAccount.create }}
       serviceAccountName: {{ include "devicechain.serviceAccountName" $root }}
@@ -369,8 +371,20 @@ spec:
               value: "4"
             {{- end }}
             {{- end }}
+            {{- if and $commandsPeer (eq $area "device-management") }}
+            - name: DC_FLEET_COMMANDS_PEER_URL
+              value: {{ printf "http://command-delivery:%v/graphql" $root.Values.service.port | quote }}
+            {{- end }}
             {{- if $snapshotScale }}
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.areas3dPreview | default dict).enabled) }}
+            - name: DC_AREAS_3D_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if $usageReports }}
+            - name: DC_USAGE_REPORTS
               value: "true"
             {{- end }}
             {{- if $claimReadinessCensus }}
@@ -466,6 +480,14 @@ spec:
             {{- if eq $area "event-sources" }}
             - name: EVENT_SOURCES_INGEST_METERING
               value: {{ (($root.Values.eventSources).ingestMetering) | default "legacy" | quote }}
+            {{- if (($root.Values.eventSources).deviceHttps).secretName }}
+            - name: EVENT_SOURCES_DEVICE_HTTPS_DIR
+              value: /etc/dc-device-https
+            {{- end }}
+            {{- end }}
+            {{- if and (eq $area "lwm2m-ingest") $areaCfg.serverCertificateSecret }}
+            - name: LWM2M_INGEST_SERVER_CERTIFICATE_DIR
+              value: /etc/dc-server-certificate
             {{- end }}
             {{- /* user-management's superuser SEED password, from the instance's own
             Secret (devicechain.superuserSecret) — never from a config document, and
@@ -554,12 +576,8 @@ spec:
             {{- end }}
             {{- end }}
             {{- if $replayArea }}
-            {{- if eq $area "event-management" }}
-            - name: DC_REPLAY_WRITER_ROLLOUT
-              value: {{ $strategy | quote }}
-            - name: DC_REPLAY_PREVIEW_REPLICAS
-              value: {{ $replicas | quote }}
-            {{- end }}
+            - name: DC_FAILED_REPLAY_ACTIVATION
+              value: {{ $root.Values.failedEventReplayActivation | quote }}
             {{- $replayRole := ternary "event-replay" "event-replay-resolver" (eq $area "event-management") }}
             {{- range $env, $key := dict "DC_NATS_REPLAY_USER" "user" "DC_NATS_REPLAY_PASSWORD" "password" }}
             - name: {{ $env }}
@@ -610,8 +628,8 @@ spec:
             duplicate name later in the list wins, so an entry here would replace that login. Refused
             for every area, literal or valueFrom alike. */}}
             {{- range $e := get $areaCfg "extraEnv" | default list }}
-            {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL")) }}
-            {{- fail "device-management extraEnv cannot replace the fleet OTA rollout wiring" }}
+            {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL" "DC_FLEET_COMMANDS_PEER_URL")) }}
+            {{- fail "device-management extraEnv cannot replace the bulk change peer wiring" }}
             {{- end }}
             {{- if hasPrefix "DC_RDB_" (toString (get $e "name")) }}
             {{- fail (printf "functionalAreas.%s.extraEnv sets %s. Variables named DC_RDB_* carry an area's own database login, which the chart projects from that area's own Secret; an extraEnv entry of the same name would replace it. Remove the entry: to change an area's database login, change the Secret named by instance.areaDatabaseSecrets.%s." $area (toString (get $e "name")) $area) }}
@@ -622,6 +640,9 @@ spec:
             {{- if and $drainNotifications (eq (toString (get $e "name")) "DC_NOTIFICATION_ROLLOUT") }}
             {{- fail "functionalAreas.notification-management.extraEnv sets DC_NOTIFICATION_ROLLOUT. Remove the entry so the service reads its Deployment strategy." }}
             {{- end }}
+            {{- if eq (toString (get $e "name")) "DC_BOARD_REPORT_TENANTS" }}
+            {{- fail (printf "functionalAreas.%s.extraEnv sets DC_BOARD_REPORT_TENANTS, which two services must agree on. Set functionalAreas.notification-management.boardReports.tenants instead, and remove the entry." $area) }}
+            {{- end }}
             {{- if eq (toString (get $e "name")) "DC_PUBLISHER_OBSERVER_PASSWORD" }}
             {{- fail "extraEnv cannot replace the publisher observer credential" }}
             {{- end }}
@@ -629,10 +650,10 @@ spec:
             {{- fail "extraEnv cannot replace an owner enrolment identity" }}
             {{- end }}
             {{- if eq (toString (get $e "name")) "DC_POD_UID" }}
-            {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which names the replica to the replay coverage ledger, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
+            {{- fail (printf "functionalAreas.%s.extraEnv sets DC_POD_UID. The chart sets it from the pod's own UID, which is how the service knows its own replica, and an extraEnv entry of the same name would replace it. Remove the entry." $area) }}
             {{- end }}
-            {{- if and (eq $area "event-management") (eq (toString (get $e "name")) "DC_REPLAY_WRITER_ROLLOUT") }}
-            {{- fail "functionalAreas.event-management.extraEnv sets DC_REPLAY_WRITER_ROLLOUT. The chart sets it from the Deployment's own update strategy, which event-management reads to know how its writers are rolled, and an extraEnv entry of the same name would replace it. Remove the entry." }}
+            {{- if eq (toString (get $e "name")) "DC_FAILED_REPLAY_ACTIVATION" }}
+            {{- fail (printf "functionalAreas.%s.extraEnv sets DC_FAILED_REPLAY_ACTIVATION. Failed-event replay is switched on with dcctl upgrade --failed-event-replay, which stops the event writers first. Remove the entry." $area) }}
             {{- end }}
             {{- if and (eq $area "user-management") (eq (get $e "name") "DC_SERVICE_TOKEN_CEILING_MODE") }}
             {{- fail "Set functionalAreas.user-management.serviceTokenCeilingMode to configure DC_SERVICE_TOKEN_CEILING_MODE, and remove the duplicate entry from extraEnv." }}
@@ -653,6 +674,14 @@ spec:
             - name: DC_DASHBOARD_SHARE_LINK_TENANTS
               value: {{ join "," . | quote }}
             {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- /* Both services check the list for themselves, so both get the one value,
+            and neither does in a profile that cannot send a report. */}}
+            {{- if and (has "notification-management" $enabledAreas) (has $area (list "notification-management" "user-management")) }}
+            {{- with (((get ($root.Values.functionalAreas | default dict) "notification-management") | default dict).boardReports | default dict).tenants }}
+            - name: DC_BOARD_REPORT_TENANTS
+              value: {{ join "," . | quote }}
             {{- end }}
             {{- end }}
             {{- /* command-delivery's boot identity is the chart's, set above. An older values file
@@ -690,6 +719,11 @@ spec:
             {{- if $owner }}
             - name: owner-rpc
               containerPort: {{ include "devicechain.ownerRPCPort" $root }}
+              protocol: TCP
+            {{- end }}
+            {{- if and (eq $area "event-sources") (($root.Values.eventSources).deviceHttps).secretName }}
+            - name: device-https
+              containerPort: 8443 # deviceHTTPSPort
               protocol: TCP
             {{- end }}
             {{- if eq $area "user-management" }}
@@ -758,6 +792,11 @@ spec:
               mountPath: /var/run/devicechain/snapshot-scale
               readOnly: true
             {{- end }}
+            {{- if $usageReports }}
+            - name: usage-reports
+              mountPath: /var/run/devicechain/usage-reports
+              readOnly: true
+            {{- end }}
             - name: instance-config
               mountPath: /etc/dci-config
               readOnly: true
@@ -774,6 +813,16 @@ spec:
             - name: microservice-config
               mountPath: /etc/dct-config
               readOnly: true
+            {{- if and (eq $area "event-sources") (($root.Values.eventSources).deviceHttps).secretName }}
+            - name: device-https
+              mountPath: /etc/dc-device-https
+              readOnly: true
+            {{- end }}
+            {{- if and (eq $area "lwm2m-ingest") $areaCfg.serverCertificateSecret }}
+            - name: server-certificate
+              mountPath: /etc/dc-server-certificate
+              readOnly: true
+            {{- end }}
             {{- if $mountBlob }}
             - name: blob-store
               mountPath: {{ $blobPath | quote }}
@@ -798,6 +847,16 @@ spec:
           terminationMessagePolicy: File
           {{- end }}
       volumes:
+        {{- if and (eq $area "event-sources") (($root.Values.eventSources).deviceHttps).secretName }}
+        - name: device-https
+          secret:
+            secretName: {{ $root.Values.eventSources.deviceHttps.secretName }}
+        {{- end }}
+        {{- if and (eq $area "lwm2m-ingest") $areaCfg.serverCertificateSecret }}
+        - name: server-certificate
+          secret:
+            secretName: {{ $areaCfg.serverCertificateSecret }}
+        {{- end }}
         {{- if and $owner (eq $area "command-delivery") }}
         - name: publisher-key
           emptyDir:
@@ -849,8 +908,8 @@ spec:
                       path: release.json
               {{- end }}
         {{- end }}
-        {{- if $snapshotScale }}
-        - name: snapshot-scale-census
+        {{- if or $snapshotScale $usageReports }}
+        - name: {{ ternary "usage-reports" "snapshot-scale-census" (not $snapshotScale) }}
           projected:
             sources:
               - serviceAccountToken:
@@ -909,12 +968,13 @@ spec:
         {{- /* OPTIONAL in user-management, which must start whether or not an area-bound area's
         credential exists yet (with none it mints nothing for that area); REQUIRED in the area
         itself, which can do nothing without it and must not start as if it could.
-        The OTA peer is optional in device-management too: its absence only withholds OTA. */}}
+        The bulk change peers are optional in device-management too, and board-report in
+        notification-management: an absent one only withholds its kind, or board reports. */}}
         {{- range $b := $mintAreas }}
         - name: mint-{{ $b }}
           secret:
             secretName: {{ include "devicechain.areaMintSecret" (dict "root" $root "area" $b) | quote }}
-            optional: {{ or (eq $area "user-management") (eq $b "fleet-ota") }}
+            optional: {{ or (eq $area "user-management") (has $b (list "fleet-ota" "fleet-commands" "board-report")) }}
             items:
               - key: credential
                 path: credential

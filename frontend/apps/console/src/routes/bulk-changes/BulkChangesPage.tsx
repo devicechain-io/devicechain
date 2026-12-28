@@ -32,7 +32,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 
 const PAGE_SIZE = 20;
 const COLUMNS = ['name', 'kind', 'dispatch', 'evidence', 'targetCount', 'createdAt'] as const;
-const PREVIEW_KINDS = ['facets.set', 'devices.setEnabled', 'groups.membership'];
+const PREVIEW_KINDS = ['facets.set', 'devices.setEnabled', 'groups.membership', 'commands.send'];
 const FILTERS = [
   { field: 'dispatch', values: ['DRAFT', 'PLANNING', 'READY', 'RUNNING', 'PAUSED', 'DISPATCHED', 'ABORTED'] },
   { field: 'evidence', values: ['OPEN', 'CLOSED'] },

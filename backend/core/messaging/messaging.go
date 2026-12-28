@@ -213,6 +213,20 @@ func (m Message) WithOrigin(o Origin) Message {
 	return m
 }
 
+// WithSendCheck attaches a check that decides, once the message's turn has come and directly before the
+// first send, whether it still goes out. When check fails nothing is sent and its error is returned.
+func (m Message) WithSendCheck(check func() error) Message {
+	m.sendCheck = check
+	return m
+}
+
+func (m Message) checkSend() error {
+	if m.sendCheck == nil {
+		return nil
+	}
+	return m.sendCheck()
+}
+
 // Message is a transport-neutral message envelope used by producers and
 // consumers across services. It replaces the previous direct dependency on
 // segmentio/kafka-go's Message type.
@@ -244,8 +258,7 @@ func (m Message) WithOrigin(o Origin) Message {
 // consumer wire. The reference disposition, with the full rationale, is the settler
 // in event-sources' gateway_jetstream.go (ADR-030).
 type Message struct {
-	liveReadingCredit     func() error
-	holdLiveReadingCredit bool
+	sendCheck func() error
 	// QueuedAt is local admission time for an async publish with an upstream
 	// queue (external MQTT). Never derive it from a device or broker timestamp.
 	QueuedAt time.Time `json:"-"`
@@ -874,7 +887,9 @@ const (
 	SegmentResponses = streams.SegmentResponses
 	SegmentReports   = streams.SegmentReports
 	SegmentCommands  = streams.SegmentCommands
-	SegmentDesired   = streams.SegmentDesired
+	// SegmentUnusedCommands is granted so that an agent up to v2.0 still connects; nothing is sent there.
+	SegmentUnusedCommands = streams.SegmentUnusedCommands
+	SegmentDesired        = streams.SegmentDesired
 
 	// Segment count and the position of each segment within a well-formed gateway subject:
 	// {instance}.{tenant}.gateways.{gateway}.devices.{child}.{leaf}.

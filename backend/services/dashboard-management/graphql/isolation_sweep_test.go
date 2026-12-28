@@ -25,12 +25,14 @@ func TestIsolationSweep(t *testing.T) {
 	sqldb.SetMaxOpenConns(1)
 	f.dashboard(t, "acme-tenant", "d-acme", true, "acme")
 	f.dashboard(t, "acme-tenant", "d-globex", true, "globex")
+	f.note(t, "d-globex", "globex shutdown", "")
 	out := isolationsweep.Run(t, isolationsweep.Config{
 		Schema:   gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{}),
 		Scoped:   f.member("customer:acme"),
 		Unscoped: f.author("acme-tenant"),
 		Probe:    "d-globex",
 		Hidden:   []string{"globex"},
+		Literals: map[string]string{"ids": `"2"`}, // d-globex is the second dashboard.
 	})
 	counts := map[string]int{}
 	for _, o := range out {
@@ -45,7 +47,7 @@ func TestIsolationSweep(t *testing.T) {
 	}
 	t.Logf("swept %d operations as acme's member: %v", len(out), counts)
 	// The sweep reached the opted-in reads, and they answered data rather than a refusal.
-	for _, op := range []string{"query dashboards", "query publishedDashboard"} {
+	for _, op := range []string{"query dashboards", "query publishedDashboard", "query dashboardNotes"} {
 		o, ok := isolationsweep.OutcomeOf(out, op)
 		if !ok || !o.Data {
 			t.Errorf("%s: %+v (reached=%v), want data for acme's member", op, o, ok)
@@ -67,12 +69,14 @@ func TestIsolationSweepForAGroupMember(t *testing.T) {
 	f.targets.shareable["group:yard"] = true
 	f.dashboard(t, "acme-tenant", "d-north", true, "group:north")
 	f.dashboard(t, "acme-tenant", "d-yard", true, "group:yard")
+	f.note(t, "d-yard", "yard is closed", "")
 	out := isolationsweep.Run(t, isolationsweep.Config{
 		Schema:   gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{}),
 		Scoped:   f.member("group:north"),
 		Unscoped: f.author("acme-tenant"),
 		Probe:    "d-yard",
 		Hidden:   []string{"yard"},
+		Literals: map[string]string{"ids": `"2"`}, // d-yard is the second dashboard.
 	})
 	t.Logf("swept %d operations as group:north's member", len(out))
 	for _, op := range []string{"query dashboards", "query publishedDashboard"} {

@@ -15,6 +15,7 @@ var purgeCoverageUserManagement = purgeCoverageArea{
 		{"user-management.iam_control_activation_receipts", `"user-management".iam_control_activation_receipts`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policy_versions", `"user-management".iam_agent_policy_versions`, "tenant_id = ?", 1},
 		{"user-management.iam_memberships", `"user-management".iam_memberships`, "tenant_id = ?", 1},
+		{"user-management.iam_favourites", `"user-management".iam_favourites`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{
 		"user-management.audit_events":                           sharedJournal,
@@ -37,6 +38,7 @@ var purgeCoverageUserManagement = purgeCoverageArea{
 		"user-management.iam_mfa_source_failures":                indirectTable,
 		"user-management.iam_oauth_clients":                      indirectTable,
 		"user-management.iam_partition_config":                   indirectTable,
+		"user-management.iam_report_permissions":                 representedTenantPredicate,
 		"user-management.iam_roles":                              separateDrillAssertion,
 		"user-management.iam_service_account_roles":              indirectTable,
 		"user-management.iam_service_account_secrets":            indirectTable,

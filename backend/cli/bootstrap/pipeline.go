@@ -74,6 +74,10 @@ type State struct {
 	Instance    string
 	KubeContext string
 
+	// OperationUID is the request this run executes for a runner, or "". See
+	// AnnotationLastOperation.
+	OperationUID string
+
 	// What install's first Instance storage preflight judged: whether a missing CRD was a
 	// first install, and the UID of the CRD it read ("" when there was none). The recheck
 	// before the apply is held to both.
@@ -277,6 +281,11 @@ type State struct {
 	DevAllowEgressGiven    []string
 	DevAllowEgressRecorded []string
 	DevAllowEgressChange   bool
+	// FailedReplayActivation is the settled failed-event replay number (0: off), rendered as an
+	// environment variable of the two areas that must agree; FailedReplayChange says the
+	// declaration must record it. See failedreplay.go.
+	FailedReplayActivation int64
+	FailedReplayChange     bool
 	// BrokerMaxConnections is the settled cap on broker connections (0: the server's own limit),
 	// BrokerMaxConnectionsGiven this run's flag, and BrokerMaxConnectionsChange says an upgrade
 	// must record it.

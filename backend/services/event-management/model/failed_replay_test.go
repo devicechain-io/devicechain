@@ -10,7 +10,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 func TestReplayReceiptPruningKeepsCoveredReceipts(t *testing.T) {
@@ -39,26 +38,40 @@ func TestReplayCoverageStartsStrictlyAfterBrokerCutoff(t *testing.T) {
 	api := newFailedEventsTestApi(t)
 	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayCutoff{}))
 	ctx := context.Background()
-	cutoff := ReplayCutoff{Route: "inbound-events", Generation: 7, LastSequence: 100}
-	require.NoError(t, api.RecordReplayCutoff(ctx, cutoff))
+	const route = "inbound-events"
+	covered := func(activation, generation int64, sequence uint64) bool {
+		t.Helper()
+		ok, err := ReplaySourceCovered(ctx, api.RDB.DB(ctx), activation, route, generation, sequence)
+		require.NoError(t, err)
+		return ok
+	}
+	head := func(generation int64, last uint64) []ReplayCutoff {
+		return []ReplayCutoff{{Route: route, Generation: generation, LastSequence: last}}
+	}
+	require.False(t, covered(1, 7, 101), "nothing is covered before an activation")
+	require.Error(t, api.ActivateReplay(ctx, 0, head(7, 100)))
+	require.NoError(t, api.ActivateReplay(ctx, 1, head(7, 100)))
 	require.ErrorContains(t, api.RDB.Database.Exec(`INSERT INTO replay_cutoffs
 		(route, generation, last_sequence, tenant_id) VALUES ('inbound-events', 8, 100, 'acme')`).Error,
 		"replay_cutoffs_instance_scope")
-	require.NoError(t, api.RecordReplayCutoff(ctx, ReplayCutoff{Route: cutoff.Route, Generation: 7, LastSequence: 90}))
-	for _, tc := range []struct {
-		generation int64
-		sequence   uint64
-		covered    bool
-	}{
-		{7, 99, false},
-		{7, 100, false},
-		{7, 101, true},
-		{8, 101, false},
-	} {
-		covered, err := api.ReplaySourceCovered(ctx, cutoff.Route, tc.generation, tc.sequence)
-		require.NoError(t, err)
-		require.Equal(t, tc.covered, covered)
-	}
+	require.False(t, covered(1, 7, 100))
+	require.True(t, covered(1, 7, 101))
+	require.False(t, covered(1, 8, 101), "a recreated stream has no cutoff yet")
+	require.False(t, covered(2, 7, 101), "another activation covers nothing")
+
+	// A second replica or a restart keeps the cutoff and adds only a stream it has not seen.
+	require.NoError(t, api.ActivateReplay(ctx, 1, append(head(7, 150), head(8, 5)...)))
+	require.True(t, covered(1, 7, 101))
+	require.True(t, covered(1, 8, 6))
+
+	// A pod that ran with replay off ends the activation for good; the next one starts later.
+	require.NoError(t, api.CloseReplayActivations(ctx))
+	require.False(t, covered(1, 7, 151))
+	require.ErrorIs(t, api.ActivateReplay(ctx, 1, head(7, 300)), ErrReplayActivationClosed)
+	require.NoError(t, api.ActivateReplay(ctx, 2, head(7, 200)))
+	require.False(t, covered(2, 7, 151), "an event stored while replay was off is not covered")
+	require.True(t, covered(2, 7, 201))
+	require.False(t, covered(1, 7, 201))
 }
 
 func TestReplaySelectionIsBoundedAndTenantScoped(t *testing.T) {
@@ -132,27 +145,10 @@ func TestClaimUsesThePersistedTenantBudget(t *testing.T) {
 	item, _, err := api.ClaimReplayItem(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, item)
+	require.NoError(t, api.ReleaseReplayItem(ctx, *item))
 	item, _, err = replica.ClaimReplayItem(ctx)
 	require.NoError(t, err)
 	require.Nil(t, item)
-}
-
-func TestSharedReplayReadingBudgetHonorsTierOverride(t *testing.T) {
-	api := newFailedEventsTestApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayQuotaAccount{}))
-	ctx := core.WithTenant(context.Background(), "reading-tier")
-	replica := NewApi(api.RDB)
-	debit := func(api *Api) bool {
-		var allowed bool
-		require.NoError(t, api.PersistInTx(ctx, func(tx *gorm.DB) error {
-			var err error
-			allowed, err = DebitLiveQuota(ctx, tx, ReplayQuotaCeiling{Version: 1, RatePerSecond: 0.001, Burst: 3}, 3)
-			return err
-		}))
-		return allowed
-	}
-	require.True(t, debit(api))
-	require.False(t, debit(replica))
 }
 
 func TestReplayPendingCapAppliesAcrossRequests(t *testing.T) {
@@ -166,5 +162,70 @@ func TestReplayPendingCapAppliesAcrossRequests(t *testing.T) {
 	_, err := api.SubmitReplay(ctx, ReplayJob{RequestID: "first", Actor: "actor"}, items)
 	require.NoError(t, err)
 	_, err = NewApi(api.RDB).SubmitReplay(ctx, ReplayJob{RequestID: "second", Actor: "actor"}, items[:1])
+	require.ErrorIs(t, err, ErrReplayQueueFull)
+}
+
+func TestATenantHasOneReplayInFlightAcrossReplicas(t *testing.T) {
+	api := newFailedEventsTestApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayJob{}, &ReplayItem{}, &ReplayBudget{}))
+	ctx := core.WithTenant(context.Background(), "slow")
+	_, err := api.SubmitReplay(ctx, ReplayJob{RequestID: "r", Actor: "actor"}, []ReplayItem{
+		{FailureID: "one", Status: ReplayPending}, {FailureID: "two", Status: ReplayPending},
+	})
+	require.NoError(t, err)
+	claim := func() *ReplayItem {
+		item, _, err := NewApi(api.RDB).ClaimReplayItem(ctx)
+		require.NoError(t, err)
+		return item
+	}
+	first := claim()
+	require.Equal(t, "one", first.FailureID)
+	require.Nil(t, claim(), "another replica must leave the tenant alone")
+	// An attempt that ends without an outcome frees the tenant and waits its own turn.
+	require.NoError(t, api.ReleaseReplayItem(ctx, *first))
+	second := claim()
+	require.Equal(t, "two", second.FailureID)
+	// A worker that died is waited for only until its claim runs out.
+	require.NoError(t, api.RDB.DB(ctx).Model(&ReplayItem{}).Where("job_id = ?", second.JobID).
+		Update("claim_until", time.Now().Add(-time.Second)).Error)
+	require.NotNil(t, claim())
+}
+
+func TestFinishedReplaysAreDeletedAfterTheReceiptRetention(t *testing.T) {
+	api := newFailedEventsTestApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayJob{}, &ReplayItem{}, &ReplayBudget{}))
+	now := time.Now().UTC()
+	old := now.Add(-ReplayReceiptRetention - time.Hour)
+	ctx := core.WithTenant(context.Background(), "acme")
+	for name, job := range map[string]struct {
+		at     time.Time
+		status string
+	}{"finished": {old, ReplayReplayed}, "waiting": {old, ReplayPending}, "recent": {now, ReplayReplayed}, "empty": {old, ""}} {
+		require.NoError(t, api.RDB.DB(ctx).Create(&ReplayJob{ID: name, RequestID: name, CreatedAt: job.at}).Error)
+		if job.status != "" {
+			require.NoError(t, api.RDB.DB(ctx).Create(&ReplayItem{JobID: name, Status: job.status}).Error)
+		}
+	}
+	removed, err := api.PruneReplayJobs(context.Background(), now)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, removed)
+	var jobs, items []string
+	require.NoError(t, api.RDB.DB(ctx).Model(&ReplayJob{}).Order("id").Pluck("id", &jobs).Error)
+	require.NoError(t, api.RDB.DB(ctx).Model(&ReplayItem{}).Order("job_id").Pluck("job_id", &items).Error)
+	require.Equal(t, []string{"recent", "waiting"}, jobs)
+	require.Equal(t, jobs, items)
+}
+
+func TestItemsThatEndAtOnceCountAgainstTheReplayLimit(t *testing.T) {
+	api := newFailedEventsTestApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&ReplayJob{}, &ReplayItem{}, &ReplayBudget{}))
+	ctx := core.WithTenant(context.Background(), "missing")
+	_, err := api.SubmitReplay(ctx, ReplayJob{RequestID: "first", Actor: "actor"}, []ReplayItem{{Status: ReplayPending}})
+	require.NoError(t, err)
+	missing := make([]ReplayItem, MaxReplayItems)
+	for i := range missing {
+		missing[i].Status = ReplayNotReplayable
+	}
+	_, err = api.SubmitReplay(ctx, ReplayJob{RequestID: "second", Actor: "actor"}, missing)
 	require.ErrorIs(t, err, ErrReplayQueueFull)
 }

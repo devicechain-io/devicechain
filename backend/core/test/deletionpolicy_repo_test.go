@@ -9,12 +9,18 @@ import "testing"
 // records that gap honestly. Run with -count=1: Go's cache cannot track models
 // read from other service modules. These decisions must describe THIS branch.
 var repositoryDeletionPolicies = map[string]deletionPolicy{
+	"backend/services/user-management/iam/favourites.go:Favourite": {
+		deletionBounded, "At most ten pins per membership. A deleted device or dashboard leaves an opaque record ID until unpinned, membership cascade or tenant purge."},
 	"backend/services/command-delivery/model/model.go:Command": {
 		deletionTerminate, "DeletionConsumer calls CancelDeletedDeviceCommands: unsent commands created through DeletedTime become CANCELLED/NOT_DELIVERED. Late inserts remain an incarnation gap; sent/terminal rows retain their recorded outcome."},
+	"backend/services/command-delivery/model/bulk_command_receipts.go:bulkCommandReceipt": {
+		deletionHistory, "The receipt keeps the original decision so a late retry after device deletion cannot send a second command. The command itself is cancelled by CancelDeletedDeviceCommands. The tenant purge erases receipts by tenant_id."},
 	"backend/services/command-delivery/model/model_campaign.go:CampaignElement": {
 		deletionBounded, "No device-deletion hook for planned elements. PruneCampaignHistory removes finished elements of cycles older than 30 days; pending/claimed work is excluded, so that retention is not a bound on live work."},
 	"backend/services/command-delivery/model/model_device_gate.go:DeviceGate": {
 		deletionHistory, "CancelDeletedDeviceCommands retains a monotone DeletedThrough timestamp. Claims compare command creation against that floor; later device facts can update Disabled without erasing the floor."},
+	"backend/services/dashboard-management/model/model_notes.go:DashboardNote": {
+		deletionHistory, "A person's text about a time on a dashboard's charts; it records what happened and stays with the dashboard, which deletes it. DeviceID pins the device incarnation it is about, so a device created later under the token does not show it."},
 	"backend/services/dashboard-management/model/model_shares.go:DashboardShare": {
 		deletionPurge, "share_reconciler calls DeleteSharesOfEntity on entity-deleted. This branch has no share-incarnation fence for a share created concurrently with deletion."},
 	"backend/services/device-management/model/desired_publish_obligations.go:desiredPublishObligation": {
@@ -77,6 +83,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "Day-stamped tenant_usage_devices entries deduplicate active-device billing counts within a UTC day. Keeping a deleted device's usage is intentional; this is tenant accounting, not device state."},
 	"backend/services/event-management/model/usage_coverage.go:tenantUsageCoverageReceipt": {
 		deletionHistory, "The receipt keeps a stored event's device token to deduplicate historical device counts within its UTC day. Device deletion and raw-event expiry leave the evidence readable. The tenant purge erases the receipts."},
+	"backend/services/event-processing/model/gate_crossing_store.go:GateCrossing": {
+		deletionHistory, "A passage records CrossedAt and what happened there, not live device state, so deleting the device or the gate must not erase it. The hourly sweep deletes rows older than 90 days (GateCrossingRetention). A query by a reused device or gate token can include the earlier holder's passages until then; the tenant purge erases the rows."},
 	"backend/services/event-processing/model/model.go:DeviceAttribute": {
 		deletionPurge, "handleEntityDeletedFact calls DeviceAttributeStore.PurgeDevice, deleting attributes through DeletedTime and retaining a separate fence against stale facts."},
 	"backend/services/event-processing/model/model.go:DeviceAttributeDeletion": {

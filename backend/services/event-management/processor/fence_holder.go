@@ -46,7 +46,7 @@ type fenceHolder struct {
 func newFenceHolder(w *EventPersistenceWorker) *fenceHolder {
 	h := &fenceHolder{wake: make(chan struct{}, 1)}
 	rw := NewEventPersistenceWorker(0, w.Api, nil, w.Invalid, w.Failed, w.metrics)
-	rw.replayEnabled, rw.incarnationFloor, rw.Halt, rw.collector = w.replayEnabled, w.incarnationFloor, w.Halt, w.collector
+	rw.replayEnabled, rw.Halt, rw.collector = w.replayEnabled, w.Halt, w.collector
 	rw.fence = h
 	rw.holder() // built here: the beat loop reads it from another goroutine
 	h.rw = rw

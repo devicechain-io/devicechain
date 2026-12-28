@@ -1210,6 +1210,110 @@ type MaintenanceWindowSearchResults {
     pagination: SearchResultsPagination!
 }
 
+"""
+Preview. A local coordinate frame: metres from an origin, so that a site can be described in its
+own coordinates. x and y lie in the plane that touches the WGS84 ellipsoid at the origin, and z is
+metres above the frame's origin.
+"""
+type LocalFrame implements Model & TokenReference & NamedEntity {
+    """Server-assigned numeric identifier, as a string."""
+    id: ID!
+    """When the frame was created, as an RFC 3339 timestamp."""
+    createdAt: String
+    """When the frame was last written, as an RFC 3339 timestamp."""
+    updatedAt: String
+    """Always null: deleted frames are not returned."""
+    deletedAt: String
+    """Identifier of the frame, unique within the tenant."""
+    token: String!
+    """Human-readable name, up to 128 characters. Null when none is set."""
+    name: String
+    """Free-text description, up to 1024 characters. Null when none is set."""
+    description: String
+    """How many placements the frame has had, from 1. Changing only its labels does not add one."""
+    revision: Int!
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid."""
+    elevationMeters: Float!
+    """
+    The compass heading the y axis points at, in degrees clockwise from true north, 0 up to but not
+    including 360. With 0, x points east and y north.
+    """
+    yawDegrees: Float!
+}
+
+"""Preview. One placement a local frame has had. Revisions never change; the newest 200 are kept."""
+type LocalFrameRevision {
+    """The number of this placement, from 1."""
+    revision: Int!
+    """When this placement was saved, as an RFC 3339 timestamp."""
+    createdAt: String
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid."""
+    elevationMeters: Float!
+    """
+    The compass heading the y axis points at, in degrees clockwise from true north, 0 up to but not
+    including 360. With 0, x points east and y north.
+    """
+    yawDegrees: Float!
+}
+
+"""Preview. Fields for a new local frame."""
+input LocalFrameCreateRequest {
+    """Identifier for the new frame. A token already in use in the tenant is refused with CONFLICT."""
+    token: String!
+    """Human-readable name, up to 128 characters."""
+    name: String
+    """Free-text description, up to 1024 characters."""
+    description: String
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid, within 100000 of zero."""
+    elevationMeters: Float!
+    """The compass heading the y axis points at, 0 up to but not including 360. Omitted means 0."""
+    yawDegrees: Float
+}
+
+"""Preview. A partial update to a local frame: omit a field to leave it alone."""
+input LocalFrameUpdateRequest {
+    """New name, or null to clear it."""
+    name: String
+    """New description, or null to clear it."""
+    description: String
+    """New latitude of the origin. An explicit null is refused."""
+    latitude: Float
+    """New longitude of the origin. An explicit null is refused."""
+    longitude: Float
+    """New height of the origin above the ellipsoid, in metres. An explicit null is refused."""
+    elevationMeters: Float
+    """New heading of the y axis. An explicit null is refused."""
+    yawDegrees: Float
+}
+
+"""Preview. Criteria for searching local frames. Results are newest first."""
+input LocalFrameSearchCriteria {
+    """Page to return, starting at 1. Values below 1 are read as 1."""
+    pageNumber: Int!
+    """Results per page. Below 1 means the default of 100; above 1000 is capped at 1000."""
+    pageSize: Int!
+}
+
+"""Preview. One page of local frames matching a search."""
+type LocalFrameSearchResults {
+    """The frames on this page."""
+    results: [LocalFrame!]!
+    """Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
 """When an operation under a maintenance window may start."""
 type MaintenanceWindowOpening {
     """False when no window has the token (it was deleted or never existed); the other fields are then meaningless."""
@@ -1257,6 +1361,72 @@ type CommandPullUnit {
     """Tenant that owns the unit.""" tenant: String!
     """Immutable device row ID in decimal.""" deviceId: String!
     """Replacement journal ID in decimal, or zero for the original unit.""" generation: String!
+}
+
+"""Paging for the edge agents list."""
+input EdgeAgentSearchCriteria {
+    """1-based page number."""
+    pageNumber: Int!
+    """Rows per page."""
+    pageSize: Int!
+}
+
+"""A page of edge agents."""
+type EdgeAgentSearchResults {
+    """The edge agents on this page."""
+    results: [EdgeAgent!]!
+    """Where this page sits in the full result set."""
+    pagination: SearchResultsPagination!
+}
+
+"""Preview. A gateway device, and the edge agent that signs in as it."""
+type EdgeAgent {
+    """The gateway device the agent signs in as."""
+    gateway: Device!
+    """How many devices are behind the gateway."""
+    deviceCount: Int!
+    """What the agent last reported. Null when it has never reported: an agent older than v2.1, one with reports turned off, or another kind of gateway."""
+    status: EdgeAgentStatus
+}
+
+"""Preview. What an edge agent last reported about itself."""
+type EdgeAgentStatus {
+    """The agent's version."""
+    version: String!
+    """The operating system the agent runs on, such as linux."""
+    os: String!
+    """The processor architecture the agent runs on, such as arm64."""
+    arch: String!
+    """When the agent started (RFC 3339)."""
+    startedAt: String!
+    """When this report reached the platform (RFC 3339): the last contact."""
+    reportedAt: String!
+    """True when the agent has missed three reports in a row."""
+    overdue: Boolean!
+    """Events stored on the box that the platform has not taken yet."""
+    backlogEvents: Float!
+    """Size in bytes of the store that holds those events."""
+    backlogBytes: Float!
+    """Events lost because the store was full, since the store was created."""
+    droppedEvents: Float!
+    """Whether the agent takes commands for the devices behind it."""
+    commandsEnabled: Boolean!
+    """Commands the agent holds for devices that have not taken them yet."""
+    waitingCommands: Float!
+}
+
+"""Preview. The gateway a device is behind, and what sending a command through it needs."""
+type CommandGateway {
+    """Token of the device behind the gateway."""
+    deviceToken: String!
+    """Token of the gateway device."""
+    gatewayToken: String!
+    """Identity of the device, in decimal. A device deleted and created again under the same token has another."""
+    deviceId: String!
+    """The command store of the edge agent signed in as the gateway. Null when that agent has not reported that it takes commands: the device is then commanded as if it were behind no gateway."""
+    storeId: String
+    """False while the gateway is disabled: nothing is sent through it."""
+    enabled: Boolean!
 }
 
 """
@@ -1813,18 +1983,27 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     The geometry as a self-describing JSON document: a kind discriminator plus a GeoJSON geometry
     object, for example
     {"kind":"POLYGON_2D","geometry":{"type":"Polygon","coordinates":[[[lon,lat],...]]}}. Coordinates
-    are WGS84 (EPSG:4326) decimal degrees in longitude, latitude order. Returned in a canonical form
-    that can differ in whitespace and number formatting from what was written.
+    are WGS84 (EPSG:4326) decimal degrees in longitude, latitude order. A POLYGON_2_5D document adds
+    "altitude":{"minMeters":0,"maxMeters":120}, both in metres above the WGS84 ellipsoid (not above
+    ground or sea level) and both inside the fence. A BOX_3D document (Preview) has a "box" instead of
+    a drawn polygon: {"frame":{"token":"hall"},"center":{"x":0,"y":0,"z":3},"headingDegrees":90,
+    "size":{"depth":1.4,"width":9,"height":6}}, in metres of the local frame it names. z is the
+    height of the box's centre above the frame's origin. Depth is
+    measured along the heading, which turns clockwise from the frame's y axis. The server adds the
+    frame's current revision and placement to the document, and derives "geometry", the outline for a
+    map. Returned in a canonical form that can differ in
+    whitespace and number formatting from what was written.
     """
     geometry: String!
     # The geometry kind, derived from the document above rather than stored separately.
-    # POLYGON_2D today; POLYGON_2_5D (polygon + altitude band) and VOXEL_3D are reserved
-    # names that are rejected on write until the engine can evaluate them. The kind belongs
+    # POLYGON_2D, POLYGON_2_5D (polygon + height range) and BOX_3D; VOXEL_3D and PRISM_3D are
+    # reserved names that are rejected on write until the engine can evaluate them. The kind belongs
     # to the FENCE, not to the rule language — a rule asks whether a device is inside a
     # fence, and that question does not change when the fence gains a third dimension.
     """
-    The geometry kind, read from the geometry document. POLYGON_2D is the only kind that can be
-    stored; POLYGON_2_5D and VOXEL_3D are reserved names that are refused on write.
+    The geometry kind, read from the geometry document: POLYGON_2D, POLYGON_2_5D (Preview), a
+    polygon with a height range, or BOX_3D (Preview), a box in a local frame. geoFenceKinds lists the kinds this instance accepts on write.
+    VOXEL_3D and PRISM_3D are reserved names that are refused.
     """
     kind: String!
     """Caller-defined metadata as a JSON document, or null when none is set."""
@@ -1851,8 +2030,8 @@ input GeoFenceCreateRequest {
     """Free-text description, up to 1024 characters."""
     description: String
     """
-    The geometry document, as described on GeoFence.geometry. Must declare kind POLYGON_2D; reserved
-    kinds are refused.
+    The geometry document, as described on GeoFence.geometry. Must declare a kind geoFenceKinds
+    lists.
     """
     geometry: String!
     """Caller-defined metadata. Must be valid JSON; an empty string means none."""
@@ -4108,6 +4287,8 @@ type DeviceCertificateRenewal {
     retiredAt: String
     """When this unused replacement was removed."""
     supersededAt: String
+    """Preview. Whether the replacement has a different key from the predecessor."""
+    keyChanged: Boolean!
 }
 
 """What the server knew, at a replacement, about work meant for the old device."""
@@ -4510,6 +4691,11 @@ type ProvisioningProfile implements Model & TokenReference & NamedEntity & Metad
     x509RenewalGraceSeconds: Int!
     """Whether the first successful grant retires the predecessor before its expiry."""
     x509RetireOnFirstUse: Boolean!
+    """
+    Preview. Whether a renewal may bring a certificate with a new key. The device must send a
+    proof signed by its current key, and the old certificate is retired when the new one first connects.
+    """
+    x509RenewalKeyChange: Boolean!
 }
 
 """
@@ -4641,6 +4827,11 @@ input X509RenewalPolicyInput {
     graceSeconds: Int
     """Retire the predecessor on the replacement's first successful grant. Defaults to false."""
     retireOnFirstUse: Boolean
+    """
+    Preview. Allow a renewal to change the device's key, when the current key signed for it. The old
+    certificate is then always retired on first use, whatever retireOnFirstUse says. Defaults to false.
+    """
+    allowKeyChange: Boolean
 }
 
 """Criteria for listing provisioning profiles. Every facet is optional and they AND together."""
@@ -4723,6 +4914,8 @@ type DeviceTrustAnchor implements Model & TokenReference & NamedEntity & Metadat
     revocationStaleGrace: String!
     """The current CRL of each issuer the anchor holds one for."""
     revocationLists: [DeviceRevocationList!]!
+    """(Preview: may change in a minor release.) The addresses the anchor's CRLs are fetched from."""
+    revocationListSources: [DeviceRevocationListSource!]!
     """
     The worst freshness over the anchor's lists: NONE when it holds no list, otherwise the most
     stale of them.
@@ -4864,10 +5057,32 @@ type DeviceRevocationList {
     entryCount: Int!
     """SHA-256 of the CRL's DER, hex."""
     crlSha256: String!
-    """UPLOAD."""
+    """UPLOAD, or FETCH when it came from one of the anchor's revocationListSources."""
     source: String!
     """The list's freshness now."""
     status: RevocationStatus!
+}
+
+"""
+(Preview: may change in a minor release.) An address the CRLs of a trust anchor are fetched from. A
+fetched CRL is stored under the same rules as an uploaded one and is listed in revocationLists. A
+fetch that fails leaves the stored CRL in force and is tried again five minutes later.
+"""
+type DeviceRevocationListSource {
+    """The http or https address. With the anchor, identifies the source."""
+    url: String!
+    """The CRL signer's certificate first, then the CAs that link it to the anchor, PEM. Empty when the anchor signs its CRLs."""
+    issuerChainPem: String!
+    """How often the CRL is fetched, in seconds. It is fetched sooner when the stored CRL reaches its nextUpdate."""
+    refreshSeconds: Int!
+    """When the next fetch is due, as an RFC 3339 timestamp."""
+    nextFetchAt: String!
+    """When the last fetch began, as an RFC 3339 timestamp."""
+    lastAttemptAt: String
+    """When the last fetch whose CRL was accepted began, as an RFC 3339 timestamp."""
+    lastSuccessAt: String
+    """Why the last fetch was not accepted. Null when it was."""
+    lastError: String
 }
 
 """The outcome of storing a revocation list."""
@@ -6568,6 +6783,11 @@ input AgentAlarmProposalInput {
     rationale: String
     """(Preview: may change in a minor release.) When true, decide and check the request but store nothing."""
     dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
 }
 
 """(Preview: may change in a minor release.) What the platform found about one alarm a proposal names, now."""
@@ -8302,6 +8522,11 @@ type Query {
         """Tokens of the geofences to read."""
         tokens: [String!]!
     ): [GeoFence!]!
+    """
+    The geofence geometry kinds this instance accepts on write. Preview: POLYGON_2_5D and BOX_3D are
+    listed only where an operator has turned three-dimensional areas on. Requires device:read.
+    """
+    geoFenceKinds: [String!]!
     """Lists the tenant's geofences, one page at a time. Requires device:read."""
     geoFences(
         """The facets the listed geofences must match, and the page to return."""
@@ -8920,6 +9145,23 @@ type Query {
         secret: String
     ): Boolean!
     """
+    Preview. Service-only, like checkDeviceCredential: would these certificates authenticate this
+    device? For a service that ended the device's TLS connection itself and so saw it prove that it
+    holds the first certificate's key. True when the certificate is registered to exactly this
+    device, its chain reaches the credential's enabled trust anchor, nothing revokes it and the
+    device is enabled; false for every refusal, with no word on which. A failure to check is an
+    error, never false.
+    """
+    checkDeviceCertificate(
+        """
+        The device token the event names. Omit it to ask, before the event is read, whether the
+        certificate authenticates any device of this tenant; an empty string names no device and is false.
+        """
+        device: String
+        """The presented certificates in PEM form, one per entry, the device's own first."""
+        certificates: [String!]!
+    ): Boolean!
+    """
     The sender-named devices an integration has seen that the tenant has no device in scope
     for, most recently seen first. Requires device:read.
     """
@@ -9085,6 +9327,25 @@ type Query {
         token: String!
     ): AssetTypeVersion
 
+    """Preview. List the tenant's local coordinate frames, one page at a time. Requires device:read."""
+    localFrames(
+        """Which page to return."""
+        criteria: LocalFrameSearchCriteria!
+    ): LocalFrameSearchResults!
+    """Preview. Find local frames by unique token. Tokens that match nothing are omitted. Requires device:read."""
+    localFramesByToken(
+        """Tokens of the frames to find."""
+        tokens: [String!]!
+    ): [LocalFrame!]!
+    """
+    Preview. The placements a local frame has had, newest first. The newest 200 are kept. Empty when no
+    frame has the token. Requires device:read.
+    """
+    localFrameRevisions(
+        """Token of the frame."""
+        token: String!
+    ): [LocalFrameRevision!]!
+
     """Find maintenance windows by unique id. Ids that match nothing are omitted. Requires device:read."""
     maintenanceWindowsById(
         """Ids of the windows to find."""
@@ -9140,6 +9401,24 @@ type Query {
         """Tokens of the devices to ask about, at most 2000."""
         deviceTokens: [String!]!
     ): [String!]!
+    """
+    Preview. The gateway devices, each with what the edge agent signed in as it last reported.
+    A device is listed when an agent has reported as it or when another device is behind it.
+    Requires device:read.
+    """
+    edgeAgents(
+        """Paging."""
+        criteria: EdgeAgentSearchCriteria!
+    ): EdgeAgentSearchResults!
+    """
+    Preview. Which of the named devices are behind a gateway, and which gateway carries their
+    commands. A device that does not exist or is behind no gateway is absent from the answer.
+    Requires device:read.
+    """
+    commandGateways(
+        """Tokens of the devices to ask about, at most 2000."""
+        deviceTokens: [String!]!
+    ): [CommandGateway!]!
     """
     Service plane. Proves a device's access token for the HTTP command endpoints and says which
     device it belongs to. Null when the token is unknown, revoked or expired, or the device is
@@ -9373,12 +9652,36 @@ type FacetValueImportRowResult {
     message: String
 }
 
+"""(Preview: may change in a minor release.) What a solution setup created in device management."""
+type SolutionDeviceDraft {
+    """(Preview: may change in a minor release.) Token of the draft device profile."""
+    profileToken: String!
+    """(Preview: may change in a minor release.) Token of the device type that adopts the profile."""
+    deviceTypeToken: String!
+    """(Preview: may change in a minor release.) True when an earlier call with the same requestId had already created them."""
+    replayed: Boolean!
+}
+
 # Contains mutations executed against model.
 """
 The writes of the tenant data plane. A field's description names the authority it needs; a write
 applies to the caller's tenant only.
 """
 type Mutation {
+    """
+    (Preview: may change in a minor release.) Creates the device side of a solution setup as drafts,
+    all of it or none: a device profile with its metrics and detection rules, and a device type that
+    adopts it. Sending the same requestId with the same bundle again returns what the first call
+    created, with replayed true. The same requestId with another bundle, a token already in use, or
+    a setup whose profile or type was since renamed or deleted is refused with CONFLICT. Nothing is
+    published. Requires device:write, plus the authority each action in a rule's definition needs.
+    """
+    stageSolutionDevices(
+        """(Preview: may change in a minor release.) A unique id for this setup, at most 128 characters. Reuse it only to send the same setup again."""
+        requestId: ID!
+        """(Preview: may change in a minor release.) The device bundle exactly as compileSolution on the event-processing service returned it."""
+        deviceBundleJson: String!
+    ): SolutionDeviceDraft!
     """
     (Preview: may change in a minor release.) Submit for review without changing alarms. Requires
     alarm:read and alarm:propose-delegated-ack. An identical retry returns the same receipt.
@@ -10429,6 +10732,46 @@ type Mutation {
         issuerName: String!
     ): Boolean!
     """
+    (Preview: may change in a minor release.) Fetch a trust anchor's CRL from an address, now and
+    then regularly, or replace the settings of an address already configured. The CRL is fetched and
+    stored before the call returns, and an address that does not serve an acceptable CRL is refused.
+    Private, loopback and link-local addresses are refused unless the operator allowed them for the
+    instance, and a redirect is not followed. The certificates the CRL names are refused as after an
+    upload.
+    """
+    setDeviceRevocationListSource(
+        """Token of the trust anchor."""
+        anchorToken: String!
+        """The http or https address of the CRL, DER or PEM."""
+        url: String!
+        """
+        The CRL signer's certificate first, then the CAs that link it to the anchor, PEM. Omit it
+        when the anchor itself signs the CRL.
+        """
+        issuerChainPem: String
+        """How often to fetch it, in seconds, from 300 to 86400. 3600 when omitted."""
+        refreshSeconds: Int
+        """
+        What the anchor does with a certificate whose issuer has no current CRL, for example because
+        the address stopped answering: REQUIRE_CURRENT refuses it, ENTRIES admits it unless a stored
+        CRL names it. Omitted, the anchor's first source sets REQUIRE_CURRENT and a later one
+        changes nothing. The anchor's revocationStaleGrace says how long past nextUpdate a CRL is
+        still current.
+        """
+        revocationMode: CertificateRevocationMode
+    ): DeviceRevocationListSource!
+    """
+    (Preview: may change in a minor release.) Stop fetching from an address. The CRL already stored
+    stays in force, and under REQUIRE_CURRENT the anchor's certificates are refused once it is no
+    longer current. True if there was such a source.
+    """
+    deleteDeviceRevocationListSource(
+        """Token of the trust anchor."""
+        anchorToken: String!
+        """The address."""
+        url: String!
+    ): Boolean!
+    """
     Create an inbound integration. The response carries the bearer token the server
     generated for it, once. Refused when the tenant already holds as many integrations as its
     tier allows.
@@ -10697,6 +11040,30 @@ type Mutation {
     """
     deleteCustomerType(
         """Token of the customer type to delete."""
+        token: String!
+    ): Boolean!
+    """Preview. Create a local coordinate frame. Requires device:write."""
+    createLocalFrame(
+        """The frame to create."""
+        request: LocalFrameCreateRequest!
+    ): LocalFrame!
+    """
+    Preview. Update a local frame. Changing where it sits adds a revision; a geofence drawn in the
+    frame keeps the placement it was saved with until it is saved again. Requires device:write.
+    """
+    updateLocalFrame(
+        """Token of the frame to update."""
+        token: String!
+        """The fields to change."""
+        request: LocalFrameUpdateRequest!
+    ): LocalFrame!
+    """
+    Preview. Delete a local frame. It may be refused while something uses the frame. Geofences drawn
+    in it are no such use today: they keep working and keep its placement. False when no frame has
+    the token. Requires device:write.
+    """
+    deleteLocalFrame(
+        """Token of the frame to delete."""
         token: String!
     ): Boolean!
     """
@@ -11817,6 +12184,8 @@ type BulkChangeLine {
   otaAssignmentToken: String
   """The exact attempt created by this OTA handoff. Null before posting and after redaction."""
   otaAttemptToken: String
+  """Preview. The command this line sent, for kind commands.send. Null before it is sent and after redaction."""
+  commandToken: String
   """The value the device held before, as JSON. Null until the line is applied."""
   prior: String
   """The value that was applied, as JSON. Null for a firmware update line, which applies no value."""
@@ -11965,13 +12334,21 @@ input BulkChangeOtaAssignInput {
   canaryFirst: Boolean
 }
 
+"""Preview. Send one command to every listed device. A command that was sent cannot be reversed."""
+input BulkChangeCommandsSendInput {
+  """Preview. The command's key in each device's published profile."""
+  command: String!
+  """Preview. The command's parameters as a JSON object, the same for every device."""
+  payload: String
+}
+
 """A request to plan or create a bulk change."""
 input BulkChangeCreateRequest {
   """Identifier for the operation, unique within the tenant."""
   token: String!
   """Name shown to people."""
   name: String!
-  """The kind of operation. config.set is covered by the compatibility policy; facets.set, devices.setEnabled and groups.membership are Preview and may change in a minor release."""
+  """The kind of operation. config.set is covered by the compatibility policy; facets.set, devices.setEnabled, groups.membership and commands.send are Preview and may change in a minor release."""
   kind: String!
   """The change, for kind config.set."""
   configSet: BulkChangeConfigSetInput
@@ -11983,6 +12360,8 @@ input BulkChangeCreateRequest {
   groupsMembership: BulkChangeGroupsMembershipInput
   """Preview. Sole intent for ota.assign. Disabled. A reservation committed before an abort can still create an assignment after the abort."""
   otaAssign: BulkChangeOtaAssignInput
+  """Preview. Sole intent for commands.send. Requires command:write. A command waits for its device until the change's settle deadline."""
+  commandsSend: BulkChangeCommandsSendInput
   """Tokens of the devices to change, at most 10000. A token that names no device in this tenant becomes a refused line."""
   deviceTokens: [String!]!
   """Preview. Frozen target for createBulkChange only. Supply an empty deviceTokens list when using a snapshot. Requires snapshot activation."""
@@ -12235,6 +12614,11 @@ input AgentBulkChangeProposalInput {
     rationale: String
     """(Preview: may change in a minor release.) When true, plan and decide but store nothing."""
     dryRun: Boolean
+    """
+    (Preview: may change in a minor release.) The digest a dry run answered. When what this request would store has another
+    digest, it is refused with DEPENDENCY_CHANGED and nothing is stored.
+    """
+    expectedDigest: String
 }
 
 """(Preview: may change in a minor release.) The answer to an agent's bulk-change request."""

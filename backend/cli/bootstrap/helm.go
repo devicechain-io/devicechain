@@ -19,7 +19,6 @@ import (
 	"github.com/fatih/color"
 
 	assets "github.com/devicechain-io/dc-deploy"
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/natsauth"
 	"helm.sh/helm/v3/pkg/action"
@@ -639,6 +638,7 @@ func releaseValues(ctx context.Context, ch *chart.Chart, st *State, previous map
 		return nil, nil, err
 	}
 	withAreaConfigChecksums(vals, set)
+	vals[failedReplayActivationValue] = formatActivation(st.FailedReplayActivation)
 	// Before helmInstall's config check rather than after it, so what is validated is
 	// what is installed. A carried block that the chart refuses should fail there,
 	// named, and not ten minutes later as a rollout that never became ready.
@@ -1664,6 +1664,10 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 	started := time.Now()
 	var releaseErr error
 	if !replay {
+		// Last before the submit, so the two areas are down only for the release itself.
+		if err := drainForFailedReplay(ctx, typed, st, failedReplayDrainTimeout, time.Second); err != nil {
+			return err
+		}
 		releaseErr = submit(ctx, vals)
 	}
 	if releaseErr == nil {
@@ -1675,9 +1679,11 @@ func applyRelease(ctx context.Context, typed kubernetes.Interface, st *State, pr
 		}
 		changed := changedAreaMintStamps(mintBaseline, mintStamps)
 		// Helm records the stamp before the strict wait below finishes. A retry
-		// must still confirm the OTA credential's rollout with an unchanged stamp.
-		if mintStamps[auth.FleetOTACaller] != "" && !slices.Contains(changed, auth.FleetOTACaller) {
-			changed = append(changed, auth.FleetOTACaller)
+		// must still confirm a hosted caller's rollout with an unchanged stamp.
+		for _, h := range hostedCallers {
+			if mintStamps[h.caller] != "" && !slices.Contains(changed, h.caller) {
+				changed = append(changed, h.caller)
+			}
 		}
 		releaseErr = awaitAreaMintRollouts(ctx, typed, st, changed, started.Add(helmTimeout))
 	}

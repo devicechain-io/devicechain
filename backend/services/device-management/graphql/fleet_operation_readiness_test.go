@@ -146,7 +146,8 @@ func TestBulkChangeKindAvailability(t *testing.T) {
 			{"kind":"devices.setEnabled","requiredDriverProtocol":2,"available":false},
 			{"kind":"facets.set","requiredDriverProtocol":2,"available":false},
 			{"kind":"groups.membership","requiredDriverProtocol":2,"available":false},
-			{"kind":"ota.assign","requiredDriverProtocol":4,"available":false}
+			{"kind":"ota.assign","requiredDriverProtocol":4,"available":false},
+			{"kind":"commands.send","requiredDriverProtocol":5,"available":false}
 		]
 	}}`, string(data))
 

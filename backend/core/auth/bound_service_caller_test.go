@@ -12,7 +12,7 @@ import (
 // reconciler is listed before the deployment that will mount its credential, so that the shared
 // secret can never mint it.
 func TestBoundServiceCallersAreExactlyTheListed(t *testing.T) {
-	want := []string{DispatchReconcilerCaller, FleetManagerCaller, FleetOTACaller}
+	want := []string{BoardReportCaller, DispatchReconcilerCaller, FleetCommandsCaller, FleetManagerCaller, FleetOTACaller}
 	if got := BoundServiceCallerNames(); !slices.Equal(got, want) {
 		t.Fatalf("BoundServiceCallerNames() = %v, want %v", got, want)
 	}
@@ -100,6 +100,22 @@ func TestBoundServiceCeilingsHoldOnlyReservedServiceAuthorities(t *testing.T) {
 	}
 }
 
+// Reading as a report's owner belongs to the board-report caller alone: no other ceiling holds it,
+// notification-management's own included, and no role can name it.
+func TestOnlyTheBoardReportCallerMayAskForReportTokens(t *testing.T) {
+	if c, _ := ServiceCeiling(BoardReportCaller); !slices.Equal(c, []Authority{ReportToken}) {
+		t.Fatalf("board-report ceiling = %v, want [%s]", c, ReportToken)
+	}
+	for _, name := range ServiceCallerNames() {
+		if c, _ := ServiceCeiling(name); name != BoardReportCaller && slices.Contains(c, ReportToken) {
+			t.Errorf("%s may request %s", name, ReportToken)
+		}
+	}
+	if ValidAuthority(string(ReportToken)) || !ValidServiceAuthority(string(ReportToken)) {
+		t.Fatal("report:token must be reserved to service tokens, never grantable to a role")
+	}
+}
+
 // The fleet handoff grant stands in for a boot proof on the replacement exchange: no role can name
 // it, and only the bound OTA peer's ceiling holds it.
 func TestOnlyTheOTAPeerMayHoldTheFleetHandoff(t *testing.T) {
@@ -113,5 +129,21 @@ func TestOnlyTheOTAPeerMayHoldTheFleetHandoff(t *testing.T) {
 	}
 	if !IsBoundServiceCaller(FleetOTACaller) {
 		t.Fatal("the shared secret must not mint the OTA peer")
+	}
+}
+
+// A holder of the command handoff sends commands in a person's name, so no role can carry it and
+// only device-management's bound peer may ask for it.
+func TestOnlyTheCommandPeerMayHoldTheCommandHandoff(t *testing.T) {
+	if ValidAuthority(string(CommandFleetHandoff)) || !ValidServiceAuthority(string(CommandFleetHandoff)) {
+		t.Fatal("command:fleet-handoff must be reserved to service tokens")
+	}
+	for _, name := range ServiceCallerNames() {
+		if c, _ := ServiceCeiling(name); slices.Contains(c, CommandFleetHandoff) != (name == FleetCommandsCaller) {
+			t.Errorf("%s: ceiling %v", name, c)
+		}
+	}
+	if !IsBoundServiceCaller(FleetCommandsCaller) {
+		t.Fatal("the shared secret must not mint the command peer")
 	}
 }

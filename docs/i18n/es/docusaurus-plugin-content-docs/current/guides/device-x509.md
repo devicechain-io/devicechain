@@ -7,10 +7,10 @@ title: Conectar con un certificado
 
 Un dispositivo puede autenticarse en el broker de la plataforma con un certificado de cliente X.509 en lugar de un token o una contraseña. Esta guía te lleva de una autoridad certificadora (CA) a un dispositivo que publica su primer evento, y muestra las dos formas en que un certificado puede convertirse en dispositivo: una **credencial fijada** que creas para un dispositivo que ya existe, y un **perfil de certificado** que registra dispositivos la primera vez que se conectan.
 
-Cómo decide la plataforma confiar en un certificado, y dónde se detiene esa confianza, está en [Identidad por certificado](../concepts/device-certificates.md). Lee sus [límites](../concepts/device-certificates.md#not-supported) antes de planificar una flota con esto: no hay descarga de CRL (las listas se suben), OCSP es una comprobación opcional por ancla y desactivada por defecto, las CA con restricciones de nombre se rechazan.
+Cómo decide la plataforma confiar en un certificado, y dónde se detiene esa confianza, está en [Identidad por certificado](../concepts/device-certificates.md). Lee sus [límites](../concepts/device-certificates.md#not-supported) antes de planificar una flota con esto: una CRL se sube o se descarga de una dirección que tú configuras, nunca de la que figura dentro de un certificado, OCSP es una comprobación opcional por ancla y desactivada por defecto, las CA con restricciones de nombre se rechazan.
 
 :::note Estado
-Disponible por MQTT en el broker de la plataforma. HTTP y LwM2M no aceptan certificados de cliente.
+Disponible por MQTT en el broker de la plataforma y para enviar eventos [por HTTPS](#https) (vista previa). Los dispositivos LwM2M [también](../deployment/edge-services.md#lwm2m-certificates) pueden usar un certificado (vista previa).
 :::
 
 ## Qué necesitas {#what-you-need}
@@ -223,9 +223,88 @@ La credencial anterior caduca en la fecha prevista de forma predeterminada. Pasa
 
 Si se compromete una clave privada, revoca su certificado más antiguo en el historial de renovaciones. Esto revoca todas las credenciales fijadas de esa cadena de renovaciones que comparten la clave, incluidas las que ya se usaron. Emite un certificado con una clave nueva y fíjalo manualmente.
 
-[Fija un certificado manualmente](#pinned) para cambiar la clave o el ancla, o si el ancla usa OCSP. Cada dispositivo puede tener hasta tres certificados fijados. Durante una actualización gradual, un pod v1.11 puede usar un certificado ya fijado y rechaza los reemplazos que aún no se hayan fijado.
+Para cambiar también la clave, consulta [renovar con una clave nueva](#renewal-new-key). [Fija un certificado manualmente](#pinned) para cambiar el ancla, o si el ancla usa OCSP. Cada dispositivo puede tener hasta tres certificados fijados. Durante una actualización gradual, un pod v1.11 puede usar un certificado ya fijado y rechaza los reemplazos que aún no se hayan fijado.
 
 Usa `deviceCredentials` y `deviceCertificateRenewals` en GraphQL, o `dcctl device credentials DEVICE_TOKEN`, para consultar las credenciales y el historial de renovaciones. Estas consultas requieren `device:write`.
+
+### Renovar con una clave nueva {#renewal-new-key}
+
+:::note Estado
+Vista previa.
+:::
+
+Una renovación también puede pasar el dispositivo a una clave privada nueva, de modo que la clave no tenga que durar tanto como el dispositivo. Actívalo con **Permitir que una renovación cambie la clave del dispositivo** en el perfil, o pasa `allowKeyChange: true` en el `input` de la mutación. Está desactivado de forma predeterminada, y la renovación en el dispositivo también debe estar activada.
+
+La palabra de la autoridad de certificación no basta: quien tenga la clave **actual** del dispositivo debe firmar el nuevo certificado. El dispositivo lo hace en una sola conexión:
+
+1. Crea una clave nueva y pide a tu CA un certificado con el mismo nombre común, bajo la misma ancla de confianza y con una caducidad posterior.
+2. Firma la declaración siguiente con la clave privada **actual**.
+3. Conéctate por MQTT con el certificado y la clave **nuevos**, el mismo ID de cliente y el mismo nombre de usuario, y la firma como contraseña.
+
+```bash
+fingerprint() { openssl x509 -in "$1" -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1; }
+
+# Cinco líneas, sin salto de línea al final: una primera línea fija, el tenant, el nombre común
+# y el SHA-256 del certificado actual y del nuevo.
+printf 'devicechain x509 key change v1\n%s\n%s\n%s\n%s' \
+  "acme" "SN-000123" "$(fingerprint device.crt)" "$(fingerprint device-new.crt)" > statement.txt
+
+# Firmado con la clave ACTUAL. Con una clave Ed25519: openssl pkeyutl -sign -rawin -inkey device.key -in statement.txt
+signature=$(openssl dgst -sha256 -sign device.key statement.txt | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+mosquitto_pub -h mqtt.example.com -p 8883 --cafile instance-ca.crt \
+  --cert device-new.crt --key device-new.key \
+  -i "devicechain:acme:pv-SN-000123-06e08144e3e8" -u "acme:@x509" -P "dc-key-change-v1.$signature" \
+  -t "devicechain/acme/devices/pv-SN-000123-06e08144e3e8/events" \
+  -m '{"device":"pv-SN-000123-06e08144e3e8","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}'
+```
+
+Las claves RSA firman con SHA-256 y PKCS #1 v1.5, las ECDSA con SHA-256, y las Ed25519 firman la propia declaración. La contraseña es `dc-key-change-v1.` seguido de la firma en base64url sin relleno. Las conexiones posteriores no necesitan contraseña; un dispositivo que siga enviando la prueba no se rechaza.
+
+- **La clave anterior deja de servir cuando se usa la nueva por primera vez.** El certificado anterior se elimina en el mismo paso que admite el nuevo, diga lo que diga `retireOnFirstUse`, y antes se eliminan las demás credenciales fijadas del dispositivo que tengan la clave anterior. Una sesión que siga abierta con un certificado anterior la termina el siguiente barrido de sesiones, en unos 30 segundos, y el barrido siguiente lo comprueba otra vez. Hasta el primer uso, el dispositivo aún puede conectarse con el certificado anterior, así que un cambio interrumpido se puede reintentar.
+- **Una clave anterior robada no puede recuperar el dispositivo.** Tras el cambio, solo la clave nueva puede firmar otra, y un certificado de la clave anterior se rechaza aunque tu CA emita uno más reciente.
+- **Una firma ausente o incorrecta** se rechaza y se cuenta como `jit_certificate_key_change_refused`. No se escribe nada.
+- **Revocar después el certificado anterior también retira el nuevo**, porque quien tuviera la clave anterior podría haber pedido el cambio. El certificado anterior ya no sirve, así que revócalo solo si quieres detener el dispositivo.
+
+## Enviar eventos por HTTPS (vista previa) {#https}
+
+Un dispositivo cuyo certificado ya está registrado también puede enviar eventos por HTTPS con él, sin token en el cuerpo. Esta dirección está desactivada por defecto y es distinta de la dirección web habitual de la instancia, porque la plataforma debe terminar ella misma la conexión TLS para ver que el dispositivo demuestra que tiene la clave. Un certificado que un proxy comunica en una cabecera no se lee nunca.
+
+Para abrirla, crea en el espacio de nombres de la instancia un Secret `kubernetes.io/tls` con un certificado de servidor en el que confíen tus dispositivos, y nómbralo en la [superposición de ajustes](../deployment/tuning-an-instance.md):
+
+```yaml
+eventSources:
+  deviceHttps:
+    secretName: device-https-tls
+    loadBalancer:
+      sourceRanges:
+        - 203.0.113.0/24
+```
+
+Esto crea el Service `event-sources-device-https`, un balanceador de carga en el puerto 443. Un `sourceRanges` vacío permite cualquier dirección de origen. Un Secret renovado se aplica sin reiniciar. La versión debe haber terminado de desplegarse antes de que los dispositivos usen la dirección.
+
+Esto requiere una nube que aprovisione Services `LoadBalancer`, u otro controlador en el clúster que les dé una dirección. Sin ello, el Service nunca recibe una dirección, y `dcctl upgrade` la espera 10 minutos y luego falla por tiempo de espera agotado.
+
+```bash
+curl --cert device.crt --key device.key \
+  -H 'Content-Type: application/json' \
+  -d '{"device":"sensor-001","eventType":"Measurement","payload":{"entries":[{"measurements":{"temperature":"21.5"}}]}}' \
+  https://devices.example.com/{instanceId}/{tenant}/events
+```
+
+El cuerpo debe nombrar el dispositivo, y el certificado debe estar registrado exactamente para ese dispositivo. El ancla de confianza, la cadena, la revocación y OCSP se comprueban igual que en MQTT.
+
+| Respuesta | Significado |
+| --- | --- |
+| `202` | Aceptado. |
+| `400` | El cuerpo no nombra ningún dispositivo o lleva una credencial. Aquí el certificado es la única credencial. |
+| `401` | El certificado no autentica este dispositivo. La respuesta no dice por qué. |
+| `429` | El tenant supera su límite de ingesta. Reinténtalo más tarde. |
+| `503` | No se pudo comprobar el certificado, o la ingesta está aplicando contrapresión. Reinténtalo pasado el tiempo de `Retry-After`. |
+
+- Un certificado revocado o desactivado se rechaza al cabo de unos 10 segundos, también en una conexión que sigue abierta.
+- Un dispositivo no se registra ni renueva su certificado por HTTPS. Haz ambas cosas por MQTT, o fija antes el certificado. Tras una renovación, conecta una vez por MQTT con el certificado nuevo: hasta entonces HTTPS lo rechaza.
+- Aquí solo se sirve `/events`. La consulta de comandos y los payloads sin procesar siguen en la dirección habitual con un token o una credencial básica.
 
 ## Conectar desde el SDK de C# {#csharp-sdk}
 
@@ -265,9 +344,9 @@ El simulador representa dispositivos con certificado: `dc-simulator --x509` crea
 
 ## Lo que esto no hace {#limits}
 
-- **Sin descarga de CRL; OCSP es opcional y limitado.** Sube la lista de revocación de una CA al ancla de confianza, o revoca un certificado por huella; ambas cosas lo rechazan desde su siguiente conexión y además terminan las sesiones abiertas que afecta (comprueba `sessionsEnded` en el resultado). Una revocación de CA reconecta a todos los dispositivos del ancla. Para detener un dispositivo sin revocar un certificado, deshabilita su credencial (o el dispositivo, o el ancla). Un ancla también puede consultar al respondedor OCSP del certificado en la conexión (`ocspMode` con `ENFORCE_KNOWN` o `REQUIRE_CURRENT`; el valor por defecto es `OFF`, y el interruptor de la instancia `deviceManagement.callout.ocsp.enabled` está desactivado hasta que un operador lo active). Una respuesta revocada rechaza esa conexión, pero todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](../concepts/device-certificates.md#revocation).
+- **Las listas de revocación las aportas tú; OCSP es opcional y limitado.** Sube la lista de revocación de una CA al ancla de confianza, [configura una dirección de la que descargarla](../concepts/device-certificates.md#crl-fetch), o revoca un certificado por huella; todas estas opciones lo rechazan desde su siguiente conexión y además terminan las sesiones abiertas que afecta (comprueba `sessionsEnded` en el resultado). Una revocación de CA reconecta a todos los dispositivos del ancla. Para detener un dispositivo sin revocar un certificado, deshabilita su credencial (o el dispositivo, o el ancla). Un ancla también puede consultar al respondedor OCSP del certificado en la conexión (`ocspMode` con `ENFORCE_KNOWN` o `REQUIRE_CURRENT`; el valor por defecto es `OFF`, y el interruptor de la instancia `deviceManagement.callout.ocsp.enabled` está desactivado hasta que un operador lo active). Una respuesta revocada rechaza esa conexión, pero todavía no termina las sesiones abiertas ni actualiza el almacén de revocaciones, y no hay actualización en segundo plano. Consulta [Revocación](../concepts/device-certificates.md#revocation).
 - **Una CA con restricciones de nombre se rechaza.** El ancla de confianza es el límite de la identidad.
 - **Adopción después de un restablecimiento.** Usa un certificado fijado para restaurar el acceso.
-- **Sin certificados por HTTP ni LwM2M.**
+- **Sin registro, renovación ni comandos por HTTPS, y sin registro ni renovación por LwM2M.**
 
 La [página de conceptos](../concepts/device-certificates.md#not-supported) explica por qué. Para el lado del broker, incluido lo que cambia al actualizar una instancia existente, consulta [Autenticación por certificado](../deployment/device-certificates.md).

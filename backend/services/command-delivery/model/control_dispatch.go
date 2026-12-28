@@ -163,21 +163,24 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 		return deferDecision, floor
 	}
 	v := f.entries[key]
+	decision := v.Decision
+	controlHold := decision.Result == control.OutcomeWouldRefuse && decision.Reason == control.ReasonControlHold
 	deferDecision.Reason = control.ReasonVerdictExpired
 	if revisionMoved {
 		// The lock keeps the current revision and its evidence together. A pull can
 		// use that evidence only if it still proves a hold at the original claim time.
 		deferDecision.Reason = control.ReasonFloorStale
-		if v.Decision.Result != control.OutcomeWouldRefuse || v.Decision.Reason != control.ReasonControlHold {
+		if !controlHold {
 			return deferDecision, floor
 		}
 	}
+	// HoldCommand changes QUEUED to HELD without starting a new dispatch attempt.
+	queuedHold := capture.directPull && controlHold && v.Status == CommandQueued.String() && status == CommandHeld.String()
 	if !v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.After(capture.at) ||
-		(status != "" && (status != v.Status || nonce != v.DispatchNonce)) ||
+		(status != "" && (nonce != v.DispatchNonce || (status != v.Status && !queuedHold))) ||
 		(status == "" && !dispatchClaimableStatus(v.Status)) {
 		return deferDecision, floor
 	}
-	decision := v.Decision
 	if d := decision.DeviceCoverage; d != nil {
 		latest := f.devices[dispatchDeviceKey{key.tenant, cmd.DeviceToken}]
 		if version := latest.Decision.DeviceCoverage; version == nil || *version != *d ||
@@ -189,7 +192,7 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 		return decision, floor
 	}
 	expiryAt := now
-	if capture.resyncHold && decision.Result == control.OutcomeWouldRefuse && decision.Reason == control.ReasonControlHold {
+	if capture.resyncHold && controlHold {
 		expiryAt = capture.at
 	}
 	if decision.ValidUntil == nil || !expiryAt.Before(*decision.ValidUntil) || !expiryAt.Before(v.RefreshAfter) {
@@ -237,6 +240,9 @@ type dispatchCapture struct {
 	// row names the one command a claim is for: a condition on its id or token, and its values.
 	row                  []any
 	provenance, previous string
+	// gateway is the gateway the claimed command is sent through, and gatewayCommand its id.
+	gateway        GatewayDispatch
+	gatewayCommand uint
 
 	admission   *controljournal.Row
 	placement   rdb.EvidencePlacement
@@ -417,7 +423,7 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		q = q.Where("NOT EXISTS (?)", outstandingCommand(api.RDB.DB(q.Statement.Context)))
 	}
 	// A claim that records its route cannot take the one-statement path.
-	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil && capture.shadow == nil {
+	if !api.checksControl() && !external && !fenced && capture.provenance == "" && capture.pullUnit == nil && capture.shadow == nil && capture.gateway.Token == "" {
 		return api.claimRow(q, updates, capture)
 	}
 	participant, _ := q.Statement.Context.Value(dispatchClaimKey{}).(dispatchClaim)
@@ -530,6 +536,11 @@ func (api *Api) applyDispatch(q *gorm.DB, updates map[string]any, capture *dispa
 		}
 		if capture.shadow != nil && won && result.Error == nil {
 			if err := capture.shadow.record(tx, claim.Statement.Model.(*Command), updates["dispatch_nonce"].(sql.NullString).String); err != nil {
+				return err
+			}
+		}
+		if capture.gateway.Token != "" && won && result.Error == nil {
+			if err := recordGatewayDispatch(tx, capture.gateway, capture.gatewayCommand, updates["dispatch_nonce"].(sql.NullString).String); err != nil {
 				return err
 			}
 		}

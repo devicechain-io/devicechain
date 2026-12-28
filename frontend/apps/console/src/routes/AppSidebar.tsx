@@ -11,6 +11,7 @@ import {
   History,
   BellRing,
   Megaphone,
+  Axis3d,
   Boxes,
   Building2,
   ChevronRight,
@@ -41,6 +42,9 @@ import {
   KeyRound,
   LockKeyhole,
   PlugZap,
+  WandSparkles,
+  Router,
+  Mails,
 } from 'lucide-react';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { TextTooltip } from '@/components/ui/tooltip';
@@ -125,6 +129,8 @@ export const NAV: NavNode[] = [
     icon: LayoutDashboard,
     items: [
       { labelKey: 'dashboards', href: '/dashboards', icon: LayoutDashboard, requires: 'dashboard:read', scoped: true },
+      // The scheduled emails of dashboards: the ones the member set up and the ones they receive.
+      { labelKey: 'boardReports', href: '/board-reports', icon: Mails, requires: 'dashboard:read' },
       { labelKey: 'approvals', href: '/approvals', icon: ShieldCheck, requires: 'agent:admin' },
       { labelKey: 'alarms', href: '/alarms', icon: AlertTriangle, requires: 'alarm:read', scoped: true },
       // Stored events, searchable by time, type, device and what they were recorded against. The
@@ -148,6 +154,7 @@ export const NAV: NavNode[] = [
       // All of device-management is gated by device:read (there is no separate
       // devicetype:read), so these share the same requirement.
       { labelKey: 'devices', href: '/devices', icon: Cpu, requires: 'device:read', scoped: true },
+      { labelKey: 'solutionSetup', href: '/solution-setup', icon: WandSparkles, requires: 'device:write' },
       { labelKey: 'deviceTypes', href: '/device-types', icon: Boxes, requires: 'device:read' },
       // Detection rules, calculated metrics and commands exist only as tabs INSIDE a profile, so
       // the entry says so: nobody looks for a rule editor under "Device Profiles".
@@ -199,6 +206,8 @@ export const NAV: NavNode[] = [
       { labelKey: 'trustAnchors', href: '/trust-anchors', icon: ShieldCheck, requires: 'device:read' },
       // Authenticated senders of device data over HTTP (a LoRaWAN network server, a webhook).
       { labelKey: 'integrations', href: '/integrations', icon: PlugZap, requires: 'device:read' },
+      // The gateway devices and what the edge agents signed in as them last reported.
+      { labelKey: 'edgeAgents', href: '/edge-agents', icon: Router, requires: 'device:read' },
       { labelKey: 'connectors', href: '/connectors', icon: Webhook, requires: 'connector:read' },
       // GraphQL against any area, with the caller's own sign-in. Each area authorizes every
       // document it is sent, so the explorer grants nothing; it is offered with the read-only
@@ -242,6 +251,7 @@ export const NAV: NavNode[] = [
           // answer the same question this group answers — where — and they are served
           // by device-management under the same authority.
           { labelKey: 'geofences', href: '/geofences', icon: Pentagon, requires: 'device:read' },
+          { labelKey: 'localFrames', href: '/local-frames', icon: Axis3d, requires: 'device:read' },
         ],
       },
       // Facets classify every member family (ADR-061), so they are one cross-cutting
@@ -490,6 +500,7 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
           // The count takes the badge's place: German and Spanish do not fit both on one line.
           <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
         )}
+        {leaf.labelKey === 'solutionSetup' && preview}
       </Link>
     </SidebarMenuSubButton>
   );

@@ -2274,7 +2274,7 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 	// sequence — the single idempotency + checkpoint unit — so N same-seq events cannot each
 	// trip the guard; all events share the clamped event time.
 	plan := rp.registry.Plan(msg.StreamSeq, tenant, event, occurred, attr, fences)
-	rp.metrics.RecordFanout(len(plan.Events), plan.EvalErrors)
+	rp.metrics.RecordFanout(len(plan.Events), plan.EvalErrors, plan.NoHeight)
 	// ADR-062 S4 membership-flip: apply descopes for the rules this event is OUT of scope
 	// for BEFORE ProcessResolved advances the watermark. Ordering is load-bearing — advance()
 	// fires due timers, so a stale Duration/Absence timer for a departed series must be
@@ -3325,7 +3325,7 @@ func earlyPublishableKind(kind detectcore.RuleKind, readsAttributes bool) bool {
 		return !readsAttributes
 	case detectcore.Absence, // gated at publish on the roster (dropSupersededDetections)
 		detectcore.Duration, detectcore.Session, detectcore.Aggregate, // frontier kinds, gated on the active version
-		detectcore.DeltaRate, detectcore.CountWindow, detectcore.SlidingAgg,
+		detectcore.DeltaRate, detectcore.CountWindow, detectcore.SlidingAgg, detectcore.Crossing,
 		detectcore.Correlation,  // not gated, but not yet shown to replay identically across a membership change
 		detectcore.Connectivity: // presence edges, likewise
 		return false
@@ -3778,7 +3778,7 @@ func (rp *ResolvedEventsProcessor) dropSupersededDetections() {
 // AbsenceLive membership gate).
 func frontierTriggeredKind(k detectcore.RuleKind) bool {
 	switch k {
-	case detectcore.Duration, detectcore.Session, detectcore.Aggregate, detectcore.DeltaRate, detectcore.CountWindow, detectcore.SlidingAgg:
+	case detectcore.Duration, detectcore.Session, detectcore.Aggregate, detectcore.DeltaRate, detectcore.CountWindow, detectcore.SlidingAgg, detectcore.Crossing:
 		return true
 	default:
 		return false

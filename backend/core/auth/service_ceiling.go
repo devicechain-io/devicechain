@@ -57,9 +57,13 @@ const UnknownCallerLabel = "other"
 // device-management and command-delivery under it, and a user-management one release older
 // than that event-management must already admit the grant, or every pull minted against it
 // during the roll is refused and both figures stay unavailable.
+//
+// "board-report" (BoardReportCaller) has no mint site yet either, and is a bound service caller
+// for the same reason: its authority reads as a report's owner.
 var serviceCallers = map[string][]Authority{
 	"ai-inference":            {TenantRead},
 	"automation":              {DeviceRead, TenantRead},
+	"board-report":            {ReportToken},
 	"command-delivery":        {DeviceRead, TenantRead, StateRead, LocationInstalledRead},
 	"dashboard-management":    {DeviceRead, TenantRead, MemberVerify, ShareLinkRead},
 	"device-management":       {DeviceRead, TenantRead},
@@ -68,6 +72,7 @@ var serviceCallers = map[string][]Authority{
 	"event-management":        {DeviceRead, TenantRead, UsageRead},
 	"event-processing":        {CommandWrite, TenantRead, DeviceRead, AIInfer},
 	"event-sources":           {DeviceRead, TenantRead, StateRead, CommandWake, CommandClaim},
+	"fleet-commands":          {CommandFleetHandoff},
 	"fleet-manager":           {IdentitySessionStanding},
 	"fleet-ota":               {OTAEligibilityRead, OTAFleetHandoff},
 	"lwm2m-ingest":            {DeviceRead, DeviceWrite, StateRead, TenantRead, CommandRead, CommandClaim, CommandPark},

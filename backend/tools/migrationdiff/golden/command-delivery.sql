@@ -48,6 +48,8 @@ ALTER TABLE ONLY "command-delivery".agent_proposals ALTER COLUMN id SET DEFAULT 
 ALTER TABLE ONLY "command-delivery".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".audit_events ALTER COLUMN id SET DEFAULT nextval('"command-delivery".audit_events_id_seq'::regclass);
+ALTER TABLE ONLY "command-delivery".bulk_command_receipts
+ ADD CONSTRAINT bulk_command_receipts_pkey PRIMARY KEY (tenant_id, source_instance, operation_id, line_id);
 ALTER TABLE ONLY "command-delivery".campaign_cycles
  ADD CONSTRAINT campaign_cycles_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "command-delivery".campaign_cycles ALTER COLUMN id SET DEFAULT nextval('"command-delivery".campaign_cycles_id_seq'::regclass);
@@ -76,6 +78,8 @@ ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
  ADD CONSTRAINT dispatch_reservation_id UNIQUE (tenant_id, incarnation, reservation_id);
 ALTER TABLE ONLY "command-delivery".command_dispatch_reservations
  ADD CONSTRAINT dispatch_winning_nonce UNIQUE (tenant_id, incarnation, winning_nonce);
+ALTER TABLE ONLY "command-delivery".command_gateway_dispatches
+ ADD CONSTRAINT command_gateway_dispatches_pkey PRIMARY KEY (tenant_id, command_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_boots
  ADD CONSTRAINT command_shadow_boots_pkey PRIMARY KEY (boot_id);
 ALTER TABLE ONLY "command-delivery".command_shadow_brokers
@@ -654,6 +658,7 @@ CREATE INDEX idx_campaign_elements_due ON "command-delivery".campaign_elements U
 CREATE INDEX idx_campaign_elements_due_campaign ON "command-delivery".campaign_elements USING btree (tenant_id, campaign_id, due_at) WHERE ((status)::text = 'PENDING'::text);
 CREATE INDEX idx_command_batches_retry_of ON "command-delivery".command_batches USING btree (tenant_id, retry_of) WHERE (retry_of IS NOT NULL);
 CREATE INDEX idx_command_control_verdicts_refresh ON "command-delivery".command_control_verdicts USING btree (refresh_after);
+CREATE INDEX idx_command_gateway_dispatches_due ON "command-delivery".command_gateway_dispatches USING btree (tenant_id, repeat_at) WHERE (repeat_at IS NOT NULL);
 CREATE INDEX idx_commands_batch_token ON "command-delivery".commands USING btree (tenant_id, batch_token) WHERE ((batch_token IS NOT NULL) AND (deleted_at IS NULL));
 CREATE INDEX idx_commands_device_time ON "command-delivery".commands USING btree (tenant_id, device_token, COALESCE(sent_time, queued_time)) WHERE (deleted_at IS NULL);
 CREATE INDEX idx_commands_dispatchable_status ON "command-delivery".commands USING btree (status, id) WHERE ((deleted_at IS NULL) AND ((status)::text = ANY ((ARRAY['QUEUED'::character varying, 'HELD'::character varying])::text[])));
@@ -777,6 +782,18 @@ CREATE TABLE "command-delivery".audit_events (
  session_id text,
  on_behalf_of text,
  proposal text
+);
+CREATE TABLE "command-delivery".bulk_command_receipts (
+ tenant_id character varying(128) NOT NULL,
+ source_instance character varying(128) NOT NULL,
+ operation_id bigint NOT NULL,
+ line_id bigint NOT NULL,
+ request_digest character varying(64) NOT NULL,
+ device_token character varying(128) NOT NULL,
+ command_token character varying(128) NOT NULL,
+ refusal_code character varying(64) NOT NULL,
+ refusal_detail text NOT NULL,
+ created_at timestamp with time zone NOT NULL
 );
 CREATE TABLE "command-delivery".campaign_cycles (
  id bigint NOT NULL,
@@ -958,6 +975,17 @@ CREATE TABLE "command-delivery".command_dispatch_reservations (
  CONSTRAINT command_dispatch_reservations_tenant_id_check CHECK (((tenant_id)::text <> ''::text)),
  CONSTRAINT command_dispatch_reservations_winning_nonce_check CHECK ((winning_nonce <> ''::text)),
  CONSTRAINT dispatch_rejected_send CHECK (((NOT rejected) OR ((state = 'NOT_SENT'::text) AND (send_hash IS NOT NULL))))
+);
+CREATE TABLE "command-delivery".command_gateway_dispatches (
+ tenant_id character varying(128) NOT NULL,
+ command_id bigint NOT NULL,
+ dispatch_nonce text NOT NULL,
+ gateway character varying(128) NOT NULL,
+ store_id character varying(36) NOT NULL,
+ device_id bigint NOT NULL,
+ first_sent_at timestamp with time zone NOT NULL,
+ repeats bigint DEFAULT 0 NOT NULL,
+ repeat_at timestamp with time zone
 );
 CREATE TABLE "command-delivery".command_shadow_boots (
  boot_id text NOT NULL,

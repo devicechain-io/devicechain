@@ -646,6 +646,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if err := configureSnapshotScalePreview(api, os.Getenv); err != nil {
 		return nil, nil, err
 	}
+	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
@@ -1038,7 +1041,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	InboundEventsProcessor = newInboundEventsProcessor()
 	if replayEnabled && fenceErr == nil && ttl >= messaging.ReplayDeviceFenceMinTTL {
 		eventTime := processor.EventTimePolicy{MaxFutureSkew: InboundEventsProcessor.MaxFutureSkew}
-		resolver := processor.NewEventResolver(0, Api, "", eventTime, nil, nil, nil, nil, nil, nil)
+		resolver := processor.NewReplayResolver(Api, eventTime)
 		key := os.Getenv(mscfg.EnvReplayCapabilityKey)
 		if key == "" {
 			return fmt.Errorf("failed-event replay is missing its capability key")
@@ -1047,7 +1050,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		if err != nil {
 			return err
 		}
-		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key, Api.ReplayDeviceIDWatermark); err != nil {
+		if err := processor.ServeFailedReplay(broker.Conn(), Microservice.InstanceId, resolver, broker.ReadFailedArchive, key); err != nil {
 			broker.Close()
 			return err
 		}
@@ -1391,10 +1394,9 @@ func wireGeoFenceCapsResolver(peers *svcclient.Peers) {
 }
 
 // wireCalculatedMetricsCeilingResolver injects the per-tenant calculated-metrics ceiling
-// (ADR-082, packaged per ADR-065): the tenant's tier setting, else the platform default of
-// zero. Left nil — every tenant at zero, so no profile publishes a calculated metric — when
-// the service secret or the user-management coordinate is unset, for the reasons
-// wireGeoFenceCapsResolver gives. It reads tenantGovernance, so tenant:read.
+// (ADR-082, packaged per ADR-065): the tenant's tier setting, else the platform default.
+// Left nil — every tenant at the platform default — when the service secret or the
+// user-management coordinate is unset, for the reasons wireGeoFenceCapsResolver gives. It reads tenantGovernance, so tenant:read.
 func wireCalculatedMetricsCeilingResolver(peers *svcclient.Peers) {
 	seam, err := peers.UserManagement(auth.TenantRead)
 	if err != nil {
@@ -1609,10 +1611,16 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = wireFleetOTA(Api, Microservice.InstanceConfiguration.Infrastructure, os.Getenv); err != nil {
 				return err
 			}
+			if err = wireFleetCommands(Api, Microservice.InstanceConfiguration.Infrastructure, os.Getenv); err != nil {
+				return err
+			}
 			if control.Enforced {
 				Api.Replacement = newReplacementBoundary(Api, ownerProcess)
 			}
 			if err = initFleetExpirySweep(); err != nil {
+				return err
+			}
+			if err = initCrlFetchSweep(); err != nil {
 				return err
 			}
 			if err = initControlClaimSweep(); err != nil {
@@ -1688,9 +1696,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					// The cached decorator is offered alongside the plain api so the profile
 					// publish/rollback mutations can invalidate the shared ingest cache they
 					// share with the processor (ADR-045 slice c); all other resolvers use Api.
-					graphql.ContextCachedApiKey:      CachedApi,
-					graphql.ContextDeviceAuthModeKey: Configuration.DeviceAuthMode,
-					gqlcore.ContextNatsKey:           Svc.Nats,
+					graphql.ContextCachedApiKey:        CachedApi,
+					graphql.ContextDeviceAuthModeKey:   Configuration.DeviceAuthMode,
+					graphql.ContextCertificateCheckKey: graphql.CertificateCheck(checkDeviceCertificate),
+					gqlcore.ContextNatsKey:             Svc.Nats,
 				}
 			},
 		},
@@ -1797,6 +1806,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	if err = FleetExpirySweep.Start(ctx); err != nil {
+		return err
+	}
+	if err = CrlFetchSweep.Start(ctx); err != nil {
 		return err
 	}
 	if err = ControlClaimSweep.Start(ctx); err != nil {
@@ -1935,6 +1947,7 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		// the devices still connected drain it. Off, nothing is sampled or registered.
 		MqttStoreBackoff = wireMqttStoreBackoff(infra.Nats.MqttFailClosed, NatsManager, MqttStoreBackoffMetrics,
 			CalloutRefusedStoreFull, CalloutResponder)
+		certificateChecker.Store(CalloutResponder)
 		if err = CalloutResponder.Start(); err != nil {
 			return err
 		}
@@ -2046,6 +2059,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		return err
 	}
 	if err := FleetExpirySweep.Stop(ctx); err != nil {
+		return err
+	}
+	if err := CrlFetchSweep.Stop(ctx); err != nil {
 		return err
 	}
 	if err := ControlClaimSweep.Stop(ctx); err != nil {
@@ -2211,6 +2227,9 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 		return err
 	}
 	if err := FleetExpirySweep.Terminate(ctx); err != nil {
+		return err
+	}
+	if err := CrlFetchSweep.Terminate(ctx); err != nil {
 		return err
 	}
 	if err := ControlClaimSweep.Terminate(ctx); err != nil {

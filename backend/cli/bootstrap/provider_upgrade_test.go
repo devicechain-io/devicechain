@@ -654,6 +654,26 @@ func TestProviderUpgradePairRules(t *testing.T) {
 	}
 }
 
+// The shipped table itself: every pin is a digest, and each image a live pod is judged by
+// lists what its node may report. A missing repository would refuse a healthy source.
+func TestQualifiedProviderPairsArePinned(t *testing.T) {
+	pair, err := qualifiedProviderPairs.source("v2.0.0", providerImages{operator: fleetImage{Tag: "v2.1.0"}})
+	require.NoError(t, err)
+	img := pair.images
+	require.Equal(t, "ghcr.io/devicechain-io", img.operator.Registry)
+	require.Equal(t, providerSchemasFromV20, pair.schemas)
+	for _, digest := range []string{img.operator.Digest, img.provider, img.identity, img.broker, img.ui} {
+		require.Regexp(t, imageDigestRE, digest)
+	}
+	require.Len(t, pair.running, 4)
+	for _, repository := range []string{"user-management", "fleet-provider", "frontend", "dc-nats-server"} {
+		require.Len(t, pair.running[repository], 2, repository)
+		for _, digest := range pair.running[repository] {
+			require.Regexp(t, imageDigestRE, digest)
+		}
+	}
+}
+
 // Helm's driver rebuilds the release Secret without server metadata. The
 // update must carry the expected UID and resourceVersion as preconditions,
 // or a replaced or concurrently updated revision would be overwritten.

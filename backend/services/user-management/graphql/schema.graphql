@@ -378,6 +378,22 @@ input TenantBrandingInput {
     accent: String
 }
 
+"""(Preview: may change in a minor release.) When a tenant was created."""
+type TenantAdmission {
+    """(Preview: may change in a minor release.) The tenant's token."""
+    token: String!
+    """(Preview: may change in a minor release.) When the tenant was created, in RFC 3339 UTC."""
+    createdAt: String!
+}
+
+"""(Preview: may change in a minor release.) One page of tenants, in token order."""
+type TenantAdmissionPage {
+    """(Preview: may change in a minor release.) At most 1000 tenants."""
+    entries: [TenantAdmission!]!
+    """(Preview: may change in a minor release.) Pass it as `after` to read the next page; null on the last page."""
+    nextCursor: String
+}
+
 """Effective tenant-wide agent actuation from the policy owner."""
 type TenantAgentActuationState {
     """The tenant token requested by the caller."""
@@ -529,7 +545,7 @@ type TenantGovernance {
     The most calculated metrics (metrics computed from a formula over the other metrics of
     a reading) that one of the tenant's device profiles may publish. Set on the tenant's
     tier; there is no per-tenant override. When null, the platform default applies, which
-    is 0: calculated metrics are off unless the tier turns them on.
+    is 8. 0 turns calculated metrics off for the tier.
     """
     # Read by device-management when a profile carrying a calculated metric is published.
     calculatedMetricsPerProfile: Int
@@ -1276,6 +1292,32 @@ type PrincipalIncarnationStanding {
     qualifies: Boolean!
 }
 
+"""(Preview: may change in a minor release.) The kind of destination pinned by a member."""
+enum FavouriteKind {
+    """(Preview: may change in a minor release.) A Console navigation destination."""
+    PAGE
+    """(Preview: may change in a minor release.) A device record."""
+    DEVICE
+    """(Preview: may change in a minor release.) A dashboard record."""
+    DASHBOARD
+}
+
+"""(Preview: may change in a minor release.) One private pin. Resolve record names and access through the owning service."""
+type Favourite {
+    """(Preview: may change in a minor release.) The destination's category."""
+    kind: FavouriteKind!
+    """(Preview: may change in a minor release.) The page key or positive decimal record ID."""
+    key: String!
+}
+
+"""(Preview: may change in a minor release.) A canonical destination in the current tenant."""
+input FavouriteTarget {
+    """(Preview: may change in a minor release.) The category that determines how to interpret the key."""
+    kind: FavouriteKind!
+    """(Preview: may change in a minor release.) A page key of up to 64 ASCII letters, digits, underscores or hyphens starting with a letter, or a positive decimal record ID without leading zeros."""
+    key: String!
+}
+
 """
 Sign-in, session and self-service reads, and this tenant's own members, invitations and
 roles. Everything here is scoped to the caller's own tenant or identity; instance-level
@@ -1286,6 +1328,9 @@ administration is a separate API.
 # roles. The identity directory, the role catalogue and the tenant registry stay on the
 # instance-scoped admin API (admin_schema.graphql).
 type Query {
+    """(Preview: may change in a minor release.) The signed-in person's private pins in this tenant, newest first."""
+    myFavourites: [Favourite!]!
+
     """Liveness check. Always returns the string "pong". Needs no token."""
     ping: String!
     """
@@ -1373,6 +1418,15 @@ type Query {
     # each tenant's projection believes, and a tenant whose whole fleet dropped is
     # nameable only from a list. Tokens only: an iteration key, not tenant records.
     tenantTokens: [String!]!
+    """
+    (Preview: may change in a minor release.) Service-only: one page of the token and creation time
+    of every tenant on the instance, so that a service reporting on all tenants starts each one on
+    the day it was created. Requires a service token with tenant:read.
+    """
+    tenantAdmissions(
+        """The nextCursor of the previous page; omit for the first page. A malformed cursor fails the request."""
+        after: String
+    ): TenantAdmissionPage!
     """
     The user the access token belongs to. Fails with an authentication error if the request
     carries no valid access token.
@@ -1582,6 +1636,17 @@ Sign in, choose a tenant, refresh the session, sign out, edit the signed-in user
 their tenant's look and defaults, and manage the tenant's members, invitations and roles.
 """
 type Mutation {
+    """
+    (Preview: may change in a minor release.) Pin or remove a destination for the signed-in member and return the updated list,
+    newest first. Repeating a pin preserves its place. Up to ten pins per membership.
+    """
+    setFavourite(
+        """(Preview: may change in a minor release.) The page or record to change."""
+        target: FavouriteTarget!
+        """(Preview: may change in a minor release.) True to pin, false to remove."""
+        pinned: Boolean!
+    ): [Favourite!]!
+
     """
     Signs in with an email address and password. Returns an identity token and the tenants
     the identity may enter; call selectTenant next to obtain a tenant-scoped session. Needs

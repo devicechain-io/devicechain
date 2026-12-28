@@ -166,7 +166,7 @@ export async function listAiProviderTenantGrants(
 // ── AI-function assignments (ADR-065 S5c′) ──────────────────────────────
 
 // The platform's AI-function vocabulary — the jobs a tenant assigns a model to. GA
-// declares exactly one (rule-drafting); the picker renders one row per function.
+// declares rule-drafting and solution-drafting; the picker renders one row per function.
 const AI_FUNCTIONS = graphql(`
   query AiFunctions {
     aiFunctions {

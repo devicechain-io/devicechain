@@ -14,7 +14,6 @@ import (
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/controljournal"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/governance"
@@ -140,6 +139,8 @@ type Api struct {
 	// The peer can recover committed reservations while new admission is closed.
 	OTAEligibility func(context.Context, string) (FleetOTAArtifact, []string, error)
 	OTAHandoff     fleetOTAPeer
+	// CommandHandoff reaches command-delivery for bulk commands; nil leaves the kind unavailable.
+	CommandHandoff fleetCommandPeer
 	// IntentSeam runs the automation area's observation statements under this process's seam
 	// limits. NewApi sets it; an Api without it refuses every seam question.
 	IntentSeam *intentseam.Seam
@@ -246,6 +247,9 @@ type Api struct {
 	// repeated, to end a session admitted in the race with the revocation. Zero means
 	// DefaultRevocationResweepAfter; wiring validates it (ValidateRevocationResweepAfter).
 	RevocationResweepAfter time.Duration
+	// CrlFetcher downloads the revocation lists of configured sources (an *ocspclient.CRLFetcher
+	// over the egress guard). Nil refuses to add a source and fetches nothing.
+	CrlFetcher CrlFetcher
 	// CertificateSessionKicker accepts only a scoped broker connection or credential generation.
 	CertificateSessionKicker func(context.Context, PendingCertificateRetirementKick) error
 
@@ -349,6 +353,10 @@ type Api struct {
 	// tier-driven, so an unconfigured instance behaves as the previous release did rather
 	// than as an ungoverned one. main.go warns at startup when it leaves this nil.
 	GeoFenceCapsResolver GeoFenceCapsResolver
+
+	// Areas3D admits writes of three-dimensional geofences (geofence_height.go). Off by default:
+	// a pod of the previous release cannot evaluate them.
+	Areas3D bool
 
 	// CalculatedMetricsCeiling, when set, supplies how many calculated metrics one of the
 	// tenant's profiles may publish. NIL MEANS THE PLATFORM DEFAULT, WHICH IS ZERO: with
@@ -787,13 +795,4 @@ type DeviceManagementApi interface {
 	ClaimDevice(ctx context.Context, request *DeviceClaimRequest, now time.Time) (*EntityRelationship, error)
 	CancelDeviceClaim(ctx context.Context, deviceToken string) (bool, error)
 	DeviceClaimByDeviceToken(ctx context.Context, deviceToken string) (*DeviceClaim, error)
-}
-
-// ReplayDeviceIDWatermark includes IDs allocated by in-flight, failed and
-// deleted registrations. The device sequence increments by one with CACHE 1.
-func (api *Api) ReplayDeviceIDWatermark(ctx context.Context) (uint64, error) {
-	var last uint64
-	err := api.RDB.DB(core.WithSystemContext(ctx)).Raw(`SELECT CASE WHEN is_called THEN last_value ELSE 0 END
-		FROM "device-management".devices_id_seq`).Scan(&last).Error
-	return last, err
 }

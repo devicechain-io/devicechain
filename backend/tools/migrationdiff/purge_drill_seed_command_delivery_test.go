@@ -17,6 +17,8 @@ func seedTenantCommandDelivery(t *testing.T, db *gorm.DB, tenant string, base in
 	mustExec(t, db, `INSERT INTO "command-delivery".unit_admission_gates (tenant_id,device_id) VALUES (?,?)`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_attempts
         (tenant_id,command_id,dispatch_nonce,route,provenance) VALUES (?,?,'same','lwm2m','wake')`, tenant, base)
+	mustExec(t, db, `INSERT INTO "command-delivery".command_gateway_dispatches
+        (tenant_id,command_id,dispatch_nonce,gateway,store_id,device_id,first_sent_at,repeat_at) VALUES (?,?,'same','gateway','store',1,now(),now())`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_gates
         VALUES (?, ?, 0, 0, 0, 0, 1, 1, 1, 'OPEN', '', 0, 0, 0, NULL)`, tenant, base)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_dispatch_reservations
@@ -52,6 +54,9 @@ func seedTenantCommandDelivery(t *testing.T, db *gorm.DB, tenant string, base in
 	mustExec(t, db, `INSERT INTO "command-delivery".tenant_usage_commands (tenant_id, day, count)
 		VALUES (?, '2026-11-01', 11)`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".command_units (tenant_id,command_id,unit_generation) VALUES (?,?,0)`, tenant, base)
+	mustExec(t, db, `INSERT INTO "command-delivery".bulk_command_receipts
+		(tenant_id,source_instance,operation_id,line_id,request_digest,device_token,command_token,refusal_code,refusal_detail,created_at)
+		VALUES (?,'drill',1,1,'digest','device','command','','',now())`, tenant)
 	mustExec(t, db, `INSERT INTO "command-delivery".control_http_pull_exclusions
  (tenant_id,route,state,generation,placement_group,placement_epoch,erasure_epoch,closing_at,actor,reason)
  VALUES (?,'HTTP_PULL','CLOSING',1,0,0,0,now(),'drill','drill')`, tenant)

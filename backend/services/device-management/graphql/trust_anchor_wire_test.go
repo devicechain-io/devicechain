@@ -102,7 +102,7 @@ func newTrustAnchorWireFixture(t *testing.T) scopeFixture {
 	}
 	return seedScopeFixture(t, db, &model.ProvisioningProfile{}, &model.DeviceCredential{}, &model.DeviceReplacement{},
 		&model.DeviceTrustAnchor{}, &model.PendingSessionKick{}, &model.PendingRevocationKick{}, &model.PendingCertificateRetirementKick{}, &model.PendingRevocationExpansion{}, &model.PendingRevocationExpansionSerial{}, &model.DeviceRevocationIssuer{},
-		&model.DeviceRevocationList{}, &model.DeviceRevokedCertificate{}, &model.DevicePastRevokedSerial{}, &model.DeviceCredentialChainLink{}, &model.DeviceCertificateRenewal{})
+		&model.DeviceRevocationList{}, &model.DeviceRevocationListSource{}, &model.DeviceRevokedCertificate{}, &model.DevicePastRevokedSerial{}, &model.DeviceCredentialChainLink{}, &model.DeviceCertificateRenewal{})
 }
 
 func errCode(t *testing.T, s served) any {

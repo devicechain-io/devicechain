@@ -24,7 +24,7 @@ vi.mock('@devicechain/client', async (original) => ({
 // Execute the actual documents and variables on the old schema. The new detail
 // query must hit validation errors before the compatible read can succeed.
 const schema = buildSchema(readFileSync(resolve(process.cwd(),
-  '../../../backend/core/graphql/testdata/previous-release/device-management/schema.graphql'), 'utf8'));
+  '../../../backend/core/graphql/testdata/v1.18/device-management/schema.graphql'), 'utf8'));
 const otaSchema = buildSchema(readFileSync(resolve(process.cwd(),
   '../../../backend/services/device-management/graphql/schema.graphql'), 'utf8'));
 let servedSchema = schema;
@@ -50,7 +50,7 @@ const server = {
   bulkChanges: () => empty, bulkChangeLines: vi.fn(), bulkChangeReadiness: vi.fn(),
   bulkChange: vi.fn(), planBulkChange: vi.fn(), createBulkChange: vi.fn(), startBulkChange: vi.fn(),
   pauseBulkChange: vi.fn(), abortBulkChange: vi.fn(), previewBulkChangeResume: vi.fn(), resumeBulkChange: vi.fn(),
-  previewBulkChangeReversal: vi.fn(), reverseBulkChange: vi.fn(),
+  previewBulkChangeReversal: vi.fn(), reverseBulkChange: vi.fn(), deviceCommandVocabulary: vi.fn(),
 };
 
 function refuse(code: string) {
@@ -81,7 +81,7 @@ beforeEach(() => {
     return data;
   });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); cleanup(); vi.unstubAllGlobals(); });
 
 function visit(list = false) {
   return render(<MemoryRouter initialEntries={[list ? '/bulk-changes' : '/bulk-changes/meters']}>
@@ -149,11 +149,15 @@ it('preserves empty strings, omits unset values and replans edits under a new to
 });
 
 it('does not start a change that expired, also when it expires while it is open', async () => {
-  server.bulkChange.mockReturnValue({ ...sealed, expiresAt: new Date(Date.now() + 1500).toISOString() });
+  // The test owns the clock, so the change expires only when it says so, however long the page takes.
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-01-01T12:00:00Z') });
+  server.bulkChange.mockReturnValue({ ...sealed, expiresAt: '2026-01-01T13:00:00Z' });
   visit();
   fireEvent.click(await screen.findByRole('checkbox'));
   const start = screen.getByText('Start change').closest('button')!;
   expect(start.disabled).toBe(false);
+  expect(screen.queryByText(/expired before it was started/)).toBeNull();
+  vi.setSystemTime(Date.parse('2026-01-01T13:00:00Z'));
   await screen.findByText(/expired before it was started/, undefined, { timeout: 5000 });
   expect(start.disabled).toBe(true);
   expect(server.startBulkChange).not.toHaveBeenCalled();
@@ -232,7 +236,8 @@ it('excludes scoped, delegated and service sessions even with wildcard access', 
     { aud: ['api'] }, { scope: 'read' }, { authorities: ['*', 'alarm:propose'] }]) {
     const claims = decodeToken('x.' + btoa(JSON.stringify({ typ: 'access', authorities: ['*'], ...extra })) + '.x');
     expect(claims).toBeTruthy();
-    expect(bulkAccess(claims)).toEqual({ read: false, stop: false, operate: false, otaRead: false, otaOperate: false });
+    expect(bulkAccess(claims)).toEqual({ read: false, stop: false, operate: false, otaRead: false, otaOperate: false,
+      commandRead: false, commandOperate: false });
   }
 });
 
@@ -487,4 +492,86 @@ it('offers resume for an ambiguous canary and not for a failed one', async () =>
   visit();
   expect(await screen.findByText(/Create a new change and approve it/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Preview resume' })).toBeNull();
+});
+
+const commandsKind = { kind: 'commands.send', requiredDriverProtocol: 5, available: true };
+const commandsChange = {
+  ...sealed, kind: commandsKind.kind,
+  contract: JSON.stringify({ kind: commandsKind.kind, intent: { command: 'dim', payload: '{"level":40}' }, safety: {} }),
+};
+
+it('offers a command only to operators who may send one, and only from a server that sends it', async () => {
+  servedSchema = otaSchema;
+  server.bulkChangeReadiness.mockReturnValue({ kindAvailability: [otaKind, commandsKind] });
+  auth.claims.authorities = ['device:read', 'device:write', 'fleet:operate', 'command:read'];
+  visit(true);
+  await click('Start a change');
+  expect(screen.queryByRole('combobox', { name: /Change type/ })).toBeNull();
+  await click('Cancel');
+  auth.claims.authorities = [...auth.claims.authorities, 'command:write'];
+  server.bulkChangeReadiness.mockReturnValue({ kindAvailability: [{ ...commandsKind, requiredDriverProtocol: 6 }] });
+  await click('Start a change');
+  await waitFor(() => expect(server.bulkChangeReadiness).toHaveBeenCalled());
+  expect(screen.queryByRole('combobox', { name: /Change type/ })).toBeNull();
+});
+
+it('writes a command against the first device, says it cannot be reversed, and creates exactly what was previewed', async () => {
+  servedSchema = otaSchema;
+  server.bulkChangeReadiness.mockReturnValue({ kindAvailability: [commandsKind] });
+  server.deviceCommandVocabulary.mockReturnValue({ constrained: true, commands: [{ commandKey: 'dim', name: 'Dim',
+    parameterSchema: JSON.stringify([{ name: 'level', dataType: 'INT', required: true }]) }] });
+  server.planBulkChange.mockReturnValue({ ...plan, refusals: [{ ordinal: 2, token: 'retired', code: 'COMMAND_NOT_IN_VOCABULARY' }] });
+  server.createBulkChange.mockReturnValue(commandsChange);
+  server.bulkChange.mockReturnValue(commandsChange);
+  visit(true);
+  await click('Start a change');
+  fireEvent.keyDown(await screen.findByRole('combobox', { name: /Change type/ }), { key: 'Enter' });
+  fireEvent.click(screen.getByRole('option', { name: 'Send a command' }));
+  expect(screen.getByText(/cannot be reversed/)).toBeTruthy();
+  fill('Device tokens', 'lamp-1\nretired');
+  fill('Name', 'Dim lamps');
+  await waitFor(() => expect(screen.queryByPlaceholderText('{"setpoint": 21.5}')).toBeTruthy());
+  await click('Preview plan');
+  expect(server.planBulkChange).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByText('Choose a command…'));
+  fireEvent.click(await screen.findByText('Dim (dim)'));
+  await click('Preview plan');
+  expect(server.planBulkChange).not.toHaveBeenCalled();
+  expect(await screen.findByText('Fix the highlighted parameters.')).toBeTruthy();
+  fireEvent.change(await screen.findByLabelText(/level/), { target: { value: '40' } });
+  await click('Preview plan');
+  expect(await screen.findByText(/Command not in the device's profile/)).toBeTruthy();
+  expect(screen.getByText('{"level":40}')).toBeTruthy();
+  await click('Create change');
+  await screen.findByText('Start change');
+  const [args] = server.planBulkChange.mock.calls[0];
+  expect(args.request).toMatchObject({ kind: 'commands.send', deviceTokens: ['lamp-1', 'retired'],
+    commandsSend: { command: 'dim', payload: '{"level":40}' } });
+  expect(args.request.configSet).toBeUndefined();
+  expect(server.createBulkChange.mock.calls[0][0]).toEqual(args);
+  expect(screen.getByText(/cannot be reversed/)).toBeTruthy();
+});
+
+it('shows each device its command and outcome, and offers no reversal of a sent command', async () => {
+  servedSchema = otaSchema;
+  server.bulkChange.mockReturnValue({ ...commandsChange, dispatch: 'DISPATCHED' });
+  server.bulkChangeLines.mockReturnValue({ ...empty, results: [
+    { ordinal: 1, targetToken: 'lamp-1', posting: 'POSTED', settlement: 'CONFIRMED', code: 'SUCCEEDED', commandToken: 'cmd-1', redacted: false },
+    { ordinal: 2, targetToken: 'lamp-2', posting: 'POSTED', settlement: 'AMBIGUOUS', code: 'UNKNOWN', commandToken: 'cmd-2', redacted: false },
+  ] });
+  visit();
+  const first = within(await screen.findByRole('row', { name: /lamp-1/ }));
+  expect(first.getByText('Confirmed')).toBeTruthy();
+  expect(first.getByText('cmd-1')).toBeTruthy();
+  expect(within(screen.getByRole('row', { name: /lamp-2/ })).getByText('Ambiguous')).toBeTruthy();
+  expect(screen.queryByText('Reverse change')).toBeNull();
+  cleanup();
+  server.bulkChange.mockReturnValue({ ...commandsChange, dispatch: 'RUNNING' });
+  visit();
+  await click('Abort');
+  expect(screen.getByText(/already sent cannot be recalled/)).toBeTruthy();
+  cleanup();
+  auth.claims.authorities = ['device:read', 'device:write', 'fleet:operate'];
+  visit();
+  expect(await screen.findByText('This bulk change was not found.')).toBeTruthy();
 });

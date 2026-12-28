@@ -1,4 +1,5 @@
 {
+  "availableAfterUpgrade": "此服务器尚不提供此功能。升级完成后即可使用。",
   "notifications": "通知",
   "skipToContent": "跳到内容",
   "add": "添加",
@@ -28,7 +29,7 @@
   "colorBorder": "边框",
   "colorText": "文字",
   "copyAria": "将 {{value}} 复制到剪贴板",
-  "copyFailed": "无法复制到剪贴板",
+  "copyFailed": "无法复制，请手动复制。",
   "copyTitle": "复制“{{value}}”",
   "dateTimeApply": "应用",
   "dateTimeCalendarKeys": "使用方向键按天或按周移动。使用 Page Up 或 Page Down 键切换月份。按住 Shift 键切换年份。",
@@ -175,6 +176,6 @@
   "rolloutPauseReason_FAILURE_THRESHOLD": "已达到失败阈值",
   "rolloutPauseReason_ARTIFACT_NOT_ASSIGNABLE": "制品已无法再分配",
   "rolloutPauseReason_FAILURE_RATE": "已达到失败率阈值",
-  "rolloutPauseReason_COHORT_READY": "批次已完成，可以推进",
-  "rolloutPauseReason_COHORT_FAILED": "批次已结束，但存在失败"
+  "rolloutPauseReason_COHORT_READY": "阶段已完成，可以继续",
+  "rolloutPauseReason_COHORT_FAILED": "阶段已结束，但存在失败"
 }

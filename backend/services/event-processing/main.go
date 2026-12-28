@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"slices"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-event-processing/internal/react"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
+	"github.com/devicechain-io/dc-event-processing/internal/solution"
 	"github.com/devicechain-io/dc-event-processing/model"
 	"github.com/devicechain-io/dc-event-processing/processor"
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -60,6 +62,7 @@ var (
 	DetectRuleStore      *model.DetectRuleStore
 	RuleStatStore        *model.RuleStatStore
 	Drafter              *nldraft.Drafter
+	SolutionDrafter      *solution.Drafter
 	DeviceRosterStore    *model.DeviceRosterStore
 	ProfileActiveStore   *model.ProfileActiveStore
 	DeviceAttributeStore *model.DeviceAttributeStore
@@ -96,6 +99,10 @@ var (
 	// RuleStatSweep removes the rule-health stat rows a re-publish strands (superseded versions
 	// that have stopped firing). One replica sweeps at a time, under an advisory lock.
 	RuleStatSweep *core.PeriodicTask
+	// GateCrossingStore holds the passages crossing rules found, and GateCrossingSweep removes the
+	// ones past their retention.
+	GateCrossingStore *model.GateCrossingStore
+	GateCrossingSweep *core.PeriodicTask
 
 	// The Prometheus instruments this service exports — roughly thirty-five collectors
 	// between them. Both are built ONCE, in the initialize phase, and shared by every
@@ -492,7 +499,8 @@ func wireReactDispatcher(nmgr *messaging.NatsManager, peers *svcclient.Peers) er
 			PerTenantBurst:     Configuration.ShedLetterBurst,
 			GlobalPerSecond:    Configuration.ShedLetterGlobalPerSecond,
 			GlobalBurst:        Configuration.ShedLetterGlobalBurst,
-		}, ReactMetrics, react.WithCommandRateGate(commandRate))
+		}, ReactMetrics, react.WithCommandRateGate(commandRate),
+		react.WithCrossings(processor.NewCrossingRecorder(GateCrossingStore)))
 	// The same gate the reader is built on: deliveries the reader handed to lanes before the term
 	// was lost must not start on a replica that no longer detects.
 	ReactDispatcher.SetTermGate(DetectTermGate.Held)
@@ -682,7 +690,7 @@ func buildFactReconcileSeam(peers *svcclient.Peers) processor.DeviceManagementFa
 	return processor.NewDeviceManagementFactsClient(client, dmURL, umURL, Microservice.InstanceId)
 }
 
-// buildDrafter constructs the ADR-056 NL→rule drafting orchestrator (slice 1). It wires the
+// buildDrafters constructs the rule drafter and the solution drafter over one ai-inference seam. It wires the
 // bounded infer→compile→repair loop over an ai-inference service-token client (least-privilege
 // ai:infer — a SEPARATE, narrower scope than the command:write / tenant:read tokens the other
 // seams use). It is enabled only when the shared service secret AND ai-inference's coordinate are
@@ -690,19 +698,21 @@ func buildFactReconcileSeam(peers *svcclient.Peers) processor.DeviceManagementFa
 // canvas authoring doors are unaffected). ai-inference is an opt-in area, so nil is the common
 // case. The candidate it returns is compiled through this service's OWN rules.Compile firewall at
 // the platform-default limits — the AI proposes, the deterministic compiler disposes.
-func buildDrafter(peers *svcclient.Peers) *nldraft.Drafter {
+func buildDrafters(peers *svcclient.Peers) (*nldraft.Drafter, *solution.Drafter) {
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	if infra.ServiceAuth.Secret == "" {
 		log.Warn().Msg("Service secret not configured — NL→rule drafting is UNAVAILABLE (ADR-056 slice 1).")
-		return nil
+		return nil, nil
 	}
 	if infra.AiInference.Hostname == "" || infra.AiInference.Port == 0 {
 		log.Warn().Msg("ai-inference endpoint not configured (infrastructure.aiInference) — NL→rule drafting is UNAVAILABLE (ADR-056 slice 1).")
-		return nil
+		return nil, nil
 	}
 	url := infra.AiInference.Endpoint().GraphQLURL()
 	log.Info().Str("aiInference", url).Msg("NL→rule drafting ENABLED (ADR-056 slice 1): candidates compile through the DETECT firewall at the platform-default limits.")
-	return nldraft.NewDrafter(processor.NewInferenceClient(processor.NewInferenceSeam(peers, url)), rules.DefaultLimits(), 0)
+	seam := processor.NewInferenceSeam(peers, url)
+	return nldraft.NewDrafter(processor.NewInferenceClient(seam), rules.DefaultLimits(), 0),
+		solution.NewDrafter(processor.NewSolutionInferenceClient(seam))
 }
 
 // Called after microservice has been initialized.
@@ -720,6 +730,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// to enforce the same ceiling. ApplyDefaults has already floored an unset value to the
 	// platform default, so this is never a zero that would silently mean "unlimited".
 	rules.SetPlatformMaxRuleDuration(time.Duration(Configuration.MaxRuleDurationSeconds) * time.Second)
+	areas3D, err := config.Areas3DPreview(os.Getenv)
+	if err != nil {
+		return err
+	}
+	rules.SetCrossings(areas3D)
 
 	// Auth degrades instead of failing startup (ADR-022 decision 3): fetch the
 	// validator in the background and gate the data plane on readiness.
@@ -762,6 +777,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := RuleStatSweep.Initialize(ctx); err != nil {
 				return err
 			}
+			GateCrossingStore = model.NewGateCrossingStore(RdbManager)
+			GateCrossingSweep = processor.NewGateCrossingSweep(Microservice, GateCrossingStore)
+			if err := GateCrossingSweep.Initialize(ctx); err != nil {
+				return err
+			}
 			// The dead-man read-models (ADR-051 slice 4c-2b): the devices expected to report and which
 			// version is active per profile token (with its publish time, the grace base). The roster/
 			// entity-deleted/rule consumers maintain them before acking; slice 4c-2b-2's engine arming is
@@ -782,10 +802,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			DeviceManagementFacts = buildFactReconcileSeam(peers)
 			DeviceConstants = buildDeviceConstantsSeam(peers)
 
-			// buildDrafter wires the ADR-056 NL→rule drafting seam (nil ⇒ the draft door reports
+			// buildDrafters wires the ADR-056 NL→rule drafting seam (nil ⇒ the draft door reports
 			// unavailable, fail-closed). It is built here so the resolver below can carry it
 			// alongside the stores.
-			Drafter = buildDrafter(peers)
+			Drafter, SolutionDrafter = buildDrafters(peers)
 
 			// Build every Prometheus instrument this service exports, before the NATS manager
 			// that consumes them.
@@ -814,10 +834,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Schema: graphql.SchemaContent,
 			Resolver: func() interface{} {
 				return &graphql.SchemaResolver{
-					DetectRules: DetectRuleStore,
-					RuleStats:   RuleStatStore,
-					Profiles:    ProfileActiveStore,
-					Drafter:     Drafter,
+					DetectRules:     DetectRuleStore,
+					RuleStats:       RuleStatStore,
+					Crossings:       GateCrossingStore,
+					Profiles:        ProfileActiveStore,
+					Drafter:         Drafter,
+					SolutionDrafter: SolutionDrafter,
 					// The replay preview resolves each replayed event's STAMPED fence-set version through
 					// this seam (ADR-078), so previewing a geofence rule over last week evaluates against the
 					// fences that were live then. It is off the DETECT loop and may block, which is why the
@@ -868,6 +890,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		return err
 	}
 	if err := RuleStatSweep.Start(ctx); err != nil {
+		return err
+	}
+	if err := GateCrossingSweep.Start(ctx); err != nil {
 		return err
 	}
 	// AFTER the processor, never before, and the reason has changed shape now that Start no
@@ -921,6 +946,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 			return err
 		}
 	}
+	if GateCrossingSweep != nil {
+		if err := GateCrossingSweep.Stop(ctx); err != nil {
+			return err
+		}
+	}
 	if err := ResolvedEventsProcessor.Stop(ctx); err != nil {
 		return err
 	}
@@ -961,6 +991,11 @@ func beforeMicroserviceTerminated(ctx context.Context) error {
 	}
 	if RuleStatSweep != nil {
 		if err := RuleStatSweep.Terminate(ctx); err != nil {
+			return err
+		}
+	}
+	if GateCrossingSweep != nil {
+		if err := GateCrossingSweep.Terminate(ctx); err != nil {
 			return err
 		}
 	}

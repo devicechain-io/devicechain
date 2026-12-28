@@ -42,7 +42,7 @@ func TestConfigSetIsRegisteredByThisArea(t *testing.T) {
 }
 
 func TestFleetKnownKinds(t *testing.T) {
-	require.Equal(t, []string{"config.set", "devices.setEnabled", "facets.set", "groups.membership", "ota.assign"}, fleetKnownKinds[:])
+	require.Equal(t, []string{"config.set", "devices.setEnabled", "facets.set", "groups.membership", "ota.assign", "commands.send"}, fleetKnownKinds[:])
 }
 
 func TestFleetKindAvailabilityRequiresAnImplementedDriver(t *testing.T) {
@@ -55,6 +55,7 @@ func TestFleetKindAvailabilityRequiresAnImplementedDriver(t *testing.T) {
 		{FleetKindFacetsSet, 2, true},
 		{FleetKindGroupsMembership, 2, false},
 		{FleetKindOTAAssign, 4, false},
-	}, FleetOperationKindAvailability(executable, false))
-	require.Contains(t, FleetOperationKindAvailability(nil, false), FleetKindAvailability{FleetKindDevicesSetEnabled, 2, false})
+		{FleetKindCommandsSend, 5, false},
+	}, FleetOperationKindAvailability(executable, nil))
+	require.Contains(t, FleetOperationKindAvailability(nil, nil), FleetKindAvailability{FleetKindDevicesSetEnabled, 2, false})
 }

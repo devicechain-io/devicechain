@@ -114,10 +114,12 @@ Una superposición solo puede fijar los valores siguientes. Todo lo demás se re
 | `instance.config.infrastructure.nats.streamDesignRate`, `.streamRunwayMinutes`, `.streamMaxBytes`, `.streamMaxBytesCold`, `.streamMaxMsgs` | El margen de interrupción para el que se dimensionan los streams de eventos y sus techos de bytes y mensajes. La reserva se comprueba con el volumen del broker antes de escribir nada |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | Uplinks MQTT de payload sin procesar, opcionales. La elección registrada con `--mqtt-device-uplinks` prevalece; se rechaza una nueva superposición que entre en conflicto. Cambia la elección registrada con el flag |
 | `instance.config.infrastructure.tracing` | Trazas distribuidas (OpenTelemetry), desactivadas por defecto; consulta [Observabilidad](./observability.md). Actívalas en una actualización independiente tras completar el despliegue de la versión: los pods de una versión anterior rechazan esta clave |
+| `areas3dPreview.enabled` | Si se pueden guardar geocercas con un rango de altura y cajas en un marco local, y reglas de paso por una puerta (vista previa), desactivado por defecto; consulta [Geocercas](../concepts/geofencing.md#height-range). Actívalo en una actualización independiente cuando todos los pods ejecuten la v2.1 o posterior |
 | `instance.config.infrastructure.messaging.envelopes.resolved`, `.inbound`, `.inboundLingerMillis` | Si los eventos se escriben como envelopes, desactivado por defecto |
 | `instance.config.infrastructure.tokenAudience.enforcement`, `.unscopedClientCredentials`, `.externalResources` | Las audiencias siempre se aplican. Deja enforcement sin definir o usa `enforce`; `v1.4` rechaza `observe`. `externalResources` enumera servidores externos. El chart deriva y controla las otras dos claves. |
 | `instance.config.infrastructure.mcp.commandProposals` | FIJO, desactivado por defecto. Activa las propuestas de comandos de agentes (Preview). Actívelo en una actualización independiente una vez completado el despliegue de la versión: los pods de una versión anterior rechazan esta clave. Mientras esté desactivado, command-delivery rechaza las propuestas de comandos y las aprobaciones; el rechazo, la lectura, la caducidad y la ruta de desactivación de agentes siguen funcionando, y MCP ofrece `propose_command` solo mientras esté activado. |
 | `eventSources.ingestMetering` | Medición de ingesta con crédito por retraso opcional; consulta [Ingest metering](#ingest-metering). Predeterminado: `legacy` |
+| `eventSources.deviceHttps` | La dirección HTTPS para [dispositivos con certificado de cliente](../guides/device-x509.md#https) (vista previa): el Secret TLS que la abre, y las anotaciones y los rangos de origen permitidos de su balanceador. Desactivada por defecto |
 | `brokerAdmin.allowCeilingShrink` | Permite que una actualización baje un techo de stream por debajo de lo que contiene. Fíjalo para esa actualización y quítalo después |
 
 `functionalAreas.event-management.replicas` no es ajustable aunque el resto de esa área sí lo
@@ -177,7 +179,7 @@ El almacén de eventos crece con el tráfico; dimensiona su volumen según estas
   que se aplica a un perfil añade una fila de medición por lectura, no otro evento completo.
   Mide los bytes incrementales por fila de medición para tus datos y añade ese coste por separado;
   la cifra de 756 B no determina ese incremento. El techo del nivel `calculatedMetricsPerProfile`
-  es 0 (desactivado) por defecto y como máximo 32; el coste real depende de las fórmulas usadas.
+  es 8 por defecto y como máximo 32 (0 las desactiva); el coste real depende de las fórmulas usadas.
 - **Retención.** `lifecycle.retentionDays` es 0 por defecto y conserva los datos para siempre.
   Fija una ventana de retención para un funcionamiento indefinido y cuenta por separado el
   historial comprimido y la ventana sin comprimir dentro de ese período.

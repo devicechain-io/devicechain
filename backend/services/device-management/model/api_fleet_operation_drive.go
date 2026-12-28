@@ -82,7 +82,6 @@ type FleetDriveResult struct {
 }
 
 var fleetStandingAuthorities = strings.Fields(fleetStartAuthorities)
-var fleetOTAStandingAuthorities = strings.Fields(fleetOTAStartAuthorities)
 
 // DriveFleetOperation runs one pass for one operation. A token that names no drivable RUNNING operation is a no-op.
 func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps FleetCaps) (_ *FleetDriveResult, passErr error) {
@@ -124,9 +123,24 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	// An abandoned marker expires; PostgreSQL never consults the process clock.
 	db := api.RDB.DB(ctx)
 	var canary *FleetOperationLine
-	if fleetOTAExplicit(op) {
-		recoverErr := api.retryFleetOTA(ctx, op, caps, mode, res)
-		settleErr := api.settleFleetOTA(ctx, op)
+	handoffUntil := time.Now().Add(fleetHandoffBudget)
+	if op.Kind == FleetKindCommandsSend && op.Dispatch == FleetDispatchRunning {
+		// Recovery below sends too, so a threshold holds it back, unless nothing is left to send.
+		reason, err := fleetThresholdReached(db, op)
+		if err != nil {
+			return res, err
+		}
+		if reason != "" {
+			if _, finish, err := fleetDriveWork(db, op); err != nil {
+				return res, err
+			} else if !finish {
+				return api.pauseDriven(ctx, res, op, reason)
+			}
+		}
+	}
+	if fleetHandedOver(op) {
+		recoverErr := api.retryFleetHandoff(ctx, op, caps, mode, res, handoffUntil)
+		settleErr := api.settleFleetHandoff(ctx, op)
 		if err := errors.Join(recoverErr, settleErr); err != nil || op.Dispatch != FleetDispatchRunning {
 			return res, err
 		}
@@ -161,7 +175,7 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 	if finish && canary == nil {
 		return api.finishDriven(ctx, res, op)
 	}
-	if !post || fleetOTAExplicit(op) && !api.FleetOTAActive() {
+	if !post || fleetHandedOver(op) && !api.FleetHandoffActive(op.Kind) {
 		return res, nil
 	}
 	// A continuous POST_ERROR hold is the first failure time, on the database clock.
@@ -210,22 +224,11 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 
 	// 2. Snapshot thresholds were checked with the wave hints and any
 	// transition rechecks them under the fence. Legacy operations recount.
-	if op.TargetKind != fleetTargetKindSnapshot && op.EffFailureThreshold.Valid {
-		n, err := fleetFailureCount(db, op)
-		if err != nil {
+	if op.TargetKind != fleetTargetKindSnapshot {
+		if reason, err := fleetThresholdReached(db, op); err != nil {
 			return nil, err
-		}
-		if n >= int64(op.EffFailureThreshold.Int32) {
-			return api.pauseDriven(ctx, res, op, FleetPauseFailureThreshold)
-		}
-	}
-	if op.TargetKind != fleetTargetKindSnapshot && op.EffAmbiguityThreshold.Valid {
-		n, err := fleetAmbiguityCount(db, op)
-		if err != nil {
-			return nil, err
-		}
-		if n >= int64(op.EffAmbiguityThreshold.Int32) {
-			return api.pauseDriven(ctx, res, op, FleetPauseAmbiguity)
+		} else if reason != "" {
+			return api.pauseDriven(ctx, res, op, reason)
 		}
 	}
 
@@ -319,7 +322,7 @@ posting:
 		stillPacing()
 		halted := stop
 		mu.Unlock()
-		if halted {
+		if halted || fleetHandedOver(op) && !time.Now().Before(handoffUntil) {
 			break
 		}
 		select {
@@ -351,6 +354,11 @@ posting:
 			}
 			started := time.Now() // a duration on this process's monotonic clock, never compared with stored time
 			r, perr := api.PostFleetLine(ctx, op.ID, lineID, *lease)
+			if perr == nil && r.Outcome == FleetPostReserved && op.Kind == FleetKindCommandsSend {
+				// Nothing limits how many commands are in flight, so the reservation goes out at once
+				// under the permit it already holds. One left over is recovered by the retry above.
+				r, perr = api.sendFleetHandoff(ctx, op, lineID, time.Time{})
+			}
 			bulkMetrics.post(op.Kind, r, perr, time.Since(started))
 			if perr != nil {
 				// An undecided error is neither a refusal nor a reason to starve later lines. Keep it
@@ -560,8 +568,8 @@ func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease
 	defer cancel()
 	sent := time.Now() // the lease counts from when the question was SENT, on this process's monotonic clock
 	required := fleetStandingAuthorities
-	if op.Kind == FleetKindOTAAssign {
-		required = fleetOTAStandingAuthorities
+	if k, ok := fleetHandoffKinds[op.Kind]; ok {
+		required = strings.Fields(k.startAuthorities())
 	}
 	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{op.Grantee}, required)
 	if err != nil || answer == nil {
@@ -751,6 +759,21 @@ func (api *Api) fleetAutoPause(ctx context.Context, token string, epoch int64, r
 		return map[string]any{"dispatch": FleetDispatchPaused, "pause_reason": reason},
 			&FleetOperationEvent{Kind: fleetEventAutoPause, Reason: reason}, nil
 	})
+}
+
+// fleetThresholdReached names the threshold an explicit list's counts have reached, or "".
+func fleetThresholdReached(db *gorm.DB, op *FleetOperation) (string, error) {
+	if op.EffFailureThreshold.Valid {
+		if n, err := fleetFailureCount(db, op); err != nil || n >= int64(op.EffFailureThreshold.Int32) {
+			return FleetPauseFailureThreshold, err
+		}
+	}
+	if op.EffAmbiguityThreshold.Valid {
+		if n, err := fleetAmbiguityCount(db, op); err != nil || n >= int64(op.EffAmbiguityThreshold.Int32) {
+			return FleetPauseAmbiguity, err
+		}
+	}
+	return "", nil
 }
 
 func (api *Api) pauseDriven(ctx context.Context, res *FleetDriveResult, op *FleetOperation, reason string) (*FleetDriveResult, error) {

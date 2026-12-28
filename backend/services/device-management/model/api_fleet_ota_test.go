@@ -424,6 +424,6 @@ func TestFleetDriverOrdinaryScopeIsUnchangedByFirmware(t *testing.T) {
 	before := sql(api.fleetDriverScope)
 	api.OTAHandoff = FleetOTAPeer{}
 	require.Equal(t, before, sql(api.fleetOrdinaryDriverScope), "the ordinary candidate query must not change when firmware is wired")
-	require.Contains(t, sql(api.fleetOTAOnlyDriverScope), fleetOTASQL)
+	require.Contains(t, sql(api.fleetHandoffOnlyDriverScope(FleetKindOTAAssign)), fleetOTASQL)
 	require.NotContains(t, sql(api.fleetOrdinaryDriverScope), FleetKindOTAAssign)
 }

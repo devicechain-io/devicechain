@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/devicechain-io/dc-microservice/actiongate"
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/deviceidentity"
@@ -137,20 +135,11 @@ func (api *Api) planFleetOTA(ctx context.Context, n *fleetNormalized) (*FleetPla
 					refusals[row.DeviceToken] = "INCOMPATIBLE_PROFILE"
 				}
 			}
-			if api.Replacement != nil {
-				var units []unitDevice
-				query := tx.Model(&Device{}).Select("devices.id, (?) AS unit_generation", unitGenerationQuery(tx, "devices.id"))
-				if err := rdb.FindByKeys(query, &units, "token", batch); err != nil {
-					return err
-				}
-				if len(units) != len(rows) {
-					return unavailable
-				}
-				for _, unit := range units {
-					generations[unit.ID] = int64(unit.UnitGeneration)
-				}
+			units, err := api.fleetUnitGenerations(tx, batch, generations)
+			if err == nil && units != len(rows) && api.Replacement != nil {
+				return unavailable
 			}
-			return nil
+			return err
 		})
 	})
 	if err != nil {
@@ -193,51 +182,7 @@ func lockFleetOTATargets(tx *gorm.DB, plan *FleetPlan) error {
 	})
 }
 
-// Filter before counting and paging. Omitting a kind filter must never
-// expose an artifact contract or even include its row in the total.
-func fleetVisibleOperations(ctx context.Context, db *gorm.DB) *gorm.DB {
-	if auth.Authorize(ctx, auth.ArtifactRead) != nil {
-		return db.Where("kind <> ?", FleetKindOTAAssign)
-	}
-	return db
-}
-
-func checkFleetOTARead(ctx context.Context, op *FleetOperation) error {
-	if op.Kind == FleetKindOTAAssign {
-		return auth.Authorize(ctx, auth.ArtifactRead)
-	}
-	return nil
-}
-
 func fleetOTAExplicit(op *FleetOperation) bool {
 	return op.Kind == FleetKindOTAAssign && op.TargetKind == fleetTargetKindDeviceList &&
 		ledger.DriverProtocol(op.DriverProtocol) == fleetRequiredProtocol(FleetKindOTAAssign, fleetTargetKindDeviceList)
-}
-
-func sealedOTAReplay(op *FleetOperation) (*FleetOperation, error) {
-	if !fleetOTAExplicit(op) || op.Dispatch == FleetDispatchPlanning || op.ContractDigest == "" || op.PlanDigest == "" {
-		return nil, fleetErr(FleetCodeConflict, "the OTA operation has no complete seal")
-	}
-	return op, nil
-}
-
-// Check the actual token, including on approval handover under the operation
-// fence. A claimed authority string in FleetApprover is not proof of a grant.
-func checkFleetOTAWriter(ctx context.Context, actor string) error {
-	person, err := actiongate.AuthorizeApprover(ctx, auth.DeviceWrite)
-	if err != nil {
-		return err
-	}
-	c := person.Claims
-	tenant, _ := core.TenantFromContext(ctx)
-	if tenant == "" || c.Tenant != tenant || core.IsSystemContext(ctx) ||
-		(actor != "" && actor != person.Principal) ||
-		strings.HasPrefix(c.Username, auth.ServiceAccountSubjectPrefix) ||
-		strings.HasPrefix(c.Subject, auth.ServiceAccountSubjectPrefix) {
-		return auth.ErrForbidden
-	}
-	if err := auth.Authorize(ctx, auth.FleetOperate); err != nil {
-		return err
-	}
-	return auth.Authorize(ctx, auth.ArtifactWrite)
 }

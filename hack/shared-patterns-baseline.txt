@@ -62,9 +62,6 @@ backend/core/rdb/migrationreg
 backend/core/rdb/partialupdatetest
 backend/core/rdb/rdbtest
 backend/core/rdb/sqlitetest
-backend/core/readingquota
-backend/core/replaycoverage
-backend/core/replaycoverage/brokerstreams
 backend/core/replication
 backend/core/resolvedevent
 backend/core/rolloutfence

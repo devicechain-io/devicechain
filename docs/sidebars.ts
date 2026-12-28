@@ -138,11 +138,13 @@ const sidebars: SidebarsConfig = {
         'user-guide/dashboards',
         'user-guide/viewing-dashboards-in-dash',
         'user-guide/approvals',
+        'user-guide/board-reports',
         'user-guide/alarms',
         'user-guide/ingest-failures',
         'user-guide/notification-policies',
         // Devices
         'user-guide/devices',
+        'user-guide/setting-up-a-solution',
         'user-guide/device-types-and-profiles',
         'user-guide/calculated-metrics',
         'user-guide/detection-rules',

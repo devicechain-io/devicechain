@@ -97,10 +97,12 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `instance.config.infrastructure.nats.streamDesignRate`、`.streamRunwayMinutes`、`.streamMaxBytes`、`.streamMaxBytesCold`、`.streamMaxMsgs` | 事件流按其预留的中断缓冲时间，以及字节和消息数上限。写入任何内容之前，会用代理的卷检查预留量 |
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | 可选的 MQTT 原始载荷上行。通过 `--mqtt-device-uplinks` 记录的选择优先；新的覆盖层若与之冲突会被拒绝。请用该标志更改已记录的选择 |
 | `instance.config.infrastructure.tracing` | 分布式追踪（OpenTelemetry），默认关闭；参见[可观测性](./observability.md)。请在版本滚动发布完成后，通过一次独立升级启用：早期版本的 Pod 会拒绝此键 |
+| `areas3dPreview.enabled` | 是否允许保存带高度范围的围栏和局部坐标系中的长方体，以及穿越门规则（预览），默认关闭；参见[地理围栏](../concepts/geofencing.md#height-range)。请在所有 Pod 都运行 v2.1 或更高版本后，通过一次独立升级启用 |
 | `instance.config.infrastructure.messaging.envelopes.resolved`、`.inbound`、`.inboundLingerMillis` | 事件是否以信封形式写入，默认关闭 |
 | `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
 | `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
+| `eventSources.deviceHttps` | 供[带客户端证书的设备](../guides/device-x509.md#https)使用的 HTTPS 地址（预览）：开启它的 TLS Secret，以及其负载均衡器的注解和允许的来源范围。默认关闭 |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |
 
 `functionalAreas.event-management.replicas` 虽然属于可调优区域，但它本身不可调：它由 `--ha` 设置，事件存储的连接预留量正是按它来确定的。
@@ -135,8 +137,8 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
   较旧的分块。近期窗口按未压缩数据规划，较旧数据的压缩收益应先实测再计入。
 - **额外测量行。** 适用于配置文件的每个[计算指标](../user-guide/calculated-metrics.md)
   每次读数增加一行测量数据，而不是另一个完整事件。请实测您的数据每增加一行测量数据所需的字节数，
-  并单独计入；756 B 不能确定这项增量。层级上限 `calculatedMetricsPerProfile` 默认为 0（关闭），
-  最大为 32；实际成本取决于使用的公式。
+  并单独计入；756 B 不能确定这项增量。层级上限 `calculatedMetricsPerProfile` 默认为 8，
+  最大为 32（0 表示关闭）；实际成本取决于使用的公式。
 - **保留期。** `lifecycle.retentionDays` 默认为 0，即永久保留。长期运行时请设置保留窗口，
   并分别计算该保留期内的已压缩历史数据和未压缩窗口。
   图表使用的每分钟测量聚合也会随之过期，但会多保留一个分块间隔（向上取整到天）。

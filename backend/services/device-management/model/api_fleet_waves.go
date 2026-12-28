@@ -68,7 +68,7 @@ func (b FleetOperationCountBuckets) pauseReason(op *FleetOperation) string {
 func fleetDriveWork(db *gorm.DB, op *FleetOperation) (post, finish bool, err error) {
 	if op.TargetKind != fleetTargetKindSnapshot {
 		remains, err := fleetPlannedRemains(db, op.ID)
-		if err != nil || remains || !fleetOTAExplicit(op) {
+		if err != nil || remains || !fleetHandedOver(op) {
 			return remains, !remains, err
 		}
 		var ids []uint

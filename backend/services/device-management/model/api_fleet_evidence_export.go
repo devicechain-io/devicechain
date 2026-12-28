@@ -59,7 +59,7 @@ func (api *Api) WriteFleetEvidenceBody(ctx context.Context, token, issuerID stri
 	if err := tx.Model(&FleetOperation{}).Where("token = ?", token).Take(&operation).Error; err != nil {
 		return bulkevidence.BodySummary{}, err
 	}
-	if err := checkFleetOTARead(ctx, &operation); err != nil {
+	if err := checkFleetHandoffRead(ctx, &operation); err != nil {
 		return bulkevidence.BodySummary{}, err
 	}
 	snapshot := fleetEvidenceSnapshot{tx: tx, tenant: tenant, operation: operation}
@@ -114,6 +114,9 @@ func (api *Api) FleetEvidenceExtraAuthorities(ctx context.Context, token string)
 }
 
 func fleetEvidenceEligibility(op FleetOperation, capturedAt time.Time) error {
+	if op.Kind == FleetKindCommandsSend {
+		return ErrFleetEvidenceUnavailable // the signed body has no form for this kind yet
+	}
 	if op.LinesPurgedAt.Valid || op.PurgedLineCount != 0 || op.PauseReason == fleetRetentionExpired {
 		return ErrFleetEvidencePurged
 	}

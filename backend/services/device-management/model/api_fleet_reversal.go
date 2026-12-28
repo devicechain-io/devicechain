@@ -114,6 +114,9 @@ func fleetReversalAdmissible(orig *FleetOperation) error {
 	if orig.TargetKind == fleetTargetKindSnapshot || orig.TargetKind == fleetTargetKindSnapshotCleanup {
 		return fleetErr(FleetCodeReversalNotReversible, "a snapshot bulk change cannot be reversed")
 	}
+	if orig.Kind == FleetKindCommandsSend {
+		return fleetErr(FleetCodeReversalNotReversible, "a command that was sent cannot be reversed")
+	}
 	if !fleetOperationDrivable(orig) {
 		return fleetErr(FleetCodeNewerThanServer, "bulk change %q was created by a newer release", orig.Token)
 	}
@@ -407,7 +410,7 @@ func (api *Api) fleetReversalOriginal(ctx context.Context, req *FleetReversalReq
 		return nil, err
 	}
 	// A hidden original must look absent before normalization can name its kind.
-	if orig == nil || checkFleetOTARead(ctx, orig) != nil {
+	if orig == nil || checkFleetHandoffRead(ctx, orig) != nil {
 		return nil, gorm.ErrRecordNotFound
 	}
 	return normalizeFleetReversal(req, orig)

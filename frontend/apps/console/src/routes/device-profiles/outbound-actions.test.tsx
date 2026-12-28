@@ -275,12 +275,17 @@ describe('canvas and form agree on outbound actions', () => {
     expect(sameLogicalRule(canvasDefinition, rebuildFrom(parsed))).toBe(true);
   });
 
+  it('keeps a gate crossing without a gap as it is, so the default applies', () => {
+    const def = JSON.stringify({ name: 'Lap', type: 'crossing', gate: 'start', direction: 'forward' });
+    expect(sameLogicalRule(def, rebuildFrom(parseDefinition(def)!))).toBe(true);
+  });
+
   it('opens a form-authored rule on the canvas with every field on the action node', () => {
     const args: BuildArgs = {
       definitionName: 'A rule', description: '', severity: '', ruleType: 'threshold', condMode: 'structured',
       condMetric: 'tempC', condOp: 'gt', boundKind: 'literal', condThreshold: '30', condAttr: '', cel: '',
       valueMetric: '', aggFunc: 'avg', windowMode: 'tumbling', windowStr: '', holdStr: '', timeoutStr: '',
-      gapStr: '', countStr: '', rate: false, aggOp: 'gt', aggThreshold: '', anchorType: '', memberCapStr: '',
+      gapStr: '', countStr: '', rate: false, aggOp: 'gt', aggThreshold: '', anchorType: '', memberCapStr: '', gate: '', direction: '',
       actions: [
         { type: 'httpCall', alarmKey: '', command: '', payload: '', url: 'https://hooks.example.com/alarm', headers: 'X-Source: devicechain', bodyTemplate: '"x"', secretRef: 'team/tok', timeoutMs: '5000' },
         { type: 'publish', alarmKey: '', command: '', payload: '', connectorRef: 'pager', payloadTemplate: '"y"', timeoutMs: '1500' },

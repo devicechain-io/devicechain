@@ -25,6 +25,10 @@ A new share link captures the published dashboard’s **Depth** or **Depth with 
 The viewer follows your light, dark and reduced-motion preferences when Depth is enabled.
 Links created before Depth support keep the flat look. Create a new link to share the Depth look.
 
+A new share link opens on the dashboard's own time range: the last hour, 6 hours or 24 hours,
+whichever is the shortest that covers it. A dashboard with a longer range opens on the last 24 hours.
+You can choose another of the three at any time. Links created before this keep opening on the last hour.
+
 ## Signing in
 
 The viewer has its own sign-in form, with **Email**, **Password**, **Sign in** and **Sign in with

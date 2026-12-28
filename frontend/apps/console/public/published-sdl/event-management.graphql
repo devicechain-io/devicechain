@@ -343,6 +343,45 @@ type StateChangeEventSearchResults {
     endCursor: String
 }
 
+"""
+Preview. Where a local coordinate frame sits. Copy the numbers from a device-management LocalFrame or
+one of its revisions.
+"""
+input PathFrameInput {
+    """Latitude of the origin, WGS84 decimal degrees."""
+    latitude: Float!
+    """Longitude of the origin, WGS84 decimal degrees."""
+    longitude: Float!
+    """Height of the origin in metres above the WGS84 ellipsoid."""
+    elevationMeters: Float!
+    """Compass heading of the y axis, 0 up to but not including 360. Omitted means 0."""
+    yawDegrees: Float
+}
+
+"""Preview. One position on a device's path."""
+type DevicePathPoint {
+    """The stored location fix."""
+    location: LocationEvent!
+    """Metres along the frame's x axis. Null when the query names no frame."""
+    x: Float
+    """Metres along the frame's y axis. Null when the query names no frame."""
+    y: Float
+    """
+    Metres above the frame's origin. Null when the query names no frame or the fix has no elevation.
+    """
+    z: Float
+}
+
+"""Preview. One page of a device's path, oldest first."""
+type DevicePath {
+    """The positions on this page, in the order they happened."""
+    points: [DevicePathPoint!]!
+    """Whether another page follows."""
+    hasMore: Boolean!
+    """The cursor of the last position on this page. Null on an empty page."""
+    endCursor: String
+}
+
 """One page of measurement events."""
 # Search results returned from a measurement event query.
 type MeasurementEventSearchResults {
@@ -860,6 +899,26 @@ type Query {
         criteria: EventSearchCriteria!
     ): LocationEventSearchResults!
     """
+    Preview. Where a device was over a span of time, oldest first. Fixes without a latitude and
+    longitude are left out. With a frame, each position is also given in metres of that frame.
+    Requires location:read. A member whose access is limited to some customers sees only positions
+    recorded while the device belonged to one of them.
+    """
+    devicePath(
+        """Token of the device."""
+        deviceToken: String!
+        """Start of the span, an RFC 3339 timestamp, included."""
+        startTime: String!
+        """End of the span, an RFC 3339 timestamp, included."""
+        endTime: String!
+        """The local frame to give positions in as well."""
+        frame: PathFrameInput
+        """Positions per page. Omitted or below 1 means the default of 100; above 1000 is capped at 1000."""
+        pageSize: Int
+        """Continue after an endCursor of the same device and span. Omit for the first page."""
+        after: String
+    ): DevicePath!
+    """
     Searches stored measurements, newest first by occurred time, one page at a time. Requires
     event:read. A member whose access is limited to some customers sees only
     events recorded while the device belonged to one of them.
@@ -1106,12 +1165,25 @@ extend type Query {
         """The id of a stored replay job."""
         id: ID!
     ): FailedEventReplay
+    """
+    Preview. Whether this instance accepts failed-event replays now. When false, replayFailedEvents
+    refuses dry runs and submissions. Requires tenant-wide device:write.
+    """
+    failedEventReplayAvailable: Boolean!
+    """
+    Preview. The tenant's most recent replay jobs, newest first. Empty when nothing was replayed.
+    Requires tenant-wide device:write.
+    """
+    failedEventReplays(
+        """How many jobs to return, 1 to 50."""
+        limit: Int! = 10
+    ): [FailedEventReplaySummary!]!
 }
 
 extend type Mutation {
     """
-    Preview. Failed-event replay submissions and dry runs are unavailable in this release.
-    The failedEventReplay query still reads stored jobs.
+    Preview. Replays failed events into the tenant's history, or with dryRun only says what would
+    happen to each. Refused while failedEventReplayAvailable is false; stored jobs stay readable.
     Requires tenant-wide device:write.
     """
     replayFailedEvents(
@@ -1176,6 +1248,20 @@ type FailedEventReplay {
     counts: [FailedEventReplayCount!]!
     """The selected events and their outcomes."""
     items: [FailedEventReplayItem!]!
+}
+
+"""Preview. A replay job without its events. Read the events with failedEventReplay."""
+type FailedEventReplaySummary {
+    """The job id."""
+    id: ID!
+    """When the job was submitted, RFC 3339."""
+    createdAt: String!
+    """The subject of the access token that submitted the job."""
+    requestedBy: String!
+    """True once no selected event is still pending."""
+    complete: Boolean!
+    """How many selected events are in each outcome."""
+    counts: [FailedEventReplayCount!]!
 }
 
 """Preview. The number of events in one replay outcome."""

@@ -130,3 +130,19 @@ func NewFleetOTASeam(um config.UserManagementConfiguration, url string) Seam {
 		URL:    url,
 	}
 }
+
+// NewBoardReportSeam is notification-management's peer for user-management's board-report operations
+// (core/boardreport). It mints as the bound board-report subject with its own mounted credential and
+// asks for report:token alone. URL is the internal listener's root; each operation has a path.
+func NewBoardReportSeam(um config.UserManagementConfiguration) Seam {
+	return Seam{
+		Client: New(um, "", auth.BoardReportCaller, []string{string(auth.ReportToken)}),
+		URL:    "http://" + um.InternalAddr(),
+	}
+}
+
+// NewFleetCommandsSeam is device-management's peer for command-delivery's tenant plane, under the
+// bound fleet-commands subject and its single authority.
+func NewFleetCommandsSeam(um config.UserManagementConfiguration, url string) Seam {
+	return Seam{Client: New(um, "", auth.FleetCommandsCaller, []string{string(auth.CommandFleetHandoff)}), URL: url}
+}

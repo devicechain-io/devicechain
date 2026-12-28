@@ -5,6 +5,7 @@
   "approvals": "审批",
   "home": "首页",
   "dashboards": "仪表板",
+  "boardReports": "仪表板报告",
   "alarms": "告警",
   "notificationPolicies": "通知策略",
   "connectors": "连接器",
@@ -25,6 +26,7 @@
   "areaTypes": "区域类型",
   "areaGroups": "区域组",
   "geofences": "地理围栏",
+  "localFrames": "局部坐标系",
   "maintenanceWindows": "命令维护窗口",
   "facets": "分面",
   "browse": "浏览",
@@ -45,6 +47,7 @@
   "provisioningProfiles": "预配配置文件",
   "trustAnchors": "信任锚",
   "integrations": "集成",
+  "edgeAgents": "边缘代理",
   "security": "登录安全",
   "monitor": "监控",
   "connect": "连接",
@@ -54,5 +57,6 @@
   "notificationChannels": "通知渠道",
   "alarmMaintenance": "告警维护",
   "eventHistory": "事件历史",
-  "apiExplorer": "API 浏览器"
+  "apiExplorer": "API 浏览器",
+  "solutionSetup": "设置解决方案"
 }

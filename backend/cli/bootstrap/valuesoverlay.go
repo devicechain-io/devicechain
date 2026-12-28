@@ -135,10 +135,20 @@ var tunableValues = []string{
 	// or lagCredit). It is rendered into the event-sources pods alone and is not an instance
 	// configuration key; the chart's schema bounds the values.
 	"eventSources.ingestMetering",
+	// Preview: the HTTPS address for devices that authenticate with a client certificate. Off until
+	// it names a TLS Secret the operator made, which is why it is not a dcctl flag's. Rendered into
+	// the event-sources pods' environment, so a pod of an earlier release never sees it.
+	"eventSources.deviceHttps",
 	// Preview: 100,000-target snapshot bulk changes. Off by default. On, device-management runs
 	// under a ServiceAccount that may only list the instance namespace's pods, and lifts its
 	// planner cap only while every device-management pod runs one image digest.
 	"fleetSnapshotScalePreview",
+	// Preview: fences with a height range may be saved. Off by default, because an event-processing
+	// pod before v2.1 cannot evaluate one.
+	"areas3dPreview.enabled",
+	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
+	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
+	"usageReports",
 	// Alerting rules and dashboards.
 	"metrics.alerts",
 	"metrics.grafanaDashboards",
@@ -175,6 +185,10 @@ var tunableValues = []string{
 	// Pod-local settings whose types and bounds are validated by the chart's schema.
 	"functionalAreas.device-management.evidenceSpoolMiB",
 	"functionalAreas.dashboard-management.shareLinks.tenants",
+	// Preview: the Secret with the certificate lwm2m-ingest presents to devices that authenticate
+	// with one. The operator makes it, so it is not a dcctl flag's.
+	"functionalAreas.lwm2m-ingest.serverCertificateSecret",
+	"functionalAreas.notification-management.boardReports.tenants",
 	// Whether user-management only counts a shared-secret mint that asks for more than its
 	// caller's ceiling (observe) or refuses it (enforce). It is user-management's alone, so
 	// the key is not tunable on any other area.

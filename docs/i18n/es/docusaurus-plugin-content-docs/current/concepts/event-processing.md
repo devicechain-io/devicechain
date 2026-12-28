@@ -34,7 +34,7 @@ La membresía del grupo se registra en cada evento **en el momento en que se res
 
 ## Tipos de condición {#condition-types}
 
-La detección cubre condiciones de umbral, sostenida por duración, ocurrencia repetida, tasa de cambio, silencio/ausencia, conectividad, agregado en ventana y correlación de área/grupo.
+La detección cubre condiciones de umbral, sostenida por duración, ocurrencia repetida, tasa de cambio, silencio/ausencia, conectividad, agregado en ventana, correlación de área/grupo y paso por una puerta (vista previa).
 
 | Condición | Se dispara cuando | Parámetros |
 |---|---|---|
@@ -46,6 +46,7 @@ La detección cubre condiciones de umbral, sostenida por duración, ocurrencia r
 | **Conectividad** | un dispositivo reporta una desconexión autoritativa (levanta) y se reconecta (resuelve), para transportes que afirman presencia como [Sparkplug-B](./sparkplug.md) y [LwM2M](./lwm2m.md). *Se autora en el generador de formularios de la consola, en el lienzo de automatización o a través de la API.* | ninguno: el borde de [presencia](./device-presence.md) es toda la señal |
 | **Agregado en ventana** | un agregado sobre una ventana cruza una comparación (p. ej. `average > 50 over 10 minutes`) | la función (count/sum/avg/min/max), una ventana (tumbling, sliding, session o una ventana de conteo de N eventos), la comparación + valor |
 | **Correlación de área** | suficientes dispositivos distintos en un área cumplen la condición en conjunto (p. ej. `≥ 3 devices in a zone report a fault within 5 minutes`) | el tipo de área/ancla, un conteo de dispositivos distintos + ventana |
+| **Paso por una puerta** (vista previa) | un dispositivo atraviesa una puerta, una geocerca de tipo caja, entre dos posiciones (p. ej. un dron que cruza la línea de salida) | la puerta, un sentido y el tiempo máximo entre dos posiciones. Consulta [Pasos por una puerta](./geofencing.md#gate-crossings) |
 
 La comparación de cada condición puede ser una hoja estructurada `metric · operator · value` o una **expresión CEL** avanzada sobre el evento. Ambas se verifican de tipos de forma estática y se limitan en costo cuando se publica el perfil, de modo que una regla mal formada o desbocada se rechaza antes de poder ejecutarse.
 
@@ -200,7 +201,7 @@ El botón **Exportar CSV** no es exclusivo de las alarmas. También lo tienen la
 
 Ambos se alimentan de suscripciones en vivo, de modo que los cambios de estado aparecen a medida que ocurren.
 
-El propio editor de un perfil también muestra la **salud de las reglas** (estado por regla, hora del último disparo y conteo de disparos) junto a un **feed en vivo** de detecciones a medida que ocurren. Puedes confirmar que una regla recién publicada se comporta bien antes de que llegue a levantar una alarma.
+El propio editor de un perfil también muestra la **salud de las reglas** (estado por regla, hora del último disparo y conteo de disparos) junto a un **feed en vivo** de detecciones a medida que ocurren. Puedes confirmar que una regla recién publicada se comporta bien antes de que llegue a levantar una alarma. Cuándo y cuántas veces se disparó una regla que lee posiciones solo se muestra a quien además tiene `location:read`.
 
 Cada versión publicada conserva sus propias estadísticas. Las de una versión que fue reemplazada se eliminan cuando sus reglas llevan una semana sin dispararse. Si una reversión vuelve a activar más tarde esa versión, la salud de las reglas indica que su historial se eliminó y cuándo, y la hora del último disparo y los conteos de disparos que muestra solo incluyen los disparos desde entonces.
 

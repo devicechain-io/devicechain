@@ -517,6 +517,27 @@ func goldenTables(t *testing.T) (direct, transitive map[string]bool) {
 	return direct, transitive
 }
 
+// modellessTenantTables have a tenant column and no Go model. Nothing reads or writes them any
+// more, but a minor release drops no table, so they stay until a later major does. Tenant
+// deletion still clears them: it classifies from the catalog, and migrationdiff's purge
+// drill seeds and checks every one.
+var modellessTenantTables = map[string]bool{
+	"replay_quota_accounts":          true,
+	"replay_quota_registrations":     true,
+	"replay_quota_reservations":      true,
+	"replay_coverage_inventories":    true,
+	"replay_coverage_owners":         true,
+	"replay_coverage_proofs":         true,
+	"replay_coverage_replica_routes": true,
+	"replay_coverage_replicas":       true,
+	"replay_coverage_routes":         true,
+}
+
+// collectedUsageTables hold the usage a provider collected from the instances it observes. Their
+// tenant is a tenant of another installation, access is by provider project, and backend/fleet is
+// not a root of the raw-SQL checks. migrationdiff's fleet.go names the same two tables.
+var collectedUsageTables = []string{"provider_usage_days", "provider_usage_corrections"}
+
 // TestDerivedSetCoversGoldenSchemas is the cross-check against the catalog the tenant purge
 // classifies from: every golden table with a tenant column, and every table with a foreign
 // key into one, must be in the derived set. Extra derived names are allowed — over-flagging
@@ -533,8 +554,19 @@ func TestDerivedSetCoversGoldenSchemas(t *testing.T) {
 	if !transitive["iam_membership_tenant_roles"] {
 		t.Fatalf("the golden parser did not find the known transitive join table; transitive=%v", transitive)
 	}
+	for name := range modellessTenantTables {
+		if _, ok := tables[name]; ok || !direct[name] {
+			t.Errorf("%q is listed as a tenant table without a model, but has a model or left the golden schemas; delete its entry", name)
+		}
+	}
+	for _, name := range collectedUsageTables {
+		if !direct[name] {
+			t.Errorf("%q is exempt but no golden schema has it with a tenant column", name)
+		}
+		delete(direct, name)
+	}
 	for name := range direct {
-		if _, ok := tables[name]; !ok {
+		if _, ok := tables[name]; !ok && !modellessTenantTables[name] {
 			t.Errorf("golden table %q has a tenant column but is not in the derived set", name)
 		}
 	}

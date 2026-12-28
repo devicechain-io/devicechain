@@ -7,7 +7,7 @@ title: Geofencing
 A **geofence** is a named boundary on the Earth's surface. Devices report where they are, and detection rules ask whether a reported position is inside a fence. Both halves move over time — *where the device was* and *what the fence was* — so an honest answer depends on comparing the right version of each.
 
 :::note Status
-Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Planned: additional geometry kinds — the schema reserves `POLYGON_2_5D` and `VOXEL_3D`, both rejected on write today.
+Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), [boxes in a local frame](#boxes) (`BOX_3D`) and [gate crossings](#gate-crossings), which an operator turns on. Planned: `VOXEL_3D` and `PRISM_3D`, reserved names that are rejected on write today.
 :::
 
 ## Drawing a fence {#drawing-a-fence}
@@ -76,6 +76,69 @@ This matters more than it sounds. Before the check ran at authoring time, such a
 :::tip The console warns before the server refuses
 While you draw, the console flags a self-crossing shape immediately. Its check is a flat approximation of the server's spherical one, so the two can disagree on very large fences or ones spanning the antimeridian. That is why the console only *warns*; the server's answer decides.
 :::
+
+## Fences with a height range (Preview) {#height-range}
+
+A fence can carry a lowest and a highest height, so a rule can tell a drone inside a permitted layer of air from one above it. In the console, select **Limit by height** and enter both heights. Over GraphQL, the document's kind is `POLYGON_2_5D` and it carries an `altitude`:
+
+```json
+{
+  "kind": "POLYGON_2_5D",
+  "geometry": { "type": "Polygon", "coordinates": [[[8.54, 47.37], [8.55, 47.37], [8.55, 47.38], [8.54, 47.37]]] },
+  "altitude": { "minMeters": 400, "maxMeters": 520 }
+}
+```
+
+- Heights are **metres above the WGS84 ellipsoid**, the height a satellite receiver reports. They are not heights above the ground or above sea level, which can differ from it by tens of metres.
+- Both ends are inside the fence. The lowest must be below the highest, and both must be within 100,000 m of zero.
+- A rule uses the same test, `geo.inFence("token")`, and the history shows the heights each version had.
+- Maps draw the footprint and name the range beside the fence.
+
+**A position without a height cannot be checked.** If the device is outside the footprint, the answer is "outside" whatever its height. If it is over the footprint and the event carries no elevation, the platform does not guess: the sample is skipped and counted as an evaluation error, and also counted in `devicechain_eventprocessing_detect_fence_missing_height_total`. The authoring preview names missing heights as the reason. To fix it, have the device send `elevation` with its position.
+
+### Turning it on {#height-range-turn-on}
+
+Saving such a fence is off until an operator allows it. First upgrade the instance and let every pod reach v2.1 or later, because an earlier detection engine skips these fences. Then, in an upgrade of its own, pass this [values overlay](../deployment/tuning-an-instance.md) with `--values`:
+
+```yaml title="areas-3d.yaml"
+areas3dPreview:
+  enabled: true
+```
+
+The `geoFenceKinds` query lists the kinds an instance accepts, and the console shows the control only when the kind is there. Turning the setting off again refuses new height ranges; stored ones stay in force, and can be renamed or deleted.
+
+## Boxes in a local frame (Preview) {#boxes}
+
+Some places are easier to describe in metres than in degrees: a gate on a race course, a loading bay, a layer of racks. A **local frame** gives a site its own coordinates, and a **box** is a geofence placed in them.
+
+### Local frames {#local-frames}
+
+A local frame is an origin (latitude, longitude and height above the WGS84 ellipsoid) and a heading. The y axis points along the heading, the x axis to its right, and z is the height in metres above the frame's origin. With heading 0, x is east and y is north. All three are in metres. Create one in the console under **Organization → Areas → Local frames**, or with `createLocalFrame`.
+
+Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. Deleting a frame deletes its revisions too, and is not refused because a box was drawn in it. A later release may refuse it while something else uses the frame. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
+
+### Drawing a box {#box-fence}
+
+On a new geofence, choose **Box in a local frame**, pick the frame, and enter the centre, the heading and the size. The outline appears on the map as you type. Over GraphQL, the kind is `BOX_3D`:
+
+```json
+{
+  "kind": "BOX_3D",
+  "box": {
+    "frame": { "token": "race-course" },
+    "center": { "x": 40, "y": 0, "z": 3 },
+    "headingDegrees": 90,
+    "size": { "depth": 1.4, "width": 9, "height": 6 }
+  }
+}
+```
+
+- **Depth** is measured along the box's heading, **width** across it, and **height** upwards. The heading turns clockwise from the frame's y axis.
+- The centre is the middle of the box, so the gate above reaches from the height of the frame's origin to 6 m above it.
+- Each side is between 0.1 m and 10,000 m, and the centre is within 10,000 m of the origin.
+- The platform adds the frame's placement and the outline to the stored document. Anything you send for those is replaced.
+
+Rules use the same `geo.inFence("token")`. A box needs a height for every position near its outline, exactly as a [height range](#height-range) does, and the [same setting](#height-range-turn-on) allows saving one.
 
 ## Spherical containment {#the-maths-is-spherical}
 
@@ -163,6 +226,68 @@ Nothing is lost from history when that happens. Every version's snapshot is stor
 The engine also re-reads each tenant's current fence set from stored history every few minutes. Normally that changes nothing, because a fence edit is announced to the engine as it happens. It matters in one uncommon case: saving a fence never fails because the announcement could not be sent, so if the announcement is lost, the engine would otherwise keep evaluating against the older version until it next restarted. The periodic re-read closes that gap, so **a fence edit takes effect within a few minutes at the outside, even if its announcement never arrives** — no restart, and no need to re-save the fence.
 
 For how detection rules are authored and evaluated, see [event processing](./event-processing.md). For the location data itself, see [connecting a device](../guides/connecting-a-device.md).
+
+## Reading a device's path (Preview) {#device-path}
+
+`devicePath` on event-management returns where one device was over a span of time, oldest first. Give it a local frame and each position is also returned in metres of that frame:
+
+```graphql
+query Path {
+  devicePath(
+    deviceToken: "drone-1"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    frame: { latitude: 35.25, longitude: -115.75, elevationMeters: 800, yawDegrees: 0 }
+    pageSize: 1000
+  ) {
+    points { location { occurredTime } x y z }
+    hasMore
+    endCursor
+  }
+}
+```
+
+Copy the frame's numbers from the local frame or one of its revisions. `z` is null when the device reported no elevation. To read the next page, pass `endCursor` as `after`. The query requires `location:read`.
+
+## Gate crossings (Preview) {#gate-crossings}
+
+`geo.inFence` says whether a position is inside a fence. A drone at racing speed can report one position before a gate and the next one after it, and never one inside. A **gate crossing** rule looks at the path between two positions, so it finds that passage, the time of it and its direction.
+
+The gate is a [box](#boxes) in force. Its heading is the forward direction. In the console, create a detection rule of type **Gate crossing**, or write the definition over GraphQL:
+
+```json
+{ "name": "Lap", "type": "crossing", "gate": "start", "direction": "forward", "gap": "300ms" }
+```
+
+- **direction** is `forward`, `reverse` or `any`. Left out, it means any.
+- **gap** is the longest time between two positions that are still joined, at most 10 seconds. Three times the device's reporting interval is a good start, and 300 ms is used when you leave it out. Two positions further apart are not joined, so a passage while the device was silent is not guessed and not recorded.
+- Both positions need an `elevation`, and both must be judged against the same placement of the gate. A position without one, or one that arrives while the gate is missing or is not a box, ends the path: the positions before and after it are not joined. A path that goes beside, over or under the opening is not a passage.
+
+The rule's actions run once for each passage. An alarm it raises is lowered again at the device's next position, because a passage is a moment and not a state. Publishing such a rule needs the [same setting](#height-range-turn-on) as saving a box. Turning the setting off also stops the published crossing rules, and turning it on again starts them.
+
+Publishing a new version of the profile drops the results that are still waiting for late positions, as it does for every rule type: a passage in the last few seconds before you publish may not be recorded.
+
+### Lap times {#lap-times}
+
+Every passage a published rule finds is recorded once, however many rules watch the gate, and kept for 90 days. The gate's **Crossings** tab in the console lists them, newest first, with the time since the same device last passed the same way: on a start gate, the lap time. `gateCrossings` on event-processing returns the same list and requires `location:read`:
+
+```graphql
+query Laps {
+  gateCrossings(
+    gateToken: "start"
+    startTime: "2027-05-01T14:00:00Z"
+    endTime: "2027-05-01T14:05:00Z"
+    pageSize: 100
+  ) {
+    crossings { deviceToken crossedAt direction speed }
+    hasMore
+    endCursor
+  }
+}
+```
+
+- The time is worked out from the two positions around the gate, as if the device flew straight and at constant speed between them. **It is for demonstration, not certified timing.** In our race simulator, with ten positions a second at about 34 m/s, every passage was within a millisecond of the simulator's own. A real receiver adds its position error on top.
+- A passage appears a few seconds after it happened, usually within 15. The engine waits first for positions that arrive late, so the answer is final: a restart of the engine, or positions sent twice or out of order within that wait, give the same passages at the same times.
 
 ## Permissions {#permissions}
 

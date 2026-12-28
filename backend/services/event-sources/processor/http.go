@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-sources/config"
-	"github.com/devicechain-io/dc-event-sources/credcheck"
 	"github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -80,9 +79,7 @@ type HttpEventSource struct {
 	// It is asked AFTER both stages of the tenant's own ceiling, so a tenant over its
 	// ceiling is answered 429 and never the shared 503. A refused request has been
 	// read and decoded. Never nil (the constructor refuses one).
-	admit             func(tenant, source string) error
-	liveReadings      LiveReadingSpend
-	credentialBinding CredentialVerifier
+	admit func(tenant, source string) error
 	// earlyClose accounts for a connection that closed without ever delivering a
 	// request, which is what a header-timeout close looks like from the outside. nil
 	// disables the accounting.
@@ -99,6 +96,9 @@ type HttpEventSource struct {
 	// checks are the synchronous refusals /events makes before it answers 202 (see
 	// IngestChecks), set by UseIngestChecks before the source starts. nil makes none.
 	checks *IngestChecks
+	// certificates is the HTTPS listener for devices that authenticate with a client certificate
+	// (http_certificate.go), set by UseClientCertificates before the source starts. nil opens none.
+	certificates *CertificateListener
 }
 
 // Create a new HTTP event source based on the given configuration. instanceId is
@@ -204,13 +204,6 @@ func (es *HttpEventSource) handler() http.Handler {
 // the publish itself failed (it may or may not have been stored, so a retry can
 // duplicate it). The tenant's ceiling is checked first, so a tenant over it gets 429
 // even while the pipeline is refusing.
-// UseLiveReadingCredits installs local spending and a verifier that accepts
-// only credentials proven against the tenant's registry. The regular ingress
-// policy check can accept requests with authentication disabled.
-func (es *HttpEventSource) UseLiveReadingCredits(spend LiveReadingSpend, binding CredentialVerifier) {
-	es.liveReadings, es.credentialBinding = spend, binding
-}
-
 func (es *HttpEventSource) handleEvent(w http.ResponseWriter, r *http.Request) {
 	tracing.HTTP(w, r, "ingest.http", es.handleTracedEvent)
 }
@@ -228,6 +221,10 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 	// fail-closed guard in messaging.WriteMessages (both call core.ValidateToken).
 	if err := core.ValidateToken(tenant); err != nil {
 		http.Error(w, fmt.Sprintf("invalid tenant in path: %v", err), http.StatusBadRequest)
+		return
+	}
+
+	if es.refusesCertificates(w, r, tenant) {
 		return
 	}
 
@@ -304,6 +301,12 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// On the HTTPS device listener the credential is the client certificate, and only it.
+	if es.certificates != nil && r.TLS != nil {
+		es.acceptCertificateEvent(w, r, tenant, eventId, event, payload)
+		return
+	}
+
 	// The credential, once the request is known to be within its tenant's own ceiling: a flood of
 	// wrong credentials is metered by that ceiling and never spends the check's bounded budget
 	// on traffic the tenant was not allowed to send.
@@ -318,27 +321,6 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 		writeBackpressured(w)
 		return
 	}
-	if es.liveReadings != nil && readings > 0 {
-		if es.credentialBinding == nil {
-			http.Error(w, "live reading credential verification unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		presented := presentedCredential(event)
-		if presented.Type == "" || presented.Id == "" {
-			writeUnauthorized(w)
-			return
-		}
-		switch es.credentialBinding.Verify(r.Context(), tenant, presented) {
-		case credcheck.Accepted:
-			es.liveReadings.bind(event, tenant, es.Id, readings)
-		case credcheck.Rejected:
-			writeUnauthorized(w)
-			return
-		default:
-			http.Error(w, "live reading credential verification unavailable", http.StatusServiceUnavailable)
-			return
-		}
-	}
 	// HTTP carries no capture sequence — there is no broker redelivery to dedup on
 	// this path — so it publishes no dedup id (see processor.DedupID).
 	//
@@ -347,6 +329,12 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 	// told the caller its data was safe when it had been dropped — the same silent
 	// loss ADR-030 removes from the MQTT path, on the one transport that can
 	// actually say so. A client that retries on 503 now loses nothing.
+	es.publishEvent(w, r, tenant, eventId, event, payload)
+}
+
+// publishEvent hands an accepted event to the publish path and answers the request.
+func (es *HttpEventSource) publishEvent(w http.ResponseWriter, r *http.Request, tenant, eventId string,
+	event *model.UnresolvedEvent, payload interface{}) {
 	if tracing.Enabled() {
 		event.TraceContext = r.Context()
 		tracing.Operation(r.Context(), "", tenant, false)
@@ -354,15 +342,6 @@ func (es *HttpEventSource) handleTracedEvent(w http.ResponseWriter, r *http.Requ
 	if err := es.decoded(es.Id, tenant, event, payload, ""); err != nil {
 		// The gate can close between the admit check and the publish; that refusal is
 		// the same answer as the one above.
-		if errors.Is(err, messaging.ErrLiveReadingOversize) {
-			http.Error(w, messaging.ErrLiveReadingOversize.Error(), http.StatusRequestEntityTooLarge)
-			return
-		}
-		if errors.Is(err, messaging.ErrLiveReadingCredit) {
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "live reading quota exhausted for tenant", http.StatusTooManyRequests)
-			return
-		}
 		if messaging.IsRefusal(err) {
 			writeBackpressured(w)
 			return
@@ -471,6 +450,13 @@ func (es *HttpEventSource) ExecuteStart(ctx context.Context) error {
 		}
 		return fmt.Errorf("unable to start http event source %q: %w", es.Id, err)
 	}
+	if err := es.startCertificateListener(); err != nil {
+		if es.commandPull != nil {
+			es.commandPull.end()
+		}
+		_ = server.Shutdown(ctx)
+		return err
+	}
 	es.server = server
 	es.tracker = tracker
 	log.Info().Str("addr", server.Addr()).Msg("HTTP event source listening.")
@@ -511,7 +497,7 @@ func (es *HttpEventSource) ExecuteStop(ctx context.Context) error {
 	}
 	tracker := es.tracker
 	es.server, es.tracker = nil, nil
-	if err := server.Shutdown(ctx); err != nil {
+	if err := errors.Join(server.Shutdown(ctx), es.stopCertificateListener(ctx)); err != nil {
 		return err
 	}
 	return tracker.drain(ctx)

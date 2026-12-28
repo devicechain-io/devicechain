@@ -56,6 +56,8 @@ type IntentProposalRequest struct {
 	RequestId string
 	Rationale *string
 	DryRun    bool
+	// ExpectedDigest is what the caller's dry run answered; nil asks for no comparison.
+	ExpectedDigest *string
 	// ReadsIntents says the caller may read the tenant's intents. Without it the answer names no
 	// other intent.
 	ReadsIntents bool
@@ -122,7 +124,7 @@ func (api *Api) ProposeIntent(ctx context.Context, proposer actiongate.Proposer,
 		return nil, refuse(CodeInvalidSpec, "%v", err)
 	}
 	ask := actiongate.Ask[AgentProposal]{Kind: actiongate.KindIntentPublish, RequestId: in.RequestId, Rationale: in.Rationale,
-		DryRun: in.DryRun, Impact: "NORMAL"}
+		DryRun: in.DryRun, ExpectedDigest: in.ExpectedDigest, Impact: "NORMAL"}
 	stored := ProposedIntent{Token: d.Token, Name: d.Name, Description: d.Description, Spec: json.RawMessage(d.canonical), SpecDigest: d.digest}
 	if ask.Targets, err = actiongate.Canonical([]string{fmt.Sprintf("%s:%d", spec.Target.GroupToken, spec.Target.GroupVersion)}); err != nil {
 		return nil, err

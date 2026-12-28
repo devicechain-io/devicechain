@@ -115,6 +115,11 @@ export function hostReadsDatasource(descriptor: WidgetDescriptor): boolean {
   return (policy(descriptor).hostRead as { const?: boolean } | undefined)?.const === true;
 }
 
+// Whether a widget reads stored history member by member, through a source of its own.
+export function memberHistoryMode(descriptor: WidgetDescriptor): boolean {
+  return (policy(descriptor).memberHistory as { const?: boolean } | undefined)?.const === true;
+}
+
 export function incidentHistoryMode(descriptor: WidgetDescriptor): boolean {
   return (policy(descriptor).incidentHistory as { const?: boolean } | undefined)?.const === true;
 }
@@ -159,14 +164,15 @@ export function commandSubscription(descriptor: WidgetDescriptor, widget: Widget
   };
 }
 
-// Whether a measurement widget draws alarm or command markers: its descriptor declares the marker
+// Whether a measurement widget draws alarm, command or note markers: its descriptor declares the marker
 // options and one of them is on. The feed that reads them is its own chunk (event-markers-feed.tsx),
 // loaded only when this is true.
 export function wantsEventMarkers(descriptor: WidgetDescriptor, widget: WidgetInstance): boolean {
   const declared = descriptor.options as Record<string, unknown>;
   return (
     (declared.markAlarms !== undefined && optBoolean(widget.options, 'markAlarms') === true) ||
-    (declared.markCommands !== undefined && optBoolean(widget.options, 'markCommands') === true)
+    (declared.markCommands !== undefined && optBoolean(widget.options, 'markCommands') === true) ||
+    (declared.markNotes !== undefined && optBoolean(widget.options, 'markNotes') === true)
   );
 }
 
@@ -175,6 +181,6 @@ export function wantsEventMarkers(descriptor: WidgetDescriptor, widget: WidgetIn
 // stream only delivers what arrives after the board opens, so a device that reports every few
 // minutes would leave it saying there is no data while its readings are stored.
 export function takesHistorySeed(descriptor: WidgetDescriptor, widget: WidgetInstance): boolean {
-  return (descriptor.channel === 'measurement' && !distributionMode(descriptor) && !hostReadsDatasource(descriptor) && !incidentHistoryMode(descriptor)) ||
+  return (descriptor.channel === 'measurement' && !distributionMode(descriptor) && !memberHistoryMode(descriptor) && !hostReadsDatasource(descriptor) && !incidentHistoryMode(descriptor)) ||
     (descriptor.channel === 'aggregate' && optString(widget.options, 'stat') === 'last');
 }

@@ -371,7 +371,7 @@ dcctl bootstrap <provider> <instance> [flags]
   -h, --help[=true|false]                           help for bootstrap
       --host string                                 ingress host to expose the instance on (default devicechain.local; use 'localhost' for a local cluster to skip the /etc/hosts edit)
       --kube-context string                         build the instance on the cluster this context reaches, prepared with 'dcctl install --kube-context'
-      --lwm2m-identities string                     path to a JSON file of LwM2M DTLS-PSK credentials to provision: [{identity, psk(base64), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
+      --lwm2m-identities string                     path to a JSON file of LwM2M DTLS credentials to provision: [{identity, psk(base64) or certificateSha256(hex), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
       --mqtt-device-uplinks[=true|false]            let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted
       --mqtt-exposure string                        how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
       --mqtt-fail-closed[=true|false]               make a QoS 1 PUBACK from the MQTT gateway mean the platform holds the message (infrastructure.nats.mqttFailClosed). The trade: a QoS 1 publish is REFUSED (no PUBACK, connection closed, the device resends) while the broker's MQTT message store has no leader, instead of being acknowledged and possibly lost, and the ingest ceiling is lower, so size the instance below it. It covers QoS 1 only, and its guarantee is stated for a replicated broker (a cluster installed with --ha). --mqtt-fail-closed=false turns it off again. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted; not giving the flag leaves the platform default
@@ -530,7 +530,7 @@ dcctl broker permissions [flags]
 ```
       --device-state-affinity[=true|false]   include the broker grants for device-state affinity
       --enable-area stringArray              also include this area's login on top of --profile; repeat for more
-      --failed-event-replay[=true|false]     include the dedicated broker grants for failed-event replay (grants do not unlock replay in this release)
+      --failed-event-replay[=true|false]     include the dedicated broker grants for failed-event replay (they do not switch replay on: that is dcctl upgrade --failed-event-replay)
   -h, --help[=true|false]                    help for permissions
       --instance-id string                   the instance id the services run under (their DC_INSTANCE_ID); it is part of every subject and stream name (required)
       --profile string                       limit the output to the areas of this deployment profile (default: every area)
@@ -2162,15 +2162,25 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
-* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in this release
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Replay failed events into a tenant's history (Preview)
+* [dcctl events failed replays](#dcctl-events-failed-replays)	 - List a tenant's recent replay jobs, or show one (Preview)
 
 ## dcctl events failed replay {#dcctl-events-failed-replay}
 
-Failed-event replay is not available in this release
+Replay failed events into a tenant's history (Preview)
 
 ### Synopsis
 
-Failed-event replay is not available in this release, including dry runs. It is planned for a later release.
+Replay failed events into a tenant's history, after the cause of the failure is corrected.
+
+Preview. Off until an operator runs "dcctl upgrade PROVIDER INSTANCE --failed-event-replay".
+The command first asks the instance whether it accepts replays and stops before sending
+anything when it does not, dry runs included. Only events that failed after replay was
+switched on can be replayed.
+
+At least one selector is required, and all selectors must match. Use --dry-run to see what
+would happen to each event. A submitted job is followed until every event has a result; its
+ID is printed first, so "dcctl events failed replays JOB" can show it again.
 
 ```
 dcctl events failed replay [flags]
@@ -2180,7 +2190,7 @@ dcctl events failed replay [flags]
 
 ```
       --device string          filter by the claimed device token
-      --dry-run[=true|false]   preview a replay (unavailable in this release)
+      --dry-run[=true|false]   report what would happen to each event without replaying it
   -h, --help[=true|false]      help for replay
       --id stringArray         opaque failure ID (repeatable)
       --limit int              maximum candidates (1–100) (default 100)
@@ -2208,13 +2218,52 @@ dcctl events failed replay [flags]
 
 * [dcctl events failed](#dcctl-events-failed)	 - List the events the platform refused or could not store
 
+## dcctl events failed replays {#dcctl-events-failed-replays}
+
+List a tenant's recent replay jobs, or show one (Preview)
+
+### Synopsis
+
+List a tenant's recent failed-event replay jobs, newest first. With a job ID, show what
+happened to each event in that job.
+
+Preview. Stored jobs stay readable while the instance does not accept new replays.
+
+```
+dcctl events failed replays [JOB] [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for replays
+      --limit int           most jobs to list (1–50) (default 10)
+  -o, --output string       output format (table or json) (default "table")
+```
+
+### Options inherited from parent commands
+
+```
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant whose events are read (required)
+      --tls[=true|false]   use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl events failed](#dcctl-events-failed)	 - List the events the platform refused or could not store
+
 ## dcctl executor {#dcctl-executor}
 
 Manage the in-cluster executor (Preview)
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 ### Options
 
@@ -2227,9 +2276,12 @@ Preview. En esta versión se instala y verifica el ejecutor. La ejecución de op
 
 * [dcctl](#dcctl)	 - DeviceChain CLI
 * [dcctl executor enroll](#dcctl-executor-enroll)	 - Install and verify the executor (Preview)
+* [dcctl executor manage](#dcctl-executor-manage)	 - Permitir que el proveedor inscrito solicite cambios en una instancia (Preview)
 * [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
+* [dcctl executor run](#dcctl-executor-run)	 - Ejecutar en esta máquina las solicitudes que acepta el ejecutor (Preview)
 * [dcctl executor status](#dcctl-executor-status)	 - Show enrollment, capability and pending operations
 * [dcctl executor unenroll](#dcctl-executor-unenroll)	 - Remove the executor, leaving instances and resource definitions
+* [dcctl executor unmanage](#dcctl-executor-unmanage)	 - Retirar la aprobación concedida con `executor manage` (Preview)
 
 ## dcctl executor enroll {#dcctl-executor-enroll}
 
@@ -2237,7 +2289,7 @@ Install and verify the executor (Preview)
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 Enrollment requires an escrow artifact whose fingerprint matches the deployed root key for every instance (OwnerOffline).
 
@@ -2265,13 +2317,53 @@ dcctl executor enroll [flags]
 
 * [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
 
+## dcctl executor manage {#dcctl-executor-manage}
+
+Permitir que el proveedor inscrito solicite cambios en una instancia (Preview)
+
+### Synopsis
+
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
+
+Records your approval, as the owner of this cluster, that the enrolled provider may
+request upgrades and area changes of this one instance. The provider console shows the
+plan digest to approve. You are asked to type the instance's name; there is no flag
+that skips it.
+
+It approves no change by itself. Each request still needs an approval in the provider
+console, a release approved here (dcctl executor releases allow), and a runner started
+here (dcctl executor run). An instance that is destroyed and created again under the
+same name is another instance and needs its own approval.
+
+```
+dcctl executor manage <instance> [flags]
+```
+
+### Options
+
+```
+      --dry-run[=true|false]   print the approval that would be recorded, without recording it
+  -h, --help[=true|false]      help for manage
+      --plan string            digest of the adoption plan to approve (sha256:...), as the provider console shows it
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
 ## dcctl executor releases {#dcctl-executor-releases}
 
 Manage the releases the executor may deploy (Preview)
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 ### Options
 
@@ -2296,7 +2388,7 @@ Aprobar la versión de este dcctl para Bootstrap y Upgrade (Preview)
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 Aprueba la versión con la que se compiló este `dcctl` e identifica su chart y cada imagen mediante el resumen criptográfico publicado con la versión. El ejecutor rechaza las solicitudes `Bootstrap` o `Upgrade` de versiones sin aprobar. Para aprobar otra versión, ejecuta el `dcctl` de esa versión. Las aprobaciones son permanentes dentro de la inscripción. Para empezar de nuevo, da de baja el ejecutor y vuelve a inscribirlo.
 
@@ -2321,13 +2413,65 @@ dcctl executor releases allow [flags]
 
 * [dcctl executor releases](#dcctl-executor-releases)	 - Manage the releases the executor may deploy (Preview)
 
+## dcctl executor run {#dcctl-executor-run}
+
+Ejecutar en esta máquina las solicitudes que acepta el ejecutor (Preview)
+
+### Synopsis
+
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
+
+Runs until you stop it. While it runs, the executor accepts requests for the instances
+you approved (dcctl executor manage), and this command performs them one at a time,
+exactly as 'dcctl upgrade', 'dcctl enable-area' or 'dcctl disable-area' would: the same checks, the same cluster lock, the same
+output here. It rehearses each request first, so one that would be refused changes
+nothing. The provider sees each step and the result.
+
+Run it on the machine that upgrades these instances today, because it needs their
+infrastructure state and their root-key escrow. Neither leaves this machine. It
+deploys only the release of this dcctl, so before an upgrade to a new release run
+'dcctl install', 'dcctl executor enroll' and 'dcctl executor releases allow' from that
+release's dcctl, and then start the runner from it.
+
+A cluster has one runner. Stopping it with Ctrl+C stops the run in progress the way
+stopping 'dcctl upgrade' does, and reports that. If it is killed, the next runner
+reports how the run ended from what the instance records.
+
+```
+dcctl executor run <provider> [flags]
+```
+
+### Examples
+
+```
+  dcctl executor run local --kube-context prod
+```
+
+### Options
+
+```
+      --escrow-dir string   directory containing the instances' root-key escrow artifacts (default: the dcctl escrow directory)
+  -h, --help[=true|false]   help for run
+      --once[=true|false]   perform what is waiting and exit, instead of waiting for more
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
 ## dcctl executor status {#dcctl-executor-status}
 
 Show enrollment, capability and pending operations
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 ```
 dcctl executor status [flags]
@@ -2355,7 +2499,7 @@ Remove the executor, leaving instances and resource definitions
 
 ### Synopsis
 
-Preview. En esta versión se instala y verifica el ejecutor. La ejecución de operaciones aún no está disponible.
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
 
 Stop dispatch and revoke requester access first. --force can refuse only unstarted
 protocol 1 or 2 requests. Wait for active work to finish. For newer protocols use
@@ -2386,6 +2530,39 @@ dcctl executor unenroll [flags]
 ```
       --force[=true|false]   mark unstarted protocol 1 or 2 requests Refused/Unenrolled even without enrollment, then remove any enrolled executor
   -h, --help[=true|false]    help for unenroll
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context to target (default: current context)
+```
+
+### SEE ALSO
+
+* [dcctl executor](#dcctl-executor)	 - Manage the in-cluster executor (Preview)
+
+## dcctl executor unmanage {#dcctl-executor-unmanage}
+
+Retirar la aprobación concedida con `executor manage` (Preview)
+
+### Synopsis
+
+Preview. El ejecutor acepta solicitudes solo mientras hay un proceso de ejecución conectado (`dcctl executor run`), y solo para las instancias y versiones que aprobaste.
+
+Withdraws the approval for this instance. Later requests are refused, and so is an
+accepted one that no runner has taken yet. A run already in progress finishes. To let
+the provider back in, approve again; that is a new approval.
+
+```
+dcctl executor unmanage <instance> [flags]
+```
+
+### Options
+
+```
+      --dry-run[=true|false]   print what would be withdrawn, without withdrawing it
+  -h, --help[=true|false]      help for unmanage
 ```
 
 ### Options inherited from parent commands
@@ -2701,7 +2878,7 @@ dcctl fleet-manager provider grant [flags]
       --incarnation string       Preview. Exact built-in incarnation from resolve
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
@@ -2853,7 +3030,7 @@ dcctl fleet-manager provider regrant [flags]
   -h, --help[=true|false]        help for regrant
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
@@ -3014,7 +3191,7 @@ dcctl fleet-manager provider revoke [flags]
       --incarnation string       Preview. Exact built-in incarnation from resolve
       --issuer string            Preview. Exact configured issuer
       --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, adoption:plan or adoption:accept
+      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
       --plan string              Preview. Path to the public provider JSON plan
       --request string           Preview. Unique operation ID, reused only for a retry
       --subject string           Preview. Exact principal or external subject
@@ -5473,7 +5650,7 @@ Idempotent: re-running create against an existing sim reconciles it (and keeps t
 stored password in sync with the identity).
 
 A scenario that needs more than the default tier allows gets its own. towerpulse and
-harborpulse publish calculated metrics, which are off in every platform tier, so create
+harborpulse publish calculated metrics, which a tier may turn off, so create
 ensures a tier of the scenario's own (tp-showcase: calculated metrics on, ingest sized
 for the scenario; hp-governed: calculated metrics on, 40 readings/s and burst 256,
 so ordinary ticks fit and the restore burst is rate limited) before creating the tenant. It is
@@ -6252,10 +6429,11 @@ dcctl upgrade <provider> <instance> [flags]
       --escrow-passphrase-file string             read the escrow passphrase from this file (or $DCCTL_ESCROW_PASSPHRASE). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked
       --event-store-checkpoint-timeout string     set the event store's checkpoint_timeout, a Postgres time such as 15min (between 30s and 1d; default 15min). An empty value returns to the default. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
       --event-store-max-wal-mib int               set the event store's max_wal_size, in MiB (at least 64). An upgrade derives it as a fifth of the event store volume, never below 1024, so a store close to full can keep the previous allowance with 1024. 0 returns to the derived value. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
+      --failed-event-replay[=true|false]          let members replay failed events (Preview). Off by default. Switching it on or off stops device-management and event-management together: devices keep sending and their messages wait, but Console calls to these services and new device sign-ins fail for about 1 to 2 minutes. Only events that fail after the switch can be replayed. =false turns it off. Recorded on the instance and kept by upgrade when omitted
   -h, --help[=true|false]                         help for upgrade
       --ingress-controller string                 which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik) or auto, which also selects gateway. nginx was removed in v2.0: this release's chart renders no Ingress objects for ingress-nginx, and the flag refuses it, naming gateway as its replacement
       --kube-context string                       kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)
-      --lwm2m-identities string                   path to a JSON file of LwM2M DTLS-PSK credentials to provision: [{identity, psk(base64), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
+      --lwm2m-identities string                   path to a JSON file of LwM2M DTLS credentials to provision: [{identity, psk(base64) or certificateSha256(hex), tenant, externalId, deviceTypeToken, autoRegister}]. The identities bind each credential to lwm2m-ingest; the pre-shared keys are written by dcctl into a Secret of its own, dci-<instance>-lwm2m-identities, OUTSIDE the Helm release: the release records only the Secret's name and a version stamp, never a key. The identities are kept by every later upgrade, and a run given the file again replaces them and rewrites the Secret (a rotation). Implies --enable-area lwm2m-ingest on a bootstrap (on an upgrade the area must already run). Validated up front (short PSK / missing tenancy fails before any cluster). A bootstrap over an instance that has identities, given none, is refused unless --withdraw-lwm2m-identities is given
       --mqtt-device-uplinks[=true|false]          let a device publish its own payload to its raw-payload MQTT topic for the decoder on its device type's profile (infrastructure.nats.mqttDeviceUplinks). Off by default; turn it on only after every event-sources and device-management replica runs a release that knows the topic, in an upgrade of its own. =false turns it off; a connected device keeps its grant until it reconnects or its session token expires. Recorded on the instance and kept by upgrade when omitted
       --mqtt-exposure string                      how devices OUTSIDE the cluster reach the MQTT broker: gateway (a TLSRoute in Passthrough mode on the instance's Gateway, TCP 8883, routed by SNI; needs 'dcctl install --mqtt-gateway' once for the cluster), loadbalancer (a LoadBalancer Service for 8883 straight to the broker, for a cluster without Gateway API) or none (turns it off). Off by default, so an upgrade never opens a port. The broker terminates TLS itself and plaintext MQTT is never exposed. Needs --mqtt-host. Recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted
       --mqtt-fail-closed[=true|false]             make a QoS 1 PUBACK from the MQTT gateway mean the platform holds the message (infrastructure.nats.mqttFailClosed). The trade: a QoS 1 publish is REFUSED (no PUBACK, connection closed, the device resends) while the broker's MQTT message store has no leader, instead of being acknowledged and possibly lost, and the ingest ceiling is lower, so size the instance below it. It covers QoS 1 only, and its guarantee is stated for a replicated broker (a cluster installed with --ha). --mqtt-fail-closed=false turns it off again. Fixed configuration, recorded on the instance and kept by 'dcctl upgrade' when the flag is omitted; not giving the flag leaves the platform default

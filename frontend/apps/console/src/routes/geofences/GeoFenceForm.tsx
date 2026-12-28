@@ -10,6 +10,7 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { SegmentedControl } from '@/components/ui/segmented-control';
 import { FormField } from '@/components/ui/form-field';
 import { TokenField } from '@/components/ui/token-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -17,13 +18,18 @@ import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import {
   createGeoFence,
+  getGeoFenceKinds,
   updateGeoFence,
   type GeoFence,
   type GeoFenceCreateRequest,
 } from '@/lib/api/geofences';
 import { fallbackView } from '@devicechain/client';
 import { useTenantBasemap } from '@/auth/TenantProvider';
+import { useQuery } from '@/lib/hooks/use-query';
 import { FenceMap } from './FenceMap';
+import { BoxFields } from './BoxFields';
+import { EMPTY_BOX, boxComplete, boxOf, toBoxDocument } from './box';
+import { HeightRangeField, draftOf, rangeOf } from './HeightRangeField';
 import {
   TILE_ATTRIBUTION_KEY,
   TILE_URL_KEY,
@@ -32,9 +38,12 @@ import {
   writePreference,
 } from './tileBasemap';
 import {
+  BOX_3D,
   MAX_FENCE_VERTICES,
   MIN_VERTICES,
+  POLYGON_2_5D,
   checkGeometry,
+  heightRangeOf,
   fromGeometryDocument,
   toGeometryDocument,
   type GeometryProblem,
@@ -49,6 +58,10 @@ import {
 // point every self-hosted instance at a public tile service that never agreed to
 // serve it. What changed is that a blank field no longer means a blank map — it
 // means "use whatever the tenant configured".
+
+// The two ways to describe a fence.
+const DRAWN = 'drawn';
+const BOX = 'box';
 
 const PROBLEM_KEYS: Record<GeometryProblem, string> = {
   tooFewVertices: 'entities:geofenceErrTooFewVertices',
@@ -69,15 +82,28 @@ export function GeoFenceForm({
   const { t } = useTranslation(['entities', 'common', 'basemap']);
   const tenantBasemap = useTenantBasemap();
   const editing = entity != null;
+  // What the form opened on. An edit names what differs from this, whatever the fence is by now.
+  const [opened] = useState(entity);
 
   const [token, setToken] = useState(entity?.token ?? '');
   const [name, setName] = useState(entity?.name ?? '');
   const [description, setDescription] = useState(entity?.description ?? '');
   const initialVertices = useMemo(
-    () => (entity?.geometry ? (fromGeometryDocument(entity.geometry) ?? []) : []),
-    [entity?.geometry],
+    () => (opened?.geometry ? (fromGeometryDocument(opened.geometry) ?? []) : []),
+    [opened],
   );
   const [vertices, setVertices] = useState<Vertex[]>(initialVertices);
+  const kinds = useQuery(getGeoFenceKinds, []);
+  const [height, setHeight] = useState(() => draftOf(entity && heightRangeOf(entity.geometry)));
+  const heightRange = rangeOf(height);
+  // An existing range stays visible and removable where the instance no longer accepts new ones.
+  const [hadHeight] = useState(height != null);
+  const heightOffered = hadHeight || (kinds.data ?? []).includes(POLYGON_2_5D);
+  // A fence keeps the way it was made: only a new one can choose between drawing and a box.
+  const savedBox = useMemo(() => (opened ? boxOf(opened.geometry) : null), [opened]);
+  const [shape, setShape] = useState<'drawn' | 'box'>(savedBox ? 'box' : 'drawn');
+  const [box, setBox] = useState(savedBox?.draft ?? EMPTY_BOX);
+  const boxOffered = !editing && (kinds.data ?? []).includes(BOX_3D);
   // An existing ring opens CLOSED. Otherwise the first click anywhere on the map
   // would append a corner to a finished fence, which is never what someone who
   // opened it to change its name was reaching for.
@@ -102,7 +128,8 @@ export function GeoFenceForm({
   // canvas would overwrite the real shape with nothing. Refusing to edit is the only
   // safe reading of "cannot parse", and the partial update does not soften it: the
   // danger was never the fields the request omits, it is the one it names wrongly.
-  const unreadable = editing && entity.geometry !== '' && fromGeometryDocument(entity.geometry) === null;
+  const unreadable = editing && entity.geometry !== '' &&
+    (fromGeometryDocument(entity.geometry) === null || (entity.kind === BOX_3D && !savedBox));
 
   /**
    * 🔴 A ring that falls below three corners cannot still be "finished", and the
@@ -137,7 +164,7 @@ export function GeoFenceForm({
     setFormError(null);
     setBusy(true);
     try {
-      // 🔴 AN EDIT SENDS EXACTLY WHAT THIS EDITOR EDITS, AND NOTHING ELSE. It used to
+      // 🔴 AN EDIT SENDS EXACTLY WHAT WAS CHANGED HERE, AND NOTHING ELSE. It used to
       // send the fence's whole stored state — metadata included — because the update was
       // a full replace and an omitted field was a deleted one. Under the partial update
       // an omitted field is left alone, so re-sending metadata would mean writing back a
@@ -147,10 +174,16 @@ export function GeoFenceForm({
       const edited = {
         name: name.trim() || null,
         description: description.trim() || null,
-        geometry: toGeometryDocument(vertices),
+        geometry: shape === 'box' ? toBoxDocument(box) : toGeometryDocument(vertices, heightRange),
       };
-      if (editing) {
-        await updateGeoFence(entity.token, edited);
+      if (opened && entity) {
+        const before: typeof edited = {
+          name: opened.name?.trim() || null,
+          description: opened.description?.trim() || null,
+          geometry: savedBox ? toBoxDocument(savedBox.draft) : toGeometryDocument(initialVertices, heightRangeOf(opened.geometry)),
+        };
+        const changed = (Object.keys(edited) as (keyof typeof edited)[]).filter((key) => edited[key] !== before[key]);
+        await updateGeoFence(entity.token, Object.fromEntries(changed.map((key) => [key, edited[key]])));
         onDone(t('entities:geofenceUpdatedToast', { token: entity.token }));
       } else {
         const created: Required<GeoFenceCreateRequest> = {
@@ -237,6 +270,29 @@ export function GeoFenceForm({
         />
       </FormField>
 
+      {boxOffered && (
+        <SegmentedControl<'drawn' | 'box'>
+          ariaLabel={t('entities:geofenceShape')}
+          value={shape}
+          onValueChange={setShape}
+          disabled={busy}
+          options={[
+            { value: DRAWN, label: t('entities:geofenceShapeDrawn') },
+            { value: BOX, label: t('entities:geofenceShapeBox') },
+          ]}
+        />
+      )}
+      {shape === 'box' && (
+        <BoxFields
+          draft={box}
+          saved={savedBox}
+          onChange={setBox}
+          disabled={busy}
+          map={{ tileUrl: basemap?.tileUrl, attribution: basemap?.attribution ?? undefined }}
+        />
+      )}
+
+      {shape === 'drawn' && (<>
       {/* No htmlFor: `label[for]` must reference a LABELABLE element (input,
           select, textarea, button, …) and the drawing surface is a div. Pointing
           it at one is invalid HTML and associates nothing, which is what it was
@@ -310,6 +366,9 @@ export function GeoFenceForm({
         </div>
       </FormField>
 
+      {heightOffered && <HeightRangeField draft={height} onChange={setHeight} disabled={busy} />}
+      </>)}
+
       <Disclosure className="rounded-md border px-3 py-2" keepMounted summary={t('entities:geofenceBasemap')}>
         <div className="mt-3 space-y-3">
           <FormField
@@ -349,7 +408,7 @@ export function GeoFenceForm({
         <Button
           onClick={submit}
           loading={busy}
-          disabled={busy || !check.ok || (!editing && !token.trim())}
+          disabled={busy || (shape === 'box' ? !boxComplete(box) : !check.ok || heightRange === undefined) || (!editing && !token.trim())}
         >
           {editing ? t('common:saveChanges') : t('entities:geofenceCreateAction')}
         </Button>

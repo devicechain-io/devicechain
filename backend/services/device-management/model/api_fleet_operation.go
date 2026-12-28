@@ -110,10 +110,8 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		return nil, errors.New("a fleet operation needs a tenant in the context")
 	}
 
-	if n.kind == FleetKindOTAAssign {
-		if err := checkFleetOTAWriter(ctx, actor); err != nil {
-			return nil, err
-		}
+	if err := checkFleetHandoffWriter(ctx, n.kind, actor); err != nil {
+		return nil, err
 	}
 	// The replay probe comes first, before any target is resolved or any quota counted.
 	existing, err := api.fleetOperationByToken(ctx, req.Token)
@@ -138,16 +136,16 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 			bulkMetrics.refused(err) // QUOTA_EXCEEDED and ADMISSION_BUSY come from this step
 			return nil, err
 		}
-		if n.kind == FleetKindOTAAssign {
-			return sealedOTAReplay(existing)
+		if isFleetHandoffKind(n.kind) {
+			return sealedHandoffReplay(existing)
 		}
 		return api.fleetCreateStepTwo(ctx, tenant, existing, plan, actor)
 	}
 	if existing.RequestDigest != n.requestDigest {
 		return nil, fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", req.Token)
 	}
-	if n.kind == FleetKindOTAAssign {
-		return sealedOTAReplay(existing)
+	if isFleetHandoffKind(n.kind) {
+		return sealedHandoffReplay(existing)
 	}
 	if existing.Dispatch != FleetDispatchPlanning {
 		return existing, nil
@@ -243,14 +241,16 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 			CreatedBy: sql.NullString{String: actor, Valid: true},
 		}
 		tx = fleetOperationAudit(tx, op.Kind)
+		op.hideCommands(plan.ContractBody)
 		if err := tx.Create(op).Error; err != nil {
 			return err
 		}
+		op.Intent = plan.Intent
 		if err := tx.Create(&FleetOperationRuntime{OperationId: int64(op.ID)}).Error; err != nil {
 			return err
 		}
 		created = op
-		if n.kind == FleetKindOTAAssign {
+		if isFleetHandoffKind(n.kind) {
 			// This header is private until commit. No second fence or lookup by token.
 			if err := lockFleetOTATargets(tx, plan); err != nil {
 				return err
@@ -457,14 +457,14 @@ func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor 
 	lines := make([]FleetOperationLine, 0, len(plan.Lines))
 	for _, l := range plan.Lines {
 		row := FleetOperationLine{OperationId: int64(op.ID), Ordinal: l.Ordinal, Posting: FleetPostingPlanned, OverrideChanged: l.OverrideChanged}
-		if op.Kind == FleetKindOTAAssign {
+		if isFleetHandoffKind(op.Kind) {
 			row.WaveNo = sql.NullInt32{Valid: true}
 			if l.TargetId != nil {
 				if l.TargetIncarnation <= 0 {
-					return errors.New("missing frozen OTA incarnation")
+					return errors.New("missing frozen device incarnation")
 				}
 				row.TargetIncarnation = sql.NullInt64{Int64: l.TargetIncarnation, Valid: true}
-				// OTA's line image stores its sealed physical generation, present
+				// A handoff line's image stores its sealed physical generation, present
 				// even for generation zero. It is never a configuration value.
 				if l.UnitGeneration != nil {
 					row.PostedValue = sql.NullString{String: strconv.FormatInt(*l.UnitGeneration, 10), Valid: true}
@@ -503,8 +503,12 @@ func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor 
 	if err != nil {
 		return err
 	}
+	body := plan.ContractBody
+	if op.Kind == FleetKindCommandsSend {
+		body = fleetCommandsHidden
+	}
 	if err := tx.Create(&FleetOperationContract{
-		OperationId: int64(op.ID), Version: 1, Digest: plan.ContractDigest, Body: plan.ContractBody,
+		OperationId: int64(op.ID), Version: 1, Digest: plan.ContractDigest, Body: body,
 		ApprovalKind: FleetApprovalHumanDirect, PolicyVersion: 1, ProposedBy: actor,
 		ExpiresAt: sql.NullTime{Time: now.Add(ledger.ReadyExpiry), Valid: true},
 	}).Error; err != nil {
@@ -530,7 +534,7 @@ func sealFleetOperation(tx *gorm.DB, op *FleetOperation, plan *FleetPlan, actor 
 func (api *Api) FleetOperationByToken(ctx context.Context, token string) (*FleetOperation, error) {
 	op, err := api.fleetOperationByToken(ctx, token)
 	if err == nil && op != nil {
-		err = checkFleetOTARead(ctx, op)
+		err = checkFleetHandoffRead(ctx, op)
 	}
 	if err != nil {
 		return nil, err
@@ -610,6 +614,7 @@ func fleetFilterRefused(field, value string) error {
 
 // FleetLineSearchResults is one page of lines.
 type FleetLineSearchResults struct {
+	Kind       string // the operation's
 	Results    []FleetOperationLine
 	Pagination rdb.SearchResultsPagination
 }
@@ -649,7 +654,7 @@ func (api *Api) FleetOperationLines(ctx context.Context, token string, c FleetLi
 	if err := db.Find(&results).Error; err != nil {
 		return nil, err
 	}
-	return &FleetLineSearchResults{Results: results, Pagination: pag}, nil
+	return &FleetLineSearchResults{Kind: op.Kind, Results: results, Pagination: pag}, nil
 }
 
 // FleetOperationProgress is the grouped count of one operation's lines.
@@ -717,6 +722,9 @@ func (api *Api) FleetOperationProgressOf(ctx context.Context, op *FleetOperation
 
 // FleetOperationContractBody returns the canonical JSON of the contract version in force.
 func (api *Api) FleetOperationContractBody(ctx context.Context, op *FleetOperation) (string, error) {
+	if op.Kind == FleetKindCommandsSend {
+		return op.PlanningSpec.String, nil
+	}
 	var c FleetOperationContract
 	if err := api.RDB.DB(ctx).Where("operation_id = ? AND version = ?", op.ID, op.ContractVersion).First(&c).Error; err != nil {
 		return "", err

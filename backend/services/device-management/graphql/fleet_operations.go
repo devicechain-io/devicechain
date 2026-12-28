@@ -6,6 +6,8 @@ package graphql
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -80,6 +82,11 @@ type FleetOTAAssignInput struct {
 	CanaryFirst   *bool
 }
 
+type FleetCommandsSendInput struct {
+	Command string
+	Payload *string
+}
+
 type FleetOperationCreateSafetyInput struct {
 	MaxPostsPerSecond     *int32
 	FailureThreshold      *int32
@@ -105,6 +112,7 @@ type FleetOperationCreateRequestInput struct {
 	DevicesSetEnabled *FleetDevicesSetEnabledInput
 	GroupsMembership  *FleetGroupsMembershipInput
 	OTAAssign         *FleetOTAAssignInput
+	CommandsSend      *FleetCommandsSendInput
 	DeviceTokens      []string
 	Safety            *FleetOperationCreateSafetyInput
 }
@@ -129,6 +137,12 @@ func (in FleetOperationCreateRequestInput) toModel() *model.FleetOperationCreate
 	if ota := in.OTAAssign; ota != nil {
 		req.OTAAssign = &model.FleetOTAAssignIntent{ArtifactToken: ota.ArtifactToken, MaxInFlight: ota.MaxInFlight,
 			CanaryFirst: ota.CanaryFirst != nil && *ota.CanaryFirst}
+	}
+	if in.CommandsSend != nil {
+		req.CommandsSend = &model.FleetCommandsSendIntent{Command: in.CommandsSend.Command}
+		if in.CommandsSend.Payload != nil {
+			req.CommandsSend.Payload = *in.CommandsSend.Payload
+		}
 	}
 	if in.ConfigSet != nil {
 		cs := in.ConfigSet.intent()
@@ -170,10 +184,8 @@ type FleetLineSearchCriteriaInput struct {
 // Stop authority remains device:write. Enforce artifact visibility on the
 // returned row separately, so lack of read permission never vetoes a stop.
 func (r *SchemaResolver) fleetOperationResult(ctx context.Context, op *model.FleetOperation) (*FleetOperationResolver, error) {
-	if op.Kind == model.FleetKindOTAAssign {
-		if err := auth.Authorize(ctx, auth.ArtifactRead); err != nil {
-			return nil, &model.FleetOperationError{Code: "FORBIDDEN", Message: "the operation succeeded but reading its result requires artifact:read"}
-		}
+	if read := model.FleetKindReadAuthority(op.Kind); read != "" && auth.Authorize(ctx, read) != nil {
+		return nil, &model.FleetOperationError{Code: "FORBIDDEN", Message: "the operation succeeded but reading its result requires " + string(read)}
 	}
 	return &FleetOperationResolver{M: *op, S: r, C: ctx}, nil
 }
@@ -620,7 +632,7 @@ func (r *FleetOperationResolver) Safety() *FleetOperationSafetyResolver {
 }
 
 func (r *FleetOperationResolver) EvidenceCapability() (*FleetEvidenceCapabilityResolver, error) {
-	if r.M.Kind == model.FleetKindOTAAssign {
+	if r.M.Kind == model.FleetKindOTAAssign || r.M.Kind == model.FleetKindCommandsSend {
 		return &FleetEvidenceCapabilityResolver{kind: r.M.Kind}, nil
 	}
 	complete, err := r.S.GetApi(r.C).FleetReportCaptureComplete(r.C, &r.M)
@@ -681,6 +693,8 @@ func (r *FleetEvidenceCapabilityResolver) Note() string {
 	switch r.kind {
 	case model.FleetKindOTAAssign:
 		return "OTA evidence comes from the update attempt. A reservation committed before an abort can still create an assignment after the abort."
+	case model.FleetKindCommandsSend:
+		return "Evidence comes from each command's own outcome. A command that was sent cannot be taken back. One whose outcome is unknown may have run: it is ambiguous, and it is never sent again."
 	case model.FleetKindGroupsMembership:
 		return "The platform records the committed static group membership change as SERVER_APPLIED. This verdict requires no device report."
 	case model.FleetKindDevicesSetEnabled:
@@ -740,7 +754,7 @@ type FleetLineSearchResultsResolver struct {
 func (r *FleetLineSearchResultsResolver) Results() []*FleetOperationLineResolver {
 	out := make([]*FleetOperationLineResolver, 0, len(r.M.Results))
 	for _, m := range r.M.Results {
-		out = append(out, &FleetOperationLineResolver{M: m, S: r.S, C: r.C})
+		out = append(out, &FleetOperationLineResolver{M: m, kind: r.M.Kind, S: r.S, C: r.C})
 	}
 	return out
 }
@@ -750,9 +764,10 @@ func (r *FleetLineSearchResultsResolver) Pagination() *SearchResultsPaginationRe
 }
 
 type FleetOperationLineResolver struct {
-	M model.FleetOperationLine
-	S *SchemaResolver
-	C context.Context
+	M    model.FleetOperationLine
+	kind string // the operation's, so the line knows whose token its handoff columns hold
+	S    *SchemaResolver
+	C    context.Context
 }
 
 func (r *FleetOperationLineResolver) ReversedBy() (*FleetOperationLineResolver, error) {
@@ -786,20 +801,26 @@ func (r *FleetOperationLineResolver) Settlement() *string {
 func (r *FleetOperationLineResolver) Code() *string   { return fleetStr(r.M.Code) }
 func (r *FleetOperationLineResolver) Detail() *string { return fleetStr(r.M.Detail) }
 func (r *FleetOperationLineResolver) OTAAssignmentToken() *string {
-	if r.Redacted() {
+	if r.kind == model.FleetKindCommandsSend || r.Redacted() {
 		return nil
 	}
 	return util.NullStr(r.M.OTAAssignmentToken)
 }
 func (r *FleetOperationLineResolver) OTAAttemptToken() *string {
-	if r.Redacted() {
+	if r.kind == model.FleetKindCommandsSend || r.Redacted() {
 		return nil
 	}
 	return util.NullStr(r.M.OTAAttemptToken)
 }
+func (r *FleetOperationLineResolver) CommandToken() *string {
+	if r.kind != model.FleetKindCommandsSend || r.Redacted() {
+		return nil
+	}
+	return util.NullStr(r.M.OTAAssignmentToken)
+}
 func (r *FleetOperationLineResolver) Prior() *string { return util.NullStr(r.M.Prior) }
 func (r *FleetOperationLineResolver) PostedValue() *string {
-	// An OTA line keeps the physical unit generation it was planned for in this column (only OTA
+	// A handoff line keeps the physical unit generation it was planned for in this column (only those
 	// lines carry a target incarnation). It is not a value that was applied, so it is not served.
 	if r.M.TargetIncarnation.Valid {
 		return nil
@@ -867,10 +888,8 @@ func (r *FleetOperationPlanResolver) Refusals() []*FleetPlanRefusalResolver {
 
 func (r *FleetOperationPlanResolver) RefusalCounts() []*FleetPlanRefusalCountResolver {
 	out := make([]*FleetPlanRefusalCountResolver, 0, len(r.M.RefusalCounts))
-	for _, code := range []string{model.FleetLineTargetNotFound, model.FleetLineDuplicateTarget} {
-		if n, ok := r.M.RefusalCounts[code]; ok {
-			out = append(out, &FleetPlanRefusalCountResolver{code: code, n: n})
-		}
+	for _, code := range slices.Sorted(maps.Keys(r.M.RefusalCounts)) {
+		out = append(out, &FleetPlanRefusalCountResolver{code: code, n: r.M.RefusalCounts[code]})
 	}
 	return out
 }
