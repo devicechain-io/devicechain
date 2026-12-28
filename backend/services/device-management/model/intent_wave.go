@@ -5,10 +5,15 @@ package model
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/ledger"
@@ -45,11 +50,114 @@ const (
 	intentNotReviewed     = "UNREVIEWED_MEMBER"
 )
 
-// intentMemberNow is replaced by tests: it reads through PostgreSQL only.
-var intentMemberNow = (*Api).intentMemberOnTx
+// intentThreshold is when a wave of n devices stops the intent: a tenth of them failed, or a tenth did
+// not answer in time. One is always enough in a wave of fewer than twenty.
+func intentThreshold(n int) int32 { return int32(max(1, n/10)) }
+
+// planIntentWave and intentMemberNow are replaced by tests: both read through PostgreSQL only.
+var (
+	planIntentWave  = (*Api).previewIntentExecution
+	intentMemberNow = (*Api).intentMemberOnTx
+)
+
+// RunIntentWave is the automation area's report on one permit: it has just confirmed the approval, or
+// stopCode says why it no longer stands. A confirmed permit is renewed and its next wave is made if
+// everything allows it; the answer says why none was. The caller confers no authority: a permit is
+// opened by a person only, and the wave runs on behalf of that person.
+func (api *Api) RunIntentWave(ctx context.Context, permitID uint, stopCode string) (string, error) {
+	db := api.RDB.DB(ctx)
+	permit, err := oneIntentPermit(db.Where("id = ? AND closed_at IS NULL", permitID))
+	if err != nil {
+		return "", err
+	}
+	if permit == nil {
+		return IntentExecutionNotActive, nil
+	}
+	stop, err := api.intentPermitStop(ctx, permit, stopCode)
+	if err != nil {
+		return "", err // Not confirmed: the lease runs out unless a later request confirms it.
+	}
+	if stop != "" {
+		return stop, api.closeIntentPermitID(ctx, permit.ID, stop)
+	}
+	if !api.IntentActing {
+		return IntentExecutionUnavailable, nil
+	}
+	renewed := db.Model(&intentPermitRuntime{}).Where("id = ? AND closed_at IS NULL", permit.ID).
+		Update("lease_until", fleetTimestampAfter(db, intentPermitLease, time.Time{}))
+	if renewed.Error != nil {
+		return "", renewed.Error
+	}
+	if renewed.RowsAffected == 0 {
+		return IntentExecutionNotActive, nil
+	}
+	code, err := api.nextIntentWave(ctx, permit)
+	if code == intentNotReviewed {
+		return code, api.closeIntentPermitID(ctx, permit.ID, code)
+	}
+	if code != permit.LastCode {
+		uerr := db.Model(&intentPermitRuntime{}).Where("id = ?", permit.ID).Update("last_code", code).Error
+		err = errors.Join(err, uerr)
+	}
+	return code, err
+}
 
 func (api *Api) closeIntentPermitID(ctx context.Context, id uint, code string) error {
 	return api.closeIntentPermit(ctx, code, "", func(tx *gorm.DB) (*gorm.DB, error) { return tx.Where("id = ?", id), nil })
+}
+
+// intentPermitStop answers why the permit must close, or empty when it still holds. An error means
+// that could not be decided.
+func (api *Api) intentPermitStop(ctx context.Context, permit *IntentPermit, reported string) (string, error) {
+	if reported == IntentExecutionPlanChanged {
+		// The first wave that started changes the plan people reviewed. From then on the permit's device
+		// list is the plan. One that was only created changed nothing.
+		var started int64
+		if err := api.RDB.DB(ctx).Model(&FleetOperation{}).Where("intent_permit_id = ? AND started_at IS NOT NULL", permit.ID).Count(&started).Error; err != nil {
+			return "", err
+		}
+		if started > 0 {
+			reported = ""
+		}
+	}
+	if reported != "" {
+		return reported, nil
+	}
+	now, err := fleetDBNow(api.RDB.DB(ctx))
+	if err != nil {
+		return "", err
+	}
+	if !now.Before(permit.ExpiresAt) {
+		return IntentExecutionExpired, nil
+	}
+	if err := api.checkIntentReviewers(ctx, &permit.IntentTerms); err != nil {
+		var refusal *actiongate.Error
+		if errors.As(err, &refusal) && refusal.Code == "APPROVER_NO_LONGER_QUALIFIES" {
+			return IntentExecutionReviewerLost, nil
+		}
+		return "", err
+	}
+	return api.lastIntentWaveStop(ctx, permit, now)
+}
+
+// lastIntentWaveStop looks at the previous wave's own outcome, so a wave that failed after its last line
+// was applied stops the intent as surely as one that paused half way.
+func (api *Api) lastIntentWaveStop(ctx context.Context, permit *IntentPermit, now time.Time) (string, error) {
+	if permit.LastWaveToken == "" {
+		return "", nil
+	}
+	op, err := api.fleetOperationByToken(ctx, permit.LastWaveToken)
+	if err != nil || op == nil {
+		return "", err
+	}
+	if !op.StartedAt.Valid {
+		// Its maker aborts a wave it cannot start. One that is still READY lost its maker.
+		if op.Dispatch == FleetDispatchReady && permit.LastWaveAt != nil && now.After(permit.LastWaveAt.Add(intentStartGrace)) {
+			api.abortIntentWaves(ctx, []string{op.Token}, "")
+		}
+		return "", nil
+	}
+	return startedWaveStop(api.RDB.DB(ctx), op)
 }
 
 // startedWaveStop answers why a wave that started ends its permit, or empty.
@@ -74,6 +182,74 @@ func startedWaveStop(db *gorm.DB, op *FleetOperation) (string, error) {
 		return op.PauseReason, nil
 	}
 	return "", nil
+}
+
+// nextIntentWave plans, creates and starts the wave that is due, or says why none is.
+func (api *Api) nextIntentWave(ctx context.Context, permit *IntentPermit) (string, error) {
+	if code, err := api.intentRouteCode(ctx); err != nil || code != "" {
+		return code, err
+	}
+	// Asked without a lock only to spare the plan. The create asks again under the tenant's.
+	if code, err := intentWaveDue(api.RDB.DB(ctx), permit); err != nil || code != "" {
+		return code, err
+	}
+	r, err := permit.request(api.RDB.DB(ctx))
+	if err != nil {
+		return IntentWaveFailed, err
+	}
+	exhausted, err := api.intentDailyExhausted(ctx, permit)
+	if err != nil {
+		return IntentWaveFailed, err
+	}
+	plan, err := planIntentWave(api, ctx, r, "", exhausted)
+	if err != nil {
+		return IntentWaveFailed, err
+	}
+	if plan.Code != "" {
+		return plan.Code, nil
+	}
+	if len(plan.Wave) == 0 {
+		return IntentWaveEmpty, nil
+	}
+	random := make([]byte, 8)
+	if _, err := rand.Read(random); err != nil {
+		return IntentWaveFailed, err
+	}
+	threshold, rate, settle := intentThreshold(len(plan.Wave)), int32(1), int32(intentWaveSettleSeconds)
+	name := []rune("Intent " + permit.IntentToken)
+	req := &FleetOperationCreateRequest{Token: fmt.Sprintf("intent-%d-%s", permit.IntentId, hex.EncodeToString(random)),
+		Name: string(name[:min(len(name), 128)]), Kind: FleetKindConfigSet, permit: permit,
+		ConfigSet: &FleetConfigSetIntent{Key: r.Spec.Point.ConfigKey, ValueType: r.Spec.Value.ValueType, Value: r.Spec.Value.Value},
+		Safety: FleetSafetyRequest{MaxPostsPerSecond: &rate, FailureThreshold: &threshold, AmbiguityThreshold: &threshold,
+			SettleDeadlineSeconds: &settle}}
+	for _, m := range plan.Wave {
+		req.DeviceTokens = append(req.DeviceTokens, m.Token)
+	}
+	op, err := api.CreateFleetOperation(ctx, req, fmt.Sprintf("intent:%s@%d", permit.IntentToken, permit.Version))
+	var refusal *FleetOperationError
+	if errors.As(err, &refusal) && slices.Contains([]string{IntentExecutionNotActive, IntentWaveOpen, IntentWaveInterval, IntentWaveTenantLimit}, refusal.Code) {
+		return refusal.Code, nil // Another replica, or another intent, was first.
+	}
+	if err != nil {
+		return IntentWaveFailed, err
+	}
+	_, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, FleetApprover{Name: permit.StartedBy,
+		Authorities: fleetStartAuthorities, Session: permit.StartedSession, permit: permit})
+	if err != nil {
+		// Left READY it would hold one of the tenant's few places for a change that nobody else can start.
+		api.abortIntentWaves(context.WithoutCancel(ctx), []string{op.Token}, "")
+		return IntentWaveFailed, err
+	}
+	return "", nil
+}
+
+func (p *IntentPermit) request(db *gorm.DB) (IntentExecutionRequest, error) {
+	r := IntentExecutionRequest{IntentID: p.IntentId, Version: int64(p.Version), Epoch: p.Epoch, CompilerBuild: p.CompilerBuild}
+	var err error
+	if r.Spec, err = intent.Parse([]byte(p.Spec)); err != nil {
+		return r, err
+	}
+	return r, db.Model(&IntentPermitDevice{}).Select("device_id", "token").Where("permit_id = ?", p.ID).Order("device_id").Scan(&r.Reviewed).Error
 }
 
 // intentPermitsOf selects every permit the intent ever had.
@@ -167,6 +343,21 @@ const intentPermitSQL = `EXISTS (SELECT 1 FROM intent_permits p JOIN intent_perm
 func underIntentPermit(tx, q *gorm.DB) *gorm.DB {
 	now := fleetTimestamp(tx)
 	return q.Where(intentPermitSQL, now, now, fleetTimestampAfter(tx, -24*time.Hour, time.Time{}))
+}
+
+// intentDailyExhausted lists the permit's devices that this intent already wrote as often as its spec
+// allows in the last 24 hours, so the plan leaves them out.
+func (api *Api) intentDailyExhausted(ctx context.Context, permit *IntentPermit) (map[int64]bool, error) {
+	db := api.RDB.DB(ctx)
+	var devices []int64
+	err := db.Model(&IntentPermitDevice{}).Where("permit_id = ? AND EXISTS (SELECT 1 FROM intent_permits p WHERE p.tenant_id = intent_permit_devices.tenant_id"+
+		" AND p.id = intent_permit_devices.permit_id AND "+intentPostsSQL+" >= p.daily_limit)", permit.ID,
+		fleetTimestampAfter(db, -24*time.Hour, time.Time{})).Pluck("device_id", &devices).Error
+	out := make(map[int64]bool, len(devices))
+	for _, id := range devices {
+		out[id] = true
+	}
+	return out, err
 }
 
 // intentLineGate is asked in the transaction that would change the device, after its lock is held and
