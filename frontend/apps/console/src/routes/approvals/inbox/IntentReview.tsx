@@ -16,6 +16,7 @@ import { Fact } from '@/routes/command-batches/Fact';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { ErrorState } from '@/components/ui/error-state';
+import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Digest, ReviewFrame, useReviewChanged } from '../ReviewFrame';
@@ -34,11 +35,11 @@ export default function IntentReview({ id }: { id: string }) {
   const [version, reload] = useReload();
   const [message, setMessage] = useState('');
   const ref = parseIntentId(id);
-  const { data, current, loading, error } = useQuery(
+  const { data, current, loading, error, refetch } = useQuery(
     () => ref ? getIntentReview(ref.token, ref.version, ref.digest) : Promise.resolve(null), [id, version], [id]);
   const { run, busy, failure, stepUp } = useReviewAction();
   if (!data?.evidence.approval) return <ReviewFrame title={t('intentReview')}>
-    {loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error || t('reviewNotFound')} />}
+    {loading ? <LoadingState description={t('loading')} /> : <ErrorState description={error || t('reviewNotFound')} onRetry={error ? refetch : undefined} />}
   </ReviewFrame>;
 
   const { intent, evidence, published } = data;
@@ -64,8 +65,8 @@ export default function IntentReview({ id }: { id: string }) {
     <Button disabled={!canAct || !published || approval.reviewers.includes(claims?.username ?? '')} onClick={() => void approve()}>{t('approve')}</Button>
     {mayRevoke && <Button variant="destructive" disabled={!canAct} onClick={() => void revoke()}>{t('revoke')}</Button>}
   </>} notices={<>
-    {error && <ErrorState description={error} />}
-    {failure && <ErrorState description={failure} />}
+    {error && <ErrorState description={error} onRetry={refetch} />}
+    {failure && <ErrorBanner message={failure} />}
     {stepUp && <StepUpPrompt path="/approvals" />}
     {message && <p role="status">{message}</p>}
   </>}>

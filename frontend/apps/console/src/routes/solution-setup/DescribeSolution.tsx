@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
+import { Notice } from '@/components/ui/notice';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Textarea } from '@/components/ui/textarea';
 import { draftSolutionFromText, setupNotServedYet, type SolutionDraft } from '@/lib/api/solution-setup';
@@ -69,11 +70,11 @@ export function DescribeSolution({ onDraft }: { onDraft: (recipe: Recipe) => voi
         {busy && <p role="status" className="text-sm text-muted-foreground">{t('describeBusy')}</p>}
         {error && <ErrorBanner message={error} />}
         {draft && (
-          <div role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+          <Notice role="status">
             <p>{t(`draft_${limitMissing ? 'UNSTATED_LIMIT' : draft.status}`)}</p>
             {/* The model's own words, set apart from the console's. */}
-            {draft.question && <p className="mt-1">{t('describeQuestion', { question: draft.question })}</p>}
-          </div>
+            {draft.question && <p>{t('describeQuestion', { question: draft.question })}</p>}
+          </Notice>
         )}
       </div>
     </SectionPanel>

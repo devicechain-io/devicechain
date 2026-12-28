@@ -18,6 +18,7 @@ import { ReviewFrame, useReviewChanged } from '@/routes/approvals/ReviewFrame';
 import { StepUpPrompt } from '@/routes/approvals/shared';
 import { Button } from '@/components/ui/button';
 import { ErrorState } from '@/components/ui/error-state';
+import { ErrorBanner } from '@/components/ui/error-banner';
 import { LoadingState } from '@/components/ui/loading-state';
 import { reviewErrorKey } from './shared';
 
@@ -63,7 +64,7 @@ export function PolicyChangeReview({ policy, onDone }: { policy: AutomationRevie
   return <div className="space-y-2">
     <h3 className="font-medium">{t('pendingProtection')}</h3>{pending.proposed && <SettingsSummary settings={pending.proposed} />}
     <p>{pending.proposedBy} · {formatTime(pending.proposedAt)}</p><p>{policyNotice(t, policy)}</p>
-    {failure && <ErrorState description={failure} />}
+    {failure && <ErrorBanner message={failure} />}
     {stepUp && <StepUpPrompt path={protectionPath(policy.profileToken)} />}
     {write && pending.proposedBy !== claims?.username && <p className="text-sm text-muted-foreground">{t('policyEffect')}</p>}
     {write && <div className="flex flex-wrap gap-2">
@@ -79,10 +80,10 @@ export function ProtectionChangeReview({ profileToken, token }: { profileToken: 
   const [version, reload] = useReload();
   const changed = useReviewChanged();
   const [message, setMessage] = useState('');
-  const { current: policy, loading, error } = useQuery(() => getAutomationReviewPolicy(profileToken), [profileToken, version]);
+  const { current: policy, loading, error, refetch } = useQuery(() => getAutomationReviewPolicy(profileToken), [profileToken, version]);
   return <ReviewFrame title={t('protection')}>
     {message && <p role="status">{message}</p>}
-    {loading ? <LoadingState description={t('loading')} /> : !policy ? <ErrorState description={error || t('notFound')} /> : <>
+    {loading ? <LoadingState description={t('loading')} /> : !policy ? <ErrorState description={error || t('notFound')} onRetry={error ? refetch : undefined} /> : <>
       <Link className="text-primary underline" to={protectionPath(profileToken)}>{profileToken}</Link>
       <div className="space-y-2"><h3 className="font-medium">{t('currentProtection')}</h3>
         <SettingsSummary settings={policy.effective} /></div>

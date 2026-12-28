@@ -130,6 +130,11 @@ export default function AlarmsPage() {
       },
       { replace: true },
     );
+  const clearFilters = () => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    for (const key of [STATE_PARAM, SEVERITY_PARAM, ACK_PARAM, HISTORY_PARAM]) next.delete(key);
+    return next;
+  }, { replace: true });
   const capability = useQuery(() => listWindows({ pageNumber: 1, pageSize: 1 }));
   const history = fromAddress(HISTORY_PARAM, ['true', 'false']);
   const [version, bumpVersion] = useReload();
@@ -162,7 +167,7 @@ export default function AlarmsPage() {
   useEffect(() => setPageNumber(1), [state, severity, ack, history]);
   useEffect(() => setSelected(new Set()), [state, severity, ack, history, pageNumber]);
 
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     async () => {
       reading.current = true;
       const options = {
@@ -352,11 +357,10 @@ export default function AlarmsPage() {
           )}
         </div>
       }
-      action={
-        <div className="flex items-center gap-2">
+      filters={
           <ListFilters values={[state, severity, ack, history]}>
             <Combobox
-              className="h-9 w-36"
+              filter
               placeholder={t('allStates')}
               ariaLabel={t('common:colStatus')}
               value={state}
@@ -364,7 +368,7 @@ export default function AlarmsPage() {
               options={stateOptions}
             />
             <Combobox
-              className="h-9 w-40"
+              filter
               placeholder={t('allSeverities')}
               ariaLabel={t('colSeverity')}
               value={severity}
@@ -372,7 +376,7 @@ export default function AlarmsPage() {
               options={severityOptions}
             />
             <Combobox
-              className="h-9 w-44"
+              filter
               placeholder={t('anyAck')}
               ariaLabel={t('colAcknowledged')}
               value={ack}
@@ -380,11 +384,14 @@ export default function AlarmsPage() {
               options={ackOptions}
             />
             {capability.data && !capability.error && <Combobox
+              filter
               ariaLabel={t('alarmMaintenance:historyFilter')} placeholder={t('alarmMaintenance:historyAny')}
               value={history} onChange={setFilter(HISTORY_PARAM)}
               options={historyOptions}
             />}
           </ListFilters>
+      }
+      action={
           <ExportCsvButton
             fileStem={EXPORT_STEM}
             columns={exportColumns}
@@ -403,15 +410,14 @@ export default function AlarmsPage() {
               return page;
             }}
           />
-        </div>
       }
     >
       {!showTable && loading ? (
         <LoadingState description={t('loading')} />
       ) : !showTable && error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : results.length === 0 ? (
-        <EmptyState description={t('empty')} />
+        <EmptyState description={t('empty')} onClearFilters={state || severity || ack || history ? clearFilters : undefined} />
       ) : (
         <>
           {canWrite && chosen.length > 0 && (

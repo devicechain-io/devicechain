@@ -28,7 +28,8 @@ import WindowsPage from './WindowsPage';
 
 const t = (key: string) => i18n.t(key);
 
-const window1 = { token: 'dock-works', name: 'Dock works', reason: 'crane replacement' };
+const window1 = { token: 'dock-works', name: 'Dock works', reason: 'crane replacement',
+  openings: [{ start: '2099-01-01T12:00:00Z', end: '2099-01-01T13:00:00Z' }] };
 
 describe('WindowsPage', () => {
   beforeEach(() => {
@@ -47,7 +48,7 @@ describe('WindowsPage', () => {
   it('shows the empty state, not an empty table, when there are no windows', async () => {
     h.list.mockResolvedValue(pageOf([]));
     renderListPage(<WindowsPage />);
-    expect(await screen.findByText(t('alarmMaintenance:empty'))).toBeTruthy();
+    expect(await screen.findByText(t('alarmMaintenance:emptyACTIVE'))).toBeTruthy();
     expect(screen.queryByRole('table')).toBeNull();
   });
 
@@ -56,24 +57,32 @@ describe('WindowsPage', () => {
     renderListPage(<WindowsPage />);
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('upstream exploded');
-    expect(screen.queryByText(t('alarmMaintenance:empty'))).toBeNull();
+    expect(screen.queryByText(t('alarmMaintenance:emptyACTIVE'))).toBeNull();
     expect(screen.queryByRole('table')).toBeNull();
   });
 
   it('lists a window whose name links to its detail route', async () => {
     h.list.mockResolvedValue(pageOf([window1]));
     renderListPage(<WindowsPage />);
-    const link = await screen.findByRole('link', { name: 'Dock works' });
+    const link = await screen.findByRole('link', { name: 'Dock works dock-works' });
     expect(screen.getByText('crane replacement')).toBeTruthy();
+    expect(screen.getByText(/2099/)).toBeTruthy();
     fireEvent.click(link);
     expect(screen.getByTestId('where').textContent).toBe('/alarm-maintenance/dock-works');
+  });
+
+  it('leaves a click with Ctrl on the name to the browser', async () => {
+    h.list.mockResolvedValue(pageOf([window1]));
+    renderListPage(<WindowsPage />);
+    fireEvent.click(await screen.findByRole('link', { name: /Dock works/ }), { ctrlKey: true });
+    expect(screen.getByTestId('where').textContent).toBe('/');
   });
 
   it('offers the create link to a writer', async () => {
     h.list.mockResolvedValue(pageOf([window1]));
     renderListPage(<WindowsPage />);
     await screen.findByRole('table');
-    expect(screen.getByRole('link', { name: t('alarmMaintenance:create') }).getAttribute('href')).toBe(
+    expect(screen.getByRole('link', { name: t('alarmMaintenance:new') }).getAttribute('href')).toBe(
       '/alarm-maintenance/new',
     );
   });
@@ -83,7 +92,7 @@ describe('WindowsPage', () => {
     h.list.mockResolvedValue(pageOf([window1]));
     renderListPage(<WindowsPage />);
     await screen.findByRole('table');
-    expect(screen.getByRole('link', { name: 'Dock works' })).toBeTruthy();
-    expect(screen.queryByRole('link', { name: t('alarmMaintenance:create') })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Dock works dock-works' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: t('alarmMaintenance:new') })).toBeNull();
   });
 });

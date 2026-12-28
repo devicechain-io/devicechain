@@ -108,7 +108,7 @@ describe('IngestFailuresPage', () => {
     await waitFor(() =>
       expect(listFailedEvents).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'DEVICE_NOT_FOUND' })),
     );
-    expect(screen.getByText(/No device has the token the sender named/)).toBeTruthy();
+    expect(screen.getByText(/No device has the ID the sender named/)).toBeTruthy();
     expect(screen.getByText(/Most affected: ghost-1 \(42\)/)).toBeTruthy();
   });
 
@@ -117,6 +117,17 @@ describe('IngestFailuresPage', () => {
     await waitFor(() =>
       expect(listFailedEvents).toHaveBeenCalledWith(expect.objectContaining({ deviceToken: 'ghost-1' })),
     );
+  });
+
+  it('opens with the period a link names, and with a day when it names none it offers', async () => {
+    const day = 24 * 3600_000;
+    for (const [query, span] of [['?range=168', 7 * day], ['?range=5', day]] as const) {
+      listFailedEvents.mockClear();
+      renderAt(`/ingest-failures${query}`);
+      await waitFor(() => expect(listFailedEvents).toHaveBeenCalled());
+      expect(Math.abs(Date.now() - span - Date.parse(listFailedEvents.mock.calls[0][0].since))).toBeLessThan(60_000);
+      cleanup();
+    }
   });
 
   it('offers decoder failures as a reason and seeds the filter from the link the Decoder tab offers', async () => {

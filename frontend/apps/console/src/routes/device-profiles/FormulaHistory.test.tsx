@@ -83,7 +83,7 @@ function renderEditor() {
 }
 
 async function runOnHistory() {
-  fireEvent.change(await screen.findByLabelText('Device token'), { target: { value: ' meter-001 ' } });
+  fireEvent.change(await screen.findByLabelText('Device ID'), { target: { value: ' meter-001 ' } });
   fireEvent.click(screen.getByRole('button', { name: 'Run on history' }));
 }
 
