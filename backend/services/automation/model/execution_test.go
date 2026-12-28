@@ -265,6 +265,14 @@ func TestSuspendRetireAndRevokeAreToldAtOnce(t *testing.T) {
 		_, err := r.api.Suspend(ctx, r.in.Token, nil, person)
 		require.NoError(t, err, "the person's own act stands")
 	})
+	t.Run("a tenant that never opted in does not wait", func(t *testing.T) {
+		r := newRig(t, sqliteStorage(t), mixedFleet(), "quiet", spec{})
+		exec := &executorFake{}
+		r.api.Execution = exec
+		_, err := r.api.Suspend(ctx, r.in.Token, nil, person)
+		require.NoError(t, err)
+		require.Zero(t, exec.reads)
+	})
 	t.Run("a revoked approval that is not the permit's", func(t *testing.T) {
 		r := approvedRig(t)
 		r.approve()
