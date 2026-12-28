@@ -66,6 +66,18 @@ describe.each([
     document.documentElement.lang = 'zh-Hans-CN';
     expect(read()).toBe(chinese);
   });
+
+  it('selects a complete German table', () => {
+    document.documentElement.lang = 'en';
+    const english = read();
+    document.documentElement.lang = 'de-AT';
+    const german = read();
+    expect(shape(german)).toEqual(shape(english));
+    const words = literals(english);
+    // A few words are the same in both languages ("Name", "Status"), never most of a table.
+    const same = literals(german).filter((text, i) => text === words[i]);
+    expect(same.length, same.join(', ')).toBeLessThan(words.length / 2);
+  });
 });
 
 it('translates structured compatibility diagnostics and retains the authored and installed versions', () => {
@@ -75,6 +87,7 @@ it('translates structured compatibility diagnostics and retains the authored and
   };
   expect(unresolvedWidgetDetail(reason, 'zh-CN')).toBe('已保存的设置版本与已安装的组件不匹配。 保存的版本：7；已安装的版本：1。');
   expect(unresolvedWidgetDetail(reason, 'es')).toContain('Versión guardada: 7; versión instalada: 1.');
+  expect(unresolvedWidgetDetail(reason, 'de')).toContain('Gespeicherte Version: 7; installierte Version: 1.');
   expect(unresolvedWidgetDetail(reason, 'fr')).toBe(reason.message);
 });
 

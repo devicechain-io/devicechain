@@ -147,7 +147,6 @@ export function IntegrationForm({
             value={token}
             onChange={setToken}
             seed={draft.name}
-            placeholder={t('integrations:tokenPlaceholder')}
             checkAvailability={(tok) => getIntegration(tok).then((i) => i === null)}
           />
         )}

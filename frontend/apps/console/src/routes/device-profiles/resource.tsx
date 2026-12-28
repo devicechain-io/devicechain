@@ -160,7 +160,6 @@ function ProfileForm({ entity, onDone }: { entity?: DeviceProfile; onDone: (mess
             value={token}
             onChange={setToken}
             seed={name}
-            placeholder={t('deviceProfiles:profileTokenPlaceholder')}
           />
         )}
       </FormField>

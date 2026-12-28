@@ -50,7 +50,8 @@ const EXTRA_ATTRS = [
   'triggerClassName', 'contentClassName',
   'mode', 'kind', 'axis', 'orientation', 'position', 'collapsible', 'banner',
   'color', 'fill', 'stroke', 'deviceColor', 'defaultTheme',
-  'to', 'href', 'target', 'rel', 'role', 'name', 'htmlFor',
+  // `back` (PendingPage/NotFoundState) is a route, and Link's `relative` an enum.
+  'to', 'href', 'back', 'relative', 'target', 'rel', 'role', 'name', 'htmlFor',
   'autoComplete', 'inputMode', 'dir', 'slot', 'data-testid', 'aria-live', 'aria-current',
   // User-guide capture anchors (CONVENTIONS.md, hack/guide-capture): stable kebab-case ids, never text.
   'data-shot', 'data-shot-tab', 'data-shot-drawer', 'shot',

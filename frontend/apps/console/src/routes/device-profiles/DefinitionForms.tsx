@@ -202,7 +202,6 @@ export function MetricDefinitionForm({
               value={token}
               onChange={setToken}
               seed={metricKey}
-              placeholder={t('deviceProfiles:defMetricTokenPlaceholder')}
             />
           )}
         </FormField>
@@ -339,7 +338,6 @@ export function CommandDefinitionForm({
             value={token}
             onChange={setToken}
             seed={commandKey}
-            placeholder={t('deviceProfiles:defCommandTokenPlaceholder')}
           />
         )}
       </FormField>

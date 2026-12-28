@@ -125,7 +125,6 @@ export function ProvisioningProfileForm({
             value={token}
             onChange={setToken}
             seed={draft.name}
-            placeholder={t('provisioning:tokenPlaceholder')}
             checkAvailability={(tok) => getProvisioningProfile(tok).then((p) => p === null)}
           />
         )}

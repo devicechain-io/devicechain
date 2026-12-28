@@ -9,6 +9,8 @@ import "testing"
 // records that gap honestly. Run with -count=1: Go's cache cannot track models
 // read from other service modules. These decisions must describe THIS branch.
 var repositoryDeletionPolicies = map[string]deletionPolicy{
+	"backend/services/user-management/iam/favourites.go:Favourite": {
+		deletionBounded, "At most ten pins per membership. A deleted device or dashboard leaves an opaque record ID until unpinned, membership cascade or tenant purge."},
 	"backend/services/command-delivery/model/model.go:Command": {
 		deletionTerminate, "DeletionConsumer calls CancelDeletedDeviceCommands: unsent commands created through DeletedTime become CANCELLED/NOT_DELIVERED. Late inserts remain an incarnation gap; sent/terminal rows retain their recorded outcome."},
 	"backend/services/command-delivery/model/bulk_command_receipts.go:bulkCommandReceipt": {

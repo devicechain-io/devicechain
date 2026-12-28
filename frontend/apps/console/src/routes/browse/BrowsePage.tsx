@@ -585,7 +585,6 @@ function SaveGroupForm({
           value={token}
           onChange={setToken}
           seed={name}
-          placeholder={t('tokenPlaceholder')}
         />
       </FormField>
       <FormField label={t('common:colName')} htmlFor="grp-name" description={t('nameFieldDescription')}>

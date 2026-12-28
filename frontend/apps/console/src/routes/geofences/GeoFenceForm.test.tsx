@@ -249,7 +249,7 @@ describe('GeoFenceForm height range', () => {
           : Promise.resolve({ createGeoFence: {} }));
     const done = vi.fn();
     render(<GeoFenceForm onDone={done} />);
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'yard' } });
     draw(ROME);
     fireEvent.click(button(CREATE_ACTION));
     await waitFor(() => expect(done).toHaveBeenCalled());
@@ -260,7 +260,7 @@ describe('GeoFenceForm height range', () => {
   it('sends the range, and refuses to save one that is incomplete or upside down', async () => {
     serve(['POLYGON_2D', 'POLYGON_2_5D']);
     render(<GeoFenceForm onDone={vi.fn()} />);
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'air' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'air' } });
     draw(ROME);
     fireEvent.click(await screen.findByLabelText(TOGGLE));
     expect(button(CREATE_ACTION).disabled, 'no heights yet').toBe(true);
@@ -352,7 +352,7 @@ describe('GeoFenceForm box in a local frame', () => {
   it('sends the frame, centre, heading and size, and no outline of its own', async () => {
     serve(['POLYGON_2D', 'POLYGON_2_5D', 'BOX_3D']);
     render(<GeoFenceForm onDone={vi.fn()} />);
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'gate-1' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'gate-1' } });
     fireEvent.click(await screen.findByText('Box in a local frame (Preview)'));
     fireEvent.click(await screen.findByLabelText('Local frame'));
     fireEvent.click(await screen.findByRole('button', { name: /Race course/ }));
@@ -447,7 +447,7 @@ describe('GeoFenceForm', () => {
     const onDone = vi.fn();
     render(<GeoFenceForm onDone={onDone} />);
 
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
     draw(ROME);
     fireEvent.click(button(CREATE_ACTION));
 
@@ -484,7 +484,7 @@ describe('GeoFenceForm', () => {
   it('enables the save only once the ring has three corners', async () => {
     render(<GeoFenceForm onDone={vi.fn()} />);
 
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
     expect(button(CREATE_ACTION).disabled, 'nothing drawn').toBe(true);
 
     draw(ROME.slice(0, 1));
@@ -545,7 +545,7 @@ describe('GeoFenceForm', () => {
     const onDone = vi.fn();
     render(<GeoFenceForm onDone={onDone} />);
 
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
     draw(ROME);
     fireEvent.click(button(CREATE_ACTION));
 
@@ -590,7 +590,7 @@ describe('closing the ring', () => {
 
   it('does not discard the ring — a closed shape is still saveable', async () => {
     render(<GeoFenceForm onDone={vi.fn()} />);
-    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+    fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
     await closeIt();
     await waitFor(() =>
       expect(
@@ -819,7 +819,7 @@ describe('the personal basemap pair', () => {
       const onDone = vi.fn();
       render(<GeoFenceForm entity={editing ? fence() : undefined} onDone={onDone} />);
       if (!editing) {
-        fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'rome-yard' } });
+        fireEvent.change(await screen.findByLabelText('ID'), { target: { value: 'rome-yard' } });
         draw(ROME);
       }
       fireEvent.change(screen.getByLabelText('Tile URL'), { target: { value: tileUrl } });

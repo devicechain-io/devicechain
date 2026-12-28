@@ -12,12 +12,13 @@
 // sample itself (`bucketSeconds`), never guessed.
 
 import { spanLabel, type FleetMember, type MeasurementSample } from '@devicechain/dashboards';
-import { viewerLocale, type WidgetExportCell, type WidgetExportTable } from '@devicechain/widget-sdk';
+import { type WidgetExportCell, type WidgetExportTable } from '@devicechain/widget-sdk';
 
 import { cellFor, deviceLabel, sortMembers, type SortKey } from './fleet-model';
 import { bucketLabel, roundTo, stamp } from './history-model';
 import { aggregateStrings } from './aggregate-strings';
 import type { BucketStat } from './reading-options';
+import { inLanguage, type ByLanguage } from './in-language';
 
 interface ExportWords {
   time: string;
@@ -33,7 +34,7 @@ interface ExportWords {
   latest: string;
 }
 
-const WORDS: Record<'en' | 'es' | 'zh-CN', ExportWords> = {
+const WORDS: ByLanguage<ExportWords> = {
   en: {
     time: 'Time (UTC)',
     measurement: 'Measurement',
@@ -60,6 +61,19 @@ const WORDS: Record<'en' | 'es' | 'zh-CN', ExportWords> = {
     readingTime: 'hora de la lectura (UTC)',
     latest: 'última',
   },
+  de: {
+    time: 'Zeit (UTC)',
+    measurement: 'Messgröße',
+    series: 'Reihe',
+    value: 'Wert',
+    basis: 'Grundlage',
+    reading: 'Messwert',
+    average: (bucket) => `Mittel je ${bucket}`,
+    device: 'Gerät',
+    deviceToken: 'Gerätetoken',
+    readingTime: 'Zeit des Messwerts (UTC)',
+    latest: 'neuester',
+  },
   'zh-CN': {
     time: '时间（UTC）', measurement: '测量项', series: '序列', value: '值', basis: '数据依据', reading: '读数',
     average: (bucket) => `每 ${bucket} 的平均值`, device: '设备', deviceToken: '设备标识', readingTime: '读数时间（UTC）', latest: '最新值',
@@ -67,8 +81,7 @@ const WORDS: Record<'en' | 'es' | 'zh-CN', ExportWords> = {
 };
 
 function words(): ExportWords {
-  const language = viewerLocale()?.toLowerCase().split('-')[0];
-  return language === 'es' ? WORDS.es : language === 'zh' ? WORDS['zh-CN'] : WORDS.en;
+  return inLanguage(WORDS);
 }
 
 function isoOrEmpty(value: string | null): string {

@@ -3,7 +3,6 @@
 
 import '@/i18n/lazy/devices';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle } from 'lucide-react';
 import {
   DataTable,
   DataTableBody,
@@ -14,6 +13,7 @@ import {
 } from '@/components/ui/data-table';
 import type { DroppedMeasurement } from '@/lib/api/device-state';
 import { formatTime } from '@/lib/utils';
+import { Notice } from '@/components/ui/notice';
 
 // The reasons the platform discards a measurement key, as the server names them. A reason this
 // build does not know is shown as the server sent it rather than worded as one that it does:
@@ -45,17 +45,11 @@ export function DroppedMeasurementsNotice({
   const { t } = useTranslation('devices');
   if (!Array.isArray(rows) || rows.length < 1) return null;
   return (
-    <div
+    <Notice
       role="status"
       data-testid="dropped-measurements-notice"
-      className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm"
-    >
-      <div className="space-y-0.5">
-        <div className="flex items-center gap-2 font-medium text-foreground">
-          <AlertTriangle size={16} className="text-warning" /> {t('droppedKeysNotice', { count: rows.length })}
-        </div>
-        <div className="text-muted-foreground">{t('droppedKeysHint')}</div>
-      </div>
+      title={t('droppedKeysNotice', { count: rows.length })}
+      action={
       <a
         href={`#${DROPPED_TABLE_ID}`}
         className="text-sm font-medium text-primary underline-offset-4 hover:underline"
@@ -66,7 +60,10 @@ export function DroppedMeasurementsNotice({
       >
         {t('droppedKeysShowDetails')}
       </a>
-    </div>
+      }
+    >
+      {t('droppedKeysHint')}
+    </Notice>
   );
 }
 

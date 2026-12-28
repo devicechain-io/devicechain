@@ -392,12 +392,12 @@ func TestAFailedReplayValueInTheDocumentIsIgnored(t *testing.T) {
 				require.NoError(t, ms.loadInstanceConfiguration(path, config.PurposeRuntime, &logger))
 				require.False(t, ms.InstanceConfiguration.Infrastructure.Messaging.FailedEventReplay)
 			}
-			require.Equal(t, 1, strings.Count(logs.String(), `"level":"warn","message":"Failed-event replay is not available in this release`))
+			require.Equal(t, 1, strings.Count(logs.String(), `"level":"warn","message":"Failed-event replay cannot be set in the configuration document`))
 			if area == "device-management" || area == "event-management" {
 				name := METRICS_NAMESPACE + "_" + ms.MetricsSubsystem() + "_failed_event_replay_unavailable"
 				want := "# HELP " + name + " Whether configured failed-event replay is unavailable.\n" +
 					"# TYPE " + name + " gauge\n" +
-					name + "{reason=\"not_available_in_this_release\"} 1\n"
+					name + "{reason=\"not_switched_on\"} 1\n"
 				require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), name))
 			}
 		})
