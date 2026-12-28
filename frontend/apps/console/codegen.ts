@@ -86,6 +86,21 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string', onlyOperationTypes: true },
     },
+    // A person's pins, and the names of pinned devices: read after the first page is up.
+    './src/gql/favourites/': {
+      schema: '../../../backend/services/user-management/graphql/schema.graphql',
+      documents: ['src/lib/api/favourites.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    './src/gql/favourite-devices/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/favourite-devices.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     './src/gql/dashboard-management/': {
       schema: '../../../backend/services/dashboard-management/graphql/schema.graphql',
       documents: ['src/lib/api/dashboard-list.ts', 'src/lib/api/dashboards.ts', 'src/lib/api/dashboard-share-links.ts'],

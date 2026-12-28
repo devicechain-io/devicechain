@@ -62,8 +62,23 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#Dashboards": {
 		Probe:          "frontend/apps/console/src/lib/api/dashboard-list.ts",
 		Symbol:         "listDashboards",
-		Why:            "listDashboards builds criteria from pageNumber, pageSize and name only. A caller sending ids must handle an older pod's refusal before relying on the lookup.",
+		Why:            "Only the lookup of pinned dashboards passes ids: getFavouriteRecords in lib/api/favourites.ts recognises an older pod's refusal of it, leaves those dashboards out and says they are available after the upgrade. Every other caller sends pageNumber, pageSize and name only.",
 		OnlyInputField: "DashboardSearchCriteria.ids",
+	},
+	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#PublishedDashboard": {
+		Probe:  "frontend/apps/console/src/lib/api/dashboards.ts",
+		Symbol: "getPublishedDashboard",
+		Why:    "An older pod does not serve the id of a published dashboard and refuses the document. getPublishedDashboard recognises exactly that refusal and reads the board again without it, so the board opens; it only cannot be pinned.",
+	},
+	"frontend/apps/console/src/gql/favourites/graphql.ts#MyFavourites": {
+		Probe:  "frontend/apps/console/src/lib/api/favourites.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Favourites are new in this release and an older pod serves neither operation. servedAfterUpgrade recognises that refusal and the list says it is available after the upgrade; nothing can be pinned until it was read.",
+	},
+	"frontend/apps/console/src/gql/favourites/graphql.ts#SetFavourite": {
+		Probe:  "frontend/apps/console/src/lib/api/favourites.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Favourites are new in this release and an older pod serves neither operation. servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade; the pins stay as they were and nothing ran on the older pod.",
 	},
 	"frontend/apps/dashboard/src/queries.ts#Dashboards": {
 		Probe:          "frontend/apps/dashboard/src/load.ts",
