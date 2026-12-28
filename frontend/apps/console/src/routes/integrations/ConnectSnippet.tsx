@@ -10,9 +10,7 @@
 // header holds a placeholder. This component keeps no copy of the token.
 
 import { useTranslation } from 'react-i18next';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { CopyField } from '@/routes/provisioning/SecretReveal';
+import { CopyField } from '@/components/CopyField';
 import type { Integration } from '@/lib/api/integrations';
 import { parseGeneric } from './integrationDraft';
 import {
@@ -86,25 +84,13 @@ export function ConnectSnippet({
 function SnippetRow({ field, id, multiline = false }: { field: SnippetField; id: string; multiline?: boolean }) {
   const { t } = useTranslation('integrations');
   return (
-    <div className="space-y-1">
-      <label htmlFor={id} className="text-sm font-medium text-foreground">
-        {t(field.labelKey)}
-      </label>
-      <div className="flex items-start gap-2">
-        {multiline ? (
-          <Textarea
-            id={id}
-            readOnly
-            rows={field.value.split('\n').length}
-            value={field.value}
-            data-shot-mask={field.secret ? true : undefined}
-            className="font-mono text-xs"
-          />
-        ) : (
-          <Input id={id} readOnly value={field.value} className="font-mono text-xs" data-shot-mask={field.secret ? true : undefined} />
-        )}
-        <CopyField value={field.value} inputId={id} label={t('snippetCopy', { what: t(field.labelKey) })} manualHint={t('copyManually')} />
-      </div>
-    </div>
+    <CopyField
+      id={id}
+      label={t(field.labelKey)}
+      value={field.value}
+      copyLabel={t('snippetCopy', { what: t(field.labelKey) })}
+      secret={field.secret}
+      multiline={multiline}
+    />
   );
 }

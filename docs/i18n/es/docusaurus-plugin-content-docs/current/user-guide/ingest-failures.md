@@ -7,7 +7,7 @@ sidebar_position: 7
 
 La página **Fallos de ingesta** lista los eventos que la plataforma rechazó o no pudo almacenar, del más reciente al más antiguo. Ábrela cuando un dispositivo dice que envía y no aparece nada: la página te dice si la plataforma rechazó los eventos y por qué. Este capítulo es para los miembros que gestionan dispositivos.
 
-Es un informe, no una cola. No se reenvía nada y los eventos originales no se guardan en los datos de tu tenant. Corrige la causa y los siguientes eventos del dispositivo se aceptan.
+Es un informe, no una cola. No se reenvía nada, salvo que un operador haya activado la [reproducción de eventos fallidos](#replay), y los eventos originales no se guardan en los datos de tu tenant. Corrige la causa y los siguientes eventos del dispositivo se aceptan.
 
 Usa `dcctl events failed --provenance` para ver el tipo de identidad y el dispositivo de destino cuando se hayan registrado. Los fallos registrados antes o durante una actualización gradual pueden carecer de procedencia. Esos registros muestran `unknown` (desconocido).
 
@@ -69,7 +69,45 @@ Estos registros no son dead letters. Un fallo de ingesta es un evento rechazado 
 
 ## Vista previa de la reproducción de eventos fallidos {#replay}
 
-La reproducción de eventos fallidos sigue sin estar disponible en v1.15, incluidas las ejecuciones de prueba de `dcctl` y las solicitudes GraphQL de reproducción. Los artefactos del manifiesto de reproducción de la versión no la activan. Deja `infrastructure.messaging.failedEventReplay` y el valor reservado del chart `failedEventReplayEnabled` en false o sin definir; `dcctl` y el chart se niegan a habilitarlos. Está prevista para una versión posterior. Usa **Fallos de ingesta** en la consola o `dcctl events failed` para listar y filtrar los fallos. Añade `--provenance` para consultar el tipo de identidad, el dispositivo de destino y la etapa de procesamiento registrados. Tras corregir la causa, pide al remitente que vuelva a enviar los datos si aún están disponibles.
+La reproducción escribe un evento fallido en el historial del tenant una vez corregida la causa. Nunca genera una alarma, envía un comando ni cambia el último estado conocido. Está desactivada hasta que un operador la activa.
+
+### Activarla {#replay-switch}
+
+```bash
+dcctl upgrade <provider> <instance> --failed-event-replay
+```
+
+La actualización detiene `device-management` y `event-management` a la vez antes de volver a iniciarlos. Los dispositivos siguen enviando y sus mensajes esperan, pero las llamadas de la consola a estos servicios y los nuevos inicios de sesión de dispositivos fallan durante 1 o 2 minutos aproximadamente. Las actualizaciones posteriores mantienen la reproducción activa y son actualizaciones graduales normales. `--failed-event-replay=false` la desactiva, con la misma parada breve. No la configures con valores de Helm ni con `--values`: ambos se rechazan.
+
+Solo se pueden reproducir los eventos que fallen después de la activación. Desactivarla y volver a activarla empieza de cero: los fallos anteriores a la última activación ya no se pueden reproducir.
+
+### Reproducir eventos {#replay-events}
+
+1. Corrige la causa: el tipo de la métrica, el decodificador o el ajuste que falta en el dispositivo.
+2. En **Fallos de ingesta**, marca eventos o ajusta los filtros para que coincidan hasta 100 eventos. Necesitas `device:write` para todo el tenant.
+3. Elige **Vista previa**. Cada evento recibe un resultado, y un motivo cuando no se puede reproducir. La vista previa no ejecuta el decodificador ni vuelve a comprobar los valores, así que un evento que **se intentará de nuevo** todavía puede fallar. Si coinciden más de 100 eventos, se incluyen los 100 más recientes.
+4. Elige **Reproducir** y sigue los resultados. Se reproducen los eventos de la vista previa, no otros posteriores que coincidan con los mismos filtros. Las reproducciones anteriores permanecen en **Reproducciones recientes**.
+
+Lo mismo desde una terminal: `dcctl events failed replay --reason INVALID --since 24h --dry-run`, y después sin `--dry-run`.
+
+### Qué se puede reproducir {#replay-limits}
+
+| Evento | Se reproduce |
+| --- | --- |
+| Una lectura, posición o alerta que envió el propio dispositivo, por MQTT o HTTP | Sí |
+| Un payload sin procesar que envió el propio dispositivo, a través de su decodificador | Sí |
+| Todo lo enviado a través de una pasarela o una integración | No |
+| Eventos de conexión y desconexión, y eventos generados por la plataforma | No |
+| Un mensaje cuyo remitente no se verificó | No |
+| Un mensaje recibido antes de crear el dispositivo, o de un dispositivo eliminado desde entonces | No |
+
+- Un evento que ya está guardado aparece como **Ya guardado** y no se añade otra vez.
+- Si solo una parte de un evento está en el historial, o el historial tiene otro valor para una de sus lecturas, el evento se rechaza y no se escribe nada.
+- Si el reloj de un dispositivo iba adelantado y la diferencia de reloj permitida se cambió después del fallo, la reproducción puede guardar una segunda copia de una lectura con otra hora.
+- Cada tenant puede tener 100 eventos en espera, y se reproducen como máximo 10 por segundo.
+- Las reproducciones terminadas se eliminan de la lista después de unos 80 días.
+- Las lecturas reproducidas no cuentan por segunda vez para el límite de ingesta del tenant.
+- Una lectura que falló antes de llegar a su dispositivo se archiva con los clientes y grupos que el dispositivo tiene en el momento de la reproducción.
 
 ## Relacionado {#related}
 

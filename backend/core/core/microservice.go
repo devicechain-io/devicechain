@@ -1040,7 +1040,7 @@ func (ms *Microservice) loadInstanceConfiguration(path string, purpose config.Pu
 				switch ms.FunctionalArea {
 				case "device-management", "event-management":
 					ms.NewGaugeVec("failed_event_replay_unavailable", "Whether configured failed-event replay is unavailable.",
-						[]string{"reason"}).WithLabelValues("not_available_in_this_release").Set(1)
+						[]string{"reason"}).WithLabelValues("not_switched_on").Set(1)
 				}
 			})
 		}

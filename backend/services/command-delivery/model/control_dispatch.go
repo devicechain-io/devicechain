@@ -163,21 +163,24 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 		return deferDecision, floor
 	}
 	v := f.entries[key]
+	decision := v.Decision
+	controlHold := decision.Result == control.OutcomeWouldRefuse && decision.Reason == control.ReasonControlHold
 	deferDecision.Reason = control.ReasonVerdictExpired
 	if revisionMoved {
 		// The lock keeps the current revision and its evidence together. A pull can
 		// use that evidence only if it still proves a hold at the original claim time.
 		deferDecision.Reason = control.ReasonFloorStale
-		if v.Decision.Result != control.OutcomeWouldRefuse || v.Decision.Reason != control.ReasonControlHold {
+		if !controlHold {
 			return deferDecision, floor
 		}
 	}
+	// HoldCommand changes QUEUED to HELD without starting a new dispatch attempt.
+	queuedHold := capture.directPull && controlHold && v.Status == CommandQueued.String() && status == CommandHeld.String()
 	if !v.matchesEffect(cmd) || !v.matchesFloor(floor) || v.ReadAt.After(capture.at) ||
-		(status != "" && (status != v.Status || nonce != v.DispatchNonce)) ||
+		(status != "" && (nonce != v.DispatchNonce || (status != v.Status && !queuedHold))) ||
 		(status == "" && !dispatchClaimableStatus(v.Status)) {
 		return deferDecision, floor
 	}
-	decision := v.Decision
 	if d := decision.DeviceCoverage; d != nil {
 		latest := f.devices[dispatchDeviceKey{key.tenant, cmd.DeviceToken}]
 		if version := latest.Decision.DeviceCoverage; version == nil || *version != *d ||
@@ -189,7 +192,7 @@ func (f *dispatchFloor) observe(key dispatchFloorKey, cmd *Command, status strin
 		return decision, floor
 	}
 	expiryAt := now
-	if capture.resyncHold && decision.Result == control.OutcomeWouldRefuse && decision.Reason == control.ReasonControlHold {
+	if capture.resyncHold && controlHold {
 		expiryAt = capture.at
 	}
 	if decision.ValidUntil == nil || !expiryAt.Before(*decision.ValidUntil) || !expiryAt.Before(v.RefreshAfter) {
