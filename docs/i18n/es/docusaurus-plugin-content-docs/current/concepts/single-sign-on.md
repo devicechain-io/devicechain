@@ -92,7 +92,7 @@ Los límites son deliberados:
 
 ## Exigir el inicio de sesión único en un inquilino {#require-sso}
 
-Un superusuario puede activar **Require SSO** en un inquilino (**Admin → Tenants → el inquilino**, o `setTenantSsoEnforced`). Entonces:
+Un superusuario puede activar **Require SSO** en un inquilino (**Admin → Tenants → el inquilino → Seguridad**, o `setTenantSsoEnforced`). Entonces:
 
 - Una sesión con contraseña no puede entrar en ese inquilino. La consola explica por qué y lleva a la persona a **Sign in with SSO**; las contraseñas en la página de autorización de MCP se rechazan del mismo modo.
 - Las sesiones con contraseña que ya estaban dentro del inquilino terminan en su siguiente renovación.

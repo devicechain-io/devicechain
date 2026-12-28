@@ -32,15 +32,15 @@ deletion cannot be undone.
 
 Click **New connector**. The drawer starts with fields every connector has:
 
-- **Token**: the identifier rules use to name the connector. The button beside it generates one from
-  your instance's token pattern.
+- **ID**: the identifier rules use to name the connector. The button beside it generates one from
+  your instance's pattern.
 - **Name** and **Description**: free text.
 - **Type**: the transport the connector publishes through: MQTT, Apache Kafka, AWS SNS or AWS SQS.
   Changing the type clears the fields below, because each type needs different settings.
 
 The rest of the form depends on the type. Fields marked `*` are required.
 
-<GuideShot id="connectors-new" alt="The New connector drawer with Token, Name, Description and Type set to MQTT, followed by the MQTT fields: Broker URLs, Topic, QoS set to Default (1) and Client ID." />
+<GuideShot id="connectors-new" alt="The New connector drawer with ID, Name, Description and Type set to MQTT, followed by the MQTT fields: Broker URLs, Topic, QoS set to Default (1) and Client ID." />
 
 | Type | Settings |
 | --- | --- |

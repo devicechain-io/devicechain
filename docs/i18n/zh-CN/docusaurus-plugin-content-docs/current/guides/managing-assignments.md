@@ -8,7 +8,7 @@ title: 管理设备分配
 **分配**将设备关联到客户、区域或资产，让遥测数据携带组织上下文。在 DeviceChain 中，分配是统一实体图上的**被跟踪关系**，没有独立的分配记录。
 
 :::note 状态
-已提供。通过控制台设备详情页的**分配（Assignment）**选项卡，或 device-management GraphQL API 管理分配。
+已提供。通过控制台设备详情页的**分配（Assignment）**部分，或 device-management GraphQL API 管理分配。
 :::
 
 ## 分配用于组织，而非准入控制 {#assignment-organizes-it-does-not-gate}
@@ -30,7 +30,7 @@ title: 管理设备分配
 
 ## 分配设备（控制台） {#assign-a-device-console}
 
-1. 打开设备详情页，选择**分配（Assignment）**选项卡。
+1. 打开设备详情页，打开**详细信息（Details）**选项卡的**分配（Assignment）**部分。
 2. 选择目标类型（客户 / 区域 / 资产），再选择目标实体。
 3. 点击**分配（Assign）**。
 4. 重复操作添加更多分配。设备可以同时分配到多个目标。

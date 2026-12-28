@@ -27,7 +27,7 @@ sidebar_position: 20
 
 选择 **New service account**（新建服务账号）并填写：
 
-- **Token**（令牌标识）：租户内唯一的标识符（字母、数字、连字符和下划线）。它在审计日志中代表该账号，创建后不能更改。
+- **ID**：租户内唯一的标识符（字母、数字、连字符和下划线）。它在审计日志中代表该账号，创建后不能更改。
 - **Name**（名称）和 **Description**（描述），可选。
 - **Roles**（角色）：账号可以做什么。
 - **Can see**（可见范围）：**Whole tenant**（整个租户），或 **Specific customers or groups**（特定客户或组）。

@@ -27,7 +27,7 @@ Las recetas para Microsoft Entra ID, Okta y Google Workspace que siguen están e
 5. Elige los inquilinos a los que sirve.
 6. Si las personas deben crearse en el primer inicio de sesión, activa el aprovisionamiento y elige los roles por defecto (`setIdpJit`). Añade asignaciones de grupo a rol si el proveedor envía grupos (`setIdpRoleMappings`). La consola aún no tiene controles para esto, así que usa la API de administración.
 7. Elige **Enable**.
-8. Opcionalmente, define el límite de sesión (12 horas por defecto; `setIdpSessionMaxAge` en la API de administración, ya que la consola aún no tiene un control para ello) y, cuando todos tengan una forma de entrar, activa **Require SSO** en el inquilino (**Admin → Tenants**). La consola pide confirmación antes, porque termina las sesiones con contraseña del inquilino.
+8. Opcionalmente, define el límite de sesión (12 horas por defecto; `setIdpSessionMaxAge` en la API de administración, ya que la consola aún no tiene un control para ello) y, cuando todos tengan una forma de entrar, activa **Require SSO** en el inquilino (**Admin → Tenants → el inquilino → Seguridad**). La consola pide confirmación antes, porque termina las sesiones con contraseña del inquilino.
 
 Los mismos pasos están disponibles en la API GraphQL de administración: `createIdpConnection`, `approveIdpDiscovery`, `addIdpDomain`, `setIdpConnectionTenants`, `setIdpJit`, `setIdpRoleMappings`, `updateIdpConnection` (`enabled: true`), `setIdpSessionMaxAge` y `setTenantSsoEnforced`. Un superusuario también puede usar `setIdpRequiredClaims` para cambiar las afirmaciones que exige una conexión.
 

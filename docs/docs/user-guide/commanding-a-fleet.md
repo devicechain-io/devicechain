@@ -18,9 +18,9 @@ see [Commanding a fleet](/guides/commanding-a-fleet) in the guides.
 
 ## The batch list
 
-Choose **Devices → Command Batches** in the sidebar. The list shows every batch, newest first.
+Choose **Operate → Command batches** in the sidebar. The list shows every batch, newest first.
 
-<GuideShot id="batches-list" alt="The Command Batches page with Command and Group token filters, an Any target filter and a New batch button. Three device-list batches are listed: night-setback, 0 of 2 accepted, 2 refused, Cancelled; set-setpoint, 2 of 2, 0 refused, Cancelled; identify, 2 of 2, 0 refused." />
+<GuideShot id="batches-list" alt="The Command batches page with Command and Group ID filters, an Any target filter and a New batch button. Three device-list batches are listed: night-setback, 0 of 2 accepted, 2 refused, Cancelled; set-setpoint, 2 of 2, 0 refused, Cancelled; identify, 2 of 2, 0 refused." />
 
 The columns:
 
@@ -32,17 +32,17 @@ The columns:
 - **Refused**: how many devices were refused.
 - **Cancelled**: a badge when the batch has been called off.
 
-Filter by command key, by group token or by target kind. Select a row to open the batch.
+Filter by command key, by group ID or by target kind. Select a row to open the batch.
 
 ## Creating a batch
 
 **New batch** opens a drawer.
 
-<GuideShot id="batches-new" alt="The New batch drawer. Target is set to Device list. Below are a Devices picker, a Paste device tokens box, a count reading 0 devices will be targeted, a Type the command against picker set to No device — write the command key and payload by hand, a Command key field and a Payload field." />
+<GuideShot id="batches-new" alt="The New batch drawer. Target is set to Device list. Below are a Devices picker, a Paste device IDs box, a count reading 0 devices will be targeted, a Type the command against picker set to No device — write the command key and payload by hand, a Command key field and a Payload field." />
 
 1. **Target.** Choose **Device list** to name devices, or **Group** to fire at a device group.
-   - With a device list, pick devices by name in **Devices**, or paste tokens into **Paste device
-     tokens**, one per line or separated by commas. Pasting is the way to name a large fleet, up to
+   - With a device list, pick devices by name in **Devices**, or paste IDs into **Paste device
+     IDs**, one per line or separated by commas. Pasting is the way to name a large fleet, up to
      the 10,000 devices a batch allows. Order matters: if only part of the batch can be admitted,
      devices are admitted in the order you gave. A device named twice is sent the command once.
    - With a group, choose the group. For a dynamic group you can pin a **Group version**, or leave
@@ -149,7 +149,7 @@ window** is a weekly schedule, in a time zone, that holds those commands until i
 
 Three settings work together:
 
-- A window is defined under **Devices → Maintenance Windows**, as a time zone and one or more weekly
+- A window is defined under **Operate → Maintenance windows**, as a time zone and one or more weekly
   slots.
 - A device type is given a window in its **Maintenance window** field. Every device of that type
   follows it.

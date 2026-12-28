@@ -404,7 +404,7 @@ Four more causes worth checking:
 - **A device that leaves a rule's scope and then goes silent** keeps its raised alarm. Scope changes
   take effect on the device's next event (on every `device-management` replica; a replica that missed the change notice catches up when its cached copy expires, within five minutes by default), and a silent device has no next event.
 - **The rule that raised it no longer runs.** A rule that is skipped at load — the profile's
-  **Rule Health** tab shows it as a compile error — is not evaluated, so nothing resolves the alarm
+  **Rule health** tab shows it as a compile error — is not evaluated, so nothing resolves the alarm
   it raised before. Clear the alarm by hand once you have fixed or retired the rule.
 - **A silence (absence) alarm that is still raised after the device or rule changed.** Unlike the
   rule kinds above, an absence alarm is cleared for you when its device leaves the rule's scope: the
@@ -643,7 +643,7 @@ carries.
 The ceiling is applied when the engine **loads** a rule, not only when one is published. A rule
 whose window exceeds the current ceiling fails to compile on load and is **skipped**: it does not
 run. The evidence is an error line in the engine's log and a **Compile error** status, carrying the
-compile diagnostic, on the profile's **Rule Health** tab, which recompiles every published rule under
+compile diagnostic, on the profile's **Rule health** tab, which recompiles every published rule under
 the current ceiling. No alert fires, and no metric moves — a skipped rule holds no state to be
 measured.
 
@@ -762,7 +762,7 @@ minutes, `DetectHasNoLeader` fires.
 :::
 
 Per-rule status, last-fired time and fire count are available in the console on the device profile's
-**Rule Health** tab, alongside a live feed of detections as they occur.
+**Rule health** tab, alongside a live feed of detections as they occur.
 
 ### Where the detection loop's time goes {#loop-phases}
 

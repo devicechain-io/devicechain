@@ -11,13 +11,13 @@ it stops paging people overnight and sends what it held when the quiet stretch e
 administrators who look after on-call routing. How quiet hours behave, and how to set them through
 the API, is in [Quiet hours](/guides/notification-channels#quiet-hours).
 
-Notification policies are under **Monitor → Notification Policies** in the sidebar. The entry appears if your
+Notification policies are under **Monitor → Notification policies** in the sidebar. The entry appears if your
 role can read notifications. Changing a policy also needs permission to write notifications;
 without it, a policy opens read-only.
 
 ## The policy list
 
-The list shows each policy's token, name, whether it is enabled, how many routing rules it has, and
+The list shows each policy's name and ID, whether it is enabled, how many routing rules it has, and
 its quiet hours. The **Quiet hours** column shows the time zone the policy's quiet hours are read
 in, or a dash when it has none. Click a row to open the policy.
 
@@ -25,7 +25,7 @@ in, or a dash when it has none. Click a row to open the policy.
 
 Click **New notification policy**. The form asks for:
 
-- **Token**: the identifier of the policy. It cannot change after you create it.
+- **ID**: the identifier of the policy. It cannot change after you create it.
 - **Name** and **Description**.
 - **Enabled**: a disabled policy sends nothing, and drops any notifications it was holding for
   quiet hours.

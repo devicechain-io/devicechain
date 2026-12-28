@@ -59,7 +59,7 @@ Abre un perfil de dispositivo y elige la pestaña **Métricas** (consulta
 
 1. Establece **Tipo** en **Calculada**. La elección es definitiva, por lo que queda bloqueada al
    editar una métrica.
-2. Rellena la **Clave de la métrica**, el **Token** y el **Tipo de datos**: **Double**,
+2. Rellena la **Clave de la métrica**, el **ID** y el **Tipo de datos**: **Double**,
    **Integer** o **Boolean**. La fórmula debe producir exactamente ese tipo (consulta
    [Tipos](#types)). Las métricas calculadas no pueden ser cadenas de texto.
 3. De forma opcional, define una **Unidad**, y un **Mín.** y un **Máx.** Un resultado fuera de ese
@@ -101,7 +101,7 @@ nada.
 ### Probar una fórmula con el historial reciente
 
 Debajo de la muestra, **Probar con el historial reciente** ejecuta la fórmula sobre las lecturas
-almacenadas de un dispositivo. Escribe un **Token del dispositivo**, elige una ventana (las últimas
+almacenadas de un dispositivo. Escribe un **ID del dispositivo**, elige una ventana (las últimas
 1, 24 o 168 horas) y elige **Ejecutar sobre el historial**. El panel muestra cuántas muestras
 evaluó, cuántas produjeron un valor, cuántas se omitieron y por qué, y las 50 muestras más recientes
 con las entradas que leyó la fórmula y lo que dio. Una muestra son las lecturas que un mensaje
@@ -353,7 +353,7 @@ Qué tener en cuenta al leer los recuentos:
 
 ### Preguntar por qué {#asking-why}
 
-**¿Por qué?** abre la misma vista "Probar con el historial reciente" que se usa al crear, con la fórmula de la métrica en la versión activa y las entradas que esa versión lee (el borrador puede ser distinto). Introduce el token de un dispositivo que informe las entradas de la fórmula y ejecútala: evalúa la fórmula sobre las lecturas almacenadas de ese dispositivo y cuenta, por motivo, las lecturas que no produjeron valor (consulta [Cuando una fórmula no produce valor](#when-a-formula-produces-no-value)). No se almacena nada.
+**¿Por qué?** abre la misma vista "Probar con el historial reciente" que se usa al crear, con la fórmula de la métrica en la versión activa y las entradas que esa versión lee (el borrador puede ser distinto). Introduce el ID de un dispositivo que informe las entradas de la fórmula y ejecútala: evalúa la fórmula sobre las lecturas almacenadas de ese dispositivo y cuenta, por motivo, las lecturas que no produjeron valor (consulta [Cuando una fórmula no produce valor](#when-a-formula-produces-no-value)). No se almacena nada.
 
 ## Rellenar el historial {#backfilling-history}
 
@@ -381,12 +381,12 @@ la consola pregunta una sola vez si quieres rellenar el historial de esa métric
 3. **Desde y Hasta.** El intervalo a rellenar. Se abre en los 30 días anteriores a la activación de
    la versión, que es donde empieza el cálculo en vivo. Un intervalo dura como máximo **90 días**;
    rellena un historial más largo con varios rellenos.
-4. **Dispositivos.** Opcional. Indica hasta 1000 dispositivos por su token, o déjalo vacío para
+4. **Dispositivos.** Opcional. Indica hasta 1000 dispositivos por su ID, o déjalo vacío para
    rellenar todos los dispositivos del perfil.
 
 #### Probar primero con un dispositivo
 
-Antes de rellenar toda una flota, usa **Probar primero con un dispositivo**: escribe el token de un
+Antes de rellenar toda una flota, usa **Probar primero con un dispositivo**: escribe el ID de un
 dispositivo e inicia. Ejecuta el mismo relleno solo en ese dispositivo. Es seguro ejecutarlo y
 repetirlo, porque un relleno nunca cambia un valor almacenado. Abre la gráfica de ese dispositivo,
 revisa los valores y luego inicia el resto. Los dispositivos ya rellenados se cuentan como que ya
@@ -407,7 +407,7 @@ tenían un valor y no se vuelven a escribir.
   datos preagregados (rangos largos) muestran los valores rellenados cuando el trabajo ha
   actualizado esos datos, lo que hace como último paso.
 - **No llega a antes de que existiera el dispositivo.** Las lecturas con fecha anterior a la
-  creación del dispositivo no se rellenan, de modo que un token reutilizado nunca recibe valores de
+  creación del dispositivo no se rellenan, de modo que un ID reutilizado nunca recibe valores de
   un dispositivo anterior.
 
 ### Límites

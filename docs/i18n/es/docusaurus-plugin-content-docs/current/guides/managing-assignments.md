@@ -8,7 +8,7 @@ title: Gestión de asignaciones de dispositivos
 Una **asignación** relaciona un dispositivo con un cliente, un área o un activo, para que su telemetría lleve contexto organizativo. En DeviceChain, una asignación es una **relación rastreada** sobre el grafo de entidades uniforme. No existe un registro de asignación independiente.
 
 :::note Estado
-Disponible. Gestiona las asignaciones desde la pestaña **Asignación** de la página de detalle del dispositivo en la consola, o mediante la API GraphQL de device-management.
+Disponible. Gestiona las asignaciones desde la sección **Asignación** de la página de detalle del dispositivo en la consola, o mediante la API GraphQL de device-management.
 :::
 
 ## La asignación organiza; no restringe el acceso {#assignment-organizes-it-does-not-gate}
@@ -30,7 +30,7 @@ Los anclajes se capturan en el momento de la escritura, así que el historial es
 
 ## Asignar un dispositivo (consola) {#assign-a-device-console}
 
-1. Abre la página de detalle del dispositivo y selecciona la pestaña **Asignación**.
+1. Abre la página de detalle del dispositivo y abre la sección **Asignación** de la pestaña **Detalles**.
 2. Elige un tipo de destino (Cliente / Área / Activo) y selecciona la entidad de destino.
 3. Haz clic en **Asignar**.
 4. Repite el proceso para añadir más asignaciones. El dispositivo puede asignarse a varios destinos a la vez.

@@ -24,7 +24,7 @@ past the ceiling is refused.
 
 ## The integration list {#the-list}
 
-The list shows each integration's name, token and sender type, the device types it may reach, when a
+The list shows each integration's name, ID and sender type, the device types it may reach, when a
 request for it last failed authentication, and its status. Three badges call for attention:
 
 - **Disabled**: the integration is not accepting data.
@@ -41,7 +41,7 @@ for. Then choose **New integration** and fill in:
 
 - **Sender type**: **ChirpStack v4**, **The Things Stack v3**, **Generic JSON** or **Generic binary**.
   It fixes how the body is read and **cannot be changed** afterwards.
-- **Token**: part of the URL the sender posts to. It cannot be changed afterwards. The bearer token the
+- **ID**: part of the URL the sender posts to. It cannot be changed afterwards. The bearer token the
   sender authenticates with is generated for you.
 - **Name** and **Description**.
 - **Device types**: only devices of these types are reached through the integration, whatever the

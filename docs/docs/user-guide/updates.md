@@ -18,11 +18,11 @@ console screens; for how updates work end to end, see
 artifacts, see [signing updates](/guides/signing-updates).
 
 The update service is optional, and not every installation runs it. If yours does not, the sidebar
-has no **Updates** group and devices have no Updates tab. See
+has no **Updates** group and devices have no Updates section. See
 [turning it on](/concepts/over-the-air-updates#enabling).
 
-In the sidebar, **Devices → Updates** has three screens: **Artifacts**, **Rollouts** and **Signers**. Updating a
-whole device group happens on [Rollouts](#rollouts); assigning an update to a single device happens on the device's own page, on its [Updates tab](#assigning-an-update-to-a-device).
+In the sidebar, **Operate → Updates** has three screens: **Artifacts**, **Rollouts** and **Signers**. Updating a
+whole device group happens on [Rollouts](#rollouts); assigning an update to a single device happens on the device's own page, on its [Updates section](#assigning-an-update-to-a-device).
 
 ## Artifacts
 
@@ -40,7 +40,7 @@ SHA-256 **Digest**. The states are:
 - **Retired**: the artifact is withdrawn from new use. Its metadata and content remain.
 
 The **Any trust** and **Any state** pickers filter the whole catalogue. The **Filter this page…** box
-is different: it only narrows the page already loaded, by name, version, component, token or digest.
+is different: it only narrows the page already loaded, by name, version, component, ID or digest.
 To look further, use **Next**.
 
 ### Adding an artifact
@@ -48,7 +48,7 @@ To look further, use **Next**.
 Click **New artifact**. You start from the file, and the console does the rest in one step: it
 computes the file's size and SHA-256 in your browser, declares the artifact, and uploads the content.
 
-<GuideShot id="updates-artifact-new" alt="The New artifact drawer. A Choose file button with the note Largest accepted: 512 MiB, then Kind, Name, Version, Component, Token, Compatible device profiles and Media type fields." />
+<GuideShot id="updates-artifact-new" alt="The New artifact drawer. A Choose file button with the note Largest accepted: 512 MiB, then Kind, Name, Version, Component, ID, Compatible device profiles and Media type fields." />
 
 1. Click **Choose file**. The largest file your instance accepts is shown below the button; a larger
    file is refused before anything is sent.
@@ -56,7 +56,7 @@ computes the file's size and SHA-256 in your browser, declares the artifact, and
 3. Enter the **Name**, **Version** and **Component**. The version is a label the platform does not
    interpret. The component is the part of the device this updates, such as `firmware` or
    `app/agent`. Name, component and version together must be unique.
-4. The **Token** is filled in from the name and version. You can change it.
+4. The **ID** is filled in from the name and version. You can change it.
 5. Choose the **Compatible device profiles**. The artifact can only be assigned to devices on these
    profiles, so choose at least one.
 6. Optionally, set the **Media type** (left empty, it is `application/octet-stream`), a **Source** and
@@ -72,7 +72,7 @@ Click **Retry upload**, or **Open artifact** and upload the file from its page.
 
 ### The artifact page
 
-Open an artifact to see its page. The header shows its name and version, its token, and badges for
+Open an artifact to see its page. The header shows its name and version, its ID, and badges for
 its trust, state and kind. **Retire** withdraws the artifact from new use, after you confirm.
 Retiring cannot be undone.
 
@@ -127,7 +127,7 @@ the setting, the notice tells you to assume the artifact cannot be assigned.
 ## Signers
 
 A **signer** is a public key your tenant trusts to vouch for artifacts. Only the public key is stored;
-the private key stays with whoever signs. Open **Devices → Updates → Signers**.
+the private key stays with whoever signs. Open **Operate → Updates → Signers**.
 
 <GuideShot id="updates-signers-list" alt="The Signers list with two signers: Acme release signing key, ED25519, Active, with 2 sole-signed artifacts and a Revoke button; and Contract manufacturer key (2025), ECDSA_P256, Revoked, with its revocation time and 0 sole-signed artifacts." />
 
@@ -167,12 +167,12 @@ assigned with, so it is still delivered as it was assigned. See
 ## Assigning an update to a device
 
 Updates are assigned one device at a time, from the device's page. Open the device and choose the
-**Updates** tab. The tab appears only when your instance runs the update service and you are allowed
+**Updates** section of the **Commands** tab. It appears only when your instance runs the update service and you are allowed
 to read updates.
 
-<GuideShot id="updates-device-tab" alt="The Updates tab of the Lobby thermostat device. Under Current update, Thermostat firmware 2.4.0 is Signed and QUEUED, with its component, attempt ID, progress Not reported, last report time, assigner, Needs reboot Yes, and the pinned signer Acme release signing key, ACTIVE. A Cancel update button follows. Below, the Assign an update section has an Artifact picker, a note that the device already has an update in progress, and a disabled Assign button." />
+<GuideShot id="updates-device-tab" alt="The Updates section of the Lobby thermostat device. Under Current update, Thermostat firmware 2.4.0 is Signed and QUEUED, with its component, attempt ID, progress Not reported, last report time, assigner, Needs reboot Yes, and the pinned signer Acme release signing key, ACTIVE. A Cancel update button follows. Below, the Assign an update section has an Artifact picker, a note that the device already has an update in progress, and a disabled Assign button." />
 
-The links at the top lead to the signing guide and to how signers work. **Refresh** reloads the tab.
+The links at the top lead to the signing guide and to how signers work. **Refresh** reloads the section.
 
 ### Current update
 
@@ -228,9 +228,9 @@ any failure, when each was assigned, and by whom.
 
 ### A disabled device
 
-When a device is disabled, the tab says that it is cut off from updates. No new update
+When a device is disabled, the section says that it is cut off from updates. No new update
 can be assigned until the device is enabled again, and **Assign** is disabled. Disabling the device
-does not recall an update already in flight; cancel it on this tab if it should not proceed. A
+does not recall an update already in flight; cancel it in this section if it should not proceed. A
 queued update is cancelled at once. One the device has already picked up stays **Cancel pending**
 while the device is disabled, because its reports are refused: the cancel completes when the device
 is enabled again and confirms, or the update ends as timed out at its stage deadline.
@@ -240,7 +240,7 @@ is enabled again and confirms, or the update ends as timed out at its stage dead
 **Rollouts** update a whole device group, a few devices at a time. Use it when one device at a time
 is too slow and every device at once is too risky.
 
-**New rollout** asks for a token, an optional name, an **Artifact** (only available ones are offered),
+**New rollout** asks for an ID, an optional name, an **Artifact** (only available ones are offered),
 a **Device group**, **Devices updating at once** and an optional **Failure threshold**. The rollout is
 created as a draft and nothing is sent to any device yet.
 
@@ -288,7 +288,7 @@ On the rollout's page:
 - **Pause** stops more devices being told. Devices already updating carry on, and **Resume** carries
   on from where it stopped.
 - **Abort** cancels the devices not yet told and ends the rollout. Devices already updating are left to
-  finish; you can cancel any of them from its own [Updates tab](#assigning-an-update-to-a-device).
+  finish; you can cancel any of them from its own [Updates section](#assigning-an-update-to-a-device).
 
 The summary shows how many devices are pending, in flight, succeeded, failed, unknown, cancelled and
 skipped, and the **Devices** table lists each one with its outcome, filterable by outcome. A skipped
