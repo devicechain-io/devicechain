@@ -10,5 +10,7 @@ export function bulkAccess(claims: DecodedClaims | null) {
   const operate = stop && hasAuthority(claims, 'fleet:operate');
   const otaRead = read && hasAuthority(claims, 'artifact:read');
   const otaOperate = otaRead && operate && hasAuthority(claims, 'artifact:write');
-  return { read, stop, operate, otaRead, otaOperate };
+  const commandRead = read && hasAuthority(claims, 'command:read');
+  const commandOperate = commandRead && operate && hasAuthority(claims, 'command:write');
+  return { read, stop, operate, otaRead, otaOperate, commandRead, commandOperate };
 }
