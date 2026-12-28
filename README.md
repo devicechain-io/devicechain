@@ -5,7 +5,7 @@
   </picture>
 </p>
 
-**DeviceChain is an Apache 2.0 IoT platform you run on Kubernetes, ready for AI agents.** Devices connect over MQTT, HTTP, Sparkplug B or LwM2M, or through a LoRaWAN network server. Rules raise alarms and send commands back, and dashboards, over-the-air updates and multi-tenant access are built in. An optional [MCP server](https://docs.devicechain.io/concepts/mcp) lets Claude, Cursor or VS Code read devices, telemetry, alarms and commands with the signed-in user's own token, and an assistant's proposals to acknowledge or clear alarms wait for a person to approve them (Preview). There is no device cap and no enterprise edition.
+**DeviceChain is an Apache 2.0 IoT platform you run on Kubernetes, ready for AI agents.** Devices connect over MQTT, HTTP, Sparkplug B or LwM2M, or through a LoRaWAN network server. Rules raise alarms and send commands back, and dashboards, over-the-air updates and multi-tenant access are built in. An optional [MCP server](https://docs.devicechain.io/concepts/mcp) lets Claude, Cursor or VS Code read devices, telemetry, alarms and commands with the signed-in user's own token, and an assistant can also propose acknowledging or clearing alarms, or sending a command to a device, for a person to approve in the console (Preview, off by default). There is no device cap and no enterprise edition.
 
 <p align="center">
   <a href="https://devicechain.io/#see-it-run"><img src="branding/media/sitepulse-loop.webp" width="720" alt="In a simulated quarry, DeviceChain sends a haul truck low on fuel to the fuel bay, where it refuels. A second truck with a leaking tyre is sent to the equipment yard only after the shift supervisor approves the move."></a>
@@ -90,7 +90,7 @@ creates a device, sends a reading with `curl` and shows it in the console.
 
 [Docs](https://docs.devicechain.io) · [Examples](examples/) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Discussions](https://github.com/devicechain-io/devicechain/discussions) · [Releases](https://github.com/devicechain-io/devicechain/releases)
 
-The current release is **v1.6.0**; **v1.7** is in progress. See [Status](#status) for the compatibility promises.
+The current release is **v2.0.0**; **v2.1** is in progress. See [Status](#status) for the compatibility promises.
 
 DeviceChain™ takes in telemetry from device fleets, keeps a record of each device and the assets,
 areas and customers it belongs to, detects conditions in the data as it arrives, and sends
@@ -162,8 +162,10 @@ People can sign in through your own OpenID Connect identity provider, and a tena
 ([single sign-on](https://docs.devicechain.io/concepts/single-sign-on)). Over-the-air updates have a per-tenant artifact catalogue with a
 verified upload, signers (an artifact nobody has signed cannot be assigned unless you allow that),
 assignment to one device or, as a rollout, to a device group a capped number of devices at a time,
-and a resumable download. The console has screens for them. Rollouts have no waves, canary
-promotion or schedules, and only a device connected over MQTT can receive a managed update
+and a resumable download. The console has screens for them. Rollouts have no schedules or
+maintenance windows. Staged rollouts, with a manual approval between stages, are opt-in for the
+operator, and their stages are defined through GraphQL. Only a device connected over MQTT can
+receive a managed update
 ([over-the-air updates](https://docs.devicechain.io/concepts/over-the-air-updates)).
 
 ### APIs and data access
@@ -174,8 +176,10 @@ instance. Client libraries are the `@devicechain/client` TypeScript package on n
 `DeviceChain.Sdk` .NET package on NuGet, which also targets Unity. Telemetry lives in TimescaleDB,
 so BI tools and `psql` can read it through a read-only analytics schema
 ([SQL and BI access](https://docs.devicechain.io/guides/sql-and-bi-access)). An optional
-[MCP server](https://docs.devicechain.io/concepts/mcp) gives AI assistants read-only access to a
-tenant, under the signed-in user's own token.
+[MCP server](https://docs.devicechain.io/concepts/mcp) lets AI assistants read a tenant's data under
+the signed-in user's own token. In Preview, and off by default, an assistant can also propose
+acknowledging or clearing alarms, or sending one command to one device, and a person approves it
+in the console.
 
 ## How it runs
 
