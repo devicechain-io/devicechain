@@ -9,6 +9,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { type ComboboxOption } from '@/components/ui/combobox';
 import { MultiSelect } from '@/components/ui/multi-select';
 import { ErrorBanner } from '@/components/ui/error-banner';
@@ -68,7 +69,7 @@ export default function NewIdentityPage() {
       <SectionPanel>
         <div className="space-y-4">
           {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-          <div className="grid gap-4 sm:grid-cols-2">
+          <FormRow>
             <FormField label={t('colEmail')} htmlFor="i-email">
               <Input id="i-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
             </FormField>
@@ -81,7 +82,7 @@ export default function NewIdentityPage() {
             <FormField label={t('lastNameLabel')} htmlFor="i-ln">
               <Input id="i-ln" value={lastName} onChange={(e) => setLastName(e.target.value)} />
             </FormField>
-          </div>
+          </FormRow>
           <FormField label={t('systemRoles')} htmlFor="i-sys" description={t('systemRolesFormDescription')}>
             <MultiSelect
               id="i-sys"

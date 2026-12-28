@@ -1,7 +1,7 @@
 {
   "brandingIssueHeightNotANumber": "La altura del logotipo debe ser un número.",
   "defaultBadge": "Predeterminado",
-  "description": "Configuración de toda la instancia. Los valores predeterminados viven en el código; solo se almacenan tus anulaciones, así que un ajuste siempre se resuelve incluso antes de configurarse por primera vez.",
+  "description": "Ajustes de toda la instancia. Un ajuste que no hayas cambiado usa su valor predeterminado.",
   "loadingSettings": "Cargando ajustes…",
   "localeIssueNotATag": "«{{tag}}» no es una etiqueta de idioma. Usa una etiqueta BCP-47 como en, es o pt-BR.",
   "localeIssueRequired": "Aquí se necesita una etiqueta de idioma. Para no tener ningún valor predeterminado en toda la instancia, vacía el campo en lugar de guardar una cadena en blanco.",

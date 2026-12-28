@@ -58,6 +58,7 @@ vi.mock('@/lib/api/identity-providers', () => ({
   rejectSsoLinkRequest: (...a: unknown[]) => api.rejectSsoLinkRequest(...a),
 }));
 vi.mock('@/lib/api/admin', () => ({ listTenants: () => Promise.resolve([{ token: 'acme', name: 'Acme' }]) }));
+vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ isAuthenticated: false, isIdentityAuthenticated: true }) }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: api.toast }) }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => api.confirm }));
 

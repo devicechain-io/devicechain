@@ -2,17 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { MultiSelect } from '@/components/ui/multi-select';
 import type { ComboboxOption } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listAuthorities, createRole, updateRole, type AdminRole } from '@/lib/api/admin';
 import { errMessage } from '@/routes/common';
+import { recordName } from '@/lib/record-name';
 
 type Scope = 'system' | 'tenant';
 
@@ -79,7 +81,7 @@ export function RoleForm({ role, onDone }: { role?: AdminRole; onDone: (message:
           description: description.trim() || null,
           authorities,
         });
-        onDone(t('roleUpdatedToast', { token: role.token }));
+        onDone(t('roleUpdatedToast', { token: recordName({ token: role.token, name }) }));
       } else {
         await createRole({
           scope,
@@ -88,7 +90,7 @@ export function RoleForm({ role, onDone }: { role?: AdminRole; onDone: (message:
           description: description.trim() || undefined,
           authorities,
         });
-        onDone(t('roleCreatedToast', { token: token.trim() }));
+        onDone(t('roleCreatedToast', { token: recordName({ token: token.trim(), name }) }));
       }
     } catch (err) {
       setFormError(errMessage(err));
@@ -122,22 +124,10 @@ export function RoleForm({ role, onDone }: { role?: AdminRole; onDone: (message:
           ))}
         </div>
       </FormField>
-      <FormField label={t('common:colToken')} htmlFor="r-token">
-        {editing ? (
-          <Input id="r-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="r-token"
-            entityType="role"
-            value={token}
-            onChange={setToken}
-            seed={name}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="r-name">
         <Input id="r-name" value={name} placeholder={t('namePlaceholder')} onChange={(e) => setName(e.target.value)} />
       </FormField>
+      <IdField id="r-token" entityType="role" value={token} onChange={setToken} seed={name} locked={editing} />
       <FormField label={t('common:colDescription')} htmlFor="r-desc">
         <Input id="r-desc" value={description} onChange={(e) => setDescription(e.target.value)} />
       </FormField>
@@ -156,6 +146,11 @@ export function RoleForm({ role, onDone }: { role?: AdminRole; onDone: (message:
         <Button onClick={submit} loading={busy} disabled={busy || (!editing && !token.trim())}>
           {editing ? t('common:saveChanges') : t('createRoleButton')}
         </Button>
+        {!editing && (
+          <Button asChild variant="ghost">
+            <Link to="/admin/roles">{t('common:cancel')}</Link>
+          </Button>
+        )}
       </div>
     </div>
   );

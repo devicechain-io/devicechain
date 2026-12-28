@@ -298,7 +298,6 @@
   "profileCategoryPlaceholder": "thermostat",
   "profileCreateButton": "Geräteprofil anlegen",
   "profileCreatedToast": "Geräteprofil „{{token}}“ angelegt",
-  "profileTokenLockedHint": "Die Profil-ID; sie kann nicht geändert werden.",
   "profileTokenPlaceholder": "thermostat-v2",
   "profileUpdatedToast": "Geräteprofil „{{token}}“ aktualisiert",
   "ruleActionGuardNote": "Läuft nur, wenn <mono>{{guard}}</mono> – eine auf der Zeichenfläche erstellte Zweigbedingung. Sie bleibt hier erhalten; wechseln Sie zur Zeichenfläche, um sie zu ändern oder zu entfernen.",

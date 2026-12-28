@@ -11,6 +11,7 @@ import { PageShell } from '@/components/ui/page-shell';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { IconButton } from '@/components/ui/icon-button';
+import { IdField } from '@/components/ui/id-field';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
 import { MultiSelect } from '@/components/ui/multi-select';
@@ -47,7 +48,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { isScoped } from '@devicechain/client';
 import { mayWrite } from '@/lib/scope';
 import { formatTime } from '@/lib/utils';
-import { useReload } from '@/routes/common';
+import { StatusBadge, useReload } from '@/routes/common';
 import { listCustomers } from '@/lib/api/customers';
 import { listAccessScopeGroups } from '@/lib/api/device-management';
 import { customerAnchor, groupAnchor, listTenantRoles } from '@/lib/api/members';
@@ -64,6 +65,7 @@ import {
 import { ScopeBadges, scopeRefs, useScopeNames } from '@/routes/members/ScopeBadges';
 import { MAX_SCOPE_ENTRIES } from '@/routes/members/MemberAccessSheet';
 import { memberErrorMessage } from '@/routes/members/memberErrors';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 const PAGE_SIZE = 50;
 /** The server's bounds on a rotation's overlap (hours) and a secret's lifetime (days). */
@@ -95,7 +97,7 @@ export default function ServiceAccountsPage() {
   const canWrite = mayWrite(claims, 'member:write');
   const [pageNumber, setPageNumber] = useState(1);
   const [version, reload] = useReload();
-  const { data, current, loading, error } = useQuery(
+  const { data, current, loading, error, refetch } = useQuery(
     () => listServiceAccounts({ pageNumber, pageSize: PAGE_SIZE }),
     [pageNumber, version],
   );
@@ -132,13 +134,13 @@ export default function ServiceAccountsPage() {
           shot="service-account-access"
           open
           onOpenChange={(o) => !o && close()}
-          title={t('saEditTitle', { token: sheet.account.token })}
+          title={t('saEditTitle', { token: recordName(sheet.account) })}
           description={t('saEditDescription')}
         >
           <AccountForm
             account={sheet.account}
             onSaved={() => {
-              toast(t('saSavedToast', { token: sheet.account.token }));
+              toast(t('saSavedToast', { token: recordName(sheet.account) }));
               close();
               reload();
             }}
@@ -150,7 +152,7 @@ export default function ServiceAccountsPage() {
           shot="service-account-rotate"
           open
           onOpenChange={(o) => !o && close()}
-          title={t('saRotateTitle', { token: sheet.account.token })}
+          title={t('saRotateTitle', { token: recordName(sheet.account) })}
           description={t('saRotateDescription')}
         >
           <RotateForm account={sheet.account} onIssued={issued} />
@@ -165,9 +167,9 @@ export default function ServiceAccountsPage() {
         ) : error ? (
           // A member limited to part of the tenant is refused by the server; the sidebar already
           // hides the page from them, so this is a typed URL, and it gets words, not the raw refusal.
-          <ErrorState description={isScoped(claims) ? t('saScopedRefused') : error} />
+          <ErrorState description={isScoped(claims) ? t('saScopedRefused') : error} onRetry={isScoped(claims) ? undefined : refetch} />
         ) : accounts.length === 0 ? (
-          <EmptyState description={t('saEmpty')} />
+          <EmptyState description={t('saEmpty')} create={canWrite ? { label: t('saNewButton'), onClick: () => setSheet(createSheet()) } : undefined} />
         ) : (
           <>
             <DataTable>
@@ -208,13 +210,7 @@ export default function ServiceAccountsPage() {
                       <SecretsSummary account={a} />
                     </DataTableCell>
                     <DataTableCell>
-                      {a.enabled ? (
-                        <Badge variant="success">{t('common:enabled')}</Badge>
-                      ) : (
-                        <Badge variant="outline" className="text-muted-foreground">
-                          {t('common:disabled')}
-                        </Badge>
-                      )}
+                      <StatusBadge enabled={a.enabled} />
                     </DataTableCell>
                     {canWrite && (
                       <DataTableCell className="text-right">
@@ -296,7 +292,7 @@ function AccountActions({
       account.enabled &&
       !(await confirm({
         title: t('saDisableTitle'),
-        description: t('saDisableConfirm', { token: account.token }),
+        description: t('saDisableConfirm', { token: quotedRecord(account) }),
         confirmLabel: t('disableMember'),
         destructive: true,
       }))
@@ -304,20 +300,20 @@ function AccountActions({
       return;
     await run(
       () => setServiceAccountEnabled(account.token, !account.enabled),
-      t(account.enabled ? 'saDisabledToast' : 'saEnabledToast', { token: account.token }),
+      t(account.enabled ? 'saDisabledToast' : 'saEnabledToast', { token: recordName(account) }),
     );
   };
   const remove = async () => {
     if (
       !(await confirm({
         title: t('saDeleteTitle'),
-        description: t('saDeleteConfirm', { token: account.token }),
+        description: t('saDeleteConfirm', { token: quotedRecord(account) }),
         confirmLabel: t('saDeleteButton'),
         destructive: true,
       }))
     )
       return;
-    await run(() => deleteServiceAccount(account.token), t('saDeletedToast', { token: account.token }));
+    await run(() => deleteServiceAccount(account.token), t('saDeletedToast', { token: recordName(account) }));
   };
   return (
     <DropdownMenu>
@@ -429,12 +425,10 @@ export function AccountForm({
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
       {!account && (
         <>
-          <FormField label={t('saTokenLabel')} htmlFor="sa-token" description={t('saTokenDescription')}>
-            <Input id="sa-token" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
-          </FormField>
           <FormField label={t('saNameLabel')} htmlFor="sa-name">
             <Input id="sa-name" autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
           </FormField>
+          <IdField id="sa-token" entityType="service-account" value={token} onChange={setToken} seed={name} />
           <FormField label={t('saDescriptionLabel')} htmlFor="sa-description">
             <Input id="sa-description" autoComplete="off" value={description} onChange={(e) => setDescription(e.target.value)} />
           </FormField>
