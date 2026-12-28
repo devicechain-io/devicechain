@@ -2162,15 +2162,24 @@ dcctl events failed [flags]
 ### SEE ALSO
 
 * [dcctl events](#dcctl-events)	 - Inspect a tenant's events
-* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Failed-event replay is not available in this release
+* [dcctl events failed replay](#dcctl-events-failed-replay)	 - Replay failed events into a tenant's history (Preview)
+* [dcctl events failed replays](#dcctl-events-failed-replays)	 - List a tenant's recent replay jobs, or show one (Preview)
 
 ## dcctl events failed replay {#dcctl-events-failed-replay}
 
-Failed-event replay is not available in this release
+Replay failed events into a tenant's history (Preview)
 
 ### Synopsis
 
-Failed-event replay is not available in this release, including dry runs. It is planned for a later release.
+Replay failed events into a tenant's history, after the cause of the failure is corrected.
+
+Preview. The command first asks the instance whether it accepts replays and stops before
+sending anything when it does not. No instance accepts them in this release, dry runs
+included.
+
+At least one selector is required, and all selectors must match. Use --dry-run to see what
+would happen to each event. A submitted job is followed until every event has a result; its
+ID is printed first, so "dcctl events failed replays JOB" can show it again.
 
 ```
 dcctl events failed replay [flags]
@@ -2180,7 +2189,7 @@ dcctl events failed replay [flags]
 
 ```
       --device string          filter by the claimed device token
-      --dry-run[=true|false]   preview a replay (unavailable in this release)
+      --dry-run[=true|false]   report what would happen to each event without replaying it
   -h, --help[=true|false]      help for replay
       --id stringArray         opaque failure ID (repeatable)
       --limit int              maximum candidates (1–100) (default 100)
@@ -2190,6 +2199,45 @@ dcctl events failed replay [flags]
       --since string           include failures since an RFC3339 time or relative duration
       --source-area string     filter by the service that recorded the failure
       --until string           include failures until an RFC3339 time or relative duration
+```
+
+### Options inherited from parent commands
+
+```
+      --email string       identity to authenticate as; it must be a member of the tenant (required)
+  -i, --instance string    instance id: when --server is not given, the host (and TLS setting, unless --tls is given) the instance was declared with is used, read from its declaration on the cluster
+      --otp string         one-time code (or a recovery code) for an account with two-factor authentication; used for the first sign-in only. A terminal is prompted instead when none is given
+      --password string    password for the identity (required)
+  -s, --server string      instance host for platform API calls (default "localhost")
+  -t, --tenant string      tenant whose events are read (required)
+      --tls[=true|false]   use https for platform endpoints
+```
+
+### SEE ALSO
+
+* [dcctl events failed](#dcctl-events-failed)	 - List the events the platform refused or could not store
+
+## dcctl events failed replays {#dcctl-events-failed-replays}
+
+List a tenant's recent replay jobs, or show one (Preview)
+
+### Synopsis
+
+List a tenant's recent failed-event replay jobs, newest first. With a job ID, show what
+happened to each event in that job.
+
+Preview. Stored jobs stay readable while the instance does not accept new replays.
+
+```
+dcctl events failed replays [JOB] [flags]
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for replays
+      --limit int           most jobs to list (1–50) (default 10)
+  -o, --output string       output format (table or json) (default "table")
 ```
 
 ### Options inherited from parent commands
