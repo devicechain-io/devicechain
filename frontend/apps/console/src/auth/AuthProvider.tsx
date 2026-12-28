@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import i18n from 'i18next';
-import { invalidateTenantSession, stopTenantWork, tenantSession } from './tenantSession';
+import { announceSessionChange, invalidateTenantSession, stopTenantWork, tenantSession } from './tenantSession';
 import {
   createContext,
   useCallback,
@@ -264,6 +264,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const applyIdentity = useCallback((next: StoredIdentity | null) => {
+    if (next?.identityToken !== identityRef.current?.identityToken) announceSessionChange();
     identityRef.current = next;
     setIdentity(next);
     writeStoredIdentity(next);
