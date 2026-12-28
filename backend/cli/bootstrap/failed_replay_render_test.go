@@ -8,10 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/stretchr/testify/require"
 )
 
-const replayLockedMessage = "Failed-event replay is not available in this release; it is planned for a later release."
+const replayLockedMessage = config.FailedEventReplaySettingMessage
 
 func TestDCCTLRefusesFailedReplayValues(t *testing.T) {
 	for _, raw := range []string{

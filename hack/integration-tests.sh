@@ -1031,7 +1031,7 @@ IMAGE=${DC_IT_IMAGE:-timescale/timescaledb:latest-pg16@sha256:61f891691050da6032
 
 if [ "$CONTAINER" = "1" ]; then
   pg_container=$NAME
-  docker rm -f "$NAME" >/dev/null 2>&1
+  docker rm -fv "$NAME" >/dev/null 2>&1
   # The password is "postgres" everywhere. hack/migration-diff.sh starts its server with it and
   # core/rdb's and migrationdiff's suites hardcode it; event-management's alone DEFAULTS to
   # "devicechain" but honours DC_IT_PGPASSWORD, which is why that is exported below rather than
@@ -1052,7 +1052,7 @@ if [ "$CONTAINER" = "1" ]; then
     done
     [ "$pulled" = "1" ] || { echo "could not pull $IMAGE after 3 attempts"; exit 1; }
   fi
-  trap 'docker rm -f "$NAME" >/dev/null 2>&1' EXIT
+  trap 'docker rm -fv "$NAME" >/dev/null 2>&1' EXIT
   # TCP avoids the entrypoint's socket-only temporary init server. Require a real query too.
   start_and_wait() {
     docker run -d --name "$NAME" -e POSTGRES_PASSWORD=postgres -P "$IMAGE" >/dev/null || return 1
@@ -1074,7 +1074,7 @@ if [ "$CONTAINER" = "1" ]; then
     docker ps -a --filter "name=$NAME"
     docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$NAME"
     docker logs "$NAME" 2>&1 | tail -80
-    docker rm -f "$NAME" >/dev/null 2>&1
+    docker rm -fv "$NAME" >/dev/null 2>&1
   done
   [ "$ready" = 1 ] || { echo "postgres never became ready"; exit 1; }
 fi

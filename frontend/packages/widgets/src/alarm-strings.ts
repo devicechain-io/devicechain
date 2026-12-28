@@ -6,6 +6,7 @@
 // option labels are translated in the console's catalogs, not here.
 
 import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface AlarmStrings {
   countUnit: (count: number) => string;
@@ -66,7 +67,7 @@ export interface AlarmStrings {
   };
 }
 
-export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
+export const ALARM_STRINGS: ByLanguage<AlarmStrings> = {
   en: {
     countUnit: (n) => n === 1 ? 'alarm' : 'alarms',
     worst: (severity) => `worst ${severity}`,
@@ -159,6 +160,52 @@ export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
       failed: 'No se pudieron leer los recuentos de alarmas.',
     },
   },
+  de: {
+    countUnit: (n) => n === 1 ? 'Alarm' : 'Alarme',
+    worst: (severity) => `höchster Schweregrad: ${severity}`,
+    worstLoaded: (severity) => `höchster Schweregrad der geladenen Alarme: ${severity}`,
+    countLabel: (n, severity, partialCaption) => `${n} ${n === 1 ? 'Alarm' : 'Alarme'}${partialCaption ? `, ${partialCaption}` : severity ? `, höchster Schweregrad: ${severity}` : ''}`,
+    tabsLabel: 'Alarme nach Gerätetyp',
+    all: 'Alle',
+    deviceType: 'Gerätetyp',
+    activeBadge: (n, worst) => `${n} ${n === 1 ? 'aktiver Alarm' : 'aktive Alarme'}, höchster Schweregrad: ${worst}`,
+    severity: { CRITICAL: 'Kritisch', MAJOR: 'Schwerwiegend', MINOR: 'Gering', WARNING: 'Warnung', INDETERMINATE: 'Unbestimmt' },
+    rows: {
+      scrollLabel: 'Alarme',
+      severity: 'Schweregrad',
+      status: 'Status',
+      originator: 'Verursacher',
+      alarm: 'Alarm',
+      value: 'Wert',
+      raised: 'Ausgelöst',
+      actions: 'Aktionen',
+      active: 'Aktiv',
+      acknowledged: 'Quittiert',
+      cleared: 'Zurückgesetzt',
+      loading: 'Wird geladen…',
+      empty: 'Keine Alarme',
+      acknowledge: 'Quittieren',
+      clear: 'Zurücksetzen',
+      noMatches: 'Keine Alarme entsprechen den Filtern',
+      noLoadedMatches: 'Keine passenden Alarme in den geladenen Zeilen',
+      readFailed: 'Die Alarme konnten nicht gelesen werden. Angezeigte Zeilen stammen vom letzten erfolgreichen Lesevorgang.',
+      filteredPage: (matches, loaded, total) => `${matches} Treffer in ${loaded} geladenen von ${total} Alarmen`,
+      acknowledgeAlarm: (key) => `Alarm ${key} quittieren`,
+      clearAlarm: (key) => `Alarm ${key} zurücksetzen`,
+      failed: 'Aktion fehlgeschlagen – erneut versuchen',
+      drill: (token) => `${token} in den verknüpften Widgets anzeigen`,
+      shown: (shown, total) => `${shown} von ${total} angezeigt`,
+    },
+    breakdown: {
+      label: 'Alarme nach Schweregrad',
+      total: (n) => `${n} ${n === 1 ? 'Alarm' : 'Alarme'}`,
+      ofType: (n, type) => `${n} ${n === 1 ? 'Alarm' : 'Alarme'} auf Geräten vom Typ ${type}`,
+      item: (severity, n) => `${severity}: ${n}`,
+      loading: 'Alarme werden geladen…',
+      unsupported: 'Diese Datenquelle kann Alarme nicht nach Schweregrad zählen.',
+      failed: 'Die Anzahl der Alarme konnte nicht gelesen werden.',
+    },
+  },
   'zh-CN': {
     countUnit: () => '条告警',
     worst: (severity) => `最高严重程度：${severity}`,
@@ -188,6 +235,5 @@ export const ALARM_STRINGS: Record<'en' | 'es' | 'zh-CN', AlarmStrings> = {
 };
 
 export function alarmStrings(locale: string | undefined = viewerLocale()): AlarmStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return language === 'es' ? ALARM_STRINGS.es : language === 'zh' ? ALARM_STRINGS['zh-CN'] : ALARM_STRINGS.en;
+  return inLanguage(ALARM_STRINGS, locale);
 }

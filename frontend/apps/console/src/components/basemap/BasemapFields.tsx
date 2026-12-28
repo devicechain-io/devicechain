@@ -21,6 +21,7 @@
 import { useTranslation } from 'react-i18next';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { BasemapPicker, type TileSource } from '@/components/basemap/BasemapPicker';
 import { API_KEY_TOKEN } from '@/components/basemap/catalog';
@@ -211,7 +212,7 @@ export function BasemapFields({
         <h2 className="text-sm font-medium">{t('viewHeading')}</h2>
         <p className="text-muted-foreground text-xs">{t('viewHelp')}</p>
 
-        <div className="grid grid-cols-3 gap-3">
+        <FormRow cols={3}>
           <FormField label={t('centerLat')} htmlFor="bm-center-lat">
             <Input
               id="bm-center-lat"
@@ -236,7 +237,7 @@ export function BasemapFields({
               inputMode="decimal"
             />
           </FormField>
-        </div>
+        </FormRow>
         {problems.halfCoordinate && <ErrorBanner message={t('errHalfCoordinate')} />}
         {problems.badNumbers.length > 0 && (
           <ErrorBanner message={t('errNotANumber', { fields: problems.badNumbers.join(', ') })} />

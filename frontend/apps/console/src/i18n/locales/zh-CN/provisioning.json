@@ -34,7 +34,6 @@
   "registeredUncapped": "{{count}}",
   "revealClose": "我已复制，关闭",
   "revealCopyKey": "复制预配密钥",
-  "revealCopyManually": "无法自动复制。字段已被选中，请手动复制。",
   "revealCopySecret": "复制预配机密",
   "revealCreatedBody": "“{{token}}”已创建。请将此密钥和机密提供给设备用于注册。",
   "revealCreatedTitle": "请立即复制预配机密",
