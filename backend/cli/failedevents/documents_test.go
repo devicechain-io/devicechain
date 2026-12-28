@@ -137,8 +137,14 @@ func TestReplayDocumentsValidateAgainstServedSchema(t *testing.T) {
 	if _, err := ReplayStatus(ctx, r, "", "job"); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.calls) != 2 {
-		t.Fatalf("recorded %d calls, want 2", len(r.calls))
+	if _, err := ReplayAvailable(ctx, r, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecentReplays(ctx, r, "", 10); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 4 {
+		t.Fatalf("recorded %d calls, want 4", len(r.calls))
 	}
 	for _, c := range r.calls {
 		if errs := schema.ValidateWithVariables(c.query, c.vars); len(errs) > 0 {

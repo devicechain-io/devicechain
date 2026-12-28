@@ -219,7 +219,7 @@ report_postgres_failure() {
 }
 
 cleanup() {
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  docker rm -fv "$CONTAINER" >/dev/null 2>&1 || true
 }
 finish() {
   local rc="$1"
