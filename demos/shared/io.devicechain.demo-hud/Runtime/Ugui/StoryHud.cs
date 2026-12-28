@@ -288,6 +288,14 @@ namespace DeviceChain.Demos.Hud
         /// <summary>Asks for a caption and draws the box as its fade stands at <paramref name="nowS"/>.</summary>
         public void Set(CaptionContent content, double nowS) { State.Set(content, nowS); Draw(); }
         public void Cut() => State.Cut();
+        readonly (string From, float Width, string To)[] broken = new (string, float, string)[3];
+        /// <summary>A text with the line breaks its box needs, worked out once for each text and width.</summary>
+        string Broken(int i, Text text, string value, float width)
+        {
+            // Fit's own two pixels of slack are taken off here, so a line that fits here is on one line there
+            if (broken[i].From != value || broken[i].Width != width) broken[i] = (value, width, CaptionBreaks.Fit(value, width - 4, line => HudUi.Width(text, line)));
+            return broken[i].To;
+        }
         void Draw()
         {
             var c = State.Shown; var visible = State.Alpha > 0.001f && !c.IsEmpty;
@@ -295,8 +303,10 @@ namespace DeviceChain.Demos.Hud
             if (!visible) return;
             group.alpha = State.Alpha;
             var kick = c.Kicker.ToUpperInvariant();
-            var maxWidth = Mathf.Min(MaxWidthShare * hud.FrameSize.x, hud.FrameSize.x - 2 * HudTheme.SafeMarginPx);
-            var k = HudUi.Fit(kicker, kick, maxWidth - 2 * PadX); var t = HudUi.Fit(caption, c.Text, maxWidth - 2 * PadX); var n = HudUi.Fit(note, c.Note, maxWidth - 2 * PadX);
+            // a tall frame is narrow: there the box may use all of it between the safe margins
+            var safe = hud.FrameSize.x - 2 * HudTheme.SafeMarginPx; var maxWidth = hud.FrameSize.x < hud.FrameSize.y ? safe : Mathf.Min(MaxWidthShare * hud.FrameSize.x, safe);
+            var text = maxWidth - 2 * PadX;
+            var k = HudUi.Fit(kicker, Broken(0, kicker, kick, text), text); var t = HudUi.Fit(caption, Broken(1, caption, c.Text, text), text); var n = HudUi.Fit(note, Broken(2, note, c.Note, text), text);
             var lines = t.Lines; var noteLines = n.Lines;
             var width = Mathf.Max(k.Width, Mathf.Max(t.Width, n.Width)) + 2 * PadX;
             float lineH = Mathf.Max(HudTheme.CaptionPx * 1.25f, lines > 0 ? t.Height / lines : 0), kickH = kick.Length > 0 ? Mathf.Max(HudTheme.MarkPx + 9, k.Height + 4) : 0;

@@ -64,6 +64,21 @@ namespace DeviceChain.Demos.Hud.Tests
             Assert.That(CaptionBoxState.TwoLines(null), Is.EqualTo(""));
             Assert.That(new CaptionContent(null, "one\ntwo\nthree", null, CaptionTone.Scenario).Text, Is.EqualTo("one\ntwo"));
         }
+
+        [Test]
+        public void ACaptionTooWideForItsBoxIsBrokenAgainWithNoWordAlone()
+        {
+            Func<string, double> width = l => l.Length;
+            foreach (var text in new[] { "The pump's well needs a flush,\nand a flush stops the pump.", "Sent at 16:09, inside those hours.\nNobody had to watch the clock.", "One order for the whole quay:\n4 lamps at 40 % by 22:10." })
+                for (var box = 18; box <= 28; box++)
+                {
+                    var lines = CaptionBreaks.Fit(text, box, width).Split('\n');
+                    Assert.That(string.Join(" ", lines), Is.EqualTo(text.Replace("\n", " ")), "the same words");
+                    Assert.That(lines, Has.All.Matches<string>(l => l.Length <= box && l.Contains(" ") && !l.StartsWith("%")), box + ": " + string.Join(" / ", lines));
+                }
+            Assert.That(CaptionBreaks.Fit("The pump's well needs a flush,\nand a flush stops the pump.", 30, width), Is.EqualTo("The pump's well needs a flush,\nand a flush stops the pump."), "a break that fits is kept");
+            Assert.That(CaptionBreaks.Fit("Unbreakable", 5, width), Is.EqualTo("Unbreakable"));
+        }
     }
 
     public class ChainCardTests

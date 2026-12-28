@@ -7077,7 +7077,7 @@
           "durS": 6,
           "moveS": 0,
           "recordedWallFromS": 534,
-          "recordedWallToS": 598,
+          "recordedWallToS": 600,
           "seamPose": "pose:home",
           "dissolveS": 0,
           "captions": [
@@ -7102,8 +7102,8 @@
           "chapter": "hours",
           "durS": 10,
           "moveS": 10,
-          "recordedWallFromS": 598,
-          "recordedWallToS": 608,
+          "recordedWallFromS": 600,
+          "recordedWallToS": 610,
           "seamPose": "pose:home",
           "dissolveS": 0,
           "captions": [

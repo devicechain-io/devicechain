@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace DeviceChain.Demos.Hud
 {
@@ -90,6 +92,67 @@ namespace DeviceChain.Demos.Hud
                 else { Alpha = (float)Math.Max(0, 1 - since / FadeOutS); return; }
             }
             Alpha = shown.IsEmpty ? 0 : (float)Math.Max(0, Math.Min(1, (nowS - fadeInFromS) / FadeInS));
+        }
+    }
+
+    /// <summary>
+    /// Line breaks for a caption its box is too narrow for (a tall frame). The authored break was chosen for a wide box, so the words
+    /// are set again as one text: lines of about the same length, a break after a sentence or a comma where one is near, and never one
+    /// word alone on a line when the words can be broken without it.
+    /// </summary>
+    public static class CaptionBreaks
+    {
+        const double Alone = 10, AfterSentence = 0.2, AfterComma = 0.12, ExtraLine = 0.05;
+
+        /// <summary><paramref name="text"/> as it is when every line of it fits; otherwise its words, broken again. <paramref name="width"/> measures one line.</summary>
+        public static string Fit(string text, double maxWidth, Func<string, double> width)
+        {
+            if (string.IsNullOrEmpty(text) || text.Split('\n').All(l => width(l) <= maxWidth)) return text;
+            // a number keeps its sign: "40 %" is one word to the breaks
+            var words = new List<string>();
+            foreach (var w in text.Split(new[] { ' ', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                if (w == "%" && words.Count > 0) words[words.Count - 1] += " %"; else words.Add(w);
+            var lines = new Dictionary<int, KeyValuePair<string, double>>();
+            KeyValuePair<string, double> Line(int from, int to)
+            {
+                var key = from * 1000 + to;
+                if (!lines.TryGetValue(key, out var line)) { var t = string.Join(" ", words.Skip(from).Take(to - from)); lines[key] = line = new KeyValuePair<string, double>(t, width(t)); }
+                return line;
+            }
+            int[] best = null; var bestCost = double.MaxValue; var fewest = 0;
+            for (var n = 2; n <= words.Count && (fewest == 0 || n <= fewest + 1); n++)
+            {
+                var ends = new int[n]; ends[n - 1] = words.Count;
+                void Place(int i, int from)
+                {
+                    if (i == n - 1)
+                    {
+                        if (Line(from, words.Count).Value > maxWidth) return;
+                        if (fewest == 0) fewest = n;
+                        var cost = Cost(ends, Line) + ExtraLine * (n - fewest);
+                        if (cost < bestCost) { bestCost = cost; best = (int[])ends.Clone(); }
+                        return;
+                    }
+                    for (var to = from + 1; to <= words.Count - (n - 1 - i) && Line(from, to).Value <= maxWidth; to++) { ends[i] = to; Place(i + 1, to); }
+                }
+                Place(0, 0);
+            }
+            // a word wider than the box: leave the text to the ordinary wrap
+            if (best == null) return text;
+            return string.Join("\n", best.Select((to, i) => Line(i == 0 ? 0 : best[i - 1], to).Key));
+        }
+
+        static double Cost(int[] ends, Func<int, int, KeyValuePair<string, double>> line)
+        {
+            var set = ends.Select((to, i) => line(i == 0 ? 0 : ends[i - 1], to)).ToArray(); var widest = set.Max(l => l.Value); var cost = 0.0;
+            for (var i = 0; i < set.Length; i++)
+            {
+                var t = set[i].Key; cost += (1 - set[i].Value / widest) * (1 - set[i].Value / widest) / set.Length;
+                if (ends[i] - (i == 0 ? 0 : ends[i - 1]) == 1) cost += Alone;
+                for (var c = 0; c + 1 < t.Length; c++)
+                    if (t[c + 1] == ' ') cost += t[c] == '.' || t[c] == ':' || t[c] == '?' || t[c] == '!' ? AfterSentence : t[c] == ',' ? AfterComma : 0;
+            }
+            return cost;
         }
     }
 }
