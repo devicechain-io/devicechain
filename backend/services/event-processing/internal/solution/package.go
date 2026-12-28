@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-microservice/solutionwire"
 	strict "sigs.k8s.io/json"
@@ -90,11 +89,24 @@ func CompilePackage(text string) (*CompiledPackage, error) {
 	return &CompiledPackage{Compiled: c, Revision: p.Revision}, nil
 }
 
+// SourceRule is one selected rule of a published profile version.
+type SourceRule struct {
+	Definition  []byte
+	Enabled     bool
+	GroupScoped bool // limited to an entity group
+}
+
+// SourceMetric is one metric of the same version. Unit is empty when it has none.
+type SourceMetric struct {
+	Key, DataType, Unit string
+	Calculated          bool
+}
+
 // ExportPackage takes selected rules and the metric catalog from the same
 // snapshot. Only the measured inputs actually used by those rules travel. The
 // format has no field for a tenant, token or name of the source. An alarm or
 // metric key may be spelled like a token and still travels: it is a key.
-func ExportPackage(label string, revision int, selected []*model.DetectionRule, metrics []*model.MetricDefinition) (string, error) {
+func ExportPackage(label string, revision int, selected []SourceRule, metrics []SourceMetric) (string, error) {
 	if len(selected) == 0 || len(selected) > solutionwire.MaxRules {
 		return "", fmt.Errorf("select between 1 and %d rules", solutionwire.MaxRules)
 	}
@@ -112,23 +124,19 @@ func ExportPackage(label string, revision int, selected []*model.DetectionRule, 
 			continue
 		}
 		seen[a.Metric] = true
-		var found *model.MetricDefinition
-		for _, m := range metrics {
-			if m != nil && m.MetricKey == a.Metric {
+		var found *SourceMetric
+		for j := range metrics {
+			if metrics[j].Key == a.Metric {
 				if found != nil {
 					return "", fmt.Errorf("rule %d matches multiple metrics", i+1)
 				}
-				found = m
+				found = &metrics[j]
 			}
 		}
-		if found == nil || found.Calculated() {
+		if found == nil || found.Calculated {
 			return "", fmt.Errorf("rule %d needs a measured metric", i+1)
 		}
-		unit := ""
-		if found.Unit.Valid {
-			unit = found.Unit.String
-		}
-		p.Metrics = append(p.Metrics, packageMetric{Key: a.Metric, DataType: found.DataType, Unit: &unit})
+		p.Metrics = append(p.Metrics, packageMetric{Key: a.Metric, DataType: found.DataType, Unit: &found.Unit})
 	}
 
 	data, err := json.Marshal(p)
@@ -150,8 +158,8 @@ func ExportPackage(label string, revision int, selected []*model.DetectionRule, 
 	return text, nil
 }
 
-func portableAlarm(source *model.DetectionRule) (packageAlarm, rules.Rule, error) {
-	if source == nil || !source.Enabled || source.EntityGroupToken != nil || source.EntityGroupVersion != nil {
+func portableAlarm(source SourceRule) (packageAlarm, rules.Rule, error) {
+	if !source.Enabled || source.GroupScoped {
 		return packageAlarm{}, rules.Rule{}, errors.New("select an enabled profile-wide rule without group scope")
 	}
 	var r rules.Rule

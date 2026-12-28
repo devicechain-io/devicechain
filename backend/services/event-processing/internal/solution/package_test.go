@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/stretchr/testify/require"
 )
@@ -23,18 +22,13 @@ const packageFile = `{"version":1,"label":"Cold room","revision":2,` +
 	`"metrics":[{"key":"temp","dataType":"DOUBLE","unit":"°C"}],` +
 	`"alarms":[{"key":"warm","metric":"temp","op":"gt","threshold":5,"forSeconds":30,"severity":"major"}]}`
 
-func packageSource() (*model.DetectionRule, *model.MetricDefinition) {
-	r := &model.DetectionRule{Enabled: true, Definition: []byte(packageRule)}
-	r.Token, r.TenantId = "source-rule", "private-tenant"
-	m := &model.MetricDefinition{MetricKey: "temp", DataType: "DOUBLE"}
-	m.Token, m.Name.String = "source-metric", "private-name"
-	m.Unit.String, m.Unit.Valid = "°C", true
-	return r, m
+func packageSource() (SourceRule, SourceMetric) {
+	return SourceRule{Enabled: true, Definition: []byte(packageRule)}, SourceMetric{Key: "temp", DataType: "DOUBLE", Unit: "°C"}
 }
 
 func TestPackageDuration(t *testing.T) {
 	r, m := packageSource()
-	text, err := ExportPackage("Cold room", 2, []*model.DetectionRule{r}, []*model.MetricDefinition{m})
+	text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
 	require.NoError(t, err)
 	c, err := CompilePackage(text)
 	require.NoError(t, err)
@@ -55,7 +49,7 @@ func TestPackageDuration(t *testing.T) {
 func TestPackageSeverity(t *testing.T) {
 	r, m := packageSource()
 	r.Definition = []byte(strings.Replace(packageRule, "major", "critical", 1))
-	text, err := ExportPackage("Cold room", 2, []*model.DetectionRule{r}, []*model.MetricDefinition{m})
+	text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
 	require.NoError(t, err)
 	c, err := CompilePackage(text)
 	require.NoError(t, err)
@@ -65,7 +59,7 @@ func TestPackageSeverity(t *testing.T) {
 func TestPackageSingleAction(t *testing.T) {
 	r, m := packageSource()
 	r.Definition = []byte(strings.Replace(packageRule, `]}`, `,{"type":"sendCommand","sendCommand":{"command":"stop"}}]}`, 1))
-	text, err := ExportPackage("Cold room", 2, []*model.DetectionRule{r}, []*model.MetricDefinition{m})
+	text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
 	require.ErrorContains(t, err, "one")
 	require.Empty(t, text)
 }
@@ -74,12 +68,7 @@ func TestPackageNoSourceToken(t *testing.T) {
 	r, m := packageSource()
 	r.Definition = []byte(strings.Replace(packageRule, `"name"`, `"id":"private-id","description":"private-note","name"`, 1))
 	r.Definition = []byte(strings.Replace(string(r.Definition), "Warm", "private-name", 1))
-	text, err := ExportPackage("Cold room", 2, []*model.DetectionRule{r}, []*model.MetricDefinition{m})
-	require.NoError(t, err)
-	require.JSONEq(t, packageFile, text)
-	// A rule is often given the token of its alarm key, and a metric that of its key.
-	r.Token, m.Token = "warm", "temp"
-	text, err = ExportPackage("Cold room", 2, []*model.DetectionRule{r}, []*model.MetricDefinition{m})
+	text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
 	require.NoError(t, err)
 	require.JSONEq(t, packageFile, text)
 }
@@ -118,20 +107,19 @@ func TestPackageRefusesLoss(t *testing.T) {
 	} {
 		r, m := packageSource()
 		r.Definition = []byte(strings.Replace(packageRule, change[0], change[1], 1))
-		text, err := ExportPackage("Cold room", 2, []*model.DetectionRule{r}, []*model.MetricDefinition{m})
+		text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
 		require.Error(t, err, change)
 		require.Empty(t, text)
 	}
-	for _, edit := range []func(*model.DetectionRule, *model.MetricDefinition){
-		func(r *model.DetectionRule, m *model.MetricDefinition) { r.Enabled = false },
-		func(r *model.DetectionRule, m *model.MetricDefinition) { r.EntityGroupToken = &r.Token },
-		func(r *model.DetectionRule, m *model.MetricDefinition) { r.EntityGroupVersion = new(int32) },
-		func(r *model.DetectionRule, m *model.MetricDefinition) { m.Expression.Valid = true },
-		func(r *model.DetectionRule, m *model.MetricDefinition) { m.MetricKey = "other" },
+	for _, edit := range []func(*SourceRule, *SourceMetric){
+		func(r *SourceRule, m *SourceMetric) { r.Enabled = false },
+		func(r *SourceRule, m *SourceMetric) { r.GroupScoped = true },
+		func(r *SourceRule, m *SourceMetric) { m.Calculated = true },
+		func(r *SourceRule, m *SourceMetric) { m.Key = "other" },
 	} {
 		r, m := packageSource()
-		edit(r, m)
-		_, err := ExportPackage("Cold room", 2, []*model.DetectionRule{r}, []*model.MetricDefinition{m})
+		edit(&r, &m)
+		_, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
 		require.Error(t, err)
 	}
 }
@@ -139,7 +127,7 @@ func TestPackageRefusesLoss(t *testing.T) {
 func TestPackageComparison(t *testing.T) {
 	r, m := packageSource()
 	r.Definition = []byte(strings.Replace(packageRule, "30s", "30.5s", 1))
-	text, err := ExportPackage("Cold room", 1, []*model.DetectionRule{r}, []*model.MetricDefinition{m})
+	text, err := ExportPackage("Cold room", 1, []SourceRule{r}, []SourceMetric{m})
 	require.ErrorContains(t, err, "would change")
 	require.Empty(t, text)
 }
@@ -148,7 +136,7 @@ func TestPackageSharedReading(t *testing.T) {
 	r, m := packageSource()
 	other, _ := packageSource()
 	other.Definition = []byte(strings.NewReplacer("warm", "cold", "gt", "lt").Replace(packageRule))
-	text, err := ExportPackage("Cold room", 1, []*model.DetectionRule{r, other}, []*model.MetricDefinition{m})
+	text, err := ExportPackage("Cold room", 1, []SourceRule{r, other}, []SourceMetric{m})
 	require.NoError(t, err)
 	c, err := CompilePackage(text)
 	require.NoError(t, err)
@@ -158,12 +146,12 @@ func TestPackageSharedReading(t *testing.T) {
 }
 
 func TestPackageLimits(t *testing.T) {
-	var selected []*model.DetectionRule
-	var metrics []*model.MetricDefinition
+	var selected []SourceRule
+	var metrics []SourceMetric
 	for i := range 9 {
 		r, m := packageSource()
-		m.MetricKey = fmt.Sprintf("temp%d", i)
-		r.Definition = []byte(strings.NewReplacer("temp", m.MetricKey, "warm", fmt.Sprintf("warm%d", i),
+		m.Key = fmt.Sprintf("temp%d", i)
+		r.Definition = []byte(strings.NewReplacer("temp", m.Key, "warm", fmt.Sprintf("warm%d", i),
 			"duration", "threshold", `"hold":"30s",`, "").Replace(packageRule))
 		selected = append(selected, r)
 		metrics = append(metrics, m)
@@ -183,7 +171,7 @@ func TestPackageLimits(t *testing.T) {
 		_, err := CompilePackage(strings.Replace(text, start, start+extra+",", 1))
 		require.Error(t, err)
 	}
-	for _, selection := range [][]*model.DetectionRule{nil, selected, {selected[0], selected[0]}} {
+	for _, selection := range [][]SourceRule{nil, selected, {selected[0], selected[0]}} {
 		_, err := ExportPackage("Cold room", 2, selection, metrics)
 		require.Error(t, err)
 	}
