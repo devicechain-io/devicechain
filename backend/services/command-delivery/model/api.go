@@ -623,6 +623,13 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		return nil, fmt.Errorf("cannot enqueue command: %w", auth.ErrScopeUnsupported)
 	}
 
+	var expected *frozenUnit
+	if request.handoff != nil {
+		if expected, err = request.handoff.expectedUnit(confirmed, incarnation); err != nil {
+			return nil, err
+		}
+	}
+
 	var reissuedFrom sql.NullInt64
 	if predecessor != nil {
 		if !isReplacementOf(predecessor, oldUnit, unit.DeviceID, unit.Generation) {
@@ -735,7 +742,7 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 		if !scope.IsScoped() {
 			insert = tx.Clauses(clause.OnConflict{DoNothing: true})
 		}
-		targets := []enqueueTarget{{Command: created, hold: hold, unit: unit, reissuedFrom: reissuedFrom}}
+		targets := []enqueueTarget{{Command: created, hold: hold, unit: unit, expected: expected, reissuedFrom: reissuedFrom}}
 		if _, err := api.admitEnqueue(tx, receipt, targets, nil); err != nil {
 			return err
 		}
@@ -743,6 +750,9 @@ func (api *Api) CreateCommand(ctx context.Context, request *CommandCreateRequest
 			return err
 		}
 		stampControlEvidence(created, evidence)
+		if err := request.handoff.accept(tx, created.Token); err != nil {
+			return err
+		}
 		result := insert.Create(created)
 		if result.Error != nil {
 			return result.Error
