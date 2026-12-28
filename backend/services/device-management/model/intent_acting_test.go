@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -472,6 +473,105 @@ func TestAWaveThatCannotStartIsAborted(t *testing.T) {
 	e.run(t, "")
 }
 
+// A wave that was made but never started changed no plan.
+func TestAFailedFirstStartKeepsTheReviewedPlan(t *testing.T) {
+	e := actingFixture(t, 1)
+	for _, name := range []string{"b1", "b2"} {
+		seedExpiryOperation(t, e.api, e.ctx, name, FleetDispatchRunning, e.now)
+	}
+	e.start(t)
+	_, err := e.api.RunIntentWave(e.ctx, e.row(t).Permit.ID, "")
+	require.Error(t, err)
+	require.NotEmpty(t, e.row(t).Permit.LastWaveToken)
+	e.stop = IntentExecutionPlanChanged
+	require.Equal(t, IntentExecutionStopped, e.run(t, IntentExecutionPlanChanged).State)
+}
+
+// The answer is the permit's, not its last wave's: a started wave stays the reason when a later one fails.
+func TestALaterFailedStartKeepsTheIntentActing(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	e.run(t, "")
+	e.finish(t, "", 0)
+	e.now = e.now.Add(time.Hour)
+	for _, name := range []string{"b1", "b2"} {
+		seedExpiryOperation(t, e.api, e.ctx, name, FleetDispatchRunning, e.now)
+	}
+	_, err := e.api.RunIntentWave(e.ctx, e.row(t).Permit.ID, "")
+	require.Error(t, err)
+	e.stop = IntentExecutionPlanChanged
+	require.Equal(t, IntentExecutionActive, e.run(t, IntentWaveInterval).State)
+}
+
+// A person's abort is a stop, whether or not the wave had started.
+func TestAPersonsAbortOfAnUnstartedWaveStopsTheIntent(t *testing.T) {
+	e := actingFixture(t, 1)
+	require.NoError(t, e.create("lost", e.start(t).Permit))
+	_, err := e.api.AbortFleetOperation(e.ctx, "lost", "bob")
+	require.NoError(t, err)
+	row := e.row(t)
+	require.Equal(t, []string{IntentExecutionStopped, IntentWaveAborted, "bob"}, []string{row.State, row.Permit.StopCode, row.Permit.ClosedBy})
+	e.now = e.now.Add(time.Hour)
+	e.run(t, IntentExecutionNotActive)
+}
+
+// A crash between the stop and its abort leaves nothing in the next approval's way.
+func TestTheSweepAbortsWhatAStoppedPermitLeftOpen(t *testing.T) {
+	for _, dispatch := range []string{FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused} {
+		t.Run(dispatch, func(t *testing.T) {
+			e := actingFixture(t, 1)
+			permit := e.start(t).Permit
+			e.run(t, "")
+			old := e.operation(t).Token
+			db := e.api.RDB.DB(e.ctx)
+			require.NoError(t, db.Model(&FleetOperation{}).Where("token = ?", old).Update("dispatch", dispatch).Error)
+			sweep := func() string {
+				tenants, err := e.api.fleetExpiryTenants(context.Background())
+				require.NoError(t, err)
+				for _, tenant := range tenants {
+					_, err := e.api.ExpireFleetOperations(core.WithTenant(context.Background(), tenant))
+					require.NoError(t, err)
+				}
+				op, err := e.api.fleetOperationByToken(e.ctx, old)
+				require.NoError(t, err)
+				return op.Dispatch
+			}
+			require.Equal(t, dispatch, sweep(), "an open permit's wave is left alone")
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error { // the abort that follows was lost
+				_, err := closeIntentPermits(tx, tx.Where("id = ?", permit.ID), IntentExecutionUserStop, "bob")
+				return err
+			}))
+			e.another("b")
+			e.start(t)
+			e.now = e.now.Add(intentWaveInterval)
+			e.run(t, IntentWaveOpen)
+			require.Equal(t, FleetDispatchAborted, sweep())
+			e.run(t, "")
+		})
+	}
+}
+
+// A wave whose last answer settled after the pass judged it is judged again where its token would be replaced.
+func TestTheCreateItselfJudgesTheLastWave(t *testing.T) {
+	for settlement, want := range map[string]string{"FAILED": IntentWaveOpen, "": ""} {
+		t.Run("settled "+settlement, func(t *testing.T) {
+			e := actingFixture(t, 1)
+			e.start(t)
+			permit := e.run(t, "").Permit
+			e.finish(t, settlement, len(settlement)/len("FAILED"))
+			e.now = e.now.Add(time.Hour)
+			err := e.create("next", permit)
+			if want == "" {
+				require.NoError(t, err)
+				return
+			}
+			requireFleetCode(t, err, want)
+			require.Equal(t, permit.LastWaveToken, e.row(t).Permit.LastWaveToken, "its evidence stays")
+			require.Equal(t, IntentExecutionStopped, e.run(t, FleetPauseFailureThreshold).State)
+		})
+	}
+}
+
 func TestPermitsAreListedInOrder(t *testing.T) {
 	e := actingFixture(t, 1)
 	db := e.api.RDB.DB(e.ctx)
@@ -482,6 +582,60 @@ func TestPermitsAreListedInOrder(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "bac", rows[0].IntentToken+rows[1].IntentToken+rows[2].IntentToken)
 }
+
+func TestAWaveItsMakerLostIsAborted(t *testing.T) {
+	e := actingFixture(t, 1)
+	require.NoError(t, e.create("lost", e.start(t).Permit))
+	e.run(t, IntentWaveOpen)
+	require.Equal(t, FleetDispatchReady, e.operation(t).Dispatch, "its maker may still be starting it")
+	e.now = e.now.Add(intentStartGrace + time.Second)
+	e.run(t, IntentWaveInterval)
+	require.Equal(t, FleetDispatchAborted, e.operation(t).Dispatch)
+}
+
+func TestIntentWavesLeaveHalfTheTenantsDailyBulkChanges(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	seedIntentWaves(t, e, intentWavesPerTenantDay)
+	e.run(t, IntentWaveTenantLimit)
+	e.now = e.now.Add(24 * time.Hour)
+	e.run(t, "")
+}
+
+func TestADeviceIsWrittenAtMostItsDailyLimit(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	for i := range 2 {
+		e.run(t, "")
+		e.finish(t, "", 0)
+		// A wave made long before its post counts by the post.
+		require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperation{ID: e.operation(t).ID}).Update("created_at", e.now.Add(-49*time.Hour)).Error)
+		e.now = e.now.Add(time.Duration(i+1) * time.Hour)
+	}
+	// A later permit of the same intent counts what the earlier one wrote.
+	require.NoError(t, e.api.closeIntentPermitID(e.ctx, e.row(t).Permit.ID, IntentExecutionUserStop))
+	e.another("b")
+	e.start(t)
+	e.run(t, IntentWaveEmpty)
+	e.now = e.now.Add(23 * time.Hour)
+	e.run(t, "")
+}
+
+// At the post, two earlier posts today refuse the line, whatever the plan thought.
+func TestTheDailyLimitIsAskedWhenTheLineIsPosted(t *testing.T) {
+	e := actingFixture(t, 1)
+	permit := e.start(t).Permit
+	e.run(t, "")
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Create(&[]FleetOperationLine{
+		{OperationId: 900, Ordinal: 1, Posting: FleetPostingPosted, TargetId: e.lines(t)[0].TargetId, IntentPermitId: sqlInt(permit.ID), PostedAt: sqlTime(e.now.Add(-time.Hour))},
+		{OperationId: 901, Ordinal: 1, Posting: FleetPostingPosted, TargetId: e.lines(t)[0].TargetId, IntentPermitId: sqlInt(permit.ID), PostedAt: sqlTime(e.now.Add(-2 * time.Hour))},
+	}).Error)
+	require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: intentDailyLimit}, e.post(t))
+}
+
+func sqlInt(id uint) sql.NullInt64      { return sql.NullInt64{Int64: int64(id), Valid: true} }
+func sqlTime(at time.Time) sql.NullTime { return sql.NullTime{Time: at, Valid: true} }
 
 func TestAWaveWithTooManyFailuresStopsTheIntent(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -510,6 +664,48 @@ func TestAWaveWithTooManyFailuresStopsTheIntent(t *testing.T) {
 		})
 	}
 	require.Equal(t, []int32{1, 1, 2, 5}, []int32{intentThreshold(1), intentThreshold(19), intentThreshold(20), intentThreshold(50)})
+}
+
+// The failure that stopped one approval is not held against the next one, which people gave knowing it.
+func TestANewReviewStartsAfresh(t *testing.T) {
+	e := actingFixture(t, 4)
+	e.start(t)
+	e.run(t, "")
+	e.finish(t, "FAILED", 1)
+	e.now = e.now.Add(time.Hour)
+	require.Equal(t, IntentExecutionStopped, e.run(t, FleetPauseFailureThreshold).State)
+
+	e.another("b")
+	first, old := e.row(t).Permit.LastWaveToken, e.operation(t).ID
+	e.start(t)
+	set := func(evidence string) {
+		require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperation{ID: old}).Update("evidence", evidence).Error)
+	}
+	set(FleetEvidenceOpen)
+	require.Empty(t, e.run(t, IntentWaveOpen).Permit.LastWaveToken, "the old wave is only waited for")
+	set("CLOSED")
+	require.NotEqual(t, first, e.run(t, "").Permit.LastWaveToken)
+}
+
+func TestAPausedOrAbortedWaveDecidesTheIntent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dispatch, reason, code string
+		stops                  bool
+	}{
+		"authority revoked": {FleetDispatchPaused, FleetPauseAuthorityRevoked, FleetPauseAuthorityRevoked, true},
+		"paused by hand":    {FleetDispatchPaused, FleetPauseUser, FleetPauseUser, true},
+		"aborted by hand":   {FleetDispatchAborted, "", IntentWaveAborted, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := actingFixture(t, 1)
+			e.start(t)
+			e.run(t, "")
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&FleetOperation{ID: e.operation(t).ID}).
+				Updates(map[string]any{"dispatch": tc.dispatch, "pause_reason": tc.reason}).Error)
+			e.now = e.now.Add(time.Hour)
+			require.Equal(t, tc.stops, e.run(t, tc.code).State == IntentExecutionStopped)
+		})
+	}
 }
 
 func TestStopHoldsBeforeTheNextLine(t *testing.T) {
@@ -593,6 +789,126 @@ func enforceClaims(t *testing.T, e *actingEnv) {
 	activateFixture(t, e.api, e.ctx, 17, 3, control.ModeEnforce)
 }
 
+func TestAnEnforcingTenantIsRefused(t *testing.T) {
+	t.Run("start", func(t *testing.T) {
+		e := actingFixture(t, 1)
+		_, err := e.api.SetIntentExecutionPolicy(e.ctx, true, alice.Name)
+		require.NoError(t, err)
+		row, err := e.api.OfferIntentExecution(e.ctx, e.offer)
+		require.NoError(t, err)
+		e.enforced = true
+		_, err = e.api.StartIntentExecution(e.person(e.now), row.IntentToken, row.TermsDigest, alice)
+		requireFleetCode(t, err, IntentExecutionClosed)
+		require.Equal(t, IntentExecutionOffered, e.row(t).State)
+	})
+	e := actingFixture(t, 1)
+	e.start(t)
+	e.enforced = true
+	row := e.run(t, IntentExecutionClosed)
+	require.Empty(t, row.Permit.LastWaveToken)
+	require.Equal(t, IntentExecutionActive, row.State, "it waits, visibly, and acts again only when the tenant observes")
+	require.Equal(t, IntentExecutionClosed, row.Permit.LastCode)
+}
+
+// Whatever automation reports, or the reviewers' standing, closes the permit.
+func TestAnApprovalThatNoLongerStandsClosesThePermit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*actingEnv)
+		code   string
+	}{
+		"withdrawn":     {func(e *actingEnv) { e.stop = IntentExecutionWithdrawn }, IntentExecutionWithdrawn},
+		"plan changed":  {func(e *actingEnv) { e.stop = IntentExecutionPlanChanged }, IntentExecutionPlanChanged},
+		"reviewer lost": {func(e *actingEnv) { e.reviewers().lost = true }, IntentExecutionReviewerLost},
+		"expired":       {func(e *actingEnv) { e.now = e.offer.ExpiresAt }, IntentExecutionExpired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := actingFixture(t, 1)
+			e.start(t)
+			tc.change(e)
+			row := e.run(t, tc.code)
+			require.Equal(t, []string{IntentExecutionStopped, tc.code}, []string{row.State, row.Permit.StopCode})
+			require.Empty(t, row.Permit.LastWaveToken)
+			var devices int64
+			require.NoError(t, e.api.RDB.DB(e.ctx).Model(&IntentPermitDevice{}).Count(&devices).Error)
+			require.Zero(t, devices)
+		})
+	}
+	t.Run("the intent's own wave changes the plan", func(t *testing.T) {
+		e := actingFixture(t, 1)
+		e.start(t)
+		e.run(t, "")
+		e.stop = IntentExecutionPlanChanged
+		require.Equal(t, IntentExecutionActive, e.run(t, IntentWaveOpen).State)
+	})
+	t.Run("a reviewer lost between two waves", func(t *testing.T) {
+		e := actingFixture(t, 1)
+		e.start(t)
+		e.run(t, "")
+		e.reviewers().lost = true
+		require.Equal(t, IntentExecutionStopped, e.run(t, IntentExecutionReviewerLost).State)
+		require.Equal(t, FleetDispatchAborted, e.operation(t).Dispatch)
+	})
+}
+
+// With nobody to confirm the approval, posting stops by itself.
+func TestAPermitPostsOnlyWhileItIsConfirmed(t *testing.T) {
+	e := actingFixture(t, 2)
+	row := e.start(t)
+	require.Nil(t, row.Permit.LeaseUntil, "a start alone posts nothing")
+	require.Equal(t, IntentExecutionUnconfirmed, row.Permit.LastCode)
+	e.run(t, "")
+	e.now = e.now.Add(intentPermitLease - time.Second)
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+	e.now = e.now.Add(time.Second)
+	post := func() FleetPostResult {
+		op := e.operation(t)
+		res, err := e.api.PostFleetLine(e.ctx, op.ID, e.lines(t)[1].ID, FleetLease{Epoch: op.ExecutionEpoch, Grantee: op.Grantee, Deadline: time.Now().Add(20 * time.Second)})
+		require.NoError(t, err)
+		return res
+	}
+	e.reviewers().err = errors.New("unreachable")
+	_, err := e.api.RunIntentWave(e.ctx, row.Permit.ID, "")
+	require.Error(t, err)
+	require.Equal(t, IntentExecutionActive, e.row(t).State, "unknown is not lost: nothing is renewed and nothing is closed")
+	require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: intentPermitLapsed}, post())
+}
+
+// The statement that marks a line posted asks for itself: a lease that ends after the gate stops the post.
+func TestTheClaimItselfNeedsThePermit(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	e.run(t, "")
+	fleetPostHook = func(stage string, _ *gorm.DB) {
+		if stage == "claim" {
+			e.now = e.now.Add(intentPermitLease)
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	require.Equal(t, FleetPostLostRace, e.post(t).Outcome)
+	require.Equal(t, FleetPostingPlanned, e.lines(t)[0].Posting)
+	var writes int64
+	require.NoError(t, e.api.RDB.DB(e.ctx).Model(&EntityAttribute{}).Where("attr_key = ?", "k").Count(&writes).Error)
+	require.Zero(t, writes)
+}
+
+// A wave of a stopped permit never writes, though the intent acts again under another.
+func TestAStoppedWaveStaysStoppedUnderTheNextApproval(t *testing.T) {
+	e := actingFixture(t, 1)
+	permit := e.start(t).Permit
+	e.run(t, "")
+	old, line := e.operation(t), e.lines(t)[0]
+	require.NoError(t, e.api.RDB.DB(e.ctx).Transaction(func(tx *gorm.DB) error { // the abort that follows was lost
+		_, err := closeIntentPermits(tx, tx.Where("id = ?", permit.ID), IntentExecutionUserStop, "bob")
+		return err
+	}))
+	e.another("b")
+	e.start(t)
+	e.run(t, IntentWaveOpen)
+	res, err := e.api.PostFleetLine(e.ctx, old.ID, line.ID, FleetLease{Epoch: old.ExecutionEpoch, Grantee: old.Grantee, Deadline: time.Now().Add(20 * time.Second)})
+	require.NoError(t, err)
+	require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: IntentExecutionNotActive}, res)
+}
+
 func TestAWaveMadeBeforeTheStopDoesNotStart(t *testing.T) {
 	e := actingFixture(t, 1)
 	permit := e.start(t).Permit
@@ -602,4 +918,31 @@ func TestAWaveMadeBeforeTheStopDoesNotStart(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.api.StartFleetOperation(e.ctx, "late", op.ContractDigest, FleetApprover{Name: alice.Name, permit: &permit})
 	requireFleetCode(t, err, IntentExecutionNotActive)
+}
+
+// The token of a reviewed device now names another one.
+func TestAReusedTokenIsNotTheReviewedDevice(t *testing.T) {
+	e := actingFixture(t, 2)
+	e.offer.Members = e.offer.Members[:1]
+	e.start(t)
+	plan := e.planned
+	e.planned = func(r IntentExecutionRequest, x map[int64]bool) *IntentExecutionPreview {
+		db := e.api.RDB.DB(e.ctx)
+		require.NoError(t, db.Model(&Device{}).Where("id = ?", e.devs[0].ID).Update("token", "gone").Error)
+		require.NoError(t, db.Model(&Device{}).Where("id = ?", e.devs[1].ID).Update("token", e.devs[0].Token).Error)
+		return plan(r, x)
+	}
+	e.run(t, "")
+	require.Equal(t, int64(e.devs[1].ID), e.lines(t)[0].TargetId.Int64)
+	require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: intentNotReviewed}, e.post(t))
+}
+
+func TestANewDeviceInTheGroupClosesThePermit(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	e.planned = func(IntentExecutionRequest, map[int64]bool) *IntentExecutionPreview {
+		return &IntentExecutionPreview{Code: intentNotReviewed}
+	}
+	row := e.run(t, intentNotReviewed)
+	require.Equal(t, []string{IntentExecutionStopped, intentNotReviewed, ""}, []string{row.State, row.Permit.StopCode, row.Permit.LastWaveToken})
 }
