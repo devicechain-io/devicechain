@@ -67,6 +67,6 @@
   "tenantRequireLabel": "Zwei-Faktor-Authentifizierung verlangen",
   "tenantRequires": "{{tenant}} verlangt die Zwei-Faktor-Authentifizierung. Richten Sie sie ein, um fortzufahren.",
   "tenantSsoNote": "Single Sign-on unterliegt den Anforderungen seiner Verbindung und ist von dieser Einstellung nicht betroffen.",
-  "tenantTitle": "Sicherheit",
+  "tenantTitle": "Anmeldesicherheit",
   "title": "Kontosicherheit"
 }

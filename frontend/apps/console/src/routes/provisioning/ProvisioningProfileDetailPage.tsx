@@ -11,14 +11,14 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { KeyRound, ShieldOff, Trash2 } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { CopyToken } from '@/components/ui/copy-token';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { mayWrite } from '@/lib/scope';
@@ -36,38 +36,17 @@ import { CertificateRenewalForm } from './CertificateRenewalForm';
 import { ProfileBadges } from './ProfileBadges';
 import { SecretReveal, type RevealedSecret } from './SecretReveal';
 import { DERIVED_TOKEN_PREFIX } from '@/routes/trust-anchors/anchorRules';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 export default function ProvisioningProfileDetailPage() {
-  const { t } = useTranslation('provisioning');
   // The router hands the param over already decoded. Decoding it again turned a token
   // holding a '%' into a different token, or threw on one such as "a%zz".
   const token = useParams<{ token: string }>().token ?? '';
   const [version, reload] = useReload();
-  const { data: profile, loading, error } = useQuery(() => getProvisioningProfile(token), [version], [token]);
+  const query = useQuery(() => getProvisioningProfile(token), [version], [token]);
+  const { data: profile } = query;
 
-  // Only the first load takes the page over; a reload after a rotate keeps the page (and the
-  // open reveal dialog) in place.
-  if (loading && !profile) {
-    return (
-      <PageShell title={token} banner="devices">
-        <LoadingState description={t('loadingProfile')} />
-      </PageShell>
-    );
-  }
-  if (error && !profile) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!profile) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={t('notFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!profile) return <PendingPage id={token} query={query} banner="devices" />;
   // Keyed by token so no state survives a move to another profile.
   return <ProfileDetail key={token} profile={profile} reload={reload} />;
 }
@@ -89,7 +68,7 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
     if (
       !(await confirm({
         title: t('rotateTitle'),
-        description: t('rotateConfirm', { token: profile.token, count: profile.provisionedDeviceCount }),
+        description: t('rotateConfirm', { token: quotedRecord(profile), count: profile.provisionedDeviceCount }),
         confirmLabel: t('rotateAction'),
       }))
     )
@@ -129,7 +108,7 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
     if (
       !(await confirm({
         title: t('revokeTitle'),
-        description: t('revokeConfirm', { token: profile.token, count }),
+        description: t('revokeConfirm', { token: quotedRecord(profile), count }),
         confirmLabel: t('revokeAction'),
       }))
     )
@@ -152,14 +131,14 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
     if (
       !(await confirm({
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: profile.token }),
+        description: t('deleteConfirm', { token: quotedRecord(profile) }),
         confirmLabel: t('delete'),
       }))
     )
       return;
     try {
       await deleteProvisioningProfile(profile.token);
-      toast(t('deletedToast', { token: profile.token }));
+      toast(t('deletedToast', { token: recordName(profile) }));
       navigate('/provisioning-profiles');
     } catch (err) {
       // The server's refusal says what to do first ("revoke the profile's devices first").
@@ -202,22 +181,20 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
       <div className="max-w-3xl space-y-4">
         {actionError && <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} />}
         <SectionPanel title={t('summaryTitle')}>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+          <DetailList>
             {profile.trustAnchor && (
               <>
-                <dt className="text-muted-foreground">{t('trustAnchors:summaryAnchor')}</dt>
-                <dd className="text-foreground">
+                <Detail label={t('trustAnchors:summaryAnchor')}>
                   <Link
                     className="text-primary underline-offset-2 hover:underline"
                     to={`/trust-anchors/${encodeURIComponent(profile.trustAnchor.token)}`}
                   >
                     {profile.trustAnchor.name || profile.trustAnchor.token}
                   </Link>
-                </dd>
+                </Detail>
               </>
             )}
-            <dt className="text-muted-foreground">{t('summaryRegistered')}</dt>
-            <dd className="text-foreground tabular-nums">
+            <Detail label={t('summaryRegistered')} className="tabular-nums">
               {profile.maxDevices == null
                 ? t('registeredUncapped', { count: profile.provisionedDeviceCount })
                 : t('registeredOfCap', { count: profile.provisionedDeviceCount, max: profile.maxDevices })}
@@ -229,9 +206,8 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
                   </Link>
                 </>
               )}
-            </dd>
-            <dt className="text-muted-foreground">{t('summaryEarmarked')}</dt>
-            <dd className="text-foreground tabular-nums">
+            </Detail>
+            <Detail label={t('summaryEarmarked')} className="tabular-nums">
               {earmarked ?? '—'}
               {(earmarked ?? 0) > 0 && (
                 <>
@@ -241,8 +217,8 @@ function ProfileDetail({ profile, reload }: { profile: ProvisioningProfileDetail
                   </Link>
                 </>
               )}
-            </dd>
-          </dl>
+            </Detail>
+          </DetailList>
           <p className="mt-3 text-xs text-muted-foreground">
             {isCertificate ? t('trustAnchors:summaryNoteCertificate', { prefix: DERIVED_TOKEN_PREFIX }) : t('summaryNote')}
           </p>
