@@ -148,6 +148,25 @@ export type FailedEventReason =
   /** No reason, or one this version does not name; see reasonCode. */
   | 'UNKNOWN';
 
+/** Preview. The outcome of one failed event in a replay. */
+export type FailedEventReplayStatus =
+  /** An event with the same identity was already stored, so nothing new was written. */
+  | 'DUPLICATE'
+  /** The failure is not one the platform can replay. */
+  | 'NOT_REPLAYABLE'
+  /** The original event is no longer held on the failure stream. */
+  | 'PAYLOAD_GONE'
+  /** Accepted and waiting to be replayed. */
+  | 'PENDING'
+  /** The event was replayed and stored. */
+  | 'REPLAYED'
+  /** The event was replayed and failed again. */
+  | 'STILL_FAILING'
+  /** The replay path could not be reached, so the event was not replayed. */
+  | 'UNAVAILABLE'
+  /** A dry run found the event eligible for replay. */
+  | 'WOULD_REPLAY';
+
 /** Filters and paging for the failed-event list. All supplied filters must match. */
 export type FailedEventSearchCriteria = {
   /**
@@ -214,6 +233,28 @@ export type MeasurementAggregationCriteria = {
    * included.
    */
   startTime?: string | null | undefined;
+};
+
+/** Preview. Selects failed events to recover. At least one selector is required, and all supplied selectors intersect. */
+export type ReplayFailedEventsInput = {
+  /** Preview. Only failed events for this device token are selected. */
+  deviceToken?: string | null | undefined;
+  /** Preview. When true, reports what would be replayed without writing events or queueing a job. Each dry run consumes a durable per-tenant allowance. */
+  dryRun?: boolean | null | undefined;
+  /** Preview. Only these failure ids are selected. At most 100, duplicates are ignored. */
+  ids?: Array<string | number> | null | undefined;
+  /** Preview. The most events to select, from 1 to 100. */
+  limit?: number | null | undefined;
+  /** Preview. Only failed events with this reason are selected. */
+  reason?: FailedEventReason | null | undefined;
+  /** Required for live submissions. Reusing it with the same selectors returns the original job. */
+  requestId?: string | number | null | undefined;
+  /** Preview. Only failed events recorded at or after this RFC 3339 instant are selected. Must not be later than until. */
+  since?: string | null | undefined;
+  /** Preview. Only failed events recorded by this service area (for example device-management) are selected. */
+  sourceArea?: string | null | undefined;
+  /** Preview. Only failed events recorded at or before this RFC 3339 instant are selected. Must not be earlier than since. */
+  until?: string | null | undefined;
 };
 
 export type EventsQueryVariables = Exact<{
@@ -322,6 +363,34 @@ export type FailedEventCountQueryVariables = Exact<{
 
 export type FailedEventCountQuery = { failedEventCount: number };
 
+export type FailedEventReplayAvailableQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type FailedEventReplayAvailableQuery = { failedEventReplayAvailable: boolean };
+
+export type ReplayFailedEventsMutationVariables = Exact<{
+  input: ReplayFailedEventsInput;
+}>;
+
+
+export type ReplayFailedEventsMutation = { replayFailedEvents: { id: string | null, dryRun: boolean, truncated: boolean, complete: boolean, counts: Array<{ status: FailedEventReplayStatus, count: number }>, items: Array<{ failureId: string, status: FailedEventReplayStatus, detailCode: string, originalReason: FailedEventReason | null, newReason: FailedEventReason | null }> } };
+
+export type ReplayJobFragment = { id: string | null, dryRun: boolean, truncated: boolean, complete: boolean, counts: Array<{ status: FailedEventReplayStatus, count: number }>, items: Array<{ failureId: string, status: FailedEventReplayStatus, detailCode: string, originalReason: FailedEventReason | null, newReason: FailedEventReason | null }> };
+
+export type FailedEventReplayQueryVariables = Exact<{
+  id: string | number;
+}>;
+
+
+export type FailedEventReplayQuery = { failedEventReplay: { id: string | null, dryRun: boolean, truncated: boolean, complete: boolean, counts: Array<{ status: FailedEventReplayStatus, count: number }>, items: Array<{ failureId: string, status: FailedEventReplayStatus, detailCode: string, originalReason: FailedEventReason | null, newReason: FailedEventReason | null }> } | null };
+
+export type FailedEventReplaysQueryVariables = Exact<{
+  limit: number;
+}>;
+
+
+export type FailedEventReplaysQuery = { failedEventReplays: Array<{ id: string, createdAt: string, requestedBy: string, complete: boolean, counts: Array<{ status: FailedEventReplayStatus, count: number }> }> };
+
 export class TypedDocumentString<TResult, TVariables>
   extends String
   implements DocumentTypeDecoration<TResult, TVariables>
@@ -340,7 +409,25 @@ export class TypedDocumentString<TResult, TVariables>
     return this.value;
   }
 }
-
+export const ReplayJobFragmentDoc = new TypedDocumentString(`
+    fragment ReplayJob on FailedEventReplay {
+  id
+  dryRun
+  truncated
+  complete
+  counts {
+    status
+    count
+  }
+  items {
+    failureId
+    status
+    detailCode
+    originalReason
+    newReason
+  }
+}
+    `, {"fragmentName":"ReplayJob"}) as unknown as TypedDocumentString<ReplayJobFragment, unknown>;
 export const EventsDocument = new TypedDocumentString(`
     query Events($criteria: EventSearchCriteria!) {
   events(criteria: $criteria) {
@@ -568,3 +655,68 @@ export const FailedEventCountDocument = new TypedDocumentString(`
   failedEventCount(deviceToken: $deviceToken, since: $since)
 }
     `) as unknown as TypedDocumentString<FailedEventCountQuery, FailedEventCountQueryVariables>;
+export const FailedEventReplayAvailableDocument = new TypedDocumentString(`
+    query FailedEventReplayAvailable {
+  failedEventReplayAvailable
+}
+    `) as unknown as TypedDocumentString<FailedEventReplayAvailableQuery, FailedEventReplayAvailableQueryVariables>;
+export const ReplayFailedEventsDocument = new TypedDocumentString(`
+    mutation ReplayFailedEvents($input: ReplayFailedEventsInput!) {
+  replayFailedEvents(input: $input) {
+    ...ReplayJob
+  }
+}
+    fragment ReplayJob on FailedEventReplay {
+  id
+  dryRun
+  truncated
+  complete
+  counts {
+    status
+    count
+  }
+  items {
+    failureId
+    status
+    detailCode
+    originalReason
+    newReason
+  }
+}`) as unknown as TypedDocumentString<ReplayFailedEventsMutation, ReplayFailedEventsMutationVariables>;
+export const FailedEventReplayDocument = new TypedDocumentString(`
+    query FailedEventReplay($id: ID!) {
+  failedEventReplay(id: $id) {
+    ...ReplayJob
+  }
+}
+    fragment ReplayJob on FailedEventReplay {
+  id
+  dryRun
+  truncated
+  complete
+  counts {
+    status
+    count
+  }
+  items {
+    failureId
+    status
+    detailCode
+    originalReason
+    newReason
+  }
+}`) as unknown as TypedDocumentString<FailedEventReplayQuery, FailedEventReplayQueryVariables>;
+export const FailedEventReplaysDocument = new TypedDocumentString(`
+    query FailedEventReplays($limit: Int!) {
+  failedEventReplays(limit: $limit) {
+    id
+    createdAt
+    requestedBy
+    complete
+    counts {
+      status
+      count
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<FailedEventReplaysQuery, FailedEventReplaysQueryVariables>;

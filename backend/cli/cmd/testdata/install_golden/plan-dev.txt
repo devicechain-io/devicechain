@@ -6,7 +6,7 @@ dev mode: --build --yes
 
 -- stderr (0 bytes) --
 
--- engine (1683 bytes) --
+-- engine (1714 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -32,6 +32,7 @@ dev mode: --build --yes
     "MQTTExposure": "",
     "MQTTHost": "",
     "DevAllowEgress": null,
+    "FailedEventReplay": null,
     "BrokerMaxConnections": null,
     "EventStoreMaxWALMiB": null,
     "EventStoreCheckpointTimeout": null,

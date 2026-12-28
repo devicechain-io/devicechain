@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Detail, DetailList } from '@/components/ui/detail-list';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
@@ -56,29 +57,23 @@ export function DeviceProvisioningPanel({ deviceToken, canWrite }: { deviceToken
 
   return (
     <SectionPanel title={t('provisioningTitle')} description={t('provisioningDescription')}>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm" data-shot="device-provisioning">
+      <DetailList data-shot="device-provisioning">
         {data.issued.map((i) => (
-          <div key={i.credentialToken} className="contents">
-            <dt className="text-muted-foreground">{t('provisionedByLabel')}</dt>
-            <dd className="flex flex-wrap items-center gap-2 text-foreground">
-              <Link className="text-primary underline-offset-2 hover:underline" to={profileLink(i.profile)}>
-                {i.profile.name || i.profile.token}
-              </Link>
-              {!i.enabled && <Badge variant="warning">{t('provisioningRevoked')}</Badge>}
-            </dd>
-          </div>
+          <Detail key={i.credentialToken} label={t('provisionedByLabel')} className="flex flex-wrap items-center gap-2">
+            <Link className="text-primary underline-offset-2 hover:underline" to={profileLink(i.profile)}>
+              {i.profile.name || i.profile.token}
+            </Link>
+            {!i.enabled && <Badge variant="warning">{t('provisioningRevoked')}</Badge>}
+          </Detail>
         ))}
         {data.earmark && (
-          <>
-            <dt className="text-muted-foreground">{t('expectedProfileLabel')}</dt>
-            <dd className="text-foreground">
-              <Link className="text-primary underline-offset-2 hover:underline" to={profileLink(data.earmark)}>
-                {data.earmark.name || data.earmark.token}
-              </Link>
-            </dd>
-          </>
+          <Detail label={t('expectedProfileLabel')}>
+            <Link className="text-primary underline-offset-2 hover:underline" to={profileLink(data.earmark)}>
+              {data.earmark.name || data.earmark.token}
+            </Link>
+          </Detail>
         )}
-      </dl>
+      </DetailList>
       {canWrite && data.issued.length > 0 && (
         <div className="mt-3">
           <Button variant="outline" size="sm" onClick={reset}>

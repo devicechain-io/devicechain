@@ -13,6 +13,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery } from '@/lib/hooks/use-query';
 import { getUpdateManagementInfo } from '@/lib/api/update-management';
 import '@/i18n/lazy/updates';
+import { Notice } from '@/components/ui/notice';
 
 export function DownloadsNotice() {
   const info = useQuery(getUpdateManagementInfo, []);
@@ -24,13 +25,6 @@ export function DownloadsNoticeView({ downloadsConfigured }: { downloadsConfigur
   const { t } = useTranslation('updates');
   if (downloadsConfigured !== false) return null;
   return (
-    <div
-      role="alert"
-      data-testid="downloads-notice"
-      className="rounded-md border border-warning/40 bg-warning/10 p-4 text-sm text-foreground"
-    >
-      <p className="font-medium">{t('downloadsNotConfiguredTitle')}</p>
-      <p className="mt-1">{t('downloadsNotConfiguredBody')}</p>
-    </div>
+    <Notice role="alert" data-testid="downloads-notice" title={t('downloadsNotConfiguredTitle')}>{t('downloadsNotConfiguredBody')}</Notice>
   );
 }

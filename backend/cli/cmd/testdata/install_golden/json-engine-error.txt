@@ -12,7 +12,7 @@ exit: 1
 -- stderr (30 bytes) --
 Error: the fake engine failed
 
--- engine (1695 bytes) --
+-- engine (1726 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -38,6 +38,7 @@ Error: the fake engine failed
     "MQTTExposure": "",
     "MQTTHost": "",
     "DevAllowEgress": null,
+    "FailedEventReplay": null,
     "BrokerMaxConnections": null,
     "EventStoreMaxWALMiB": null,
     "EventStoreCheckpointTimeout": null,
