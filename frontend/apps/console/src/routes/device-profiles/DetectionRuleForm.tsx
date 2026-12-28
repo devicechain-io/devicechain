@@ -28,11 +28,12 @@ import type { TFunction } from 'i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { FormRow } from '@/components/ui/form-row';
+import { IdField } from '@/components/ui/id-field';
 import { ENTITY_TYPE } from '@/lib/entity-types';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { Checkbox } from '@/components/ui/checkbox';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { errMessage } from '@/routes/common';
 import { AreaUnavailableInline } from '@/components/AreaUnavailable';
 import { AREA, useAreaAbsent } from '@/lib/capabilities';
@@ -57,6 +58,7 @@ import { validateDetectionRule, type ProfileMetric, type RuleWarning } from '@/l
 import { ruleWarningText } from '@/lib/ruleWarnings';
 import { lostFields, ruleSurvivesRoundTrip, sameLogicalRule } from './rule-equal';
 import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Notice } from '@/components/ui/notice';
 import {
   MAX_ACTIONS_PER_RULE,
   MAX_ACTION_TIMEOUT_MS,
@@ -78,6 +80,7 @@ import {
   type RuleType,
 } from './rule-model';
 import '@/i18n/lazy/deviceProfiles';
+import { recordName } from '@/lib/record-name';
 
 
 // Option arrays are FUNCTIONS of `t` (called inside the component that renders them), never
@@ -313,7 +316,7 @@ function ConditionEditor({
           htmlFor="dr-cond-cel"
           description={t('ruleCelDescription')}
         >
-          <Textarea
+          <Textarea code
             id="dr-cond-cel"
             value={cel}
             onChange={(e) => setCel(e.target.value)}
@@ -321,7 +324,7 @@ function ConditionEditor({
             // grammar, never translated (mirrors the domain-note carve-out for CEL fragments).
             // eslint-disable-next-line i18next/no-literal-string
             placeholder={'"temperature" in m && m["temperature"] > 80'}
-            className="min-h-20 font-mono text-xs"
+            className="min-h-20"
           />
         </FormField>
       )}
@@ -747,7 +750,7 @@ export function DetectionRuleForm({
         // metadata is not named: this form does not edit it, and the update leaves what
         // it does not name alone.
         await updateDetectionRule(entity.token, edited);
-        onDone(t('ruleUpdatedToast', { token: entity.token }));
+        onDone(t('ruleUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const created: Required<DetectionRuleCreateRequest> = {
           token: token.trim(),
@@ -755,7 +758,7 @@ export function DetectionRuleForm({
           metadata: null,
         };
         await createDetectionRule(created);
-        onDone(t('ruleCreatedToast', { token: created.token }));
+        onDone(t('ruleCreatedToast', { token: recordName(created) }));
       }
     } catch (err) {
       // Mid-upgrade, an older server cannot record that a rule was drafted with Describe, and
@@ -822,7 +825,7 @@ export function DetectionRuleForm({
           description: description.trim() || null,
           enabled,
         });
-        onDone(t('ruleUpdatedToast', { token: entity!.token }));
+        onDone(t('ruleUpdatedToast', { token: recordName({ token: entity!.token, name }) }));
       } catch (err) {
         setFormError(errMessage(err));
       } finally {
@@ -832,11 +835,11 @@ export function DetectionRuleForm({
     return (
       <div className="space-y-4">
         {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-        <div role="alert" className="rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+        <Notice role="alert">
           {message}
-        </div>
+        </Notice>
         <FormField label={t(draft ? 'ruleUnmodelledDraftLabel' : 'ruleUnmodelledStoredLabel')} htmlFor="dr-unmodelled-source">
-          <Textarea id="dr-unmodelled-source" aria-label={t(draft ? 'ruleUnmodelledDraftLabel' : 'ruleUnmodelledStoredLabel')} readOnly value={pretty} className="min-h-48 font-mono text-xs" />
+          <Textarea code id="dr-unmodelled-source" aria-label={t(draft ? 'ruleUnmodelledDraftLabel' : 'ruleUnmodelledStoredLabel')} readOnly value={pretty} className="min-h-48" />
         </FormField>
         {editing && (
           <>
@@ -846,10 +849,7 @@ export function DetectionRuleForm({
             <FormField label={t('common:colDescription')} htmlFor="dr-description">
               <Textarea id="dr-description" value={description} onChange={(e) => setDescription(e.target.value)} />
             </FormField>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
-              {t('ruleEnabledCheckboxLabel')}
-            </label>
+            <CheckboxField label={t('ruleEnabledCheckboxLabel')} checked={enabled} onChange={setEnabled} />
             <Button onClick={saveMeta} loading={busy} disabled={busy}>
               {t('common:saveChanges')}
             </Button>
@@ -864,10 +864,10 @@ export function DetectionRuleForm({
       <div className="space-y-4">
         {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
         {lostOnOpen != null && (
-          <div className="space-y-1 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+          <Notice>
             <p>{t('ruleLossyOpenWarning')}</p>
             {lostOnOpen.length > 0 && <LostFieldList paths={lostOnOpen} />}
-          </div>
+          </Notice>
         )}
 
         <FormField label={t('common:colName')} htmlFor="dr-name" description={t('ruleNameDescription')}>
@@ -881,21 +881,16 @@ export function DetectionRuleForm({
             placeholder={t('ruleDescriptionPlaceholder')}
           />
         </FormField>
-        <FormField label={t('common:colToken')} htmlFor="dr-token" description={editing ? t('ruleTokenLockedDescription') : undefined}>
-          {editing ? (
-            <Input id="dr-token" value={token} disabled />
-          ) : (
-            <TokenField
-              id="dr-token"
-              entityType={ENTITY_TYPE.detectionRule}
-              value={token}
-              onChange={setToken}
-              seed={name}
-            />
-          )}
-        </FormField>
+        <IdField
+          id="dr-token"
+          entityType={ENTITY_TYPE.detectionRule}
+          value={token}
+          onChange={setToken}
+          seed={name}
+          locked={editing}
+        />
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <FormRow>
           <FormField label={t('ruleTypePickerLabel')} htmlFor="dr-type" description={t('ruleTypePickerDescription')}>
             <Combobox
               id="dr-type"
@@ -928,20 +923,14 @@ export function DetectionRuleForm({
               placeholder={t('ruleSeverityPlaceholder')}
             />
           </FormField>
-        </div>
+        </FormRow>
 
-        <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={enabled} onCheckedChange={(c) => setEnabled(c === true)} />
-          {t('ruleEnabledCheckboxLabel')}
-        </label>
+        <CheckboxField label={t('ruleEnabledCheckboxLabel')} checked={enabled} onChange={setEnabled} />
 
         {/* ADR-062 S4 group scope: pin the rule to a published dynamic entity-group version so it
             fires only for member entities (e.g. an area group for "devices in an arid area"). */}
         <div className="space-y-3 rounded-md border border-border/60 p-3">
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={scoped} onCheckedChange={(c) => setScoped((c === true))} />
-            {t('ruleScopeCheckboxLabel')}
-          </label>
+          <CheckboxField label={t('ruleScopeCheckboxLabel')} checked={scoped} onChange={setScoped} />
           {scoped && (
             <div className="space-y-3 pl-6">
               <FormField
@@ -979,13 +968,13 @@ export function DetectionRuleForm({
                 </FormField>
               )}
               {scopeGroupToken && scopeVersionsStatus === 'ok' && scopeVersions.length === 0 && (
-                <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeNoPublishedVersion')}</p>
+                <p className="text-sm text-warning">{t('ruleScopeNoPublishedVersion')}</p>
               )}
               {scopeGroupToken && scopeVersionsStatus === 'error' && (
-                <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeVersionsLoadError')}</p>
+                <p className="text-sm text-warning">{t('ruleScopeVersionsLoadError')}</p>
               )}
               {scopeUnsupportedKind && (
-                <p className="text-sm text-amber-700 dark:text-amber-400">{t('ruleScopeUnsupportedKind', { ruleType })}</p>
+                <p className="text-sm text-warning">{t('ruleScopeUnsupportedKind', { ruleType })}</p>
               )}
               {scopeGroupToken && scopeGroupVersion != null && !scopeUnsupportedKind && (
                 <p className="text-sm text-muted-foreground" aria-live="polite">
@@ -1037,10 +1026,7 @@ export function DetectionRuleForm({
                 placeholder={t('ruleMetricPlaceholder')}
               />
             </FormField>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={rate} onCheckedChange={(c) => setRate(c === true)} />
-              {t('ruleRateCheckboxLabel')}
-            </label>
+            <CheckboxField label={t('ruleRateCheckboxLabel')} checked={rate} onChange={setRate} />
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-[auto_1fr]">
               <FormField label={t('ruleOperatorLabel')} htmlFor="dr-agg-op">
                 <Combobox id="dr-agg-op" value={aggOp} onChange={setAggOp} options={orderedOps(t)} allowClear={false} />
@@ -1059,7 +1045,7 @@ export function DetectionRuleForm({
 
         {ruleType === 'aggregate' && (
           <div className="space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormRow>
               <FormField label={t('ruleAggFuncLabel')} htmlFor="dr-agg-func">
                 <Combobox id="dr-agg-func" value={aggFunc} onChange={setAggFunc} options={aggFuncOptions(t)} allowClear={false} />
               </FormField>
@@ -1072,7 +1058,7 @@ export function DetectionRuleForm({
                   allowClear={false}
                 />
               </FormField>
-            </div>
+            </FormRow>
             {aggNeedsValueMetric && (
               <FormField label={t('ruleValueMetricLabel')} htmlFor="dr-agg-value-metric" description={t('ruleValueMetricDescriptionAgg')}>
                 <Input
@@ -1219,21 +1205,21 @@ export function DetectionRuleForm({
                       />
                     </FormField>
                     <FormField label={t('inspectorBodyCelLabel')} htmlFor={`dr-http-body-${i}`} description={t('inspectorBodyCelDescription')}>
-                      <Textarea
+                      <Textarea code
                         id={`dr-http-body-${i}`}
                         value={a.bodyTemplate ?? ''}
                         onChange={(e) => setActionAt(i, { bodyTemplate: e.target.value })}
                         placeholder={t('inspectorBodyCelPlaceholder')}
-                        className="min-h-16 font-mono text-xs"
+                        className="min-h-16"
                       />
                     </FormField>
                     <FormField label={t('inspectorHeadersLabel')} htmlFor={`dr-http-headers-${i}`} description={t('inspectorHeadersDescription')}>
-                      <Textarea
+                      <Textarea code
                         id={`dr-http-headers-${i}`}
                         value={a.headers ?? ''}
                         onChange={(e) => setActionAt(i, { headers: e.target.value })}
                         placeholder={t('inspectorHeadersPlaceholder')}
-                        className="min-h-16 font-mono text-xs"
+                        className="min-h-16"
                       />
                     </FormField>
                     <FormField label={t('inspectorSecretHandleLabel')} htmlFor={`dr-http-secret-${i}`} description={t('inspectorSecretHandleDescription')}>
@@ -1269,12 +1255,12 @@ export function DetectionRuleForm({
                         />
                       </FormField>
                       <FormField label={t('inspectorPayloadCelLabel')} htmlFor={`dr-publish-payload-${i}`} description={t('inspectorPayloadCelDescription')}>
-                        <Textarea
+                        <Textarea code
                           id={`dr-publish-payload-${i}`}
                           value={a.payloadTemplate ?? ''}
                           onChange={(e) => setActionAt(i, { payloadTemplate: e.target.value })}
                           placeholder={t('inspectorPayloadCelPlaceholder')}
-                          className="min-h-16 font-mono text-xs"
+                          className="min-h-16"
                         />
                       </FormField>
                       <TimeoutField id={`dr-publish-timeout-${i}`} value={a.timeoutMs ?? ''} onChange={(v) => setActionAt(i, { timeoutMs: v })} />
@@ -1308,14 +1294,14 @@ export function DetectionRuleForm({
                       htmlFor={`dr-payload-${i}`}
                       description={t('rulePayloadDescription')}
                     >
-                      <Textarea
+                      <Textarea code
                         id={`dr-payload-${i}`}
                         value={a.payload}
                         onChange={(e) => setActionAt(i, { payload: e.target.value })}
                         // A JSON payload example, not prose — technical syntax, never translated.
                         // eslint-disable-next-line i18next/no-literal-string
                         placeholder='{"level":0}'
-                        className="min-h-16 font-mono text-xs"
+                        className="min-h-16"
                       />
                     </FormField>
                     <FormField
@@ -1337,7 +1323,7 @@ export function DetectionRuleForm({
           </div>
         )}
 
-        {(hint || scopeHint) && <p className="text-sm text-amber-600 dark:text-amber-500">{hint ?? scopeHint}</p>}
+        {(hint || scopeHint) && <p className="text-sm text-warning">{hint ?? scopeHint}</p>}
 
         {/* Inline compiler feedback (advisory — does not block the draft save). */}
         {!hint && !scopeHint && validation?.status === 'checking' && (
@@ -1353,7 +1339,7 @@ export function DetectionRuleForm({
         {shownWarnings.length > 0 && (
           <ul className="space-y-1" data-testid="rule-warnings">
             {shownWarnings.map((w, i) => (
-              <li key={i} className="text-sm text-amber-600 dark:text-amber-500">
+              <li key={i} className="text-sm text-warning">
                 {ruleWarningText(t, w)}
               </li>
             ))}

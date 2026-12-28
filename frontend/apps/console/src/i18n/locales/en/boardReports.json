@@ -60,7 +60,7 @@
   "days_other": "{{count}} days",
   "channel": "Mail channel",
   "channelHint": "An enabled SMTP notification channel with an encrypted connection.",
-  "channelTokenHint": "Your role cannot list the channels. Enter the token of an enabled SMTP channel with an encrypted connection.",
+  "channelTokenHint": "Your role cannot list the channels. Enter the ID of an enabled SMTP channel with an encrypted connection.",
   "noChannels": "No enabled SMTP channel.",
   "recipients": "Recipients",
   "recipientsHint": "Up to {{max}} members who can see the whole tenant. Each of them can stop the report for themselves.",

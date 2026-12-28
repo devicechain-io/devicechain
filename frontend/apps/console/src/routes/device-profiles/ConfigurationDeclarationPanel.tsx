@@ -23,7 +23,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
 import { EmptyState } from '@/components/ui/empty-state';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import {
   DataTable,
   DataTableHead,
@@ -152,10 +152,10 @@ export function ConfigurationDeclarationPanel({ profileToken }: { profileToken: 
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, DEVICE_WRITE);
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const { t } = useTranslation(['deviceProfiles', 'common']);
   const [version, reload] = useReload();
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => getProfileConfigurationDeclaration(profileToken),
     [profileToken, version],
   );
@@ -173,22 +173,16 @@ export function ConfigurationDeclarationPanel({ profileToken }: { profileToken: 
     reload();
   };
 
-  const remove = async (row: Row) => {
-    if (
-      !(await confirm({
+  const remove = (row: Row) =>
+    confirmed(
+      {
         title: t('deviceProfiles:cfgDeleteTitle'),
         description: t('deviceProfiles:cfgDeleteConfirm', { key: row.key }),
         confirmLabel: t('common:delete'),
-      }))
-    )
-      return;
-    try {
-      await save(keys.filter((r) => r.key !== row.key));
-      toast(t('deviceProfiles:cfgDeleted', { key: row.key }));
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => save(keys.filter((r) => r.key !== row.key)),
+      t('deviceProfiles:cfgDeleted', { key: row.key }),
+    );
 
   const emptyText = canWrite
     ? t('deviceProfiles:cfgEmpty') + ' ' + t('deviceProfiles:cfgEmptyHint')
@@ -228,7 +222,7 @@ export function ConfigurationDeclarationPanel({ profileToken }: { profileToken: 
       {loading && !data ? (
         <LoadingState description={t('deviceProfiles:cfgLoading')} />
       ) : error ? (
-        <ErrorState description={error} />
+        <ErrorState description={error} onRetry={refetch} />
       ) : keys.length === 0 ? (
         <EmptyState description={emptyText} />
       ) : (

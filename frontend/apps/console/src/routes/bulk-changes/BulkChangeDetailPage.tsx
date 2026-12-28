@@ -16,7 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CopyToken } from '@/components/ui/copy-token';
-import { EmptyState } from '@/components/ui/empty-state';
+import { NotFoundState } from '@/components/ui/pending-page';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { getBulkChange, getBulkChangeContract, COMMANDS_KIND, OTA_KIND, type BulkChange } from '@/lib/api/bulk-changes';
@@ -169,7 +169,7 @@ export function BulkChangeReview({ token }: { token: string }) {
       ) : loading ? (
         <LoadingState description={t('loadingDetail')} />
       ) : (
-        <EmptyState description={t('notFound')} />
+        <NotFoundState id={token} />
       )}
     </ReviewFrame>
   );

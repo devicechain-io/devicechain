@@ -7,6 +7,7 @@ import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { FormDrawer } from '@/components/registry/FormDrawer';
 import { Button } from '@/components/ui/button';
+import { Notice } from '@/components/ui/notice';
 import { Input } from '@/components/ui/input';
 import { DateTimePicker } from '@/components/ui/date-time-field';
 import { FormField } from '@/components/ui/form-field';
@@ -59,8 +60,7 @@ export default function StartMaintenanceDialog({ target, onClose, onDone }: {
       <FormField label={t('reason')} htmlFor="am-reason"><Input id="am-reason" value={reason} onChange={e => setReason(e.target.value)} required /></FormField>
       <AlarmKeysEditor keys={keys} onChange={setKeys} />
       <SeverityField value={bypass} onChange={setBypass} />
-      <p className="text-sm text-muted-foreground">{t(broad ? 'broad' : 'narrow')}</p>
-      {!allowed && <p role="status">{t('missingAuthority')}</p>}
+      {!allowed && <Notice tone="warning" role="status">{t(broad ? 'missingBroad' : 'missingAuthority')}</Notice>}
       <Button onClick={submit} loading={busy} disabled={!allowed || !valid}>{t('start')}</Button>
     </div>
   </FormDrawer>;

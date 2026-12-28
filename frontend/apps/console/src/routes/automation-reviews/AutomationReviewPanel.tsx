@@ -25,6 +25,7 @@ import { FormField } from '@/components/ui/form-field';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { LoadingState } from '@/components/ui/loading-state';
 import { ErrorState } from '@/components/ui/error-state';
+import { ErrorBanner } from '@/components/ui/error-banner';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { buildExpectation, parseDevices, type ExpectationRow, type ExpectationShape } from './expectations';
@@ -53,7 +54,7 @@ function Panel({ profileToken }: { profileToken: string }) {
   const { claims } = useAuth();
   const canWrite = hasAuthority(claims, 'device:write');
   const [pageNumber, setPageNumber] = useState(1);
-  const { current: data, loading, error } = useQuery(async () => {
+  const { current: data, loading, error, refetch } = useQuery(async () => {
     const [page, matchingTokens] = await Promise.all([
       listAutomationReviews({ profileToken, pageNumber, pageSize }), matchingDraftReviewTokens(profileToken),
     ]);
@@ -63,7 +64,7 @@ function Panel({ profileToken }: { profileToken: string }) {
   return <div className="space-y-4">
     <ProtectionSection profileToken={profileToken} />
     <SectionPanel title={t('tab')}><Badge variant="secondary">{t('preview')}</Badge>
-      {loading ? <LoadingState description={t('loading')} /> : error ? <ErrorState description={error} />
+      {loading ? <LoadingState description={t('loading')} /> : error ? <ErrorState description={error} onRetry={refetch} />
         : !reviews.length ? <EmptyState description={t('empty')} /> : <>
           <ReviewTable headings={REVIEW_COLUMNS.map(k => t(k))}>
             {reviews.map(r => <tr key={r.token}><td><Link className="text-primary underline" to={reviewPath(r.token)}>{r.token}</Link></td>
@@ -81,7 +82,7 @@ function Panel({ profileToken }: { profileToken: string }) {
 function RunForm({ profileToken }: { profileToken: string }) {
   const { t } = useTranslation('automationReview');
   const navigate = useNavigate();
-  const { current: rules, error: ruleError } = useQuery(() => listDetectionRules(profileToken), [profileToken]);
+  const { current: rules, error: ruleError, refetch } = useQuery(() => listDetectionRules(profileToken), [profileToken]);
   const [rule, setRule] = useState('');
   const [devices, setDevices] = useState('');
   const [windows, setWindows] = useState({ INCIDENT: { start: '', end: '' }, NORMAL: { start: '', end: '' } });
@@ -118,7 +119,7 @@ function RunForm({ profileToken }: { profileToken: string }) {
     finally { inFlight.current = false; setBusy(false); }
   };
   return <SectionPanel title={t('run')}><form className="space-y-4" onSubmit={e => { e.preventDefault(); void submit(); }}>
-    {error && <ErrorState description={error} />}{ruleError && <ErrorState description={ruleError} />}
+    {error && <ErrorBanner message={error} />}{ruleError && <ErrorState description={ruleError} onRetry={refetch} />}
     <FormField label={t('rule')} htmlFor="review-rule"><Select id="review-rule" value={rule} onChange={setRule}>
       <SelectItem value="">{t('automaticRule')}</SelectItem>{rules?.map(r => <SelectItem key={r.token} value={r.token}>{r.name || r.token}</SelectItem>)}
     </Select></FormField>
@@ -129,7 +130,7 @@ function RunForm({ profileToken }: { profileToken: string }) {
       </FormField>)}
     </fieldset>)}</div><p className="text-sm text-muted-foreground">{t('localTime')}</p>
     <FormField label={t('devices')} htmlFor="review-devices" description={t('devicesHint')}>
-      <Textarea id="review-devices" value={devices} onChange={e => setDevices(e.target.value)} />
+      <Textarea code id="review-devices" value={devices} onChange={e => setDevices(e.target.value)} />
     </FormField>{tooMany && <p role="alert">{t('tooManyDevices')}</p>}
     <fieldset className="space-y-3"><legend>{t('expectations')}</legend>{rows.map((row, i) => {
       const prefix = `expect-${row.id}`;
