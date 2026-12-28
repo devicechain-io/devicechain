@@ -77,7 +77,7 @@ export const SUPPORTED_LOCALES: Locale[] = [
   { code: 'en', label: 'English', badge: 'EN' },
   { code: 'es', label: 'Español', badge: 'ES' },
   { code: 'de', label: 'Deutsch', badge: 'DE' },
-  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'approvalsInbox', 'audit', 'automationReview', 'basemap', 'boardReports', 'branding', 'browse', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'devices', 'edgeAgents', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'solutionSetup', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
+  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'approvalsInbox', 'audit', 'automationReview', 'basemap', 'boardReports', 'branding', 'browse', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'deviceSilence', 'devices', 'edgeAgents', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'solutionSetup', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
 ];
 
 export const DEFAULT_LOCALE = 'en';
@@ -109,6 +109,7 @@ export const NAMESPACES = [
   'theme',
   'devices',
   'deviceEsim',
+  'deviceSilence',
   'alarms',
   'approvals',
   'approvalsInbox',

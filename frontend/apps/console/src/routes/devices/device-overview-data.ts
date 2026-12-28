@@ -3,11 +3,14 @@
 
 import { useEffect } from 'react';
 import { isForbiddenError } from '@/lib/api/errors';
-import { useQuery } from '@/lib/hooks/use-query';
+import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 
 // Like the device's Alarms tab, reconcile from the service every 30 seconds.
 // Wait for each request to settle before scheduling its next read.
 export const OVERVIEW_REFRESH_MS = 30_000;
+
+/** `value` is absent (`data` is null) when the caller may not read it. */
+export type OverviewQuery<T> = QueryState<{ value: T } | null>;
 
 export function useOverviewQuery<T>(
   token: string,

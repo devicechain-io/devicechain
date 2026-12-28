@@ -428,5 +428,5 @@
   "notificationChannelConfig": "Configuración (JSON)",
   "notificationChannelConfigHelp": "Los ajustes de conexión no secretos como objeto JSON: host, port y from para el correo; url y auth para un webhook.",
   "notificationChannelConfigInvalid": "La configuración debe ser un objeto JSON.",
-  "assignedDevicesEmpty": "Todavía no hay dispositivos asignados. Asigna uno en la página del propio dispositivo."
+  "assignedDevicesEmpty": "Todavía no hay dispositivos asignados. Asigna uno en Asignación, en la pestaña Detalles del dispositivo."
 }
