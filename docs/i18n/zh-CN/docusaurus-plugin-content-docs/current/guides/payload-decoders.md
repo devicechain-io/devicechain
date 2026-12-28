@@ -277,7 +277,7 @@ sections[0].outputs[1].key: "nope" is not a declared measured metric of this pro
 
 ### 3. 发送载荷 {#device-connection-send}
 
-控制台中设备的 **Send data** 选项卡有一个 **Raw payload** 选项，会用设备自己的凭据生成这些命令。先把这六个字节放进一个文件：
+控制台中设备的 **Send data** 部分有一个 **Raw payload** 选项，会用设备自己的凭据生成这些命令。先把这六个字节放进一个文件：
 
 ```bash
 printf '\x00\xd7\x5a\x0c\xe4\x01' > payload.bin
@@ -303,7 +303,7 @@ mosquitto_pub --cafile instance-ca.crt \
   -f payload.bin
 ```
 
-`202` 或 MQTT 确认表示载荷已收到，并不表示已解码。请在设备的 Events 选项卡中查看读数：`temperature` 21.5、`humidity` 45、`battery` 3300 和 `door` 1。
+`202` 或 MQTT 确认表示载荷已收到，并不表示已解码。请在设备的 Readings and events 选项卡中查看读数：`temperature` 21.5、`humidity` 45、`battery` 3300 和 `door` 1。
 
 ### 4. 不工作时 {#device-connection-failures}
 

@@ -74,9 +74,9 @@ sidebar_position: 19
 
 ### 修改成员的访问权限 {#changing-access}
 
-在某一行的菜单中：
+选择某个成员即可打开其页面。该页面有自己的地址，因此你可以把链接发给其他管理员。你可以在该页面上，或在列表中某一行的菜单中：
 
-- **Edit access**（编辑访问权限）修改成员的 **Roles** 及其 **Can see**。如果在一次保存中同时修改两者，它们会一起保存：任何一项被拒绝，两者都不会改变。
+- **Edit access**（编辑访问权限；在页面上是 **Access** 面板）修改成员的 **Roles** 及其 **Can see**。如果在一次保存中同时修改两者，它们会一起保存：任何一项被拒绝，两者都不会改变。
 - **Disable**（禁用）让成员无法进入本租户，但不将其移除；**Enable**（启用）让其重新进入。
 - **Remove**（移除）将成员移出本租户。其账号会保留，之后可以再次邀请。
 - 对于仍标记为 **Invited** 的成员，**Reissue invitation**（重新签发邀请）会显示新链接并使旧链接失效，**Revoke invitation**（撤销邀请）则使链接失效而不签发新链接。
@@ -103,7 +103,7 @@ sidebar_position: 19
 
 {/* TODO(screenshot): roles-list, the Roles page with platform and tenant roles. */}
 
-选择 **New role**（新建角色）来定义一个角色。为它设置令牌（之后不可更改）、名称和描述，然后从清单中选择其 **Authorities**（权限项）。清单按权限项作用的领域分组，因此 `device:read` 和 `device:write` 一起位于 `device` 之下。`*` 授予全部租户权限项，包括后续版本中新增的权限项。
+选择 **New role**（新建角色）来定义一个角色。为它设置 ID（之后不可更改）、名称和描述，然后从清单中选择其 **Authorities**（权限项）。清单按权限项作用的领域分组，因此 `device:read` 和 `device:write` 一起位于 `device` 之下。`*` 授予全部租户权限项，包括后续版本中新增的权限项。
 
 {/* TODO(screenshot): role-detail, a tenant role with the grouped authority checklist. */}
 
@@ -134,7 +134,7 @@ sidebar_position: 19
 
 ### 客户用户能看到什么 {#what-a-customer-user-sees}
 
-客户用户的侧边栏只有 **Home**（主页）、**Dashboards**（仪表板）、**Alarms**（告警）、**Event history**（事件历史）和 **Devices**（设备），其中：
+客户用户的侧边栏只有 **Home**（主页）、**Dashboards**（仪表板）、**Alarms**（告警）、**Event history**（事件历史）、**Devices**（设备）和 **Alarm maintenance**（告警维护），其中：
 
 - **Devices** 列出当前分配给其客户的设备，以及当前位于其组内的设备。设备被移交给其他客户或移出该组后，会立即从其列表中消失，无需任何人编辑该用户。
 - 设备页面显示其实时状态、最新读数、事件、命令，以及（在你的安装环境运行更新服务时）其更新。事件和告警是设备属于其某个客户期间、或位于其某个组内期间记录的那些：接收设备的客户看不到此前的历史，而移交设备的客户保留其拥有该设备期间的历史。
@@ -144,7 +144,7 @@ sidebar_position: 19
 
 其他一切，从设备配置文件和规则到连接器、审计和设置，都不在他们的侧边栏中；通过地址直接打开此类页面会把他们带回主页。无论其角色如何，服务器都会拒绝他们执行这些操作，因此即使角色对员工而言允许修改配置，客户用户也无法修改你的配置。他们也看不到设备的分配、分面或存储的配置。
 
-右上角的租户标识显示他们所限定的范围及其角色，例如 **Acme · viewer** 或 **Acme, North wing · viewer**（先是其客户和组的名称，然后是角色的令牌）。
+右上角的租户标识显示他们所限定的范围及其角色，例如 **Acme · viewer** 或 **Acme, North wing · viewer**（先是其客户和组的名称，然后是角色的 ID）。
 
 要允许客户用户发送命令，请授予其包含 `command:write` 的角色。之后他们可以向自己能看到的设备发送命令，向其他任何设备发送都会被拒绝。
 
@@ -152,7 +152,7 @@ sidebar_position: 19
 
 控制台中客户的页面有两个与此相关的选项卡：
 
-- **Devices**（设备）列出分配给该客户的设备，即其用户能看到的设备。请在设备自己的 **Assignment**（分配）选项卡中分配设备。
+- **Devices**（设备）列出分配给该客户的设备，即其用户能看到的设备。请在设备自己的 **Assignment**（分配）部分中分配设备。
 - **Users**（用户）列出仅限于该客户的成员。**Invite user**（邀请用户）打开邀请时，**Can see** 已设置为该客户。只有能读取成员的管理员才能看到此选项卡。
 
 {/* TODO(screenshot): customer-users, a customer's Users tab. */}

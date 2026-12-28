@@ -20,7 +20,7 @@ Cada fila es un evento rechazado, del más reciente al más antiguo:
 | --- | --- |
 | **Registrado** | Cuándo registró la plataforma el rechazo. Es el reloj de la plataforma, no el del dispositivo. |
 | **Motivo** | Por qué. Ve la tabla siguiente. |
-| **Token del dispositivo** | El token que **indicó el remitente**. Es lo que afirma el remitente, no una prueba de que el dispositivo exista: para un dispositivo desconocido no nombra nada de su registro. |
+| **ID del dispositivo** | El ID que **indicó el remitente**. Es lo que afirma el remitente, no una prueba de que el dispositivo exista: para un dispositivo desconocido no nombra nada de su registro. |
 | **Lo que indicó la plataforma** | El texto de la propia plataforma, acortado a 512 bytes. |
 | **Agrupados además** | Cuántos registros adicionales del mismo motivo y del mismo dispositivo se contaron en esta fila. Ve el [límite de inundación](#flood-bound). |
 
@@ -41,6 +41,8 @@ Las filas son un informe. **No son una cola**: no se reenvía nada, y los evento
 Si la tabla está vacía y los datos siguen sin aparecer, la plataforma no registró ningún rechazo: comprueba si el dispositivo está [deshabilitado](./device-credentials.md#disabling-a-device) (los eventos de un dispositivo deshabilitado se descartan y se cuentan, pero no aparecen aquí), la conexión del dispositivo, su [estado en vivo](../user-guide/devices.md) y si sus eventos llegan al broker.
 
 ## En la página de un dispositivo {#device-page}
+
+Empieza aquí si sabes qué dispositivo no informa: [¿Por qué no informa este dispositivo?](../user-guide/devices.md#device-silence), en su **Resumen**, comprueba el camino de una lectura e indica el primer problema.
 
 Cuando se rechazaron eventos de un dispositivo en las últimas 24 horas, su página de detalle lo indica, con un enlace a los motivos de ese dispositivo.
 

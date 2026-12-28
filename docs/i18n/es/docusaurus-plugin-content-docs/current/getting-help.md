@@ -78,7 +78,7 @@ suele ser más rápido que esperar una respuesta.
     advertencia indica el tenant, el dispositivo y la métrica, una vez por dispositivo y métrica.
 
     El mismo dato aparece en la página del dispositivo en la consola: cuando un dispositivo pierde
-    claves, un aviso sobre las pestañas indica cuántas, y la pestaña Conectividad lista cada clave con
+    claves, un aviso sobre las pestañas indica cuántas, y la sección Conectividad lista cada clave con
     el motivo, el último valor que envió el dispositivo, cuántas veces y cuándo lo hizo por última vez.
     La misma lista es `droppedMeasurements` en el endpoint GraphQL de device-state. Conserva como máximo
     32 claves por dispositivo y la ve cualquiera que pueda leer las últimas lecturas del dispositivo.

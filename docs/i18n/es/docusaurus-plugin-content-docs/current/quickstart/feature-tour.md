@@ -122,7 +122,7 @@ El script crea dos dispositivos del tipo, `coldroom-a1` y `coldroom-a2`, y da a 
 credencial `MQTT_BASIC`. Un dispositivo presenta el nombre de usuario `<tenant>:<credentialId>` y su
 contraseña; la plataforma guarda solo un resumen (digest) de la contraseña.
 
-En la consola: **Devices → Devices** y después la pestaña **Credentials** de un dispositivo. Consulta
+En la consola: **Devices → Devices** y después la sección **Credentials** de un dispositivo. Consulta
 [Dispositivos](/user-guide/devices) y [Credenciales de dispositivo](../guides/device-credentials.md).
 
 ## 4. Un cliente y cuál es su dispositivo {#4-a-customer}
@@ -132,7 +132,7 @@ de tipo `assigned` del dispositivo al cliente. `coldroom-a2` se deja sin asignar
 mismo tenant. Eso permite que el último paso muestre al cliente viendo un dispositivo mientras el
 operador ve ambos.
 
-En la consola: **Organization → Customers** y la pestaña **Assignment** del dispositivo. Consulta
+En la consola: **Organization → Customers** y la sección **Assignment** del dispositivo. Consulta
 [Activos, clientes y áreas](/user-guide/assets-customers-areas) y
 [Gestión de asignaciones](../guides/managing-assignments.md).
 

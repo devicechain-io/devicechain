@@ -8,7 +8,7 @@ title: Device Credentials
 A device's **identity** is its stable token. Its **credentials** are the material it presents to authenticate, and they are kept separate from that identity. A device can hold several credentials and rotate them without changing its identity.
 
 :::note Status
-Available. You manage credentials from the **Credentials** tab of the device detail page in the console, or over the device-management GraphQL API.
+Available. You manage credentials from the **Credentials** section of the device detail page in the console, or over the device-management GraphQL API.
 :::
 
 ## Credential types
@@ -29,7 +29,7 @@ A secret is **write-only**, and both types have one: the password of an `MQTT_BA
 
 So whatever the type, reading a device's credentials does not give you what you need to authenticate as that device. You can still find a credential by its token: `deviceCredentials` accepts the token, or the fingerprint, as the `credentialId` in its criteria, and the platform digests the token you type before it matches.
 
-Every query that returns a credential still requires **`device:write`**, not `device:read`, because the listing names a device's usernames, expiries and state. A read-only user cannot list a device's credentials, which is why the console does not show them the **Credentials** tab. The requirement takes nothing away from a `device:write` holder, who can already register a credential for any device in the tenant. What it does is keep the listing out of the read-only baseline that every enabled tenant member receives.
+Every query that returns a credential still requires **`device:write`**, not `device:read`, because the listing names a device's usernames, expiries and state. A read-only user cannot list a device's credentials, which is why the console does not show them the **Credentials** section. The requirement takes nothing away from a `device:write` holder, who can already register a credential for any device in the tenant. What it does is keep the listing out of the read-only baseline that every enabled tenant member receives.
 
 ## How a device presents a credential
 
@@ -131,7 +131,7 @@ The `devicechain_devicemanagement_credential_checks_total` metric counts every p
 
 ## Register a credential (console)
 
-1. Open the device's detail page and select the **Credentials** tab.
+1. Open the device's detail page and open the **Credentials** section of the **Connection** tab.
 2. Choose the credential **type** and fill in the fields for that type: generate or paste an access token, or enter a username and password for MQTT-basic. For a password, type one or click **Generate strong password**.
 3. Click **Add credential**.
 4. A banner now shows the password (for `MQTT_BASIC`) or the access token (for `ACCESS_TOKEN`) with a copy button. **Copy it now**: this is the only time it is shown. Click **Done** when you have it. Leaving the page, reloading it or opening another device also clears the banner.

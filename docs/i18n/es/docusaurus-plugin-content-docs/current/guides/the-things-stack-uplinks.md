@@ -67,7 +67,7 @@ Una clave decodificada sin métrica se guarda igualmente, sin unidad.
 En la consola, abre **Conectar → Integraciones** y elige **Nueva integración**:
 
 - **Tipo de remitente**: **The Things Stack v3**. No se puede cambiar después.
-- **Token**: el nombre de la integración en la URL, como `ttn-eu1`. No se puede cambiar después.
+- **ID**: el nombre de la integración en la URL, como `ttn-eu1`. No se puede cambiar después.
 - **Tipos de dispositivo**: `Room sensor`.
 - **Identificador del dispositivo**: **DevEUI**, o **Id de dispositivo** para identificar los dispositivos por su id de dispositivo final en The Things Stack. Elige **Id de dispositivo** para los dispositivos registrados sin DevEUI: con **DevEUI**, un mensaje que no trae ninguno se rechaza con `400`.
 - **Guardar métricas del enlace**: actívalo si quieres guardar junto a las lecturas de cada uplink la intensidad de señal, la relación señal-ruido y el número de pasarelas, como `lorawan.rssi`, `lorawan.snr` y `lorawan.gateways`.

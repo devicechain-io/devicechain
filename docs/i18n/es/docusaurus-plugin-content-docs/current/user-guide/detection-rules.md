@@ -46,10 +46,10 @@ para reglas nuevas. Una regla creada en el lienzo se abre en el lienzo cuando la
 ## Crear una regla con el formulario
 
 El formulario es la forma más rápida de escribir una regla sencilla. Rellenas un nombre, una
-descripción opcional, un token (el identificador permanente de la regla), el **Tipo de regla** y una
+descripción opcional, un ID (el identificador permanente de la regla), el **Tipo de regla** y una
 **Severidad**, y después los campos que necesita ese tipo de regla.
 
-<GuideShot id="rule-form-new" alt="El panel Nueva regla de detección en modo Formulario. Arriba, un recuadro Empezar desde un preajuste ofrece Dispositivo en silencio, Por encima del umbral durante un tiempo y Batería baja. Debajo están los campos Nombre, Descripción y Token, Tipo de regla en Umbral, Severidad en ninguna, una casilla Habilitada, una casilla Limitar el ámbito a un grupo de entidades y la sección Condición." />
+<GuideShot id="rule-form-new" alt="El panel Nueva regla de detección en modo Formulario. Arriba, un recuadro Empezar desde un preajuste ofrece Dispositivo en silencio, Por encima del umbral durante un tiempo y Batería baja. Debajo están los campos Nombre, Descripción y ID, Tipo de regla en Umbral, Severidad en ninguna, una casilla Habilitada, una casilla Limitar el ámbito a un grupo de entidades y la sección Condición." />
 
 Las partes del formulario, de arriba abajo:
 

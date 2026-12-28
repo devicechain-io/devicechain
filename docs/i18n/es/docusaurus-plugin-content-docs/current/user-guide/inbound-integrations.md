@@ -26,7 +26,7 @@ una por encima del límite se rechaza.
 
 ## La lista de integraciones {#the-list}
 
-La lista muestra el nombre, el token y el tipo de remitente de cada integración, los tipos de
+La lista muestra el nombre, el ID y el tipo de remitente de cada integración, los tipos de
 dispositivo a los que puede llegar, cuándo falló por última vez la autenticación de una petición suya y
 su estado. Tres insignias piden atención:
 
@@ -44,7 +44,7 @@ decodificado al que quieras dar una unidad. Después elige **Nueva integración*
 
 - **Tipo de remitente**: **ChirpStack v4**, **The Things Stack v3**, **JSON genérico** o **Binario
   genérico**. Fija cómo se lee el cuerpo y **no se puede cambiar** después.
-- **Token**: parte de la URL a la que publica el remitente. No se puede cambiar después. El token de
+- **ID**: parte de la URL a la que publica el remitente. No se puede cambiar después. El token de
   portador con el que se autentica el remitente se genera por ti.
 - **Nombre** y **Descripción**.
 - **Tipos de dispositivo**: solo se llega por la integración a dispositivos de estos tipos, diga lo que

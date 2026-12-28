@@ -22,11 +22,11 @@ It is for tenant users and administrators who organize a fleet. For the model be
 
 ## Groups
 
-Each family has its own group screen: **Devices → Device Groups**, **Organization → Assets → Asset Groups**,
-**Organization → Customers → Customer Groups** and **Organization → Areas → Area Groups**. A group holds members of one family
-only. The list shows each group's token, name, description and creation date.
+Each family has its own group screen: **Devices → Device groups**, **Organization → Assets → Asset groups**,
+**Organization → Customers → Customer groups** and **Organization → Areas → Area groups**. A group holds members of one family
+only. The list shows each group's name and ID, description and creation date.
 
-<GuideShot id="device-groups-list" alt="The Device Groups list under the Devices menu, with one group, rooftop-units, named Rooftop units and described as every thermostat on the roof. A New device group button is at the top right." />
+<GuideShot id="device-groups-list" alt="The Device groups list under the Devices menu, with one group, rooftop-units, named Rooftop units and described as every thermostat on the roof. A New device group button is at the top right." />
 
 There are two kinds of group:
 
@@ -91,7 +91,7 @@ change would move the entity into or out of. The tab is described in
 [Assets, customers and areas](/user-guide/assets-customers-areas#facets); devices have the same tab.
 
 To set values from a script, use `dcctl attr`. It addresses an entity by kind (`device`, `asset`,
-`area` or `customer`) and token, signs in as the identity you give it, and writes the same value the
+`area` or `customer`) and ID, signs in as the identity you give it, and writes the same value the
 Facets tab does:
 
 ```bash
@@ -134,13 +134,13 @@ language detection rules use.
 ### Saving a dynamic group
 
 When the filter matches what you want, click **Save as group**. The drawer shows the selector again
-and asks for a **Token** (the button beside it generates one) and an optional **Name**. Click
+and asks for an **ID** (the button beside it generates one) and an optional **Name**. Click
 **Save group**.
 
-<GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, a Token field with a generate button, an optional Name field, and a Save group button." />
+<GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, an ID field with a generate button, an optional Name field, and a Save group button." />
 
 The platform checks the selector again when you save, and refuses one it cannot run efficiently.
-Once saved, the group appears under **Saved dynamic groups** for that family, with its token, name and
+Once saved, the group appears under **Saved dynamic groups** for that family, with its ID, name and
 selector. Click **Members** to see who belongs to it right now; the list is worked out from the
 selector each time you open it.
 
