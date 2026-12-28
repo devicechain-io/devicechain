@@ -29,6 +29,10 @@ type Documents = {
     "\n  query FailedEvents($criteria: FailedEventSearchCriteria!) {\n    failedEvents(criteria: $criteria) {\n      results {\n        id\n        occurredTime\n        sourceArea\n        reason\n        reasonCode\n        deviceToken\n        eventType\n        error\n        correlation\n        suppressed\n        overflow\n        payloadStatus\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": typeof types.FailedEventsDocument,
     "\n  query FailedEventSummary($since: String!) {\n    failedEventSummary(since: $since) {\n      reason\n      reasonCode\n      records\n      suppressed\n      devices {\n        deviceToken\n        records\n      }\n    }\n  }\n": typeof types.FailedEventSummaryDocument,
     "\n  query FailedEventCount($deviceToken: String!, $since: String!) {\n    failedEventCount(deviceToken: $deviceToken, since: $since)\n  }\n": typeof types.FailedEventCountDocument,
+    "\n  query FailedEventReplayAvailable {\n    failedEventReplayAvailable\n  }\n": typeof types.FailedEventReplayAvailableDocument,
+    "\n  mutation ReplayFailedEvents($input: ReplayFailedEventsInput!) {\n    replayFailedEvents(input: $input) {\n      ...ReplayJob\n    }\n  }\n  fragment ReplayJob on FailedEventReplay {\n    id\n    dryRun\n    truncated\n    complete\n    counts {\n      status\n      count\n    }\n    items {\n      failureId\n      status\n      detailCode\n      originalReason\n      newReason\n    }\n  }\n": typeof types.ReplayFailedEventsDocument,
+    "\n  query FailedEventReplay($id: ID!) {\n    failedEventReplay(id: $id) {\n      ...ReplayJob\n    }\n  }\n": typeof types.FailedEventReplayDocument,
+    "\n  query FailedEventReplays($limit: Int!) {\n    failedEventReplays(limit: $limit) {\n      id\n      createdAt\n      requestedBy\n      complete\n      counts {\n        status\n        count\n      }\n    }\n  }\n": typeof types.FailedEventReplaysDocument,
 };
 const documents: Documents = {
     "\n  query Events($criteria: EventSearchCriteria!) {\n    events(criteria: $criteria) {\n      results {\n        id\n        deviceToken\n        eventType\n        occurredTime\n        source\n      }\n      pagination {\n        pageStart\n        pageEnd\n        hasMore\n        totalRecords\n      }\n    }\n  }\n": types.EventsDocument,
@@ -45,6 +49,10 @@ const documents: Documents = {
     "\n  query FailedEvents($criteria: FailedEventSearchCriteria!) {\n    failedEvents(criteria: $criteria) {\n      results {\n        id\n        occurredTime\n        sourceArea\n        reason\n        reasonCode\n        deviceToken\n        eventType\n        error\n        correlation\n        suppressed\n        overflow\n        payloadStatus\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.FailedEventsDocument,
     "\n  query FailedEventSummary($since: String!) {\n    failedEventSummary(since: $since) {\n      reason\n      reasonCode\n      records\n      suppressed\n      devices {\n        deviceToken\n        records\n      }\n    }\n  }\n": types.FailedEventSummaryDocument,
     "\n  query FailedEventCount($deviceToken: String!, $since: String!) {\n    failedEventCount(deviceToken: $deviceToken, since: $since)\n  }\n": types.FailedEventCountDocument,
+    "\n  query FailedEventReplayAvailable {\n    failedEventReplayAvailable\n  }\n": types.FailedEventReplayAvailableDocument,
+    "\n  mutation ReplayFailedEvents($input: ReplayFailedEventsInput!) {\n    replayFailedEvents(input: $input) {\n      ...ReplayJob\n    }\n  }\n  fragment ReplayJob on FailedEventReplay {\n    id\n    dryRun\n    truncated\n    complete\n    counts {\n      status\n      count\n    }\n    items {\n      failureId\n      status\n      detailCode\n      originalReason\n      newReason\n    }\n  }\n": types.ReplayFailedEventsDocument,
+    "\n  query FailedEventReplay($id: ID!) {\n    failedEventReplay(id: $id) {\n      ...ReplayJob\n    }\n  }\n": types.FailedEventReplayDocument,
+    "\n  query FailedEventReplays($limit: Int!) {\n    failedEventReplays(limit: $limit) {\n      id\n      createdAt\n      requestedBy\n      complete\n      counts {\n        status\n        count\n      }\n    }\n  }\n": types.FailedEventReplaysDocument,
 };
 
 /**
@@ -103,6 +111,22 @@ export function graphql(source: "\n  query FailedEventSummary($since: String!) {
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  query FailedEventCount($deviceToken: String!, $since: String!) {\n    failedEventCount(deviceToken: $deviceToken, since: $since)\n  }\n"): typeof import('./graphql').FailedEventCountDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query FailedEventReplayAvailable {\n    failedEventReplayAvailable\n  }\n"): typeof import('./graphql').FailedEventReplayAvailableDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation ReplayFailedEvents($input: ReplayFailedEventsInput!) {\n    replayFailedEvents(input: $input) {\n      ...ReplayJob\n    }\n  }\n  fragment ReplayJob on FailedEventReplay {\n    id\n    dryRun\n    truncated\n    complete\n    counts {\n      status\n      count\n    }\n    items {\n      failureId\n      status\n      detailCode\n      originalReason\n      newReason\n    }\n  }\n"): typeof import('./graphql').ReplayFailedEventsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query FailedEventReplay($id: ID!) {\n    failedEventReplay(id: $id) {\n      ...ReplayJob\n    }\n  }\n"): typeof import('./graphql').FailedEventReplayDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query FailedEventReplays($limit: Int!) {\n    failedEventReplays(limit: $limit) {\n      id\n      createdAt\n      requestedBy\n      complete\n      counts {\n        status\n        count\n      }\n    }\n  }\n"): typeof import('./graphql').FailedEventReplaysDocument;
 
 
 export function graphql(source: string) {
