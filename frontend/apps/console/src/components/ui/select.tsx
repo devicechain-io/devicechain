@@ -27,7 +27,7 @@
 
 import * as React from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
-import { Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { Check, ChevronDown, ChevronsUpDown, ChevronUp } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useFormFieldId, useFormFieldLabelId } from './form-field-context';
 
@@ -59,8 +59,9 @@ const Trigger = React.forwardRef<
     <SelectPrimitive.Trigger
       ref={ref}
       className={cn(
-        'flex h-9 w-full items-center justify-between rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm',
-        'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+        // The same box as Combobox's trigger: which of the two a page uses is not the user's concern.
+        'flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background',
+        'focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
         'disabled:cursor-not-allowed disabled:opacity-50',
         '[&>span]:line-clamp-1 [&>span]:text-left',
         'max-sm:min-h-10',
@@ -72,7 +73,7 @@ const Trigger = React.forwardRef<
     >
       <span id={id ? `${id}-value` : undefined}>{children}</span>
       <SelectPrimitive.Icon asChild>
-        <ChevronDown className="size-4 shrink-0 opacity-50" />
+        <ChevronsUpDown size={14} className="shrink-0 opacity-50" />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );

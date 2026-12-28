@@ -24,6 +24,7 @@ import type { WidgetExportResult } from './widget-export';
 const WORDS = {
   en: { button: 'Export data', csv: 'Download CSV', image: 'Download image (PNG)' },
   es: { button: 'Exportar datos', csv: 'Descargar CSV', image: 'Descargar imagen (PNG)' },
+  de: { button: 'Daten exportieren', csv: 'CSV herunterladen', image: 'Bild herunterladen (PNG)' },
   'zh-CN': { button: '导出数据', csv: '下载 CSV', image: '下载图片（PNG）' },
 };
 
@@ -48,7 +49,7 @@ export function fileStamp(at: Date): string {
 function exportWords() {
   const lang = (typeof document !== 'undefined' && document.documentElement.lang) || (typeof navigator !== 'undefined' && navigator.language) || '';
   const base = lang.toLowerCase().split('-')[0];
-  return base === 'es' ? WORDS.es : base === 'zh' ? WORDS['zh-CN'] : WORDS.en;
+  return base === 'es' || base === 'de' ? WORDS[base] : base === 'zh' ? WORDS['zh-CN'] : WORDS.en;
 }
 
 const MENU_STYLE =

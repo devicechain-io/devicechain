@@ -5,9 +5,9 @@
 // this is the one small per-language table (modelled on history-strings.ts); option labels are
 // translated in the console's catalogs, not here.
 
-import { viewerLocale } from '@devicechain/widget-sdk';
 
 import { ACCESS_STRINGS } from './access-strings';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface StateTimelineStrings {
   loading: string;
@@ -30,7 +30,7 @@ export interface StateTimelineStrings {
   segment: (state: string, from: string, to: string) => string;
 }
 
-export const STATE_TIMELINE_STRINGS: Record<'en' | 'es' | 'zh-CN', StateTimelineStrings> = {
+export const STATE_TIMELINE_STRINGS: ByLanguage<StateTimelineStrings> = {
   en: {
     loading: 'Loading',
     unbound: 'Choose a device for this widget',
@@ -63,6 +63,22 @@ export const STATE_TIMELINE_STRINGS: Record<'en' | 'es' | 'zh-CN', StateTimeline
       `Cada tramo es el estado en que estaba su promedio de ${bucket}, no el instante exacto del cambio: una señal que cambia dentro de un intervalo de ${bucket} se lee como el estado del promedio de ese intervalo.`,
     segment: (state, from, to) => `${state}, de ${from} a ${to}`,
   },
+  de: {
+    loading: 'Wird geladen',
+    unbound: 'Wählen Sie ein Gerät für dieses Widget',
+    forbidden: ACCESS_STRINGS.de.forbidden,
+    unsupported: 'Diese Datenquelle kann keine gespeicherten Werte lesen',
+    failed: 'Der Verlauf konnte nicht gelesen werden',
+    empty: 'Keine Messwerte in diesem Zeitraum',
+    baseline: 'Normal',
+    noData: 'Keine Messwerte',
+    levels: { critical: 'Kritisch', major: 'Schwerwiegend', minor: 'Gering', warning: 'Warnung', info: 'Info', normal: 'Normal' },
+    lane: (name, shares, runs) => `${name}: ${shares}. ${runs}`,
+    basis: (bucket) => `Zustand des Mittelwerts je ${bucket}`,
+    basisTitle: (bucket) =>
+      `Jeder Abschnitt ist der Zustand des Mittelwerts über ${bucket}, nicht der genaue Zeitpunkt eines Wechsels: Ein Signal, das innerhalb von ${bucket} wechselt, erscheint als Zustand dieses Mittelwerts.`,
+    segment: (state, from, to) => `${state}, ${from} bis ${to}`,
+  },
   'zh-CN': {
     loading: '正在加载', unbound: '请为此组件选择设备', forbidden: ACCESS_STRINGS['zh-CN'].forbidden,
     unsupported: '此数据源无法读取已存储的历史记录', failed: '无法读取历史记录', empty: '此时段内没有读数',
@@ -76,6 +92,5 @@ export const STATE_TIMELINE_STRINGS: Record<'en' | 'es' | 'zh-CN', StateTimeline
 };
 
 export function stateTimelineStrings(): StateTimelineStrings {
-  const language = viewerLocale()?.toLowerCase().split('-')[0];
-  return language === 'es' ? STATE_TIMELINE_STRINGS.es : language === 'zh' ? STATE_TIMELINE_STRINGS['zh-CN'] : STATE_TIMELINE_STRINGS.en;
+  return inLanguage(STATE_TIMELINE_STRINGS);
 }
