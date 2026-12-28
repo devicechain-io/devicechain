@@ -59,6 +59,18 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#Dashboards": {
+		Probe:          "frontend/apps/console/src/lib/api/dashboard-list.ts",
+		Symbol:         "listDashboards",
+		Why:            "listDashboards builds criteria from pageNumber, pageSize and name only. A caller sending ids must handle an older pod's refusal before relying on the lookup.",
+		OnlyInputField: "DashboardSearchCriteria.ids",
+	},
+	"frontend/apps/dashboard/src/queries.ts#Dashboards": {
+		Probe:          "frontend/apps/dashboard/src/load.ts",
+		Symbol:         "listOpenableDashboards",
+		Why:            "listOpenableDashboards constructs pagination-only criteria, so the viewer never sends ids to an older pod.",
+		OnlyInputField: "DashboardSearchCriteria.ids",
+	},
 	"frontend/apps/console/src/gql/approvals-inbox/graphql.ts#AutomationApprovalsWaiting": {
 		Probe:  "frontend/apps/console/src/lib/api/approvals-inbox.ts",
 		Symbol: "getAutomationApprovalsWaiting",
