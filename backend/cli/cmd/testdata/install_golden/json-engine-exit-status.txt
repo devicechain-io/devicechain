@@ -12,7 +12,7 @@ exit: 1
 -- stderr (83 bytes) --
 Error: creating kind cluster "devicechain": kind create cluster: signal: interrupt
 
--- engine (1695 bytes) --
+-- engine (1726 bytes) --
 {
   "Provider": "local",
   "Options": {
@@ -38,6 +38,7 @@ Error: creating kind cluster "devicechain": kind create cluster: signal: interru
     "MQTTExposure": "",
     "MQTTHost": "",
     "DevAllowEgress": null,
+    "FailedEventReplay": null,
     "BrokerMaxConnections": null,
     "EventStoreMaxWALMiB": null,
     "EventStoreCheckpointTimeout": null,

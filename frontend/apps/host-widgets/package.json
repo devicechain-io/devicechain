@@ -22,10 +22,10 @@
     "@devicechain/dashboards": "0.0.0-dev",
     "@devicechain/widget-sdk": "0.0.0-dev",
     "@devicechain/widgets": "0.0.0-dev",
-    "three": "0.187.0"
+    "three": "0.188.0"
   },
   "devDependencies": {
-    "@babel/core": "^8.1.8",
+    "@babel/core": "^8.1.9",
     "@babel/eslint-parser": "^8.1.8",
     "@babel/preset-react": "^8.1.5",
     "@babel/preset-typescript": "^8.1.8",

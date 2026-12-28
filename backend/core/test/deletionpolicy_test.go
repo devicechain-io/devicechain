@@ -91,6 +91,7 @@ type Origin struct { TenantId string; OriginatorToken *string }
 type Entity struct { TenantId string; EntityToken string }
 type Source struct { TenantId string; SourceDeviceToken string }
 type Plain struct { Token string }
+type Pin struct { TenantId string; MembershipID uint; Kind string; RecordID int64 }
 type HalfAnchor struct { AnchorToken string }
 func migration() { type Local struct { DeviceToken string } }
 `,
@@ -114,6 +115,7 @@ func migration() { type Local struct { DeviceToken string } }
 		"backend/services/example/model/rows.go:Device",
 		"backend/services/example/model/rows.go:Entity",
 		"backend/services/example/model/rows.go:Origin",
+		"backend/services/example/model/rows.go:Pin",
 		"backend/services/example/model/rows.go:Source",
 		"backend/services/example/model/rows.go:TypedAnchor",
 		"backend/services/example/store/row.go:Row",

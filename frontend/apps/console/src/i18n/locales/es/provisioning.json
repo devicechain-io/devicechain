@@ -34,7 +34,6 @@
   "registeredUncapped": "{{count}}",
   "revealClose": "Ya lo copié, cerrar",
   "revealCopyKey": "Copiar la clave de aprovisionamiento",
-  "revealCopyManually": "No se pudo copiar automáticamente. El campo está seleccionado; cópialo a mano.",
   "revealCopySecret": "Copiar el secreto de aprovisionamiento",
   "revealCreatedBody": "Se creó «{{token}}». Entrega esta clave y este secreto a los dispositivos para que se registren.",
   "revealCreatedTitle": "Copia ahora el secreto de aprovisionamiento",
