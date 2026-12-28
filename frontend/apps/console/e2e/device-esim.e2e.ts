@@ -81,6 +81,7 @@ test('exact search and export keep the identifier out of every navigation entry'
     });
   }, [eid, iccid]);
   await page.goto('/devices');
+  await page.getByRole('button', { name: 'More filters' }).click();
   const form = page.getByRole('form', { name: 'eSIM filters' });
   await form.getByRole('button', { name: 'Has eSIM' }).click();
   await page.getByRole('button', { name: 'Has inventory' }).click();
@@ -112,6 +113,7 @@ test('an older pod cannot broaden a filtered list or export', async ({ page, bas
     }] } });
   });
   await page.goto('/devices');
+  await page.getByRole('button', { name: 'More filters' }).click();
   await page.getByLabel('Connectivity provider').fill(provider);
   await page.getByRole('button', { name: 'Apply eSIM filters' }).click();
   await expect(page.getByText(/This server cannot filter by eSIM yet/)).toBeVisible();
@@ -141,6 +143,7 @@ test('a reader without identifier access sees masked identifiers and no exact se
   await expect(page.getByText(iccid)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Record eSIM' })).toHaveCount(0);
   await page.goto('/devices');
+  await page.getByRole('button', { name: 'More filters' }).click();
   await expect(page.getByLabel('Connectivity provider')).toBeVisible();
   await expect(page.getByLabel('Exact EID')).toHaveCount(0);
   await expect(page.getByLabel('Exact ICCID')).toHaveCount(0);
