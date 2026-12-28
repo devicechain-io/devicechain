@@ -151,7 +151,7 @@
   "rolloutStartConfirmTitle": "{{name}} starten?",
   "rolloutStartConfirmBody": "Die aktuellen Mitglieder von {{group}} werden zu den Geräten des Rollouts, und bis zu {{cap}} davon werden jetzt zum Update aufgefordert.",
   "rolloutAbortConfirmTitle": "{{name}} abbrechen?",
-  "rolloutAbortConfirmBody": "Noch nicht benachrichtigte Geräte werden abgebrochen. Die {{inFlight}} Gerät(e), die beim Laden dieser Seite gerade aktualisiert wurden, werden zu Ende geführt, da ein Installer nicht zurückgerufen werden kann; brechen Sie einzelne davon auf dem Tab „Updates“ des Geräts ab. Ein abgebrochener Rollout kann nicht fortgesetzt werden.",
+  "rolloutAbortConfirmBody": "Noch nicht benachrichtigte Geräte werden abgebrochen. Die {{inFlight}} Gerät(e), die beim Laden dieser Seite gerade aktualisiert wurden, werden zu Ende geführt, da ein Installer nicht zurückgerufen werden kann; brechen Sie einzelne davon auf dem Tab „Befehle“ des Geräts unter „Updates“ ab. Ein abgebrochener Rollout kann nicht fortgesetzt werden.",
   "rolloutThresholdPanelTitle": "An der Fehlerschwelle pausiert",
   "rolloutThresholdPanelBody": "{{failures}} Gerät(e) sind fehlgeschlagen oder haben ein unbekanntes Ergebnis, womit die Schwelle von {{threshold}} erreicht ist. Das Fortsetzen setzt diese Zählung nicht zurück: Um weiterzumachen, legen Sie eine höhere Schwelle fest.",
   "rolloutResumeWithThreshold": "Mit dieser Schwelle fortsetzen",

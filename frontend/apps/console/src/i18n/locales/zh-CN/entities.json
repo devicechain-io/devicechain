@@ -428,5 +428,5 @@
   "notificationChannelConfig": "配置（JSON）",
   "notificationChannelConfigHelp": "非机密的连接设置，格式为 JSON 对象：电子邮件使用 host、port 和 from；Webhook 使用 url 和 auth。",
   "notificationChannelConfigInvalid": "配置必须是 JSON 对象。",
-  "assignedDevicesEmpty": "尚未分配设备。请在设备自己的页面上分配。"
+  "assignedDevicesEmpty": "尚未分配设备。请在设备的“详细信息”选项卡的“分配”部分中分配。"
 }
