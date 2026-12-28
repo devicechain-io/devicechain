@@ -1292,29 +1292,29 @@ type PrincipalIncarnationStanding {
     qualifies: Boolean!
 }
 
-"""The kind of destination pinned by a member."""
+"""(Preview: may change in a minor release.) The kind of destination pinned by a member."""
 enum FavouriteKind {
-    """A Console navigation destination."""
+    """(Preview: may change in a minor release.) A Console navigation destination."""
     PAGE
-    """A device record."""
+    """(Preview: may change in a minor release.) A device record."""
     DEVICE
-    """A dashboard record."""
+    """(Preview: may change in a minor release.) A dashboard record."""
     DASHBOARD
 }
 
-"""One private pin. Resolve record names and access through the owning service."""
+"""(Preview: may change in a minor release.) One private pin. Resolve record names and access through the owning service."""
 type Favourite {
-    """The destination's category."""
+    """(Preview: may change in a minor release.) The destination's category."""
     kind: FavouriteKind!
-    """The page key or positive decimal record ID."""
+    """(Preview: may change in a minor release.) The page key or positive decimal record ID."""
     key: String!
 }
 
-"""A canonical destination in the current tenant."""
+"""(Preview: may change in a minor release.) A canonical destination in the current tenant."""
 input FavouriteTarget {
-    """The category that determines how to interpret the key."""
+    """(Preview: may change in a minor release.) The category that determines how to interpret the key."""
     kind: FavouriteKind!
-    """A page key of up to 64 ASCII letters, digits, underscores or hyphens starting with a letter, or a positive decimal record ID without leading zeros."""
+    """(Preview: may change in a minor release.) A page key of up to 64 ASCII letters, digits, underscores or hyphens starting with a letter, or a positive decimal record ID without leading zeros."""
     key: String!
 }
 
@@ -1328,7 +1328,7 @@ administration is a separate API.
 # roles. The identity directory, the role catalogue and the tenant registry stay on the
 # instance-scoped admin API (admin_schema.graphql).
 type Query {
-    """The signed-in person's private pins in this tenant, newest first."""
+    """(Preview: may change in a minor release.) The signed-in person's private pins in this tenant, newest first."""
     myFavourites: [Favourite!]!
 
     """Liveness check. Always returns the string "pong". Needs no token."""
@@ -1637,13 +1637,13 @@ their tenant's look and defaults, and manage the tenant's members, invitations a
 """
 type Mutation {
     """
-    Pin or remove a destination for the signed-in member and return the updated list,
+    (Preview: may change in a minor release.) Pin or remove a destination for the signed-in member and return the updated list,
     newest first. Repeating a pin preserves its place. Up to ten pins per membership.
     """
     setFavourite(
-        """The page or record to change."""
+        """(Preview: may change in a minor release.) The page or record to change."""
         target: FavouriteTarget!
-        """True to pin, false to remove."""
+        """(Preview: may change in a minor release.) True to pin, false to remove."""
         pinned: Boolean!
     ): [Favourite!]!
 
