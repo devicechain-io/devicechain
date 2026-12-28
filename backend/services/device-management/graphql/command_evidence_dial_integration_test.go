@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,16 +58,29 @@ func slowDials(t *testing.T) *atomic.Int64 {
 	return delay
 }
 
-// The evidence read has 250 ms. Connecting takes longer than that here, and is not part of it:
-// the first read after a start, with no connection open yet, still answers.
+// The evidence read has 250 ms, and each of its statements 100 ms. Connecting takes longer than
+// that here, and is not part of it: the first read after a start, with no connection open yet,
+// still answers. A loaded machine can overrun a statement's own budget, so a read that did not
+// answer is tried again, each time from a new Api whose evidence pool has no connection yet:
+// were connecting counted, none of them could answer.
 func TestFirstCommandEvidenceReadSurvivesASlowConnect(t *testing.T) {
+	const connect = 600 * time.Millisecond
 	delay := slowDials(t)
 	f := newControlHoldPG(t)
-	t.Cleanup(func() { require.NoError(t, f.api.CloseCommandEvidence()) })
-	r := admissionRig{api: f.api, tenant: f.tenant}
-	delay.Store(int64(600 * time.Millisecond))
-	got := serve(t, r.service(), `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
-		claimGeneration } }`, admissionVars([]string{"acme-pump"}, "setpoint", bySchedule))
-	requireServed(t, got, "commandControlEvidence")
-	require.Equal(t, "0", got.data["commandControlEvidence"].(map[string]any)["claimGeneration"])
+	delay.Store(int64(connect))
+	for attempt := 1; attempt <= 5; attempt++ {
+		api := model.NewApi(f.api.RDB)
+		t.Cleanup(func() { require.NoError(t, api.CloseCommandEvidence()) })
+		r := admissionRig{api: api, tenant: f.tenant}
+		got := serve(t, r.service(), `query($i: ControlAdmissionInput!) { commandControlEvidence(input: $i) {
+			claimGeneration } }`, admissionVars([]string{"acme-pump"}, "setpoint", bySchedule))
+		requireServed(t, got, "commandControlEvidence")
+		generation := got.data["commandControlEvidence"].(map[string]any)["claimGeneration"]
+		if generation == "0" {
+			return
+		}
+		t.Logf("attempt %d: the first read did not answer (claimGeneration %v)", attempt, generation)
+	}
+	require.FailNow(t, "no first read answered: connecting is counted in its budget, "+
+		"or this machine is too slow to run the read within it")
 }

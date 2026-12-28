@@ -245,6 +245,20 @@ describe('AlarmTable actions', () => {
     expect(screen.queryByText('Ack')).toBeNull();
   });
 
+  it('keeps the actions at the right edge while the other columns scroll', () => {
+    render(
+      <AlarmTable
+        widget={widget('alarm-table')}
+        data={state({ alarms: [alarm({ state: 'ACTIVE' })], total: 1 })}
+        actions={fakeActions(true)}
+      />,
+    );
+    for (const box of [screen.getByText('Actions'), screen.getByText('Clear').closest('td')!]) {
+      expect(box.style.position).toBe('sticky');
+      expect(box.style.right).toBe('0px');
+    }
+  });
+
   it('an active unacknowledged alarm gets Ack + Clear, and clicking Ack calls the seam', () => {
     const actions = fakeActions(true);
     render(

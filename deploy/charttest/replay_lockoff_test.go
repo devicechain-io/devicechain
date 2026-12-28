@@ -11,8 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
-func TestChartRefusesFailedReplay(t *testing.T) {
-	const message = "Failed-event replay is not available in this release; it is planned for a later release."
+func TestChartRefusesFailedReplayInTheDocument(t *testing.T) {
+	const message = "Failed-event replay cannot be set in the configuration document, Helm values or a values overlay. Switch it on with dcctl upgrade --failed-event-replay."
 	const root = "      secrets:\n        rootKey: " + rootKeyFixture + "\n"
 	for _, tc := range []struct{ name, values string }{
 		{"toggle", "failedEventReplayEnabled: true\ninstance:\n  config:\n    infrastructure:\n" + root},
@@ -24,7 +24,7 @@ func TestChartRefusesFailedReplay(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := renderWithRootKeyLookup(t, tc.values, nil)
 			if err == nil || !strings.Contains(err.Error(), message) {
-				t.Fatalf("expected the release lock message, got %v", err)
+				t.Fatalf("expected the refusal that names the command, got %v", err)
 			}
 		})
 	}

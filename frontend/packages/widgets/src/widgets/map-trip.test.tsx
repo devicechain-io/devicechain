@@ -10,7 +10,7 @@ import { WidgetTimeRangeProvider, WidgetTimeZoneProvider, type LocationStreamSta
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ paths: [] as unknown[], markers: new Map<HTMLElement, [number, number]>(), fits: 0 }));
+const m = vi.hoisted(() => ({ paths: [] as unknown[], markers: new Map<HTMLElement, [number, number]>(), fits: 0, styleLoaded: true, idle: new Set<() => void>() }));
 
 vi.mock('maplibre-gl', () => {
   class FakeMap {
@@ -21,8 +21,9 @@ vi.mock('maplibre-gl', () => {
     fitBounds() { m.fits++; }
     getContainer() { return this.options.container; }
     on() {}
-    off() {}
-    isStyleLoaded() { return true; }
+    once(event: string, handler: () => void) { if (event === 'idle') m.idle.add(handler); }
+    off(_event: string, handler: () => void) { m.idle.delete(handler); }
+    isStyleLoaded() { return m.styleLoaded; }
     getSource(id: string) { return this.sources.get(id); }
     addSource(id: string, { data }: { data: unknown }) {
       m.paths.push(data);
@@ -76,7 +77,7 @@ const path = async () => ({ locations: [fix(0, 1), fix(1, 2), fix(2, 3), fix(3, 
 const where = () => [...m.markers.values()];
 const slider = () => screen.findByRole('slider', { name: words.position });
 
-beforeEach(() => { document.documentElement.lang = 'en'; m.paths.length = 0; m.markers.clear(); m.fits = 0; });
+beforeEach(() => { document.documentElement.lang = 'en'; m.paths.length = 0; m.markers.clear(); m.fits = 0; m.styleLoaded = true; m.idle.clear(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); document.documentElement.lang = ''; });
 
 it('draws the path of the board range and stands on its last position in a past range', async () => {
@@ -88,6 +89,18 @@ it('draws the path of the board range and stands on its last position in a past 
   expect(where()).toEqual([[4, 10]]);
   expect(m.fits).toBe(1);
   expect(read).toHaveBeenCalledExactlyOnceWith('truck', { startTime: '2026-10-14T05:00:00.000Z', endTime: '2026-10-14T06:00:00.000Z' });
+});
+
+// MapLibre's `load` fires once, and the style can read as loading again after it (tiles on the way).
+it('draws the path once the map is idle when the style is still loading as the path arrives', async () => {
+  m.styleLoaded = false;
+  mount(path);
+  await slider();
+  await waitFor(() => expect(m.idle.size).toBe(1));
+  expect(m.paths).toHaveLength(0);
+  m.styleLoaded = true;
+  act(() => { for (const handler of m.idle) handler(); });
+  expect(m.paths).toHaveLength(1);
 });
 
 it('keeps the live position on a live board until someone moves along the path', async () => {
