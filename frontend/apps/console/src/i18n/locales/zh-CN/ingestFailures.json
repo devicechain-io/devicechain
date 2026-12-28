@@ -65,7 +65,7 @@
   "replayDetail_INCARNATION_MISMATCH": "此事件发生后，设备曾被删除并重新注册。",
   "replayDetail_INDEX_EXPIRED": "此事件的记录已不再保留。",
   "replayDetail_IN_PROGRESS": "正在重放。",
-  "replayDetail_MESSAGE_OLDER_THAN_DEVICE": "该消息在此设备创建或获得其 ID之前就已收到，因此可能由其他设备发送。",
+  "replayDetail_MESSAGE_OLDER_THAN_DEVICE": "该消息在此设备创建或获得其 ID 之前就已收到，因此可能由其他设备发送。",
   "replayDetail_NOT_FOUND_OR_NOT_SELECTED": "未找到此记录。",
   "replayDetail_NO_STORED_READINGS": "此事件没有可存储的读数。",
   "replayDetail_PARTLY_STORED": "该事件的一部分已在历史记录中，或历史记录中保存了不同的值。未写入任何内容。",

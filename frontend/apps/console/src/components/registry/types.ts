@@ -80,8 +80,8 @@ export interface RegistryResource<T> {
    */
   area?: Area;
 
-  /** The authority creating one needs. Without it the list offers no New. Default `device:write`. */
-  createRequires?: string;
+  /** The authorities creating one needs. Without all of them the list offers no New. Default `device:write`. */
+  createRequires?: readonly string[];
 
   // ── Data plane ──
   list: (page: { pageNumber: number; pageSize: number }) => Promise<RegistryListResult<T>>;

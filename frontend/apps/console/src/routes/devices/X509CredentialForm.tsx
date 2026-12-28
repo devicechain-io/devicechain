@@ -20,6 +20,7 @@ import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { FormField } from '@/components/ui/form-field';
 import { useToast } from '@/components/ui/toast';
+import { Notice } from '@/components/ui/notice';
 import { useQuery } from '@/lib/hooks/use-query';
 import { formatTime } from '@/lib/utils';
 import { createDeviceCredential, MAX_X509_CREDENTIALS_PER_DEVICE } from '@/lib/api/credentials';
@@ -116,9 +117,9 @@ export function X509CredentialForm({
         </div>
       )}
       {atCap && (
-        <p role="status" className="rounded-md border border-warning/40 bg-warning/5 p-3 text-sm text-foreground">
+        <Notice role="status">
           {t('credentialCapReached', { max: MAX_X509_CREDENTIALS_PER_DEVICE })}
-        </p>
+        </Notice>
       )}
       <FormField label={t('credentialPemLabel')} htmlFor="x509-pem" description={t('credentialPemHelp')}>
         <PemInput

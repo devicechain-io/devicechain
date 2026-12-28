@@ -23,6 +23,8 @@ export const geofenceResource: RegistryResource<GeoFence> = {
   basePath: '/geofences',
   i18nKey: 'geofence',
   banner: 'areas',
+  // eslint-disable-next-line i18next/no-literal-string -- authorities, not text.
+  createRequires: ['device:write', 'location:read'],
   list: listGeoFences,
   load: getGeoFence,
   remove: deleteGeoFence,
