@@ -18,6 +18,7 @@ type FleetOperationReadinessResolver struct {
 	protocolVersion int32
 	enforcement     string
 	handoffs        func(kind string) bool
+	intents         bool // the operator lets intents act on this pod
 	executableKinds []string
 	orphans         func() (int64, error)
 
@@ -32,6 +33,9 @@ func (r *FleetOperationReadinessResolver) ProtocolVersion() int32 { return r.pro
 func (r *FleetOperationReadinessResolver) Enforcement() string    { return r.enforcement }
 
 func (r *FleetOperationReadinessResolver) DriverProtocol() int32 {
+	if r.intents {
+		return int32(ledger.StandingApprovalProtocol)
+	}
 	protocol := int32(ledger.SupportedDriverProtocol)
 	for _, kind := range model.FleetOperationKindAvailability(nil, r.handoffs) {
 		if kind.Available {
@@ -119,6 +123,7 @@ func (r *SchemaResolver) BulkChangeReadiness(ctx context.Context) (*FleetOperati
 		protocolVersion: model.FleetOperationWriterProtocolVersion,
 		enforcement:     enforcement,
 		handoffs:        api.FleetHandoffActive,
+		intents:         api.IntentActing,
 		executableKinds: ledger.ExecutableKinds(),
 		orphans:         func() (int64, error) { return api.CountOrphanedDeviceAttributes(ctx) },
 	}, nil
