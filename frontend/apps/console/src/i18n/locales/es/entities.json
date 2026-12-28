@@ -276,9 +276,6 @@
   "assetChildrenTitle": "Directamente debajo",
   "assetChildrenLoading": "Cargando activos dependientes…",
   "assetNoChildren": "No hay nada archivado bajo este activo.",
-  "assetDevicesLoading": "Cargando dispositivos vinculados…",
-  "assetNoDevices": "Ningún dispositivo está asignado a este activo.",
-  "assetDevicesCount": "Mostrando {{shown}} de {{total}}.",
   "assetPropertiesContractDeclaresNone": "La versión {{version}} del contrato de este tipo no declara propiedades, así que este activo no lleva ninguna.",
   "assetPropertiesEmpty": "No hay propiedades almacenadas.",
   "assetPropertiesExplain": "Estos valores completan el contrato publicado como versión {{version}} por el tipo de este activo.",
@@ -399,14 +396,12 @@
   "notificationChannelNew": "Nuevo canal",
   "notificationChannelEdit": "Canal “{{token}}”",
   "notificationChannelListEmpty": "Aún no hay canales de notificación definidos.",
-  "notificationChannelRemoveConfirm": "¿Eliminar el canal “{{token}}” y su credencial almacenada? No se puede eliminar un canal que una política todavía utiliza.",
+  "notificationChannelRemoveConfirm": "¿Eliminar el canal {{token}} y su credencial almacenada? No se puede eliminar un canal que una política todavía utiliza.",
   "notificationChannelDeleteTitle": "Eliminar canal",
   "notificationChannelCreateAction": "Crear canal",
   "notificationChannelCreatedToast": "Canal “{{token}}” creado",
   "notificationChannelUpdatedToast": "Canal “{{token}}” actualizado",
   "notificationChannelDeletedToast": "Canal “{{token}}” eliminado",
-  "notificationChannelTokenPlaceholder": "ops-slack",
-  "notificationChannelTokenFixed": "El identificador del canal; no puede cambiar aquí.",
   "notificationChannelColEnabled": "Habilitado",
   "notificationChannelColSecret": "Credencial",
   "notificationChannelSecretStored": "Almacenada",
@@ -432,5 +427,6 @@
   "notificationChannelLinkBaseHelp": "Opcional. La dirección de esta consola; los mensajes incluirán entonces un enlace «Abrir alarmas».",
   "notificationChannelConfig": "Configuración (JSON)",
   "notificationChannelConfigHelp": "Los ajustes de conexión no secretos como objeto JSON: host, port y from para el correo; url y auth para un webhook.",
-  "notificationChannelConfigInvalid": "La configuración debe ser un objeto JSON."
+  "notificationChannelConfigInvalid": "La configuración debe ser un objeto JSON.",
+  "assignedDevicesEmpty": "Todavía no hay dispositivos asignados. Asigna uno en la página del propio dispositivo."
 }

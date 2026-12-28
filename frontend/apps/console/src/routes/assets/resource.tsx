@@ -7,7 +7,7 @@ import { RegistryInstanceForm, recordColumn, createdColumn, type RegistryResourc
 import { TypeCapsule, appearanceOf } from '@/components/TypeCapsule';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
 import { AssetHierarchyPanel } from '@/routes/assets/AssetHierarchyPanel';
-import { AssetDevicesPanel } from '@/routes/assets/AssetDevicesPanel';
+import { AssignedDevices } from '@/components/AssignedDevices';
 import { AssetPropertiesPanel } from '@/routes/assets/AssetPropertiesPanel';
 import {
   listAssets,
@@ -112,7 +112,7 @@ export const assetResource: RegistryResource<Asset> = {
     {
       value: 'devices',
       label: 'entities:assetDevicesTab',
-      render: (a) => <AssetDevicesPanel assetToken={a.token} />,
+      render: (a) => <AssignedDevices type="asset" token={a.token} />,
     },
   ],
 };

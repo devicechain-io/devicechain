@@ -433,7 +433,7 @@ describe('authoring a facet value', () => {
     render(<EntityAttributesPanel entityType="device" entityToken="therm-1" />);
 
     expect(await screen.findByText(/stored as JSON/)).toBeTruthy();
-    expect(screen.getByText(/does not match it/)).toBeTruthy();
+    expect(screen.getByText(/browsing does not find it/)).toBeTruthy();
     // Not "unset" — the value is there, it is the TYPE that is wrong, and conflating the
     // two would send the user looking for a value they already authored.
     expect(screen.queryByText('Not set')).toBeNull();

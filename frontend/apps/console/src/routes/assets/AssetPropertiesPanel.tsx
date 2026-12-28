@@ -129,7 +129,7 @@ export function AssetPropertiesPanel({
   const [reloadKey] = useReload();
   const typeToken = asset.assetType?.token ?? '';
 
-  const { current: data, loading, error } = useQuery(
+  const { current: data, loading, error, refetch } = useQuery(
     () => (typeToken ? getActiveAssetTypeVersion(typeToken) : Promise.resolve(null)),
     [typeToken, reloadKey],
   );
@@ -175,7 +175,7 @@ export function AssetPropertiesPanel({
 
   if (!typeToken) return <ErrorState description={t('entities:assetPropertiesNoType')} />;
   if (loading && !data) return <LoadingState description={t('common:loading')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
 
   if (!data) {
     return (
@@ -188,7 +188,7 @@ export function AssetPropertiesPanel({
   if (structured) {
     return (
       <div className="max-w-3xl space-y-3">
-        <p className="max-w-prose text-sm font-medium text-amber-600 dark:text-amber-500">
+        <p className="max-w-prose text-sm font-medium text-warning">
           {t('entities:assetPropertiesStructured')}
         </p>
         <pre className="overflow-x-auto rounded-md border bg-muted/40 p-3 font-mono text-xs">

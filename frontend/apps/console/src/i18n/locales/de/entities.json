@@ -276,9 +276,6 @@
   "assetChildrenTitle": "Direkt darunter",
   "assetChildrenLoading": "Untergeordnete Assets werden geladen…",
   "assetNoChildren": "Unter diesem Asset ist nichts abgelegt.",
-  "assetDevicesLoading": "Zugeordnete Geräte werden geladen…",
-  "assetNoDevices": "Diesem Asset ist kein Gerät zugewiesen.",
-  "assetDevicesCount": "{{shown}} von {{total}} werden angezeigt.",
   "assetPropertiesContractDeclaresNone": "Version {{version}} des Vertrags dieses Typs deklariert keine Eigenschaften, daher hat dieses Asset keine.",
   "assetPropertiesEmpty": "Keine Eigenschaften gespeichert.",
   "assetPropertiesExplain": "Diese Werte füllen den Vertrag, den der Typ dieses Assets als Version {{version}} veröffentlicht hat.",
@@ -399,14 +396,12 @@
   "notificationChannelNew": "Neuer Kanal",
   "notificationChannelEdit": "Kanal „{{token}}“",
   "notificationChannelListEmpty": "Noch keine Benachrichtigungskanäle definiert.",
-  "notificationChannelRemoveConfirm": "Kanal „{{token}}“ und seine gespeicherten Zugangsdaten löschen? Ein Kanal, den noch eine Richtlinie verwendet, kann nicht gelöscht werden.",
+  "notificationChannelRemoveConfirm": "Kanal {{token}} und seine gespeicherten Zugangsdaten löschen? Ein Kanal, den noch eine Richtlinie verwendet, kann nicht gelöscht werden.",
   "notificationChannelDeleteTitle": "Kanal löschen",
   "notificationChannelCreateAction": "Kanal anlegen",
   "notificationChannelCreatedToast": "Kanal „{{token}}“ angelegt",
   "notificationChannelUpdatedToast": "Kanal „{{token}}“ aktualisiert",
   "notificationChannelDeletedToast": "Kanal „{{token}}“ gelöscht",
-  "notificationChannelTokenPlaceholder": "ops-slack",
-  "notificationChannelTokenFixed": "Die ID des Kanals; sie kann hier nicht geändert werden.",
   "notificationChannelColEnabled": "Aktiviert",
   "notificationChannelColSecret": "Zugangsdaten",
   "notificationChannelSecretStored": "Gespeichert",
@@ -432,5 +427,6 @@
   "notificationChannelLinkBaseHelp": "Optional. Die Adresse dieser Konsole; Nachrichten enthalten dann einen Link „Alarme öffnen“ dorthin.",
   "notificationChannelConfig": "Konfiguration (JSON)",
   "notificationChannelConfigHelp": "Die nicht geheimen Verbindungseinstellungen als JSON-Objekt: host, port und from für E-Mail; url und auth für einen Webhook.",
-  "notificationChannelConfigInvalid": "Die Konfiguration muss ein JSON-Objekt sein."
+  "notificationChannelConfigInvalid": "Die Konfiguration muss ein JSON-Objekt sein.",
+  "assignedDevicesEmpty": "Noch keine Geräte zugewiesen. Weisen Sie eines auf der Seite des Geräts zu."
 }
