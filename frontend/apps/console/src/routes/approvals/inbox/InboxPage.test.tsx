@@ -305,6 +305,28 @@ describe('the approvals inbox', () => {
       await waitFor(() => expect(sent('query BulkChangesWaiting').length).toBeGreaterThan(1));
     });
 
+    it('shows the command and its parameters before a planned bulk command is started in place', async () => {
+      h.authorities.push('command:read', 'command:write');
+      answers['query CommandAgentProposals('] = () => page([]);
+      const change = { ...bulk, kind: 'commands.send', name: 'Dim lamps', evidence: 'OPEN', executor: 'IDLE', pauseReason: null, holdCode: null, reversalOf: null, contractVersion: 1, contractDigest: 'sha256:command',
+        safety: { effectivePostsPerSecond: 10, effectiveFailureThreshold: 5, effectiveAmbiguityThreshold: null },
+        progress: { planned: 40, retrying: 0, posted: 0, refused: 0, skipped: 0, cancelled: 0, confirmed: 0, serverApplied: 0, failed: 0, superseded: 0, ambiguous: 0, resolved: 0, awaitingEvidence: 0 } };
+      const contract = JSON.stringify({ kind: 'commands.send', intent: { command: 'dim', payload: '{"level":40}' }, safety: { maxPostsPerSecond: 10, failureThreshold: 5, settleDeadlineSeconds: 3600 } });
+      answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [change], pagination: { totalRecords: 1 } } });
+      answers['query BulkChange('] = () => ({ bulkChange: change });
+      answers['query BulkChangeContract('] = () => ({ bulkChange: { contractDigest: 'sha256:command', contract } });
+      answers['query BulkChangeCommandLines('] = () => ({ bulkChangeLines: { results: [], pagination: { pageEnd: 0, totalRecords: 0 } } });
+      answers['mutation StartBulkChange('] = () => ({ startBulkChange: { dispatch: 'RUNNING' } });
+      show('/approvals?kind=bulk-change&id=bulk-1');
+      const summary = within(await screen.findByLabelText('Summary of this change'));
+      expect(summary.getByText('dim')).toBeTruthy();
+      expect(summary.getByText('{"level":40}')).toBeTruthy();
+      expect(summary.getByText(/cannot be reversed/)).toBeTruthy();
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(screen.getByRole('button', { name: /^Start/ }));
+      await waitFor(() => expect(sent('mutation StartBulkChange')[0]?.[2]).toEqual({ token: 'bulk-1', contractDigest: 'sha256:command' }));
+    });
+
     it('promotes a rollout in place, naming the stage on screen', async () => {
       const cohort = (name: string) => ({ name, deviceTokens: ['a'], percentage: null, manualPromotion: true, progress });
       const full = { ...rollout, groupToken: 'pumps', groupVersion: 1, maxInFlight: 5, failureThreshold: null, targetCount: 25, failureRate: null, haltSequence: 0, haltFailures: 0, haltSamples: 0,

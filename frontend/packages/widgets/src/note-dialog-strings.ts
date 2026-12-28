@@ -3,7 +3,7 @@
 
 // The words of the dialog that writes a chart note (note-dialog.tsx), in its lazy chunk.
 
-import { viewerLocale } from '@devicechain/widget-sdk';
+import { inLanguage, type ByLanguage } from './in-language';
 
 export interface NoteDialogStrings {
   add: string;
@@ -26,7 +26,7 @@ export interface NoteDialogStrings {
   failed: (reason: string) => string;
 }
 
-export const NOTE_DIALOG_STRINGS: Record<'en' | 'es' | 'zh-CN', NoteDialogStrings> = {
+export const NOTE_DIALOG_STRINGS: ByLanguage<NoteDialogStrings> = {
   en: {
     add: 'Add a note', edit: 'Edit note', remove: 'Delete note', text: 'Note',
     about: 'About', board: 'The whole dashboard', device: (d) => `Only ${d}`,
@@ -49,6 +49,17 @@ export const NOTE_DIALOG_STRINGS: Record<'en' | 'es' | 'zh-CN', NoteDialogString
     endBeforeStart: 'El fin debe ser posterior al inicio.',
     failed: (reason) => `No se confirmó el cambio: ${reason}`,
   },
+  de: {
+    add: 'Notiz hinzufügen', edit: 'Notiz bearbeiten', remove: 'Notiz löschen', text: 'Notiz',
+    about: 'Bezug', board: 'Das ganze Dashboard', device: (d) => `Nur ${d}`,
+    start: 'Zeit', range: 'Sie gilt für einen Zeitraum', end: 'Ende',
+    zone: (zone, offset) => `Zeiten in ${zone} (${offset}).`,
+    visible: 'Alle, die dieses Dashboard öffnen können, können die Notiz lesen.',
+    cancel: 'Abbrechen', save: 'Speichern', removeConfirm: 'Diese Notiz für alle löschen?',
+    invalidTime: 'Geben Sie Datum und Uhrzeit ein, zum Beispiel 2027-06-01 08:30.',
+    endBeforeStart: 'Das Ende muss nach dem Beginn liegen.',
+    failed: (reason) => `Die Änderung wurde nicht bestätigt: ${reason}`,
+  },
   'zh-CN': {
     add: '添加备注', edit: '编辑备注', remove: '删除备注', text: '备注',
     about: '针对', board: '整个仪表板', device: (d) => `仅 ${d}`,
@@ -62,7 +73,4 @@ export const NOTE_DIALOG_STRINGS: Record<'en' | 'es' | 'zh-CN', NoteDialogString
   },
 };
 
-export function noteDialogStrings(locale: string | undefined = viewerLocale()): NoteDialogStrings {
-  const language = locale?.toLowerCase().split('-')[0];
-  return NOTE_DIALOG_STRINGS[language === 'es' ? 'es' : language === 'zh' ? 'zh-CN' : 'en'];
-}
+export const noteDialogStrings = (): NoteDialogStrings => inLanguage(NOTE_DIALOG_STRINGS);

@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/ui/form-field';
-import { TokenField } from '@/components/ui/token-field';
+import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -25,6 +25,7 @@ import { errMessage } from '@/routes/common';
 import { createDeviceType, updateDeviceType, type DeviceType } from '@/lib/api/device-management';
 import { listMaintenanceWindows } from '@/lib/api/maintenance-windows';
 import { maintenanceWindowArg } from './windowArg';
+import { recordName } from '@/lib/record-name';
 
 export function DeviceTypeForm({
   entity,
@@ -70,7 +71,7 @@ export function DeviceTypeForm({
           ...fields,
           ...(windowArg !== undefined && { maintenanceWindowToken: windowArg }),
         });
-        onDone(t('entities:deviceTypeUpdatedToast', { token: entity.token }));
+        onDone(t('entities:deviceTypeUpdatedToast', { token: recordName({ token: entity.token, name }) }));
       } else {
         const trimmed = token.trim();
         await createDeviceType({
@@ -78,7 +79,7 @@ export function DeviceTypeForm({
           ...fields,
           ...(windowArg !== undefined && { maintenanceWindowToken: windowArg }),
         });
-        onDone(t('entities:deviceTypeCreatedToast', { token: trimmed }));
+        onDone(t('entities:deviceTypeCreatedToast', { token: recordName({ token: trimmed, name }) }));
       }
     } catch (err) {
       setFormError(errMessage(err));
@@ -91,27 +92,10 @@ export function DeviceTypeForm({
     <div className="space-y-4">
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {formError && <ErrorBanner message={formError} onDismiss={() => setFormError(null)} />}
-      <FormField
-        label={t('common:colToken')}
-        htmlFor="r-token"
-        description={editing ? t('entities:deviceTypeTokenFixed') : undefined}
-      >
-        {editing ? (
-          <Input id="r-token" value={token} disabled />
-        ) : (
-          <TokenField
-            id="r-token"
-            entityType="device-type"
-            value={token}
-            onChange={setToken}
-            seed={name}
-            placeholder={t('entities:deviceTypeTokenPlaceholder')}
-          />
-        )}
-      </FormField>
       <FormField label={t('common:colName')} htmlFor="r-name">
         <Input id="r-name" value={name} onChange={(ev) => setName(ev.target.value)} />
       </FormField>
+      <IdField id="r-token" entityType="device-type" value={token} onChange={setToken} seed={name} locked={editing} />
       <FormField label={t('common:colDescription')} htmlFor="r-description">
         <Textarea id="r-description" value={description} onChange={(ev) => setDescription(ev.target.value)} />
       </FormField>

@@ -101,14 +101,14 @@ describe('ArtifactsPage states', () => {
   it('shows an empty state when the catalogue has no artifacts', async () => {
     respondWith([]);
     renderPage();
-    expect(await screen.findByText(/No artifacts match/)).toBeTruthy();
+    expect(await screen.findByText(/No update artifacts yet/)).toBeTruthy();
   });
 
   it('shows the error rather than an empty list when the query fails', async () => {
     gqlMock.mockImplementation(() => Promise.reject(new Error('boom')));
     renderPage();
     expect(await screen.findByText('Failed to load data.')).toBeTruthy();
-    expect(screen.queryByText(/No artifacts match/)).toBeNull();
+    expect(screen.queryByText(/No update artifacts yet/)).toBeNull();
   });
 });
 

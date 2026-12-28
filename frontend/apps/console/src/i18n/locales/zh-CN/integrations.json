@@ -17,7 +17,6 @@
   "colSeen": "出现次数",
   "connectDescription": "需要在发送方填写的内容。承载令牌在生成或轮换时仅显示一次，之后无法再次显示。",
   "connectTitle": "连接发送方",
-  "copyManually": "此处无法复制。请选中该字段并手动复制。",
   "createAction": "创建集成",
   "createDeviceWithAlias": "使用此别名创建设备",
   "createdToast": "集成“{{token}}”已创建",
