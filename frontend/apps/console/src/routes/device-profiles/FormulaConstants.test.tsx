@@ -103,7 +103,7 @@ describe('FormulaEditor: device constants', () => {
   it('runs the history with the typed device’s current metadata', async () => {
     const { historyCalls } = install('{"calibration": 1.25, "gain": "high", "site": "north"}');
     renderEditor();
-    fireEvent.change(await screen.findByLabelText('Device token'), { target: { value: 'meter-001' } });
+    fireEvent.change(await screen.findByLabelText('Device ID'), { target: { value: 'meter-001' } });
     fireEvent.click(screen.getByRole('button', { name: 'Run on history' }));
 
     await waitFor(() => expect(historyCalls).toHaveLength(1));
@@ -120,7 +120,7 @@ describe('FormulaEditor: device constants', () => {
   it('leaves out a constant the device does not hold, and sends none for an unknown device', async () => {
     const present = install('{"calibration": 3}');
     renderEditor();
-    fireEvent.change(await screen.findByLabelText('Device token'), { target: { value: 'meter-001' } });
+    fireEvent.change(await screen.findByLabelText('Device ID'), { target: { value: 'meter-001' } });
     fireEvent.click(screen.getByRole('button', { name: 'Run on history' }));
     await waitFor(() => expect(present.historyCalls).toHaveLength(1));
     expect(present.historyCalls[0].constants).toEqual([{ key: 'calibration', value: '3' }]);
@@ -128,7 +128,7 @@ describe('FormulaEditor: device constants', () => {
     cleanup();
     const unknown = install(null);
     renderEditor();
-    fireEvent.change(await screen.findByLabelText('Device token'), { target: { value: 'nobody' } });
+    fireEvent.change(await screen.findByLabelText('Device ID'), { target: { value: 'nobody' } });
     fireEvent.click(screen.getByRole('button', { name: 'Run on history' }));
     await waitFor(() => expect(unknown.historyCalls).toHaveLength(1));
     expect(unknown.historyCalls[0].constants).toEqual([]);

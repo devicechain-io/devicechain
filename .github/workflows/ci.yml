@@ -85,6 +85,13 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# A fetch from GitHub sometimes stalls without closing the connection, and git waits for it until the
+# job's own timeout: on 2026-12-28 two merge-queue jobs hung that way in checkout, one for 30 minutes.
+# With these git gives up after two minutes below 1 kB/s, and actions/checkout then retries the fetch.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   # ---------------------------------------------------------------------------
   # Enumerate services (image-smoke matrix) and Go modules (go matrix).

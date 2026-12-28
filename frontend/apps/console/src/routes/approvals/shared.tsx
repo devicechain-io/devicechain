@@ -94,14 +94,14 @@ export function ApprovalsGate({ children }: { children: ReactNode }) {
 }
 function InstanceGate({ children }: { children: ReactNode }) {
   const { t } = useTranslation('approvals');
-  const { data, current, loading, error } = useQuery(getAgentPolicy);
+  const { data, current, loading, error, refetch } = useQuery(getAgentPolicy);
   // Administering the policy is not approving: an administrator decides alarm proposals only
   // with real approver standing, read the same way as for everyone else.
   const { current: access } = useStanding();
   if (!data) return <ReviewFrame title={t('title')}>{loading
-    ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} />}</ReviewFrame>;
+    ? <LoadingState description={t('loading')} /> : <ErrorState description={error!} onRetry={refetch} />}</ReviewFrame>;
   if (!current?.instanceEnabled) return <ReviewFrame title={t('title')}>
-    {error ? <ErrorState description={error} /> : <EmptyState description={t('notEnabled')} />}
+    {error ? <ErrorState description={error} onRetry={refetch} /> : <EmptyState description={t('notEnabled')} />}
   </ReviewFrame>;
   // An instance administrator reaches the inbox through the policy, as before.
   return <ApprovalAccess.Provider value={access ?? {}}>{children}</ApprovalAccess.Provider>;

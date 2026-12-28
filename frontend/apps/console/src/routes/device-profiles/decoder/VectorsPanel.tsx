@@ -13,6 +13,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectItem } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { IconButton } from '@/components/ui/icon-button';
+import { Notice } from '@/components/ui/notice';
 import { cn } from '@/lib/utils';
 import { LIMITS, VECTOR_INPUT_KINDS, blankVector, defaultVectorKind, newId, pathHits, type Issue, type InputKind, type VectorState, type VectorInputKind } from './model';
 import '@/i18n/lazy/deviceProfiles';
@@ -88,7 +89,7 @@ function VectorEditor(props: {
         </IconButton>
       </div>
       <Cell label={t('decVectorPayload')} htmlFor={`${base}-text`}>
-        <Textarea id={`${base}-text`} rows={isFrame ? 2 : 5} spellCheck={false} value={v.text} onChange={(e) => onChange({ ...v, text: e.target.value })} />
+        <Textarea code id={`${base}-text`} rows={isFrame ? 2 : 5} spellCheck={false} value={v.text} onChange={(e) => onChange({ ...v, text: e.target.value })} />
       </Cell>
 
       <fieldset className="min-w-0 space-y-2">
@@ -156,9 +157,9 @@ export function VectorsPanel(props: {
         )}
       </div>
       {compileError && (
-        <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+        <Notice tone="error" role="alert">
           {t('decVectorsNotCompiled')} {compileError}
-        </p>
+        </Notice>
       )}
       {vectors.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t('decNoVectors')}</p>

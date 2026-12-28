@@ -60,7 +60,7 @@
   "days_other": "{{count}} días",
   "channel": "Canal de correo",
   "channelHint": "Un canal de notificación SMTP habilitado y con conexión cifrada.",
-  "channelTokenHint": "Tu rol no puede ver los canales. Escribe el token de un canal SMTP habilitado y con conexión cifrada.",
+  "channelTokenHint": "Tu rol no puede ver los canales. Escribe el ID de un canal SMTP habilitado y con conexión cifrada.",
   "noChannels": "No hay ningún canal SMTP habilitado.",
   "recipients": "Destinatarios",
   "recipientsHint": "Hasta {{max}} miembros que puedan ver todo el inquilino. Cada uno puede detener el informe para sí mismo.",

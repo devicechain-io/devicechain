@@ -12,6 +12,7 @@ import { listAll } from '@/lib/api/list-all';
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
+import { Input } from '@/components/ui/input';
 import { useQuery } from '@/lib/hooks/use-query';
 import { listDeviceGroupTargets, listDevices, listDeviceTypes } from '@/lib/api/device-management';
 import { listCustomers } from '@/lib/api/customers';
@@ -130,6 +131,9 @@ interface PickerProps {
   placeholder?: string;
   // The accessible name for a picker with no visible label of its own (one of a row of them).
   ariaLabel?: string;
+  // Set where a known ID may be typed when the list cannot be read (too long, refused, failed):
+  // the accessible name of that box.
+  typedLabel?: string;
 }
 
 export function EntityPicker(props: PickerProps) {
@@ -149,6 +153,14 @@ function FetchingPicker(props: PickerProps) {
     }),
     [props.kind],
   );
+  if (props.typedLabel && (current === null || error)) {
+    return (
+      <>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <Input id={props.id} aria-label={props.typedLabel} value={props.value} onChange={(e) => props.onChange(e.target.value)} />
+      </>
+    );
+  }
   if (current === null) return null;
   return <PickerBody {...props} catalogue={{ current, error, loading }} />;
 }

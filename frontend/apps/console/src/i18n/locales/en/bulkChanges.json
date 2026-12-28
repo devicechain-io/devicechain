@@ -1,7 +1,7 @@
 {
   "kind_ota.assign": "Update firmware",
   "kind_commands.send": "Send a command",
-  "artifactToken": "Artifact token",
+  "artifactToken": "Artifact ID",
   "digest": "Artifact digest",
   "signerToken": "Recorded signer",
   "maxInFlight": "Devices updating at once",
@@ -13,7 +13,7 @@
   "command": "Command",
   "commandPayload": "Parameters",
   "commandNoPayload": "None",
-  "commandToken": "Command token",
+  "commandToken": "Command ID",
   "canaryFailed": "Create a new change and approve it to update the remaining devices.",
   "canaryAmbiguous": "The first device's outcome is unknown. Resolve its line, then resume. If you resolve it as failed, create a new change.",
   "title": "Bulk changes",
@@ -127,12 +127,11 @@
   "emptyList": "There are no bulk changes yet.",
   "noMatches": "No bulk changes match these filters.",
   "emptyLines": "There are no change lines on this page.",
-  "notFound": "This bulk change was not found.",
   "newChange": "Start a change",
   "addDevice": "Find a device to add",
-  "tokens": "Device tokens",
-  "tokenHelp": "Choose devices above or paste one token per line, up to 10,000.",
-  "tooMany": "Use at most 10,000 tokens.",
+  "tokens": "Device IDs",
+  "tokenHelp": "Choose devices above or paste one ID per line, up to 10,000.",
+  "tooMany": "Use at most 10,000 IDs.",
   "setting": "Shared setting key",
   "valueType": "Value type",
   "value": "Value",
@@ -198,5 +197,6 @@
   "summary": "Summary of this change",
   "summaryDevices": "Devices",
   "summaryNewValue": "New value",
-  "summaryRemove": "Remove the setting"
+  "summaryRemove": "Remove the setting",
+  "listDescription": "One change made to many devices, at a pace you set, with a plan you review first."
 }
