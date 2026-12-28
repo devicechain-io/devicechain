@@ -16,15 +16,16 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Power, Trash2 } from 'lucide-react';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { CopyToken } from '@/components/ui/copy-token';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { useQuery } from '@/lib/hooks/use-query';
+import { Notice } from '@/components/ui/notice';
+import { Detail, DetailList } from '@/components/ui/detail-list';
+import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { mayWrite } from '@/lib/scope';
 import { formatTime } from '@/lib/utils';
@@ -38,41 +39,21 @@ import {
 import { AnchorBadges } from './AnchorBadges';
 import { deleteBlockers } from './anchorRules';
 import { x509ErrorText } from './anchorErrors';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 export default function TrustAnchorDetailPage() {
-  const { t } = useTranslation('trustAnchors');
   // The router hands the param over already decoded. Decoding it again turned a token
   // holding a '%' into a different token, or threw on one such as "a%zz".
   const token = useParams<{ token: string }>().token ?? '';
   const [version, reload] = useReload();
-  const { data: anchor, loading, error } = useQuery(() => getTrustAnchor(token), [token, version]);
+  const query = useQuery(() => getTrustAnchor(token), [token, version]);
+  const { data: anchor } = query;
 
-  // Only the first load takes the page over; a reload after an action keeps the page in place.
-  if (loading && !anchor) {
-    return (
-      <PageShell title={token} banner="devices">
-        <LoadingState description={t('loadingAnchor')} />
-      </PageShell>
-    );
-  }
-  if (error && !anchor) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!anchor) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={t('notFound', { token })} />
-      </PageShell>
-    );
-  }
-  return <AnchorDetail key={token} anchor={anchor} reload={reload} />;
+  if (!anchor) return <PendingPage id={token} query={query} banner="devices" />;
+  return <AnchorDetail key={token} anchor={anchor} reload={reload} query={query} />;
 }
 
-function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => void }) {
+function AnchorDetail({ anchor, query, reload }: { anchor: TrustAnchor; query: QueryState<unknown>; reload: () => void }) {
   const { t } = useTranslation('trustAnchors');
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -104,7 +85,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
     setBusy(true);
     try {
       await setTrustAnchorEnabled(anchor.token, enabling);
-      toast(enabling ? t('enabledToast', { token: anchor.token }) : t('disabledToast', { token: anchor.token }));
+      toast(enabling ? t('enabledToast', { token: recordName(anchor) }) : t('disabledToast', { token: recordName(anchor) }));
     } catch (err) {
       // A disable whose live sessions could not be confirmed ended is SAVED and the server says
       // so (repeating it asks again), so the page reloads to show the stored state either way.
@@ -126,7 +107,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
     if (
       !(await confirm({
         title: t('deleteTitle'),
-        description: t('deleteConfirm', { token: anchor.token }),
+        description: t('deleteConfirm', { token: quotedRecord(anchor) }),
         confirmLabel: t('delete'),
       }))
     ) {
@@ -134,7 +115,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
     }
     try {
       await deleteTrustAnchor(anchor.token);
-      toast(t('deletedToast', { token: anchor.token }));
+      toast(t('deletedToast', { token: recordName(anchor) }));
       navigate('/trust-anchors');
     } catch (err) {
       // The counts on screen may be stale (something bound to the anchor since it loaded): the
@@ -146,6 +127,7 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
 
   return (
     <PageShell
+      query={query}
       title={anchor.name || anchor.token}
       titleAdornment={anchor.name ? <CopyToken value={anchor.token} /> : undefined}
       banner="devices"
@@ -166,31 +148,24 @@ function AnchorDetail({ anchor, reload }: { anchor: TrustAnchor; reload: () => v
       <div className="max-w-3xl space-y-4">
         {actionError && <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} />}
         {!anchor.enabled && (
-          <p className="rounded-md border border-warning/40 bg-warning/5 p-3 text-sm text-foreground">
+          <Notice>
             {t('disabledNotice')}
-          </p>
+          </Notice>
         )}
         <SectionPanel title={t('certificateTitle')}>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">{t('fingerprintLabel')}</dt>
-            <dd className="break-all font-mono text-xs text-foreground">{anchor.fingerprintSha256}</dd>
-            <dt className="text-muted-foreground">{t('subjectLabel')}</dt>
-            <dd className="break-all text-foreground">{anchor.subject}</dd>
-            <dt className="text-muted-foreground">{t('issuerLabel')}</dt>
-            <dd className="break-all text-foreground">{anchor.issuer}</dd>
-            <dt className="text-muted-foreground">{t('validFromLabel')}</dt>
-            <dd className="text-foreground">{formatTime(anchor.notBefore)}</dd>
-            <dt className="text-muted-foreground">{t('validUntilLabel')}</dt>
-            <dd className="text-foreground">{formatTime(anchor.notAfter)}</dd>
-          </dl>
+          <DetailList>
+            <Detail label={t('fingerprintLabel')} className="break-all font-mono text-xs">{anchor.fingerprintSha256}</Detail>
+            <Detail label={t('subjectLabel')} className="break-all">{anchor.subject}</Detail>
+            <Detail label={t('issuerLabel')} className="break-all">{anchor.issuer}</Detail>
+            <Detail label={t('validFromLabel')}>{formatTime(anchor.notBefore)}</Detail>
+            <Detail label={t('validUntilLabel')}>{formatTime(anchor.notAfter)}</Detail>
+          </DetailList>
         </SectionPanel>
         <SectionPanel title={t('inUseTitle')}>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">{t('credentialsLabel')}</dt>
-            <dd className="text-foreground tabular-nums">{anchor.credentialCount}</dd>
-            <dt className="text-muted-foreground">{t('profilesLabel')}</dt>
-            <dd className="text-foreground tabular-nums">{anchor.profileCount}</dd>
-          </dl>
+          <DetailList>
+            <Detail label={t('credentialsLabel')} className="tabular-nums">{anchor.credentialCount}</Detail>
+            <Detail label={t('profilesLabel')} className="tabular-nums">{anchor.profileCount}</Detail>
+          </DetailList>
           <p className="mt-3 text-xs text-muted-foreground">{t('inUseNote')}</p>
         </SectionPanel>
         <SectionPanel title={t('pemTitle')}>

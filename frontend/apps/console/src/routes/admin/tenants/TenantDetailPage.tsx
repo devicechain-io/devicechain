@@ -8,10 +8,10 @@ import { useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import { Ban, Power, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CopyToken } from '@/components/ui/copy-token';
-import { LoadingState } from '@/components/ui/loading-state';
-import { ErrorState } from '@/components/ui/error-state';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -45,7 +45,8 @@ function TenantDetail() {
   const confirm = useConfirm();
 
   const [version, reload] = useReload();
-  const { data: tenants, loading, error } = useQuery(listTenants, [version]);
+  const query = useQuery(listTenants, [version]);
+  const { data: tenants } = query;
 
   const tenant = tenants?.find((t) => t.token === token) ?? null;
   const name = tenantName(tenant ?? { token });
@@ -55,34 +56,7 @@ function TenantDetail() {
     return () => setBreadcrumb?.(undefined);
   }, [name, setBreadcrumb]);
 
-  // Gate the spinner and error on the FIRST load only (no data yet). Saving reloads this
-  // query, and useQuery re-enters `loading` on every refetch while keeping the prior
-  // `tenants` — so a bare `if (loading)` unmounted the whole page (and TenantForm) to a
-  // spinner after every save, remounting the form on its default Basic tab and dumping an
-  // operator who saved from Settings back to Basic. With `!tenants` the form stays mounted
-  // and the active tab is preserved; the refetch repaints in place. (Same first-load
-  // gating the tier detail page uses.)
-  if (loading && !tenants) {
-    return (
-      <PageShell title={token}>
-        <LoadingState description={t('loadingTenant')} />
-      </PageShell>
-    );
-  }
-  if (error && !tenants) {
-    return (
-      <PageShell title={token}>
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!tenant) {
-    return (
-      <PageShell title={token}>
-        <ErrorState description={t('tenantNotFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!tenant) return <PendingPage id={token} query={query} />;
 
   const toggleEnabled = async () => {
     try {
@@ -130,12 +104,15 @@ function TenantDetail() {
 
   return (
     <PageShell
+      query={query}
       title={name}
       titleAdornment={<CopyToken value={tenant.token} />}
       description={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <TierPill label={tenant.tier.token} color={tenant.tier.color} />
           <StatusBadge enabled={tenant.enabled} />
+          {!purged && tenant.ssoEnforced && <Badge variant="secondary">{t('ssoBadge')}</Badge>}
+          {!purged && (tenant.mfaRequired || tenant.mfaRequiredByTier) && <Badge variant="secondary">{t('mfaBadge')}</Badge>}
           {purged && <PurgeBadge state={tenant.purgeState} epoch={tenant.purgeEpoch} />}
         </div>
       }
@@ -160,28 +137,6 @@ function TenantDetail() {
           tab is the read-only RESULT of what Settings sets, folded onto the tenant's
           tier — re-read after every save, not another way to edit it. TenantForm renders
           its own per-tab SectionPanels, so it is not wrapped here. */}
-      {/* Not offered once the tenant is deleted: there is nobody left to require it of. */}
-      {!purged && (
-        <div className="mb-6">
-          <TenantSsoPanel
-            tenant={tenant.token}
-            name={tenant.name}
-            enforced={tenant.ssoEnforced}
-            onChanged={reload}
-          />
-        </div>
-      )}
-      {!purged && (
-        <div className="mb-6">
-          <TenantMfaPanel
-            tenant={tenant.token}
-            name={tenant.name}
-            required={tenant.mfaRequired}
-            byTier={tenant.mfaRequiredByTier}
-            onChanged={reload}
-          />
-        </div>
-      )}
       <TenantForm
         tenant={tenant}
         onConflict={reload}
@@ -189,6 +144,19 @@ function TenantDetail() {
           toast(t('tenantUpdatedToast', { name }));
           reload();
         }}
+        // Not offered once the tenant is deleted: there is nobody left to require it of.
+        securityPanel={purged ? undefined : (
+          <>
+            <TenantSsoPanel tenant={tenant.token} name={tenant.name} enforced={tenant.ssoEnforced} onChanged={reload} />
+            <TenantMfaPanel
+              tenant={tenant.token}
+              name={tenant.name}
+              required={tenant.mfaRequired}
+              byTier={tenant.mfaRequiredByTier}
+              onChanged={reload}
+            />
+          </>
+        )}
         effectiveSettingsPanel={<TenantSettingsPanel tenant={tenant} />}
         aiModelsPanel={
           // Gated at the MOUNT SITE, not inside the panel: React never mounts an
