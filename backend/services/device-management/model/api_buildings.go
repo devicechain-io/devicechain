@@ -1,0 +1,246 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/geo"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var ErrBuildingConflict = rdb.NewStaleWriteError("building")
+
+// CreateBuilding takes a complete v1 plan. The author selects the frame
+// incarnation and revision. Only the server supplies its placement.
+func (api *Api) CreateBuilding(ctx context.Context, token, name, document string) (*Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	if err := core.ValidateToken(token); err != nil {
+		return nil, err
+	}
+	if !planLabel(&name, 128) {
+		return nil, errors.New("invalid building name")
+	}
+	plan, _, err := decodeBuildingPlan([]byte(document), false)
+	if err != nil {
+		return nil, err
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return nil, core.ErrNoTenant
+	}
+	b := &Building{Token: token, Name: name}
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockTenantCreates(tx, tenant, "building"); err != nil {
+			return err
+		}
+		var count int64
+		if err := tx.Model(&Building{}).Count(&count).Error; err != nil {
+			return err
+		}
+		if count >= 10000 {
+			return errors.New("building limit reached")
+		}
+		id, err := strconv.ParseUint(plan.Frame.ID, 10, 0)
+		if err != nil {
+			return err
+		}
+		frame, err := rdb.LockPinned[LocalFrame](tx, uint(id), "SHARE")
+		if err != nil {
+			return err
+		}
+		if frame.Token != plan.Frame.Token || frame.Revision != plan.Frame.Revision {
+			return ErrBuildingConflict
+		}
+		b.FrameId = frame.ID
+		plan.Frame.Latitude = geo.Decimal(frame.Latitude)
+		plan.Frame.Longitude = geo.Decimal(frame.Longitude)
+		plan.Frame.ElevationMeters = geo.Decimal(frame.ElevationMeters)
+		plan.Frame.YawDegrees = geo.Decimal(frame.YawDegrees)
+		if b.Draft, err = buildingDraft(tx, plan); err != nil {
+			return err
+		}
+		if err := tx.Create(b).Error; err != nil {
+			return err
+		}
+		return tx.First(b, b.ID).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// buildingDraft locks referenced Areas in ID order through commit. A delete
+// that wins first leaves a missing ID even if its token has been reused.
+func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
+	tokens := make(map[uint]string)
+	var ids []uint
+	for _, room := range plan.Floors[0].Rooms {
+		if a := room.Area; a != nil {
+			id, err := strconv.ParseUint(a.ID, 10, 0)
+			if err != nil {
+				return nil, err
+			}
+			if prior, ok := tokens[uint(id)]; ok && prior != a.Token {
+				return nil, errors.New("inconsistent area reference")
+			}
+			tokens[uint(id)] = a.Token
+			ids = append(ids, uint(id))
+		}
+	}
+	err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+		var areas []Area
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "token").
+			Where("id IN ?", batch).Order("id").Find(&areas).Error; err != nil {
+			return err
+		}
+		if len(areas) != len(batch) {
+			return gorm.ErrRecordNotFound
+		}
+		for _, area := range areas {
+			if tokens[area.ID] != area.Token {
+				return gorm.ErrRecordNotFound
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Recheck the canonical byte limit after substituting the server snapshot.
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		return nil, err
+	}
+	_, doc, err := decodeBuildingPlan(raw, false)
+	return doc, err
+}
+
+func (api *Api) BuildingByToken(ctx context.Context, token string) (*Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	var b Building
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
+		return tx.Where("token = ?", token).First(&b).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+func lockBuilding(tx *gorm.DB, token string) (*Building, error) {
+	var target Building
+	if err := tx.Select("id").Where("token = ?", token).First(&target).Error; err != nil {
+		return nil, err
+	}
+	b, err := rdb.LockPinned[Building](tx, target.ID, "UPDATE")
+	if err != nil {
+		return nil, err
+	}
+	if b.Token != token {
+		return nil, ErrBuildingConflict
+	}
+	return b, nil
+}
+
+// SaveBuildingDraft preserves the original snapshot even after the revision
+// falls out of the frame's bounded history.
+func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt, document string) (*Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	plan, _, err := decodeBuildingPlan([]byte(document), false)
+	if err != nil {
+		return nil, err
+	}
+	var saved Building
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		b, err := lockBuilding(tx, token)
+		if err != nil {
+			return err
+		}
+		if err := rdb.RefuseIfMoved(b.UpdatedAt, &expectedUpdatedAt, ErrBuildingConflict); err != nil {
+			return err
+		}
+		var pinned buildingPlan
+		if err := json.Unmarshal(b.Draft, &pinned); err != nil {
+			return err
+		}
+		if plan.Frame.ID != fmt.Sprint(b.FrameId) || plan.Frame.ID != pinned.Frame.ID ||
+			plan.Frame.Token != pinned.Frame.Token || plan.Frame.Revision != pinned.Frame.Revision {
+			return ErrBuildingConflict
+		}
+		plan.Frame = pinned.Frame
+		doc, err := buildingDraft(tx, plan)
+		if err != nil {
+			return err
+		}
+		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"draft": doc}, ErrBuildingConflict); err != nil {
+			return err
+		}
+		return tx.First(&saved, b.ID).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &saved, nil
+}
+
+// DeleteBuilding removes a draft. Published history and owned resources
+// require their own cleanup before their parent can be removed.
+func (api *Api) DeleteBuilding(ctx context.Context, token string) (bool, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return false, err
+	}
+	deleted := false
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		b, err := lockBuilding(tx, token)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if b.PublishedVersion != nil {
+			return ErrEntityInUse
+		}
+		result := tx.Delete(b)
+		deleted = result.RowsAffected == 1
+		return result.Error
+	})
+	return deleted && err == nil, err
+}
+
+// The caller holds the Area for UPDATE. A new statement after that lock
+// sees drafts committed by every writer whose SHARE lock we waited out.
+func refuseBuildingAreaUse(tx *gorm.DB, id uint) error {
+	q := tx.Model(&Building{})
+	if tx.Dialector.Name() == "postgres" {
+		q = q.Where("draft @> ?::jsonb", fmt.Sprintf(`{"floors":[{"rooms":[{"area":{"id":"%d"}}]}]}`, id))
+	} else {
+		q = q.Where("EXISTS (SELECT 1 FROM json_each(draft, '$.floors[0].rooms') AS room WHERE json_extract(room.value, '$.area.id') = ?)", fmt.Sprint(id))
+	}
+	var found Building
+	match := q.Select("id").Limit(1).Find(&found)
+	if match.Error != nil {
+		return match.Error
+	}
+	if match.RowsAffected != 0 {
+		return ErrEntityInUse
+	}
+	return nil
+}

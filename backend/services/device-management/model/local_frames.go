@@ -194,6 +194,15 @@ func (api *Api) DeleteLocalFrame(ctx context.Context, token string) (bool, error
 		if found.Error != nil || found.RowsAffected == 0 {
 			return found.Error
 		}
+		// CreateBuilding holds SHARE through insertion. Count in a fresh
+		// statement after UPDATE has waited for any such creator.
+		n, err := countReferencingOnTx(tx, &Building{}, "frame_id", frame.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrEntityInUse
+		}
 		if err := tx.Where("local_frame_id = ?", frame.ID).Delete(&LocalFrameRevision{}).Error; err != nil {
 			return err
 		}

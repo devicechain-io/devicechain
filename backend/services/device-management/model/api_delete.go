@@ -304,6 +304,11 @@ func deleteEdgeEntity[T any](api *Api, ctx context.Context, etype entity.Type, m
 			}
 			return fmt.Errorf("locking the entity being deleted: %w", err)
 		}
+		if etype == entity.TypeArea {
+			if err := refuseBuildingAreaUse(tx, id); err != nil {
+				return err
+			}
+		}
 		deletedTime := api.deletionNow()
 		if etype == entity.TypeDevice {
 			if err := api.recordDeviceTokenDeletion(tx, tenant, token, deletedTime); err != nil {
