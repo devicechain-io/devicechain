@@ -1,0 +1,107 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-microservice/outcome"
+	"gorm.io/gorm"
+)
+
+// OutcomeFacts runs entirely on the seam's repeatable-read snapshot.
+func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
+	p := s.Parameters()
+	var f outcome.Facts
+	var d Device
+	err := tx.Preload("DeviceType.Profile").Where("token = ? AND disabled_at IS NULL", p.DeviceToken).Take(&d).Error
+	if err != nil {
+		return f, err
+	}
+	if d.DeviceType == nil || d.DeviceType.Profile == nil {
+		return f, gorm.ErrRecordNotFound
+	}
+	if err := intentseam.SoleMember(tx, intentseam.Target{GroupToken: p.GroupToken, Version: int32(p.GroupVersion)}, d.ID); err != nil {
+		return f, err
+	}
+	generation, err := lockedGeneration(tx, d.ID)
+	if err != nil {
+		return f, err
+	}
+	if err := requireReleased(tx, d.ID); err != nil {
+		return f, err
+	}
+	profile := d.DeviceType.Profile
+	var v DeviceProfileVersion
+	if !profile.ActiveVersion.Valid || fmt.Sprintf("%s@%d", profile.Token, profile.ActiveVersion.Int32) != p.ProfileVersion {
+		return f, gorm.ErrRecordNotFound
+	}
+	if err := tx.Where("device_profile_id = ? AND version = ?", profile.ID, profile.ActiveVersion.Int32).Take(&v).Error; err != nil {
+		return f, err
+	}
+	snap, err := ParseProfileSnapshot(v.Snapshot)
+	if err != nil {
+		return f, err
+	}
+	for _, m := range snap.Metrics {
+		if m == nil || m.Expression.Valid || !m.Unit.Valid || m.DataType != string(MetricInt) && m.DataType != string(MetricDouble) {
+			continue
+		}
+		if m.MetricKey == p.Measurement && m.Unit.String == p.Unit {
+			f.Measurement = uint64(m.ID)
+		}
+		if m.MetricKey == p.SettingMeasurement.Name && m.Unit.String == p.SettingUnit {
+			f.Setting = uint64(m.ID)
+		}
+	}
+	rev, err := latestConfigurationRevision(tx, d.ID)
+	if err != nil {
+		return f, err
+	}
+	if rev == nil || f.Measurement == 0 || f.Setting == 0 {
+		return f, gorm.ErrRecordNotFound
+	}
+	if generation != 0 {
+		var swap UnitReplacement
+		if err := tx.Where("device_id = ? AND generation = ?", d.ID, generation).Take(&swap).Error; err != nil {
+			return f, err
+		}
+		if swap.CommandsReleased == nil || !rev.CreatedAt.After(*swap.CommandsReleased) {
+			return f, gorm.ErrRecordNotFound
+		}
+	}
+	doc, _, err := computeDeclaredConfiguration(tx, d.ID, snap.Configuration, &v.ID)
+	if err != nil {
+		return f, err
+	}
+	if isStale(rev, doc) {
+		return f, gorm.ErrRecordNotFound
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(doc.Canonical, &values); err != nil {
+		return f, err
+	}
+	for _, k := range snap.Configuration {
+		if k.Key == p.ConfigKey && k.ValueType == p.SettingType && json.Unmarshal(values[k.Key], &f.Value) == nil {
+			f.KeyGeneration, _, err = attributeGeneration(tx, d.ID, string(AttributeScopeShared), k.Key)
+			break
+		}
+	}
+	if err != nil {
+		return f, err
+	}
+	if f.KeyGeneration == 0 {
+		return f, gorm.ErrRecordNotFound
+	}
+	var r DeviceConfigurationState
+	if err := tx.Where("device_id = ?", d.ID).Limit(1).Find(&r).Error; err != nil {
+		return f, err
+	}
+	f.Device, f.Profile, f.Incarnation, f.Generation = d.Token, p.ProfileVersion, uint64(d.ID), uint64(generation)
+	f.Revision, f.Digest = rev.Revision, rev.Digest
+	f.ReportStatus, f.ReportRevision, f.ReportDigest, f.ReportedAt = r.ReportedStatus.String, r.ReportedRevision.Int64, r.ReportedDigest.String, r.ReportedAt.Time
+	return f, nil
+}

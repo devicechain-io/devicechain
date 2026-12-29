@@ -1,0 +1,59 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package seamclient
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/devicechain-io/dc-microservice/outcome"
+)
+
+const outcomesQuery = `query IntentSeamOutcomes($request: String!) {
+  observeOutcomes(request: $request)
+}`
+
+var outcomesDocument = Document{Op: OpOutcomes, Field: "observeOutcomes", Text: outcomesQuery}
+
+// ObserveOutcomes preserves model.ErrSeamUnserved from query during rolling upgrades.
+func (c *Client) ObserveOutcomes(ctx context.Context, b outcome.Batch) (outcome.Answer, error) {
+	request, err := json.Marshal(b)
+	if err != nil {
+		return outcome.Answer{}, err
+	}
+	var wire string
+	var a outcome.Answer
+	err = c.query(ctx, outcomesDocument, map[string]any{"request": string(request)}, &wire, func(present bool) (bool, error) {
+		bad := malformed(outcomesDocument, "missing or inconsistent outcome batch")
+		if !present || !outcome.Decode(wire, &a) || !b.ValidSize() {
+			return false, bad
+		}
+		if !a.Complete {
+			switch a.Reason {
+			case outcome.Unavailable, outcome.TargetChanged, outcome.ResetRequired:
+				if len(a.Rows) == 0 && a.Position == b.After {
+					return true, nil
+				}
+			}
+			return false, bad
+		}
+		p := a.Position
+		if a.Reason != "" || len(a.Rows) != len(b.Targets) || p.Subject == "" || p.Generation.IsZero() || !p.Epoch.Equal(b.Epoch) ||
+			b.After.Subject != "" && (p.Subject != b.After.Subject || !p.Generation.Equal(b.After.Generation) || p.Sequence < b.After.Sequence) {
+			return false, bad
+		}
+		for i, r := range a.Rows {
+			t := b.Targets[i]
+			if r.Token != t.Token || r.Version != t.Version || r.Incarnation != t.Incarnation || r.Generation != t.Generation ||
+				r.Window.Binding == "" || !r.Window.ValidSize() {
+				return false, bad
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return outcome.Answer{}, err
+	}
+	return a, nil
+}

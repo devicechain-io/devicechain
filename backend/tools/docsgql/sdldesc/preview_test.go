@@ -86,7 +86,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 			"IntentSeamTargetInput", "ConfigurationKeyDeclarationCount", "ConfigurationKeyStateDigest",
 			"ConfigurationKeyStateRow", "ConfigurationKeyStatePage", "GroupTargetsIntersection",
 			"BulkChangeGranteeStanding", "IntentBulkChangeReadiness",
-			"Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
+			"Query.observeOutcomes", "Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
 			"ConfigurationKeyStateProfile", "ConfigurationKeyStateCohort", "ConfigurationKeyStateDesiredCounts", "ConfigurationKeyStateReportedCounts",
 			"Query.controlClaim", "Query.controlClaims", "Query.controlAdmission",
 			"Mutation.placeControlHold", "Mutation.renewControlHold", "Mutation.releaseControlHold",

@@ -1,0 +1,123 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package outcome
+
+import (
+	"encoding/json"
+	"time"
+)
+
+type Position struct {
+	Subject           string
+	Epoch, Generation time.Time
+	Sequence          uint64
+}
+
+type Batch struct {
+	Epoch   time.Time
+	After   Position
+	Targets []Target
+}
+
+type Target struct {
+	Token                   string
+	Version                 int64
+	Spec                    string
+	Incarnation, Generation uint64
+	Window                  Window
+}
+
+type Sample struct {
+	Reading
+	Raw, Source string
+	Sequence    uint64
+	Member      uint32
+	Exact       bool
+}
+
+type Frame struct {
+	Readings []Sample
+	Actual   Sample
+}
+
+type Window struct {
+	Frame
+	Conflict *Frame
+	Binding  string
+}
+
+type Facts struct {
+	Device, Profile         string
+	Incarnation, Generation uint64
+	Measurement, Setting    uint64
+	Value, KeyGeneration    int64
+	Revision                int64
+	Digest                  string
+	ReportStatus            string
+	ReportRevision          int64
+	ReportDigest            string
+	ReportedAt              time.Time
+}
+
+type Result struct {
+	Token   string
+	Version int64
+	Facts
+	Window Window
+}
+
+type Reason string
+
+const (
+	Unavailable   Reason = "EVIDENCE_UNAVAILABLE"
+	TargetChanged Reason = "TARGET_CHANGED"
+	ResetRequired Reason = "RESET_REQUIRED"
+)
+
+type Answer struct {
+	Complete bool
+	Reason   Reason
+	Position Position
+	Rows     []Result
+}
+
+func (w Window) ValidSize() bool {
+	return len(w.Readings) <= 2 && (w.Conflict == nil || len(w.Conflict.Readings) <= 2)
+}
+
+func (b Batch) ValidSize() bool {
+	for _, t := range b.Targets {
+		if !t.Window.ValidSize() {
+			return false
+		}
+	}
+	return len(b.Targets) > 0 && len(b.Targets) <= 4
+}
+
+// Decode requires the exact wire shape, including explicit zeros for the first
+// tenant epoch and hardware generation. Both peers use this package's encoding.
+func Decode(wire string, dst any) bool {
+	if json.Unmarshal([]byte(wire), dst) != nil {
+		return false
+	}
+	raw, err := json.Marshal(dst)
+	return err == nil && wire == string(raw)
+}
+
+func (s Spec) Parameters() document { return s.doc }
+
+func (f Frame) Evidence(applied time.Time) Evidence {
+	e := Evidence{BaselineAppliedAt: applied}
+	if f.Actual.Exact {
+		e.Actual = f.Actual.Reading
+	}
+	for _, r := range f.Readings {
+		if r.Exact {
+			e.Readings = append(e.Readings, r.Reading)
+		} else {
+			e.Readings = nil
+		}
+	}
+	return e
+}

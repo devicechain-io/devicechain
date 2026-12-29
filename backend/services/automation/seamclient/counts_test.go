@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-automation/seamclient"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/stretchr/testify/require"
 )
@@ -57,5 +58,21 @@ func TestConfigurationCountClientNeverTurnsAMissingAnswerIntoZeros(t *testing.T)
 				require.ErrorIs(t, err, model.ErrSeamUnserved)
 			}
 		})
+	}
+}
+
+func TestOutcomeUnsupported(t *testing.T) {
+	for _, msg := range []string{`Cannot query field "observeOutcomes" on type "Query".`, "forbidden"} {
+		c := seamclient.NewWith(countQuerier(func(_ context.Context, _, _, query string, _ map[string]any, _ any) error {
+			require.Contains(t, query, "observeOutcomes")
+			return &svcclient.GraphQLError{Messages: []string{msg}}
+		}), "")
+		_, err := c.ObserveOutcomes(tenantCtx(t), outcome.Batch{Targets: []outcome.Target{{Token: "trial"}}})
+		require.Error(t, err)
+		if msg == "forbidden" {
+			require.NotErrorIs(t, err, model.ErrSeamUnserved)
+		} else {
+			require.ErrorIs(t, err, model.ErrSeamUnserved)
+		}
 	}
 }

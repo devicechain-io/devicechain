@@ -15,6 +15,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/eventenvelope"
 	"github.com/devicechain-io/dc-microservice/eventidentity/eventid"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/streams"
@@ -37,15 +38,10 @@ type Metric struct {
 type Target struct {
 	Incarnation, UnitGeneration uint64
 	Profile                     string
-	Measurement, Setting        Metric
+	Metrics                     []Metric
 }
 
-type Position struct {
-	Subject    string
-	Epoch      time.Time
-	Generation time.Time
-	Sequence   uint64
-}
+type Position = outcome.Position
 
 type Observation struct {
 	Position
@@ -91,7 +87,7 @@ func Read(ctx context.Context, broker *messaging.NatsManager, incarnation rdb.Te
 		return nil, after, ErrIncomplete
 	}
 	info := stream.CachedInfo()
-	head := Position{subject, incarnation.Epoch, info.Created, info.State.LastSeq}
+	head := Position{Subject: subject, Epoch: incarnation.Epoch, Generation: info.Created, Sequence: info.State.LastSeq}
 	check := func(info *jetstream.StreamInfo) error {
 		current, err := broker.TenantShardGroup(tenant, streams.ResolvedEvents)
 		if err != nil || current != group || info.Config.Name != name ||
@@ -201,7 +197,7 @@ func collect(ctx context.Context, tenant string, targets map[string]Target, pos 
 				continue
 			}
 			metric := Metric{m.Name, *m.Classifier}
-			if metric != target.Measurement && metric != target.Setting {
+			if !slices.Contains(target.Metrics, metric) {
 				continue
 			}
 			if len(*out) >= 32768 {

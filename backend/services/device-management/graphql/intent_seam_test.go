@@ -12,6 +12,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/golang-jwt/jwt/v5"
+	gql "github.com/graph-gophers/graphql-go"
+	"github.com/stretchr/testify/require"
 )
 
 func seamClaims(subject string, tokenType string, authorities ...auth.Authority) *auth.Claims {
@@ -149,5 +151,19 @@ func TestTheSeamsCallersAreExactlyTheAutomationArea(t *testing.T) {
 	if got := auth.AreaBoundCallerNames(); !slices.Equal(got, []string{"automation"}) {
 		t.Fatalf("area-bound callers = %v; the observation seam answers each of them, so decide whether it "+
 			"should answer the new one before changing this test", got)
+	}
+}
+
+func TestObserveOutcomesServiceOnly(t *testing.T) {
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	for _, kind := range []string{auth.TokenTypeAccess, auth.TokenTypeService} {
+		ctx := auth.WithClaims(core.WithTenant(t.Context(), "acme"), seamClaims("automation", kind, auth.DeviceRead))
+		res := s.Exec(ctx, `{ observeOutcomes(request: "{}") }`, "", nil)
+		require.Len(t, res.Errors, 1)
+		want := auth.ErrForbidden.Error()
+		if kind == auth.TokenTypeService {
+			want = "invalid outcome batch"
+		}
+		require.Equal(t, want, res.Errors[0].Message)
 	}
 }

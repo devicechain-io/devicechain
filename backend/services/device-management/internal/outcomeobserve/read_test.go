@@ -49,7 +49,7 @@ func setup(t *testing.T) *fixture {
 	})
 	require.NoError(t, err)
 	f := &fixture{ctx: ctx, manager: m, js: js, stream: stream, targets: map[string]Target{
-		"thermostat": {7, 0, "room@1", Metric{"temp", 11}, Metric{"setting", 12}},
+		"thermostat": {7, 0, "room@1", []Metric{{"temp", 11}, {"setting", 12}}},
 	}}
 	_, f.start, err = f.read()
 	require.NoError(t, err)
