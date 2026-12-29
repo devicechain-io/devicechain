@@ -848,6 +848,17 @@ func (pl *planner) profile(d Profile, live *LiveProfile, liveAt map[Kind]map[str
 	}
 
 	// Set only after the metrics and configuration keys it names are in place.
+	keepsOutcome := false
+	switch {
+	case clears(d.Outcome):
+		d.Outcome = nil
+	case d.Outcome == nil && live != nil:
+		// The bundle may predate the field, or come from a pod that does not serve it.
+		keepsOutcome, d.Outcome = true, have.Outcome
+		if have.Outcome != nil {
+			pl.p.Notes = append(pl.p.Notes, fmt.Sprintf("profile %q: the bundle has no outcome section; the stored outcome limits are kept (`outcome: null` removes them)", d.Token))
+		}
+	}
 	if !eqDoc(d.Outcome, have.Outcome) {
 		mutation, vars := mClearOutcome, map[string]any{"token": d.Token}
 		if len(d.Outcome) != 0 {
@@ -868,10 +879,14 @@ func (pl *planner) profile(d Profile, live *LiveProfile, liveAt map[Kind]map[str
 	}
 	published := live != nil && live.Published != nil
 	stale := !published
+	view := publishedViewOf(d)
+	if published && keepsOutcome {
+		view.Outcome = live.Published.Outcome // the bundle asks for nothing here
+	}
 	note := "never published"
 	if published {
 		switch {
-		case !reflect.DeepEqual(publishedViewOf(d), live.Published):
+		case !reflect.DeepEqual(view, live.Published):
 			stale, note = true, "the published version differs from the bundle"
 		case movedFrom:
 			stale, note = true, "a definition moved out of it"
