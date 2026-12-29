@@ -44,15 +44,25 @@ func reviewRefusal(code, msg string) error { return actiongate.Refusal(code, msg
 // AuthorizeReviewPerson requires reading authority because frozen evidence includes
 // event readings, and refuses machine principals even when they hold device:write.
 func AuthorizeReviewPerson(ctx context.Context, authority auth.Authority) (actiongate.Approver, error) {
+	a, err := authorizeAutomationPerson(ctx, authority, "automation reviews")
+	if err != nil {
+		return actiongate.Approver{}, err
+	}
+	if err := auth.Authorize(ctx, auth.EventRead); err != nil {
+		return actiongate.Approver{}, err
+	}
+	return a, nil
+}
+
+// authorizeAutomationPerson checks a person's unscoped access before reading a profile.
+// Only reviews also need event:read for their frozen evidence.
+func authorizeAutomationPerson(ctx context.Context, authority auth.Authority, operation string) (actiongate.Approver, error) {
 	a, err := actiongate.AuthorizeApprover(ctx, authority)
 	if err != nil {
 		return actiongate.Approver{}, err
 	}
 	if strings.HasPrefix(a.Claims.Username, auth.ServiceAccountSubjectPrefix) || strings.HasPrefix(a.Claims.Subject, auth.ServiceAccountSubjectPrefix) {
-		return actiongate.Approver{}, actiongate.Refusal("NOT_A_PERSON", "automation reviews require a person's own session", true)
-	}
-	if err := auth.Authorize(ctx, auth.EventRead); err != nil {
-		return actiongate.Approver{}, err
+		return actiongate.Approver{}, actiongate.Refusal("NOT_A_PERSON", operation+" require a person's own session", true)
 	}
 	return a, nil
 }

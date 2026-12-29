@@ -62,6 +62,7 @@ ALTER SEQUENCE "device-management".local_frame_revisions_id_seq OWNED BY "device
 ALTER SEQUENCE "device-management".local_frames_id_seq OWNED BY "device-management".local_frames.id;
 ALTER SEQUENCE "device-management".maintenance_windows_id_seq OWNED BY "device-management".maintenance_windows.id;
 ALTER SEQUENCE "device-management".metric_definitions_id_seq OWNED BY "device-management".metric_definitions.id;
+ALTER SEQUENCE "device-management".package_receipts_id_seq OWNED BY "device-management".package_receipts.id;
 ALTER SEQUENCE "device-management".pending_alarm_events_id_seq OWNED BY "device-management".pending_alarm_events.id;
 ALTER SEQUENCE "device-management".pending_attribute_repairs_id_seq OWNED BY "device-management".pending_attribute_repairs.id;
 ALTER SEQUENCE "device-management".pending_entity_deletions_id_seq OWNED BY "device-management".pending_entity_deletions.id;
@@ -459,6 +460,9 @@ ALTER TABLE ONLY "device-management".maintenance_windows ALTER COLUMN id SET DEF
 ALTER TABLE ONLY "device-management".metric_definitions
  ADD CONSTRAINT metric_definitions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".metric_definitions ALTER COLUMN id SET DEFAULT nextval('"device-management".metric_definitions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".package_receipts
+ ADD CONSTRAINT package_receipts_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".package_receipts ALTER COLUMN id SET DEFAULT nextval('"device-management".package_receipts_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".pending_alarm_events
  ADD CONSTRAINT pending_alarm_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".pending_alarm_events ALTER COLUMN id SET DEFAULT nextval('"device-management".pending_alarm_events_id_seq'::regclass);
@@ -2098,6 +2102,12 @@ CREATE SEQUENCE "device-management".maintenance_windows_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".metric_definitions_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".package_receipts_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -3909,6 +3919,20 @@ CREATE TABLE "device-management".metric_definitions (
  semantic_property text,
  semantic_point_class text
 );
+CREATE TABLE "device-management".package_receipts (
+ id bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ actor character varying(320) NOT NULL,
+ package_digest character varying(80) NOT NULL,
+ plan_digest character varying(80) NOT NULL,
+ profile_id bigint NOT NULL,
+ activation_id bigint NOT NULL,
+ rule_id bigint NOT NULL,
+ entity_token character varying(128) NOT NULL,
+ draft_digest character varying(80) NOT NULL
+);
 CREATE TABLE "device-management".pending_alarm_events (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -4249,6 +4273,7 @@ CREATE UNIQUE INDEX uix_local_frame_revisions_frame_revision ON "device-manageme
 CREATE UNIQUE INDEX uix_local_frames_tenant_token ON "device-management".local_frames USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_maintenance_windows_tenant_token ON "device-management".maintenance_windows USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_metric_definitions_tenant_token ON "device-management".metric_definitions USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_package_receipts_request ON "device-management".package_receipts USING btree (tenant_id, request_id);
 CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pending_attribute_repairs USING btree (tenant_id, entity_type, entity_id, scope, attr_key);
 CREATE UNIQUE INDEX uix_profile_decoder_healths_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, profile_version, window_start, replica);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-management".provisioning_profiles USING btree (tenant_id, provision_key) WHERE (deleted_at IS NULL);

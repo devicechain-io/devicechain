@@ -48,6 +48,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		{"device-management.intent_execution_policies", `"device-management".intent_execution_policies`, "tenant_id = ?", 1},
 		{"device-management.intent_offers", `"device-management".intent_offers`, "tenant_id = ?", 1},
 		{"device-management.intent_permits", `"device-management".intent_permits`, "tenant_id = ?", 1},
+		{"device-management.package_receipts", `"device-management".package_receipts`, "tenant_id = ?", 1},
 		{"device-management.intent_permit_devices", `"device-management".intent_permit_devices`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{
