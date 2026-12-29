@@ -116,7 +116,7 @@ describe('Bulk changes navigation', () => {
 });
 
 describe('Outcome intents navigation', () => {
-  const link = () => screen.queryByRole('link', { name: 'Outcome intents' });
+  const link = () => screen.queryByRole('link', { name: /^Outcome intents/ });
   it('is offered to who may read or stop them, and to no member limited to a customer', () => {
     for (const auths of [['device:write'], ['intent:read', 'device:read']]) {
       renderWith(auths, '/devices'); expect(link()?.getAttribute('href')).toBe('/outcome-intents'); cleanup();
@@ -124,6 +124,10 @@ describe('Outcome intents navigation', () => {
     renderWith(['device:read'], '/devices'); expect(link()).toBeNull(); cleanup();
     scope.value = ['customer:acme'];
     renderWith(['*'], '/devices'); expect(link()).toBeNull();
+  });
+  it('is marked as a preview', () => {
+    renderWith(['*'], '/devices');
+    expect(link()?.textContent).toBe('Outcome intentsPreview');
   });
   it('is left out where the instance is known to run no automation', () => {
     area.status = 'absent';

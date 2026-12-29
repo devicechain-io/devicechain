@@ -565,7 +565,7 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
           // The count takes the badge's place: German and Spanish do not fit both on one line.
           <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
         )}
-        {leaf.labelKey === 'solutionSetup' && preview}
+        {(leaf.labelKey === 'solutionSetup' || leaf.labelKey === 'outcomeIntents') && preview}
       </Link>
     </SidebarMenuSubButton>
   );
