@@ -36,7 +36,15 @@ const defaultMaxAttempts = 3
 // failures with the peer URL and raw response bodies, and ai-inference already coarsens its
 // author-facing errors (ADR-056 0c) so an unprivileged caller never learns internal topology —
 // re-expanding err.Error() here would undo that. The real error is logged server-side instead.
-const unavailableReason = "the inference provider is unavailable, or this tenant has not enabled external AI routing"
+const unavailableReason = "the AI service is busy or could not answer; try again in a few minutes"
+
+// The safe messages for the causes trying again does not change. None names the provider or its key.
+const (
+	notAllowedReason    = "this tenant has not enabled external AI routing, or no AI model is assigned to it"
+	misconfiguredReason = "the AI service is not set up correctly; ask the operator of this installation to check it"
+	cutOffReason        = "the AI model's answer was too long and was cut off; describe one simpler rule"
+	refusedReason       = "the AI model declined this description; describe the rule differently"
+)
 
 // rateLimitedReason is the safe message for a tenant over its inference rate ceiling
 // (ADR-056 §6 / ADR-023). Distinct from unavailableReason because the two call for
@@ -73,6 +81,14 @@ var ErrRateLimited = errors.New("inference rate limited")
 // inference deadline, or this caller's bound on the whole call. Like ErrRateLimited,
 // the Inferer classifies the transport error into it.
 var ErrTimedOut = errors.New("inference timed out")
+
+// The causes ai-inference names that trying again does not change.
+var (
+	ErrNotAllowed    = errors.New("inference is not allowed for this tenant")
+	ErrMisconfigured = errors.New("inference is not set up correctly")
+	ErrCutOff        = errors.New("inference answer was cut off")
+	ErrRefused       = errors.New("inference was declined by the model")
+)
 
 // MetricHint is one entry of the target profile's metric vocabulary, supplied by the caller
 // (the console already loads it) so the prompt can reference real metric keys. All fields but
@@ -242,6 +258,14 @@ func (d *Drafter) Draft(ctx context.Context, tenant string, req Request) (Result
 				reason = rateLimitedReason
 			case errors.Is(err, ErrTimedOut):
 				reason = timedOutReason
+			case errors.Is(err, ErrNotAllowed):
+				reason = notAllowedReason
+			case errors.Is(err, ErrMisconfigured):
+				reason = misconfiguredReason
+			case errors.Is(err, ErrCutOff):
+				reason = cutOffReason
+			case errors.Is(err, ErrRefused):
+				reason = refusedReason
 			}
 			return Result{
 				Unavailable:       true,
