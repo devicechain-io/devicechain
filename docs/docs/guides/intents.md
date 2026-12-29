@@ -274,7 +274,7 @@ Acting intents are a Preview and off by default. An acting intent changes its co
 
 ### Turn it on {#acting-intents-on}
 
-1. The operator sets `DC_INTENT_EXECUTION_PREVIEW_ENABLED` to `"true"` in `functionalAreas.device-management.extraEnv`, applied with `dcctl upgrade --values`. Do this only after every device-management and automation pod runs v2.1.
+1. The operator sets `intentExecutionPreview.enabled` to `true` in the values file, applied with `dcctl upgrade --values`. Do this only after every device-management and automation pod runs v2.1. Keep the overrides you already have in that file.
 2. A person with tenant-wide `intent:actuation-policy` calls `setIntentExecutionPolicy(enabled: true)` on the device-management endpoint. `intentExecutionPolicy` reads it.
 3. Have the published version [reviewed and approved](#intent-promotion-review).
 4. Call `prepareIntentExecution(token, version, approvalDigest)` on the automation endpoint. It checks the approval and the reviewers again and hands the terms to device-management. Nothing acts yet.

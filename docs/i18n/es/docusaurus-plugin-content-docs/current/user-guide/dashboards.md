@@ -732,8 +732,6 @@ predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
 - **Lista de tenants permitidos.** Define `functionalAreas.dashboard-management.shareLinks.tenants`
   como una lista YAML de ID de tenant. Aplícala con `dcctl upgrade --values` e incluye todos
   los ajustes que quieras conservar, incluidas las entradas existentes en la lista.
-  Una entrada `DC_DASHBOARD_SHARE_LINK_TENANTS` con valores separados
-  por comas en `functionalAreas.dashboard-management.extraEnv` tiene prioridad sobre la lista YAML.
 - **Proxies de confianza.** Incluye los rangos CIDR del Gateway o controlador de Ingress y de los
   proxies anteriores que reenvían la dirección del cliente. Dashboard-management necesita estos
   rangos al arrancar con la función habilitada para aplicar los límites por dirección del visitante.
@@ -747,10 +745,10 @@ predeterminada (`tenants: []`). Antes de habilitarlos para tenants concretos:
   montajes y mantén la entrada `instance` si administras `dci-<id>-config` directamente. El servicio
   deriva la clave de firma de los enlaces a partir de la clave raíz de la instancia.
 - **Después de restaurar una copia de seguridad.** Antes de volver a abrir los enlaces, asigna
-  un valor nuevo a `DC_DASHBOARD_SHARE_LINK_EPOCH` (por ejemplo, `2` si era `1`) para invalidar
-  los enlaces de la copia restaurada. Configúralo mediante
-  `functionalAreas.dashboard-management.extraEnv` y aplica el cambio a todos los pods de
-  dashboard-management.
+  un valor nuevo a `functionalAreas.dashboard-management.shareLinks.epoch` para invalidar los
+  enlaces de la copia restaurada. El primer valor es `"1"`, así que usa `"2"` si nunca lo has
+  definido. Escribe el valor entre comillas, conserva en el archivo los ajustes que ya tengas y
+  aplícalo con `dcctl upgrade --values`.
 
 Un miembro del tenant sin restricciones de alcance y con los permisos `dashboard:write` y
 `member:write` puede crear un enlace de solo lectura para un cliente con el que ya se comparte el

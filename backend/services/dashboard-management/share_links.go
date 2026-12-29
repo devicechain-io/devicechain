@@ -25,7 +25,7 @@ import (
 
 // Public dashboard share links are OFF unless the operator names the tenants they are
 // for. Both settings are environment variables of dashboard-management alone (set through
-// functionalAreas.dashboard-management.extraEnv), never keys of the shared instance document:
+// functionalAreas.dashboard-management.shareLinks), never keys of the shared instance document:
 // a pod of the previous release parses that document and would refuse a key it does not know.
 const (
 	// envShareLinkTenants is a comma-separated list of tenant tokens. Empty or unset: off.

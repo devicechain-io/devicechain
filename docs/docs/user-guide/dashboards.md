@@ -875,8 +875,6 @@ Public dashboard share links are off by default (`tenants: []`). Before enabling
 - **Tenant allowlist.** Set `functionalAreas.dashboard-management.shareLinks.tenants` to a YAML list
   of tenant tokens. Apply it with `dcctl upgrade --values` and include all existing overrides you
   want to keep, including existing allowlist entries.
-  A comma-separated `DC_DASHBOARD_SHARE_LINK_TENANTS` entry in
-  `functionalAreas.dashboard-management.extraEnv` takes precedence over the YAML list.
 - **Trusted proxies.** Include the CIDR ranges of the Gateway or ingress controller and any upstream
   proxy that forwards the client address. Dashboard-management requires these ranges at startup
   when sharing is enabled so per-source limits can use the viewer's address. Use
@@ -888,10 +886,10 @@ Public dashboard share links are off by default (`tenants: []`). Before enabling
   full `instance` configuration document even with sharing disabled. Keep both mounts and retain
   the `instance` entry if you manage `dci-<id>-config` yourself. The service derives its share-link
   signing key from the instance root key.
-- **After a restore.** Before reopening share links, set `DC_DASHBOARD_SHARE_LINK_EPOCH` to a new
-  value (for example, `2` if the previous value was `1`) to invalidate links from the restored
-  backup. Set it through `functionalAreas.dashboard-management.extraEnv` and apply the
-  change to all dashboard-management pods.
+- **After a restore.** Before reopening share links, set
+  `functionalAreas.dashboard-management.shareLinks.epoch` to a new value to invalidate links from
+  the restored backup. The first value is `"1"`, so use `"2"` if you never set it. Quote the value,
+  keep your existing overrides in the file, and apply it with `dcctl upgrade --values`.
 
 An unscoped tenant member with `dashboard:write` and `member:write` can issue a read-only link for
 a customer the dashboard is already shared with. Anyone with the link can open

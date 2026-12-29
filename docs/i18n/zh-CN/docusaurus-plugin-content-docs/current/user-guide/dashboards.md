@@ -413,8 +413,6 @@ mutation {
 
 - **租户允许列表。** 将 `functionalAreas.dashboard-management.shareLinks.tenants` 设为租户令牌的
   YAML 列表，通过 `dcctl upgrade --values` 应用。请保留所有需要沿用的自定义设置和已有的允许列表条目。
-  `functionalAreas.dashboard-management.extraEnv` 中以逗号分隔的
-  `DC_DASHBOARD_SHARE_LINK_TENANTS` 设定优先于 YAML 列表。
 - **可信代理。** 纳入 Gateway 或 Ingress 控制器以及转发客户端地址的上游代理的 CIDR 范围。
   启用分享链接时，dashboard-management 启动需要这些范围，以便按访问者地址限制请求速率。
   可在 `dcctl bootstrap` 或 `dcctl upgrade` 时使用 `--trusted-proxies`。
@@ -424,9 +422,10 @@ mutation {
 - **挂载根密钥。** 即使分享链接关闭，dashboard-management 也会挂载专用的 `dci-<id>-root-key`
   Secret 和完整的 `instance` 配置文档。请保留这两个挂载。自行管理 `dci-<id>-config` 时，
   请保留其中的 `instance` 条目。服务使用实例根密钥派生分享链接的签名密钥。
-- **恢复备份后。** 重新开放分享链接前，将 `DC_DASHBOARD_SHARE_LINK_EPOCH` 改为新值
-  （例如原值为 `1` 时改为 `2`），使恢复的备份中的链接失效。通过
-  `functionalAreas.dashboard-management.extraEnv` 设置，并将更改应用到所有 dashboard-management Pod。
+- **恢复备份后。** 重新开放分享链接前，将
+  `functionalAreas.dashboard-management.shareLinks.epoch` 改为新值，使恢复的备份中的链接失效。
+  初始值为 `"1"`，因此如果从未设置过，请使用 `"2"`。该值需加引号；请在文件中保留已有的自定义设置，
+  并用 `dcctl upgrade --values` 应用。
 
 拥有 `dashboard:write` 和 `member:write` 权限且访问范围不受限制的租户成员，可以为已共享该仪表板的客户创建只读链接。任何持有链接的人都可以打开
 `/dash/share.html#<credential>`，无需登录即可查看仪表板和链接允许查看的设备读数。参见
