@@ -80,10 +80,16 @@ const draft = {
     rooms: shapes.map(([key, name, polygon]) => ({ key, name, kind: 'ROOM', polygon })),
   }],
 };
-const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt } });
+const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt, severalFloors: false } });
 answers.BuildingDraft = () => drafted(draft);
 answers.BuildingVersions = () => ({ buildingVersions: [3, 2, 1].map((version) => ({ version, publishedAt: `2026-12-${10 + version * 3}T09:30:00Z`, publishedBy: version === 2 ? 'lee@example.com' : 'sam@example.com' })) });
 answers.LocalFrames = () => ({ localFrames: pages([{ name: 'Campus north', description: null, metadata: null, createdAt: building.updatedAt, updatedAt: building.updatedAt, ...draft.frame }]) });
+/** The same draft on a server that takes several floors, with an upper floor and a basement without a picture. */
+const floorsDraft = () => ({ buildingDraft: { ...drafted({ ...draft, schemaVersion: 2, floors: [
+  draft.floors[0],
+  { ...draft.floors[0], key: 'f1', name: 'First floor', short: '1', order: 1, z: 4, backdrop: { ...draft.floors[0].backdrop, origin: [lie.originX + 60, lie.originY - 40] }, rooms: draft.floors[0].rooms.slice(0, 2).map((room) => ({ ...room, key: `f1-${room.key}` })) },
+  { ...empty.floors[0], key: 'b1', name: 'Basement', short: 'B1', order: -1, z: -3.5 },
+] }).buildingDraft, severalFloors: true } });
 /** A building as it is right after it was created. */
 const empty = { ...draft, floors: [{ ...draft.floors[0], rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 } }] };
 
@@ -236,6 +242,25 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: /^Main meter/ }).click();
     await moved(page, { status: 503 });
   }, says: /may be out of date/ },
+  { name: 'floors-edit', over: { BuildingDraft: floorsDraft }, go: async (page) => { await edit(page, 'Picture and scale'); await page.getByRole('radio', { name: /First floor/ }).click(); }, says: /The dashed lines are the rooms of “Ground floor”/ },
+  { name: 'floors-rooms', over: { BuildingDraft: floorsDraft }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('radio', { name: /First floor/ }).click(); await expect(page.locator('[data-under]')).toHaveCount(6); }, says: /“Basement” needs a floor picture/ },
+  { name: 'floors-new', over: { BuildingDraft: floorsDraft }, go: async (page) => { await edit(page, 'Picture and scale'); await page.getByRole('button', { name: 'Add floor above' }).click(); }, says: /Floor 2 was added/ },
+  { name: 'floors-first', over: { BuildingDraft: () => ({ buildingDraft: { ...drafted(draft).buildingDraft, severalFloors: true } }) }, go: async (page) => { await edit(page, 'Picture and scale'); }, says: /Add floor below/ },
+  { name: 'floors-overlap', over: { BuildingDraft: floorsDraft }, go: async (page) => {
+    await edit(page, 'Picture and scale');
+    await page.getByRole('radio', { name: /First floor/ }).click();
+    await page.getByRole('spinbutton', { name: 'Elevation (m)' }).fill('2');
+  }, says: /starts below the ceiling of/ },
+  { name: 'floors-remove', over: { BuildingDraft: floorsDraft }, go: async (page) => {
+    await edit(page, 'Picture and scale');
+    await page.getByRole('radio', { name: /First floor/ }).click();
+    await page.getByRole('button', { name: 'Remove floor' }).click();
+  }, says: /Remove this floor\?/ },
+  { name: 'floors-devices', over: { BuildingDraft: floorsDraft, PublishedBuilding: () => tower() }, go: async (page) => {
+    await edit(page, 'Devices');
+    await page.getByRole('button', { name: /^Cold store temperature/ }).click();
+    await expect(page.getByRole('radio', { name: /First floor/ })).toBeChecked();
+  }, says: /In Store/ },
   { name: 'edit-delete', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Delete' }).click();
@@ -333,6 +358,16 @@ async function sidewaysPhoto(page: Page): Promise<Buffer> {
   const note = Buffer.concat([Buffer.from('Exif\0\0MM\0*', 'latin1'), Buffer.from([0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0])]);
   return Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, 225, 0, note.length + 2]), note, jpeg.subarray(2)]);
 }
+
+for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(`floors in the editor in ${language}, ${width}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: floorsDraft });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab').first().click();
+  await page.getByRole('radio', { name: /First floor/ }).click();
+  await expect(page.locator('#floor-elevation')).toHaveValue('4');
+  await fullPageShot(page, shots, `floors-edit-${language}-${width}`);
+  expect(await faults(page)).toEqual([]);
+});
 
 test('a photo is turned upright, drawn afresh as PNG and stored by its content', async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', 1440, 'en');
