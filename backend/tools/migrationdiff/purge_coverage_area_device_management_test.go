@@ -47,6 +47,7 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		{"device-management.intent_execution_policies", `"device-management".intent_execution_policies`, "tenant_id = ?", 1},
 		{"device-management.intent_offers", `"device-management".intent_offers`, "tenant_id = ?", 1},
 		{"device-management.intent_permits", `"device-management".intent_permits`, "tenant_id = ?", 1},
+		{"device-management.package_receipts", `"device-management".package_receipts`, "tenant_id = ?", 1},
 		{"device-management.intent_permit_devices", `"device-management".intent_permit_devices`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{
@@ -119,7 +120,6 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		"device-management.local_frames":                         representedTenantPredicate,
 		"device-management.maintenance_windows":                  representedTenantPredicate,
 		"device-management.metric_definitions":                   representedTenantPredicate,
-		"device-management.package_receipts":                     representedTenantPredicate,
 		"device-management.pending_attribute_repairs":            representedTenantPredicate,
 		"device-management.pending_alarm_events":                 representedTenantPredicate,
 		"device-management.pending_entity_deletions":             representedTenantPredicate,
