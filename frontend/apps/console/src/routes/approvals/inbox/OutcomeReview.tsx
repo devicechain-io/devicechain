@@ -13,11 +13,11 @@ import { useExpired } from '@/lib/hooks/use-expired';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useReload } from '@/routes/common';
 import { useOutcomeAction } from '@/routes/outcome-intents/action';
-import { RuleSummary, SafetyWarning, TrialFacts } from '@/routes/outcome-intents/parts';
+import { Facts, RuleSummary, SafetyWarning, TrialFacts } from '@/routes/outcome-intents/parts';
 import { reviewState } from '@/routes/outcome-intents/state';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { Detail, DetailList } from '@/components/ui/detail-list';
+import { Detail } from '@/components/ui/detail-list';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -73,13 +73,13 @@ export default function OutcomeReview({ id }: { id: string }) {
     <SectionPanel title={t('rule')}><RuleSummary spec={data.spec} /></SectionPanel>
     <SectionPanel title={t('frozenTrial')} description={t('reviewHelp')}><TrialFacts trial={evidence} spec={data.spec} /></SectionPanel>
     <SectionPanel title={t('people')}>
-      <DetailList>
+      <Facts>
         <Detail label={t('colPublished')}>{t('byAt', { name: data.publisher, when: formatDateTime(data.publishedAt) })}</Detail>
         <Detail label={t('askedBy')}>{t('byAt', { name: approval.requestedBy, when: formatDateTime(approval.requestedAt) })}</Detail>
         <Detail label={t('approvedBy')}>{approval.reviewers.join(', ') || t('nobody')}</Detail>
         <Detail label={t('reviewBy')}>{formatDateTime(approval.reviewBy)}</Detail>
         <Detail label={t('reviewDigest')}><Digest value={approval.digest} /></Detail>
-      </DetailList>
+      </Facts>
     </SectionPanel>
   </ReviewFrame>;
 }

@@ -4,12 +4,12 @@
 import '@/i18n/lazy/outcomeIntents';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { Detail, DetailList } from '@/components/ui/detail-list';
+import { Detail } from '@/components/ui/detail-list';
 import { Notice } from '@/components/ui/notice';
 import { SectionPanel } from '@/components/ui/section-panel';
 import type { OutcomeRun } from '@/lib/api/outcome-runs';
 import { formatDateTime } from '@/lib/format';
-import { StageBadge } from './parts';
+import { Facts, StageBadge } from './parts';
 import { runState, stopKey } from './state';
 
 /** What was offered to and run on the device, newest first, with why each ended. */
@@ -27,14 +27,14 @@ export function RunHistory({ runs, limited }: { runs: OutcomeRun[]; limited: boo
         </div>
         {state === 'stopped' && <p className="text-sm">{t(stopKey(run.stopCode))}{run.stopCode && <> <span className="font-mono text-xs text-muted-foreground">{run.stopCode}</span></>}</p>}
         {run.pendingDelivery && <Notice><p>{t('pendingDelivery')}</p></Notice>}
-        <DetailList>
+        <Facts>
           {run.startedAt && <Detail label={t('started')}>{t('byAt', { name: run.startedBy ?? '—', when: formatDateTime(run.startedAt) })}</Detail>}
           {run.startedAt && !run.stoppedAt && <Detail label={t('confirmedUntil')}>{formatDateTime(run.confirmedUntil)}</Detail>}
           {run.stoppedAt && <Detail label={t('ended')}>{formatDateTime(run.stoppedAt)}</Detail>}
           <Detail label={t('approvalEnds')}>{formatDateTime(run.expiresAt)}</Detail>
           {run.startedAt && <Detail label={t('lastChange')}>{run.lastBulkChange
             ? <Link className="text-primary underline wrap-anywhere" to={`/bulk-changes/${encodeURIComponent(run.lastBulkChange)}`}>{run.lastBulkChange}</Link> : t('noChange')}</Detail>}
-        </DetailList>
+        </Facts>
       </li>;
     })}</ul> : <p className="text-sm text-muted-foreground">{t('noRuns')}</p>}
   </SectionPanel>;

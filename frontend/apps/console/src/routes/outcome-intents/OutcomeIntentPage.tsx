@@ -9,7 +9,7 @@ import { useAuth } from '@/auth/AuthProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
-import { Detail, DetailList } from '@/components/ui/detail-list';
+import { Detail } from '@/components/ui/detail-list';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
@@ -25,7 +25,7 @@ import { Digest } from '@/routes/approvals/ReviewFrame';
 import { outcomeAccess } from './access';
 import { useOutcomeAction, usePolledReload, usePreviewState } from './action';
 import { NextStep } from './NextStep';
-import { RuleSummary, SafetyWarning, StageBadge, TrialFacts } from './parts';
+import { Facts, RuleSummary, SafetyWarning, StageBadge, TrialFacts } from './parts';
 import { RunHistory } from './RunHistory';
 import { isOpen, reviewState, stageOf } from './state';
 import { StopPanel } from './StopPanel';
@@ -67,7 +67,8 @@ function OutcomeIntent({ token }: { token: string }) {
         : row && stage ? <>
           <NextStep key={row.version} row={row} stage={stage} runs={own} runsUnknown={runsUnknown} settled={!!list.current && !!runs.current}
             preview={preview} onDone={reload} />
-          <SectionPanel title={t('rule')}><div className="space-y-4"><SafetyWarning /><RuleSummary spec={row.spec} /></div></SectionPanel>
+          {/* An offer shows the terms the device service holds. The same rule is not shown twice. */}
+          {!(stage === 'offered' && own.some(run => run.state === 'OFFERED' && run.spec === row.spec)) && <SectionPanel title={t('rule')}><div className="space-y-4"><SafetyWarning /><RuleSummary spec={row.spec} /></div></SectionPanel>}
           {row.trial && <SectionPanel title={t('trial')} description={t('trialHelp')}><TrialFacts trial={row.trial} spec={row.spec} /></SectionPanel>}
           {row.approval && row.reviewedEvidence && <Review row={row} onDone={reload} />}
           {runs.error && <ErrorState description={t('runsFailed', { reason: runs.error })} onRetry={runs.refetch} />}
@@ -89,14 +90,14 @@ function Review({ row, onDone }: { row: OutcomePublication; onDone: () => void }
   const state = reviewState(approval);
   return <SectionPanel title={t('review')} description={t('reviewHelp')} action={<Badge variant={state === 'approved' ? 'success' : 'secondary'}>{t(`review_${state}`)}</Badge>}>
     <div className="space-y-4">
-      <DetailList>
+      <Facts>
         <Detail label={t('askedBy')}>{t('byAt', { name: approval.requestedBy, when: formatDateTime(approval.requestedAt) })}</Detail>
         <Detail label={t('approvedBy')}>{approval.reviewers.join(', ') || t('nobody')}</Detail>
         {state === 'open' && <Detail label={t('reviewBy')}>{formatDateTime(approval.reviewBy)}</Detail>}
         {approval.expiresAt && <Detail label={t('approvalEnds')}>{formatDateTime(approval.expiresAt)}</Detail>}
         {approval.revokedAt && <Detail label={t('withdrawnAt')}>{formatDateTime(approval.revokedAt)}</Detail>}
         <Detail label={t('reviewDigest')}><Digest value={approval.digest} /></Detail>
-      </DetailList>
+      </Facts>
       <TrialFacts trial={row.reviewedEvidence!} spec={row.spec} />
       {failure && <ErrorBanner message={failure} />}
       {(state === 'open' || state === 'approved') && outcomeAccess(claims).retire && <Button variant="outline" className="text-destructive" disabled={busy}

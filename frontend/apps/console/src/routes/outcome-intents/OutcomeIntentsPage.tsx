@@ -59,7 +59,7 @@ export default function OutcomeIntentsPage() {
                 <Link className="font-medium text-primary hover:underline" to={`${encodeURIComponent(row.token)}?version=${row.version}`}>{row.token}</Link>
                 <div className="text-xs text-muted-foreground">{t('version', { version: row.version })}</div>
               </DataTableCell>
-              <DataTableCell><div className="flex flex-wrap gap-1">
+              <DataTableCell className="whitespace-nowrap"><div className="flex flex-col items-start gap-1">
                 {own ? <StageBadge stage={stageOf(row, own)} /> : runs.error && <><StageBadge stage={stageOf(row, [])} /><Badge variant="destructive">{t('runsUnknownTitle')}</Badge></>}
               </div></DataTableCell>
               <DataTableCell>{rule?.deviceToken ?? '—'}</DataTableCell>

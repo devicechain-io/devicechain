@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/lazy/outcomeIntents';
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -27,6 +28,11 @@ export function StageBadge({ stage }: { stage: Stage | 'offerExpired' }) {
   return <Badge variant={VARIANT[stage] ?? 'secondary'}>{t(`stage_${stage}`)}</Badge>;
 }
 
+/** The facts of a rule or a trial: beside their labels, and below them on a phone, where both are too long. */
+export function Facts({ children }: { children: ReactNode }) {
+  return <DetailList className="grid gap-x-6 gap-y-0.5 text-sm wrap-anywhere sm:grid-cols-[auto_1fr] sm:gap-y-2 max-sm:[&>dd]:mb-2">{children}</DetailList>;
+}
+
 /** The rule in one sentence, then every limit it carries, then the document itself. */
 export function RuleSummary({ spec }: { spec: string }) {
   const { t } = useTranslation('outcomeIntents');
@@ -43,7 +49,7 @@ export function RuleSummary({ spec }: { spec: string }) {
     <p className="text-sm">{t('ruleSentence', {
       measurement: rule.measurement, low: formatScaled(rule.low, rule.scale), high: reading(rule.high), setting: rule.configKey, step: setting(rule.step),
     })}</p>
-    <DetailList>
+    <Facts>
       <Detail label={t('device')}><Link className="text-primary underline" to={`/devices/${encodeURIComponent(rule.deviceToken)}`}>{rule.deviceToken}</Link></Detail>
       <Detail label={t('group')}>{t('versioned', { id: rule.groupToken, version: rule.groupVersion })}</Detail>
       <Detail label={t('wantedRange')}>{range(formatScaled(rule.low, rule.scale), reading(rule.high))}</Detail>
@@ -59,7 +65,7 @@ export function RuleSummary({ spec }: { spec: string }) {
       <Detail label={t('maxAge')}>{seconds(rule.maxAgeSeconds)}</Detail>
       <Detail label={t('plausible')}>{range(formatScaled(rule.plausibleMin, rule.scale), reading(rule.plausibleMax))}</Detail>
       <Detail label={t('profileVersion')}>{rule.profileVersion}</Detail>
-    </DetailList>
+    </Facts>
     {document}
   </div>;
 }
@@ -74,12 +80,12 @@ export function TrialFacts({ trial, spec }: { trial: OutcomeTrial; spec: string 
       <p className="text-sm">{t('coverage', { covered: formatNumber(trial.coveredMinutes), total: formatNumber(TRIAL_MINUTES), gap: formatNumber(trial.longestGapMinutes) })}</p>
       <Progress aria-label={t('coverageLabel')} value={trial.coveredMinutes} max={TRIAL_MINUTES} />
     </div>
-    <DetailList>
+    <Facts>
       <Detail label={t('since')}>{formatDateTime(trial.since)}</Detail>
       <Detail label={t('lastDecision')}>{formatDateTime(trial.lastAt)}</Detail>
       <Detail label={t('baseline')}>{formatDecimal(trial.baseline)} {unit}</Detail>
       <Detail label={t('decisionsDigest')}><Digest value={trial.decisionsDigest} /></Detail>
-    </DetailList>
+    </Facts>
     <div className="grid gap-4 sm:grid-cols-2">
       <Counts title={t('decisions')} empty={t('noDecisions')} rows={trial.actions.map(a => ({ ...a, words: t(`action_${a.code}`, { defaultValue: a.code }) }))} />
       <Counts title={t('reasons')} empty={t('noReasons')} rows={trial.reasons.map(r => ({ ...r, words: t(reasonKey(r.code, refused)) }))} />
