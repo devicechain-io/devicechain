@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- With `uplink.retireOn: accept`, an edge agent that comes back after an outage now sends its backlog at the pace the platform accepts. One busy device no longer holds up the others.
+- **Edge agents with `uplink.retireOn: accept` work off a backlog without stalling.** In v2.1, when the platform refused a device's events because the tenant was over its ingest ceiling, the agent kept sending at full speed and offered each refused event again after 30 seconds, so one busy device could hold up the others. The agent now slows down for that device only, and speeds up again as its events are accepted. It also no longer keeps whole events in memory while it waits for an answer. No event is dropped, and you do not have to change anything. Agents with the default `puback` work as before.
 
 ## es
 
-- Con `uplink.retireOn: accept`, un agente de borde que vuelve tras una interrupción ahora envía sus eventos pendientes al ritmo que la plataforma acepta. Un dispositivo muy activo ya no retrasa a los demás.
+- **Los agentes de borde con `uplink.retireOn: accept` envían los eventos pendientes sin atascarse.** En la v2.1, cuando la plataforma rechazaba eventos de un dispositivo porque el inquilino superaba su techo de ingesta, el agente seguía enviando a toda velocidad y volvía a ofrecer cada evento rechazado a los 30 segundos, de modo que un dispositivo muy activo podía retrasar a los demás. Ahora el agente reduce el ritmo solo para ese dispositivo y lo vuelve a aumentar a medida que se aceptan sus eventos. Además, ya no guarda los eventos completos en memoria mientras espera una respuesta. No se descarta ningún evento y no tienes que cambiar nada. Los agentes con el valor predeterminado `puback` funcionan como antes.
 
 ## zh-CN
 
-- 使用 `uplink.retireOn: accept` 时，边缘代理在中断恢复后，会按平台能够接受的速度发送积压的事件。单个繁忙的设备不再拖慢其他设备。
+- **使用 `uplink.retireOn: accept` 的边缘代理发送积压事件时不再停滞。** 在 v2.1 中，如果租户超出接入上限而平台拒绝了某台设备的事件，代理仍会全速发送，并在 30 秒后重新发送每个被拒绝的事件，因此一台繁忙的设备可能拖慢其他设备。现在代理只对该设备降低发送速度，并随着其事件被接受而重新加快。等待答复时，代理也不再在内存中保留完整的事件。不会丢弃任何事件，您也无需做任何更改。使用默认值 `puback` 的代理与以前一样工作。
