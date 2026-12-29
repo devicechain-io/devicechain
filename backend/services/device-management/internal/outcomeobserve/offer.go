@@ -76,7 +76,10 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 			return "", Refusal(string(outcome.Unavailable))
 		}
 		head := api.OutcomeObserver(ctx, outcome.Batch{Epoch: r.Epoch, Targets: []outcome.Target{target}})
-		if !head.Complete || len(head.Rows) != 1 || head.Rows[0].Reason != "" || head.Position.Generation.IsZero() {
+		if head.Complete && len(head.Rows) == 1 && head.Rows[0].Reason != "" {
+			return "", Refusal(string(head.Rows[0].Reason))
+		}
+		if !head.Complete || len(head.Rows) != 1 || head.Position.Generation.IsZero() {
 			return "", Refusal(string(outcome.Unavailable))
 		}
 		wire, err := json.Marshal(head)

@@ -44,7 +44,7 @@ func (f *trialFeed) ObserveOutcomes(_ context.Context, b o.Batch) (o.Answer, err
 	f.head = max(f.head, f.after+1)
 	a := o.Answer{Complete: true, Position: o.Position{Subject: "s", Generation: time.Unix(1, 0).UTC(), Sequence: f.head}}
 	for _, target := range b.Targets {
-		row := o.Result{Token: target.Token, Version: target.Version, Window: o.Window{Binding: "bound"},
+		row := o.Result{Token: target.Token, Version: target.Version, Window: o.Window{Binding: "bound", Frame: o.Frame{High: new(o.Watermarks)}},
 			Facts: o.Facts{Incarnation: 7, Value: 21, Revision: 1, ReportRevision: 1, Digest: "d", ReportDigest: "d", ReportStatus: "APPLIED", ReportedAt: f.applied}}
 		if b.After.Subject != "" {
 			s := o.Sample{Exact: true, Reading: o.Reading{ID: "one", Value: 180, Unit: "C", At: f.now.Add(-time.Second), Received: f.now.Add(-time.Second)}}

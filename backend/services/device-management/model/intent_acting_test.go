@@ -1322,6 +1322,23 @@ func TestOutcomeRejectedBaseline(t *testing.T) {
 	e.posts(t, 0)
 }
 
+// The reviewed digest carries the profile activation; the device's reports carry the raw digest.
+// Both the trial and the first step must still find the APPLIED report of the baseline.
+func TestOutcomeAppliedBaselineAllowsTrialAndFirstStep(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	f := e.answer.Rows[0].Facts
+	activation, digest, qualified := strings.Cut(f.Digest, "#")
+	require.True(t, qualified && activation != "")
+	var report DeviceConfigurationReport
+	require.NoError(t, e.db.Where("device_id = ? AND revision = ?", f.Incarnation, f.Revision).Take(&report).Error)
+	require.Equal(t, digest, report.Digest)
+	x, err := e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	require.True(t, x.TrialAllowed)
+	require.NoError(t, e.pass())
+	e.posts(t, 1)
+}
+
 func TestOutcomeAtomicPost(t *testing.T) {
 	e := outcomeSetup(t, actingFixture(t, 1))
 	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, *e.offer.PermitId, e.offer.ReviewDigest, e.offer.TermsDigest, ""))

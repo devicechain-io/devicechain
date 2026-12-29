@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -257,7 +258,8 @@ func TestObserveAppliedAfterPublication(t *testing.T) {
 	require.Zero(t, a.Rows[0].AppliedAt())
 	b.After, b.Targets[0].Window = a.Position, a.Rows[0].Window
 	require.NoError(t, db.Updates(map[string]any{"reported_status": "APPLIED", "captured_status": "APPLIED"}).Error)
-	seed(t, api.RDB.DB(f.ctx), &model.DeviceConfigurationReport{DeviceId: 7, Revision: 2, Digest: a.Rows[0].Digest, Status: "APPLIED", Source: "REPORT"})
+	_, digest, _ := strings.Cut(a.Rows[0].Digest, "#")
+	seed(t, api.RDB.DB(f.ctx), &model.DeviceConfigurationReport{DeviceId: 7, Revision: 2, Digest: digest, Status: "APPLIED", Source: "REPORT"})
 	f.publish(t, message(t, "one", sample()))
 	row := Observe(f.ctx, api, f.manager, b).Rows[0]
 	require.EqualValues(t, "BASELINE_CHANGED", row.Reason)
