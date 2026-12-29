@@ -155,3 +155,68 @@ func TestZoneCorridorPreview(t *testing.T) {
 		require.JSONEq(t, doc, string(f.Geometry))
 	}
 }
+
+// The rule that forbids the zone is in the seventeenth profile, on the second page.
+func TestZoneManyProfiles(t *testing.T) {
+	api, ctx, req, approval := zoneWriteFixture(t)
+	for i := range 16 {
+		token := fmt.Sprintf("a%d", i)
+		seedProfileWithRule(t, api, ctx, token, "r-"+token, true)
+		_, err := api.PublishDeviceProfile(ctx, token, nil, nil, "publisher")
+		require.NoError(t, err)
+	}
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	_, err := publishZoneRule(api, ctx, `geo.inFence("yard")`, "sendCommand")
+	require.NoError(t, err)
+	_, err = api.CreateGeoFence(WithZoneConfirmation(ctx, approval), req)
+	require.ErrorIs(t, err, errZoneAction)
+	_, err = publishZoneRule(api, ctx, `geo.inFence("yard")`, "raiseAlarm")
+	require.NoError(t, err)
+	_, err = api.CreateGeoFence(WithZoneConfirmation(ctx, approval), req)
+	require.NoError(t, err)
+}
+
+// A stored zone keeps its own placement, so what happens to the frame later
+// blocks neither a rename nor a change to a polygon. A new zone still needs it.
+func TestZoneEditAfterFrameChange(t *testing.T) {
+	for name, change := range map[string]func(*Api, context.Context) error{
+		"moved": func(api *Api, ctx context.Context) error {
+			_, err := api.UpdateLocalFrame(ctx, "bay", &LocalFrameUpdateRequest{Latitude: setTo(48)})
+			return err
+		},
+		"deleted": func(api *Api, ctx context.Context) error {
+			_, err := api.DeleteLocalFrame(ctx, "bay")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, ctx, req, approval := zoneWriteFixture(t)
+			ctx = WithZoneConfirmation(ctx, approval)
+			_, err := api.CreateGeoFence(ctx, req)
+			require.NoError(t, err)
+			require.NoError(t, change(api, ctx))
+			approval.FenceSetVersion = 1
+			_, err = api.UpdateGeoFence(ctx, "yard", &GeoFenceUpdateRequest{Geometry: dcgraphql.OptionalStringOf(req.Geometry)})
+			require.Error(t, err)
+			rename := &GeoFenceUpdateRequest{Name: dcgraphql.OptionalStringOf("new")}
+			approval.FrameRevision = 2
+			_, err = api.UpdateGeoFence(ctx, "yard", rename)
+			require.ErrorContains(t, err, "confirmed frame")
+			approval.FrameRevision = 1
+			f, err := api.UpdateGeoFence(ctx, "yard", rename)
+			require.NoError(t, err)
+			require.Equal(t, "new", f.Name.String)
+			require.Equal(t, approval.GeometryDigest, GeoFenceGeometryHash(f.Geometry))
+
+			polygon := &GeoFenceUpdateRequest{Geometry: dcgraphql.OptionalStringOf(yardGeometry)}
+			_, err = api.UpdateGeoFence(ctx, "yard", polygon)
+			require.ErrorContains(t, err, "geometry digest")
+			canonical, _, err := validateGeoFenceGeometry(yardGeometry)
+			require.NoError(t, err)
+			approval.GeometryDigest = GeoFenceGeometryHash([]byte(canonical))
+			f, err = api.UpdateGeoFence(ctx, "yard", polygon)
+			require.NoError(t, err)
+			require.Equal(t, GeoFenceKindPolygon2D, f.Kind())
+		})
+	}
+}

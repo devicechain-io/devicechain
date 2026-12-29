@@ -99,12 +99,20 @@ func checkZoneToken(tx *gorm.DB, tenant, token string) error {
 	}
 	version := tx.Model(&DeviceProfileVersion{}).Select("snapshot").
 		Where("device_profile_id = device_profiles.id AND version = device_profiles.active_version")
-	var rows []struct {
-		ID       uint
-		Snapshot []byte
-	}
-	return tx.Model(&DeviceProfile{}).Select("id, (?) AS snapshot", version).
-		Where("active_version IS NOT NULL").FindInBatches(&rows, 16, func(*gorm.DB, int) error {
+	// Paged by hand: FindInBatches takes its cursor from the model's primary key field, which
+	// this projection does not have.
+	for last := uint(0); ; {
+		var rows []struct {
+			ID       uint
+			Snapshot []byte
+		}
+		if err := tx.Model(&DeviceProfile{}).Select("id, (?) AS snapshot", version).
+			Where("active_version IS NOT NULL AND id > ?", last).Order("id").Limit(16).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
 		for _, row := range rows {
 			if len(row.Snapshot) == 0 {
 				return errors.New("missing active rule snapshot")
@@ -120,7 +128,7 @@ func checkZoneToken(tx *gorm.DB, tenant, token string) error {
 			if refs["*"] || refs[token] {
 				return errZoneAction
 			}
+			last = row.ID
 		}
-		return nil
-	}).Error
+	}
 }

@@ -2029,9 +2029,9 @@ input ZoneConfirmation {
     geometryDigest: String!
     """Local frame token from the reviewed zone."""
     frameToken: String!
-    """LocalFrame.id, which changes when a deleted frame is recreated."""
+    """LocalFrame.id, which changes when a deleted frame is recreated. Not compared when the request brings no new zone, because a stored zone keeps its own placement."""
     frameId: String!
-    """Reviewed placement revision."""
+    """Reviewed placement revision: the one the stored zone was saved with when the request brings no new zone."""
     frameRevision: Int!
     """Reviewed currentFenceSetVersion, zero before the first fence."""
     fenceSetVersion: Int!

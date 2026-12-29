@@ -49,7 +49,12 @@ func canonicalizeZone(raw string, current *LocalFrame) (string, int, error) {
 		return "", 0, errors.New("a bounded zone document and its current frame are required")
 	}
 	frozen := current.frozenPlacement()
-	doc, err := geo.DecodeZone([]byte(raw), &frozen)
+	return canonicalZone(raw, &frozen)
+}
+
+// canonicalZone keeps the document's own frozen placement when current is nil.
+func canonicalZone(raw string, current *geo.BoxFrameDocument) (string, int, error) {
+	doc, err := geo.DecodeZone([]byte(raw), current)
 	if err != nil {
 		return "", 0, err
 	}
@@ -139,18 +144,11 @@ func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFe
 	if err := checkZoneToken(tx, tenant, token); err != nil {
 		return err
 	}
-	var frame LocalFrame
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", a.FrameToken).First(&frame).Error; err != nil {
+	raw, placement, err := w.confirmFrame(tx, a, old)
+	if err != nil {
 		return err
 	}
-	if fmt.Sprint(frame.ID) != a.FrameId || frame.Revision != a.FrameRevision {
-		return errors.New("the confirmed frame has changed")
-	}
-	raw := w.geometry
-	if !w.zone {
-		raw = string(old.Geometry)
-	}
-	doc, count, err := canonicalizeZone(raw, &frame)
+	doc, count, err := canonicalZone(raw, placement)
 	if err != nil {
 		return err
 	}
@@ -162,6 +160,30 @@ func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFe
 	}
 	w.approval, w.person = a, person
 	return nil
+}
+
+// confirmFrame returns the zone document under review and the placement it must use.
+// A new zone needs the live frame, locked. A zone already stored keeps the placement
+// frozen in it (nil), so moving or deleting its frame blocks no other edit: there is
+// then no live row, and the frame id is not compared.
+func (w *fenceWrite) confirmFrame(tx *gorm.DB, a *ZoneConfirmation, old *GeoFence) (string, *geo.BoxFrameDocument, error) {
+	changed := errors.New("the confirmed frame has changed")
+	if !w.zone {
+		stored, err := geo.DecodeZone(old.Geometry, nil)
+		if err == nil && (stored.Zone.Frame.Token != a.FrameToken || stored.Zone.Frame.Revision != a.FrameRevision) {
+			err = changed
+		}
+		return string(old.Geometry), nil, err
+	}
+	var frame LocalFrame
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", a.FrameToken).First(&frame).Error; err != nil {
+		return "", nil, err
+	}
+	if fmt.Sprint(frame.ID) != a.FrameId || frame.Revision != a.FrameRevision {
+		return "", nil, changed
+	}
+	placement := frame.frozenPlacement()
+	return w.geometry, &placement, nil
 }
 
 // A long wait on any write, including archive or mint, can expire the step-up.
