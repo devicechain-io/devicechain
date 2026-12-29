@@ -530,5 +530,8 @@ func (api *Api) RevokeIntentApproval(ctx context.Context, token, digest, actor s
 		out = promotionReceipt(row, evidence, rounds, now, true)
 		return nil
 	})
+	if err == nil {
+		api.stopActing(ctx, tenant, token)
+	}
 	return out, err
 }
