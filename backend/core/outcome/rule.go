@@ -152,14 +152,14 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 	if actual.ID == "" || actual.Unit != m.Unit {
 		return Decision{Refuse, 0, "SETTING"}
 	}
-	maxAge := time.Duration(d.MaxAgeSeconds) * time.Second
+	maxAge := seconds(d.MaxAgeSeconds)
 	if reason := actual.timing(now, maxAge); reason != "" {
 		if reason == "STALE" {
 			reason = "SETTING"
 		}
 		return Decision{Wait, 0, reason}
 	}
-	settled := applied.Add(time.Duration(d.SettleSeconds) * time.Second)
+	settled := applied.Add(seconds(d.SettleSeconds))
 	if !applied.IsZero() && (!now.After(settled) || !actual.At.After(settled)) {
 		return Decision{Wait, 0, "SETTLE"}
 	}
@@ -215,6 +215,9 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 	return d.charge(posts, now, next)
 }
 
+// seconds cannot overflow: Parse bounds all three limits to what a Duration holds.
+func seconds(n int64) time.Duration { return time.Duration(n) * time.Second }
+
 // Reserve the proposed step first. Unsigned subtraction of ordered endpoints
 // gives the exact distance even from MinInt64 to MaxInt64.
 func (d document) charge(posts []Post, now time.Time, next int64) Decision {
@@ -225,7 +228,7 @@ func (d document) charge(posts []Post, now time.Time, next int64) Decision {
 			return Decision{Refuse, 0, "HISTORY"}
 		}
 		age := now.Sub(p.At)
-		if age < time.Duration(d.MinIntervalSeconds)*time.Second {
+		if age < seconds(d.MinIntervalSeconds) {
 			return Decision{Wait, 0, "INTERVAL"}
 		}
 		if age >= 24*time.Hour {
