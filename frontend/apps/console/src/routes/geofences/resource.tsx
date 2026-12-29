@@ -7,6 +7,8 @@ import {
   type RegistryResource,
 } from '@/components/registry';
 import { listGeoFences, getGeoFence, deleteGeoFence, type GeoFence } from '@/lib/api/geofences';
+import { useTranslation } from 'react-i18next';
+import { PRISM_3D, localShapeOf, zoneOf, type SavedZone } from './zones/zone';
 import { GeoFenceForm } from './GeoFenceForm';
 import { CrossingsPanel } from './CrossingsPanel';
 import { FenceHistoryPanel } from './FenceHistoryPanel';
@@ -17,6 +19,19 @@ import { HeightRangeText } from './HeightRangeField';
 function vertexCount(fence: GeoFence): number | null {
   const vertices = fromGeometryDocument(fence.geometry);
   return vertices ? vertices.length : null;
+}
+
+/** A prism's or corridor's points are corners or waypoints of its own, not those of a ring on the map. */
+function ZonePoints({ zone: { draft } }: { zone: SavedZone }) {
+  const { t } = useTranslation('entities');
+  return t(draft.kind === PRISM_3D ? 'geofenceListPrism' : 'geofenceListCorridor', { count: draft.points.length });
+}
+
+/** How low and high a zone reaches. These are metres of its frame, not of the ellipsoid. */
+function ZoneHeights({ minZ, maxZ }: { minZ: number; maxZ: number }) {
+  const { t, i18n } = useTranslation('entities');
+  const format = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 2 });
+  return <span className="tabular-nums">{t('geofenceHeightInFrame', { min: format.format(minZ), max: format.format(maxZ) })}</span>;
 }
 
 export const geofenceResource: RegistryResource<GeoFence> = {
@@ -36,6 +51,8 @@ export const geofenceResource: RegistryResource<GeoFence> = {
     {
       header: 'entities:geofenceColVertices',
       cell: (f) => {
+        const zone = zoneOf(f.geometry);
+        if (zone) return <ZonePoints zone={zone} />;
         const count = vertexCount(f);
         // An em dash rather than 0: a geometry this console cannot read is not a
         // fence with no corners, and showing 0 would invite someone to "fix" it
@@ -49,7 +66,10 @@ export const geofenceResource: RegistryResource<GeoFence> = {
     },
     {
       header: 'entities:geofenceColHeight',
-      cell: (f) => <HeightRangeText range={heightRangeOf(f.geometry)} />,
+      cell: (f) => {
+        const zone = zoneOf(f.geometry) && localShapeOf(f.kind, f.geometry);
+        return zone ? <ZoneHeights minZ={zone.extent.minZ} maxZ={zone.extent.maxZ} /> : <HeightRangeText range={heightRangeOf(f.geometry)} />;
+      },
     },
     createdColumn<GeoFence>(),
   ],

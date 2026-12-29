@@ -1,0 +1,23 @@
+{
+  "planPrism_one": "Plan of the prism with {{count}} corner",
+  "planPrism_other": "Plan of the prism with {{count}} corners",
+  "planCorridor_one": "Plan of the corridor with {{count}} waypoint",
+  "planCorridor_other": "Plan of the corridor with {{count}} waypoints",
+  "zoomIn": "Zoom in",
+  "zoomOut": "Zoom out",
+  "fit": "Show the whole zone",
+  "axes": "x to the right, y up, in metres",
+  "profile": "Height profile",
+  "profilePrism": "From the side: the heights the prism covers.",
+  "profileCorridor": "From the side: the height of the line along its way. The zone reaches {{radius}} around the line in every direction.",
+  "profileReach": "It reaches from {{from}} to {{to}}.",
+  "metres": "{{value}} m",
+  "shape": "Shape",
+  "prism": "Prism",
+  "corridor": "Corridor",
+  "frame": "Local frame",
+  "frameValue": "{{frame}}, revision {{revision}}",
+  "heights": "Heights",
+  "heightsValue": "{{from}} to {{to}}",
+  "radiusLabel": "Radius"
+}
