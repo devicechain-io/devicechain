@@ -63,7 +63,7 @@ func TestOutcomeOfferWaitsForClosurePostgres(t *testing.T) {
 	f, api, b := door(t)
 	ctx := starterContext(f.ctx, api)
 	db := api.RDB.DB(ctx)
-	api.PrincipalStanding, api.IntentActing = standing{}, true
+	api.PrincipalStanding, api.IntentActing, api.OutcomePreview = standing{}, true, true
 	require.NoError(t, db.Create(&model.IntentExecutionPolicy{Enabled: true}).Error)
 	_, review, freeze := offered(t, ctx, api, b)
 	now, err := rdb.WallNow(db, time.Now)
@@ -112,7 +112,7 @@ func TestConcurrentOffersPostgres(t *testing.T) {
 		t.Run(fmt.Sprintf("same=%t", same), func(t *testing.T) {
 			f, api, b := door(t)
 			ctx, db := f.ctx, api.RDB.DB(f.ctx)
-			api.PrincipalStanding, api.IntentActing = standing{}, true
+			api.PrincipalStanding, api.IntentActing, api.OutcomePreview = standing{}, true, true
 			require.NoError(t, db.Create(&model.IntentExecutionPolicy{Enabled: true}).Error)
 			_, review, freeze := offered(t, ctx, api, b)
 			first := freeze()
