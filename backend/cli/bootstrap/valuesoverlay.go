@@ -146,6 +146,8 @@ var tunableValues = []string{
 	// Preview: fences with a height range may be saved. Off by default, because an event-processing
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
+	// Preview: alarm rules may be exported as a file and applied to another profile.
+	"automationPackagesPreview.enabled",
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",

@@ -383,6 +383,10 @@ spec:
             - name: DC_AREAS_3D_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.automationPackagesPreview | default dict).enabled) }}
+            - name: DC_AUTOMATION_PACKAGES_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if $usageReports }}
             - name: DC_USAGE_REPORTS
               value: "true"

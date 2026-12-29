@@ -199,8 +199,8 @@
       "translationSha256": "a9495a351a1b4d638620a0e287ee3f23687223223039c6b9db9462a308debb9e"
     },
     "deployment/tuning-an-instance.md": {
-      "sourceSha256": "e8db472dc3eefda18be477be449d1ba2dadc7bab6e6a9bc81f56d8c8ec70155e",
-      "translationSha256": "20f4324ec729eac946df1705b63c93c53cb4a6bc5162e5497d09605448cd8230"
+      "sourceSha256": "0cdf5779980fd7aaa9b6275e27c6f453f047969a861e649dba43dfa38024ad16",
+      "translationSha256": "d383b2386e59911d3e91cc9be1272f18b8d5d8d177477390b65e7f0db4007591"
     },
     "deployment/verifying-releases.md": {
       "sourceSha256": "5e6874f4901e95ef0ff19ce4dc1b5d883819cd3ee219241fa700bca52f8b3f1c",
