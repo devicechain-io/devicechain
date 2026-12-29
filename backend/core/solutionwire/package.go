@@ -9,6 +9,9 @@ import "encoding/json"
 // metric of the profile. The file inside it keeps the far smaller limit of its own.
 const MaxPackageBytes = 2 << 20
 
+// MaxFileBytes bounds a package file.
+const MaxFileBytes = 32 << 10
+
 type Refusal string
 type ExportReason string
 type Missing string

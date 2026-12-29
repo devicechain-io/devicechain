@@ -183,7 +183,8 @@ func (api *Api) CreateDetectionRule(ctx context.Context,
 		}
 		return lockDeviceProfileForReference(tx, matches[0].ID, matches[0].Token)
 	}, readCommittedTx(db)...); err != nil {
-		return nil, err
+		// A package apply holds the profile and can then wait for this token.
+		return nil, staleOnConflict(err, errDetectionRuleBusy)
 	}
 	return created, nil
 }

@@ -153,7 +153,7 @@ func TestPackagePlanSeparateRules(t *testing.T) {
 
 func TestPackagePlanEarlyLimits(t *testing.T) {
 	ctx, s, b := planInput()
-	for _, file := range []string{strings.Repeat("x", maxRecipeBytes+1),
+	for _, file := range []string{strings.Repeat("x", solutionwire.MaxFileBytes+1),
 		strings.Replace(packageFile, `"alarms":[`, `"alarms":[`+strings.Repeat(`{"secret":1},`, 8), 1),
 		strings.Replace(packageFile, `"metrics":[`, `"metrics":[`+strings.Repeat(`{"secret":1},`, 8), 1),
 		strings.Replace(packageFile, `"severity"`, `"command":"private","severity"`, 1)} {

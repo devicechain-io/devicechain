@@ -201,7 +201,7 @@ func TestPackageReceiptSamePerson(t *testing.T) {
 	_, err := api.ApplyPackageRule(ctx, "one", plan)
 	require.NoError(t, err)
 	other, _ := reviewIdentity("another")
-	_, err = api.ReplayPackageRule(other, "one", plan.Reviewed, "profile")
+	_, err = api.ReplayPackageRule(other, "one", solutionBundle, plan.Reviewed, "profile")
 	require.ErrorIs(t, err, auth.ErrForbidden)
 }
 
@@ -210,7 +210,7 @@ func TestPackageReusedActor(t *testing.T) {
 	_, err := api.ApplyPackageRule(ctx, "one", plan)
 	require.NoError(t, err)
 	api.PrincipalStanding = &fakePrincipalStanding{incarnations: map[string]string{plan.Base.Actor: "replacement"}}
-	_, err = api.ReplayPackageRule(ctx, "one", plan.Reviewed, "profile")
+	_, err = api.ReplayPackageRule(ctx, "one", solutionBundle, plan.Reviewed, "profile")
 	require.ErrorIs(t, err, auth.ErrForbidden)
 }
 
@@ -222,7 +222,23 @@ func TestPackageReplayPolicyDrift(t *testing.T) {
 	want.Required, want.RequiredApprovals = true, 2
 	_, _, err = api.SetAutomationReviewPolicy(ctx, "profile", want)
 	require.NoError(t, err)
-	replay, err := api.ReplayPackageRule(ctx, "one", plan.Reviewed, "profile")
+	replay, err := api.ReplayPackageRule(ctx, "one", solutionBundle, plan.Reviewed, "profile")
 	require.NoError(t, err)
 	require.True(t, replay.Drifted)
+}
+
+func TestPackageReplayOtherContent(t *testing.T) {
+	api, ctx, plan := packagePlan(t)
+	_, err := api.ApplyPackageRule(ctx, "one", plan)
+	require.NoError(t, err)
+	_, err = api.CreateDeviceProfile(ctx, &DeviceProfileCreateRequest{Token: "other"})
+	require.NoError(t, err)
+	_, err = api.ReplayPackageRule(ctx, "one", solutionBundle+" ", plan.Reviewed, "profile")
+	require.ErrorIs(t, err, ErrPackageRequestChanged)
+	_, err = api.ReplayPackageRule(ctx, "one", solutionBundle, plan.Reviewed, "other")
+	require.ErrorIs(t, err, ErrPackageRequestChanged)
+	require.NoError(t, api.RDB.DB(ctx).Delete(&DeviceProfile{}, plan.Base.ProfileId).Error)
+	replay, err := api.ReplayPackageRule(ctx, "one", solutionBundle, plan.Reviewed, "profile")
+	require.NoError(t, err)
+	require.True(t, replay.Replayed && replay.Drifted)
 }

@@ -57,7 +57,10 @@ func (r *SchemaResolver) ExportAutomationPackage(ctx context.Context, args struc
 	if err != nil {
 		return nil, err
 	}
-	in := w.ExportRequest{Label: args.Label, Revision: int(args.Revision), VerdictsOnly: len(args.RuleTokens) == 0}
+	in := w.ExportRequest{VerdictsOnly: true} // Verdicts name no file.
+	if len(args.RuleTokens) != 0 {
+		in = w.ExportRequest{Label: args.Label, Revision: int(args.Revision)}
+	}
 	for _, m := range src.Metrics {
 		in.Metrics = append(in.Metrics, w.SourceMetric{Key: m.MetricKey, DataType: m.DataType, Unit: m.Unit.String, Calculated: m.Calculated()})
 	}
@@ -115,12 +118,25 @@ func (r *SchemaResolver) PlanAutomationPackage(ctx context.Context, args planArg
 	if args.Bindings.ProfileToken != nil {
 		b.Profile = *args.Bindings.ProfileToken
 	}
+	var over w.Refusal
+	switch {
+	case len(args.PackageJson) > w.MaxFileBytes:
+		over = "TOO_LARGE"
+	case len(args.Bindings.Metrics) > w.MaxMetrics || len(args.Bindings.Rules) > w.MaxRules:
+		over = "TOO_MANY"
+	}
+	if over != "" {
+		b.Profile = "" // Check the caller's rights, but read nothing.
+	}
 	target, err := api.AutomationPackageTarget(ctx, b.Profile)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return &packageReview{answer: w.PlanAnswer{Refusal: "PROFILE_UNAVAILABLE"}}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if over != "" {
+		return &packageReview{answer: w.PlanAnswer{Refusal: over}}, nil
 	}
 	for _, m := range args.Bindings.Metrics {
 		b.Metrics[m.PackageKey] = m.MetricKey
@@ -171,7 +187,7 @@ func (r *SchemaResolver) ApplyAutomationPackageRule(ctx context.Context, args st
 	if args.Bindings.ProfileToken != nil {
 		profile = *args.Bindings.ProfileToken
 	}
-	prior, err := api.ReplayPackageRule(ctx, args.RequestId, args.ReviewedDigest, profile)
+	prior, err := api.ReplayPackageRule(ctx, args.RequestId, args.PackageJson, args.ReviewedDigest, profile)
 	if err != nil || prior != nil {
 		return &appliedRule{profile, prior}, err
 	}

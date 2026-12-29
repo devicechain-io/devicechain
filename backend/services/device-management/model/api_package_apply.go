@@ -60,7 +60,21 @@ type PackageResult struct {
 	Replayed, Drifted bool
 }
 
-var ErrPackageRequestChanged = conflict.New("this package request already staged different content")
+var (
+	ErrPackageRequestChanged = conflict.New("this package request already staged different content")
+	errPackageTokenTaken     = conflict.New("choose an unused detection rule token")
+)
+
+// packageApplyError answers a lost race as a refusal the caller can act on.
+func packageApplyError(err error) error {
+	switch {
+	case errors.Is(err, ErrDeviceProfileBusy), errors.Is(err, errDetectionRuleBusy), rdb.IsLockContention(err):
+		return actiongate.Refusal("BUSY", "BUSY", false)
+	case rdb.IsUniqueViolation(err):
+		return errPackageTokenTaken
+	}
+	return err
+}
 
 // ApplyPackageRule saves one enabled, profile-wide rule in a protected draft. The tenant's
 // unique receipt decides a race, including a retry after an unknown commit.
@@ -86,7 +100,7 @@ func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan Pac
 	}
 	receipt := PackageReceipt{RequestId: requestID, ProfileId: base.ProfileId,
 		ActivationId: base.ActivationId, PackageDigest: plan.PackageDigest, PlanDigest: digest}
-	if found, err := api.replayPackage(ctx, person, requestID, digest, base.Profile); found != nil || err != nil {
+	if found, err := api.replayPackage(ctx, person, requestID, plan.PackageDigest, digest, base.Profile); found != nil || err != nil {
 		return found, err
 	}
 	receipt.Actor, err = api.approverIncarnation(ctx, person)
@@ -97,7 +111,8 @@ func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan Pac
 	err = db.Transaction(func(tx *gorm.DB) error {
 		// Profile first, as for policy and activation. Child inserts must
 		// acquire SHARE on it before committing. Hold existing definitions
-		// through commit too: an in-place edit needn't touch the parent.
+		// through commit too: an in-place edit needn't touch the parent. Never wait
+		// for one: a tenant purge deletes them before it reaches the profile.
 		p, err := lockProfileForDelete(tx, base.ProfileId, base.Profile)
 		if err != nil {
 			return err
@@ -107,7 +122,7 @@ func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan Pac
 			return err
 		}
 		writer := NewApi(&rdb.RdbManager{Database: tx})
-		locked := tx.Clauses(clause.Locking{Strength: "SHARE"}).Session(&gorm.Session{})
+		locked := tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"}).Session(&gorm.Session{})
 		target, err := writer.packageTarget(ctx, locked, p)
 		if err != nil {
 			return err
@@ -124,7 +139,7 @@ func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan Pac
 			return err
 		}
 		if taken != 0 {
-			return conflict.New("choose an unused detection rule token")
+			return errPackageTokenTaken
 		}
 		rule, err := writer.CreateDetectionRule(ctx, &DetectionRuleCreateRequest{DeviceProfileToken: p.Token,
 			Token: plan.Rule.Token, Name: &plan.Rule.Name, Definition: string(plan.Rule.Definition), Enabled: true})
@@ -140,10 +155,10 @@ func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan Pac
 		return tx.Create(&receipt).Error
 	}, readCommittedTx(db)...)
 	if err != nil {
-		if prior, replayErr := api.replayPackage(ctx, person, requestID, digest, base.Profile); prior != nil || replayErr != nil {
+		if prior, replayErr := api.replayPackage(ctx, person, requestID, plan.PackageDigest, digest, base.Profile); prior != nil || replayErr != nil {
 			return prior, replayErr
 		}
-		return nil, err
+		return nil, packageApplyError(err)
 	}
 	return &PackageResult{PackageReceipt: receipt}, nil
 }
@@ -190,15 +205,15 @@ func packageWriter(ctx context.Context, requestID string) (actiongate.Approver, 
 }
 
 // ReplayPackageRule must precede planning. A successful apply dirties its own baseline.
-func (api *Api) ReplayPackageRule(ctx context.Context, requestID, reviewed, profile string) (*PackageResult, error) {
+func (api *Api) ReplayPackageRule(ctx context.Context, requestID, file, reviewed, profile string) (*PackageResult, error) {
 	person, err := packageWriter(ctx, requestID)
 	if err != nil {
 		return nil, err
 	}
-	return api.replayPackage(ctx, person, requestID, reviewed, profile)
+	return api.replayPackage(ctx, person, requestID, reviewHash([]byte(file)), reviewed, profile)
 }
 
-func (api *Api) replayPackage(ctx context.Context, person actiongate.Approver, requestID, reviewed, profile string) (*PackageResult, error) {
+func (api *Api) replayPackage(ctx context.Context, person actiongate.Approver, requestID, file, reviewed, profile string) (*PackageResult, error) {
 	var row PackageReceipt
 	err := api.RDB.DB(ctx).Where("request_id = ?", requestID).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -214,7 +229,7 @@ func (api *Api) replayPackage(ctx context.Context, person actiongate.Approver, r
 	if row.Actor != actor {
 		return nil, auth.ErrForbidden
 	}
-	if !actiongate.DigestEqual(row.PlanDigest, reviewed) {
+	if !actiongate.DigestEqual(row.PlanDigest, reviewed) || !actiongate.DigestEqual(row.PackageDigest, file) {
 		return nil, ErrPackageRequestChanged
 	}
 	result := &PackageResult{PackageReceipt: row, Replayed: true, Drifted: true}
@@ -228,7 +243,10 @@ func (api *Api) replayPackage(ctx context.Context, person actiongate.Approver, r
 	if err != nil {
 		return nil, err
 	}
-	result.Drifted = target.Base.ProfileId != row.ProfileId || target.Base.ActivationId != row.ActivationId ||
+	if target.Base.ProfileId != row.ProfileId {
+		return nil, ErrPackageRequestChanged
+	}
+	result.Drifted = target.Base.ActivationId != row.ActivationId ||
 		packageDraftDigest(target.Base.DraftDigest, target.Base.PolicyRevision) != row.DraftDigest
 	return result, nil
 }

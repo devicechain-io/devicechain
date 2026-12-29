@@ -42,7 +42,7 @@ func (p *packagePeer) Query(_ context.Context, _, tenant, query string, vars map
 	if strings.Contains(query, "exportPackageSnapshot") {
 		req, refusal := w.DecodePackage[w.ExportRequest](raw)
 		require.Empty(p.t, refusal)
-		require.True(p.t, req.VerdictsOnly && len(req.Rules) <= w.MaxRules)
+		require.True(p.t, req.VerdictsOnly && req.Label == "" && req.Revision == 0 && len(req.Rules) <= w.MaxRules)
 		answer = w.ExportAnswer{Reasons: make([]w.ExportReason, len(req.Rules))}
 	} else {
 		p.plans++
@@ -88,6 +88,22 @@ func TestPackageReceiptFirst(t *testing.T) {
 	res := schema.Exec(ctx, packageExport, "", nil)
 	require.Empty(t, res.Errors)
 	require.JSONEq(t, `{"exportAutomationPackage":{"rules":[{"ruleToken":"r1","exportable":true,"reason":null}],"fileJson":null,"refusal":null}}`, string(res.Data))
+	// Refused before the profile is looked up, but not before the rights are checked.
+	unknown := strings.Replace(packagePlanQuery, `"profile"`, `"none"`, 1)
+	many := `{packageKey:"m", metricKey:"temp"}`
+	for doc, code := range map[string]string{
+		strings.Replace(unknown, `"file"`, `"`+strings.Repeat("x", 32<<10+1)+`"`, 1):                        "TOO_LARGE",
+		strings.Replace(unknown, many, strings.Repeat(many, 9), 1):                                          "TOO_MANY",
+		strings.Replace(unknown, `rules:[`, `rules:[`+strings.Repeat(`{alarmKey:"a",ruleToken:"b"}`, 8), 1): "TOO_MANY",
+		unknown: "PROFILE_UNAVAILABLE",
+	} {
+		res = schema.Exec(ctx, doc, "", nil)
+		require.Empty(t, res.Errors)
+		require.Equal(t, code, automationWireData(t, res.Data, "planAutomationPackage")["refusal"])
+		res = schema.Exec(auth.WithClaims(ctx, scoped), doc, "", nil)
+		require.Len(t, res.Errors, 1)
+		require.ErrorIs(t, res.Errors[0].ResolverError, auth.ErrForbidden)
+	}
 	res = schema.Exec(ctx, packagePlanQuery, "", nil)
 	require.Empty(t, res.Errors)
 	alarm := automationWireData(t, res.Data, "planAutomationPackage")["alarms"].([]any)[0].(map[string]any)

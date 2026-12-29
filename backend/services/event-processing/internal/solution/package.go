@@ -51,7 +51,7 @@ type CompiledPackage struct {
 // CompilePackage checks a file using the recipe compiler. The synthetic bundle
 // is for inspection and engine checks only. Its tokens have no target identity.
 func CompilePackage(text string) (*CompiledPackage, solutionwire.Refusal) {
-	if len(text) > maxRecipeBytes {
+	if len(text) > solutionwire.MaxFileBytes {
 		return nil, "TOO_LARGE"
 	}
 	// Inspect the array sizes before decoding individual measurements or alarms.
