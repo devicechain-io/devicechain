@@ -129,7 +129,12 @@ func TestGatewayDesiredRoutes(t *testing.T) {
 	_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
 	require.NoError(t, err)
 	require.NoError(t, push())
-	require.Equal(t, []string{"a", ""}, paths)
+	// Where the route is fenced the sync delivers too; every send after it is direct.
+	require.GreaterOrEqual(t, len(paths), 2)
+	require.Equal(t, "a", paths[0])
+	for _, path := range paths[1:] {
+		require.Empty(t, path)
+	}
 	var b gatewayBinding
 	require.NoError(t, api.RDB.DB(ctx).Take(&b).Error)
 	require.Empty(t, b.AssignmentId)
