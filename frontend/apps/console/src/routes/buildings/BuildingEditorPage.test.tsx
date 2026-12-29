@@ -736,6 +736,15 @@ it('a direction that is no number does not give the picture its scale', async ()
   expect(button('Use this scale').disabled).toBe(true);
 });
 
+it('the versions mark the newest as live, also when someone else published it since', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  const older = (on.BuildingVersions({}) as { buildingVersions: object[] }).buildingVersions;
+  on.BuildingVersions = () => ({ buildingVersions: [{ version: 4, publishedAt: '2026-12-21T10:00:00Z', publishedBy: 'bo' }, ...older] });
+  await tab('Versions');
+  expect((await screen.findByText('Live')).closest('tr')!.textContent).toMatch(/^4 /);
+});
+
 it('a building that was never published can be deleted, after a question', async () => {
   server.version = null;
   on.DeleteBuilding = () => ({ deleteBuilding: true });
