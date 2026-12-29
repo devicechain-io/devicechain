@@ -105,6 +105,7 @@ func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, proj
 			writeJSON(w, http.StatusOK, p)
 			return
 		}
+		p.Pending = false // As sent. The saved one may be confirmed already.
 		saved, err = reconcile(err)
 	}
 	if errors.Is(err, ErrPlacementConflict) {
@@ -128,7 +129,11 @@ func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, proj
 	}
 	if confirm && saved.Pending {
 		err = directory.registerPlacement(ctx, project, actor, instance, p, h.maxAge)
-		saved, err = reconcile(err)
+		cause := err
+		saved, err = reconcile(cause)
+		if err == nil && saved.Pending && saved.RetiredAt == nil && (errors.Is(cause, ErrStaleBinding) || errors.Is(cause, ErrNotFound)) {
+			err = cause // Still held: the instance cannot be checked now, and nothing contradicts the reservation.
+		}
 		if err != nil {
 			storeError(w, err)
 			return
