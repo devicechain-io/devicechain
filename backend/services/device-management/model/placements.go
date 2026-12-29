@@ -57,7 +57,8 @@ func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *Pl
 			return 0, ErrBuildingConflict
 		}
 	}
-	err := unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := unitTransaction(db, func(tx *gorm.DB) error {
 		if _, err := boundUnitWaits(tx); err != nil {
 			return err
 		}
@@ -107,7 +108,7 @@ func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *Pl
 			}
 		}
 		return nil
-	})
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return 0, err
 	}
