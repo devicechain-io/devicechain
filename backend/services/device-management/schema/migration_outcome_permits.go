@@ -36,6 +36,8 @@ type fixedReservationSource struct {
 	Spec     string
 }
 
+func (fixedReservationSource) TableName() string { return "intent_permits" }
+
 var OutcomePermitsSchema = MigrationChain.Register(&gormigrate.Migration{
 	ID: "20270615000006",
 	Migrate: func(db *gorm.DB) error {
@@ -58,7 +60,7 @@ var OutcomePermitsSchema = MigrationChain.Register(&gormigrate.Migration{
 		// A conflict, missing permit or unreadable spec leaves NULL, as do old
 		// inserts after this pass. Only outcome starts require a complete set.
 		var batch []fixedReservationSource
-		return db.Table("intent_permits").Where("closed_at IS NULL").FindInBatches(&batch, 100, func(tx *gorm.DB, _ int) error {
+		return db.Where("closed_at IS NULL").FindInBatches(&batch, 100, func(tx *gorm.DB, _ int) error {
 			for _, p := range batch {
 				s, err := intent.Parse([]byte(p.Spec))
 				if err != nil {
