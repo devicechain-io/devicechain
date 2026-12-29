@@ -122,6 +122,24 @@ func TestInferenceClientClassifiesOnTheCode(t *testing.T) {
 	}
 }
 
+// The lasting causes arrive by code too; a refusal without one names none of them.
+func TestInferenceClientNamesTheLastingCauses(t *testing.T) {
+	for code, want := range map[string]error{
+		aiwire.CodeNotAllowed:    nldraft.ErrNotAllowed,
+		aiwire.CodeMisconfigured: nldraft.ErrMisconfigured,
+		aiwire.CodeCutOff:        nldraft.ErrCutOff,
+		aiwire.CodeRefused:       nldraft.ErrRefused,
+		"":                       nil,
+	} {
+		um, url := fakeAiInference(t, refusal("inference is unavailable", code))
+		_, err := NewInferenceClient(inferenceTestSeam(um, url)).Infer(context.Background(), "acme", "prompt", "")
+		require.Error(t, err)
+		for _, cause := range []error{nldraft.ErrNotAllowed, nldraft.ErrMisconfigured, nldraft.ErrCutOff, nldraft.ErrRefused} {
+			assert.Equal(t, cause == want, errors.Is(err, cause), "%q: %v", code, err)
+		}
+	}
+}
+
 // A deadline on the caller's side while ai-inference is being asked is a timeout too.
 func TestInferenceClientClassifiesTheCallerDeadline(t *testing.T) {
 	um, url := fakeAiInference(t, candidateAfter(5*time.Second))
