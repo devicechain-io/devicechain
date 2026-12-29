@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,19 +41,24 @@ func (s *captureStore) Put(_ context.Context, key blob.Key, r io.Reader, opts bl
 
 func uploadFixture(t *testing.T, scoped bool) (*Handler, *http.Request, *captureStore) {
 	t.Helper()
+	return tenantUpload(t, "acme", scoped)
+}
+
+func tenantUpload(t *testing.T, tenant string, scoped bool) (*Handler, *http.Request, *captureStore) {
+	t.Helper()
 	db := putest.NewSQLiteDB(t, &model.Building{}, &model.BuildingPicture{})
-	ctx := core.WithTenant(t.Context(), "acme")
+	ctx := core.WithTenant(t.Context(), tenant)
 	require.NoError(t, db.WithContext(ctx).Create(&model.Building{Token: "hq", Draft: datatypes.JSON("{}")}).Error)
 	key, err := auth.GenerateKeyPair()
 	require.NoError(t, err)
 	issuer := auth.NewIssuer(key, "https://as.example.com", time.Hour, time.Hour)
 	rights := []string{string(auth.DeviceWrite)}
-	token, err := issuer.IssueTenantAccess("acme", "a@b.c", nil, rights, false, "j")
+	token, err := issuer.IssueTenantAccess(tenant, "a@b.c", nil, rights, false, "j")
 	require.NoError(t, err)
 	if scoped {
 		scope, err := auth.NewScope([]string{"customer:west"})
 		require.NoError(t, err)
-		token, err = issuer.IssueScopedTenantAccess("acme", "a@b.c", nil, rights, scope, "s")
+		token, err = issuer.IssueScopedTenantAccess(tenant, "a@b.c", nil, rights, scope, "s")
 		require.NoError(t, err)
 	}
 	store := &captureStore{}
@@ -123,8 +130,11 @@ func TestPictureAdmission(t *testing.T) {
 	r.URL.Path = strings.Replace(r.URL.Path, "/hq/", "/missing/", 1)
 	require.Equal(t, 404, putPicture(h, r).Code)
 	r.URL.Path = strings.Replace(r.URL.Path, "/missing/", "/hq/", 1)
-	checkSlot <- struct{}{}
-	defer func() { <-checkSlot }()
+	for i := range maxUploads {
+		other := fmt.Sprint("other-", i)
+		require.True(t, uploads.enter(other))
+		defer uploads.leave(other)
+	}
 	w := putPicture(h, r)
 	require.Equal(t, 503, w.Code)
 	require.NotEmpty(t, w.Header().Get("Retry-After"))
@@ -135,7 +145,9 @@ func TestPictureAdmission(t *testing.T) {
 func TestPicturePut(t *testing.T) {
 	h, r, store := uploadFixture(t, false)
 	path := r.URL.Path
-	r.Body = io.NopCloser(strings.NewReader("invalid"))
+	junk := bytes.Repeat([]byte("x"), int(r.ContentLength))
+	r.URL.Path = fmt.Sprintf("%s%x", path[:len(path)-64], sha256.Sum256(junk))
+	r.Body = io.NopCloser(bytes.NewReader(junk))
 	require.Equal(t, 422, putPicture(h, r).Code)
 	r.Body = io.NopCloser(bytes.NewReader(samplePNG(t)))
 	r.URL.Path = path[:len(path)-64] + strings.Repeat("0", 64)
@@ -155,4 +167,73 @@ func TestPicturePut(t *testing.T) {
 	require.Equal(t, pic.Bytes, store.data)
 	require.Contains(t, w.Body.String(), pic.SHA256)
 	require.NotContains(t, w.Body.String(), "blob://")
+}
+
+// stalledBody sends nothing until released, and says when it is first read.
+type stalledBody struct {
+	io.Reader
+	reading chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *stalledBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { close(b.reading) })
+	<-b.release
+	return b.Reader.Read(p)
+}
+
+func TestPictureStalledSender(t *testing.T) {
+	slow, r, _ := tenantUpload(t, "slow", false)
+	again := r.Clone(r.Context())
+	again.Body = io.NopCloser(bytes.NewReader(samplePNG(t)))
+	body := &stalledBody{Reader: bytes.NewReader(samplePNG(t)), reading: make(chan struct{}), release: make(chan struct{})}
+	r.Body = io.NopCloser(body)
+	done := make(chan int, 1)
+	go func() { done <- putPicture(slow, r).Code }()
+	<-body.reading
+	checkWait = 100 * time.Millisecond
+	defer func() { checkWait = 10 * time.Second }()
+
+	other, r2, _ := tenantUpload(t, "other", false)
+	w := putPicture(other, r2)
+	require.Equal(t, 200, w.Code, w.Body.String())
+	w = putPicture(slow, again)
+	require.Equal(t, 503, w.Code)
+	require.NotEmpty(t, w.Header().Get("Retry-After"))
+	close(body.release)
+	require.Equal(t, 200, <-done)
+	again.Body = io.NopCloser(bytes.NewReader(samplePNG(t)))
+	require.Equal(t, 200, putPicture(slow, again).Code)
+}
+
+func TestPictureChecksDoNotOverlap(t *testing.T) {
+	var running, most atomic.Int32
+	check := func(r io.Reader) (Picture, error) {
+		most.Store(max(most.Load(), running.Add(1)))
+		time.Sleep(20 * time.Millisecond) // sleep-ok: gives an overlapping check time to start
+		defer running.Add(-1)
+		return CheckPNG(r)
+	}
+	codes := make(chan int, maxUploads)
+	for i := range maxUploads {
+		h, r, _ := tenantUpload(t, fmt.Sprint("tenant-", i), false)
+		h.check = check
+		go func() { codes <- putPicture(h, r).Code }()
+	}
+	for range maxUploads {
+		require.Equal(t, 200, <-codes)
+	}
+	require.EqualValues(t, 1, most.Load())
+
+	// A decoder that stays busy answers with a retry, not a wait without end.
+	checkWait = 10 * time.Millisecond
+	defer func() { checkWait = 10 * time.Second }()
+	checkSlot <- struct{}{}
+	defer func() { <-checkSlot }()
+	h, r, store := uploadFixture(t, false)
+	w := putPicture(h, r)
+	require.Equal(t, 503, w.Code)
+	require.NotEmpty(t, w.Header().Get("Retry-After"))
+	require.Empty(t, store.data)
 }

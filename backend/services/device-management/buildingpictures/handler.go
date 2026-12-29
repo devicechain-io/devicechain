@@ -4,6 +4,7 @@
 package buildingpictures
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
@@ -25,10 +27,38 @@ import (
 
 const Path = "PUT /buildings/{token}/pictures/{sha256}"
 
+// maxUploads bounds the picture bytes one pod holds in memory, about 80 MB.
+const maxUploads = 4
+
 var (
-	checkSlot = make(chan struct{}, 1)
+	uploads   = admission{tenants: make(map[string]bool)}
+	checkSlot = make(chan struct{}, 1) // one decoder at a time, never held over the network
+	checkWait = 10 * time.Second
 	digest    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+// admission lets maxUploads tenants in, each with one upload, so a slow sender
+// costs only its own tenant's place.
+type admission struct {
+	mu      sync.Mutex
+	tenants map[string]bool
+}
+
+func (a *admission) enter(tenant string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.tenants[tenant] || len(a.tenants) >= maxUploads {
+		return false
+	}
+	a.tenants[tenant] = true
+	return true
+}
+
+func (a *admission) leave(tenant string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.tenants, tenant)
+}
 
 type Handler struct {
 	api     *model.Api
@@ -36,12 +66,13 @@ type Handler struct {
 	preview bool
 	storage model.PictureStorage
 	confirm func(context.Context) bool
+	check   func(io.Reader) (Picture, error)
 }
 
 func New(api *model.Api, validator func() *auth.Validator, policy func() *auth.PlanePolicy,
 	preview bool, storage model.PictureStorage, confirm func(context.Context) bool) *Handler {
 	bearer := auth.BearerAuth{Plane: auth.PlaneUpload, Verify: auth.AccessVerifier(validator), Policy: policy}
-	return &Handler{api, bearer, preview, storage, confirm}
+	return &Handler{api, bearer, preview, storage, confirm, CheckPNG}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -87,37 +118,38 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty body", 400)
 		return
 	}
-	select {
-	case checkSlot <- struct{}{}:
-		defer func() { <-checkSlot }()
-	default:
-		w.Header().Set("Retry-After", "5")
-		http.Error(w, "another picture upload is in progress, retry shortly", 503)
+	if !uploads.enter(user.Tenant) {
+		busy(w)
 		return
 	}
-	body := uploadBody{r.Body, http.NewResponseController(w), time.Now().Add(5 * time.Minute), 0}
-	hash := sha256.New()
-	// CheckPNG caps the stream at MaxBytes plus one EOF probe.
-	p, err := CheckPNG(io.TeeReader(&body, hash))
+	defer uploads.leave(user.Tenant)
+	body := uploadBody{r.Body, http.NewResponseController(w), time.Now().Add(5 * time.Minute)}
+	data, err := io.ReadAll(io.LimitReader(&body, MaxBytes+1))
 	_ = body.rc.SetReadDeadline(time.Time{})
 	switch {
-	case errors.Is(err, ErrTooLarge):
+	case len(data) > MaxBytes:
 		http.Error(w, ErrTooLarge.Error(), 413)
 		return
-	case errors.Is(err, os.ErrDeadlineExceeded), time.Now().After(body.deadline):
+	case errors.Is(err, os.ErrDeadlineExceeded):
 		http.Error(w, "upload timed out", 408)
 		return
-	case err != nil:
-		http.Error(w, "send one still, non-interlaced PNG at up to 8 bits per sample and 20 million pixels", 422)
+	case err != nil || r.ContentLength >= 0 && int64(len(data)) != r.ContentLength:
+		http.Error(w, "incomplete body", 400)
 		return
-	case r.ContentLength >= 0 && body.n != r.ContentLength:
-		http.Error(w, "body length mismatch", 400)
-		return
-	case fmt.Sprintf("%x", hash.Sum(nil)) != sum:
+	case fmt.Sprintf("%x", sha256.Sum256(data)) != sum:
 		http.Error(w, "SHA-256 mismatch", 422)
 		return
 	}
 	w.Header().Del("Connection")
+	p, ok, err := h.checked(ctx, data)
+	if !ok {
+		busy(w)
+		return
+	}
+	if err != nil {
+		http.Error(w, "send one still, non-interlaced PNG at up to 8 bits per sample and 20 million pixels", 422)
+		return
+	}
 	row, err := dst.Save(model.BuildingPicture{SHA256: p.SHA256, WidthPx: int32(p.Width), HeightPx: int32(p.Height), CreatedBy: c.Username}, p.Bytes)
 	if err != nil {
 		fail(w, err)
@@ -129,11 +161,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// checked decodes the buffered picture alone. ok is false when the decoder stayed busy.
+func (h *Handler) checked(ctx context.Context, data []byte) (p Picture, ok bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, checkWait)
+	defer cancel()
+	select {
+	case checkSlot <- struct{}{}:
+		defer func() { <-checkSlot }()
+	case <-ctx.Done():
+		return Picture{}, false, nil
+	}
+	p, err = h.check(bytes.NewReader(data))
+	return p, true, err
+}
+
+func busy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, "too many picture uploads in progress, retry shortly", 503)
+}
+
 type uploadBody struct {
 	io.Reader
 	rc       *http.ResponseController
 	deadline time.Time
-	n        int64
 }
 
 func (b *uploadBody) Read(buf []byte) (int, error) {
@@ -148,9 +198,7 @@ func (b *uploadBody) Read(buf []byte) (int, error) {
 	if err := b.rc.SetReadDeadline(end); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return 0, err
 	}
-	n, err := b.Reader.Read(buf)
-	b.n += int64(n)
-	return n, err
+	return b.Reader.Read(buf)
 }
 
 func fail(w http.ResponseWriter, err error) {
