@@ -32,6 +32,10 @@ type gatewayBinding struct {
 	SessionId       string
 	AssignmentId    string
 	ExpiresAt       time.Time
+
+	PreviousSessionId    string
+	PreviousAssignmentId string
+	PreviousExpiresAt    time.Time
 }
 
 func (gatewayBinding) AuditExempt() bool { return true }
@@ -63,7 +67,7 @@ func (api *Api) HandleGatewayReport(ctx context.Context, instance, subject strin
 	err = api.recordGatewayReport(ctx, &r, report)
 	var refusal *ConfigurationReportRefusal
 	final := errors.Is(err, ErrGatewayBinding) || errors.Is(err, gorm.ErrRecordNotFound) || errors.As(err, &refusal)
-	if err != nil && (route.AssignmentID == "" || !final) {
+	if err != nil && (r.sync || route.AssignmentID == "" || !final) {
 		// Including throttle and uncertain commit. The agent will retry.
 		return ota.GatewayConfigRoute{}, err
 	}
@@ -79,7 +83,7 @@ func (api *Api) HandleGatewayReport(ctx context.Context, instance, subject strin
 				return ota.GatewayConfigRoute{}, encodeErr
 			}
 		}
-		// A settlement retires the exact bound frame even on final refusal.
+		// A bound sync echo confirms success. Only statuses settle on final refusal.
 		if sendErr := api.GatewayReply(messaging.GatewayDesiredSubject(instance, tenant, gateway, child), body); sendErr != nil {
 			return ota.GatewayConfigRoute{}, errors.Join(err, sendErr)
 		}
@@ -159,8 +163,12 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 			return err
 		}
 	}
+	strength := "SHARE"
+	if establish || r.sync && !r.delivery {
+		strength = "UPDATE"
+	}
 	var b gatewayBinding
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND device_token = ? AND device_id = ?", child.TenantId, child.Token, child.ID).Take(&b).Error
+	err := tx.Clauses(clause.Locking{Strength: strength}).Where("tenant_id = ? AND device_token = ? AND device_id = ?", child.TenantId, child.Token, child.ID).Take(&b).Error
 	if err != nil {
 		return err
 	}
@@ -180,6 +188,13 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 		if b.SessionId != r.route.SessionID && now.Before(b.ExpiresAt.Add(SyncCooldown-lease)) {
 			return ErrSyncThrottled
 		}
+		// Keep the last confirmed route for late statuses only. Abandoned
+		// challenges cannot replace it or extend its original lease.
+		if !live {
+			b.PreviousSessionId, b.PreviousAssignmentId, b.PreviousExpiresAt = "", "", time.Time{}
+		} else if b.Confirmed {
+			b.PreviousSessionId, b.PreviousAssignmentId, b.PreviousExpiresAt = b.SessionId, b.AssignmentId, b.ExpiresAt
+		}
 		b.BoundGeneration = b.Generation
 		b.GatewayId = r.gatewayID
 		b.SessionId = r.route.SessionID
@@ -188,6 +203,10 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 		b.Confirmed = false
 		b.ExpiresAt = now.Add(lease)
 		return tx.Model(&b).Select("*").Updates(b).Error
+	}
+	if live && !r.delivery && !r.sync && now.Before(b.PreviousExpiresAt) &&
+		b.PreviousSessionId == r.route.SessionID && b.PreviousAssignmentId == r.route.AssignmentID {
+		return nil
 	}
 	if !live || b.SessionId != r.route.SessionID || b.AssignmentId != r.route.AssignmentID {
 		return ErrGatewayBinding

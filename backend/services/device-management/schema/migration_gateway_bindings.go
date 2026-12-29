@@ -23,6 +23,10 @@ type gatewayBindingSnapshot struct {
 	SessionId       string
 	AssignmentId    string
 	ExpiresAt       time.Time
+
+	PreviousSessionId    string
+	PreviousAssignmentId string
+	PreviousExpiresAt    time.Time
 }
 
 func (gatewayBindingSnapshot) TableName() string { return "gateway_bindings" }
@@ -31,7 +35,8 @@ func (gatewayBindingSnapshot) TableName() string { return "gateway_bindings" }
 // the same transaction. Never reset an existing generation on migration replay.
 const rotateGateway = `INSERT INTO gateway_bindings (tenant_id, device_token, device_id, generation)
  VALUES (NEW.tenant_id, NEW.token, NEW.id, 1)
- ON CONFLICT (tenant_id, device_token) DO UPDATE SET generation = gateway_bindings.generation + 1, device_id = NEW.id;`
+ ON CONFLICT (tenant_id, device_token) DO UPDATE SET generation = gateway_bindings.generation + 1, device_id = NEW.id,
+ previous_session_id = NULL, previous_assignment_id = NULL, previous_expires_at = NULL;`
 
 const forgetGateway = `DELETE FROM gateway_bindings WHERE tenant_id = OLD.tenant_id AND device_id = OLD.id AND device_token = OLD.token;`
 

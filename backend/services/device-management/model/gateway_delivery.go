@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// The preview stays off until every replica runs the release and has the same setting.
 func GatewayDesiredPreviewEnabled(getenv func(string) string) (bool, error) {
 	return fleetPreviewEnabled(getenv, "DC_GATEWAY_DESIRED_PREVIEW")
 }

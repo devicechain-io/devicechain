@@ -284,6 +284,13 @@ func TestRenewalKeepsBindingAndRepeatsRevision(t *testing.T) {
 	b.mu.Unlock()
 	require.Equal(t, c.opening, retry, "retry changed the session or lease")
 	r.bindReport(first.Payload())
+	// A held document may never be repeated on the replacement session.
+	r.send(r.local, "test/tenant1/device-reports/dev1", []byte(applied))
+	want, err := ota.EncodeGatewayReport(r.route, []byte(applied))
+	require.NoError(t, err)
+	waitUntil(t, 5*time.Second, func() bool { return len(r.reports) > 0 })
+	require.Equal(t, want, r.next(r.reports).Payload())
+	r.settle(want)
 	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
 	waitUntil(t, 5*time.Second, func() bool { return len(r.got) > 0 })
 	require.Equal(t, r.inner, r.next(r.got).Payload())
@@ -331,6 +338,77 @@ func TestSubscriptionReturnOpensFreshSession(t *testing.T) {
 	require.NoError(t, messaging.SubscribeMqttConfirmed(r.local, topic, 1, func(_ mqtt.Client, m mqtt.Message) { r.got <- m }, testMQTTConnect))
 	waitUntil(t, 5*time.Second, func() bool { return len(r.reports) > 0 })
 	r.bind()
+}
+
+func TestDeadOpeningStartsFreshSession(t *testing.T) {
+	r := bridgeRig(t)
+	r.send(r.local, "test/tenant1/device-reports/dev1", []byte(childSync))
+	first, _, err := ota.DecodeGatewayReport(r.next(r.reports).Payload())
+	require.NoError(t, err)
+	bound := r.challenge("dev1", first)
+	for range 3 {
+		got, _, err := ota.DecodeGatewayReport(r.next(r.reports).Payload())
+		require.NoError(t, err)
+		require.Equal(t, bound, got)
+		b := r.bridge
+		b.mu.Lock()
+		c := b.children["dev1"]
+		c.next = time.Now()
+		b.children["dev1"] = c
+		b.mu.Unlock()
+		b.retry()
+	}
+	next, _, err := ota.DecodeGatewayReport(r.next(r.reports).Payload())
+	require.NoError(t, err)
+	require.Empty(t, next.AssignmentID)
+	require.NotEqual(t, first.SessionID, next.SessionID)
+}
+
+func TestCaptureRetriesStoreFailure(t *testing.T) {
+	r := bridgeRig(t)
+	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
+	r.next(r.got)
+	b := r.bridge
+	// Shorten the real consumer's redelivery interval for the test.
+	info, err := b.a.js.ConsumerInfo(childReportStream, childReportStream)
+	require.NoError(t, err)
+	require.Positive(t, info.Config.AckWait)
+	info.Config.AckWait = time.Second
+	_, err = b.a.js.UpdateConsumer(childReportStream, &info.Config)
+	require.NoError(t, err)
+	b.mu.Lock()
+	file := b.file
+	b.file = "missing/" + file
+	b.mu.Unlock()
+	r.send(r.local, "test/tenant1/device-reports/dev1", []byte(applied))
+	waitUntil(t, 5*time.Second, func() bool { return b.refused.Load() > 0 })
+	// The child disconnects before capture succeeds. Its original status
+	// must still drain, without keeping the old session open for delivery.
+	r.local.Disconnect(100)
+	waitUntil(t, testMQTTConnect, func() bool { return !b.subscribed("dev1") })
+	b.retry()
+	b.mu.Lock()
+	c := b.children["dev1"]
+	b.file = file
+	b.mu.Unlock()
+	require.Empty(t, c.route.AssignmentID)
+	require.Zero(t, c.revision)
+	require.Empty(t, c.digest)
+	waitUntil(t, 5*time.Second, func() bool { return len(r.reports) > 0 })
+	want, err := ota.EncodeGatewayReport(r.route, []byte(applied))
+	require.NoError(t, err)
+	require.Equal(t, want, r.next(r.reports).Payload())
+	// A later publish cannot borrow the detached session. The terminal
+	// refusal must also drain from JetStream.
+	_, err = b.a.js.Publish("test.tenant1.device-reports.dev1", []byte(applied))
+	require.NoError(t, err)
+	waitUntil(t, 5*time.Second, func() bool {
+		info, err := b.a.js.StreamInfo(childReportStream)
+		return err == nil && info.State.Msgs == 0
+	})
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	require.Equal(t, [][]byte{want}, b.children["dev1"].Statuses)
 }
 
 func TestRepeatedChallengeCannotSettleBoundSync(t *testing.T) {

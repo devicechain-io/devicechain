@@ -659,7 +659,8 @@ func TestGatewayReportPreview(t *testing.T) {
 			t.Setenv("DC_GATEWAY_DESIRED_PREVIEW", preview)
 			f := startDeliveryFixture(t)
 			up := messaging.GatewayReportsSubject(f.instance, "acme", "gw", "dev")
-			body, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "live", AssignmentID: "gone"},
+			route := ota.GatewayConfigRoute{SessionID: "live", AssignmentID: "gone"}
+			body, err := ota.EncodeGatewayReport(route,
 				[]byte(`{"v":1,"kind":"sync","config":{"haveRevision":0}}`))
 			require.NoError(t, err)
 			if preview == "" {
@@ -672,12 +673,16 @@ func TestGatewayReportPreview(t *testing.T) {
 				func(m *nats.Msg) { got <- m })
 			require.NoError(t, err)
 			require.NoError(t, f.nc.Publish(up, body))
+			// The same subscriber handles both frames in order. Only the status settles.
+			status, err := ota.EncodeGatewayReport(route, []byte(`{"v":1,"kind":"config.status","revision":1,"digest":"`+model.ConfigurationDigest([]byte("{}"))+`","status":"APPLIED"}`))
+			require.NoError(t, err)
+			require.NoError(t, f.nc.Publish(up, status))
 			select {
 			case m := <-got:
-				require.Equal(t, body, m.Data)
+				require.Equal(t, status, m.Data)
 				require.Empty(t, m.Header)
 			case <-time.After(5 * time.Second):
-				t.Fatal("missing settlement of refused bound sync")
+				t.Fatal("missing settlement of refused status")
 			}
 		})
 	}

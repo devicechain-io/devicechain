@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -219,6 +220,7 @@ func TestGatewayChallengeReplay(t *testing.T) {
 	clock.advance(time.Minute)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, bound)
 	require.ErrorIs(t, err, ErrGatewayBinding)
+	require.Equal(t, 4, len(*replies), "refused sync was echoed")
 }
 
 func TestGatewayCooldown(t *testing.T) {
@@ -279,4 +281,92 @@ func TestGatewayFailedCommitSilent(t *testing.T) {
 	_, err = api.HandleGatewayReport(ctx, "i", subject, wire[:len(wire)-1])
 	require.Error(t, err)
 	require.Empty(t, *replies)
+}
+
+func TestGatewayPreviousSession(t *testing.T) {
+	for _, end := range []string{"direct", "move", "expiry", "renew"} {
+		t.Run(end, func(t *testing.T) {
+			clock := fakeSyncClock(t)
+			api, ctx, subject, status := gatewayConfigFixture(t)
+			db := api.RDB.DB(ctx)
+			send := func(route ota.GatewayConfigRoute, body string) (ota.GatewayConfigRoute, error) {
+				wire, err := ota.EncodeGatewayReport(route, []byte(body))
+				require.NoError(t, err)
+				return api.HandleGatewayReport(ctx, "i", subject, wire)
+			}
+			open := func(id string) ota.GatewayConfigRoute {
+				clock.advance(SyncCooldown)
+				route, err := send(ota.GatewayConfigRoute{SessionID: id}, childSync)
+				require.NoError(t, err)
+				return route
+			}
+			old := open("old")
+			_, err := send(old, childSync)
+			require.NoError(t, err)
+			abandoned := open("abandoned")
+			_, err = send(old, status)
+			require.NoError(t, err)
+			require.Equal(t, string(ConfigurationApplied), reportedState(t, api, ctx).ReportedStatus.String)
+			next := open("next")
+			_, err = send(abandoned, status)
+			require.ErrorIs(t, err, ErrGatewayBinding)
+			_, err = send(next, childSync)
+			require.NoError(t, err)
+			_, err = send(old, status)
+			require.NoError(t, err)
+			_, err = send(old, childSync)
+			require.ErrorIs(t, err, ErrGatewayBinding)
+			push := gatewayReport{route: old, gatewayID: deviceOf(t, api, ctx, "a").ID, delivery: true}
+			require.ErrorIs(t, push.bind(db, deviceOf(t, api, ctx, "dev"), false), ErrGatewayBinding)
+
+			switch end {
+			case "direct":
+				api.GatewayDesiredInstance = "i"
+				_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
+				require.NoError(t, err)
+			case "move":
+				for _, token := range []string{"b", "a"} {
+					_, err = api.AssignDeviceGateway(ctx, "dev", token)
+					require.NoError(t, err)
+				}
+			case "expiry":
+				clock.advance(time.Hour - 2*SyncCooldown)
+			case "renew":
+				open("third")
+				_, err = send(next, status)
+				require.NoError(t, err)
+			}
+			_, err = send(old, status)
+			require.ErrorIs(t, err, ErrGatewayBinding)
+			if end == "direct" || end == "move" {
+				var count int64
+				require.NoError(t, db.Model(&gatewayBinding{}).Where("previous_assignment_id IS NOT NULL OR previous_session_id IS NOT NULL OR previous_expires_at IS NOT NULL").Count(&count).Error)
+				require.Zero(t, count)
+			}
+		})
+	}
+}
+
+func TestGatewayBindingLocks(t *testing.T) {
+	api, ctx, subject, status := gatewayConfigFixture(t)
+	db := api.RDB.DB(ctx)
+	var locks []string
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("binding_lock", func(tx *gorm.DB) {
+		if tx.Statement.Table == "gateway_bindings" {
+			if lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); ok {
+				locks = append(locks, lock.Strength)
+			}
+		}
+	}))
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	for _, body := range []string{childSync, status} {
+		_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, body))
+		require.NoError(t, err)
+	}
+	push := gatewayReport{route: route, gatewayID: deviceOf(t, api, ctx, "a").ID, delivery: true}
+	require.NoError(t, push.bind(db, deviceOf(t, api, ctx, "dev"), false))
+	push.sync = true // delivery triggered by a sync
+	require.NoError(t, push.bind(db, deviceOf(t, api, ctx, "dev"), false))
+	require.Equal(t, []string{"UPDATE", "UPDATE", "SHARE", "SHARE", "SHARE"}, locks)
 }

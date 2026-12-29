@@ -35,8 +35,15 @@ const (
 )
 
 type configSession struct {
-	route   ota.GatewayConfigRoute
-	expires time.Time
+	route      ota.GatewayConfigRoute
+	expires    time.Time
+	boundSends int
+}
+
+type configReceipt struct {
+	configSession
+	revision int64
+	digest   string
 }
 
 func (s configSession) renewalDue(now time.Time) bool {
@@ -51,11 +58,11 @@ type childState struct {
 	Order    uint64
 	Statuses [][]byte // immutable encoded reports, including their original route
 
-	configSession
+	configReceipt
+	detached          configReceipt
+	detachedAt        time.Time
 	opening           configSession
 	next, retryStatus time.Time
-	revision          int64
-	digest            string
 }
 
 type configBridge struct {
@@ -117,7 +124,7 @@ func (a *Agent) startChildConfig(ctx context.Context) error {
 		return err
 	}
 	filter := up.childReportsFilter()
-	sub, err := a.js.Subscribe(filter, b.capture, nats.BindStream(childReportStream),
+	sub, err := a.js.Subscribe(filter, b.capture, nats.ManualAck(), nats.BindStream(childReportStream),
 		nats.Durable(childReportStream), nats.MaxAckPending(maxConfigChildren))
 	if err != nil {
 		return err
@@ -160,8 +167,8 @@ func (b *configBridge) subscribed(child string) bool {
 	return b.a.srv.GlobalAccount().SubscriptionInterest(b.localDesired(child))
 }
 
-// Commit eviction and admission together. A failed write leaves the old queue intact.
-func (b *configBridge) save(child string, c childState) {
+// Commit eviction and admission together. Only a failed write needs redelivery.
+func (b *configBridge) save(child string, c childState) bool {
 	children := maps.Clone(b.children)
 	if _, exists := children[child]; !exists && len(children) >= maxConfigChildren {
 		var oldest string
@@ -175,7 +182,7 @@ func (b *configBridge) save(child string, c childState) {
 		}
 		if oldest == "" {
 			b.refuse("configuration_children_full")
-			return
+			return true
 		}
 		delete(children, oldest)
 	}
@@ -186,19 +193,28 @@ func (b *configBridge) save(child string, c childState) {
 	}
 	if err != nil {
 		b.refuse("configuration_store_error")
-		return
+		return false
 	}
 	b.children = children
+	return true
 }
 
 func (b *configBridge) capture(m *nats.Msg) {
+	if b.storeReport(m) {
+		_ = m.Ack()
+	}
+}
+
+// Stored and finally refused reports settle. A store failure leaves the
+// report pending for the durable consumer's AckWait, without a hot retry.
+func (b *configBridge) storeReport(m *nats.Msg) bool {
 	child, ok := messaging.ParseDeviceFromScopedSubject(m.Subject, messaging.SubjectDeviceReports)
 	if _, err := b.a.uplink.childTopic(child, messaging.SegmentReports); !ok || err != nil {
-		return
+		return true
 	}
 	report, err := ota.DecodeDeviceReport(m.Data)
 	if err != nil || report.Sync == nil && report.ConfigStatus == nil {
-		return
+		return true
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -216,20 +232,32 @@ func (b *configBridge) capture(m *nats.Msg) {
 		c.Order++
 	} else {
 		s := report.ConfigStatus
-		if c.route.AssignmentID == "" || c.revision != s.Revision || c.digest != s.Digest || !time.Now().Before(c.expires) {
-			return
+		receipt := c.configReceipt
+		// The local broker timestamps the original publish, including on
+		// redelivery. Never lend a detached route to a later publication.
+		if !c.detachedAt.IsZero() {
+			meta, err := m.Metadata()
+			if err != nil {
+				return true
+			}
+			if !meta.Timestamp.After(c.detachedAt) {
+				receipt = c.detached
+			}
+		}
+		if receipt.route.AssignmentID == "" || receipt.revision != s.Revision || receipt.digest != s.Digest || !time.Now().Before(receipt.expires) {
+			return true
 		}
 		if len(c.Statuses) >= maxChildStatuses {
 			b.refuse("configuration_spool_full")
-			return
+			return true
 		}
-		wire, err := ota.EncodeGatewayReport(c.route, m.Data)
+		wire, err := ota.EncodeGatewayReport(receipt.route, m.Data)
 		if err != nil {
-			return
+			return true
 		}
 		c.Statuses = append(c.Statuses, wire)
 	}
-	b.save(child, c)
+	return b.save(child, c)
 }
 
 // The client pointer identifies one clean MQTT connection. Only a confirmed
@@ -246,16 +274,17 @@ func (b *configBridge) activate(client mqtt.Client) {
 }
 
 func (c *childState) invalidate() {
-	c.configSession, c.opening = configSession{}, configSession{}
-	c.next = time.Time{}
-	c.revision, c.digest = 0, ""
+	c.configReceipt, c.detached = configReceipt{}, configReceipt{}
+	c.opening = configSession{}
+	c.next, c.detachedAt = time.Time{}, time.Time{}
 }
 
 func (c *childState) confirm() {
-	if c.route != c.opening.route {
-		c.configSession = c.opening
+	// A live renewal may confirm without another document.
+	if !time.Now().Before(c.expires) {
 		c.revision, c.digest = 0, ""
 	}
+	c.configSession = c.opening
 }
 
 func (b *configBridge) retry() {
@@ -280,10 +309,13 @@ func (b *configBridge) retry() {
 			continue
 		}
 		listening := b.subscribed(child)
-		if !listening {
-			c.invalidate() // its next subscription needs a fresh session
-		}
 		now := time.Now()
+		if !listening {
+			if c.revision != 0 {
+				c.detached, c.detachedAt = c.configReceipt, now
+			}
+			c.configReceipt, c.opening, c.next = configReceipt{}, configSession{}, time.Time{}
+		}
 		var wire []byte
 		if len(c.Statuses) > 0 && !now.Before(c.retryStatus) {
 			wire = c.Statuses[0]
@@ -295,7 +327,9 @@ func (b *configBridge) retry() {
 		}
 		// The old binding is needed even between status retransmissions.
 		if len(c.Statuses) == 0 && listening && sync != nil && !now.Before(c.next) {
-			if c.opening.renewalDue(now) {
+			// A refused bound sync is silent. After three unanswered sends,
+			// restart the exchange with a fresh unbound session.
+			if c.opening.boundSends >= 3 || c.opening.renewalDue(now) {
 				report, err := ota.DecodeDeviceReport(sync)
 				if err != nil || report.Sync == nil {
 					b.mu.Unlock()
@@ -309,6 +343,9 @@ func (b *configBridge) retry() {
 			}
 			wire, err = ota.EncodeGatewayReport(c.opening.route, sync)
 			if err == nil {
+				if c.opening.route.AssignmentID != "" {
+					c.opening.boundSends++
+				}
 				c.next = now.Add(configRetry)
 			}
 		}
@@ -378,8 +415,8 @@ func (b *configBridge) desired(client mqtt.Client, m mqtt.Message) {
 }
 
 // On desired, DM challenges with a sync whose syncId is the fresh session
-// nonce. An exact echo settles a recorded or permanently refused report,
-// even if the child now has a different binding.
+// nonce. Only a successful bound sync is echoed. An exact status echo
+// settles a recorded or permanently refused status even after a rebind.
 func (b *configBridge) receive(child string, c childState, wire []byte) {
 	if len(c.Statuses) != 0 && bytes.Equal(c.Statuses[0], wire) {
 		c.Statuses = c.Statuses[1:]

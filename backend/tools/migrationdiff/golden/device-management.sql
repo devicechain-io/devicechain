@@ -1418,7 +1418,8 @@ CREATE FUNCTION "device-management".rotate_gateway() RETURNS trigger
  ELSIF OLD.gateway_id IS DISTINCT FROM NEW.gateway_id THEN
  INSERT INTO gateway_bindings (tenant_id, device_token, device_id, generation)
  VALUES (NEW.tenant_id, NEW.token, NEW.id, 1)
- ON CONFLICT (tenant_id, device_token) DO UPDATE SET generation = gateway_bindings.generation + 1, device_id = NEW.id;
+ ON CONFLICT (tenant_id, device_token) DO UPDATE SET generation = gateway_bindings.generation + 1, device_id = NEW.id,
+ previous_session_id = NULL, previous_assignment_id = NULL, previous_expires_at = NULL;
  END IF;
  RETURN NULL;
  END;
@@ -3698,7 +3699,10 @@ CREATE TABLE "device-management".gateway_bindings (
  confirmed boolean,
  session_id text,
  assignment_id text,
- expires_at timestamp with time zone
+ expires_at timestamp with time zone,
+ previous_session_id text,
+ previous_assignment_id text,
+ previous_expires_at timestamp with time zone
 );
 CREATE TABLE "device-management".geo_fence_geometry_blobs (
  id bigint NOT NULL,

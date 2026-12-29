@@ -336,7 +336,8 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 			}
 			if err := tx.Model(&gatewayBinding{}).
 				Where("tenant_id = ? AND device_token = ? AND device_id = ? AND assignment_id <> ''", d.TenantId, d.Token, d.ID).
-				Updates(map[string]any{"assignment_id": "", "confirmed": false}).Error; err != nil {
+				Updates(map[string]any{"assignment_id": "", "confirmed": false,
+					"previous_session_id": nil, "previous_assignment_id": nil, "previous_expires_at": nil}).Error; err != nil {
 				return err
 			}
 		} else if err := via.lockParent(tx, deviceId); err != nil {
