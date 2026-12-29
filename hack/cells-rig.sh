@@ -7,8 +7,11 @@
 # WHAT IT PROVES. While cell A's node is paused, a customer of cell B signs in with a password, reads
 # their own device and stores a new reading; nothing A's clients send reaches B, and none of A's
 # readings is in B's event store. Both cells hold the SAME tenant and device tokens, so a request that
-# reached the wrong cell would find something there. The same journey holds while Fleet is stopped,
-# and Fleet's saved placements do not move in either outage.
+# reached the wrong cell would find something there. Fleet sees A as gone within a minute, keeps B
+# current, refuses to place a tenant on A and places one on B. The same journey holds while Fleet is
+# stopped, and its saved placements do not move in either outage. Four planted defects (a customer path
+# that needs Fleet, a client that falls back to the other cell, a Fleet that waits for each cell in
+# turn, and one that ignores how old its observation is) must each turn their own judge red.
 #
 # Everything observed is judged by one function per property in hack/lib/cells_rig.py. The clean run
 # and the planted runs call the same ones, and `selftest` feeds each of them good evidence and
@@ -133,11 +136,28 @@ cell_enroll() {
       '.users[0].user = {token: ($token | rtrimstr("\n"))}' >"$rig/fleet/$cell.kubeconfig"
 }
 
+# Build Fleet with one source line changed, without touching the tree. The line must be there.
+plant() { # <dir> <name> <file under backend/fleet> <line> <sed program>
+  local from="$root/backend/fleet/$3"
+  grep -Fxq -- "$4" "$from" || fail "the line the $2 defect replaces is gone from $3"
+  sed -E "$5" "$from" >"$1/$2.go"
+  jq -n --arg from "$from" --arg to "$1/$2.go" '{Replace: {($from): $to}}' >"$1/$2.json"
+  go build -C "$root/backend/fleet" -overlay "$1/$2.json" -o "$1/provider-$2" ./provider/cmd/fleet-provider
+}
+
 # Fleet's own process, database and signing key. None of them is on either cell.
 fleet() {
   local dir="$rig/fleet" name image id
   name=$(<"$rig/registry")
   go build -C "$root/backend/fleet" -o "$dir/provider" ./provider/cmd/fleet-provider
+  # Two planted Fleets. One reads the clusters one at a time and waits for each to answer; the other
+  # writes a placement however old its observation of the cell is.
+  plant "$dir" serial provider/cmd/fleet-provider/main.go \
+    '		enrollment, instances := provider.ReadCluster(readCtx, reader)' \
+    's/^(\t\tenrollment, instances) := provider\.ReadCluster\(readCtx, reader\)$/\t\tcellsTurn <- struct{}{}\n\1 := provider.ReadCluster(readCtx, reader)\n\t\tfor enrollment == nil {\n\t\t\tenrollment, instances = provider.ReadCluster(ctx, reader)\n\t\t}\n\t\t<-cellsTurn/; $a var cellsTurn = make(chan struct{}, 1)'
+  plant "$dir" stale provider/inventory.go \
+    '	if requested != record.Binding || !record.current(now, maxAge) || record.PendingLaunch ||' \
+    's/ !record\.current\(now, maxAge\) \|\| record\.PendingLaunch/ record.PendingLaunch/'
   go build -C "$root/backend/cli" -o "$dir/helper" ./internal/providerrig
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=fleet.cells.test -addext subjectAltName=DNS:fleet.cells.test \
     -keyout "$dir/tls.key" -out "$dir/tls.crt"
@@ -145,6 +165,7 @@ fleet() {
   openssl rsa -in "$dir/token.key" -pubout -out "$dir/token.pub"
   jq -n --arg key "$(openssl rand -hex 32)" '{cells: $key}' >"$dir/adoption-keys.json"
   jq -n --arg dir "$dir" '["a", "b"] | map({project: "cells", clusterId: "cell-\(.)", kubeconfig: "\($dir)/\(.).kubeconfig"})' >"$dir/readers.json"
+  "$hack_dir/docker-pull.sh" curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b >"$dir/image"
   openssl rand -hex 24 >"$dir/db-password"
   image=$("$hack_dir/docker-pull.sh" postgres:16@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f)
   id=$(docker run -d --name "$name-fleetdb" --label "$rig_registry_label=$name" --publish 127.0.0.1::5432 \
