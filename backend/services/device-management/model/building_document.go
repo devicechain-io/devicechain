@@ -76,8 +76,8 @@ type buildingRoom struct {
 	Area    *planReference `json:"area,omitempty"`
 }
 
-// All existing callers, including rollback and draft re-encoding, require
-// single-floor semantics until every reader understands multiple floors.
+// Only authoring accepts a caller-supplied document. Publication and
+// rollback validate snapshots already stored by the server.
 func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error) {
 	p, doc, err := readBuildingDocument(raw, publish)
 	if err == nil && p.SchemaVersion != 1 {

@@ -353,3 +353,43 @@ func TestBuildingPictureWaitLetsOtherPurgePostgres(t *testing.T) {
 	}))
 	require.NoError(t, <-done)
 }
+
+func TestBuildingFloorChangeAgainstSurveyPostgres(t *testing.T) {
+	for _, first := range []string{"survey", "publish"} {
+		t.Run(first, func(t *testing.T) {
+			f, edit, point := placementPgFixture(t)
+			b, err := f.api.BuildingByToken(f.ctx, "hq")
+			require.NoError(t, err)
+			plan := twoFloors(t, string(b.Draft))
+			publish := func(z float64) error {
+				plan.Floors[1].Z = z
+				stamp := storePlan(t, f.api, f.ctx, b, plan)
+				v, err := f.api.PublishBuilding(f.ctx, "hq", stamp, edit.Target.Epoch, "author")
+				if err == nil {
+					edit.Target.Version = v.Version
+				}
+				return err
+			}
+			require.NoError(t, publish(3))
+			point.FloorKey, point.SpaceKey = "upper", "b"
+			edit.Target.Epoch, err = f.api.PlaceDevice(f.ctx, edit, point)
+			require.NoError(t, err)
+			if first == "survey" {
+				var refused error
+				duringSurvey(t, f, edit.DeviceId, func() { refused = publish(5) })
+				require.True(t, rdb.IsLockContention(refused), "%v", refused)
+				live, err := f.api.PublishedBuilding(f.ctx, "hq")
+				require.NoError(t, err)
+				require.EqualValues(t, 2, live.Version.Version)
+				require.NoError(t, publish(5))
+			} else {
+				var done <-chan error
+				duringDeviceUpdate(t, f, func(tx *gorm.DB) { done = surveyBehind(t, f, tx, edit.DeviceToken) })
+				require.NoError(t, publish(5))
+				require.NoError(t, <-done)
+			}
+			got := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+			require.Equal(t, InstalledSourceSurvey, derefString(got.InstalledSource))
+		})
+	}
+}

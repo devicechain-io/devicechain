@@ -28,7 +28,7 @@ func lockBuildingEdit(tx *gorm.DB, token, expectedUpdatedAt string) (*Building, 
 
 // Reuse the frozen frame even when its revision has aged out of history.
 func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, error) {
-	plan, _, err := decodeBuildingPlan(raw, true)
+	plan, _, err := readBuildingDocument(raw, true)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, 
 	if plan.Frame.ID != fmt.Sprint(frame.ID) || plan.Frame.Token != frame.Token {
 		return nil, ErrBuildingConflict
 	}
-	if _, err := buildingDraft(tx, plan); err != nil {
+	if err := lockBuildingAreas(tx, plan); err != nil {
 		return nil, err
 	}
 	if err := lockBuildingPictures(tx, b.ID, plan); err != nil {
@@ -92,26 +92,31 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 			return ErrBuildingConflict
 		}
 		// Allocate from immutable history under the parent lock.
-		var latest int32
-		if err := tx.Model(&BuildingVersion{}).Where("building_id = ?", b.ID).
-			Select("COALESCE(MAX(version), 0)").Scan(&latest).Error; err != nil {
+		// Rollback only changes the draft. The latest version holds the
+		// old elevations needed to verify ownership before reprojecting.
+		var previous BuildingVersion
+		if err := tx.Where("building_id = ?", b.ID).Select("version", "document").
+			Order("version DESC").Limit(1).Find(&previous).Error; err != nil {
 			return err
 		}
-		if latest >= 1000 {
+		if b.PublishedVersion != nil && *b.PublishedVersion != previous.Version {
+			return ErrBuildingConflict
+		}
+		if previous.Version >= 1000 {
 			return errors.New("building version limit reached")
 		}
 		plan, err := checkBuildingVersion(tx, b, b.Draft)
 		if err != nil {
 			return err
 		}
-		v = BuildingVersion{BuildingId: b.ID, Version: latest + 1, Document: b.Draft, PublishedBy: publishedBy}
+		v = BuildingVersion{BuildingId: b.ID, Version: previous.Version + 1, Document: b.Draft, PublishedBy: publishedBy}
 		if err := tx.Create(&v).Error; err != nil {
 			return err
 		}
-		if err := replaceBuildingSpaces(tx, &v, plan.Floors[0]); err != nil {
+		if err := replaceBuildingSpaces(tx, &v, plan.Floors); err != nil {
 			return err
 		}
-		if err := changes.reconcileBuildingPlacements(tx, b, plan, publishedBy); err != nil {
+		if err := changes.reconcileBuildingPlacements(tx, b, previous.Document, plan, publishedBy); err != nil {
 			return err
 		}
 		return rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict)

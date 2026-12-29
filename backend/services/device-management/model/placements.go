@@ -103,7 +103,7 @@ func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *Pl
 				if err != nil {
 					return err
 				}
-				if err := changes.clear(tx, device, p, plan.Frame); err != nil {
+				if err := changes.clear(tx, device, p, plan); err != nil {
 					return err
 				}
 			}
@@ -132,7 +132,7 @@ func placementPlan(tx *gorm.DB, target PlacementRevision) (*buildingPlan, error)
 	if err := buildingVersion(tx, target.BuildingId, target.Version, &v); err != nil {
 		return nil, err
 	}
-	plan, _, err := decodeBuildingPlan(v.Document, true)
+	plan, _, err := readBuildingDocument(v.Document, true)
 	return plan, err
 }
 
@@ -149,12 +149,12 @@ func (changes *positionChanges) writePlacement(tx *gorm.DB, device *Device, edit
 			return err
 		}
 	}
-	owned := p.ownsPosition(device, previous.Frame)
+	owned := p.ownsPosition(device, previous)
 	p.DeviceId, p.DeviceToken = edit.DeviceId, edit.DeviceToken
 	p.FloorKey, p.SpaceKey = point.FloorKey, &point.SpaceKey
 	p.XMm, p.YMm, p.ZMm = &point.XMm, &point.YMm, &point.ZMm
 	p.UpdatedBy = edit.UpdatedBy
-	if !p.fits(plan.Floors[0]) {
+	if !p.fits(plan) {
 		return errors.New("point outside published room")
 	}
 	if p.BuildingId != target.BuildingId {
@@ -167,7 +167,7 @@ func (changes *positionChanges) writePlacement(tx *gorm.DB, device *Device, edit
 		}
 		p.BuildingId = target.BuildingId
 	}
-	if err := changes.infer(tx, device, p, plan.Frame, owned); err != nil {
+	if err := changes.infer(tx, device, p, plan, owned); err != nil {
 		return err
 	}
 	if p.ID == 0 {
@@ -178,8 +178,18 @@ func (changes *positionChanges) writePlacement(tx *gorm.DB, device *Device, edit
 		"UpdatedBy", "InferredAt", "UpdatedAt").Updates(p).Error
 }
 
-func (p Placement) fits(floor planFloor) bool {
-	if floor.Key != p.FloorKey || *p.ZMm < 0 || float64(*p.ZMm)/1000 > floor.Height {
+func (plan *buildingPlan) floor(key string) *planFloor {
+	for i := range plan.Floors {
+		if plan.Floors[i].Key == key {
+			return &plan.Floors[i]
+		}
+	}
+	return nil
+}
+
+func (p Placement) fits(plan *buildingPlan) bool {
+	floor := plan.floor(p.FloorKey)
+	if floor == nil || *p.ZMm < 0 || float64(*p.ZMm)/1000 > floor.Height {
 		return false
 	}
 	for _, room := range floor.Rooms {
@@ -196,30 +206,44 @@ func advancePlacementEpoch(tx *gorm.DB, id uint) error {
 		UpdateColumn("placement_epoch", gorm.Expr("placement_epoch + 1")).Error
 }
 
-func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Building, plan *buildingPlan, actor string) error {
+func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Building, previous []byte, plan *buildingPlan, actor string) error {
 	var pins []Placement
 	if err := tx.Where("building_id = ? AND space_key IS NOT NULL", b.ID).Find(&pins).Error; err != nil {
 		return err
 	}
-	var lost []uint
-	owned := make(map[uint]Placement)
-	for _, p := range pins {
-		if !p.fits(plan.Floors[0]) {
-			lost = append(lost, p.ID)
-			if p.InferredAt != nil {
-				owned[p.DeviceId] = p
-			}
-		}
-	}
-	if len(lost) == 0 {
+	if len(pins) == 0 {
 		return nil
 	}
-	if err := changes.clearLost(tx, owned, plan.Frame); err != nil {
+	old, _, err := readBuildingDocument(previous, true)
+	if err != nil {
 		return err
 	}
-	err := rdb.ForEachKeyBatch(lost, func(ids []uint) error {
+	var lost []uint
+	affected := make(map[uint]Placement)
+	for _, p := range pins {
+		prior := old.floor(p.FloorKey)
+		if prior == nil {
+			return ErrBuildingConflict
+		}
+		if !p.fits(plan) {
+			lost = append(lost, p.ID)
+		} else if p.InferredAt == nil || prior.Z == plan.floor(p.FloorKey).Z {
+			continue
+		}
+		if p.InferredAt != nil {
+			affected[p.DeviceId] = p
+		}
+	}
+	if len(lost) == 0 && len(affected) == 0 {
+		return nil
+	}
+	if err := changes.reconcilePositions(tx, affected, old, plan); err != nil {
+		return err
+	}
+	ground := plan.ground()
+	err = rdb.ForEachKeyBatch(lost, func(ids []uint) error {
 		return tx.Model(&Placement{}).Where("id IN ?", ids).Updates(map[string]any{
-			"floor_key": plan.Floors[0].Key, "space_key": nil, "x_mm": nil, "y_mm": nil, "z_mm": nil, "inferred_at": nil, "updated_by": actor,
+			"floor_key": ground.Key, "space_key": nil, "x_mm": nil, "y_mm": nil, "z_mm": nil, "inferred_at": nil, "updated_by": actor,
 		}).Error
 	})
 	if err != nil {

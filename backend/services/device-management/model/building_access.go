@@ -53,11 +53,21 @@ func (api *Api) BuildingsByToken(ctx context.Context, tokens []string) ([]Buildi
 }
 
 func (live *PublishedBuildingPlan) Floor() (*planFloor, error) {
-	plan, _, err := decodeBuildingPlan(live.Version.Document, true)
+	plan, _, err := readBuildingDocument(live.Version.Document, true)
 	if err != nil {
 		return nil, err
 	}
-	return &plan.Floors[0], nil
+	return plan.ground(), nil
+}
+
+// Validated plans have exactly one floor at order zero, in any array slot.
+func (plan *buildingPlan) ground() *planFloor {
+	for i := range plan.Floors {
+		if plan.Floors[i].Order == 0 {
+			return &plan.Floors[i]
+		}
+	}
+	return nil
 }
 
 // Resolve identifiers in this tenant. editPlacement rechecks both rows

@@ -166,8 +166,6 @@ func TestBuildingV2WriteRefused(t *testing.T) {
 	require.EqualError(t, err, refusal)
 	_, err = buildingDraft(api.RDB.DB(ctx), new(twoFloors(t, doc)))
 	require.EqualError(t, err, refusal)
-	_, err = checkBuildingVersion(api.RDB.DB(ctx), b, raw)
-	require.EqualError(t, err, refusal)
 	read, err := api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
 	require.JSONEq(t, string(b.Draft), string(read.Draft))
