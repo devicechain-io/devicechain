@@ -20,7 +20,7 @@ import (
 func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
 	st := pgStorage(t)
 	api, f, _ := trial(t, st)
-	api.Seam = reviewFeed{trialFeed: f}
+	api.Seam = &offerFeed{reviewFeed: reviewFeed{trialFeed: f}}
 	api.PromotionInstallation = func() (string, error) { return "installation", nil }
 	api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error { return nil })
 	ctx := tenantCtx(tenantA)
