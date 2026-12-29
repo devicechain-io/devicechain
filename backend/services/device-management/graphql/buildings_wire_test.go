@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 const buildingDoc = `{"schemaVersion":1,"frame":{"token":"site","id":"1","revision":1,"latitude":0,"longitude":0,"elevationMeters":0,"yawDegrees":0},
@@ -32,6 +33,7 @@ func buildingWire(t *testing.T) (context.Context, *model.Api) {
 	api := (&SchemaResolver{}).GetApi(ctx)
 	db := api.RDB.DB(ctx)
 	require.NoError(t, schema.NewBuildingsSchema().Migrate(db))
+	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db))
 	_, err := api.CreateLocalFrame(ctx, &model.LocalFrameCreateRequest{Token: "site"})
 	require.NoError(t, err)
 	b, err := api.CreateBuilding(ctx, "hq", "Headquarters", buildingDoc)
@@ -62,7 +64,7 @@ func TestBuildingRoomOnly(t *testing.T) {
 		require.Contains(t, string(full.Data), "2.731")
 		require.Contains(t, string(full.Data), `"positionWithheld":false`)
 	}
-	const bodies = `buildingDraft(token:"hq") buildingVersion(token:"hq",version:1)`
+	const bodies = `buildingDraft(token:"hq"){document updatedAt} buildingVersion(token:"hq",version:1)`
 	denied := s.Exec(room, "{"+bodies+"}", "", nil)
 	require.Len(t, denied.Errors, 2)
 	for _, refusal := range denied.Errors {
@@ -262,4 +264,50 @@ func TestBuildingRoomRefusal(t *testing.T) {
 		require.NoError(t, api.RDB.DB(ctx).Migrator().DropTable("buildings"))
 		general(buildingDoc)
 	})
+}
+
+func TestBuildingDraftSingleRead(t *testing.T) {
+	ctx, api := buildingWire(t)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	reads := 0
+	q := api.RDB.DB(ctx).Callback().Query()
+	require.NoError(t, q.After("gorm:query").Register("test:draft_reads", func(tx *gorm.DB) {
+		if tx.Statement.Table == "buildings" {
+			reads++
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, q.Remove("test:draft_reads")) })
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	res := s.Exec(ctx, `{buildingDraft(token:"hq"){document updatedAt}}`, "", nil)
+	require.Empty(t, res.Errors)
+	require.Equal(t, 1, reads)
+	var reply struct {
+		BuildingDraft struct{ Document, UpdatedAt string }
+	}
+	require.NoError(t, json.Unmarshal(res.Data, &reply))
+	require.JSONEq(t, string(b.Draft), reply.BuildingDraft.Document)
+	require.Equal(t, *gql.FormatTime(b.UpdatedAt), reply.BuildingDraft.UpdatedAt)
+}
+
+func TestDeleteBuildingPreviewOff(t *testing.T) {
+	ctx, api := buildingWire(t)
+	b, err := api.CreateBuilding(ctx, "annex", "Annex", buildingDoc)
+	require.NoError(t, err)
+	t.Setenv("DC_BUILDINGS_PREVIEW", "false")
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	const remove = `mutation($at:String!){deleteBuilding(token:"annex",expectedUpdatedAt:$at)}`
+	args := map[string]any{"at": *gql.FormatTime(b.UpdatedAt)}
+	require.NotEmpty(t, s.Exec(ctx, remove, "", args).Errors)
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		require.NotEmpty(t, s.Exec(withAuthorities(ctx, auth.DeviceRead), remove, "", args).Errors)
+		require.NotEmpty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
+		res := s.Exec(ctx, remove, "", args)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, `{"deleteBuilding":true}`, string(res.Data))
+	})
+	_, err = api.BuildingByToken(ctx, "annex")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }

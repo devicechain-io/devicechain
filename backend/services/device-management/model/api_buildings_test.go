@@ -26,6 +26,7 @@ func buildingFixture(t *testing.T) (*Api, context.Context, string) {
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&LocalFrame{}, &LocalFrameRevision{}, &AreaType{}, &Area{}))
 	require.NoError(t, schema.NewBuildingsSchema().Migrate(db))
+	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db))
 	return api, ctx, buildingDocumentForTest(t, api, ctx)
 }
 
@@ -107,7 +108,7 @@ func TestBuildingTenantIsolation(t *testing.T) {
 	require.Error(t, err)
 	_, err = api.CreateBuilding(other, "hq", "HQ", doc)
 	require.Error(t, err)
-	deleted, err := api.DeleteBuilding(other, "hq")
+	deleted, err := api.DeleteBuilding(other, "hq", buildingStamp(b))
 	require.NoError(t, err)
 	require.False(t, deleted)
 	scoped := auth.WithClaims(ctx, &auth.Claims{ScopeAnchors: []string{"customer:x"}})
@@ -117,18 +118,18 @@ func TestBuildingTenantIsolation(t *testing.T) {
 	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
 	_, err = api.SaveBuildingDraft(scoped, "hq", b.UpdatedAt.Format(time.RFC3339Nano), doc)
 	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
-	_, err = api.DeleteBuilding(scoped, "hq")
+	_, err = api.DeleteBuilding(scoped, "hq", buildingStamp(b))
 	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
 }
 
 func TestBuildingFrameInUse(t *testing.T) {
 	api, ctx, doc := buildingFixture(t)
-	_, err := api.CreateBuilding(ctx, "hq", "HQ", doc)
+	b, err := api.CreateBuilding(ctx, "hq", "HQ", doc)
 	require.NoError(t, err)
 	deleted, err := api.DeleteLocalFrame(ctx, "site")
 	require.ErrorIs(t, err, ErrEntityInUse)
 	require.False(t, deleted)
-	deleted, err = api.DeleteBuilding(ctx, "hq")
+	deleted, err = api.DeleteBuilding(ctx, "hq", buildingStamp(b))
 	require.NoError(t, err)
 	require.True(t, deleted)
 	_, err = api.BuildingByToken(ctx, "hq")

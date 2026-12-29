@@ -328,3 +328,58 @@ func TestPictureMissingObject(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []blob.Ref{dst.ref(old)}, store.deletes)
 }
+
+func TestDeleteBuildingPublished(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	_, err := api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "editor")
+	require.NoError(t, err)
+	live, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	ok, err := api.DeleteBuilding(ctx, "hq", buildingStamp(live))
+	require.ErrorIs(t, err, ErrEntityInUse)
+	require.False(t, ok)
+	_, err = api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+}
+
+func TestDeleteBuildingStale(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(b.Draft))
+	require.NoError(t, err)
+	ok, err := api.DeleteBuilding(ctx, "hq", buildingStamp(b))
+	require.ErrorIs(t, err, ErrBuildingConflict)
+	require.False(t, ok)
+	_, err = api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+}
+
+func TestDeleteBuildingPictures(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}))
+	store := &pictureStore{}
+	storage := PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }}
+	dst, err := api.PictureTarget(ctx, "hq", storage)
+	require.NoError(t, err)
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	other, err := api.CreateBuilding(ctx, "annex", "Annex", string(b.Draft))
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&BuildingPicture{BuildingId: other.ID, Token: "other", Status: "READY",
+		ObjectRef: new("another"), SHA256: strings.Repeat("c", 64), CreatedBy: "editor", SizeBytes: 1, WidthPx: 1, HeightPx: 1}).Error)
+	ok, err := api.DeleteBuilding(ctx, "hq", buildingStamp(b))
+	require.NoError(t, err)
+	require.True(t, ok)
+	var pictures []BuildingPicture
+	require.NoError(t, db.Find(&pictures).Error)
+	require.Len(t, pictures, 1)
+	require.Equal(t, other.ID, pictures[0].BuildingId)
+
+	// No store at commit. A retry after restart must still find the minted key.
+	require.Empty(t, store.deletes)
+	api.BuildingPictureStorage = storage
+	ok, err = api.DeleteBuilding(ctx, "hq", buildingStamp(b))
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, store.writes, store.deletes)
+}
