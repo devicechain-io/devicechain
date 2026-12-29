@@ -6,6 +6,8 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -57,6 +59,11 @@ func (api *Api) HandleGatewayReport(ctx context.Context, instance, subject strin
 	if err != nil {
 		return ota.GatewayConfigRoute{}, err
 	}
+	// Legacy openings are ambiguous: a cached renewal is byte-for-byte
+	// indistinguishable from a child sync. Never challenge either one.
+	if route.AssignmentID == "" || route.OpensSession() && report.Sync == nil {
+		return ota.GatewayConfigRoute{}, ErrGatewayBinding
+	}
 	ctx = core.WithTenant(ctx, tenant)
 	db := api.RDB.DB(ctx)
 	var pair []Device
@@ -71,7 +78,7 @@ func (api *Api) HandleGatewayReport(ctx context.Context, instance, subject strin
 	}
 	r := gatewayReport{gateway, child, pair[1].ID, pair[0].ID, route, report.Sync != nil}
 	switch {
-	case route.AssignmentID == "":
+	case route.OpensSession():
 		err = unitTransaction(db, func(tx *gorm.DB) error {
 			return r.lock(tx, true)
 		})
@@ -150,10 +157,16 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 			return nil
 		}
 	} else {
+		// The stable part survives lost challenges, lease expiry and restart.
+		// Check under the assignment lock before issuing another challenge.
+		pin := fmt.Sprintf("d%d_g%d_", child.ID, b.Generation)
+		if r.route.AssignmentID != ota.GatewayConfigOpen && !strings.HasPrefix(r.route.AssignmentID, ota.GatewayConfigRenew+pin) {
+			return ErrGatewayBinding
+		}
 		b.BoundGeneration = b.Generation
 		b.GatewayId = r.gatewayID
 		b.SessionId = r.route.SessionID
-		b.AssignmentId = uuid.NewString()
+		b.AssignmentId = pin + uuid.NewString()
 		r.route.AssignmentID = b.AssignmentId
 	}
 	// Only an echoed sync makes a binding eligible for a future push.

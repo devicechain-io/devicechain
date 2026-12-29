@@ -12,13 +12,25 @@ import (
 	"unicode/utf8"
 )
 
-// GatewayConfigRoute carries no tenant or device names. AssignmentID is the
-// opaque binding to the device pair and assignment generation. Only a sync
-// establishing a session may omit it. AttemptID identifies one desired send.
+// An opening sync must distinguish a child publication from an agent retry.
+// Both use nonempty assignmentId so a legacy platform (which only opens on
+// omission) cannot silently turn a renewal into an unrestricted session.
+const (
+	GatewayConfigOpen  = "open"
+	GatewayConfigRenew = "renew_" // followed by the last challenged assignmentId
+)
+
+// GatewayConfigRoute carries no tenant or device names. After the challenge,
+// AssignmentID binds the device pair and generation. AttemptID identifies one send.
 type GatewayConfigRoute struct {
 	SessionID    string `json:"sessionId"`
 	AssignmentID string `json:"assignmentId,omitempty"`
 	AttemptID    string `json:"attemptId,omitempty"`
+}
+
+// OpensSession identifies an opening request, never a confirmation or status.
+func (r GatewayConfigRoute) OpensSession() bool {
+	return r.AssignmentID == GatewayConfigOpen || strings.HasPrefix(r.AssignmentID, GatewayConfigRenew)
 }
 
 // Base64 keeps the entire original frame, including whitespace and JSON escapes.

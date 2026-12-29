@@ -42,9 +42,70 @@ func gatewayConfigFixture(t *testing.T) (*Api, context.Context, string, string) 
 
 func gatewayFrame(t *testing.T, assignment, report string) []byte {
 	t.Helper()
+	if assignment == "" {
+		assignment = "open"
+	}
 	wire, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "live", AssignmentID: assignment}, []byte(report))
 	require.NoError(t, err)
 	return wire
+}
+
+func TestGatewayLegacyOpeningRefused(t *testing.T) {
+	api, ctx, subject, _ := gatewayConfigFixture(t)
+	wire, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "legacy"}, []byte(childSync))
+	require.NoError(t, err)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
+	require.ErrorIs(t, err, ErrGatewayBinding)
+}
+
+func TestGatewayRenewal(t *testing.T) {
+	for _, change := range []string{"recreate", "roundtrip", "unchanged"} {
+		t.Run(change, func(t *testing.T) {
+			clock := fakeSyncClock(t)
+			api, ctx, subject, _ := gatewayConfigFixture(t)
+			send := func(route ota.GatewayConfigRoute) (ota.GatewayConfigRoute, error) {
+				wire, err := ota.EncodeGatewayReport(route, []byte(childSync))
+				require.NoError(t, err)
+				return api.HandleGatewayReport(ctx, "i", subject, wire)
+			}
+			old, err := send(ota.GatewayConfigRoute{SessionID: "first", AssignmentID: "open"})
+			require.NoError(t, err)
+			_, err = send(old)
+			require.NoError(t, err)
+			switch change {
+			case "recreate":
+				// Exercise the delete and insert triggers after token reuse is allowed.
+				dev := deviceOf(t, api, ctx, "dev")
+				db := api.RDB.DB(ctx)
+				require.NoError(t, db.Unscoped().Delete(dev).Error)
+				next, err := api.CreateDevice(ctx, &DeviceCreateRequest{Token: "dev", DeviceTypeToken: "sensor"})
+				require.NoError(t, err)
+				require.NotEqual(t, dev.ID, next.ID)
+				_, err = api.AssignDeviceGateway(ctx, "dev", "a")
+				require.NoError(t, err)
+				var binding gatewayBinding
+				require.NoError(t, db.Where("device_id = ?", next.ID).Take(&binding).Error)
+				require.EqualValues(t, 1, binding.Generation)
+			case "roundtrip":
+				for _, gateway := range []string{"b", "a"} {
+					_, err = api.AssignDeviceGateway(ctx, "dev", gateway)
+					require.NoError(t, err)
+				}
+			}
+			clock.advance(2 * time.Hour)
+			request := ota.GatewayConfigRoute{SessionID: "next", AssignmentID: "renew_" + old.AssignmentID}
+			next, err := send(request)
+			if change != "unchanged" {
+				require.ErrorIs(t, err, ErrGatewayBinding)
+				request.AssignmentID = "open" // only a new child publication can start over
+				next, err = send(request)
+			}
+			require.NoError(t, err)
+			require.NotEqual(t, old.AssignmentID, next.AssignmentID)
+			_, err = send(next)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestGatewayBindingGeneration(t *testing.T) {
