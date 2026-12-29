@@ -32,6 +32,10 @@ func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, 
 	if err != nil {
 		return nil, err
 	}
+	// Publish and rollback can also write documents from stored snapshots.
+	if plan.SchemaVersion == 3 {
+		return nil, errors.New("writing building plan v3 is disabled")
+	}
 	frame, err := rdb.LockPinned[LocalFrame](tx, b.FrameId, "SHARE")
 	if err != nil {
 		return nil, err

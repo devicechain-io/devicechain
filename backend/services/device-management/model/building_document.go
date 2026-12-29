@@ -21,9 +21,10 @@ import (
 )
 
 type buildingPlan struct {
-	SchemaVersion int         `json:"schemaVersion"`
-	Frame         planFrame   `json:"frame"`
-	Floors        []planFloor `json:"floors"`
+	SchemaVersion int             `json:"schemaVersion"`
+	Frame         planFrame       `json:"frame"`
+	Floors        []planFloor     `json:"floors"`
+	Equipment     []planEquipment `json:"equipment,omitzero"`
 }
 
 type planReference struct {
@@ -86,7 +87,7 @@ func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error)
 	}
 	p, doc, err := readBuildingDocument(raw, publish)
 	if err == nil && p.SchemaVersion != 1 {
-		return nil, nil, errors.New("writing building plan v2 is disabled")
+		return nil, nil, fmt.Errorf("writing building plan v%d is disabled", p.SchemaVersion)
 	}
 	return p, doc, err
 }
@@ -95,19 +96,28 @@ func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error)
 // PostgreSQL can expand jsonb spacing and numbers, so only the compact
 // encoding below counts against the budget when reading stored documents.
 func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, error) {
-	var p buildingPlan
+	var input struct {
+		buildingPlan
+		Pipes json.RawMessage `json:"pipes"`
+	}
 	if !utf8.Valid(raw) {
 		return nil, nil, errors.New("plan contains invalid UTF-8")
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := json.Unmarshal(raw, &input); err != nil {
 		return nil, nil, err
 	}
+	if input.Pipes != nil {
+		return nil, nil, errors.New("pipes are not supported yet")
+	}
+	p := input.buildingPlan
 	if !planShape(json.NewDecoder(bytes.NewReader(raw)), reflect.TypeOf(p)) {
 		return nil, nil, errors.New("unexpected, repeated, missing or null plan field")
 	}
 	f := p.Frame
 	frame := f.geoFrame()
-	// Keep one-floor documents on v1, including the original strict shape.
+	if (p.SchemaVersion == 3) != (p.Equipment != nil) {
+		return nil, nil, errors.New("equipment array required exclusively in plan v3")
+	}
 	switch p.SchemaVersion {
 	case 1:
 		if len(p.Floors) != 1 {
@@ -116,9 +126,13 @@ func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, erro
 		if p.Floors[0].Order != 0 {
 			return nil, nil, errors.New("invalid ground floor")
 		}
-	case 2:
-		if len(p.Floors) < 2 || len(p.Floors) > 60 {
-			return nil, nil, errors.New("plan v2 requires 2 to 60 floors")
+	case 2, 3:
+		minFloors := 1
+		if p.SchemaVersion == 2 {
+			minFloors = 2
+		}
+		if len(p.Floors) < minFloors || len(p.Floors) > 60 {
+			return nil, nil, fmt.Errorf("plan v%d requires %d to 60 floors", p.SchemaVersion, minFloors)
 		}
 	default:
 		return nil, nil, errors.New("unsupported building plan version")
@@ -130,6 +144,9 @@ func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, erro
 		return nil, nil, err
 	}
 	if err := p.validateFloors(publish); err != nil {
+		return nil, nil, err
+	}
+	if err := p.validateEquipment(); err != nil {
 		return nil, nil, err
 	}
 	doc, err := json.Marshal(p)
@@ -237,8 +254,9 @@ func planShape(d *json.Decoder, typ reflect.Type) bool {
 			}
 			delete(fields, key.(string))
 		}
-		for _, field := range fields {
-			if field.Kind() != reflect.Pointer {
+		// The version check requires equipment on v3 and forbids it on v1/v2.
+		for key, field := range fields {
+			if field.Kind() != reflect.Pointer && key != "equipment" {
 				return false
 			}
 		}
