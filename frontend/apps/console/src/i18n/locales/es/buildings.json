@@ -181,6 +181,7 @@
   "write_conflict": "Otra persona cambió este plano.",
   "write_upgrading": "Este servidor todavía se está actualizando. Los planos se podrán cambiar cuando termine.",
   "write_forbidden": "No tienes permiso para hacer esto o tu sesión ha terminado.",
+  "write_off": "Los edificios no están activados en esta instalación.",
   "write_picture": "El servidor ya no tiene esta imagen de la planta. Elígela de nuevo.",
   "write_refused": "El servidor no aceptó este cambio.",
   "write_unknown": "El servidor no respondió. Tus cambios siguen aquí; inténtalo de nuevo.",

@@ -75,7 +75,7 @@ it('lists the buildings and says which has no live plan', async () => {
 });
 
 it.each([['switched on', false], ['switched off', true]])('offers a new building only while buildings are %s', async (_name, off) => {
-  if (off) on.Buildings = () => refused('FORBIDDEN');
+  if (off) on.Buildings = () => refused('FEATURE_SWITCHED_OFF');
   show('/buildings');
   await screen.findByText(off ? /not switched on/ : 'Annex');
   expect(screen.queryAllByRole('button', { name: 'New building' })).toHaveLength(off ? 0 : 1);
@@ -138,7 +138,7 @@ it('a device whose position is withheld is in its room in the list and nowhere o
 });
 
 it.each([
-  ['switched off', () => { on.BuildingByToken = () => refused('FORBIDDEN'); }, /not switched on/],
+  ['switched off', () => { on.BuildingByToken = () => refused('FEATURE_SWITCHED_OFF'); }, /not switched on/],
   ['an older server', () => { on.BuildingByToken = () => ({ errors: [{ message: 'Cannot query field "buildingsByToken" on type "Query".' }] }); }, /still being upgraded/],
   ['nothing published', () => live({ ...plan(), building: { ...plan().building, publishedVersion: null } }), /no published plan yet/],
   ['no such building', () => { on.BuildingByToken = () => ({ buildingsByToken: [] }); }, /hq.*(not|no longer|exist)/],

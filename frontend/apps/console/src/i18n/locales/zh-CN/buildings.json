@@ -181,6 +181,7 @@
   "write_conflict": "其他人更改了此平面图。",
   "write_upgrading": "此服务器仍在升级。升级完成后即可更改平面图。",
   "write_forbidden": "您无权执行此操作，或登录已失效。",
+  "write_off": "此安装未启用建筑功能。",
   "write_picture": "服务器上已没有此楼层图片。请重新选择。",
   "write_refused": "服务器未接受此更改。",
   "write_unknown": "服务器没有响应。您的更改仍在此处，请重试。",

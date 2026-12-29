@@ -176,16 +176,16 @@ export type BuildingRefusal = 'upgrading' | 'off';
 const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
   .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)));
 
-/**
- * The answer, or the refusal every building operation can give. Ask only for a caller who may read
- * devices and is not limited to customers: then FORBIDDEN means that buildings are switched off.
- */
+/** The server's code when the buildings preview is off, given to a caller who has the rights. */
+const switchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';
+
+/** The answer, or the refusal every building operation can give. */
 async function answered<T>(ask: () => Promise<T>): Promise<T | BuildingRefusal> {
   try {
     return await ask();
   } catch (err) {
     if (refusedAsUnserved(err, UNSERVED)) return 'upgrading';
-    if (isForbiddenError(err)) return 'off';
+    if (switchedOff(err)) return 'off';
     throw err;
   }
 }
@@ -284,11 +284,12 @@ export async function listVersions(token: string, session: Session) {
  * Why a change was not made. `unknown`: no answer came, so it may have been made.
  * `room`: the server refused one room of the plan and says which and why.
  */
-export type WriteProblem = { is: 'conflict' | 'upgrading' | 'forbidden' | 'picture' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string };
+export type WriteProblem = { is: 'conflict' | 'upgrading' | 'off' | 'forbidden' | 'picture' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string };
 
 function writeProblem(err: unknown): WriteProblem {
   if (isStaleWrite(err)) return { is: 'conflict' };
   if (refusedAsUnserved(err, UNSERVED)) return { is: 'upgrading' };
+  if (switchedOff(err)) return { is: 'off' };
   if (isForbiddenError(err)) return { is: 'forbidden' };
   if (!(err instanceof GraphQLRequestError) || !err.errors?.length) return { is: 'unknown' };
   const [{ message, extensions }] = err.errors;

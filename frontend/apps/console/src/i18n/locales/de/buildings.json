@@ -181,6 +181,7 @@
   "write_conflict": "Jemand anders hat diesen Plan geändert.",
   "write_upgrading": "Dieser Server wird noch aktualisiert. Pläne lassen sich ändern, sobald das abgeschlossen ist.",
   "write_forbidden": "Sie dürfen das nicht, oder Ihre Anmeldung ist abgelaufen.",
+  "write_off": "Gebäude sind in dieser Installation nicht eingeschaltet.",
   "write_picture": "Der Server hat dieses Bild der Etage nicht mehr. Wählen Sie es noch einmal.",
   "write_refused": "Der Server hat diese Änderung nicht angenommen.",
   "write_unknown": "Der Server hat nicht geantwortet. Ihre Änderungen sind noch da; versuchen Sie es noch einmal.",

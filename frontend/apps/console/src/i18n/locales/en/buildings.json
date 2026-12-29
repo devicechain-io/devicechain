@@ -181,6 +181,7 @@
   "write_conflict": "Someone else changed this plan.",
   "write_upgrading": "This server is still being upgraded. Plans can be changed when the upgrade is finished.",
   "write_forbidden": "You are not allowed to do this, or your sign-in has ended.",
+  "write_off": "Buildings are not switched on for this installation.",
   "write_picture": "The server no longer has this floor picture. Choose it again.",
   "write_refused": "The server did not accept this change.",
   "write_unknown": "The server did not answer. Your changes are still here; try again.",
