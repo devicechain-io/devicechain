@@ -626,6 +626,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
+| `gateway-desired` | stream | rebuildable | device-management holds the current revision and can resend it on a child's next sync |
 | `device-reports` | stream | rebuildable | a device sends its reports again, and its state is held in the database |
 | `device-events-capture` | stream | must-back-up | raw device telemetry already acknowledged to the device and not yet forwarded; the database holds no copy of it. Freeze producers and consumers, then export with dcctl backup and verify with dcctl backup inspect --verify. Coordinate the database recovery cutoff separately; restore --plan is read-only and does not apply a restore. |
 | `command-responses` | stream | transient | a device answer not yet consumed; the command it answers is settled from its stored state as unanswered |

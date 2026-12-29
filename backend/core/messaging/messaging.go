@@ -73,6 +73,14 @@ func DeviceScopedSubject(instanceId, tenant, suffix, deviceToken string) string 
 // deviceToken is used only by the shapes that carry one.
 func ConcreteSubjectFor(instanceId, tenant, suffix, deviceToken string) string {
 	switch streams.ShapeOf(suffix) {
+	case streams.ShapeGatewayDesired:
+		// Inventory checks use a representative pair. Purges must cover every
+		// gateway, including children that have moved to another gateway.
+		gateway := "gw-" + deviceToken
+		if deviceToken == "*" {
+			gateway = "*"
+		}
+		return GatewayDesiredSubject(instanceId, tenant, gateway, deviceToken)
 	case streams.ShapeTenantDevice:
 		return DeviceScopedSubject(instanceId, tenant, suffix, deviceToken)
 	case streams.ShapeDeviceEvents:
@@ -91,8 +99,7 @@ func ConcreteSubjectFor(instanceId, tenant, suffix, deviceToken string) string {
 // "there were none". A filter that is wrong in that direction leaves a deleted tenant's
 // messages on the broker for a successor at a reused token to receive.
 //
-// The device token is the only part a purge does not pin, so it is the wildcard: every
-// device belongs to the tenant being erased.
+// Wildcard every device token, including both the gateway and its child.
 func TenantSubjectFilter(instanceId, tenant, suffix string) string {
 	return ConcreteSubjectFor(instanceId, tenant, suffix, "*")
 }
@@ -124,6 +131,8 @@ func TenantSubjectFilters(instanceId, tenant, suffix string) []string {
 // exact filter — so a caller reaching here with one is a wiring defect.
 func StreamSubject(instanceId, suffix string) string {
 	switch streams.ShapeOf(suffix) {
+	case streams.ShapeGatewayDesired:
+		return GatewayDesiredWildcard(instanceId)
 	case streams.ShapeTenantDevice:
 		return WildcardSubject(instanceId, suffix) + ".*"
 	case streams.ShapeDeviceEvents:

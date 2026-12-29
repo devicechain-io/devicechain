@@ -111,6 +111,9 @@ const (
 	// subjects carry no tenant, which is why a tenant purge skips a stream of this
 	// shape. See MaxDeliveries, its one user.
 	ShapeAdvisory
+	// ShapeGatewayDesired addresses a child under a gateway. The suffix names
+	// the stream only. Both device tokens are required at the send.
+	ShapeGatewayDesired
 )
 
 // Retention is how a stream lets go of a message.
@@ -226,6 +229,8 @@ func (s Shape) String() string {
 		return "device-events"
 	case ShapeAdvisory:
 		return "advisory"
+	case ShapeGatewayDesired:
+		return "gateway-desired"
 	default:
 		return "tenant"
 	}
@@ -248,7 +253,7 @@ type Stream struct {
 	// ShapeTenant and ShapeTenantDevice it also appears in the subject; for
 	// ShapeDeviceEvents it does not (see Shape).
 	Suffix          string
-	DeviceReconnect DeviceReconnect // required for ShapeTenantDevice
+	DeviceReconnect DeviceReconnect // required for ShapeTenantDevice and ShapeGatewayDesired
 	// Writers are the areas that PUBLISH into this stream's subjects. An area absent
 	// from the list has no writer on the stream, and a manager built for a platform
 	// service refuses to open one (core/messaging, NewWriter and the writers built on it).
@@ -516,6 +521,7 @@ const (
 	DeviceAttribute   = "device-attribute"
 	DeviceCommands    = "device-commands"
 	DeviceDesired     = "device-desired"
+	GatewayDesired    = "gateway-desired"
 	DeviceReports     = "device-reports"
 	CommandResponses  = "command-responses"
 	ConnectorDispatch = "connector-dispatch"
@@ -954,6 +960,16 @@ var All = []Stream{
 	// 0 ids are held, so the window is inert; it is the broker default, so declaring it moves nothing.
 	{Suffix: DeviceDesired, DeviceReconnect: RefuseOnReconnect, BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable, DurabilityWhy: "the current desired state is held in the database and sent to a device again on its next sync", DuplicateWindowSeconds: BrokerDefaultDuplicateWindowSeconds, PlatformAuthored: true, Writers: []string{"device-management", "update-management"}, Tier: Cold, Shape: ShapeTenantDevice, DeadLetterKind: kindControlFact,
 		Why: "desired-state downlink per device - one message per state change"},
+
+	// Preserve the exact direct filter older pods verify and isolate its proof history.
+	{Suffix: GatewayDesired, Shape: ShapeGatewayDesired, DeviceReconnect: RefuseOnReconnect,
+		Writers: []string{"device-management"}, PlatformAuthored: true, DeadLetterKind: kindControlFact,
+		BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable,
+		DurabilityWhy:           "device-management holds the current revision and can resend it on a child's next sync",
+		DuplicateWindowSeconds:  BrokerDefaultDuplicateWindowSeconds,
+		MaxDeliveriesUncaptured: "delivery proof is read by subject and sequence without a consumer",
+		Tier:                    Cold,
+		Why:                     "child configuration changes and sync replies through gateways"},
 
 	// PER-DEVICE, DEVICE -> PLATFORM: progress and status reports. The device token in the
 	// subject is the one AUTHENTICATED statement of who reported, for the reason given on

@@ -46,6 +46,8 @@ var catalogAliases = map[string]string{
 // code in core/messaging does it on the service's behalf with the manager it was given. They
 // are the reason a declared role nothing calls is not always a stale one, and each says where.
 var indirectCatalogUses = []catalogUse{
+	{Area: "device-management", Role: useWrite, Name: streams.GatewayDesired,
+		Pos: "core/messaging/gateway_config.go: WriteGatewayDesiredTracked has no service caller yet. Remove this entry when delivery is wired"},
 	{Area: "event-sources", Role: useBucket, Name: kv.BucketLocks,
 		Pos: "core/messaging/mqtt_failclosed.go: the fail-closed store loop takes the shared lock itself"},
 	{Area: "event-sources", Role: useBucket, Name: kv.BucketMqttCaptureGap,
@@ -133,6 +135,10 @@ func TestEveryServiceUseIsDeclaredAndEveryDeclaredRoleIsUsed(t *testing.T) {
 				"A deployed manager refuses this at start: declare the role, or the service is "+
 				"reaching into something that is not its own", u.Pos, u.Area, u.Role, u.Name)
 		}
+	}
+
+	if usedBy(uses)[catalogUse{Area: "device-management", Role: useWrite, Name: streams.GatewayDesired}] {
+		t.Fatal("gateway delivery is wired: retire its temporary indirectCatalogUses row")
 	}
 
 	// Backward: nothing declared that is not used.
