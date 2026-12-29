@@ -136,6 +136,9 @@ it('without the right to read positions the picture is not asked for, and corner
 const refusal = (extensions: object, message = 'building change failed') => ({ errors: [{ message, extensions }] });
 let server: { text: string; stamp: number; version: number; epoch: string };
 const building = () => ({ ...plan().building, updatedAt: `2026-12-20T10:00:0${server.stamp}Z`, publishedVersion: server.version, placementEpoch: server.epoch });
+/** The store keeps a document's fields in its own order: the shorter name first, then by letter. */
+const asStored = (text: string) => JSON.stringify(JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.length - b.length || (a < b ? -1 : 1))) : v)));
 const theDraft = () => JSON.parse(server.text) as PlanDocument;
 const someoneElse = (name: string) => {
   const other = draft();
@@ -146,7 +149,7 @@ beforeEach(() => {
   server = { text: JSON.stringify(draft()), stamp: 0, version: 3, epoch: '4' };
   const current = (v: Record<string, any>) => v.expectedUpdatedAt === building().updatedAt;
   on.BuildingByToken = () => ({ buildingsByToken: [building()] });
-  on.BuildingDraft = () => ({ buildingDraft: server.text });
+  on.BuildingDraft = () => ({ buildingDraft: asStored(server.text) });
   on.SaveBuildingDraft = (v) => {
     if (!current(v)) return refusal({ code: 'STALE_WRITE' });
     server = { ...server, text: v.document, stamp: server.stamp + 1 };
@@ -395,6 +398,24 @@ it('publishing sends what was read, and says which version is live', async () =>
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
   expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
   expect(calls('PublishBuilding')[0].variables).toEqual({ token: 'hq', expectedUpdatedAt: '2026-12-20T10:00:00Z', expectedEpoch: '4' });
+});
+
+it.each(['arrives', 'is lost'])('a room that was just drawn is saved and published as our own work when the answer to the save %s', async (answer) => {
+  const empty = draft();
+  empty.floors[0].rooms = [];
+  server.text = JSON.stringify(empty);
+  const save = on.SaveBuildingDraft;
+  if (answer === 'is lost') on.SaveBuildingDraft = (v) => { save(v); return null; };
+  show();
+  press(await screen.findByRole('button', { name: 'Draw a room' }));
+  for (const [key, shiftKey] of [['Enter', false], ['ArrowRight', true], ['Enter', false], ['ArrowUp', true], ['Enter', false]] as const) fireEvent.keyDown(screen.getByTestId('canvas'), { key, shiftKey });
+  click('Close room');
+  click('Save');
+  await saved();
+  click('Publish');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
+  expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
+  expect(screen.queryByText('Someone else changed this plan')).toBeNull();
 });
 
 it('publishing over a draft someone else changed publishes nothing', async () => {

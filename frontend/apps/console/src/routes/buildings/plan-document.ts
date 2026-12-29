@@ -50,7 +50,11 @@ export function trimmed(plan: PlanDocument): PlanDocument {
   return withFloor(plan, { name: floor.name.trim(), rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })) });
 }
 
-export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a) === JSON.stringify(b);
+const byKey = (_: string, value: unknown) => (value && typeof value === 'object' && !Array.isArray(value)
+  ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value);
+
+/** Compares what the plans say. The server gives a stored plan back with its fields in another order. */
+export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a, byKey) === JSON.stringify(b, byKey);
 
 /** Null for a plan this console does not know how to edit. */
 export function parsePlan(text: string): PlanDocument | null {
