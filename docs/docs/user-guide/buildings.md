@@ -7,8 +7,8 @@ sidebar_position: 10.5
 
 **Buildings** shows a floor of a building as a drawing, with your devices where they stand, what they
 last sent and their active alarms. You draw the rooms over a picture of the floor, for example a
-scanned plan. This page is a Preview: it may change in a minor release. For now a building has one
-floor, shown from above.
+scanned plan. A floor is shown from above. A building can have [several floors](#floors) once an
+operator has allowed it. This page is a Preview: it may change in a minor release.
 
 Open **Organization → Areas → Buildings** in the sidebar. If the page says that buildings are not
 switched on, see [Switching it on](#enable).
@@ -22,6 +22,9 @@ The list shows every building and which version of its plan is live. Open one to
   device without a reading.
 - **The list of rooms and devices.** It says the same as text. Choose a room to see only its devices, or
   a device to see all its readings and alarms.
+- **The floor buttons.** A building with several floors has one button per floor, from the lowest to the
+  highest. A mark on a button says that devices on that floor have an alarm. The list always covers all
+  floors, with the active alarms first. Choose a device or an alarm in it to go to its floor.
 
 Readings and alarms are read again every minute. On a floor with more than 200 devices, choose a room
 to see readings.
@@ -59,6 +62,26 @@ them. You can also use the arrow keys and Enter, or type the corners in metres.
 
 Rooms may share a wall but may not lie over each other, and the walls of one room may not cross. A room
 that needs work is marked, and the plan can be neither saved nor published before it is corrected.
+
+## Several floors {#floors}
+
+If the instance allows several floors, **Picture and scale** has the buttons **Add floor above** and
+**Add floor below**. A building can have up to 60 floors. If the buttons are missing, see
+[Switching it on](#enable).
+
+- **Name and elevation.** Each floor has a name, a short name for its button, a height and an elevation,
+  which is measured in metres from the ground floor and is negative below it. The ground floor is always
+  at 0 and cannot be removed. There may be a gap between two floors, but a floor cannot start below the
+  ceiling of the one under it.
+- **Picture and scale.** Each floor has its own picture and scale. Use the same zero point and the same
+  direction on every floor, for example a corner or a shaft that goes through all of them. The rooms of
+  a neighbouring floor are shown as dashed lines so that you can check this. Every floor needs a picture
+  before you publish.
+- **Rooms and devices.** Choose the floor with its button, then draw its rooms or place its devices.
+- **Remove floor.** The floor and its rooms leave the draft. When you publish, its devices are listed
+  under **Needs a place**.
+
+Saving and publishing always cover the whole building with all its floors.
 
 ## Save and publish {#publish}
 
@@ -99,7 +122,8 @@ nor the marks on the drawing. In the editor you can then enter corners as number
 
 Buildings are off by default. An operator sets `buildingsPreview.enabled` and
 `fleetSnapshotScalePreview.enabled` in an upgrade of its own, after every pod runs a release that has
-them. The floor pictures go into the instance object store. See
+them. For several floors, the operator also sets `buildingsPreview.v2Writes`, in a later upgrade of its
+own. The floor pictures go into the instance object store. See
 [Tuning an instance](../deployment/tuning-an-instance.md).
 
 ## Related
