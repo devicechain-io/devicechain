@@ -4,6 +4,8 @@
 package agent
 
 import (
+	"container/list"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,11 +49,15 @@ func (a *Agent) retireOnAccept() bool { return a.cfg.Uplink.RetireOn == config.R
 type pendingAccepts struct {
 	mu   sync.Mutex
 	m    map[string]pendingEntry
+	fifo list.List
+	size int
 	pace map[string]*childPace
 }
 
 type pendingEntry struct {
-	msg *nats.Msg
+	msg  *spoolMessage
+	node *list.Element
+	cost int
 	// at is when the event was FIRST held. A redelivery replaces msg but keeps at, so an event
 	// the platform never answers ages out (and is counted) instead of being refreshed forever.
 	at time.Time
@@ -134,25 +140,48 @@ func (p *pendingAccepts) delay(child string) time.Duration {
 
 // put holds msg under altId. A redelivery of the same event replaces the earlier delivery and
 // keeps the time the event was first held.
-func (p *pendingAccepts) put(altId string, msg *nats.Msg) {
+func (p *pendingAccepts) put(altId string, msg *spoolMessage) {
 	if altId == "" {
 		return
 	}
+	// Keep just the settlement address. Subject and Reply can share a large
+	// receive buffer with Data. The file stream already holds the body.
+	cost := len(altId)
+	if msg != nil {
+		cost += len(msg.Subject) + len(msg.Reply)
+		msg = &spoolMessage{Msg: &nats.Msg{
+			Subject: strings.Clone(msg.Subject), Reply: strings.Clone(msg.Reply), Sub: msg.Sub,
+		}, direct: msg.direct}
+	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	at := time.Now()
 	if prev, ok := p.m[altId]; ok {
 		at = prev.at
+		p.remove(altId)
 	}
-	p.m[altId] = pendingEntry{msg: msg, at: at}
-	p.mu.Unlock()
+	p.m[altId] = pendingEntry{msg: msg, at: at, node: p.fifo.PushBack(altId), cost: cost}
+	p.size += cost
+	// Evict only the lookup. An unmatched reply leaves the original
+	// sequence for redelivery with the same key.
+	for len(p.m) > acceptWindow || p.size > recentSentMaxBytes {
+		p.remove(p.fifo.Front().Value.(string))
+	}
 }
 
-func (p *pendingAccepts) take(altId string) (*nats.Msg, bool) {
+func (p *pendingAccepts) remove(key string) {
+	e := p.m[key]
+	p.size -= e.cost
+	p.fifo.Remove(e.node)
+	delete(p.m, key)
+}
+
+func (p *pendingAccepts) take(altId string) (*spoolMessage, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	e, ok := p.m[altId]
 	if ok {
-		delete(p.m, altId)
+		p.remove(altId)
 	}
 	return e.msg, ok
 }
@@ -181,7 +210,7 @@ func (p *pendingAccepts) expire(olderThan time.Duration) int {
 	n := 0
 	for k, e := range p.m {
 		if e.at.Before(cutoff) {
-			delete(p.m, k)
+			p.remove(k)
 			n++
 		}
 	}
@@ -254,8 +283,11 @@ func (a *Agent) handleOverCeiling(n messaging.GatewayNotice) {
 	}
 }
 
-func (a *Agent) retryLater(msg *nats.Msg, delay time.Duration) {
-	if err := a.delivery(msg).NakWithDelay(delay); err != nil {
+func (a *Agent) retryLater(msg *spoolMessage, delay time.Duration) {
+	if msg.direct != 0 {
+		return // the next scan retries unretired sequences
+	}
+	if err := a.delivery(msg.Msg).NakWithDelay(delay); err != nil {
 		// The entry is still in the spool; the ack wait offers it again.
 		a.log.Warn("could not schedule an event for retry; the spool will offer it again at its ack wait", "err", err)
 	}

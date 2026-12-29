@@ -594,12 +594,14 @@ func (a *Agent) connect() error {
 	return nil
 }
 
-// Delayed NAKs occupy ack slots until acceptance. A finite window can
-// strand an unrelated child behind a full window of held events. In
-// accept mode let the byte-bounded stream limit the backlog instead.
+// JetStream keeps its own in-memory record even for a delayed NAK.
+// Half the standard reader limit leaves room under 64 MiB for both
+// the broker and the agent (TestSpoolPendingHeap).
+const acceptWindow = messaging.ReaderMaxAckPending / 2
+
 func (a *Agent) forwarderPending() int {
 	if a.retireOnAccept() {
-		return -1
+		return acceptWindow
 	}
 	return messaging.ReaderMaxAckPending
 }
@@ -686,12 +688,13 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 // UpdateStream diff; shrinking below current usage evicts immediately.
 func ensureStream(js nats.JetStreamContext, subject, storeDir string, maxBytes int64) (string, error) {
 	cfg := &nats.StreamConfig{
-		Name:      captureStream,
-		Subjects:  []string{subject},
-		Storage:   nats.FileStorage,
-		Retention: nats.WorkQueuePolicy,
-		MaxBytes:  maxBytes,
-		Discard:   nats.DiscardOld,
+		Name:        captureStream,
+		Subjects:    []string{subject},
+		Storage:     nats.FileStorage,
+		Retention:   nats.WorkQueuePolicy,
+		MaxBytes:    maxBytes,
+		Discard:     nats.DiscardOld,
+		AllowDirect: true,
 	}
 	if _, err := js.StreamInfo(captureStream); err != nil {
 		if !errors.Is(err, nats.ErrStreamNotFound) {
@@ -778,6 +781,7 @@ func (a *Agent) hardenStoreDirPerms() {
 // publishes in flight never exceed the window and a box's drain rate is about window/RTT
 // rather than 1/RTT.
 func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
+	var spill spillCursor
 	for {
 		if ctx.Err() != nil {
 			return
@@ -798,6 +802,9 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 			// A fetch that finds nothing before MaxWait returns ErrTimeout — that is
 			// the idle case, not a fault.
 			if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+				if a.retireOnAccept() {
+					a.offerOverflow(ctx, &spill)
+				}
 				continue
 			}
 			if ctx.Err() != nil {
@@ -806,7 +813,15 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 			a.log.Warn("drain fetch failed", "err", err)
 			continue
 		}
-		a.forwardBatch(ctx, msgs)
+		batch := make([]*spoolMessage, len(msgs))
+		for i, m := range msgs {
+			batch[i] = &spoolMessage{Msg: m}
+		}
+		a.forwardBatch(ctx, batch)
+		// Redeliveries can keep the pull busy even with no free slots.
+		if a.retireOnAccept() && a.received.Load() >= acceptWindow {
+			a.offerOverflow(ctx, &spill)
+		}
 	}
 }
 
@@ -815,7 +830,7 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 // message whose publish failed or timed out stays un-acked and is redelivered after
 // AckWait with the same minted key. A failure stops the batch from starting any more
 // publishes (the uplink is likely down; the Connected() gate in drain pauses the pull).
-func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
+func (a *Agent) forwardBatch(ctx context.Context, msgs []*spoolMessage) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for _, msg := range msgs {
@@ -858,7 +873,7 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 		}
 		a.inflight.Add(1)
 		wg.Add(1)
-		go func(msg *nats.Msg, wait func() error) {
+		go func(msg *spoolMessage, wait func() error) {
 			defer wg.Done()
 			defer a.inflight.Add(-1)
 			if err := wait(); err != nil {
@@ -900,8 +915,14 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 // removals and clamping a real eviction into invisibility (an UNDER-report, the one
 // direction the drop metric must never take). AckSync ties the count to a confirmed
 // removal; its round-trip is negligible on the in-process pipe against the SyncAlways fsync.
-func (a *Agent) ackAndCount(msg *nats.Msg) {
-	if err := a.delivery(msg).AckSync(); err != nil {
+func (a *Agent) ackAndCount(msg *spoolMessage) {
+	var err error
+	if msg.direct != 0 {
+		err = a.js.DeleteMsg(captureStream, msg.direct)
+	} else {
+		err = a.delivery(msg.Msg).AckSync()
+	}
+	if err != nil {
 		a.log.Warn("ack not confirmed; event will be redelivered", "err", err)
 		return
 	}
@@ -919,7 +940,7 @@ func (a *Agent) ackAndCount(msg *nats.Msg) {
 // (malformed), and an event the cloud could only refuse (the gateway's own token, or a token
 // the platform's grammar cannot hold) is counted as refused and written to the dead-letter
 // file, where an operator can read it.
-func (a *Agent) prepare(msg *nats.Msg) (ev *sentEvent, handled bool, err error) {
+func (a *Agent) prepare(msg *spoolMessage) (ev *sentEvent, handled bool, err error) {
 	// A well-formed device-events subject has no '/'. A device that put a '.' inside a
 	// golden-MQTT topic level lands here as a subject with a '/' in a token
 	// (SubjectToMqttTopic's documented precondition), which would round-trip to a mangled

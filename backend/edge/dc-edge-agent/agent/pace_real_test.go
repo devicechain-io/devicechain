@@ -74,13 +74,13 @@ func TestSpoolPacedDrain(t *testing.T) {
 func TestSpoolPacedSibling(t *testing.T) {
 	t.Parallel()
 	a, sent := retireAgent(t, config.RetireOnAccept, paceStore(t))
-	// The old PullSubscribe window is larger than the target backlog.
+	// Exercise both a partially filled durable and a backlog twice its window.
 	for _, n := range []int{20000, messaging.ReaderMaxAckPending} {
 		paceBacklog(t, a, n-int(a.spoolDepth()), 1)
-		// Filling the window is set-up, slow under the race detector. The sibling's 2 s is the test.
+		// Fill the durable and let the drain reach the tail before adding the sibling.
 		waitUntil(t, time.Minute, func() bool {
 			ci, err := a.js.ConsumerInfo(captureStream, forwarderDurable)
-			return err == nil && ci.NumAckPending == n
+			return err == nil && ci.NumAckPending == min(n, acceptWindow) && a.received.Load() >= int64(n)
 		})
 		ci, err := a.js.ConsumerInfo(captureStream, forwarderDurable)
 		if err != nil {
@@ -124,7 +124,7 @@ func TestSpoolPacedRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ci.Config.MaxAckPending = messaging.ReaderMaxAckPending
+		ci.Config.MaxAckPending = -1
 		if _, err := a.js.UpdateConsumer(captureStream, &ci.Config); err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ func TestSpoolPacedRestart(t *testing.T) {
 	})
 	a, sent := retireAgent(t, config.RetireOnAccept, cfg)
 	ci, err := a.js.ConsumerInfo(captureStream, forwarderDurable)
-	if err != nil || ci.Config.MaxAckPending != -1 {
+	if err != nil || ci.Config.MaxAckPending != acceptWindow {
 		t.Fatalf("failed to align restored consumer: %v, %v", ci, err)
 	}
 	msg, err := a.js.GetMsg(captureStream, 1)

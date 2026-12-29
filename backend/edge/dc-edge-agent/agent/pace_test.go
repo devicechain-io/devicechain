@@ -65,7 +65,7 @@ func (d paceDelivery) NakWithDelay(delay time.Duration, _ ...nats.AckOpt) error 
 
 func (s *paceSpool) offer(t *testing.T, child string, first, count int) []string {
 	t.Helper()
-	var batch []*nats.Msg
+	var batch []*spoolMessage
 	start := s.sent.count()
 	for i := first; i < first+count; i++ {
 		due, present := s.due[i]
@@ -74,10 +74,10 @@ func (s *paceSpool) offer(t *testing.T, child string, first, count int) []string
 		}
 		s.last = max(s.last, i)
 		s.due[i] = time.Now().Add(s.ackWait())
-		batch = append(batch, &nats.Msg{
+		batch = append(batch, &spoolMessage{Msg: &nats.Msg{
 			Subject: messaging.DeviceEventsSubject("test", "tenant1", child), Data: []byte(`{}`),
 			Sub: &nats.Subscription{}, Reply: fmt.Sprintf("$JS.ACK.spool.drain.1.%d.%d.1.0", i, i),
-		})
+		}})
 		if len(batch) == uplinkWindow {
 			break
 		}
