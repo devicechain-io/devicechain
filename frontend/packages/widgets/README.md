@@ -75,6 +75,11 @@ routes. `@devicechain/widgets/vite` exports only `viteMapRuntime`; the root stay
 bundler-independent. Import chart helpers from
 `@devicechain/widget-sdk/echarts`.
 
+`@devicechain/widgets/scada` (Preview: may change in a minor release) exports `readScadaSymbol`, the rule
+the SCADA symbol widget uses to turn a reading into a state (`unknown`, `stopped`, `running`, `fault`) and a
+pipe's flow direction, with the symbol kinds and `parseThresholds`. It imports no React component, chart or
+3D library.
+
 For offline preview, use `new SyntheticDataSource()` from `@devicechain/dashboards`
 and set `seedHistory={false}` on the renderer; dispose the source with `disposeAll()`.
 Use `validateDefinitionOptions(definition, { catalog })` to report invalid options
