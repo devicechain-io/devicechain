@@ -163,7 +163,7 @@ Over GraphQL, the kinds are `PRISM_3D` and `CORRIDOR_3D`:
 
 A prism has `points` of two numbers, with `minZ` and `maxZ` in place of the radius. Ask `reviewZone` first: it returns the document as it would be stored and the values that the write expects in `zoneConfirmation`. If the zone, its frame or the set of fences changes in between, the write is refused and you review again.
 
-Saving one is off until an operator sets `DC_ZONES_3D_PREVIEW=true` on device management, after every pod runs the new release. Turned off again, stored zones stay in force and can be deleted, but not edited.
+Saving one is off until an operator sets `zones3dPreview.enabled: true` in the instance values, after every pod runs the new release. Turned off again, stored zones stay in force and can be deleted, but not edited.
 
 While it is on, the page of a geofence also has a **Heat map**: how long up to eight devices were in each square of the frame.
 

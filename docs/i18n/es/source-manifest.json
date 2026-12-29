@@ -47,8 +47,8 @@
       "translationSha256": "8fce87314e1bf94665d63883db433fa90f2389a152d3d0f3cd840f65760ce2b1"
     },
     "concepts/geofencing.md": {
-      "sourceSha256": "a6977f892a2f4734e5b9df1753b1c3ddb041243ea92c40097635775c15c3e732",
-      "translationSha256": "355a5f4b8baa327b7947d220124b76526b54d1a44222dbe6be14d798b3475b62"
+      "sourceSha256": "7f46df2c6dba3bc53dbf25880c75b50122c4b269d4f9080fbecb8a9c4d297696",
+      "translationSha256": "ffe004b5d5ac11059e2e9bf828d30a7d4e1486024b52ad6f5c7c0b08870566a8"
     },
     "concepts/governance.md": {
       "sourceSha256": "aef9f56a469b166feccaaf0137e1e9db9d63030886899a416f1e0591967896cf",
@@ -199,8 +199,8 @@
       "translationSha256": "b3daf2b13bbd45c39fcd7f2dede3870a6af9c1f3b08226ce4536eb0ac3b77d7c"
     },
     "deployment/tuning-an-instance.md": {
-      "sourceSha256": "e8db472dc3eefda18be477be449d1ba2dadc7bab6e6a9bc81f56d8c8ec70155e",
-      "translationSha256": "f1d6df8e5e9651b8a7e9809611f344f0d5ce7508123f55e0b88e67773b078dbb"
+      "sourceSha256": "881ebb8185822702d093fd0d1fed362a029520c8203b74daa38142e6cdb66a81",
+      "translationSha256": "beccc6bb1706ce4f4a6dcd46c25010bccd91cd02015ea55da5632b13829c7a17"
     },
     "deployment/verifying-releases.md": {
       "sourceSha256": "5e6874f4901e95ef0ff19ce4dc1b5d883819cd3ee219241fa700bca52f8b3f1c",

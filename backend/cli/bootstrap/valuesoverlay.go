@@ -143,6 +143,9 @@ var tunableValues = []string{
 	// under a ServiceAccount that may only list the instance namespace's pods, and lifts its
 	// planner cap only while every device-management pod runs one image digest.
 	"fleetSnapshotScalePreview",
+	// Preview: prism and corridor zones may be saved. Off by default, because an earlier
+	// event-processing pod cannot evaluate one.
+	"zones3dPreview.enabled",
 	// Preview: fences with a height range may be saved. Off by default, because an event-processing
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",

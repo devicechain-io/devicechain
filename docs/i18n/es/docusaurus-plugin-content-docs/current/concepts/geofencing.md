@@ -163,7 +163,7 @@ A través de GraphQL, los tipos son `PRISM_3D` y `CORRIDOR_3D`:
 
 Un prisma lleva `points` de dos números, con `minZ` y `maxZ` en lugar del radio. Consulta antes `reviewZone`: devuelve el documento tal como se guardaría y los valores que la escritura espera en `zoneConfirmation`. Si entretanto cambian la zona, su marco o el conjunto de geocercas, la escritura se rechaza y hay que revisar de nuevo.
 
-Guardar uno está desactivado hasta que un operador define `DC_ZONES_3D_PREVIEW=true` en la gestión de dispositivos, cuando todos los pods ejecutan la nueva versión. Al desactivarlo de nuevo, las zonas guardadas siguen en vigor y se pueden eliminar, pero no editar.
+Guardar uno está desactivado hasta que un operador define `zones3dPreview.enabled: true` en los valores de la instancia, cuando todos los pods ejecutan la nueva versión. Al desactivarlo de nuevo, las zonas guardadas siguen en vigor y se pueden eliminar, pero no editar.
 
 Mientras está activado, la página de una geocerca tiene también un **Mapa de calor**: cuánto tiempo estuvieron hasta ocho dispositivos en cada cuadro del marco.
 
