@@ -266,6 +266,8 @@ var ao4ConfigurationEntries = map[string]ao4Entry{
 	"model/control_route_request.go:Api.AnswerRoutes":                              {excluded: "Owner adapter to the route operation above."},
 	"model/api_configuration_delivery.go:Api.redeliverConfiguration":               {excluded: "Replays already committed revisions after a route reopens."},
 	"model/api_configuration_delivery.go:Api.SyncDeviceConfiguration":              {excluded: "Refreshes desired state from committed configuration on device sync."},
+	"model/api_configuration_delivery.go:Api.syncDeviceConfiguration":              {excluded: "Shared body of the sync, for a report the device sent itself or through its gateway; a gateway sync publishes nothing."},
+	"model/gateway_reports.go:Api.HandleGatewayReport":                             {excluded: "Records a child's sync or report through its gateway from committed configuration. Nothing subscribes it yet."},
 	"model/api_attribute_repairs.go:Api.repairAttribute":                           {excluded: "Recomputes desired state from already stored attribute values after repair."},
 	"model/api_devices.go:Api.UpdateDeviceWithBreakGlass":                          {excluded: "Device/profile lifecycle refresh republishes derived configuration."},
 	"model/api_group_scoping.go:Api.writeAttrThenRecompute":                        {excluded: "Runs the caller's transaction and publishes the committed revision. The caller supplies the evidence hook."},
