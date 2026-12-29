@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"reflect"
 
+	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-microservice/outcome"
 )
 
@@ -69,4 +70,45 @@ func (c *Client) ObserveOutcomes(ctx context.Context, b outcome.Batch) (outcome.
 		return outcome.Answer{}, err
 	}
 	return a, nil
+}
+
+const offerOutcomeMutation = `mutation OfferOutcomeExecution($request: String!) {
+  offerOutcomeExecution(request: $request) { state termsDigest }
+}`
+const revokeOutcomeMutation = `mutation RevokeOutcomeOffer($reviewDigest: String!) {
+  revokeOutcomeOffer(reviewDigest: $reviewDigest)
+}`
+
+var offerOutcomeDocument = Document{Op: OpOffer, Field: "offerOutcomeExecution", Text: offerOutcomeMutation}
+var revokeOutcomeDocument = Document{Op: OpWithdraw, Field: "revokeOutcomeOffer", Text: revokeOutcomeMutation}
+
+func (c *Client) OfferOutcomeExecution(ctx context.Context, o outcome.Offer) (*model.ExecutionState, error) {
+	request, err := json.Marshal(o)
+	if err != nil {
+		return nil, err
+	}
+	want, err := o.TermsDigest()
+	if err != nil {
+		return nil, err
+	}
+	var w model.ExecutionState
+	err = c.query(ctx, offerOutcomeDocument, map[string]any{"request": string(request)}, &w, func(present bool) (bool, error) {
+		if !present || w.State != "OFFERED" || w.TermsDigest != want {
+			return false, malformed(offerOutcomeDocument, "unconfirmed outcome terms")
+		}
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
+func (c *Client) RevokeOutcomeOffer(ctx context.Context, digest string) error {
+	var done bool
+	err := c.query(ctx, revokeOutcomeDocument, map[string]any{"reviewDigest": digest}, &done, required(revokeOutcomeDocument))
+	if err == nil && !done {
+		return malformed(revokeOutcomeDocument, "revocation not acknowledged")
+	}
+	return err
 }

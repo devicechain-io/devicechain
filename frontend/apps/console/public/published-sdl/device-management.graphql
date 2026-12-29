@@ -9753,6 +9753,16 @@ type Mutation {
         """The intent's token."""
         intentToken: String!
     ): IntentExecution!
+    """Preview. Automation service only. Stores a reviewed outcome without granting permission to act."""
+    offerOutcomeExecution(
+        """The exact outcome offer JSON with the frozen review, its digest, expiry and reviewers."""
+        request: String!
+    ): OutcomeOffer!
+    """Preview. Automation service only. Withdraws an outcome offer. Repeating it is harmless."""
+    revokeOutcomeOffer(
+        """The digest of the frozen review to withdraw."""
+        reviewDigest: String!
+    ): Boolean!
     """
     Preview. Automation service only. Offers the terms of a finished review, which a person may then
     start. It changes no device and lets nothing act.
@@ -12690,6 +12700,14 @@ type BulkChangeReversalPreview {
   planDigest: String!
   """Digest to present to start the reversal."""
   contractDigest: String!
+}
+
+"""Preview. A stored outcome offer. It authorizes no device changes."""
+type OutcomeOffer {
+    """OFFERED when device-management confirmed the terms."""
+    state: String!
+    """Digest of the review digest, approval expiry and reviewer identities."""
+    termsDigest: String!
 }
 
 # Intent observation seam (Preview). Read-only questions the automation service asks about

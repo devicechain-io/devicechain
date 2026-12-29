@@ -9,8 +9,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
+	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/golang-jwt/jwt/v5"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
@@ -165,5 +167,21 @@ func TestObserveOutcomesServiceOnly(t *testing.T) {
 			want = "invalid outcome batch"
 		}
 		require.Equal(t, want, res.Errors[0].Message)
+	}
+}
+
+func TestOutcomeOfferServiceOnly(t *testing.T) {
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	ctx := context.WithValue(core.WithTenant(t.Context(), "acme"), util.ContextApiKey, &model.Api{})
+	for _, op := range []string{`offerOutcomeExecution(request: "{}") { state termsDigest }`, `revokeOutcomeOffer(reviewDigest: "x")`} {
+		for _, kind := range []string{auth.TokenTypeAccess, auth.TokenTypeService} {
+			res := s.Exec(auth.WithClaims(ctx, seamClaims("automation", kind, auth.DeviceRead)), "mutation { "+op+" }", "", nil)
+			require.Len(t, res.Errors, 1)
+			if kind == auth.TokenTypeAccess {
+				require.Equal(t, auth.ErrForbidden.Error(), res.Errors[0].Message)
+			} else {
+				require.Equal(t, model.IntentExecutionUnavailable, res.Errors[0].Extensions["code"])
+			}
+		}
 	}
 }

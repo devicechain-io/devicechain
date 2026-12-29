@@ -457,6 +457,8 @@ ALTER TABLE ONLY "device-management".maintenance_windows ALTER COLUMN id SET DEF
 ALTER TABLE ONLY "device-management".metric_definitions
  ADD CONSTRAINT metric_definitions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".metric_definitions ALTER COLUMN id SET DEFAULT nextval('"device-management".metric_definitions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".outcome_offers
+ ADD CONSTRAINT outcome_offers_pkey PRIMARY KEY (tenant_id, review_digest);
 ALTER TABLE ONLY "device-management".pending_alarm_events
  ADD CONSTRAINT pending_alarm_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".pending_alarm_events ALTER COLUMN id SET DEFAULT nextval('"device-management".pending_alarm_events_id_seq'::regclass);
@@ -3875,6 +3877,18 @@ CREATE TABLE "device-management".metric_definitions (
  semantic_property text,
  semantic_point_class text
 );
+CREATE TABLE "device-management".outcome_offers (
+ tenant_id character varying(128) NOT NULL,
+ review_digest character varying(71) NOT NULL,
+ token character varying(128) NOT NULL,
+ version integer NOT NULL,
+ terms_digest character varying(71) NOT NULL,
+ review text NOT NULL,
+ reviewers text NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ revoked_at timestamp with time zone
+);
 CREATE TABLE "device-management".pending_alarm_events (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -4214,6 +4228,7 @@ CREATE UNIQUE INDEX uix_local_frame_revisions_frame_revision ON "device-manageme
 CREATE UNIQUE INDEX uix_local_frames_tenant_token ON "device-management".local_frames USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_maintenance_windows_tenant_token ON "device-management".maintenance_windows USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_metric_definitions_tenant_token ON "device-management".metric_definitions USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_outcome_offers_open ON "device-management".outcome_offers USING btree (tenant_id, token, version) WHERE (revoked_at IS NULL);
 CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pending_attribute_repairs USING btree (tenant_id, entity_type, entity_id, scope, attr_key);
 CREATE UNIQUE INDEX uix_profile_decoder_healths_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, profile_version, window_start, replica);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-management".provisioning_profiles USING btree (tenant_id, provision_key) WHERE (deleted_at IS NULL);

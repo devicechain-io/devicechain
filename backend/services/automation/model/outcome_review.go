@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
 	o "github.com/devicechain-io/dc-microservice/outcome"
@@ -84,7 +83,7 @@ func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string,
 	if !e.fresh(row.EvaluatedAt, spec, now) {
 		return b, spec, refuse("OUTCOME_STALE_DECISION", "latest decision lacks fresh evidence")
 	}
-	floor := approval.RequiredFloor(approval.Terms{Kind: approval.KindIntentStanding, Scope: approval.Scope{Count: 1, MaxDevices: 1}})
+	floor := o.ReviewFloor()
 	return o.Binding{Format: "outcome-review/1", Tenant: tenant, Epoch: s.Epoch, Token: token, Version: version,
 		Publisher: v.PublishedBy, CompilerBuild: v.CompilerBuild, SpecDigest: spec.Digest(), RequiredApprovals: int32(floor),
 		PolicyGeneration: policy.Generation, Head: p.Head, Since: p.Since, Baseline: p.Baseline,
@@ -133,16 +132,37 @@ func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version 
 }
 
 func (api *Api) ApproveOutcomeReview(ctx context.Context, digest string, expectedRound int32) error {
-	return api.checkOutcome(ctx, digest, &expectedRound)
+	return api.checkOutcome(ctx, digest, &expectedRound, nil)
 }
 
 // OutcomeApprovalUsable is a point-in-time check. The caller must check again
 // at each effect. No remote call holds the tenant write lock.
-func (api *Api) OutcomeApprovalUsable(ctx context.Context, digest string) error {
-	return api.checkOutcome(ctx, digest, nil)
+func (api *Api) OutcomeApprovalUsable(ctx context.Context, digest string) (o.Offer, error) {
+	var offer o.Offer
+	if err := api.checkOutcome(ctx, digest, nil, &offer); err != nil {
+		return o.Offer{}, err
+	}
+	return offer, nil
 }
 
-func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32) error {
+type outcomeOffers interface {
+	OfferOutcomeExecution(context.Context, o.Offer) (*ExecutionState, error)
+	RevokeOutcomeOffer(context.Context, string) error
+}
+
+func (api *Api) PrepareOutcomeExecution(ctx context.Context, digest string) (*ExecutionState, error) {
+	offer, err := api.OutcomeApprovalUsable(ctx, digest)
+	if err != nil {
+		return nil, err
+	}
+	seam, ok := api.Seam.(outcomeOffers)
+	if !ok {
+		return nil, ErrSeamUnserved
+	}
+	return seam.OfferOutcomeExecution(ctx, offer)
+}
+
+func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, offer *o.Offer) error {
 	tenant, err := tenantOf(ctx)
 	if err != nil {
 		return err
@@ -184,8 +204,21 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32) er
 		for _, v := range round.Votes {
 			sessions = append(sessions, v.PromotionSession)
 		}
-		if err := api.confirmReviewers(ctx, sessions); err != nil {
+		reviewers, err := api.confirmReviewers(ctx, sessions)
+		if err != nil {
 			return err
+		}
+		*offer = o.Offer{Review: row.Evidence, ReviewDigest: digest, ExpiresAt: *round.ExpiresAt}
+		// The standing service need not answer in voting order.
+		for _, session := range sessions {
+			for _, p := range reviewers {
+				if p.Principal == session.Principal && p.Incarnation != "" {
+					offer.Reviewers = append(offer.Reviewers, o.Reviewer{Principal: p.Principal, Incarnation: p.Incarnation, Session: session.Sid})
+				}
+			}
+		}
+		if len(offer.Reviewers) != len(sessions) || len(reviewers) != len(sessions) {
+			return refuse(CodeInvalidStanding, "reviewer identity unconfirmed")
 		}
 	}
 	if err := api.outcomeOwner(ctx, r.Publisher); err != nil {
@@ -239,8 +272,17 @@ func (api *Api) RevokeOutcomeApproval(ctx context.Context, digest, actor string)
 	if err := checkActor(actor); err != nil {
 		return err
 	}
-	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, _ *trialState, now time.Time) error {
+	err := api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, _ *trialState, now time.Time) error {
 		return tx.Model(&OutcomeApproval{}).Where("tenant_id = ? AND digest = ? AND revoked_at IS NULL", rt.TenantId, digest).
 			Updates(map[string]any{"revoked_at": now.UTC(), "revoked_by": actor}).Error
 	})
+	if err != nil {
+		return err
+	}
+	// Local withdrawal stands even if the reply is lost. Retrying repeats the same revoke.
+	seam, ok := api.Seam.(outcomeOffers)
+	if !ok {
+		return ErrSeamUnserved
+	}
+	return seam.RevokeOutcomeOffer(ctx, digest)
 }

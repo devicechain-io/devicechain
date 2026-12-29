@@ -24,6 +24,9 @@ func TestReviewWire(t *testing.T) {
 	if _, err := ParseReview(wire, digest); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := ParseReview(wire, "sha256:"+digest[8:]+digest[7:8]); err == nil {
+		t.Fatal("accepted review with another digest")
+	}
 	for _, bad := range [][]byte{
 		bytes.Replace(wire, []byte("{"), []byte(`{"extra":1,`), 1),
 		bytes.Replace(wire, []byte(`"Generation":0,`), nil, 1),

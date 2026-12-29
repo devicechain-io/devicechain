@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/internal/outcomeobserve"
+	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/outcome"
 )
 
@@ -28,4 +29,42 @@ func (r *SchemaResolver) ObserveOutcomes(ctx context.Context, args struct{ Reque
 		wire, err = json.Marshal(outcome.Answer{Position: b.After, Reason: outcome.Unavailable})
 	}
 	return string(wire), err
+}
+
+type OutcomeOfferResolver struct{ digest string }
+
+func (r *OutcomeOfferResolver) State() string       { return model.IntentExecutionOffered }
+func (r *OutcomeOfferResolver) TermsDigest() string { return r.digest }
+
+func (r *SchemaResolver) outcomeCaller(ctx context.Context) error {
+	if err := intentSeamCaller(ctx); err != nil {
+		return err
+	}
+	if !r.GetApi(ctx).IntentActing {
+		return outcomeobserve.Refusal(model.IntentExecutionUnavailable)
+	}
+	return nil
+}
+
+func (r *SchemaResolver) OfferOutcomeExecution(ctx context.Context, args struct{ Request string }) (*OutcomeOfferResolver, error) {
+	if err := r.outcomeCaller(ctx); err != nil {
+		return nil, err
+	}
+	var o outcome.Offer
+	if len(args.Request) > intentseam.PageByteBudget || !outcome.Decode(args.Request, &o) {
+		return nil, outcomeobserve.Refusal("INVALID_REVIEW")
+	}
+	digest, err := outcomeobserve.Offer(ctx, r.GetApi(ctx), o)
+	if err != nil {
+		return nil, err
+	}
+	return &OutcomeOfferResolver{digest}, nil
+}
+
+func (r *SchemaResolver) RevokeOutcomeOffer(ctx context.Context, args struct{ ReviewDigest string }) (bool, error) {
+	if err := r.outcomeCaller(ctx); err != nil {
+		return false, err
+	}
+	err := outcomeobserve.Revoke(ctx, r.GetApi(ctx), args.ReviewDigest)
+	return err == nil, err
 }

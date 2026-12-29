@@ -4,12 +4,15 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/outcome"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -111,4 +114,54 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 	f.Revision, f.Digest = rev.Revision, rev.Digest
 	f.ReportStatus, f.ReportRevision, f.ReportDigest, f.ReportedAt = r.ReportedStatus.String, r.ReportedRevision.Int64, r.ReportedDigest.String, r.ReportedAt.Time
 	return f, nil
+}
+
+// OutcomeOffer is historical evidence, including after device deletion. Only
+// tenant purge deletes it. No IntentTerms or v1 permit references this table.
+type OutcomeOffer struct {
+	rdb.TenantScoped
+	ReviewDigest, Token, TermsDigest, Review, Reviewers string
+	Version                                             int32
+	ExpiresAt, CreatedAt                                time.Time
+	RevokedAt                                           *time.Time
+}
+
+func (o OutcomeOffer) AuditLabel() string { return o.ReviewDigest }
+
+// OutcomeStanding checks the sign-in and the identity together before taking SQL locks.
+func (api *Api) OutcomeStanding(ctx context.Context, owner string, reviewers []outcome.Reviewer) bool {
+	checker, ok := api.PrincipalStanding.(ReviewStandingChecker)
+	valid, err := api.BulkChangeGranteeStanding(ctx, owner)
+	if !ok || err != nil || valid == nil || !*valid {
+		return false
+	}
+	seen := map[string]bool{owner: true}
+	for _, p := range reviewers {
+		if seen[p.Principal] || p.Principal == "" || p.Session == "" || p.Incarnation == "" {
+			return false
+		}
+		seen[p.Principal] = true
+		inc, err := checker.ApproverIncarnation(ctx, PrincipalSession{Principal: p.Principal, Sid: p.Session}, intentReviewAuthorities)
+		if err != nil || inc != p.Incarnation {
+			return false
+		}
+	}
+	return true
+}
+
+// LockOutcomeRoute uses the same lock order as a configuration write.
+// Read the durable policy even in a build with dormant claims.
+func (api *Api) LockOutcomeRoute(tx *gorm.DB, tenant string, id uint) string {
+	if requireIntentPolicy(tx, tenant) != nil || intentRouteFence(tx, RouteDesiredConfiguration) != nil {
+		return IntentExecutionClosed
+	}
+	if lockConfigurationParent(tx, id) != nil {
+		return string(outcome.TargetChanged)
+	}
+	ctx := tx.Statement.Context
+	active, err := api.readAttributeActivation(tx, api.RDB.EvidencePlacementOf(ctx), attributeClaimsEnabled)
+	if err != nil || active.Verified || lockDeviceConfiguration(ctx, tx, id) != nil {
+		return IntentExecutionClosed
+	}
+	return ""
 }

@@ -162,7 +162,7 @@ type IntentExecutionOfferInput struct {
 
 type IntentReviewerInput struct{ Principal, Incarnation string }
 
-// OfferIntentExecution, RunIntentWave and WithdrawIntentPermits are the only writes the automation area may
+// OfferIntentExecution, RunIntentWave and WithdrawIntentPermits are the v1 writes the automation area may
 // ask for. None lets it act: the first waits for a person, the second is judged on what that person
 // started, and the third only takes permission away.
 func (r *SchemaResolver) OfferIntentExecution(ctx context.Context, args struct{ Input IntentExecutionOfferInput }) (*IntentExecutionResolver, error) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-automation/seamclient/seamtest"
+	"github.com/devicechain-io/dc-microservice/outcome"
 )
 
 func TestTheExecutionCallsCarryTheExactTerms(t *testing.T) {
@@ -75,4 +76,24 @@ func TestAnIncompleteExecutionAnswerIsNoAnswer(t *testing.T) {
 		reply = seamtest.Data("withdrawIntentPermits", body)
 		require.Error(t, c.WithdrawPermits(tenantCtx(t), []string{"7"}))
 	}
+}
+
+func TestOutcomeOfferReply(t *testing.T) {
+	reply := seamtest.Errors("", `Cannot query field "offerOutcomeExecution" on type "Mutation".`)
+	c := newClient(t, seamtest.NewDeviceManagement(t, func(seamtest.Request) seamtest.Reply { return reply }))
+	o := outcome.Offer{Review: "canonical", ReviewDigest: "digest"}
+	want, err := o.TermsDigest()
+	require.NoError(t, err)
+	state, err := c.OfferOutcomeExecution(tenantCtx(t), o)
+	require.ErrorIs(t, err, model.ErrSeamUnserved)
+	require.Nil(t, state)
+	reply = seamtest.Data("offerOutcomeExecution", `{"state":"OFFERED","termsDigest":"wrong"}`)
+	_, err = c.OfferOutcomeExecution(tenantCtx(t), o)
+	require.Error(t, err)
+	reply = seamtest.Data("offerOutcomeExecution", `{"state":"OFFERED","termsDigest":"`+want+`"}`)
+	state, err = c.OfferOutcomeExecution(tenantCtx(t), o)
+	require.NoError(t, err)
+	require.Equal(t, &model.ExecutionState{State: "OFFERED", TermsDigest: want}, state)
+	reply = seamtest.Data("revokeOutcomeOffer", "false")
+	require.Error(t, c.RevokeOutcomeOffer(tenantCtx(t), o.ReviewDigest))
 }

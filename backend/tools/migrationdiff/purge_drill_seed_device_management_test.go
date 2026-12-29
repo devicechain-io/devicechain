@@ -109,6 +109,9 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	             VALUES (?, ?, ?, ?)`, base+7, tenant, tenant+"-type", base+5)
 	mustExec(t, db, `INSERT INTO "device-management".intent_execution_policies (tenant_id, enabled, changed_at, changed_by)
 		VALUES (?, true, now(), 'drill')`, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".outcome_offers
+		(tenant_id, token, version, review_digest, terms_digest, review, reviewers, expires_at, created_at)
+		VALUES (?, 'trial', 1, 'd', 't', '{}', '[]', now(), now())`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".intent_offers
 		(tenant_id, token, intent_token, intent_id, version, epoch, compiler_build, spec, spec_digest, approval_digest, approval_round,
 		 reviewers, terms_digest, device_count, expires_at, offered_at, reviewed)

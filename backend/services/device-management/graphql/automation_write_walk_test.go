@@ -27,16 +27,18 @@ var automationAuthorities = []auth.Authority{auth.DeviceRead, auth.TenantRead}
 // automationAuthorities gets past. Three are the service plane of inbound
 // integrations, gated AuthorizeService(device:read) on purpose: the ingest path's token
 // must not hold device:write. They check an integration's secret and stamp observation
-// markers; none changes a device. The other three belong to acting intents: one stores terms a
+// markers; none changes a device. Two store or revoke inert outcome offers. Three belong to acting intents: one stores terms a
 // person must start, one is judged on the permission that person gave, and one only closes such
 // permissions. Anything else
 // appearing here is a write the automation area can make, and needs a decision before it is
 // accepted.
 var automationReachableWrites = []string{
 	"offerIntentExecution",
+	"offerOutcomeExecution",
 	"recordIntegrationAuthFailure",
 	"recordIntegrationUndecoded",
 	"resolveIntegrationDevice",
+	"revokeOutcomeOffer",
 	"runIntentWave",
 	"withdrawIntentPermits",
 }

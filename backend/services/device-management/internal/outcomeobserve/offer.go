@@ -1,0 +1,109 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package outcomeobserve
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/outcome"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+func Refusal(code string) error { return &model.FleetOperationError{Code: code, Message: code} }
+
+func Offer(ctx context.Context, api *model.Api, o outcome.Offer) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, intentseam.PreviewTimeout)
+	defer cancel()
+	tenant, ok := core.TenantFromContext(ctx)
+	r, err := outcome.ParseReview([]byte(o.Review), o.ReviewDigest)
+	floor := outcome.ReviewFloor()
+	if err != nil || !ok || core.IsSystemContext(ctx) || tenant != r.Tenant || intent.ValidateToken("token", r.Token) != nil ||
+		r.Version < 1 || r.CompilerBuild != intent.CompilerBuild || r.RequiredApprovals != int32(floor) || len(o.Reviewers) != floor {
+		return "", Refusal("INVALID_REVIEW")
+	}
+	if !api.OutcomeStanding(ctx, r.Publisher, o.Reviewers) {
+		return "", Refusal("INVALID_STANDING")
+	}
+	digest, err := o.TermsDigest()
+	if err != nil {
+		return "", Refusal("INVALID_REVIEW")
+	}
+	reviewers, _ := json.Marshal(o.Reviewers)
+	row := model.OutcomeOffer{ReviewDigest: o.ReviewDigest, Token: r.Token, Version: r.Version, TermsDigest: digest,
+		Review: o.Review, Reviewers: string(reviewers), ExpiresAt: o.ExpiresAt.UTC()}
+	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		c, inc := rdb.ObserveFreshTenantIncarnation(ctx)
+		if controljournal.LockCaptureFence(tx) != nil || rdb.CheckTenantFence(c, tx, tenant) != nil || !inc.Known || !inc.Epoch.Equal(r.Epoch) {
+			return Refusal("TENANT_CHANGED")
+		}
+		if code := api.LockOutcomeRoute(tx, tenant, uint(r.Incarnation)); code != "" {
+			return Refusal(code)
+		}
+		f, err := model.OutcomeFacts(tx, r.Rule())
+		if errors.Is(err, model.ErrOutcomeBaseline) {
+			return Refusal(string(outcome.BaselineChanged))
+		}
+		if err != nil || f.Incarnation != r.Incarnation || f.Generation != r.Generation {
+			return Refusal(string(outcome.TargetChanged))
+		}
+		f.ReportedAt = f.ReportedAt.UTC()
+		r.Baseline.ReportedAt = r.Baseline.ReportedAt.UTC()
+		row.CreatedAt, err = rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		// With no samples the rule waits only after checking bounds and APPLIED.
+		if f != r.Baseline || outcome.Evaluate(r.Rule(), f.Value, outcome.Evidence{BaselineAppliedAt: f.AppliedAt()}, nil, row.CreatedAt).Action == outcome.Refuse {
+			return Refusal(string(outcome.BaselineChanged))
+		}
+		// Both the permanent review key and the live publication key must agree.
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+			return err
+		}
+		var live model.OutcomeOffer
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND token = ? AND version = ? AND revoked_at IS NULL", tenant, r.Token, r.Version).Limit(1).Find(&live).Error; err != nil {
+			return err
+		}
+		if live.TermsDigest != digest || live.ReviewDigest != o.ReviewDigest || live.Review != o.Review || live.Reviewers != row.Reviewers {
+			return Refusal(model.IntentExecutionTermsChanged)
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil || !now.Before(live.ExpiresAt) {
+			return Refusal(model.IntentExecutionExpired)
+		}
+		return nil
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		var refusal *model.FleetOperationError
+		if errors.As(err, &refusal) {
+			return "", refusal
+		}
+		return "", Refusal("OFFER_UNAVAILABLE")
+	}
+	return digest, nil
+}
+
+func Revoke(ctx context.Context, api *model.Api, digest string) error {
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || core.IsSystemContext(ctx) || digest == "" {
+		return Refusal("INVALID_REVIEW")
+	}
+	db := api.RDB.DB(ctx)
+	if db.Model(&model.OutcomeOffer{}).Where("tenant_id = ? AND review_digest = ? AND revoked_at IS NULL", tenant, digest).
+		Update("revoked_at", rdb.WallNowExpr(db, time.Now)).Error != nil {
+		return Refusal("OFFER_UNAVAILABLE")
+	}
+	return nil
+}

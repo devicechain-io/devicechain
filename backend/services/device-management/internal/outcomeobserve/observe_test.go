@@ -4,12 +4,18 @@
 package outcomeobserve
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
@@ -165,4 +171,98 @@ func TestObserveAppliedAfterPublication(t *testing.T) {
 	require.EqualValues(t, "BASELINE_CHANGED", row.Reason)
 	require.NotZero(t, row.AppliedAt())
 	require.Empty(t, row.Window)
+}
+
+type standing struct{ model.ReviewStandingChecker }
+
+func (standing) PrincipalStanding(context.Context, []string, []string) (map[string]bool, error) {
+	return map[string]bool{"owner": true}, nil
+}
+
+func (standing) ApproverIncarnation(_ context.Context, p model.PrincipalSession, _ []string) (string, error) {
+	return p.Principal + "-" + p.Sid, nil
+}
+
+func TestOutcomeOffer(t *testing.T) {
+	f, api, b := door(t)
+	ctx := f.ctx
+	db := api.RDB.DB(ctx)
+	api.PrincipalStanding, api.IntentActing = standing{}, true
+	require.NoError(t, db.AutoMigrate(&model.IntentExecutionPolicy{}, &model.IntentPermit{}, &model.IntentOffer{}, &model.FleetOperation{}, &model.FleetOperationLine{}, &controljournal.Policy{}, &controljournal.ActivationStage{}, &controljournal.DeliveryHold{}))
+	require.NoError(t, db.Create(&model.IntentExecutionPolicy{Enabled: true}).Error)
+	for _, table := range []string{"commands", "control_activation_identities", "control_activation_releases"} {
+		require.NoError(t, db.Exec("CREATE TABLE "+table+" (tenant_id text, incarnation integer, epoch integer)").Error)
+	}
+	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD activation_epoch integer").Error)
+	require.NoError(t, schema.OutcomeOffersSchema.Migrate(db))
+	var profile outcome.Profile
+	raw := []byte(b.Targets[0].Spec)
+	require.NoError(t, json.Unmarshal(raw, &profile))
+	spec, err := outcome.Parse(raw, profile)
+	require.NoError(t, err)
+	facts, err := model.OutcomeFacts(db, spec)
+	require.NoError(t, err)
+	review := outcome.Review{Binding: outcome.Binding{Tenant: "one", Token: "trial", Version: 1, Publisher: "owner", RequiredApprovals: 1, CompilerBuild: intent.CompilerBuild, PolicyGeneration: 1, Incarnation: 7, Baseline: facts}}
+	freeze := func() outcome.Offer {
+		wire, digest, err := review.Freeze(spec)
+		require.NoError(t, err)
+		return outcome.Offer{Review: string(wire), ReviewDigest: digest, ExpiresAt: time.Now().UTC().Add(time.Hour), Reviewers: []outcome.Reviewer{{Principal: "rae", Incarnation: "rae-session", Session: "session"}}}
+	}
+	o := freeze()
+	refused := func(in outcome.Offer, code string) {
+		t.Helper()
+		terms, err := Offer(ctx, api, in)
+		require.EqualError(t, err, code)
+		require.Empty(t, terms)
+	}
+	bad := o
+	bad.ExpiresAt = time.Now().Add(-time.Minute)
+	refused(bad, model.IntentExecutionExpired)
+	bad = o
+	bad.ReviewDigest = "other"
+	refused(bad, "INVALID_REVIEW")
+	bad = freeze()
+	bad.Reviewers[0].Session = "other"
+	refused(bad, "INVALID_STANDING")
+	require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, requested) VALUES ('one','ENFORCE','ENFORCE')").Error)
+	refused(o, model.IntentExecutionClosed)
+	require.NoError(t, db.Exec("DELETE FROM control_admission_policies").Error)
+	_, err = intent.Parse([]byte(o.Review))
+	require.Error(t, err)
+	terms, err := Offer(ctx, api, o)
+	require.NoError(t, err)
+	want, err := o.TermsDigest()
+	require.NoError(t, err)
+	require.Equal(t, want, terms)
+	require.NoError(t, schema.OutcomeOffersSchema.Migrate(db))
+	again, err := Offer(ctx, api, o)
+	require.NoError(t, err)
+	require.Equal(t, terms, again)
+	review.Report.Last.Digest = "changed"
+	next := freeze()
+	refused(next, model.IntentExecutionTermsChanged)
+	require.NoError(t, Revoke(core.WithTenant(ctx, "two"), api, o.ReviewDigest))
+	refused(next, model.IntentExecutionTermsChanged)
+	for range 2 {
+		require.NoError(t, Revoke(ctx, api, o.ReviewDigest))
+	}
+	refused(o, model.IntentExecutionTermsChanged)
+	_, err = Offer(ctx, api, next)
+	require.NoError(t, err)
+	for _, table := range []string{"intent_offers", "intent_permits", "fleet_operations", "fleet_operation_lines", "commands"} {
+		var n int64
+		require.NoError(t, db.Raw("SELECT COUNT(*) FROM "+table).Scan(&n).Error)
+		require.Zero(t, n, table)
+	}
+	var revisions []model.DeviceConfigurationRevision
+	require.NoError(t, db.Find(&revisions).Error)
+	require.Len(t, revisions, 1)
+	require.Equal(t, facts.Digest, revisions[0].Digest)
+	require.NoError(t, db.Model(&model.AttributeGeneration{}).Where("device_id = 7").Update("generation", 10).Error)
+	refused(next, "BASELINE_CHANGED")
+	require.NoError(t, db.Model(&model.AttributeGeneration{}).Where("device_id = 7").Update("generation", 9).Error)
+	require.NoError(t, db.Create(&model.DeviceReplacement{DeviceId: 7, RetiredCredentialTokens: []byte("[]")}).Error)
+	released := sample().OccurredTime.Add(-2 * time.Hour)
+	require.NoError(t, db.Create(&model.UnitReplacement{DeviceID: 7, Generation: new(uint(1)), CommandsReleased: &released, UpdatesReleased: &released}).Error)
+	refused(next, "TARGET_CHANGED")
 }

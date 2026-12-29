@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/ledger"
 )
 
@@ -30,6 +31,7 @@ type Review struct {
 	Binding
 	Spec   document
 	Report Trial
+	rule   Spec
 }
 
 type Binding struct {
@@ -72,5 +74,26 @@ func ParseReview(raw []byte, digest string) (Review, error) {
 	if err != nil || !bytes.Equal(raw, wire) || digest != want {
 		return Review{}, errors.New("invalid outcome review")
 	}
+	r.rule = s
 	return r, nil
+}
+
+// Rule is valid only on a review returned by ParseReview.
+func (r Review) Rule() Spec { return r.rule }
+
+func ReviewFloor() int {
+	return approval.RequiredFloor(approval.Terms{Kind: approval.KindIntentStanding, Scope: approval.Scope{Count: 1, MaxDevices: 1}})
+}
+
+type Reviewer struct{ Principal, Incarnation, Session string }
+
+// Each frozen digest identifies exactly one approval round.
+type Offer struct {
+	Review, ReviewDigest string
+	ExpiresAt            time.Time
+	Reviewers            []Reviewer
+}
+
+func (o Offer) TermsDigest() (string, error) {
+	return ledger.Digest([]any{"outcome-offer/1", o.ReviewDigest, o.ExpiresAt.UTC(), o.Reviewers})
 }

@@ -432,14 +432,15 @@ func (api *Api) reviewSigner(ctx context.Context, tenant string) (*auth.Claims, 
 	return claims, nil
 }
 
-func (api *Api) confirmReviewers(ctx context.Context, sessions []PromotionSession) error {
+func (api *Api) confirmReviewers(ctx context.Context, sessions []PromotionSession) ([]PromotionReviewer, error) {
 	if api.PromotionStanding == nil {
-		return refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
+		return nil, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
 	}
-	if _, err := api.PromotionStanding.CheckIntentReviewers(ctx, sessions); err != nil {
-		return refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
+	reviewers, err := api.PromotionStanding.CheckIntentReviewers(ctx, sessions)
+	if err != nil {
+		return nil, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
 	}
-	return nil
+	return reviewers, nil
 }
 
 // Check standing outside SQL. Apply only to the same rounds, after reloading
@@ -463,7 +464,7 @@ func (api *Api) prepareVote(ctx context.Context, claims *auth.Claims, subject Pr
 	for _, vote := range round.Votes {
 		sessions = append(sessions, vote.PromotionSession)
 	}
-	if err := api.confirmReviewers(ctx, sessions); err != nil {
+	if _, err := api.confirmReviewers(ctx, sessions); err != nil {
 		return nil, err
 	}
 	standingCheckedAt := api.now().UTC()

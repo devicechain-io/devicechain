@@ -49,6 +49,22 @@ func TestOutcomeIndependentVotes(t *testing.T) {
 	require.True(t, independentReviewer(subject, rounds, "second"))
 }
 
+type offerFeed struct {
+	reviewFeed
+	got     o.Offer
+	revoked string
+}
+
+func (f *offerFeed) OfferOutcomeExecution(_ context.Context, in o.Offer) (*ExecutionState, error) {
+	f.got = in
+	return nil, ErrSeamUnserved
+}
+
+func (f *offerFeed) RevokeOutcomeOffer(_ context.Context, digest string) error {
+	f.revoked = digest
+	return nil
+}
+
 func TestOutcomeReview(t *testing.T) {
 	api, f, pub := reviewTrial(t)
 	ctx := tenantCtx(tenantA)
@@ -72,9 +88,19 @@ func TestOutcomeReview(t *testing.T) {
 	wantCode(t, vote(person), CodeIndependentReview)
 	wantCode(t, vote("requester"), CodeIndependentReview)
 	wantCode(t, api.ApproveOutcomeReview(ctx, a.Digest, 1), CodeInvalidStanding)
-	usable := func() error { return api.OutcomeApprovalUsable(ctx, a.Digest) }
+	usable := func() error { _, err := api.OutcomeApprovalUsable(ctx, a.Digest); return err }
 	wantCode(t, usable(), "OUTCOME_FLOOR_UNMET")
+	sender := &offerFeed{reviewFeed: api.Seam.(reviewFeed)}
+	api.Seam = sender
+	_, err = api.PrepareOutcomeExecution(ctx, a.Digest)
+	wantCode(t, err, "OUTCOME_FLOOR_UNMET")
+	require.Empty(t, sender.got)
 	require.NoError(t, vote("voter"))
+	state, err := api.PrepareOutcomeExecution(ctx, a.Digest)
+	require.ErrorIs(t, err, ErrSeamUnserved)
+	require.Nil(t, state)
+	require.Equal(t, a.Evidence, sender.got.Review)
+	require.Equal(t, []o.Reviewer{{Principal: "voter", Session: "voter-session", Incarnation: "identity-1"}}, sender.got.Reviewers)
 	require.NoError(t, usable())
 	f.now = f.now.Add(time.Minute)
 	require.NoError(t, api.tickOutcomes(ctx))
@@ -93,5 +119,6 @@ func TestOutcomeReview(t *testing.T) {
 	require.NoError(t, pub("a", 2))
 	wantCode(t, usable(), CodeVersionMismatch)
 	require.NoError(t, api.RevokeOutcomeApproval(ctx, a.Digest, person))
+	require.Equal(t, a.Digest, sender.revoked)
 	wantCode(t, usable(), "OUTCOME_REVOKED")
 }
