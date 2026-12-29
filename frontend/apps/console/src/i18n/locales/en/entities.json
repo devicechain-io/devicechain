@@ -132,6 +132,8 @@
   "geofenceShape": "How to describe the fence",
   "geofenceShapeDrawn": "Draw on the map",
   "geofenceShapeBox": "Box in a local frame (Preview)",
+  "geofenceShape_PRISM_3D": "Prism in a local frame (Preview)",
+  "geofenceShape_CORRIDOR_3D": "Corridor in a local frame (Preview)",
   "geofenceBoxFrame": "Local frame",
   "geofenceBoxFrameHelp": "The box is placed in metres of this frame.",
   "geofenceBoxNoFrames": "There are no local frames yet. Create one under Areas first.",

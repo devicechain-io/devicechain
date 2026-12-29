@@ -9,6 +9,7 @@ import adminSettings from './adminSettings.json';
 import aiPackaging from './aiPackaging.json';
 import aiProviders from './aiProviders.json';
 import alarmMaintenance from './alarmMaintenance.json';
+import zones from './zones.json';
 import alarms from './alarms.json';
 import approvals from './approvals.json';
 import approvalsInbox from './approvalsInbox.json';
@@ -60,6 +61,7 @@ export default {
   aiPackaging,
   aiProviders,
   alarmMaintenance,
+  zones,
   alarms,
   approvals,
   approvalsInbox,

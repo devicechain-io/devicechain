@@ -35,6 +35,7 @@ const config: CodegenConfig = {
         'src/lib/api/browse.ts',
         'src/lib/api/geofences.ts',
         'src/lib/api/local-frames.ts',
+        'src/lib/api/zones.ts',
         'src/lib/api/replacements.ts',
         'src/lib/api/device-configuration.ts',
         'src/lib/api/maintenance-windows.ts',

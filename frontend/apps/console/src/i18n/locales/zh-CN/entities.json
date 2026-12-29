@@ -132,6 +132,8 @@
   "geofenceShape": "围栏的描述方式",
   "geofenceShapeDrawn": "在地图上绘制",
   "geofenceShapeBox": "局部坐标系中的长方体（预览）",
+  "geofenceShape_PRISM_3D": "局部坐标系中的棱柱（预览）",
+  "geofenceShape_CORRIDOR_3D": "局部坐标系中的走廊（预览）",
   "geofenceBoxFrame": "局部坐标系",
   "geofenceBoxFrameHelp": "长方体以此坐标系的米数定位。",
   "geofenceBoxNoFrames": "还没有局部坐标系。请先在“区域”下创建一个。",

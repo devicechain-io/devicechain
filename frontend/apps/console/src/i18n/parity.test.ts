@@ -143,6 +143,7 @@ describe('the shipped registries carry every namespace', () => {
     dashboards: () => import('@/i18n/lazy/dashboards'),
     deviceProfiles: () => import('@/i18n/lazy/deviceProfiles'),
     identityProviders: () => import('@/i18n/lazy/identityProviders'),
+    zones: () => import('@/i18n/lazy/zones'),
     ingestFailures: () => import('@/i18n/lazy/ingestFailures'),
     explorer: () => import('@/i18n/lazy/explorer'),
     home: () => import('@/i18n/lazy/home'),
