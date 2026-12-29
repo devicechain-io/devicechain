@@ -146,6 +146,9 @@ var tunableValues = []string{
 	// Preview: fences with a height range may be saved. Off by default, because an event-processing
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
+	// Preview: a device's configuration may travel through its gateway. Off by default: every
+	// device-management pod must run a release that has it before the first gateway asks.
+	"gatewayConfigPreview.enabled",
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",

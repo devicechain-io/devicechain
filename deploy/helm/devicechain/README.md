@@ -731,6 +731,8 @@ generated from the schema; do not edit it by hand.
 | `areas3dPreview.enabled` | boolean | `false` | Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later. |
 | `fleetSnapshotScalePreview` | object | - | Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods. |
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
+| `gatewayConfigPreview` | object | - | Preview opt-in for device configuration through a gateway. |
+| `gatewayConfigPreview.enabled` | boolean | `false` | Deliver configuration to a device through its gateway. Turn it on in an upgrade of its own, after every device-management pod runs a release that has it, and before childConfiguration is set on an edge agent. |
 | `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |
 | `usageReports.enabled` | boolean | `false` | Run event-management under a dedicated ServiceAccount that may get and patch the 62 usage ConfigMaps, and create the reader Role for the provider. |
 | `serviceAccount` | object | - | The ServiceAccount the area Deployments run as, in place of the namespace's default one. |

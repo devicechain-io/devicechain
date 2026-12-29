@@ -678,6 +678,17 @@
         }
       }
     },
+    "gatewayConfigPreview": {
+      "type": "object",
+      "description": "Preview opt-in for device configuration through a gateway.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Deliver configuration to a device through its gateway. Turn it on in an upgrade of its own, after every device-management pod runs a release that has it, and before childConfiguration is set on an edge agent."
+        }
+      }
+    },
     "usageReports": {
       "type": "object",
       "description": "Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect.",

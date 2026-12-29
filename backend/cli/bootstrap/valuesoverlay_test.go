@@ -162,6 +162,8 @@ func TestPodLocalTuningSurvivesUpgrade(t *testing.T) {
 	overlay, err := LoadValuesOverlay([]string{writeOverlayFile(t, "tuning.yaml", `
 fleetSnapshotScalePreview:
   enabled: true
+gatewayConfigPreview:
+  enabled: true
 usageReports:
   enabled: true
 functionalAreas:
@@ -202,6 +204,9 @@ functionalAreas:
 	dm := renderedDeployment(t, manifest, "device-management")
 	if optIn := envOf(*dm, "DC_FLEET_SNAPSHOT_SCALE_PREVIEW"); optIn == nil || optIn.Value != "true" {
 		t.Errorf("snapshot scale opt-in after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_GATEWAY_DESIRED_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("DC_GATEWAY_DESIRED_PREVIEW after upgrade = %v, want true", optIn)
 	}
 	checkShareLinkTenantEnv(t, manifest, "acme,west")
 }

@@ -1328,6 +1328,13 @@ fleetSnapshotScalePreview:
 areas3dPreview:
   enabled: false
 
+# Preview. Deliver a device's configuration through the gateway it is assigned to. Turn it on in an
+# upgrade of its own, after every device-management pod runs a release that has it and the broker
+# grants are current, and only then set childConfiguration on the edge agents. Turned off, devices
+# behind a gateway get no configuration through it.
+gatewayConfigPreview:
+  enabled: false
+
 # Preview. Publish this instance's sealed daily usage per tenant (events, registered devices,
 # accepted commands) for a provider to collect. On, event-management runs under a dedicated
 # ServiceAccount that may only get and patch 62 ConfigMaps, dc-<instance.id>-usage-00 to -61,
