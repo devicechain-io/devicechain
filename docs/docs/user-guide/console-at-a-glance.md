@@ -49,12 +49,13 @@ in a fixed order.
 
 <GuideShot id="console-sidebar" alt="The console sidebar. Under the DeviceChain logo and the words Management Console it lists Home, then six collapsible sections: Monitor, Devices, Connect, Organization, Access and Settings. Each section heading has an arrow showing that it opens and closes. The signed-in user's name and email are at the bottom." />
 
-**Home** is a single page. Every other entry is a **collapsible section** that groups related
+**Home** is a single page, and **Favourites** opens your own list. Every other entry is a **collapsible section** that groups related
 pages. Select a section's heading to open or close it, and select a page inside it to go there.
 
 | Entry | What it holds |
 | --- | --- |
 | **Home** | The home page. |
+| **Favourites** (preview) | The pages, devices and dashboards you pinned; see [Favourites](#favourites). |
 | **Monitor** | **Approvals** (preview) for everything that waits for your approval, **Dashboards** built by your team, **Board reports** (preview) that send a dashboard by email, **Alarms** raised by your rules, **Event history** for searching stored events, **Ingest failures** for refused events, **Notification policies** for alarm routing and quiet hours, and **Notification channels** for delivery destinations. |
 | **Devices** | **Devices**, **Device types**, **Device profiles** (which hold the profile's rules, metrics and commands) and **Device groups**. |
 | **Operate** | Acting on many devices: **Bulk changes**, **Command batches**, **Updates** (**Artifacts**, **Rollouts** and **Signers** for over-the-air updates), **Maintenance windows** for disruptive commands, and **Alarm maintenance**, the times when alarms notify nobody. |
@@ -70,7 +71,7 @@ You see only the entries your role allows. If your role cannot read alarms, for 
 and **Settings** sections are mostly for tenant administrators; each entry in them appears according to your own permissions.
 
 If your access is limited to some of the tenant's customers, the sidebar holds only **Home**,
-**Dashboards**, **Alarms**, **Event history**, **Devices** and **Alarm maintenance**. See
+**Favourites**, **Dashboards**, **Alarms**, **Event history**, **Devices** and **Alarm maintenance**. See
 [What a customer user sees](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees).
 
 Your name and email address sit at the bottom of the sidebar. They open the user menu, which
@@ -79,10 +80,24 @@ is described in [Signing in](/user-guide/signing-in#the-user-menu).
 To make more room for the page, use the button at the left of the page header to collapse the
 sidebar to a narrow strip of icons. Use it again to expand it.
 
+### Favourites (preview) {#favourites}
+
+Choose the star beside the title of a page, a device or a dashboard to pin it. The star is filled while
+the page is pinned; choose it again to remove the pin. A pin holds the page itself, without the filters
+or the tab you had open. Pages you reach from the sidebar can be pinned, and so can any device or
+dashboard you can open.
+
+**Favourites**, under **Home**, lists what you pinned, newest first. Choose an entry to go there, or the
+cross beside it to remove it. You can pin up to 10; to add another, remove one first.
+
+The list is yours alone and belongs to the tenant you are signed in to. It is the same in every browser.
+A device or dashboard shows its current name. When it was deleted, or your access no longer includes it,
+the entry reads **Unavailable** and can only be removed; it comes back if your access does.
+
 ## The page header and the tenant chip
 
-Every page has a header bar. On the left is the name of the section you are in. On a detail
-page, such as one device, a link on the right takes you back to the list.
+Every page has a header bar. On the left it says where you are: the section, the list and, on a
+detail page, the record that is open. The name of the list takes you back to it.
 
 At the far right, the tenant chip shows the name of the current tenant. Select the ID underneath to copy it. If the tenant has no name, the chip shows its copyable ID.
 

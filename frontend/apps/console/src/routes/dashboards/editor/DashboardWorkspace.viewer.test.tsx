@@ -32,6 +32,7 @@ vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: vi.fn() }) }
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => vi.fn(() => false) }));
 vi.mock('@/lib/api/dashboards', () => ({ updateDashboard: vi.fn(), deleteDashboard: vi.fn(), CONFLICT_MARKER: 'CONFLICT' }));
 
+import { FavouritesContext } from '@/routes/favourites/useFavourites';
 import { DashboardWorkspace } from './DashboardWorkspace';
 
 const loaded: DashboardDefinition = {
@@ -41,12 +42,15 @@ const loaded: DashboardDefinition = {
   widgets: [],
 };
 
-function header(authorities: string[], scope: string[] = []) {
+const set = vi.fn(async () => undefined);
+function header(authorities: string[], scope: string[] = [], id: string | null = '7') {
   h.authorities = authorities;
   h.scope = scope;
   render(
     <MemoryRouter>
-      <DashboardWorkspace token="b" name="Board" updatedAt={null} loaded={loaded} resolver={{} as DeviceResolver} />
+      <FavouritesContext value={{ pins: [], error: null, unavailable: false, retry: () => undefined, set }}>
+        <DashboardWorkspace id={id} token="b" name="Board" updatedAt={null} loaded={loaded} resolver={{} as DeviceResolver} />
+      </FavouritesContext>
     </MemoryRouter>,
   );
 }
@@ -58,6 +62,15 @@ const openExport = () =>
 afterEach(cleanup);
 
 describe('dashboard page header', () => {
+  it('lets a viewer pin the board by its record ID, and nobody pin one whose ID is not served', () => {
+    header(['dashboard:read'], ['customer-1']);
+    fireEvent.click(screen.getByRole('button', { name: 'Pin to favourites' }));
+    expect(set).toHaveBeenCalledWith({ kind: 'DASHBOARD', key: '7' }, true);
+    cleanup();
+    header(['dashboard:read'], ['customer-1'], null);
+    expect(has(/favourites/)).toBe(false);
+  });
+
   it('offers a customer user only the read affordances', () => {
     header(['dashboard:read'], ['customer-1']);
     expect(has(/^edit$/i)).toBe(false);

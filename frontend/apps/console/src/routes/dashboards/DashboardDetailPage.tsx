@@ -182,6 +182,7 @@ export default function DashboardDetailPage() {
         key={`${token}:${publishedOnly}:${drill ?? ''}`}
         publishedOnly={publishedOnly}
         drilled={!!drill}
+        id={data.id}
         token={token}
         name={data.name ?? null}
         updatedAt={data.updatedAt ?? null}

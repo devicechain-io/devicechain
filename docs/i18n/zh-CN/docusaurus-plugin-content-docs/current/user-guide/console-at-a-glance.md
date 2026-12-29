@@ -41,11 +41,12 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="console-sidebar" alt="控制台侧边栏。DeviceChain 徽标和 Management Console 字样下方列出 Home，以及六个可折叠的分区：Monitor、Devices、Connect、Organization、Access 和 Settings。每个分区标题都带有箭头，表示可展开和收起。底部是当前登录用户的姓名和邮箱。" />
 
-**Home**（主页）是单个页面。其余每个条目都是一个**可折叠分区**，把相关页面归为一组。选择分区标题即可展开或收起，选择其中的页面即可进入该页面。
+**Home**（主页）是单个页面，**Favourites**（收藏夹）会打开你自己的列表。其余每个条目都是一个**可折叠分区**，把相关页面归为一组。选择分区标题即可展开或收起，选择其中的页面即可进入该页面。
 
 | 条目 | 内容 |
 | --- | --- |
 | **Home** | 主页。 |
+| **Favourites**（收藏夹，预览版） | 你收藏的页面、设备和仪表板；参见[收藏夹](#favourites)。 |
 | **Monitor**（监控） | 列出所有等待您批准的事项的 **Approvals**（审批，预览版）、团队创建的 **Dashboards**（仪表板）、通过电子邮件发送仪表板的 **Board reports**（仪表板报告，预览版）、规则已触发的 **Alarms**（告警）、用于搜索已存储事件的 **Event history**（事件历史）、记录被拒事件的 **Ingest failures**（摄取失败）、设置告警路由和静默时段的 **Notification policies**（通知策略），以及设置投递目的地的 **Notification channels**（通知渠道）。 |
 | **Devices** | **Devices**、**Device types**（设备类型）、**Device profiles**（设备配置文件，包含该配置文件的规则、指标和命令）和 **Device groups**（设备分组）。 |
 | **Operate**（运维） | 对多台设备进行操作：**Bulk changes**（批量变更）、**Command batches**（命令批次）、**Updates**（更新，其中的 **Artifacts**（制品）、**Rollouts**（发布）和 **Signers**（签名者）用于空中升级）、用于中断性命令的 **Maintenance windows**（维护窗口），以及 **Alarm maintenance**（告警维护，即告警不通知任何人的时段）。 |
@@ -58,15 +59,23 @@ import GuideShot from '@site/src/components/GuideShot';
 
 你只会看到角色允许访问的条目。例如，如果你的角色无权读取告警，侧边栏中就没有 **Alarms**。只有当你的安装环境运行了更新服务时，才会出现 **Updates**。**Access** 和 **Settings** 两个分区主要面向租户管理员；其中每个条目是否出现取决于你自己的权限。
 
-如果你的访问权限仅限于租户的部分客户，侧边栏只有 **Home**、**Dashboards**、**Alarms**、**Event history**、**Devices** 和 **Alarm maintenance**。参见[客户用户能看到什么](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees)。
+如果你的访问权限仅限于租户的部分客户，侧边栏只有 **Home**、**Favourites**、**Dashboards**、**Alarms**、**Event history**、**Devices** 和 **Alarm maintenance**。参见[客户用户能看到什么](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees)。
 
 你的姓名和邮箱地址位于侧边栏底部，选择它们会打开用户菜单，参见[登录](/user-guide/signing-in#the-user-menu)。
 
 若想给页面腾出更多空间，可以使用页眉左侧的按钮，把侧边栏折叠成仅含图标的窄条。再次使用该按钮即可展开。
 
+### 收藏夹（预览版） {#favourites}
+
+选择页面、设备或仪表板标题旁的星标即可收藏。已收藏时星标为实心；再次选择即可取消收藏。收藏的是页面本身，不包含你当时使用的筛选条件或打开的标签页。从侧边栏进入的页面，以及你能打开的任何设备或仪表板，都可以收藏。
+
+**Home** 下方的 **Favourites** 列出你收藏的内容，最新的在最前面。选择某个条目即可前往，选择旁边的叉号即可移除。最多可收藏 10 项；要再添加，请先移除一项。
+
+此列表只属于你，并且属于你当前登录的租户，在任何浏览器中都相同。设备和仪表板显示其当前名称。如果它已被删除，或不再在你的访问权限范围内，该条目会显示 **Unavailable**（不可用），只能移除；恢复访问权限后，它会重新出现。
+
 ## 页眉与租户标识 {#the-page-header-and-the-tenant-chip}
 
-每个页面都有一个页眉栏。左侧是你所在部分的名称。在详情页（例如某一台设备）上，右侧的链接可以回到列表。
+每个页面都有一个页眉栏。左侧显示你所在的位置：分区、列表，以及详情页上当前打开的记录。选择列表名称即可回到该列表。
 
 最右侧的租户标识显示当前租户的名称。点击下方的 ID 即可复制。如果租户没有名称，标识会直接显示可复制的 ID。
 

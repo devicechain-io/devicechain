@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   authorities: [] as string[],
-  workspace: [] as Array<{ updatedAt: string | null; name: string | null }>,
+  workspace: [] as Array<{ id?: string | null; updatedAt: string | null; name: string | null }>,
   preload: vi.fn(),
 }));
 
@@ -28,8 +28,8 @@ vi.mock('@/auth/AuthProvider', () => ({
   useAuth: () => ({ claims: { authorities: h.authorities } }),
 }));
 vi.mock('./editor/DashboardWorkspace', () => ({
-  DashboardWorkspace: (props: { updatedAt: string | null; name: string | null }) => {
-    h.workspace.push({ updatedAt: props.updatedAt, name: props.name });
+  DashboardWorkspace: (props: { id?: string | null; updatedAt: string | null; name: string | null }) => {
+    h.workspace.push({ id: props.id, updatedAt: props.updatedAt, name: props.name });
     return <div data-testid="workspace" />;
   },
 }));
@@ -109,6 +109,7 @@ describe('DashboardDetailPage', () => {
     await screen.findByTestId('workspace');
     expect(getPublishedDashboard).toHaveBeenCalledWith('ops');
     expect(getDashboard).not.toHaveBeenCalled();
+    expect(h.workspace[h.workspace.length - 1]?.id).toBe('7');
     // A viewer never saves, so there is no draft baseline to carry.
     expect(h.workspace[h.workspace.length - 1]?.updatedAt).toBeNull();
   });

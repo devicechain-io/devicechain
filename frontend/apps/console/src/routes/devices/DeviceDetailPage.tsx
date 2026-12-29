@@ -8,6 +8,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import { useTranslation } from 'react-i18next';
 import '@/i18n/lazy/deviceEsim';
 import { HelpCircle, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { FavouriteButton } from '@/routes/favourites/FavouriteButton';
 import { StartMaintenanceAction, MaintenanceBanner } from '@/routes/alarm-maintenance/EntityMaintenance';
 import { PageShell } from '@/components/ui/page-shell';
 import { PendingPage } from '@/components/ui/pending-page';
@@ -188,6 +189,7 @@ export default function DeviceDetailPage() {
         areas={assignments.data?.value.areas ?? []}
         customers={assignments.data?.value.customers ?? []}
         actions={<>
+          <FavouriteButton kind="DEVICE" id={device.id} />
           <StartMaintenanceAction target={{ type: 'DEVICE', token: device.token }} />
           {canWriteDevice && (
             <>

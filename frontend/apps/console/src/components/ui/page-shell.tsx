@@ -1,11 +1,14 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import type { QueryState } from '@/lib/hooks/use-query';
 import { cn } from '@/lib/utils';
 import { FreshEditor, QueryBoundary } from './query-boundary';
 import { useAnnounceTitle, type PageParent } from './top-bar';
+
+/** What a layout puts beside the title of the page it shows, after the page's own `titleAdornment`. */
+export const TitleMarkContext = createContext<ReactNode>(null);
 
 export interface PageShellProps {
   /** Page title in the sticky header. On a detail page also the end of the top bar's path. */
@@ -66,6 +69,7 @@ export function PageShell({
   children,
 }: PageShellProps) {
   const hasHeader = header || title;
+  const mark = useContext(TitleMarkContext);
   useAnnounceTitle(title, parent);
 
   return (
@@ -115,6 +119,7 @@ export function PageShell({
                       {title}
                     </h1>
                     {titleAdornment}
+                    {mark}
                   </div>
                   {description && (
                     typeof description === 'string'
