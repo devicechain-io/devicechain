@@ -234,7 +234,9 @@ func offered(t *testing.T, ctx context.Context, api *model.Api, b outcome.Batch)
 	freeze := func() outcome.Offer {
 		wire, digest, err := review.Freeze(spec)
 		require.NoError(t, err)
-		return outcome.Offer{Review: string(wire), ReviewDigest: digest, ExpiresAt: time.Now().UTC().Add(time.Hour), Reviewers: []outcome.Reviewer{{Principal: "rae", Incarnation: "rae-session", Session: "session"}}}
+		// An approval expires by the database's clock, which counts microseconds.
+		expires := time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour)
+		return outcome.Offer{Review: string(wire), ReviewDigest: digest, ExpiresAt: expires, Reviewers: []outcome.Reviewer{{Principal: "rae", Incarnation: "rae-session", Session: "session"}}}
 	}
 	return facts, review, freeze
 }
