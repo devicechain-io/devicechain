@@ -75,24 +75,34 @@ func New(api *model.Api, validator func() *auth.Validator, policy func() *auth.P
 	return &Handler{api, bearer, preview, storage, confirm, CheckPNG}
 }
 
+func (h *Handler) login(w http.ResponseWriter, r *http.Request, right auth.Authority) (context.Context, *auth.Claims) {
+	if !h.preview {
+		http.NotFound(w, r)
+		return nil, nil
+	}
+	user, err := h.bearer.Authenticate(r)
+	if err != nil || user.Tenant == "" {
+		http.Error(w, "tenant login required", 401)
+		return nil, nil
+	}
+	ctx := core.WithTenant(auth.WithClaims(r.Context(), user.Claims), user.Tenant)
+	if auth.Authorize(ctx, right) != nil || core.IsSystemContext(ctx) {
+		http.Error(w, "forbidden", 403)
+		return nil, nil
+	}
+	return ctx, user.Claims
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Close early refusals without draining the pending body.
 	if r.ContentLength != 0 {
 		w.Header().Set("Connection", "close")
 	}
-	if !h.preview {
-		http.NotFound(w, r)
+	ctx, c := h.login(w, r, auth.DeviceWrite)
+	if ctx == nil {
 		return
 	}
-	user, err := h.bearer.Authenticate(r)
-	if err != nil || user.Tenant == "" {
-		http.Error(w, "tenant login required", 401)
-		return
-	}
-	c := user.Claims
-	ctx := core.WithTenant(auth.WithClaims(r.Context(), c), user.Tenant)
-	if auth.Authorize(ctx, auth.DeviceWrite) != nil || core.IsSystemContext(ctx) ||
-		control.FromClaims(c, false) != control.ClassManual || c.Username == "" {
+	if control.FromClaims(c, false) != control.ClassManual || c.Username == "" {
 		http.Error(w, "forbidden", 403)
 		return
 	}
@@ -118,11 +128,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty body", 400)
 		return
 	}
-	if !uploads.enter(user.Tenant) {
+	if !uploads.enter(c.Tenant) {
 		busy(w)
 		return
 	}
-	defer uploads.leave(user.Tenant)
+	defer uploads.leave(c.Tenant)
 	body := uploadBody{r.Body, http.NewResponseController(w), time.Now().Add(5 * time.Minute)}
 	data, err := io.ReadAll(io.LimitReader(&body, MaxBytes+1))
 	_ = body.rc.SetReadDeadline(time.Time{})

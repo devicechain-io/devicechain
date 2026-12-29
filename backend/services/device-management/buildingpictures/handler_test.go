@@ -49,10 +49,21 @@ func tenantUpload(t *testing.T, tenant string, scoped bool) (*Handler, *http.Req
 	db := putest.NewSQLiteDB(t, &model.Building{}, &model.BuildingPicture{})
 	ctx := core.WithTenant(t.Context(), tenant)
 	require.NoError(t, db.WithContext(ctx).Create(&model.Building{Token: "hq", Draft: datatypes.JSON("{}")}).Error)
+	store := &captureStore{}
+	h := New(model.NewApi(&rdb.RdbManager{Database: db}), nil, nil,
+		true, model.PictureStorage{Store: store, Instance: "inst", Backend: "filesystem", Deleted: func(string) bool { return false }},
+		func(context.Context) bool { return true })
+	body := samplePNG(t)
+	r := httptest.NewRequest("PUT", fmt.Sprintf("/buildings/hq/pictures/%x", sha256.Sum256(body)), bytes.NewReader(body))
+	pictureLogin(t, h, r, tenant, scoped, string(auth.DeviceWrite))
+	return h, r, store
+}
+
+func pictureLogin(t *testing.T, h *Handler, r *http.Request, tenant string, scoped bool, rights ...string) {
+	t.Helper()
 	key, err := auth.GenerateKeyPair()
 	require.NoError(t, err)
 	issuer := auth.NewIssuer(key, "https://as.example.com", time.Hour, time.Hour)
-	rights := []string{string(auth.DeviceWrite)}
 	token, err := issuer.IssueTenantAccess(tenant, "a@b.c", nil, rights, false, "j")
 	require.NoError(t, err)
 	if scoped {
@@ -61,14 +72,8 @@ func tenantUpload(t *testing.T, tenant string, scoped bool) (*Handler, *http.Req
 		token, err = issuer.IssueScopedTenantAccess(tenant, "a@b.c", nil, rights, scope, "s")
 		require.NoError(t, err)
 	}
-	store := &captureStore{}
-	h := New(model.NewApi(&rdb.RdbManager{Database: db}), func() *auth.Validator { return auth.NewValidator(&key.PublicKey) }, nil,
-		true, model.PictureStorage{Store: store, Instance: "inst", Backend: "filesystem", Deleted: func(string) bool { return false }},
-		func(context.Context) bool { return true })
-	body := samplePNG(t)
-	r := httptest.NewRequest("PUT", fmt.Sprintf("/buildings/hq/pictures/%x", sha256.Sum256(body)), bytes.NewReader(body))
+	h.bearer.Verify = auth.AccessVerifier(func() *auth.Validator { return auth.NewValidator(&key.PublicKey) })
 	r.Header.Set("Authorization", "Bearer "+token.Token)
-	return h, r, store
 }
 
 func putPicture(h *Handler, r *http.Request) *httptest.ResponseRecorder {

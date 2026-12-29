@@ -53,6 +53,29 @@ func pictureInput() BuildingPicture {
 	return BuildingPicture{SHA256: strings.Repeat("b", 64), WidthPx: 1, HeightPx: 1, CreatedBy: "user"}
 }
 
+func TestReadyPictureOtherBuilding(t *testing.T) {
+	dst, _, db := pictureFixture(t)
+	p, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	other := Building{Token: "west", Draft: dst.building.Draft}
+	require.NoError(t, db.Create(&other).Error)
+	dst.building = &other
+	_, _, err = dst.ReadyPicture(p.Token)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestReadyPicturePending(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	store.onPut = func() {
+		var p BuildingPicture
+		require.NoError(t, db.Where("status = 'PENDING'").Take(&p).Error)
+		_, _, err := dst.ReadyPicture(p.Token)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	}
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+}
+
 func TestPictureExpiredLease(t *testing.T) {
 	dst, store, db := pictureFixture(t)
 	store.onPut = func() {

@@ -102,6 +102,22 @@ func (d *PictureTarget) ref(p BuildingPicture) blob.Ref {
 	return blob.Ref{Backend: d.Backend, Key: strings.Join([]string{d.Instance, k.Tenant, k.Purpose, k.ID}, "/")}
 }
 
+// ReadyPicture returns the metadata and only the exact reference minted for
+// this upload attempt. The target already pins the tenant and building ID.
+func (d *PictureTarget) ReadyPicture(token string) (*BuildingPicture, blob.Ref, error) {
+	var p BuildingPicture
+	err := d.db.Where("building_id = ?", d.building.ID).
+		Where("token = ? AND status = 'READY'", token).Take(&p).Error
+	if err != nil {
+		return nil, blob.Ref{}, err
+	}
+	ref := d.ref(p)
+	if p.ObjectRef == nil || *p.ObjectRef != ref.String() {
+		return nil, blob.Ref{}, ErrBuildingPictureUnavailable
+	}
+	return &p, ref, nil
+}
+
 // Save stores checked PNG bytes. Never hold a database connection over Put.
 func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, error) {
 	ctx := d.db.Statement.Context
