@@ -43,9 +43,10 @@ type RefusalError struct {
 func (e *RefusalError) Error() string              { return e.Msg }
 func (e *RefusalError) Extensions() map[string]any { return map[string]any{"code": e.Code} }
 
-// ActivationServed is whether this release lets an intent act. It is false, and it is a constant
-// rather than configuration: no setting may turn activation on in a release that does not serve it.
-const ActivationServed = false
+// ActivationServed is whether this release can let an intent act. It says nothing about an instance or
+// a tenant: device-management holds both of those switches, both off by default, and each intent's
+// permission. Nothing in this area turns acting on.
+const ActivationServed = true
 
 // Default bounds of the lifecycle wait (see Lifecycle).
 const (
