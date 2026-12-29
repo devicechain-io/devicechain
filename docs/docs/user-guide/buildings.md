@@ -50,6 +50,8 @@ how many are missing; the list always has all of them. If your browser cannot sh
    changed later.
 3. The editor opens. What you draw goes into a draft. It is not on the live plan until you publish it.
 
+A building can be deleted only while it was never published.
+
 ## Picture and scale {#picture}
 
 Under **Picture and scale**, choose a PNG or JPEG of the floor, up to 20 MB and 20 million pixels.
@@ -75,6 +77,10 @@ them. You can also use the arrow keys and Enter, or type the corners in metres.
 
 Rooms may share a wall but may not lie over each other, and the walls of one room may not cross. A room
 that needs work is marked, and the plan can be neither saved nor published before it is corrected.
+
+A room can be linked to one of your [areas](./assets-customers-areas.md) with the field **Area**. Customers
+see a room only through its area, so a room without one stays hidden from them. The link does not put the
+room's devices into the area. If the area is deleted or changes its ID, choose another one or remove the link.
 
 ## Several floors {#floors}
 
