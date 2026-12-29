@@ -387,7 +387,7 @@ CREATE POLICY adoption_project ON fleet.provider_management_authorizations USING
 CREATE POLICY adoption_project ON fleet.provider_placements USING ((project_id = ( SELECT k.project_id
  FROM fleet.provider_adoption_keys k
  WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
-CREATE POLICY retire_once ON fleet.provider_placements AS RESTRICTIVE FOR UPDATE USING ((retired_at IS NULL)) WITH CHECK (((retired_at IS NOT NULL) AND (retired_by IS NOT NULL)) OR ((NOT pending) AND (retired_at IS NULL) AND (confirmed_at IS NOT NULL) AND (confirmed_by IS NOT NULL) AND (https = pinned_https) AND (mqtt = pinned_mqtt)));
+CREATE POLICY retire_once ON fleet.provider_placements AS RESTRICTIVE FOR UPDATE USING ((retired_at IS NULL)) WITH CHECK ((((retired_at IS NOT NULL) AND (retired_by IS NOT NULL)) OR ((NOT pending) AND (retired_at IS NULL) AND (confirmed_at IS NOT NULL) AND (confirmed_by IS NOT NULL) AND (https = pinned_https) AND (mqtt = pinned_mqtt))));
 CREATE SCHEMA fleet;
 CREATE SEQUENCE fleet.audit_events_id_seq
  START WITH 1
