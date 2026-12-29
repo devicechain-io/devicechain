@@ -729,6 +729,12 @@ generated from the schema; do not edit it by hand.
 | `claimReadinessCensus.release` | string | `""` | The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest. |
 | `areas3dPreview` | object | - | Preview opt-in for three-dimensional areas. |
 | `areas3dPreview.enabled` | boolean | `false` | Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later. |
+| `intentExecutionPreview` | object | - | Preview opt-in for intents that act on devices. |
+| `intentExecutionPreview.enabled` | boolean | `false` | Let approved intents change the reviewed devices, in tenants that also allow it. Turn it on in an upgrade of its own, after every device-management and automation pod runs v2.1 or later. If device-management's extraEnv already sets DC_INTENT_EXECUTION_PREVIEW_ENABLED, that entry takes precedence. |
+| `fleetMembershipPreview` | object | - | Preview opt-in for bulk changes of device group membership. |
+| `fleetMembershipPreview.enabled` | boolean | `false` | Run bulk changes of kind groups.membership. Turn it on in an upgrade of its own, after every device-management pod runs v2.0 or later. If device-management's extraEnv already sets DC_FLEET_MEMBERSHIP_PREVIEW_ENABLED, that entry takes precedence. |
+| `delegatedAlarmAckPreview` | object | - | Preview opt-in for delegated alarm acknowledgement. |
+| `delegatedAlarmAckPreview.enabled` | boolean | `false` | Let a customer's members propose alarm acknowledgements for a second person to approve. Turn it on in an upgrade of its own, after every user-management and device-management pod runs v2.0 or later. If user-management's extraEnv already sets DC_DELEGATED_ALARM_ACK_ENABLED, that entry takes precedence. |
 | `fleetSnapshotScalePreview` | object | - | Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods. |
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
 | `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |
@@ -820,6 +826,7 @@ generated from the schema; do not edit it by hand.
 | `functionalAreas.<area>.boardReports.tenants` | array | - | Tenant tokens allowed to save board reports. An empty list leaves them off. notification-management and user-management both read the list. A tenant taken off it keeps its reports, and can still pause and delete them. |
 | `functionalAreas.<area>.shareLinks` | object | - | dashboard-management only. Opt-in settings for public dashboard share links. |
 | `functionalAreas.<area>.shareLinks.tenants` | array | - | Tenant tokens allowed to use public dashboard share links. An empty list leaves them off. If extraEnv already sets DC_DASHBOARD_SHARE_LINK_TENANTS, that entry takes precedence. |
+| `functionalAreas.<area>.shareLinks.epoch` | string | - | Key epoch of the share links. A new value ends every link issued under the previous one, for example after restoring a backup. 1 to 16 characters of 0-9 and a-z; quote a number. Empty is the same as 1. If extraEnv already sets DC_DASHBOARD_SHARE_LINK_EPOCH, that entry takes precedence. |
 | `functionalAreas.<area>.image` | string | - | Full image reference for this area, overriding &lt;image.registry&gt;/&lt;area&gt;:&lt;image.tag&gt;. |
 | `functionalAreas.<area>.imageIndex` | string | - | Base64 of the exact image index bytes supplied by dcctl. The operator verifies them against the Pod image digest before accepting a platform manifest. |
 | `functionalAreas.<area>.replicas` | integer | - | Replica count for this area, overriding the top-level replicas. |

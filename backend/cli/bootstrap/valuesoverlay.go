@@ -146,6 +146,13 @@ var tunableValues = []string{
 	// Preview: fences with a height range may be saved. Off by default, because an event-processing
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
+	// Preview: approved intents may change devices, in tenants that also allow it. Off by default.
+	"intentExecutionPreview.enabled",
+	// Preview: bulk changes of device group membership may run. Off by default.
+	"fleetMembershipPreview.enabled",
+	// Preview: a customer's members may propose alarm acknowledgements. Off by default. It reaches
+	// user-management alone, which device-management asks for each decision.
+	"delegatedAlarmAckPreview.enabled",
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",
@@ -185,6 +192,8 @@ var tunableValues = []string{
 	// Pod-local settings whose types and bounds are validated by the chart's schema.
 	"functionalAreas.device-management.evidenceSpoolMiB",
 	"functionalAreas.dashboard-management.shareLinks.tenants",
+	// A new epoch ends every link issued under the previous one: the step after a restore.
+	"functionalAreas.dashboard-management.shareLinks.epoch",
 	// Preview: the Secret with the certificate lwm2m-ingest presents to devices that authenticate
 	// with one. The operator makes it, so it is not a dcctl flag's.
 	"functionalAreas.lwm2m-ingest.serverCertificateSecret",
