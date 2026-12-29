@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/geo"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 )
 
 func twoFloors(t *testing.T, raw string) buildingPlan {
@@ -116,15 +118,101 @@ func TestBuildingFloorLimit(t *testing.T) {
 	require.ErrorContains(t, err, "f59")
 }
 
-func TestBuildingDocumentBudget(t *testing.T) {
-	p := twoFloors(t, planWith(squareRoom))
-	p.Floors[1].Rooms = []buildingRoom{}
-	raw := planBytes(t, p)
+func TestBuildingInputBudget(t *testing.T) {
+	raw := []byte(planWith(squareRoom))
 	raw = append(raw, strings.Repeat(" ", 1<<20-len(raw))...)
-	_, _, err := readBuildingDocument(raw, true)
+	_, _, err := decodeBuildingPlan(raw, false)
 	require.NoError(t, err)
-	_, _, err = readBuildingDocument(append(raw, ' '), true)
+	_, _, err = decodeBuildingPlan(append(raw, ' '), false)
 	require.Error(t, err)
+}
+
+// A compact plan just under 1 MiB crosses the limit with jsonb's spaces
+// after commas and colons. Use disjoint rooms within the same backdrop.
+func largeBuildingDraft(t *testing.T, doc string) []byte {
+	t.Helper()
+	var p buildingPlan
+	require.NoError(t, json.Unmarshal([]byte(doc), &p))
+	f := &p.Floors[0]
+	f.Backdrop.MetresPerPixel = 1
+	f.Rooms = nil
+	for i := range 2000 {
+		x, y := float64(i%50)+0.125, float64(i/50)+0.125
+		f.Rooms = append(f.Rooms, buildingRoom{
+			Key: fmt.Sprintf("r%d", i), Name: strings.Repeat("界", 128), Kind: "ROOM",
+			Polygon: []planPoint{{x, y}, {x + 0.5, y}, {x + 0.5, y + 0.5}, {x + 0.25, y + 0.75}, {x, y + 0.5}},
+		})
+	}
+	raw := planBytes(t, p)
+	require.Less(t, len(raw), 1<<20)
+	return raw
+}
+
+func TestBuildingStoredSpacing(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	original := string(b.Draft)
+	raw := largeBuildingDraft(t, original)
+	_, compact, err := decodeBuildingPlan(raw, false)
+	require.NoError(t, err)
+	spaced := strings.NewReplacer(",", ", ", ":", ": ").Replace(string(compact))
+	require.Greater(t, len(spaced), 1<<20)
+	require.NoError(t, api.RDB.DB(ctx).Model(b).Update("draft", datatypes.JSON(spaced)).Error)
+	stored, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	require.Greater(t, len(stored.Draft), 1<<20)
+	_, again, err := readBuildingDocument(stored.Draft, true)
+	require.NoError(t, err)
+	require.Equal(t, compact, again)
+
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(stored), 0, "author")
+	require.NoError(t, err)
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	_, err = live.Floor()
+	require.NoError(t, err)
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(live.Building), original)
+	require.NoError(t, err)
+	_, err = api.RollbackBuilding(ctx, "hq", 1, buildingStamp(saved))
+	require.NoError(t, err)
+}
+
+func TestBuildingElevationBounds(t *testing.T) {
+	const limit = geo.MaxBoxDistanceM
+	p := twoFloors(t, planDraft)
+	f := &p.Floors[1]
+	f.Height = 3
+	for _, tc := range []struct {
+		order int
+		z     float64
+		valid bool
+	}{
+		{-1, -limit, true},
+		{-1, -limit - 0.001, false},
+		{-1, -1e308, false},
+		{1, limit - 3, true},
+		{1, limit - 2.999, false},
+		{1, limit + 0.001, false},
+		{1, 1e308, false},
+	} {
+		f.Order, f.Z = tc.order, tc.z
+		_, _, err := readBuildingDocument(planBytes(t, p), false)
+		if tc.valid {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "upper", "z=%g", tc.z)
+		}
+	}
+}
+
+func TestBuildingV1GroundBeforeRoom(t *testing.T) {
+	raw := planWith(secondRoom("[[0,0],[1,1]]"))
+	_, _, err := decodeBuildingPlan([]byte(raw), false)
+	var room *RoomRefusal
+	require.ErrorAs(t, err, &room)
+	invalid := strings.Replace(raw, `"order":0`, `"order":1`, 1)
+	_, _, err = decodeBuildingPlan([]byte(invalid), false)
+	require.EqualError(t, err, "invalid ground floor")
+	require.NotErrorAs(t, err, &room)
 }
 
 func TestBuildingRoomBudget(t *testing.T) {

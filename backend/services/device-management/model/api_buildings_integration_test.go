@@ -17,6 +17,21 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestBuildingStoredSpacingPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	doc := buildingDocumentForTest(t, f.api, f.ctx)
+	b := seedReadyBuilding(t, f.api, f.ctx, string(largeBuildingDraft(t, doc)))
+	require.Greater(t, len(b.Draft), 1<<20)
+	_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(b), 0, "author")
+	require.NoError(t, err)
+	current, err := f.api.BuildingByToken(f.ctx, "hq")
+	require.NoError(t, err)
+	saved, err := f.api.SaveBuildingDraft(f.ctx, "hq", buildingStamp(current), doc)
+	require.NoError(t, err)
+	_, err = f.api.RollbackBuilding(f.ctx, "hq", 1, buildingStamp(saved))
+	require.NoError(t, err)
+}
+
 // Hold the real create transaction open after INSERT. Both deletes must
 // wait, then see the newly committed reference in a fresh statement.
 func TestBuildingCreateAgainstDeletesPostgres(t *testing.T) {
