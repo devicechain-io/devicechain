@@ -126,11 +126,24 @@ func (api *Api) applyContributorEdgeOnce(ctx context.Context, deviceId uint, req
 	if !canRaise {
 		rise = occurredTime
 	}
+	missedFall := !fall.IsZero() && fall.Before(rise) && previous.Active && !previous.DecisionTs.After(fall) &&
+		!cs.otherDecidedAfter(ruleID, fall)
+	missedRise := canRaise && AlarmSeverity(severity).Valid() && (!exists || previous.DecisionTs.Before(rise))
+	if missedRise && !exists {
+		// The edge names its device by token only. A raise older than this device may belong to a
+		// deleted one that had the same token, so it is not implied. A device whose readings are
+		// dated before it was created loses only the repair: a late raise is then dropped as stale.
+		created, err := api.deviceCreatedAt(ctx, deviceId)
+		if err != nil {
+			return false, err
+		}
+		missedRise = !rise.Before(created)
+	}
 	more := false
 	switch {
-	case !fall.IsZero() && !fall.After(rise) && previous.Active && !previous.DecisionTs.After(fall):
+	case missedFall:
 		raised, occurredTime, more = false, fall, true
-	case canRaise && AlarmSeverity(severity).Valid() && (!exists || previous.DecisionTs.Before(rise)):
+	case missedRise:
 		raised, occurredTime, more = true, rise, true
 	}
 	if more {
@@ -189,6 +202,14 @@ func (api *Api) applyContributorEdgeOnce(ctx context.Context, deviceId uint, req
 		err = api.updateAlarmFromContributors(ctx, existing, newSeverity, anyActive, lastValue, encoded, occurredTime, requiresPosition)
 	}
 	return more, err
+}
+
+// deviceCreatedAt is when the device row was created, or zero if it is gone (creating the alarm
+// then fails on the same missing row).
+func (api *Api) deviceCreatedAt(ctx context.Context, deviceId uint) (time.Time, error) {
+	var d Device
+	err := api.RDB.DB(ctx).Select("created_at").Where("id = ?", deviceId).Limit(1).Find(&d).Error
+	return d.CreatedAt, err
 }
 
 // createAlarmFromContributors persists a brand-new alarm row for a device that had none. The common

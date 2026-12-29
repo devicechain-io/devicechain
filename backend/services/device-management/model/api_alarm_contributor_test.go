@@ -315,9 +315,96 @@ func cycleRequest(key string, i int) *RaiseAlarmRequest {
 	return req
 }
 
+// newCycleTestApi is newContributorTestApi with a device older than the tests' 1970 edges.
+func newCycleTestApi(t *testing.T) (*Api, *captureAlarmPublisher) {
+	t.Helper()
+	api, pub := newContributorTestApi(t)
+	setDeviceCreated(t, api, 0)
+	return api, pub
+}
+
+func setDeviceCreated(t *testing.T, api *Api, sec int) {
+	t.Helper()
+	res := api.RDB.DB(core.WithTenant(t.Context(), "acme")).Model(&Device{}).Where("id = ?", dev).Update("created_at", tsec(sec))
+	if res.Error != nil || res.RowsAffected != 1 {
+		t.Fatalf("set device creation time: %v, %d rows", res.Error, res.RowsAffected)
+	}
+}
+
+// A clear left over from a deleted device must not raise an alarm on the device that took its token.
+func TestAlarmCycleRaiseOlderThanTheDevice(t *testing.T) {
+	api, pub := newContributorTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	setDeviceCreated(t, api, 11)
+	if err := api.ApplyRaiseAlarmRequest(ctx, dev, cycleRequest("reused", 1), "MAJOR"); err != nil {
+		t.Fatal(err)
+	}
+	if a := loadAlarm(t, api, ctx, "reused"); a.State != string(AlarmStateCleared) || a.ContributorVersion != 1 || len(pub.events) != 0 {
+		t.Fatalf("want one silent cleared row, got %+v, events %v", a, eventTypes(pub.events))
+	}
+	// A raise at the instant of creation is this device's own.
+	setDeviceCreated(t, api, 10)
+	if err := api.ApplyRaiseAlarmRequest(ctx, dev, cycleRequest("own", 1), "MAJOR"); err != nil {
+		t.Fatal(err)
+	}
+	if got := eventTypes(pub.events); !slices.Equal(got, []AlarmEventType{AlarmEventRaised, AlarmEventCleared}) {
+		t.Fatalf("own raise: events %v", got)
+	}
+}
+
+// r2 held the alarm across r1's missed clear, so the alarm never cleared: one cycle, and the
+// acknowledgement stays.
+func TestAlarmCycleSharedKeyStaysOneAlarm(t *testing.T) {
+	api, pub := newCycleTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	edge := func(rule, kind, severity string, at, raised, previousClear int) {
+		t.Helper()
+		req := &RaiseAlarmRequest{AlarmKey: "hot", RuleID: rule, Edge: kind, OccurredTime: tsec(at), RequiresPosition: new(bool)}
+		if raised > 0 {
+			req.RaisedTime = tsec(raised)
+		}
+		if previousClear > 0 {
+			req.PreviousClearedTime = tsec(previousClear)
+		}
+		if err := api.ApplyRaiseAlarmRequest(ctx, dev, req, severity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edge("r1", AlarmEdgeRaised, "MAJOR", 10, 0, 0)
+	edge("r2", AlarmEdgeRaised, "CRITICAL", 12, 0, 0)
+	if err := api.RDB.DB(ctx).Model(loadAlarm(t, api, ctx, "hot")).Update("acknowledged", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	edge("r2", AlarmEdgeResolved, "CRITICAL", 25, 12, 0)
+	edge("r1", AlarmEdgeRaised, "MAJOR", 22, 0, 20)
+	edge("r1", AlarmEdgeResolved, "MAJOR", 20, 10, 0)
+	want := []AlarmEventType{AlarmEventRaised, AlarmEventEscalated, AlarmEventDeescalated}
+	if got := eventTypes(pub.events); !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	if a := loadAlarm(t, api, ctx, "hot"); a.State != string(AlarmStateActive) || !a.Acknowledged || !a.RaisedTime.Equal(tsec(10)) {
+		t.Fatalf("one acknowledged alarm expected, got %+v", a)
+	}
+}
+
+// A previous clear at the raise's own instant is impossible, and must not turn the raise into a clear.
+func TestAlarmCyclePreviousClearAtTheRaise(t *testing.T) {
+	api, pub := newCycleTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	raiseEdge(t, api, ctx, "tie", "r", "MAJOR", 10)
+	req := cycleRequest("tie", 2)
+	req.PreviousClearedTime = req.OccurredTime
+	if err := api.ApplyRaiseAlarmRequest(ctx, dev, req, "MAJOR"); err != nil {
+		t.Fatal(err)
+	}
+	if a := loadAlarm(t, api, ctx, "tie"); a.State != string(AlarmStateActive) || len(pub.events) != 1 {
+		t.Fatalf("the raise became a clear: %+v, events %v", a, eventTypes(pub.events))
+	}
+}
+
 // Delay each edge to each later slot, duplicating every delivery.
 func TestAlarmCycleOneLate(t *testing.T) {
-	api, pub := newContributorTestApi(t)
+	api, pub := newCycleTestApi(t)
 	ctx := core.WithTenant(t.Context(), "acme")
 	for late := range 6 {
 		for dest := late; dest < 6; dest++ {
@@ -359,7 +446,7 @@ func TestAlarmCycleOneLate(t *testing.T) {
 }
 
 func TestAlarmCyclePermutations(t *testing.T) {
-	api, _ := newContributorTestApi(t)
+	api, _ := newCycleTestApi(t)
 	ctx := core.WithTenant(t.Context(), "acme")
 	order := []int{0, 1, 2, 3, 4, 5}
 	var visit func(int)
@@ -387,7 +474,7 @@ func TestAlarmCyclePermutations(t *testing.T) {
 }
 
 func TestAlarmCyclePredecessors(t *testing.T) {
-	api, pub := newContributorTestApi(t)
+	api, pub := newCycleTestApi(t)
 	ctx := core.WithTenant(t.Context(), "acme")
 	apply := func(r *RaiseAlarmRequest, severity string, want ...AlarmEventType) {
 		t.Helper()
