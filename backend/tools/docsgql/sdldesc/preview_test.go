@@ -124,6 +124,8 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 		},
 		"device-management": {
 			"Query.outcomeExecutions", "Query.outcomeStopTargets", "OutcomeExecution", "OutcomeExecutionPage", "OutcomeStopTarget", "OutcomeStopTargetPage",
+			"Mutation.setDeviceProfileOutcome", "Mutation.clearDeviceProfileOutcome",
+			"DeviceProfile.outcome", "DeviceProfileVersion.outcome", "AutomationReviewProfileChangeArea.OUTCOME",
 			"ControlHoldPlaceRequest.requestId", "PendingControlHold",
 			"Query.pendingControlHold", "Mutation.cancelPendingControlHold",
 		},

@@ -213,3 +213,16 @@ func (r *DeviceProfileResolver) ActiveProfileVersion() (*DeviceProfileVersionRes
 	}
 	return &DeviceProfileVersionResolver{M: *v, S: r.S, C: r.C}, nil
 }
+
+func (r *DeviceProfileResolver) Outcome() *string {
+	return util.MetadataStr(r.M.OutcomeDeclaration)
+}
+
+func (r *DeviceProfileVersionResolver) Outcome() (*string, error) {
+	snap, err := model.ParseProfileSnapshot(r.M.Snapshot)
+	if err != nil || snap.Outcome == nil {
+		return nil, err
+	}
+	raw := string(snap.Outcome)
+	return &raw, nil
+}

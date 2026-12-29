@@ -157,6 +157,8 @@ const (
 		`setDeviceProfileConfigurationDeclaration(token:$token,keys:$keys){token}}`
 	mSetDecoder     = `mutation ProductSetDecoder($profileToken:String!,$document:String!){setDeviceProfileDecoder(profileToken:$profileToken,document:$document){token}}`
 	mClearDecoder   = `mutation ProductClearDecoder($profileToken:String!){clearDeviceProfileDecoder(profileToken:$profileToken){token}}`
+	mSetOutcome     = `mutation ProductSetOutcome($token:String!,$doc:String!){setDeviceProfileOutcome(token:$token,declaration:$doc){token}}`
+	mClearOutcome   = `mutation ProductClearOutcome($token:String!){clearDeviceProfileOutcome(token:$token){token}}`
 	mPublishProfile = `mutation ProductPublishProfile($token:String!,$label:String){publishDeviceProfile(token:$token,label:$label){version}}`
 
 	mCreateMetric = `mutation ProductCreateMetric($request:MetricDefinitionCreateRequest!){createMetricDefinition(request:$request){token}}`
@@ -843,6 +845,18 @@ func (pl *planner) profile(d Profile, live *LiveProfile, liveAt map[Kind]map[str
 					})
 			}
 		}
+	}
+
+	// Set only after the metrics and configuration keys it names are in place.
+	if !eqDoc(d.Outcome, have.Outcome) {
+		mutation, vars := mClearOutcome, map[string]any{"token": d.Token}
+		if len(d.Outcome) != 0 {
+			mutation, vars["doc"] = mSetOutcome, string(d.Outcome)
+		}
+		mark(Change{Kind: KindProfile, Token: d.Token, Action: ActionUpdate, Fields: []string{"outcome"}},
+			"update the outcome declaration of profile "+d.Token, func(ctx context.Context) error {
+				return pl.send(ctx, pl.ep.DeviceManagement, mutation, vars)
+			})
 	}
 
 	// Publish when this run changed the draft, the profile was never published, or the

@@ -102,11 +102,11 @@ const (
 	qProfiles = `query ProductProfiles($criteria:DeviceProfileSearchCriteria!){` +
 		`deviceProfiles(criteria:$criteria){results{token name description category metadata activeVersion ` +
 		`location{expectedAccuracyMeters expectedUpdateIntervalSeconds} ` +
-		`configurationDeclaration{key valueType description} decoder{document} ` +
+		`configurationDeclaration{key valueType description} decoder{document} outcome ` +
 		`metricDefinitions{token metricKey name description dataType unit minValue maxValue enum descriptor metadata expression calculated} ` +
 		`commandDefinitions{token commandKey name description parameterSchema impact metadata} ` +
 		`detectionRules{token name description definition authoringGraph enabled metadata entityGroupToken entityGroupVersion} ` +
-		`activeProfileVersion{version configurationDeclaration{key valueType description} decoder{document} ` +
+		`activeProfileVersion{version configurationDeclaration{key valueType description} decoder{document} outcome ` +
 		`metrics{metricKey dataType unit minValue maxValue allowedValues calculated} ` +
 		`commands{commandKey name description parameterSchema impact}}} ` +
 		`pagination{totalRecords}}}`
@@ -138,6 +138,7 @@ const (
 type PublishedView struct {
 	Config   []ConfigKey
 	Decoder  Doc
+	Outcome  Doc
 	Metrics  []pubMetric
 	Commands []pubCommand
 }
@@ -318,6 +319,7 @@ type apiProfile struct {
 	Location      *Location      `json:"location"`
 	ConfigDecl    []apiConfigKey `json:"configurationDeclaration"`
 	Decoder       *apiDecoder    `json:"decoder"`
+	Outcome       *string        `json:"outcome"`
 	MetricDefs    []struct {
 		Token       string   `json:"token"`
 		MetricKey   string   `json:"metricKey"`
@@ -357,6 +359,7 @@ type apiProfile struct {
 		Version    int            `json:"version"`
 		ConfigDecl []apiConfigKey `json:"configurationDeclaration"`
 		Decoder    *apiDecoder    `json:"decoder"`
+		Outcome    *string        `json:"outcome"`
 		Metrics    []struct {
 			MetricKey     string   `json:"metricKey"`
 			DataType      string   `json:"dataType"`

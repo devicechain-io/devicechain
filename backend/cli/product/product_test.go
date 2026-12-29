@@ -271,6 +271,7 @@ func planText(p *Plan) string {
 func TestAChangeIsPlannedAppliedAndPublishedOnce(t *testing.T) {
 	f, dir := seeded(t)
 	editBundle(t, dir, func(b *Bundle) {
+		b.Profiles[1].Outcome = Doc(`{"measurement":"temp","scale":10}`)
 		b.Profiles[0].Metrics[0].Unit = "MW.h"             // meter / kwh
 		b.DeviceTypes[0].Name = "Thermo v1 renamed"        // meter-v1? sorted: meter-v1 first
 		b.Dashboards[0].Definition = Doc(`{"widgets":[]}`) // draft changes, then a publish
@@ -290,6 +291,9 @@ func TestAChangeIsPlannedAppliedAndPublishedOnce(t *testing.T) {
 		}
 	}
 	apply(t, f, dir, env(defaultEnv))
+	out := filepath.Join(t.TempDir(), "export")
+	export(t, f, out)
+	sameTree(t, tree(t, dir), tree(t, out))
 	if p2 := plan(t, f, dir, env(defaultEnv)); !p2.Empty() {
 		t.Fatalf("after apply the plan is not empty:\n%s", planText(p2))
 	}

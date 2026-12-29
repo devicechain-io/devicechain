@@ -37,8 +37,10 @@ func DecodeFields(doc []byte, dst any, fields ...string) error {
 	if err != nil {
 		return err
 	}
-	if len(root) != len(fields) {
-		return invalid("missing required field")
+	for _, key := range fields {
+		if _, present := root[key]; !present {
+			return invalid("missing required field %q", key)
+		}
 	}
 	return json.Unmarshal(doc, dst)
 }

@@ -107,6 +107,8 @@ func TestReviewClassification(t *testing.T) {
 			s.Metrics[2].Description = sql.NullString{String: "label", Valid: true}
 		},
 			[]ProfileChange{{Area: "METRIC", Key: "unread", Change: "MODIFIED"}, {Area: "RULE", Key: "r1", Change: "MODIFIED", Automation: true}}, []string{}},
+		{"outcome", ReviewKindNoAutomationChange, func(s *ProfileSnapshot) { s.Outcome = json.RawMessage(`{"step":1}`) },
+			[]ProfileChange{{Area: "OUTCOME", Change: "ADDED"}}, []string{}},
 		{"decoder", ReviewKindUnreviewable, func(s *ProfileSnapshot) { s.Decoder = json.RawMessage(`{"v":1}`) },
 			[]ProfileChange{{Area: "DECODER", Change: "ADDED", Automation: true}}, []string{"decoder, which produces the values rules read, changes"}},
 		{"description", ReviewKindNoAutomationChange, func(s *ProfileSnapshot) { s.Rules[0].Description = sql.NullString{String: "help", Valid: true} },
