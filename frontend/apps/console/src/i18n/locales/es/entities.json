@@ -137,6 +137,8 @@
   "geofenceShape": "Cómo describir la geocerca",
   "geofenceShapeDrawn": "Dibujar en el mapa",
   "geofenceShapeBox": "Caja en un marco local (vista previa)",
+  "geofenceShape_PRISM_3D": "Prisma en un marco local (vista previa)",
+  "geofenceShape_CORRIDOR_3D": "Corredor en un marco local (vista previa)",
   "geofenceBoxFrame": "Marco local",
   "geofenceBoxFrameHelp": "La caja se coloca en metros de este marco.",
   "geofenceBoxNoFrames": "Aún no hay marcos locales. Crea uno primero en Áreas.",
