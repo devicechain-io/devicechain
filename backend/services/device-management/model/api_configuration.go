@@ -4,6 +4,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 // configuration document is built from the declaration frozen into its profile's ACTIVE
 // published version and the device's SHARED attributes (BuildConfigurationDocument).
 // Revisions are minted eagerly, in the same transaction as a SHARED write or delete of a
-// declared key, and only when the document's digest differs from the latest revision.
+// declared key, when the digest or outcome sources change.
 // A profile publish does not re-snapshot the fleet: the read API reports `Stale` instead.
 
 // DeviceConfigurationRevisionSearchResults is a page of a device's revisions.
@@ -169,8 +170,8 @@ func configurationScopeEligible(entityType, scope string) bool {
 // reconcileDeviceConfigurationOnTx runs inside the transaction of a SHARED attribute write
 // or delete. When the key is declared by the device's active profile version it checks
 // the resulting document — refusing a value the declared type cannot carry, and a
-// document over MaxConfigurationDocumentBytes — and mints a new revision iff the digest
-// differs from the latest one. A key that is not declared cannot change the document, so
+// document over MaxConfigurationDocumentBytes — and mints a new revision if the digest
+// or outcome sources change. A key that is not declared cannot change the document, so
 // it costs one declaration lookup and nothing else.
 //
 // written is true for a set (the key must then appear in the document) and false for a
@@ -240,10 +241,13 @@ func reconcileDeclaredConfiguration(ctx context.Context, tx *gorm.DB, deviceId u
 		if err != nil {
 			return nil, err
 		}
+		// An equal-value write can supersede a source. The attribute write
+		// already passed admission for that key, and no other value changed.
 		if latest != nil && latest.Digest == doc.Digest {
-			return nil, nil
-		}
-		if err := admit(tx, doc, latest); err != nil {
+			if len(latest.OutcomeSources) == 0 {
+				return nil, nil
+			}
+		} else if err := admit(tx, doc, latest); err != nil {
 			return nil, err
 		}
 	}
@@ -298,16 +302,52 @@ func previewConfigurationDocument(declared []ConfigurationKey, attrs []*EntityAt
 	return validateConfigurationWrite(doc, attr.AttrKey, true)
 }
 
+// Under lockDeviceConfiguration, match posts to current SHARED heads, even
+// after a profile hid and reintroduced a key. Stop does not erase a post.
+// The fleet transaction charges its own post only after minting this row.
+func configurationOutcomeSources(tx *gorm.DB, deviceId uint, doc *ConfigurationDocument) ([]OutcomeSource, error) {
+	var posts []OutcomePost
+	err := tx.Select("outcome_posts.line_id, outcome_posts.config_key, outcome_posts.key_generation").
+		Joins(`JOIN entity_attribute_generations h ON h.tenant_id = outcome_posts.tenant_id
+			AND h.device_id = outcome_posts.incarnation AND h.attr_key = outcome_posts.config_key
+			AND h.scope = ? AND h.generation = outcome_posts.key_generation`, string(AttributeScopeShared)).
+		Where("outcome_posts.incarnation = ?", deviceId).Find(&posts).Error
+	if err != nil {
+		return nil, err
+	}
+	var sources []OutcomeSource
+	if len(posts) > 0 {
+		keys, err := parseConfigurationDocument(string(doc.Canonical))
+		if err != nil {
+			return nil, err
+		}
+		for _, post := range posts {
+			if _, present := keys[post.ConfigKey]; present {
+				sources = append(sources, OutcomeSource{LineId: post.LineId, ConfigKey: post.ConfigKey, KeyGeneration: post.KeyGeneration})
+			}
+		}
+	}
+	state, _ := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+	if state != nil && state.outcomeSource != nil {
+		sources = append(sources, *state.outcomeSource)
+	}
+	slices.SortFunc(sources, func(a, b OutcomeSource) int { return cmp.Compare(a.LineId, b.LineId) })
+	return sources, nil
+}
+
 // mintConfigurationRevision appends a revision for doc unless the latest revision already
-// carries its digest. It returns the revision now current and whether this call minted it. The
-// caller holds the device's configuration lock.
+// carries its digest and sources. The caller holds the device's configuration lock.
 func mintConfigurationRevision(tx *gorm.DB, deviceId uint, doc *ConfigurationDocument,
 	versionId *uint, actor string) (*DeviceConfigurationRevision, bool, error) {
 	latest, err := latestConfigurationRevision(tx, deviceId)
 	if err != nil {
 		return nil, false, err
 	}
-	if latest != nil && latest.Digest == doc.Digest {
+	sources, err := configurationOutcomeSources(tx, deviceId, doc)
+	if err != nil {
+		return nil, false, err
+	}
+	if latest != nil && latest.Digest == doc.Digest && slices.Equal(latest.OutcomeSources, sources) {
 		return latest, false, nil
 	}
 	next := int64(1)
@@ -321,6 +361,7 @@ func mintConfigurationRevision(tx *gorm.DB, deviceId uint, doc *ConfigurationDoc
 		Document:         string(doc.Canonical),
 		Digest:           doc.Digest,
 		Actor:            actor,
+		OutcomeSources:   sources,
 	}
 	if err := tx.Create(rev).Error; err != nil {
 		return nil, false, err

@@ -2974,7 +2974,8 @@ CREATE TABLE "device-management".device_configuration_revisions (
  profile_version_id bigint,
  document text NOT NULL,
  digest character varying(71) NOT NULL,
- actor character varying(256)
+ actor character varying(256),
+ outcome_sources jsonb
 );
 CREATE TABLE "device-management".device_configuration_states (
  id bigint NOT NULL,
@@ -3921,7 +3922,8 @@ CREATE TABLE "device-management".outcome_posts (
  before_reading bigint,
  rising boolean,
  progress boolean,
- applied_at timestamp with time zone
+ applied_at timestamp with time zone,
+ handed_at timestamp with time zone
 );
 CREATE TABLE "device-management".pending_alarm_events (
  id bigint NOT NULL,

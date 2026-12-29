@@ -434,6 +434,7 @@ type OutcomePost struct {
 	BeforeReading                 int64
 	Rising, Progress              bool
 	AppliedAt                     *time.Time
+	HandedAt                      *time.Time
 }
 
 func (p OutcomePost) AuditLabel() string { return p.DecisionDigest }
