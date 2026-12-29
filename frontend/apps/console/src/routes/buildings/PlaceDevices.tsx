@@ -59,11 +59,17 @@ const samePlace = (a: Place, b: Place) => a.floor === b.floor && a.at[0] === b.a
 function Placing({ plan, start, session, onChanged }: { plan: BuildingPlan; start: string; session: Session; onChanged: (plan: BuildingPlan) => void }) {
   const { t } = useTranslation('buildings');
   const [device, setDevice] = useState('');
-  const [place, setPlace] = useState<Place>({ floor: start, at: NOWHERE, up: '1' });
-  const { at, up } = place;
   const floors = byElevation(plan.floors);
   const several = floors.length > 1;
-  const floor = floors.find(({ key }) => key === place.floor) ?? groundOf(floors);
+  const [shownFloor, setShownFloor] = useState(start);
+  const floor = floors.find(({ key }) => key === shownFloor) ?? groundOf(floors);
+  /** By floor: where the chosen device would go. What was entered stays while someone looks at another floor. */
+  const [entered, setEntered] = useState<Readonly<Record<string, Place>>>({});
+  const place = entered[floor.key] ?? { floor: floor.key, at: NOWHERE, up: '1' };
+  const { at, up } = place;
+  const setPlace = (next: Place) => setEntered((all) => ({ ...all, [next.floor]: next }));
+  /** Shows this place alone: whatever else was entered is over. */
+  const startAt = (next: Place) => { setEntered({ [next.floor]: next }); setShownFloor(next.floor); };
   const picture = floor.picture!;
   const [busy, setBusy] = useState(false);
   /** The plan shown here is from before a change, and the one after it could not be read. */
@@ -80,13 +86,14 @@ function Placing({ plan, start, session, onChanged }: { plan: BuildingPlan; star
 
   function choose(token: string) {
     setDevice(token);
-    setPlace(placeOf(plan, token, floor.key));
+    startAt(placeOf(plan, token, floor.key));
     say(null);
   }
   /** On another floor the device has no place yet: it is set there anew, never taken over from below or above. */
   function showFloor(key: string) {
     const known = placeOf(plan, device, key);
-    setPlace(known.floor === key ? known : { floor: key, at: NOWHERE, up });
+    if (!entered[key]) setPlace(known.floor === key ? known : { floor: key, at: NOWHERE, up });
+    setShownFloor(key);
     say(null);
   }
   async function change(write: Promise<{ problem?: WriteProblem }>, done: string) {
@@ -105,7 +112,9 @@ function Placing({ plan, start, session, onChanged }: { plan: BuildingPlan; star
     const read = fresh && typeof fresh === 'object' && 'building' in fresh ? fresh : null;
     if (read) {
       // A place that is not the one shown before is shown first: nobody moves a device over a place they did not see.
-      if (!samePlace(placeOf(read, device, floor.key), placeOf(plan, device, floor.key))) setPlace(placeOf(read, device, floor.key));
+      // Nor over to another floor: a place on a floor that is gone would be one on the floor that is shown instead.
+      const now = placeOf(read, device, read.floors.some(({ key }) => key === floor.key) ? floor.key : groundOf(read.floors).key);
+      if (!samePlace(now, placeOf(plan, device, floor.key))) startAt(now);
       onChanged(read);
     }
     setStale(!read);
@@ -161,7 +170,7 @@ function Placing({ plan, start, session, onChanged }: { plan: BuildingPlan; star
         )}
         {stale && <Notice role="alert" action={<Button size="sm" variant="outline" disabled={busy} onClick={() => { say(null); void reread(); }}>{t('common:retry')}</Button>}>{t('placeStale')}</Notice>}
         <div role="status">
-          {said && ('done' in said ? <p>{said.done}</p> : <Notice>{t(said.problem.is === 'conflict' && !stale ? 'placeConflict' : said.problem.is === 'room' ? 'write_refused' : `write_${said.problem.is}`)}</Notice>)}
+          {said && ('done' in said ? <p>{said.done}</p> : <Notice>{said.problem.is === 'invalid' ? t('write_invalid', { reason: said.problem.reason }) : t(said.problem.is === 'conflict' && !stale ? 'placeConflict' : said.problem.is === 'room' ? 'write_refused' : `write_${said.problem.is}`)}</Notice>)}
         </div>
         {plan.placements.length > 0 && (
           <ul aria-label={t('pins')} className="max-h-72 space-y-1 overflow-y-auto">

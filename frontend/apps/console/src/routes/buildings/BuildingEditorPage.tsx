@@ -114,7 +114,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const several = plan.floors.length > 1;
   // A floor that was removed, here or by the plan that was loaded, gives way to the ground floor.
   const floor = plan.floors.find(({ key }) => key === onFloor) ?? groundOf(plan.floors);
-  const { picture: newPicture, outline } = work.begun?.[floor.key] ?? {};
+  const { picture: newPicture, outline, scale } = work.begun?.[floor.key] ?? {};
   const dirty = !deleted && isDirty(work);
   const change = (next: Partial<Floor>) => setWork((now) => ({ ...now, plan: withFloor(now.plan, floor.key, next) }));
   const begin = (next: Begun) => setWork((now) => withBegun(now, floor.key, next));
@@ -139,7 +139,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const notSavable = wrong ? t('blockedRoom', { name: roomName(wrong.room.name || t('roomName'), wrong.of) })
     : !wrongFloor ? null
       : wrongFloor.over ? t('floorOverlaps', { name: wrongFloor.floor.name, below: wrongFloor.over.name })
-        : several ? t('blockedFloorNamed', { name: wrongFloor.floor.name || wrongFloor.floor.short || t('floorName') }) : t('blockedFloor');
+        : several || !wrongFloor.floor.short.trim() ? t('blockedFloorNamed', { name: wrongFloor.floor.name || wrongFloor.floor.short || t('floorName') }) : t('blockedFloor');
   const notPublishable = !mayLook ? t('publishNoRight') : notSavable ?? (
     bare ? (several ? t('publishFloorNoPicture', { name: bare.name }) : t('publishNoPicture'))
       : plan.floors.every(({ rooms }) => rooms.length === 0) ? t('publishNoRooms')
@@ -173,6 +173,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     return got ?? undefined;
   }
   function explain(problem: WriteProblem) {
+    if (problem.is === 'invalid') return setFailed(t('write_invalid', { reason: problem.reason }));
     if (problem.is !== 'room') return setFailed(t(`write_${problem.is}`));
     const of = plan.floors.find(({ rooms }) => rooms.some((r) => r.key === problem.room));
     const room = of?.rooms.find((r) => r.key === problem.room);
@@ -290,7 +291,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   };
 
   function applyScale(picture: StoredPicture, lie: Backdrop) {
-    setWork((now) => withBegun({ ...now, plan: withPicture(now.plan, floor.key, picture, lie) }, floor.key, { picture: undefined }));
+    setWork((now) => withBegun({ ...now, plan: withPicture(now.plan, floor.key, picture, lie) }, floor.key, { picture: undefined, scale: undefined }));
     setNote(t('scaleUsed'));
     setTab('rooms');
   }
@@ -353,11 +354,11 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
             {work.severalFloors && <FloorButtons full={plan.floors.length >= MAX_FLOORS} removable={floor.order !== 0} onAdd={addFloor} onRemove={() => void removeFloor()} />}
           </SectionPanel>
           <SectionPanel title={t('picture')}>
-            <PictureImport key={floor.key} building={token} session={session} replaces={stored !== null} onStored={(picture) => begin({ picture })} />
+            <PictureImport key={floor.key} building={token} session={session} replaces={stored !== null} onStored={(picture) => begin({ picture, scale: undefined })} />
           </SectionPanel>
           {stored && (
             <SectionPanel title={t('scale')} description={newPicture ? t('scaleNeeded') : undefined}>
-              <ScalePicture key={`${floor.key} ${stored.token}`} picture={{ url, widthPx: stored.widthPx, heightPx: stored.heightPx }} now={newPicture ? null : paper.lie} rooms={floor.rooms} under={under} onScale={(lie) => applyScale(stored, lie)} />
+              <ScalePicture key={`${floor.key} ${stored.token}`} picture={{ url, widthPx: stored.widthPx, heightPx: stored.heightPx }} now={newPicture ? null : paper.lie} rooms={floor.rooms} under={under} begun={scale} onBegin={(next) => begin({ scale: next })} onScale={(lie) => applyScale(stored, lie)} />
             </SectionPanel>
           )}
         </TabsContent>

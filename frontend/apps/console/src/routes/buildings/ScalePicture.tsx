@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Gives a picture its scale: the plan's zero point, a second point, and the true distance between them.
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
@@ -16,6 +15,7 @@ import type { ShownFloorPicture } from './PlanParts';
 import { PlanCanvas } from './PlanCanvas';
 import { PlaceFields, isPlace, type OpenPlace } from './PointFields';
 import { metresText } from './plan-device';
+import type { ScaleWork } from './plan-document';
 import type { TracedRoom, Under } from './RoomTracer';
 import type { Ring } from './rings';
 import { asPixels, calibrated, toMetres, toPixels, type Backdrop, type Point } from './transform';
@@ -24,22 +24,24 @@ const NOWHERE: OpenPlace = ['', ''];
 const NAMES = ['zeroPoint', 'secondPoint'] as const;
 const ANY_STEP = 'any';
 
-export function ScalePicture({ picture, now, rooms, under, onScale }: {
+export function ScalePicture({ picture, now, rooms, under, begun, onBegin, onScale }: {
   picture: ShownFloorPicture;
   /** How the picture lies already, when it does. */
   now: Backdrop | null;
   rooms: readonly TracedRoom[];
   under?: Under;
+  /** What was marked and typed before, on this floor. */
+  begun?: ScaleWork;
+  onBegin: (begun: ScaleWork) => void;
   onScale: (lie: Backdrop) => void;
 }) {
   const { t } = useTranslation('buildings');
   const paper = asPixels(picture.heightPx);
-  const [points, setPoints] = useState<[OpenPlace, OpenPlace]>([now ? toMetres(paper, [now.originX, now.originY]) : NOWHERE, NOWHERE]);
-  const [turn, setTurn] = useState<0 | 1>(now ? 1 : 0);
-  const [distance, setDistance] = useState('');
-  const [direction, setDirection] = useState('');
+  const work: ScaleWork = begun ?? { points: [now ? toMetres(paper, [now.originX, now.originY]) : NOWHERE, NOWHERE], turn: now ? 1 : 0, distance: '', direction: '' };
+  const { points, turn, distance, direction } = work;
+  const change = (next: Partial<ScaleWork>) => onBegin({ ...work, ...next });
   const numbers = useNumberValidity();
-  const set = (which: 0 | 1, to: OpenPlace) => setPoints(([a, b]) => (which === 0 ? [to, b] : [a, to]));
+  const withPoint = (which: 0 | 1, to: OpenPlace): ScaleWork['points'] => (which === 0 ? [to, points[1]] : [points[0], to]);
 
   const [zero, second] = points;
   const on = (place: OpenPlace): Point | null => {
@@ -64,27 +66,27 @@ export function ScalePicture({ picture, now, rooms, under, onScale }: {
         rooms={lie ? rooms.map((room) => ({ ...room, polygon: onPaper(room.polygon) })) : []}
         under={lie && under ? under.rings.map(onPaper) : undefined}
         marks={points.flatMap((point, i) => (isPlace(point) ? [{ key: NAMES[i], label: t(NAMES[i]), point, chosen: turn === i }] : []))}
-        onPoint={(point) => { set(turn, point); setTurn(1); }}
+        onPoint={(point) => change({ points: withPoint(turn, point), turn: 1 })}
       />
       <div className="space-y-4 text-sm">
         <p className="text-muted-foreground">{t('scaleHelp')}</p>
         {under && <Notice>{t('sameZero', { name: under.name })}{lie && ` ${t('underlay', { name: under.name })}`}</Notice>}
         {NAMES.map((name, i) => (
           <div key={name} className="space-y-1.5" role="group" aria-label={t(name)}>
-            <ToggleButton pressed={turn === i} onClick={() => setTurn(i as 0 | 1)} className={cn('w-full rounded-md border border-border px-2 py-1.5 text-start font-medium max-sm:justify-start', turn === i && 'border-primary bg-primary/10')}>
+            <ToggleButton pressed={turn === i} onClick={() => change({ turn: i as 0 | 1 })} className={cn('w-full rounded-md border border-border px-2 py-1.5 text-start font-medium max-sm:justify-start', turn === i && 'border-primary bg-primary/10')}>
               {t(name)}
             </ToggleButton>
-            <div className="grid grid-cols-2 gap-2"><PlaceFields name={t(name)} point={points[i]} pixels onChange={(place) => set(i as 0 | 1, place)} />
+            <div className="grid grid-cols-2 gap-2"><PlaceFields name={t(name)} point={points[i]} pixels onChange={(place) => change({ points: withPoint(i as 0 | 1, place) })} />
               <span className="text-xs text-muted-foreground">{t('fromLeft')}</span><span className="text-xs text-muted-foreground">{t('fromBottom')}</span></div>
           </div>
         ))}
         {outside && <Notice role="status">{t('pointOutside')}</Notice>}
         <NumberValidityScope validity={numbers}>
           <FormField label={t('distance')} htmlFor="scale-distance">
-            <NumberField id="scale-distance" value={distance} min={0} step={ANY_STEP} onValueChange={setDistance} />
+            <NumberField id="scale-distance" value={distance} min={0} step={ANY_STEP} onValueChange={(text) => change({ distance: text })} />
           </FormField>
           <FormField label={t('direction')} htmlFor="scale-direction" description={t('directionHelp')}>
-            <NumberField id="scale-direction" value={direction} min={0} max={360} step={ANY_STEP} onValueChange={setDirection} />
+            <NumberField id="scale-direction" value={direction} min={0} max={360} step={ANY_STEP} onValueChange={(text) => change({ direction: text })} />
           </FormField>
         </NumberValidityScope>
         {lie && <p role="status">{t(next ? 'sizeNext' : 'sizeNow', { width: metresText(round(picture.widthPx * lie.metresPerPixel)), height: metresText(round(picture.heightPx * lie.metresPerPixel)) })}</p>}

@@ -308,9 +308,10 @@ export async function listVersions(token: string, session: Session) {
 
 /**
  * Why a change was not made. `unknown`: no answer came, so it may have been made.
- * `room`: the server refused one room of the plan and says which and why.
+ * `room`: the server refused one room of the plan and says which and why. `invalid`: it says in its own
+ * words what it does not accept.
  */
-export type WriteProblem = { is: 'conflict' | 'upgrading' | 'off' | 'forbidden' | 'picture' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string };
+export type WriteProblem = { is: 'conflict' | 'upgrading' | 'off' | 'forbidden' | 'picture' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string } | { is: 'invalid'; reason: string };
 
 function writeProblem(err: unknown): WriteProblem {
   if (isStaleWrite(err)) return { is: 'conflict' };
@@ -320,6 +321,7 @@ function writeProblem(err: unknown): WriteProblem {
   if (!(err instanceof GraphQLRequestError) || !err.errors?.length) return { is: 'unknown' };
   const [{ message, extensions }] = err.errors;
   if (typeof extensions?.room === 'string') return { is: 'room', room: extensions.room, reason: String(extensions.reason) };
+  if (extensions?.code === 'INVALID_VALUE') return { is: 'invalid', reason: message };
   // These two have no code of their own.
   if (message.includes('confirmed single-release pod inventory')) return { is: 'upgrading' };
   return { is: message.includes('building picture is unavailable') ? 'picture' : 'refused' };

@@ -9,6 +9,7 @@
 import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
 import { roomProblem, type TracedRoom } from './RoomTracer';
+import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
 import { holds } from './rings';
 import { mm, type Backdrop, type Point } from './transform';
@@ -53,15 +54,16 @@ export function newPlan({ id, token, revision, latitude, longitude, elevationMet
 }
 
 /**
- * The plan with its names as the server stores them, so that what was sent can be recognised again. The
- * order follows the elevation: it is counted anew only when someone moved a floor past another.
+ * The plan as the server stores it, names without spaces around them and heights in whole millimetres, so
+ * that what was sent can be recognised again. The order follows the elevation: it is counted anew only
+ * when someone moved a floor past another.
  */
 export function trimmed(plan: PlanDocument): PlanDocument {
   const up = byElevation(plan.floors);
   const inOrder = up.every((floor, i) => i === 0 || up[i - 1].order < floor.order);
   const ground = up.indexOf(groundOf(up));
   return { ...plan, floors: plan.floors.map((floor) => ({
-    ...floor, name: floor.name.trim(), short: floor.short.trim(), order: inOrder ? floor.order : up.indexOf(floor) - ground,
+    ...floor, name: floor.name.trim(), short: floor.short.trim(), z: mm(floor.z), height: mm(floor.height), order: inOrder ? floor.order : up.indexOf(floor) - ground,
     rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })),
   })) };
 }
@@ -108,8 +110,11 @@ export function withNewFloor(plan: PlanDocument, above: boolean, nameOf: (order:
   const next = above ? up[up.length - 1] : up[0];
   const order = next.order + (above ? 1 : -1);
   const height = next.height > 0 ? next.height : 3;
+  // A floor that was moved past others keeps its name, so the number that belongs here may be in use.
+  let number = order;
+  while (plan.floors.some(({ name, short }) => name.trim() === nameOf(number) || short.trim() === String(number))) number += above ? 1 : -1;
   const added: Floor = {
-    key: `floor-${crypto.randomUUID().slice(0, 8)}`, name: nameOf(order), short: String(order), order,
+    key: `floor-${crypto.randomUUID().slice(0, 8)}`, name: nameOf(number), short: String(number), order,
     z: mm(above ? next.z + height : next.z - height), height, backdrop: noPicture(), rooms: [],
   };
   return { plan: withFloors(plan, [...plan.floors, added]), added };
@@ -121,10 +126,11 @@ const MOST_METRES = 10_000;
 
 /** The first floor with a missing or impossible field, or one that starts under the ceiling of the floor below it. */
 export function floorProblem(floors: readonly Floor[]): { floor: Floor; over?: Floor } | null {
-  const bad = floors.find(({ name, short, z, height }) => !name.trim() || !short.trim() || !(height >= 0.1 && height <= MOST_METRES) || !(z >= -MOST_METRES && mm(z + height) <= MOST_METRES));
+  const bad = floors.find(({ name, short, z, height }) => !name.trim() || !short.trim() || !(height >= 0.1 && height <= MOST_METRES) || !(z >= -MOST_METRES && mm(mm(z) + mm(height)) <= MOST_METRES));
   if (bad) return { floor: bad };
   const up = byElevation(floors);
-  const i = up.findIndex((floor, n) => n > 0 && mm(floor.z - up[n - 1].z) < mm(up[n - 1].height));
+  // Each elevation is rounded by itself first, as the server does: rounding the gap alone can find room that is not there.
+  const i = up.findIndex((floor, n) => n > 0 && mm(mm(floor.z) - mm(up[n - 1].z)) < mm(up[n - 1].height));
   return i > 0 ? { floor: up[i], over: up[i - 1] } : null;
 }
 
@@ -171,6 +177,16 @@ export interface Begun {
   picture?: StoredPicture;
   /** The corners of a room that is being drawn. They join the plan when it is closed. */
   outline?: Point[];
+  /** What was marked and typed for the scale of the picture. It becomes the scale only when someone says so. */
+  scale?: ScaleWork;
+}
+
+export interface ScaleWork {
+  points: readonly [OpenPlace, OpenPlace];
+  /** The point the next click sets. */
+  turn: 0 | 1;
+  distance: string;
+  direction: string;
 }
 
 export const withBegun = (work: PlanWork, floor: string, change: Begun): PlanWork => ({ ...work, begun: { ...work.begun, [floor]: { ...work.begun?.[floor], ...change } } });

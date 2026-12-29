@@ -21,7 +21,7 @@ import { PictureImport } from './PictureImport';
 import type { BuildingPlan } from '@/lib/api/buildings';
 import type { WorkerAnswer } from './picture.worker';
 import { draft, plan, towerPlan } from './fixtures.testutil';
-import { keepWork, keptWork, type PlanDocument } from './plan-document';
+import { floorProblem, keepWork, keptWork, type PlanDocument } from './plan-document';
 
 type Answer = (variables: Record<string, any>) => unknown;
 let on: Record<string, Answer>;
@@ -864,6 +864,7 @@ const startWith = (document: PlanDocument) => { severalFloors = true; server.tex
 const toFloor = (name: string | RegExp) => fireEvent.click(screen.getByRole('radio', { name }));
 const text = (name: string) => screen.getByRole<HTMLInputElement>('textbox', { name });
 const write = (name: string, value: string) => fireEvent.change(text(name), { target: { value } });
+const theNames = () => screen.getAllByRole('radio').map((radio) => [radio.getAttribute('aria-label'), radio.textContent]);
 const keyed = (document: PlanDocument, key: string) => document.floors.find((floor) => floor.key === key)!;
 
 it('offers no other floor while the server takes only one, and does not open a plan it would not take back', async () => {
@@ -1150,4 +1151,135 @@ it('a version with two floors that cannot be edited here takes the old draft off
   expect(await screen.findByText(/made with a newer version/)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
   expect(screen.queryByText(/did not answer/)).toBeNull();
+});
+
+it('what was marked and typed for a scale stays on its floor, also after a look at another tab', async () => {
+  startWith(twoFloors());
+  show();
+  await tab('Picture and scale');
+  type('Second point, pixels from the left', '540');
+  type('True distance between them (m)', '20');
+  toFloor(/First floor/);
+  expect([field('Second point, pixels from the left').value, field('True distance between them (m)').value]).toEqual(['', '']);
+  type('True distance between them (m)', '7');
+  await tab('Rooms');
+  toFloor(/Ground floor/);
+  await tab('Picture and scale');
+  expect([field('Second point, pixels from the left').value, field('True distance between them (m)').value]).toEqual(['540', '20']);
+  type('Second point, pixels from the bottom', '60');
+  click('Use this scale');
+  // Once it is the scale, nothing of it is left over.
+  await tab('Picture and scale');
+  expect(field('True distance between them (m)').value).toBe('');
+  toFloor(/First floor/);
+  expect(field('True distance between them (m)').value).toBe('7');
+});
+
+it('what was marked on a picture is not kept for the one that replaces it', async () => {
+  show();
+  await tab('Picture and scale');
+  type('Second point, pixels from the left', '540');
+  type('True distance between them (m)', '20');
+  pick();
+  await answer({ picture: cleaned });
+  await screen.findByText(/^The new picture is not part of the plan yet/);
+  expect([field('Second point, pixels from the left').value, field('True distance between them (m)').value]).toEqual(['', '']);
+});
+
+it('elevations are compared in whole millimetres each, as the server does', async () => {
+  // 3.0005 becomes 3.001 and 6.0004 becomes 6: a millimetre too little, although the gap alone rounds to 3.
+  const tight = twoFloors();
+  expect(floorProblem([{ ...tight.floors[0], z: 6.0004 }, { ...tight.floors[0], key: 'mid', z: 3.0005, height: 3 }])).toMatchObject({ floor: { key: 'up' }, over: { key: 'mid' } });
+  startWith(tight);
+  show();
+  await tab('Picture and scale');
+  toFloor(/First floor/);
+  type('Elevation (m)', '3.0004');
+  click('Save');
+  await saved();
+  expect(keyed(theDraft(), 'up').z).toBe(3);
+});
+
+it('a plan with one floor shows the short name when its absence is what keeps it from being saved', async () => {
+  const blank = draft();
+  blank.floors[0].short = '';
+  startWith(blank);
+  show();
+  await tab('Picture and scale');
+  expect(screen.getByText(/needs a name, a short name, an elevation/)).toBeTruthy();
+  write('Short name', 'G');
+  expect(text('Short name').value).toBe('G');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].short).toBe('G');
+});
+
+it('a new floor never takes a name or short name that is in use', async () => {
+  startWith(twoFloors());
+  show();
+  await tab('Picture and scale');
+  click('Add floor above');
+  expect([text('Name of the floor').value, text('Short name').value]).toEqual(['Floor 2', '2']);
+  // Floor 2 goes under the first floor, which makes that one the second and the next number up a taken one.
+  type('Elevation (m)', '-3');
+  toFloor(/First floor/);
+  click('Add floor above');
+  const names = theNames();
+  click('Add floor above');
+  expect(new Set(theNames().map(([name]) => name)).size).toBe(names.length + 1);
+  expect(new Set(theNames().map(([, short]) => short)).size).toBe(names.length + 1);
+});
+
+/** Where the pump stands on the live plan with two floors, and what the server does with a move. */
+function towerWith(floors: () => BuildingPlan['floors']) {
+  startWith(twoFloors());
+  on.PublishedBuilding = () => ({ publishedBuilding: { ...towerPlan(), floors: floors(), building: building(), placements } });
+  on.PlaceDevice = (v) => (v.request.expectedEpoch === server.epoch ? { placeDevice: server.epoch } : refusal({ code: 'STALE_WRITE' }));
+}
+
+it('after a conflict a place on a floor that is gone does not become one on the floor that is shown instead', async () => {
+  const [up, ground] = towerPlan().floors;
+  let floors = [ground, up];
+  towerWith(() => floors);
+  show();
+  await tab('Devices');
+  fireEvent.click(await screen.findByRole('button', { name: /^Pump 1/ }));
+  toFloor(/First floor/);
+  type('Pump 1, metres to the right', '3');
+  type('Pump 1, metres ahead', '5');
+  // Someone else publishes a version without the first floor.
+  floors = [ground];
+  server = { ...server, epoch: '9', version: 4 };
+  click('Move here');
+  expect(await screen.findByText(/changed a moment ago/)).toBeTruthy();
+  // The place it has, not the one meant for upstairs.
+  expect([field('Pump 1, metres to the right').value, field('Pump 1, metres ahead').value]).toEqual(['2', '6']);
+  expect(button('Move here').disabled).toBe(true);
+  expect(calls('PlaceDevice')).toHaveLength(1);
+});
+
+it('a place that was entered for a device stays while someone looks at another floor', async () => {
+  const [up, ground] = towerPlan().floors;
+  towerWith(() => [ground, up]);
+  show();
+  await tab('Devices');
+  fireEvent.click(await screen.findByRole('button', { name: /^Pump 1/ }));
+  toFloor(/First floor/);
+  type('Pump 1, metres to the right', '3');
+  type('Pump 1, metres ahead', '5');
+  toFloor(/Ground floor/);
+  expect(field('Pump 1, metres to the right').value).toBe('2');
+  toFloor(/First floor/);
+  expect([field('Pump 1, metres to the right').value, field('Pump 1, metres ahead').value]).toEqual(['3', '5']);
+  // Another device starts from its own place.
+  fireEvent.click(screen.getByRole('button', { name: /^Cold store temperature/ }));
+  toFloor(/First floor/);
+  expect(field('Cold store temperature, metres to the right').value).toBe('');
+});
+
+it.each(['the building holds at most 2000 rooms', 'writing building plan v2 is disabled'])('a refusal is shown with the reason the server gives: %s', async (reason) => {
+  on.SaveBuildingDraft = () => refusal({ code: 'INVALID_VALUE' }, reason);
+  await rename('Freezer');
+  click('Save');
+  expect((await screen.findByText(new RegExp(reason))).textContent).toMatch(/server/i);
 });
