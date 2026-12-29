@@ -78,12 +78,24 @@ type buildingPlan struct {
 type buildingFloor struct {
 	key, name string
 	rooms     []*buildingRoom
+	picture   *buildingPicture
 }
 
 type buildingRoom struct {
 	key, name string
+	polygon   []*localPoint
 	devices   []*DeviceResolver
 }
+
+type buildingPicture struct{ b model.PlanBackdrop }
+
+func (r *buildingPicture) Token() string           { return r.b.PictureToken }
+func (r *buildingPicture) WidthPx() int32          { return int32(r.b.WidthPx) }
+func (r *buildingPicture) HeightPx() int32         { return int32(r.b.HeightPx) }
+func (r *buildingPicture) OriginX() float64        { return r.b.Origin[0] }
+func (r *buildingPicture) OriginY() float64        { return r.b.Origin[1] }
+func (r *buildingPicture) MetresPerPixel() float64 { return float64(r.b.MetresPerPixel) }
+func (r *buildingPicture) TurnDegrees() float64    { return r.b.TurnDegrees }
 
 type placement struct {
 	token string
@@ -100,8 +112,10 @@ func (r *buildingPlan) PositionWithheld() bool     { return r.withheld }
 func (r *buildingFloor) Key() string               { return r.key }
 func (r *buildingFloor) Name() string              { return r.name }
 func (r *buildingFloor) Rooms() []*buildingRoom    { return r.rooms }
+func (r *buildingFloor) Picture() *buildingPicture { return r.picture }
 func (r *buildingRoom) Key() string                { return r.key }
 func (r *buildingRoom) Name() string               { return r.name }
+func (r *buildingRoom) Polygon() []*localPoint     { return r.polygon }
 func (r *buildingRoom) Devices() []*DeviceResolver { return r.devices }
 func (r *placement) DeviceToken() string           { return r.token }
 func (r *placement) RoomKey() *string              { return r.room }
@@ -123,9 +137,15 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 		return nil, errors.New("invalid published floor")
 	}
 	out := &buildingPlan{b: &building{live.Building}, withheld: positionWithheld(ctx), floor: buildingFloor{key: f.Key, name: f.Name}}
+	if !out.withheld {
+		out.floor.picture = &buildingPicture{f.Backdrop}
+	}
 	rooms := make(map[string]*buildingRoom)
 	for _, room := range f.Rooms {
 		entry := &buildingRoom{key: room.Key, name: room.Name}
+		for _, p := range room.Polygon {
+			entry.polygon = append(entry.polygon, &localPoint{x: p[0], y: p[1]})
+		}
 		rooms[room.Key] = entry
 		out.floor.rooms = append(out.floor.rooms, entry)
 	}

@@ -159,7 +159,7 @@ func TestBuildingFullFloor(t *testing.T) {
 		}
 		rooms = append(rooms, r)
 	}
-	b := planBackdrop{WidthPx: 2000, HeightPx: 2, Origin: planPoint{0, 2}, MetresPerPixel: 1}
+	b := PlanBackdrop{WidthPx: 2000, HeightPx: 2, Origin: planPoint{0, 2}, MetresPerPixel: 1}
 	if err := validateRooms(rooms, b); err != nil {
 		t.Fatal(err)
 	}

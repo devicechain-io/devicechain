@@ -11769,12 +11769,31 @@ type BuildingFloor {
     """Stable floor key.""" key: String!
     """Floor label.""" name: String!
     """Rooms in document order.""" rooms: [BuildingRoom!]!
+    """The picture the plan was traced from. Null without location:installed:read, because a drawing can name devices.""" picture: BuildingPicture
+}
+
+"""Preview. The floor's picture and how it lies on the plan. Download it with the same sign-in."""
+type BuildingPicture {
+    """Token to download the picture by.""" token: String!
+    """Width in pixels.""" widthPx: Int!
+    """Height in pixels.""" heightPx: Int!
+    """Pixels from the left edge to the plan's zero point.""" originX: Float!
+    """Pixels from the top edge to the plan's zero point.""" originY: Float!
+    """Size of one pixel in metres.""" metresPerPixel: Float!
+    """Clockwise turn of the picture's up direction from the plan's y axis, in degrees.""" turnDegrees: Float!
+}
+
+"""Preview. One corner in metres in the building's fixed frame."""
+type BuildingCorner {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
 }
 
 """Preview. One published room."""
 type BuildingRoom {
     """Stable room key.""" key: String!
     """Room label.""" name: String!
+    """Corners in drawing order; the last joins the first.""" polygon: [BuildingCorner!]!
     """Current occupants, without positions.""" devices: [BuildingDevice!]!
 }
 

@@ -74,6 +74,42 @@ func TestBuildingRoomOnly(t *testing.T) {
 	require.NotContains(t, string(history.Data), "2.731")
 }
 
+// Everyone who may read the plan gets its outlines. The picture can name devices, so it
+// goes only to a caller who may read positions.
+func TestBuildingOutlineAndPicture(t *testing.T) {
+	const shape = `{view:publishedBuilding(token:"hq"){floor{pic:picture{t:token widthPx heightPx originX originY metresPerPixel turnDegrees} again:picture{token} rooms{polygon{x y}}}}}`
+	doc := strings.NewReplacer(`[4,4]`, `[4.0014,3.9996]`, `"origin":[0,100]`, `"origin":[2.5,97.25]`, `"turnDegrees":0`, `"turnDegrees":1.5`,
+		`"metresPerPixel":0.1`, `"metresPerPixel":0.123456`, `[0,0],[4,0]`, `[1.001,1.002],[4,1]`, `[0,4]`, `[1,4]`).Replace(buildingDoc)
+	ctx, api := buildingWire(t)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	b, err = api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), doc)
+	require.NoError(t, err)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	reader := withAuthorities(ctx, auth.DeviceRead)
+
+	// The draft is not live yet.
+	before := s.Exec(reader, shape, "", nil)
+	require.Empty(t, before.Errors)
+	require.NotContains(t, string(before.Data), "1.001")
+	_, err = api.PublishBuilding(ctx, "hq", *gql.FormatTime(b.UpdatedAt), b.PlacementEpoch, "editor")
+	require.NoError(t, err)
+
+	const polygon = `"rooms":[{"polygon":[{"x":1.001,"y":1.002},{"x":4,"y":1},{"x":4.001,"y":4},{"x":1,"y":4}]}]`
+	room := s.Exec(reader, shape, "", nil)
+	require.Empty(t, room.Errors)
+	require.JSONEq(t, `{"view":{"floor":{"pic":null,"again":null,`+polygon+`}}}`, string(room.Data))
+	for _, right := range []auth.Authority{auth.LocationRead, auth.LocationInstalledRead} {
+		full := s.Exec(withAuthorities(ctx, auth.DeviceRead, right), shape, "", nil)
+		require.Empty(t, full.Errors)
+		require.JSONEq(t, `{"view":{"floor":{"pic":{"t":"pic","widthPx":100,"heightPx":100,"originX":2.5,"originY":97.25,"metresPerPixel":0.123456,"turnDegrees":1.5},"again":{"token":"pic"},`+polygon+`}}}`, string(full.Data))
+	}
+	scoped := s.Exec(auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Authorities: []string{"*"}, ScopeAnchors: []string{"customer:west"}}), shape, "", nil)
+	require.Len(t, scoped.Errors, 1)
+	require.NotContains(t, string(scoped.Data), "polygon")
+	require.NotContains(t, string(scoped.Data), "pic\"")
+}
+
 func TestBuildingScopeBeforeLookup(t *testing.T) {
 	ctx, _ := buildingWire(t)
 	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})

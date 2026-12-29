@@ -56,7 +56,7 @@ func (r buildingRoom) contains(x, y float64) bool {
 
 // Origin is the frame origin in picture pixels (right, down). The image's
 // up axis points turnDegrees clockwise from local +y.
-func (b planBackdrop) covers(p planPoint) bool {
+func (b PlanBackdrop) covers(p planPoint) bool {
 	x, y := geo.Turn(p[0], p[1], b.TurnDegrees)
 	scale := float64(b.MetresPerPixel)
 	const tol = 0.001 // metres: rounding can move a corner on the image's edge past it
@@ -64,7 +64,7 @@ func (b planBackdrop) covers(p planPoint) bool {
 		y >= (b.Origin[1]-float64(b.HeightPx))*scale-tol && y <= b.Origin[1]*scale+tol
 }
 
-func validateRooms(rooms []buildingRoom, b planBackdrop) error {
+func validateRooms(rooms []buildingRoom, b PlanBackdrop) error {
 	if len(rooms) > 2000 {
 		return errors.New("too many rooms")
 	}

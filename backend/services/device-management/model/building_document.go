@@ -51,11 +51,11 @@ type planFloor struct {
 	Order    int            `json:"order"`
 	Z        float64        `json:"z"`
 	Height   float64        `json:"height"`
-	Backdrop planBackdrop   `json:"backdrop"`
+	Backdrop PlanBackdrop   `json:"backdrop"`
 	Rooms    []buildingRoom `json:"rooms"`
 }
 
-type planBackdrop struct {
+type PlanBackdrop struct {
 	PictureToken   string      `json:"pictureToken"`
 	WidthPx        int         `json:"widthPx"`
 	HeightPx       int         `json:"heightPx"`
