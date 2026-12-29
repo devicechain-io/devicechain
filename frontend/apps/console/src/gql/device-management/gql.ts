@@ -228,6 +228,9 @@ type Documents = {
     "\n  mutation CreateDeviceTrustAnchor($request: DeviceTrustAnchorCreateRequest!) {\n    createDeviceTrustAnchor(request: $request) {\n      id\n      token\n      name\n      fingerprintSha256\n      subject\n      notAfter\n      enabled\n    }\n  }\n": typeof types.CreateDeviceTrustAnchorDocument,
     "\n  mutation SetDeviceTrustAnchorEnabled($token: String!, $request: DeviceTrustAnchorUpdateRequest!) {\n    updateDeviceTrustAnchor(token: $token, request: $request) {\n      id\n      token\n      enabled\n    }\n  }\n": typeof types.SetDeviceTrustAnchorEnabledDocument,
     "\n  mutation DeleteDeviceTrustAnchor($token: String!) {\n    deleteDeviceTrustAnchor(token: $token)\n  }\n": typeof types.DeleteDeviceTrustAnchorDocument,
+    "\n  query ReviewZone($fenceToken: String!, $geometry: String) {\n    reviewZone(fenceToken: $fenceToken, geometry: $geometry) {\n      geometry\n      geometryDigest\n      frameToken\n      frameId\n      frameRevision\n      fenceSetVersion\n    }\n  }\n": typeof types.ReviewZoneDocument,
+    "\n  mutation CreateZone($request: GeoFenceCreateRequest!, $zoneConfirmation: ZoneConfirmation!) {\n    createGeoFence(request: $request, zoneConfirmation: $zoneConfirmation) {\n      token\n    }\n  }\n": typeof types.CreateZoneDocument,
+    "\n  mutation UpdateZone($token: String!, $request: GeoFenceUpdateRequest!, $zoneConfirmation: ZoneConfirmation!) {\n    updateGeoFence(token: $token, request: $request, zoneConfirmation: $zoneConfirmation) {\n      token\n    }\n  }\n": typeof types.UpdateZoneDocument,
 };
 const documents: Documents = {
     "\n  query AgentProposals($criteria: AgentProposalSearchCriteria!) {\n    agentProposals(criteria: $criteria) {\n      results { token kind state payload targets digest impact targetCount proposerPrincipal proposerClient clientAttested rationale policyVersion requiredApprovals approvals { principal approvedAt } reasons createdAt expiresAt decidedAt decidedBy note }\n      pagination { pageStart pageEnd totalRecords }\n    }\n  }\n": types.AgentProposalsDocument,
@@ -443,6 +446,9 @@ const documents: Documents = {
     "\n  mutation CreateDeviceTrustAnchor($request: DeviceTrustAnchorCreateRequest!) {\n    createDeviceTrustAnchor(request: $request) {\n      id\n      token\n      name\n      fingerprintSha256\n      subject\n      notAfter\n      enabled\n    }\n  }\n": types.CreateDeviceTrustAnchorDocument,
     "\n  mutation SetDeviceTrustAnchorEnabled($token: String!, $request: DeviceTrustAnchorUpdateRequest!) {\n    updateDeviceTrustAnchor(token: $token, request: $request) {\n      id\n      token\n      enabled\n    }\n  }\n": types.SetDeviceTrustAnchorEnabledDocument,
     "\n  mutation DeleteDeviceTrustAnchor($token: String!) {\n    deleteDeviceTrustAnchor(token: $token)\n  }\n": types.DeleteDeviceTrustAnchorDocument,
+    "\n  query ReviewZone($fenceToken: String!, $geometry: String) {\n    reviewZone(fenceToken: $fenceToken, geometry: $geometry) {\n      geometry\n      geometryDigest\n      frameToken\n      frameId\n      frameRevision\n      fenceSetVersion\n    }\n  }\n": types.ReviewZoneDocument,
+    "\n  mutation CreateZone($request: GeoFenceCreateRequest!, $zoneConfirmation: ZoneConfirmation!) {\n    createGeoFence(request: $request, zoneConfirmation: $zoneConfirmation) {\n      token\n    }\n  }\n": types.CreateZoneDocument,
+    "\n  mutation UpdateZone($token: String!, $request: GeoFenceUpdateRequest!, $zoneConfirmation: ZoneConfirmation!) {\n    updateGeoFence(token: $token, request: $request, zoneConfirmation: $zoneConfirmation) {\n      token\n    }\n  }\n": types.UpdateZoneDocument,
 };
 
 /**
@@ -1297,6 +1303,18 @@ export function graphql(source: "\n  mutation SetDeviceTrustAnchorEnabled($token
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation DeleteDeviceTrustAnchor($token: String!) {\n    deleteDeviceTrustAnchor(token: $token)\n  }\n"): typeof import('./graphql').DeleteDeviceTrustAnchorDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query ReviewZone($fenceToken: String!, $geometry: String) {\n    reviewZone(fenceToken: $fenceToken, geometry: $geometry) {\n      geometry\n      geometryDigest\n      frameToken\n      frameId\n      frameRevision\n      fenceSetVersion\n    }\n  }\n"): typeof import('./graphql').ReviewZoneDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation CreateZone($request: GeoFenceCreateRequest!, $zoneConfirmation: ZoneConfirmation!) {\n    createGeoFence(request: $request, zoneConfirmation: $zoneConfirmation) {\n      token\n    }\n  }\n"): typeof import('./graphql').CreateZoneDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation UpdateZone($token: String!, $request: GeoFenceUpdateRequest!, $zoneConfirmation: ZoneConfirmation!) {\n    updateGeoFence(token: $token, request: $request, zoneConfirmation: $zoneConfirmation) {\n      token\n    }\n  }\n"): typeof import('./graphql').UpdateZoneDocument;
 
 
 export function graphql(source: string) {

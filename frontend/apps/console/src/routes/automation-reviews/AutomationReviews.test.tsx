@@ -87,7 +87,7 @@ describe('review detail', () => {
     h.approve.mockRejectedValue(new GraphQLRequestError('Fresh factor required', 200,
       [{ message: 'Fresh factor required', extensions: { code: 'STEP_UP_REQUIRED' } }]));
     show(); fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    await screen.findByText('Approving needs a fresh second factor');
+    await screen.findByText('This action needs a fresh second factor');
     expect(screen.getByRole('button', { name: 'Verify code' })).toBeTruthy();
   });
   it('copies the share URL and toasts', async () => {

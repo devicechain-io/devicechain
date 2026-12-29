@@ -5,7 +5,7 @@
 // becomes, and what can be said about it before the server looks. The server decides.
 
 import { BOX_3D, segmentsIntersect } from '../geometry';
-import { boxOf, type Placement } from '../box';
+import { boxOf, samePlacement, type Placement } from '../box';
 
 export const PRISM_3D = 'PRISM_3D';
 export const CORRIDOR_3D = 'CORRIDOR_3D';
@@ -97,6 +97,10 @@ export function toZoneDocument(draft: ZoneDraft, revision: number): string {
 
 /** Whether two drafts describe one shape in one frame. */
 export const sameZone = (a: ZoneDraft, b: ZoneDraft) => toZoneDocument(a, 0) === toZoneDocument(b, 0);
+
+/** Whether two stored zones are one: the same shape, kept at the same place by the same frame revision. */
+export const sameSaved = (a: SavedZone, b: SavedZone) =>
+  sameZone(a.draft, b.draft) && a.placement.revision === b.placement.revision && samePlacement(a.placement, b.placement);
 
 const number = (text: string) => (text.trim() === '' ? NaN : Number(text));
 

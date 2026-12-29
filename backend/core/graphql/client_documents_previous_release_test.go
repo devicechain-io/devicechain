@@ -116,6 +116,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "GEO_FENCE_KINDS_REFUSAL",
 		Why:    "An older pod does not serve geoFenceKinds. getGeoFenceKinds recognises exactly that refusal and answers the flat polygon, the only kind that pod stores, so the ordinary fence form works as before.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ReviewZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#CreateZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#UpdateZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrames": {
 		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
 		Symbol: "servedAfterUpgrade",
