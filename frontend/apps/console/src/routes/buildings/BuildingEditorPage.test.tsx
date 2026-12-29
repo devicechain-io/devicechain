@@ -106,6 +106,7 @@ it.each([
   ['a lost answer', [() => Promise.reject(new TypeError('network')), async () => Response.json(stored)], stored.token, 2],
   ['a busy server', [async () => new Response('', { status: 409 }), async () => new Response('', { status: 503 }), async () => Response.json(stored)], stored.token, 3],
   ['a refused picture', [async () => new Response('', { status: 422 })], 'refused', 1],
+  ['no space left', [async () => new Response('', { status: 507 })], 'full', 1],
   ['no right', [async () => new Response('', { status: 403 })], 'forbidden', 1],
   ['no server at all', [() => Promise.reject(new TypeError('network'))], 'unreachable', 4],
 ] as [string, (() => Promise<Response>)[], string, number][])('sends the same picture again after %s', async (_, answers, want, times) => {
@@ -114,6 +115,15 @@ it.each([
   expect(typeof got === 'string' ? got : got.token).toBe(want);
   expect(puts).toHaveLength(times);
   expect(new Set(puts).size).toBe(1);
+});
+
+it('says that there is no space left for a picture, and what helps', async () => {
+  put = async () => new Response('limit', { status: 507 });
+  show();
+  await tab('Picture and scale');
+  pick();
+  await answer({ picture: cleaned });
+  expect(await screen.findByText(/no space left for floor pictures.*256 MB/)).toBeTruthy();
 });
 
 it('without the right to change devices nothing is asked', async () => {
@@ -611,4 +621,30 @@ it('a draft someone saved over the copied version is not called that version', a
   await release();
   expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
   expect(screen.queryByText(/^Version 2 is in the draft now/)).toBeNull();
+});
+
+it('a building that was never published can be deleted, after a question', async () => {
+  server.version = null;
+  on.DeleteBuilding = () => ({ deleteBuilding: true });
+  await rename('Freezer');
+  click('Delete');
+  expect((await screen.findByRole('dialog')).textContent).toContain('Delete “Juniper House” (hq)?');
+  await inDialog('Delete');
+  expect(await screen.findByText('The buildings')).toBeTruthy();
+  expect(calls('DeleteBuilding')[0].variables).toEqual({ token: 'hq', expectedUpdatedAt: '2026-12-20T10:00:00Z' });
+  expect(keptWork('hq')).toBeNull();
+});
+
+it('a building someone else changed is not deleted, and a published one has no Delete', async () => {
+  server.version = null;
+  on.DeleteBuilding = () => refusal({ code: 'STALE_WRITE' });
+  show();
+  await screen.findByRole('button', { name: 'Delete' });
+  someoneElse('Their store');
+  server.version = 1;
+  click('Delete');
+  await inDialog('Delete');
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  click('Keep my drawing');
+  expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
 });

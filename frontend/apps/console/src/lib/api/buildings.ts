@@ -161,6 +161,12 @@ const ROLLBACK_BUILDING = graphql(`
   }
 `);
 
+const DELETE_BUILDING = graphql(`
+  mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {
+    deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)
+  }
+`);
+
 const PLACE_DEVICE = graphql(`
   mutation PlaceDevice($request: PlaceDeviceRequest!) {
     placeDevice(request: $request)
@@ -177,7 +183,7 @@ const UNPLACE_DEVICE = graphql(`
 export type BuildingRefusal = 'upgrading' | 'off';
 
 const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
-  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)));
+  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)));
 
 /** The server's code when the buildings preview is off, given to a caller who has the rights. */
 const switchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';
@@ -243,7 +249,7 @@ export interface StoredPicture {
   heightPx: number;
 }
 
-export type UploadProblem = 'gone' | 'forbidden' | 'refused' | 'unavailable' | 'unreachable';
+export type UploadProblem = 'gone' | 'forbidden' | 'full' | 'refused' | 'unavailable' | 'unreachable';
 const TRIES = 4;
 const AGAIN = [408, 409, 502, 503, 504];
 
@@ -269,7 +275,7 @@ export async function uploadPicture(
         return { token, widthPx, heightPx };
       }
       if (!AGAIN.includes(response.status)) {
-        return response.status === 404 ? 'gone' : response.status === 401 || response.status === 403 ? 'forbidden' : 'refused';
+        return response.status === 404 ? 'gone' : response.status === 507 ? 'full' : response.status === 401 || response.status === 403 ? 'forbidden' : 'refused';
       }
       problem = 'unavailable';
     } catch {
@@ -323,6 +329,10 @@ export const publishBuilding = ({ token, updatedAt }: Building, placementEpoch: 
 /** Copies a published version into the draft, and says when. Nothing goes live by it. */
 export const rollbackBuilding = ({ token, updatedAt }: Building, version: number, session: Session) =>
   written(gql('device-management', ROLLBACK_BUILDING, { token, version, expectedUpdatedAt: updatedAt }, session).then((data) => data.rollbackBuilding.updatedAt));
+
+/** Only a building that was never published can be deleted. One that is gone already is as good as deleted. */
+export const deleteBuilding = ({ token, updatedAt }: Building, session: Session) =>
+  written(gql('device-management', DELETE_BUILDING, { token, expectedUpdatedAt: updatedAt }, session));
 
 export const placeDevice = (request: PlaceDeviceRequest, session: Session) => written(gql('device-management', PLACE_DEVICE, { request }, session));
 export const unplaceDevice = (request: UnplaceDeviceRequest, session: Session) => written(gql('device-management', UNPLACE_DEVICE, { request }, session));

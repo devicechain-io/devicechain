@@ -3,7 +3,8 @@
 
 // Changes the plan of a building: its picture and scale, the rooms over it, then the devices in them.
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Trash2 } from 'lucide-react';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority, type DecodedClaims } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
@@ -21,11 +22,12 @@ import { NumberField } from '@/components/ui/number-field';
 import { PageShell } from '@/components/ui/page-shell';
 import { NotFoundState, PendingRecord } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
+import { useToast } from '@/components/ui/toast';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { publishBuilding, readBuilding, readEditor, rollbackBuilding, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
+import { deleteBuilding, publishBuilding, readBuilding, readEditor, rollbackBuilding, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
 import { useLeaveGuard } from '@/lib/hooks/use-leave-guard';
 import { useQuery } from '@/lib/hooks/use-query';
-import { recordName } from '@/lib/record-name';
+import { quotedRecord, recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
 import { mayEditBuildings } from './BuildingsPage';
 import { PictureImport } from './PictureImport';
@@ -85,6 +87,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [busy, setBusy] = useState(false);
   /** The whole draft is about to be replaced: nothing can be typed that would be lost with it. */
   const [replacing, setReplacing] = useState(false);
+  const [deleted, setDeleted] = useState(false);
+  const { toast } = useToast();
   const [note, setNote] = useState('');
   const [failed, setFailed] = useState('');
   const [conflict, setConflict] = useState<Conflict | null>(null);
@@ -92,7 +96,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const { building, plan } = work;
   const { token } = building;
   const [floor] = plan.floors;
-  const dirty = isDirty(work);
+  const dirty = !deleted && isDirty(work);
   const change = (next: Partial<Floor>) => setWork((now) => ({ ...now, plan: withFloor(now.plan, next) }));
   useEffect(() => keepWork(session, token, dirty ? work : null), [session, token, work, dirty]);
   useLeaveGuard(dirty, async () => {
@@ -211,6 +215,21 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setReplacing(false);
   };
 
+  const remove = async () => {
+    if (!await confirm({ title: t('deleteTitle'), description: t('deleteText', { name: quotedRecord(building) }) })) return;
+    await run(async () => {
+      const { problem } = await deleteBuilding(building, session);
+      if (!session.ownsSession()) return;
+      if (problem?.is === 'conflict') {
+        const now = await reread();
+        return now ? setConflict(now) : undefined;
+      }
+      if (problem) return explain(problem);
+      toast(t('deleted', { name: recordName(building) }));
+      setDeleted(true);
+    });
+  };
+
   function applyScale(picture: StoredPicture, lie: Backdrop) {
     setWork((now) => ({ ...now, plan: withPicture(now.plan, picture, lie), picture: undefined }));
     setNote(t('scaleUsed'));
@@ -229,6 +248,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setNote(t('mineKept'));
   };
 
+  if (deleted) return <Navigate to="/buildings" replace />;
   return (
     <PageShell
       title={building.name}
@@ -236,6 +256,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       description={t(dirty ? 'unsaved' : 'allSaved')}
       action={
         <div className="flex flex-wrap gap-2">
+          {building.publishedVersion === null && <Button variant="outline" disabled={busy || !!conflict} onClick={() => void remove()}><Trash2 />{t('common:delete')}</Button>}
           <Button variant="outline" asChild><Link to={`/buildings/${encodeURIComponent(token)}`}>{t('viewPlan')}</Link></Button>
           <Button variant="outline" disabled={busy || !dirty || !!notSavable || !!conflict || samePlan(plan, work.saved)} onClick={() => void save()}>{t('common:save')}</Button>
           <Button disabled={busy || !!notPublishable || !!conflict} onClick={(event) => void publish(event.currentTarget)}>{t('publish')}</Button>
