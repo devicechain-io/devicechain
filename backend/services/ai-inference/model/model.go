@@ -50,7 +50,7 @@ type AIProvider struct {
 	// (for `anthropic`, the public Anthropic API). Set it to target a self-hosted or
 	// proxied endpoint. An http(s) URL, validated at write.
 	Endpoint sql.NullString `gorm:"size:512"`
-	// ModelID is the provider model id (e.g. "claude-opus-4-8"). Named ModelID (not
+	// ModelID is the provider model id (e.g. "claude-opus-5-6"). Named ModelID (not
 	// Model) so it does not collide with the embedded gorm.Model; the DB column stays
 	// `model` via the column tag.
 	ModelID string `gorm:"column:model;not null;size:128"`

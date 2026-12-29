@@ -70,12 +70,12 @@ type openAICompatibleProvider struct {
 func newOpenAICompatibleProvider(client *http.Client, endpoint, model, apiKey string, maxTokens int) (*openAICompatibleProvider, error) {
 	base := strings.TrimSpace(endpoint)
 	if base == "" {
-		return nil, fmt.Errorf("%w: an openai-compatible provider has no default API base URL, "+
-			"so its endpoint must be configured", ErrUnavailable)
+		return nil, fmt.Errorf("%w: %w: an openai-compatible provider has no default API base URL, "+
+			"so its endpoint must be configured", ErrUnavailable, ErrMisconfigured)
 	}
 	full := strings.TrimRight(base, "/") + openAIChatCompletionsPath
 	if _, err := httpsink.ValidateURL(full); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w: %v", ErrUnavailable, ErrMisconfigured, err)
 	}
 	if client == nil {
 		client = defaultInferenceClient
@@ -115,7 +115,9 @@ type openAIResponse struct {
 	Choices []struct {
 		Message struct {
 			Content string `json:"content"`
+			Refusal string `json:"refusal"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	// Usage is what the call cost. Local servers report it inconsistently, so an absent
 	// block reads as zero — which Output documents as UNKNOWN, never as free.
@@ -168,15 +170,22 @@ func (p *openAICompatibleProvider) Infer(ctx context.Context, in Input) (Output,
 		// provider's error type and code are logged for the operator; the caller learns
 		// only the status.
 		logProviderError(resp.StatusCode, raw)
-		return Output{}, fmt.Errorf("inference provider returned %d", resp.StatusCode)
+		return Output{}, statusError(resp.StatusCode)
 	}
 
 	var parsed openAIResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return Output{}, fmt.Errorf("decode inference response: %w", err)
 	}
+	usage := Output{Model: parsed.Model, InputTokens: parsed.Usage.PromptTokens, OutputTokens: parsed.Usage.CompletionTokens}
 	var text strings.Builder
 	for _, choice := range parsed.Choices {
+		switch {
+		case choice.FinishReason == "length":
+			return usage, ErrCutOff
+		case choice.FinishReason == "content_filter", choice.Message.Refusal != "":
+			return usage, ErrRefused
+		}
 		text.WriteString(choice.Message.Content)
 	}
 	// Scrub any occurrence of the key from the candidate before it is returned verbatim,
@@ -185,10 +194,6 @@ func (p *openAICompatibleProvider) Infer(ctx context.Context, in Input) (Output,
 	if strings.TrimSpace(candidate) == "" {
 		return Output{}, fmt.Errorf("inference provider returned no text content")
 	}
-	return Output{
-		Candidate:    candidate,
-		Model:        parsed.Model,
-		InputTokens:  parsed.Usage.PromptTokens,
-		OutputTokens: parsed.Usage.CompletionTokens,
-	}, nil
+	usage.Candidate = candidate
+	return usage, nil
 }
