@@ -119,6 +119,12 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 		return f, err
 	}
 	f.Revision, f.Digest = rev.Revision, rev.Digest
+	if _, code, err := outcomeAck(tx, &r, baselineRevision(f)); err != nil {
+		return f, err
+	} else if code != "" {
+		f.KeyGeneration = 0
+		return f, ErrOutcomeBaseline
+	}
 	f.ReportStatus, f.ReportRevision, f.ReportDigest, f.ReportedAt = r.ReportedStatus.String, r.ReportedRevision.Int64, r.ReportedDigest.String, r.ReportedAt.Time
 	return f, nil
 }
@@ -238,7 +244,7 @@ func (o OutcomeOffer) OpenOutcomePermit(tx *gorm.DB, r outcome.Review, claims *a
 	}
 	q := tx.Model(&o).Where("review_digest = ?", o.ReviewDigest)
 	if err := q.Updates(map[string]any{"permit_id": id, "started_by": claims.Username,
-		"started_session": string(claims.SessionID), "started_at": fleetTimestamp(tx)}).Error; err != nil {
+		"started_session": string(claims.SessionID), "started_at": fleetTimestamp(tx), "observation": o.Observation}).Error; err != nil {
 		return err
 	}
 	// The one-open-token index can also have waited.
@@ -420,7 +426,7 @@ func (o OutcomeOffer) lockStep(tx *gorm.DB, id int64) (OutcomeOffer, error) {
 }
 
 // Confirmation has committed. Neither an SQL session nor a standing lease
-// spans the bounded stream scan. A zero cursor pins the head on the first pass.
+// spans the bounded stream scan.
 func (api *Api) driveOutcome(ctx context.Context, id int64, act bool) error {
 	db := api.RDB.DB(ctx)
 	var s outcomeStep
@@ -445,18 +451,19 @@ func (api *Api) driveOutcome(ctx context.Context, id int64, act bool) error {
 	}
 	r.Baseline.ReportedAt = r.Baseline.ReportedAt.UTC()
 	s.review = r
-	doc, err := json.Marshal(r.Spec)
+	t, err := r.Target()
 	if err != nil {
 		return err
 	}
-	t := outcome.Target{Token: r.Token, Version: int64(r.Version), Spec: string(doc), Incarnation: r.Incarnation, Generation: r.Generation}
 	var prev outcome.Answer
-	if s.Observation != nil {
-		if !outcome.Decode(*s.Observation, &prev) || len(prev.Rows) != 1 {
-			return errFleetClaimLost
-		}
-		t.Window = prev.Rows[0].Window
+	// Never let a legacy permit repin the head and skip intervening edits.
+	if s.Observation == nil || !outcome.Decode(*s.Observation, &prev) || len(prev.Rows) != 1 ||
+		!prev.Complete || prev.Position.Generation.IsZero() || prev.Rows[0].Window.High == nil {
+		return db.Transaction(func(tx *gorm.DB) error {
+			return CloseOutcomePermits(tx, openOutcomes(tx).Where("permit_id = ?", id), string(outcome.ResetRequired))
+		})
 	}
+	t.Window = prev.Rows[0].Window
 	if err := s.loadHistory(db); err != nil {
 		return err
 	}
@@ -568,6 +575,21 @@ func (s *outcomeStep) loadHistory(db *gorm.DB) error {
 // the configuration lock before committing a cursor or another setting.
 func (s *outcomeStep) ack(db *gorm.DB) (time.Time, string, error) {
 	p := s.last
+	if p == nil {
+		p = baselineRevision(s.review.Baseline)
+	}
+	var state DeviceConfigurationState
+	if err := db.Where("device_id = ?", p.Incarnation).Limit(1).Find(&state).Error; err != nil {
+		return time.Time{}, "", err
+	}
+	return outcomeAck(db, &state, p)
+}
+
+func baselineRevision(f outcome.Facts) *OutcomePost {
+	return &OutcomePost{Incarnation: int64(f.Incarnation), Revision: f.Revision, Digest: f.Digest}
+}
+
+func outcomeAck(db *gorm.DB, state *DeviceConfigurationState, p *OutcomePost) (time.Time, string, error) {
 	var rows []DeviceConfigurationReport
 	var applied time.Time
 	if err := db.Where("device_id = ? AND revision = ?", p.Incarnation, p.Revision).Find(&rows).Error; err != nil {
@@ -587,12 +609,8 @@ func (s *outcomeStep) ack(db *gorm.DB) (time.Time, string, error) {
 			applied = p.PostedAt
 		}
 	}
-	var state DeviceConfigurationState
-	if err := db.Where("device_id = ?", p.Incarnation).Limit(1).Find(&state).Error; err != nil {
-		return applied, "", err
-	}
 	if state.ReportedRevision.Int64 == p.Revision {
-		if !sameCapturedPair(&state) || state.ReportedDigest.String != p.Digest || !state.ReportedAt.Valid || state.ReportedAt.Time.IsZero() ||
+		if !sameCapturedPair(state) || state.ReportedDigest.String != p.Digest || !state.ReportedAt.Valid || state.ReportedAt.Time.IsZero() ||
 			(state.ReportedStatus.String == string(ConfigurationReceived)) != applied.IsZero() {
 			return applied, "ACK", nil
 		}
@@ -605,6 +623,22 @@ func (s *outcomeStep) ack(db *gorm.DB) (time.Time, string, error) {
 
 func (s *outcomeStep) judge(tx *gorm.DB, a outcome.Answer, readAt time.Time) (outcome.Decision, error) {
 	refuse := func(code string) outcome.Decision { return outcome.Decision{Action: outcome.Refuse, Reason: code} }
+	if a.Reason == outcome.ResetRequired {
+		return refuse(string(a.Reason)), nil
+	}
+	// A rejected own post also invalidates the observation snapshot.
+	// Preserve the immutable refusal reason before checking that snapshot.
+	if s.last != nil {
+		applied, code, err := s.ack(tx)
+		if err != nil || code != "" {
+			return refuse(code), err
+		}
+		if !applied.Equal(s.response.AppliedAt) {
+			// A report arrived during the scan. Replay from the old cursor.
+			return outcome.Decision{Action: outcome.Wait}, nil
+		}
+		s.history[len(s.history)-1].AppliedAt = applied
+	}
 	var row outcome.Result
 	complete := a.Complete && len(a.Rows) == 1
 	if complete {
@@ -628,16 +662,11 @@ func (s *outcomeStep) judge(tx *gorm.DB, a outcome.Answer, readAt time.Time) (ou
 		}
 		complete = row.Reason == ""
 	}
-	if s.last != nil {
+	if s.last == nil && complete {
 		applied, code, err := s.ack(tx)
-		if err != nil || code != "" {
-			return refuse(code), err
+		if err != nil || code != "" || applied.IsZero() {
+			return refuse(string(outcome.BaselineChanged)), err
 		}
-		if !applied.Equal(s.response.AppliedAt) {
-			// A report arrived during the scan. Replay from the old cursor.
-			return outcome.Decision{Action: outcome.Wait}, nil
-		}
-		s.history[len(s.history)-1].AppliedAt = applied
 	}
 	now, err := fleetDBNow(tx)
 	if err != nil || !now.Before(s.ExpiresAt) || s.LeaseUntil != nil && !now.Before(*s.LeaseUntil) {

@@ -64,7 +64,10 @@ func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 		&model.EntityAttribute{EntityType: "device", EntityId: 7, Scope: "SHARED", AttrKey: "heat", ValueType: "LONG", Value: sql.NullString{String: "21", Valid: true}},
 		&model.AttributeGeneration{DeviceId: 7, Scope: "SHARED", AttrKey: "heat", Generation: 9},
 		&model.DeviceConfigurationRevision{CreatedAt: at.Add(-time.Minute), DeviceId: 7, Revision: 2, Document: body, Digest: digest},
-		&model.DeviceConfigurationState{DeviceId: 7, ReportedRevision: sql.NullInt64{Int64: 2, Valid: true},
+		&model.DeviceConfigurationReport{DeviceId: 7, Revision: 2, Digest: digest, Status: "APPLIED", Source: "REPORT", CreatedAt: at},
+		&model.DeviceConfigurationState{DeviceId: 7, CapturedRevision: sql.NullInt64{Int64: 2, Valid: true},
+			CapturedStatus: sql.NullString{String: "APPLIED", Valid: true}, CapturedReportedAt: sql.NullTime{Time: at, Valid: true},
+			CaptureCompleteSince: sql.NullTime{Time: at, Valid: true}, ReportedRevision: sql.NullInt64{Int64: 2, Valid: true},
 			ReportedStatus: sql.NullString{String: "APPLIED", Valid: true}, ReportedDigest: sql.NullString{String: digest, Valid: true}, ReportedAt: sql.NullTime{Time: at, Valid: true}},
 	}
 	if doorStore == nil {
@@ -74,6 +77,9 @@ func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 	}
 	seed(t, db.WithContext(f.ctx), rows...)
 	api := &model.Api{RDB: mgr, IntentSeam: intentseam.New()}
+	api.OutcomeObserver = func(ctx context.Context, b outcome.Batch) outcome.Answer {
+		return Observe(ctx, api, f.manager, b)
+	}
 	return f, api, outcome.Batch{After: f.start, Targets: []outcome.Target{{Token: "trial", Version: 1, Spec: spec, Incarnation: 7}}}
 }
 
@@ -102,12 +108,50 @@ func seed(t *testing.T, db *gorm.DB, rows ...any) {
 	}))
 }
 
+func TestLateReadingsCannotRebuildStep(t *testing.T) {
+	for _, clock := range []string{"both", "sample", "receipt"} {
+		t.Run(clock, func(t *testing.T) {
+			f, api, b := door(t)
+			s, err := outcome.ParseCandidate([]byte(b.Targets[0].Spec))
+			require.NoError(t, err)
+			for i, value := range []string{"21", "18", "19", "18", "19"} {
+				e := sample()
+				lag := time.Duration([]int{2, 0, 1, 3, 4}[i]) * time.Second
+				entries := e.Payload.(*re.ResolvedMeasurementsPayload).Entries
+				entries[0].Entries[0].Value = value
+				entries[0].OccurredTime = e.OccurredTime.Add(lag)
+				e.ProcessedTime = e.ProcessedTime.Add(lag + 10*time.Second)
+				if clock == "receipt" {
+					entries[0].OccurredTime = e.OccurredTime.Add(time.Duration(i) * time.Second)
+				}
+				if clock == "sample" {
+					e.ProcessedTime = e.OccurredTime.Add(time.Duration(i+10) * time.Second)
+				}
+				entries[1].OccurredTime = e.ProcessedTime
+				f.publish(t, message(t, "one", e))
+				a := Observe(f.ctx, api, f.manager, b)
+				require.True(t, a.Complete)
+				row := a.Rows[0]
+				require.Empty(t, row.Reason)
+				d := outcome.Evaluate(s, row.Value, row.Window.Evidence(row.AppliedAt()), nil, e.ProcessedTime)
+				require.Equal(t, i == 4, d.Action == outcome.Step, "arrival %d: %+v", i, d)
+				wire, err := json.Marshal(a)
+				require.NoError(t, err)
+				var saved outcome.Answer
+				require.True(t, outcome.Decode(string(wire), &saved))
+				b.After, b.Targets[0].Window = saved.Position, saved.Rows[0].Window
+			}
+		})
+	}
+}
+
 func TestObserveInterveningDisagreement(t *testing.T) {
 	f, api, b := door(t)
 	for i, value := range []string{"19", "21", "21"} {
 		e := sample()
 		m := e.Payload.(*re.ResolvedMeasurementsPayload).Entries
 		m[0].Entries[0].Value, m[1].Entries[0].Value = "18.00", value
+		m[0].OccurredTime = m[0].OccurredTime.Add(time.Duration(i) * time.Second)
 		e.ProcessedTime = e.ProcessedTime.Add(time.Duration(i) * time.Second)
 		f.publish(t, message(t, "one", e))
 	}
@@ -207,11 +251,13 @@ func TestObserveMissingConfigurationWaits(t *testing.T) {
 func TestObserveAppliedAfterPublication(t *testing.T) {
 	f, api, b := door(t)
 	db := api.RDB.DB(f.ctx).Model(&model.DeviceConfigurationState{}).Where("device_id = ?", 7)
-	require.NoError(t, db.Update("reported_status", "RECEIVED").Error)
+	require.NoError(t, db.Updates(map[string]any{"reported_status": "RECEIVED", "captured_status": "RECEIVED"}).Error)
+	require.NoError(t, api.RDB.DB(f.ctx).Where("device_id = ?", 7).Delete(&model.DeviceConfigurationReport{}).Error)
 	a := Observe(f.ctx, api, f.manager, b)
 	require.Zero(t, a.Rows[0].AppliedAt())
 	b.After, b.Targets[0].Window = a.Position, a.Rows[0].Window
-	require.NoError(t, db.Update("reported_status", "APPLIED").Error)
+	require.NoError(t, db.Updates(map[string]any{"reported_status": "APPLIED", "captured_status": "APPLIED"}).Error)
+	seed(t, api.RDB.DB(f.ctx), &model.DeviceConfigurationReport{DeviceId: 7, Revision: 2, Digest: a.Rows[0].Digest, Status: "APPLIED", Source: "REPORT"})
 	f.publish(t, message(t, "one", sample()))
 	row := Observe(f.ctx, api, f.manager, b).Rows[0]
 	require.EqualValues(t, "BASELINE_CHANGED", row.Reason)
@@ -253,6 +299,11 @@ func offered(t *testing.T, ctx context.Context, api *model.Api, b outcome.Batch)
 
 func reviewFixture(t *testing.T) (context.Context, *model.Api, *outcome.Review, func() outcome.Offer) {
 	f, api, b := door(t)
+	ctx, review, freeze := prepareReview(t, f, api, b)
+	return ctx, api, review, freeze
+}
+
+func prepareReview(t *testing.T, f *fixture, api *model.Api, b outcome.Batch) (context.Context, *outcome.Review, func() outcome.Offer) {
 	ctx := f.ctx
 	db := api.RDB.DB(ctx)
 	api.PrincipalStanding, api.IntentActing = standing{}, true
@@ -268,7 +319,7 @@ func reviewFixture(t *testing.T) (context.Context, *model.Api, *outcome.Review, 
 	require.NoError(t, schema.OutcomePermitsSchema.Migrate(db.WithContext(core.WithSystemContext(ctx))))
 	require.NoError(t, schema.OutcomePostsSchema.Migrate(db.WithContext(core.WithSystemContext(ctx))))
 	_, review, freeze := offered(t, ctx, api, b)
-	return ctx, api, review, freeze
+	return ctx, review, freeze
 }
 
 func TestRevokeBeforeOffer(t *testing.T) {
@@ -544,6 +595,38 @@ func testReservationOrder(t *testing.T, fixedFirst bool) {
 	require.Error(t, fixed())
 	require.NoError(t, api.StopOutcomeExecution(ctx, digest))
 	require.NoError(t, fixed())
+}
+
+func TestOutcomeStartRetainsOverride(t *testing.T) {
+	f, api, b := door(t)
+	ctx, _, freeze := prepareReview(t, f, api, b)
+	ctx = starterContext(ctx, api)
+	o := freeze()
+	terms, err := Offer(ctx, api, o)
+	require.NoError(t, err)
+	require.NoError(t, Start(ctx, api, o.ReviewDigest, terms))
+	for i, setting := range []string{"19", "21", "21"} {
+		e := sample()
+		entries := e.Payload.(*re.ResolvedMeasurementsPayload).Entries
+		entries[0].Entries[0].Value, entries[1].Entries[0].Value = "18", setting
+		for j := range entries {
+			entries[j].OccurredTime = entries[j].OccurredTime.Add(time.Duration(i) * time.Second)
+		}
+		e.ProcessedTime = e.ProcessedTime.Add(time.Duration(i) * time.Second)
+		f.publish(t, message(t, "one", e))
+	}
+	var live model.OutcomeOffer
+	require.NoError(t, api.RDB.DB(ctx).Where("review_digest = ?", o.ReviewDigest).Take(&live).Error)
+	b.After = Position{}
+	var a outcome.Answer
+	if live.Observation != nil {
+		require.True(t, outcome.Decode(*live.Observation, &a))
+		b.After, b.Targets[0].Window = a.Position, a.Rows[0].Window
+	}
+	a = api.OutcomeObserver(ctx, b)
+	require.True(t, a.Complete)
+	require.NotNil(t, a.Rows[0].Window.Conflict, "first read skipped change and restoration")
+	require.Equal(t, "19", a.Rows[0].Window.Conflict.Actual.Raw)
 }
 
 func TestOutcomeWithdrawal(t *testing.T) {

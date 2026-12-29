@@ -342,6 +342,36 @@ func TestFeedbackExactScale(t *testing.T) {
 	}
 }
 
+func TestUnmarkedWindowIsNotEvidence(t *testing.T) {
+	var old Window
+	for _, r := range pair(180, 190) {
+		old.Readings = append(old.Readings, Sample{Reading: r, Exact: true})
+	}
+	old.Actual = Sample{Reading: evidence(nil, 20).Actual, Exact: true}
+	wire, err := json.Marshal(old)
+	var restored Window
+	if err != nil || !Decode(string(wire), &restored) || len(restored.Evidence(now.Add(-time.Hour)).Readings) != 0 {
+		t.Fatalf("unsafe legacy window: %s", wire)
+	}
+}
+
+func TestIsolatedOvershoot(t *testing.T) {
+	s := mustParse(t, thermostat)
+	at := now.Add(-time.Hour)
+	r := Response{Post: Post{at, at, 18, 20}, BeforeReading: 180, Rising: true}
+	for _, value := range []int64{210, 230, 210, 180, 190} {
+		e := evidence(pair(210, value), 20)
+		e.Actual = Reading{} // setting feedback may arrive separately
+		d := r.Observe(s, e, now)
+		if value == 230 && d != (Decision{Refuse, 0, "REVERSAL"}) {
+			t.Errorf("isolated 23 after heating: %+v", d)
+		}
+	}
+	if r.Conflict != "REVERSAL" {
+		t.Fatalf("lost overshoot: %+v", r)
+	}
+}
+
 func TestRefuseReversal(t *testing.T) {
 	s := mustParse(t, thermostat)
 	at := now.Add(-time.Hour)

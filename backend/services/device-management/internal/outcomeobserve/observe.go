@@ -82,7 +82,7 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 		if err != nil {
 			return fail
 		}
-		changed[i] = t.Response == nil && t.Window.Binding != "" && (want != t.Window.Binding || b.After == (Position{}))
+		changed[i] = t.Response == nil && t.Window.Binding != "" && (t.Window.High == nil || want != t.Window.Binding || b.After == (Position{}))
 		if f.KeyGeneration == 0 || changed[i] {
 			continue
 		}
@@ -122,8 +122,8 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 			a.Rows = append(a.Rows, outcome.Result{Token: t.Token, Version: t.Version, Reason: outcome.BaselineChanged, Facts: after[i]})
 			continue
 		}
-		if t.Window.Binding == "" {
-			row.Window = outcome.Window{}
+		if t.Window.Binding == "" || t.Window.High == nil {
+			row.Window = outcome.Window{Frame: outcome.Frame{High: new(outcome.Watermarks)}}
 		}
 		for _, e := range events {
 			if e.Device == f.Device && e.Sequence > t.Start {
@@ -158,16 +158,38 @@ func reduce(s outcome.Spec, r *outcome.Result, e Observation, response *outcome.
 	if v != nil {
 		m.Value, m.Exact = *v, true
 	}
+	late := false
 	if setting {
 		w.Actual = m
 	} else {
+		// Maxima are independent. Even an out-of-order reading can advance
+		// one clock. Inspect it for conflicts but never count it in a streak.
+		h := *w.High
+		late = !m.At.After(h.At) || !m.Received.After(h.Received)
+		if m.At.After(h.At) {
+			h.At = m.At
+		}
+		if m.Received.After(h.Received) {
+			h.Received = m.Received
+		}
+		w.High = &h
+		if late {
+			w.Readings = nil
+		}
 		w.Readings = append(w.Readings, m)
 		w.Readings = w.Readings[max(0, len(w.Readings)-2):]
 	}
 	inputs := w.Evidence(r.AppliedAt())
+	if late {
+		w.Readings = nil
+	}
 	var d outcome.Decision
 	if response != nil {
+		progress := response.Progress
 		d = response.Observe(s, inputs, e.Received)
+		if late {
+			response.Progress = progress
+		}
 	} else {
 		d = outcome.Evaluate(s, r.Value, inputs, nil, e.Received)
 	}

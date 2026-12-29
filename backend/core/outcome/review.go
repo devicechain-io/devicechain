@@ -78,6 +78,12 @@ func ParseReview(raw []byte, digest string) (Review, error) {
 	return r, nil
 }
 
+// Target builds the same stream request at Start and on every confirmation.
+func (r Review) Target() (Target, error) {
+	doc, err := json.Marshal(r.Spec)
+	return Target{Token: r.Token, Version: int64(r.Version), Spec: string(doc), Incarnation: r.Incarnation, Generation: r.Generation}, err
+}
+
 // Rule is valid only on a review returned by ParseReview.
 func (r Review) Rule() Spec { return r.rule }
 

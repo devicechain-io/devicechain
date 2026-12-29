@@ -148,6 +148,19 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 	} else if applied.IsZero() || applied.After(now) {
 		return Decision{Refuse, 0, "BASELINE"}
 	}
+	maxAge := seconds(d.MaxAgeSeconds)
+	settled := applied.Add(seconds(d.SettleSeconds))
+	// A single settled crossing contradicts our movement even without setting
+	// feedback or a second reading. Response remembers it across later holds.
+	if len(posts) > 0 && !applied.IsZero() {
+		rising := (current > posts[len(posts)-1].From) == (d.Direction == "DIRECT")
+		for _, r := range readings {
+			if r.At.After(settled) && r.timing(now, maxAge) == "" &&
+				(rising && r.Value > d.High || !rising && r.Value < d.Low) {
+				return Decision{Refuse, 0, "REVERSAL"}
+			}
+		}
+	}
 	actual, m := e.Actual, d.SettingMeasurement
 	if e.InexactSetting {
 		return Decision{Refuse, 0, "SETTING"}
@@ -158,14 +171,12 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 	if actual.ID == "" || actual.Unit != m.Unit {
 		return Decision{Refuse, 0, "SETTING"}
 	}
-	maxAge := seconds(d.MaxAgeSeconds)
 	if reason := actual.timing(now, maxAge); reason != "" {
 		if reason == "STALE" {
 			reason = "SETTING"
 		}
 		return Decision{Wait, 0, reason}
 	}
-	settled := applied.Add(seconds(d.SettleSeconds))
 	if !applied.IsZero() && (!now.After(settled) || !actual.At.After(settled)) {
 		return Decision{Wait, 0, "SETTLE"}
 	}
@@ -207,9 +218,6 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 		return Decision{Refuse, 0, "OVERSHOOT"}
 	}
 	up := below == (d.Direction == "DIRECT")
-	if len(posts) > 0 && up != (current > posts[len(posts)-1].From) {
-		return Decision{Refuse, 0, "REVERSAL"}
-	}
 	delta := d.Step
 	if !up {
 		delta = -delta

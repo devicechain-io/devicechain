@@ -67,6 +67,24 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 	if err != nil || starter != nil && digest != terms {
 		return "", Refusal("INVALID_REVIEW")
 	}
+	// Pin outside the transaction, before Start can commit. An empty
+	// stream still has a subject and generation, even at sequence zero.
+	var observation string
+	if starter != nil {
+		target, err := r.Target()
+		if err != nil || api.OutcomeObserver == nil {
+			return "", Refusal(string(outcome.Unavailable))
+		}
+		head := api.OutcomeObserver(ctx, outcome.Batch{Epoch: r.Epoch, Targets: []outcome.Target{target}})
+		if !head.Complete || len(head.Rows) != 1 || head.Rows[0].Reason != "" || head.Position.Generation.IsZero() {
+			return "", Refusal(string(outcome.Unavailable))
+		}
+		wire, err := json.Marshal(head)
+		if err != nil {
+			return "", err
+		}
+		observation = string(wire)
+	}
 	reviewers, _ := json.Marshal(o.Reviewers)
 	row := model.OutcomeOffer{ReviewDigest: o.ReviewDigest, Token: r.Token, Version: r.Version, TermsDigest: digest,
 		Review: o.Review, Reviewers: string(reviewers), ExpiresAt: o.ExpiresAt.UTC()}
@@ -121,6 +139,7 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 			return Refusal(model.IntentExecutionTermsChanged)
 		}
 		if starter != nil {
+			live.Observation = &observation
 			return live.OpenOutcomePermit(tx, r, starter)
 		}
 		now, err := rdb.WallNow(tx, time.Now)

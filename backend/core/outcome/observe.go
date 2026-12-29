@@ -53,7 +53,13 @@ type Sample struct {
 	Exact       bool
 }
 
+// Watermarks outlive the streak, including when a late sample breaks it.
+type Watermarks struct {
+	At, Received time.Time
+}
+
 type Frame struct {
+	High     *Watermarks `json:",omitempty"`
 	Readings []Sample
 	Actual   Sample
 }
@@ -132,6 +138,10 @@ func (f Frame) Evidence(applied time.Time) Evidence {
 		e.Actual = f.Actual.Reading
 	} else if f.Actual != (Sample{}) {
 		e.InexactSetting = true
+	}
+	// An older window has no ordering proof.
+	if f.High == nil {
+		return e
 	}
 	for _, r := range f.Readings {
 		if r.Exact {

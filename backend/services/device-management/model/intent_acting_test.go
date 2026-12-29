@@ -1172,11 +1172,10 @@ func outcomeSetup(t *testing.T, env *actingEnv) *outcomeRun {
 	{"ID":12,"MetricKey":"actual","DataType":"INT","Unit":{"Valid":true,"String":"C"}}]}`)
 	require.NoError(t, db.Model(&DeviceProfileVersion{}).Where("version = 1").Update("snapshot", datatypes.JSON(snapshot)).Error)
 	setConfigAttr(t, e.api, e.ctx, AttributeScopeShared, "k", AttributeValueLong, "21")
-	rev, err := latestConfigurationRevision(db, id)
-	require.NoError(t, err)
-	require.NoError(t, db.Create(&DeviceConfigurationState{DeviceId: id, ReportedRevision: sql.NullInt64{Int64: rev.Revision, Valid: true},
-		ReportedDigest: sql.NullString{String: rev.Digest, Valid: true}, ReportedStatus: sql.NullString{String: "APPLIED", Valid: true},
-		ReportedAt: sql.NullTime{Time: e.now.Add(-time.Hour), Valid: true}}).Error)
+	e.report(t, ConfigurationApplied)
+	at := e.now.Add(-time.Hour)
+	require.NoError(t, db.Model(&DeviceConfigurationState{}).Where("device_id = ?", id).
+		Updates(map[string]any{"reported_at": at, "captured_reported_at": at}).Error)
 	raw := []byte(`{"groupToken":"g","groupVersion":1,"deviceToken":"dev","profileVersion":"prof@1",
 	"measurement":"temp","unit":"C","scale":1,"plausibleMin":-40,"plausibleMax":60,
 	"settingMeasurement":{"name":"actual","unit":"C","scale":1},"minProgress":1,"responseDeadlineSeconds":900,
@@ -1197,13 +1196,17 @@ func outcomeSetup(t *testing.T, env *actingEnv) *outcomeRun {
 	require.NoError(t, err)
 	e.offer = OutcomeOffer{Token: r.Token, Version: 1, Review: string(doc), ReviewDigest: digest, TermsDigest: "terms", PermitId: &permit, StartedAt: &e.now,
 		StartedBy: &alice.Name, StartedSession: &alice.Session, LeaseUntil: new(e.now.Add(5 * time.Minute)), ExpiresAt: e.now.Add(time.Hour)}
+	start, err := json.Marshal(outcome.Answer{Complete: true, Position: outcome.Position{Generation: e.now, Sequence: 1},
+		Rows: []outcome.Result{{Window: outcome.Window{Frame: outcome.Frame{High: new(outcome.Watermarks)}}}}})
+	require.NoError(t, err)
+	e.offer.Observation = new(string(start))
 	require.NoError(t, db.Create(&e.offer).Error)
 	sample := func(name string, v int64, age time.Duration) outcome.Sample {
 		at := e.now.Add(-age)
 		return outcome.Sample{Exact: true, Reading: outcome.Reading{ID: name, Unit: "C", Value: v, At: at, Received: at}}
 	}
-	w := outcome.Window{Frame: outcome.Frame{Readings: []outcome.Sample{sample("a", 18, 2*time.Second), sample("b", 18, time.Second)}, Actual: sample("c", 21, time.Second)}}
-	e.answer = outcome.Answer{Complete: true, Position: outcome.Position{Sequence: 3}, Rows: []outcome.Result{{Token: "trial", Version: 1, Facts: f, Window: w}}}
+	w := outcome.Window{Frame: outcome.Frame{High: new(outcome.Watermarks), Readings: []outcome.Sample{sample("a", 18, 2*time.Second), sample("b", 18, time.Second)}, Actual: sample("c", 21, time.Second)}}
+	e.answer = outcome.Answer{Complete: true, Position: outcome.Position{Generation: e.now, Sequence: 3}, Rows: []outcome.Result{{Token: "trial", Version: 1, Facts: f, Window: w}}}
 	e.api.PrincipalStanding, e.api.OutcomeProfiles = e, []string{"prof@1"}
 	e.api.OutcomeObserver = func(context.Context, outcome.Batch) outcome.Answer {
 		pool, err := db.DB()
@@ -1269,6 +1272,54 @@ func TestOutcomePreviewOffAfterPost(t *testing.T) {
 	require.Equal(t, FleetDispatchDispatched, e.firstStep(t).Dispatch)
 	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
 	e.stopped(t, "PREVIEW_OFF")
+}
+
+func TestOutcomeMissingStartPosition(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	require.NoError(t, e.db.Model(&e.offer).Where("permit_id = ?", e.offer.PermitId).Update("observation", nil).Error)
+	require.NoError(t, e.pass())
+	require.Zero(t, e.reads)
+	e.stopped(t, string(outcome.ResetRequired))
+	e.posts(t, 0)
+}
+
+func TestOutcomeStartPositionEvicted(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.api.OutcomeObserver = func(_ context.Context, b outcome.Batch) outcome.Answer {
+		require.EqualValues(t, 1, b.After.Sequence)
+		return outcome.Answer{Position: b.After, Reason: outcome.ResetRequired}
+	}
+	require.NoError(t, e.pass())
+	e.stopped(t, string(outcome.ResetRequired))
+	e.posts(t, 0)
+}
+
+func TestOutcomeBaselineGap(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	state := e.db.Model(&DeviceConfigurationState{}).Where("device_id = ?", e.devs[0].ID)
+	require.NoError(t, state.Update("capture_gap_through", e.answer.Rows[0].Revision).Error)
+	x, err := e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	require.False(t, x.TrialAllowed)
+	require.NoError(t, e.pass())
+	e.posts(t, 0)
+}
+
+func TestOutcomeRejectedBaseline(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.report(t, ConfigurationRejected)
+	e.report(t, ConfigurationApplied)
+	// Leave the projection byte-for-byte as reviewed. Only the history differs.
+	at := e.answer.Rows[0].ReportedAt
+	state := e.db.Model(&DeviceConfigurationState{}).Where("device_id = ?", e.devs[0].ID)
+	require.NoError(t, state.Updates(map[string]any{"reported_at": at, "captured_reported_at": at}).Error)
+	x, err := e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	if x.TrialAllowed {
+		t.Error("rejection was absent from trial admission")
+	}
+	require.NoError(t, e.pass())
+	e.posts(t, 0)
 }
 
 func TestOutcomeAtomicPost(t *testing.T) {
@@ -1360,7 +1411,7 @@ func TestOutcomeHistory(t *testing.T) {
 			case "foreign":
 				db = e.api.RDB.DB(core.WithTenant(e.ctx, "other"))
 			case "wait":
-				e.answer.Rows[0].Window = outcome.Window{}
+				e.answer.Rows[0].Window = outcome.Window{Frame: outcome.Frame{High: new(outcome.Watermarks)}}
 			case "refuse":
 				e.answer.Rows[0].Window.Actual.Value = 19
 			}
@@ -1448,9 +1499,6 @@ func TestOutcomeResponse(t *testing.T) {
 			case "hour":
 				delay = time.Hour
 			default:
-				if tc.name == "rejected" {
-					e.report(t, ConfigurationRejected)
-				}
 				e.report(t, ConfigurationApplied)
 			}
 			switch tc.name {
@@ -1464,6 +1512,10 @@ func TestOutcomeResponse(t *testing.T) {
 				actual = 21
 			}
 			e.feedback(t, delay, value, actual)
+			if tc.name == "rejected" {
+				e.report(t, ConfigurationRejected)
+				e.report(t, ConfigurationApplied)
+			}
 			if tc.name == "restored" {
 				e.answer.Rows[0].KeyGeneration++
 			}
@@ -1899,7 +1951,9 @@ func TestOutcomeDigestReport(t *testing.T) {
 	e := outcomeSetup(t, actingFixture(t, 1))
 	checked := e.trialDigest(t)
 	state := e.db.Model(&DeviceConfigurationState{}).Where("device_id = ?", e.devs[0].ID)
-	require.NoError(t, state.Updates(map[string]any{"reported_status": "RECEIVED", "reported_at": e.now}).Error)
+	require.NoError(t, state.Updates(map[string]any{"reported_status": "RECEIVED", "captured_status": "RECEIVED",
+		"reported_at": e.now, "captured_reported_at": e.now}).Error)
+	require.NoError(t, e.db.Where("device_id = ?", e.devs[0].ID).Delete(&DeviceConfigurationReport{}).Error)
 	require.Equal(t, checked, e.trialDigest(t))
 }
 
