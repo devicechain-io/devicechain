@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Fragment, lazy, Suspense, useId, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -446,6 +446,7 @@ export function AppSidebar({ nav }: { nav: NavNode[] }) {
       </SidebarHeader>
 
       <SidebarContent className="overflow-x-hidden">
+        <ActiveEntryInView pathname={pathname} entries={navLeaves(nav).length} />
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
@@ -494,6 +495,16 @@ export function AppSidebar({ nav }: { nav: NavNode[] }) {
   );
 }
 
+// Keeps the entry of the current page on screen: after a navigation, and when entries appear above it.
+// Inside the content, so it also runs when the phone's drawer opens.
+function ActiveEntryInView({ pathname, entries }: { pathname: string; entries: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    ref.current?.parentElement?.querySelector('a[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [pathname, entries]);
+  return <span ref={ref} hidden />;
+}
+
 // The person's own list. Not an entry of NAV, so it cannot be pinned itself. Open only where it was opened:
 // it closes, and forgets the names it showed, on every navigation.
 function FavouritesEntry({ nav }: { nav: NavNode[] }) {
@@ -536,12 +547,13 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
   const active = isActive(pathname, leaf.href);
   const hintId = useId();
   const hint = leaf.hintKey ? t(leaf.hintKey) : undefined;
-  const preview = <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>;
+  const preview = <Badge variant="secondary" className="ms-auto shrink-0 whitespace-nowrap px-1.5 text-[0.625rem]">{t('approvals:preview')}</Badge>;
   const link = (
     <SidebarMenuSubButton asChild isActive={active} className={subLinkClass(active)}>
       <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
         <leaf.icon />
-        <span>{t(leaf.labelKey)}</span>
+        {/* An entry is one line: beside a badge, a long label is cut short. */}
+        <span className="truncate">{t(leaf.labelKey)}</span>
         {leaf.labelKey === 'approvals' && (
           // The count takes the badge's place: German and Spanish do not fit both on one line.
           <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
@@ -618,7 +630,7 @@ function Disclosure({
   );
 }
 
-function NavSectionView({
+export function NavSectionView({
   section,
   pathname,
   stored,

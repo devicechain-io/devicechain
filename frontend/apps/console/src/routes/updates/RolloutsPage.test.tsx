@@ -121,6 +121,7 @@ describe('NewRolloutForm', () => {
     gqlMock.mockImplementation((...args: unknown[]) => Promise.resolve(answer(args)));
     const onCreated = vi.fn();
     render(<NewRolloutForm onCreated={onCreated} />);
+    expect(screen.getAllByRole('textbox').slice(0, 2).map((field) => field.id)).toEqual(['rollout-name', 'rollout-token']);
     await waitFor(() => expect(gqlMock.mock.calls.some((c) => opName(c) === 'Artifacts')).toBe(true));
     const artifactsCall = gqlMock.mock.calls.find((c) => opName(c) === 'Artifacts')!;
     expect((artifactsCall[2] as { criteria: { state: string } }).criteria.state).toBe('AVAILABLE');

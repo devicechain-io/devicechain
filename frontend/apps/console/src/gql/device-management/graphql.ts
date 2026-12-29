@@ -2771,6 +2771,17 @@ export type AutomationReviewBreakGlassQueryVariables = Exact<{
 
 export type AutomationReviewBreakGlassQuery = { automationReviewBreakGlass: Array<{ action: AutomationReviewBreakGlassAction, target: string, reason: string, actor: string, at: string }> | null };
 
+export type MemberNamesQueryVariables = Exact<{
+  tokens: Array<string> | string;
+  device: boolean;
+  asset: boolean;
+  area: boolean;
+  customer: boolean;
+}>;
+
+
+export type MemberNamesQuery = { devicesByToken?: Array<{ token: string, name: string | null }>, assetsByToken?: Array<{ token: string, name: string | null }>, areasByToken?: Array<{ token: string, name: string | null }>, customersByToken?: Array<{ token: string, name: string | null }> };
+
 export type PreviewSelectorQueryVariables = Exact<{
   memberType: string;
   selector: string;
@@ -2793,7 +2804,7 @@ export type GroupMembersQueryVariables = Exact<{
 }>;
 
 
-export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
+export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, memberType: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
 
 export type BulkChangeProposalQueryVariables = Exact<{
   token: string;
@@ -5028,6 +5039,26 @@ export const AutomationReviewBreakGlassDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<AutomationReviewBreakGlassQuery, AutomationReviewBreakGlassQueryVariables>;
+export const MemberNamesDocument = new TypedDocumentString(`
+    query MemberNames($tokens: [String!]!, $device: Boolean!, $asset: Boolean!, $area: Boolean!, $customer: Boolean!) {
+  devicesByToken(tokens: $tokens) @include(if: $device) {
+    token
+    name
+  }
+  assetsByToken(tokens: $tokens) @include(if: $asset) {
+    token
+    name
+  }
+  areasByToken(tokens: $tokens) @include(if: $area) {
+    token
+    name
+  }
+  customersByToken(tokens: $tokens) @include(if: $customer) {
+    token
+    name
+  }
+}
+    `) as unknown as TypedDocumentString<MemberNamesQuery, MemberNamesQueryVariables>;
 export const PreviewSelectorDocument = new TypedDocumentString(`
     query PreviewSelector($memberType: String!, $selector: String!, $pagination: PaginationInput!) {
   previewSelector(
@@ -5072,6 +5103,7 @@ export const GroupMembersDocument = new TypedDocumentString(`
     query GroupMembers($tokens: [String!]!, $pagination: PaginationInput!) {
   entityGroupsByToken(tokens: $tokens) {
     token
+    memberType
     members(pagination: $pagination) {
       results {
         id

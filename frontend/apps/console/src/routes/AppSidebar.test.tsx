@@ -645,3 +645,21 @@ describe('approver navigation visibility', () => {
     expect(access).not.toHaveBeenCalled();
   });
 });
+
+describe('the entry of the current page', () => {
+  it('is brought into view on arrival and on navigation, not when a section is toggled', async () => {
+    const seen: (string | null)[] = [];
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (this: Element) {
+      seen.push(this.getAttribute('href'));
+    });
+    openEverything();
+    renderWith(['branding:write', 'device:read'], '/branding');
+    expect(seen).toEqual(['/branding']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Devices' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Devices' }));
+    expect(seen).toEqual(['/branding']);
+    fireEvent.click(screen.getByRole('link', { name: 'Device types' }));
+    await waitFor(() => expect(seen[seen.length - 1]).toBe('/device-types'));
+  });
+});

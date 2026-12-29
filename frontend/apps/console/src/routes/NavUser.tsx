@@ -100,7 +100,7 @@ export function NavUser() {
               <ThemeToggle />
             </div>
             <div className="px-2 pb-1.5">
-              <LocaleSwitcher className="w-full" />
+              <LocaleSwitcher className="w-full" twoColumns />
             </div>
 
             <DropdownMenuSeparator />

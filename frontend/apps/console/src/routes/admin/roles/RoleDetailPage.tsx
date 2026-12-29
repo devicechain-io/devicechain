@@ -8,6 +8,7 @@ import { PageShell } from '@/components/ui/page-shell';
 import { PendingPage } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Button } from '@/components/ui/button';
+import { CopyToken } from '@/components/ui/copy-token';
 import { useToast } from '@/components/ui/toast';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useQuery } from '@/lib/hooks/use-query';
@@ -74,10 +75,8 @@ function RoleDetail() {
   return (
     <PageShell
       query={query}
-      // A role's identity IS its token (there is no separate human name), so the token is
-      // the title and no copy chip is added — the chip is for entities whose title is a
-      // human name distinct from the token.
-      title={token}
+      title={recordName(role)}
+      titleAdornment={recordName(role) !== token ? <CopyToken value={token} /> : undefined}
       description={t('roleScopeDescription', { scope: t(SCOPE_LABEL_KEY[scope]) })}
       action={
         <Button variant="destructive" size="sm" onClick={remove}>

@@ -82,11 +82,13 @@ const DIMENSION_LABEL_KEY: Record<string, string> = {
   ingest: 'common:dimensionIngest',
   outbound: 'common:dimensionOutbound',
   'ai-inference': 'common:dimensionAiDrafting',
+  provisioning: 'common:dimensionSelfRegistration',
 };
 const DIMENSION_UNIT_KEY: Record<string, string> = {
   ingest: 'common:unitReadingsPerSec',
   outbound: 'common:unitCallsPerSec',
   'ai-inference': 'common:unitRequestsPerMin',
+  provisioning: 'common:unitRegistrationsPerSec',
 };
 
 export function dimensionLabel(t: TFunction, name: string, fallback: string): string {

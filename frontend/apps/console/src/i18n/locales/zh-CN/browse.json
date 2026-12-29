@@ -1,6 +1,5 @@
 {
   "anyOf": "任一…",
-  "colId": "ID",
   "description": "按分面筛选某一类成员，实时预览匹配结果，并将筛选条件保存为动态组",
   "dynamicBadge": "动态",
   "evaluating": "正在计算…",

@@ -136,12 +136,12 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
 
   return (
     <div className="space-y-4">
+      <FormField label={t('rolloutFieldName')} htmlFor="rollout-name" description={t('rolloutFieldNameHelp')}>
+        <Input id="rollout-name" value={name} onChange={(e) => setName(e.target.value)} />
+      </FormField>
       <FormField label={t('rolloutFieldToken')} htmlFor="rollout-token">
         <Input id="rollout-token" value={token} onChange={(e) => setToken(e.target.value)} />
         {token && !tokenOk && <p className="mt-1 text-sm text-destructive">{t('tokenInvalid')}</p>}
-      </FormField>
-      <FormField label={t('rolloutFieldName')} htmlFor="rollout-name" description={t('rolloutFieldNameHelp')}>
-        <Input id="rollout-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
       <FormField label={t('rolloutFieldArtifact')} htmlFor="rollout-artifact" description={t('rolloutFieldArtifactHelp')}>
         <Combobox
