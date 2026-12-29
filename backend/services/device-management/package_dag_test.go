@@ -67,6 +67,7 @@ var frozenPackageEdges = []string{
 	". -> evidenceexport",
 	". -> evidencekeys",
 	". -> graphql",
+	". -> internal/outcomeobserve",
 	". -> internal/shareaccess",
 	". -> internal/usageinventory",
 	". -> model",

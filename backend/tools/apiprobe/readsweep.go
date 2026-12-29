@@ -821,6 +821,7 @@ var sweepExemptions = map[string]string{
 	"automation.checkOutcomeIntent":                 "The outcome preview is disabled and the probe has no qualified equipment.",
 	"device-management.inspectOutcomeTarget":        "Only the area-bound automation service can inspect an outcome target.",
 	"device-management.observeOutcomes":             "Only the automation service may observe retained outcome evidence. The user sweep has no service token.",
+	"device-management.outcomePermits":              "Only the automation service may page outcome leases. The user sweep has no service token.",
 	"device-management.configurationKeyState":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it pages the rows configurationKeyStateDigest summarizes",
 	"device-management.groupTargetsIntersect":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the devices and group versions the sweep reads through their own doors",
 	"device-management.previewIntentExecution":      "answers only the automation service, so the tenant administrator running this sweep is refused. It owns no rows and reads the same group, device, configuration and claim evidence as the individual queries",

@@ -13,12 +13,15 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/ledger"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
@@ -40,7 +43,7 @@ func actingFixture(t *testing.T, n int) *actingEnv {
 	t.Helper()
 	d := driveFixture(t, n, FleetSafetyRequest{})
 	db := d.api.RDB.DB(d.ctx)
-	require.NoError(t, db.AutoMigrate(&IntentExecutionPolicy{}, &IntentOffer{}, &IntentPermit{}, &IntentPermitDevice{}))
+	require.NoError(t, db.AutoMigrate(&IntentExecutionPolicy{}, &IntentOffer{}, &IntentPermit{}, &IntentPermitDevice{}, &OutcomeOffer{}))
 	// driveFixture's own operation is not part of these tests.
 	_, err := d.api.AbortFleetOperation(d.ctx, "drv", alice.Name)
 	require.NoError(t, err)
@@ -51,6 +54,7 @@ func actingFixture(t *testing.T, n int) *actingEnv {
 func actingOn(t *testing.T, d *driveEnv) *actingEnv {
 	t.Helper()
 	d.api.IntentActing = true
+	d.api.OutcomePreview = true
 	d.api.PrincipalStanding = &reviewersFake{}
 	// The interval, dwell and expiry tests read one clock that they move.
 	previous := fleetClock
@@ -374,6 +378,10 @@ func TestAWaveIsAnOrdinaryBoundedBulkChange(t *testing.T) {
 	require.Equal(t, int32(6), op.DriverProtocol, "no v2.0 driver selects this protocol")
 	require.Equal(t, "intent:dim-lamps@2", op.Initiator)
 	require.Equal(t, alice.Name, op.Grantee, "the person's standing is re-checked by the ordinary lease")
+	lease, hold, err := e.api.fleetLease(e.ctx, op)
+	require.NoError(t, err)
+	require.Empty(t, hold)
+	require.NotNil(t, lease)
 	require.Equal(t, []int32{1, 1, 1}, []int32{op.MaxPostsPerSecond, op.FailureThreshold.Int32, op.AmbiguityThreshold.Int32})
 	var contract FleetOperationContract
 	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", op.ID).First(&contract).Error)
@@ -1067,4 +1075,206 @@ func TestANewDeviceInTheGroupClosesThePermit(t *testing.T) {
 	}
 	row := e.run(t, intentNotReviewed)
 	require.Equal(t, []string{IntentExecutionStopped, intentNotReviewed, ""}, []string{row.State, row.Permit.StopCode, row.Permit.LastWaveToken})
+}
+
+func TestFixedSurvivesLegacyReservation(t *testing.T) {
+	e := actingFixture(t, 1)
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, schema.OutcomePermitsSchema.Migrate(db.WithContext(core.WithSystemContext(e.ctx))))
+	id := int64(e.devs[0].ID)
+	require.NoError(t, db.Create(&IntentPermitDevice{DeviceId: id, Incarnation: id, PermitId: 77}).Error)
+	permit := e.start(t).Permit
+	var fixed IntentPermitDevice
+	require.NoError(t, db.Where("permit_id = ?", permit.ID).Take(&fixed).Error)
+	require.Equal(t, "k", *fixed.ConfigKey)
+}
+
+func TestOutcomePermitLifecycle(t *testing.T) {
+	e := actingFixture(t, 1)
+	db := e.api.RDB.DB(e.ctx)
+	d := e.devs[0]
+	var review outcome.Review
+	review.Incarnation, review.Spec.DeviceToken, review.Spec.ConfigKey = uint64(d.ID), d.Token, "k"
+	row := OutcomeOffer{ReviewDigest: "review", ExpiresAt: e.now.Add(time.Hour)}
+	require.NoError(t, db.Create(&row).Error)
+	claims, _ := auth.ClaimsFromContext(e.person(e.now))
+	open := func() error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			return row.OpenOutcomePermit(tx, review, claims)
+		})
+	}
+	legacy := IntentPermitDevice{PermitId: 77, DeviceId: 9, Incarnation: 9}
+	require.NoError(t, db.Create(&legacy).Error)
+	requireFleetCode(t, open(), "RESERVATION_UNRESOLVED")
+	require.NoError(t, db.Delete(&legacy).Error)
+	e.now = e.now.Add(6 * time.Minute)
+	requireFleetCode(t, open(), FleetCodeStepUpRequired)
+	claims, _ = auth.ClaimsFromContext(e.person(e.now))
+	require.NoError(t, open())
+	e.api.IntentActing, e.api.PrincipalStanding = false, nil
+	require.Error(t, e.api.StopOutcomeExecution(core.WithTenant(e.ctx, "other"), row.ReviewDigest))
+	for range 2 {
+		require.NoError(t, e.api.StopOutcomeExecution(e.ctx, row.ReviewDigest))
+	}
+	require.NoError(t, db.Take(&row).Error)
+	require.NotNil(t, row.ClosedAt)
+	require.Equal(t, IntentExecutionUserStop, *row.StopCode)
+	var rows []IntentPermitDevice
+	require.NoError(t, db.Find(&rows).Error)
+	require.Empty(t, rows)
+	requireFleetCode(t, open(), IntentExecutionNeedsReview)
+}
+
+func TestOutcomeRestartUsesDatabaseClock(t *testing.T) {
+	e := actingFixture(t, 1)
+	db := e.api.RDB.DB(e.ctx)
+	// A pod an hour ahead would accept a decision still in the database's future.
+	e.now = e.now.Add(-time.Hour)
+	closed := e.now.Add(-time.Minute)
+	require.NoError(t, db.Create(&OutcomeOffer{Token: "trial", Version: 1, ReviewDigest: "old",
+		PermitId: new(int64(7)), ClosedAt: &closed, RevokedAt: &closed}).Error)
+	row := OutcomeOffer{Token: "trial", Version: 1, ReviewDigest: "next", ExpiresAt: e.now.Add(2 * time.Hour)}
+	require.NoError(t, db.Create(&row).Error)
+	d := e.devs[0]
+	r := outcome.Review{Binding: outcome.Binding{Token: row.Token, Version: row.Version, Incarnation: uint64(d.ID)}}
+	r.Spec.DeviceToken, r.Spec.ConfigKey = d.Token, "k"
+	open := func(at time.Time) error {
+		r.Report.Last.At = at
+		claims, _ := auth.ClaimsFromContext(e.person(e.now))
+		return db.Transaction(func(tx *gorm.DB) error {
+			return row.OpenOutcomePermit(tx, r, claims)
+		})
+	}
+	requireFleetCode(t, open(e.now.Add(time.Minute)), IntentExecutionNeedsReview)
+	requireFleetCode(t, open(closed), IntentExecutionNeedsReview)
+	require.NoError(t, open(e.now))
+}
+
+func outcomeLease(t *testing.T) (*actingEnv, func() OutcomeOffer) {
+	e := actingFixture(t, 1)
+	e.api.OutcomeProfiles = []string{"prof@1"}
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Create(&IntentExecutionPolicy{Enabled: true, ChangedBy: "pat"}).Error)
+	require.NoError(t, db.Create(&OutcomeOffer{ReviewDigest: "r", TermsDigest: "t", PermitId: new(int64(7)), ExpiresAt: e.now.Add(time.Hour)}).Error)
+	require.NoError(t, db.Create(&IntentPermitDevice{PermitId: 7, DeviceId: 1}).Error)
+	return e, func() OutcomeOffer {
+		var row OutcomeOffer
+		require.NoError(t, db.Take(&row).Error)
+		return row
+	}
+}
+
+// outcomeReads counts the reads of the outcome tables from here on.
+func outcomeReads(t *testing.T, db *gorm.DB) *int {
+	n := new(int)
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:outcome_reads", func(tx *gorm.DB) {
+		if strings.HasPrefix(tx.Statement.Table, "outcome_") {
+			*n++
+		}
+	}))
+	return n
+}
+
+func TestExpiryWithoutApprovedProfilesReadsNoOutcomes(t *testing.T) {
+	e, _ := outcomeLease(t)
+	reads := outcomeReads(t, e.api.RDB.Database)
+	sweep := func() {
+		require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+		_, err := e.api.ExpireFleetOperations(e.ctx)
+		require.NoError(t, err)
+	}
+	sweep()
+	require.NotZero(t, *reads, "the counter sees them while a profile is approved")
+	e.api.OutcomeProfiles, *reads = nil, 0
+	sweep()
+	require.Zero(t, *reads)
+}
+
+func TestOutcomePreviewOffRenewal(t *testing.T) {
+	e, read := outcomeLease(t)
+	confirm := func() error { return e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", "") }
+	require.NoError(t, confirm())
+	until := read().LeaseUntil
+	e.now = e.now.Add(time.Second)
+	e.api.OutcomePreview = false
+	requireFleetCode(t, confirm(), "PREVIEW_OFF")
+	require.Equal(t, until, read().LeaseUntil)
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", IntentExecutionWithdrawn))
+	require.Equal(t, IntentExecutionWithdrawn, *read().StopCode)
+}
+
+func TestOutcomePreviewOffStop(t *testing.T) {
+	e, read := outcomeLease(t)
+	e.api.OutcomePreview = false
+	rows, _, err := e.api.OutcomePermits(e.ctx, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NoError(t, e.api.StopOutcomeExecution(e.ctx, "r"))
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	require.Equal(t, IntentExecutionUserStop, *read().StopCode)
+}
+
+func TestOutcomePreviewOffSweep(t *testing.T) {
+	e, read := outcomeLease(t)
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+	e.api.OutcomePreview = false
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	require.Equal(t, new("PREVIEW_OFF"), read().StopCode)
+	require.ErrorIs(t, e.api.RDB.DB(e.ctx).Take(&IntentPermitDevice{}).Error, gorm.ErrRecordNotFound)
+	e.api.OutcomePreview = true
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+}
+
+func TestOutcomeLeaseLapseAndExpiry(t *testing.T) {
+	e, read := outcomeLease(t)
+	confirm := func() error { return e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", "") }
+	require.NoError(t, confirm())
+	require.True(t, read().LeaseUntil.Equal(e.now.Add(intentPermitLease)))
+	e.now = e.now.Add(intentPermitLease)
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	require.Error(t, confirm())
+	require.Equal(t, IntentExecutionExpired, *read().StopCode)
+	require.ErrorIs(t, e.api.RDB.DB(e.ctx).Take(&IntentPermitDevice{}).Error, gorm.ErrRecordNotFound)
+}
+
+func TestOutcomeExpiredCannotRenew(t *testing.T) {
+	e, read := outcomeLease(t)
+	e.now = read().ExpiresAt
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+	require.Nil(t, read().LeaseUntil)
+	require.Equal(t, IntentExecutionExpired, *read().StopCode)
+}
+
+func TestOutcomeConfirmationIdentity(t *testing.T) {
+	e, read := outcomeLease(t)
+	other := core.WithTenant(e.ctx, "other")
+	require.Error(t, e.api.ConfirmOutcomePermit(other, 7, "r", "t", ""))
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "wrong", ""))
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "wrong", "t", ""))
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 8, "r", "t", ""))
+	require.Nil(t, read().LeaseUntil)
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", IntentExecutionWithdrawn))
+	require.Equal(t, IntentExecutionWithdrawn, *read().StopCode)
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+}
+
+func TestFixedDriverIgnoresOutcomes(t *testing.T) {
+	e, _ := outcomeLease(t)
+	rows, _, err := e.api.OutcomePermits(e.ctx, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	fixed, err := e.api.IntentPermits(e.ctx)
+	require.NoError(t, err)
+	require.Empty(t, fixed)
+}
+
+func TestOutcomeSharesWaveQuota(t *testing.T) {
+	e := actingFixture(t, 1)
+	permit := e.start(t).Permit
+	seedIntentWaves(t, e, intentWavesPerTenantDay)
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Model(&FleetOperation{}).Where("token = ?", "oldAa").Update("driver_protocol", ledger.OutcomeProtocol).Error)
+	code, err := intentWaveDue(db, &permit)
+	require.NoError(t, err)
+	require.Equal(t, IntentWaveTenantLimit, code)
 }

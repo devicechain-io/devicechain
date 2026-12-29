@@ -136,6 +136,7 @@ type IntentPermitDevice struct {
 	PermitId    int64  `gorm:"primaryKey;autoIncrement:false"`
 	DeviceId    int64  `gorm:"primaryKey;autoIncrement:false"`
 	Incarnation int64  `gorm:"not null"`
+	ConfigKey   *string
 	Token       string `gorm:"size:128;not null"`
 }
 
@@ -225,6 +226,9 @@ func (api *Api) SetIntentExecutionPolicy(ctx context.Context, enabled bool, acto
 			return nil
 		}
 		if err := tx.Where("tenant_id = ?", tenant).Delete(&IntentOffer{}).Error; err != nil {
+			return err
+		}
+		if err := CloseOutcomePermits(tx, tx.Where("tenant_id = ? AND revoked_at IS NULL", tenant), IntentExecutionTenantOff); err != nil {
 			return err
 		}
 		waves, err = closeIntentPermits(tx, tx.Where("tenant_id = ?", tenant), IntentExecutionTenantOff, actor)
@@ -427,6 +431,15 @@ func (api *Api) checkIntentReviewers(ctx context.Context, terms *IntentTerms) er
 	return api.checkStandingOf(ctx, approvers, intentReviewAuthorities)
 }
 
+// IntentStarter checks the process switch and personal sign-in for either kind of intent.
+func (api *Api) IntentStarter(ctx context.Context) (*auth.Claims, error) {
+	if !api.IntentActing {
+		return nil, fleetErr(IntentExecutionUnavailable, "acting intents are not enabled on this instance")
+	}
+	claims, _, err := api.fleetSecondFactor(ctx, "letting an intent act", "started")
+	return claims, err
+}
+
 // StartIntentExecution opens the permit for the offered terms, on the strength of the terms digest the
 // person presents. The person becomes the one every wave runs on behalf of, and must keep the
 // authorities. Nothing is changed until the automation area has confirmed the approval once more.
@@ -435,10 +448,7 @@ func (api *Api) StartIntentExecution(ctx context.Context, token, termsDigest str
 	if err != nil {
 		return nil, err
 	}
-	if !api.IntentActing {
-		return nil, fleetErr(IntentExecutionUnavailable, "acting intents are not enabled on this instance")
-	}
-	if _, _, err := api.fleetSecondFactor(ctx, "letting an intent act", "started"); err != nil {
+	if _, err := api.IntentStarter(ctx); err != nil {
 		return nil, err
 	}
 	if code, err := api.intentRouteCode(ctx); err != nil {
@@ -487,7 +497,7 @@ func (api *Api) StartIntentExecution(ctx context.Context, token, termsDigest str
 		return err
 	})
 	if rdb.IsUniqueViolation(err) {
-		return nil, fleetErr(intentExecutionConflict, "this intent was started at the same time; read it again")
+		return nil, fleetErr(intentExecutionConflict, "this intent was started at the same time, or another started intent already holds this setting on one of its devices")
 	}
 	if err != nil {
 		return nil, err
@@ -512,7 +522,7 @@ func openIntentPermit(tx *gorm.DB, offer *IntentOffer, by FleetApprover, now tim
 	devices := make([]IntentPermitDevice, len(reviewed))
 	for i, d := range reviewed {
 		devices[i] = IntentPermitDevice{TenantId: offer.TenantId, PermitId: int64(permit.ID), DeviceId: d.DeviceID,
-			Incarnation: deviceIncarnationOf(uint(d.DeviceID)), Token: d.Token}
+			Incarnation: deviceIncarnationOf(uint(d.DeviceID)), Token: d.Token, ConfigKey: &spec.Point.ConfigKey}
 	}
 	if err := tx.CreateInBatches(&devices, fleetLinesPerInsert).Error; err != nil {
 		return nil, err
@@ -610,8 +620,9 @@ func (api *Api) abortIntentWaves(ctx context.Context, waves []string, actor stri
 // intentStrandedWaves selects the unfinished waves of closed permits: they were withdrawn, or a crash
 // lost the abort that follows a stop. They write nothing, but no later approval of the intent makes a wave beside them.
 func intentStrandedWaves(db *gorm.DB, _ time.Time) *gorm.DB {
-	return db.Where("dispatch IN ? AND EXISTS (SELECT 1 FROM intent_permits p WHERE p.tenant_id = fleet_operations.tenant_id"+
-		" AND p.id = fleet_operations.intent_permit_id AND p.closed_at IS NOT NULL)",
+	return db.Where("dispatch IN ? AND (EXISTS (SELECT 1 FROM intent_permits p WHERE p.tenant_id = fleet_operations.tenant_id"+
+		" AND p.id = fleet_operations.intent_permit_id AND p.closed_at IS NOT NULL) OR EXISTS (SELECT 1 FROM outcome_offers o"+
+		" WHERE o.tenant_id = fleet_operations.tenant_id AND o.permit_id = fleet_operations.intent_permit_id AND o.closed_at IS NOT NULL))",
 		[]string{FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused})
 }
 
