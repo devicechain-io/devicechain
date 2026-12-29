@@ -494,6 +494,9 @@ func (a *Agent) bootstrapStream() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := a.ensureChildCapture(js); err != nil {
+		return "", fmt.Errorf("child report capture: %w", err)
+	}
 	if a.commandsOn() {
 		if err := a.ensureCommandPlane(js); err != nil {
 			return "", fmt.Errorf("command downlink streams: %w", err)

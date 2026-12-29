@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
 	dctest "github.com/devicechain-io/dc-microservice/test"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -68,8 +70,12 @@ func bridgeRig(t *testing.T) *configRig {
 }
 
 func (r *configRig) bind() {
+	r.bindReport(r.next(r.reports).Payload())
+}
+
+func (r *configRig) bindReport(wire []byte) {
 	t := r.T
-	route, sync, err := ota.DecodeGatewayReport(r.next(r.reports).Payload())
+	route, sync, err := ota.DecodeGatewayReport(wire)
 	require.NotEqual(t, r.route.SessionID, route.SessionID)
 	require.NoError(t, err)
 	require.Equal(t, childSync, string(sync))
@@ -191,9 +197,10 @@ func TestChildSpoolRefusesOverflow(t *testing.T) {
 	a := &Agent{log: testLogger(), uplink: &Uplink{}}
 	a.cfg.Local.StoreDir = t.TempDir()
 	b := configBridge{a: a, file: "reports", children: make(map[string]childState)}
-	for i := range maxConfigChildren + 1 {
-		b.capture(&nats.Msg{Subject: fmt.Sprintf("test.tenant1.device-reports.d%d", i), Data: []byte(childSync)})
+	for i := range maxConfigChildren {
+		b.children[fmt.Sprint(i)] = childState{Statuses: [][]byte{[]byte(applied)}}
 	}
+	b.capture(&nats.Msg{Subject: "test.tenant1.device-reports.new", Data: []byte(childSync)})
 	require.Len(t, b.children, maxConfigChildren)
 	require.Equal(t, int64(1), b.refused.Load())
 }
@@ -243,29 +250,173 @@ func TestRefusedStatusReleasesNext(t *testing.T) {
 	require.Equal(t, want, r.next(r.reports).Payload())
 }
 
-func TestRenewalKeepsBindingAndSkipsOnlyTerminalDuplicate(t *testing.T) {
+func TestRenewalKeepsBindingAndRepeatsRevision(t *testing.T) {
 	r := bridgeRig(t)
-	r.send(r.cloud, childCloud+"dev1/desired", r.reportApplied())
+	r.settle(r.reportApplied())
 	b := r.bridge
 	b.mu.Lock()
 	c := b.children["dev1"]
 	remaining := time.Until(c.expires)
-	c.expires = time.Now().Add(3 * time.Minute) // five minutes since first send
+	c.expires = time.Now().Add(21 * time.Minute)
 	b.children["dev1"] = c
 	b.mu.Unlock()
-	require.InDelta(t, 8*time.Minute, remaining, float64(5*time.Second))
+	b.retry()
+	b.mu.Lock()
+	early := b.children["dev1"].opening
+	c.expires = time.Now().Add(20 * time.Minute) // thirty minutes since first send
+	b.children["dev1"] = c
+	b.mu.Unlock()
+	require.Empty(t, early.route.SessionID)
+	require.InDelta(t, 50*time.Minute, remaining, float64(5*time.Second))
 	waitUntil(t, 5*time.Second, func() bool { return len(r.reports) > 0 })
 	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
 	r.next(r.got) // old binding still works during renewal
+	first := r.next(r.reports)
+	b.mu.Lock()
+	c = b.children["dev1"]
+	c.next = time.Now().Add(-time.Second)
+	b.children["dev1"] = c
+	b.mu.Unlock()
+	b.retry()
+	require.Equal(t, first.Payload(), r.next(r.reports).Payload())
+	b.mu.Lock()
+	retry := b.children["dev1"].opening
+	b.mu.Unlock()
+	require.Equal(t, c.opening, retry, "retry changed the session or lease")
+	r.bindReport(first.Payload())
+	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
+	waitUntil(t, 5*time.Second, func() bool { return len(r.got) > 0 })
+	require.Equal(t, r.inner, r.next(r.got).Payload())
+}
+
+func TestLostStatusGetsRepeatedRevision(t *testing.T) {
+	r := bridgeRig(t)
+	status := r.reportApplied()
+	r.bridge.a.uplink.disconnect()
+	waitUntil(t, 5*time.Second, func() bool { return len(r.reports) > 0 })
+	require.Equal(t, status, r.next(r.reports).Payload())
+	r.bridge.retry()
+	r.bridge.mu.Lock()
+	opening := r.bridge.children["dev1"].opening
+	r.bridge.mu.Unlock()
+	require.Empty(t, opening.route.SessionID)
+	r.settle(status) // DM permanently refused the old report after the outage.
 	r.bind()
 	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
-	next := bytes.Replace(r.inner, []byte(`"revision":3`), []byte(`"revision":4`), 1)
-	route := r.route
-	route.AttemptID = "next"
-	wire, err := ota.EncodeGatewayDesired(route, next)
+	waitUntil(t, 5*time.Second, func() bool { return len(r.got) > 0 })
+	require.Equal(t, r.inner, r.next(r.got).Payload())
+}
+
+func TestQueuedStatusBlocksChildSync(t *testing.T) {
+	r := bridgeRig(t)
+	status := r.reportApplied()
+	b := r.bridge
+	b.capture(&nats.Msg{Subject: "test.tenant1.device-reports.dev1", Data: []byte(childSync)})
+	b.retry() // head sent, still waiting for its settlement
+	b.mu.Lock()
+	opening := b.children["dev1"].opening
+	b.mu.Unlock()
+	require.Empty(t, opening.route.SessionID, "session opened before status settled")
+	r.settle(status)
+	r.bind()
+}
+
+func TestSubscriptionReturnOpensFreshSession(t *testing.T) {
+	r := bridgeRig(t)
+	const topic = "test/tenant1/device-desired/+"
+	require.NoError(t, mqtt.WaitTokenTimeout(r.local.Unsubscribe(topic), testMQTTConnect))
+	waitUntil(t, testMQTTConnect, func() bool { return !r.bridge.subscribed("dev1") })
+	r.bridge.retry()
+	require.Empty(t, r.reports)
+	require.NoError(t, messaging.SubscribeMqttConfirmed(r.local, topic, 1, func(_ mqtt.Client, m mqtt.Message) { r.got <- m }, testMQTTConnect))
+	waitUntil(t, 5*time.Second, func() bool { return len(r.reports) > 0 })
+	r.bind()
+}
+
+func TestRepeatedChallengeCannotSettleBoundSync(t *testing.T) {
+	c := childState{Sync: []byte(childSync), next: time.Now()}
+	c.opening.route.SessionID = "nonce"
+	c.opening.expires = c.next.Add(configLease)
+	b := configBridge{children: map[string]childState{"dev1": c}, a: &Agent{}, file: "reports"}
+	b.a.cfg.Local.StoreDir = t.TempDir()
+	route := c.opening.route
+	route.AssignmentID = "assignment"
+	challenge, err := ota.EncodeGatewayReport(route, []byte(`{"v":1,"kind":"sync","syncId":"nonce","config":{"haveRevision":0}}`))
 	require.NoError(t, err)
-	r.send(r.cloud, childCloud+"dev1/desired", wire)
-	require.Equal(t, next, r.next(r.got).Payload())
+	echo, err := ota.EncodeGatewayReport(route, c.Sync)
+	require.NoError(t, err)
+	bad, err := ota.EncodeGatewayReport(route, []byte(`{"v":1,"kind":"sync","syncId":"nonce","config":{"haveRevision":1}}`))
+	require.NoError(t, err)
+	b.receive("dev1", c, bad)
+	require.Empty(t, b.children["dev1"].opening.route.AssignmentID)
+	b.receive("dev1", c, challenge)
+	c = b.children["dev1"]
+	require.Equal(t, route, c.opening.route)
+	b.receive("dev1", c, echo) // no bound send yet
+	require.NotNil(t, b.children["dev1"].Sync)
+	c.next = time.Now().Add(configRetry)
+	b.children["dev1"] = c
+	b.receive("dev1", c, challenge)
+	require.NotNil(t, b.children["dev1"].Sync, "repeated challenge retired sync")
+	b.receive("dev1", c, append(echo, ' '))
+	require.NotNil(t, b.children["dev1"].Sync, "inexact echo retired sync")
+	b.receive("dev1", c, echo)
+	require.Nil(t, b.children["dev1"].Sync)
+	require.Equal(t, c.opening.expires, b.children["dev1"].expires)
+}
+
+func TestCapturePrecedesLocalMQTT(t *testing.T) {
+	cfg := cmdConfigNoListener("127.0.0.1:1883", dctest.JetStreamStoreDir(t))
+	cfg.ChildConfiguration, cfg.Commands.Enabled = true, false
+	a := newAgent(t, cfg, nil)
+	_, err := a.bootstrapStream()
+	require.NoError(t, err)
+	a.srv, err = a.newServer(true)
+	require.NoError(t, err)
+	defer a.srv.Shutdown()
+	devicePublish(t, a.mqttAddr(t), "early", "test/tenant1/device-reports/dev1", []byte(childSync))
+	require.NoError(t, a.connect())
+	defer a.nc.Close()
+	require.NoError(t, a.startChildConfig(t.Context()))
+	b := a.uplink.bridge
+	waitUntil(t, 5*time.Second, func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return bytes.Equal(b.children["dev1"].Sync, []byte(childSync))
+	})
+}
+
+func TestDesiredSubscriptionRetriesOnSameConnection(t *testing.T) {
+	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	defer ln.Close()
+	require.NoError(t, ln.SetDeadline(time.Now().Add(5*time.Second)))
+	up := testUplink(t)
+	up.broker, up.bridge = "tcp://"+ln.Addr().String(), &configBridge{}
+	go up.Run(t.Context())
+	conn, err := ln.Accept()
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(6*time.Second)))
+	_, err = packets.ReadPacket(conn)
+	require.NoError(t, err)
+	require.NoError(t, packets.NewControlPacket(packets.Connack).Write(conn))
+	for i, code := range []byte{0, 0x80, 1} {
+		p, err := packets.ReadPacket(conn)
+		require.NoError(t, err, "expected subscription %d on original connection", i)
+		sub := p.(*packets.SubscribePacket)
+		if i > 0 {
+			require.Equal(t, []string{childCloud + "+/desired"}, sub.Topics)
+		}
+		ack := packets.NewControlPacket(packets.Suback).(*packets.SubackPacket)
+		ack.MessageID, ack.ReturnCodes = sub.MessageID, []byte{code}
+		require.NoError(t, ack.Write(conn))
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		up.bridge.mu.Lock()
+		defer up.bridge.mu.Unlock()
+		return up.bridge.client != nil && up.Connected()
+	})
 }
 
 func TestIdleChildrenMakeRoomOldestFirst(t *testing.T) {

@@ -343,15 +343,6 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 			listening = true
 		}
 	}
-	if up.bridge != nil {
-		filter := messaging.SubjectToMqttTopic(messaging.GatewayDesiredSubject(up.instanceID, up.tenant, up.gateway, "*"))
-		err := messaging.SubscribeMqttConfirmed(client, filter, 1, up.bridge.desired, uplinkSubscribeTimeout)
-		if err != nil {
-			up.log.Error("child configuration unavailable until reconnect", "err", err)
-		} else {
-			up.bridge.activate(client)
-		}
-	}
 	up.mu.Lock()
 	up.client = client
 	up.mu.Unlock()
@@ -398,19 +389,31 @@ func signalOne(c chan struct{}) {
 func (up *Uplink) waitUntilDisconnected(ctx context.Context) bool {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	// Retry on this clean connection until its wildcard SUBACK is confirmed.
+	// A refusal must leave telemetry running and a success activates only once.
+	pending := up.bridge != nil
 	for {
+		up.mu.RLock()
+		c := up.client
+		up.mu.RUnlock()
+		if c == nil || !c.IsConnectionOpen() {
+			up.clearClient(c)
+			return false
+		}
+		if pending {
+			filter := messaging.SubjectToMqttTopic(messaging.GatewayDesiredSubject(up.instanceID, up.tenant, up.gateway, "*"))
+			if err := messaging.SubscribeMqttConfirmed(c, filter, 1, up.bridge.desired, uplinkSubscribeTimeout); err != nil {
+				up.log.Error("cannot listen for child configuration, will retry", "err", err)
+			} else {
+				up.bridge.activate(c)
+				pending = false
+			}
+		}
 		select {
 		case <-ctx.Done():
 			up.disconnect()
 			return true
 		case <-ticker.C:
-			up.mu.RLock()
-			c := up.client
-			up.mu.RUnlock()
-			if c == nil || !c.IsConnectionOpen() {
-				up.clearClient(c)
-				return false
-			}
 		}
 	}
 }
