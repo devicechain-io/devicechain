@@ -670,7 +670,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
 
 Esta tabla se genera a partir de las declaraciones de la propia plataforma, así que lista lo que
@@ -723,8 +723,9 @@ Restaure la base de datos a la que pertenecen los objetos como se describe arrib
 
 ### El almacén de objetos {#object-store-backup}
 
-El almacén de objetos guarda el contenido de los artefactos de actualización y las imágenes de marca
-de los tenants. La base de datos guarda solo el tamaño y el resumen de cada objeto, así que una
+El almacén de objetos guarda el contenido de los artefactos de actualización, las imágenes de marca
+de los tenants y las imágenes de planta de los planos de edificios. Los planos en sí están en la
+base de datos. De cada objeto, la base de datos guarda solo el tamaño y el resumen, así que una
 restauración de la base de datos por sí sola devuelve un catálogo cuyo contenido puede faltar.
 
 - **Un volumen (el valor por defecto).** Haz una instantánea del volumen con las instantáneas de

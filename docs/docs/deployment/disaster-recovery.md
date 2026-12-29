@@ -630,7 +630,7 @@ outbound connector deliveries, and the object store. Everything else comes back 
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
 
 This table is generated from the platform's own declarations, so it lists what the running services
@@ -683,7 +683,8 @@ Restore the database the objects belong with as described above, and freeze uplo
 
 ### The object store {#object-store-backup}
 
-The object store holds update artifact content and tenant branding images. The database holds only
+The object store holds update artifact content, tenant branding images and the floor pictures of
+building plans. The plans themselves are in the database. For an object, the database holds only
 each object's size and digest, so a database restore on its own brings back a catalogue whose
 contents may be missing.
 
