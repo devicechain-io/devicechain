@@ -48,6 +48,7 @@ func TestPackageApplyPostgres(t *testing.T) {
 	plan.Reviewed, err = plan.Digest()
 	require.NoError(t, err)
 
+	const sends = 8 // one applies; the other seven and the policy change wait
 	sys := mgr.Database.WithContext(core.WithSystemContext(ctx))
 	creates := mgr.Database.Callback().Create()
 	edited, policed := make(chan error, 1), make(chan error, 1)
@@ -68,12 +69,19 @@ func TestPackageApplyPostgres(t *testing.T) {
 				_, _, err := api.SetAutomationReviewPolicy(ctx, "profile", stricter)
 				policed <- err
 			}()
-			waitForRowWaiter(t, sys, policed, "policy change", writer, "%device_profiles%FOR UPDATE%")
+			// It queues behind the other sends for the same profile row, so its blocker is
+			// not the writer and its statement is theirs. All of them waiting is the sign.
+			require.Eventually(t, func() bool {
+				var waiting int64
+				err := sys.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+ AND cardinality(pg_blocking_pids(pid)) > 0 AND query LIKE '%device_profiles%FOR NO KEY UPDATE%'`).Scan(&waiting).Error
+				return err == nil && waiting == sends
+			}, 4*time.Second, 10*time.Millisecond, "the policy change never waited")
+			require.Empty(t, policed)
 		})
 	}))
 	t.Cleanup(func() { _ = creates.Remove("test:package_receipt") })
 
-	const sends = 8
 	results, errs := make([]*PackageResult, sends), make([]error, sends)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
