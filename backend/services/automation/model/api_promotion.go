@@ -172,6 +172,7 @@ type promotionRound struct {
 // StandingCheckedAt records when user-management last confirmed all counted voters in the
 // current round. Any future activation must check every counted voter again.
 type IntentPromotion struct {
+	ReviewedEvidence      *OutcomeEvidence
 	Digest                string
 	Evidence              PromotionEvidence
 	Round                 int32

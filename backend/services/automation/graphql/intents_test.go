@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-automation/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -330,4 +331,38 @@ func TestTheWaitingReviewsAreGated(t *testing.T) {
 		require.ErrorIs(t, errs[0], auth.ErrForbidden, "without %s", missing)
 	}
 	require.Equal(t, CodeDependencyUnavailable, code(t, exec(t, r, person("acme", all...), doc)), "control")
+}
+
+func TestOutcomeInboxFailurePreservesFixedReviews(t *testing.T) {
+	r, _ := previewPlane(t)
+	api := r.IntentStore
+	ctx := person("acme", auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate)
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(api.RDB.Database))
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(api.RDB.Database))
+	_, err := api.SetIntentActuationPolicy(ctx, true, "owner")
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Create(&model.OutcomeApproval{
+		Digest: "bad", Evidence: "{}", Reviews: `[{"ReviewBy":"2099-01-01T00:00:00Z"}]`,
+	}).Error)
+
+	s := gqlcore.MustParseSchema(SchemaContent, r)
+	const fixed = `limited reviews { token approval { version digest round } }`
+	const both = `{ intentApprovalsWaiting { ` + fixed + ` outcomes {
+		limited reviews { token cohortSize requiredApprovals approval { digest }
+			reviewedEvidence { coveredMinutes decisionsDigest } }
+	} } }`
+	const empty = `{"intentApprovalsWaiting":{"limited":false,"reviews":[],"outcomes":{"limited":false,"reviews":[]}}}`
+	resp := s.Exec(ctx, both, "", nil)
+	require.Empty(t, resp.Errors)
+	require.JSONEq(t, empty, string(resp.Data))
+
+	api.OutcomePreview = true
+	legacy := s.Exec(ctx, "{ intentApprovalsWaiting { "+fixed+" } }", "", nil)
+	require.Empty(t, legacy.Errors)
+	require.JSONEq(t, `{"intentApprovalsWaiting":{"limited":false,"reviews":[]}}`, string(legacy.Data))
+	resp = s.Exec(ctx, both, "", nil)
+	require.Len(t, resp.Errors, 1)
+	require.Contains(t, resp.Errors[0].Message, "invalid stored outcome approval")
+	require.JSONEq(t, `{"intentApprovalsWaiting":{"limited":false,"reviews":[],"outcomes":null}}`, string(resp.Data))
 }

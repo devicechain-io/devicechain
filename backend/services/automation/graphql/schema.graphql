@@ -626,6 +626,16 @@ type IntentApprovalsWaiting {
   reviews: [IntentReviewWaiting!]!
   """True when the tenant holds more stored reviews than one read looks at, so more may wait."""
   limited: Boolean!
+  """(Preview: may change in a minor release.) Outcome reviews awaiting your vote. Empty while Preview or tenant opt-in is off. Null on read failure."""
+  outcomes: OutcomeApprovalsWaiting
+}
+
+"""(Preview: may change in a minor release.) Outcome reviews for the same tenant-wide reviewer."""
+type OutcomeApprovalsWaiting {
+  """(Preview: may change in a minor release.) Open requests for your independent vote, soonest deadline first."""
+  reviews: [IntentReviewWaiting!]!
+  """(Preview: may change in a minor release.) True when more requests exist than this read examined."""
+  limited: Boolean!
 }
 
 """Preview. One open review. Read previewIntentActivation with the approval's version and digest for its evidence."""
@@ -638,6 +648,8 @@ type IntentReviewWaiting {
   requiredApprovals: Int!
   """The review receipt, with the version, digest and round to vote with."""
   approval: IntentApproval!
+  """(Preview: may change in a minor release.) The frozen trial for an outcome approval. Null for fixed intents."""
+  reviewedEvidence: OutcomeTrial
 }
 
 """(Preview: may change in a minor release.) The kind of action an agent proposal asks for."""

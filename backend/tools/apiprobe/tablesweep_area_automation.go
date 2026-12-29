@@ -8,10 +8,10 @@ var tableSweepExemptionsAutomation = tableSweepArea{
 		"automation.agent_proposals": "the ledger of intents AI agents asked for, written only by proposeIntent, which accepts nothing but an " +
 			"AI agent's access token carrying intent:propose. The probe runs as a person, whom it refuses with AGENT_ONLY. The table's tenant " +
 			"column is proved by the purge coverage gate, and its reads are swept through agentProposals.",
-		"automation.outcome_runtime":   "The outcome preview is disabled and the probe has no trial to retire. The purge drill seeds a row per tenant.",
-		"automation.outcome_versions":  "Outcome publication is disabled. The purge drill inserts a version for each tenant.",
-		"automation.outcome_decisions": "The shadow writer is dormant. The storage suite covers retention and the purge drill inserts each tenant's decision.",
-		"automation.outcome_approvals": "The probe leaves outcome Preview off and has no qualifying 24-hour trial. The purge drill seeds an approval pointing to each tenant's decision.",
+		"automation.outcome_runtime":   "The outcome inbox reads trial state only with Preview and tenant opt-in enabled. The probe leaves both off. The purge drill seeds a row per tenant.",
+		"automation.outcome_versions":  "Publishing needs outcome Preview, which the probe leaves off, so outcomeIntents has no row to return. The purge drill inserts a version per tenant.",
+		"automation.outcome_decisions": "The inbox checks the latest decision only under outcome Preview and tenant opt-in. The probe leaves both off. The purge drill seeds decisions.",
+		"automation.outcome_approvals": "The outcome inbox needs Preview, tenant opt-in and a qualifying 24-hour trial. The probe has none. The purge drill seeds a pinned review per tenant.",
 		"automation.intent_actuation_policies": "created only by changing the tenant's opt-in. The probe leaves actuation " +
 			"disabled and sweeps the default through intentActuationPolicy. The purge drill seeds the tenant row.",
 		"automation.intent_promotions": "requires an opted-in tenant and a published intent with 24 hours of shadow evidence. " +

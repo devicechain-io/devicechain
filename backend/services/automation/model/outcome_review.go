@@ -139,11 +139,19 @@ type outcomeOperation struct {
 	receipt IntentPromotion
 }
 
-func (op *outcomeOperation) decode(row OutcomeApproval, tenant string) (o.Review, []promotionRound, error) {
+func decodeOutcomeReview(row OutcomeApproval, tenant string) (o.Review, []promotionRound, error) {
 	r, err := o.ParseReview([]byte(row.Evidence), row.Digest)
 	var rounds []promotionRound
 	if err != nil || r.Tenant != tenant || r.Report.Last.Digest != row.DecisionDigest || !o.Decode(row.Reviews, &rounds) || len(rounds) != 1 {
 		return r, nil, refuse(CodeStaleEvidence, "invalid stored outcome approval")
+	}
+	return r, rounds, nil
+}
+
+func (op *outcomeOperation) decode(row OutcomeApproval, tenant string) (o.Review, []promotionRound, error) {
+	r, rounds, err := decodeOutcomeReview(row, tenant)
+	if err != nil {
+		return r, nil, err
 	}
 	if op != nil && (op.token != r.Token || op.version != nil && *op.version != r.Version) {
 		return r, nil, refuse(CodeVersionMismatch, "the review is for a different outcome publication")
@@ -151,14 +159,23 @@ func (op *outcomeOperation) decode(row OutcomeApproval, tenant string) (o.Review
 	return r, rounds, nil
 }
 
+func outcomeSubject(r o.Review) PromotionSubject {
+	return PromotionSubject{Owner: r.Publisher, Publisher: r.Publisher, Authors: []string{}, RequiredApprovals: r.RequiredApprovals,
+		Token: r.Token, Version: r.Version, CohortSize: 1}
+}
+
 func (op *outcomeOperation) answer(row OutcomeApproval, tenant string, now time.Time) error {
 	r, rounds, err := op.decode(row, tenant)
 	if err != nil {
 		return err
 	}
-	op.receipt = promotionReceipt(promotionRow{Digest: outcomePrefix + row.Digest, RevokedAt: row.RevokedAt},
-		PromotionEvidence{Subject: PromotionSubject{Token: r.Token, Version: r.Version}}, rounds, now, true)
+	op.receipt = outcomeReceipt(row, r, rounds, now)
 	return nil
+}
+
+func outcomeReceipt(row OutcomeApproval, r o.Review, rounds []promotionRound, now time.Time) IntentPromotion {
+	return promotionReceipt(promotionRow{Digest: outcomePrefix + row.Digest, RevokedAt: row.RevokedAt},
+		PromotionEvidence{Subject: outcomeSubject(r)}, rounds, now, true)
 }
 
 func (api *Api) requestOutcomeActivation(ctx context.Context, tenant, token string, version int32, digest, actor string, renew bool) (IntentPromotion, error) {
@@ -315,7 +332,7 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 		return refuse("OUTCOME_REVOKED", "review revoked")
 	}
 	round := &rounds[0]
-	subject := PromotionSubject{Owner: r.Publisher, Publisher: r.Publisher, Authors: []string{}, RequiredApprovals: r.RequiredApprovals}
+	subject := outcomeSubject(r)
 	var reviewer string
 	var record func(time.Time) error
 	var standingErr error

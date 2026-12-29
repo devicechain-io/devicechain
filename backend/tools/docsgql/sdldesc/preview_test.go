@@ -120,6 +120,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Query.intentApprovalsWaiting", "Mutation.setIntentActuationPolicy",
 			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
 			"Mutation.prepareIntentExecution", "IntentExecutionTerms", "Mutation.declineOutcomeReview",
+			"IntentApprovalsWaiting.outcomes", "OutcomeApprovalsWaiting", "IntentReviewWaiting.reviewedEvidence",
 		},
 		"device-management": {
 			"Query.outcomeExecutions", "Query.outcomeStopTargets", "OutcomeExecution", "OutcomeExecutionPage", "OutcomeStopTarget", "OutcomeStopTargetPage",

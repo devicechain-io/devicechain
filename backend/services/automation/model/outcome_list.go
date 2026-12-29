@@ -172,11 +172,16 @@ func (api *Api) OutcomeIntents(ctx context.Context, f OutcomeFilter, after *stri
 			receipt := promotionReceipt(promotionRow{Digest: "outcome:" + a.Digest, RevokedAt: a.RevokedAt},
 				PromotionEvidence{Subject: PromotionSubject{Version: r.Version}}, rounds, now, current)
 			row.Approval = &receipt
-			// RequestOutcomeReview requires all three checks before freezing.
-			row.ReviewedEvidence = &OutcomeEvidence{Trial: r.Report, Since: r.Since, Baseline: r.Baseline.Value,
-				RequiredApprovals: r.RequiredApprovals, Counts: true, Fresh: true, OwnerQualified: new(true)}
+			row.ReviewedEvidence = reviewedOutcome(r)
 		}
 		return nil
 	})
 	return out, err
+}
+
+// reviewedOutcome is the trial frozen in a review. A request requires the trial to count,
+// to be fresh and its owner to qualify before it freezes anything, so all three are true.
+func reviewedOutcome(r o.Review) *OutcomeEvidence {
+	return &OutcomeEvidence{Trial: r.Report, Since: r.Since, Baseline: r.Baseline.Value,
+		RequiredApprovals: r.RequiredApprovals, Counts: true, Fresh: true, OwnerQualified: new(true)}
 }

@@ -151,15 +151,39 @@ func (r *SchemaResolver) IntentApprovalsWaiting(ctx context.Context) (*IntentApp
 	if err != nil {
 		return nil, err
 	}
-	return &IntentApprovalsWaitingResolver{out}, nil
+	return &IntentApprovalsWaitingResolver{waiting: out, api: api}, nil
 }
 
-type IntentApprovalsWaitingResolver struct{ waiting model.WaitingPromotions }
+type IntentApprovalsWaitingResolver struct {
+	waiting model.WaitingPromotions
+	api     *model.Api
+}
+
+// Resolve only on selection. An outcome failure stops at this nullable field.
+func (r *IntentApprovalsWaitingResolver) Outcomes(ctx context.Context) (*OutcomeApprovalsWaitingResolver, error) {
+	out, err := r.api.OutcomeApprovalsWaiting(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &OutcomeApprovalsWaitingResolver{out}, nil
+}
+
+type OutcomeApprovalsWaitingResolver struct{ waiting model.WaitingPromotions }
+
+func (r *OutcomeApprovalsWaitingResolver) Limited() bool { return r.waiting.Limited }
+
+func (r *OutcomeApprovalsWaitingResolver) Reviews() []*IntentReviewWaitingResolver {
+	return waitingReviews(r.waiting)
+}
 
 func (r *IntentApprovalsWaitingResolver) Limited() bool { return r.waiting.Limited }
 func (r *IntentApprovalsWaitingResolver) Reviews() []*IntentReviewWaitingResolver {
-	out := make([]*IntentReviewWaitingResolver, 0, len(r.waiting.Reviews))
-	for _, receipt := range r.waiting.Reviews {
+	return waitingReviews(r.waiting)
+}
+
+func waitingReviews(waiting model.WaitingPromotions) []*IntentReviewWaitingResolver {
+	out := make([]*IntentReviewWaitingResolver, 0, len(waiting.Reviews))
+	for _, receipt := range waiting.Reviews {
 		out = append(out, &IntentReviewWaitingResolver{receipt})
 	}
 	return out
@@ -176,6 +200,10 @@ func (r *IntentReviewWaitingResolver) RequiredApprovals() int32 {
 }
 func (r *IntentReviewWaitingResolver) Approval() *IntentApprovalResolver {
 	return &IntentApprovalResolver{r.receipt}
+}
+
+func (r *IntentReviewWaitingResolver) ReviewedEvidence() *outcomeTrial {
+	return resolveTrial(r.receipt.ReviewedEvidence)
 }
 
 type IntentActuationPolicyResolver struct{ policy model.IntentActuationPolicy }
