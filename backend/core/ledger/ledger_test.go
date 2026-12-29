@@ -488,6 +488,12 @@ func TestAStandingApprovalRequiresItsOwnDriver(t *testing.T) {
 	}
 }
 
+func TestOutcomeRequiresItsOwnDriver(t *testing.T) {
+	if p := RequiredProtocol(ProtocolFeatures{Outcome: true, StandingApproval: true}); p != 7 || Drivable(p) {
+		t.Fatalf("outcomes require a separate driver, got %d", p)
+	}
+}
+
 func TestOnlyPostedLinesCanSettle(t *testing.T) {
 	for _, p := range []Posting{PostingPlanned, PostingPosted, PostingRefused, PostingSkipped, PostingCancelled, PostingDispatching, PostingUnknown, ""} {
 		if p.CanSettle() != (p == PostingPosted) {
