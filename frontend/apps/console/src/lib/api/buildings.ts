@@ -225,12 +225,20 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
   });
 }
 
-/** The plan being worked on. Its edit time comes with it: the building read before may be older. */
+/**
+ * The plan being worked on, and the building it belongs to. They are two reads: only the same edit time
+ * says that both are of one building at one moment, and not of one that was deleted and made anew
+ * under its ID in between. Otherwise both are read again.
+ */
 export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string } | null | BuildingRefusal> {
   return answered(async () => {
-    const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
-    const draft = building && (await gql('device-management', BUILDING_DRAFT, { token }, session)).buildingDraft;
-    return draft ? { building: { ...building, updatedAt: draft.updatedAt }, draft: draft.document } : null;
+    for (let turn = 0; turn < TRIES; turn++) {
+      const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
+      const draft = building && (await gql('device-management', BUILDING_DRAFT, { token }, session)).buildingDraft;
+      if (!draft) return null;
+      if (draft.updatedAt === building.updatedAt) return { building, draft: draft.document };
+    }
+    throw new Error('the building kept changing while it was read');
   });
 }
 

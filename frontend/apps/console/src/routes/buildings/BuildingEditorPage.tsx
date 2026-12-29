@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Changes the plan of a building: its picture and scale, the rooms over it, then the devices in them.
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -11,7 +11,7 @@ import { useAuth } from '@/auth/AuthProvider';
 import { useTenantSession } from '@/auth/useTenantSession';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { useConfirm, type ConfirmOptions } from '@/components/ui/confirm-dialog';
 import { CopyToken } from '@/components/ui/copy-token';
 import { EmptyState } from '@/components/ui/empty-state';
 import { FormField } from '@/components/ui/form-field';
@@ -82,6 +82,13 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const { t } = useTranslation('buildings');
   const { claims } = useAuth();
   const confirm = useConfirm();
+  /** Ends with the page. A question it asked is then answered with no, and nothing is asked over the next page. */
+  const stay = useRef(new AbortController());
+  const ask = (options: ConfirmOptions) => confirm({ ...options, signal: stay.current.signal });
+  useEffect(() => {
+    if (stay.current.signal.aborted) stay.current = new AbortController();
+    return () => stay.current.abort();
+  }, []);
   const [work, setWork] = useState(start);
   const [tab, setTab] = useState(start.plan.floors[0].backdrop.pictureToken === NO_PICTURE_YET ? 'picture' : 'rooms');
   const [busy, setBusy] = useState(false);
@@ -93,6 +100,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [failed, setFailed] = useState('');
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [refused, setRefused] = useState<RefusedRoom | null>(null);
+  const latest = useRef(work);
+  useEffect(() => { latest.current = work; }, [work]);
   const { building, plan } = work;
   const { token } = building;
   const [floor] = plan.floors;
@@ -173,7 +182,9 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       if (now && typeof now === 'object') return now;
       setFailed(t(now ? `write_${now}` : 'write_unknown'));
     });
-    if (!live) return;
+    if (!live || stay.current.signal.aborted) return;
+    // The page could be drawn on meanwhile. What would be asked is no longer what is seen.
+    if (latest.current.plan !== plan || isDirty(latest.current)) return setFailed(t('publishChanged'));
     const [{ placementEpoch }, lost] = 'building' in live ? [live.building, losePlace(floor, live.placements)] : [live, []];
     const names = new Map('building' in live ? live.floors.flatMap(({ rooms }) => rooms).flatMap(({ devices }) => devices.map((device) => [device.token, device] as const)) : []);
     const description = <>{t('publishText')}{lost.length > 0 && (
@@ -182,7 +193,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         {lost.map(({ deviceToken }) => <span key={deviceToken} className="block wrap-anywhere">{recordName(names.get(deviceToken) ?? { token: deviceToken })}</span>)}
       </span>
     )}</>;
-    if (!await confirm({ title: t('publishTitle'), description, confirmLabel: t('publish'), destructive: false, returnFocusTo: button })) return;
+    if (!await ask({ title: t('publishTitle'), description, confirmLabel: t('publish'), destructive: false, returnFocusTo: button })) return;
     await run(async () => {
       const { done, problem } = { done: undefined, ...await publishBuilding(building, placementEpoch, session) };
       if (!session.ownsSession()) return;
@@ -197,7 +208,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   };
 
   const takeVersion = async (version: number) => {
-    if (!await confirm({ title: t('takeTitle', { version }), description: t(dirty ? 'takeTextUnsaved' : 'takeText'), confirmLabel: t('takeVersion'), destructive: dirty })) return;
+    if (!await ask({ title: t('takeTitle', { version }), description: t(dirty ? 'takeTextUnsaved' : 'takeText'), confirmLabel: t('takeVersion'), destructive: dirty })) return;
     setReplacing(true);
     await run(async () => {
       const { done, problem } = { done: undefined, ...await rollbackBuilding(building, version, session) };
@@ -216,7 +227,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   };
 
   const remove = async () => {
-    if (!await confirm({ title: t('deleteTitle'), description: t('deleteText', { name: quotedRecord(building) }) })) return;
+    if (!await ask({ title: t('deleteTitle'), description: t('deleteText', { name: quotedRecord(building) }) })) return;
     await run(async () => {
       const { problem } = await deleteBuilding(building, session);
       if (!session.ownsSession()) return;
@@ -237,7 +248,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   }
 
   const loadTheirs = async () => {
-    if (!conflict || !await confirm({ title: t('theirsTitle'), description: t('theirsText'), confirmLabel: t('theirs') })) return;
+    if (!conflict || !await ask({ title: t('theirsTitle'), description: t('theirsText'), confirmLabel: t('theirs') })) return;
     setWork({ building: conflict.building, plan: conflict.plan, saved: conflict.plan });
     setConflict(null);
   };

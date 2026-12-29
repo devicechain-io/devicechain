@@ -139,6 +139,7 @@
   "publishedNow": "La versión {{version}} ya está en vigor.",
   "publishOther": "El plano en vigor ha cambiado. Puede que lo haya publicado otra persona, o que tu publicación se hiciera sin que llegara la respuesta. Mira en Versiones.",
   "publishMoved": "Se movieron dispositivos mientras publicabas. No se publicó nada; ya puedes publicar otra vez.",
+  "publishChanged": "Cambiaste el plano mientras se leía el publicado. No se publicó nada. Guarda tus cambios y publica de nuevo.",
   "takeVersion": "Copiar al borrador",
   "takeTitle": "¿Copiar la versión {{version}} al borrador?",
   "takeText": "Esta versión sustituye al borrador. El plano en vigor solo cambia cuando publiques.",

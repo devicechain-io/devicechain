@@ -139,6 +139,7 @@
   "publishedNow": "Version {{version}} is live.",
   "publishOther": "The live plan has changed. Someone may have published it, or your own publishing went through without an answer. Look at Versions.",
   "publishMoved": "Devices were moved while you were publishing. Nothing was published; you can publish again now.",
+  "publishChanged": "You changed the plan while the live one was being read. Nothing was published. Save your changes and publish again.",
   "takeVersion": "Copy to draft",
   "takeTitle": "Copy version {{version}} to the draft?",
   "takeText": "The draft is replaced by this version. The live plan changes only when you publish.",
