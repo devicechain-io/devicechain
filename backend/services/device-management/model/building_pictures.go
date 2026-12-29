@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -216,16 +217,22 @@ func (d *PictureTarget) discard(p BuildingPicture) bool {
 			var history int64
 			q := tx.Model(&BuildingVersion{}).Where("building_id = ?", p.BuildingId)
 			if tx.Dialector.Name() == "postgres" {
-				q = q.Where("document #>> '{floors,0,backdrop,pictureToken}' = ?", p.Token)
+				q = q.Where("document @> ?::jsonb", fmt.Sprintf(`{"floors":[{"backdrop":{"pictureToken":%q}}]}`, p.Token))
 			} else {
-				q = q.Where("json_extract(document, '$.floors[0].backdrop.pictureToken') = ?", p.Token)
+				q = q.Where(`EXISTS (SELECT 1 FROM json_each(document, '$.floors') AS floor
+					WHERE json_extract(floor.value, '$.backdrop.pictureToken') = ?)`, p.Token)
 			}
 			if err := q.Count(&history).Error; err != nil {
 				return err
 			}
-			plan, _, err := decodeBuildingPlan(b.Draft, false)
-			if err != nil || history > 0 || plan.Floors[0].Backdrop.PictureToken == p.Token {
+			plan, _, err := readBuildingDocument(b.Draft, false)
+			if err != nil || history > 0 {
 				return nil
+			}
+			for _, floor := range plan.Floors {
+				if floor.Backdrop.PictureToken == p.Token {
+					return nil
+				}
 			}
 		}
 		if err := tx.Where("token = ? AND status = 'PENDING' AND object_ref = ?", p.Token, ref.String()).Delete(&p).Error; err != nil {

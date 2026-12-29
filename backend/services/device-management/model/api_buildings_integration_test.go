@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -301,6 +302,23 @@ func TestBuildingPicturePostgres(t *testing.T) {
 	unnamed.ObjectRef = &name
 	dst.discard(unnamed)
 	require.Contains(t, store.deletes, dst.ref(unnamed))
+}
+
+func TestBuildingUpstairsReferencesPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	db := f.api.RDB.DB(f.ctx)
+	plan := twoFloors(t, string(b.Draft))
+	plan.Floors[0].Rooms[0].Area = nil
+	require.NoError(t, db.Model(b).Update("draft", datatypes.JSON(planBytes(t, plan))).Error)
+	_, err := f.api.DeleteArea(f.ctx, "west")
+	require.ErrorIs(t, err, ErrEntityInUse)
+
+	require.NoError(t, f.mgr.Database.WithContext(core.WithSystemContext(f.ctx)).AutoMigrate(&rdb.PurgedTenant{}))
+	store := &pictureStore{}
+	dst, err := f.api.PictureTarget(f.ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
+	require.NoError(t, err)
+	checkUpstairsRetention(t, dst, store, db)
 }
 
 // An upload waiting for its building must not hold the fence lock: another

@@ -83,25 +83,29 @@ func (api *Api) CreateBuilding(ctx context.Context, token, name, document string
 	return b, nil
 }
 
-// buildingDraft locks referenced Areas in ID order through commit. A delete
+// lockBuildingAreas locks referenced Areas in ID order through commit. A delete
 // that wins first leaves a missing ID even if its token has been reused.
-func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
+func lockBuildingAreas(tx *gorm.DB, plan *buildingPlan) error {
 	tokens := make(map[uint]string)
 	var ids []uint
-	for _, room := range plan.Floors[0].Rooms {
-		if a := room.Area; a != nil {
+	for _, floor := range plan.Floors {
+		for _, room := range floor.Rooms {
+			a := room.Area
+			if a == nil {
+				continue
+			}
 			id, err := strconv.ParseUint(a.ID, 10, 0)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if prior, ok := tokens[uint(id)]; ok && prior != a.Token {
-				return nil, errors.New("inconsistent area reference")
+				return errors.New("inconsistent area reference")
 			}
 			tokens[uint(id)] = a.Token
 			ids = append(ids, uint(id))
 		}
 	}
-	err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+	return rdb.ForEachKeyBatch(ids, func(batch []uint) error {
 		var areas []Area
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "token").
 			Where("id IN ?", batch).Order("id").Find(&areas).Error; err != nil {
@@ -117,7 +121,10 @@ func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
 		}
 		return nil
 	})
-	if err != nil {
+}
+
+func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
+	if err := lockBuildingAreas(tx, plan); err != nil {
 		return nil, err
 	}
 	// Recheck the canonical byte limit after substituting the server snapshot.
@@ -174,11 +181,11 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 		if err != nil {
 			return err
 		}
-		var pinned buildingPlan
-		if err := json.Unmarshal(b.Draft, &pinned); err != nil {
+		pinned, _, err := readBuildingDocument(b.Draft, false)
+		if err != nil {
 			return err
 		}
-		if plan.Frame.ID != fmt.Sprint(b.FrameId) || plan.Frame.ID != pinned.Frame.ID ||
+		if plan.SchemaVersion != pinned.SchemaVersion || plan.Frame.ID != fmt.Sprint(b.FrameId) || plan.Frame.ID != pinned.Frame.ID ||
 			plan.Frame.Token != pinned.Frame.Token || plan.Frame.Revision != pinned.Frame.Revision {
 			return ErrBuildingConflict
 		}
@@ -238,7 +245,8 @@ func refuseBuildingAreaUse(tx *gorm.DB, id uint) error {
 	if tx.Dialector.Name() == "postgres" {
 		q = q.Where("draft @> ?::jsonb", fmt.Sprintf(`{"floors":[{"rooms":[{"area":{"id":"%d"}}]}]}`, id))
 	} else {
-		q = q.Where("EXISTS (SELECT 1 FROM json_each(draft, '$.floors[0].rooms') AS room WHERE json_extract(room.value, '$.area.id') = ?)", fmt.Sprint(id))
+		q = q.Where(`EXISTS (SELECT 1 FROM json_each(draft, '$.floors') AS floor,
+			json_each(floor.value, '$.rooms') AS room WHERE json_extract(room.value, '$.area.id') = ?)`, fmt.Sprint(id))
 	}
 	var found Building
 	match := q.Select("id").Limit(1).Find(&found)

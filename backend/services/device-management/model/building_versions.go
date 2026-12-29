@@ -42,21 +42,37 @@ func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, 
 	if _, err := buildingDraft(tx, plan); err != nil {
 		return nil, err
 	}
-	pic := plan.Floors[0].Backdrop
-	var ready BuildingPicture
-	err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Where("building_id = ? AND token = ? AND status = 'READY'", b.ID, pic.PictureToken).
-		First(&ready).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrBuildingPictureUnavailable
-	}
-	if err != nil {
+	if err := lockBuildingPictures(tx, b.ID, plan); err != nil {
 		return nil, err
 	}
-	if int(ready.WidthPx) != pic.WidthPx || int(ready.HeightPx) != pic.HeightPx {
-		return nil, ErrBuildingPictureUnavailable
-	}
 	return plan, nil
+}
+
+func lockBuildingPictures(tx *gorm.DB, buildingID uint, plan *buildingPlan) error {
+	tokens := make([]string, 0, len(plan.Floors))
+	for _, floor := range plan.Floors {
+		tokens = append(tokens, floor.Backdrop.PictureToken)
+	}
+	var ready []BuildingPicture
+	q := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("token", "width_px", "height_px").
+		Where("building_id = ? AND status = 'READY'", buildingID).Order("id")
+	if err := rdb.FindByKeys(q, &ready, "token", tokens); err != nil {
+		return err
+	}
+	byToken := make(map[string]BuildingPicture, len(ready))
+	for _, pic := range ready {
+		byToken[pic.Token] = pic
+	}
+	// A shared picture must match every calibration that names it.
+	for _, floor := range plan.Floors {
+		want := floor.Backdrop
+		pic, ok := byToken[want.PictureToken]
+		if !ok || int(pic.WidthPx) != want.WidthPx || int(pic.HeightPx) != want.HeightPx {
+			return ErrBuildingPictureUnavailable
+		}
+	}
+	return nil
 }
 
 // PublishBuilding consumes the edit timestamp so a replay cannot publish twice.
