@@ -16,6 +16,13 @@ import (
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
 
+// paceStore keeps the spool off the disk where it can. The spool syncs every event it
+// stores, so on a disk of a hundred syncs a second these tests would time the disk, not the pacing.
+func paceStore(t *testing.T) func(*config.Configuration, *Agent) {
+	dir := dctest.JetStreamMemoryStoreDir(t)
+	return func(cfg *config.Configuration, _ *Agent) { cfg.Local.StoreDir = dir }
+}
+
 // Use the agent's own file stream, durable, pull loop and settlements. Only
 // platform feedback is scripted. Seed a shed child at the scaled test rate.
 func paceBacklog(t *testing.T, a *Agent, n int, limit rate.Limit) {
@@ -36,7 +43,7 @@ func paceBacklog(t *testing.T, a *Agent, n int, limit rate.Limit) {
 
 func TestSpoolPacedDrain(t *testing.T) {
 	t.Parallel()
-	a, sent := retireAgent(t, config.RetireOnAccept, nil)
+	a, sent := retireAgent(t, config.RetireOnAccept, paceStore(t))
 	// Twelve seconds of work spans three of the old four-second schedules.
 	const n = 1500
 	start := time.Now()
@@ -66,11 +73,12 @@ func TestSpoolPacedDrain(t *testing.T) {
 
 func TestSpoolPacedSibling(t *testing.T) {
 	t.Parallel()
-	a, sent := retireAgent(t, config.RetireOnAccept, nil)
+	a, sent := retireAgent(t, config.RetireOnAccept, paceStore(t))
 	// The old PullSubscribe window is larger than the target backlog.
 	for _, n := range []int{20000, messaging.ReaderMaxAckPending} {
 		paceBacklog(t, a, n-int(a.spoolDepth()), 1)
-		waitUntil(t, 10*time.Second, func() bool {
+		// Filling the window is set-up, slow under the race detector. The sibling's 2 s is the test.
+		waitUntil(t, time.Minute, func() bool {
 			ci, err := a.js.ConsumerInfo(captureStream, forwarderDurable)
 			return err == nil && ci.NumAckPending == n
 		})
@@ -98,9 +106,9 @@ func TestSpoolPacedSibling(t *testing.T) {
 
 func TestSpoolPacedRestart(t *testing.T) {
 	t.Parallel()
-	dir := dctest.JetStreamStoreDir(t)
-	cfg := func(cfg *config.Configuration, _ *Agent) {
-		cfg.Local.StoreDir = dir
+	store := paceStore(t)
+	cfg := func(cfg *config.Configuration, a *Agent) {
+		store(cfg, a)
 		cfg.Uplink.AcceptTimeoutSeconds = 2
 	}
 	const n = 96
