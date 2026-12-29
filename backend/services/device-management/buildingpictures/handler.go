@@ -34,6 +34,7 @@ var (
 	uploads   = admission{tenants: make(map[string]bool)}
 	checkSlot = make(chan struct{}, 1) // one decoder at a time, never held over the network
 	checkWait = 10 * time.Second
+	readSlots = make(chan struct{}, 16) // downloads at a time in one pod
 	digest    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
@@ -187,7 +188,7 @@ func (h *Handler) checked(ctx context.Context, data []byte) (p Picture, ok bool,
 
 func busy(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "5")
-	http.Error(w, "too many picture uploads in progress, retry shortly", 503)
+	http.Error(w, "too many pictures in transfer, retry shortly", 503)
 }
 
 type uploadBody struct {

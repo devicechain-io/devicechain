@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	dmconfig "github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/model"
+	dmtest "github.com/devicechain-io/dc-device-management/test"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
 	"github.com/devicechain-io/dc-microservice/config"
@@ -22,6 +24,21 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 )
+
+func TestBuildingsPreviewInvalidStopsStartup(t *testing.T) {
+	host, port := startEmbeddedNats(t)
+	db := putest.NewSQLiteDB(t, evictionTables()...)
+	for value, ok := range map[string]bool{"true": true, "yes": false} {
+		t.Setenv("DC_BUILDINGS_PREVIEW", value)
+		nmgr := startNatsManager(t, host, port, fmt.Sprintf("buildings%d", time.Now().UnixNano()))
+		_, _, err := buildApis(nmgr, &rdb.RdbManager{Database: db}, dmtest.DeviceSecretKey(), dmtest.EnrollmentKeys(), dmconfig.NewDeviceManagementConfiguration())
+		if ok {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "DC_BUILDINGS_PREVIEW must be true or false")
+		}
+	}
+}
 
 func TestBuildingPicturesPreviewOff(t *testing.T) {
 	t.Setenv("DC_BUILDINGS_PREVIEW", "false")

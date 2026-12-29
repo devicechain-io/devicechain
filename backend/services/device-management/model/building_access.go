@@ -13,10 +13,15 @@ import (
 	"gorm.io/gorm"
 )
 
+// BuildingsPreviewEnabled reads the opt-in. A value it does not know refuses to start.
+func BuildingsPreviewEnabled(getenv func(string) string) (bool, error) {
+	return fleetPreviewEnabled(getenv, "DC_BUILDINGS_PREVIEW")
+}
+
 // BuildingsPreview is independent of the writer census. Earlier pods never
 // need to parse a new setting in the shared configuration.
 func BuildingsPreview() bool {
-	on, _ := fleetPreviewEnabled(os.Getenv, "DC_BUILDINGS_PREVIEW")
+	on, _ := BuildingsPreviewEnabled(os.Getenv)
 	return on
 }
 

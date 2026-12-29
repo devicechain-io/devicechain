@@ -162,3 +162,27 @@ func TestPictureWrongObject(t *testing.T) {
 	f.data = append(f.data, 0)
 	require.PanicsWithValue(t, http.ErrAbortHandler, func() { f.get() })
 }
+
+func TestPictureReadSlots(t *testing.T) {
+	f := readFixture(t)
+	whole := f.data
+	f.data = whole[:len(whole)-1]
+	for range cap(readSlots) + 1 { // each aborted transfer gives its slot back
+		require.PanicsWithValue(t, http.ErrAbortHandler, func() { f.get() })
+	}
+	f.data = whole
+	require.Equal(t, 200, f.get().Code)
+
+	for range cap(readSlots) {
+		readSlots <- struct{}{}
+		defer func() { <-readSlots }()
+	}
+	opens := f.opens
+	f.r.URL.Path = "/buildings/missing/pictures/missing" // busy is answered before any lookup
+	w := f.get()
+	require.Equal(t, 503, w.Code)
+	require.Equal(t, "5", w.Header().Get("Retry-After"))
+	require.Equal(t, opens, f.opens)
+	pictureLogin(t, f.Handler, f.r, "acme", false, string(auth.DeviceRead))
+	require.Equal(t, 403, f.get().Code)
+}

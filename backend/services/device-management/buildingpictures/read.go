@@ -37,6 +37,13 @@ func (h *Handler) Read(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	select {
+	case readSlots <- struct{}{}:
+		defer func() { <-readSlots }() // on an aborted transfer too
+	default:
+		busy(w)
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
