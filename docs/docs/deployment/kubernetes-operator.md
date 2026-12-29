@@ -480,6 +480,8 @@ Starting with v2.0, the Preview ships as the signed `fleet-provider` image. Foll
 
 A request carries an identity token from the provider's configured issuer, and the identity needs a project grant such as `inventory:read` or `adoption:plan`. A token without a `sid` claim is refused with HTTP 401, including when a custom verifier's actor omits it. A grant names the identity's current incarnation, so grant access again after the account is deleted and re-created, disabled and re-enabled, signed out everywhere, or has its password or second factor set or reset. A token issued before the change keeps its earlier incarnation and works until it expires.
 
+Under `/provider/v1/projects/{project}`, use `POST /placements` with `placements:write` after verifying the local tenant on a ready, adopted Instance. Send its inventory `instanceId`, full `binding`, permanent platform `id`, local `token` and observed `https` and `mqtt` origins. With `inventory:read`, reconcile a lost reply using `GET /placements/{id}` or page through `GET /placements` with `limit` and `after` (`nextAfter` from the previous page). `POST /placements/{id}/retire` requires `placements:write` and permanently reserves both keys. Entries with `retiredAt` are historical.
+
 ### Usage across instances (Preview) {#provider-usage}
 
 The provider can collect the sealed daily usage of every enrolled instance and add it up by instance, tenant and month. The owner of each instance has to [publish the figures](./running-as-a-service.md#publishing-usage) and give the provider's Kubernetes identity access to them. The cluster observer then reads them every ten minutes with the kubeconfig it uses for the inventory, and keeps them in the provider's database after the instance has dropped them.

@@ -26,6 +26,88 @@ paths:
           content:
             application/yaml:
               schema: {type: string}
+  /placements:
+    get:
+      operationId: listPlacements
+      x-project-permission: inventory:read
+      parameters:
+        - {name: after, in: query, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Project placements including retired entries in ID order. Pass nextAfter as after.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Placement'}}
+                  nextAfter: {type: string}
+        '400': {description: Invalid limit.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    post:
+      operationId: registerPlacement
+      x-project-permission: placements:write
+      description: Confirm an existing tenant on a fresh, adopted, ready Instance. An identical retry returns the stored entry even after retirement.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [instanceId, id, token, binding, https, mqtt]
+              properties:
+                instanceId: {type: string, description: Inventory ID for checking a new registration.}
+                id: {type: string, description: Permanent platform tenant ID.}
+                token: {type: string, description: Existing local tenant token.}
+                binding: {$ref: '#/components/schemas/Binding'}
+                https: {type: string, example: 'https://console.example.org'}
+                mqtt: {type: string, example: 'mqtts://mqtt.example.org:8883'}
+      responses:
+        '200':
+          description: Saved placement.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Placement'}
+        '400': {description: Invalid request or body over 8192 bytes.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: PlacementConflict for a reserved ID or local tenant, or StaleBinding for an ineligible cell or origins.}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /placements/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getPlacement
+      x-project-permission: inventory:read
+      responses:
+        '200':
+          description: Saved placement including retirement state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Placement'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /placements/{id}/retire:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: retirePlacement
+      x-project-permission: placements:write
+      responses:
+        '200':
+          description: Permanently retired placement. Both keys stay reserved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Placement'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
   /instances:
     get:
       operationId: listInstances
@@ -706,6 +788,16 @@ components:
           enum: [notAdopted, awaitingInstance, awaitingProvider, managed, approvalSpent]
         planDigest: {type: string, description: The accepted adoption plan the Instance's owner approves.}
         approvedAt: {type: string, format: date-time}
+    Placement:
+      type: object
+      required: [id, token, binding, https, mqtt]
+      properties:
+        id: {type: string}
+        token: {type: string}
+        binding: {$ref: '#/components/schemas/Binding'}
+        https: {type: string}
+        mqtt: {type: string}
+        retiredAt: {type: string, format: date-time, description: Present only for permanently retired entries.}
     Binding:
       type: object
       additionalProperties: false

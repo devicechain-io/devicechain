@@ -23,11 +23,12 @@ var ErrPlacementConflict = errors.New("placement identity already used")
 
 // Placement is a pinned directory entry. Reads include tombstones for reconciliation.
 type Placement struct {
-	ID, Token string
-	Binding   Binding `gorm:"embedded"`
-	HTTPS     string  `gorm:"column:https"`
-	MQTT      string
-	RetiredAt *time.Time
+	ID        string     `json:"id"`
+	Token     string     `json:"token"`
+	Binding   Binding    `gorm:"embedded" json:"binding"`
+	HTTPS     string     `gorm:"column:https" json:"https"`
+	MQTT      string     `json:"mqtt"`
+	RetiredAt *time.Time `json:"retiredAt,omitempty"`
 }
 
 // The operator confirms the existing local tenant and both public origins.

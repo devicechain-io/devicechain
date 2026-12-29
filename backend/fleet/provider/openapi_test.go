@@ -36,7 +36,10 @@ type contractStore struct {
 	deny        bool
 	authErr     error
 	adoptionErr error
+	directory   *directoryFixture
 }
+
+func (s *contractStore) Placements() PlacementStore { return s.directory }
 
 func (s *contractStore) Management(context.Context, string, string) (Management, error) {
 	return Management{State: ManagementNotApproved}, nil
@@ -211,6 +214,22 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 			}
 
 			switch {
+			case strings.Contains(route, "/placements"):
+				_, directory, p := placementAPI(t)
+				store.directory = directory
+				path = strings.Replace(path, record.ID, p.ID, 1)
+				request("good", path, "")
+				if method == "GET" && strings.HasSuffix(route, "/placements") {
+					request("good", path+"?limit=0", "")
+				}
+				if method == "POST" && strings.HasSuffix(route, "/placements") {
+					for _, token := range []string{p.Token, "other"} {
+						p.Token = token
+						body, err := json.Marshal(placementBody(p))
+						require.NoError(t, err)
+						request("good", path, string(body))
+					}
+				}
 			case strings.HasSuffix(route, "/instance-plans"):
 				request("good", path, adopt)
 				request("good", path, "")

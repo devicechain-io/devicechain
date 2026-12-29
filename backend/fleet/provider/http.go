@@ -98,6 +98,7 @@ type Store interface {
 	Management(context.Context, string, string) (Management, error)
 	AuthorizeManagement(context.Context, string, string, string, Actor) error
 	Usage() UsageReader
+	Placements() PlacementStore
 }
 
 // ResolveAreas resolves a declaration against the trusted catalog for a particular release.
@@ -211,6 +212,10 @@ func (h *handler) registerRoutes(handle func(string, func(http.ResponseWriter, *
 		_, _ = w.Write(openAPI)
 	})
 	const project = "/provider/v1/projects/{project}"
+	handle("GET "+project+"/placements", h.require(PermissionRead, h.listPlacements))
+	handle("GET "+project+"/placements/{id}", h.require(PermissionRead, h.getPlacement))
+	handle("POST "+project+"/placements", h.require(PermissionPlace, h.registerPlacement))
+	handle("POST "+project+"/placements/{id}/retire", h.require(PermissionPlace, h.retirePlacement))
 	handle("GET "+project+"/instances", h.require(PermissionRead, h.list))
 	handle("GET "+project+"/instances/{id}", h.require(PermissionRead, h.get))
 	handle("GET "+project+"/instances/{id}/capabilities", h.require(PermissionRead, h.capabilities))

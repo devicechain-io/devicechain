@@ -31,6 +31,11 @@ func TestServedRoutesWriteToNoCluster(t *testing.T) {
 	const project = "/provider/v1/projects/{project}"
 	want := []string{
 		"GET /provider/v1/openapi.yaml",
+		// The placement directory writes only to the provider database.
+		"GET " + project + "/placements",
+		"GET " + project + "/placements/{id}",
+		"POST " + project + "/placements",
+		"POST " + project + "/placements/{id}/retire",
 		"GET " + project + "/instances",
 		"GET " + project + "/instances/{id}",
 		"GET " + project + "/instances/{id}/capabilities",
