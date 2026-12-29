@@ -525,3 +525,18 @@ func TestStepRequiresCompleteEvidence(t *testing.T) {
 		t.Fatal("no steps exercised")
 	}
 }
+
+func TestResponseProgress(t *testing.T) {
+	s := mustParse(t, thermostat)
+	for _, tc := range []struct {
+		value int64
+		age   time.Duration
+		want  bool
+	}{{178, 2 * time.Minute, false}, {181, 2 * time.Minute, false}, {182, time.Minute, false}, {182, 2 * time.Minute, true}} {
+		r := Response{Post: Post{now.Add(-time.Hour), now.Add(-tc.age), 18, 20}, BeforeReading: 180, Rising: true}
+		r.Observe(s, evidence(pair(tc.value, tc.value), 20), now)
+		if r.Progress != tc.want {
+			t.Errorf("value %d at %s: progress %t", tc.value, tc.age, r.Progress)
+		}
+	}
+}

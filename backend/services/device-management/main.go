@@ -11,7 +11,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/jackc/pgx/v5/pgconn"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -655,11 +654,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}
-	if profiles := os.Getenv("DC_OUTCOME_PROFILE_VERSIONS"); profiles != "" {
-		api.OutcomeProfiles = strings.Split(profiles, ",")
-		api.OutcomeObserver = func(ctx context.Context, b outcome.Batch) outcome.Answer {
-			return outcomeobserve.Observe(ctx, api, nmgr, b)
-		}
+	// Held until equipment qualification. No profile can start a permit.
+	api.OutcomeObserver = func(ctx context.Context, b outcome.Batch) outcome.Answer {
+		return outcomeobserve.Observe(ctx, api, nmgr, b)
 	}
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats

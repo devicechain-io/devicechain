@@ -449,3 +449,40 @@ func TestOutcomePostRacesOnPostgres(t *testing.T) {
 		t.Run(kind, func(t *testing.T) { outcomeRace(t, actingPG(t, 1), kind) })
 	}
 }
+
+func TestOutcomeStepTwoDriversPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	require.NoError(t, e.pass())
+	e.report(t, ConfigurationApplied)
+	require.NoError(t, e.db.Model(&OutcomePost{}).Where("permit_id = ?", e.offer.PermitId).Update("posted_at", e.now.Add(-31*time.Minute)).Error)
+	require.NoError(t, e.db.Model(&DeviceConfigurationReport{}).Where("source = ?", "REPORT").Update("created_at", e.now.Add(-2*time.Minute)).Error)
+	e.feedback(t, 0, 19, 23)
+	e.before = func() { require.NoError(t, e.pass()) }
+	require.NoError(t, e.pass())
+	require.Nil(t, e.before)
+	e.posts(t, 2)
+}
+
+func TestOutcomeAckDuringSweepPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	require.NoError(t, e.pass())
+	require.NoError(t, e.db.Model(&OutcomePost{}).Where("permit_id = ?", e.offer.PermitId).Update("posted_at", e.now.Add(-time.Hour)).Error)
+	e.feedback(t, 0, 19, 23)
+	rev, err := latestConfigurationRevision(e.db, e.devs[0].ID)
+	require.NoError(t, err)
+	tx := e.db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, lockDeviceConfiguration(e.ctx, tx, e.devs[0].ID))
+	done := make(chan error, 2)
+	go func() { done <- e.api.sweepOutcomeResponses(e.ctx) }()
+	requireStillWaiting(t, done)
+	go func() {
+		done <- e.api.ApplyDeviceConfigurationReport(e.ctx, "dev", rev.Revision, rev.Digest, ConfigurationApplied, nil)
+	}()
+	requireStillWaiting(t, done)
+	require.NoError(t, tx.Commit().Error)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	e.stopped(t, "UNANSWERED")
+	e.posts(t, 1)
+}

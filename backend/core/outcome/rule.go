@@ -256,3 +256,47 @@ func (d document) charge(posts []Post, now time.Time, next int64) Decision {
 	}
 	return Decision{Step, next, ""}
 }
+
+// Response accompanies the latest own post through the bounded read.
+// Keep proof even when later samples displace it from the two-reading window.
+type Response struct {
+	Post
+	BeforeReading    int64
+	Rising, Progress bool
+	Conflict         string
+}
+
+func (r *Response) Deadline(s Spec) time.Time {
+	return r.AppliedAt.Add(seconds(s.doc.ResponseDeadlineSeconds))
+}
+
+func (r *Response) Observe(s Spec, e Evidence, now time.Time) Decision {
+	p, d := r.Post, s.doc
+	// Replay intervening settings against what had been acknowledged then.
+	if now.Before(p.AppliedAt) {
+		p.AppliedAt = time.Time{}
+	}
+	if now.Before(p.At) {
+		now = p.At
+	}
+	decision := Evaluate(s, p.To, e, []Post{p}, now)
+	if decision.Action == Refuse && r.Conflict == "" {
+		r.Conflict = decision.Reason
+	}
+	if !p.AppliedAt.IsZero() && decision.Action != Refuse {
+		for _, m := range e.Readings {
+			if m.At.After(p.AppliedAt.Add(seconds(d.SettleSeconds))) && !m.Received.After(r.Deadline(s)) &&
+				m.timing(now, seconds(d.MaxAgeSeconds)) == "" {
+				from, to := r.BeforeReading, m.Value
+				if !r.Rising {
+					from, to = to, from
+				}
+				inBand := m.Value >= d.Low && m.Value <= d.High
+				if inBand || (m.Value < d.Low) == r.Rising && to > from && uint64(to)-uint64(from) >= uint64(d.MinProgress) {
+					r.Progress = true
+				}
+			}
+		}
+	}
+	return decision
+}

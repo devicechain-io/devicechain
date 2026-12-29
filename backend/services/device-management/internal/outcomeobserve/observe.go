@@ -89,7 +89,7 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 		if err != nil {
 			return fail
 		}
-		changed[i] = t.Window.Binding != "" && (want != t.Window.Binding || b.After == (Position{}))
+		changed[i] = t.Response == nil && t.Window.Binding != "" && (want != t.Window.Binding || b.After == (Position{}))
 		if f.KeyGeneration == 0 || changed[i] {
 			continue
 		}
@@ -134,7 +134,7 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 		}
 		for _, e := range events {
 			if e.Device == f.Device && e.Sequence > t.Start {
-				reduce(s, &row, e)
+				reduce(s, &row, e, t.Response)
 			}
 		}
 		row.Window.Binding, err = bind(i, f, row.Window, head)
@@ -146,7 +146,7 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 	return a
 }
 
-func reduce(s outcome.Spec, r *outcome.Result, e Observation) {
+func reduce(s outcome.Spec, r *outcome.Result, e Observation, response *outcome.Response) {
 	p, w := s.Parameters(), &r.Window
 	setting := e.Name == p.SettingMeasurement.Name && *e.Classifier == r.Setting
 	scale := p.Scale
@@ -171,7 +171,14 @@ func reduce(s outcome.Spec, r *outcome.Result, e Observation) {
 		w.Readings = append(w.Readings, m)
 		w.Readings = w.Readings[max(0, len(w.Readings)-2):]
 	}
-	if d := outcome.Evaluate(s, r.Value, w.Evidence(r.AppliedAt()), nil, e.Received); d.Action == outcome.Refuse && d.Reason != "BASELINE" && w.Conflict == nil {
+	inputs := w.Evidence(r.AppliedAt())
+	var d outcome.Decision
+	if response != nil {
+		d = response.Observe(s, inputs, e.Received)
+	} else {
+		d = outcome.Evaluate(s, r.Value, inputs, nil, e.Received)
+	}
+	if d.Action == outcome.Refuse && d.Reason != "BASELINE" && w.Conflict == nil {
 		w.Conflict = new(w.Frame)
 	}
 }

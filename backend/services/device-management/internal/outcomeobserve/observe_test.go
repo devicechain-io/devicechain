@@ -416,3 +416,21 @@ func TestOutcomeWithdrawal(t *testing.T) {
 	require.NoError(t, api.RDB.DB(ctx).Find(&rows).Error)
 	require.Empty(t, rows)
 }
+
+func TestActingRemembersOverride(t *testing.T) {
+	f, api, b := door(t)
+	at := sample().OccurredTime
+	b.Targets[0].Response = &outcome.Response{Post: outcome.Post{From: 19, To: 21, At: at.Add(-time.Minute)}}
+	b.Targets[0].Window.Binding = "before-own-post"
+	for i, v := range []string{"19", "18", "21"} {
+		e := sample()
+		m := e.Payload.(*re.ResolvedMeasurementsPayload).Entries
+		m[0].Entries[0].Value, m[1].Entries[0].Value = "18", v
+		e.ProcessedTime = e.ProcessedTime.Add(time.Duration(i) * time.Second)
+		f.publish(t, message(t, "one", e))
+	}
+	row := Observe(f.ctx, api, f.manager, b).Rows[0]
+	require.Equal(t, "21", row.Window.Actual.Raw)
+	require.NotNil(t, row.Window.Conflict)
+	require.Equal(t, "18", row.Window.Conflict.Actual.Raw)
+}

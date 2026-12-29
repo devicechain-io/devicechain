@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -35,7 +36,7 @@ func fleetExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
 }
 
 func expiredOutcomes(db *gorm.DB, now time.Time) *gorm.DB {
-	return openOutcomes(db).Where("expires_at <= ?", now)
+	return openOutcomes(db).Where("expires_at <= ? OR lease_until <= ?", now, now)
 }
 
 // fleetExpiryTenants discovers at most ten tenants with due operations, after the cursor first and
@@ -112,5 +113,28 @@ func (api *Api) SweepExpiredFleetOperations(ctx context.Context) error {
 		}
 		return core.PassResult(len(tenants), failed, lastErr)
 	}
-	return api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)
+	err := api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)
+	// Release the singleton session before reading the broker. Concurrent
+	// readers serialize on the same permit and cursor as a confirmation.
+	if len(api.OutcomeProfiles) == 0 || api.OutcomeObserver == nil {
+		return err
+	}
+	tenants, discover := api.RDB.TenantsWithMatching(ctx, &OutcomeOffer{}, openOutcomes)
+	if discover != nil {
+		return errors.Join(err, discover)
+	}
+	_, sweep := core.ForEachTenant(ctx, tenants, func(ctx context.Context, _ string) error {
+		return api.sweepOutcomeResponses(ctx)
+	})
+	return errors.Join(err, sweep)
+}
+
+func (api *Api) sweepOutcomeResponses(ctx context.Context) error {
+	rows, _, err := api.OutcomePermits(ctx, "")
+	for _, row := range rows {
+		if e := api.driveOutcome(ctx, *row.PermitId, false); !errors.Is(e, errFleetClaimLost) {
+			err = errors.Join(err, e)
+		}
+	}
+	return err
 }

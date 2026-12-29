@@ -577,7 +577,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		}
 		if step != nil {
 			result = FleetPostResult{Outcome: FleetPosted}
-			return step.charge(tx, lineID, minted, lease)
+			return step.charge(tx, lineID, minted, receipt.Changes[0].Generation, lease)
 		}
 		if overridden {
 			// The line was applied over a change made since the original, because a person overrode it.

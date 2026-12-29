@@ -30,6 +30,7 @@ type Target struct {
 	Spec                    string
 	Incarnation, Generation uint64
 	Window                  Window
+	Response                *Response `json:"-"` // only the local acting observer supplies a post
 }
 
 type Sample struct {

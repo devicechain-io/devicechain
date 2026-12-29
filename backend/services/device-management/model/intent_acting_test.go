@@ -1021,11 +1021,7 @@ func TestOutcomeLeaseLapseAndExpiry(t *testing.T) {
 	require.True(t, read().LeaseUntil.Equal(e.now.Add(intentPermitLease)))
 	e.now = e.now.Add(intentPermitLease)
 	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
-	require.Nil(t, read().ClosedAt)
-	require.NoError(t, confirm())
-	require.True(t, read().LeaseUntil.After(e.now))
-	e.now = read().ExpiresAt
-	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	require.Error(t, confirm())
 	require.Equal(t, IntentExecutionExpired, *read().StopCode)
 	require.ErrorIs(t, e.api.RDB.DB(e.ctx).Take(&IntentPermitDevice{}).Error, gorm.ErrRecordNotFound)
 }
@@ -1154,7 +1150,7 @@ func outcomeSetup(t *testing.T, env *actingEnv) *outcomeRun {
 	return e
 }
 
-func (e *outcomeRun) pass() error { return e.api.driveOutcome(e.ctx, *e.offer.PermitId) }
+func (e *outcomeRun) pass() error { return e.api.driveOutcome(e.ctx, *e.offer.PermitId, true) }
 
 func (e *outcomeRun) posts(t *testing.T, n int) {
 	t.Helper()
@@ -1179,8 +1175,9 @@ func TestOutcomeAtomicPost(t *testing.T) {
 	e := outcomeSetup(t, actingFixture(t, 1))
 	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, *e.offer.PermitId, e.offer.ReviewDigest, e.offer.TermsDigest, ""))
 	e.posts(t, 1)
+	e.feedback(t, time.Minute, 18, 21)
 	require.NoError(t, e.pass())
-	require.Equal(t, 1, e.reads)
+	require.Equal(t, 2, e.reads)
 	e.posts(t, 1)
 }
 
@@ -1288,4 +1285,161 @@ func TestOutcomeHistory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (e *outcomeRun) feedback(t *testing.T, elapsed time.Duration, value, actual int64) {
+	t.Helper()
+	e.now = e.now.Add(elapsed)
+	r, err := outcome.ParseReview([]byte(e.offer.Review), e.offer.ReviewDigest)
+	require.NoError(t, err)
+	row := &e.answer.Rows[0]
+	row.Facts, err = OutcomeFacts(e.db, r.Rule())
+	require.NoError(t, err)
+	for i, v := range []int64{value, value, actual} {
+		m := &row.Window.Actual
+		if i < 2 {
+			m = &row.Window.Readings[i]
+		}
+		m.Value, m.At = v, e.now.Add(time.Duration(i-2)*time.Second)
+		m.Received = m.At
+	}
+	e.answer.Position.Sequence++
+	// Model ongoing confirmations while advancing the SQLite fixture clock.
+	require.NoError(t, e.db.Model(&e.offer).Where("permit_id = ?", e.offer.PermitId).
+		Updates(map[string]any{"lease_until": e.now.Add(intentPermitLease), "expires_at": e.now.Add(time.Hour)}).Error)
+}
+
+func (e *outcomeRun) report(t *testing.T, status ConfigurationStatus) {
+	rev, err := latestConfigurationRevision(e.db, e.devs[0].ID)
+	require.NoError(t, err)
+	require.NoError(t, e.api.ApplyDeviceConfigurationReport(e.ctx, "dev", rev.Revision, rev.Digest, status, nil))
+}
+
+func (e *outcomeRun) stopped(t *testing.T, code string) {
+	t.Helper()
+	var o OutcomeOffer
+	require.NoError(t, e.db.Take(&o).Error)
+	if code == "" {
+		require.Nil(t, o.ClosedAt)
+	} else {
+		require.Equal(t, &code, o.StopCode)
+		require.NotNil(t, o.RevokedAt)
+	}
+}
+
+func TestOutcomeResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+	}{
+		{"received", ""}, {"silent", ""}, {"hour", "UNANSWERED"}, {"rejected", "REJECTED"},
+		{"wrong", "PROGRESS"}, {"unsettled", "PROGRESS"}, {"late", "PROGRESS"}, {"second", ""},
+		{"reversal", "REVERSAL"}, {"override", "SETTING"}, {"restored", "BASELINE_CHANGED"}, {"hardware", "TARGET_CHANGED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := outcomeSetup(t, actingFixture(t, 1))
+			require.NoError(t, e.pass())
+			delay, value, actual := 2*time.Minute, int64(19), int64(23)
+			switch tc.name {
+			case "received":
+				e.report(t, ConfigurationReceived)
+				delay = 31 * time.Minute
+			case "silent":
+				delay = 31 * time.Minute
+			case "hour":
+				delay = time.Hour
+			default:
+				if tc.name == "rejected" {
+					e.report(t, ConfigurationRejected)
+				}
+				e.report(t, ConfigurationApplied)
+			}
+			switch tc.name {
+			case "wrong":
+				value = 17
+			case "unsettled":
+				delay = 30 * time.Second
+			case "late":
+				delay = 16 * time.Minute
+			case "override":
+				actual = 21
+			}
+			e.feedback(t, delay, value, actual)
+			if tc.name == "restored" {
+				e.answer.Rows[0].KeyGeneration++
+			}
+			if tc.name == "hardware" {
+				e.answer.Rows[0].Generation++
+			}
+			require.NoError(t, e.pass())
+			e.posts(t, 1)
+			switch tc.name {
+			case "received", "silent":
+				var p struct{ AppliedAt *time.Time }
+				require.NoError(t, e.db.Model(&OutcomePost{}).Take(&p).Error)
+				require.Nil(t, p.AppliedAt)
+			case "second", "wrong", "unsettled", "reversal":
+				e.stopped(t, "")
+				if tc.name == "reversal" {
+					value = 24
+				}
+				e.feedback(t, 31*time.Minute, value, actual)
+				require.NoError(t, e.pass())
+				e.posts(t, map[bool]int{true: 2, false: 1}[tc.name == "second"])
+			}
+			e.stopped(t, tc.code)
+		})
+	}
+}
+
+func TestOutcomeEarlierPermit(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	require.NoError(t, e.db.Create(&OutcomePost{Incarnation: int64(e.devs[0].ID), ConfigKey: "k", PermitId: 44,
+		LineId: 45, Before: 23, After: 21, PostedAt: e.now.Add(-time.Hour)}).Error)
+	require.NoError(t, e.pass())
+	e.stopped(t, "")
+	var post OutcomePost
+	require.NoError(t, e.db.Where("permit_id = ?", e.offer.PermitId).Take(&post).Error)
+}
+
+func TestOutcomeStaleSeal(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.before = func() { e.now = e.now.Add(2 * time.Minute) }
+	require.NoError(t, e.pass())
+	e.posts(t, 0)
+	e.feedback(t, 0, 24, 21)
+	require.NoError(t, e.pass())
+	var op FleetOperation
+	require.NoError(t, e.db.Where("intent_permit_id = ?", e.offer.PermitId).First(&op).Error)
+	require.Equal(t, FleetDispatchAborted, op.Dispatch)
+	e.stopped(t, "")
+	require.NoError(t, e.pass())
+	var post OutcomePost
+	require.NoError(t, e.db.Take(&post).Error)
+	require.EqualValues(t, 19, post.After)
+}
+
+func TestOutcomeEvidenceSweep(t *testing.T) {
+	for _, healthy := range []bool{true, false} {
+		t.Run(fmt.Sprint(healthy), func(t *testing.T) {
+			e := outcomeSetup(t, actingFixture(t, 1))
+			e.feedback(t, 0, 21, 21)
+			require.NoError(t, e.pass())
+			e.feedback(t, 31*time.Minute, 18, 21)
+			e.answer.Complete = healthy
+			require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+			e.stopped(t, map[bool]string{false: "EVIDENCE_UNAVAILABLE"}[healthy])
+			require.Equal(t, 2, e.reads)
+			e.posts(t, 0)
+		})
+	}
+}
+
+func TestOutcomeRestoreExpired(t *testing.T) {
+	e, read := outcomeLease(t)
+	confirm := func() error { return e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", "") }
+	require.NoError(t, confirm())
+	e.now = *read().LeaseUntil
+	require.NoError(t, confirm())
+	require.Equal(t, new(IntentExecutionExpired), read().StopCode)
+	require.Error(t, confirm())
 }
