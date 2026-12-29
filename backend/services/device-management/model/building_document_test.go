@@ -160,14 +160,14 @@ func TestBuildingFullFloor(t *testing.T) {
 		rooms = append(rooms, r)
 	}
 	b := PlanBackdrop{WidthPx: 2000, HeightPx: 2, Origin: planPoint{0, 2}, MetresPerPixel: 1}
-	if err := validateRooms(rooms, b); err != nil {
+	if err := validateRooms(rooms, b, make(map[string]bool)); err != nil {
 		t.Fatal(err)
 	}
-	if validateRooms(append(rooms, buildingRoom{}), b) == nil {
+	if validateRooms(append(rooms, buildingRoom{}), b, make(map[string]bool)) == nil {
 		t.Fatal("accepted 2001 rooms")
 	}
 	rooms[0].Polygon = append(rooms[0].Polygon, planPoint{1999, 1})
-	if validateRooms(rooms, b) == nil {
+	if validateRooms(rooms, b, make(map[string]bool)) == nil {
 		t.Fatal("accepted 65 corners")
 	}
 }

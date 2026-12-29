@@ -179,6 +179,8 @@ ALTER TABLE ONLY "device-management".automation_review_policy_changes ALTER COLU
 ALTER TABLE ONLY "device-management".automation_reviews
  ADD CONSTRAINT automation_reviews_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".automation_reviews ALTER COLUMN id SET DEFAULT nextval('"device-management".automation_reviews_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".building_picture_deletions
+ ADD CONSTRAINT building_picture_deletions_pkey PRIMARY KEY (tenant_id, picture_id);
 ALTER TABLE ONLY "device-management".building_pictures
  ADD CONSTRAINT building_pictures_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".building_pictures
@@ -2563,6 +2565,14 @@ CREATE TABLE "device-management".automation_reviews (
  decided_note character varying(512),
  decided_at timestamp with time zone,
  revision bigint DEFAULT 0 NOT NULL
+);
+CREATE TABLE "device-management".building_picture_deletions (
+ tenant_id character varying(128) NOT NULL,
+ picture_id bigint NOT NULL,
+ token character varying(128) NOT NULL,
+ sha256 character(64) NOT NULL,
+ object_ref text NOT NULL,
+ lease_until timestamp with time zone
 );
 CREATE TABLE "device-management".building_pictures (
  id bigint NOT NULL,

@@ -218,6 +218,8 @@ func fail(w http.ResponseWriter, err error) {
 		http.Error(w, "building not found", 404)
 	case errors.Is(err, rdb.ErrTenantPurged):
 		http.Error(w, "tenant unavailable", 403)
+	case errors.Is(err, model.ErrPictureQuota):
+		http.Error(w, model.ErrPictureQuota.Error(), http.StatusInsufficientStorage)
 	case errors.Is(err, model.ErrPictureBusy):
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "picture lease unavailable, retry shortly", 409)

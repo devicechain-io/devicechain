@@ -67,7 +67,7 @@ func (b PlanBackdrop) covers(p planPoint) bool {
 
 // RoomRefusal names the room of the caller's own plan that cannot stay as it is, so that an
 // editor can show it there. Its key passed ValidateToken, which bounds it.
-type RoomRefusal struct{ Room, Reason string }
+type RoomRefusal struct{ Floor, Room, Reason string }
 
 const (
 	RoomCorners  = "CORNERS"
@@ -77,36 +77,50 @@ const (
 )
 
 func (e *RoomRefusal) Error() string {
+	if e.Floor != "" {
+		return fmt.Sprintf("floor %s room %s is refused: %s", e.Floor, e.Room, e.Reason)
+	}
 	return fmt.Sprintf("room %s is refused: %s", e.Room, e.Reason)
 }
 
 // Extensions gives the refusal its wire code and the room.
 func (e *RoomRefusal) Extensions() map[string]any {
-	return map[string]any{"code": CodeInvalidArgument, "room": e.Room, "reason": e.Reason}
+	ext := map[string]any{"code": CodeInvalidArgument, "room": e.Room, "reason": e.Reason}
+	if e.Floor != "" {
+		ext["floor"] = e.Floor
+	}
+	return ext
 }
 
-func validateRooms(rooms []buildingRoom, b PlanBackdrop) error {
-	if len(rooms) > 2000 {
+// Room identities and the budget span the document. Edges belong to this floor alone.
+func validateRooms(rooms []buildingRoom, b PlanBackdrop, keys map[string]bool) error {
+	const maxRooms = 2000
+	if len(keys)+len(rooms) > maxRooms {
+		if key := rooms[maxRooms-len(keys)].Key; core.ValidateToken(key) == nil {
+			return fmt.Errorf("too many rooms starting with room %s", key)
+		}
 		return errors.New("too many rooms")
 	}
-	keys := make(map[string]bool)
 	var edges []planEdge
 	for i := range rooms {
 		r := &rooms[i]
-		if keys[r.Key] || core.ValidateToken(r.Key) != nil || !planLabel(&r.Name, 128) || r.Kind != "ROOM" ||
+		if core.ValidateToken(r.Key) != nil {
+			return fmt.Errorf("invalid room key at index %d", i)
+		}
+		if keys[r.Key] || !planLabel(&r.Name, 128) || r.Kind != "ROOM" ||
 			(r.Area != nil && (!validPlanID(r.Area.ID) || core.ValidateToken(r.Area.Token) != nil)) {
-			return fmt.Errorf("invalid or duplicate room at index %d", i)
+			return fmt.Errorf("room %s is invalid or duplicated at index %d", r.Key, i)
 		}
 		keys[r.Key] = true
 		n := len(r.Polygon)
 		if n < 3 || n > 64 {
-			return &RoomRefusal{r.Key, RoomCorners}
+			return &RoomRefusal{Room: r.Key, Reason: RoomCorners}
 		}
 		ring := make([]mmPoint, n)
 		for j, p := range r.Polygon {
 			p = planPoint{roundToScale(p[0], 3), roundToScale(p[1], 3)}
 			if math.Hypot(p[0], p[1]) > geo.MaxBoxDistanceM || !b.covers(p) {
-				return &RoomRefusal{r.Key, RoomOutside}
+				return &RoomRefusal{Room: r.Key, Reason: RoomOutside}
 			}
 			r.Polygon[j], ring[j] = p, p.mm()
 		}
@@ -118,16 +132,16 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop) error {
 			for k, c := range ring[:j] {
 				d := ring[k+1]
 				if a == c || (k+1 != j && next != k && intersects(a, end, c, d)) {
-					return &RoomRefusal{r.Key, RoomCrosses}
+					return &RoomRefusal{Room: r.Key, Reason: RoomCrosses}
 				}
 			}
 			prev := ring[(j+n-1)%n]
 			if side(prev, a, end) == 0 && !between(prev, end, a) {
-				return &RoomRefusal{r.Key, RoomCrosses}
+				return &RoomRefusal{Room: r.Key, Reason: RoomCrosses}
 			}
 		}
 		if area == 0 {
-			return &RoomRefusal{r.Key, RoomCrosses}
+			return &RoomRefusal{Room: r.Key, Reason: RoomCrosses}
 		}
 		for j, a := range ring {
 			end := ring[(j+1)%n]
@@ -152,7 +166,7 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop) error {
 		end := sort.Search(len(edges), func(j int) bool { return edges[j].room > i })
 		return disjointRooms(edges[:end]) != nil
 	})
-	return &RoomRefusal{rooms[later].Key, RoomOverlaps}
+	return &RoomRefusal{Room: rooms[later].Key, Reason: RoomOverlaps}
 }
 
 func intersects(a, b, c, d mmPoint) bool {

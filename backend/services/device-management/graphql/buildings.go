@@ -19,10 +19,20 @@ import (
 )
 
 func authorizeBuilding(ctx context.Context, right auth.Authority) error {
+	if err := buildingAuthority(ctx, right); err != nil {
+		return err
+	}
+	if !model.BuildingsPreview() {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+
+func buildingAuthority(ctx context.Context, right auth.Authority) error {
 	if err := auth.Authorize(ctx, right); err != nil {
 		return err
 	}
-	if !model.BuildingsPreview() || core.IsSystemContext(ctx) {
+	if core.IsSystemContext(ctx) {
 		return auth.ErrForbidden
 	}
 	return nil
@@ -70,18 +80,14 @@ func (r *SchemaResolver) BuildingsByToken(ctx context.Context, a struct{ Tokens 
 
 type buildingPlan struct {
 	b        *building
-	floor    buildingFloor
+	floor    *buildingFloor
+	floors   []*buildingFloor
 	pins     []*placement
 	withheld bool
 }
 
-type buildingFloor struct {
-	key, name string
-	rooms     []*buildingRoom
-	picture   *buildingPicture
-}
-
 type buildingRoom struct {
+	floor     string
 	key, name string
 	polygon   []*localPoint
 	devices   []*DeviceResolver
@@ -99,6 +105,7 @@ func (r *buildingPicture) TurnDegrees() float64    { return r.b.TurnDegrees }
 
 type placement struct {
 	token string
+	floor *string
 	room  *string
 	point *localPoint
 }
@@ -106,13 +113,9 @@ type placement struct {
 type localPoint struct{ x, y, z float64 }
 
 func (r *buildingPlan) Building() *building        { return r.b }
-func (r *buildingPlan) Floor() *buildingFloor      { return &r.floor }
+func (r *buildingPlan) Floor() *buildingFloor      { return r.floor }
 func (r *buildingPlan) Placements() []*placement   { return r.pins }
 func (r *buildingPlan) PositionWithheld() bool     { return r.withheld }
-func (r *buildingFloor) Key() string               { return r.key }
-func (r *buildingFloor) Name() string              { return r.name }
-func (r *buildingFloor) Rooms() []*buildingRoom    { return r.rooms }
-func (r *buildingFloor) Picture() *buildingPicture { return r.picture }
 func (r *buildingRoom) Key() string                { return r.key }
 func (r *buildingRoom) Name() string               { return r.name }
 func (r *buildingRoom) Polygon() []*localPoint     { return r.polygon }
@@ -132,22 +135,29 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 	if err != nil {
 		return nil, err
 	}
-	f, err := live.Floor()
+	floors, ground, err := live.Floors()
 	if err != nil {
 		return nil, errors.New("invalid published floor")
 	}
-	out := &buildingPlan{b: &building{live.Building}, withheld: positionWithheld(ctx), floor: buildingFloor{key: f.Key, name: f.Name}}
-	if !out.withheld {
-		out.floor.picture = &buildingPicture{f.Backdrop}
-	}
+	out := &buildingPlan{b: &building{live.Building}, withheld: positionWithheld(ctx)}
 	rooms := make(map[string]*buildingRoom)
-	for _, room := range f.Rooms {
-		entry := &buildingRoom{key: room.Key, name: room.Name}
-		for _, p := range room.Polygon {
-			entry.polygon = append(entry.polygon, &localPoint{x: p[0], y: p[1]})
+	for _, f := range floors {
+		level := &buildingFloor{key: f.Key, name: f.Name, short: f.Short, order: f.Order, z: f.Z, height: f.Height}
+		out.floors = append(out.floors, level)
+		if f.Key == ground.Key {
+			out.floor = level
 		}
-		rooms[room.Key] = entry
-		out.floor.rooms = append(out.floor.rooms, entry)
+		if !out.withheld {
+			level.picture = &buildingPicture{f.Backdrop}
+		}
+		for _, room := range f.Rooms {
+			entry := &buildingRoom{floor: f.Key, key: room.Key, name: room.Name}
+			for _, p := range room.Polygon {
+				entry.polygon = append(entry.polygon, &localPoint{x: p[0], y: p[1]})
+			}
+			rooms[room.Key] = entry
+			level.rooms = append(level.rooms, entry)
+		}
 	}
 	devices := make(map[uint]*DeviceResolver)
 	for _, d := range live.Devices {
@@ -160,9 +170,10 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 			continue
 		}
 		room := rooms[*p.SpaceKey]
-		if room == nil || devices[p.DeviceId] == nil {
+		if room == nil || room.floor != p.FloorKey || devices[p.DeviceId] == nil {
 			return nil, errors.New("inconsistent published placement")
 		}
+		pin.floor = &p.FloorKey
 		room.devices = append(room.devices, devices[p.DeviceId])
 		if !out.withheld {
 			pin.point = &localPoint{float64(*p.XMm) / 1000, float64(*p.YMm) / 1000, float64(*p.ZMm) / 1000}
@@ -192,7 +203,12 @@ func (r *SchemaResolver) BuildingVersions(ctx context.Context, a struct {
 	return out, err
 }
 
-func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*string, error) {
+type buildingDraft struct{ b *model.Building }
+
+func (r *buildingDraft) Document() string  { return string(r.b.Draft) }
+func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.UpdatedAt) }
+
+func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*buildingDraft, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
 		return nil, err
 	}
@@ -200,7 +216,7 @@ func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token stri
 	if err != nil {
 		return nil, err
 	}
-	return new(string(b.Draft)), nil
+	return &buildingDraft{b}, nil
 }
 
 func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {
@@ -218,7 +234,14 @@ func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {
 }
 
 func (r *SchemaResolver) buildingWriter(ctx context.Context, positions bool) (string, error) {
-	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
+	if !model.BuildingsPreview() {
+		return "", auth.ErrForbidden
+	}
+	return r.manualBuildingWriter(ctx, positions)
+}
+
+func (r *SchemaResolver) manualBuildingWriter(ctx context.Context, positions bool) (string, error) {
+	if err := buildingAuthority(ctx, auth.DeviceWrite); err != nil {
 		return "", err
 	}
 	c, _ := auth.ClaimsFromContext(ctx)
@@ -260,6 +283,14 @@ func (r *SchemaResolver) CreateBuilding(ctx context.Context, a struct {
 	q := a.Request
 	b, err := r.GetApi(ctx).CreateBuilding(ctx, q.Token, q.Name, q.Document)
 	return &building{b}, buildingError(err)
+}
+
+func (r *SchemaResolver) DeleteBuilding(ctx context.Context, a struct{ Token, ExpectedUpdatedAt string }) (bool, error) {
+	if _, err := r.manualBuildingWriter(ctx, false); err != nil {
+		return false, err
+	}
+	deleted, err := r.GetApi(ctx).DeleteBuilding(ctx, a.Token, a.ExpectedUpdatedAt)
+	return deleted, buildingError(err)
 }
 
 func (r *SchemaResolver) SaveBuildingDraft(ctx context.Context, a struct{ Token, ExpectedUpdatedAt, Document string }) (*building, error) {

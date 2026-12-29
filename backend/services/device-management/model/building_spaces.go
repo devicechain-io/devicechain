@@ -11,21 +11,23 @@ import (
 	"gorm.io/gorm"
 )
 
-func replaceBuildingSpaces(tx *gorm.DB, v *BuildingVersion, floor planFloor) error {
+func replaceBuildingSpaces(tx *gorm.DB, v *BuildingVersion, floors []planFloor) error {
 	if err := tx.Where("building_id = ?", v.BuildingId).Delete(&BuildingSpace{}).Error; err != nil {
 		return err
 	}
-	spaces := make([]BuildingSpace, 0, len(floor.Rooms))
-	for _, room := range floor.Rooms {
-		space := BuildingSpace{BuildingId: v.BuildingId, Version: v.Version, FloorKey: floor.Key, SpaceKey: room.Key}
-		if room.Area != nil {
-			id, err := strconv.ParseUint(room.Area.ID, 10, 0)
-			if err != nil {
-				return err
+	var spaces []BuildingSpace
+	for _, floor := range floors {
+		for _, room := range floor.Rooms {
+			space := BuildingSpace{BuildingId: v.BuildingId, Version: v.Version, FloorKey: floor.Key, SpaceKey: room.Key}
+			if room.Area != nil {
+				id, err := strconv.ParseUint(room.Area.ID, 10, 0)
+				if err != nil {
+					return err
+				}
+				space.AreaId = new(uint(id))
 			}
-			space.AreaId = new(uint(id))
+			spaces = append(spaces, space)
 		}
-		spaces = append(spaces, space)
 	}
 	return rdb.CreateChunked(tx, &spaces).Error
 }

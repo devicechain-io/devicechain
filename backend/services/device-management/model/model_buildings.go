@@ -69,6 +69,16 @@ type Placement struct {
 	InferredAt  *time.Time
 }
 
+type buildingPictureDeletion struct {
+	rdb.TenantScoped
+
+	PictureId  uint
+	Token      string
+	SHA256     string `gorm:"column:sha256"`
+	ObjectRef  string
+	LeaseUntil *time.Time
+}
+
 // BuildingPicture owns the upload lease or the ready object referenced by plan history.
 type BuildingPicture struct {
 	rdb.TenantScoped

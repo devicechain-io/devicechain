@@ -13,8 +13,24 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+func TestBuildingStoredSpacingPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	doc := buildingDocumentForTest(t, f.api, f.ctx)
+	b := seedReadyBuilding(t, f.api, f.ctx, string(largeBuildingDraft(t, doc)))
+	require.Greater(t, len(b.Draft), 1<<20)
+	_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(b), 0, "author")
+	require.NoError(t, err)
+	current, err := f.api.BuildingByToken(f.ctx, "hq")
+	require.NoError(t, err)
+	saved, err := f.api.SaveBuildingDraft(f.ctx, "hq", buildingStamp(current), doc)
+	require.NoError(t, err)
+	_, err = f.api.RollbackBuilding(f.ctx, "hq", 1, buildingStamp(saved))
+	require.NoError(t, err)
+}
 
 // Hold the real create transaction open after INSERT. Both deletes must
 // wait, then see the newly committed reference in a fresh statement.
@@ -303,6 +319,23 @@ func TestBuildingPicturePostgres(t *testing.T) {
 	require.Contains(t, store.deletes, dst.ref(unnamed))
 }
 
+func TestBuildingUpstairsReferencesPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	db := f.api.RDB.DB(f.ctx)
+	plan := twoFloors(t, string(b.Draft))
+	plan.Floors[0].Rooms[0].Area = nil
+	require.NoError(t, db.Model(b).Update("draft", datatypes.JSON(planBytes(t, plan))).Error)
+	_, err := f.api.DeleteArea(f.ctx, "west")
+	require.ErrorIs(t, err, ErrEntityInUse)
+
+	require.NoError(t, f.mgr.Database.WithContext(core.WithSystemContext(f.ctx)).AutoMigrate(&rdb.PurgedTenant{}))
+	store := &pictureStore{}
+	dst, err := f.api.PictureTarget(f.ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
+	require.NoError(t, err)
+	checkUpstairsRetention(t, dst, store, db)
+}
+
 // An upload waiting for its building must not hold the fence lock: another
 // tenant's purge plants its fence meanwhile.
 func TestBuildingPictureWaitLetsOtherPurgePostgres(t *testing.T) {
@@ -334,4 +367,44 @@ func TestBuildingPictureWaitLetsOtherPurgePostgres(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, <-done)
+}
+
+func TestBuildingFloorChangeAgainstSurveyPostgres(t *testing.T) {
+	for _, first := range []string{"survey", "publish"} {
+		t.Run(first, func(t *testing.T) {
+			f, edit, point := placementPgFixture(t)
+			b, err := f.api.BuildingByToken(f.ctx, "hq")
+			require.NoError(t, err)
+			plan := twoFloors(t, string(b.Draft))
+			publish := func(z float64) error {
+				plan.Floors[1].Z = z
+				stamp := storePlan(t, f.api, f.ctx, b, plan)
+				v, err := f.api.PublishBuilding(f.ctx, "hq", stamp, edit.Target.Epoch, "author")
+				if err == nil {
+					edit.Target.Version = v.Version
+				}
+				return err
+			}
+			require.NoError(t, publish(3))
+			point.FloorKey, point.SpaceKey = "upper", "b"
+			edit.Target.Epoch, err = f.api.PlaceDevice(f.ctx, edit, point)
+			require.NoError(t, err)
+			if first == "survey" {
+				var refused error
+				duringSurvey(t, f, edit.DeviceId, func() { refused = publish(5) })
+				require.True(t, rdb.IsLockContention(refused), "%v", refused)
+				live, err := f.api.PublishedBuilding(f.ctx, "hq")
+				require.NoError(t, err)
+				require.EqualValues(t, 2, live.Version.Version)
+				require.NoError(t, publish(5))
+			} else {
+				var done <-chan error
+				duringDeviceUpdate(t, f, func(tx *gorm.DB) { done = surveyBehind(t, f, tx, edit.DeviceToken) })
+				require.NoError(t, publish(5))
+				require.NoError(t, <-done)
+			}
+			got := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+			require.Equal(t, InstalledSourceSurvey, derefString(got.InstalledSource))
+		})
+	}
 }

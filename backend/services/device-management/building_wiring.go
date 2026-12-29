@@ -48,6 +48,7 @@ func wireBuildingPictures(ctx context.Context, api *model.Api, ms *core.Microser
 	}
 
 	storage := model.PictureStorage{Store: store, Backend: cfg.Backend, Instance: ms.InstanceId, Deleted: provisioningTenantGate(infra)}
+	api.BuildingPictureStorage = storage
 	h := buildingpictures.New(api, ms.Readiness.Validator, ms.Readiness.AudiencePolicy, preview, storage, api.ConfirmBuildingWrite)
 	mux.Handle(buildingpictures.Path, h)
 	mux.HandleFunc(buildingpictures.ReadPath, h.Read)

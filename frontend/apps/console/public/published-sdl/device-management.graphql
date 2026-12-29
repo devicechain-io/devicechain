@@ -7898,8 +7898,8 @@ type Query {
     buildingsByToken("""Building tokens.""" tokens: [String!]!): [Building!]!
     """Preview. Read the live plan. Requires tenant-wide device:read and location:installed:read for points."""
     publishedBuilding("""Building token.""" token: String!): BuildingPlan
-    """Preview. Current draft JSON without placements. Requires tenant-wide device:write."""
-    buildingDraft("""Building token.""" token: String!): String
+    """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
+    buildingDraft("""Building token.""" token: String!): BuildingDraft
     """Preview. Publication history, newest first. Requires tenant-wide device:read."""
     buildingVersions("""Building token.""" token: String!, """Page bounds.""" criteria: BuildingVersionCriteria): [BuildingVersion!]!
     """Preview. One published document as JSON without placements. Requires tenant-wide device:write."""
@@ -9714,6 +9714,11 @@ applies to the caller's tenant only.
 type Mutation {
     """Preview. Create a draft. Requires a person with tenant-wide device:write."""
     createBuilding("""Building and initial plan.""" request: BuildingCreateRequest!): Building!
+    """Delete a never-published building and its pictures, even when buildingsPreview is off, so its local frame can be removed. Requires a person with tenant-wide device:write and a confirmed single-release pod inventory. Returns false if absent."""
+    deleteBuilding(
+        """Building token.""" token: String!
+        """Revision returned with the draft.""" expectedUpdatedAt: String!
+    ): Boolean!
     """Preview. Save a draft without publishing. Requires a person with tenant-wide device:write."""
     saveBuildingDraft(
         """Building token.""" token: String!
@@ -11734,6 +11739,12 @@ schema {
     subscription: Subscription
 }
 
+"""Preview. One saved draft and its edit timestamp from the same row."""
+type BuildingDraft {
+    """Complete plan JSON without placements.""" document: String!
+    """Revision to echo on edits.""" updatedAt: String!
+}
+
 """Preview. A building in this tenant."""
 type Building {
     """Stable building token.""" token: String!
@@ -11756,18 +11767,23 @@ type BuildingVersion {
     """Sign-in name of the publisher.""" publishedBy: String!
 }
 
-"""Preview. One published floor and its current device placements at the same instant."""
+"""(Preview: may change in a minor release.) Published floors and current device placements at the same instant."""
 type BuildingPlan {
     """Building and revisions.""" building: Building!
     """Published ground floor.""" floor: BuildingFloor!
+    """(Preview: may change in a minor release.) All published floors in document order. The floor with order zero is ground.""" floors: [BuildingFloor!]!
     """Includes devices still needing a place.""" placements: [Placement!]!
     """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
 }
 
-"""Preview. Ground floor of a building."""
+"""(Preview: may change in a minor release.) One floor of a published building."""
 type BuildingFloor {
     """Stable floor key.""" key: String!
     """Floor label.""" name: String!
+    """(Preview: may change in a minor release.) Compact floor label.""" short: String!
+    """(Preview: may change in a minor release.) Signed floor order, with ground at zero.""" order: Int!
+    """(Preview: may change in a minor release.) Elevation in metres relative to ground.""" z: Float!
+    """(Preview: may change in a minor release.) Floor height in metres.""" height: Float!
     """Rooms in document order.""" rooms: [BuildingRoom!]!
     """The picture the plan was traced from. Null without location:installed:read, because a drawing can name devices.""" picture: BuildingPicture
 }
@@ -11806,6 +11822,7 @@ type BuildingDevice {
 """Preview. Current placement on a published floor."""
 type Placement {
     """Current device token.""" deviceToken: String!
+    """(Preview: may change in a minor release.) Key of the room's floor. Null when this device needs a place.""" floorKey: String
     """Null when this device needs a place.""" roomKey: String
     """Null if withheld or the device needs a place.""" point: LocalPoint
 }

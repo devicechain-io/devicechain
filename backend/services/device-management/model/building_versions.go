@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -28,7 +29,7 @@ func lockBuildingEdit(tx *gorm.DB, token, expectedUpdatedAt string) (*Building, 
 
 // Reuse the frozen frame even when its revision has aged out of history.
 func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, error) {
-	plan, _, err := decodeBuildingPlan(raw, true)
+	plan, _, err := readBuildingDocument(raw, true)
 	if err != nil {
 		return nil, err
 	}
@@ -39,24 +40,40 @@ func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, 
 	if plan.Frame.ID != fmt.Sprint(frame.ID) || plan.Frame.Token != frame.Token {
 		return nil, ErrBuildingConflict
 	}
-	if _, err := buildingDraft(tx, plan); err != nil {
+	if err := lockBuildingAreas(tx, plan); err != nil {
 		return nil, err
 	}
-	pic := plan.Floors[0].Backdrop
-	var ready BuildingPicture
-	err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
-		Where("building_id = ? AND token = ? AND status = 'READY'", b.ID, pic.PictureToken).
-		First(&ready).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrBuildingPictureUnavailable
-	}
-	if err != nil {
+	if err := lockBuildingPictures(tx, b.ID, plan); err != nil {
 		return nil, err
-	}
-	if int(ready.WidthPx) != pic.WidthPx || int(ready.HeightPx) != pic.HeightPx {
-		return nil, ErrBuildingPictureUnavailable
 	}
 	return plan, nil
+}
+
+func lockBuildingPictures(tx *gorm.DB, buildingID uint, plan *buildingPlan) error {
+	tokens := make([]string, 0, len(plan.Floors))
+	for _, floor := range plan.Floors {
+		tokens = append(tokens, floor.Backdrop.PictureToken)
+	}
+	var ready []BuildingPicture
+	q := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Select("token", "width_px", "height_px").
+		Where("building_id = ? AND status = 'READY'", buildingID).Order("id")
+	if err := rdb.FindByKeys(q, &ready, "token", tokens); err != nil {
+		return err
+	}
+	byToken := make(map[string]BuildingPicture, len(ready))
+	for _, pic := range ready {
+		byToken[pic.Token] = pic
+	}
+	// A shared picture must match every calibration that names it.
+	for _, floor := range plan.Floors {
+		want := floor.Backdrop
+		pic, ok := byToken[want.PictureToken]
+		if !ok || int(pic.WidthPx) != want.WidthPx || int(pic.HeightPx) != want.HeightPx {
+			return ErrBuildingPictureUnavailable
+		}
+	}
+	return nil
 }
 
 // PublishBuilding consumes the edit timestamp so a replay cannot publish twice.
@@ -76,35 +93,63 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 			return ErrBuildingConflict
 		}
 		// Allocate from immutable history under the parent lock.
-		var latest int32
-		if err := tx.Model(&BuildingVersion{}).Where("building_id = ?", b.ID).
-			Select("COALESCE(MAX(version), 0)").Scan(&latest).Error; err != nil {
+		// Rollback only changes the draft. The latest version holds the
+		// old elevations needed to verify ownership before reprojecting.
+		var previous BuildingVersion
+		if err := tx.Where("building_id = ?", b.ID).Select("version", "document").
+			Order("version DESC").Limit(1).Find(&previous).Error; err != nil {
 			return err
 		}
-		if latest >= 1000 {
+		if b.PublishedVersion != nil && *b.PublishedVersion != previous.Version {
+			return ErrBuildingConflict
+		}
+		if previous.Version == math.MaxInt32 {
 			return errors.New("building version limit reached")
 		}
 		plan, err := checkBuildingVersion(tx, b, b.Draft)
 		if err != nil {
 			return err
 		}
-		v = BuildingVersion{BuildingId: b.ID, Version: latest + 1, Document: b.Draft, PublishedBy: publishedBy}
+		v = BuildingVersion{BuildingId: b.ID, Version: previous.Version + 1, Document: b.Draft, PublishedBy: publishedBy}
 		if err := tx.Create(&v).Error; err != nil {
 			return err
 		}
-		if err := replaceBuildingSpaces(tx, &v, plan.Floors[0]); err != nil {
+		if err := replaceBuildingSpaces(tx, &v, plan.Floors); err != nil {
 			return err
 		}
-		if err := changes.reconcileBuildingPlacements(tx, b, plan, publishedBy); err != nil {
+		if err := changes.reconcileBuildingPlacements(tx, b, previous.Document, plan, publishedBy); err != nil {
 			return err
 		}
-		return rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict)
+		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict); err != nil {
+			return err
+		}
+		return trimBuildingHistory(tx, &v)
 	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
 	changes.evict(api, ctx)
 	return &v, nil
+}
+
+// The publisher still holds the parent lock. Only retained rows count,
+// even when a restore left gaps in the publication numbers.
+func trimBuildingHistory(tx *gorm.DB, live *BuildingVersion) error {
+	const retained = 1000
+	if live.Version <= retained {
+		return nil
+	}
+	var count int64
+	if err := tx.Model(&BuildingVersion{}).Where("building_id = ?", live.BuildingId).Count(&count).Error; err != nil || count <= retained {
+		return err
+	}
+	rooms := tx.Model(&BuildingSpace{}).Select("version").Where("building_id = ?", live.BuildingId)
+	var oldest BuildingVersion
+	if err := tx.Select("id").Where("building_id = ? AND version <> ?", live.BuildingId, live.Version).
+		Where("version NOT IN (?)", rooms).Order("version").Take(&oldest).Error; err != nil {
+		return err
+	}
+	return tx.Delete(&oldest).Error
 }
 
 func buildingVersion(tx *gorm.DB, id uint, number int32, v *BuildingVersion) error {

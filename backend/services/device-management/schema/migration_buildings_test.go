@@ -25,7 +25,10 @@ func buildingsMigration(t *testing.T) *gormigrate.Migration {
 func TestBuildingTenantColumns(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, buildingsMigration(t).Migrate(db))
-	for _, table := range []string{"buildings", "building_versions", "building_spaces", "placements", "building_pictures"} {
+	for range 2 {
+		require.NoError(t, NewBuildingPictureDeletionsSchema().Migrate(db))
+	}
+	for _, table := range []string{"building_picture_deletions", "buildings", "building_versions", "building_spaces", "placements", "building_pictures"} {
 		var count int
 		require.NoError(t, db.Raw(`SELECT count(*) FROM pragma_table_info(?) WHERE name = 'tenant_id'
 			AND "notnull" AND lower(type) IN ('text','varchar','varchar(128)')`, table).Scan(&count).Error)
