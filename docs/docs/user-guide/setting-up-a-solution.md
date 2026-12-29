@@ -82,6 +82,44 @@ changes someone made to them in the meantime are kept, so check the drafts befor
 From here on these are ordinary resources: change them on their own pages. Setting up a solution
 only creates new ones; it never changes existing ones.
 
+## Import alarm rules from a file {#import}
+
+You can take alarm rules that work well for one device profile to another one, also in a different
+tenant or installation. The rules travel in a small text file. This is a Preview and is off until an
+operator [turns it on](../deployment/tuning-an-instance.md).
+
+### Export {#export}
+
+1. Open the device profile, then **Versions**, and choose **Export alarm rules** beside a published
+   version.
+2. Select up to eight rules. A rule that cannot be exported says why. A file can hold rules that
+   compare one measured reading with a fixed limit, with or without a hold time, and raise one alarm.
+3. Give the content a name and choose **Show the file**. What you see is exactly what leaves: no
+   tenant, no profile and no readings of your devices. Then download it.
+
+### Import {#import-file}
+
+You need permission to read and change devices and to read events (`device:read`, `device:write` and
+`event:read`) for the whole tenant. The target profile must be published and must
+[require an approved change review](../concepts/automation-change-review.md).
+
+1. Open **Devices**, then **Set up a solution**, then **Import from a file**, and choose the file.
+2. Choose the device profile, and say which of its readings each reading in the file stands for. A
+   reading is filled in for you only if its key, type and unit are the same. Units are never
+   converted.
+3. **Check against this profile** changes nothing. For each alarm it shows the limit, the hold time,
+   the severity, how it behaved when it was tested, and whether it is new, already present or in
+   conflict with a rule you have. An existing rule is shown beside the one in the file; an import
+   never changes it.
+4. **Add to the draft** adds one rule. It is saved enabled, but does nothing until the draft is
+   published. From then on its alarms can trigger the tenant's own
+   [notifications](./notification-policies.md).
+5. Follow the link to the change review, have the change approved, and publish the profile. Then
+   come back for the next rule. Your choices are kept until you reload the page or sign out.
+
+If someone changes the profile after you checked, nothing is added and you see the new result. If the
+connection drops while a rule is being added, choose **Send again**: the rule is never added twice.
+
 ## Over the API {#api}
 
 The page uses two operations that are also Preview. `compileSolution` on the event-processing API

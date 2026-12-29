@@ -494,6 +494,10 @@
       "sourceSha256": "be1637f8b956d8b9c920f2debc018ca1d3deb49a5006f88dc0150f06270bce44",
       "translationSha256": "adb4f73412cbd463de33e3f667f7719cb3ba241db888ba317a81a7a62ab7ef09"
     },
+    "user-guide/setting-up-a-solution.md": {
+      "sourceSha256": "9da3aedf714cddfdd94bdf532376d5127d30e92d5434c896b91fbed4e4ed36f7",
+      "translationSha256": "73d7293f16445c66ba7f00730e81f487e6781259f07bfec2e7687184626e9f6a"
+    },
     "user-guide/signing-in.md": {
       "sourceSha256": "d2382af00338a339553018831d12148ab72729d68497a0f6ae2a973701410d04",
       "translationSha256": "671bfbff510f0dfd6b919b1b780f62add29c9550c8b92eeb73e34e4715238728"
