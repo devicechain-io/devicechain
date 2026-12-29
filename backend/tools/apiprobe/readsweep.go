@@ -519,6 +519,8 @@ var sweepTokenArgs = map[string]string{
 	"automation.intentConfigurationCounts.token": "intent",
 	// The intent's events feed: the same intent read as a page of its journal (empty for the probe's draft).
 	"automation.intentEvents.token": "intent",
+	// The intent's permission to act: null for a draft, which was never reviewed.
+	"device-management.intentExecution.intentToken": "intent",
 	// Both protection reads are keyed by the protected profile, including the empty
 	// break-glass ledger. The policy receipt's own key is not a separate resource.
 	"device-management.automationReviewPolicy.profileToken":     "device-profile",

@@ -13,10 +13,21 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
 	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
+
+type IntentExecutionPolicyResolver struct {
+	M         model.IntentExecutionPolicy
+	available bool
+}
+
+func (r *IntentExecutionPolicyResolver) Available() bool    { return r.available }
+func (r *IntentExecutionPolicyResolver) Enabled() bool      { return r.M.Enabled }
+func (r *IntentExecutionPolicyResolver) ChangedAt() *string { return util.FormatTime(r.M.ChangedAt) }
+func (r *IntentExecutionPolicyResolver) ChangedBy() *string { return optional(r.M.ChangedBy) }
 
 type IntentExecutionResolver struct{ M model.IntentExecution }
 
@@ -69,6 +80,13 @@ func intentExecutionResult(row *model.IntentExecution, err error) (*IntentExecut
 	return &IntentExecutionResolver{M: *row}, nil
 }
 
+func (r *SchemaResolver) IntentExecution(ctx context.Context, args struct{ IntentToken string }) (*IntentExecutionResolver, error) {
+	if _, err := fleetCaller(ctx, fleetReadAuthorities...); err != nil {
+		return nil, err
+	}
+	return intentExecutionResult(r.GetApi(ctx).IntentExecution(ctx, args.IntentToken))
+}
+
 type IntentPermitResolver struct{ m model.IntentPermit }
 
 func (r *IntentPermitResolver) PermitId() string       { return strconv.FormatUint(uint64(r.m.ID), 10) }
@@ -90,6 +108,47 @@ func (r *SchemaResolver) IntentPermits(ctx context.Context) ([]*IntentPermitReso
 		out[i] = &IntentPermitResolver{rows[i]}
 	}
 	return out, nil
+}
+
+func (r *SchemaResolver) IntentExecutionPolicy(ctx context.Context) (*IntentExecutionPolicyResolver, error) {
+	if _, err := fleetCaller(ctx, fleetReadAuthorities...); err != nil {
+		return nil, err
+	}
+	api := r.GetApi(ctx)
+	policy, err := api.IntentExecutionPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &IntentExecutionPolicyResolver{M: policy, available: api.IntentActing}, nil
+}
+
+func (r *SchemaResolver) SetIntentExecutionPolicy(ctx context.Context, args struct{ Enabled bool }) (*IntentExecutionPolicyResolver, error) {
+	name, err := fleetCaller(ctx, auth.IntentActuationPolicy)
+	if err != nil {
+		return nil, err
+	}
+	api := r.GetApi(ctx)
+	policy, err := api.SetIntentExecutionPolicy(ctx, args.Enabled, name)
+	if err != nil {
+		return nil, err
+	}
+	return &IntentExecutionPolicyResolver{M: policy, available: api.IntentActing}, nil
+}
+
+func (r *SchemaResolver) StartIntentExecution(ctx context.Context, args struct{ IntentToken, TermsDigest string }) (*IntentExecutionResolver, error) {
+	name, err := fleetCaller(ctx, auth.IntentActuationPolicy, auth.DeviceWrite, auth.FleetOperate)
+	if err != nil {
+		return nil, err
+	}
+	return intentExecutionResult(r.GetApi(ctx).StartIntentExecution(ctx, args.IntentToken, args.TermsDigest, fleetApprover(ctx, name)))
+}
+
+func (r *SchemaResolver) StopIntentExecution(ctx context.Context, args struct{ IntentToken string }) (*IntentExecutionResolver, error) {
+	name, err := fleetCaller(ctx, auth.DeviceWrite)
+	if err != nil {
+		return nil, err
+	}
+	return intentExecutionResult(r.GetApi(ctx).StopIntentExecution(ctx, args.IntentToken, name))
 }
 
 type IntentExecutionOfferInput struct {
