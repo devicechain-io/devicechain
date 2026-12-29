@@ -177,6 +177,27 @@ CANDIDATE_SHA="$BRIDGE_SHA" reject handoff
 candidate handoff
 cmp verified/bridge checked/bridge
 cmp verified/candidate checked/candidate
+# The published archive of a later v2 minor's candidate: verify-stamp accepts it, nothing else does.
+(
+  export GITHUB_REF_NAME=v2.1.0-rc.1 CANDIDATE_MANIFEST="$DC_RELEASE_MANIFEST_DIGEST" DC_RIG_STAMPED_CLI="$tmp/minor/dcctl"
+  mkdir minor
+  sed 's/2\.0\.0-rc\.3/2.1.0-rc.1/' dcctl > minor/dcctl
+  chmod +x minor/dcctl
+  mkdir -p pair
+  tar czf pair/dcctl_2.1.0-rc.1_linux_amd64.tar.gz -C minor dcctl
+  CANDIDATE_SHA="$(sha256sum pair/dcctl_2.1.0-rc.1_linux_amd64.tar.gz | cut -d' ' -f1)"
+  export CANDIDATE_SHA
+  unset GH_TOKEN
+  candidate verify-stamp
+  GITHUB_SHA="$BRIDGE_COMMIT" reject verify-stamp
+  CANDIDATE_SHA="$BRIDGE_SHA" reject verify-stamp
+  DEFECT=stamp reject verify-stamp
+  for tag in v2.1.0 v2.1.1-rc.1 v3.0.0-rc.1; do GITHUB_REF_NAME="$tag" reject verify-stamp; done
+  for command in stage record inventory check handoff publish; do
+    reject "$command"
+    grep -q 'not a v2 RC' failure
+  done
+)
 GITHUB_RUN_ATTEMPT=2 DEFECT=existing-release reject check-unpublished
 grep -q 'release maintainer review the existing release' failure
 GITHUB_RUN_ATTEMPT=2 DEFECT=existing-release reject publish

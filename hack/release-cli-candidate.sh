@@ -200,7 +200,11 @@ if [[ ${1:-} == --self-test ]]; then
   exec bash "$(dirname "$0")/release-cli-candidate-test.sh"
 fi
 tag=${GITHUB_REF_NAME:?}
-[[ "$tag" =~ ^v2\.0\.0-rc\.(0|[1-9][0-9]*)$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || die "not a v2 RC"
+# Only v2.0.0 was packaged as a candidate pair. Later v2 candidates are ordinary releases, so
+# verify-stamp alone also takes them: the provider console rig calls it on the published archive.
+release='^v2\.0\.0-rc\.(0|[1-9][0-9]*)$'
+if [[ "$1" == verify-stamp ]]; then release='^v2\.(0|[1-9][0-9]*)\.0-rc\.(0|[1-9][0-9]*)$'; fi
+[[ "$tag" =~ $release && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || die "not a v2 RC"
 stage="$RUNNER_TEMP/candidate"
 assets="$stage/assets"
 pair="$RUNNER_TEMP/pair"
