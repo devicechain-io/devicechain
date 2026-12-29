@@ -659,6 +659,8 @@ var sweepExemptions = map[string]string{
 		"readable again), so there is no stored shape for the drill to read back through it",
 	"device-management.previewSelector": "an authoring preview: it evaluates a selector expression " +
 		"the CALLER writes, so there is no stored row for the drill to reach through it",
+	"device-management.reviewZone": "an authoring preview: it canonicalizes a zone document the CALLER is " +
+		"drawing, and is refused while the zones Preview is off, which is what the seeded instance runs",
 	"device-management.testMetricFormula": "an authoring preview: it evaluates a formula and a sample " +
 		"the CALLER writes against a profile's draft, and stores nothing, so there is no stored row for " +
 		"the drill to reach through it",

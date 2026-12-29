@@ -166,10 +166,7 @@ func TestGeoFenceSetSnapshotDoorRefusesAVersionTheTenantDoesNotHave(t *testing.T
 	// because every update minted one. A resubmit of identical geometry changes the fence set
 	// not at all and now mints nothing, so writing it that way leaves version 2 nonexistent
 	// and fails this test's own control.
-	if _, err := r.UpdateGeoFence(withAuthorities(acme, auth.DeviceRead, auth.DeviceWrite, auth.LocationRead), struct {
-		Token   string
-		Request model.GeoFenceUpdateRequest
-	}{Token: "acme-yard", Request: model.GeoFenceUpdateRequest{
+	if _, err := r.UpdateGeoFence(withAuthorities(acme, auth.DeviceRead, auth.DeviceWrite, auth.LocationRead), updateGeoFenceArgs{Token: "acme-yard", Request: model.GeoFenceUpdateRequest{
 		Geometry: gqlcore.OptionalStringOf(distinctTestGeometry),
 	}}); err != nil {
 		t.Fatalf("advance acme: %v", err)

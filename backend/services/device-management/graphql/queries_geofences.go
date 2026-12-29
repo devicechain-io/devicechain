@@ -66,6 +66,30 @@ func (r *SchemaResolver) GeoFenceKinds(ctx context.Context) ([]string, error) {
 	return r.GetApi(ctx).GeoFenceKinds(), nil
 }
 
+// ReviewZone has the write's authorities, not the reads': it describes a write.
+func (r *SchemaResolver) ReviewZone(ctx context.Context, args struct {
+	FenceToken string
+	Geometry   *string
+}) (*ZoneReviewResolver, error) {
+	if err := requireFenceAuthoring(ctx); err != nil {
+		return nil, err
+	}
+	review, err := r.GetApi(ctx).ReviewZone(ctx, args.FenceToken, args.Geometry)
+	if err != nil {
+		return nil, err
+	}
+	return &ZoneReviewResolver{review}, nil
+}
+
+type ZoneReviewResolver struct{ m *model.ZoneReview }
+
+func (r *ZoneReviewResolver) Geometry() string       { return r.m.Geometry }
+func (r *ZoneReviewResolver) GeometryDigest() string { return r.m.GeometryDigest }
+func (r *ZoneReviewResolver) FrameToken() string     { return r.m.FrameToken }
+func (r *ZoneReviewResolver) FrameId() *string       { return r.m.FrameId }
+func (r *ZoneReviewResolver) FrameRevision() int32   { return r.m.FrameRevision }
+func (r *ZoneReviewResolver) FenceSetVersion() int32 { return r.m.FenceSetVersion }
+
 // List all geofences that match the given criteria.
 func (r *SchemaResolver) GeoFences(ctx context.Context, args struct {
 	Criteria model.GeoFenceSearchCriteria
