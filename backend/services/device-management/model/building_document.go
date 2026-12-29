@@ -26,6 +26,7 @@ type buildingPlan struct {
 	Frame         planFrame       `json:"frame"`
 	Floors        []planFloor     `json:"floors"`
 	Equipment     []planEquipment `json:"equipment,omitzero"`
+	Pipes         []planPipe      `json:"pipes,omitzero"`
 }
 
 type planReference struct {
@@ -117,20 +118,13 @@ func (p *buildingPlan) checkWrite() error {
 // PostgreSQL can expand jsonb spacing and numbers, so only the compact
 // encoding below counts against the budget when reading stored documents.
 func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, error) {
-	var input struct {
-		buildingPlan
-		Pipes json.RawMessage `json:"pipes"`
-	}
+	var p buildingPlan
 	if !utf8.Valid(raw) {
 		return nil, nil, errors.New("plan contains invalid UTF-8")
 	}
-	if err := json.Unmarshal(raw, &input); err != nil {
+	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, nil, err
 	}
-	if input.Pipes != nil {
-		return nil, nil, errors.New("pipes are not supported yet")
-	}
-	p := input.buildingPlan
 	if !planShape(json.NewDecoder(bytes.NewReader(raw)), reflect.TypeOf(p)) {
 		return nil, nil, errors.New("unexpected, repeated, missing or null plan field")
 	}
@@ -138,6 +132,9 @@ func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, erro
 	frame := f.geoFrame()
 	if (p.SchemaVersion == 3) != (p.Equipment != nil) {
 		return nil, nil, errors.New("equipment array required exclusively in plan v3")
+	}
+	if p.SchemaVersion != 3 && p.Pipes != nil {
+		return nil, nil, errors.New("pipes require plan v3")
 	}
 	switch p.SchemaVersion {
 	case 1:
@@ -275,9 +272,9 @@ func planShape(d *json.Decoder, typ reflect.Type) bool {
 			}
 			delete(fields, key.(string))
 		}
-		// The version check requires equipment on v3 and forbids it on v1/v2.
+		// Version checks govern the two optional document arrays.
 		for key, field := range fields {
-			if field.Kind() != reflect.Pointer && key != "equipment" {
+			if field.Kind() != reflect.Pointer && key != "equipment" && key != "pipes" {
 				return false
 			}
 		}

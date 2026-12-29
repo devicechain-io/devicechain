@@ -45,27 +45,25 @@ func (p *buildingPlan) validateEquipment() error {
 	if len(p.Equipment) > 200 {
 		return errors.New("more than 200 equipment bodies")
 	}
-	keys := make(map[string]bool)
+	bodies := make(map[string]*planEquipment)
 	for i := range p.Equipment {
 		e := &p.Equipment[i]
 		if core.ValidateToken(e.Key) != nil {
 			return fmt.Errorf("invalid equipment key at index %d", i)
 		}
-		if keys[e.Key] {
+		if bodies[e.Key] != nil {
 			return fmt.Errorf("duplicate equipment key %s", e.Key)
 		}
-		keys[e.Key] = true
+		bodies[e.Key] = e
 		if err := e.validate(p.floor(e.FloorKey)); err != nil {
 			return fmt.Errorf("equipment %s: %w", e.Key, err)
 		}
 	}
-	return nil
+	return p.validatePipes(bodies)
 }
 
 func (e *planEquipment) validate(floor *planFloor) error {
-	switch e.Kind {
-	case "pump", "fan", "valve", "tank":
-	default:
+	if equipmentPorts[e.Kind] == nil {
 		return errors.New("unknown kind")
 	}
 	if !planLabel(&e.Label, 128) || e.YawDegrees < 0 || e.YawDegrees >= 360 {
