@@ -93,6 +93,7 @@ type Uplink struct {
 
 	mu     sync.RWMutex
 	client mqtt.Client
+	bridge *configBridge
 }
 
 // storeSettleTime is much longer than the platform normally needs to apply a report.
@@ -340,6 +341,15 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 			up.log.Error("cannot listen for upgrades of this agent; it stays on its version", "err", err)
 		} else {
 			listening = true
+		}
+	}
+	if up.bridge != nil {
+		filter := messaging.SubjectToMqttTopic(messaging.GatewayDesiredSubject(up.instanceID, up.tenant, up.gateway, "*"))
+		err := messaging.SubscribeMqttConfirmed(client, filter, 1, up.bridge.desired, uplinkSubscribeTimeout)
+		if err != nil {
+			up.log.Error("child configuration unavailable until reconnect", "err", err)
+		} else {
+			up.bridge.activate(client)
 		}
 	}
 	up.mu.Lock()

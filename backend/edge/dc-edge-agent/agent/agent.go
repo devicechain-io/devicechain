@@ -281,6 +281,9 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
 	}
 	up.onNotice = a.handleNotice
+	if cfg.ChildConfiguration {
+		up.bridge = &configBridge{a: a, children: make(map[string]childState)}
+	}
 	if cfg.Commands.Enabled {
 		a.cmd = newCommandPlane(cfg.Commands)
 		up.onCommand, up.onLost, up.report = a.acceptCommand, a.cmd.linkLost, a.statusBody
@@ -397,6 +400,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.commandsOn() {
 		if err := a.startCommandPlane(ctx); err != nil {
 			return fmt.Errorf("start command downlink: %w", err)
+		}
+	}
+
+	if a.cfg.ChildConfiguration {
+		if err := a.startChildConfig(ctx); err != nil {
+			return fmt.Errorf("child configuration: %w", err)
 		}
 	}
 
