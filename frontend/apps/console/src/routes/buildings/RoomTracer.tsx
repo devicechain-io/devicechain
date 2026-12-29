@@ -34,6 +34,12 @@ export interface Paper {
   lie: Backdrop;
 }
 
+/** The floor whose rooms are shown under this one's. */
+export interface Under {
+  name: string;
+  rings: readonly Ring[];
+}
+
 const MM = 0.001;
 function outside(ring: Ring, { picture, lie }: Paper): boolean {
   const slack = MM / lie.metresPerPixel;
@@ -57,7 +63,8 @@ export interface RefusedRoom {
 
 const same = (a: Point, b: Point) => a[0] === b[0] && a[1] === b[1];
 
-export function RoomTracer({ picture, lie, rooms, refused = null, outline: ring, onOutline: setRing, onChange }: Paper & {
+export function RoomTracer({ picture, lie, under, rooms, refused = null, outline: ring, onOutline: setRing, onChange }: Paper & {
+  under?: Under;
   rooms: readonly TracedRoom[];
   refused?: RefusedRoom | null;
   /** The room being drawn. The page keeps it, so that it is still there after a look at another tab. */
@@ -127,6 +134,7 @@ export function RoomTracer({ picture, lie, rooms, refused = null, outline: ring,
           picture={picture}
           lie={lie}
           rooms={[...rooms]}
+          under={under?.rings}
           chosen={chosen}
           onChoose={choose}
           drawing={ring}
@@ -135,6 +143,7 @@ export function RoomTracer({ picture, lie, rooms, refused = null, outline: ring,
           onCancel={ring && stop}
           onMoveCorner={room && !room.polygon.some(isBlank) ? ((index, point) => change({ polygon: room.polygon.map((p, i) => (i === index ? point : p)) })) : undefined}
         />
+        {under && <p className="text-xs text-muted-foreground">{t('underlay', { name: under.name })}</p>}
         <p role="status" className="min-h-5 text-sm">{said}</p>
       </div>
       <div className="space-y-4">

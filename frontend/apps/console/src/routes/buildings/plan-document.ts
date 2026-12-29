@@ -8,22 +8,26 @@
 // session it was made in, so after a sign-out or a tenant switch there is nothing to come back to.
 import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
-import type { TracedRoom } from './RoomTracer';
+import { roomProblem, type TracedRoom } from './RoomTracer';
+import { byElevation, groundOf } from './floor-selection';
 import { holds } from './rings';
-import type { Backdrop, Point } from './transform';
+import { mm, type Backdrop, type Point } from './transform';
 
 export interface PlanDocument {
-  schemaVersion: 1;
+  /** 1 with one floor, 2 with several. */
+  schemaVersion: 1 | 2;
   frame: { id: string; token: string; revision: number; latitude: number; longitude: number; elevationMeters: number; yawDegrees: number };
-  floors: [Floor];
+  /** In the order they were added. The ground floor has order 0 and is always there. */
+  floors: Floor[];
 }
 
 export interface Floor {
   key: string;
   name: string;
   short: string;
-  order: 0;
-  z: 0;
+  order: number;
+  /** Metres above the ground floor. Not a number while its field is empty. */
+  z: number;
   /** Not a number while its field is empty: such a plan is not saved. */
   height: number;
   backdrop: { pictureToken: string; widthPx: number; heightPx: number; origin: Point; metresPerPixel: number; turnDegrees: number };
@@ -33,6 +37,9 @@ export interface Floor {
 /** A building is created before it can hold a picture, and its plan has to name one. */
 export const NO_PICTURE_YET = 'no-picture';
 
+const noPicture = (): Floor['backdrop'] => ({ pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 });
+export const hasPicture = ({ backdrop }: Floor) => backdrop.pictureToken !== NO_PICTURE_YET;
+
 /** What a new building starts with: one floor in the frame someone chose, without rooms. */
 export function newPlan({ id, token, revision, latitude, longitude, elevationMeters, yawDegrees }: LocalFrame, floor: string): PlanDocument {
   return {
@@ -40,16 +47,23 @@ export function newPlan({ id, token, revision, latitude, longitude, elevationMet
     frame: { id, token, revision, latitude, longitude, elevationMeters, yawDegrees },
     floors: [{
       key: 'ground', name: floor, short: '0', order: 0, z: 0, height: 3,
-      backdrop: { pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 },
-      rooms: [],
+      backdrop: noPicture(), rooms: [],
     }],
   };
 }
 
-/** The plan with its names as the server stores them, so that what was sent can be recognised again. */
+/**
+ * The plan with its names as the server stores them, so that what was sent can be recognised again. The
+ * order follows the elevation: it is counted anew only when someone moved a floor past another.
+ */
 export function trimmed(plan: PlanDocument): PlanDocument {
-  const [floor] = plan.floors;
-  return withFloor(plan, { name: floor.name.trim(), rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })) });
+  const up = byElevation(plan.floors);
+  const inOrder = up.every((floor, i) => i === 0 || up[i - 1].order < floor.order);
+  const ground = up.indexOf(groundOf(up));
+  return { ...plan, floors: plan.floors.map((floor) => ({
+    ...floor, name: floor.name.trim(), short: floor.short.trim(), order: inOrder ? floor.order : up.indexOf(floor) - ground,
+    rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })),
+  })) };
 }
 
 const byKey = (_: string, value: unknown) => (value && typeof value === 'object' && !Array.isArray(value)
@@ -58,25 +72,77 @@ const byKey = (_: string, value: unknown) => (value && typeof value === 'object'
 /** Compares what the plans say. The server gives a stored plan back with its fields in another order. */
 export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a, byKey) === JSON.stringify(b, byKey);
 
-/** Null for a plan this console does not know how to edit. */
-export function parsePlan(text: string): PlanDocument | null {
+/** Null for a plan this console does not know how to edit, or the server would not take back. */
+export function parsePlan(text: string, severalFloors: boolean): PlanDocument | null {
   const plan = JSON.parse(text) as PlanDocument;
-  return plan.schemaVersion === 1 && plan.floors.length === 1 ? plan : null;
+  return (plan.schemaVersion === 1 && plan.floors.length === 1) || (severalFloors && plan.schemaVersion === 2) ? plan : null;
 }
 
 export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Floor): Backdrop {
   return { originX: origin[0], originY: origin[1], metresPerPixel, turnDegrees };
 }
 
-/** The devices that lose their place when this floor goes live: their room is gone or no longer holds them. */
-export const losePlace = ({ rooms, height }: Floor, placements: BuildingPlan['placements']) => placements.filter(({ roomKey, point }) =>
-  roomKey !== null && point && !(point.z <= height && rooms.some((room) => room.key === roomKey && holds(room.polygon, [point.x, point.y]))));
+/** The devices that lose their place when these floors go live: their room is gone or no longer holds them. */
+export const losePlace = (floors: readonly Floor[], placements: BuildingPlan['placements']) => placements.filter(({ floorKey, roomKey, point }) =>
+  roomKey !== null && point && !floors.some(({ key, rooms, height }) => key === floorKey && point.z <= height
+    && rooms.some((room) => room.key === roomKey && holds(room.polygon, [point.x, point.y]))));
 
-export const withFloor = (plan: PlanDocument, change: Partial<Floor>): PlanDocument => ({ ...plan, floors: [{ ...plan.floors[0], ...change }] });
+/** Changes one floor. The others stay the very same objects. */
+export const withFloor = (plan: PlanDocument, key: string, change: Partial<Floor>): PlanDocument =>
+  ({ ...plan, floors: plan.floors.map((floor) => (floor.key === key ? { ...floor, ...change } : floor)) });
+
+const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: floors.length === 1 ? 1 : 2, floors });
+
+export const MAX_FLOORS = 60;
+
+/** A floor on top of all others or under them. It starts where they end and is as high as its neighbour. */
+export function withNewFloor(plan: PlanDocument, above: boolean, nameOf: (order: number) => string): { plan: PlanDocument; added: Floor } {
+  const up = byElevation(plan.floors);
+  const next = above ? up[up.length - 1] : up[0];
+  const order = next.order + (above ? 1 : -1);
+  const height = next.height > 0 ? next.height : 3;
+  const added: Floor = {
+    key: `floor-${crypto.randomUUID().slice(0, 8)}`, name: nameOf(order), short: String(order), order,
+    z: mm(above ? next.z + height : next.z - height), height, backdrop: noPicture(), rooms: [],
+  };
+  return { plan: withFloors(plan, [...plan.floors, added]), added };
+}
+
+export const withoutFloor = (plan: PlanDocument, key: string) => withFloors(plan, plan.floors.filter((floor) => floor.key !== key));
+
+const MOST_METRES = 10_000;
+
+/** The first floor with a missing or impossible field, or one that starts under the ceiling of the floor below it. */
+export function floorProblem(floors: readonly Floor[]): { floor: Floor; over?: Floor } | null {
+  const bad = floors.find(({ name, short, z, height }) => !name.trim() || !short.trim() || !(height >= 0.1 && height <= MOST_METRES) || !(z >= -MOST_METRES && mm(z + height) <= MOST_METRES));
+  if (bad) return { floor: bad };
+  const up = byElevation(floors);
+  const i = up.findIndex((floor, n) => n > 0 && mm(floor.z - up[n - 1].z) < mm(up[n - 1].height));
+  return i > 0 ? { floor: up[i], over: up[i - 1] } : null;
+}
+
+const wrongRooms = new WeakMap<Floor, TracedRoom | null>();
+/** The last room of a floor that cannot stay as it is. Only a changed floor is looked at again. */
+export function wrongRoom(floor: Floor): TracedRoom | null {
+  let wrong = wrongRooms.get(floor);
+  if (wrong === undefined) {
+    const paper = { picture: { url: null, ...floor.backdrop }, lie: lieOf(floor) };
+    wrong = [...floor.rooms].reverse().find((room) => roomProblem(room, floor.rooms, paper)) ?? null;
+    wrongRooms.set(floor, wrong);
+  }
+  return wrong;
+}
+
+/** The floor whose rooms show whether another one's picture lies right: the nearest one below that has rooms, else above. */
+export function floorBeside(floors: readonly Floor[], floor: Floor): Floor | undefined {
+  const up = byElevation(floors);
+  const at = up.indexOf(floor);
+  return [...up.slice(0, at).reverse(), ...up.slice(at + 1)].find(({ rooms }) => rooms.length > 0);
+}
 
 /** Puts a picture and how it lies under the rooms. They keep their metres. */
-export function withPicture(plan: PlanDocument, { token, widthPx, heightPx }: StoredPicture, lie: Backdrop): PlanDocument {
-  return withFloor(plan, { backdrop: {
+export function withPicture(plan: PlanDocument, floor: string, { token, widthPx, heightPx }: StoredPicture, lie: Backdrop): PlanDocument {
+  return withFloor(plan, floor, { backdrop: {
     pictureToken: token, widthPx, heightPx, origin: [lie.originX, lie.originY], metresPerPixel: lie.metresPerPixel, turnDegrees: lie.turnDegrees,
   } });
 }
@@ -87,13 +153,25 @@ export interface PlanWork {
   plan: PlanDocument;
   /** The plan as the server has it. */
   saved: PlanDocument;
-  /** A new picture that is not part of the plan before it has a scale. */
+  /** By floor: what is begun there and not part of the plan yet. */
+  begun?: Record<string, Begun>;
+  /** The server takes a plan with several floors. */
+  severalFloors?: boolean;
+}
+
+export interface Begun {
+  /** A new picture. It joins the plan when it has a scale. */
   picture?: StoredPicture;
   /** The corners of a room that is being drawn. They join the plan when it is closed. */
   outline?: Point[];
 }
 
-export const isDirty = ({ plan, saved, picture, outline }: PlanWork) => picture !== undefined || !!outline?.length || !samePlan(plan, saved);
+export const withBegun = (work: PlanWork, floor: string, change: Begun): PlanWork => ({ ...work, begun: { ...work.begun, [floor]: { ...work.begun?.[floor], ...change } } });
+
+/** What was begun on a floor that is gone is gone with it. */
+const begunOn = ({ plan, begun = {} }: PlanWork) => plan.floors.flatMap(({ key }) => begun[key] ?? []);
+export const isDrawing = (work: PlanWork) => begunOn(work).some(({ outline }) => !!outline?.length);
+export const isDirty = (work: PlanWork) => isDrawing(work) || begunOn(work).some(({ picture }) => picture) || !samePlan(work.plan, work.saved);
 
 let kept: { session: Session; work: PlanWork } | null = null;
 

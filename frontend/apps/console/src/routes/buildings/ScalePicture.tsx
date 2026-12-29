@@ -16,18 +16,20 @@ import type { ShownFloorPicture } from './PlanParts';
 import { PlanCanvas } from './PlanCanvas';
 import { PlaceFields, isPlace, type OpenPlace } from './PointFields';
 import { metresText } from './plan-device';
-import type { TracedRoom } from './RoomTracer';
+import type { TracedRoom, Under } from './RoomTracer';
+import type { Ring } from './rings';
 import { asPixels, calibrated, toMetres, toPixels, type Backdrop, type Point } from './transform';
 
 const NOWHERE: OpenPlace = ['', ''];
 const NAMES = ['zeroPoint', 'secondPoint'] as const;
 const ANY_STEP = 'any';
 
-export function ScalePicture({ picture, now, rooms, onScale }: {
+export function ScalePicture({ picture, now, rooms, under, onScale }: {
   picture: ShownFloorPicture;
   /** How the picture lies already, when it does. */
   now: Backdrop | null;
   rooms: readonly TracedRoom[];
+  under?: Under;
   onScale: (lie: Backdrop) => void;
 }) {
   const { t } = useTranslation('buildings');
@@ -50,6 +52,7 @@ export function ScalePicture({ picture, now, rooms, onScale }: {
   const apart = from && to && Math.hypot(from[0] - to[0], from[1] - to[1]) >= 1;
   const next = apart && Number(distance) > 0 ? calibrated(from, to, Number(distance), direction === '' ? undefined : Number(direction)) : null;
   const lie = next ?? now;
+  const onPaper = (ring: Ring) => (lie ? ring.map((corner) => toMetres(paper, toPixels(lie, corner))) : []);
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <PlanCanvas
@@ -58,12 +61,14 @@ export function ScalePicture({ picture, now, rooms, onScale }: {
         lie={paper}
         metric={false}
         snap={false}
-        rooms={lie ? rooms.map((room) => ({ ...room, polygon: room.polygon.map((corner) => toMetres(paper, toPixels(lie, corner))) })) : []}
+        rooms={lie ? rooms.map((room) => ({ ...room, polygon: onPaper(room.polygon) })) : []}
+        under={lie && under ? under.rings.map(onPaper) : undefined}
         marks={points.flatMap((point, i) => (isPlace(point) ? [{ key: NAMES[i], label: t(NAMES[i]), point, chosen: turn === i }] : []))}
         onPoint={(point) => { set(turn, point); setTurn(1); }}
       />
       <div className="space-y-4 text-sm">
         <p className="text-muted-foreground">{t('scaleHelp')}</p>
+        {under && <Notice>{t('sameZero', { name: under.name })}{lie && ` ${t('underlay', { name: under.name })}`}</Notice>}
         {NAMES.map((name, i) => (
           <div key={name} className="space-y-1.5" role="group" aria-label={t(name)}>
             <ToggleButton pressed={turn === i} onClick={() => setTurn(i as 0 | 1)} className={cn('w-full rounded-md border border-border px-2 py-1.5 text-start font-medium max-sm:justify-start', turn === i && 'border-primary bg-primary/10')}>

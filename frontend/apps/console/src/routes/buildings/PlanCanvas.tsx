@@ -30,6 +30,8 @@ export interface PlanCanvasProps {
   /** False while there is no scale yet: places are then picture pixels. */
   metric?: boolean;
   rooms: { key: string; name: string; polygon: Ring }[];
+  /** The rooms of another floor, dashed, to see whether this picture lies as that one does. */
+  under?: readonly Ring[];
   chosen?: string;
   onChoose?: (room: string | undefined) => void;
   /** False where a point near a wall is meant to stay beside it. */
@@ -45,7 +47,7 @@ export interface PlanCanvasProps {
   onMoveCorner?: (index: number, point: Point) => void;
 }
 
-export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, snap = true, chosen, onChoose, drawing: begun, marks = [], onPoint, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
+export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, snap = true, under = [], chosen, onChoose, drawing: begun, marks = [], onPoint, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -74,7 +76,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
       : drawing?.length ? [drawing[0], drawing[drawing.length - 1]] : [];
     return snapped(point, rooms.filter((room) => !ring || room !== edited).map((room) => room.polygon), beside, reach);
   };
-  const under = (event: PointerEvent): Point => {
+  const pointed = (event: PointerEvent): Point => {
     const edge = event.currentTarget.getBoundingClientRect();
     return [event.clientX - edge.left, event.clientY - edge.top];
   };
@@ -87,11 +89,11 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
   function press(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     const corner = (event.target as Element).getAttribute('data-corner');
-    setGrip({ from: under(event), centre: zoom.centre, corner: corner === null ? undefined : Number(corner), moved: false });
+    setGrip({ from: pointed(event), centre: zoom.centre, corner: corner === null ? undefined : Number(corner), moved: false });
     event.currentTarget.setPointerCapture?.(event.pointerId);
   }
   function drag(event: PointerEvent<HTMLDivElement>) {
-    const at = under(event);
+    const at = pointed(event);
     const point = toMetres(lie, inside(fromScreen(view, at)));
     setCursor(point);
     setTyping(false);
@@ -101,7 +103,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
     else setZoom({ ...zoom, centre: inside([grip.centre[0] - (at[0] - grip.from[0]) / view.scale, grip.centre[1] - (at[1] - grip.from[1]) / view.scale]) });
   }
   function release(event: PointerEvent<HTMLDivElement>) {
-    if (grip && !grip.moved && grip.corner === undefined) act(toMetres(lie, inside(fromScreen(view, under(event)))));
+    if (grip && !grip.moved && grip.corner === undefined) act(toMetres(lie, inside(fromScreen(view, pointed(event)))));
     setGrip(undefined);
   }
   function key(event: KeyboardEvent<HTMLDivElement>) {
@@ -163,6 +165,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
       >
         <svg aria-hidden="true" width={box.width} height={box.height} className="absolute inset-0">
           <Picture picture={picture} view={view} />
+          {under.map((ring, i) => <polygon key={i} data-under points={ring.map((corner) => onScreen(corner).join(',')).join(' ')} strokeDasharray="6 5" className="fill-none stroke-foreground/60 stroke-2" />)}
           {drawn.map(({ room, corners, name }) => <Room key={room.key} room={room.name} corners={corners} name={name} over chosen={room.key === chosen} alarm={false} />)}
           {open.length > 0 && <polyline points={line.map((p) => p.join(',')).join(' ')} className="fill-none stroke-primary stroke-3" />}
           {open.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={i === 0 ? 7 : 5} className="fill-card stroke-primary stroke-2" />)}

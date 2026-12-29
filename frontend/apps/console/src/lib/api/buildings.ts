@@ -226,17 +226,23 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
 }
 
 /**
+ * Whether the server takes a plan with several floors. No server says so yet: the field joins the query
+ * above when the schema has it, and until then this is false.
+ */
+const takesFloors = (draft: { document: string; severalFloors?: boolean }) => draft.severalFloors === true;
+
+/**
  * The plan being worked on, and the building it belongs to. They are two reads: only the same edit time
  * says that both are of one building at one moment, and not of one that was deleted and made anew
  * under its ID in between. Otherwise both are read again.
  */
-export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string } | null | BuildingRefusal> {
+export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string; severalFloors: boolean } | null | BuildingRefusal> {
   return answered(async () => {
     for (let turn = 0; turn < TRIES; turn++) {
       const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
       const draft = building && (await gql('device-management', BUILDING_DRAFT, { token }, session)).buildingDraft;
       if (!draft) return null;
-      if (draft.updatedAt === building.updatedAt) return { building, draft: draft.document };
+      if (draft.updatedAt === building.updatedAt) return { building, draft: draft.document, severalFloors: takesFloors(draft) };
     }
     throw new Error('the building kept changing while it was read');
   });
