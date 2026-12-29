@@ -722,6 +722,17 @@
         }
       }
     },
+    "automationPackagesPreview": {
+      "type": "object",
+      "description": "Preview opt-in for automation packages.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Let people export alarm rules as a file and apply such a file to another profile. Turn it on after every device-management and event-processing pod runs a release that has it."
+        }
+      }
+    },
     "usageReports": {
       "type": "object",
       "description": "Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect.",

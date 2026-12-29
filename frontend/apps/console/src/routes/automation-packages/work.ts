@@ -31,11 +31,24 @@ export interface PackageWork {
   /** The file as the server read it, before anything was chosen. */
   file: PackagePlan;
   choices: Choices;
+  /** What was chosen for other profiles, so that looking at one of them loses nothing. */
+  others?: Record<string, Choices>;
   /** Sent, and no answer came: the rule may have been added. */
   pending?: PendingApply;
 }
 
 export const noChoices: Choices = { profile: '', metrics: {}, rules: {} };
+
+/** The same file for another profile. Measurements and IDs belong to a profile, so each has its own. */
+export function forProfile(work: PackageWork, profile: string): PackageWork {
+  const { choices, others } = work;
+  if (choices.profile === profile) return work;
+  return {
+    ...work,
+    choices: others?.[profile] ?? { profile, metrics: {}, rules: {} },
+    others: choices.profile ? { ...others, [choices.profile]: choices } : others,
+  };
+}
 
 export type Session = Required<Pick<RequestOptions, 'ownsSession'>>;
 
