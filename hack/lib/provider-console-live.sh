@@ -129,7 +129,7 @@ provider_live() {
   [[ $base == /* && $(realpath "$base") == "$base" ]]
   export KUBECONFIG="$rig_tmp/kubeconfig"
   if [[ $1 == down ]]; then provider_down; return; fi
-  [[ $cli == /* && -x $cli && ${DC_RIG_STAMPED_TAG:-} =~ ^v2\.0\.0-rc\.[0-9]+$ ]]
+  [[ $cli == /* && -x $cli && ${DC_RIG_STAMPED_TAG:-} =~ ^v2\.[0-9]+\.0-rc\.[0-9]+$ ]]
   provider_stamp
   export GOPATH="${GOPATH:-$HOME/go}" GOCACHE="${GOCACHE:-$HOME/.cache/go-build}"
   if [[ $1 != run ]]; then provider_claim_tmp "$rig_tmp"; else owned_node; fi
