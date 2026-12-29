@@ -109,6 +109,10 @@ func checkUpstairsRetention(t *testing.T, dst *PictureTarget, store *pictureStor
 	t.Helper()
 	b := dst.building
 	plan := twoFloors(t, string(b.Draft))
+	// A draft that does not read keeps every picture, so the checks below would
+	// pass without looking at a floor.
+	_, _, err := readBuildingDocument(planBytes(t, plan), false)
+	require.NoError(t, err, "the fixture draft has one floor")
 	p := pictureInput()
 	p.BuildingId, p.Token = b.ID, "upper"
 	name := dst.ref(p).String()
