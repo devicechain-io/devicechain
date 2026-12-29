@@ -21,7 +21,7 @@ owned_node() {
   provider_tmp_is_ours "$rig_tmp"
   [[ -f "$rig_tmp/cluster" && ! -L "$rig_tmp/cluster" && -f "$rig_tmp/node" && ! -L "$rig_tmp/node" ]]
   cluster=$(<"$rig_tmp/cluster")
-  [[ $cluster =~ ^provider-[a-f0-9]{16}$ ]]
+  [[ $cluster =~ ^(provider|cells-[ab])-[a-f0-9]{16}$ ]]
   id=$(docker inspect --format '{{.Id}}' "$cluster-control-plane")
   [[ $id =~ ^[a-f0-9]{64}$ && $id == "$(<"$rig_tmp/node")" ]]
   provider_write_kubeconfig "$KUBECONFIG" "$cluster"
