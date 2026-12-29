@@ -1167,7 +1167,7 @@ func outcomeSetup(t *testing.T, env *actingEnv) *outcomeRun {
 	"settingMeasurement":{"name":"actual","unit":"C","scale":1},"minProgress":1,"responseDeadlineSeconds":900,
 	"configKey":"k","settingUnit":"C","settingType":"LONG","direction":"DIRECT","minSetting":15,"maxSetting":25,
 	"step":2,"maxAgeSeconds":60,"minIntervalSeconds":1800,"settleSeconds":60,"maxPosts":4,"maxMovement":8},
-	"configuration":[{"key":"k","valueType":"LONG"}],"metrics":[
+	"configuration":[{"key":"k","valueType":"LONG"},{"key":"other","valueType":"LONG"}],"metrics":[
 	{"ID":11,"MetricKey":"temp","DataType":"DOUBLE","Unit":{"Valid":true,"String":"C"}},
 	{"ID":12,"MetricKey":"actual","DataType":"INT","Unit":{"Valid":true,"String":"C"}}]}`)
 	require.NoError(t, db.Model(&DeviceProfileVersion{}).Where("version = 1").Update("snapshot", datatypes.JSON(snapshot)).Error)
@@ -1875,6 +1875,86 @@ func TestInspectSingleMember(t *testing.T) {
 	require.Contains(t, x.Reasons, "TARGET_CHANGED")
 }
 
+func (e *outcomeRun) trialDigest(t *testing.T) string {
+	t.Helper()
+	x, err := e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	require.True(t, x.TrialAllowed, x.Reasons)
+	require.NotEmpty(t, x.TargetDigest)
+	return x.TargetDigest
+}
+
+func TestOutcomeDigestUnrelatedSetting(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	checked := e.trialDigest(t)
+	before := desiredOf(t, e.api, e.ctx, "dev")
+	setConfigAttr(t, e.api, e.ctx, AttributeScopeShared, "other", AttributeValueLong, "9")
+	after := desiredOf(t, e.api, e.ctx, "dev")
+	require.Greater(t, after.Revision, before.Revision)
+	require.NotEqual(t, before.Digest, after.Digest)
+	require.Equal(t, checked, e.trialDigest(t))
+}
+
+func TestOutcomeDigestReport(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	checked := e.trialDigest(t)
+	state := e.db.Model(&DeviceConfigurationState{}).Where("device_id = ?", e.devs[0].ID)
+	require.NoError(t, state.Updates(map[string]any{"reported_status": "RECEIVED", "reported_at": e.now}).Error)
+	require.Equal(t, checked, e.trialDigest(t))
+}
+
+func TestOutcomeDigestExecutionPolicy(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	checked := e.trialDigest(t)
+	_, err := e.api.SetIntentExecutionPolicy(e.ctx, false, alice.Name)
+	require.NoError(t, err)
+	x, err := e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	require.True(t, x.TrialAllowed)
+	require.Contains(t, x.Reasons, IntentExecutionTenantOff)
+	require.Equal(t, checked, x.TargetDigest)
+}
+
+func TestOutcomeDigestHardwareGeneration(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	checked := e.trialDigest(t)
+	id := e.devs[0].ID
+	released := e.now.Add(-time.Hour)
+	swap := DeviceReplacement{DeviceId: id, RetiredCredentialTokens: []byte("[]")}
+	require.NoError(t, e.db.Create(&swap).Error)
+	require.NoError(t, e.db.Create(&UnitReplacement{DeviceID: id, Generation: &swap.ID,
+		CommandsReleased: &released, UpdatesReleased: &released}).Error)
+	require.NotEqual(t, checked, e.trialDigest(t))
+}
+
+func TestOutcomeDigestReusedDeviceToken(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	checked := e.trialDigest(t)
+	old := e.devs[0]
+	require.NoError(t, e.db.Unscoped().Delete(old).Error)
+	replacement, err := e.api.CreateDevice(e.ctx, &DeviceCreateRequest{Token: old.Token, DeviceTypeToken: "sensor"})
+	require.NoError(t, err)
+	require.NotEqual(t, old.ID, replacement.ID)
+	setConfigAttr(t, e.api, e.ctx, AttributeScopeShared, "k", AttributeValueLong, "21")
+	require.NotEqual(t, checked, e.trialDigest(t))
+}
+
+func TestOutcomeDigestProfileVersion(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	checked := e.trialDigest(t)
+	var v DeviceProfileVersion
+	require.NoError(t, e.db.Where("version = 1").Take(&v).Error)
+	snapshot := strings.ReplaceAll(string(v.Snapshot), "prof@1", "prof@2")
+	require.NoError(t, e.db.Create(&DeviceProfileVersion{DeviceProfileId: v.DeviceProfileId, Version: 2, Snapshot: datatypes.JSON(snapshot)}).Error)
+	require.NoError(t, e.db.Model(&DeviceProfile{}).Where("id = ?", v.DeviceProfileId).Update("active_version", 2).Error)
+	x, err := e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	require.False(t, x.TrialAllowed)
+	require.Empty(t, x.TargetDigest)
+	e.raw = strings.ReplaceAll(e.raw, "prof@1", "prof@2")
+	require.NotEqual(t, checked, e.trialDigest(t))
+}
+
 func TestInspectUnapprovedProfile(t *testing.T) {
 	e := outcomeSetup(t, actingFixture(t, 1))
 	e.api.OutcomeProfiles = nil
@@ -1883,10 +1963,12 @@ func TestInspectUnapprovedProfile(t *testing.T) {
 	require.True(t, x.TrialAllowed)
 	require.False(t, x.ActingAvailable)
 	require.Contains(t, x.Reasons, "PROFILE_NOT_APPROVED")
+	checked := x.TargetDigest
 	e.api.OutcomeProfiles = []string{"prof@1"}
 	x, err = e.api.InspectOutcomeTarget(e.ctx, e.raw)
 	require.NoError(t, err)
 	require.True(t, x.ActingAvailable)
+	require.Equal(t, checked, x.TargetDigest)
 	require.EqualValues(t, e.devs[0].ID, x.Incarnation)
 	require.NotEmpty(t, x.TargetDigest)
 }

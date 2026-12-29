@@ -886,7 +886,10 @@ func (api *Api) InspectOutcomeTarget(ctx context.Context, raw string) (x outcome
 				}
 			}
 			x.ActingAvailable = len(x.Reasons) == 0
-			x.TargetDigest, err = ledger.Digest([]any{tenant, x.Epoch, s.Digest(), f, x.Reasons})
+			// MatchesEquipment verified the frozen declaration against the rule.
+			// Publication pins a fresh baseline and acting has its own admission.
+			x.TargetDigest, err = ledger.Digest([]any{tenant, x.Epoch, s.Digest(),
+				f.Incarnation, f.Generation, f.Profile, f.Measurement, f.Setting})
 			return false, err
 		}
 		return true, nil

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -49,7 +50,7 @@ const (
 // reads anything:
 //  1. an unauthenticated request is refused;
 //  2. a member limited to part of the tenant is refused;
-//  3. an agent-origin token, and a service token, are refused AGENT_NOT_PERMITTED;
+//  3. an agent-origin token, a service token and ineligible outcome sessions are refused AGENT_NOT_PERMITTED;
 //  4. at least one of anyOf, and every one of alsoRequired, is checked;
 //  5. when rule is boundaryRequired, the broker boundary must be held, else BOUNDARY_NOT_HELD;
 //  6. the tenant's lifecycle must be confirmed active (Lifecycle, fail-closed);
@@ -62,6 +63,10 @@ const (
 // It returns the tenant and the person's sign-in name, which is what the intent records as its
 // owner, publisher or the actor of a transition.
 func (r *SchemaResolver) intentWriter(ctx context.Context, rule boundaryRule, anyOf []auth.Authority, alsoRequired ...auth.Authority) (*model.Api, string, error) {
+	return r.writeCaller(ctx, rule, false, anyOf, alsoRequired...)
+}
+
+func (r *SchemaResolver) writeCaller(ctx context.Context, rule boundaryRule, outcome bool, anyOf []auth.Authority, alsoRequired ...auth.Authority) (*model.Api, string, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims == nil {
 		return nil, "", auth.ErrUnauthenticated
@@ -72,6 +77,15 @@ func (r *SchemaResolver) intentWriter(ctx context.Context, rule boundaryRule, an
 	if auth.IsAgentOrigin(claims) || claims.TokenType == auth.TokenTypeService {
 		return nil, "", &RefusalError{Code: CodeAgentNotPermitted,
 			Msg: "intents are changed by a person acting under their own access token"}
+	}
+	if outcome {
+		tenant, _ := core.TenantFromContext(ctx)
+		// A superuser may retire an outcome, so they must be able to find it too.
+		superuser := rule == stopsOnly || slices.Contains(anyOf, auth.IntentRead)
+		if claims.TokenType != auth.TokenTypeAccess || claims.SessionID == "" || claims.Tenant != tenant ||
+			claims.ActingAsSuperuser && !superuser {
+			return nil, "", &RefusalError{Code: CodeAgentNotPermitted, Msg: "outcomes require a personal session"}
+		}
 	}
 	if err := auth.AuthorizeAny(ctx, anyOf...); err != nil {
 		return nil, "", err
@@ -473,18 +487,11 @@ func (r *IntentPreviewDeclarationResolver) DeclaredValueType() *string { return 
 func (r *IntentPreviewDeclarationResolver) Count() int32               { return r.count }
 
 func (r *SchemaResolver) outcomeCaller(ctx context.Context, rule boundaryRule, required auth.Authority) (*model.Api, string, error) {
-	// Whoever may stop an outcome must be able to find it.
-	superuser := rule == stopsOnly || required == auth.IntentRead
 	also := publishAlsoNeeds
 	if rule == stopsOnly {
 		also = nil
 	}
-	api, actor, err := r.intentWriter(ctx, rule, []auth.Authority{required}, also...)
-	tenant, _ := core.TenantFromContext(ctx)
-	if c, _ := auth.ClaimsFromContext(ctx); err == nil && (c.TokenType != auth.TokenTypeAccess || c.SessionID == "" || c.ActingAsSuperuser && !superuser || c.Tenant != tenant) {
-		return nil, "", &RefusalError{Code: CodeAgentNotPermitted, Msg: "outcomes require a personal session"}
-	}
-	return api, actor, err
+	return r.writeCaller(ctx, rule, true, []auth.Authority{required}, also...)
 }
 
 type OutcomeCheckResolver struct{ x model.OutcomeCheck }

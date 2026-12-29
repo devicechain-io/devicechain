@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -303,6 +304,50 @@ func TestOutcomeScopeBeforeLookup(t *testing.T) {
 		errs := exec(t, r, auth.WithClaims(ctx, c), doc)
 		require.Len(t, errs, 1)
 		require.ErrorIs(t, errs[0], auth.ErrScopeUnsupported)
+	}
+}
+
+func TestOutcomeSuperuserCanRetire(t *testing.T) {
+	r, _ := previewPlane(t)
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(r.IntentStore.RDB.Database))
+	r.BoundaryHeld = notHeld
+	ctx := person("acme", auth.IntentWrite)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ActingAsSuperuser = true
+	// With no publication the caller must reach retirement's version check.
+	errs := exec(t, r, ctx, mutationDocs["retireOutcomeIntent"])
+	require.Equal(t, model.CodeVersionMismatch, code(t, errs))
+}
+
+func TestOutcomeSuperuserCannotPublish(t *testing.T) {
+	r, _ := previewPlane(t)
+	ctx := person("acme", auth.IntentWrite, auth.DeviceRead)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ActingAsSuperuser = true
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"]} {
+		require.Equal(t, CodeAgentNotPermitted, code(t, exec(t, r, ctx, doc)))
+	}
+}
+
+func TestOutcomeCallerBeforeBoundaryAndLifecycle(t *testing.T) {
+	r := &SchemaResolver{
+		BoundaryHeld: func() bool { t.Error("checked broker"); return false },
+		Lifecycle: &Lifecycle{
+			Strict:  func(string) bool { t.Error("checked tenant"); return true },
+			Deleted: func(string) bool { return true },
+		},
+	}
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"], mutationDocs["retireOutcomeIntent"]} {
+		ctx := person("acme", auth.IntentWrite, auth.DeviceRead)
+		c, _ := auth.ClaimsFromContext(ctx)
+		c.SessionID = ""
+		assert.Equal(t, CodeAgentNotPermitted, code(t, exec(t, r, ctx, doc)))
+		c.SessionID, c.Tenant = "session", "other"
+		assert.Equal(t, CodeAgentNotPermitted, code(t, exec(t, r, ctx, doc)))
+		if doc != mutationDocs["retireOutcomeIntent"] {
+			c.Tenant, c.ActingAsSuperuser = "acme", true
+			assert.Equal(t, CodeAgentNotPermitted, code(t, exec(t, r, ctx, doc)))
+		}
 	}
 }
 
