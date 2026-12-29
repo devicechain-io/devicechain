@@ -160,3 +160,35 @@ func TestBuildingImmutableHistory(t *testing.T) {
 	_, err = api.PublishedBuilding(scoped, "hq")
 	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
 }
+
+func TestBuildingHistoryRetention(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	db := api.RDB.DB(ctx)
+	other, err := api.CreateBuilding(ctx, "annex", "Annex", string(b.Draft))
+	require.NoError(t, err)
+	versions := []BuildingVersion{{BuildingId: other.ID, Version: 1, Document: b.Draft}}
+	for n := int32(1); n <= 1000; n++ {
+		versions = append(versions, BuildingVersion{BuildingId: b.ID, Version: n, Document: b.Draft})
+	}
+	require.NoError(t, db.CreateInBatches(versions, 100).Error)
+	require.NoError(t, db.Model(b).Update("published_version", 1000).Error)
+	for _, next := range []int32{1001, 1002} {
+		current, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		v, err := api.PublishBuilding(ctx, "hq", buildingStamp(current), 0, "editor")
+		require.NoError(t, err)
+		require.Equal(t, next, v.Version)
+		var count int64
+		require.NoError(t, db.Model(&BuildingVersion{}).Where("building_id = ?", b.ID).Count(&count).Error)
+		require.EqualValues(t, 1000, count)
+		live, err := api.PublishedBuilding(ctx, "hq")
+		require.NoError(t, err)
+		require.Equal(t, next, live.Version.Version)
+		_, err = api.RollbackBuilding(ctx, "hq", next-1000, buildingStamp(live.Building))
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		_, err = api.RollbackBuilding(ctx, "hq", next-1, buildingStamp(live.Building))
+		require.NoError(t, err)
+		_, err = api.BuildingVersion(ctx, "annex", 1)
+		require.NoError(t, err)
+	}
+}

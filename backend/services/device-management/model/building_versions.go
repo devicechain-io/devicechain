@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -102,7 +103,7 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		if b.PublishedVersion != nil && *b.PublishedVersion != previous.Version {
 			return ErrBuildingConflict
 		}
-		if previous.Version >= 1000 {
+		if previous.Version == math.MaxInt32 {
 			return errors.New("building version limit reached")
 		}
 		plan, err := checkBuildingVersion(tx, b, b.Draft)
@@ -119,13 +120,36 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		if err := changes.reconcileBuildingPlacements(tx, b, previous.Document, plan, publishedBy); err != nil {
 			return err
 		}
-		return rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict)
+		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict); err != nil {
+			return err
+		}
+		return trimBuildingHistory(tx, &v)
 	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
 	changes.evict(api, ctx)
 	return &v, nil
+}
+
+// The publisher still holds the parent lock. Only retained rows count,
+// even when a restore left gaps in the publication numbers.
+func trimBuildingHistory(tx *gorm.DB, live *BuildingVersion) error {
+	const retained = 1000
+	if live.Version <= retained {
+		return nil
+	}
+	var count int64
+	if err := tx.Model(&BuildingVersion{}).Where("building_id = ?", live.BuildingId).Count(&count).Error; err != nil || count <= retained {
+		return err
+	}
+	rooms := tx.Model(&BuildingSpace{}).Select("version").Where("building_id = ?", live.BuildingId)
+	var oldest BuildingVersion
+	if err := tx.Select("id").Where("building_id = ? AND version <> ?", live.BuildingId, live.Version).
+		Where("version NOT IN (?)", rooms).Order("version").Take(&oldest).Error; err != nil {
+		return err
+	}
+	return tx.Delete(&oldest).Error
 }
 
 func buildingVersion(tx *gorm.DB, id uint, number int32, v *BuildingVersion) error {

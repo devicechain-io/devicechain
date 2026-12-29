@@ -94,12 +94,16 @@ func (d *PictureTarget) locked(ctx context.Context, fn func(*gorm.DB) error) err
 	}, readCommittedTx(d.db)...)
 }
 
-func (d *PictureTarget) key(p BuildingPicture) blob.Key {
-	return blob.Key{Tenant: d.building.TenantId, Purpose: "building-plan", ID: p.SHA256 + "-" + p.Token + ".png"}
+func pictureKey(tenant string, p BuildingPicture) blob.Key {
+	return blob.Key{Tenant: tenant, Purpose: "building-plan", ID: p.SHA256 + "-" + p.Token + ".png"}
 }
 
 func (d *PictureTarget) ref(p BuildingPicture) blob.Ref {
-	k := d.key(p)
+	return d.PictureStorage.pictureRef(d.building.TenantId, p)
+}
+
+func (d PictureStorage) pictureRef(tenant string, p BuildingPicture) blob.Ref {
+	k := pictureKey(tenant, p)
 	return blob.Ref{Backend: d.Backend, Key: strings.Join([]string{d.Instance, k.Tenant, k.Purpose, k.ID}, "/")}
 }
 
@@ -167,7 +171,7 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 	if expired != nil {
 		d.discard(*expired)
 	}
-	ref, err := d.Put(putCtx, d.key(p), bytes.NewReader(data), blob.PutOptions{ContentType: "image/png", MaxSize: int64(len(data))})
+	ref, err := d.Put(putCtx, pictureKey(d.building.TenantId, p), bytes.NewReader(data), blob.PutOptions{ContentType: "image/png", MaxSize: int64(len(data))})
 	if err == nil && ref.String() != name {
 		err = errors.New("unexpected picture storage namespace")
 	}
@@ -257,4 +261,51 @@ func (d *PictureTarget) discard(p BuildingPicture) bool {
 		log.Error().Err(err).Str("attempt", p.Token).Msg("picture cleanup needs reconciliation")
 	}
 	return err == nil && ready
+}
+
+// releaseBuildingPictures runs under the parent lock shared with upload
+// admission and finalization. Pending uploads retain their original lease.
+func releaseBuildingPictures(tx *gorm.DB, b *Building) error {
+	if err := tx.Exec(`INSERT INTO building_picture_deletions
+		(tenant_id, picture_id, token, sha256, object_ref, lease_until)
+		SELECT tenant_id, id, token, sha256, object_ref, lease_until FROM building_pictures
+		WHERE tenant_id = ? AND building_id = ? AND object_ref IS NOT NULL`, b.TenantId, b.ID).Error; err != nil {
+		return err
+	}
+	return tx.Where("building_id = ?", b.ID).Delete(&BuildingPicture{}).Error
+}
+
+// A repeated delete (even after a lost reply) retries a bounded batch.
+// A pod without the shared mount leaves the keys for a pod with storage.
+func (api *Api) retryBuildingPictures(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	db := api.RDB.DB(ctx)
+	var pending []buildingPictureDeletion
+	if err := db.Where("lease_until IS NULL OR lease_until <= ?", rdb.WallNowExpr(db, time.Now)).
+		Order("picture_id").Limit(64).Find(&pending).Error; err != nil {
+		log.Error().Err(err).Msg("listing released building pictures")
+		return
+	}
+	storage := api.BuildingPictureStorage
+	for _, job := range pending {
+		if ctx.Err() != nil || storage.Deleted == nil || storage.Deleted(job.TenantId) {
+			return
+		}
+		ref := storage.pictureRef(job.TenantId, BuildingPicture{Token: job.Token, SHA256: job.SHA256})
+		if ref.String() != job.ObjectRef {
+			continue
+		}
+		var used int64
+		err := db.Model(&BuildingPicture{}).Where("object_ref = ?", job.ObjectRef).Count(&used).Error
+		if err == nil && used == 0 {
+			err = storage.Delete(ctx, ref)
+			if err == nil {
+				err = db.Where("picture_id = ? AND object_ref = ?", job.PictureId, job.ObjectRef).Delete(&buildingPictureDeletion{}).Error
+			}
+		}
+		if err != nil {
+			log.Error().Err(err).Str("attempt", job.Token).Msg("building picture deletion pending")
+		}
+	}
 }

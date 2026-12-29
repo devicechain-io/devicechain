@@ -7898,8 +7898,8 @@ type Query {
     buildingsByToken("""Building tokens.""" tokens: [String!]!): [Building!]!
     """Preview. Read the live plan. Requires tenant-wide device:read and location:installed:read for points."""
     publishedBuilding("""Building token.""" token: String!): BuildingPlan
-    """Preview. Current draft JSON without placements. Requires tenant-wide device:write."""
-    buildingDraft("""Building token.""" token: String!): String
+    """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
+    buildingDraft("""Building token.""" token: String!): BuildingDraft
     """Preview. Publication history, newest first. Requires tenant-wide device:read."""
     buildingVersions("""Building token.""" token: String!, """Page bounds.""" criteria: BuildingVersionCriteria): [BuildingVersion!]!
     """Preview. One published document as JSON without placements. Requires tenant-wide device:write."""
@@ -9714,6 +9714,11 @@ applies to the caller's tenant only.
 type Mutation {
     """Preview. Create a draft. Requires a person with tenant-wide device:write."""
     createBuilding("""Building and initial plan.""" request: BuildingCreateRequest!): Building!
+    """Delete a never-published building and its pictures, even when buildingsPreview is off, so its local frame can be removed. Requires a person with tenant-wide device:write and a confirmed single-release pod inventory. Returns false if absent."""
+    deleteBuilding(
+        """Building token.""" token: String!
+        """Revision returned with the draft.""" expectedUpdatedAt: String!
+    ): Boolean!
     """Preview. Save a draft without publishing. Requires a person with tenant-wide device:write."""
     saveBuildingDraft(
         """Building token.""" token: String!
@@ -11732,6 +11737,12 @@ schema {
     query: Query
     mutation: Mutation
     subscription: Subscription
+}
+
+"""Preview. One saved draft and its edit timestamp from the same row."""
+type BuildingDraft {
+    """Complete plan JSON without placements.""" document: String!
+    """Revision to echo on edits.""" updatedAt: String!
 }
 
 """Preview. A building in this tenant."""

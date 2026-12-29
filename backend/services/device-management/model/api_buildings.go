@@ -205,15 +205,15 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 	return &saved, nil
 }
 
-// DeleteBuilding removes a draft. Published history and owned resources
-// require their own cleanup before their parent can be removed.
-func (api *Api) DeleteBuilding(ctx context.Context, token string) (bool, error) {
+// DeleteBuilding releases a never-published draft, including when preview is off.
+func (api *Api) DeleteBuilding(ctx context.Context, token, expectedUpdatedAt string) (bool, error) {
 	if err := refuseScopedWrite(ctx); err != nil {
 		return false, err
 	}
 	deleted := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		b, err := lockBuilding(tx, token)
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
@@ -223,10 +223,16 @@ func (api *Api) DeleteBuilding(ctx context.Context, token string) (bool, error) 
 		if b.PublishedVersion != nil {
 			return ErrEntityInUse
 		}
+		if err := releaseBuildingPictures(tx, b); err != nil {
+			return err
+		}
 		result := tx.Delete(b)
 		deleted = result.RowsAffected == 1
 		return result.Error
-	})
+	}, readCommittedTx(db)...)
+	if err == nil && api.BuildingPictureStorage.Store != nil {
+		api.retryBuildingPictures(ctx)
+	}
 	return deleted && err == nil, err
 }
 

@@ -19,10 +19,20 @@ import (
 )
 
 func authorizeBuilding(ctx context.Context, right auth.Authority) error {
+	if err := buildingAuthority(ctx, right); err != nil {
+		return err
+	}
+	if !model.BuildingsPreview() {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+
+func buildingAuthority(ctx context.Context, right auth.Authority) error {
 	if err := auth.Authorize(ctx, right); err != nil {
 		return err
 	}
-	if !model.BuildingsPreview() || core.IsSystemContext(ctx) {
+	if core.IsSystemContext(ctx) {
 		return auth.ErrForbidden
 	}
 	return nil
@@ -192,7 +202,12 @@ func (r *SchemaResolver) BuildingVersions(ctx context.Context, a struct {
 	return out, err
 }
 
-func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*string, error) {
+type buildingDraft struct{ b *model.Building }
+
+func (r *buildingDraft) Document() string  { return string(r.b.Draft) }
+func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.UpdatedAt) }
+
+func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*buildingDraft, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
 		return nil, err
 	}
@@ -200,7 +215,7 @@ func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token stri
 	if err != nil {
 		return nil, err
 	}
-	return new(string(b.Draft)), nil
+	return &buildingDraft{b}, nil
 }
 
 func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {
@@ -218,7 +233,14 @@ func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {
 }
 
 func (r *SchemaResolver) buildingWriter(ctx context.Context, positions bool) (string, error) {
-	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
+	if !model.BuildingsPreview() {
+		return "", auth.ErrForbidden
+	}
+	return r.manualBuildingWriter(ctx, positions)
+}
+
+func (r *SchemaResolver) manualBuildingWriter(ctx context.Context, positions bool) (string, error) {
+	if err := buildingAuthority(ctx, auth.DeviceWrite); err != nil {
 		return "", err
 	}
 	c, _ := auth.ClaimsFromContext(ctx)
@@ -260,6 +282,14 @@ func (r *SchemaResolver) CreateBuilding(ctx context.Context, a struct {
 	q := a.Request
 	b, err := r.GetApi(ctx).CreateBuilding(ctx, q.Token, q.Name, q.Document)
 	return &building{b}, buildingError(err)
+}
+
+func (r *SchemaResolver) DeleteBuilding(ctx context.Context, a struct{ Token, ExpectedUpdatedAt string }) (bool, error) {
+	if _, err := r.manualBuildingWriter(ctx, false); err != nil {
+		return false, err
+	}
+	deleted, err := r.GetApi(ctx).DeleteBuilding(ctx, a.Token, a.ExpectedUpdatedAt)
+	return deleted, buildingError(err)
 }
 
 func (r *SchemaResolver) SaveBuildingDraft(ctx context.Context, a struct{ Token, ExpectedUpdatedAt, Document string }) (*building, error) {
