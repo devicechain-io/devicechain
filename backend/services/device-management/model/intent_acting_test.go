@@ -1482,7 +1482,7 @@ func TestOutcomeResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name, code string
 	}{
-		{"received", ""}, {"silent", ""}, {"hour", "UNANSWERED"}, {"rejected", "REJECTED"},
+		{"received", "EVIDENCE_UNAVAILABLE"}, {"silent", "EVIDENCE_UNAVAILABLE"}, {"hour", "UNANSWERED"}, {"rejected", "REJECTED"},
 		{"wrong", "PROGRESS"}, {"unsettled", "PROGRESS"}, {"late", "PROGRESS"}, {"second", ""},
 		{"reversal", "REVERSAL"}, {"override", "SETTING"}, {"restored", "BASELINE_CHANGED"}, {"hardware", "TARGET_CHANGED"},
 	} {
@@ -1534,7 +1534,7 @@ func TestOutcomeResponse(t *testing.T) {
 				if tc.name == "reversal" {
 					value = 24
 				}
-				e.feedback(t, 31*time.Minute, value, actual)
+				e.feedback(t, 29*time.Minute, value, actual)
 				require.NoError(t, e.pass())
 				e.posts(t, map[bool]int{true: 2, false: 1}[tc.name == "second"])
 			}
@@ -1564,7 +1564,7 @@ func TestOutcomeReportBeforePost(t *testing.T) {
 	var post OutcomePost
 	require.NoError(t, e.db.Take(&post).Error)
 	require.Equal(t, &post.PostedAt, post.AppliedAt)
-	e.feedback(t, 30*time.Minute, 19, 23)
+	e.feedback(t, 29*time.Minute, 19, 23)
 	require.NoError(t, e.pass())
 	e.posts(t, 2)
 }
@@ -1591,10 +1591,10 @@ func TestOutcomeFutureReportBlocksStep(t *testing.T) {
 	e.feedback(t, 2*time.Minute, 19, 23)
 	require.NoError(t, e.pass())
 	// A later report can update the projection without replacing the first verdict.
-	at := e.now.Add(30*time.Minute + time.Second)
+	at := e.now.Add(29*time.Minute + time.Second)
 	require.NoError(t, e.db.Model(&DeviceConfigurationState{}).Where("device_id = ?", e.devs[0].ID).
 		Updates(map[string]any{"reported_at": at, "captured_reported_at": at}).Error)
-	e.feedback(t, 30*time.Minute, 19, 23)
+	e.feedback(t, 29*time.Minute, 19, 23)
 	require.NoError(t, e.pass())
 	e.posts(t, 1)
 	e.stopped(t, "")
@@ -1901,11 +1901,29 @@ func TestOutcomeEvidenceSweep(t *testing.T) {
 			e.feedback(t, 31*time.Minute, 18, 21)
 			e.answer.Complete = healthy
 			require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
-			e.stopped(t, map[bool]string{false: "EVIDENCE_UNAVAILABLE"}[healthy])
+			e.stopped(t, "EVIDENCE_UNAVAILABLE")
 			require.Equal(t, 2, e.reads)
 			e.posts(t, 0)
 		})
 	}
+}
+
+func TestOutcomeEvidenceBackAtMinute31CannotPost(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.feedback(t, 0, 21, 21)
+	require.NoError(t, e.pass())
+	e.feedback(t, 31*time.Minute, 18, 21)
+	require.NoError(t, e.pass())
+	e.posts(t, 0)
+	e.stopped(t, "EVIDENCE_UNAVAILABLE")
+}
+
+func TestOutcomeEvidenceDeadlineFromStart(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.feedback(t, 30*time.Minute, 18, 21)
+	require.NoError(t, e.pass())
+	e.posts(t, 0)
+	e.stopped(t, "EVIDENCE_UNAVAILABLE")
 }
 
 func TestOutcomeRestoreExpired(t *testing.T) {

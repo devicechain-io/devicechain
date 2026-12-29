@@ -38,7 +38,7 @@ func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string,
 	if i < 0 || !ok {
 		return b, spec, refuse(CodeVersionMismatch, "outcome retired or replaced")
 	}
-	if started == nil && p.Refusal != "" {
+	if p.Refusal != "" {
 		return b, spec, refuse("OUTCOME_REFUSED", "%s", p.Refusal)
 	}
 	if started == nil && s.Reset {
@@ -315,7 +315,9 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 	if err != nil {
 		return err
 	}
-	if !api.OutcomePreview || core.IsSystemContext(ctx) {
+	// Only the withdrawal pass checks a started review without issuing terms.
+	withdrawing := acting && offer == nil
+	if !api.OutcomePreview && !withdrawing || core.IsSystemContext(ctx) {
 		return ErrSeamUnserved
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -378,7 +380,7 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 	} else if standingErr != nil {
 		return standingErr
 	}
-	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
+	return api.writeStoredTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
 		current, err := loadOutcomeReview(tx, tenant, digest)
 		if err != nil {
 			return err

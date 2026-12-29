@@ -382,7 +382,7 @@ func TestOutcomeOffer(t *testing.T) {
 	var revisions []model.DeviceConfigurationRevision
 	require.NoError(t, db.Find(&revisions).Error)
 	require.Len(t, revisions, 1)
-	require.Equal(t, review.Baseline.Digest, revisions[0].Digest)
+	require.Equal(t, model.OutcomeActivation(review.Baseline)+"#"+revisions[0].Digest, review.Baseline.Digest)
 	require.NoError(t, db.Model(&model.AttributeGeneration{}).Where("device_id = 7").Update("generation", 10).Error)
 	refused(next, "BASELINE_CHANGED")
 	require.NoError(t, db.Model(&model.AttributeGeneration{}).Where("device_id = 7").Update("generation", 9).Error)
@@ -408,6 +408,20 @@ func starterContext(ctx context.Context, api *model.Api) context.Context {
 	api.OutcomeProfiles = []string{"room@1"}
 	return auth.WithClaims(ctx, &auth.Claims{Username: "pat", Tenant: "one", TokenType: auth.TokenTypeAccess, SessionID: "sid",
 		Amr: auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(time.Now())})
+}
+
+func TestOutcomeStartRefusesProfileRollback(t *testing.T) {
+	ctx, api, digest, terms := offeredOutcome(t)
+	db := api.RDB.DB(ctx)
+	// Move the pointer away and back without touching configuration or reports.
+	profile := db.Model(&model.DeviceProfile{}).Where("token = ?", "room")
+	require.NoError(t, profile.Update("active_version", 2).Error)
+	require.EqualError(t, Start(ctx, api, digest, terms), string(outcome.TargetChanged))
+	require.NoError(t, profile.Updates(map[string]any{"active_version": 1, "active_since": time.Date(2035, 1, 1, 0, 0, 0, 0, time.UTC)}).Error)
+	require.EqualError(t, Start(ctx, api, digest, terms), string(outcome.TargetChanged))
+	var row model.OutcomeOffer
+	require.NoError(t, db.Take(&row).Error)
+	require.Nil(t, row.PermitId)
 }
 
 func TestOutcomeOfferAfterClosure(t *testing.T) {

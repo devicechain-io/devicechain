@@ -224,7 +224,7 @@ func (api *Api) ConfirmPermits(ctx context.Context) error {
 	_, err = core.ForEachTenantN(ctx, tenants, permitWorkers, func(ctx context.Context, tenant string) error {
 		ctx, cancel := context.WithTimeout(ctx, permitBudget)
 		defer cancel()
-		return errors.Join(api.reportPermits(ctx, tenant, ""), api.reportOutcomes(ctx, true))
+		return errors.Join(api.reportPermits(ctx, tenant, ""), api.reportOutcomes(ctx, true, nil))
 	})
 	return err
 }
@@ -264,9 +264,21 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 	return errors.Join(errs...)
 }
 
-// withdrawPermits closes, in one device-management transaction, every permit open once review is off. A
-// permit started later has no lease and is judged under the new policy before it gets one.
-func (api *Api) withdrawPermits(ctx context.Context, tenant string, off IntentActuationPolicy) error {
+// Check after listing so a later generation's permits cannot be in the list.
+func (off IntentActuationPolicy) checkWithdrawal(db *gorm.DB) error {
+	current, err := readActuationPolicy(db, off.TenantId)
+	if err != nil {
+		return err
+	}
+	if current.Generation != off.Generation || current.Enabled {
+		return errors.New("the review policy was changed again")
+	}
+	return nil
+}
+
+// Fixed permits close together. Outcome permits acknowledge closure individually.
+// A permit started later has no lease and faces the new policy before it gets one.
+func (api *Api) withdrawPermits(ctx context.Context, off IntentActuationPolicy) error {
 	if api.Execution == nil {
 		return errors.New("device-management is not configured on this pod")
 	}
@@ -276,21 +288,17 @@ func (api *Api) withdrawPermits(ctx context.Context, tenant string, off IntentAc
 	if err != nil {
 		return err
 	}
-	current, err := readActuationPolicy(api.RDB.DB(ctx), tenant)
-	if err != nil {
+	if err := off.checkWithdrawal(api.RDB.DB(ctx)); err != nil {
 		return err
 	}
-	if current.Generation != off.Generation {
-		return errors.New("the review policy was changed again")
-	}
 	if len(permits) == 0 {
-		return api.reportOutcomes(ctx, false)
+		return api.reportOutcomes(ctx, false, &off)
 	}
 	ids := make([]string, len(permits))
 	for i, permit := range permits {
 		ids[i] = permit.ID
 	}
-	return errors.Join(api.Execution.WithdrawPermits(ctx, ids), api.reportOutcomes(ctx, false))
+	return errors.Join(api.Execution.WithdrawPermits(ctx, ids), api.reportOutcomes(ctx, false, &off))
 }
 
 // stopActing tells device-management at once that a person suspended, retired or revoked, or published
@@ -311,30 +319,41 @@ func (api *Api) stopActing(ctx context.Context, tenant, token string) {
 	}
 }
 
-// A missing operation during rollout is no answer. Never translate a failed
-// read or a lost confirmation reply into a withdrawal.
-func (api *Api) reportOutcomes(ctx context.Context, renew bool) error {
+// An older service has no outcome permits. Once a permit is listed, withdrawal
+// needs a positive acknowledgment even during rollout.
+func (api *Api) reportOutcomes(ctx context.Context, renew bool, off *IntentActuationPolicy) error {
 	driver := api.Execution
-	if !api.OutcomePreview || driver == nil {
+	if driver == nil || renew && !api.OutcomePreview {
 		return nil
 	}
 	var result error
 	for after := ""; ; {
 		rows, next, err := driver.OutcomePermits(ctx, after)
-		if renew && errors.Is(err, ErrSeamUnserved) {
+		if after == "" && errors.Is(err, ErrSeamUnserved) {
 			return result
 		}
 		if err != nil {
 			return errors.Join(result, err)
 		}
+		// Policy shutdown withdraws the whole page, even if the original
+		// review is unreadable. Fence the list against a later opt-in.
+		if off != nil {
+			if err := off.checkWithdrawal(api.RDB.DB(ctx)); err != nil {
+				return errors.Join(result, err)
+			}
+		}
 		for _, p := range rows {
+			if off != nil {
+				result = errors.Join(result, driver.ConfirmOutcomePermit(ctx, p, permitWithdrawn))
+				continue
+			}
 			var offer *o.Offer
 			if renew {
 				offer = new(o.Offer)
 			}
 			err := api.checkOutcome(ctx, p.ReviewDigest, nil, offer, true, nil)
 			switch CodeOf(err) {
-			case CodeVersionMismatch, CodeActuationOff, "OUTCOME_POLICY_CHANGED", "OUTCOME_REVOKED", "OUTCOME_EXPIRED":
+			case CodeVersionMismatch, CodeActuationOff, "OUTCOME_POLICY_CHANGED", "OUTCOME_REVOKED", "OUTCOME_EXPIRED", "OUTCOME_REFUSED":
 				err = driver.ConfirmOutcomePermit(ctx, p, permitWithdrawn)
 			default:
 				if err != nil || !renew {
@@ -362,7 +381,7 @@ func (api *Api) reportOutcomes(ctx context.Context, renew bool) error {
 func (api *Api) stopStaleOutcomes(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := api.reportOutcomes(ctx, false); err != nil {
+	if err := api.reportOutcomes(ctx, false, nil); err != nil {
 		log.Warn().Err(err).Msg("Unable to withdraw stale outcome permits")
 	}
 }

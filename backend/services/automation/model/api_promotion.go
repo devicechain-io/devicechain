@@ -115,7 +115,7 @@ func (api *Api) SetIntentActuationPolicy(ctx context.Context, enabled bool, acto
 	if err != nil || enabled {
 		return out, err
 	}
-	if err := api.withdrawPermits(ctx, tenant, out); err != nil {
+	if err := api.withdrawPermits(ctx, out); err != nil {
 		log.Warn().Err(err).Str("tenant", tenant).Msg("Review is off, but the withdrawal of its acting intents is not confirmed")
 		return out, refuse(CodeWithdrawalUnconfirmed, "review is off, but it is not confirmed that every acting intent has stopped; "+
 			"repeat this request to confirm it. Without that, each one stops within five minutes")

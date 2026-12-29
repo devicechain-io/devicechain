@@ -261,6 +261,41 @@ func outcomeDriver(t *testing.T) (*Api, *trialFeed, *executorFake) {
 	return api, feed, f
 }
 
+func TestOutcomePolicyOffWithdrawsWithPreviewOff(t *testing.T) {
+	api, _, f := outcomeDriver(t)
+	api.OutcomePreview = false
+	require.NoError(t, api.ConfirmPermits(t.Context()))
+	require.Empty(t, f.replies)
+	ctx := tenantCtx(tenantA)
+	off := func() error {
+		_, err := api.SetIntentActuationPolicy(ctx, false, person)
+		return err
+	}
+	f.lost = ErrSeamUnserved // Listed, but a different pod cannot acknowledge closure.
+	wantCode(t, off(), CodeWithdrawalUnconfirmed)
+	require.Equal(t, []wave{{"7", permitWithdrawn}}, f.replies)
+	f.lost = nil
+	require.NoError(t, off())
+	require.Equal(t, []wave{{"7", permitWithdrawn}, {"7", permitWithdrawn}}, f.replies)
+	f.missing = context.DeadlineExceeded
+	wantCode(t, off(), CodeWithdrawalUnconfirmed)
+	f.missing = ErrSeamUnserved
+	require.NoError(t, off())
+}
+
+func TestOutcomeRefusedPublicationCannotConfirmAfterRollback(t *testing.T) {
+	api, feed, f := outcomeDriver(t)
+	ctx := tenantCtx(tenantA)
+	for _, change := range []o.Reason{o.TargetChanged, ""} {
+		feed.change, feed.now = change, feed.now.Add(time.Minute)
+		require.NoError(t, api.tickOutcomes(ctx))
+	}
+	rows := decisions(t, api)
+	require.Equal(t, string(o.TargetChanged), rows[len(rows)-1].Reason)
+	require.NoError(t, api.ConfirmPermits(t.Context()))
+	require.Equal(t, []wave{{"7", permitWithdrawn}}, f.replies)
+}
+
 func TestOutcomeConfirmsAfterStep(t *testing.T) {
 	api, feed, f := outcomeDriver(t)
 	feed.applied, feed.now, feed.change = feed.now, feed.now.Add(time.Minute), o.BaselineChanged
@@ -278,9 +313,11 @@ func TestOutcomeUnknownStandingWaits(t *testing.T) {
 
 func TestOutcomeRetiredWithdraws(t *testing.T) {
 	api, _, f := outcomeDriver(t)
+	api.OutcomePreview = false
 	require.NoError(t, api.RetireOutcome(tenantCtx(tenantA), "a", 1))
 	require.Equal(t, []wave{{"7", permitWithdrawn}}, f.replies)
 	f.replies = nil
+	api.OutcomePreview = true
 	require.NoError(t, api.ConfirmPermits(t.Context()))
 	require.Equal(t, []wave{{"7", permitWithdrawn}}, f.replies)
 }

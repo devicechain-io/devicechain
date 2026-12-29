@@ -125,8 +125,38 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 		f.KeyGeneration = 0
 		return f, ErrOutcomeBaseline
 	}
+	latest, found, err := latestProfileVersion(tx, profile.ID)
+	if err != nil {
+		return f, err
+	}
+	if !found {
+		return f, gorm.ErrRecordNotFound
+	}
+	since := resolveActiveSince(profile.ActiveSince, profile.ActiveVersion, latest)
+	// The same configuration bytes can survive a rollback. Qualify both sides
+	// of the APPLIED comparison with the activation frozen into the review.
+	activation := fmt.Sprintf("%d/%s", profile.ID, since.UTC().Format(time.RFC3339Nano))
+	f.Digest = activation + "#" + rev.Digest
 	f.ReportStatus, f.ReportRevision, f.ReportDigest, f.ReportedAt = r.ReportedStatus.String, r.ReportedRevision.Int64, r.ReportedDigest.String, r.ReportedAt.Time
+	if f.ReportDigest != "" {
+		f.ReportDigest = activation + "#" + f.ReportDigest
+	}
 	return f, nil
+}
+
+// OutcomeActivation distinguishes successive uses of the same profile version.
+func OutcomeActivation(f outcome.Facts) string {
+	activation, _, _ := strings.Cut(f.Digest, "#")
+	return activation
+}
+
+// deviceDigest is the digest a device reports, without the activation in front of it. Reports,
+// revisions and posts store this form.
+func deviceDigest(f outcome.Facts) string {
+	if _, digest, qualified := strings.Cut(f.Digest, "#"); qualified {
+		return digest
+	}
+	return f.Digest
 }
 
 // OutcomeOffer is historical evidence, including after device deletion. Only
@@ -170,9 +200,13 @@ func (api *Api) OutcomeStanding(ctx context.Context, owner string, reviewers []o
 
 // LockOutcomeRoute uses the same lock order as a configuration write.
 // Read the durable policy even in a build with dormant claims.
-func (api *Api) LockOutcomeRoute(tx *gorm.DB, tenant string, id uint) string {
+func (api *Api) LockOutcomeRoute(tx *gorm.DB, tenant string, r outcome.Review) string {
 	if outcomeRoute(tx, tenant) != nil {
 		return IntentExecutionClosed
+	}
+	id := uint(r.Incarnation)
+	if !pinOutcomeProfile(tx, r, id) {
+		return string(outcome.TargetChanged)
 	}
 	if code := api.outcomeParent(tx, id); code != "" {
 		return code
@@ -563,7 +597,10 @@ func (s *outcomeStep) loadHistory(db *gorm.DB) error {
 				s.last = &p
 				s.response = outcome.Response{Post: post, BeforeReading: p.BeforeReading, Rising: p.Rising, Progress: p.Progress}
 				f := &r.Baseline
-				f.Revision, f.Digest, f.Value, f.KeyGeneration = p.Revision, p.Digest, p.After, p.KeyGeneration
+				// Posts store the raw device digest. A step changes configuration,
+				// but cannot change the profile activation the person reviewed.
+				f.Digest = OutcomeActivation(*f) + "#" + p.Digest
+				f.Revision, f.Value, f.KeyGeneration = p.Revision, p.After, p.KeyGeneration
 			}
 		}
 		s.history = append(s.history, post)
@@ -586,7 +623,7 @@ func (s *outcomeStep) ack(db *gorm.DB) (time.Time, string, error) {
 }
 
 func baselineRevision(f outcome.Facts) *OutcomePost {
-	return &OutcomePost{Incarnation: int64(f.Incarnation), Revision: f.Revision, Digest: f.Digest}
+	return &OutcomePost{Incarnation: int64(f.Incarnation), Revision: f.Revision, Digest: deviceDigest(f)}
 }
 
 func outcomeAck(db *gorm.DB, state *DeviceConfigurationState, p *OutcomePost) (time.Time, string, error) {
@@ -651,7 +688,8 @@ func (s *outcomeStep) judge(tx *gorm.DB, a outcome.Answer, readAt time.Time) (ou
 		}
 		f := &s.review.Baseline
 		row.ReportedAt = row.ReportedAt.UTC()
-		if row.Incarnation != f.Incarnation || row.Generation != f.Generation {
+		if row.Incarnation != f.Incarnation || row.Generation != f.Generation ||
+			row.Digest != "" && OutcomeActivation(row.Facts) != OutcomeActivation(*f) {
 			return refuse(string(outcome.TargetChanged)), nil
 		}
 		if s.last != nil {
@@ -712,10 +750,10 @@ func (s *outcomeStep) judge(tx *gorm.DB, a outcome.Answer, readAt time.Time) (ou
 		d = refuse("CONFLICT")
 	}
 	if d.Action != outcome.Refuse {
-		if complete && s.evidence.FreshReadings(s.review.Rule(), now) && (d.Action != outcome.Wait || slices.Contains([]string{"SETTLE", "STREAK", "INTERVAL", "APPLIED", "PROGRESS"}, d.Reason)) {
-			fields["complete_at"] = now
-		} else if last := cmp.Or(s.CompleteAt, s.StartedAt); last == nil || now.Sub(*last) >= 30*time.Minute {
+		if last := cmp.Or(s.CompleteAt, s.StartedAt); last == nil || now.Sub(*last) >= 30*time.Minute {
 			d = refuse(string(outcome.Unavailable))
+		} else if complete && s.evidence.FreshReadings(s.review.Rule(), now) && (d.Action != outcome.Wait || slices.Contains([]string{"SETTLE", "STREAK", "INTERVAL", "APPLIED", "PROGRESS"}, d.Reason)) {
+			fields["complete_at"] = now
 		}
 	}
 	return d, tx.Model(&s.OutcomeOffer).Where("permit_id = ?", s.PermitId).Updates(fields).Error
@@ -763,13 +801,19 @@ func (s *outcomeStep) fence(tx *gorm.DB, tenant string) error {
 	return nil
 }
 
-func (api *Api) pinOutcome(tx *gorm.DB, s *outcomeStep, id uint) error {
-	r := s.review
+// Offer, Start and post hold the activation stable through commit. Pin the
+// profile and type before the device, in the order used by a reassignment.
+func pinOutcomeProfile(tx *gorm.DB, r outcome.Review, id uint) bool {
 	profile, _, _ := strings.Cut(r.Spec.ProfileVersion, "@")
 	var p DeviceProfile
 	var dev Device
-	if uint64(id) != r.Incarnation || tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("token = ?", profile).Take(&p).Error != nil ||
-		tx.Select("device_type_id").First(&dev, id).Error != nil || pinDeviceTypeProfile(tx, dev.DeviceTypeId, &p.ID) != nil ||
+	return uint64(id) == r.Incarnation && tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("token = ?", profile).Take(&p).Error == nil &&
+		tx.Select("device_type_id").First(&dev, id).Error == nil && pinDeviceTypeProfile(tx, dev.DeviceTypeId, &p.ID) == nil
+}
+
+func (api *Api) pinOutcome(tx *gorm.DB, s *outcomeStep, id uint) error {
+	r := s.review
+	if !pinOutcomeProfile(tx, r, id) ||
 		AdmitUnit(tx, id, uint(r.Generation)) != nil || api.outcomeParent(tx, id) != "" {
 		return errFleetClaimLost
 	}

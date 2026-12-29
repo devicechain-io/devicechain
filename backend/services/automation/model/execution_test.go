@@ -36,12 +36,15 @@ type executorFake struct {
 type wave struct{ permit, stop string }
 
 func (f *executorFake) OutcomePermits(context.Context, string) ([]OutcomePermit, string, error) {
+	if f.outcome.PermitID == "" {
+		return nil, "", f.missing
+	}
 	return []OutcomePermit{f.outcome}, "", f.missing
 }
 
 func (f *executorFake) ConfirmOutcomePermit(_ context.Context, p OutcomePermit, reason string) error {
 	f.replies = append(f.replies, wave{p.PermitID, reason})
-	return nil
+	return f.lost
 }
 
 func (f *executorFake) Permits(context.Context) ([]ExecutionPermit, error) {

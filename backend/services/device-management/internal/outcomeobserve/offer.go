@@ -93,14 +93,15 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 		if controljournal.LockCaptureFence(tx) != nil || rdb.CheckTenantFence(c, tx, tenant) != nil || !inc.Known || !inc.Epoch.Equal(r.Epoch) {
 			return Refusal("TENANT_CHANGED")
 		}
-		if code := api.LockOutcomeRoute(tx, tenant, uint(r.Incarnation)); code != "" {
+		if code := api.LockOutcomeRoute(tx, tenant, r); code != "" {
 			return Refusal(code)
 		}
 		f, err := model.OutcomeFacts(tx, r.Rule())
 		if errors.Is(err, model.ErrOutcomeBaseline) {
 			return Refusal(string(outcome.BaselineChanged))
 		}
-		if err != nil || f.Incarnation != r.Incarnation || f.Generation != r.Generation {
+		if err != nil || f.Incarnation != r.Incarnation || f.Generation != r.Generation ||
+			model.OutcomeActivation(f) != model.OutcomeActivation(r.Baseline) {
 			return Refusal(string(outcome.TargetChanged))
 		}
 		f.ReportedAt = f.ReportedAt.UTC()
