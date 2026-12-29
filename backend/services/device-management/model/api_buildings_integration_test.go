@@ -47,3 +47,30 @@ func TestBuildingCreateAgainstDeletesPostgres(t *testing.T) {
 		require.ErrorIs(t, <-done, ErrEntityInUse)
 	}
 }
+
+// Pause a save before commit. Publish must compare the timestamp after
+// waiting for the building row, before it can validate the new draft.
+func TestBuildingPublishAgainstSavePostgres(t *testing.T) {
+	f := newPgFixture(t)
+	doc := buildingDocumentForTest(t, f.api, f.ctx)
+	b, err := f.api.CreateBuilding(f.ctx, "hq", "HQ", doc)
+	require.NoError(t, err)
+	sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+	updates := f.mgr.Database.Callback().Update()
+	done := make(chan error, 1)
+	require.NoError(t, updates.After("gorm:update").Register("test:building_save", func(tx *gorm.DB) {
+		if tx.Statement.Table != "buildings" || tx.Error != nil {
+			return
+		}
+		writer := backendPID(t, tx)
+		go func() {
+			_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(b), 0, "editor")
+			done <- err
+		}()
+		waitForRowWaiter(t, sys, done, "publish", writer, "%buildings%FOR UPDATE%")
+	}))
+	t.Cleanup(func() { _ = updates.Remove("test:building_save") })
+	_, err = f.api.SaveBuildingDraft(f.ctx, "hq", buildingStamp(b), doc)
+	require.NoError(t, err)
+	require.ErrorIs(t, <-done, ErrBuildingConflict)
+}

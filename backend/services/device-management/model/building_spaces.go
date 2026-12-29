@@ -1,0 +1,68 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"strconv"
+
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+)
+
+func replaceBuildingSpaces(tx *gorm.DB, v *BuildingVersion, floor planFloor) error {
+	if err := tx.Where("building_id = ?", v.BuildingId).Delete(&BuildingSpace{}).Error; err != nil {
+		return err
+	}
+	spaces := make([]BuildingSpace, 0, len(floor.Rooms))
+	for _, room := range floor.Rooms {
+		space := BuildingSpace{BuildingId: v.BuildingId, Version: v.Version, FloorKey: floor.Key, SpaceKey: room.Key}
+		if room.Area != nil {
+			id, err := strconv.ParseUint(room.Area.ID, 10, 0)
+			if err != nil {
+				return err
+			}
+			space.AreaId = new(uint(id))
+		}
+		spaces = append(spaces, space)
+	}
+	return rdb.CreateChunked(tx, &spaces).Error
+}
+
+// Piece 6 will reconcile pins under the building lock. No placement writers exist yet.
+func reconcileBuildingPlacements(tx *gorm.DB, b *Building, plan *buildingPlan) error {
+	return nil
+}
+
+type PublishedBuildingPlan struct {
+	Building *Building
+	Version  BuildingVersion
+	Rooms    []BuildingSpace
+}
+
+func (api *Api) PublishedBuilding(ctx context.Context, token string) (*PublishedBuildingPlan, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	var live PublishedBuildingPlan
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
+		var b Building
+		if err := tx.Omit("draft").Where("token = ?", token).First(&b).Error; err != nil {
+			return err
+		}
+		if b.PublishedVersion == nil {
+			return gorm.ErrRecordNotFound
+		}
+		live.Building = &b
+		if err := buildingVersion(tx, b.ID, *b.PublishedVersion, &live.Version); err != nil {
+			return err
+		}
+		return tx.Where("building_id = ? AND version = ?", b.ID, live.Version.Version).
+			Order("space_key").Find(&live.Rooms).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &live, nil
+}

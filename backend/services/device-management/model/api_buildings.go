@@ -170,11 +170,8 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 	}
 	var saved Building
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		b, err := lockBuilding(tx, token)
+		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
 		if err != nil {
-			return err
-		}
-		if err := rdb.RefuseIfMoved(b.UpdatedAt, &expectedUpdatedAt, ErrBuildingConflict); err != nil {
 			return err
 		}
 		var pinned buildingPlan
@@ -229,6 +226,14 @@ func (api *Api) DeleteBuilding(ctx context.Context, token string) (bool, error) 
 // The caller holds the Area for UPDATE. A new statement after that lock
 // sees drafts committed by every writer whose SHARE lock we waited out.
 func refuseBuildingAreaUse(tx *gorm.DB, id uint) error {
+	var room BuildingSpace
+	err := tx.Select("id").Where("area_id = ?", id).Take(&room).Error
+	if err == nil {
+		return ErrEntityInUse
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
 	q := tx.Model(&Building{})
 	if tx.Dialector.Name() == "postgres" {
 		q = q.Where("draft @> ?::jsonb", fmt.Sprintf(`{"floors":[{"rooms":[{"area":{"id":"%d"}}]}]}`, id))

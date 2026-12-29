@@ -1,0 +1,165 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var ErrBuildingPictureUnavailable = errors.New("building picture is unavailable or has different dimensions")
+
+func lockBuildingEdit(tx *gorm.DB, token, expectedUpdatedAt string) (*Building, error) {
+	b, err := lockBuilding(tx, token)
+	if err != nil {
+		return nil, err
+	}
+	if err := rdb.RefuseIfMoved(b.UpdatedAt, &expectedUpdatedAt, ErrBuildingConflict); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// Reuse the frozen frame even when its revision has aged out of history.
+func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, error) {
+	plan, _, err := decodeBuildingPlan(raw, true)
+	if err != nil {
+		return nil, err
+	}
+	frame, err := rdb.LockPinned[LocalFrame](tx, b.FrameId, "SHARE")
+	if err != nil {
+		return nil, err
+	}
+	if plan.Frame.ID != fmt.Sprint(frame.ID) || plan.Frame.Token != frame.Token {
+		return nil, ErrBuildingConflict
+	}
+	if _, err := buildingDraft(tx, plan); err != nil {
+		return nil, err
+	}
+	pic := plan.Floors[0].Backdrop
+	var ready BuildingPicture
+	err = tx.Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("building_id = ? AND token = ? AND status = 'READY'", b.ID, pic.PictureToken).
+		First(&ready).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrBuildingPictureUnavailable
+	}
+	if err != nil {
+		return nil, err
+	}
+	if int(ready.WidthPx) != pic.WidthPx || int(ready.HeightPx) != pic.HeightPx {
+		return nil, ErrBuildingPictureUnavailable
+	}
+	return plan, nil
+}
+
+// PublishBuilding consumes the edit timestamp so a replay cannot publish twice.
+func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string) (*BuildingVersion, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	var v BuildingVersion
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
+		if err != nil {
+			return err
+		}
+		if b.PlacementEpoch != expectedEpoch {
+			return ErrBuildingConflict
+		}
+		// Allocate from immutable history under the parent lock.
+		var latest int32
+		if err := tx.Model(&BuildingVersion{}).Where("building_id = ?", b.ID).
+			Select("COALESCE(MAX(version), 0)").Scan(&latest).Error; err != nil {
+			return err
+		}
+		if latest >= 1000 {
+			return errors.New("building version limit reached")
+		}
+		plan, err := checkBuildingVersion(tx, b, b.Draft)
+		if err != nil {
+			return err
+		}
+		v = BuildingVersion{BuildingId: b.ID, Version: latest + 1, Document: b.Draft, PublishedBy: publishedBy}
+		if err := tx.Create(&v).Error; err != nil {
+			return err
+		}
+		if err := replaceBuildingSpaces(tx, &v, plan.Floors[0]); err != nil {
+			return err
+		}
+		if err := reconcileBuildingPlacements(tx, b, plan); err != nil {
+			return err
+		}
+		return rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+func buildingVersion(tx *gorm.DB, id uint, number int32, v *BuildingVersion) error {
+	return tx.Where("building_id = ? AND version = ?", id, number).First(v).Error
+}
+
+// RollbackBuilding only replaces the draft. Publishing it appends a version.
+func (api *Api) RollbackBuilding(ctx context.Context, token string, number int32, expectedUpdatedAt string) (*Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	var saved Building
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
+		if err != nil {
+			return err
+		}
+		var v BuildingVersion
+		if err := buildingVersion(tx, b.ID, number, &v); err != nil {
+			return err
+		}
+		if _, err := checkBuildingVersion(tx, b, v.Document); err != nil {
+			return err
+		}
+		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"draft": v.Document}, ErrBuildingConflict); err != nil {
+			return err
+		}
+		return tx.First(&saved, b.ID).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &saved, nil
+}
+
+func (api *Api) BuildingVersions(ctx context.Context, token string, page *VersionListArgs) ([]BuildingVersion, error) {
+	b, err := api.BuildingByToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	limit, offset, err := page.window()
+	if err != nil {
+		return nil, err
+	}
+	var versions []BuildingVersion
+	err = api.RDB.DB(ctx).Where("building_id = ?", b.ID).Omit("document").
+		Order("version DESC").Limit(limit).Offset(offset).Find(&versions).Error
+	return versions, err
+}
+
+func (api *Api) BuildingVersion(ctx context.Context, token string, number int32) (*BuildingVersion, error) {
+	b, err := api.BuildingByToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	var v BuildingVersion
+	if err := buildingVersion(api.RDB.DB(ctx), b.ID, number, &v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
