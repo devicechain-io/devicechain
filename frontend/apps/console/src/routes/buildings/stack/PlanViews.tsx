@@ -13,33 +13,34 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import '@/i18n/lazy/buildings';
 import { StackView, type StackViewProps } from './StackView';
 
-type Shown = 'plan' | StackViewProps['kind'];
-const FLAT: Shown = 'plan';
+export type Shown = 'plan' | StackViewProps['kind'];
+export const FLAT: Shown = 'plan';
 const VIEWS: { value: Shown; label: 'viewPlanFlat' | 'viewStack' | 'viewFull'; Icon: LucideIcon }[] = [
   { value: FLAT, label: 'viewPlanFlat', Icon: Square }, { value: 'stack', label: 'viewStack', Icon: Layers }, { value: 'full', label: 'viewFull', Icon: Box },
 ];
 
 interface PlanViewsProps extends Omit<StackViewProps, 'kind' | 'onUnavailable'> {
+  shown: Shown;
+  onShow: (view: Shown) => void;
   /** The flat plan of the chosen floor. */
   children: ReactNode;
 }
 
-export function PlanViews({ children, ...stack }: PlanViewsProps) {
+export function PlanViews({ shown, onShow, children, ...stack }: PlanViewsProps) {
   const { t } = useTranslation('buildings');
-  const [shown, show] = useState(FLAT);
   const [gone, setGone] = useState<{ why: StageLoss; from: StackViewProps['kind']; focused: boolean }>();
   const root = useRef<HTMLDivElement>(null);
   const notice = useRef<HTMLDivElement>(null);
   // Whoever worked in the 3D view with the keyboard would otherwise start at the top of the page again.
   useLayoutEffect(() => { if (gone?.focused) notice.current?.focus(); }, [gone]);
-  const choose = (next: Shown) => { setGone(undefined); show(next); };
+  const choose = (next: Shown) => { setGone(undefined); onShow(next); };
   return (
     <div ref={root} className="space-y-3">
       <SegmentedControl<Shown>
         ariaLabel={t('view')}
         value={shown}
         onValueChange={choose}
-        options={VIEWS.map(({ value, label, Icon }) => ({ value, label: <><Icon size={14} aria-hidden />{t(label)}</> }))}
+        options={VIEWS.filter(({ value }) => value !== 'stack' || stack.floors.length > 1).map(({ value, label, Icon }) => ({ value, label: <><Icon size={14} aria-hidden />{t(label)}</> }))}
       />
       {gone && (
         <Notice ref={notice} tabIndex={-1} role="alert" className="outline-none" action={<Button variant="outline" size="sm" onClick={() => choose(gone.from)}>{t('common:tryAgain')}</Button>}>
@@ -49,7 +50,7 @@ export function PlanViews({ children, ...stack }: PlanViewsProps) {
       {shown === 'plan' ? children : (
         <StackView {...stack} kind={shown} onUnavailable={(why) => {
           setGone({ why, from: shown, focused: !!root.current?.contains(document.activeElement) });
-          show(FLAT);
+          onShow(FLAT);
         }} />
       )}
     </div>

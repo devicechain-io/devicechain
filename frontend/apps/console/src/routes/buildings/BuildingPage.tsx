@@ -29,6 +29,7 @@ import { MAX_READ, deviceState, useActiveAlarms, useDeviceNames, useReadings, us
 import { PlanView } from './PlanView';
 import { RoomDeviceList } from './RoomDeviceList';
 import type { PlanDevice } from './plan-device';
+import { FLAT, PlanViews, type Shown } from './stack/PlanViews';
 import { useFloorPicture } from './useFloorPicture';
 
 export default function BuildingPage() {
@@ -73,6 +74,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   const chosen = settled(wanted, floors);
   const floor = floors.find(({ key }) => key === chosen.floor)!;
   const [pictureOn, setPictureOn] = useState(true);
+  const [view, show] = useState<Shown>(FLAT);
   // Only the floor shown asks for its picture.
   const picture = useFloorPicture(plan.building.token, floor.picture?.token, session);
   const drawing = useRef<HTMLDivElement>(null);
@@ -128,25 +130,27 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
         <div ref={drawing} className="min-w-0">
           <SectionPanel
             title={floor.name}
-            action={floor.picture && picture !== 'failed' && (
+            action={view === FLAT && floor.picture && picture !== 'failed' && (
               <ToggleButton pressed={pictureOn} onClick={() => setPictureOn((on) => !on)} className="rounded-full">
                 <Badge variant={pictureOn ? 'default' : 'outline'}>{t('picture')}</Badge>
               </ToggleButton>
             )}
           >
             {several && <FloorPicker floors={floors} value={floor.key} onChange={(key) => choose(toFloor(key))} alarms={alarmsOn} />}
-            {floor.picture && picture === 'failed' && <Notice role="status" className="mb-3">{t('pictureFailed')}</Notice>}
-            {floor.rooms.length === 0 ? <EmptyState description={t('floorNoRooms')} /> : (
-              <PlanView
-                rooms={floor.rooms}
-                devices={devices.filter((device) => device.floor === floor.key)}
-                picture={floor.picture && typeof picture === 'object' && pictureOn ? { ...floor.picture, url: picture.url } : null}
-                backdrop={floor.picture}
-                chosen={chosen}
-                onRoom={(room) => choose(toRoom(chosen, floor.key, room))}
-                onDevice={(device) => choose(toDevice(chosen, device))}
-              />
-            )}
+            <PlanViews shown={view} onShow={show} floors={plan.floors} devices={devices} chosen={chosen} onSelect={choose}>
+              {floor.picture && picture === 'failed' && <Notice role="status" className="mb-3">{t('pictureFailed')}</Notice>}
+              {floor.rooms.length === 0 ? <EmptyState description={t('floorNoRooms')} /> : (
+                <PlanView
+                  rooms={floor.rooms}
+                  devices={devices.filter((device) => device.floor === floor.key)}
+                  picture={floor.picture && typeof picture === 'object' && pictureOn ? { ...floor.picture, url: picture.url } : null}
+                  backdrop={floor.picture}
+                  chosen={chosen}
+                  onRoom={(room) => choose(toRoom(chosen, floor.key, room))}
+                  onDevice={(device) => choose(toDevice(chosen, device))}
+                />
+              )}
+            </PlanViews>
           </SectionPanel>
         </div>
         <RoomDeviceList floors={floors} devices={devices} chosen={chosen} onChoose={chooseInList} />

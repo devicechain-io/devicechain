@@ -16,12 +16,13 @@ import i18n from 'i18next';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
-import { ToggleButton } from '@/components/ui/toggle-button';
+import { settled, toDevice, toFloor, toRoom, type FloorSelection } from '@/routes/buildings/floor-selection';
+import { FloorPicker } from '@/routes/buildings/FloorPicker';
 import type { DeviceState } from '@/routes/buildings/live';
+import type { PlanDevice } from '@/routes/buildings/plan-device';
 import { PlanView } from '@/routes/buildings/PlanView';
 import { RoomDeviceList } from '@/routes/buildings/RoomDeviceList';
-import { PlanViews } from '@/routes/buildings/stack/PlanViews';
-import type { StackDevice, StackSelection } from '@/routes/buildings/stack/StackView';
+import { FLAT, PlanViews, type Shown } from '@/routes/buildings/stack/PlanViews';
 
 const query = new URLSearchParams(location.search);
 const box = (x0: number, y0: number, x1: number, y1: number) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => ({ x, y }));
@@ -29,7 +30,7 @@ type Spot = [token: string, name: string, room: string, x: number, y: number, va
 
 function juniperHouse() {
   const floor = (key: string, name: string, short: string, order: number, rooms: [string, string, ReturnType<typeof box>][]) =>
-    ({ key, name, short, order, z: order * 3.4, height: 3.4, rooms: rooms.map(([room, label, polygon]) => ({ key: room, name: label, polygon, devices: [] as { token: string; name: string }[] })) });
+    ({ key, name, short, order, z: order * 3.4, height: 3.4, picture: null, rooms: rooms.map(([room, label, polygon]) => ({ key: room, name: label, polygon, devices: [] as { token: string; name: string }[] })) });
   const floors = [
     floor('g', 'Ground floor', 'G', 0, [['lobby', 'Lobby', box(12, 0, 24, 8)], ['cafe', 'Café', box(0, 0, 12, 8)], ['hall-0', 'Hall', box(0, 8, 36, 11)], ['server', 'Server room', box(24, 0, 36, 8)], ['kitchen', 'Kitchen', box(0, 11, 14, 20)], ['stairs-0', 'Stairs', box(14, 11, 20, 20)], ['meeting', 'Meeting', box(20, 11, 36, 20)]]),
     floor('b', 'Basement', 'B1', -1, [['plant', 'Plant room', box(0, 0, 24, 11)], ['battery', 'Battery room', box(24, 0, 36, 11)], ['archive', 'Archive', box(0, 11, 14, 20)], ['stairs-b', 'Stairs', box(14, 11, 20, 20)], ['workshop', 'Workshop', box(20, 11, 36, 20)]]),
@@ -50,7 +51,7 @@ function juniperHouse() {
 function atTheLimit(): ReturnType<typeof juniperHouse> {
   const spots: Spot[] = [];
   const floors = Array.from({ length: 60 }, (_, f) => ({
-    key: `f${f}`, name: `Floor ${f}`, short: String(f), order: f, z: f * 3.2, height: 3.2,
+    key: `f${f}`, name: `Floor ${f}`, short: String(f), order: f, z: f * 3.2, height: 3.2, picture: null,
     rooms: Array.from({ length: f < 20 ? 34 : 33 }, (_, r) => {
       const [x, y] = [(r % 9) * 6, Math.floor(r / 9) * 8];
       // 24 corners each: about what a drawing of one megabyte leaves for a room.
@@ -67,35 +68,35 @@ const { floors, spots } = query.get('size') === 'limit' ? atTheLimit() : juniper
 const withheld = query.has('withheld');
 const floorOf = new Map(floors.flatMap(({ key, rooms }) => rooms.map((room) => [room.key, key] as const)));
 const time = '2026-12-29T08:05:00Z';
-const devices: StackDevice[] = [
-  ...spots.map(([token, name, room, x, y, value, state]): StackDevice => ({
-    token, name, room, floor: floorOf.get(room)!, point: withheld ? null : { x, y, z: 1 }, alarms: [],
+const devices: PlanDevice[] = [
+  ...spots.map(([token, name, room, x, y, value, state]): PlanDevice => ({
+    token, name, room, floor: floorOf.get(room)!, point: withheld ? null : { x, y, z: 1 }, unread: false,
+    alarms: state === 'alarm' || state === 'warning' ? [{ token: `${token}-1`, alarmKey: 'out-of-range', severity: state === 'alarm' ? 'CRITICAL' : 'WARNING', raisedTime: time } as never] : [],
     readings: value === null ? [] : [{ id: token, name: 'value', value, textValue: null, occurredTime: time } as never],
     state: state ?? (value === null ? 'silent' : 'reporting'),
   })),
-  { token: 'tag-12', name: 'Tool tag 12', room: null, floor: null, point: null, alarms: [], readings: [], state: 'silent' },
+  { token: 'tag-12', name: 'Tool tag 12', room: null, floor: null, point: null, alarms: [], readings: [], unread: false, state: 'silent' },
 ];
 
 function Page() {
-  const [chosen, choose] = useState<StackSelection>({ floor: floors.find(({ order }) => order === 0)!.key });
+  const [chosen, choose] = useState<FloorSelection>(() => settled(null, floors));
   const [plan, readAgain] = useState(floors);
   // What a poll does: the same plan as new objects.
   Object.assign(window, { readAgain: () => readAgain(structuredClone(floors)) });
   const floor = floors.find(({ key }) => key === chosen.floor)!;
-  const here = devices.filter((d) => d.floor === floor.key || d.floor === null);
+  const [view, show] = useState<Shown>(FLAT);
   return (
     <main className="space-y-4 bg-background p-4 text-foreground" data-chosen={[chosen.floor, chosen.room, chosen.device].join('/')}>
       <h1 className="text-lg font-semibold">Juniper House</h1>
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_23rem]">
-        <PlanViews floors={plan} devices={devices} chosen={chosen} onSelect={choose}>
-          <PlanView rooms={floor.rooms} devices={here} picture={null} backdrop={null} chosen={chosen} onChoose={(next) => choose({ floor: floor.key, ...next })} />
-        </PlanViews>
-        <div className="space-y-3">
-          <div className="flex flex-wrap gap-1">
-            {floors.map(({ key, short }) => <ToggleButton key={key} pressed={key === chosen.floor} onClick={() => choose({ floor: key })} className="rounded border border-input px-2 text-xs">{short}</ToggleButton>)}
-          </div>
-          <RoomDeviceList rooms={floor.rooms} devices={here} chosen={chosen} onChoose={(next) => choose({ floor: floor.key, ...next })} />
+        <div className="min-w-0">
+          <FloorPicker floors={floors} value={floor.key} onChange={(key) => choose(toFloor(key))} />
+          <PlanViews shown={view} onShow={show} floors={plan} devices={devices} chosen={chosen} onSelect={choose}>
+            <PlanView rooms={floor.rooms} devices={devices.filter((d) => d.floor === floor.key)} picture={null} backdrop={null} chosen={chosen}
+              onRoom={(room) => choose(toRoom(chosen, floor.key, room))} onDevice={(device) => choose(toDevice(chosen, device))} />
+          </PlanViews>
         </div>
+        <RoomDeviceList floors={floors} devices={devices} chosen={chosen} onChoose={choose} />
       </div>
     </main>
   );

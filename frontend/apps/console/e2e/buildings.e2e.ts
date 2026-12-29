@@ -151,6 +151,19 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: 'Storey 58' }).click();
     await expect(page.getByRole('radio', { name: '58 Storey 58' })).toBeInViewport({ ratio: 1 });
   }, says: /No rooms are drawn on this floor/ },
+  ...(['Stacked floors', '3D with walls'] as const).map((view, i) => ({ name: ['tower-stack', 'tower-full'][i], over: { PublishedBuilding: () => tower() }, go: async (page: Page) => {
+    await towered(page);
+    await page.getByRole('radio', { name: view }).click();
+    await page.getByRole('region', { name: 'Active alarms' }).getByRole('button', { name: /Cold store temperature/ }).click();
+    await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
+    await page.waitForTimeout(500);
+  }, says: /too-warm/ })),
+  { name: 'tower-full-withheld', over: { PublishedBuilding: () => tower(true) }, go: async (page) => {
+    await page.goto(PLAN);
+    await page.getByRole('radio', { name: '3D with walls' }).click();
+    await expect(page.locator('[data-floor="g"]')).toBeVisible();
+    await expect(page.locator('[data-pin]')).toHaveCount(0);
+  }, says: /not where it stands/ },
   { name: 'plan-no-picture', pictureStatus: 503, go: async (page) => { await page.goto(PLAN); }, says: /picture could not be loaded/ },
   { name: 'plan-unpublished', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => { await page.goto(PLAN); }, says: /no published plan yet/ },
   { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
@@ -292,6 +305,30 @@ test('every pin and every row of the list can be reached and chosen with the key
   await page.getByRole('region', { name: 'Needs a place' }).getByRole('button').focus();
   await page.keyboard.press('Space');
   await expect(page.getByTestId('chosen-device')).toContainText('tag-12');
+});
+
+test('the flat plan never asks for three.js, a choice stays from view to view, and the flat plan is back when the graphics go', async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => tower() });
+  const asked: string[] = [];
+  page.on('request', (request) => { if (/three|\/scene[.-]/.test(request.url())) asked.push(request.url()); });
+  await towered(page);
+  await page.getByRole('region', { name: 'Active alarms' }).getByRole('button', { name: /Cold store temperature/ }).click();
+  await expect(page.getByTestId('chosen-device')).toContainText('Cold store temperature');
+  await page.waitForLoadState('networkidle');
+  expect(asked).toEqual([]);
+  await page.getByRole('radio', { name: 'Stacked floors' }).click();
+  await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
+  expect(asked.length).toBeGreaterThan(0);
+  await page.locator('[data-floor="b1"]').click();
+  await page.getByRole('radio', { name: '3D with walls' }).click();
+  await expect(page.getByRole('radio', { name: /Basement/ })).toBeChecked();
+  await page.locator('[data-pin="leak-1"]').click();
+  await page.locator('canvas').evaluate((canvas: HTMLCanvasElement) => canvas.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext());
+  await expect(page.getByRole('alert').filter({ hasText: /graphics/i })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Flat plan' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: /Basement/ })).toBeChecked();
+  await expect(page.locator('main svg [data-pin="leak-1"], main [data-pin="leak-1"]').first()).toBeVisible();
+  await expect(page.getByTestId('chosen-device')).toContainText('Leak sensor');
 });
 
 test('floors are picked with the keyboard at 400 px, one picture at a time, and an alarm goes to its floor', async ({ page, baseURL }) => {

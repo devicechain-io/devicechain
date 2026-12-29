@@ -4,7 +4,7 @@
 // All floors of a building in 3D: pulled apart, or as they stand with the floors above the chosen one
 // taken off. The picture itself is hidden from screen readers; the floor picker and the list beside it
 // say the same as text. Markers and floor names are real buttons that lie over the picture.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Maximize, RotateCcw, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { openStage, useDark, useReducedMotion, type StageLoss } from '@devicechain/host-widgets/viewport3d';
@@ -15,21 +15,19 @@ import { useIsMobile } from '@/lib/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { DeviceMark } from '../DeviceMark';
+import { byElevation, toDevice, toFloor, toRoom, type FloorSelection } from '../floor-selection';
 import type { DeviceState } from '../live';
 import { readingText, shownReading, spokenDevice, type PlanDevice } from '../plan-device';
 import { DESKTOP, PHONE, extentOf, isCovered, isShown, marksOf, middleOf, toWorld, type StackFloor, type StackKind } from './geometry';
 import { paletteOf, type Palette } from './palette';
 import type { Frame, StackStage } from './scene';
 
-export type StackDevice = PlanDevice & { floor: string | null };
-export interface StackSelection { floor: string; room?: string; device?: string }
-
 export interface StackViewProps {
   floors: readonly StackFloor[];
-  devices: readonly StackDevice[];
+  devices: readonly PlanDevice[];
   kind: StackKind;
-  chosen: StackSelection;
-  onSelect: (selection: StackSelection) => void;
+  chosen: FloorSelection;
+  onSelect: (selection: FloorSelection) => void;
   /** The view cannot be shown, or not any more. */
   onUnavailable: (why: StageLoss) => void;
 }
@@ -54,7 +52,7 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
 
   // The plan is read again every minute. The same floors stay the same array, so nothing is built again.
   const said = useMemo(() => JSON.stringify(given.map(({ key, name, short, order, z, height, rooms }) => ({ key, name, short, order, z, height, rooms: rooms.map((r) => ({ key: r.key, name: r.name, polygon: r.polygon })) }))), [given]);
-  const floors = useMemo(() => (JSON.parse(said) as StackFloor[]).sort((a, b) => a.z - b.z || a.order - b.order), [said]);
+  const floors = useMemo(() => byElevation(JSON.parse(said) as StackFloor[]), [said]);
   const extent = useMemo(() => extentOf(floors), [floors]);
   const at = useMemo(() => new Map(floors.map(({ key }, i) => [key, i])), [floors]);
   const top = at.get(chosen.floor) ?? 0;
@@ -149,11 +147,6 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
     return () => { stage.current = undefined; frame.current = undefined; close(); };
   }, [ratio]);
 
-  const choose = useCallback((next: StackSelection) => {
-    const again = next.floor === chosen.floor && next.room === chosen.room && next.device === chosen.device;
-    onSelect(again ? { floor: chosen.floor } : next);
-  }, [chosen, onSelect]);
-
   // ---- Hands on the building: one turns it, two zoom and move it.
   const fingers = useRef(new Map<number, { x: number; y: number }>());
   const press = useRef<{ x: number; y: number; moved: boolean }>(undefined);
@@ -189,18 +182,21 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
     if (!fingers.current.delete(event.pointerId) || fingers.current.size > 0) return;
     const { x, y, moved } = press.current!;
     const hit = !moved && event.type === 'pointerup' ? stage.current?.pick(x, y) : null;
-    if (hit) choose(nearestDot(x, y) ?? hit);
+    if (!hit) return;
+    const dot = nearestDot(x, y);
+    onSelect(dot ? toDevice(chosen, dot) : hit.room ? toRoom(chosen, hit.floor, hit.room) : toFloor(hit.floor));
   }
   /** A small dot is hard to hit: the nearest one within a finger's width of it. */
-  function nearestDot(x: number, y: number): StackSelection | null {
+  function nearestDot(x: number, y: number): PlanDevice | null {
     const now = frame.current;
     if (!now) return null;
-    let best: StackSelection | null = null;
+    let best: PlanDevice | null = null;
     let reach = 10;
-    for (const { point, floor, room, token } of dots) {
+    for (const device of dots) {
+      const { point, floor } = device;
       const [left, up] = now.project([point!.x, point!.y], point!.z, at.get(floor!)!);
       const far = Math.hypot(left - x, up - y);
-      if (far < reach) { reach = far; best = { floor: floor!, room: room!, device: token }; }
+      if (far < reach) { reach = far; best = device; }
     }
     return best;
   }
@@ -209,11 +205,11 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
     const arrow = KEYS[event.key];
     const step = event.key === 'PageUp' ? 1 : event.key === 'PageDown' ? -1 : 0;
     if (arrow) stage.current?.move(event.shiftKey ? { right: -arrow[0] * 0.08, up: -arrow[1] * 0.08 } : { yaw: arrow[0] * TURN, pitch: arrow[1] * TILT });
-    else if (step) { if (floors[top + step]) onSelect({ floor: floors[top + step].key }); }
+    else if (step) { if (floors[top + step]) onSelect(toFloor(floors[top + step].key)); }
     else if (event.key === '+') stage.current?.move({ zoom: 1.4 });
     else if (event.key === '-') stage.current?.move({ zoom: 1 / 1.4 });
     else if (event.key === 'Home') stage.current?.reset();
-    else if (event.key === 'Escape') onSelect({ floor: chosen.floor });
+    else if (event.key === 'Escape') onSelect(toFloor(chosen.floor));
     else return;
     event.preventDefault();
   }
@@ -262,7 +258,7 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
               data-floor={floor}
               pressed={floor === chosen.floor && !chosen.room && !chosen.device}
               aria-label={[name, troubled.has(floor) && t('floorAlarms', { count: troubled.get(floor)!.count })].filter(Boolean).join(', ')}
-              onClick={() => onSelect({ floor })}
+              onClick={() => onSelect(toFloor(floor))}
               className={cn('invisible absolute left-0 top-0 inline-flex h-7 max-w-40 items-center gap-1.5 rounded-md border border-input bg-card px-2 text-xs font-medium text-foreground focus-visible:ring-2 max-sm:min-h-7 max-sm:min-w-7',
                 floor === chosen.floor && 'border-primary-fill bg-primary-fill text-primary-foreground')}
             >
@@ -281,7 +277,7 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
                 data-pin={device.token}
                 pressed={pressed}
                 aria-label={spokenDevice(device, roomNames.get(device.room!), t)}
-                onClick={() => choose({ floor: device.floor!, room: device.room!, device: device.token })}
+                onClick={() => onSelect(toDevice(chosen, device))}
                 className={cn('group invisible absolute -left-3.5 -top-9 flex h-9 w-7 origin-bottom rounded-md focus-visible:z-30 focus-visible:ring-2 max-sm:min-h-9 max-sm:min-w-7 data-[covered]:opacity-45',
                   device.state === 'alarm' ? 'z-20' : device.state === 'warning' && 'z-10', pressed && 'z-30 data-[covered]:opacity-100')}
               >

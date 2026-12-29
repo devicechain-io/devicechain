@@ -37,6 +37,7 @@ const errors: string[] = [];
 test.beforeEach(({ page }) => { errors.length = 0; page.on('pageerror', ({ message }) => errors.push(message)); });
 test.afterEach(() => { expect(errors).toEqual([]); });
 
+const toFloor = (page: Page, short: string) => page.getByTestId('floors').getByRole('radio', { name: new RegExp(`^${short}\\b`) }).click();
 const VIEWS = { plan: 'Flat plan', stack: 'Stacked floors', full: '3D with walls' };
 const show = (page: Page, view: keyof typeof VIEWS) => page.getByRole('radio', { name: VIEWS[view] }).click();
 const chosen = (page: Page) => page.locator('main').getAttribute('data-chosen');
@@ -46,7 +47,8 @@ async function open(page: Page, query = '', view: keyof typeof VIEWS = 'stack') 
   await expect(page.getByTestId('plan')).toBeVisible();
   if (view === 'plan') return;
   await show(page, view);
-  await expect(page.locator('[data-floor="g"], [data-floor="f0"]').first()).toBeVisible();
+  // Long enough for a building at the limits, drawn without a graphics card on a busy machine.
+  await expect(page.locator('[data-floor="g"], [data-floor="f0"]').first()).toBeVisible({ timeout: 20_000 });
 }
 /** Where the tip of a device's marker is: just below it is the floor of its room. */
 async function under(page: Page, device: string) {
@@ -60,7 +62,7 @@ for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'da
     await open(page, `theme=${theme}`, view);
     await fullPageShot(page, shots, `${view}-ground-${width}-${theme}`);
     expect(await faults(page)).toEqual([]);
-    await page.locator('main').getByRole('button', { name: '2', exact: true }).click();
+    await toFloor(page, '2');
     await page.getByRole('button', { name: /^Cold store \d/ }).click();
     await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
     await settled(page);
@@ -72,7 +74,7 @@ for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'da
 for (const lang of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(`full in ${lang}, ${width}`, async ({ page }) => {
   await page.setViewportSize({ width, height: 900 });
   await page.goto(`/e2e/page/building-stack.html?lang=${lang}`);
-  await page.getByRole('radio').nth(2).click();
+  await page.locator('[data-shot-option="full"]').click();
   await expect(page.locator('[data-floor="g"]')).toBeVisible();
   await fullPageShot(page, shots, `full-${lang}-${width}`);
   expect(await faults(page)).toEqual([]);
@@ -126,7 +128,7 @@ test('a dot on another floor is chosen, and dragging turns the building without 
     await page.mouse.click(cold.x - dx, cold.y + dy);
     found = (await chosen(page))!;
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'G', exact: true }).click();
+    await toFloor(page, 'G');
   }
   expect(found).toBe('2/lab/lab-humidity');
   const before = await page.locator('[data-pin="fridge"]').boundingBox();
@@ -220,7 +222,7 @@ test('a withheld place is drawn neither as a marker nor as a dot, and its alarm 
   await expect(page.locator('[data-testid=stack] [data-pin]')).toHaveCount(0);
   await expect(page.locator('[data-floor="2"]')).toHaveAccessibleName('Floor 2, 2 devices with an alarm');
   await page.locator('[data-floor="2"]').click();
-  await expect(page.getByRole('button', { name: /^Cold store temperature/ })).toContainText('Alarm');
+  await expect(page.getByRole('button', { name: /^Cold store temperature/ }).first()).toContainText('Critical');
 });
 
 test('nothing is drawn while nothing changes, also when the plan was read again', async ({ page }) => {
@@ -232,7 +234,7 @@ test('nothing is drawn while nothing changes, also when the plan was read again'
     await page.waitForTimeout(1500);
     expect((await drawn(page)).frames).toBe(frames);
     // It glides to a new choice, and stops there.
-    await page.locator('main').getByRole('button', { name: '2', exact: true }).click();
+    await toFloor(page, '2');
     await expect.poll(async () => (await drawn(page)).frames).toBeGreaterThan(frames + 5);
     await settled(page);
   }
@@ -243,7 +245,7 @@ test('the full view takes off the floors above the chosen one and stands the oth
   await expect(page.locator('[data-floor="b"]')).toBeVisible();
   await expect(page.locator('[data-floor="1"]')).toBeHidden();
   const { triangles } = await settled(page);
-  await page.getByRole('button', { name: '2', exact: true }).click();
+  await toFloor(page, '2');
   expect((await settled(page)).triangles).toBeGreaterThan(triangles);
   await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
   await expect(page.getByText('The walls are schematic.')).toBeVisible();
@@ -253,7 +255,7 @@ for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) 
   test.setTimeout(120_000);
   await page.setViewportSize({ width, height: 900 });
   await open(page, 'size=limit', view);
-  await page.locator('main').getByRole('button', { name: '30', exact: true }).click();
+  await toFloor(page, '30');
   const { calls, triangles } = await settled(page);
   const phone = width < 768;
   expect(triangles).toBeLessThanOrEqual(phone ? 150_000 : 1_000_000);
