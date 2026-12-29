@@ -85,7 +85,7 @@ dispositivo que no tiene posición de instalación propia recibe también esta.
 
 | Para hacer esto | Necesitas |
 |---|---|
-| Ver edificios, salas y en qué sala está un dispositivo | `device:read` para todos los dispositivos del tenant. Los miembros limitados a algunos clientes no ven los edificios. |
+| Ver edificios, salas y en qué sala está un dispositivo | `device:read` para todos los dispositivos del inquilino. Los miembros limitados a algunos clientes no ven los edificios. |
 | Ver la imagen de la planta y dónde están los dispositivos | además, `location:installed:read` o `location:read` |
 | Ver lecturas y alarmas | `state:read` para las lecturas, `alarm:read` para las alarmas |
 | Crear y dibujar edificios, y guardar borradores | además, `device:write` |
