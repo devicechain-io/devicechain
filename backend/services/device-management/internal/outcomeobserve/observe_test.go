@@ -340,10 +340,131 @@ func offeredOutcome(t *testing.T) (context.Context, *model.Api, string, string) 
 	o := freeze()
 	terms, err := Offer(ctx, api, o)
 	require.NoError(t, err)
+	return starterContext(ctx, api), api, o.ReviewDigest, terms
+}
+
+func starterContext(ctx context.Context, api *model.Api) context.Context {
 	api.OutcomeProfiles = []string{"room@1"}
-	ctx = auth.WithClaims(ctx, &auth.Claims{Username: "pat", Tenant: "one", TokenType: auth.TokenTypeAccess, SessionID: "sid",
+	return auth.WithClaims(ctx, &auth.Claims{Username: "pat", Tenant: "one", TokenType: auth.TokenTypeAccess, SessionID: "sid",
 		Amr: auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(time.Now())})
-	return ctx, api, o.ReviewDigest, terms
+}
+
+func TestOutcomeOfferAfterClosure(t *testing.T) {
+	ctx, api, review, freeze := reviewFixture(t)
+	ctx = starterContext(ctx, api)
+	review.Report.Last.At = time.Now().UTC().Add(-time.Minute)
+	first := freeze()
+	terms, err := Offer(ctx, api, first)
+	require.NoError(t, err)
+	require.NoError(t, Start(ctx, api, first.ReviewDigest, terms))
+	review.Report.Last.At = review.Report.Last.At.Add(time.Second)
+	pending := freeze() // another approved digest before Stop
+	require.NoError(t, api.StopOutcomeExecution(ctx, first.ReviewDigest))
+	var closed model.OutcomeOffer
+	require.NoError(t, api.RDB.DB(ctx).Take(&closed).Error)
+	require.NotNil(t, closed.ClosedAt)
+	review.Report.Last.At = *closed.ClosedAt
+	for _, stale := range []outcome.Offer{pending, freeze()} {
+		_, err := Offer(ctx, api, stale)
+		require.EqualError(t, err, model.IntentExecutionNeedsReview)
+	}
+	review.Report.Last.At = time.Now().UTC()
+	fresh := freeze()
+	terms, err = Offer(ctx, api, fresh)
+	require.NoError(t, err)
+	require.NoError(t, Start(ctx, api, fresh.ReviewDigest, terms))
+}
+
+func TestOutcomeStartRejectsPreClosureApproval(t *testing.T) {
+	// An older pod already accepted the second review as an offer.
+	ctx, api, review, freeze := reviewFixture(t)
+	review.Report.Last.At = time.Now().UTC().Add(-time.Minute)
+	next := freeze()
+	terms, err := Offer(ctx, api, next)
+	require.NoError(t, err)
+	db := api.RDB.DB(ctx)
+	at := time.Now().UTC()
+	require.NoError(t, db.Create(&model.OutcomeOffer{Token: "trial", Version: 1, ReviewDigest: "previous",
+		PermitId: new(int64(42)), ClosedAt: &at, RevokedAt: &at}).Error)
+	var refusal *model.FleetOperationError
+	require.ErrorAs(t, Start(starterContext(ctx, api), api, next.ReviewDigest, terms), &refusal)
+	require.Equal(t, model.IntentExecutionNeedsReview, refusal.Code)
+	var reservations []model.IntentPermitDevice
+	require.NoError(t, db.Find(&reservations).Error)
+	require.Empty(t, reservations)
+}
+
+func TestOutcomeClosureScope(t *testing.T) {
+	ctx, api, review, freeze := reviewFixture(t)
+	at := time.Now().UTC()
+	review.Report.Last.At = at.Add(-time.Minute)
+	closed := model.OutcomeOffer{Token: "trial", Version: 1, ReviewDigest: "other",
+		PermitId: new(int64(42)), ClosedAt: &at, RevokedAt: &at}
+	require.NoError(t, api.RDB.DB(core.WithTenant(ctx, "two")).Create(&closed).Error)
+	closed.TenantId, closed.Version = "", 2
+	require.NoError(t, api.RDB.DB(ctx).Create(&closed).Error)
+	closed.ReviewDigest, closed.Token, closed.Version = "unrelated", "other", 1
+	require.NoError(t, api.RDB.DB(ctx).Create(&closed).Error)
+	o := freeze()
+	terms, err := Offer(ctx, api, o)
+	require.NoError(t, err)
+	require.NoError(t, Start(starterContext(ctx, api), api, o.ReviewDigest, terms))
+}
+
+func TestOutcomeExpiredOfferReplacement(t *testing.T) {
+	ctx, api, review, freeze := reviewFixture(t)
+	db := api.RDB.DB(ctx)
+	review.Report.Last.At = time.Now().UTC().Add(-time.Hour)
+	old := freeze()
+	_, err := Offer(ctx, api, old)
+	require.NoError(t, err)
+	expired := time.Now().UTC().Add(-time.Minute)
+	require.NoError(t, db.Model(&model.OutcomeOffer{}).Where("review_digest = ?", old.ReviewDigest).Update("expires_at", expired).Error)
+	review.Report.Last.At = time.Now().UTC()
+	next := freeze()
+	bad := next
+	bad.ExpiresAt = expired
+	_, err = Offer(ctx, api, bad)
+	require.Error(t, err)
+	var row model.OutcomeOffer
+	require.NoError(t, db.Where("review_digest = ?", old.ReviewDigest).Take(&row).Error)
+	require.Nil(t, row.RevokedAt, "failed replacement must roll back retirement")
+	terms, err := Offer(ctx, api, next)
+	require.NoError(t, err)
+	require.NoError(t, db.Where("review_digest = ?", old.ReviewDigest).Take(&row).Error)
+	require.NotNil(t, row.RevokedAt)
+	require.Nil(t, row.PermitId)
+	require.NoError(t, Start(starterContext(ctx, api), api, next.ReviewDigest, terms))
+}
+
+func TestOutcomeExpiredPermitIsNotAnUnstartedOffer(t *testing.T) {
+	ctx, api, review, freeze := reviewFixture(t)
+	ctx = starterContext(ctx, api)
+	first := freeze()
+	terms, err := Offer(ctx, api, first)
+	require.NoError(t, err)
+	require.NoError(t, Start(ctx, api, first.ReviewDigest, terms))
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Model(&model.OutcomeOffer{}).Where("review_digest = ?", first.ReviewDigest).
+		Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	review.Report.Last.At = time.Now().UTC()
+	_, err = Offer(ctx, api, freeze())
+	require.EqualError(t, err, model.IntentExecutionTermsChanged)
+	var row model.OutcomeOffer
+	require.NoError(t, db.Where("review_digest = ?", first.ReviewDigest).Take(&row).Error)
+	require.Nil(t, row.ClosedAt)
+}
+
+func TestOutcomeLiveOfferBlocksReplacement(t *testing.T) {
+	ctx, api, review, freeze := reviewFixture(t)
+	review.Report.Last.At = time.Now().UTC().Add(-time.Minute)
+	old := freeze()
+	terms, err := Offer(ctx, api, old)
+	require.NoError(t, err)
+	review.Report.Last.At = time.Now().UTC()
+	_, err = Offer(ctx, api, freeze())
+	require.EqualError(t, err, model.IntentExecutionTermsChanged)
+	require.NoError(t, Start(starterContext(ctx, api), api, old.ReviewDigest, terms))
 }
 
 func TestOutcomeProfileList(t *testing.T) {

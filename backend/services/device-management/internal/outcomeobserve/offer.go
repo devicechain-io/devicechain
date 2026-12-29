@@ -95,6 +95,11 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 		}
 		// Both the permanent review key and the live publication key must agree.
 		if starter == nil {
+			expired := tx.Where("token = ? AND version = ? AND review_digest <> ? AND revoked_at IS NULL AND permit_id IS NULL AND expires_at <= ?",
+				r.Token, r.Version, o.ReviewDigest, row.CreatedAt)
+			if err := model.CloseOutcomePermits(tx, expired, model.IntentExecutionExpired); err != nil {
+				return err
+			}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
 				return err
 			}
@@ -102,6 +107,13 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 		var live model.OutcomeOffer
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND review_digest = ? AND revoked_at IS NULL", tenant, o.ReviewDigest).Limit(1).Find(&live).Error; err != nil {
 			return err
+		}
+		// A live start checks inside OpenOutcomePermit. A retry of a closed
+		// review should get the same refusal even though its live row is gone.
+		if starter == nil || live.ReviewDigest == "" {
+			if err := model.CheckOutcomeReview(tx, r); err != nil {
+				return err
+			}
 		}
 		if live.TermsDigest != digest || live.Token != r.Token || live.Version != r.Version || !live.ExpiresAt.Equal(o.ExpiresAt) || live.Review != o.Review || live.Reviewers != row.Reviewers {
 			return Refusal(model.IntentExecutionTermsChanged)

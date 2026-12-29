@@ -1001,6 +1001,31 @@ func TestOutcomePermitLifecycle(t *testing.T) {
 	requireFleetCode(t, open(), IntentExecutionNeedsReview)
 }
 
+func TestOutcomeRestartUsesDatabaseClock(t *testing.T) {
+	e := actingFixture(t, 1)
+	db := e.api.RDB.DB(e.ctx)
+	// A pod an hour ahead would accept a decision still in the database's future.
+	e.now = e.now.Add(-time.Hour)
+	closed := e.now.Add(-time.Minute)
+	require.NoError(t, db.Create(&OutcomeOffer{Token: "trial", Version: 1, ReviewDigest: "old",
+		PermitId: new(int64(7)), ClosedAt: &closed, RevokedAt: &closed}).Error)
+	row := OutcomeOffer{Token: "trial", Version: 1, ReviewDigest: "next", ExpiresAt: e.now.Add(2 * time.Hour)}
+	require.NoError(t, db.Create(&row).Error)
+	d := e.devs[0]
+	r := outcome.Review{Binding: outcome.Binding{Token: row.Token, Version: row.Version, Incarnation: uint64(d.ID)}}
+	r.Spec.DeviceToken, r.Spec.ConfigKey = d.Token, "k"
+	open := func(at time.Time) error {
+		r.Report.Last.At = at
+		claims, _ := auth.ClaimsFromContext(e.person(e.now))
+		return db.Transaction(func(tx *gorm.DB) error {
+			return row.OpenOutcomePermit(tx, r, claims)
+		})
+	}
+	requireFleetCode(t, open(e.now.Add(time.Minute)), IntentExecutionNeedsReview)
+	requireFleetCode(t, open(closed), IntentExecutionNeedsReview)
+	require.NoError(t, open(e.now))
+}
+
 func outcomeLease(t *testing.T) (*actingEnv, func() OutcomeOffer) {
 	e := actingFixture(t, 1)
 	db := e.api.RDB.DB(e.ctx)
@@ -1629,6 +1654,54 @@ func TestOutcomeExpiredUnstarted(t *testing.T) {
 	var post OutcomePost
 	require.NoError(t, e.db.Take(&post).Error)
 	require.EqualValues(t, 2, post.StepNumber)
+}
+
+func TestOutcomeSweepFinishesPostedPause(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	s := outcomeStep{OutcomeOffer: e.offer}
+	var pauseErr error
+	fleetPostHook = func(stage string, _ *gorm.DB) {
+		if stage == "done" { // the post committed before the driver could finish
+			_, pauseErr = e.api.PauseFleetOperation(e.ctx, s.stepToken(), "bob")
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	require.NoError(t, e.pass())
+	require.NoError(t, pauseErr)
+	require.Equal(t, FleetDispatchPaused, e.firstStep(t).Dispatch)
+	e.stopped(t, FleetPauseUser)
+	closed := e.now
+	e.now = e.now.Add(time.Minute)
+	e.api.OutcomeProfiles = nil
+	for range 2 {
+		_, err := e.api.ExpireFleetOperations(e.ctx)
+		require.NoError(t, err)
+		op := e.firstStep(t)
+		require.Equal(t, FleetDispatchDispatched, op.Dispatch)
+		require.True(t, op.DispatchedAt.Valid)
+		require.Equal(t, FleetEvidenceOpen, op.Evidence)
+		require.False(t, op.ClosedAt.Valid)
+		require.Equal(t, []string{"CREATE", "START", "PAUSE", "DISPATCHED"}, events(t, e.api, e.ctx, &op))
+		var permit OutcomeOffer
+		require.NoError(t, e.db.Where("permit_id = ?", e.offer.PermitId).Take(&permit).Error)
+		require.Equal(t, &closed, permit.ClosedAt)
+		require.Equal(t, new(FleetPauseUser), permit.StopCode)
+		e.posts(t, 1)
+	}
+}
+
+func TestSweepLeavesPostedOrdinaryPauseAlone(t *testing.T) {
+	e := postFixture(t, "v1", false)
+	require.NoError(t, e.api.RDB.DB(e.ctx).AutoMigrate(&IntentPermit{}, &OutcomeOffer{}))
+	require.Equal(t, FleetPosted, e.post(t).Outcome)
+	_, err := e.api.PauseFleetOperation(e.ctx, e.op.Token, "bob")
+	require.NoError(t, err)
+	_, err = e.api.ExpireFleetOperations(e.ctx)
+	require.NoError(t, err)
+	op, err := e.api.fleetOperationByToken(e.ctx, e.op.Token)
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchPaused, op.Dispatch)
+	require.Equal(t, []string{"CREATE", "START", "PAUSE"}, events(t, e.api, e.ctx, op))
 }
 
 func TestOutcomeAbortAfterPost(t *testing.T) {

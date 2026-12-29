@@ -199,11 +199,34 @@ func (api *Api) outcomeParent(tx *gorm.DB, id uint) string {
 	return ""
 }
 
+// CheckOutcomeReview runs after acquiring the live publication key. A prior
+// permit may have closed while the insert waited. Retired offers that never
+// became permits do not start another review period.
+func CheckOutcomeReview(tx *gorm.DB, r outcome.Review) error {
+	var previous OutcomeOffer
+	err := tx.Select("closed_at").Where("token = ? AND version = ? AND permit_id IS NOT NULL AND closed_at IS NOT NULL", r.Token, r.Version).
+		Order("closed_at DESC").Limit(1).Find(&previous).Error
+	if err != nil || previous.ClosedAt == nil {
+		return err
+	}
+	now, err := fleetDBNow(tx)
+	if err != nil {
+		return err
+	}
+	if !r.Report.Last.At.After(*previous.ClosedAt) || r.Report.Last.At.After(now) {
+		return fleetErr(IntentExecutionNeedsReview, IntentExecutionNeedsReview)
+	}
+	return nil
+}
+
 // OpenOutcomePermit requires the live review locked for update. No lease
 // exists until the first independent confirmation after this transaction.
 func (o OutcomeOffer) OpenOutcomePermit(tx *gorm.DB, r outcome.Review, claims *auth.Claims) error {
 	if o.PermitId != nil || o.ClosedAt != nil {
 		return fleetErr(IntentExecutionNeedsReview, "this review was already started")
+	}
+	if err := CheckOutcomeReview(tx, r); err != nil {
+		return err
 	}
 	var missing int64
 	if err := tx.Model(&IntentPermitDevice{}).Where("config_key IS NULL").Count(&missing).Error; err != nil {

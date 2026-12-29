@@ -48,6 +48,47 @@ func postgresStore(t *testing.T) *rdb.RdbManager {
 	return mgr
 }
 
+func waitForOfferLock(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var waiting int64
+		err := db.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0").Scan(&waiting).Error
+		return err == nil && waiting == 1
+	}, 3*time.Second, 10*time.Millisecond, "the second offer never waited")
+}
+
+func TestOutcomeOfferWaitsForClosurePostgres(t *testing.T) {
+	doorStore = postgresStore
+	t.Cleanup(func() { doorStore = nil })
+	f, api, b := door(t)
+	ctx := starterContext(f.ctx, api)
+	db := api.RDB.DB(ctx)
+	api.PrincipalStanding, api.IntentActing = standing{}, true
+	require.NoError(t, db.Create(&model.IntentExecutionPolicy{Enabled: true}).Error)
+	_, review, freeze := offered(t, ctx, api, b)
+	now, err := rdb.WallNow(db, time.Now)
+	require.NoError(t, err)
+	review.Report.Last.At = now.Add(-time.Minute)
+	first := freeze()
+	terms, err := Offer(ctx, api, first)
+	require.NoError(t, err)
+	require.NoError(t, Start(ctx, api, first.ReviewDigest, terms))
+	review.Report.Last.At = now
+	next := freeze()
+
+	tx := db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, model.CloseOutcomePermits(tx, tx.Where("review_digest = ?", first.ReviewDigest), model.IntentExecutionUserStop))
+	done := make(chan error, 1)
+	go func() {
+		_, err := Offer(ctx, api, next)
+		done <- err
+	}()
+	waitForOfferLock(t, db)
+	require.NoError(t, tx.Commit().Error)
+	require.EqualError(t, <-done, model.IntentExecutionNeedsReview)
+}
+
 // Two offers for one publication, the second started while the first holds its uncommitted row.
 func TestConcurrentOffersPostgres(t *testing.T) {
 	doorStore = postgresStore
@@ -81,11 +122,7 @@ func TestConcurrentOffersPostgres(t *testing.T) {
 						digest, err := Offer(ctx, api, second)
 						late <- answer{digest, err}
 					}()
-					require.Eventually(t, func() bool {
-						var waiting int64
-						err := db.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0").Scan(&waiting).Error
-						return err == nil && waiting == 1
-					}, 3*time.Second, 10*time.Millisecond, "the second offer never waited")
+					waitForOfferLock(t, db)
 				})
 			}))
 			digest, err := Offer(ctx, api, first)

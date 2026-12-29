@@ -670,14 +670,14 @@ func (api *Api) AbortFleetOperation(ctx context.Context, token, actor string) (*
 // post lock it, and before the lines. Nothing that holds a permit waits for a fence or an operation row.
 func (api *Api) abortFleetOperation(ctx context.Context, token, actor string, byPerson bool) (*FleetOperation, error) {
 	aborted, err := api.fleetControl(ctx, token, fleetEventAbort, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
+		var posted int64
 		if !byPerson && outcomeWave(op) {
 			// A post shares the operation fence until commit. Its header can
 			// still be RUNNING while finishDriven waits for this same fence.
-			var posted int64
 			if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPostedPredicate, op.ID).Count(&posted).Error; err != nil {
 				return nil, nil, err
 			}
-			if posted != 0 {
+			if posted != 0 && op.Dispatch != FleetDispatchPaused {
 				return nil, nil, errFleetNotDue
 			}
 		}
@@ -695,6 +695,13 @@ func (api *Api) abortFleetOperation(ctx context.Context, token, actor string, by
 			}
 			if err := op.closeOutcomePermit(tx, reason); err != nil {
 				return nil, nil, err
+			}
+			// A pause after the last post superseded the driver's epoch.
+			// Finish under this fence, leaving the pause in the event history.
+			if !byPerson && posted > 0 && posted == int64(op.TargetCount) {
+				changes, event := fleetDispatchChanges(op, posted, now)
+				changes["pause_reason"] = ""
+				return changes, event, nil
 			}
 		} else if byPerson && op.IntentPermitId.Valid {
 			if _, err := closeIntentPermits(tx, tx.Where("id = ?", op.IntentPermitId.Int64), IntentWaveAborted, actor); err != nil {
