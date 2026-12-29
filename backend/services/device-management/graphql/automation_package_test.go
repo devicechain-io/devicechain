@@ -42,8 +42,15 @@ func (p *packagePeer) Query(_ context.Context, _, tenant, query string, vars map
 	if strings.Contains(query, "exportPackageSnapshot") {
 		req, refusal := w.DecodePackage[w.ExportRequest](raw)
 		require.Empty(p.t, refusal)
-		require.True(p.t, req.VerdictsOnly && req.Label == "" && req.Revision == 0 && len(req.Rules) <= w.MaxRules)
-		answer = w.ExportAnswer{Reasons: make([]w.ExportReason, len(req.Rules))}
+		require.True(p.t, len(req.Rules) <= w.MaxRules)
+		out := w.ExportAnswer{Reasons: make([]w.ExportReason, len(req.Rules))}
+		if !req.VerdictsOnly {
+			require.Equal(p.t, "Too warm", req.Rules[0].Name, "the file is built from the rule's name")
+			out.FileJSON = "file"
+		} else {
+			require.True(p.t, req.Label == "" && req.Revision == 0)
+		}
+		answer = out
 	} else {
 		p.plans++
 		req, refusal := w.DecodePackage[w.PlanRequest](raw)
@@ -71,6 +78,7 @@ func TestPackageReceiptFirst(t *testing.T) {
 	m := &model.MetricDefinition{DeviceProfileId: profile.ID, MetricKey: "temp", DataType: "DOUBLE"}
 	m.Token = "temperature"
 	require.NoError(t, db.Create(m).Error)
+	require.NoError(t, db.Model(&model.DetectionRule{}).Where("token = ?", "r1").Update("name", "Too warm").Error)
 	_, err := api.PublishDeviceProfile(ctx, "profile", nil, nil, "creator")
 	require.NoError(t, err)
 	policy := model.DefaultReviewPolicySettings()
@@ -88,6 +96,9 @@ func TestPackageReceiptFirst(t *testing.T) {
 	res := schema.Exec(ctx, packageExport, "", nil)
 	require.Empty(t, res.Errors)
 	require.JSONEq(t, `{"exportAutomationPackage":{"rules":[{"ruleToken":"r1","exportable":true,"reason":null}],"fileJson":null,"refusal":null}}`, string(res.Data))
+	named := schema.Exec(ctx, strings.Replace(packageExport, "ruleTokens:[]", `ruleTokens:["r1"]`, 1), "", nil)
+	require.Empty(t, named.Errors)
+	require.Equal(t, "file", automationWireData(t, named.Data, "exportAutomationPackage")["fileJson"])
 	// Refused before the profile is looked up, but not before the rights are checked.
 	unknown := strings.Replace(packagePlanQuery, `"profile"`, `"none"`, 1)
 	many := `{packageKey:"m", metricKey:"temp"}`
