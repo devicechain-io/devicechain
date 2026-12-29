@@ -83,7 +83,7 @@ func recordEverything(t *testing.T) []recordedCall {
 		b.Profiles[1].CalculatedMetrics = nil
 		b.Profiles[1].Commands = nil
 		b.Profiles[1].Rules = nil
-		b.Profiles[1].Outcome = nil
+		b.Profiles[1].Outcome = clearDoc
 		b.Profiles[1].Decoder = Doc(`{"kind":"CEL","envVersion":1,"input":"FRAME"}`)
 		b.Dashboards[0].Name = "metadata only"
 		var keep []Metric

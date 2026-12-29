@@ -799,6 +799,13 @@ func (b beforeOutcome) Query(ctx context.Context, endpoint, query string, vars m
 		return &userclient.GraphQLError{Messages: []string{
 			`Cannot query field "outcome" on type "DeviceProfile".`, `Cannot query field "outcome" on type "DeviceProfileVersion".`}}
 	}
+	// It does not return what a newer pod stored either.
+	for _, p := range b.profiles {
+		if limits, ok := p["outcome"]; ok {
+			delete(p, "outcome")
+			defer func() { p["outcome"] = limits }()
+		}
+	}
 	return b.fakeTenant.Query(ctx, endpoint, query, vars, out)
 }
 
@@ -819,5 +826,49 @@ func TestAnInstanceWithoutOutcomeLimitsIsStillRead(t *testing.T) {
 	b.Profiles[1].Outcome = Doc(`{"measurement":"temp"}`)
 	if _, err = PlanBundle(context.Background(), old, ep(), b, env(defaultEnv)); err == nil || !strings.Contains(err.Error(), "does not serve") {
 		t.Fatalf("a bundle with limits must be refused, got %v", err)
+	}
+}
+
+// A bundle made before outcome limits, or exported from a pod that does not serve them, has no
+// outcome section. It must not remove what the tenant stores. Only an explicit null does.
+func TestABundleWithoutOutcomeLimitsKeepsTheStoredOnes(t *testing.T) {
+	f, dir := seeded(t)
+	limits := Doc(`{"measurement":"temp"}`)
+	editBundle(t, dir, func(b *Bundle) { b.Profiles[1].Outcome = limits })
+	apply(t, f, dir, env(defaultEnv))
+	token := ""
+	stored := func() any { return f.profiles[token]["outcome"] }
+
+	// Exported while an old pod answers: the section is missing.
+	old := filepath.Join(t.TempDir(), "old")
+	if _, err := Export(context.Background(), beforeOutcome{f}, ep(), mustKinds(t, "profiles"), false, old, ""); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Read(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token = b.Profiles[1].Token
+	if stored() != string(limits) || b.Profiles[1].Outcome != nil {
+		t.Fatalf("set-up: stored %v, exported %s", stored(), b.Profiles[1].Outcome)
+	}
+	p := plan(t, f, old, env(defaultEnv))
+	if !p.Empty() || strings.Count(planText(p), "the stored outcome limits are kept") != 1 {
+		t.Fatalf("the plan must change nothing and say so once:\n%s", planText(p))
+	}
+	// Another change of the same profile publishes it and still keeps them.
+	editBundle(t, old, func(b *Bundle) { b.Profiles[1].Name = "renamed" })
+	apply(t, f, old, env(defaultEnv))
+	if stored() != string(limits) {
+		t.Fatalf("the stored limits are gone: %v", stored())
+	}
+
+	editBundle(t, old, func(b *Bundle) { b.Profiles[1].Outcome = clearDoc })
+	apply(t, f, old, env(defaultEnv))
+	if stored() != nil {
+		t.Fatalf("an explicit null must remove the limits, got %v", stored())
+	}
+	if p := plan(t, f, old, env(defaultEnv)); !p.Empty() {
+		t.Fatalf("after the removal the plan is not empty:\n%s", planText(p))
 	}
 }
