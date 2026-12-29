@@ -63,18 +63,26 @@ type compareRuleVersionsInput struct {
 	ConstantMetrics    *[]string
 }
 
-// CompareRuleVersions is the service-only recorded-input comparison adapter.
-func (r *SchemaResolver) CompareRuleVersions(ctx context.Context, args struct{ Input compareRuleVersionsInput }) (*CompareRuleVersionsResultResolver, error) {
+func deviceManagementTenant(ctx context.Context) (string, error) {
 	if err := auth.AuthorizeService(ctx, auth.DeviceRead); err != nil {
-		return nil, auth.ErrForbidden
+		return "", auth.ErrForbidden
 	}
 	claims, ok := auth.ClaimsFromContext(ctx)
 	if !ok || claims.Subject != "device-management" || auth.IsAgentOrigin(claims) {
-		return nil, auth.ErrForbidden
+		return "", auth.ErrForbidden
 	}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || tenant == "" {
-		return nil, core.ErrNoTenant
+		return "", core.ErrNoTenant
+	}
+	return tenant, nil
+}
+
+// CompareRuleVersions is the service-only recorded-input comparison adapter.
+func (r *SchemaResolver) CompareRuleVersions(ctx context.Context, args struct{ Input compareRuleVersionsInput }) (*CompareRuleVersionsResultResolver, error) {
+	tenant, err := deviceManagementTenant(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

@@ -10,6 +10,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-processing/internal/evaluate"
 	"github.com/devicechain-io/dc-microservice/calcfield"
+	"github.com/devicechain-io/dc-microservice/solutionwire"
 )
 
 // What a check expects of an alarm.
@@ -20,14 +21,7 @@ const (
 	ExpectClears = "CLEARS"      // going back clears it
 )
 
-// Check is one tested expectation of one alarm: a value, how long it was held, and the outcome.
-type Check struct {
-	AlarmKey string
-	Expect   string
-	Value    float64
-	Seconds  int
-	Passed   bool
-}
+type Check = solutionwire.Check
 
 // The checks' devices. Each is its own series, so the two values cannot affect each other.
 const (
@@ -80,12 +74,12 @@ func (c *Compiled) RunChecks(ctx context.Context, tenant string, lateness time.D
 				cleared = at == back
 			}
 		}
-		checks = append(checks, Check{a.Key, ExpectQuiet, quiet, a.ForSeconds, silent})
+		checks = append(checks, Check{AlarmKey: a.Key, Expect: ExpectQuiet, Value: quiet, Seconds: a.ForSeconds, Passed: silent})
 		if a.ForSeconds > 0 {
-			checks = append(checks, Check{a.Key, ExpectWaits, alarm, a.ForSeconds - 1, waited})
+			checks = append(checks, Check{AlarmKey: a.Key, Expect: ExpectWaits, Value: alarm, Seconds: a.ForSeconds - 1, Passed: waited})
 		}
-		checks = append(checks, Check{a.Key, ExpectRaises, alarm, a.ForSeconds, waited && raised == 1},
-			Check{a.Key, ExpectClears, quiet, 0, cleared})
+		checks = append(checks, Check{AlarmKey: a.Key, Expect: ExpectRaises, Value: alarm, Seconds: a.ForSeconds, Passed: waited && raised == 1},
+			Check{AlarmKey: a.Key, Expect: ExpectClears, Value: quiet, Seconds: 0, Passed: cleared})
 	}
 	return checks, nil
 }
