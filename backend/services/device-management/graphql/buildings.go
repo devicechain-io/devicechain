@@ -22,8 +22,11 @@ func authorizeBuilding(ctx context.Context, right auth.Authority) error {
 	if err := auth.Authorize(ctx, right); err != nil {
 		return err
 	}
-	if !model.BuildingsPreview() || core.IsSystemContext(ctx) {
+	if core.IsSystemContext(ctx) {
 		return auth.ErrForbidden
+	}
+	if !model.BuildingsPreview() {
+		return model.ErrFeatureOff
 	}
 	return nil
 }
