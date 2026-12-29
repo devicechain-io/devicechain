@@ -110,6 +110,7 @@ func deletionHoldersUnder(root string) ([]string, error) {
 				// foreign holders. Cross-entity group/customer references DO exist,
 				// as do profile decoder samples naming a device; keep those covered.
 				crossEntity := fields["CustomerToken"] || fields["AreaToken"] || fields["AssetToken"] || fields["GroupToken"]
+				crossEntity = crossEntity || fields["DecisionDigest"] && fields["Incarnation"]
 				if holder && deletionGORMStruct(st) {
 					switch name {
 					case "PendingEntityDeletion", "PendingSessionKick", "PendingRevocationKick": // owner's deletion/session bookkeeping
