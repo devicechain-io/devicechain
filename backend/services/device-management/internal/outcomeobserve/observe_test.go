@@ -53,7 +53,7 @@ func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 		&model.DeviceProfileVersion{DeviceProfileId: 1, Version: 1, Snapshot: []byte(`{"configuration":[{"key":"heat","valueType":"LONG"}],
 		"metrics":[{"ID":11,"MetricKey":"temp","DataType":"DOUBLE","Unit":{"Valid":true,"String":"C"}},
 		{"ID":12,"MetricKey":"setting","DataType":"INT","Unit":{"Valid":true,"String":"C"}}]}`)},
-		&model.DeviceType{ProfileId: new(uint(1))},
+		&model.DeviceType{TokenReference: rdb.TokenReference{Token: "thermostats"}, ProfileId: new(uint(1))},
 		&model.Device{Model: gorm.Model{ID: 7}, TokenReference: rdb.TokenReference{Token: "thermostat"}, DeviceTypeId: 1},
 		&model.EntityAttribute{EntityType: "device", EntityId: 7, Scope: "SHARED", AttrKey: "heat", ValueType: "LONG", Value: sql.NullString{String: "21", Valid: true}},
 		&model.AttributeGeneration{DeviceId: 7, Scope: "SHARED", AttrKey: "heat", Generation: 9},
@@ -65,11 +65,28 @@ func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 		require.NoError(t, db.AutoMigrate(rows...))
 		require.NoError(t, rdb.RegisterTenantScoping(db))
 	}
-	for _, row := range rows {
-		require.NoError(t, db.WithContext(f.ctx).Create(row).Error)
-	}
+	seed(t, db.WithContext(f.ctx), rows...)
 	api := &model.Api{RDB: mgr, IntentSeam: intentseam.New()}
 	return f, api, outcome.Batch{After: f.start, Targets: []outcome.Target{{Token: "trial", Version: 1, Spec: spec, Incarnation: 7}}}
+}
+
+// seed writes rows as they stand. PostgreSQL's write guards want each row's own protocol, so they are
+// off for this one transaction.
+func seed(t *testing.T, db *gorm.DB, rows ...any) {
+	t.Helper()
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		if tx.Name() == "postgres" {
+			if err := tx.Exec("SET LOCAL session_replication_role = replica").Error; err != nil {
+				return err
+			}
+		}
+		for _, row := range rows {
+			if err := tx.Create(row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 }
 
 func TestObserveInterveningDisagreement(t *testing.T) {
@@ -96,9 +113,9 @@ func TestObserveInterveningDisagreement(t *testing.T) {
 
 func TestObserveReplacement(t *testing.T) {
 	f, api, b := door(t)
-	require.NoError(t, api.RDB.DB(f.ctx).Create(&model.DeviceReplacement{DeviceId: 7, RetiredCredentialTokens: []byte("[]")}).Error)
 	released := sample().OccurredTime.Add(-2 * time.Hour)
-	require.NoError(t, api.RDB.DB(f.ctx).Create(&model.UnitReplacement{DeviceID: 7, Generation: new(uint(1)), CommandsReleased: &released, UpdatesReleased: &released}).Error)
+	seed(t, api.RDB.DB(f.ctx), &model.DeviceReplacement{DeviceId: 7, RetiredCredentialTokens: []byte("[]")},
+		&model.UnitReplacement{DeviceID: 7, Generation: new(uint(1)), CommandsReleased: &released, UpdatesReleased: &released})
 	require.Equal(t, outcome.TargetChanged, Observe(f.ctx, api, f.manager, b).Rows[0].Reason)
 	b.Targets[0].Generation = 1
 	require.Empty(t, Observe(f.ctx, api, f.manager, b).Rows[0].Reason)
