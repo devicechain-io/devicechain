@@ -83,6 +83,8 @@ describe('Stop', () => {
     expect((await button('Stop room-201-comfort, version 3')).disabled).toBe(false);
     await screen.findByText(/The permission ended and cannot be renewed/);
     expect(screen.queryByText('May change the setting')).toBeNull();
+    // Still there once everything the page asks for has answered.
+    await button('Stop room-201-comfort, version 3');
   });
 
   it('works while the automation service does not answer', async () => {
