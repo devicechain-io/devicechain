@@ -74,10 +74,10 @@ const byKey = (_: string, value: unknown) => (value && typeof value === 'object'
 /** Compares what the plans say. The server gives a stored plan back with its fields in another order. */
 export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a, byKey) === JSON.stringify(b, byKey);
 
-/** Null for a plan this console does not know how to edit, or the server would not take back. */
-export function parsePlan(text: string, severalFloors: boolean): PlanDocument | null {
+/** Null for a plan this console does not know how to edit. */
+export function parsePlan(text: string): PlanDocument | null {
   const plan = JSON.parse(text) as PlanDocument;
-  return (plan.schemaVersion === 1 && plan.floors.length === 1) || (severalFloors && plan.schemaVersion === 2) ? plan : null;
+  return (plan.schemaVersion === 1 && plan.floors.length === 1) || plan.schemaVersion === 2 ? plan : null;
 }
 
 export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Floor): Backdrop {

@@ -16,7 +16,7 @@ import i18n from 'i18next';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
-import { settled, toDevice, toFloor, toRoom, type FloorSelection } from '@/routes/buildings/floor-selection';
+import { byElevation, settled, toDevice, toFloor, toRoom, type FloorSelection } from '@/routes/buildings/floor-selection';
 import { FloorPicker } from '@/routes/buildings/FloorPicker';
 import type { DeviceState } from '@/routes/buildings/live';
 import type { PlanDevice } from '@/routes/buildings/plan-device';
@@ -64,7 +64,9 @@ function atTheLimit(): ReturnType<typeof juniperHouse> {
   return { floors, spots };
 }
 
-const { floors, spots } = query.get('size') === 'limit' ? atTheLimit() : juniperHouse();
+const { floors: drawn, spots } = query.get('size') === 'limit' ? atTheLimit() : juniperHouse();
+// As the page has them: from the lowest up.
+const floors = byElevation(drawn);
 const withheld = query.has('withheld');
 const floorOf = new Map(floors.flatMap(({ key, rooms }) => rooms.map((room) => [room.key, key] as const)));
 const time = '2026-12-29T08:05:00Z';

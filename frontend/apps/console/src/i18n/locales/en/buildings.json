@@ -243,5 +243,16 @@
   "createNow": "Create building",
   "fromLeft": "Pixels from the left",
   "fromBottom": "Pixels from the bottom",
-  "keysPlace": "Click to set the place, or use the arrow keys (with Shift for bigger steps) and Enter. Drag to move the picture, + and - to zoom."
+  "keysPlace": "Click to set the place, or use the arrow keys (with Shift for bigger steps) and Enter. Drag to move the picture, + and - to zoom.",
+  "area": "Area (optional)",
+  "areaHelp": "Customers see a room only through its area.",
+  "areaSelect": "Choose an area",
+  "areaSearch": "Search areas",
+  "areaNone": "No areas found.",
+  "areaKept": "Linked to the area {{token}}. You may not read areas, so the link stays as it is.",
+  "areaFailed": "The areas could not be read. The room keeps its link.",
+  "areaUnlink": "Remove link",
+  "problem_area": "The linked area {{token}} was deleted or changed its ID. Choose another area or remove the link.",
+  "floorsOff": "Plans with several floors are switched off on this instance. This plan can be viewed but not changed here; devices can still be placed.",
+  "versionArea": "Version {{version}} links a room to an area that was deleted or changed its ID, so it cannot be copied to the draft."
 }

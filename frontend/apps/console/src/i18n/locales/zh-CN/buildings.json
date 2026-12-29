@@ -243,5 +243,16 @@
   "createNow": "创建建筑",
   "fromLeft": "距左侧像素",
   "fromBottom": "距底部像素",
-  "keysPlace": "点击设置位置，或使用方向键（按住 Shift 移动更大步长）和 Enter。拖动可移动图片，+ 和 - 可缩放。"
+  "keysPlace": "点击设置位置，或使用方向键（按住 Shift 移动更大步长）和 Enter。拖动可移动图片，+ 和 - 可缩放。",
+  "area": "区域（可选）",
+  "areaHelp": "客户只能通过房间所属的区域看到该房间。",
+  "areaSelect": "选择区域",
+  "areaSearch": "搜索区域",
+  "areaNone": "未找到区域。",
+  "areaKept": "已关联到区域 {{token}}。你无权读取区域，因此关联保持不变。",
+  "areaFailed": "无法读取区域。房间的关联保持不变。",
+  "areaUnlink": "移除关联",
+  "problem_area": "关联的区域 {{token}} 已被删除或更改了 ID。请选择其他区域或移除关联。",
+  "floorsOff": "此实例已关闭多楼层平面图。此平面图可以查看，但无法在这里更改；仍可放置设备。",
+  "versionArea": "版本 {{version}} 将某个房间关联到已被删除或更改了 ID 的区域，因此无法复制到草稿。"
 }

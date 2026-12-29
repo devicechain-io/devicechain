@@ -83,6 +83,8 @@ const draft = {
 };
 const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt, severalFloors: false } });
 answers.BuildingDraft = () => drafted(draft);
+answers.Areas = () => ({ areas: pages([['11', 'north-hall', 'North hall'], ['12', 'river-terrace', null]].map(([id, token, name]) => ({ id, token, name, description: null, metadata: null, createdAt: null, updatedAt: null, areaType: null }))) });
+const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
 answers.BuildingVersions = () => ({ buildingVersions: [3, 2, 1].map((version) => ({ version, publishedAt: `2026-12-${10 + version * 3}T09:30:00Z`, publishedBy: version === 2 ? 'lee@example.com' : 'sam@example.com' })) });
 answers.LocalFrames = () => ({ localFrames: pages([{ name: 'Campus north', description: null, metadata: null, createdAt: building.updatedAt, updatedAt: building.updatedAt, ...draft.frame }]) });
 /** The same draft on a server that takes several floors, with an upper floor and a basement without a picture. */
@@ -180,6 +182,9 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   }, says: /not a PNG or JPEG/ },
   { name: 'edit-rooms', go: (page) => edit(page, 'Rooms'), says: /4 corners/ },
   { name: 'edit-room', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /Name of the room/ },
+  { name: 'edit-room-area', over: { BuildingDraft: linkedTo('11', 'north-hall') }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); await page.getByRole('button', { name: /^Area \(optional\)/ }).click(); }, says: /river-terrace/ },
+  { name: 'edit-room-area-gone', over: { BuildingDraft: linkedTo('9', 'old-hall') }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /The linked area old-hall was deleted/ },
+  { name: 'floors-off', over: { BuildingDraft: () => ({ buildingDraft: { ...floorsDraft().buildingDraft, severalFloors: false } }), PublishedBuilding: () => tower() }, go: async (page) => { await page.goto(`${PLAN}/edit`); await expect(page.getByRole('button', { name: /^Cold store temperature/ })).toBeVisible(); }, says: /switched off on this instance/ },
   { name: 'edit-room-overlap', go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: /^Stairs/ }).click();

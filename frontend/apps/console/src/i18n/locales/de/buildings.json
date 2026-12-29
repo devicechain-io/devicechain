@@ -243,5 +243,16 @@
   "createNow": "Gebäude anlegen",
   "fromLeft": "Pixel von links",
   "fromBottom": "Pixel von unten",
-  "keysPlace": "Klicken Sie auf den Platz, oder nehmen Sie die Pfeiltasten (mit Umschalt für größere Schritte) und die Eingabetaste. Ziehen verschiebt das Bild, + und - ändern die Größe."
+  "keysPlace": "Klicken Sie auf den Platz, oder nehmen Sie die Pfeiltasten (mit Umschalt für größere Schritte) und die Eingabetaste. Ziehen verschiebt das Bild, + und - ändern die Größe.",
+  "area": "Bereich (optional)",
+  "areaHelp": "Kunden sehen einen Raum nur über seinen Bereich.",
+  "areaSelect": "Bereich wählen",
+  "areaSearch": "Bereiche suchen",
+  "areaNone": "Keine Bereiche gefunden.",
+  "areaKept": "Mit dem Bereich {{token}} verknüpft. Sie dürfen Bereiche nicht lesen, deshalb bleibt die Verknüpfung, wie sie ist.",
+  "areaFailed": "Die Bereiche konnten nicht gelesen werden. Der Raum behält seine Verknüpfung.",
+  "areaUnlink": "Verknüpfung entfernen",
+  "problem_area": "Der verknüpfte Bereich {{token}} wurde gelöscht oder hat eine andere ID. Wählen Sie einen anderen Bereich, oder entfernen Sie die Verknüpfung.",
+  "floorsOff": "Pläne mit mehreren Stockwerken sind auf dieser Instanz ausgeschaltet. Dieser Plan kann angesehen, aber hier nicht geändert werden; Geräte lassen sich weiterhin platzieren.",
+  "versionArea": "Version {{version}} verknüpft einen Raum mit einem Bereich, der gelöscht wurde oder eine andere ID hat. Sie kann deshalb nicht in den Entwurf kopiert werden."
 }
