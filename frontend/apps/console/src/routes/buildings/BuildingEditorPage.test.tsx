@@ -591,6 +591,53 @@ it('nothing is published when the live plan cannot be read first', async () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+const field = (name: string) => screen.getByRole<HTMLInputElement>('spinbutton', { name });
+async function pickPump() {
+  on.PlaceDevice = (v) => {
+    if (v.request.expectedEpoch !== server.epoch) return refusal({ code: 'STALE_WRITE' });
+    moves('pump-1', v.request.roomKey, v.request.point.x, v.request.point.y, v.request.point.z);
+    return { placeDevice: server.epoch };
+  };
+  on.UnplaceDevice = () => {
+    placements = placements.filter((p) => p.deviceToken !== 'pump-1');
+    server.epoch = String(Number(server.epoch) + 1);
+    return { unplaceDevice: server.epoch };
+  };
+  show();
+  await tab('Devices');
+  fireEvent.click(await screen.findByRole('button', { name: /^Pump 1/ }));
+}
+
+it('a device someone else moved shows its new place and waits for a new choice', async () => {
+  await pickPump();
+  type('Pump 1, metres to the right', '12');
+  moves('pump-1', 'plant', 3, 7, 2);
+  click('Move here');
+  expect(await screen.findByText(/changed a moment ago/)).toBeTruthy();
+  expect([field('Pump 1, metres to the right').value, field('Pump 1, metres ahead').value, field('Pump 1, metres above the floor').value]).toEqual(['3', '7', '2']);
+  expect(button('Move here').disabled).toBe(true);
+  type('Pump 1, metres to the right', '4');
+  click('Move here');
+  expect(await screen.findByText('Pump 1 is in Plant room now.')).toBeTruthy();
+  expect(calls('PlaceDevice')[1].variables.request.point).toEqual({ x: 4, y: 7, z: 2 });
+});
+
+it.each([['a change that was made', false], ['a conflict', true]])('after %s a plan that cannot be read again is called old, and nothing is moved on it', async (_, conflict) => {
+  await pickPump();
+  const read = on.BuildingByToken;
+  on.BuildingByToken = () => null;
+  type('Pump 1, metres to the right', '3');
+  if (conflict) { moves('temp-1', 'cold', 12, 6); click('Move here'); } else click('Take off the plan');
+  expect((await screen.findByRole('alert')).textContent).toContain('What you see may be out of date');
+  expect(screen.queryByText(/You see them as they are now/)).toBeNull();
+  expect(button('Move here').disabled).toBe(true);
+  expect(button('Take off the plan').disabled).toBe(true);
+  on.BuildingByToken = read;
+  click('Retry');
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(screen.queryAllByRole('button', { name: /^Pump 1/ })).toHaveLength(conflict ? 1 : 0);
+});
+
 /** Asks for version 2, and holds the answer back until it is released. */
 async function takeTwo() {
   let release!: () => void;

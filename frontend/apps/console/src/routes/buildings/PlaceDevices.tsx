@@ -39,11 +39,20 @@ export function PlaceDevices({ building, session }: { building: Building; sessio
 const ANY_STEP = 'any';
 const NEW_PLACE = { at: ['', ''] as OpenPlace, up: '1' };
 
+/** Where the plan has a device, as the fields show it. */
+function placeOf({ placements }: BuildingPlan, device: string) {
+  const known = placements.find((p) => p.deviceToken === device)?.point;
+  return known ? { at: [mm(known.x), mm(known.y)] as OpenPlace, up: String(known.z) } : NEW_PLACE;
+}
+const samePlace = (a: typeof NEW_PLACE, b: typeof NEW_PLACE) => a.at[0] === b.at[0] && a.at[1] === b.at[1] && a.up !== '' && Number(a.up) === Number(b.up);
+
 function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; picture: FloorPicture; session: Session; onChanged: (plan: BuildingPlan) => void }) {
   const { t } = useTranslation('buildings');
   const [device, setDevice] = useState('');
   const [{ at, up }, setPlace] = useState(NEW_PLACE);
   const [busy, setBusy] = useState(false);
+  /** The plan shown here is from before a change, and the one after it could not be read. */
+  const [stale, setStale] = useState(false);
   const [said, say] = useState<{ problem: WriteProblem } | { done: string } | null>(null);
   const shown = useFloorPicture(plan.building.token, picture.token, session);
 
@@ -55,9 +64,8 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
   const name = nameOf(device);
 
   function choose(token: string) {
-    const known = plan.placements.find((p) => p.deviceToken === token)?.point;
     setDevice(token);
-    setPlace(known ? { at: [mm(known.x), mm(known.y)], up: String(known.z) } : NEW_PLACE);
+    setPlace(placeOf(plan, token));
     say(null);
   }
   async function change(write: Promise<{ problem?: WriteProblem }>, done: string) {
@@ -66,11 +74,21 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
     const { problem } = await write;
     if (!session.ownsSession()) return;
     // Whatever came of it, the next change needs the plan as it is now.
+    await reread();
+    say(problem ? { problem } : { done });
+  }
+  async function reread() {
+    setBusy(true);
     const fresh = await readBuilding(plan.building.token, session).catch(() => null);
     if (!session.ownsSession()) return;
-    if (fresh && typeof fresh === 'object' && 'building' in fresh) onChanged(fresh);
+    const read = fresh && typeof fresh === 'object' && 'building' in fresh ? fresh : null;
+    if (read) {
+      // A place that is not the one shown before is shown first: nobody moves a device over a place they did not see.
+      if (!samePlace(placeOf(read, device), placeOf(plan, device))) setPlace(placeOf(read, device));
+      onChanged(read);
+    }
+    setStale(!read);
     setBusy(false);
-    say(problem ? { problem } : { done });
   }
   const target = { building: plan.building.token, version: plan.building.publishedVersion!, expectedEpoch: plan.building.placementEpoch, deviceToken: device };
 
@@ -87,7 +105,7 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
           ...plan.placements.flatMap((p) => (p.point && p.deviceToken !== device ? [{ key: p.deviceToken, label: nameOf(p.deviceToken), point: [p.point.x, p.point.y] as const }] : [])),
           ...(device && isPlace(at) ? [{ key: device, label: name, point: at, chosen: true }] : []),
         ]}
-        onPoint={device ? (point) => setPlace({ at: point, up }) : undefined}
+        onPoint={device && !busy ? (point) => setPlace({ at: point, up }) : undefined}
       />
       <div className="space-y-4 text-sm">
         <p className="text-muted-foreground">{t('placeHelp', { version: plan.building.publishedVersion })}</p>
@@ -96,22 +114,23 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
         </FormField>
         {device && (
           <>
-            <div className="grid grid-cols-3 gap-2">
+            <fieldset disabled={busy} className="grid min-w-0 grid-cols-3 gap-2">
               <PlaceFields name={name} point={at} onChange={(next) => setPlace({ at: next, up })} />
               <NumberField aria-label={t('metres_2', { name })} value={up} min={0} step={ANY_STEP} className="h-9" onValueChange={(next) => setPlace({ at, up: next })} />
               <span className="text-xs text-muted-foreground">{t('right')}</span><span className="text-xs text-muted-foreground">{t('ahead')}</span><span className="text-xs text-muted-foreground">{t('up')}</span>
-            </div>
+            </fieldset>
             <p role="status">{room ? t('inRoom', { name: room.name }) : t(isPlace(at) ? 'inNoRoom' : 'choosePlace')}</p>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" loading={busy} disabled={busy || !room || up === ''} onClick={() => {
+              <Button size="sm" loading={busy} disabled={busy || stale || !room || up === '' || (!!placed?.point && samePlace({ at, up }, placeOf(plan, device)))} onClick={() => {
                 if (room && isPlace(at)) void change(placeDevice({ ...target, roomKey: room.key, point: { x: at[0], y: at[1], z: mm(Number(up)) } }, session), t('placed', { name, room: room.name }));
               }}>{t(placed?.roomKey ? 'moveHere' : 'placeHere')}</Button>
-              {placed && <Button size="sm" variant="outline" disabled={busy} onClick={() => void change(unplaceDevice(target, session), t('unplaced', { name }))}>{t('unplace')}</Button>}
+              {placed && <Button size="sm" variant="outline" disabled={busy || stale} onClick={() => void change(unplaceDevice(target, session), t('unplaced', { name }))}>{t('unplace')}</Button>}
             </div>
           </>
         )}
+        {stale && <Notice role="alert" action={<Button size="sm" variant="outline" disabled={busy} onClick={() => void reread()}>{t('common:retry')}</Button>}>{t('placeStale')}</Notice>}
         <div role="status">
-          {said && ('done' in said ? <p>{said.done}</p> : <Notice>{t(said.problem.is === 'conflict' ? 'placeConflict' : said.problem.is === 'room' ? 'write_refused' : `write_${said.problem.is}`)}</Notice>)}
+          {said && ('done' in said ? <p>{said.done}</p> : <Notice>{t(said.problem.is === 'conflict' && !stale ? 'placeConflict' : said.problem.is === 'room' ? 'write_refused' : `write_${said.problem.is}`)}</Notice>)}
         </div>
         {plan.placements.length > 0 && (
           <ul aria-label={t('pins')} className="max-h-72 space-y-1 overflow-y-auto">
