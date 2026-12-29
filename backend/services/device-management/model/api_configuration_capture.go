@@ -17,14 +17,19 @@ import (
 // the attribute advisory lock, as delete does. SHARE conflicts with disable's
 // NO KEY UPDATE and with delete, while allowing other reports and KEY SHARE holders.
 func lockConfigurationParent(tx *gorm.DB, deviceID uint) error {
-	device, err := rdb.LockPinned[Device](tx.Select("id", "disabled_at"), deviceID, "SHARE")
+	_, err := lockEnabledParent(tx, deviceID)
+	return err
+}
+
+func lockEnabledParent(tx *gorm.DB, deviceID uint) (*Device, error) {
+	device, err := rdb.LockPinned[Device](tx.Select("id", "tenant_id", "token", "gateway_id", "disabled_at"), deviceID, "SHARE")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if device.IsDisabled() {
-		return &ConfigurationReportRefusal{Reason: ReportRejectedDeviceDisabled}
+		return nil, &ConfigurationReportRefusal{Reason: ReportRejectedDeviceDisabled}
 	}
-	return nil
+	return device, nil
 }
 
 // sameCapturedPair reports whether the last writer of the state row was a capturing one. The

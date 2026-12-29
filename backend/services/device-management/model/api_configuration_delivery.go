@@ -291,7 +291,11 @@ func (api *Api) reportingDeviceId(ctx context.Context, token string) (uint, erro
 // A device with nothing to deliver (no revision, and an empty document) is told nothing. The
 // error is gorm.ErrRecordNotFound for a device the tenant does not have.
 func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string, haveRevision int64) (*DeviceConfigurationRevision, error) {
-	deviceId, err := api.reportingDeviceId(ctx, deviceToken)
+	return api.syncDeviceConfiguration(ctx, deviceToken, nil)
+}
+
+func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string, via *gatewayReport) (*DeviceConfigurationRevision, error) {
+	deviceId, err := api.configurationReporter(ctx, deviceToken, via)
 	if err != nil {
 		return nil, err
 	}
@@ -306,6 +310,8 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 	run := func(fn func(*gorm.DB) error) error { return api.RDB.DB(ctx).Transaction(fn) }
 	if attributeClaimsEnabled {
 		run = func(fn func(*gorm.DB) error) error { return api.runDeviceAttributeTx(ctx, "sync", fn) }
+	} else if via != nil {
+		run = func(fn func(*gorm.DB) error) error { return unitTransaction(api.RDB.DB(ctx), fn) }
 	}
 	err = run(func(tx *gorm.DB) error {
 		if attributeClaimsEnabled {
@@ -313,7 +319,7 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 				return err
 			}
 		}
-		if err := lockConfigurationParent(tx, deviceId); err != nil {
+		if err := via.lockParent(tx, deviceId); err != nil {
 			return err
 		}
 		admit := api.prepareConfigurationAdmission(tx, deviceId, control.Effect{}, nil)
@@ -358,7 +364,7 @@ func (api *Api) SyncDeviceConfiguration(ctx context.Context, deviceToken string,
 	if err != nil {
 		return nil, err
 	}
-	if current != nil && api.DeviceDesiredPublisher != nil {
+	if via == nil && current != nil && api.DeviceDesiredPublisher != nil {
 		if err := api.sendDesiredConfiguration(ctx, deviceToken, current); err != nil {
 			log.Warn().Err(err).Str("device", deviceToken).Msg("Deferred desired configuration delivery at the tenant control fence.")
 		}
@@ -392,18 +398,28 @@ func touchConfigurationSync(tx *gorm.DB, deviceId uint, at time.Time) error {
 // APPLIED or REJECTED outcome of the same revision. An identical repeat is a successful no-op.
 func (api *Api) ApplyDeviceConfigurationReport(ctx context.Context, deviceToken string, revision int64,
 	digest string, status ConfigurationStatus, errs []string) error {
+	return api.applyDeviceConfigurationReport(ctx, deviceToken, revision, digest, status, errs, nil)
+}
+
+func (api *Api) applyDeviceConfigurationReport(ctx context.Context, deviceToken string, revision int64,
+	digest string, status ConfigurationStatus, errs []string, via *gatewayReport) error {
 	if !slices.Contains([]ConfigurationStatus{ConfigurationReceived, ConfigurationApplied, ConfigurationRejected}, status) {
 		return fmt.Errorf("unknown configuration status %q", status)
 	}
-	deviceId, err := api.reportingDeviceId(ctx, deviceToken)
+	deviceId, err := api.configurationReporter(ctx, deviceToken, via)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return &ConfigurationReportRefusal{Reason: ReportRejectedUnknownDevice}
 	}
 	if err != nil {
 		return err
 	}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := lockConfigurationParent(tx, deviceId); err != nil {
+	db := api.RDB.DB(ctx)
+	run := func(fn func(*gorm.DB) error) error { return db.Transaction(fn) }
+	if via != nil {
+		run = func(fn func(*gorm.DB) error) error { return unitTransaction(db, fn) }
+	}
+	return run(func(tx *gorm.DB) error {
+		if err := via.lockParent(tx, deviceId); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return &ConfigurationReportRefusal{Reason: ReportRejectedUnknownDevice}
 			}
