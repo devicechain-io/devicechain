@@ -35,6 +35,9 @@ func buildingAuthority(ctx context.Context, right auth.Authority) error {
 	if core.IsSystemContext(ctx) {
 		return auth.ErrForbidden
 	}
+	if !model.BuildingsPreview() {
+		return model.ErrFeatureOff
+	}
 	return nil
 }
 

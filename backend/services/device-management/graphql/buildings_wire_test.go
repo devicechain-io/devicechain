@@ -218,7 +218,13 @@ func TestBuildingPreview(t *testing.T) {
 	require.Empty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
 	for _, value := range []string{"", "false", "invalid"} {
 		t.Setenv("DC_BUILDINGS_PREVIEW", value)
-		require.NotEmpty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
+		off := s.Exec(ctx, buildingQuery, "", nil)
+		require.Len(t, off.Errors, 1)
+		require.Equal(t, "FEATURE_SWITCHED_OFF", off.Errors[0].Extensions["code"])
+		// Without the rights the refusal is the same as when the feature is on.
+		denied := s.Exec(auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme"}), buildingQuery, "", nil)
+		require.Len(t, denied.Errors, 1)
+		require.Equal(t, "FORBIDDEN", denied.Errors[0].Extensions["code"])
 	}
 }
 
