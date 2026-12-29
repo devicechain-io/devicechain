@@ -284,6 +284,9 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
 	}
 	up.onNotice = a.handleNotice
+	if cfg.ChildConfiguration {
+		up.bridge = &configBridge{a: a, children: make(map[string]childState)}
+	}
 	if cfg.Commands.Enabled {
 		a.cmd = newCommandPlane(cfg.Commands)
 		up.onCommand, up.onLost, up.report = a.acceptCommand, a.cmd.linkLost, a.statusBody
@@ -396,6 +399,12 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 
+	if a.cfg.ChildConfiguration {
+		if err := a.startChildConfig(ctx); err != nil {
+			return fmt.Errorf("child configuration: %w", err)
+		}
+	}
+
 	// The uplink runs its own bounded-backoff reconnect loop for the life of ctx.
 	go a.uplink.Run(ctx)
 
@@ -480,6 +489,9 @@ func (a *Agent) bootstrapStream() (string, error) {
 	epoch, err := ensureStream(js, a.captureSubject(), a.cfg.Local.StoreDir, a.cfg.Local.SpoolMaxBytes)
 	if err != nil {
 		return "", err
+	}
+	if err := a.ensureChildCapture(js); err != nil {
+		return "", fmt.Errorf("child report capture: %w", err)
 	}
 	if a.commandsOn() {
 		if err := a.ensureCommandPlane(js); err != nil {
