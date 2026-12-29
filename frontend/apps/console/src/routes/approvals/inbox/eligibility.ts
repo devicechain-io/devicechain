@@ -8,6 +8,10 @@ import type { WaitingSource } from './model';
 /** Whether an area runs here, from capability discovery. */
 export type AreaAbsent = (area: 'command-delivery' | 'update-management' | 'automation') => boolean;
 
+/** Whether this person may vote in reviews of intents and of outcome intents: their list and its buttons ask the same. */
+export const mayVoteOnIntents = (claims: DecodedClaims | null) => !!claims && !claims.agentOrigin && !isScoped(claims) &&
+  ['intent:read', 'device:read', 'device:write', 'fleet:operate'].every(authority => hasAuthority(claims, authority));
+
 /**
  * The sources worth asking for this person: those whose approve operation their authorities admit, in areas
  * that are installed. It only decides what to ask. Each area still answers for itself and still checks every
@@ -25,6 +29,6 @@ export function eligibleSources(claims: DecodedClaims | null, absent: AreaAbsent
   if (can('device:read', 'device:write')) out.push('changeReviews');
   if (bulkAccess(claims).operate) out.push('bulkChanges');
   if (can('artifact:read', 'artifact:write') && !absent('update-management')) out.push('rollouts');
-  if (can('intent:read', 'device:read', 'device:write', 'fleet:operate') && !absent('automation')) out.push('intents', 'outcomes');
+  if (mayVoteOnIntents(claims) && !absent('automation')) out.push('intents', 'outcomes');
   return out;
 }

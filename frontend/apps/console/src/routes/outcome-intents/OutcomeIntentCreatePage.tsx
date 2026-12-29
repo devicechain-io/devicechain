@@ -73,7 +73,8 @@ function CreateForm({ known, rule }: { known?: string; rule: OutcomeRule | null 
   const [unconfirmed, setUnconfirmed] = useState(false);
   // Counts the edits, so that an answer about something older is dropped.
   const edits = useRef(0);
-  const edit = (set: (value: string) => void) => (value: string) => { edits.current++; setChecked(null); setUnconfirmed(false); set(value); };
+  const touched = () => { edits.current++; setChecked(null); setUnconfirmed(false); };
+  const edit = (set: (value: string) => void) => (value: string) => { touched(); set(value); };
 
   const target = useQuery(() => device ? getOutcomeDevice(device) : Promise.resolve(null), [device], [device]);
   const groups = useQuery(() => device ? findOutcomeGroups(device) : Promise.resolve(null), [device], [device]);
@@ -145,7 +146,8 @@ function CreateForm({ known, rule }: { known?: string; rule: OutcomeRule | null 
     </div></SectionPanel>
     {equipment && <SectionPanel title={t('wantedRange')} description={t('bandHelp', { measurement: equipment.measurement,
       low: formatScaled(equipment.plausibleMin, scale), high: `${formatScaled(equipment.plausibleMax, scale)} ${equipment.unit}`, step: smallest })}>
-      <div className="space-y-4">
+      {/* A number field hands on only what it can read. Any other text in it also ends the check. */}
+      <div className="space-y-4" onChange={touched}>
         <FormRow>
           <FormField label={t('inUnit', { label: t('bandLow'), unit: equipment.unit })} htmlFor="oi-low"><NumberField id="oi-low" value={low} onValueChange={edit(setLow)} disabled={busy} /></FormField>
           <FormField label={t('inUnit', { label: t('bandHigh'), unit: equipment.unit })} htmlFor="oi-high"><NumberField id="oi-high" value={high} onValueChange={edit(setHigh)} disabled={busy} /></FormField>
@@ -160,7 +162,7 @@ function CreateForm({ known, rule }: { known?: string; rule: OutcomeRule | null 
     {stepUp && <StepUpPrompt path={`${LIST}/new`} />}
     <div className="space-y-2">
       <div className="flex flex-wrap gap-2">
-        {checked?.answer.trialAllowed && <Button disabled={busy} onClick={() => void publish(checked)}>{t('publish')}</Button>}
+        {ready && checked?.answer.trialAllowed && <Button disabled={busy} onClick={() => void publish(checked)}>{t('publish')}</Button>}
         <Button variant={checked ? 'outline' : 'default'} loading={busy && !checked} disabled={busy || !ready} disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null} onClick={() => void check()}>{t('check')}</Button>
         <Button variant="ghost" asChild><Link to={known ? `${LIST}/${encodeURIComponent(known)}` : LIST}>{t('common:cancel')}</Link></Button>
       </div>

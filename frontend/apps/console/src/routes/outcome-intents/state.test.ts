@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import en from '@/i18n/locales/en/outcomeIntents.json';
 import { outcomeAccess } from './access';
 import { active, approval, approved, DECLARATION, minutes, publication, run, SPEC, trial } from './fixtures';
-import { buildSpec, formatDecimal, fromScaled, readEquipment, readRule, toScaled } from './spec';
+import { buildSpec, formatDecimal, formatScaled, fromScaled, readEquipment, readRule, toScaled } from './spec';
 import { reasonKey, reviewState, runState, stageOf, stopKey, trialMissing } from './state';
 
 describe('exact numbers', () => {
@@ -23,6 +23,13 @@ describe('exact numbers', () => {
     expect(toScaled('', '10')).toBeNull();
     expect(toScaled('1e3', '10')).toBeNull();
     expect(fromScaled('-205', '10')).toBe('-20.5');
+  });
+  it('gives what 18 decimals cannot hold as an exact fraction, never as zero', () => {
+    expect(formatScaled('1', '2000000000000000000')).toBe('1/2,000,000,000,000,000,000');
+    expect(formatScaled('-10', '3')).toBe('-10/3');
+    expect(formatScaled('4', '6')).toBe('2/3');
+    expect(formatScaled('1', '1000000000000000000')).toBe('0.000000000000000001');
+    expect(formatScaled('205', '10')).toBe('20.5');
   });
   it('does not take digits inside a text for a number', () => {
     expect(readRule(SPEC.replace('ahu-201', 'unit \\"7\\": 12'))!.deviceToken).toBe('unit "7": 12');
@@ -42,16 +49,17 @@ describe('exact numbers', () => {
 });
 
 describe('what a run is doing', () => {
-  it('shows a permit whose confirmation has run out as ended, not as acting', () => {
+  it('leaves it to the server to say that a permission ended, whatever the clock of this computer', () => {
     expect(runState(active())).toBe('active');
-    expect(runState(active({ confirmedUntil: minutes(-1) }))).toBe('lapsed');
-    expect(runState(active({ expiresAt: minutes(-1) }))).toBe('lapsed');
+    expect(runState(active({ confirmedUntil: minutes(-1) }))).toBe('due');
+    expect(runState(active({ expiresAt: minutes(-1) }))).toBe('due');
     expect(runState(active({ confirmedUntil: null }))).toBe('lapsed');
     expect(runState(active({ state: 'EXPIRED' }))).toBe('lapsed');
   });
   it('tells an offer that ran out from a run that did', () => {
     expect(runState(run())).toBe('offered');
-    expect(runState(run({ expiresAt: minutes(-1) }))).toBe('offerExpired');
+    expect(runState(run({ expiresAt: minutes(-1) }))).toBe('offered');
+    expect(runState(run({ state: 'EXPIRED' }))).toBe('offerExpired');
     expect(runState(run({ state: 'AWAITING_CONFIRMATION', startedAt: minutes(-1) }))).toBe('awaiting');
     expect(runState(active({ state: 'CLOSED', stoppedAt: minutes(-1) }))).toBe('stopped');
   });
@@ -69,7 +77,7 @@ describe('where a version stands', () => {
     expect(stageOf(publication({ approval: approved() }), [run()])).toBe('offered');
     expect(stageOf(publication({ approval: approved() }), [])).toBe('approved');
     expect(stageOf(publication({ approval: approval({ state: 'EXPIRED' }) }), [run()])).toBe('trial');
-    expect(stageOf(publication({ approval: { ...approved(), expiresAt: minutes(-1) } }), [])).toBe('trial');
+    expect(stageOf(publication({ approval: { ...approved(), expiresAt: minutes(-1) } }), [])).toBe('approved');
   });
   it('goes from the trial to a review and stays stopped after a stop', () => {
     expect(stageOf(publication(), [])).toBe('trial');
@@ -78,9 +86,17 @@ describe('where a version stands', () => {
     expect(stageOf(publication({ evidenceDigest: 'outcome:x' }), [active({ state: 'CLOSED', stoppedAt: minutes(-5) })])).toBe('stopped');
     expect(stageOf(publication({ trial: trial({ actions: [{ code: 'REFUSE', count: 1 }] }) }), [])).toBe('trialRefused');
   });
-  it('reads a review by its own deadlines', () => {
+  it('is not known without the whole history, unless something open was read', () => {
+    for (const row of [publication(), publication({ approval: approved() }), publication({ retired: true })]) {
+      expect(stageOf(row, [], false)).toBe('unknown');
+      expect(stageOf(row, [active({ state: 'CLOSED', stoppedAt: minutes(-5) })], false)).toBe('unknown');
+      expect(stageOf(row, [active()], false)).toBe('active');
+    }
+  });
+  it('takes the state of a review from the server', () => {
     expect(reviewState(approval())).toBe('open');
-    expect(reviewState(approval({ reviewBy: minutes(-1) }))).toBe('expired');
+    expect(reviewState(approval({ reviewBy: minutes(-1) }))).toBe('open');
+    expect(reviewState(approval({ state: 'EXPIRED' }))).toBe('expired');
     expect(reviewState(approval({ state: 'REVOKED', revokedAt: minutes(-1) }))).toBe('withdrawn');
   });
 });

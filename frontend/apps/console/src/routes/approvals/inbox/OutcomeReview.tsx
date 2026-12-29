@@ -24,6 +24,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Digest, ReviewFrame, useReviewChanged } from '../ReviewFrame';
 import { StepUpPrompt } from '../shared';
+import { mayVoteOnIntents } from './eligibility';
 import { parseIntentId } from './model';
 
 /** A review of an outcome intent: what it may do, the trial frozen when the review was asked for, and the vote. */
@@ -48,8 +49,9 @@ export default function OutcomeReview({ id }: { id: string }) {
   const state = late && approval.state === 'REQUESTED' ? 'expired' : reviewState(approval);
   const me = claims?.username ?? '';
   const involved = [data.publisher, approval.requestedBy, ...approval.reviewers].includes(me);
-  // Only on the answer that is on screen now, for a review still open, by someone with no part in it.
-  const canAct = !!current && !busy && state === 'open' && !involved;
+  const mayVote = mayVoteOnIntents(claims);
+  // Only on the answer that is on screen now, for a review still open, by someone who may vote and has no part in it.
+  const canAct = !!current && !busy && state === 'open' && mayVote && !involved;
   const vote = (approve: boolean) => run(async () => {
     if (!(await confirm({ title: t(approve ? 'approveTitle' : 'declineTitle'), description: t(approve ? 'approveConfirm' : 'declineConfirm'),
       confirmLabel: t(approve ? 'approve' : 'decline'), destructive: !approve }))) return;
@@ -67,7 +69,8 @@ export default function OutcomeReview({ id }: { id: string }) {
     {stepUp && <StepUpPrompt path="/approvals" />}
     {message && <p role="status">{message}</p>}
     {!message && state !== 'open' && <p role="status">{t(`review_${state}`)}</p>}
-    {!message && state === 'open' && involved && <p>{t('voteInvolved')}</p>}
+    {!message && state === 'open' && !mayVote && <p>{t('voteNeeds')}</p>}
+    {!message && state === 'open' && mayVote && involved && <p>{t('voteInvolved')}</p>}
   </>}>
     <SafetyWarning />
     <SectionPanel title={t('rule')}><RuleSummary spec={data.spec} /></SectionPanel>

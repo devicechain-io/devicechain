@@ -16,38 +16,42 @@ export const rawDigest = (digest: string) => digest.replace(/^outcome:/, '');
 /** Started and not closed: it can still be stopped, whether or not it may act right now. */
 export const isOpen = (run: OutcomeRun) => !!run.startedAt && !run.stoppedAt && run.state !== 'CLOSED';
 
-export type RunState = 'offered' | 'offerExpired' | 'awaiting' | 'active' | 'lapsed' | 'stopped';
+export type RunState = 'offered' | 'offerExpired' | 'awaiting' | 'active' | 'due' | 'lapsed' | 'stopped';
 /**
- * What a run is doing now. The deadlines are read again here because the answer may be a minute old: a
- * permission that has run out since is never shown as running.
+ * What a run is doing now. Only the server says that a permission ended, by its own clock. When the clock of
+ * this computer is past a deadline of a run the server calls active, its confirmation is due, and no more.
  */
 export function runState(run: OutcomeRun, now = Date.now()): RunState {
-  if (!run.startedAt) return run.state === 'OFFERED' && !hasExpired(run.expiresAt, now) ? 'offered' : 'offerExpired';
+  if (!run.startedAt) return run.state === 'OFFERED' ? 'offered' : 'offerExpired';
   if (!isOpen(run)) return 'stopped';
-  if (hasExpired(run.expiresAt, now) || hasExpired(run.confirmedUntil, now)) return 'lapsed';
-  if (run.state === 'ACTIVE' && run.confirmedUntil) return 'active';
+  if (run.state === 'ACTIVE' && run.confirmedUntil) return hasExpired(run.confirmedUntil, now) || hasExpired(run.expiresAt, now) ? 'due' : 'active';
   return run.state === 'AWAITING_CONFIRMATION' ? 'awaiting' : 'lapsed';
 }
 
 export type ReviewState = 'open' | 'approved' | 'expired' | 'withdrawn';
-export function reviewState(approval: NonNullable<OutcomePublication['approval']>, now = Date.now()): ReviewState {
+/** The state of a review as the server gave it, by its own clock. */
+export function reviewState(approval: NonNullable<OutcomePublication['approval']>): ReviewState {
   if (approval.state === 'REVOKED' || approval.revokedAt) return 'withdrawn';
-  if (approval.state === 'REQUESTED' && !hasExpired(approval.reviewBy, now)) return 'open';
-  return approval.state === 'APPROVED' && approval.expiresAt && !hasExpired(approval.expiresAt, now) ? 'approved' : 'expired';
+  if (approval.state === 'REQUESTED') return 'open';
+  return approval.state === 'APPROVED' && approval.expiresAt ? 'approved' : 'expired';
 }
 
-export type Stage = 'active' | 'awaiting' | 'lapsed' | 'retired' | 'offered' | 'approved' | 'inReview' | 'stopped' | 'trialRefused' | 'reviewable' | 'trial';
-/** Where one published version stands. `runs` are its own; what is open on a device always comes first. */
-export function stageOf(row: OutcomePublication, runs: OutcomeRun[], now = Date.now()): Stage {
-  const open = runs.filter(isOpen).map(run => runState(run, now));
-  for (const state of ['active', 'awaiting', 'lapsed'] as const) if (open.includes(state)) return state;
+export type Stage = 'unknown' | 'active' | 'due' | 'awaiting' | 'lapsed' | 'retired' | 'offered' | 'approved' | 'inReview' | 'stopped' | 'trialRefused' | 'reviewable' | 'trial';
+/**
+ * Where one published version stands. `runs` are its own; what is open on a device always comes first. Unless
+ * they are `complete`, one that was not read may be open, so everything else is not known.
+ */
+export function stageOf(row: OutcomePublication, runs: OutcomeRun[], complete = true): Stage {
+  const open = runs.filter(isOpen).map(run => runState(run));
+  for (const state of ['active', 'due', 'awaiting', 'lapsed'] as const) if (open.includes(state)) return state;
+  if (!complete) return 'unknown';
   if (row.retired) return 'retired';
-  const review = row.approval && reviewState(row.approval, now);
+  const review = row.approval && reviewState(row.approval);
   if (review === 'open') return 'inReview';
   if (review === 'approved') {
     const run = runs.find(r => r.reviewDigest === rawDigest(row.approval!.digest));
     if (!run) return 'approved';
-    const state = runState(run, now);
+    const state = runState(run);
     if (state === 'offered' || state === 'stopped') return state;
   }
   if (runs.some(run => run.startedAt)) return 'stopped';

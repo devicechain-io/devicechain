@@ -13,21 +13,21 @@ import { Detail } from '@/components/ui/detail-list';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { ErrorState } from '@/components/ui/error-state';
 import { LoadingState } from '@/components/ui/loading-state';
+import { Notice } from '@/components/ui/notice';
 import { NotFoundState } from '@/components/ui/pending-page';
 import { PageShell } from '@/components/ui/page-shell';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { revokeIntentReview } from '@/lib/api/intent-approvals';
 import { listOutcomeIntents, retireOutcomeIntent, type OutcomePublication } from '@/lib/api/outcome-intents';
-import { listOutcomeRuns } from '@/lib/api/outcome-runs';
 import { formatDateTime } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
 import { Digest } from '@/routes/approvals/ReviewFrame';
 import { outcomeAccess } from './access';
-import { useOutcomeAction, usePolledReload, usePreviewState } from './action';
+import { useOutcomeAction, usePolledReload, usePreviewState, useRuns } from './action';
 import { NextStep } from './NextStep';
 import { Facts, RuleSummary, SafetyWarning, StageBadge, TrialFacts } from './parts';
 import { RunHistory } from './RunHistory';
-import { isOpen, reviewState, stageOf } from './state';
+import { isOpen, reviewState, runState, stageOf } from './state';
 import { StopPanel } from './StopPanel';
 
 export default function OutcomeIntentPage() {
@@ -42,40 +42,44 @@ function OutcomeIntent({ token }: { token: string }) {
   const [params] = useSearchParams();
   const [tick, reload] = usePolledReload();
   const list = useQuery(() => access.read ? listOutcomeIntents({ token, first: 100 }) : Promise.resolve(null), [tick], [token, access.read]);
-  const runs = useQuery(() => access.runs ? listOutcomeRuns(token) : Promise.resolve(null), [tick], [token, access.runs]);
+  const { runs, complete, settled, refetch } = useRuns(access.runs, tick, token);
   const preview = usePreviewState(access.create);
-  const rows = list.data?.rows ?? [];
+  const newest = list.data?.rows ?? [];
   const wanted = params.get('version');
-  const row = wanted ? rows.find(r => String(r.version) === wanted) : rows[0];
-  // A failed read of the runs is shown as unknown, never as nothing running.
-  const runsUnknown = !!runs.error;
-  const known = runs.data && !runsUnknown ? runs.data.rows : null;
-  const own = known?.filter(run => run.version === row?.version) ?? [];
-  const ready = !!row && (!!known || runsUnknown);
-  const stage = ready ? stageOf(row, own) : undefined;
+  const listed = wanted ? newest.find(r => String(r.version) === wanted) : newest[0];
+  // A version older than the ones listed is read by itself.
+  const older = !listed && !!list.data?.nextCursor && /^[1-9]\d{0,8}$/.test(wanted ?? '') ? Number(wanted) : null;
+  const single = useQuery(() => older ? listOutcomeIntents({ token, version: older, first: 1 }) : Promise.resolve(null), [tick], [token, older]);
+  const row = listed ?? (older ? single.data?.rows[0] : undefined);
+  const rows = row && !listed ? [...newest, row] : newest;
+  const answered = !!list.current && (!older || !!single.current);
+  const failure = list.error ?? (older ? single.error : null);
+  const own = runs?.rows.filter(run => run.version === row?.version) ?? [];
+  const stage = row && runs ? stageOf(row, own, complete) : undefined;
+  const replaced = runs?.rows.filter(run => isOpen(run) && run.version < (newest[0]?.version ?? 0)) ?? [];
 
   return <PageShell title={token} banner="devices"
     description={row && stage && <div className="flex flex-wrap items-center gap-2">
       <Badge variant="outline">{t('version', { version: row.version })}</Badge><StageBadge stage={stage} />
-      {runsUnknown && <Badge variant="destructive">{t('runsUnknownTitle')}</Badge>}
     </div>}
     action={<Button variant="outline" disabled={list.loading} onClick={reload}><RefreshCw /><span className="max-sm:sr-only">{t('refresh')}</span></Button>}>
     <div className="space-y-4">
-      {access.stop && <StopPanel token={token} runs={runs.data?.rows} version={tick} linked={access.read} onStopped={reload} />}
-      {list.error && <ErrorState description={row ? t('staleRead', { reason: list.error }) : list.error} onRetry={list.refetch} />}
+      {access.stop && <StopPanel token={token} runs={runs?.lastRead} version={tick} linked={access.read} onStopped={reload} />}
+      {failure && <ErrorState description={row ? t('staleRead', { reason: failure }) : failure} onRetry={list.error ? list.refetch : single.refetch} />}
       {!access.read ? <p className="text-sm text-muted-foreground">{t('stopOnly')}</p>
-        : row && stage ? <>
-          <NextStep key={row.version} row={row} stage={stage} runs={own} runsUnknown={runsUnknown} settled={!!list.current && !!runs.current}
+        : row && runs && stage ? <>
+          {replaced.map(run => <Notice key={run.reviewDigest}><p>{t('replacedOpen', { version: run.version })}</p><StageBadge stage={runState(run)} /></Notice>)}
+          <NextStep key={row.version} row={row} stage={stage} runs={own} runsFailed={!!runs.failure} settled={answered && settled}
             preview={preview} onDone={reload} />
           {/* An offer shows the terms the device service holds. The same rule is not shown twice. */}
           {!(stage === 'offered' && own.some(run => run.state === 'OFFERED' && run.spec === row.spec)) && <SectionPanel title={t('rule')}><div className="space-y-4"><SafetyWarning /><RuleSummary spec={row.spec} /></div></SectionPanel>}
           {row.trial && <SectionPanel title={t('trial')} description={t('trialHelp')}><TrialFacts trial={row.trial} spec={row.spec} /></SectionPanel>}
           {row.approval && row.reviewedEvidence && <Review row={row} onDone={reload} />}
-          {runs.error && <ErrorState description={t('runsFailed', { reason: runs.error })} onRetry={runs.refetch} />}
-          {known && <RunHistory runs={known} limited={runs.data!.limited} />}
+          {runs.failure && <ErrorState description={t('runsFailed', { reason: runs.failure })} onRetry={refetch} />}
+          {!runs.failure && <RunHistory runs={runs.rows} limited={runs.limited} />}
           <Versions rows={rows} shown={row} more={!!list.data?.nextCursor} />
-          <Retire row={row} open={own.some(isOpen)} settled={!!list.current} onDone={reload} />
-        </> : list.loading || row ? <LoadingState description={t('loading')} /> : !list.error && <NotFoundState id={token} />}
+          <Retire row={row} open={own.some(isOpen)} unknown={stage === 'unknown'} settled={answered} onDone={reload} />
+        </> : list.loading || row || older && single.loading ? <LoadingState description={t('loading')} /> : !failure && <NotFoundState id={token} />}
     </div>
   </PageShell>;
 }
@@ -126,13 +130,13 @@ function Versions({ rows, shown, more }: { rows: OutcomePublication[]; shown: Ou
 }
 
 /** The end of a publication. It works with the Preview off as well. */
-function Retire({ row, open, settled, onDone }: { row: OutcomePublication; open: boolean; settled: boolean; onDone: () => void }) {
+function Retire({ row, open, unknown, settled, onDone }: { row: OutcomePublication; open: boolean; unknown: boolean; settled: boolean; onDone: () => void }) {
   const { t } = useTranslation('outcomeIntents');
   const { claims } = useAuth();
   const confirm = useConfirm();
   const { run, busy, failure } = useOutcomeAction();
   if (row.retired || !outcomeAccess(claims).retire) return null;
-  return <SectionPanel title={t('retireSection')} description={t(open ? 'retireOpen' : 'retireHelp')}>
+  return <SectionPanel title={t('retireSection')} description={t(open ? 'retireOpen' : unknown ? 'retireUnknown' : 'retireHelp')}>
     <div className="space-y-3">
       {failure && <ErrorBanner message={failure} />}
       <Button variant="outline" className="text-destructive" disabled={busy || !settled} onClick={() => void run(async () => {

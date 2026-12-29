@@ -36,6 +36,6 @@ export function RunHistory({ runs, limited }: { runs: OutcomeRun[]; limited: boo
             ? <Link className="text-primary underline wrap-anywhere" to={`/bulk-changes/${encodeURIComponent(run.lastBulkChange)}`}>{run.lastBulkChange}</Link> : t('noChange')}</Detail>}
         </Facts>
       </li>;
-    })}</ul> : <p className="text-sm text-muted-foreground">{t('noRuns')}</p>}
+    })}</ul> : !limited && <p className="text-sm text-muted-foreground">{t('noRuns')}</p>}
   </SectionPanel>;
 }

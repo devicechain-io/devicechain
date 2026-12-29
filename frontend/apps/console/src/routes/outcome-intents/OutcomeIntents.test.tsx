@@ -14,7 +14,7 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({
   claims: { typ: 'access', tenant: 'acme', username: 'cat@example.com', authorities: h.authorities, scopeAnchors: [], actingAsSuperuser: h.superuser },
   identityToken: 'session', logout: vi.fn(), stepUp: vi.fn(),
 }) }));
-import { active, approval, approved, DIGEST, minutes, publication, run, TERMS, trial } from './fixtures';
+import { active, approval, approved, DIGEST, minutes, publication, run, SPEC, TERMS, trial } from './fixtures';
 import OutcomeIntentPage from './OutcomeIntentPage';
 import OutcomeIntentsPage from './OutcomeIntentsPage';
 
@@ -134,6 +134,14 @@ describe('the list', () => {
     show('/outcome-intents');
     await within(await screen.findByRole('table')).findByText('Not known if it runs');
   });
+  it.each([['does not answer', refuse('no answer')], ['answers only in part', () => ({ outcomeExecutions: { rows: [], nextCursor: 'more' } })]])(
+    'never says that nothing started when the device service %s', async (_, answer) => {
+      answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+      answers['query OutcomeExecutions('] = answer;
+      show('/outcome-intents');
+      await within(await screen.findByRole('table')).findByText('Not known if it runs');
+      expect(screen.queryByText('Approved, not started')).toBeNull();
+    });
   it('says so when the previous release still answers', async () => {
     answers['query OutcomeIntents('] = refuse('Cannot query field "outcomeIntents" on type "Query".');
     answers['query OutcomeStopTargets('] = refuse('Cannot query field "outcomeStopTargets" on type "Query".');
@@ -230,11 +238,94 @@ describe('one outcome intent', () => {
   });
 
   it('shows an expired permit as ended, never as acting', async () => {
-    answers['query OutcomeExecutions('] = runs(active({ confirmedUntil: minutes(-1) }));
+    answers['query OutcomeExecutions('] = runs(active({ state: 'EXPIRED', confirmedUntil: minutes(-1) }));
     show();
     expect((await screen.findAllByText('Permission ended')).length).toBeGreaterThan(0);
     expect(screen.queryByText('May change the setting')).toBeNull();
     expect(screen.queryByText(/may change the setting on the device by itself/)).toBeNull();
+  });
+
+  it('calls the confirmation due, not the permission ended, when only the clock of this computer says so', async () => {
+    answers['query OutcomeExecutions('] = runs(active({ confirmedUntil: minutes(-1) }));
+    show();
+    await screen.findByText(/does not say that the permission ended/);
+    expect(screen.getAllByText('Confirmation due').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Permission ended')).toBeNull();
+    expect(screen.queryByText(/changes nothing any more/)).toBeNull();
+  });
+
+  it.each([['does not answer', refuse('no answer'), /The device service did not answer/],
+    ['answers only in part', () => ({ outcomeExecutions: { rows: [], nextCursor: 'more' } }), /Only part of the history was read/]])(
+    'says only that it is not known when the device service %s', async (_, answer, words) => {
+      answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+      answers['query OutcomeExecutions('] = answer;
+      show();
+      await screen.findByText(/It is not known whether this version is started/);
+      expect(screen.getAllByText('Not known if it runs').length).toBeGreaterThan(0);
+      expect(screen.getAllByText(words).length).toBeGreaterThan(0);
+      expect(screen.queryByText('Approved, not started')).toBeNull();
+      expect(screen.queryByText(/The approval alone changes nothing/)).toBeNull();
+      expect(screen.queryByText(/Retiring ends the trial/)).toBeNull();
+      expect(screen.queryByText(/Nothing was ever made ready/)).toBeNull();
+    });
+
+  it('does not go back to an older answer while it asks again after a failure', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+    show();
+    await screen.findByText('Approved, not started');
+    answers['query OutcomeExecutions('] = refuse('no answer');
+    fireEvent.click(await button('Refresh'));
+    await screen.findByText(/It is not known whether this version is started/);
+    answers['query OutcomeExecutions('] = () => new Promise(() => {});
+    await waitFor(async () => expect((await button('Refresh')).disabled).toBe(false));
+    fireEvent.click(await button('Refresh'));
+    await waitFor(() => expect(sent('query OutcomeExecutions(')).toHaveLength(3));
+    expect(screen.queryByText('Approved, not started')).toBeNull();
+    screen.getByText(/It is not known whether this version is started/);
+  });
+
+  it('shows the state of a replaced run until it ended', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ version: 4 }), publication({ retired: true, trial: null }));
+    answers['query OutcomeExecutions('] = runs(active());
+    show();
+    const notice = (await screen.findByText(/Version 3 was replaced, but it is still started/)).parentElement!;
+    within(notice).getByText('May change the setting');
+    cleanup();
+    answers['query OutcomeExecutions('] = runs(active({ state: 'CLOSED', stoppedAt: minutes(-1) }));
+    show();
+    await screen.findByText(/records what it would do/);
+    expect(screen.queryByText(/still started/)).toBeNull();
+  });
+
+  it('asks for new evidence when the review it gets back was withdrawn', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ evidenceDigest: 'outcome:x', approval: approval({ state: 'REVOKED', revokedAt: minutes(-1) }), reviewedEvidence: trial() }));
+    answers['mutation RequestOutcomeReview('] = () => ({ requestIntentActivation: { digest: 'outcome:x', state: 'REVOKED' } });
+    show();
+    fireEvent.click(await button('Ask for a review'));
+    await screen.findByText(/New evidence is needed first/);
+    expect(screen.queryByText(/Someone else has to approve it/)).toBeNull();
+  });
+
+  it('shows every part of a time limit and a very small one exactly', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ spec: SPEC.replace('"minIntervalSeconds":1800', '"minIntervalSeconds":90061')
+      .replace('"scale":10', '"scale":2000000000000000000').replace('"minProgress":2', '"minProgress":1') }));
+    show();
+    await screen.findByText('1 day 1 hour 1 minute 1 second');
+    screen.getByText(/^1\/2,000,000,000,000,000,000 °C within/);
+  });
+
+  it('reads a version older than the newest 100 by itself', async () => {
+    answers['query OutcomeIntents('] = ({ version }) => version
+      ? { outcomeIntents: { rows: version === 1 ? [publication({ version: 1, retired: true, trial: null, publisher: 'first@example.com' })] : [], nextCursor: null } }
+      : { outcomeIntents: { rows: [publication({ version: 101 })], nextCursor: 'more' } };
+    show('/outcome-intents/room-201-comfort?version=1');
+    await screen.findByText(/This version was retired or replaced/);
+    screen.getByText(/first@example.com/);
+    expect(sent('query OutcomeIntents(').slice(-1)[0][2]).toMatchObject({ token: 'room-201-comfort', version: 1 });
+    cleanup();
+    show('/outcome-intents/room-201-comfort?version=0');
+    await waitFor(() => expect(screen.queryByText(/Loading outcome intents/)).toBeNull());
+    expect(sent('query OutcomeIntents(').every(call => call[2].version !== 0)).toBe(true);
   });
 
   it('says why a run ended and that its last change may still apply', async () => {

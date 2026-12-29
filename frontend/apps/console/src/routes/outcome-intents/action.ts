@@ -8,6 +8,7 @@ import type { TFunction } from 'i18next';
 import { GraphQLRequestError } from '@devicechain/client';
 import { serverErrorCode } from '@/i18n/signInError';
 import { checkOutcomeIntent } from '@/lib/api/outcome-intents';
+import { listOutcomeRuns, type OutcomeRun } from '@/lib/api/outcome-runs';
 import { isAvailableAfterUpgrade } from '@/lib/api/rolling-upgrade';
 import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
@@ -59,6 +60,24 @@ export function usePreviewState(mayAsk: boolean): PreviewState {
     }
   }, [mayAsk]);
   return current ?? 'unknown';
+}
+
+/**
+ * The offers and runs of one intent, or of all. `complete` is false after a failed or partial read, and stays so
+ * until a read succeeds: only a complete history shows that nothing is started. `lastRead` survives a failure,
+ * for what may still be stopped.
+ */
+export function useRuns(mayRead: boolean, tick: number, token?: string) {
+  const lastRead = useRef<OutcomeRun[]>([]);
+  const { data, current, refetch } = useQuery(async () => {
+    if (!mayRead) return null;
+    try {
+      const { rows, limited } = await listOutcomeRuns(token);
+      lastRead.current = rows;
+      return { rows, lastRead: rows, limited, failure: '' };
+    } catch (err) { return { rows: [], lastRead: lastRead.current, limited: false, failure: errMessage(err) }; }
+  }, [tick], [token, mayRead]);
+  return { runs: data, complete: !!data && !data.failure && !data.limited, settled: !!current && !current.failure, refetch };
 }
 
 export const POLL_MS = 30 * 1000;

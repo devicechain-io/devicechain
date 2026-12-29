@@ -22,10 +22,10 @@ export function SafetyWarning() {
   return <Notice><p>{t('safety')}</p></Notice>;
 }
 
-const VARIANT: Partial<Record<Stage | 'offerExpired', BadgeProps['variant']>> = { active: 'success', awaiting: 'warning', lapsed: 'warning', trialRefused: 'destructive', retired: 'outline' };
+const VARIANT: Partial<Record<Stage | 'offerExpired', BadgeProps['variant']>> = { active: 'success', due: 'warning', awaiting: 'warning', unknown: 'destructive', lapsed: 'warning', trialRefused: 'destructive', retired: 'outline' };
 export function StageBadge({ stage }: { stage: Stage | 'offerExpired' }) {
   const { t } = useTranslation('outcomeIntents');
-  return <Badge variant={VARIANT[stage] ?? 'secondary'}>{t(`stage_${stage}`)}</Badge>;
+  return <Badge variant={VARIANT[stage] ?? 'secondary'}>{t(stage === 'unknown' ? 'runsUnknownTitle' : `stage_${stage}`)}</Badge>;
 }
 
 /** The facts of a rule or a trial: beside their labels, and below them on a phone, where both are too long. */
@@ -43,7 +43,7 @@ export function RuleSummary({ spec }: { spec: string }) {
   if (!rule) return <div className="space-y-3"><Notice tone="error"><p>{t('ruleUnreadable')}</p></Notice>{document}</div>;
   const reading = (value: string) => `${formatScaled(value, rule.scale)} ${rule.unit}`;
   const setting = (value: string) => `${formatDecimal(value)} ${rule.settingUnit}`;
-  const seconds = (value: string) => formatDuration(Number(value)) || value;
+  const seconds = (value: string) => formatDuration(Number(value), 4) || value;
   const range = (low: string, high: string) => t('range', { low, high });
   return <div className="space-y-4">
     <p className="text-sm">{t('ruleSentence', {

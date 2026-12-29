@@ -6,7 +6,7 @@
 import { gql } from '@devicechain/client';
 import { graphql } from '@/gql/outcome-intents';
 import type { CheckOutcomeIntentQuery, OutcomeIntentsQuery, OutcomeReviewsWaitingQuery } from '@/gql/outcome-intents/graphql';
-import { servedAfterUpgrade, unservedField } from './rolling-upgrade';
+import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
 
 export type OutcomePublication = OutcomeIntentsQuery['outcomeIntents']['rows'][number];
 export type OutcomeTrial = NonNullable<OutcomePublication['reviewedEvidence']>;
@@ -119,14 +119,18 @@ const WAITING = graphql(`
   }
 `);
 // An older pod serves the waiting list without outcomes, or no such list at all.
-const NO_OUTCOMES_WAITING = new RegExp([unservedField('IntentApprovalsWaiting', 'outcomes'), unservedField('Query', 'intentApprovalsWaiting')].map(r => r.source).join('|'));
+const NO_OUTCOMES_WAITING = [unservedField('IntentApprovalsWaiting', 'outcomes'), unservedField('Query', 'intentApprovalsWaiting')];
 /**
  * The outcome reviews the caller may vote in, asked for in a request of its own: an older pod refuses the
- * whole document. Throws when the service could not read them (null), which is not the same as none waiting.
+ * whole document. It has no such reviews, so that one refusal means none waiting. Throws on any other failure,
+ * and when the service could not read them (null).
  */
 export async function getOutcomeReviewsWaiting(): Promise<OutcomeWaiting> {
-  const { outcomes } = (await servedAfterUpgrade(NO_OUTCOMES_WAITING,
-    () => gql('automation', WAITING))).intentApprovalsWaiting;
+  let outcomes;
+  try { ({ outcomes } = (await gql('automation', WAITING)).intentApprovalsWaiting); } catch (err) {
+    if (refusedAsUnserved(err, NO_OUTCOMES_WAITING)) return { reviews: [], limited: false };
+    throw err;
+  }
   if (!outcomes) throw new Error('The outcome reviews could not be read.');
   return outcomes;
 }

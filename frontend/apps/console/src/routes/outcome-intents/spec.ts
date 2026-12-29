@@ -75,7 +75,14 @@ export function formatDecimal(digits: string): string {
   // Intl reads a string exactly; the DOM types do not say so yet.
   return new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', { maximumFractionDigits: PLACES }).format(digits as unknown as number);
 }
-export const formatScaled = (value: string, scale: string) => formatDecimal(fromScaled(value, scale));
+/** value / scale in the console language: as a decimal, or as a fraction when no 18 decimals give it exactly. */
+export function formatScaled(value: string, scale: string): string {
+  const [v, s] = [BigInt(value), BigInt(scale)];
+  if (v * 10n ** BigInt(PLACES) % s === 0n) return formatDecimal(fromScaled(value, scale));
+  let [divisor, rest] = [s, v < 0n ? -v : v];
+  while (rest) [divisor, rest] = [rest, divisor % rest];
+  return `${formatDecimal((v / divisor).toString())}/${formatDecimal((s / divisor).toString())}`;
+}
 
 /**
  * The document to check: what the person chose, beside the profile's declaration exactly as it was published.

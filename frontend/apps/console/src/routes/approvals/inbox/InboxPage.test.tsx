@@ -25,6 +25,7 @@ vi.mock('@/lib/capabilities', async importOriginal => ({
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: h.toast }) }));
 import { approval as outcomeApproval, publication, trial } from '@/routes/outcome-intents/fixtures';
 import InboxPage from './InboxPage';
+import { intentId } from './model';
 import WaitingCount from './WaitingCount';
 import { useReviewAction } from '@/routes/automation-reviews/PolicyChangeReview';
 
@@ -428,7 +429,25 @@ describe('the approvals inbox', () => {
       answers['query AutomationApprovalsWaiting '] = () => ({ automationApprovalsWaiting: { reviews: [review], policyChanges: [], limited: false } });
       show();
       await screen.findByRole('heading', { level: 2, name: /boiler/ });
-      expect((await screen.findByRole('alert')).textContent).not.toContain('Intent reviews: no');
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+    it('says nothing waits when an older pod does not know them, and only then', async () => {
+      answers['query OutcomeReviewsWaiting '] = unserved('outcomes', 'IntentApprovalsWaiting');
+      show();
+      await screen.findByText('Nothing waits for your approval.');
+      expect(screen.queryByRole('alert')).toBeNull();
+      cleanup(); h.session++;
+      answers['query OutcomeReviewsWaiting '] = () => { throw new GraphQLRequestError('outcomes failed', 200, [{ message: 'field "outcomes" on type "IntentApprovalsWaiting" failed' }]); };
+      show();
+      expect((await screen.findByRole('alert')).textContent).toContain('Outcome intent reviews: no answer.');
+    });
+    it('offers no vote to someone who may only read', async () => {
+      h.authorities = ['intent:read', 'device:read'];
+      show(`/approvals?kind=outcome-review&id=${encodeURIComponent(intentId('room-201-comfort', 3, outcome.digest))}`);
+      const approve = await screen.findByRole<HTMLButtonElement>('button', { name: 'Approve' });
+      expect(approve.disabled).toBe(true);
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Refuse' }).disabled).toBe(true);
+      screen.getByText(/Deciding needs permission/);
     });
     it('says nothing waits when the list is empty', async () => {
       answers['query OutcomeReviewsWaiting '] = () => ({ intentApprovalsWaiting: { outcomes: { reviews: [], limited: false } } });

@@ -93,6 +93,25 @@ describe('creating an outcome intent', () => {
     expect(screen.queryByText(/This can be published/)).toBeNull();
   });
 
+  it('takes the check back while a bound is not a number, and does not bring it back afterwards', async () => {
+    show(); await check();
+    await button('Publish and start the trial');
+    const low = screen.getByLabelText('Keep it at or above (°C)');
+    fireEvent.change(low, { target: { value: '-' } });
+    expect(screen.queryByRole('button', { name: 'Publish and start the trial' })).toBeNull();
+    expect(screen.queryByText(/This can be published/)).toBeNull();
+    fireEvent.change(low, { target: { value: '20.5' } });
+    expect(screen.queryByRole('button', { name: 'Publish and start the trial' })).toBeNull();
+    await waitFor(async () => expect((await button('Check')).disabled).toBe(false));
+  });
+
+  it('does not promise that the version it replaces stops at once', async () => {
+    show(); await check();
+    await screen.findByText(/ends only when the device service confirms the stop/);
+    fireEvent.click(await button('Publish and start the trial'));
+    expect((await screen.findByRole('dialog')).textContent).toContain('ends only when the device service confirms the stop');
+  });
+
   it('does not offer to publish what was refused, and says why', async () => {
     checked = () => ({ checkOutcomeIntent: answer({ trialAllowed: false, targetDigest: '', reasons: ['BASELINE_CHANGED'] }) });
     show(); await check();
