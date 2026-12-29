@@ -65,14 +65,15 @@ var seamQueries = map[string]string{
 	"inspectOutcomeTarget":        OpOutcomes,
 	"observeOutcomes":             OpOutcomes,
 	"intentPermits":               OpPermits,
+	"outcomePermits":              OpPermits,
+	"confirmOutcomePermit":        OpPermits,
+	"offerOutcomeExecution":       OpOffer,
+	"revokeOutcomeOffer":          OpWithdraw,
 	"offerIntentExecution":        OpOffer,
 	"runIntentWave":               OpWave,
 	"withdrawIntentPermits":       OpWithdraw,
 }
 
-// The area may ask device-management for exactly three writes. Two are judged there on a permission a
-// person holds, and the third only takes such permissions away. A fourth is a decision, not an edit to
-// this list.
 func TestTheAreaSendsOnlyTheExecutionMutations(t *testing.T) {
 	var mutations []string
 	for _, d := range Documents() {
@@ -80,12 +81,12 @@ func TestTheAreaSendsOnlyTheExecutionMutations(t *testing.T) {
 			mutations = append(mutations, d.Field)
 		}
 	}
-	require.Equal(t, []string{"offerIntentExecution", "runIntentWave", "withdrawIntentPermits"}, mutations)
+	require.Equal(t, []string{"offerIntentExecution", "runIntentWave", "withdrawIntentPermits", "offerOutcomeExecution", "revokeOutcomeOffer", "confirmOutcomePermit"}, mutations)
 }
 
 func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testing.T) {
 	docs := Documents()
-	// Exactly the nine seam queries are registered, each under its own operation, plus the bounded
+	// Exactly the eight seam queries are registered, each under its own operation, plus the bounded
 	// digest and the legacy intersection (the same field and operation, distinct text): a loop over a
 	// registry that lost one would validate what is left and pass.
 	registered := map[string]string{}
@@ -94,7 +95,7 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Len(t, docs, 16, "nine seam queries, the four execution documents, plus the bounded digest, the oversize digest and the legacy intersection")
+	require.Len(t, docs, 20, "nine seam queries, the eight execution documents, plus the bounded digest, the oversize digest and the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
 	require.Equal(t, seamQueries, registered)
 	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpOutcomes, OpPermits, OpOffer, OpWave, OpWithdraw},

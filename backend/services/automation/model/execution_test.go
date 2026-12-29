@@ -17,6 +17,9 @@ import (
 
 // executorFake is device-management's side: it lists permits and records what it was sent.
 type executorFake struct {
+	outcome OutcomePermit
+	replies []wave
+	missing error
 	permits []ExecutionPermit
 	err     error
 	reads   int
@@ -43,6 +46,18 @@ func (f *executorFake) Standing(_ context.Context, principal string) (StandingAn
 }
 
 type wave struct{ permit, stop string }
+
+func (f *executorFake) OutcomePermits(context.Context, string) ([]OutcomePermit, string, error) {
+	if f.outcome.PermitID == "" {
+		return nil, "", f.missing
+	}
+	return []OutcomePermit{f.outcome}, "", f.missing
+}
+
+func (f *executorFake) ConfirmOutcomePermit(_ context.Context, p OutcomePermit, reason string) error {
+	f.replies = append(f.replies, wave{p.PermitID, reason})
+	return f.lost
+}
 
 func (f *executorFake) Permits(context.Context) ([]ExecutionPermit, error) {
 	f.reads++

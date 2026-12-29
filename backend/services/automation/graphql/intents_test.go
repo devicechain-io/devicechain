@@ -6,8 +6,10 @@ package graphql
 import (
 	"context"
 	"sort"
+	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-automation/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -31,6 +33,7 @@ var mutationDocs = map[string]string{
 	"setIntentActuationPolicy": `mutation { setIntentActuationPolicy(enabled: true) { enabled } }`,
 	"requestIntentActivation":  `mutation { requestIntentActivation(token: "t", version: 1, evidenceDigest: "d") { digest } }`,
 	"approveIntentActivation":  `mutation { approveIntentActivation(token: "t", version: 1, approvalDigest: "d", round: 1) { digest } }`,
+	"declineOutcomeReview":     `mutation { declineOutcomeReview(token: "t", version: 1, approvalDigest: "d", round: 1) { digest } }`,
 	"prepareIntentExecution":   `mutation { prepareIntentExecution(token: "t", version: 1, approvalDigest: "d") { state } }`,
 	"revokeIntentApproval":     `mutation { revokeIntentApproval(token: "t", approvalDigest: "d") { digest } }`,
 	"approveAgentProposal":     `mutation { approveAgentProposal(token: "t", digest: "d") { token } }`,
@@ -82,7 +85,7 @@ func TestEveryMutationHasADocument(t *testing.T) {
 	all := append(keys(mutationDocs), agentMutation)
 	sort.Strings(all)
 	require.Equal(t, served(t, "mutation"), all)
-	require.Len(t, mutationDocs, 16)
+	require.Len(t, mutationDocs, 17)
 	require.NotContains(t, served(t, "mutation"), "activateIntent")
 	require.Contains(t, served(t, "query"), "previewIntentActivation")
 	q := served(t, "query")
@@ -167,6 +170,7 @@ func TestEachMutationNeedsItsAuthorities(t *testing.T) {
 		"setIntentActuationPolicy": {{auth.IntentActuationPolicy}},
 		"requestIntentActivation":  {{auth.IntentWrite, auth.DeviceRead}},
 		"approveIntentActivation":  {{auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate}},
+		"declineOutcomeReview":     {{auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate}},
 		"prepareIntentExecution":   {{auth.IntentActuationPolicy}},
 		"revokeIntentApproval":     {{auth.IntentWrite}},
 		"approveAgentProposal":     {{auth.IntentWrite, auth.DeviceRead}},
@@ -218,6 +222,25 @@ func TestTheIntentReadsAreGated(t *testing.T) {
 		require.ErrorIs(t, errs[0], auth.ErrForbidden, "%s without intent:read", name)
 		errs = exec(t, r, person("acme", auth.IntentRead), doc)
 		require.Equal(t, CodeDependencyUnavailable, code(t, errs), "control: %s", name)
+	}
+}
+
+func TestOutcomeReviewScopeBeforeLookup(t *testing.T) {
+	r, _ := previewPlane(t)
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(r.IntentStore.RDB.Database))
+	r.IntentStore.OutcomePreview = true
+	scoped := auth.WithClaims(core.WithTenant(t.Context(), "acme"), &auth.Claims{
+		Tenant: "acme", Username: "jane", TokenType: auth.TokenTypeAccess,
+		Authorities: []string{string(auth.AuthorityAll)}, ScopeAnchors: []string{"customer:acme"}})
+	for _, name := range []string{"requestIntentActivation", "approveIntentActivation", "declineOutcomeReview", "prepareIntentExecution", "revokeIntentApproval"} {
+		doc := strings.Replace(mutationDocs[name], `"d"`, `"outcome:sha256:`+strings.Repeat("a", 64)+`"`, 1)
+		errs := exec(t, r, scoped, doc)
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], auth.ErrScopeUnsupported, name)
+		if name == "revokeIntentApproval" {
+			reviewer := person("acme", auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate)
+			require.ErrorIs(t, exec(t, r, reviewer, doc)[0], auth.ErrForbidden)
+		}
 	}
 }
 
