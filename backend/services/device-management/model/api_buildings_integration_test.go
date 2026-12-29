@@ -6,6 +6,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -248,4 +249,56 @@ func TestPlacementPublishAgainstSurveyPostgres(t *testing.T) {
 		got := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
 		require.Equal(t, InstalledSourceSurvey, derefString(got.InstalledSource))
 	})
+}
+
+// The lease clock and the draft and history lookups have PostgreSQL text of
+// their own. The loser of a takeover removes only its own object, and a
+// picture the draft or a published version names is never removed.
+func TestBuildingPicturePostgres(t *testing.T) {
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	require.NoError(t, f.mgr.Database.WithContext(core.WithSystemContext(f.ctx)).AutoMigrate(&rdb.PurgedTenant{}))
+	db := f.api.RDB.DB(f.ctx)
+	store := &pictureStore{}
+	dst, err := f.api.PictureTarget(f.ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
+	require.NoError(t, err)
+	var winner *BuildingPicture
+	store.onPut = func() {
+		store.onPut = nil
+		_, err := dst.Save(pictureInput(), []byte("png"))
+		require.ErrorIs(t, err, ErrPictureBusy)
+		require.NoError(t, db.Model(&BuildingPicture{}).Where("status = 'PENDING'").Update("lease_until", time.Now().Add(-time.Hour)).Error)
+		winner, err = dst.Save(pictureInput(), []byte("png"))
+		require.NoError(t, err)
+	}
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, ErrPictureBusy)
+	require.Len(t, store.writes, 2)
+	require.Contains(t, store.deletes, store.writes[0])
+	require.NotContains(t, store.deletes, store.writes[1])
+	again, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, winner.Token, again.Token)
+
+	_, err = f.api.PublishBuilding(f.ctx, "hq", buildingStamp(b), 0, "editor")
+	require.NoError(t, err)
+	unnamed := pictureInput()
+	unnamed.Token, unnamed.BuildingId = "unnamed", b.ID
+	named := unnamed
+	named.Token = "pic"
+	for _, clear := range []bool{false, true} {
+		if clear { // only the published version still names it
+			draft := strings.Replace(string(b.Draft), `"pic"`, `"other"`, 1)
+			require.NotEqual(t, string(b.Draft), draft)
+			require.NoError(t, db.Model(&Building{}).Where("id = ?", b.ID).Update("draft", draft).Error)
+		}
+		name := dst.ref(named).String()
+		named.ObjectRef = &name
+		dst.discard(named)
+		require.NotContains(t, store.deletes, dst.ref(named))
+	}
+	name := dst.ref(unnamed).String()
+	unnamed.ObjectRef = &name
+	dst.discard(unnamed)
+	require.Contains(t, store.deletes, dst.ref(unnamed))
 }
