@@ -215,8 +215,12 @@ func reserveOutcome(tx *gorm.DB, device uint, token, key string) (int64, error) 
 	if err := query.Scan(&id).Error; err != nil {
 		return 0, err
 	}
-	return id, tx.Create(&IntentPermitDevice{PermitId: id, DeviceId: int64(device), Incarnation: deviceIncarnationOf(device),
-		Token: token, ConfigKey: &key}).Error
+	res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&IntentPermitDevice{PermitId: id, DeviceId: int64(device),
+		Incarnation: deviceIncarnationOf(device), Token: token, ConfigKey: &key})
+	if res.Error == nil && res.RowsAffected == 0 {
+		return 0, fleetErr("SETTING_RESERVED", "SETTING_RESERVED")
+	}
+	return id, res.Error
 }
 
 func (api *Api) StopOutcomeExecution(ctx context.Context, digest string) error {
@@ -254,4 +258,57 @@ func CloseOutcomePermits(tx, scope *gorm.DB, code string) error {
 		}
 	}
 	return nil
+}
+
+func (OutcomeOffer) DefaultOrder() string { return "outcome_offers.review_digest ASC" }
+
+func openOutcomes(db *gorm.DB) *gorm.DB {
+	return db.Model(&OutcomeOffer{}).Where("permit_id IS NOT NULL AND closed_at IS NULL AND revoked_at IS NULL")
+}
+
+func (api *Api) OutcomePermits(ctx context.Context, after string) ([]OutcomeOffer, string, error) {
+	if core.IsSystemContext(ctx) {
+		return nil, "", core.ErrNoTenant
+	}
+	rows, page, next, err := rdb.FindKeysetPage(ctx, api.RDB, &OutcomeOffer{}, func(db *gorm.DB) *gorm.DB {
+		return openOutcomes(db).Select("permit_id", "review_digest", "terms_digest")
+	}, rdb.KeysetPage{Feed: "outcomePermits", PageSize: outcome.MaxTargets, After: after},
+		func(row OutcomeOffer) string { return row.ReviewDigest },
+		func(db *gorm.DB, key string) *gorm.DB { return db.Where("review_digest > ?", key) })
+	if err != nil || !*page.HasMore {
+		return rows, "", err
+	}
+	return rows, *next, nil
+}
+
+// ConfirmOutcomePermit serializes with Stop and revoke. Only approval expiry
+// closes a silent permit. A missed confirmation merely leaves the lease stale.
+func (api *Api) ConfirmOutcomePermit(ctx context.Context, id int64, review, terms, reason string) error {
+	if core.IsSystemContext(ctx) {
+		return core.ErrNoTenant
+	}
+	if reason != "" && reason != IntentExecutionWithdrawn {
+		return fleetErr(FleetCodeInvalidRequest, "unknown withdrawal reason")
+	}
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		var row OutcomeOffer
+		q := openOutcomes(tx).Where("permit_id = ? AND review_digest = ? AND terms_digest = ?", id, review, terms)
+		if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&row).Error; err != nil {
+			return err
+		}
+		now, err := fleetDBNow(tx)
+		if err != nil {
+			return err
+		}
+		if !now.Before(row.ExpiresAt) {
+			reason = IntentExecutionExpired
+		}
+		if reason != "" {
+			return CloseOutcomePermits(tx, tx.Where("review_digest = ?", review), reason)
+		}
+		if !api.IntentActing {
+			return fleetErr(IntentExecutionUnavailable, IntentExecutionUnavailable)
+		}
+		return tx.Model(&row).Where("review_digest = ?", review).Update("lease_until", fleetTimestampAfter(tx, intentPermitLease, now)).Error
+	})
 }

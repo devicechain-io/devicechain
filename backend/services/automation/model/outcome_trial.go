@@ -131,6 +131,9 @@ func (api *Api) PublishOutcome(ctx context.Context, t o.Target, approved o.Profi
 		return refuse(CodeTargetRejected, "outcome target changed")
 	}
 	t.Window, t.Start = a.Rows[0].Window, a.Position.Sequence
+	if t.Version > 1 {
+		defer api.stopStaleOutcomes(ctx)
+	}
 	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
 		if len(s.Targets) == 0 {
 			s.After, s.Reset, rt.DueAt = a.Position, false, now
@@ -171,6 +174,7 @@ func (s *trialState) index(token string, version int32) int {
 // RetireOutcome fences in-flight ticks and leaves the immutable version stream intact.
 // A zero due time parks the tenant row when the last publication leaves.
 func (api *Api) RetireOutcome(ctx context.Context, token string, version int32) error {
+	defer api.stopStaleOutcomes(ctx)
 	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
 		i := s.index(token, version)
 		if i < 0 {

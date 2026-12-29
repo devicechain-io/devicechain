@@ -33,6 +33,7 @@ var automationAuthorities = []auth.Authority{auth.DeviceRead, auth.TenantRead}
 // appearing here is a write the automation area can make, and needs a decision before it is
 // accepted.
 var automationReachableWrites = []string{
+	"confirmOutcomePermit", // Renews or closes a permit a person started. Cannot supply a setting.
 	"offerIntentExecution",
 	"offerOutcomeExecution",
 	"recordIntegrationAuthFailure",

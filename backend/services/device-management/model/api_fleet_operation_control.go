@@ -1092,7 +1092,11 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 		}
 		lastErr = err
 	}
-	return aborted, lastErr
+	// Also expire approvals for tenants with no operation to drive.
+	err = db.Transaction(func(tx *gorm.DB) error {
+		return CloseOutcomePermits(tx, expiredOutcomes(tx, seen).Limit(tenantSweepPageSize), IntentExecutionExpired)
+	})
+	return aborted, errors.Join(lastErr, err)
 }
 
 var errFleetNotDue = errors.New("the operation is no longer due")

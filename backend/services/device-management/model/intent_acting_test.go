@@ -996,3 +996,63 @@ func TestOutcomePermitLifecycle(t *testing.T) {
 	require.Empty(t, rows)
 	requireFleetCode(t, open(), IntentExecutionNeedsReview)
 }
+
+func outcomeLease(t *testing.T) (*actingEnv, func() OutcomeOffer) {
+	e := actingFixture(t, 1)
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Create(&IntentExecutionPolicy{Enabled: true, ChangedBy: "pat"}).Error)
+	require.NoError(t, db.Create(&OutcomeOffer{ReviewDigest: "r", TermsDigest: "t", PermitId: new(int64(7)), ExpiresAt: e.now.Add(time.Hour)}).Error)
+	require.NoError(t, db.Create(&IntentPermitDevice{PermitId: 7, DeviceId: 1}).Error)
+	return e, func() OutcomeOffer {
+		var row OutcomeOffer
+		require.NoError(t, db.Take(&row).Error)
+		return row
+	}
+}
+
+func TestOutcomeLeaseLapseAndExpiry(t *testing.T) {
+	e, read := outcomeLease(t)
+	confirm := func() error { return e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", "") }
+	require.NoError(t, confirm())
+	require.True(t, read().LeaseUntil.Equal(e.now.Add(intentPermitLease)))
+	e.now = e.now.Add(intentPermitLease)
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	require.Nil(t, read().ClosedAt)
+	require.NoError(t, confirm())
+	require.True(t, read().LeaseUntil.After(e.now))
+	e.now = read().ExpiresAt
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	require.Equal(t, IntentExecutionExpired, *read().StopCode)
+	require.ErrorIs(t, e.api.RDB.DB(e.ctx).Take(&IntentPermitDevice{}).Error, gorm.ErrRecordNotFound)
+}
+
+func TestOutcomeExpiredCannotRenew(t *testing.T) {
+	e, read := outcomeLease(t)
+	e.now = read().ExpiresAt
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+	require.Nil(t, read().LeaseUntil)
+	require.Equal(t, IntentExecutionExpired, *read().StopCode)
+}
+
+func TestOutcomeConfirmationIdentity(t *testing.T) {
+	e, read := outcomeLease(t)
+	other := core.WithTenant(e.ctx, "other")
+	require.Error(t, e.api.ConfirmOutcomePermit(other, 7, "r", "t", ""))
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "wrong", ""))
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "wrong", "t", ""))
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 8, "r", "t", ""))
+	require.Nil(t, read().LeaseUntil)
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", IntentExecutionWithdrawn))
+	require.Equal(t, IntentExecutionWithdrawn, *read().StopCode)
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+}
+
+func TestFixedDriverIgnoresOutcomes(t *testing.T) {
+	e, _ := outcomeLease(t)
+	rows, _, err := e.api.OutcomePermits(e.ctx, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	fixed, err := e.api.IntentPermits(e.ctx)
+	require.NoError(t, err)
+	require.Empty(t, fixed)
+}

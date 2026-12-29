@@ -378,9 +378,11 @@ func TestOutcomeTenantBoundary(t *testing.T) {
 	require.Error(t, Start(ctx, api, digest, terms))
 }
 
-func TestFixedAndOutcomeReservation(t *testing.T) {
+func TestFixedAndOutcomeReservation(t *testing.T) { testReservationOrder(t, false) }
+func TestFixedBlocksOutcomeStart(t *testing.T)    { testReservationOrder(t, true) }
+
+func testReservationOrder(t *testing.T, fixedFirst bool) {
 	ctx, api, digest, terms := offeredOutcome(t)
-	require.NoError(t, Start(ctx, api, digest, terms))
 	db := api.RDB.DB(ctx)
 	spec := intent.Spec{Target: intent.Target{GroupToken: "g", GroupVersion: 1}, Class: intent.ClassOptimization,
 		Point: intent.Point{ConfigKey: "heat"}, Value: intent.Value{ValueType: "LONG", Value: new("20")},
@@ -394,6 +396,12 @@ func TestFixedAndOutcomeReservation(t *testing.T) {
 		_, err := api.StartIntentExecution(ctx, "fixed", "fixed-terms", model.FleetApprover{Name: "pat"})
 		return err
 	}
+	if fixedFirst {
+		require.NoError(t, fixed())
+		require.EqualError(t, Start(ctx, api, digest, terms), "SETTING_RESERVED")
+		return
+	}
+	require.NoError(t, Start(ctx, api, digest, terms))
 	require.Error(t, fixed())
 	require.NoError(t, api.StopOutcomeExecution(ctx, digest))
 	require.NoError(t, fixed())

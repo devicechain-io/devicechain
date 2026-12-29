@@ -27,7 +27,7 @@ func (api *Api) outcomeOwner(ctx context.Context, owner string) error {
 
 // Rebuild only the stable terms. Ordinary decisions move the window, not the
 // publication head. At insertion the report must still end at the newest row.
-func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string, version int32, closing string) (o.Binding, o.Spec, error) {
+func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string, version int32, closing string, started *o.Binding) (o.Binding, o.Spec, error) {
 	var b o.Binding
 	var spec o.Spec
 	i := s.index(token, version)
@@ -35,10 +35,10 @@ func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string,
 	if i < 0 || !ok {
 		return b, spec, refuse(CodeVersionMismatch, "outcome retired or replaced")
 	}
-	if p.Refusal != "" {
+	if started == nil && p.Refusal != "" {
 		return b, spec, refuse("OUTCOME_REFUSED", "%s", p.Refusal)
 	}
-	if s.Reset {
+	if started == nil && s.Reset {
 		return b, spec, refuse("OUTCOME_RESET", "trial reset pending")
 	}
 	policy, err := api.currentActuationPolicy(tx, tenant)
@@ -57,6 +57,17 @@ func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string,
 	spec, err = trialSpec(t)
 	if err != nil || v.Spec != t.Spec || spec.Digest() != v.SpecDigest || v.CompilerBuild != intent.CompilerBuild || v.PublishedBy != p.Owner {
 		return b, spec, refuse("OUTCOME_PUBLICATION_CHANGED", "publication binding changed")
+	}
+	floor := o.ReviewFloor()
+	b = o.Binding{Format: "outcome-review/1", Tenant: tenant, Epoch: s.Epoch, Token: token, Version: version,
+		Publisher: v.PublishedBy, CompilerBuild: v.CompilerBuild, SpecDigest: spec.Digest(), RequiredApprovals: int32(floor),
+		PolicyGeneration: policy.Generation, Head: p.Head, Since: p.Since, Baseline: p.Baseline,
+		Incarnation: t.Incarnation, Generation: t.Generation}
+	// Device-management owns the expected baseline after Start. Its first
+	// legitimate step can restart the trial without changing the publication.
+	if started != nil {
+		b.Head, b.Since, b.Baseline = started.Head, started.Since, started.Baseline
+		return b, spec, nil
 	}
 	var row OutcomeDecision
 	if err := tx.Where("tenant_id = ? AND token = ? AND version = ?", tenant, token, version).
@@ -83,11 +94,7 @@ func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string,
 	if !e.fresh(row.EvaluatedAt, spec, now) {
 		return b, spec, refuse("OUTCOME_STALE_DECISION", "latest decision lacks fresh evidence")
 	}
-	floor := o.ReviewFloor()
-	return o.Binding{Format: "outcome-review/1", Tenant: tenant, Epoch: s.Epoch, Token: token, Version: version,
-		Publisher: v.PublishedBy, CompilerBuild: v.CompilerBuild, SpecDigest: spec.Digest(), RequiredApprovals: int32(floor),
-		PolicyGeneration: policy.Generation, Head: p.Head, Since: p.Since, Baseline: p.Baseline,
-		Incarnation: t.Incarnation, Generation: t.Generation}, spec, nil
+	return b, spec, nil
 }
 
 func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version int32, actor string) (OutcomeApproval, error) {
@@ -110,7 +117,7 @@ func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version 
 		return row, err
 	}
 	err = api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
-		b, spec, err := api.outcomeBinding(tx, s, rt.TenantId, token, version, r.Last.Digest)
+		b, spec, err := api.outcomeBinding(tx, s, rt.TenantId, token, version, r.Last.Digest, nil)
 		if err != nil {
 			return err
 		}
@@ -132,14 +139,14 @@ func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version 
 }
 
 func (api *Api) ApproveOutcomeReview(ctx context.Context, digest string, expectedRound int32) error {
-	return api.checkOutcome(ctx, digest, &expectedRound, nil)
+	return api.checkOutcome(ctx, digest, &expectedRound, nil, false)
 }
 
 // OutcomeApprovalUsable is a point-in-time check. The caller must check again
 // at each effect. No remote call holds the tenant write lock.
 func (api *Api) OutcomeApprovalUsable(ctx context.Context, digest string) (o.Offer, error) {
 	var offer o.Offer
-	if err := api.checkOutcome(ctx, digest, nil, &offer); err != nil {
+	if err := api.checkOutcome(ctx, digest, nil, &offer, false); err != nil {
 		return o.Offer{}, err
 	}
 	return offer, nil
@@ -162,7 +169,7 @@ func (api *Api) PrepareOutcomeExecution(ctx context.Context, digest string) (*Ex
 	return seam.OfferOutcomeExecution(ctx, offer)
 }
 
-func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, offer *o.Offer) error {
+func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, offer *o.Offer, acting bool) error {
 	tenant, err := tenantOf(ctx)
 	if err != nil {
 		return err
@@ -187,6 +194,7 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 	round := &rounds[0]
 	subject := PromotionSubject{Owner: r.Publisher, Publisher: r.Publisher, Authors: []string{}, RequiredApprovals: r.RequiredApprovals}
 	var record func(time.Time) error
+	var standingErr error
 	if vote != nil {
 		claims, err := api.reviewSigner(ctx, tenant)
 		if err != nil {
@@ -196,7 +204,7 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 		if err != nil {
 			return err
 		}
-	} else {
+	} else if offer != nil {
 		if round.ExpiresAt == nil || int32(len(round.Votes)) < r.RequiredApprovals {
 			return refuse("OUTCOME_FLOOR_UNMET", "independent votes still required")
 		}
@@ -205,9 +213,7 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 			sessions = append(sessions, v.PromotionSession)
 		}
 		reviewers, err := api.confirmReviewers(ctx, sessions)
-		if err != nil {
-			return err
-		}
+		standingErr = err
 		*offer = o.Offer{Review: row.Evidence, ReviewDigest: digest, ExpiresAt: *round.ExpiresAt}
 		// The standing service need not answer in voting order.
 		for _, session := range sessions {
@@ -218,11 +224,17 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 			}
 		}
 		if len(offer.Reviewers) != len(sessions) || len(reviewers) != len(sessions) {
-			return refuse(CodeInvalidStanding, "reviewer identity unconfirmed")
+			standingErr = refuse(CodeInvalidStanding, "reviewer identity unconfirmed")
 		}
 	}
-	if err := api.outcomeOwner(ctx, r.Publisher); err != nil {
-		return err
+	if standingErr == nil && (vote != nil || offer != nil) {
+		standingErr = api.outcomeOwner(ctx, r.Publisher)
+	}
+	var started *o.Binding
+	if acting {
+		started = &r.Binding
+	} else if standingErr != nil {
+		return standingErr
 	}
 	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
 		var current OutcomeApproval
@@ -232,7 +244,7 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 		if current.RevokedAt != nil || current != row {
 			return refuse(CodeConflict, "approval changed during standing check")
 		}
-		b, _, err := api.outcomeBinding(tx, s, rt.TenantId, r.Token, r.Version, "")
+		b, _, err := api.outcomeBinding(tx, s, rt.TenantId, r.Token, r.Version, "", started)
 		if err != nil {
 			return err
 		}
@@ -251,10 +263,10 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 			return err
 		}
 		if record == nil {
-			if !now.Before(*round.ExpiresAt) {
+			if round.ExpiresAt == nil || !now.Before(*round.ExpiresAt) {
 				return refuse("OUTCOME_EXPIRED", "approval expired")
 			}
-			return nil
+			return standingErr
 		}
 		if err := record(now); err != nil {
 			return err

@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
+	o "github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
@@ -51,6 +52,9 @@ type ExecutionPermit struct {
 	ApprovalRound             int32
 }
 
+// OutcomePermit names only the frozen review and the exact terms a person started.
+type OutcomePermit struct{ PermitID, ReviewDigest, TermsDigest string }
+
 // ExecutionOffer is the terms of one finished review.
 type ExecutionOffer struct {
 	IntentID                        int64
@@ -68,6 +72,8 @@ type ExecutionOffer struct {
 // Executor is device-management's side of an acting intent. 🔴 This area holds no authority over a
 // device: it offers terms a person must start there, and confirms there that an approval still stands.
 type Executor interface {
+	OutcomePermits(context.Context, string) ([]OutcomePermit, string, error)
+	ConfirmOutcomePermit(context.Context, OutcomePermit, string) error
 	Permits(ctx context.Context) ([]ExecutionPermit, error)
 	OfferExecution(ctx context.Context, o ExecutionOffer) (*ExecutionState, error)
 	// RunWave confirms the permit, or closes it when stop says why its approval no longer stands. It
@@ -214,7 +220,7 @@ func (api *Api) ConfirmPermits(ctx context.Context) error {
 	_, err = core.ForEachTenantN(ctx, tenants, permitWorkers, func(ctx context.Context, tenant string) error {
 		ctx, cancel := context.WithTimeout(ctx, permitBudget)
 		defer cancel()
-		return api.reportPermits(ctx, tenant, "")
+		return errors.Join(api.reportPermits(ctx, tenant, ""), api.reportOutcomes(ctx, true))
 	})
 	return err
 }
@@ -274,13 +280,13 @@ func (api *Api) withdrawPermits(ctx context.Context, tenant string, off IntentAc
 		return errors.New("the review policy was changed again")
 	}
 	if len(permits) == 0 {
-		return nil
+		return api.reportOutcomes(ctx, false)
 	}
 	ids := make([]string, len(permits))
 	for i, permit := range permits {
 		ids[i] = permit.ID
 	}
-	return api.Execution.WithdrawPermits(ctx, ids)
+	return errors.Join(api.Execution.WithdrawPermits(ctx, ids), api.reportOutcomes(ctx, false))
 }
 
 // stopActing tells device-management at once that a person suspended, retired or revoked, or published
@@ -298,5 +304,61 @@ func (api *Api) stopActing(ctx context.Context, tenant, token string) {
 	if err := api.reportPermits(ctx, tenant, token); err != nil {
 		log.Warn().Err(err).Str("tenant", tenant).Str("intent", token).
 			Msg("Unable to tell device-management at once that an intent may no longer act; the next pass tells it again")
+	}
+}
+
+// A missing operation during rollout is no answer. Never translate a failed
+// read or a lost confirmation reply into a withdrawal.
+func (api *Api) reportOutcomes(ctx context.Context, renew bool) error {
+	driver := api.Execution
+	if !api.OutcomePreview || driver == nil {
+		return nil
+	}
+	var result error
+	for after := ""; ; {
+		rows, next, err := driver.OutcomePermits(ctx, after)
+		if renew && errors.Is(err, ErrSeamUnserved) {
+			return result
+		}
+		if err != nil {
+			return errors.Join(result, err)
+		}
+		for _, p := range rows {
+			var offer *o.Offer
+			if renew {
+				offer = new(o.Offer)
+			}
+			err := api.checkOutcome(ctx, p.ReviewDigest, nil, offer, true)
+			switch CodeOf(err) {
+			case CodeVersionMismatch, CodeActuationOff, "OUTCOME_POLICY_CHANGED", "OUTCOME_REVOKED", "OUTCOME_EXPIRED":
+				err = driver.ConfirmOutcomePermit(ctx, p, permitWithdrawn)
+			default:
+				if err != nil || !renew {
+					break
+				}
+				if digest, e := offer.TermsDigest(); e != nil || digest != p.TermsDigest {
+					err = refuse(CodeStaleEvidence, "outcome terms changed")
+				} else {
+					err = driver.ConfirmOutcomePermit(ctx, p, "")
+				}
+			}
+			if err != nil && (!renew || !errors.Is(err, ErrSeamUnserved)) {
+				result = errors.Join(result, err)
+			}
+		}
+		if next == "" {
+			return result
+		}
+		after = next
+	}
+}
+
+// Best effort after a publication change, including a lost commit reply.
+// Only withdraw. A later minute pass retries any unanswered request.
+func (api *Api) stopStaleOutcomes(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := api.reportOutcomes(ctx, false); err != nil {
+		log.Warn().Err(err).Msg("Unable to withdraw stale outcome permits")
 	}
 }

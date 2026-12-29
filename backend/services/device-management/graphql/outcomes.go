@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/internal/outcomeobserve"
@@ -85,5 +86,43 @@ func (r *SchemaResolver) StopOutcomeExecution(ctx context.Context, args struct{ 
 		return false, err
 	}
 	err := r.GetApi(ctx).StopOutcomeExecution(ctx, args.ReviewDigest)
+	return err == nil, err
+}
+
+type OutcomePermitResolver struct{ m model.OutcomeOffer }
+
+func (r *OutcomePermitResolver) PermitId() string     { return strconv.FormatInt(*r.m.PermitId, 10) }
+func (r *OutcomePermitResolver) ReviewDigest() string { return r.m.ReviewDigest }
+func (r *OutcomePermitResolver) TermsDigest() string  { return r.m.TermsDigest }
+
+type OutcomePermitPageResolver struct {
+	rows []*OutcomePermitResolver
+	next string
+}
+
+func (r *OutcomePermitPageResolver) Rows() []*OutcomePermitResolver { return r.rows }
+func (r *OutcomePermitPageResolver) Next() string                   { return r.next }
+
+func (r *SchemaResolver) OutcomePermits(ctx context.Context, args struct{ After string }) (*OutcomePermitPageResolver, error) {
+	if err := intentSeamCaller(ctx); err != nil {
+		return nil, err
+	}
+	rows, next, err := r.GetApi(ctx).OutcomePermits(ctx, args.After)
+	page := &OutcomePermitPageResolver{next: next}
+	for _, row := range rows {
+		page.rows = append(page.rows, &OutcomePermitResolver{row})
+	}
+	return page, err
+}
+
+func (r *SchemaResolver) ConfirmOutcomePermit(ctx context.Context, args struct{ PermitId, ReviewDigest, TermsDigest, Reason string }) (bool, error) {
+	if err := intentSeamCaller(ctx); err != nil {
+		return false, err
+	}
+	id, err := executionID(args.PermitId)
+	if err != nil {
+		return false, err
+	}
+	err = r.GetApi(ctx).ConfirmOutcomePermit(ctx, id, args.ReviewDigest, args.TermsDigest, args.Reason)
 	return err == nil, err
 }

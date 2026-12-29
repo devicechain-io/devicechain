@@ -64,6 +64,8 @@ var seamQueries = map[string]string{
 	"configurationKeyStateCounts": OpCounts,
 	"observeOutcomes":             OpOutcomes,
 	"intentPermits":               OpPermits,
+	"outcomePermits":              OpPermits,
+	"confirmOutcomePermit":        OpPermits,
 	"offerOutcomeExecution":       OpOffer,
 	"revokeOutcomeOffer":          OpWithdraw,
 	"offerIntentExecution":        OpOffer,
@@ -71,7 +73,6 @@ var seamQueries = map[string]string{
 	"withdrawIntentPermits":       OpWithdraw,
 }
 
-// The two outcome mutations only store and revoke inert terms.
 func TestTheAreaSendsOnlyTheExecutionMutations(t *testing.T) {
 	var mutations []string
 	for _, d := range Documents() {
@@ -79,7 +80,7 @@ func TestTheAreaSendsOnlyTheExecutionMutations(t *testing.T) {
 			mutations = append(mutations, d.Field)
 		}
 	}
-	require.Equal(t, []string{"offerIntentExecution", "runIntentWave", "withdrawIntentPermits", "offerOutcomeExecution", "revokeOutcomeOffer"}, mutations)
+	require.Equal(t, []string{"offerIntentExecution", "runIntentWave", "withdrawIntentPermits", "offerOutcomeExecution", "revokeOutcomeOffer", "confirmOutcomePermit"}, mutations)
 }
 
 func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testing.T) {
@@ -93,7 +94,7 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Len(t, docs, 17, "eight seam queries, the six execution documents, plus the bounded digest, the oversize digest and the legacy intersection")
+	require.Len(t, docs, 19, "eight seam queries, the eight execution documents, plus the bounded digest, the oversize digest and the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
 	require.Equal(t, seamQueries, registered)
 	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpOutcomes, OpPermits, OpOffer, OpWave, OpWithdraw},

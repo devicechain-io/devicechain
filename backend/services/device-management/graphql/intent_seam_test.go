@@ -114,6 +114,10 @@ func TestTheSeamAnswersOnlyTheAutomationService(t *testing.T) {
 				_, err := r.WithdrawIntentPermits(ctx, struct{ PermitIds []string }{[]string{"1"}})
 				return err
 			},
+			"outcomePermits": func() error {
+				_, err := r.OutcomePermits(ctx, struct{ After string }{})
+				return err
+			},
 			"intentPermits": func() error {
 				_, err := r.IntentPermits(ctx)
 				return err
@@ -176,6 +180,8 @@ func TestOutcomeOfferServiceOnly(t *testing.T) {
 	for op, code := range map[string]string{
 		`offerOutcomeExecution(request: "{}") { state termsDigest }`: model.IntentExecutionUnavailable,
 		`revokeOutcomeOffer(reviewDigest: "")`:                       "INVALID_REVIEW",
+
+		`confirmOutcomePermit(permitId: "7", reviewDigest: "r", termsDigest: "t", reason: "UNKNOWN")`: model.FleetCodeInvalidRequest,
 	} {
 		for _, kind := range []string{auth.TokenTypeAccess, auth.TokenTypeService} {
 			res := s.Exec(auth.WithClaims(ctx, seamClaims("automation", kind, auth.DeviceRead)), "mutation { "+op+" }", "", nil)

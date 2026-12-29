@@ -34,6 +34,10 @@ func fleetExpiryCandidates(db *gorm.DB, now time.Time) *gorm.DB {
 			FleetDispatchReady, now, FleetDispatchPlanning, now.Add(-ledger.PlanningAbandonedAfter))
 }
 
+func expiredOutcomes(db *gorm.DB, now time.Time) *gorm.DB {
+	return openOutcomes(db).Where("expires_at <= ?", now)
+}
+
 // fleetExpiryTenants discovers at most ten tenants with due operations, after the cursor first and
 // then wrapping to the beginning. Only tenant IDs cross scopes. Due is judged on the database's clock.
 func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
@@ -49,7 +53,7 @@ func (api *Api) fleetExpiryTenants(ctx context.Context) ([]string, error) {
 		// Explicit lists, snapshot plans and a stopped intent's waves are discovered separately and
 		// merged, so a tenant holding only a stranded plan still gets its charge back.
 		var tenants []string
-		for _, candidates := range []func(*gorm.DB, time.Time) *gorm.DB{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates, intentStrandedWaves} {
+		for _, candidates := range []func(*gorm.DB, time.Time) *gorm.DB{fleetExpiryCandidates, fleetSnapshotPlanExpiryCandidates, intentStrandedWaves, expiredOutcomes} {
 			var found []string
 			if err := candidates(api.passDB(system).Model(&FleetOperation{}), now).
 				Where(where, after).Distinct("tenant_id").Order("tenant_id").Limit(limit).Pluck("tenant_id", &found).Error; err != nil {

@@ -167,8 +167,8 @@ var (
 // query without the overlap size) that Intersect falls back to when an older device-management does
 // not serve the size fields.
 //
-// The outcome mutations only store or revoke terms. They open no permit.
+// The outcome mutations open no permit.
 func Documents() []Document {
 	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument, outcomesDocument,
-		permitsDocument, offerDocument, waveDocument, withdrawDocument, offerOutcomeDocument, revokeOutcomeDocument}
+		permitsDocument, offerDocument, waveDocument, withdrawDocument, offerOutcomeDocument, revokeOutcomeDocument, outcomePermitsDocument, confirmOutcomeDocument}
 }

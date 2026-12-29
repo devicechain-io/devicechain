@@ -97,3 +97,18 @@ func TestOutcomeOfferReply(t *testing.T) {
 	reply = seamtest.Data("revokeOutcomeOffer", "false")
 	require.Error(t, c.RevokeOutcomeOffer(tenantCtx(t), o.ReviewDigest))
 }
+
+func TestOutcomeConfirmationWire(t *testing.T) {
+	reply := seamtest.Errors("", `Cannot query field "outcomePermits" on type "Query".`)
+	dm := seamtest.NewDeviceManagement(t, func(seamtest.Request) seamtest.Reply { return reply })
+	c := newClient(t, dm)
+	_, _, err := c.OutcomePermits(tenantCtx(t), "")
+	require.ErrorIs(t, err, model.ErrSeamUnserved)
+	reply = seamtest.Data("outcomePermits", `{"rows":[{"permitId":"7","reviewDigest":"r","termsDigest":"t"}],"next":""}`)
+	rows, _, err := c.OutcomePermits(tenantCtx(t), "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	reply = seamtest.Data("confirmOutcomePermit", "true")
+	require.NoError(t, c.ConfirmOutcomePermit(tenantCtx(t), rows[0], ""))
+	require.Equal(t, map[string]any{"permitId": "7", "reviewDigest": "r", "termsDigest": "t", "reason": ""}, dm.Requests()[2].Variables)
+}

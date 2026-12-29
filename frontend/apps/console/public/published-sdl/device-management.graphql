@@ -8445,6 +8445,11 @@ type Query {
     service to confirm each approval.
     """
     intentPermits: [IntentPermit!]!
+    """Preview: may change in a minor release. Automation service only. Open outcome permits in this tenant."""
+    outcomePermits(
+        """Empty for the first page, then the preceding page's next cursor."""
+        after: String!
+    ): OutcomePermitPage!
     """
     Preview: may change in a minor release. Whether intents may change devices in this tenant. Off until a
     tenant administrator turns it on. Requires device:read.
@@ -9775,6 +9780,17 @@ type Mutation {
         """The exact outcome offer JSON with the frozen review, its digest, expiry and reviewers."""
         request: String!
     ): OutcomeOffer!
+    """Preview: may change in a minor release. Automation service only. Renews or closes one permit without posting."""
+    confirmOutcomePermit(
+        """The started permit's identifier."""
+        permitId: String!
+        """Digest of the frozen review."""
+        reviewDigest: String!
+        """Exact terms the person started."""
+        termsDigest: String!
+        """Empty to confirm, APPROVAL_WITHDRAWN to close."""
+        reason: String!
+    ): Boolean!
     """Preview: may change in a minor release. Automation service only. Withdraws an outcome offer. Repeating it is harmless."""
     revokeOutcomeOffer(
         """The digest of the frozen review to withdraw."""
@@ -12717,6 +12733,23 @@ type BulkChangeReversalPreview {
   planDigest: String!
   """Digest to present to start the reversal."""
   contractDigest: String!
+}
+
+"""Preview: may change in a minor release. One page of open outcome permits."""
+type OutcomePermitPage {
+    """The permits awaiting an approval check."""
+    rows: [OutcomePermit!]!
+    """Continuation cursor, empty at the end."""
+    next: String!
+}
+"""Preview: may change in a minor release. The identity of a started outcome permit."""
+type OutcomePermit {
+    """The permit identifier."""
+    permitId: String!
+    """Digest of the frozen review."""
+    reviewDigest: String!
+    """Digest of the started terms."""
+    termsDigest: String!
 }
 
 """Preview: may change in a minor release. A stored outcome offer. It authorizes no device changes."""
