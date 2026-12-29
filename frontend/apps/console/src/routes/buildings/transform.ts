@@ -63,3 +63,43 @@ export function scaleBar(pixelsPerMetre: number, room: number): { metres: number
   const metres = ([5, 2, 1].find((n) => n * ten <= most) ?? 1) * ten;
   return { metres, width: metres * pixelsPerMetre };
 }
+
+/** To the millimetre, as places are stored. */
+export const mm = (metres: number) => Math.round(metres * 1000) / 1000 + 0;
+
+/** Undoes toPixels, to the millimetre. */
+export function toMetres({ originX, originY, metresPerPixel, turnDegrees }: Backdrop, [px, py]: Point): Point {
+  const turn = (turnDegrees * Math.PI) / 180;
+  const right = (px - originX) * metresPerPixel;
+  const ahead = (originY - py) * metresPerPixel;
+  return [mm(right * Math.cos(turn) + ahead * Math.sin(turn)), mm(ahead * Math.cos(turn) - right * Math.sin(turn))];
+}
+
+/** Undoes toScreen. */
+export function fromScreen(view: View, [left, top]: Point): Point {
+  return [view.x + (left - view.left) / view.scale, view.y + (top - view.top) / view.scale];
+}
+
+/** How far the operator zoomed in, and which picture pixel is in the middle. It holds for a box of any size. */
+export interface Zoom {
+  times: number;
+  centre: Point;
+}
+
+export function zoomed(area: LabelRect, box: Size, { times, centre }: Zoom): View {
+  return { x: centre[0], y: centre[1], left: box.width / 2, top: box.height / 2, scale: fitted(area, box).scale * times };
+}
+
+/** A picture with its own pixels as the plan, from the bottom left: for marking points before there is a scale. */
+export const asPixels = (heightPx: number): Backdrop => ({ originX: 0, originY: heightPx, metresPerPixel: 1, turnDegrees: 0 });
+
+/**
+ * How a picture lies, from two marked pixels and the distance between them. The picture's up is ahead,
+ * unless the direction from the first to the second is known, clockwise from ahead.
+ */
+export function calibrated(origin: Point, second: Point, metres: number, direction?: number): Backdrop {
+  const [right, down] = [second[0] - origin[0], second[1] - origin[1]];
+  const drawn = (Math.atan2(right, -down) * 180) / Math.PI;
+  const turn = direction === undefined ? 0 : (((direction - drawn) % 360) + 360) % 360;
+  return { originX: origin[0], originY: origin[1], metresPerPixel: metres / Math.hypot(right, down), turnDegrees: turn };
+}

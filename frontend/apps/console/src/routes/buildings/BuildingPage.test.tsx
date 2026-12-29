@@ -42,6 +42,7 @@ beforeEach(() => {
   on = {
     Buildings: () => ({ buildings: pages([plan().building, { ...plan().building, token: 'annex', name: 'Annex', publishedVersion: null }]) }),
     LatestMeasurements: ({ deviceToken }) => ({ latestMeasurements: deviceToken === 'temp-1' ? [reading('temperature', 9.6)] : deviceToken === 'pump-1' ? [reading('flow', 3), reading('speed', 1450)] : [] }),
+    DeviceMetricVocabulary: () => ({ deviceMetricVocabulary: { metrics: [{ metricKey: 'speed', dataType: 'DOUBLE', unit: 'rpm', minValue: null, maxValue: null, allowedValues: null, calculated: false }] } }),
     Alarms: () => ({ alarms: pages([alarm('temp-1', 'WARNING'), alarm('temp-1', 'CRITICAL')]) }),
   };
   live(plan());
@@ -98,7 +99,7 @@ it('the drawing and the list share one choice', async () => {
   fireEvent.click(pin('pump-1')!);
   const card = within(screen.getByTestId('chosen-device'));
   expect(card.getByRole('link', { name: 'Pump 1' }).getAttribute('href')).toBe('/devices/pump-1');
-  expect(await card.findByText('1,450')).toBeTruthy();
+  expect(await card.findByText('1,450 rpm')).toBeTruthy();
   expect(rows.getByRole('button', { name: /^Cold store temperature/ }).getAttribute('aria-pressed')).toBe('false');
 });
 

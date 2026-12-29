@@ -1,0 +1,134 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Draws and changes the rooms of a floor over its picture.
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Pencil, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { FormField } from '@/components/ui/form-field';
+import { Input } from '@/components/ui/input';
+import { Notice } from '@/components/ui/notice';
+import { ToggleButton } from '@/components/ui/toggle-button';
+import { cn } from '@/lib/utils';
+import '@/i18n/lazy/buildings';
+import type { ShownFloorPicture } from './PlanParts';
+import { PlanCanvas } from './PlanCanvas';
+import { PointFields } from './PointFields';
+import { placeText } from './plan-device';
+import { ringProblem, type Ring } from './rings';
+import type { Backdrop, Point } from './transform';
+
+export interface TracedRoom {
+  key: string;
+  name: string;
+  corners: Ring;
+}
+
+/** What is wrong with a room as it is now. */
+export function roomProblem(room: TracedRoom, rooms: readonly TracedRoom[]) {
+  return room.name.trim() ? ringProblem(room.corners, rooms.filter((r) => r !== room).map((r) => r.corners)) : 'unnamed';
+}
+
+const same = (a: Point, b: Point) => a[0] === b[0] && a[1] === b[1];
+
+export function RoomTracer({ picture, lie, rooms, onChange }: { picture: ShownFloorPicture; lie: Backdrop; rooms: readonly TracedRoom[]; onChange: (rooms: TracedRoom[]) => void }) {
+  const { t } = useTranslation('buildings');
+  const [ring, setRing] = useState<Point[]>();
+  const [chosen, choose] = useState<string>();
+  const [said, say] = useState('');
+  const room = rooms.find((r) => r.key === chosen);
+  const problem = room && roomProblem(room, rooms);
+  const change = (next: Partial<TracedRoom>) => onChange(rooms.map((r) => (r === room ? { ...r, ...next } : r)));
+
+  function start() {
+    choose(undefined);
+    setRing([]);
+    say(t('drawStarted'));
+  }
+  function stop() {
+    setRing(undefined);
+    say(t('drawStopped'));
+  }
+  function close(corners: Ring) {
+    const wrong = ringProblem(corners, rooms.map((r) => r.corners));
+    if (wrong) return say(t(`problem_${wrong}`));
+    let number = rooms.length + 1;
+    while (rooms.some((r) => r.name === t('roomNumber', { number }))) number++;
+    const added = { key: `room-${crypto.randomUUID().slice(0, 8)}`, name: t('roomNumber', { number }), corners };
+    onChange([...rooms, added]);
+    setRing(undefined);
+    choose(added.key);
+    say(t('roomClosed', { name: added.name }));
+  }
+  function add(point: Point) {
+    if (!ring) return;
+    if (ring.length > 2 && same(ring[0], point)) return close(ring);
+    if (ring.some((p) => same(p, point))) return say(t('problem_twice'));
+    setRing([...ring, point]);
+    say(t('cornerSet', { number: ring.length + 1, place: placeText(point, true, t) }));
+  }
+  function undo() {
+    setRing(ring?.slice(0, -1));
+    say(t('cornerTaken'));
+  }
+
+  return (
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {ring ? (
+            <>
+              <Button size="sm" disabled={ring.length < 3} onClick={() => close(ring)}>{t('closeRoom')}</Button>
+              <Button size="sm" variant="outline" disabled={ring.length === 0} onClick={undo}>{t('undoCorner')}</Button>
+              <Button size="sm" variant="outline" onClick={stop}>{t('stopDrawing')}</Button>
+            </>
+          ) : <Button size="sm" variant="outline" onClick={start}><Pencil />{t('drawRoom')}</Button>}
+        </div>
+        <PlanCanvas
+          label={t('drawing')}
+          picture={picture}
+          lie={lie}
+          rooms={[...rooms]}
+          chosen={chosen}
+          onChoose={choose}
+          drawing={ring}
+          onPoint={ring && add}
+          onUndo={ring && undo}
+          onCancel={ring && stop}
+          onMoveCorner={room && ((index, point) => change({ corners: room.corners.map((p, i) => (i === index ? point : p)) }))}
+        />
+        <p role="status" className="min-h-5 text-sm">{said}</p>
+      </div>
+      <div className="space-y-4">
+        {ring ? <PointFields ring={ring} onChange={setRing} />
+          : room ? (
+            <>
+              <FormField label={t('roomName')} htmlFor="room-name"><Input id="room-name" value={room.name} maxLength={128} onChange={(event) => change({ name: event.target.value })} /></FormField>
+              {problem && <Notice role="status">{t(`problem_${problem}`)}</Notice>}
+              <PointFields key={room.key} ring={room.corners} onChange={(corners) => change({ corners })} />
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => choose(undefined)}>{t('roomDone')}</Button>
+                <Button size="sm" variant="outline" onClick={() => { onChange(rooms.filter((r) => r !== room)); choose(undefined); say(t('roomRemoved', { name: room.name })); }}><Trash2 />{t('removeRoom')}</Button>
+              </div>
+            </>
+          ) : rooms.length === 0 ? <p className="text-sm text-muted-foreground">{t('noRooms')}</p>
+            : (
+              <ul aria-label={t('rooms')} className="max-h-96 space-y-1 overflow-y-auto">
+                {rooms.map((r) => {
+                  const wrong = roomProblem(r, rooms);
+                  return (
+                    <li key={r.key}>
+                      <ToggleButton pressed={false} onClick={() => choose(r.key)} className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-sm hover:bg-accent max-sm:justify-between">
+                        <span className="min-w-0 wrap-anywhere">{r.name}</span>
+                        <span className={cn('shrink-0 text-xs text-muted-foreground', wrong && 'font-medium text-destructive')}>{wrong ? t('needsWork') : t('cornerCount', { count: r.corners.length })}</span>
+                      </ToggleButton>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+      </div>
+    </div>
+  );
+}

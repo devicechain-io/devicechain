@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { expect, it } from 'vitest';
-import { NO_PICTURE, areaOf, fitted, scaleBar, toPixels, toScreen } from './transform';
+import { NO_PICTURE, areaOf, calibrated, fitted, fromScreen, scaleBar, toMetres, toPixels, toScreen, zoomed } from './transform';
 
 const near = (got: readonly number[], want: number[]) => want.forEach((n, i) => expect(got[i]).toBeCloseTo(n, 6));
 
@@ -34,4 +34,26 @@ it.each([[10, 250, 20], [48.7, 250, 5], [700, 200, 0.2]])('the scale bar is a ro
   expect(bar.metres).toBeCloseTo(metres, 9);
   expect(bar.width).toBeCloseTo(metres * scale, 6);
   expect(bar.width).toBeLessThanOrEqual(room);
+});
+
+it.each([0, 37.5, 90, 200, 359])('a place on the picture comes back as the same metres, also zoomed, moved and in a box of another size: %s degrees', (turnDegrees) => {
+  const lie = { originX: 40, originY: 850, metresPerPixel: 0.025, turnDegrees };
+  const area = { left: 0, top: 0, width: 1500, height: 900 };
+  for (const box of [{ width: 1000, height: 600 }, { width: 366, height: 240 }]) for (const times of [1, 7]) {
+    const view = zoomed(area, box, { times, centre: [300, 500] });
+    for (const place of [[0, 0], [3.25, 7.125], [-1.5, 20]] as const) {
+      expect(toMetres(lie, fromScreen(view, toScreen(view, toPixels(lie, place))))).toEqual(place);
+    }
+  }
+});
+
+it('one marked distance gives the scale, and a known direction the turn', () => {
+  const straight = calibrated([100, 500], [100, 300], 10);
+  near(toPixels(straight, [0, 10]), [100, 300]);
+  expect(straight.turnDegrees).toBe(0);
+  // The wall runs up on the picture, and in truth due right (90 degrees from ahead).
+  const turned = calibrated([100, 500], [100, 300], 10, 90);
+  near(toPixels(turned, [10, 0]), [100, 300]);
+  expect(turned.turnDegrees).toBeCloseTo(90, 9);
+  near(toPixels(calibrated([100, 500], [250, 350], 7, 200), [7 * Math.sin((200 * Math.PI) / 180), 7 * Math.cos((200 * Math.PI) / 180)]), [250, 350]);
 });

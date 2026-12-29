@@ -32,6 +32,12 @@ export function metresText(metres: number): string {
   return new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', { style: 'unit', unit: 'meter' }).format(metres);
 }
 
+/** A place on the plan in words; in picture pixels while there is no scale. */
+export function placeText([right, ahead]: readonly [number, number], metric: boolean, t: TFunction<'buildings'>): string {
+  return metric ? t('place', { right: formatNumber(right), ahead: formatNumber(ahead) })
+    : t('placePixels', { right: formatNumber(Math.round(right)), ahead: formatNumber(Math.round(ahead)) });
+}
+
 export function readingText(reading: LatestMeasurement): string {
   return reading.value !== null ? formatNumber(reading.value) : reading.textValue ?? '—';
 }

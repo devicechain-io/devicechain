@@ -12,8 +12,9 @@ import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { DeviceMark } from './DeviceMark';
-import { firstReading, metresText, readingText, spokenDevice, type PlanDevice, type Selection } from './plan-device';
-import { NO_PICTURE, areaOf, fitted, scaleBar, toPixels, toScreen, type Backdrop, type Point, type View } from './transform';
+import { Picture, Room, ScaleBar, nameRect } from './PlanParts';
+import { firstReading, readingText, spokenDevice, type PlanDevice, type Selection } from './plan-device';
+import { NO_PICTURE, areaOf, fitted, toPixels, toScreen, type Backdrop } from './transform';
 
 const UNMEASURED = { width: 720, height: 480 };
 const MARK = 15;
@@ -54,23 +55,17 @@ export function PlanView({ rooms, devices, picture, backdrop, chosen, onChoose }
     ...pins.map(({ left, top }) => ({ left: left - MARK, top: top - MARK, width: 2 * MARK, height: 2 * MARK })),
     ...drawn.flatMap(({ name }) => name ?? []),
   ];
-  const bar = scaleBar(view.scale / lie.metresPerPixel, box.width * 0.3);
 
   return (
     <div ref={stage} data-testid="plan" className="relative max-h-[min(70vh,42rem)] min-h-60 w-full overflow-clip" style={{ aspectRatio: area.width / area.height }}>
       <svg aria-hidden="true" width={box.width} height={box.height} className="absolute inset-0">
         {picture && <Picture picture={picture} view={view} />}
         {drawn.map(({ room, points, name }) => (
-          <Room key={room.key} room={room} corners={points} name={name} over={picture !== null}
+          <Room key={room.key} room={room.name} corners={points} name={name} over={picture !== null}
             chosen={chosen.room === room.key} alarm={devices.some((d) => d.room === room.key && d.state === 'alarm')}
             onChoose={() => onChoose(chosen.room === room.key && !chosen.device ? {} : { room: room.key })} />
         ))}
-        <g transform={`translate(${view.left + 4} ${box.height - 10})`} className="text-muted-foreground">
-          <path d={`M.5 -6v6h${bar.width}v-6`} fill="none" stroke="currentColor" />
-          <text x={bar.width + 8} className="fill-current text-xs" data-testid="scale">
-            {metresText(bar.metres)}
-          </text>
-        </g>
+        <ScaleBar left={view.left + 4} top={box.height - 10} pixelsPerMetre={view.scale / lie.metresPerPixel} room={box.width * 0.3} />
       </svg>
       <div role="group" aria-label={t('pins')}>
         {pins.map(({ device, left, top }) => {
@@ -101,35 +96,5 @@ export function PlanView({ rooms, devices, picture, backdrop, chosen, onChoose }
         })}
       </div>
     </div>
-  );
-}
-
-function Picture({ picture, view }: { picture: FloorPicture & { url: string }; view: View }) {
-  const [x, y] = toScreen(view, [0, 0]);
-  return <image href={picture.url} x={x} y={y} width={picture.widthPx * view.scale} height={picture.heightPx * view.scale} preserveAspectRatio="none" className="dark:opacity-60" />;
-}
-
-/** Where a room's name goes, in its top left corner. None when it is wider than the room. */
-function nameRect(name: string, corners: Point[]): LabelRect | undefined {
-  const left = Math.min(...corners.map(([x]) => x)) + 8;
-  const width = name.length * 7;
-  if (left + width + 2 > Math.max(...corners.map(([x]) => x))) return undefined;
-  return { left, top: Math.min(...corners.map(([, y]) => y)) + 6, width, height: 15 };
-}
-
-function Room({ room, corners, name, over, chosen, alarm, onChoose }: { room: BuildingRoom; corners: Point[]; name: LabelRect | undefined; over: boolean; chosen: boolean; alarm: boolean; onChoose: () => void }) {
-  return (
-    <g>
-      <polygon
-        points={corners.map((corner) => corner.join(',')).join(' ')}
-        onClick={onChoose}
-        data-room={room.name}
-        className={cn('cursor-pointer stroke-muted-foreground stroke-2',
-          alarm ? 'fill-destructive/15' : chosen ? 'fill-primary/20' : over ? 'fill-primary/5' : 'fill-muted', chosen && 'stroke-primary stroke-3')}
-      />
-      {name && (
-        <text x={name.left} y={name.top + 12} className="pointer-events-none fill-foreground stroke-card text-xs font-medium [paint-order:stroke]" strokeWidth={4}>{room.name}</text>
-      )}
-    </g>
   );
 }

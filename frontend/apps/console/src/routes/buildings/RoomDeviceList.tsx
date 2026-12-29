@@ -9,6 +9,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import type { BuildingRoom } from '@/lib/api/buildings';
 import { formatDateTime } from '@/lib/format';
+import { useMetricUnits } from '@/lib/hooks/use-metric-units';
 import { recordName } from '@/lib/record-name';
 import { cn } from '@/lib/utils';
 import { AlarmSeverityBadge } from '@/routes/alarms/badges';
@@ -79,6 +80,7 @@ function DeviceRow({ device, chosen, onChoose }: { device: PlanDevice; chosen: b
 
 function Chosen({ device, room }: { device: PlanDevice; room: string | undefined }) {
   const { t } = useTranslation('buildings');
+  const unitOf = useMetricUnits([device.token]);
   return (
     <div className="mb-4 space-y-2 rounded-md border border-border p-3 text-sm" data-testid="chosen-device">
       <Link to={`/devices/${encodeURIComponent(device.token)}`} className="font-medium text-primary underline-offset-4 hover:underline">{recordName(device)}</Link>
@@ -93,7 +95,7 @@ function Chosen({ device, room }: { device: PlanDevice; room: string | undefined
               {device.readings.map((reading) => (
                 <div key={reading.name} className="flex flex-wrap justify-between gap-x-3">
                   <dt className="min-w-0 wrap-anywhere text-muted-foreground">{reading.name}</dt>
-                  <dd className="tabular-nums">{readingText(reading)} <span className="text-xs text-muted-foreground">{formatDateTime(reading.occurredTime)}</span></dd>
+                  <dd className="tabular-nums">{readingText(reading)} {unitOf(device.token, reading.name)} <span className="text-xs text-muted-foreground">{formatDateTime(reading.occurredTime)}</span></dd>
                 </div>
               ))}
             </dl>
