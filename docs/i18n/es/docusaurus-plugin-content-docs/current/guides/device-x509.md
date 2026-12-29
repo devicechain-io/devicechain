@@ -49,7 +49,7 @@ openssl verify -CAfile ca.crt -purpose sslclient device.crt
 
 El último comando debe imprimir `device.crt: OK`. Mantén en privado `ca.key` y `device.key`. A la plataforma solo van `ca.crt` y `device.crt`.
 
-La plataforma acepta claves RSA de 2.048 a 8.192 bits, ECDSA en P-256 o P-384 y Ed25519, y rechaza firmas SHA-1 en cualquier punto de la cadena. Una vigencia de 90 días es deliberada: la plataforma no tiene lista de revocación, así que una vigencia corta es la forma de que un certificado no deseado desaparezca solo.
+La plataforma acepta claves RSA de 2.048 a 8.192 bits, ECDSA en P-256 o P-384 y Ed25519, y rechaza firmas SHA-1 en cualquier punto de la cadena. Una vigencia de 90 días es deliberada: con una vigencia corta, un certificado no deseado desaparece solo, aunque ninguna lista de revocación lo incluya.
 
 ## Añadir la CA como ancla de confianza {#trust-anchor}
 

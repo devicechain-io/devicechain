@@ -49,7 +49,7 @@ openssl verify -CAfile ca.crt -purpose sslclient device.crt
 
 The last command must print `device.crt: OK`. Keep `ca.key` and `device.key` private. Only `ca.crt` and `device.crt` ever go to the platform.
 
-The platform accepts RSA keys of 2,048 to 8,192 bits, ECDSA on P-256 or P-384, and Ed25519, and refuses SHA-1 signatures anywhere in the chain. A 90-day lifetime is deliberate: the platform has no revocation list, so a short lifetime is how an unwanted certificate goes away by itself.
+The platform accepts RSA keys of 2,048 to 8,192 bits, ECDSA on P-256 or P-384, and Ed25519, and refuses SHA-1 signatures anywhere in the chain. A 90-day lifetime is deliberate: a short lifetime makes an unwanted certificate go away by itself, even when no revocation list names it.
 
 ## Add the CA as a trust anchor {#trust-anchor}
 
