@@ -260,6 +260,13 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 				"same tenant_id, so one tenant's list can never archive another's serials. The caller holds the " +
 				"CRL-writer lock.",
 		},
+		{
+			Path: "backend/services/device-management/model/building_pictures.go", Func: "releaseBuildingPictures", Count: 1,
+			Why: "INSERT ... SELECT copying the object keys of one building's pictures into building_picture_deletions " +
+				"before the picture rows are deleted. The source is filtered by tenant_id = ? and building_id = ?, both " +
+				"bound from the building row the caller read under the tenant scope and holds locked, and the copied " +
+				"rows carry the source row's tenant_id, so no other tenant's picture is read or queued.",
+		},
 	},
 	joins: []siteEntry{
 		{
