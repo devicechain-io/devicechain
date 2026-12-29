@@ -44,6 +44,8 @@ ALTER TABLE ONLY automation.outcome_approvals
  ADD CONSTRAINT outcome_approvals_pkey PRIMARY KEY (tenant_id, digest);
 ALTER TABLE ONLY automation.outcome_decisions
  ADD CONSTRAINT outcome_decisions_pkey PRIMARY KEY (tenant_id, digest);
+ALTER TABLE ONLY automation.outcome_runtime
+ ADD CONSTRAINT outcome_runtime_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY automation.outcome_versions
  ADD CONSTRAINT outcome_versions_pkey PRIMARY KEY (tenant_id, token, version);
 ALTER TABLE ONLY automation.purged_tenants
@@ -379,6 +381,13 @@ CREATE TABLE automation.outcome_decisions (
  action character varying(16) NOT NULL,
  next bigint,
  reason character varying(64) NOT NULL
+);
+CREATE TABLE automation.outcome_runtime (
+ tenant_id character varying(128) NOT NULL,
+ claim_gen bigint NOT NULL,
+ claim_until timestamp with time zone NOT NULL,
+ due_at timestamp with time zone NOT NULL,
+ state text NOT NULL
 );
 CREATE TABLE automation.outcome_versions (
  tenant_id character varying(128) NOT NULL,
