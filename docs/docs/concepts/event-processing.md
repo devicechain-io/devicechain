@@ -10,6 +10,8 @@ The service evaluates on event time and persists its state, so a restart re-deri
 
 When a reading clears a rule and another reading with the same timestamp breaches it again, the new alarm is stamped one microsecond after the resolve, so it stays active. A reading at that original timestamp that arrives later still counts as current, not as older than the alarm. Devices should still send distinct timestamps.
 
+A reading that itself reaches rule detection late, for example because device management stopped while handling it, is stored but does not raise an alarm on its own.
+
 :::note Status
 **Available today:** detection and actions are the platform's live detection engine, with all eight [condition types](#condition-types) (static or attribute-driven thresholds) and all four [actions](#automated-actions) with per-action guards. Rules are authored three ways over one schema — form builder, visual automation canvas, and, with the AI service enabled, a natural-language "Describe" door — all [validated by the same compiler](#authoring--previewing-rules) before publish, and the canvas can preview a draft against replayed history. The four-state [alarm lifecycle](#the-alarm-lifecycle) with in-place severity escalation, live alarm and detection subscriptions, and email/webhook [notification](#reaching-a-human) with escalation are all in place.
 :::
@@ -159,8 +161,6 @@ A raised alarm is a **stateful object**, not a one-off message. Its state combin
 An alarm moves through `ACTIVE/unacknowledged` → `ACTIVE/acknowledged` → `CLEARED`. A flapping condition re-activates the *same* alarm rather than spawning duplicates.
 
 An alarm names the device that raised it. You query alarms tenant-wide with filters (state, severity, acknowledgement, originating device) rather than reading them off a parent entity.
-
-A reading that reaches rule detection late, for example because device management stopped while handling it, is stored but does not raise an alarm on its own.
 
 ### Severity and escalation
 

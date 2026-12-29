@@ -33,11 +33,27 @@ import (
 // unprivileged path.
 var ErrUnavailable = errors.New("inference is unavailable")
 
+// ErrNoModel accompanies ErrUnavailable when the reason is that the tenant has no model: nothing is
+// granted, or nothing it may use is assigned.
+var ErrNoModel error = aiwire.New(aiwire.CodeNotAllowed, "no AI model is assigned to this tenant")
+
+// ErrMisconfigured is returned when the provider's key is missing, or the provider refused the
+// key, the model or the request. It never says which: the detail is in the server log.
+var ErrMisconfigured error = aiwire.New(aiwire.CodeMisconfigured,
+	"the AI provider is not set up correctly; an operator must correct it")
+
+// ErrCutOff is returned when the answer reached the output limit. What came back is not a draft.
+var ErrCutOff error = aiwire.New(aiwire.CodeCutOff,
+	"the AI model's answer was cut off at the output limit; ask for something smaller")
+
+// ErrRefused is returned when the model declined the request.
+var ErrRefused error = aiwire.New(aiwire.CodeRefused, "the AI model declined this request")
+
 // ErrConsentRequired is returned when the resolved provider routes outside the
 // deployment boundary and the tenant has NOT opted in to external AI routing
 // (ADR-056 §6). Distinct from ErrUnavailable so the console can prompt the tenant to
 // opt in rather than tell an operator to fix configuration.
-var ErrConsentRequired = errors.New("tenant has not opted in to external AI routing")
+var ErrConsentRequired error = aiwire.New(aiwire.CodeNotAllowed, "tenant has not opted in to external AI routing")
 
 // ErrTimedOut is returned when the provider did not answer inside the configured
 // inference timeout. Distinct from ErrUnavailable because nothing is misconfigured
@@ -113,7 +129,7 @@ type Output struct {
 type Provider interface {
 	// Infer runs one prompt and returns the completion. The call is bounded by ctx's
 	// deadline (the caller sets it from the configured inference timeout). It never
-	// logs or returns the API key.
+	// logs or returns the API key. On ErrCutOff and ErrRefused the Output still carries the usage.
 	Infer(ctx context.Context, in Input) (Output, error)
 }
 

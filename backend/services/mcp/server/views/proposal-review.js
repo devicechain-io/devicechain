@@ -88,6 +88,30 @@ const previewed = ({ preview }) => {
   return preview && text.command ? { deviceToken: preview.deviceToken || value(text.deviceToken), name: value(text.command), payload: value(text.payload), expiresAt: preview.cutoff } : {};
 };
 
+// member is the exact text of one member of a JSON object, or ''. The text is cut out, not parsed
+// and written again: that would round a long number.
+const member = (json, key) => {
+  const parts = [...json.matchAll(/"(?:\\.|[^"\\])*"|[{}[\],:]|[^\s{}[\],:]+/g)];
+  for (let i = 0, depth = 0, from = -1; i < parts.length; i++) {
+    const [part] = parts[i];
+    if (part === '{' || part === '[') depth++;
+    if (part === '}' || part === ']') depth--;
+    if (from >= 0 && depth === 1) return json.slice(from, parts[i].index + part.length);
+    if (from < 0 && depth === 1 && part[0] === '"' && parts[i + 1] && parts[i + 1][0] === ':' && JSON.parse(part) === key) from = parts[++i + 1].index;
+  }
+  return '';
+};
+// A stored command is kept as a record of what was asked and what was checked. The values the device
+// gets are one part of it. A record this view does not know is shown whole.
+const sentValues = (marked) => {
+  try {
+    const { intent } = JSON.parse(marked.value);
+    if (intent.payloadPresent === false) return null;
+    const value = intent.payloadPresent === true && member(member(marked.value, 'intent'), 'payload');
+    return value ? { value } : marked;
+  } catch { return marked; }
+};
+
 // The only address a card opens is the console the server itself named in this document. A link
 // in the answer came through the host, which could have replaced it.
 const safeLink = (value) => {
@@ -155,7 +179,7 @@ start((first) => {
       el('p', null, el('span', { class: `badge ${look}` }, word)), why && el('p', { class: 'muted' }, why),
       hiding > 0 && el('p', { class: 'warn' }, `The condition is still active on ${hiding} of these alarms. Clearing hides it.`),
       el('dl', null,
-        p ? [['Name', text.name], ['Device', !p.deviceToken && text.deviceToken], ['Command', text.command], ['Values', text.payload], ['Change', text.change], ['Intent', text.spec]]
+        p ? [['Name', text.name], ['Device', !p.deviceToken && text.deviceToken], ['Command', text.command], ['Values', p.kind === 'COMMAND_SEND' ? sentValues(text.payload) : text.payload], ['Change', text.change], ['Intent', text.spec]]
           .map(([label, marked]) => marked && wholeRow(label, marked.value))
           : sentRows(args, kind, false),
         p && tokens('Targets', p.targets, p.targetCount || p.targets.length),

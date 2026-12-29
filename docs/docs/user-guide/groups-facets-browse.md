@@ -126,7 +126,7 @@ family, each with an operator:
 As you set conditions, the **Matches** panel shows the **Selector** the console has composed, the
 number of members that match, and a sample of them. The count updates when you pause typing.
 
-<GuideShot id="browse-filter" alt="The Browse screen with the Device family selected. Under Facet axes, Zone is set to is rooftop and Floor is ignored. The Matches panel shows the selector attr zone equals rooftop, 2 members match, and lists bp-therm-002 and bp-therm-003, with a Save as group button. Below, Saved dynamic groups lists rooftop-units with a dynamic badge, its selector and a Members button." />
+<GuideShot id="browse-filter" alt="The Browse screen with the Device family selected. Under Facets, Zone is set to is rooftop and Floor is ignored. The Matches panel shows the selector attr zone equals rooftop, 2 members match, and lists Rooftop AHU 1 return air and Rooftop AHU 2 return air, each with its ID below the name, with a Save as group button. Below, Saved dynamic groups lists Rooftop units with a dynamic badge, its selector and a Members button." />
 
 The selector is shown exactly as it will be stored. It is written in CEL, the same expression
 language detection rules use.
@@ -137,7 +137,7 @@ When the filter matches what you want, click **Save as group**. The drawer shows
 and asks for an **ID** (the button beside it generates one) and an optional **Name**. Click
 **Save group**.
 
-<GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, an ID field with a generate button, an optional Name field, and a Save group button." />
+<GuideShot id="browse-save-group" alt="The Save as dynamic group drawer, showing the selector attr zone equals offices, an optional Name field, an ID field with a generate button, and a Save group button." />
 
 The platform checks the selector again when you save, and refuses one it cannot run efficiently.
 Once saved, the group appears under **Saved dynamic groups** for that family, with its ID, name and

@@ -10,6 +10,8 @@ El servicio evalúa sobre el tiempo del evento y persiste su estado, de modo que
 
 Cuando una lectura resuelve una regla y otra lectura con la misma marca de tiempo vuelve a incumplirla, la nueva alarma se marca un microsegundo después de la resolución, así que queda activa. Una lectura con esa marca de tiempo original que llega más tarde sigue contando como actual, no como anterior a la alarma. Aun así, los dispositivos deben enviar marcas de tiempo distintas.
 
+Una lectura que llega tarde a la detección de reglas, por ejemplo porque la gestión de dispositivos se detuvo mientras la procesaba, se almacena, pero no genera una alarma por sí sola.
+
 :::note Estado
 **Disponible hoy:** la detección y las acciones son el motor de detección en vivo de la plataforma, con los ocho [tipos de condición](#condition-types) (umbrales estáticos o determinados por atributos) y las cuatro [acciones](#automated-actions) con guardas por acción. Las reglas se autoran de tres maneras sobre un mismo esquema —generador de formularios, lienzo visual de automatización y, con el servicio de IA habilitado, una puerta "Describir" en lenguaje natural—, todas [validadas por el mismo compilador](#authoring--previewing-rules) antes de publicar, y el lienzo puede previsualizar un borrador contra historial reproducido. El [ciclo de vida de alarma](#the-alarm-lifecycle) de cuatro estados con escalamiento de severidad en el mismo lugar, las suscripciones en vivo a alarmas y detecciones, y la [notificación](#reaching-a-human) por correo electrónico/webhook con escalamiento ya están implementados.
 :::
@@ -159,8 +161,6 @@ Una alarma levantada es un **objeto con estado**, no un mensaje único. Su estad
 Una alarma pasa por `ACTIVE/no reconocida` → `ACTIVE/reconocida` → `CLEARED`. Una condición intermitente reactiva la *misma* alarma en lugar de generar duplicados.
 
 Una alarma nombra el dispositivo que la levantó. Consultas las alarmas a nivel de todo el inquilino con filtros (estado, severidad, reconocimiento, dispositivo de origen) en lugar de leerlas desde una entidad superior.
-
-Una lectura que llega tarde a la detección de reglas, por ejemplo porque el servicio de gestión de dispositivos se detuvo mientras la procesaba, se guarda, pero no genera por sí sola una alarma.
 
 ### Severidad y escalamiento
 

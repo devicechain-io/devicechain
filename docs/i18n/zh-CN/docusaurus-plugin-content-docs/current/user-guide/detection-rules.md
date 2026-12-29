@@ -82,7 +82,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Describe** 让你输入想要的规则，例如 *Raise a warning when the lobby thermostat stays above 28 degrees for ten minutes*，然后选择 **Draft rule**（起草规则）。AI 模型会起草规则，编译器进行检查，草稿随后在表单中打开供你审阅和保存。在你保存之前不会保存任何内容。
 
-<GuideShot id="rule-describe" alt="Describe 模式下的 New detection rule 抽屉。文本框中已输入描述，并已按下 Draft rule。下方的黄色提示写着：NL rule drafting is not enabled on this deployment。" />
+<GuideShot id="rule-describe" alt="Describe 模式下的 New detection rule 抽屉。文本框中已输入描述，并已按下 Draft rule。下方的黄色提示写着：Natural-language drafting is not available — no inference provider is enabled for this tenant。" />
 
 Describe 需要实例的 AI 服务，并且租户必须被允许使用它。不可用时（如截图中的实例），抽屉会显示提示，你仍然可以使用表单或画布。如果草稿经过多次尝试仍无法编译，控制台会说明这一点，并显示 AI 的尝试内容，便于你改进描述。起草的工作方式以及由谁启用，参见[AI 辅助编写](/concepts/ai-authoring)。
 
@@ -90,7 +90,7 @@ Describe 需要实例的 AI 服务，并且租户必须被允许使用它。不�
 
 发布规则之前，可以看看它本来会做什么。**Preview against history** 会让配置文件已记录的遥测数据重放通过该规则，并列出它本会触发和解除的告警。不会发布任何内容，也不会创建任何告警。
 
-<GuideShot id="rule-replay-preview" alt="画布下方的 Preview against history 面板，已选中 Last 24h 时间窗口。它报告最近 24 小时有 157 次触发、扫描了 1620 个事件、耗时 75 ms，有一条提示说明最早保留事件之前的历史不可用，并列出恒温器 bp-therm-003 至 bp-therm-007 的 RAISE 和 RESOLVE 行及其时间。" />
+<GuideShot id="rule-replay-preview" alt="画布下方的 Preview against history 面板，已选中 Last 24h 时间窗口。它报告最近 24 小时的触发次数、扫描的事件数和耗时，有一条提示说明最早保留事件之前的历史不可用，并列出楼内各恒温器的 RAISE 和 RESOLVE 行及其时间。" />
 
 1. 选择时间窗口：**Last 1h**、**Last 6h** 或 **Last 24h**。
 2. 选择 **Run preview**（运行预览）。
@@ -106,7 +106,7 @@ Describe 需要实例的 AI 服务，并且租户必须被允许使用它。不�
 
 **Rule Health** 选项卡回答“我的规则在工作吗？”，针对的是配置文件的生效已发布版本。
 
-<GuideShot id="rule-health" alt="Building Pulse Thermostat Profile 的 Rule Health 选项卡。表格列出规则 Building Pulse over-temperature，状态为 Active，没有最近触发时间，触发 0 次。下方是标有 live 的 Live detections 部分，内容为：Waiting for detections… firings appear here as rules trigger。" />
+<GuideShot id="rule-health" alt="Building Pulse Thermostat Profile 的 Rule Health 选项卡。表格列出规则 Early heat warning 和 Building Pulse over-temperature，状态均为 Active，并显示各自的最近触发时间和触发次数。下方是标有 live 的 Live detections 部分，规则触发时会在此显示。" />
 
 - 表格列出当前已发布版本中每条已启用的规则，包括它的 **Status**（状态）、**Last fired**（最近触发时间）和 **Fires**（触发次数）。该计数是近似值：它以异步方式写入，崩溃、过载或写入失败都可能丢失计数，重放也可能把重新发布的检测再计一次。**Active**（运行中）表示规则正在运行。**Compile error**（编译错误）表示已发布的规则无法编译，并附有消息说明原因。
 - **Live detections**（实时检测）会在触发发生时显示它们，每条都标明是触发还是解除。标题旁的圆点表示数据流是否已连接。
