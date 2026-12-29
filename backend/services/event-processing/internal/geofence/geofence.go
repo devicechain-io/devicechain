@@ -14,7 +14,7 @@
 // RULE migration (every rule naming that fence must be re-authored and re-published) rather than
 // a fence edit, and every new kind would widen the DETECT environment separately.
 //
-// POLYGON_2D, POLYGON_2_5D and BOX_3D are implemented; device-management refuses every other kind on write.
+// Device-management accepts only POLYGON_2D, POLYGON_2_5D and BOX_3D on write.
 //
 // It is deliberately free of any device-management dependency (it takes the snapshot's fences as
 // neutral token+GeoJSON pairs), matching the leaf-layer discipline the predicate package keeps,
@@ -43,8 +43,10 @@ const (
 	KindBox3D = "BOX_3D"
 	// KindVoxel3D is RESERVED (a set of cuboids) and has no evaluator yet.
 	KindVoxel3D = "VOXEL_3D"
-	// KindPrism3D is RESERVED (a polygon in a local frame with a height range) and has no evaluator yet.
-	KindPrism3D = "PRISM_3D"
+	// KindPrism3D is a local polygon with a height range, reserved on write.
+	KindPrism3D = geo.KindPrism3D
+	// Corridors also remain reserved on write.
+	kindCorridor3D = geo.KindCorridor3D
 )
 
 // ErrUnknownFence is returned when a rule names a fence the frozen snapshot does not hold —
@@ -122,6 +124,7 @@ type geometryEnvelope struct {
 	Geometry json.RawMessage  `json:"geometry"`
 	Altitude *altitudeBand    `json:"altitude"`
 	Box      *geo.BoxDocument `json:"box"`
+	document []byte
 }
 
 // geometry is one compiled, evaluable fence shape. Every kind implements it; the compiler that
@@ -140,6 +143,8 @@ var containment = map[string]func(env geometryEnvelope) (geometry, error){
 	KindPolygon2D:  compileFlat,
 	KindPolygon25D: compilePrism,
 	KindBox3D:      compileBox,
+	KindPrism3D:    compileZone,
+	kindCorridor3D: compileZone,
 }
 
 // Fence is one compiled fence of a frozen fence set.
