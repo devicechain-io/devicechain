@@ -3,9 +3,9 @@
 
 // Buildings and the published plan of their floor, served by device-management. Its own module and
 // generated documents, so the first download does not carry them.
-import { gql, isForbiddenError, resolveAuthToken, type RequestOptions } from '@devicechain/client';
+import { GraphQLRequestError, gql, isForbiddenError, isStaleWrite, resolveAuthToken, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/buildings';
-import type { BuildingsQuery, PublishedBuildingQuery } from '@/gql/buildings/graphql';
+import type { BuildingCreateRequest, BuildingsQuery, PlaceDeviceRequest, PublishedBuildingQuery, UnplaceDeviceRequest } from '@/gql/buildings/graphql';
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import { serverErrorCode } from '@/i18n/signInError';
 import { refusedAsUnserved, unservedField } from './rolling-upgrade';
@@ -108,10 +108,73 @@ const BUILDING_DRAFT = graphql(`
   }
 `);
 
+const BUILDING_VERSIONS = graphql(`
+  query BuildingVersions($token: String!, $criteria: BuildingVersionCriteria) {
+    buildingVersions(token: $token, criteria: $criteria) {
+      version
+      publishedAt
+      publishedBy
+    }
+  }
+`);
+
+const CREATE_BUILDING = graphql(`
+  mutation CreateBuilding($request: BuildingCreateRequest!) {
+    createBuilding(request: $request) {
+      token
+      name
+      updatedAt
+      publishedVersion
+      placementEpoch
+    }
+  }
+`);
+
+const SAVE_BUILDING_DRAFT = graphql(`
+  mutation SaveBuildingDraft($token: String!, $expectedUpdatedAt: String!, $document: String!) {
+    saveBuildingDraft(token: $token, expectedUpdatedAt: $expectedUpdatedAt, document: $document) {
+      token
+      name
+      updatedAt
+      publishedVersion
+      placementEpoch
+    }
+  }
+`);
+
+const PUBLISH_BUILDING = graphql(`
+  mutation PublishBuilding($token: String!, $expectedUpdatedAt: String!, $expectedEpoch: ID!) {
+    publishBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt, expectedEpoch: $expectedEpoch) {
+      version
+    }
+  }
+`);
+
+const ROLLBACK_BUILDING = graphql(`
+  mutation RollbackBuilding($token: String!, $version: Int!, $expectedUpdatedAt: String!) {
+    rollbackBuilding(token: $token, version: $version, expectedUpdatedAt: $expectedUpdatedAt) {
+      token
+    }
+  }
+`);
+
+const PLACE_DEVICE = graphql(`
+  mutation PlaceDevice($request: PlaceDeviceRequest!) {
+    placeDevice(request: $request)
+  }
+`);
+
+const UNPLACE_DEVICE = graphql(`
+  mutation UnplaceDevice($request: UnplaceDeviceRequest!) {
+    unplaceDevice(request: $request)
+  }
+`);
+
 /** Why there is nothing to show, when the server itself said so. */
 export type BuildingRefusal = 'upgrading' | 'off';
 
-const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft'].map((field) => unservedField('Query', field));
+const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
+  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)));
 
 /**
  * The answer, or the refusal every building operation can give. Ask only for a caller who may read
@@ -212,3 +275,50 @@ export async function uploadPicture(
   }
   return problem;
 }
+
+export async function listVersions(token: string, session: Session) {
+  return (await gql('device-management', BUILDING_VERSIONS, { token, criteria: { limit: 50 } }, session)).buildingVersions;
+}
+
+/**
+ * Why a change was not made. `unknown`: no answer came, so it may have been made.
+ * `room`: the server refused one room of the plan and says which and why.
+ */
+export type WriteProblem = { is: 'conflict' | 'upgrading' | 'forbidden' | 'picture' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string };
+
+function writeProblem(err: unknown): WriteProblem {
+  if (isStaleWrite(err)) return { is: 'conflict' };
+  if (refusedAsUnserved(err, UNSERVED)) return { is: 'upgrading' };
+  if (isForbiddenError(err)) return { is: 'forbidden' };
+  if (!(err instanceof GraphQLRequestError) || !err.errors?.length) return { is: 'unknown' };
+  const [{ message, extensions }] = err.errors;
+  if (typeof extensions?.room === 'string') return { is: 'room', room: extensions.room, reason: String(extensions.reason) };
+  // These two have no code of their own.
+  if (message.includes('confirmed single-release pod inventory')) return { is: 'upgrading' };
+  return { is: message.includes('building picture is unavailable') ? 'picture' : 'refused' };
+}
+
+async function written<T>(write: Promise<T>): Promise<{ done: T; problem?: undefined } | { problem: WriteProblem }> {
+  try {
+    return { done: await write };
+  } catch (err) {
+    return { problem: writeProblem(err) };
+  }
+}
+
+export const createBuilding = (request: BuildingCreateRequest, session: Session) =>
+  written(gql('device-management', CREATE_BUILDING, { request }, session).then((data) => data.createBuilding));
+
+export const saveDraft = ({ token, updatedAt }: Building, document: string, session: Session) =>
+  written(gql('device-management', SAVE_BUILDING_DRAFT, { token, expectedUpdatedAt: updatedAt, document }, session).then((data) => data.saveBuildingDraft));
+
+/** Refused when the draft or the places of the devices are not the ones this building was read with. */
+export const publishBuilding = ({ token, updatedAt, placementEpoch }: Building, session: Session) =>
+  written(gql('device-management', PUBLISH_BUILDING, { token, expectedUpdatedAt: updatedAt, expectedEpoch: placementEpoch }, session).then((data) => data.publishBuilding.version));
+
+/** Copies a published version into the draft. Nothing goes live by it. */
+export const rollbackBuilding = ({ token, updatedAt }: Building, version: number, session: Session) =>
+  written(gql('device-management', ROLLBACK_BUILDING, { token, version, expectedUpdatedAt: updatedAt }, session));
+
+export const placeDevice = (request: PlaceDeviceRequest, session: Session) => written(gql('device-management', PLACE_DEVICE, { request }, session));
+export const unplaceDevice = (request: UnplaceDeviceRequest, session: Session) => written(gql('device-management', UNPLACE_DEVICE, { request }, session));

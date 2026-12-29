@@ -11,6 +11,7 @@ import { useElementSize } from '@devicechain/widget-sdk';
 import { IconButton } from '@/components/ui/icon-button';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
+import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { Picture, Room, ScaleBar, nameRect, type ShownFloorPicture } from './PlanParts';
 import { placeText } from './plan-device';
 import { holds, snapped, type Ring } from './rings';
@@ -19,6 +20,7 @@ import { fromScreen, scaleBar, toMetres, toPixels, toScreen, zoomed, type Backdr
 const UNMEASURED = { width: 720, height: 480 };
 const REACH = 8;
 const MOST = 40;
+const DOT = 9;
 const ARROWS: Record<string, Point> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
 export interface PlanCanvasProps {
@@ -30,6 +32,8 @@ export interface PlanCanvasProps {
   rooms: { key: string; name: string; polygon: Ring }[];
   chosen?: string;
   onChoose?: (room: string | undefined) => void;
+  /** False where a point near a wall is meant to stay beside it. */
+  snap?: boolean;
   /** The corners set so far while a room is drawn. */
   drawing?: Ring;
   marks?: { key: string; label: string; point: Point; chosen?: boolean }[];
@@ -41,7 +45,7 @@ export interface PlanCanvasProps {
   onMoveCorner?: (index: number, point: Point) => void;
 }
 
-export function PlanCanvas({ label, picture, lie, metric = true, rooms, chosen, onChoose, drawing, marks = [], onPoint, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
+export function PlanCanvas({ label, picture, lie, metric = true, rooms, snap = true, chosen, onChoose, drawing, marks = [], onPoint, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -61,6 +65,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms, chosen, 
   // The keyboard places finer than the hand: it reaches less far than one of its steps.
   const step = scaleBar(perMetre, 14).metres;
   const meant = (point: Point, corner?: number, reach = REACH / perMetre): Point => {
+    if (!snap) return point;
     const ring = corner === undefined ? undefined : edited?.polygon;
     const beside = ring ? [ring[(corner! + 1) % ring.length], ring[(corner! + ring.length - 1) % ring.length]]
       : drawing?.length ? [drawing[0], drawing[drawing.length - 1]] : [];
@@ -123,6 +128,17 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms, chosen, 
 
   const at = cursor && onScreen(onPoint ? meant(cursor, undefined, typing ? step / 2 : undefined) : cursor);
   const open = drawing?.map(onScreen) ?? [];
+  const drawn = rooms.map((room) => ({ room, corners: room.polygon.map(onScreen) })).filter(({ corners }) => corners.length > 0)
+    .map((r) => ({ ...r, name: nameRect(r.room.name, r.corners) }));
+  // A name goes where it covers nothing, or stays away: the page also lists every mark. The chosen one goes first.
+  const dots = [...marks].sort((a, b) => Number(!!b.chosen) - Number(!!a.chosen)).map((mark) => ({ mark, dot: onScreen(mark.point) }));
+  const taken: LabelRect[] = [...drawn.flatMap(({ name }) => name ?? []), ...dots.map(({ dot: [x, y] }) => ({ left: x - DOT, top: y - DOT, width: 2 * DOT, height: 2 * DOT }))];
+  const named = dots.map(({ mark, dot: [x, y] }) => {
+    const seen = x >= 0 && y >= 0 && x <= box.width && y <= box.height;
+    const label = seen ? placeLabel(x, y, box, taken, DOT, 1, { width: mark.label.length * 7 + 6 }) : undefined;
+    if (label) taken.push(label);
+    return { mark, x, y, label };
+  });
   const line = [...open, ...(at ? [at] : [])];
   return (
     <div className="space-y-2">
@@ -144,22 +160,16 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms, chosen, 
       >
         <svg aria-hidden="true" width={box.width} height={box.height} className="absolute inset-0">
           <Picture picture={picture} view={view} />
-          {rooms.map((room) => {
-            const corners = room.polygon.map(onScreen);
-            return corners.length > 0 && <Room key={room.key} room={room.name} corners={corners} name={nameRect(room.name, corners)} over chosen={room.key === chosen} alarm={false} />;
-          })}
+          {drawn.map(({ room, corners, name }) => <Room key={room.key} room={room.name} corners={corners} name={name} over chosen={room.key === chosen} alarm={false} />)}
           {open.length > 0 && <polyline points={line.map((p) => p.join(',')).join(' ')} className="fill-none stroke-primary stroke-3" />}
           {open.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={i === 0 ? 7 : 5} className="fill-card stroke-primary stroke-2" />)}
           {onMoveCorner && edited?.polygon.map(onScreen).map(([x, y], i) => <circle key={i} data-corner={i} cx={x} cy={y} r={7} className="cursor-move fill-card stroke-primary stroke-2" />)}
-          {marks.map((mark) => {
-            const [x, y] = onScreen(mark.point);
-            return (
-              <g key={mark.key} data-mark={mark.key}>
-                <circle cx={x} cy={y} r={mark.chosen ? 9 : 7} className="fill-primary-fill stroke-card stroke-2" />
-                <text x={x + 12} y={y + 4} className="fill-foreground stroke-card text-xs font-medium [paint-order:stroke]" strokeWidth={4}>{mark.label}</text>
-              </g>
-            );
-          })}
+          {named.map(({ mark, x, y, label }) => (
+            <g key={mark.key} data-mark={mark.key}>
+              <circle cx={x} cy={y} r={mark.chosen ? 9 : 7} className="fill-primary-fill stroke-card stroke-2" />
+              {label && <text x={label.left + label.width / 2} y={label.top + 17} textAnchor="middle" className="fill-foreground stroke-card text-xs font-medium [paint-order:stroke]" strokeWidth={4}>{mark.label}</text>}
+            </g>
+          ))}
           {at && onPoint && <path d={`M${at[0] - 12} ${at[1]}h24M${at[0]} ${at[1] - 12}v24`} className="stroke-foreground stroke-2" data-testid="cursor" />}
           {metric && <ScaleBar left={10} top={box.height - 10} pixelsPerMetre={perMetre} room={box.width * 0.3} />}
         </svg>
@@ -170,7 +180,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms, chosen, 
         <IconButton label={t('zoomAll')} size="md" onClick={() => setZoom(whole)}><Maximize size={16} /></IconButton>
         <span aria-hidden className="text-xs tabular-nums text-muted-foreground">{cursor && placeText(cursor, metric, t)}</span>
         <span aria-live="polite" className="sr-only">{spoken}</span>
-        <p id="plan-keys" className="basis-full text-xs text-muted-foreground">{t(onPoint ? 'keysDraw' : 'keysLook')}</p>
+        <p id="plan-keys" className="basis-full text-xs text-muted-foreground">{t(!onPoint ? 'keysLook' : onUndo ? 'keysDraw' : 'keysPlace')}</p>
       </div>
     </div>
   );

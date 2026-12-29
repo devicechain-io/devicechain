@@ -4,12 +4,68 @@ import { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
 /** Internal type. DO NOT USE DIRECTLY. */
 export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
+/** Preview. A new building with a complete draft. */
+export type BuildingCreateRequest = {
+  /** Plan JSON including the selected frame ID, token and revision. */
+  document: string;
+  /** Display name. */
+  name: string;
+  /** Unique building token. */
+  token: string;
+};
+
+/** Preview. Page through publication history. */
+export type BuildingVersionCriteria = {
+  /** Maximum entries, capped at 1000. */
+  limit?: number | null | undefined;
+  /** Entries to skip, newest first. */
+  offset?: number | null | undefined;
+};
+
+/** Preview. Point in local metres, rounded to millimetres. */
+export type LocalPointInput = {
+  /** Right. */
+  x: number;
+  /** Ahead. */
+  y: number;
+  /** Up. */
+  z: number;
+};
+
 /** Which page of results to return. */
 export type PaginationInput = {
   /** Page to return, starting at 1. Values below 1 are read as 1. */
   pageNumber: number;
   /** Results per page. Below 1 means the default of 100; above 1000 is capped at 1000. */
   pageSize: number;
+};
+
+/** Preview. Place a device on the live floor. */
+export type PlaceDeviceRequest = {
+  /** Building token. */
+  building: string;
+  /** Device to place. */
+  deviceToken: string;
+  /** Current placement revision. */
+  expectedEpoch: string | number;
+  /** Position in local metres. */
+  point: LocalPointInput;
+  /** Published room containing the point. */
+  roomKey: string;
+  /** Published version seen by the editor. */
+  version: number;
+};
+
+/** Preview. Remove a current placement. */
+export type UnplaceDeviceRequest = {
+  /** Building token. */
+  building: string;
+  /** Device to remove. */
+  deviceToken: string;
+  /** Current placement revision. */
+  expectedEpoch: string | number;
+  /** Published version seen by the editor. */
+  version: number;
 };
 
 export type BuildingsQueryVariables = Exact<{
@@ -39,6 +95,62 @@ export type BuildingDraftQueryVariables = Exact<{
 
 
 export type BuildingDraftQuery = { buildingDraft: string | null };
+
+export type BuildingVersionsQueryVariables = Exact<{
+  token: string;
+  criteria?: BuildingVersionCriteria | null | undefined;
+}>;
+
+
+export type BuildingVersionsQuery = { buildingVersions: Array<{ version: number, publishedAt: string, publishedBy: string }> };
+
+export type CreateBuildingMutationVariables = Exact<{
+  request: BuildingCreateRequest;
+}>;
+
+
+export type CreateBuildingMutation = { createBuilding: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string } };
+
+export type SaveBuildingDraftMutationVariables = Exact<{
+  token: string;
+  expectedUpdatedAt: string;
+  document: string;
+}>;
+
+
+export type SaveBuildingDraftMutation = { saveBuildingDraft: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string } };
+
+export type PublishBuildingMutationVariables = Exact<{
+  token: string;
+  expectedUpdatedAt: string;
+  expectedEpoch: string | number;
+}>;
+
+
+export type PublishBuildingMutation = { publishBuilding: { version: number } };
+
+export type RollbackBuildingMutationVariables = Exact<{
+  token: string;
+  version: number;
+  expectedUpdatedAt: string;
+}>;
+
+
+export type RollbackBuildingMutation = { rollbackBuilding: { token: string } };
+
+export type PlaceDeviceMutationVariables = Exact<{
+  request: PlaceDeviceRequest;
+}>;
+
+
+export type PlaceDeviceMutation = { placeDevice: string };
+
+export type UnplaceDeviceMutationVariables = Exact<{
+  request: UnplaceDeviceRequest;
+}>;
+
+
+export type UnplaceDeviceMutation = { unplaceDevice: string };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -141,3 +253,70 @@ export const BuildingDraftDocument = new TypedDocumentString(`
   buildingDraft(token: $token)
 }
     `) as unknown as TypedDocumentString<BuildingDraftQuery, BuildingDraftQueryVariables>;
+export const BuildingVersionsDocument = new TypedDocumentString(`
+    query BuildingVersions($token: String!, $criteria: BuildingVersionCriteria) {
+  buildingVersions(token: $token, criteria: $criteria) {
+    version
+    publishedAt
+    publishedBy
+  }
+}
+    `) as unknown as TypedDocumentString<BuildingVersionsQuery, BuildingVersionsQueryVariables>;
+export const CreateBuildingDocument = new TypedDocumentString(`
+    mutation CreateBuilding($request: BuildingCreateRequest!) {
+  createBuilding(request: $request) {
+    token
+    name
+    updatedAt
+    publishedVersion
+    placementEpoch
+  }
+}
+    `) as unknown as TypedDocumentString<CreateBuildingMutation, CreateBuildingMutationVariables>;
+export const SaveBuildingDraftDocument = new TypedDocumentString(`
+    mutation SaveBuildingDraft($token: String!, $expectedUpdatedAt: String!, $document: String!) {
+  saveBuildingDraft(
+    token: $token
+    expectedUpdatedAt: $expectedUpdatedAt
+    document: $document
+  ) {
+    token
+    name
+    updatedAt
+    publishedVersion
+    placementEpoch
+  }
+}
+    `) as unknown as TypedDocumentString<SaveBuildingDraftMutation, SaveBuildingDraftMutationVariables>;
+export const PublishBuildingDocument = new TypedDocumentString(`
+    mutation PublishBuilding($token: String!, $expectedUpdatedAt: String!, $expectedEpoch: ID!) {
+  publishBuilding(
+    token: $token
+    expectedUpdatedAt: $expectedUpdatedAt
+    expectedEpoch: $expectedEpoch
+  ) {
+    version
+  }
+}
+    `) as unknown as TypedDocumentString<PublishBuildingMutation, PublishBuildingMutationVariables>;
+export const RollbackBuildingDocument = new TypedDocumentString(`
+    mutation RollbackBuilding($token: String!, $version: Int!, $expectedUpdatedAt: String!) {
+  rollbackBuilding(
+    token: $token
+    version: $version
+    expectedUpdatedAt: $expectedUpdatedAt
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<RollbackBuildingMutation, RollbackBuildingMutationVariables>;
+export const PlaceDeviceDocument = new TypedDocumentString(`
+    mutation PlaceDevice($request: PlaceDeviceRequest!) {
+  placeDevice(request: $request)
+}
+    `) as unknown as TypedDocumentString<PlaceDeviceMutation, PlaceDeviceMutationVariables>;
+export const UnplaceDeviceDocument = new TypedDocumentString(`
+    mutation UnplaceDevice($request: UnplaceDeviceRequest!) {
+  unplaceDevice(request: $request)
+}
+    `) as unknown as TypedDocumentString<UnplaceDeviceMutation, UnplaceDeviceMutationVariables>;

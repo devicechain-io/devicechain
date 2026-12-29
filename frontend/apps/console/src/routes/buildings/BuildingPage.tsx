@@ -3,12 +3,14 @@
 
 // One building: its floor as a drawing, and the same rooms and devices as text beside it.
 import { useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { useTenantSession } from '@/auth/useTenantSession';
+import { Pencil } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { CopyToken } from '@/components/ui/copy-token';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Notice } from '@/components/ui/notice';
@@ -19,7 +21,7 @@ import { ToggleButton } from '@/components/ui/toggle-button';
 import { readBuilding, thisSession, type BuildingPlan, type Session } from '@/lib/api/buildings';
 import { useQuery } from '@/lib/hooks/use-query';
 import '@/i18n/lazy/buildings';
-import { mayReadBuildings } from './BuildingsPage';
+import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
 import { MAX_READ, deviceState, useActiveAlarms, useReadings, useRefresh } from './live';
 import { PlanView } from './PlanView';
 import { RoomDeviceList } from './RoomDeviceList';
@@ -37,6 +39,7 @@ export default function BuildingPage() {
 
 function Building({ token }: { token: string }) {
   const { t } = useTranslation('buildings');
+  const { claims } = useAuth();
   const [session] = useState(thisSession);
   const query = useQuery(() => readBuilding(token, session), [token, session]);
   useRefresh(query.refetch);
@@ -46,6 +49,7 @@ function Building({ token }: { token: string }) {
     <PageShell
       title={building?.name ?? token}
       titleAdornment={<>{building && <CopyToken value={token} />}<Badge variant="secondary">{t('preview')}</Badge></>}
+      action={building && mayEditBuildings(claims) && <Button variant="outline" asChild><Link to={`/buildings/${encodeURIComponent(token)}/edit`}><Pencil />{t('edit')}</Link></Button>}
       description={building?.publishedVersion ? t('version', { version: building.publishedVersion }) : undefined}
     >
       {typeof data === 'string' ? <EmptyState description={t(data)} />

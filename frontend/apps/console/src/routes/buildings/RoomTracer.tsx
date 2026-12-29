@@ -17,7 +17,7 @@ import { PlanCanvas } from './PlanCanvas';
 import { PointFields } from './PointFields';
 import { placeText } from './plan-device';
 import { ringProblem, type Ring } from './rings';
-import type { Backdrop, Point } from './transform';
+import { toPixels, type Backdrop, type Point } from './transform';
 
 export interface TracedRoom {
   key: string;
@@ -28,20 +28,48 @@ export interface TracedRoom {
   area?: { id: string; token: string };
 }
 
+/** The paper the rooms are drawn on. Its picture may be missing; its size is known. */
+export interface Paper {
+  picture: ShownFloorPicture;
+  lie: Backdrop;
+}
+
+const MM = 0.001;
+function outside(ring: Ring, { picture, lie }: Paper): boolean {
+  const slack = MM / lie.metresPerPixel;
+  return ring.some((corner) => {
+    const [x, y] = toPixels(lie, corner);
+    return x < -slack || y < -slack || x > picture.widthPx + slack || y > picture.heightPx + slack;
+  });
+}
+
 /** What is wrong with a room as it is now. */
-export function roomProblem(room: TracedRoom, rooms: readonly TracedRoom[]) {
-  return room.name.trim() ? ringProblem(room.polygon, rooms.filter((r) => r !== room).map((r) => r.polygon)) : 'unnamed';
+export function roomProblem(room: TracedRoom, rooms: readonly TracedRoom[], paper: Paper) {
+  if (!room.name.trim()) return 'unnamed';
+  return ringProblem(room.polygon, rooms.filter((r) => r !== room).map((r) => r.polygon)) ?? (outside(room.polygon, paper) ? 'outside' : null);
+}
+
+/** A room the server refused, as it was then: a changed room is another object, and no longer refused. */
+export interface RefusedRoom {
+  room: TracedRoom;
+  problem: 'corners' | 'outside' | 'crosses' | 'overlaps' | 'refused';
 }
 
 const same = (a: Point, b: Point) => a[0] === b[0] && a[1] === b[1];
 
-export function RoomTracer({ picture, lie, rooms, onChange }: { picture: ShownFloorPicture; lie: Backdrop; rooms: readonly TracedRoom[]; onChange: (rooms: TracedRoom[]) => void }) {
+export function RoomTracer({ picture, lie, rooms, refused = null, onChange }: Paper & { rooms: readonly TracedRoom[]; refused?: RefusedRoom | null; onChange: (rooms: TracedRoom[]) => void }) {
   const { t } = useTranslation('buildings');
   const [ring, setRing] = useState<Point[]>();
   const [chosen, choose] = useState<string>();
   const [said, say] = useState('');
   const room = rooms.find((r) => r.key === chosen);
-  const problem = room && roomProblem(room, rooms);
+  const [seen, see] = useState<RefusedRoom | null>(null);
+  if (refused !== seen) {
+    see(refused);
+    if (refused) choose(refused.room.key);
+  }
+  const wrongWith = (r: TracedRoom) => roomProblem(r, rooms, { picture, lie }) ?? (refused?.room === r ? refused.problem : null);
+  const problem = room && wrongWith(room);
   const change = (next: Partial<TracedRoom>) => onChange(rooms.map((r) => (r === room ? { ...r, ...next } : r)));
 
   function start() {
@@ -119,7 +147,7 @@ export function RoomTracer({ picture, lie, rooms, onChange }: { picture: ShownFl
             : (
               <ul aria-label={t('rooms')} className="max-h-96 space-y-1 overflow-y-auto">
                 {rooms.map((r) => {
-                  const wrong = roomProblem(r, rooms);
+                  const wrong = wrongWith(r);
                   return (
                     <li key={r.key}>
                       <ToggleButton pressed={false} onClick={() => choose(r.key)} className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-sm hover:bg-accent max-sm:justify-between">

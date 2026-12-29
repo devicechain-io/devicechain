@@ -33,6 +33,7 @@ export const ENTITY_TYPES = [
   'asset-group',
   'asset-type',
   'board-report',
+  'building',
   'command-definition',
   'connector',
   'customer',

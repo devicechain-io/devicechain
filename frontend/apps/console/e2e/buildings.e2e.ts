@@ -62,6 +62,10 @@ const draft = {
   }],
 };
 answers.BuildingDraft = () => ({ buildingDraft: JSON.stringify(draft) });
+answers.BuildingVersions = () => ({ buildingVersions: [3, 2, 1].map((version) => ({ version, publishedAt: `2026-12-${10 + version * 3}T09:30:00Z`, publishedBy: version === 2 ? 'lee@example.com' : 'sam@example.com' })) });
+answers.LocalFrames = () => ({ localFrames: pages([{ name: 'Campus north', description: null, metadata: null, createdAt: building.updatedAt, updatedAt: building.updatedAt, ...draft.frame }]) });
+/** A building as it is right after it was created. */
+const empty = { ...draft, floors: [{ ...draft.floors[0], rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 } }] };
 
 /** The scanned drawing the rooms were traced from. */
 async function drawing(page: Page): Promise<Buffer> {
@@ -84,8 +88,8 @@ async function serve(page: Page, baseURL: string, theme: string, width: number, 
     const { query, variables } = route.request().postDataJSON();
     const answer = { ...answers, ...over }[/(?:query|mutation)\s+(\w+)/.exec(query)?.[1] ?? ''];
     if (!answer) return route.fallback();
-    const data = answer(variables);
-    return route.fulfill({ json: data === null ? { errors: [{ message: 'forbidden', extensions: { code: 'FORBIDDEN' } }] } : { data } });
+    const data = answer(variables) as Json | null;
+    return route.fulfill({ json: data && 'errors' in data ? data : data === null ? { errors: [{ message: 'forbidden', extensions: { code: 'FORBIDDEN' } }] } : { data } });
   });
   await page.route('**/buildings/*/pictures/*', (route) => route.fulfill(pictureStatus === 200 ? { body: picture, contentType: 'image/png' } : { status: pictureStatus }));
 }
@@ -127,7 +131,45 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await canvas.focus();
     for (const key of ['Enter', 'Shift+ArrowRight', 'Enter', 'Shift+ArrowUp']) await canvas.press(key);
   }, says: /Corner 2 set/ },
+  { name: 'create', go: async (page) => {
+    await page.goto('/buildings');
+    await page.getByRole('button', { name: 'New building' }).click();
+    await page.getByRole('textbox', { name: 'Name' }).fill('Annex');
+  }, says: /where the building stands/ },
+  { name: 'edit-new', over: { BuildingDraft: () => ({ buildingDraft: JSON.stringify(empty) }) }, go: async (page) => { await page.goto(`${PLAN}/edit`); }, says: /Choose a floor picture and set its scale/ },
+  { name: 'edit-scale', go: async (page) => {
+    await edit(page, 'Picture and scale');
+    await page.getByRole('spinbutton', { name: 'Second point, pixels from the left' }).fill('1480');
+    await page.getByRole('spinbutton', { name: 'Second point, pixels from the bottom' }).fill('50');
+    await page.getByRole('spinbutton', { name: 'True distance between them (m)' }).fill('36');
+  }, says: /With this scale the picture covers/ },
+  { name: 'edit-devices', go: async (page) => { await edit(page, 'Devices'); await page.getByRole('button', { name: /^Main meter/ }).click(); }, says: /In Switch room/ },
+  { name: 'edit-devices-none-chosen', go: (page) => edit(page, 'Devices'), says: /Each change is live at once/ },
+  { name: 'edit-versions', go: (page) => edit(page, 'Versions'), says: /lee@example.com/ },
+  { name: 'edit-conflict', go: async (page) => {
+    await rename(page);
+    let stamp = 0;
+    await page.route('**/api/device-management/graphql', (route) => {
+      const { query } = route.request().postDataJSON();
+      if (query.includes('SaveBuildingDraft')) return route.fulfill({ json: { errors: [{ message: 'modified', extensions: { code: 'STALE_WRITE' } }] } });
+      if (query.includes('BuildingByToken')) return route.fulfill({ json: { data: { buildingsByToken: [{ ...building, updatedAt: `2026-12-29T10:00:0${++stamp}Z` }] } } });
+      return route.fallback();
+    });
+    await page.getByRole('button', { name: 'Save' }).click();
+  }, says: /Someone else changed this plan/ },
+  { name: 'edit-refused-room', over: { PublishBuilding: () => ({ errors: [{ message: 'building change failed', extensions: { code: 'INVALID_ARGUMENT', room: 'stairs', reason: 'OVERLAPS' } }] }) }, go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: 'Publish' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Publish' }).click();
+  }, says: /partly over another one/ },
+  { name: 'edit-publish', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Publish' }).click(); }, says: /Publish this plan\?/ },
+  { name: 'edit-leave', go: async (page) => { await rename(page); await page.getByRole('link', { name: 'View live plan' }).click(); }, says: /Leave without saving\?/ },
 ];
+async function rename(page: Page) {
+  await edit(page, 'Rooms');
+  await page.getByRole('button', { name: /^Stairs/ }).click();
+  await page.getByRole('textbox', { name: 'Name of the room' }).fill('Stairwell');
+}
 async function edit(page: Page, tab: string) {
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab', { name: tab }).click();
@@ -208,4 +250,18 @@ test('a photo is turned upright, drawn afresh as PNG and stored by its content',
   }, [...png]);
   expect(top[0]).toBeGreaterThan(200);
   expect(top[2]).toBeLessThan(60);
+});
+
+test('signing out with unsaved rooms asks once, and leaves only when told to', async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', 1440, 'en');
+  await rename(page);
+  const signOut = async () => { await page.locator('[data-shot="user-menu"]').click(); await page.getByRole('menuitem', { name: 'Sign out' }).click(); };
+  await signOut();
+  await page.getByRole('dialog', { name: 'Leave without saving?' }).getByRole('button', { name: 'Stay here' }).click();
+  await expect(page.getByRole('textbox', { name: 'Name of the room' })).toHaveValue('Stairwell');
+  await signOut();
+  await page.getByRole('button', { name: 'Leave and lose changes' }).click();
+  await expect(page.getByRole('textbox', { name: 'Name of the room' })).toBeHidden();
+  await expect(page).not.toHaveURL(/juniper-house/);
+  await expect(page.getByRole('dialog', { name: 'Leave without saving?' })).toBeHidden();
 });

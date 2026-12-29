@@ -7,6 +7,7 @@
 // Unsaved work lives in memory only: someone can follow a link and come back to it. It belongs to the
 // session it was made in, so after a sign-out or a tenant switch there is nothing to come back to.
 import type { Building, Session, StoredPicture } from '@/lib/api/buildings';
+import type { LocalFrame } from '@/lib/api/local-frames';
 import type { TracedRoom } from './RoomTracer';
 import type { Backdrop, Point } from './transform';
 
@@ -29,6 +30,27 @@ export interface Floor {
 
 /** A building is created before it can hold a picture, and its plan has to name one. */
 export const NO_PICTURE_YET = 'no-picture';
+
+/** What a new building starts with: one floor in the frame someone chose, without rooms. */
+export function newPlan({ id, token, revision, latitude, longitude, elevationMeters, yawDegrees }: LocalFrame, floor: string): PlanDocument {
+  return {
+    schemaVersion: 1,
+    frame: { id, token, revision, latitude, longitude, elevationMeters, yawDegrees },
+    floors: [{
+      key: 'ground', name: floor, short: '0', order: 0, z: 0, height: 3,
+      backdrop: { pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 },
+      rooms: [],
+    }],
+  };
+}
+
+/** The plan with its names as the server stores them, so that what was sent can be recognised again. */
+export function trimmed(plan: PlanDocument): PlanDocument {
+  const [floor] = plan.floors;
+  return withFloor(plan, { name: floor.name.trim(), rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })) });
+}
+
+export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Null for a plan this console does not know how to edit. */
 export function parsePlan(text: string): PlanDocument | null {
@@ -59,13 +81,13 @@ export interface PlanWork {
   picture?: StoredPicture;
 }
 
-export const isDirty = ({ plan, saved, picture }: PlanWork) => picture !== undefined || JSON.stringify(plan) !== JSON.stringify(saved);
+export const isDirty = ({ plan, saved, picture }: PlanWork) => picture !== undefined || !samePlan(plan, saved);
 
 let kept: { session: Session; work: PlanWork } | null = null;
 
-/** `session` is the one the work was made in, so a late answer never lands in the next one. */
-export function keepWork(session: Session, work: PlanWork | null): void {
-  if (session.ownsSession()) kept = work && { session, work };
+/** `session` is the one the work was made in, so a late answer never lands in the next one. Null forgets this building's. */
+export function keepWork(session: Session, building: string, work: PlanWork | null): void {
+  if (session.ownsSession() && (work || kept?.work.building.token === building)) kept = work && { session, work };
 }
 
 export function keptWork(building: string): PlanWork | null {

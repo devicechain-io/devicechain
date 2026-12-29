@@ -16,12 +16,12 @@ const ANY_STEP = 'any';
 export type OpenPlace = readonly [number | '', number | ''];
 
 /** One place, right and ahead of the plan's zero point. */
-export function PlaceFields({ name, point, onChange }: { name: string; point: OpenPlace; onChange: (point: OpenPlace) => void }) {
+export function PlaceFields({ name, point, pixels, onChange }: { name: string; point: OpenPlace; pixels?: boolean; onChange: (point: OpenPlace) => void }) {
   const { t } = useTranslation('buildings');
   return ([0, 1] as const).map((axis) => (
     <NumberField
       key={axis}
-      aria-label={t(axis === 0 ? 'rightOf' : 'aheadOf', { name })}
+      aria-label={t(`${pixels ? 'pixels' : 'metres'}_${axis}`, { name })}
       value={String(point[axis])}
       step={ANY_STEP}
       className="h-9 min-w-0"

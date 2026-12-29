@@ -3,10 +3,13 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Plus } from 'lucide-react';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { useTenantSession } from '@/auth/useTenantSession';
+import { FormDrawer } from '@/components/registry';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { DataTable, DataTableBody, DataTableCell, DataTableHead, DataTableHeaderCell, DataTableRow } from '@/components/ui/data-table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ErrorState } from '@/components/ui/error-state';
@@ -18,19 +21,25 @@ import { listBuildings, thisSession } from '@/lib/api/buildings';
 import { useQuery } from '@/lib/hooks/use-query';
 import { formatTime } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
+import { CreateBuilding } from './CreateBuilding';
 
 const PAGE_SIZE = 25;
 
 /** The server refuses anyone else. A member limited to some customers gets nothing about buildings. */
 export const mayReadBuildings = (claims: DecodedClaims | null) => hasAuthority(claims, 'device:read') && !isScoped(claims);
 
+export const mayEditBuildings = (claims: DecodedClaims | null) => mayReadBuildings(claims) && hasAuthority(claims, 'device:write');
+
 export default function BuildingsPage() {
   const { t } = useTranslation('buildings');
   const { claims } = useAuth();
   const session = useTenantSession();
+  const [creating, setCreating] = useState(false);
   return (
-    <PageShell title={t('title')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>} description={t('intro')} banner="areas">
+    <PageShell title={t('title')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>} description={t('intro')} banner="areas"
+      action={mayEditBuildings(claims) && <Button onClick={() => setCreating(true)}><Plus />{t('create')}</Button>}>
       {mayReadBuildings(claims) ? <Buildings key={session} /> : <EmptyState description={t('notAllowed')} />}
+      <FormDrawer open={creating} onOpenChange={setCreating} title={t('create')} description={t('createText')}><CreateBuilding key={session} /></FormDrawer>
     </PageShell>
   );
 }
