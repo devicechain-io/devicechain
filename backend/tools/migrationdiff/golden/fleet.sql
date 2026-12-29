@@ -328,6 +328,25 @@ CREATE FUNCTION fleet.provider_management_approvals_guard() RETURNS trigger
  RAISE EXCEPTION 'management approval cannot be removed, rebound or reused' USING ERRCODE = 'restrict_violation';
  END
  $$;
+CREATE FUNCTION fleet.provider_placements_guard() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ IF OLD.retired_at IS NULL AND NEW.retired_at IS NOT NULL AND NEW.retired_by IS NOT NULL
+ AND to_jsonb(NEW) - ARRAY['retired_at', 'retired_by'] = to_jsonb(OLD) - ARRAY['retired_at', 'retired_by'] THEN
+ RETURN NEW;
+ END IF;
+ IF OLD.retired_at IS NULL AND NEW.retired_at IS NULL AND NEW.retired_by IS NULL
+ AND OLD.pending AND NOT NEW.pending AND NEW.confirmed_at IS NOT NULL AND NEW.confirmed_by IS NOT NULL
+ AND OLD.pinned_https <> '' AND OLD.pinned_mqtt <> ''
+ AND NEW.https = OLD.pinned_https AND NEW.mqtt = OLD.pinned_mqtt
+ AND to_jsonb(NEW) - ARRAY['pending', 'https', 'mqtt', 'confirmed_at', 'confirmed_by']
+ = to_jsonb(OLD) - ARRAY['pending', 'https', 'mqtt', 'confirmed_at', 'confirmed_by'] THEN
+ RETURN NEW;
+ END IF;
+ RAISE EXCEPTION 'a placement may only be confirmed or retired' USING ERRCODE = 'restrict_violation';
+ END
+ $$;
 CREATE FUNCTION fleet.writer_slot_transitions_append_only() RETURNS trigger
  LANGUAGE plpgsql
  AS $$
@@ -919,6 +938,7 @@ CREATE TRIGGER tr_provider_instance_operations_guard BEFORE INSERT OR DELETE OR 
 CREATE TRIGGER tr_provider_instance_operations_no_truncate BEFORE TRUNCATE ON fleet.provider_instance_operations FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_instance_operations_guard();
 CREATE TRIGGER tr_provider_management_approvals_guard BEFORE DELETE OR UPDATE ON fleet.provider_management_approvals FOR EACH ROW EXECUTE FUNCTION fleet.provider_management_approvals_guard();
 CREATE TRIGGER tr_provider_management_approvals_no_truncate BEFORE TRUNCATE ON fleet.provider_management_approvals FOR EACH STATEMENT EXECUTE FUNCTION fleet.provider_management_approvals_guard();
+CREATE TRIGGER tr_provider_placements_guard BEFORE UPDATE ON fleet.provider_placements FOR EACH ROW EXECUTE FUNCTION fleet.provider_placements_guard();
 CREATE TRIGGER tr_writer_slot_transitions_append_only BEFORE DELETE OR UPDATE ON fleet.writer_slot_transitions FOR EACH ROW EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE TRIGGER tr_writer_slot_transitions_no_truncate BEFORE TRUNCATE ON fleet.writer_slot_transitions FOR EACH STATEMENT EXECUTE FUNCTION fleet.writer_slot_transitions_append_only();
 CREATE UNIQUE INDEX uix_provider_instance_operation_events_operation_type ON fleet.provider_instance_operation_events USING btree (operation_id, type);
