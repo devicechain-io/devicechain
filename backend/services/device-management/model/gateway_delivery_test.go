@@ -24,12 +24,14 @@ func deliveryFixture(t *testing.T) (*Api, context.Context, *DeviceConfigurationR
 	require.NoError(t, err)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
 	require.NoError(t, err)
-	db := api.RDB.DB(core.WithSystemContext(ctx))
-	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
-		&controljournal.ActivationStage{}, &controljournal.DeliveryHold{}, &rdb.PurgedTenant{}))
-	require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "device-management"`).Error)
-	require.NoError(t, db.Exec("CREATE TABLE "+desiredObligationTable+` (tenant_id, route, attempt_id, boot_id,
+	if configTestStore == nil { // the migrations create these on PostgreSQL
+		db := api.RDB.DB(core.WithSystemContext(ctx))
+		require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+			&controljournal.ActivationStage{}, &controljournal.DeliveryHold{}, &rdb.PurgedTenant{}))
+		require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "device-management"`).Error)
+		require.NoError(t, db.Exec("CREATE TABLE "+desiredObligationTable+` (tenant_id, route, attempt_id, boot_id,
  placement_group, placement_epoch, erasure_epoch, device_token, revision, digest, gateway_subject, frame_hash, cleared DEFAULT false)`).Error)
+	}
 	forceClaimsWriter(t, "acme")
 	api.GatewayDesiredInstance = "desired"
 	api.DeviceDesiredPublisher = &recordingDesired{}
