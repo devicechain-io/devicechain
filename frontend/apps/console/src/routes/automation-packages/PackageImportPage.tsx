@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FileUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { GraphQLRequestError } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { useTenantSession } from '@/auth/useTenantSession';
 import { Badge } from '@/components/ui/badge';
@@ -35,6 +36,9 @@ import { bindings, keepWork, keptWork, noChoices, thisSession, type Choices, typ
 const MAX_FILE_BYTES = 32 * 1024; // The server's limit, checked first so that a huge file is not read at all.
 const JSON_FILES = '.json,application/json';
 const LINK = 'font-medium text-primary underline-offset-4 hover:underline';
+
+/** Nothing of the service's came back: the request failed on the way, or a gateway answered for it. */
+const noAnswer = (err: unknown) => err instanceof GraphQLRequestError && !err.errors?.length && (err.status === 0 || err.status >= 500);
 
 export default function PackageImportPage() {
   const { t } = useTranslation('automationPackages');
@@ -152,6 +156,8 @@ function Import() {
       }
       // A refusal of the first try wrote nothing. After a try without an answer nobody knows yet.
       if (problem && !retry) setWork(settled);
+      // Without an answer the panel already says all there is to say.
+      if (noAnswer(err)) return;
       throw err;
     }
   });

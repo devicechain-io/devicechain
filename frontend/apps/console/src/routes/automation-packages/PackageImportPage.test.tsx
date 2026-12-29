@@ -188,6 +188,23 @@ describe('importing alarm rules', () => {
     expect(requests[2]).toEqual(requests[0]);
   });
 
+  // The panel says that no answer came. The transport's own words beside it say nothing more.
+  it('does not put the browser\'s error over a lost answer, but shows what the server said', async () => {
+    await compared();
+    service.on.ApplyAutomationPackageRule = () => Promise.reject(new TypeError('Failed to fetch'));
+    await confirmAdd();
+    await screen.findByText('No confirmation for too-warm yet');
+    expect(screen.queryByText('Failed to fetch')).toBeNull();
+    press('Send again');
+    await waitFor(() => expect(service.of('ApplyAutomationPackageRule')).toHaveLength(2));
+    await screen.findByRole('button', { name: 'Send again' });
+    expect(screen.queryByText('Failed to fetch')).toBeNull();
+    service.on.ApplyAutomationPackageRule = () => ({ errors: [{ message: 'the database is read-only' }] });
+    press('Send again');
+    expect(await screen.findByText('the database is read-only')).toBeTruthy();
+    expect(screen.getByText('No confirmation for too-warm yet')).toBeTruthy();
+  });
+
   it('goes back to the comparison when the first try was refused', async () => {
     await compared();
     service.on.ApplyAutomationPackageRule = () => refused('BUSY');
