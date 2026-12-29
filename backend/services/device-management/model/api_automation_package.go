@@ -14,6 +14,10 @@ import (
 	"gorm.io/gorm"
 )
 
+func AutomationPackagesEnabled(getenv func(string) string) (bool, error) {
+	return fleetPreviewEnabled(getenv, "DC_AUTOMATION_PACKAGES_PREVIEW")
+}
+
 // AutomationPackageSource is what an export starts from: the rows as published, with
 // their source identities. Only the package compiler's portable output may reach a user.
 type AutomationPackageSource struct {
@@ -32,8 +36,8 @@ func (api *Api) AutomationPackageSource(ctx context.Context, profileToken string
 	if !ok || tenant != reader.Claims.Tenant || core.IsSystemContext(ctx) {
 		return nil, auth.ErrForbidden
 	}
-	if version < 1 || len(ruleTokens) == 0 || len(ruleTokens) > solutionwire.MaxRules {
-		return nil, &InvalidArgumentError{Msg: fmt.Sprintf("select a published version and 1..%d rules", solutionwire.MaxRules)}
+	if version < 1 || len(ruleTokens) > solutionwire.MaxRules {
+		return nil, &InvalidArgumentError{Msg: fmt.Sprintf("select a published version and at most %d rules", solutionwire.MaxRules)}
 	}
 	for i, token := range ruleTokens {
 		if core.ValidateToken(token) != nil || slices.Contains(ruleTokens[:i], token) {
@@ -58,7 +62,9 @@ func (api *Api) AutomationPackageSource(ctx context.Context, profileToken string
 		if rule == nil {
 			return nil, fmt.Errorf("invalid published rule")
 		}
-		if i := slices.Index(ruleTokens, rule.Token); i >= 0 {
+		if len(ruleTokens) == 0 {
+			selected = append(selected, rule)
+		} else if i := slices.Index(ruleTokens, rule.Token); i >= 0 {
 			if selected[i] != nil {
 				return nil, fmt.Errorf("ambiguous published rule")
 			}

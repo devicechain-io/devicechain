@@ -649,6 +649,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}
+	if api.AutomationPackages, err = model.AutomationPackagesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats
 	api.TokenQuarantine = tokenQuarantineBroker{nats: nmgr, strict: api.FleetNatsConfig.MqttFailClosed}
@@ -1321,6 +1324,7 @@ func wireDetectionRuleValidator(api *model.Api, peers *svcclient.Peers, target m
 	// validation.
 	if v := detectionRuleValidator(peers, target, gates); v != nil {
 		api.DetectionRuleValidator = v
+		api.PackageClient = v.Packages()
 	}
 }
 

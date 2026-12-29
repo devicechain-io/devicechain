@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
@@ -44,7 +45,7 @@ type PackageReceipt struct {
 	CreatedAt time.Time
 	rdb.TenantScoped
 	RequestId     string
-	Actor         string
+	Actor         string // Verified identity incarnation, independent of email reuse.
 	PackageDigest string
 	PlanDigest    string
 	ProfileId     uint
@@ -61,21 +62,17 @@ type PackageResult struct {
 
 var ErrPackageRequestChanged = conflict.New("this package request already staged different content")
 
-// ApplyPackageRule saves one disabled, profile-wide draft. The tenant's
+// ApplyPackageRule saves one enabled, profile-wide rule in a protected draft. The tenant's
 // unique receipt decides a race, including a retry after an unknown commit.
 func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan PackageChange) (*PackageResult, error) {
-	person, err := AuthorizeReviewPerson(ctx, auth.DeviceWrite)
+	person, err := packageWriter(ctx, requestID)
 	if err != nil {
 		return nil, err
 	}
 	base := plan.Base
-	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant == "" || core.IsSystemContext(ctx) || tenant != person.Claims.Tenant ||
-		tenant != base.Tenant || person.Principal != base.Actor || auth.Authorize(ctx, auth.DeviceRead) != nil {
+	tenant, _ := core.TenantFromContext(ctx)
+	if tenant != base.Tenant || person.Principal != base.Actor {
 		return nil, auth.ErrForbidden
-	}
-	if err := actiongate.CheckRequest(requestID, nil); err != nil {
-		return nil, err
 	}
 	if base.ProfileId == 0 || base.ActivationId == 0 || base.Version < 1 || plan.PackageDigest == "" {
 		return nil, errors.New("a reviewed package and published target are required")
@@ -87,10 +84,14 @@ func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan Pac
 	if !actiongate.DigestEqual(digest, plan.Reviewed) {
 		return nil, ErrPackageRequestChanged
 	}
-	receipt := PackageReceipt{RequestId: requestID, Actor: base.Actor, ProfileId: base.ProfileId,
+	receipt := PackageReceipt{RequestId: requestID, ProfileId: base.ProfileId,
 		ActivationId: base.ActivationId, PackageDigest: plan.PackageDigest, PlanDigest: digest}
-	if found, err := api.replayPackage(ctx, receipt, base); found != nil || err != nil {
+	if found, err := api.replayPackage(ctx, person, requestID, digest, base.Profile); found != nil || err != nil {
 		return found, err
+	}
+	receipt.Actor, err = api.approverIncarnation(ctx, person)
+	if err != nil {
+		return nil, err
 	}
 	db := api.RDB.DB(ctx)
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -112,7 +113,7 @@ func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan Pac
 			return err
 		}
 		target.Base.Actor = person.Principal
-		if !target.Clean || !target.RaiseAlarm || target.Base != base || base.PolicyRevision < 1 {
+		if !target.Clean || target.RuleLimit || target.Base != base || !target.Protected || base.PolicyRevision < 1 {
 			return stale
 		}
 		if err := plan.checkInput(target.Metrics); err != nil {
@@ -126,19 +127,20 @@ func (api *Api) ApplyPackageRule(ctx context.Context, requestID string, plan Pac
 			return conflict.New("choose an unused detection rule token")
 		}
 		rule, err := writer.CreateDetectionRule(ctx, &DetectionRuleCreateRequest{DeviceProfileToken: p.Token,
-			Token: plan.Rule.Token, Name: &plan.Rule.Name, Definition: string(plan.Rule.Definition), Enabled: false})
+			Token: plan.Rule.Token, Name: &plan.Rule.Name, Definition: string(plan.Rule.Definition), Enabled: true})
 		if err != nil {
 			return err
 		}
 		receipt.RuleId, receipt.EntityToken = rule.ID, rule.Token
-		receipt.DraftDigest, err = writer.CurrentDraftDigest(ctx, p.ID)
+		draft, err := writer.CurrentDraftDigest(ctx, p.ID)
 		if err != nil {
 			return err
 		}
+		receipt.DraftDigest = packageDraftDigest(draft, base.PolicyRevision)
 		return tx.Create(&receipt).Error
 	}, readCommittedTx(db)...)
 	if err != nil {
-		if prior, replayErr := api.replayPackage(ctx, receipt, base); prior != nil || replayErr != nil {
+		if prior, replayErr := api.replayPackage(ctx, person, requestID, digest, base.Profile); prior != nil || replayErr != nil {
 			return prior, replayErr
 		}
 		return nil, err
@@ -170,20 +172,56 @@ func (plan PackageChange) checkInput(metrics []*MetricDefinition) error {
 	return nil
 }
 
-func (api *Api) replayPackage(ctx context.Context, want PackageReceipt, base PackageBaseline) (*PackageResult, error) {
+// Replay has no pre-apply baseline. Bind the effective policy to the saved draft.
+func packageDraftDigest(draft string, revision int32) string {
+	return reviewHash(fmt.Appendf(nil, "%d:%s", revision, draft))
+}
+
+func packageWriter(ctx context.Context, requestID string) (actiongate.Approver, error) {
+	person, err := AuthorizeReviewPerson(ctx, auth.DeviceWrite)
+	if err != nil {
+		return person, err
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || core.IsSystemContext(ctx) || tenant != person.Claims.Tenant || auth.Authorize(ctx, auth.DeviceRead) != nil {
+		return person, auth.ErrForbidden
+	}
+	return person, actiongate.CheckRequest(requestID, nil)
+}
+
+// ReplayPackageRule must precede planning. A successful apply dirties its own baseline.
+func (api *Api) ReplayPackageRule(ctx context.Context, requestID, reviewed, profile string) (*PackageResult, error) {
+	person, err := packageWriter(ctx, requestID)
+	if err != nil {
+		return nil, err
+	}
+	return api.replayPackage(ctx, person, requestID, reviewed, profile)
+}
+
+func (api *Api) replayPackage(ctx context.Context, person actiongate.Approver, requestID, reviewed, profile string) (*PackageResult, error) {
 	var row PackageReceipt
-	err := api.RDB.DB(ctx).Where("request_id = ?", want.RequestId).First(&row).Error
+	err := api.RDB.DB(ctx).Where("request_id = ?", requestID).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !actiongate.DigestEqual(row.PlanDigest, want.PlanDigest) {
+	actor, err := api.approverIncarnation(ctx, person)
+	if err != nil {
+		return nil, err
+	}
+	if row.Actor != actor {
+		return nil, auth.ErrForbidden
+	}
+	if !actiongate.DigestEqual(row.PlanDigest, reviewed) {
 		return nil, ErrPackageRequestChanged
 	}
 	result := &PackageResult{PackageReceipt: row, Replayed: true, Drifted: true}
-	target, err := api.AutomationPackageTarget(ctx, base.Profile)
+	target, err := api.AutomationPackageTarget(ctx, profile)
+	if err == nil && target == nil {
+		return nil, ErrPackageRequestChanged
+	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return result, nil
 	}
@@ -191,6 +229,6 @@ func (api *Api) replayPackage(ctx context.Context, want PackageReceipt, base Pac
 		return nil, err
 	}
 	result.Drifted = target.Base.ProfileId != row.ProfileId || target.Base.ActivationId != row.ActivationId ||
-		target.Base.PolicyRevision != base.PolicyRevision || target.Base.DraftDigest != row.DraftDigest
+		packageDraftDigest(target.Base.DraftDigest, target.Base.PolicyRevision) != row.DraftDigest
 	return result, nil
 }

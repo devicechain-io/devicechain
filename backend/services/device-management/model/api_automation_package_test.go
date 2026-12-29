@@ -107,7 +107,6 @@ func TestPackageSelectionRefusals(t *testing.T) {
 		{"room", 1, []string{"hot", "only-draft"}},
 		{"room", 1, []string{"hot", "cold", "hot"}},
 		{"room", 1, []string{""}},
-		{"room", 1, nil},
 	} {
 		got, err := api.AutomationPackageSource(ctx, tc.profile, tc.version, tc.tokens)
 		require.Error(t, err, "%+v", tc)
@@ -131,6 +130,9 @@ func TestPackageRuleLimit(t *testing.T) {
 	got, err := api.AutomationPackageSource(ctx, "room", 1, tokens[:solutionwire.MaxRules])
 	require.NoError(t, err)
 	require.Len(t, got.Rules, 8)
+	got, err = api.AutomationPackageSource(ctx, "room", 1, nil)
+	require.NoError(t, err)
+	require.Len(t, got.Rules, len(tokens))
 	got, err = api.AutomationPackageSource(ctx, "room", 1, tokens)
 	require.Error(t, err)
 	require.Nil(t, got)

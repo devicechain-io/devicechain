@@ -16,6 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The review rig records calls. Concurrent applies need a read-only standing checker.
+type packageStanding struct{ *fakePrincipalStanding }
+
+func (s packageStanding) ApproverIncarnation(_ context.Context, who PrincipalSession, _ []string) (string, error) {
+	return s.current(who.Principal), nil
+}
+
 func packagePlan(t *testing.T) (*Api, context.Context, PackageChange) {
 	t.Helper()
 	r := newAutomationReviewRig(t, false)
@@ -29,9 +36,10 @@ func packagePlan(t *testing.T) (*Api, context.Context, PackageChange) {
 	_, err := r.api.PublishDeviceProfile(r.ctx, "profile", nil, nil, "before")
 	require.NoError(t, err)
 	protectReviewRig(t, r, DefaultReviewPolicySettings())
+	r.api.PrincipalStanding = packageStanding{&fakePrincipalStanding{}}
 	target, err := r.api.AutomationPackageTarget(r.ctx, "profile")
 	require.NoError(t, err)
-	require.True(t, target.Clean && target.Protected && target.RaiseAlarm && target.TakenTokens["r1"])
+	require.True(t, target.Clean && target.Protected && !target.RuleLimit && target.TakenTokens["r1"])
 	require.Len(t, target.Rules, 1)
 	require.Len(t, target.Metrics, 1)
 	var b solutionwire.DeviceBundle
@@ -53,7 +61,7 @@ func TestPackageApplyDraft(t *testing.T) {
 	require.Equal(t, plan.Base.ProfileId, rule.DeviceProfileId)
 	require.Equal(t, plan.Rule.Token, rule.Token)
 	require.JSONEq(t, string(plan.Rule.Definition), string(rule.Definition))
-	require.False(t, rule.Enabled)
+	require.True(t, rule.Enabled)
 	target, err := api.AutomationPackageTarget(ctx, "profile")
 	require.NoError(t, err)
 	require.False(t, target.Clean)
@@ -165,4 +173,56 @@ func TestPackageApplyRefusals(t *testing.T) {
 	var receipts []PackageReceipt
 	require.NoError(t, db.Find(&receipts).Error)
 	require.Empty(t, receipts)
+}
+
+func TestPackageDigestBindsMeasurement(t *testing.T) {
+	_, _, plan := packagePlan(t)
+	plan.Measurement.Key = "another"
+	digest, err := plan.Digest()
+	require.NoError(t, err)
+	require.NotEqual(t, plan.Reviewed, digest)
+}
+
+func TestPackageApplyUnprotected(t *testing.T) {
+	api, ctx, plan := packagePlan(t)
+	require.NoError(t, api.RDB.DB(ctx).Where("device_profile_id = ?", plan.Base.ProfileId).Delete(&AutomationReviewPolicy{}).Error)
+	target, err := api.AutomationPackageTarget(ctx, "profile")
+	require.NoError(t, err)
+	require.False(t, target.Protected)
+	plan.Base = target.Base
+	plan.Reviewed, err = plan.Digest()
+	require.NoError(t, err)
+	_, err = api.ApplyPackageRule(ctx, "one", plan)
+	require.ErrorAs(t, err, new(*rdb.StaleWriteError))
+}
+
+func TestPackageReceiptSamePerson(t *testing.T) {
+	api, ctx, plan := packagePlan(t)
+	_, err := api.ApplyPackageRule(ctx, "one", plan)
+	require.NoError(t, err)
+	other, _ := reviewIdentity("another")
+	_, err = api.ReplayPackageRule(other, "one", plan.Reviewed, "profile")
+	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
+func TestPackageReusedActor(t *testing.T) {
+	api, ctx, plan := packagePlan(t)
+	_, err := api.ApplyPackageRule(ctx, "one", plan)
+	require.NoError(t, err)
+	api.PrincipalStanding = &fakePrincipalStanding{incarnations: map[string]string{plan.Base.Actor: "replacement"}}
+	_, err = api.ReplayPackageRule(ctx, "one", plan.Reviewed, "profile")
+	require.ErrorIs(t, err, auth.ErrForbidden)
+}
+
+func TestPackageReplayPolicyDrift(t *testing.T) {
+	api, ctx, plan := packagePlan(t)
+	_, err := api.ApplyPackageRule(ctx, "one", plan)
+	require.NoError(t, err)
+	want := DefaultReviewPolicySettings()
+	want.Required, want.RequiredApprovals = true, 2
+	_, _, err = api.SetAutomationReviewPolicy(ctx, "profile", want)
+	require.NoError(t, err)
+	replay, err := api.ReplayPackageRule(ctx, "one", plan.Reviewed, "profile")
+	require.NoError(t, err)
+	require.True(t, replay.Drifted)
 }

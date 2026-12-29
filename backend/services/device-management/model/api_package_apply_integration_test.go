@@ -28,6 +28,7 @@ func TestPackageApplyPostgres(t *testing.T) {
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(12)
 	api := NewApi(mgr)
+	api.PrincipalStanding = packageStanding{&fakePrincipalStanding{}}
 	ctx, _ := reviewIdentityIn(fmt.Sprintf("package-%d", time.Now().UnixNano()), "creator")
 	p := seedProfileWithRule(t, api, ctx, "profile", "r1", true)
 	m := &MetricDefinition{DeviceProfileId: p.ID, MetricKey: "temperature", DataType: "DOUBLE", Unit: sql.NullString{String: "°C", Valid: true}}
@@ -88,7 +89,7 @@ func TestPackageApplyPostgres(t *testing.T) {
 	for i := range sends {
 		wg.Go(func() {
 			<-start
-			results[i], errs[i] = NewApi(mgr).ApplyPackageRule(ctx, "one", plan)
+			results[i], errs[i] = api.ApplyPackageRule(ctx, "one", plan)
 		})
 	}
 	close(start)

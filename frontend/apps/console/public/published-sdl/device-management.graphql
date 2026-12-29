@@ -7892,6 +7892,19 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """(Preview: may change in a minor release.) Export published alarm rules or check their portability. Requires a person's unscoped device:read session."""
+    exportAutomationPackage(
+        """(Preview: may change in a minor release.) Source profile token.""" profileToken: String!
+        """(Preview: may change in a minor release.) Published version number.""" version: Int!
+        """(Preview: may change in a minor release.) Selected rule tokens in file order, or an empty list to check every rule without producing a file.""" ruleTokens: [String!]!
+        """(Preview: may change in a minor release.) Display label for the file.""" label: String!
+        """(Preview: may change in a minor release.) Positive package revision.""" revision: Int!
+    ): AutomationPackageExport!
+    """(Preview: may change in a minor release.) Check a package and list missing choices, conflicts and proposed rules. Requires a person's unscoped device:read session."""
+    planAutomationPackage(
+        """(Preview: may change in a minor release.) Contents of the package file.""" packageJson: String!
+        """(Preview: may change in a minor release.) Local profile, measurement and rule choices.""" bindings: AutomationPackageBindings!
+    ): AutomationPackagePlan!
     """
     Resolves a complete current roster of visible devices in one snapshot. Requires device:read.
     A scoped caller can name only a group or customer in its scope. For scoped callers, customer
@@ -9680,6 +9693,14 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """(Preview: may change in a minor release.) Save one enabled rule in a protected draft. Review and publish before staging another. Requires a person's unscoped device:read, device:write and event:read session."""
+    applyAutomationPackageRule(
+        """(Preview: may change in a minor release.) Unique request identifier to reuse when retrying a lost response.""" requestId: String!
+        """(Preview: may change in a minor release.) Contents of the package file.""" packageJson: String!
+        """(Preview: may change in a minor release.) Local profile, measurement and rule choices.""" bindings: AutomationPackageBindings!
+        """(Preview: may change in a minor release.) One package alarm to stage.""" alarmKey: String!
+        """(Preview: may change in a minor release.) Digest returned for this alarm with the same file and choices.""" reviewedDigest: String!
+    ): AutomationPackageApplied!
     """
     (Preview: may change in a minor release.) Creates the device side of a solution setup as drafts,
     all of it or none: a device profile with its metrics and detection rules, and a device type that
@@ -12653,4 +12674,143 @@ type AgentBulkChangeProposalOutcome {
     targetCount: Int!
     """(Preview: may change in a minor release.) The plan the platform computed. Null for a repeated request and for a refusal that is not the plan's own: a policy that refuses is asked before anything is planned."""
     plan: BulkChangePlan
+}
+
+"""(Preview: may change in a minor release.) Local choices for a package."""
+input AutomationPackageBindings {
+    """(Preview: may change in a minor release.) Target profile, omitted until chosen.""" profileToken: String
+    """(Preview: may change in a minor release.) Bindings for package readings.""" metrics: [AutomationPackageMetricBinding!]!
+    """(Preview: may change in a minor release.) Tokens for proposed rules.""" rules: [AutomationPackageRuleBinding!]!
+}
+
+"""(Preview: may change in a minor release.) One reading mapped to a local measurement."""
+input AutomationPackageMetricBinding {
+    """(Preview: may change in a minor release.) Reading key in the file.""" packageKey: String!
+    """(Preview: may change in a minor release.) Measured key on the target.""" metricKey: String!
+}
+
+"""(Preview: may change in a minor release.) One new rule token."""
+input AutomationPackageRuleBinding {
+    """(Preview: may change in a minor release.) Alarm key in the file.""" alarmKey: String!
+    """(Preview: may change in a minor release.) Unused local token.""" ruleToken: String!
+}
+
+"""(Preview: may change in a minor release.) Export result."""
+type AutomationPackageExport {
+    """(Preview: may change in a minor release.) Verdicts in selection order, or publication order when checking all rules.""" rules: [AutomationPackageExportRule!]!
+    """(Preview: may change in a minor release.) Portable JSON, absent for checks or refusals.""" fileJson: String
+    """(Preview: may change in a minor release.) Why no package could be produced.""" refusal: AutomationPackageRefusal
+}
+
+"""(Preview: may change in a minor release.) Portability of one published rule."""
+type AutomationPackageExportRule {
+    """(Preview: may change in a minor release.) Published rule token.""" ruleToken: String!
+    """(Preview: may change in a minor release.) Published display name.""" name: String
+    """(Preview: may change in a minor release.) Whether this rule can be exported on its own.""" exportable: Boolean!
+    """(Preview: may change in a minor release.) Why it cannot be exported.""" reason: AutomationPackageExportReason
+}
+
+"""(Preview: may change in a minor release.) Reason a rule cannot be represented faithfully."""
+enum AutomationPackageExportReason {
+    """(Preview: may change in a minor release.) Rule is disabled.""" DISABLED
+    """(Preview: may change in a minor release.) Rule targets a group.""" GROUP_SCOPED
+    """(Preview: may change in a minor release.) Condition cannot be represented.""" UNSUPPORTED_CONDITION
+    """(Preview: may change in a minor release.) Actions cannot be represented.""" UNSUPPORTED_ACTION
+    """(Preview: may change in a minor release.) Alarm key is dynamic.""" ALARM_KEY_NOT_FIXED
+    """(Preview: may change in a minor release.) Input is absent or calculated.""" METRIC_NOT_MEASURED
+    """(Preview: may change in a minor release.) Several readings match.""" METRIC_AMBIGUOUS
+    """(Preview: may change in a minor release.) Conversion would change behavior.""" WOULD_CHANGE
+    """(Preview: may change in a minor release.) Invalid definition.""" INVALID_RULE
+}
+
+"""(Preview: may change in a minor release.) Package review for one target."""
+type AutomationPackagePlan {
+    """(Preview: may change in a minor release.) File label.""" label: String
+    """(Preview: may change in a minor release.) File revision.""" revision: Int
+    """(Preview: may change in a minor release.) Why the package could not be checked.""" refusal: AutomationPackageRefusal
+    """(Preview: may change in a minor release.) Required measurements.""" metrics: [AutomationPackageMetric!]!
+    """(Preview: may change in a minor release.) Results for each alarm.""" alarms: [AutomationPackageAlarmPlan!]!
+}
+
+"""(Preview: may change in a minor release.) Required measurement."""
+type AutomationPackageMetric {
+    """(Preview: may change in a minor release.) Key in the file.""" key: String!
+    """(Preview: may change in a minor release.) Required value type.""" dataType: String!
+    """(Preview: may change in a minor release.) Required unit, empty for unitless values.""" unit: String!
+}
+
+"""(Preview: may change in a minor release.) One alarm and its local proposal."""
+type AutomationPackageAlarmPlan {
+    """(Preview: may change in a minor release.) Fixed alarm key.""" alarmKey: String!
+    """(Preview: may change in a minor release.) Reading key in the file.""" metric: String!
+    """(Preview: may change in a minor release.) Comparison operator.""" op: String!
+    """(Preview: may change in a minor release.) Comparison value.""" threshold: Float!
+    """(Preview: may change in a minor release.) Required hold time in seconds, zero for immediate detection.""" forSeconds: Int!
+    """(Preview: may change in a minor release.) Alarm severity.""" severity: String!
+    """(Preview: may change in a minor release.) Chosen local measurement.""" boundMetric: String
+    """(Preview: may change in a minor release.) Choices still required.""" missing: [AutomationPackageMissing!]!
+    """(Preview: may change in a minor release.) Reasons staging is blocked.""" refusals: [AutomationPackageRuleRefusal!]!
+    """(Preview: may change in a minor release.) Local rules matching the name, token or alarm key.""" existingRuleTokens: [String!]!
+    """(Preview: may change in a minor release.) An equivalent enabled profile rule exists.""" alreadyPresent: Boolean!
+    """(Preview: may change in a minor release.) Synthetic engine checks.""" checks: [AutomationPackageCheck!]!
+    """(Preview: may change in a minor release.) Exact definition to save, absent while incomplete or refused.""" proposedDefinition: String
+    """(Preview: may change in a minor release.) Digest to submit for this proposal, absent while incomplete or refused.""" reviewedDigest: String
+}
+
+"""(Preview: may change in a minor release.) One synthetic check."""
+type AutomationPackageCheck {
+    """(Preview: may change in a minor release.) Expected behavior.""" expect: String!
+    """(Preview: may change in a minor release.) Simulated reading.""" value: Float!
+    """(Preview: may change in a minor release.) Time held in seconds.""" seconds: Int!
+    """(Preview: may change in a minor release.) Whether the expectation was met.""" passed: Boolean!
+}
+
+"""(Preview: may change in a minor release.) Choice needed to finish planning."""
+enum AutomationPackageMissing {
+    """(Preview: may change in a minor release.) Choose a target profile.""" PROFILE
+    """(Preview: may change in a minor release.) Choose a measured key.""" MEASUREMENT
+    """(Preview: may change in a minor release.) Choose a new rule token.""" RULE_TOKEN
+}
+
+"""(Preview: may change in a minor release.) Reason the whole operation could not proceed."""
+enum AutomationPackageRefusal {
+    """(Preview: may change in a minor release.) Invalid file or choices.""" INVALID_FILE
+    """(Preview: may change in a minor release.) Unsupported file version.""" UNKNOWN_FORMAT
+    """(Preview: may change in a minor release.) File or snapshot exceeds the size limit.""" TOO_LARGE
+    """(Preview: may change in a minor release.) Too many readings or rules.""" TOO_MANY
+    """(Preview: may change in a minor release.) Profile, version or selection unavailable.""" PROFILE_UNAVAILABLE
+    """(Preview: may change in a minor release.) Evaluation capacity is busy.""" BUSY
+    """(Preview: may change in a minor release.) Event processing is still upgrading.""" UPGRADE_IN_PROGRESS
+    """(Preview: may change in a minor release.) Check could not run.""" CHECK_UNAVAILABLE
+    """(Preview: may change in a minor release.) Selection cannot be exported.""" NOT_EXPORTABLE
+}
+
+"""(Preview: may change in a minor release.) Reason an alarm cannot be staged."""
+enum AutomationPackageRuleRefusal {
+    """(Preview: may change in a minor release.) No active version.""" NOT_PUBLISHED
+    """(Preview: may change in a minor release.) Review protection is required.""" NOT_PROTECTED
+    """(Preview: may change in a minor release.) Publish or resolve pending changes first.""" DRAFT_NOT_CLEAN
+    """(Preview: may change in a minor release.) Profile forbids raising alarms.""" ALARMS_NOT_ALLOWED
+    """(Preview: may change in a minor release.) Profile rule limit reached.""" RULE_LIMIT
+    """(Preview: may change in a minor release.) Invalid rule token.""" INVALID_TOKEN
+    """(Preview: may change in a minor release.) Token already used.""" TOKEN_TAKEN
+    """(Preview: may change in a minor release.) Token chosen more than once.""" TOKEN_REPEATED
+    """(Preview: may change in a minor release.) Measurement absent.""" METRIC_MISSING
+    """(Preview: may change in a minor release.) Several measurements match.""" METRIC_AMBIGUOUS
+    """(Preview: may change in a minor release.) Calculated input.""" METRIC_CALCULATED
+    """(Preview: may change in a minor release.) Different value type.""" METRIC_TYPE_DIFFERS
+    """(Preview: may change in a minor release.) Different unit.""" METRIC_UNIT_DIFFERS
+    """(Preview: may change in a minor release.) Alarm key already used.""" ALARM_KEY_IN_USE
+    """(Preview: may change in a minor release.) Existing rule generates dynamic keys.""" ALARM_KEY_UNPREDICTABLE
+    """(Preview: may change in a minor release.) Existing rule could not be read.""" EXISTING_RULE_UNREADABLE
+    """(Preview: may change in a minor release.) Engine check failed.""" CHECK_FAILED
+    """(Preview: may change in a minor release.) Engine check could not run.""" CHECK_UNAVAILABLE
+}
+
+"""(Preview: may change in a minor release.) Receipt for a single draft rule."""
+type AutomationPackageApplied {
+    """(Preview: may change in a minor release.) Profile targeted by the request.""" profileToken: String!
+    """(Preview: may change in a minor release.) Original staged rule token.""" ruleToken: String!
+    """(Preview: may change in a minor release.) An earlier request already committed.""" replayed: Boolean!
+    """(Preview: may change in a minor release.) Target has changed since staging.""" drifted: Boolean!
 }
