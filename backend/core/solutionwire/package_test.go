@@ -18,7 +18,7 @@ func TestPackageWire(t *testing.T) {
 	got, refusal := DecodePackage[PlanRequest](string(raw))
 	require.Empty(t, refusal)
 	require.Equal(t, in, got)
-	for _, text := range []string{"null", "{}", string(raw) + "{}", strings.Repeat(" ", MaxBytes+1),
+	for _, text := range []string{"null", "{}", string(raw) + "{}", strings.Repeat(" ", MaxPackageBytes+1),
 		strings.Replace(string(raw), "{", `{"Actor":"pat",`, 1),
 		strings.Replace(string(raw), `"busy":true`, `"busy":false,"busy":true`, 1)} {
 		_, refusal = DecodePackage[PlanRequest](text)

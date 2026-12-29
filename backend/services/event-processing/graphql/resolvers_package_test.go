@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/devicechain-io/dc-event-processing/internal/solution"
@@ -63,6 +64,26 @@ func TestPackagePlanAdmission(t *testing.T) {
 	require.NotNil(t, out.Alarms[0].Create)
 	require.Equal(t, "temperature", out.Alarms[0].Alarm.Metric)
 	require.Len(t, out.Alarms[0].Checks, 4)
+	t.Run("full profile", func(t *testing.T) {
+		small := *in.Target
+		defer func() { *in.Target = small }()
+		for i := range 1000 {
+			name := fmt.Sprintf("cold-room-reading-%d", i)
+			in.Target.Rules = append(in.Target.Rules, &w.TargetRule{Tenant: tenant, ProfileID: 1, Token: name, Name: name,
+				Enabled: true, ProfileWide: true, Definition: c.Bundle.Rules[0].Definition})
+			if i > 0 {
+				in.Target.Metrics = append(in.Target.Metrics, &w.TargetMetric{Tenant: tenant, ProfileID: 1, Measured: true,
+					Metric: w.Reading{Key: name, Name: name, DataType: "DOUBLE", Unit: "°C"}})
+			}
+		}
+		raw, err := json.Marshal(in)
+		require.NoError(t, err)
+		require.Greater(t, len(raw), w.MaxBytes)
+		t.Logf("a full profile is %d bytes", len(raw))
+		full := plan()
+		require.Empty(t, full.Refusal)
+		require.Len(t, full.Alarms, 1)
+	})
 	t.Run("slots", func(t *testing.T) {
 		for acquireEvaluationSlot() {
 			defer releaseEvaluationSlot()

@@ -45,7 +45,7 @@ func query[T w.ExportAnswer | w.PlanAnswer](ctx context.Context, c *Client, fiel
 		return zero, "CHECK_UNAVAILABLE"
 	}
 	raw, err := json.Marshal(in)
-	if err != nil || len(raw) > w.MaxBytes {
+	if err != nil || len(raw) > w.MaxPackageBytes {
 		return zero, "TOO_LARGE"
 	}
 	doc := "query($request:String!){answer:" + field + "(requestJson:$request)}"

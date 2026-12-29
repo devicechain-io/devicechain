@@ -5,6 +5,10 @@ package solutionwire
 
 import "encoding/json"
 
+// MaxPackageBytes bounds a package request between the two services, which carries every rule and
+// metric of the profile. The file inside it keeps the far smaller limit of its own.
+const MaxPackageBytes = 2 << 20
+
 type Refusal string
 type ExportReason string
 type Missing string
@@ -134,7 +138,7 @@ type RulePlan struct {
 // mis-cased fields, including a missing false or empty snapshot field.
 func DecodePackage[T ExportRequest | ExportAnswer | PlanRequest | PlanAnswer](text string) (T, Refusal) {
 	var zero, v T
-	if len(text) > MaxBytes {
+	if len(text) > MaxPackageBytes {
 		return zero, "TOO_LARGE"
 	}
 	if json.Unmarshal([]byte(text), &v) != nil {
