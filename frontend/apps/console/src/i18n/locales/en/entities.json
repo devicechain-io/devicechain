@@ -188,6 +188,7 @@
   "geofenceHistoryAbsent": "This geofence was not in the set at version {{version}}. It was created later, or a geofence with this ID was deleted and the ID reused.",
   "geofenceHistoryUnreadable": "This geofence was in the set, but its shape is one this viewer cannot draw. It was still enforced.",
   "geofenceHistoryLegend": "Solid: the shape stored under this ID at version {{version}}. Dashed: the shape now.",
+  "geofenceHistoryZoneLegend": "The shape stored under this ID at version {{version}}.",
   "assetTitlePlural": "Assets",
   "assetListDescription": "Physical or logical things you track",
   "assetNew": "New asset",

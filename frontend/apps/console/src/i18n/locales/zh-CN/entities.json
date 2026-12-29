@@ -188,6 +188,7 @@
   "geofenceHistoryAbsent": "此地理围栏不在版本 {{version}} 的围栏集中。它是之后创建的，或者是具有此 ID 的围栏被删除后该 ID 被重新使用。",
   "geofenceHistoryUnreadable": "此地理围栏在该围栏集中，但其形状是本查看器无法绘制的。它当时仍然生效。",
   "geofenceHistoryLegend": "实线：版本 {{version}} 中此 ID 下存储的形状。虚线：当前的形状。",
+  "geofenceHistoryZoneLegend": "版本 {{version}} 中以此 ID 保存的形状。",
   "assetTitlePlural": "资产",
   "assetListDescription": "您追踪的实物或逻辑对象",
   "assetNew": "新建资产",

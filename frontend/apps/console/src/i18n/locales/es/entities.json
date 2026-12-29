@@ -188,6 +188,7 @@
   "geofenceHistoryAbsent": "Esta geocerca no estaba en el conjunto en la versión {{version}}. Se creó después, o se eliminó una geocerca con este ID y el ID se reutilizó.",
   "geofenceHistoryUnreadable": "Esta geocerca estaba en el conjunto, pero su figura no se puede dibujar en este visor. Se seguía aplicando.",
   "geofenceHistoryLegend": "Continua: la figura almacenada con este ID en la versión {{version}}. Discontinua: la figura actual.",
+  "geofenceHistoryZoneLegend": "La figura guardada con este ID en la versión {{version}}.",
   "assetTitlePlural": "Activos",
   "assetListDescription": "Cosas físicas o lógicas que rastrea",
   "assetNew": "Nuevo activo",
