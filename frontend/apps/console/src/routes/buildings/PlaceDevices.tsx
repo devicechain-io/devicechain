@@ -130,7 +130,7 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
             </div>
           </>
         )}
-        {stale && <Notice role="alert" action={<Button size="sm" variant="outline" disabled={busy} onClick={() => void reread()}>{t('common:retry')}</Button>}>{t('placeStale')}</Notice>}
+        {stale && <Notice role="alert" action={<Button size="sm" variant="outline" disabled={busy} onClick={() => { say(null); void reread(); }}>{t('common:retry')}</Button>}>{t('placeStale')}</Notice>}
         <div role="status">
           {said && ('done' in said ? <p>{said.done}</p> : <Notice>{t(said.problem.is === 'conflict' && !stale ? 'placeConflict' : said.problem.is === 'room' ? 'write_refused' : `write_${said.problem.is}`)}</Notice>)}
         </div>

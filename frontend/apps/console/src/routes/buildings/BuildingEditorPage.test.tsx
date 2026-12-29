@@ -770,3 +770,78 @@ it('a building someone else changed is not deleted, and a published one has no D
   click('Keep my drawing');
   expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
 });
+
+it('a building made anew under the same ID between two reads is shown under its own name before it can be deleted', async () => {
+  server.version = null;
+  on.DeleteBuilding = () => ({ deleteBuilding: true });
+  let name = 'Old annex';
+  on.BuildingByToken = () => ({ buildingsByToken: [{ ...building(), name }] });
+  const read = on.BuildingDraft;
+  on.BuildingDraft = (v) => {
+    if (name === 'Old annex') { name = 'New hall'; server.stamp += 1; }
+    return read(v);
+  };
+  show();
+  press(await screen.findByRole('button', { name: 'Delete' }));
+  expect((await screen.findByRole('dialog')).textContent).toContain('Delete “New hall” (hq)?');
+  await inDialog('Delete');
+  await screen.findByText('The buildings');
+  expect(calls('DeleteBuilding')[0].variables.expectedUpdatedAt).toBe('2026-12-20T10:00:01Z');
+});
+
+/** Asks to publish, and holds the live plan back until it is released. */
+async function publishSlowly() {
+  let release!: () => void;
+  const live = on.PublishedBuilding;
+  on.PublishedBuilding = async (v) => { await new Promise<void>((go) => { release = go; }); return live(v); };
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  await waitFor(() => expect(calls('PublishedBuilding')).toHaveLength(1));
+  return () => act(async () => { release(); await new Promise((later) => setTimeout(later, 50)); });
+}
+
+it('publishing is not asked over another page', async () => {
+  const release = await publishSlowly();
+  fireEvent.click(screen.getByRole('link', { name: 'All devices' }));
+  await screen.findByText('The devices');
+  await release();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(calls('PublishBuilding')).toEqual([]);
+});
+
+it.each([['another name', () => { fireEvent.click(screen.getByRole('button', { name: /^Cold store/ })); type('Name of the room', 'Freezer'); }],
+  ['a half-drawn room', () => { click('Draw a room'); fireEvent.keyDown(screen.getByTestId('canvas'), { key: 'Enter' }); }],
+])('publishing asks nothing after %s while the live plan was read', async (_, draw) => {
+  const release = await publishSlowly();
+  draw();
+  await release();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText(/You changed the plan while the live one was being read/)).toBeTruthy();
+  expect(calls('PublishBuilding')).toEqual([]);
+});
+
+it('a question about publishing goes away with its page', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  await screen.findByRole('dialog');
+  fireEvent.click(screen.getByText('All devices'));
+  await screen.findByText('The devices');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(calls('PublishBuilding')).toEqual([]);
+});
+
+it('reading the plan again takes back what was said before it', async () => {
+  await pickPump();
+  const read = on.BuildingByToken;
+  on.BuildingByToken = () => null;
+  click('Take off the plan');
+  expect(await screen.findByText('Pump 1 is no longer on the plan.')).toBeTruthy();
+  placements = [...placements, plan().placements[0]];
+  on.BuildingByToken = read;
+  click('Retry');
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  expect(screen.queryByText('Pump 1 is no longer on the plan.')).toBeNull();
+  expect(screen.getByRole('button', { name: /^Pump 1/ }).textContent).toContain('Plant room');
+});

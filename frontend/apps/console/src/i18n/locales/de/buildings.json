@@ -150,6 +150,7 @@
   "publishedNow": "Version {{version}} ist jetzt sichtbar.",
   "publishOther": "Der sichtbare Plan hat sich geändert. Vielleicht hat ihn jemand anders veröffentlicht, oder Ihre eigene Veröffentlichung ist ohne Antwort durchgegangen. Sehen Sie unter „Versionen“ nach.",
   "publishMoved": "Während der Veröffentlichung wurden Geräte umgesetzt. Es wurde nichts veröffentlicht; Sie können es jetzt noch einmal tun.",
+  "publishChanged": "Sie haben den Plan geändert, während der veröffentlichte gelesen wurde. Es wurde nichts veröffentlicht. Speichern Sie Ihre Änderungen und veröffentlichen Sie erneut.",
   "takeVersion": "In den Entwurf übernehmen",
   "takeTitle": "Version {{version}} in den Entwurf übernehmen?",
   "takeText": "Der Entwurf wird durch diese Version ersetzt. Der sichtbare Plan ändert sich erst, wenn Sie veröffentlichen.",

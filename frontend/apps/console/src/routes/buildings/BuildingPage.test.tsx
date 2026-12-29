@@ -334,3 +334,12 @@ it('in a building with too many devices reads those of the floor shown, and says
   await waitFor(() => expect(asked).toContain('leak-1'));
   expect(asked).not.toContain('m-7');
 });
+
+it('a meter right above a room of the ground floor is drawn upstairs only', async () => {
+  const [up, ground] = towerPlan().floors;
+  const meter = { deviceToken: 'fan-9', floorKey: 'up', roomKey: 'office', point: { x: 2, y: 6, z: 1 } };
+  await inTower({ floors: [ground, up], placements: [...plan().placements, meter] });
+  expect(pins()).toEqual(['pump-1', 'temp-1']);
+  fireEvent.click(floors().getByRole('radio', { name: /First floor/ }));
+  expect(pins()).toEqual(['fan-9']);
+});
