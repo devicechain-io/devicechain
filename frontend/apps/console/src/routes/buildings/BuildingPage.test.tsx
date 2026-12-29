@@ -115,6 +115,30 @@ it('shows the reading in alarm, with its name and unit, on the plan and in the l
   expect(pin('pump-1')!.getAttribute('aria-label')).toContain('Reporting, battery 88,');
 });
 
+it('a reading gets the unit its profile has now, not the one from when the page was opened', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const inUnit = (unit: string) => () => ({ deviceMetricVocabulary: { metrics: [{ metricKey: 'temperature', dataType: 'DOUBLE', unit, minValue: null, maxValue: null, allowedValues: null, calculated: false }] } });
+    on.DeviceMetricVocabulary = inUnit('°C');
+    show();
+    await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('temperature 9.6 °C'));
+    on.DeviceMetricVocabulary = inUnit('°F');
+    on.LatestMeasurements = () => ({ latestMeasurements: [reading('temperature', 77)] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('temperature 77 °F'));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('the most urgent alarm decides also when there are more alarms than are read', async () => {
+  const page = pages([alarm('temp-1', 'WARNING'), alarm('temp-1', 'CRITICAL'), ...Array.from({ length: 998 }, (_, i) => alarm(`other-${i}`, 'MINOR'))]);
+  on.Alarms = () => ({ alarms: page });
+  show();
+  expect((await screen.findAllByText(/too many active alarms/)).length).toBeGreaterThan(0);
+  await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('Cold store, Alarm'));
+});
+
 it('the drawing and the list share one choice', async () => {
   show();
   const rows = await list();

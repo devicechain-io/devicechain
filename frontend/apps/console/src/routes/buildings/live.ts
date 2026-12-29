@@ -32,19 +32,17 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
     if (!allowed || !key) return;
     let stopped = false;
     let timer: number | undefined;
-    // Asked once for each device; after a failure again in the next round.
-    const units = new Map<string, ReadonlyMap<string, string>>();
     const live = () => !stopped && session.ownsSession();
     const round = async () => {
       const waiting = document.hidden ? [] : key.split('\n');
       await Promise.all(Array.from({ length: AT_ONCE }, async () => {
         for (let token = waiting.shift(); token && live(); token = waiting.shift()) {
           const device = token;
+          // The unit is asked for each time: a new version of the profile may change it.
           const [answer, unit] = await Promise.all([
             getLatestMeasurements(device).then(({ readings: all }) => all, () => 'failed' as const),
-            units.get(device) ?? unitsOf(device).catch(() => undefined),
+            unitsOf(device).catch(() => undefined),
           ]);
-          if (unit) units.set(device, unit);
           if (live()) setReadings((old) => new Map(old).set(device, answer === 'failed' ? answer : answer.map((r) => ({ ...r, unit: unit?.get(r.name) }))));
         }
       }));
@@ -82,19 +80,18 @@ export interface ActiveAlarms {
 
 async function activeAlarms(session: Session): Promise<ActiveAlarms> {
   const of = new Map<string, Alarm[]>();
-  for (let pageNumber = 1; pageNumber <= ALARM_PAGES; pageNumber++) {
+  let complete = false;
+  for (let pageNumber = 1; pageNumber <= ALARM_PAGES && !complete; pageNumber++) {
     const { results } = await listAlarms({ pageNumber, pageSize: ALARM_PAGE, state: 'ACTIVE' });
     if (!session.ownsSession()) break;
     for (const alarm of results) {
       const device = alarm.originatorType === 'device' && alarm.originatorToken;
       if (device) of.set(device, [...(of.get(device) ?? []), alarm]);
     }
-    if (results.length < ALARM_PAGE) {
-      for (const alarms of of.values()) alarms.sort((a, b) => rank(a.severity) - rank(b.severity));
-      return { of, complete: true };
-    }
+    complete = results.length < ALARM_PAGE;
   }
-  return { of, complete: false };
+  for (const alarms of of.values()) alarms.sort((a, b) => rank(a.severity) - rank(b.severity));
+  return { of, complete };
 }
 
 export function useActiveAlarms(allowed: boolean, session: Session) {
