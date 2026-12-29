@@ -1,0 +1,65 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package schema
+
+import (
+	"time"
+
+	gormigrate "github.com/go-gormigrate/gormigrate/v2"
+	"gorm.io/gorm"
+)
+
+var _ = MigrationChain.Register(&gormigrate.Migration{
+	ID: "20270701000001",
+	Migrate: func(db *gorm.DB) error {
+		type providerPlacement struct {
+			ID            string    `gorm:"type:text;primaryKey"`
+			TenantID      *string   `gorm:"type:varchar;check:placement_instance_v1,tenant_id IS NULL"`
+			ProjectID     string    `gorm:"type:text;not null"`
+			Token         string    `gorm:"type:text;not null"`
+			ClusterID     string    `gorm:"type:text;not null"`
+			EnrollmentUID string    `gorm:"type:text;not null"`
+			InstanceName  string    `gorm:"type:text;not null"`
+			InstanceUID   string    `gorm:"type:text;not null"`
+			HTTPS         string    `gorm:"column:https;type:text;not null"`
+			MQTT          string    `gorm:"type:text;not null"`
+			RegisteredAt  time.Time `gorm:"not null"`
+			RegisteredBy  string    `gorm:"type:jsonb;not null"`
+			RetiredAt     *time.Time
+			RetiredBy     *string `gorm:"type:jsonb"`
+		}
+		return db.Transaction(func(tx *gorm.DB) error {
+			if !tx.Migrator().HasTable(&providerPlacement{}) {
+				if err := tx.Migrator().CreateTable(&providerPlacement{}); err != nil {
+					return err
+				}
+			}
+			// Keep both keys through retirement. A replacement Instance is a different cell.
+			if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_placement_local ON provider_placements
+				(cluster_id, enrollment_uid, instance_uid, token)`).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec("CREATE INDEX IF NOT EXISTS ix_placement_project ON provider_placements (project_id, id)").Error; err != nil {
+				return err
+			}
+			if tx.Dialector.Name() == "sqlite" {
+				return nil
+			}
+			const own = `project_id = (SELECT k.project_id FROM provider_adoption_keys k WHERE k.key_hash =
+				pg_catalog.sha256(pg_catalog.convert_to(NULLIF(pg_catalog.current_setting('devicechain.adoption_key', true), ''), 'UTF8')))`
+			for _, stmt := range []string{
+				"ALTER TABLE provider_placements ENABLE ROW LEVEL SECURITY",
+				"DROP POLICY IF EXISTS adoption_project ON provider_placements",
+				"CREATE POLICY adoption_project ON provider_placements USING (" + own + ")",
+				"DROP POLICY IF EXISTS retire_once ON provider_placements",
+				"CREATE POLICY retire_once ON provider_placements AS RESTRICTIVE FOR UPDATE USING (retired_at IS NULL) WITH CHECK (retired_at IS NOT NULL AND retired_by IS NOT NULL)",
+			} {
+				if err := tx.Exec(stmt).Error; err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	},
+})

@@ -42,7 +42,7 @@ type providerGrantAction struct {
 }
 
 // grantable are the permissions an operator may grant.
-var grantable = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionUsage, PermissionManage, PermissionRequest, PermissionApprove}
+var grantable = []string{PermissionRead, PermissionPlan, PermissionAccept, PermissionUsage, PermissionManage, PermissionRequest, PermissionApprove, PermissionPlace}
 
 // firstAdministrator are the permissions Finalize gives the first administrator. It is a list of
 // its own, so that a new grantable permission is never handed out by default: acting on an

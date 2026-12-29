@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -106,7 +107,7 @@ func TestFleetGoldenHoldsNoTenantColumn(t *testing.T) {
 		t.Fatal("the fleet golden does not describe the fleet schema")
 	}
 	var owned int
-	var browser bool
+	var instances int
 	for _, stmt := range splitNormalized(strings.TrimRight(text, "\n")) {
 		if !strings.HasPrefix(stmt, "CREATE TABLE fleet.") {
 			continue
@@ -124,9 +125,9 @@ func TestFleetGoldenHoldsNoTenantColumn(t *testing.T) {
 		owned++
 		// Older purge catalogs require a varchar tenant_id even on this
 		// instance-wide table. Require the constraint that makes it unusable.
-		if name == "fleet.provider_browser_states" {
-			browser = true
-			if !strings.Contains(stmt, " tenant_id character varying,") || !strings.Contains(stmt, "CONSTRAINT browser_instance_v1 CHECK ((tenant_id IS NULL))") {
+		if slices.Contains(instanceTables, strings.TrimPrefix(name, "fleet.")) {
+			instances++
+			if !strings.Contains(stmt, " tenant_id character varying,") || !strings.Contains(stmt, "CHECK ((tenant_id IS NULL))") {
 				t.Errorf("%s must have a null-only varchar tenant_id", name)
 			}
 			continue
@@ -135,8 +136,8 @@ func TestFleetGoldenHoldsNoTenantColumn(t *testing.T) {
 			t.Errorf("%s carries tenant_id: a fleet table has become tenant-scoped", name)
 		}
 	}
-	if !browser {
-		t.Error("missing browser state table")
+	if instances != len(instanceTables) {
+		t.Error("missing instance-wide table")
 	}
 	if owned < 9 {
 		t.Fatalf("found %d fleet-owned tables in the golden, want at least 9", owned)

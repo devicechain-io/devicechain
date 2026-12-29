@@ -93,6 +93,8 @@ ALTER TABLE ONLY fleet.provider_management_authorizations
  ADD CONSTRAINT fk_provider_management_authorizations_adoption FOREIGN KEY (plan_digest) REFERENCES fleet.provider_adoptions(plan_digest) ON DELETE CASCADE;
 ALTER TABLE ONLY fleet.provider_management_authorizations
  ADD CONSTRAINT provider_management_authorizations_pkey PRIMARY KEY (plan_digest);
+ALTER TABLE ONLY fleet.provider_placements
+ ADD CONSTRAINT provider_placements_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_project_grants
  ADD CONSTRAINT provider_project_grants_pkey PRIMARY KEY (project_id, issuer, subject, incarnation, permission);
 ALTER TABLE ONLY fleet.provider_project_grants
@@ -145,6 +147,7 @@ ALTER TABLE fleet.provider_instance_operation_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE fleet.provider_instance_operations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE fleet.provider_management_approvals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE fleet.provider_management_authorizations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fleet.provider_placements ENABLE ROW LEVEL SECURITY;
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_dispatched AFTER UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_dispatched();
 CREATE CONSTRAINT TRIGGER tr_provider_instance_operations_journalled AFTER INSERT OR UPDATE ON fleet.provider_instance_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fleet.provider_instance_operations_journalled();
 CREATE FUNCTION fleet.cloud_identities_immutable() RETURNS trigger
@@ -336,6 +339,7 @@ CREATE INDEX idx_audit_tenant_time ON fleet.audit_events USING btree (tenant_id,
 CREATE INDEX ix_cloud_identities_onboarding_id ON fleet.cloud_identities USING btree (onboarding_id);
 CREATE INDEX ix_cloud_operations_unsettled ON fleet.cloud_operations USING btree (cluster_uid) WHERE (NOT ((status = 'DONE'::text) AND ((error_code IS NULL) OR COALESCE((resolution = ANY (ARRAY['RECONCILED'::text, 'QUARANTINED'::text])), false))));
 CREATE INDEX ix_import_records_cluster_uid ON fleet.import_records USING btree (cluster_uid);
+CREATE INDEX ix_placement_project ON fleet.provider_placements USING btree (project_id, id);
 CREATE INDEX ix_provider_adoption_plans_expiry ON fleet.provider_adoption_plans USING btree (project_id, expires_at);
 CREATE INDEX ix_provider_instance_operations_project_instance ON fleet.provider_instance_operations USING btree (project_id, instance_id, created_at);
 CREATE INDEX ix_provider_instance_operations_state_expires ON fleet.provider_instance_operations USING btree (state, expires_at);
@@ -380,6 +384,10 @@ CREATE POLICY adoption_project ON fleet.provider_management_authorizations USING
  WHERE (a.project_id = ( SELECT k.project_id
  FROM fleet.provider_adoption_keys k
  WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))))));
+CREATE POLICY adoption_project ON fleet.provider_placements USING ((project_id = ( SELECT k.project_id
+ FROM fleet.provider_adoption_keys k
+ WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
+CREATE POLICY retire_once ON fleet.provider_placements AS RESTRICTIVE FOR UPDATE USING ((retired_at IS NULL)) WITH CHECK (((retired_at IS NOT NULL) AND (retired_by IS NOT NULL)));
 CREATE SCHEMA fleet;
 CREATE SEQUENCE fleet.audit_events_id_seq
  START WITH 1
@@ -713,6 +721,23 @@ CREATE TABLE fleet.provider_management_authorizations (
  authorized_at timestamp with time zone NOT NULL,
  approval_id text
 );
+CREATE TABLE fleet.provider_placements (
+ id text NOT NULL,
+ tenant_id character varying,
+ project_id text NOT NULL,
+ token text NOT NULL,
+ cluster_id text NOT NULL,
+ enrollment_uid text NOT NULL,
+ instance_name text NOT NULL,
+ instance_uid text NOT NULL,
+ https text NOT NULL,
+ mqtt text NOT NULL,
+ registered_at timestamp with time zone NOT NULL,
+ registered_by jsonb NOT NULL,
+ retired_at timestamp with time zone,
+ retired_by jsonb,
+ CONSTRAINT placement_instance_v1 CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE fleet.provider_project_grants (
  project_id text NOT NULL,
  issuer text NOT NULL,
@@ -895,5 +920,6 @@ CREATE UNIQUE INDEX ux_cloud_identities_live_cloud_name ON fleet.cloud_identitie
 CREATE UNIQUE INDEX ux_cloud_identities_ownership_nonce ON fleet.cloud_identities USING btree (ownership_nonce) WHERE (ownership_nonce IS NOT NULL);
 CREATE UNIQUE INDEX ux_cloud_operations_cluster_uid_operation_name ON fleet.cloud_operations USING btree (cluster_uid, operation_name);
 CREATE UNIQUE INDEX ux_import_records_imported_address ON fleet.import_records USING btree (cluster_uid, address) WHERE (decision = 'IMPORTED'::text);
+CREATE UNIQUE INDEX ux_placement_local ON fleet.provider_placements USING btree (cluster_id, enrollment_uid, instance_uid, token);
 CREATE UNIQUE INDEX ux_runs_cluster_uid_epoch ON fleet.runs USING btree (cluster_uid, epoch);
 CREATE UNIQUE INDEX ux_runs_run_uid ON fleet.runs USING btree (run_uid);

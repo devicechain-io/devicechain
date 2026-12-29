@@ -113,6 +113,7 @@ values file; add `ca.crt` to its database Secret first.
    GRANT INSERT ON fleet.provider_management_authorizations TO fleet_provider;
    GRANT UPDATE (adopted) ON fleet.provider_instances TO fleet_provider;
    GRANT SELECT, INSERT, UPDATE, DELETE ON fleet.provider_browser_states TO fleet_provider;
+   GRANT SELECT, INSERT, UPDATE (retired_at, retired_by) ON fleet.provider_placements TO fleet_provider;
    GRANT SELECT, INSERT ON fleet.provider_instance_operations, fleet.provider_instance_operation_events,
        fleet.provider_instance_operation_approvals, fleet.provider_instance_operation_dispatches TO fleet_provider;
    GRANT UPDATE (state, state_reason, last_progress_at, expires_at) ON fleet.provider_instance_operations TO fleet_provider;
