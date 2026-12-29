@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/devicechain-io/dc-device-management/internal/roomindex"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/geo"
 )
@@ -20,7 +21,8 @@ import (
 type mmPoint struct{ x, y int64 }
 
 func (p planPoint) mm() mmPoint {
-	return mmPoint{int64(math.Round(p[0] * 1000)), int64(math.Round(p[1] * 1000))}
+	xy := roomindex.Millimetres(p)
+	return mmPoint{xy[0], xy[1]}
 }
 
 func side(a, b, p mmPoint) int64 {

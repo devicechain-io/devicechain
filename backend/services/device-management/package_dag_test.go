@@ -46,6 +46,7 @@ var frozenPackages = []string{
 	"gqlclient",
 	"graphql",
 	"internal/intentseam",
+	"internal/roomindex",
 	"internal/selector",
 	"internal/shareaccess",
 	"internal/usageinventory",
@@ -91,6 +92,7 @@ var frozenPackageEdges = []string{
 	"internal/intentseam -> internal/selector",
 	"internal/shareaccess -> model",
 	"model -> internal/intentseam",
+	"model -> internal/roomindex",
 	"model -> internal/selector",
 	"model -> model/identity",
 	// The readiness check compares the installed claim guard with the migration's own source text.
@@ -102,6 +104,7 @@ var frozenPackageEdges = []string{
 	"provisioning -> model",
 	"revocationupload -> model",
 	"ruleverify -> model",
+	"schema -> internal/roomindex",
 	"test -> model",
 }
 

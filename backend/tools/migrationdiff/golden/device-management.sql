@@ -2591,7 +2591,11 @@ CREATE TABLE "device-management".building_spaces (
  version integer NOT NULL,
  floor_key character varying(128) NOT NULL,
  space_key character varying(128) NOT NULL,
- area_id bigint
+ area_id bigint,
+ floor_order bigint,
+ origin_x_mm bigint,
+ origin_y_mm bigint,
+ outline_mm jsonb
 );
 CREATE TABLE "device-management".building_versions (
  id bigint NOT NULL,

@@ -4,11 +4,13 @@
 package schema
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func buildingsMigration(t *testing.T) *gormigrate.Migration {
@@ -66,4 +68,52 @@ func TestBuildingStorageChecks(t *testing.T) {
 	require.NoError(t, db.Exec(place, "a", "hall", 0, 0, 0).Error)
 	require.Error(t, db.Exec(place, "a", nil, nil, nil, nil).Error)
 	require.NoError(t, db.Exec(place, "b", nil, nil, nil, nil).Error)
+}
+
+func TestRoomIndexResume(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, buildingsMigration(t).Migrate(db))
+	checkRoomIndexResume(t, db)
+}
+
+func checkRoomIndexResume(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	var migrate func(*gorm.DB) error
+	for _, m := range Migrations {
+		if m.ID == "20270701000003" {
+			migrate = m.Migrate
+		}
+	}
+	require.NotNil(t, migrate)
+	const doc = `{"floors":[{"key":"top","order":7,"rooms":[{"key":"a","polygon":[[3,4],[3,5],[2,4]]}]}]}`
+	for i, tenant := range []string{"east", "west", "east"} {
+		id := i + 1
+		require.NoError(t, db.Exec(`INSERT INTO buildings (id,tenant_id,created_at,updated_at,token,name,frame_id,draft,published_version)
+			VALUES (?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,?,'Lab',1,'{}',2)`, id, tenant, tenant+strconv.Itoa(id)).Error)
+		require.NoError(t, db.Exec(`INSERT INTO building_versions (tenant_id,building_id,created_at,version,document,published_by)
+			VALUES (?,?,CURRENT_TIMESTAMP,1,'{}','old'),(?,?,CURRENT_TIMESTAMP,2,?,'active')`, tenant, id, tenant, id, doc).Error)
+		require.NoError(t, db.Exec(`INSERT INTO building_spaces (tenant_id,building_id,created_at,version,floor_key,space_key)
+			VALUES (?,?,CURRENT_TIMESTAMP,2,'top','a')`, tenant, id).Error)
+	}
+	if db.Dialector.Name() == "sqlite" {
+		require.NoError(t, db.Exec(`CREATE TRIGGER halt BEFORE UPDATE ON building_spaces WHEN NEW.building_id = 2
+			BEGIN SELECT RAISE(ABORT, 'pause'); END`).Error)
+		require.ErrorContains(t, migrate(db), "pause")
+		var first []int
+		require.NoError(t, db.Raw("SELECT building_id FROM building_spaces WHERE outline_mm IS NOT NULL").Scan(&first).Error)
+		require.Equal(t, []int{1}, first)
+		require.NoError(t, db.Exec("DROP TRIGGER halt").Error)
+		require.NoError(t, db.Exec(`CREATE TRIGGER replay BEFORE UPDATE ON building_spaces WHEN OLD.outline_mm IS NOT NULL
+			BEGIN SELECT RAISE(ABORT, 'already filled'); END`).Error)
+	}
+	for range 2 {
+		require.NoError(t, migrate(db))
+		var rings []string
+		require.NoError(t, db.Raw(`SELECT outline_mm FROM building_spaces WHERE floor_order = 7
+			AND origin_x_mm = 2000 AND origin_y_mm = 4000 AND version = 2 ORDER BY id`).Scan(&rings).Error)
+		require.Len(t, rings, 3)
+		for _, ring := range rings {
+			require.JSONEq(t, "[[1000,0],[1000,1000],[0,0]]", ring)
+		}
+	}
 }
