@@ -466,6 +466,12 @@ commit or dispatch CI on a branch pointing at it with `gh workflow run ci.yml --
 Check the run's head SHA and wait for `ci-complete` to verify full race coverage before pushing
 the tag. A green merge queue run covers plain tests for every package.
 
+Before a release candidate, also run the live test of the AI provider on the release branch with
+`gh workflow run ai-live-nightly.yml --ref release/vX.Y`, and read its log. It needs the provider
+key, which only `main` and the release branches can use, so no pull request runs it. The comment at
+the top of `backend/services/event-processing/internal/ailive/live_test.go` says what it covers and
+how to run it by hand.
+
 ### Release notes
 
 The in-development version's notes are not written into the release-notes page by each pull
