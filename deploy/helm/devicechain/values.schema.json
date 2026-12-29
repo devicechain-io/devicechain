@@ -667,6 +667,17 @@
         }
       }
     },
+    "buildingsPreview": {
+      "type": "object",
+      "description": "Preview opt-in for building models: floor plans, placed devices and floor pictures.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Serve buildings and floor pictures. Needs fleetSnapshotScalePreview.enabled and the instance object store, which device-management then mounts too."
+        }
+      }
+    },
     "fleetSnapshotScalePreview": {
       "type": "object",
       "description": "Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods.",

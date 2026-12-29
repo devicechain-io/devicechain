@@ -2477,29 +2477,44 @@ area audiences. */ -}}
 {{- end -}}
 
 {{/*
+"true" when buildings are switched on (buildingsPreview.enabled), else empty. A building write is
+taken only while the pod census of fleetSnapshotScalePreview finds every device-management pod on
+one image, so with that switch off every write would be refused: refuse to render instead.
+*/}}
+{{- define "devicechain.buildingsPreview" -}}
+{{- if (.Values.buildingsPreview | default dict).enabled -}}
+{{- if not (.Values.fleetSnapshotScalePreview | default dict).enabled -}}
+{{- fail "buildingsPreview.enabled needs fleetSnapshotScalePreview.enabled: building changes and floor picture uploads are accepted only while that switch's pod census finds every device-management pod on one image. Turn fleetSnapshotScalePreview.enabled on too, or leave buildingsPreview.enabled off." -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
 The areas that mount the filesystem object-store volume, as a JSON array: blobStorage.mountAreas
-when set, else the default. ONE definition, used by deployment.yaml (to mount) and
+when set, else the default, plus device-management while buildings are on. ONE definition, used by deployment.yaml (to mount) and
 blob-pvc.yaml (to validate), so an override that drops an area is judged against the same
 default the mount uses and the two cannot disagree. Decode with fromJsonArray.
 */}}
 {{- define "devicechain.blobMountAreas" -}}
 {{- $areas := (.Values.blobStorage | default dict).mountAreas | default (list "user-management" "update-management") -}}
 {{- if eq (include "devicechain.updateObjectStore" .) "none" -}}{{- $areas = without $areas "update-management" -}}{{- end -}}
+{{- if include "devicechain.buildingsPreview" . -}}{{- $areas = append $areas "device-management" | uniq -}}{{- end -}}
 {{- $areas | toJson -}}
 {{- end -}}
 
 {{/*
 The Go services that build an object store and so need the volume mounted: mirrors the code
-(user-management for branding logos, update-management for update artifacts) the way the
+(user-management for branding logos, update-management for update artifacts, device-management for
+floor pictures while buildings are on) the way the
 hard-dependency catalog above mirrors backend/k8s/functionalarea. Keep it in sync as consumers
 land. As a JSON array; decode with fromJsonArray.
 */}}
 {{- define "devicechain.blobConsumers" -}}
-{{- if eq (include "devicechain.updateObjectStore" .) "none" -}}
-{{- list "user-management" | toJson -}}
-{{- else -}}
-{{- list "user-management" "update-management" | toJson -}}
-{{- end -}}
+{{- $consumers := list "user-management" -}}
+{{- if ne (include "devicechain.updateObjectStore" .) "none" -}}{{- $consumers = append $consumers "update-management" -}}{{- end -}}
+{{- if include "devicechain.buildingsPreview" . -}}{{- $consumers = append $consumers "device-management" -}}{{- end -}}
+{{- $consumers | toJson -}}
 {{- end -}}
 
 {{/*

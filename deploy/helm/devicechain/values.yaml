@@ -1328,6 +1328,15 @@ fleetSnapshotScalePreview:
 areas3dPreview:
   enabled: false
 
+# Preview. Building models: a building's floor plan, its published versions, the devices placed on
+# it and its floor pictures. Needs fleetSnapshotScalePreview.enabled, whose pod census decides when
+# building changes are accepted, and the instance object store, which holds the floor pictures:
+# device-management then mounts the same volume as user-management, or uses the same bucket. On a
+# ReadWriteOnce volume the chart refuses unless every pod that mounts it runs on one node. Turn it
+# on in an upgrade of its own, after every device-management pod runs this release.
+buildingsPreview:
+  enabled: false
+
 # Preview. Publish this instance's sealed daily usage per tenant (events, registered devices,
 # accepted commands) for a provider to collect. On, event-management runs under a dedicated
 # ServiceAccount that may only get and patch 62 ConfigMaps, dc-<instance.id>-usage-00 to -61,

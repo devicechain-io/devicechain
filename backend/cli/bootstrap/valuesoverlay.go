@@ -146,6 +146,9 @@ var tunableValues = []string{
 	// Preview: fences with a height range may be saved. Off by default, because an event-processing
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
+	// Preview: building models and floor pictures. Off by default. On, device-management also uses
+	// the instance object store, and the chart refuses it without fleetSnapshotScalePreview.
+	"buildingsPreview.enabled",
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",

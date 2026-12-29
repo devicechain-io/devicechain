@@ -98,6 +98,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `instance.config.infrastructure.nats.mqttDeviceUplinks` | 可选的 MQTT 原始载荷上行。通过 `--mqtt-device-uplinks` 记录的选择优先；新的覆盖层若与之冲突会被拒绝。请用该标志更改已记录的选择 |
 | `instance.config.infrastructure.tracing` | 分布式追踪（OpenTelemetry），默认关闭；参见[可观测性](./observability.md)。请在版本滚动发布完成后，通过一次独立升级启用：早期版本的 Pod 会拒绝此键 |
 | `areas3dPreview.enabled` | 是否允许保存带高度范围的围栏和局部坐标系中的长方体，以及穿越门规则（预览），默认关闭；参见[地理围栏](../concepts/geofencing.md#height-range)。请在所有 Pod 都运行 v2.1 或更高版本后，通过一次独立升级启用 |
+| `buildingsPreview.enabled` | 是否提供建筑模型：楼层平面图、放置在其中的设备以及楼层图片（预览），默认关闭。还需要同时设置 `fleetSnapshotScalePreview.enabled: true`，否则升级会被拒绝。开启后 device-management 也会使用实例的对象存储，因此如果对象存储位于 ReadWriteOnce 卷上，使用它的所有 Pod 必须位于同一节点。请在所有 Pod 都运行包含该功能的版本后，通过一次独立升级启用 |
 | `instance.config.infrastructure.messaging.envelopes.resolved`、`.inbound`、`.inboundLingerMillis` | 事件是否以信封形式写入，默认关闭 |
 | `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
