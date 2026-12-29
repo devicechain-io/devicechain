@@ -49,6 +49,11 @@ const (
 	DraftRateLimited DraftStatus = "RATE_LIMITED"
 	DraftTimedOut    DraftStatus = "TIMED_OUT"
 	DraftUnavailable DraftStatus = "UNAVAILABLE"
+	// The model service's own causes. None is worth another paid call within the same draft.
+	DraftBusy          DraftStatus = "BUSY"
+	DraftMisconfigured DraftStatus = "MISCONFIGURED"
+	DraftCutOff        DraftStatus = "CUT_OFF"
+	DraftRefused       DraftStatus = "REFUSED"
 )
 
 // Draft is the outcome. RecipeJSON is set only when it is ready, and its token is empty.
@@ -148,8 +153,16 @@ func failureStatus(err error) DraftStatus {
 		return DraftRateLimited
 	case errors.Is(err, nldraft.ErrTimedOut):
 		return DraftTimedOut
+	case errors.Is(err, nldraft.ErrNotAllowed):
+		return DraftUnavailable
+	case errors.Is(err, nldraft.ErrMisconfigured):
+		return DraftMisconfigured
+	case errors.Is(err, nldraft.ErrCutOff):
+		return DraftCutOff
+	case errors.Is(err, nldraft.ErrRefused):
+		return DraftRefused
 	}
-	return DraftUnavailable
+	return DraftBusy
 }
 
 // draftPrompt is the person's words and, on a repair, where the last answer was refused. The

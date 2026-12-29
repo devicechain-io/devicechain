@@ -207,6 +207,20 @@ func TestDraft_OtherFailure_ReportsGenericReason(t *testing.T) {
 	assert.NotContains(t, res.UnavailableReason, "10.0.0.5", "the reason must never leak topology")
 }
 
+// What trying again does not change is named, and the call is not repeated.
+func TestDraft_LastingCausesHaveTheirOwnReasons(t *testing.T) {
+	for cause, reason := range map[error]string{
+		ErrNotAllowed: notAllowedReason, ErrMisconfigured: misconfiguredReason,
+		ErrCutOff: cutOffReason, ErrRefused: refusedReason,
+	} {
+		f := &fakeInferer{err: fmt.Errorf("ai-inference: %w: http://10.0.0.5:8080", cause)}
+		res := draft(t, f, Request{Text: "alarm when temp over 80"})
+		assert.True(t, res.Unavailable)
+		assert.Equal(t, reason, res.UnavailableReason)
+		assert.Len(t, f.prompts, 1)
+	}
+}
+
 // A rate limit hit AFTER a candidate was produced keeps the spent work (the candidate +
 // its compiler diagnostics) AND says the repair loop was truncated — otherwise the
 // author reads "the AI wrote a non-compiling rule" and rewrites a description that was
