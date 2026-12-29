@@ -119,3 +119,21 @@ func TestObservePostgres(t *testing.T) {
 	t.Run("replacement", TestObserveReplacement)
 	t.Run("missing configuration", TestObserveMissingConfigurationWaits)
 }
+
+// The upgrade gives a permit that is already open its reservation, and running it again changes nothing.
+func TestReservationBackfillPostgres(t *testing.T) {
+	mgr := postgresStore(t)
+	ctx := core.WithTenant(t.Context(), "one")
+	const spec = `{"target":{"groupToken":"g","groupVersion":1},"class":"OPTIMIZATION","point":{"configKey":"heat"},
+		"value":{"valueType":"LONG","value":"21"},"ceiling":{"maxDevices":1},
+		"reconcile":{"minIntervalSeconds":300,"maxLinesPerReconcile":1,"maxActuationsPerDevicePerDay":2}}`
+	permit := &model.IntentPermit{IntentToken: "fixed", Spec: spec}
+	seed(t, mgr.DB(ctx), permit)
+	seed(t, mgr.DB(ctx), &model.IntentPermitDevice{PermitId: int64(permit.ID), DeviceId: 7, Incarnation: 7, Token: "thermostat"})
+	for range 2 {
+		require.NoError(t, schema.OutcomePermitsSchema.Migrate(mgr.DB(core.WithSystemContext(t.Context()))))
+		var row model.IntentPermitDevice
+		require.NoError(t, mgr.DB(ctx).Take(&row).Error)
+		require.Equal(t, new("heat"), row.ConfigKey)
+	}
+}
