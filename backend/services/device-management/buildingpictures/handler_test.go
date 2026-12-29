@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/auth/authtest"
 	"github.com/devicechain-io/dc-microservice/blob"
@@ -47,6 +48,7 @@ func uploadFixture(t *testing.T, scoped bool) (*Handler, *http.Request, *capture
 func tenantUpload(t *testing.T, tenant string, scoped bool) (*Handler, *http.Request, *captureStore) {
 	t.Helper()
 	db := putest.NewSQLiteDB(t, &model.Building{}, &model.BuildingPicture{})
+	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db.WithContext(core.WithSystemContext(t.Context()))))
 	ctx := core.WithTenant(t.Context(), tenant)
 	require.NoError(t, db.WithContext(ctx).Create(&model.Building{Token: "hq", Draft: datatypes.JSON("{}")}).Error)
 	store := &captureStore{}

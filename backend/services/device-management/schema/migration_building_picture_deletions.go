@@ -20,6 +20,7 @@ type buildingPictureDeletion struct {
 	Token      string `gorm:"not null;size:128"`
 	SHA256     string `gorm:"not null;column:sha256;type:char(64)"`
 	ObjectRef  string `gorm:"not null;type:text"`
+	SizeBytes  int32  `gorm:"not null"`
 	LeaseUntil *time.Time
 }
 

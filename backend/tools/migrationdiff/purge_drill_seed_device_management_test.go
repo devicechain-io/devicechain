@@ -61,7 +61,7 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 		(tenant_id,building_id,created_at,updated_at,device_id,device_token,floor_key,space_key,x_mm,y_mm,z_mm,updated_by)
 		VALUES (?,?,now(),now(),?,?,'ground','hall',0,0,0,'drill')`, tenant, base, base+3, tenant+"-dev")
 	mustExec(t, db, `INSERT INTO "device-management".building_picture_deletions
-		(tenant_id,picture_id,token,sha256,object_ref) VALUES (?,1,'old',repeat('a',64),'ref')`, tenant)
+		(tenant_id,picture_id,token,sha256,object_ref,size_bytes) VALUES (?,1,'old',repeat('a',64),'ref',100)`, tenant)
 	mustExec(t, db, `INSERT INTO "device-management".building_pictures
 		(tenant_id,building_id,created_at,token,status,sha256,size_bytes,width_px,height_px,object_ref,created_by)
 		VALUES (?,?,now(),'plan','READY',repeat('a',64),100,1,1,'drill','drill')`, tenant, base)

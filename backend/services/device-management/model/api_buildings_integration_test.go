@@ -334,6 +334,8 @@ func TestBuildingUpstairsReferencesPostgres(t *testing.T) {
 	dst, err := f.api.PictureTarget(f.ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
 	require.NoError(t, err)
 	checkUpstairsRetention(t, dst, store, db)
+	store.deletes = nil
+	checkPictureHistorySearch(t, dst, store, db)
 }
 
 // An upload waiting for its building must not hold the fence lock: another

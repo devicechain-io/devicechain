@@ -22,7 +22,10 @@ import (
 )
 
 // pictureLease is how long one attempt owns its row, and the most its Put may take.
-const pictureLease = 2 * time.Minute
+const (
+	pictureLease   = 2 * time.Minute
+	pictureCleanup = 15 * time.Second
+)
 
 var ErrPictureBusy = errors.New("picture upload in progress or lease lost")
 
@@ -130,19 +133,37 @@ func (d *PictureTarget) ReadyPicture(token string) (*BuildingPicture, blob.Ref, 
 	return &p, ref, nil
 }
 
-// PENDING attempts (including deletions awaiting confirmation) and READY
-// plans share 256 MiB across all buildings of a tenant.
+// Reservations, ready pictures and unconfirmed deletions share one tenant limit.
 const tenantPictureBytes = 256 << 20
 
 var ErrPictureQuota = fmt.Errorf("tenant building picture limit of %d MiB exceeded", tenantPictureBytes>>20)
 
 func pictureUsage(tx *gorm.DB, held *int64) error {
-	return tx.Model(&BuildingPicture{}).Select("COALESCE(SUM(size_bytes), 0)").Find(held).Error
+	// One snapshot even if another building moves its pictures mid-reservation.
+	const sum = "COALESCE(SUM(size_bytes), 0)"
+	jobs := tx.Model(&buildingPictureDeletion{}).Select(sum)
+	return tx.Model(&BuildingPicture{}).Select(sum+" + (?)", jobs).Find(held).Error
+}
+
+// Filter before LIMIT. Repeat the same test after locking the candidate's
+// building because a save or publication can win between the two reads.
+func pictureReferences(tx *gorm.DB, building, token any) clause.Expr {
+	uses := func(column string) string {
+		if tx.Dialector.Name() == "postgres" {
+			return column + " @> jsonb_build_object('floors', jsonb_build_array(jsonb_build_object(" +
+				"'backdrop', jsonb_build_object('pictureToken', ?::text))))"
+		}
+		return "EXISTS (SELECT 1 FROM json_each(" + column + ", '$.floors') AS floor " +
+			"WHERE json_extract(floor.value, '$.backdrop.pictureToken') = ?)"
+	}
+	draft := tx.Model(&Building{}).Select("1").Where("id = ?", building).Where(uses("draft"), token)
+	history := tx.Model(&BuildingVersion{}).Select("1").Where("building_id = ?", building).Where(uses("document"), token)
+	return gorm.Expr("EXISTS (?) OR EXISTS (?)", draft, history)
 }
 
 // reserve serializes only the sum and insert across buildings. Return a
 // cleanup candidate instead of releasing its bytes before storage confirms.
-func (d *PictureTarget) reserve(p *BuildingPicture, after uint) (BuildingPicture, time.Time, error) {
+func (d *PictureTarget) reserve(p *BuildingPicture) (BuildingPicture, time.Time, error) {
 	var victim BuildingPicture
 	var stop time.Time
 	err := d.locked(d.db.Statement.Context, true, func(tx *gorm.DB) error {
@@ -162,7 +183,7 @@ func (d *PictureTarget) reserve(p *BuildingPicture, after uint) (BuildingPicture
 			return err
 		}
 		if old.ID != 0 {
-			if old.ID == after || old.Status != "PENDING" || old.LeaseUntil == nil || old.LeaseUntil.After(now) {
+			if old.Status != "PENDING" || old.LeaseUntil == nil || old.LeaseUntil.After(now) {
 				return ErrPictureBusy
 			}
 			victim = old
@@ -173,13 +194,7 @@ func (d *PictureTarget) reserve(p *BuildingPicture, after uint) (BuildingPicture
 			return err
 		}
 		if held+int64(p.SizeBytes) > tenantPictureBytes {
-			err := tx.Where("building_id = ? AND id > ? AND created_at < ?", p.BuildingId, after, now.Add(-24*time.Hour)).
-				Where("status = 'READY' OR (status = 'PENDING' AND lease_until <= ?)", now).
-				Order("id").Take(&victim).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrPictureQuota
-			}
-			return err
+			return ErrPictureQuota
 		}
 		until := now.Add(pictureLease)
 		name := d.ref(*p).String()
@@ -195,30 +210,55 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 	p.Token, p.BuildingId, p.SizeBytes = rand.Text(), d.building.ID, int32(len(data))
 	name := d.ref(p).String()
 	var stop time.Time
-	var after uint
-	// Bound the history probes and storage calls made by one request.
+	var after, digest uint
+	drained := false
+	cleanup, cancel := context.WithTimeout(ctx, pictureCleanup)
+	defer cancel()
 	for attempts := 0; ; attempts++ {
-		victim, deadline, err := d.reserve(&p, after)
-		if err != nil {
-			return nil, err
+		victim, deadline, err := d.reserve(&p)
+		if errors.Is(err, ErrPictureQuota) && !drained {
+			d.drainPictures(d.db.WithContext(cleanup))
+			drained = true
+			continue
 		}
-		if p.Status == "READY" {
-			return &p, nil
-		}
-		if victim.ID == 0 {
+		if err == nil && victim.ID == 0 {
+			if p.Status == "READY" {
+				return &p, nil
+			}
 			stop = deadline
 			break
 		}
-		if attempts == 32 {
-			return nil, ErrPictureQuota
-		}
-		// Retry the entire admission decision after I/O. A concurrent
-		// upload may already have claimed these bytes or this digest.
-		_, err = d.forgetPicture(ctx, victim)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrPictureQuota) {
 			return nil, err
 		}
-		after = victim.ID
+		if attempts >= 32 || cleanup.Err() != nil {
+			return nil, ErrPictureQuota
+		}
+		if errors.Is(err, ErrPictureQuota) {
+			now, clockErr := rdb.WallNow(d.db, time.Now)
+			if clockErr != nil {
+				return nil, clockErr
+			}
+			err = d.db.Where("id > ?", after).
+				Where("(status = 'READY' AND created_at < ?) OR (status = 'PENDING' AND lease_until <= ?)", now.Add(-24*time.Hour), now).
+				Where("NOT (?)", pictureReferences(d.db, gorm.Expr("building_pictures.building_id"), gorm.Expr("building_pictures.token"))).
+				Order("id").Take(&victim).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrPictureQuota
+			}
+			if err != nil {
+				return nil, err
+			}
+			after = victim.ID
+		} else {
+			if victim.ID == digest {
+				return nil, ErrPictureBusy
+			}
+			digest = victim.ID
+		}
+		if _, err = d.forgetPicture(cleanup, victim); err != nil && victim.ID == digest {
+			return nil, err
+		}
 	}
 	// Counted from before the lease was read, so Put never outlives it.
 	putCtx, cancel := context.WithDeadline(ctx, stop)
@@ -254,9 +294,9 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 
 // discard reconciles an ambiguous READY commit, even after tenant deletion.
 func (d *PictureTarget) discard(p BuildingPicture) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(d.db.Statement.Context), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(d.db.Statement.Context), pictureCleanup)
 	defer cancel()
-	p.Status = "PENDING" // an ambiguous commit never authorizes reclaiming READY
+	p.Status = "" // an ambiguous commit never authorizes reclaiming READY
 	ready, err := d.forgetPicture(ctx, p)
 	if err != nil {
 		log.Error().Err(err).Str("attempt", p.Token).Msg("picture cleanup needs reconciliation")
@@ -264,123 +304,106 @@ func (d *PictureTarget) discard(p BuildingPicture) bool {
 	return err == nil && ready
 }
 
-// forgetPicture makes an unused object unreadable under the building lock.
-// An expired PENDING row is also the durable deletion receipt. Keep charging
-// it until Delete succeeds, even if the pod dies between the two commits.
+// Move only this attempt to the deletion ledger. A stale observer owns
+// neither the row nor an existing receipt. Only discard knows Put returned.
 func (d *PictureTarget) forgetPicture(ctx context.Context, p BuildingPicture) (bool, error) {
 	ref := d.ref(p)
 	if p.ObjectRef == nil || *p.ObjectRef != ref.String() {
 		return false, ErrBuildingPictureUnavailable
 	}
-	var ready, unused bool
 	db := d.db.WithContext(ctx)
+	var ready, released bool
 	err := db.Transaction(func(tx *gorm.DB) error {
 		b, err := rdb.LockPinned[Building](tx, p.BuildingId, "UPDATE")
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			released = p.Status == ""
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		if err == nil {
-			used, err := pictureReferenced(tx, b, p.Token)
-			if err != nil || used {
-				return err
-			}
-		}
-		var rows []BuildingPicture
-		if err := tx.Where("object_ref = ?", ref.String()).Find(&rows).Error; err != nil {
+		var used int64
+		if err := tx.Model(b).Where(pictureReferences(tx, b.ID, p.Token)).Count(&used).Error; err != nil || used != 0 {
 			return err
 		}
-		unused = len(rows) <= 1
-		for _, row := range rows {
-			if row.ID != p.ID || row.Token != p.Token {
-				unused = false
-				continue
-			}
-			if row.Status == "READY" && p.Status != "READY" {
-				ready = true
-				return nil
-			}
-			return tx.Model(&row).Updates(map[string]any{"status": "PENDING", "lease_until": rdb.WallNowExpr(tx, time.Now)}).Error
+		var row BuildingPicture
+		err = tx.Where("id = ? AND token = ? AND object_ref = ?", p.ID, p.Token, ref.String()).Take(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// A late Put can land after a takeover already cleared its job.
+			released = p.Status == ""
+			return nil
 		}
-		return nil
-	}, readCommittedTx(d.db)...)
-	if err != nil || ready {
+		if err != nil {
+			return err
+		}
+		if row.Status == "READY" && p.Status != "READY" {
+			ready = true
+			return nil
+		}
+		released = true
+		return releaseBuildingPictures(tx, b, p.ID)
+	}, readCommittedTx(db)...)
+	if err != nil || !released {
 		return ready, err
 	}
-	if unused {
-		if err := d.Delete(ctx, ref); err != nil && !errors.Is(err, blob.ErrNotFound) {
-			return false, err
-		}
-	}
-	return false, db.Where("token = ? AND status = 'PENDING' AND object_ref = ?", p.Token, ref.String()).Delete(&p).Error
+	job := buildingPictureDeletion{PictureId: p.ID, Token: p.Token, SHA256: p.SHA256, ObjectRef: *p.ObjectRef}
+	job.TenantId = d.building.TenantId
+	return false, d.deletePicture(db, job)
 }
 
-func pictureReferenced(tx *gorm.DB, b *Building, token string) (bool, error) {
-	var history int64
-	q := tx.Model(&BuildingVersion{}).Where("building_id = ?", b.ID)
-	if tx.Dialector.Name() == "postgres" {
-		q = q.Where("document @> ?::jsonb", fmt.Sprintf(`{"floors":[{"backdrop":{"pictureToken":%q}}]}`, token))
-	} else {
-		q = q.Where(`EXISTS (SELECT 1 FROM json_each(document, '$.floors') AS floor
-					WHERE json_extract(floor.value, '$.backdrop.pictureToken') = ?)`, token)
+// The caller holds the building lock. Move the charge atomically with
+// the key. Building deletion preserves leases of possibly running Puts.
+func releaseBuildingPictures(tx *gorm.DB, b *Building, id uint) error {
+	pictures := tx.Model(&BuildingPicture{}).Where("building_id = ?", b.ID)
+	if id != 0 {
+		pictures = pictures.Where("id = ?", id)
 	}
-	if err := q.Count(&history).Error; err != nil || history > 0 {
-		return true, err
-	}
-	plan, _, err := readBuildingDocument(b.Draft, false)
-	if err != nil {
-		return true, err
-	}
-	for _, floor := range plan.Floors {
-		if floor.Backdrop.PictureToken == token {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// releaseBuildingPictures runs under the parent lock shared with upload
-// admission and finalization. Pending uploads retain their original lease.
-func releaseBuildingPictures(tx *gorm.DB, b *Building) error {
+	rows := pictures.Session(&gorm.Session{}).Where("object_ref IS NOT NULL").
+		Select("tenant_id, id, token, sha256, object_ref, size_bytes, lease_until")
 	if err := tx.Exec(`INSERT INTO building_picture_deletions
-		(tenant_id, picture_id, token, sha256, object_ref, lease_until)
-		SELECT tenant_id, id, token, sha256, object_ref, lease_until FROM building_pictures
-		WHERE tenant_id = ? AND building_id = ? AND object_ref IS NOT NULL`, b.TenantId, b.ID).Error; err != nil {
+		(tenant_id, picture_id, token, sha256, object_ref, size_bytes, lease_until) ?`, rows).Error; err != nil {
 		return err
 	}
-	return tx.Where("building_id = ?", b.ID).Delete(&BuildingPicture{}).Error
+	return pictures.Delete(&BuildingPicture{}).Error
 }
 
-// A repeated delete (even after a lost reply) retries a bounded batch.
-// A pod without the shared mount leaves the keys for a pod with storage.
-func (api *Api) retryBuildingPictures(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	db := api.RDB.DB(ctx)
+// Failed attempts go behind untouched and earlier-due jobs, including on
+// the next request. Never keep a database connection over storage I/O.
+func (s PictureStorage) drainPictures(db *gorm.DB) {
 	var pending []buildingPictureDeletion
 	if err := db.Where("lease_until IS NULL OR lease_until <= ?", rdb.WallNowExpr(db, time.Now)).
-		Order("picture_id").Limit(64).Find(&pending).Error; err != nil {
+		Order("lease_until NULLS FIRST, picture_id").Limit(64).Find(&pending).Error; err != nil {
 		log.Error().Err(err).Msg("listing released building pictures")
 		return
 	}
-	storage := api.BuildingPictureStorage
 	for _, job := range pending {
-		if ctx.Err() != nil || storage.Deleted == nil || storage.Deleted(job.TenantId) {
+		if db.Statement.Context.Err() != nil {
 			return
 		}
-		ref := storage.pictureRef(job.TenantId, BuildingPicture{Token: job.Token, SHA256: job.SHA256})
-		if ref.String() != job.ObjectRef {
-			continue
-		}
-		var used int64
-		err := db.Model(&BuildingPicture{}).Where("object_ref = ?", job.ObjectRef).Count(&used).Error
-		if err == nil && used == 0 {
-			err = storage.Delete(ctx, ref)
-			if err == nil {
-				err = db.Where("picture_id = ? AND object_ref = ?", job.PictureId, job.ObjectRef).Delete(&buildingPictureDeletion{}).Error
-			}
-		}
-		if err != nil {
+		if err := s.deletePicture(db, job); err != nil {
 			log.Error().Err(err).Str("attempt", job.Token).Msg("building picture deletion pending")
 		}
 	}
+}
+
+func (s PictureStorage) deletePicture(db *gorm.DB, job buildingPictureDeletion) error {
+	ctx := db.Statement.Context
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || job.TenantId != tenant || s.Deleted == nil || s.Deleted(tenant) {
+		return rdb.ErrTenantPurged
+	}
+	row := db.Where("picture_id = ? AND object_ref = ?", job.PictureId, job.ObjectRef)
+	ref := s.pictureRef(job.TenantId, BuildingPicture{Token: job.Token, SHA256: job.SHA256})
+	var used int64
+	err := db.Model(&BuildingPicture{}).Where("object_ref = ?", job.ObjectRef).Count(&used).Error
+	if err == nil && used == 0 && ref.String() == job.ObjectRef {
+		err = s.Delete(ctx, ref)
+		if err == nil || errors.Is(err, blob.ErrNotFound) {
+			return row.Delete(&buildingPictureDeletion{}).Error
+		}
+	}
+	if retry := row.Model(&buildingPictureDeletion{}).Update("lease_until", rdb.WallNowExpr(db, time.Now)); retry.Error != nil {
+		return retry.Error
+	}
+	return err
 }
