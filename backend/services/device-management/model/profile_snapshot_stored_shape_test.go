@@ -100,7 +100,7 @@ func TestProfileSnapshotStoredKeysArePinned(t *testing.T) {
 	wantDecoderOutput := []string{"key", "expr", "map", "maxKeys", "prefix", "when"}
 	wantDecoderVector := []string{"expect", "input", "name"}
 	wantDecoderVectorInput := []string{"decoded", "fCnt", "fPort", "frameBase64", "frameHex", "json", "link"}
-	wantTop := []string{"capabilityBindings", "commands", "configuration", "decoder", "location", "metrics", "rules"}
+	wantTop := []string{"capabilityBindings", "commands", "configuration", "decoder", "location", "metrics", "outcome", "rules"}
 
 	enum := datatypes.JSON([]byte(`["LOW","HIGH"]`))
 	encoder := datatypes.JSON([]byte(`{"fPort":1,"fields":[{"const":"01"}]}`))
@@ -110,6 +110,7 @@ func TestProfileSnapshotStoredKeysArePinned(t *testing.T) {
 	interval := int32(60)
 
 	snap := ProfileSnapshot{
+		Outcome: json.RawMessage(`{}`),
 		Metrics: []*MetricDefinition{{
 			Model:           gorm.Model{ID: 1},
 			TenantScoped:    rdb.TenantScoped{TenantId: "acme"},

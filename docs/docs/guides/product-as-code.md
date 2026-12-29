@@ -123,6 +123,9 @@ The definition tokens (`metrics`, `calculatedMetrics`, `commands`, `rules`) are 
 names one definition wherever it sits. The metric `key` is the key a measurement uses, and is unique
 within the profile.
 
+A profile may also have an `outcome` section, the limits for outcome intents. A bundle without
+that section leaves the stored limits alone; `outcome: null` removes them.
+
 ### Dashboards
 
 A dashboard file is JSON. The definition is the same opaque document the console edits.

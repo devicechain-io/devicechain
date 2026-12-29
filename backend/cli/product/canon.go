@@ -42,6 +42,11 @@ func Canon(in []byte) (Doc, error) {
 	return Doc(bytes.TrimRight(buf.Bytes(), "\n")), nil
 }
 
+// clearDoc is the explicit null of a document whose absence says nothing.
+var clearDoc = Doc("null")
+
+func clears(d Doc) bool { return bytes.Equal(bytes.TrimSpace(d), clearDoc) }
+
 // canonText canonicalizes a document the API returned as text. A nil pointer and an empty
 // string both mean "none".
 func canonText(s *string) (Doc, error) {
