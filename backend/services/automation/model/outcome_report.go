@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/ledger"
+	o "github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -129,11 +130,15 @@ func (api *Api) OutcomeTrialReport(ctx context.Context, token string, version in
 		}
 		r.Counts = !s.Reset && p.Refusal == "" && !p.Since.IsZero() && !r.Last.EvaluatedAt.Before(p.Since.Add(promotionDwell)) &&
 			r.CoveredMinutes*100 >= trialMinutes*90 && r.LongestGapMinutes <= 30 &&
-			last.Complete && !r.Last.EvaluatedAt.After(now) && last.Result.Window.Evidence(last.Result.AppliedAt()).FreshReadings(spec, now)
+			last.fresh(r.Last.EvaluatedAt, spec, now)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return r, nil
+}
+
+func (e trialEvidence) fresh(at time.Time, spec o.Spec, now time.Time) bool {
+	return e.Complete && !at.After(now) && e.Result.Window.Evidence(e.Result.AppliedAt()).FreshReadings(spec, now)
 }

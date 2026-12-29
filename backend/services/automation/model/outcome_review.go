@@ -1,0 +1,246 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/approval"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/intent"
+	o "github.com/devicechain-io/dc-microservice/outcome"
+	"gorm.io/gorm"
+)
+
+func (api *Api) outcomeOwner(ctx context.Context, owner string) error {
+	obs, ok := api.Seam.(Observer)
+	if ok {
+		a, err := obs.Standing(ctx, owner)
+		if err == nil && a.Qualifies != nil && *a.Qualifies {
+			return nil
+		}
+	}
+	return refuse("OUTCOME_OWNER_STANDING", "owner standing unconfirmed")
+}
+
+// Rebuild only the stable terms. Ordinary decisions move the window, not the
+// publication head. At insertion the report must still end at the newest row.
+func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string, version int32, closing string) (o.Binding, o.Spec, error) {
+	var b o.Binding
+	var spec o.Spec
+	i := s.index(token, version)
+	p, ok := s.Published[token]
+	if i < 0 || !ok {
+		return b, spec, refuse(CodeVersionMismatch, "outcome retired or replaced")
+	}
+	if p.Refusal != "" {
+		return b, spec, refuse("OUTCOME_REFUSED", "%s", p.Refusal)
+	}
+	if s.Reset {
+		return b, spec, refuse("OUTCOME_RESET", "trial reset pending")
+	}
+	policy, err := api.currentActuationPolicy(tx, tenant)
+	if err != nil {
+		return b, spec, err
+	}
+	if !policy.Enabled {
+		return b, spec, refuse(CodeActuationOff, "review disabled")
+	}
+	t := s.Targets[i]
+	var v OutcomeVersion
+	q := tx.Where("tenant_id = ? AND token = ? AND version = ?", tenant, token, version)
+	if err := q.Take(&v).Error; err != nil {
+		return b, spec, err
+	}
+	spec, err = trialSpec(t)
+	if err != nil || v.Spec != t.Spec || spec.Digest() != v.SpecDigest || v.CompilerBuild != intent.CompilerBuild || v.PublishedBy != p.Owner {
+		return b, spec, refuse("OUTCOME_PUBLICATION_CHANGED", "publication binding changed")
+	}
+	var row OutcomeDecision
+	if err := tx.Where("tenant_id = ? AND token = ? AND version = ?", tenant, token, version).
+		Order("evaluated_at DESC, digest DESC").Take(&row).Error; err != nil {
+		return b, spec, err
+	}
+	if closing != "" && row.Digest != closing {
+		return b, spec, refuse(CodeConflict, "trial advanced during request")
+	}
+	var e trialEvidence
+	if err := json.Unmarshal([]byte(row.Evidence), &e); err != nil {
+		return b, spec, err
+	}
+	if e.Publication != p {
+		return b, spec, refuse("OUTCOME_BASELINE_CHANGED", "trial restarted")
+	}
+	if e.Standing.Qualifies == nil || !*e.Standing.Qualifies {
+		return b, spec, refuse(CodeInvalidStanding, "latest tick lacks owner standing")
+	}
+	now, err := api.dbNow(tx)
+	if err != nil {
+		return b, spec, err
+	}
+	if !e.fresh(row.EvaluatedAt, spec, now) {
+		return b, spec, refuse("OUTCOME_STALE_DECISION", "latest decision lacks fresh evidence")
+	}
+	floor := approval.RequiredFloor(approval.Terms{Kind: approval.KindIntentStanding, Scope: approval.Scope{Count: 1, MaxDevices: 1}})
+	return o.Binding{Format: "outcome-review/1", Tenant: tenant, Epoch: s.Epoch, Token: token, Version: version,
+		Publisher: v.PublishedBy, CompilerBuild: v.CompilerBuild, SpecDigest: spec.Digest(), RequiredApprovals: int32(floor),
+		PolicyGeneration: policy.Generation, Head: p.Head, Since: p.Since, Baseline: p.Baseline,
+		Incarnation: t.Incarnation, Generation: t.Generation}, spec, nil
+}
+
+func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version int32, actor string) (OutcomeApproval, error) {
+	var row OutcomeApproval
+	if err := checkActor(actor); err != nil {
+		return row, err
+	}
+	r, err := api.OutcomeTrialReport(ctx, token, version)
+	if err != nil {
+		return row, err
+	}
+	if !r.Counts {
+		return row, refuse("OUTCOME_TRIAL_INCOMPLETE", "trial does not count")
+	}
+	var last trialEvidence
+	if err := json.Unmarshal([]byte(r.Last.Evidence), &last); err != nil {
+		return row, err
+	}
+	if err := api.outcomeOwner(ctx, last.Publication.Owner); err != nil {
+		return row, err
+	}
+	err = api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
+		b, spec, err := api.outcomeBinding(tx, s, rt.TenantId, token, version, r.Last.Digest)
+		if err != nil {
+			return err
+		}
+		doc := o.Review{Binding: b, Report: o.Trial{First: o.Endpoint{At: r.First.EvaluatedAt, Digest: r.First.Digest},
+			Last: o.Endpoint{At: r.Last.EvaluatedAt, Digest: r.Last.Digest}, CoveredMinutes: r.CoveredMinutes,
+			LongestGapMinutes: r.LongestGapMinutes, Actions: r.Actions, Reasons: r.Reasons, DecisionsDigest: r.DecisionsDigest}}
+		wire, digest, err := doc.Freeze(spec)
+		if err != nil {
+			return err
+		}
+		reviews, err := json.Marshal([]promotionRound{{RequestedBy: actor, RequestedAt: now.UTC(), ReviewBy: now.Add(reviewWindow).UTC()}})
+		if err != nil {
+			return err
+		}
+		row = OutcomeApproval{Digest: digest, DecisionDigest: r.Last.Digest, Evidence: string(wire), Reviews: string(reviews)}
+		return tx.Create(&row).Error
+	})
+	return row, err
+}
+
+func (api *Api) ApproveOutcomeReview(ctx context.Context, digest string, expectedRound int32) error {
+	return api.checkOutcome(ctx, digest, &expectedRound)
+}
+
+// OutcomeApprovalUsable is a point-in-time check. The caller must check again
+// at each effect. No remote call holds the tenant write lock.
+func (api *Api) OutcomeApprovalUsable(ctx context.Context, digest string) error {
+	return api.checkOutcome(ctx, digest, nil)
+}
+
+func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32) error {
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return err
+	}
+	if !api.OutcomePreview || core.IsSystemContext(ctx) {
+		return ErrSeamUnserved
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var row OutcomeApproval
+	if err := api.RDB.DB(ctx).Where("tenant_id = ? AND digest = ?", tenant, digest).Take(&row).Error; err != nil {
+		return err
+	}
+	if row.RevokedAt != nil {
+		return refuse("OUTCOME_REVOKED", "review revoked")
+	}
+	r, err := o.ParseReview([]byte(row.Evidence), digest)
+	var rounds []promotionRound
+	if err != nil || r.Tenant != tenant || r.Report.Last.Digest != row.DecisionDigest || !o.Decode(row.Reviews, &rounds) || len(rounds) != 1 {
+		return refuse(CodeStaleEvidence, "invalid stored outcome approval")
+	}
+	round := &rounds[0]
+	subject := PromotionSubject{Owner: r.Publisher, Publisher: r.Publisher, Authors: []string{}, RequiredApprovals: r.RequiredApprovals}
+	var record func(time.Time) error
+	if vote != nil {
+		claims, err := api.reviewSigner(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		record, err = api.prepareVote(ctx, claims, subject, rounds, false, *vote)
+		if err != nil {
+			return err
+		}
+	} else {
+		if round.ExpiresAt == nil || int32(len(round.Votes)) < r.RequiredApprovals {
+			return refuse("OUTCOME_FLOOR_UNMET", "independent votes still required")
+		}
+		var sessions []PromotionSession
+		for _, v := range round.Votes {
+			sessions = append(sessions, v.PromotionSession)
+		}
+		if err := api.confirmReviewers(ctx, sessions); err != nil {
+			return err
+		}
+	}
+	if err := api.outcomeOwner(ctx, r.Publisher); err != nil {
+		return err
+	}
+	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
+		var current OutcomeApproval
+		if err := tx.Where("tenant_id = ? AND digest = ?", tenant, digest).Take(&current).Error; err != nil {
+			return err
+		}
+		if current.RevokedAt != nil || current != row {
+			return refuse(CodeConflict, "approval changed during standing check")
+		}
+		b, _, err := api.outcomeBinding(tx, s, rt.TenantId, r.Token, r.Version, "")
+		if err != nil {
+			return err
+		}
+		switch {
+		case b.Epoch != r.Epoch:
+			return refuse("OUTCOME_EPOCH_CHANGED", "tenant incarnation changed")
+		case b.PolicyGeneration != r.PolicyGeneration:
+			return refuse("OUTCOME_POLICY_CHANGED", "opt-in generation changed")
+		case b.Baseline != r.Baseline || b.Head != r.Head || b.Since != r.Since:
+			return refuse("OUTCOME_BASELINE_CHANGED", "trial restarted")
+		case b != r.Binding:
+			return refuse("OUTCOME_IDENTITY_CHANGED", "binding changed")
+		}
+		now, err := api.dbNow(tx)
+		if err != nil {
+			return err
+		}
+		if record == nil {
+			if !now.Before(*round.ExpiresAt) {
+				return refuse("OUTCOME_EXPIRED", "approval expired")
+			}
+			return nil
+		}
+		if err := record(now); err != nil {
+			return err
+		}
+		raw, err := json.Marshal(rounds)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&row).Where("tenant_id = ? AND digest = ?", tenant, digest).Update("reviews", string(raw)).Error
+	})
+}
+
+// RevokeOutcomeApproval also withdraws a pending request, including after retirement.
+func (api *Api) RevokeOutcomeApproval(ctx context.Context, digest, actor string) error {
+	if err := checkActor(actor); err != nil {
+		return err
+	}
+	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, _ *trialState, now time.Time) error {
+		return tx.Model(&OutcomeApproval{}).Where("tenant_id = ? AND digest = ? AND revoked_at IS NULL", rt.TenantId, digest).
+			Updates(map[string]any{"revoked_at": now.UTC(), "revoked_by": actor}).Error
+	})
+}
