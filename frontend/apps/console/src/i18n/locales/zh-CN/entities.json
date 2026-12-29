@@ -165,6 +165,7 @@
   "geofenceUnreadableGeometry": "此地理围栏使用了本编辑器无法绘制的形状。它被完整保存，仍会生效——只是无法在此编辑。请保持原样，不要重新创建。",
   "geofenceHistoryTab": "历史",
   "geofenceCrossingsTab": "穿越记录",
+  "geofenceHeatTab": "热力图（预览）",
   "geofenceCrossingsNotGate": "只有长方体地理围栏才是门。此地理围栏是其他形状，因此没有穿越记录。",
   "geofenceCrossingsHelp": "当已发布的穿越规则指定此门时进行记录，并保留 90 天。时间由两个位置推算得出：仅供演示，不是经认证的计时。",
   "geofenceCrossingsNone": "还没有设备穿过此门，或没有已发布的规则监视它。",

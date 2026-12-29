@@ -57,6 +57,14 @@ export type CalculatedMetricBackfillStatus =
   /** Every device and window was filled or skipped, and the rollup was refreshed. */
   | 'SUCCEEDED';
 
+/** Preview. Inclusive heights above the frame origin in metres. */
+export type DwellBandInput = {
+  /** Upper height, greater than minZ. */
+  maxZ: number;
+  /** Lower height. */
+  minZ: number;
+};
+
 /** A relationship anchor to filter events by: events recorded against this entity. */
 export type EventAnchor = {
   /** Token of the entity, unique within the tenant. */
@@ -235,6 +243,21 @@ export type MeasurementAggregationCriteria = {
   startTime?: string | null | undefined;
 };
 
+/**
+ * Preview. Where a local coordinate frame sits. Copy the numbers from a device-management LocalFrame or
+ * one of its revisions.
+ */
+export type PathFrameInput = {
+  /** Height of the origin in metres above the WGS84 ellipsoid. */
+  elevationMeters: number;
+  /** Latitude of the origin, WGS84 decimal degrees. */
+  latitude: number;
+  /** Longitude of the origin, WGS84 decimal degrees. */
+  longitude: number;
+  /** Compass heading of the y axis, 0 up to but not including 360. Omitted means 0. */
+  yawDegrees?: number | null | undefined;
+};
+
 /** Preview. Selects failed events to recover. At least one selector is required, and all supplied selectors intersect. */
 export type ReplayFailedEventsInput = {
   /** Preview. Only failed events for this device token are selected. */
@@ -390,6 +413,22 @@ export type FailedEventReplaysQueryVariables = Exact<{
 
 
 export type FailedEventReplaysQuery = { failedEventReplays: Array<{ id: string, createdAt: string, requestedBy: string, complete: boolean, counts: Array<{ status: FailedEventReplayStatus, count: number }> }> };
+
+export type LocalDwellGridQueryVariables = Exact<{
+  deviceTokens: Array<string> | string;
+  startTime: string;
+  endTime: string;
+  frame: PathFrameInput;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  cellSize: number;
+  band: DwellBandInput;
+}>;
+
+
+export type LocalDwellGridQuery = { localDwellGrid: { creditedSeconds: number, coverage: number, cells: Array<{ x: number, y: number, deviceSeconds: number }>, excluded: { unsupported: number, longGap: number, invalidFix: number, outsideXY: number, outsideZ: number } } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -720,3 +759,34 @@ export const FailedEventReplaysDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<FailedEventReplaysQuery, FailedEventReplaysQueryVariables>;
+export const LocalDwellGridDocument = new TypedDocumentString(`
+    query LocalDwellGrid($deviceTokens: [String!]!, $startTime: String!, $endTime: String!, $frame: PathFrameInput!, $minX: Float!, $maxX: Float!, $minY: Float!, $maxY: Float!, $cellSize: Float!, $band: DwellBandInput!) {
+  localDwellGrid(
+    deviceTokens: $deviceTokens
+    startTime: $startTime
+    endTime: $endTime
+    frame: $frame
+    minX: $minX
+    maxX: $maxX
+    minY: $minY
+    maxY: $maxY
+    cellSize: $cellSize
+    band: $band
+  ) {
+    cells {
+      x
+      y
+      deviceSeconds
+    }
+    creditedSeconds
+    coverage
+    excluded {
+      unsupported
+      longGap
+      invalidFix
+      outsideXY
+      outsideZ
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<LocalDwellGridQuery, LocalDwellGridQueryVariables>;

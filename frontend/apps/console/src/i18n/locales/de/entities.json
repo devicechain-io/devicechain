@@ -165,6 +165,7 @@
   "geofenceUnreadableGeometry": "Dieser Geofence verwendet eine Form, die dieser Editor nicht zeichnen kann. Er ist unverändert gespeichert und wird weiterhin durchgesetzt — nur das Bearbeiten hier ist nicht möglich. Lassen Sie ihn unverändert, statt ihn neu anzulegen.",
   "geofenceHistoryTab": "Verlauf",
   "geofenceCrossingsTab": "Durchgänge",
+  "geofenceHeatTab": "Heatmap (Vorschau)",
   "geofenceCrossingsNotGate": "Nur ein Quader-Geofence ist ein Tor. Dieser Geofence hat eine andere Form und daher keine Durchgänge.",
   "geofenceCrossingsHelp": "Wird aufgezeichnet, solange eine veröffentlichte Tordurchgangsregel dieses Tor nennt, und 90 Tage aufbewahrt. Die Zeiten werden zwischen zwei Positionen berechnet: zur Demonstration, keine zertifizierte Zeitmessung.",
   "geofenceCrossingsNone": "Noch hat kein Gerät dieses Tor durchquert, oder keine veröffentlichte Regel beobachtet es.",

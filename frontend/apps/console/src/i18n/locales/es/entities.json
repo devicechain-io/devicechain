@@ -165,6 +165,7 @@
   "geofenceUnreadableGeometry": "Esta geocerca usa una figura que este editor no puede dibujar. Se conserva intacta y se sigue aplicando; lo único que no está disponible es editarla aquí. Déjala como está en lugar de volver a crearla.",
   "geofenceHistoryTab": "Historial",
   "geofenceCrossingsTab": "Pasos",
+  "geofenceHeatTab": "Mapa de calor (vista previa)",
   "geofenceCrossingsNotGate": "Solo una geocerca de tipo caja es una puerta. Esta geocerca tiene otra forma, así que no tiene pasos.",
   "geofenceCrossingsHelp": "Se registran mientras una regla de paso publicada nombra esta puerta, y se conservan 90 días. Los tiempos se calculan entre dos posiciones: son para demostración, no un cronometraje certificado.",
   "geofenceCrossingsNone": "Ningún dispositivo ha pasado aún por esta puerta, o ninguna regla publicada la vigila.",

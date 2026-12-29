@@ -6,12 +6,18 @@ import {
   createdColumn,
   type RegistryResource,
 } from '@/components/registry';
-import { listGeoFences, getGeoFence, deleteGeoFence, type GeoFence } from '@/lib/api/geofences';
+import { listGeoFences, getGeoFence, getGeoFenceKinds, deleteGeoFence, type GeoFence } from '@/lib/api/geofences';
+import { isScoped } from '@devicechain/client';
+import { RouteSuspense } from '@/components/RouteSuspense';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
+import { PRISM_3D } from './zones/zone';
 import { GeoFenceForm } from './GeoFenceForm';
 import { CrossingsPanel } from './CrossingsPanel';
 import { FenceHistoryPanel } from './FenceHistoryPanel';
 import { fromGeometryDocument, heightRangeOf } from './geometry';
 import { HeightRangeText } from './HeightRangeField';
+
+const HeatPanel = lazy(() => import('./zones/HeatPanel'));
 
 /** The vertex count an operator drew — the closing position is not one of them. */
 function vertexCount(fence: GeoFence): number | null {
@@ -68,6 +74,15 @@ export const geofenceResource: RegistryResource<GeoFence> = {
       // eslint-disable-next-line i18next/no-literal-string -- an authority, not text.
       requires: 'location:read',
       render: (fence) => <CrossingsPanel key={fence.id} entity={fence} />,
+    },
+    {
+      value: 'heat',
+      label: 'entities:geofenceHeatTab',
+      // eslint-disable-next-line i18next/no-literal-string -- an authority, not text.
+      requires: 'location:read',
+      // Part of the 3D zones Preview, and only for a member who may see the whole tenant.
+      offered: async (claims) => !isScoped(claims) && (await getGeoFenceKinds()).includes(PRISM_3D),
+      render: (fence) => <RouteSuspense><HeatPanel key={fence.id} entity={fence} /></RouteSuspense>,
     },
     {
       value: 'history',
