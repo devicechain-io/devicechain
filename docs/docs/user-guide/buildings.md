@@ -7,7 +7,7 @@ sidebar_position: 10.5
 
 **Buildings** shows a floor of a building as a drawing, with your devices where they stand, what they
 last sent and their active alarms. You draw the rooms over a picture of the floor, for example a
-scanned plan. A floor is shown from above. A building can have [several floors](#floors) once an
+scanned plan. A floor is shown from above, or the whole building [in 3D](#stacked). A building can have [several floors](#floors) once an
 operator has allowed it. This page is a Preview: it may change in a minor release.
 
 Open **Organization → Areas → Buildings** in the sidebar. If the page says that buildings are not
@@ -28,6 +28,19 @@ The list shows every building and which version of its plan is live. Open one to
 
 Readings and alarms are read again every minute. On a floor with more than 200 devices, choose a room
 to see readings.
+
+## Look at it in 3D {#stacked}
+
+The buttons above the drawing change the view. Your choice of floor, room and device stays.
+
+- **Flat plan** shows one floor from above, over its picture.
+- **Stacked floors** shows all floors at once, pulled apart. Alarms on every floor have a marker.
+- **3D with walls** shows the floors at their real height, without those above the chosen one. The walls
+  follow the outlines of the rooms; doors and windows are not shown.
+
+Drag to turn the building, and click a floor, a room or a device to choose it. The keys are listed below
+the picture. If a building has more alarms than the view has markers for, a line below the picture says
+how many are missing; the list always has all of them. If your browser cannot show 3D, the flat plan stays.
 
 ## Create a building {#create}
 

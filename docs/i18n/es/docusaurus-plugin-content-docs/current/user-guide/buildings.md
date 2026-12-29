@@ -7,7 +7,7 @@ sidebar_position: 10.5
 
 **Edificios** muestra una planta de un edificio como dibujo, con tus dispositivos donde están, lo último
 que enviaron y sus alarmas activas. Dibujas las salas sobre una imagen de la planta, por ejemplo un
-plano escaneado. La planta se ve desde arriba. Un edificio puede tener [varias plantas](#floors) si un
+plano escaneado. La planta se ve desde arriba, o el edificio entero [en 3D](#stacked). Un edificio puede tener [varias plantas](#floors) si un
 operador lo ha permitido. Esta página es una Preview: puede cambiar en una versión menor.
 
 Abre **Organización → Áreas → Edificios** en la barra lateral. Si la página dice que los edificios no
@@ -29,6 +29,21 @@ La lista muestra todos los edificios y qué versión de su plano está en vigor.
 
 Las lecturas y las alarmas se vuelven a leer cada minuto. En una planta con más de 200 dispositivos,
 elige una sala para ver las lecturas.
+
+## Verlo en 3D {#stacked}
+
+Los botones sobre el dibujo cambian la vista. La planta, la sala y el dispositivo que elegiste se mantienen.
+
+- **Plano en 2D** muestra una planta desde arriba, sobre su imagen.
+- **Plantas apiladas** muestra todas las plantas a la vez, separadas entre sí. Las alarmas de cada planta
+  tienen un marcador.
+- **3D con paredes** muestra las plantas a su altura real, sin las que están encima de la elegida. Las
+  paredes siguen los contornos de las salas; no se muestran puertas ni ventanas.
+
+Arrastra para girar el edificio y haz clic en una planta, una sala o un dispositivo para elegirlo. Las
+teclas se indican debajo de la imagen. Si un edificio tiene más alarmas que marcadores admite la vista,
+una línea debajo de la imagen dice cuántas faltan; la lista siempre las tiene todas. Si tu navegador no
+puede mostrar 3D, se mantiene el plano en 2D.
 
 ## Crear un edificio {#create}
 
