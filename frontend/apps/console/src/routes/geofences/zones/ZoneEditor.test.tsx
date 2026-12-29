@@ -210,6 +210,9 @@ describe('the zone editors', () => {
     const refusal = { message: 'verify again', extensions: { code: 'STEP_UP_REQUIRED' } };
     write = () => Promise.reject(new GraphQLRequestError(refusal.message, 200, [refusal]));
     press('Confirm and save');
+    // Saving a zone is no approval, so the request for a code does not call it one.
+    expect(await screen.findByText('This action needs a fresh second factor')).toBeTruthy();
+    expect(screen.queryByText(/Approving/)).toBeNull();
     press((await screen.findByRole('button', { name: /verify/i })).textContent!);
     h.stepUp.mockResolvedValue(undefined);
     fireEvent.change(await screen.findByLabelText(/code/i), { target: { value: '123456' } });

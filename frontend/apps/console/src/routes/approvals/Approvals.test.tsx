@@ -512,7 +512,7 @@ describe('proposal decisions', () => {
     h.stepUp.mockRejectedValue(new GraphQLRequestError('unavailable', 503));
     h.approve.mockRejectedValue(serverError('STEP_UP_REQUIRED'));
     show(); await approve();
-    await screen.findByText('Approving needs a fresh second factor');
+    await screen.findByText('This action needs a fresh second factor');
     await verifyStepUp();
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in again' }));
     expect(h.logout).toHaveBeenCalledTimes(1);
@@ -521,7 +521,7 @@ describe('proposal decisions', () => {
   it('verifies in the dialog, stays signed in and lets the user retry the approval', async () => {
     h.approve.mockRejectedValueOnce(serverError('STEP_UP_REQUIRED'));
     show(); await approve();
-    await screen.findByText('Approving needs a fresh second factor');
+    await screen.findByText('This action needs a fresh second factor');
     expect(screen.queryByRole('button', { name: 'Sign in again' })).toBeNull();
     await verifyStepUp();
     await screen.findByText('Second factor verified. Retry your action.');
@@ -534,7 +534,7 @@ describe('proposal decisions', () => {
     h.approve.mockRejectedValue(serverError('STEP_UP_REQUIRED'));
     h.stepUp.mockRejectedValue(new GraphQLRequestError('invalid code', 200, [{ message: 'invalid code' }]));
     show(); await approve();
-    await screen.findByText('Approving needs a fresh second factor');
+    await screen.findByText('This action needs a fresh second factor');
     await verifyStepUp();
     expect((await screen.findByRole('alert')).textContent).toContain('Code not accepted');
     expect(screen.queryByRole('button', { name: 'Sign in again' })).toBeNull();
@@ -546,7 +546,7 @@ describe('proposal decisions', () => {
     h.stepUp.mockRejectedValue(new GraphQLRequestError('Cannot query field "stepUp" on type "Mutation".', 200,
       [{ message: 'Cannot query field "stepUp" on type "Mutation".' }]));
     show(); await approve();
-    await screen.findByText('Approving needs a fresh second factor');
+    await screen.findByText('This action needs a fresh second factor');
     await verifyStepUp();
     await screen.findByRole('button', { name: 'Sign in again' });
     expect(h.logout).not.toHaveBeenCalled();
@@ -613,7 +613,7 @@ describe('inbox and kill switch', () => {
     await screen.findByRole('button', { name: 'Turn agent actions back on' });
     await waitFor(() => expect(h.list).toHaveBeenCalledTimes(2));
     expect(h.policy).toHaveBeenCalledTimes(3);
-    expect(screen.queryByText('Approving needs a fresh second factor')).toBeNull();
+    expect(screen.queryByText('This action needs a fresh second factor')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Sign in again' })).toBeNull();
   });
   it('turning on with STEP_UP_REQUIRED falls back for an SSO session and returns to the inbox', async () => {
@@ -622,7 +622,7 @@ describe('inbox and kill switch', () => {
     h.setActuation.mockRejectedValue(serverError('STEP_UP_REQUIRED'));
     show('/approvals/proposals');
     fireEvent.click(await screen.findByRole('button', { name: 'Turn agent actions back on' }));
-    await screen.findByText('Approving needs a fresh second factor');
+    await screen.findByText('This action needs a fresh second factor');
     expect(h.setActuation).toHaveBeenCalledExactlyOnceWith(true);
     await verifyStepUp();
     fireEvent.click(await screen.findByRole('button', { name: 'Sign in again' }));
