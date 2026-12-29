@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -52,10 +53,12 @@ func gatewayFrame(t *testing.T, assignment, report string) []byte {
 
 func TestGatewayLegacyOpeningRefused(t *testing.T) {
 	api, ctx, subject, _ := gatewayConfigFixture(t)
+	replies := recordGatewayReplies(t, api)
 	wire, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "legacy"}, []byte(childSync))
 	require.NoError(t, err)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
 	require.ErrorIs(t, err, ErrGatewayBinding)
+	require.Empty(t, *replies)
 }
 
 func TestGatewayRenewal(t *testing.T) {
@@ -93,17 +96,23 @@ func TestGatewayRenewal(t *testing.T) {
 				}
 			}
 			clock.advance(2 * time.Hour)
+			replies := recordGatewayReplies(t, api)
 			request := ota.GatewayConfigRoute{SessionID: "next", AssignmentID: "renew_" + old.AssignmentID}
 			next, err := send(request)
 			if change != "unchanged" {
 				require.ErrorIs(t, err, ErrGatewayBinding)
+				require.Empty(t, *replies)
 				request.AssignmentID = "open" // only a new child publication can start over
 				next, err = send(request)
 			}
 			require.NoError(t, err)
 			require.NotEqual(t, old.AssignmentID, next.AssignmentID)
+			again, err := send(request)
+			require.NoError(t, err)
+			require.Equal(t, next, again)
 			_, err = send(next)
 			require.NoError(t, err)
+			require.Len(t, *replies, 3)
 		})
 	}
 }
@@ -147,6 +156,8 @@ func TestGatewaySubjectChild(t *testing.T) {
 	_, err = api.HandleGatewayReport(ctx, "i", messaging.GatewayReportsSubject("i", "else", "a", "dev"), wire)
 	require.Error(t, err)
 	require.Nil(t, reportedState(t, api, ctx))
+	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, sync))
+	require.NoError(t, err)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
 	require.NoError(t, err)
 }
@@ -201,7 +212,7 @@ func TestGatewaySessionAndExpiry(t *testing.T) {
 	require.NoError(t, err)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
 	require.ErrorIs(t, err, ErrGatewayBinding)
-	clock.advance(time.Minute)
+	clock.advance(time.Hour)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, status))
 	require.ErrorIs(t, err, ErrGatewayBinding)
 	require.Nil(t, reportedState(t, api, ctx))
@@ -216,7 +227,7 @@ func TestGatewayBoundReports(t *testing.T) {
 	require.Nil(t, reportedState(t, api, ctx))
 	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
 	require.NoError(t, err)
-	require.True(t, reportedState(t, api, ctx).LastSyncAt.Valid)
+	require.Nil(t, reportedState(t, api, ctx), "gateway must not start the direct cooldown")
 	require.Empty(t, pub.snapshot())
 	var bound gatewayBinding
 	require.NoError(t, api.RDB.DB(ctx).Take(&bound).Error)
@@ -237,4 +248,194 @@ func TestGatewayBoundReports(t *testing.T) {
 	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, string(body)))
 	require.Equal(t, ReportRejectedStale, refusalReason(err))
 	require.False(t, readConfig(t, api, ctx).Pending)
+}
+
+// Replies must be ordinary REPORT frames, even when the document route is closed.
+func recordGatewayReplies(t *testing.T, api *Api) *[][]byte {
+	t.Helper()
+	var replies [][]byte
+	api.GatewayReply = func(subject string, body []byte) error {
+		require.Equal(t, messaging.GatewayDesiredSubject("i", "acme", "a", "dev"), subject)
+		replies = append(replies, body)
+		return nil
+	}
+	return &replies
+}
+
+func TestGatewayChallengeReplay(t *testing.T) {
+	clock := fakeSyncClock(t)
+	api, ctx, subject, status := gatewayConfigFixture(t)
+	replies := recordGatewayReplies(t, api)
+	first := gatewayFrame(t, "", childSync)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, first)
+	require.NoError(t, err)
+	bound := gatewayFrame(t, route.AssignmentID, childSync)
+	clock.advance(59 * time.Minute)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, bound)
+	require.NoError(t, err)
+	again, err := api.HandleGatewayReport(ctx, "i", subject, first)
+	require.NoError(t, err)
+	require.Equal(t, route, again)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, status))
+	require.NoError(t, err, "retry lost confirmation")
+	require.Len(t, *replies, 4)
+	require.Equal(t, (*replies)[0], (*replies)[2])
+	require.Equal(t, bound, (*replies)[1])
+	require.Equal(t, gatewayFrame(t, route.AssignmentID, status), (*replies)[3])
+	got, inner, err := ota.DecodeGatewayReport((*replies)[0])
+	require.NoError(t, err)
+	require.Equal(t, route, got)
+	require.JSONEq(t, `{"v":1,"kind":"sync","syncId":"live","config":{"haveRevision":0}}`, string(inner))
+	clock.advance(time.Minute)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, bound)
+	require.ErrorIs(t, err, ErrGatewayBinding)
+	require.Equal(t, 4, len(*replies), "refused sync was echoed")
+}
+
+func TestGatewayCooldown(t *testing.T) {
+	clock := fakeSyncClock(t)
+	api, ctx, subject, _ := gatewayConfigFixture(t)
+	replies := recordGatewayReplies(t, api)
+	_, err := api.SyncDeviceConfiguration(ctx, "dev", 0)
+	require.NoError(t, err)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	clock.advance(9 * time.Second)
+	for range 2 {
+		_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
+		require.NoError(t, err)
+	}
+	next, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "new", AssignmentID: "open"}, []byte(childSync))
+	require.NoError(t, err)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, next)
+	require.ErrorIs(t, err, ErrSyncThrottled)
+	require.Len(t, *replies, 3)
+	clock.advance(time.Second)
+	fresh, err := api.HandleGatewayReport(ctx, "i", subject, next)
+	require.NoError(t, err)
+	require.NotEqual(t, route.AssignmentID, fresh.AssignmentID)
+	_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
+	require.NoError(t, err, "gateway extended direct cooldown")
+}
+
+func TestGatewayUnconfirmedStatus(t *testing.T) {
+	api, ctx, subject, status := gatewayConfigFixture(t)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	replies := recordGatewayReplies(t, api)
+	wire := append(gatewayFrame(t, route.AssignmentID, status), '\n')
+	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
+	require.ErrorIs(t, err, ErrGatewayBinding)
+	require.Nil(t, reportedState(t, api, ctx))
+	require.Equal(t, [][]byte{wire}, *replies)
+}
+
+func TestGatewayFailedCommitSilent(t *testing.T) {
+	api, ctx, subject, status := gatewayConfigFixture(t)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
+	require.NoError(t, err)
+	replies := recordGatewayReplies(t, api)
+	db := api.RDB.DB(ctx)
+	// All statements succeed. Only COMMIT sees the missing parent.
+	require.NoError(t, db.Exec(`PRAGMA foreign_keys = ON;
+ CREATE TABLE missing (id INTEGER PRIMARY KEY);
+ CREATE TABLE deferred_check (id INTEGER REFERENCES missing(id) DEFERRABLE INITIALLY DEFERRED);
+ CREATE TRIGGER fail_report AFTER INSERT ON device_configuration_states BEGIN INSERT INTO deferred_check VALUES (1); END;
+ CREATE TRIGGER fail_update AFTER UPDATE ON device_configuration_states BEGIN INSERT INTO deferred_check VALUES (1); END;`).Error)
+	wire := gatewayFrame(t, route.AssignmentID, status)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
+	require.ErrorContains(t, err, "FOREIGN KEY")
+	_, err = api.HandleGatewayReport(ctx, "i", subject, wire[:len(wire)-1])
+	require.Error(t, err)
+	require.Empty(t, *replies)
+}
+
+func TestGatewayPreviousSession(t *testing.T) {
+	for _, end := range []string{"direct", "move", "expiry", "renew"} {
+		t.Run(end, func(t *testing.T) {
+			clock := fakeSyncClock(t)
+			api, ctx, subject, status := gatewayConfigFixture(t)
+			db := api.RDB.DB(ctx)
+			send := func(route ota.GatewayConfigRoute, body string) (ota.GatewayConfigRoute, error) {
+				wire, err := ota.EncodeGatewayReport(route, []byte(body))
+				require.NoError(t, err)
+				return api.HandleGatewayReport(ctx, "i", subject, wire)
+			}
+			open := func(id string) ota.GatewayConfigRoute {
+				clock.advance(SyncCooldown)
+				route, err := send(ota.GatewayConfigRoute{SessionID: id, AssignmentID: "open"}, childSync)
+				require.NoError(t, err)
+				return route
+			}
+			old := open("old")
+			_, err := send(old, childSync)
+			require.NoError(t, err)
+			abandoned := open("abandoned")
+			_, err = send(old, status)
+			require.NoError(t, err)
+			require.Equal(t, string(ConfigurationApplied), reportedState(t, api, ctx).ReportedStatus.String)
+			next := open("next")
+			_, err = send(abandoned, status)
+			require.ErrorIs(t, err, ErrGatewayBinding)
+			_, err = send(next, childSync)
+			require.NoError(t, err)
+			_, err = send(old, status)
+			require.NoError(t, err)
+			_, err = send(old, childSync)
+			require.ErrorIs(t, err, ErrGatewayBinding)
+			push := gatewayReport{route: old, gatewayID: deviceOf(t, api, ctx, "a").ID, delivery: true}
+			require.ErrorIs(t, push.bind(db, deviceOf(t, api, ctx, "dev"), false), ErrGatewayBinding)
+
+			switch end {
+			case "direct":
+				api.GatewayDesiredInstance = "i"
+				_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
+				require.NoError(t, err)
+			case "move":
+				for _, token := range []string{"b", "a"} {
+					_, err = api.AssignDeviceGateway(ctx, "dev", token)
+					require.NoError(t, err)
+				}
+			case "expiry":
+				clock.advance(time.Hour - 2*SyncCooldown)
+			case "renew":
+				open("third")
+				_, err = send(next, status)
+				require.NoError(t, err)
+			}
+			_, err = send(old, status)
+			require.ErrorIs(t, err, ErrGatewayBinding)
+			if end == "direct" || end == "move" {
+				var count int64
+				require.NoError(t, db.Model(&gatewayBinding{}).Where("previous_assignment_id IS NOT NULL OR previous_session_id IS NOT NULL OR previous_expires_at IS NOT NULL").Count(&count).Error)
+				require.Zero(t, count)
+			}
+		})
+	}
+}
+
+func TestGatewayBindingLocks(t *testing.T) {
+	api, ctx, subject, status := gatewayConfigFixture(t)
+	db := api.RDB.DB(ctx)
+	var locks []string
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("binding_lock", func(tx *gorm.DB) {
+		if tx.Statement.Table == "gateway_bindings" {
+			if lock, ok := tx.Statement.Clauses["FOR"].Expression.(clause.Locking); ok {
+				locks = append(locks, lock.Strength)
+			}
+		}
+	}))
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	for _, body := range []string{childSync, status} {
+		_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, body))
+		require.NoError(t, err)
+	}
+	push := gatewayReport{route: route, gatewayID: deviceOf(t, api, ctx, "a").ID, delivery: true}
+	require.NoError(t, push.bind(db, deviceOf(t, api, ctx, "dev"), false))
+	push.sync = true // delivery triggered by a sync
+	require.NoError(t, push.bind(db, deviceOf(t, api, ctx, "dev"), false))
+	require.Equal(t, []string{"UPDATE", "UPDATE", "SHARE", "SHARE", "SHARE"}, locks)
 }
