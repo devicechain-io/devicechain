@@ -8,7 +8,7 @@ section: whats-new
 
 ## es
 
-- **Los borradores con IA dicen qué falló.** Un borrador distingue ahora entre un servicio de IA ocupado, uno mal configurado, una respuesta cortada, una descripción que el modelo rechazó y un inquilino que no puede usar la IA. Una respuesta cortada ya no se pide por segunda vez. El límite predeterminado de una respuesta sube de 2048 a 8192 tokens, porque un modelo que razona antes de responder gasta en ello la misma cuota. Si su propio servidor de modelos acepta menos, configure `maxOutputTokens` para el servicio de IA.
+- **Los borradores con IA dicen qué falló.** Un borrador distingue ahora entre un servicio de IA ocupado, uno mal configurado, una respuesta cortada, una descripción que el modelo rechazó y un inquilino que no puede usar la IA. Una respuesta cortada ya no se pide por segunda vez. El límite predeterminado de una respuesta sube de 2048 a 8192 tokens, porque un modelo que razona antes de responder gasta en ello la misma cuota. Si tu propio servidor de modelos acepta menos, configura `maxOutputTokens` para el servicio de IA.
 
 ## zh-CN
 
