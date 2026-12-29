@@ -735,6 +735,8 @@ generated from the schema; do not edit it by hand.
 | `fleetMembershipPreview.enabled` | boolean | `false` | Run bulk changes of kind groups.membership. Turn it on in an upgrade of its own, after every device-management pod runs v2.0 or later. If device-management's extraEnv already sets DC_FLEET_MEMBERSHIP_PREVIEW_ENABLED, that entry takes precedence. |
 | `delegatedAlarmAckPreview` | object | - | Preview opt-in for delegated alarm acknowledgement. |
 | `delegatedAlarmAckPreview.enabled` | boolean | `false` | Let a customer's members propose alarm acknowledgements for a second person to approve. Turn it on in an upgrade of its own, after every user-management and device-management pod runs v2.0 or later. If user-management's extraEnv already sets DC_DELEGATED_ALARM_ACK_ENABLED, that entry takes precedence. |
+| `outcomeIntentsPreview` | object | - | Preview opt-in for outcome intents. |
+| `outcomeIntentsPreview.enabled` | boolean | `false` | Enable outcome intents after upgrading automation and device-management. Requires acting intents. |
 | `fleetSnapshotScalePreview` | object | - | Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods. |
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
 | `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |

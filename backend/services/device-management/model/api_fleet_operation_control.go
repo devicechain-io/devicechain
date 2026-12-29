@@ -1139,7 +1139,11 @@ func (api *Api) ExpireFleetOperations(ctx context.Context) (int, error) {
 	}
 	// Also expire approvals for tenants with no operation to drive.
 	err = db.Transaction(func(tx *gorm.DB) error {
-		return CloseOutcomePermits(tx, expiredOutcomes(tx, seen).Limit(tenantSweepPageSize), IntentExecutionExpired)
+		code := IntentExecutionExpired
+		if !api.OutcomePreview {
+			code = OutcomePreviewOff
+		}
+		return CloseOutcomePermits(tx, api.expiredOutcomes(tx, seen).Limit(tenantSweepPageSize), code)
 	})
 	return aborted, errors.Join(lastErr, err)
 }

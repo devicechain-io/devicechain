@@ -29,6 +29,9 @@ func Offer(ctx context.Context, api *model.Api, o outcome.Offer) (string, error)
 }
 
 func Start(ctx context.Context, api *model.Api, digest, terms string) error {
+	if !api.OutcomePreview {
+		return Refusal(model.OutcomePreviewOff)
+	}
 	claims, err := api.IntentStarter(ctx)
 	if err != nil {
 		return err

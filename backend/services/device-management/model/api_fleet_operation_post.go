@@ -242,6 +242,9 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return abandon(FleetPostFenceRefused)
 		}
 		step, _ := postCtx.Value(outcomeStepKey{}).(*outcomeStep)
+		if step != nil && !api.OutcomePreview {
+			return fleetErr(OutcomePreviewOff, OutcomePreviewOff)
+		}
 		if outcomeWave(&op) != (step != nil) || step != nil && (!api.IntentActing || step.fence(tx, tenant) != nil) {
 			return errFleetClaimLost
 		}

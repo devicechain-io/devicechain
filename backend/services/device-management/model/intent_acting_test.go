@@ -55,6 +55,7 @@ func actingFixture(t *testing.T, n int) *actingEnv {
 func actingOn(t *testing.T, d *driveEnv) *actingEnv {
 	t.Helper()
 	d.api.IntentActing = true
+	d.api.OutcomePreview = true
 	d.api.PrincipalStanding = &reviewersFake{}
 	// The interval, dwell and expiry tests read one clock that they move.
 	previous := fleetClock
@@ -1039,6 +1040,41 @@ func outcomeLease(t *testing.T) (*actingEnv, func() OutcomeOffer) {
 	}
 }
 
+func TestOutcomePreviewOffRenewal(t *testing.T) {
+	e, read := outcomeLease(t)
+	confirm := func() error { return e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", "") }
+	require.NoError(t, confirm())
+	until := read().LeaseUntil
+	e.now = e.now.Add(time.Second)
+	e.api.OutcomePreview = false
+	requireFleetCode(t, confirm(), "PREVIEW_OFF")
+	require.Equal(t, until, read().LeaseUntil)
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", IntentExecutionWithdrawn))
+	require.Equal(t, IntentExecutionWithdrawn, *read().StopCode)
+}
+
+func TestOutcomePreviewOffStop(t *testing.T) {
+	e, read := outcomeLease(t)
+	e.api.OutcomePreview = false
+	rows, _, err := e.api.OutcomePermits(e.ctx, "")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.NoError(t, e.api.StopOutcomeExecution(e.ctx, "r"))
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	require.Equal(t, IntentExecutionUserStop, *read().StopCode)
+}
+
+func TestOutcomePreviewOffSweep(t *testing.T) {
+	e, read := outcomeLease(t)
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+	e.api.OutcomePreview = false
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	require.Equal(t, new("PREVIEW_OFF"), read().StopCode)
+	require.ErrorIs(t, e.api.RDB.DB(e.ctx).Take(&IntentPermitDevice{}).Error, gorm.ErrRecordNotFound)
+	e.api.OutcomePreview = true
+	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+}
+
 func TestOutcomeLeaseLapseAndExpiry(t *testing.T) {
 	e, read := outcomeLease(t)
 	confirm := func() error { return e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", "") }
@@ -1200,6 +1236,39 @@ func (e *outcomeRun) posts(t *testing.T, n int) {
 		require.Contains(t, lines[0].Prior.String, "21")
 		require.Contains(t, lines[0].PostedValue.String, "23")
 	}
+}
+
+func TestOutcomePreviewOffPost(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.api.OutcomePreview = false
+	requireFleetCode(t, e.pass(), "PREVIEW_OFF")
+	require.Zero(t, e.reads)
+	e.posts(t, 0)
+}
+
+func TestOutcomePreviewOffAtPost(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	// A disabled replica gets a step planned under the previous setting.
+	e.before = func() { e.api.OutcomePreview = false }
+	requireFleetCode(t, e.pass(), "PREVIEW_OFF")
+	require.Nil(t, e.before)
+	e.posts(t, 0)
+}
+
+func TestOutcomePreviewOffAfterPost(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	fleetPostHook = func(stage string, _ *gorm.DB) {
+		if stage == "done" {
+			e.api.OutcomePreview = false
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	require.NoError(t, e.pass())
+	require.False(t, e.api.OutcomePreview)
+	e.posts(t, 1)
+	require.Equal(t, FleetDispatchDispatched, e.firstStep(t).Dispatch)
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	e.stopped(t, "PREVIEW_OFF")
 }
 
 func TestOutcomeAtomicPost(t *testing.T) {

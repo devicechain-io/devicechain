@@ -27,6 +27,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// OutcomePreviewOff is both the refusal and the durable reason for closing an open permit.
+const OutcomePreviewOff = "PREVIEW_OFF"
+
 // ErrOutcomeBaseline returns the verified identity with no usable configuration.
 var ErrOutcomeBaseline = errors.New("outcome configuration baseline unavailable")
 
@@ -359,6 +362,9 @@ func (api *Api) ConfirmOutcomePermit(ctx context.Context, id int64, review, term
 		if reason != "" {
 			return CloseOutcomePermits(tx, tx.Where("review_digest = ?", review), reason)
 		}
+		if !api.OutcomePreview {
+			return fleetErr(OutcomePreviewOff, OutcomePreviewOff)
+		}
 		if !api.IntentActing {
 			return fleetErr(IntentExecutionUnavailable, IntentExecutionUnavailable)
 		}
@@ -428,6 +434,9 @@ func (o OutcomeOffer) lockStep(tx *gorm.DB, id int64) (OutcomeOffer, error) {
 func (api *Api) driveOutcome(ctx context.Context, id int64, act bool) error {
 	db := api.RDB.DB(ctx)
 	var s outcomeStep
+	if act && !api.OutcomePreview {
+		return fleetErr(OutcomePreviewOff, OutcomePreviewOff)
+	}
 	if act && !api.IntentActing || core.IsSystemContext(ctx) {
 		return core.ErrNoTenant
 	}

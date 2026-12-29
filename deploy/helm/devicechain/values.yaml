@@ -1347,6 +1347,10 @@ fleetMembershipPreview:
 delegatedAlarmAckPreview:
   enabled: false
 
+# Requires intentExecutionPreview.enabled. Enable only after both services upgrade.
+outcomeIntentsPreview:
+  enabled: false
+
 # Preview. Publish this instance's sealed daily usage per tenant (events, registered devices,
 # accepted commands) for a provider to collect. On, event-management runs under a dedicated
 # ServiceAccount that may only get and patch 62 ConfigMaps, dc-<instance.id>-usage-00 to -61,

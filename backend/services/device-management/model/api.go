@@ -148,6 +148,7 @@ type Api struct {
 	// IntentActing is this process's opt-in to acting intents. Off, none is offered, started or driven,
 	// and no line of an earlier wave is applied.
 	IntentActing    bool
+	OutcomePreview  bool
 	OutcomeProfiles []string
 	OutcomeObserver func(context.Context, outcome.Batch) outcome.Answer
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.

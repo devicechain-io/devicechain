@@ -656,6 +656,17 @@
         }
       }
     },
+    "outcomeIntentsPreview": {
+      "type": "object",
+      "description": "Preview opt-in for outcome intents.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable outcome intents after upgrading automation and device-management. Requires acting intents."
+        }
+      }
+    },
     "areas3dPreview": {
       "type": "object",
       "description": "Preview opt-in for three-dimensional areas.",

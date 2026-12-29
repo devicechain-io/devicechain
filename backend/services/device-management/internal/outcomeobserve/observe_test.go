@@ -256,6 +256,7 @@ func reviewFixture(t *testing.T) (context.Context, *model.Api, *outcome.Review, 
 	ctx := f.ctx
 	db := api.RDB.DB(ctx)
 	api.PrincipalStanding, api.IntentActing = standing{}, true
+	api.OutcomePreview = true
 	require.NoError(t, db.AutoMigrate(&model.IntentExecutionPolicy{}, &model.IntentPermit{}, &model.IntentOffer{}, &model.FleetOperation{}, &model.FleetOperationLine{}, &controljournal.Policy{}, &controljournal.ActivationStage{}, &controljournal.DeliveryHold{}))
 	require.NoError(t, db.Create(&model.IntentExecutionPolicy{Enabled: true}).Error)
 	for _, table := range []string{"commands", "control_activation_identities", "control_activation_releases"} {
@@ -474,6 +475,13 @@ func TestOutcomeLiveOfferBlocksReplacement(t *testing.T) {
 	_, err = Offer(ctx, api, freeze())
 	require.EqualError(t, err, model.IntentExecutionTermsChanged)
 	require.NoError(t, Start(starterContext(ctx, api), api, old.ReviewDigest, terms))
+}
+
+func TestOutcomePreviewOffStart(t *testing.T) {
+	ctx, api, digest, terms := offeredOutcome(t)
+	api.OutcomePreview = false
+	require.EqualError(t, Start(ctx, api, digest, terms), "PREVIEW_OFF")
+	require.NoError(t, Revoke(ctx, api, digest))
 }
 
 func TestOutcomeProfileList(t *testing.T) {
