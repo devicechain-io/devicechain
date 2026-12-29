@@ -2,7 +2,7 @@
 # Copyright The DeviceChain Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Start (or stop) the two background processes a guide capture needs on the dev box:
+# Start (or stop) the background processes a guide capture needs on the dev box:
 #
 #   1. kubectl port-forward svc/event-sources 8081:8081   (the ingress does not expose
 #      the ingest port the simulator posts to)
@@ -10,7 +10,12 @@
 #      only mints the tenant and identity: devices, assignments, rules and dashboards come
 #      from this process)
 #
-# Both die with the shell that started them, so this runs them detached with pid files.
+#   3. only with GUIDE_MQTT_FORWARD=<port>: kubectl port-forward svc/dc-nats <port>:1883, for a
+#      kind cluster that does not publish the broker's port on 1883. widgetlab's sensors take
+#      commands over MQTT and its actor stops without a broker. Create that sim with
+#      --mqtt-broker ssl://localhost:<port>.
+#
+# All die with the shell that started them, so this runs them detached with pid files.
 # Idempotent: a process that is already up (by pid file, or by its port) is left alone.
 #
 #   hack/guide-capture/bringup.sh up        # default
@@ -35,6 +40,8 @@ run="$here/.run"
 instance="${GUIDE_INSTANCE:-guide}"
 kctx="${GUIDE_KUBE_CONTEXT:-kind-devicechain}"
 sims="${GUIDE_SIMS:-acme:8090 widgets:8091}"
+mqtt_port="${GUIDE_MQTT_FORWARD:-}"
+sims_dir="${GUIDE_SIMS_DIR:-$HOME/.devicechain/sims}" # session.ts reads the same variable
 
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) win=1 ;; *) win=0 ;; esac
 exe=""
@@ -105,7 +112,7 @@ start_bg() { # name, then the command
 up() {
   # The hero sim is mandatory; the others are skipped when their handshake is absent.
   local hero="${sims%%:*}"
-  [ -f "$HOME/.devicechain/sims/$hero.json" ] || {
+  [ -f "$sims_dir/$hero.json" ] || {
     echo "no sim handshake for $hero: run 'dcctl sim create $hero --manifest buildingpulse --seed 42 -i $instance' first" >&2
     exit 1
   }
@@ -129,12 +136,28 @@ up() {
     }
   fi
 
+  if [ -n "$mqtt_port" ]; then
+    if ours mqtt-forward kubectl; then
+      echo "mqtt-forward: ours (pid $(cat "$run/mqtt-forward.pid")) and running"
+    elif port_open "localhost:$mqtt_port"; then
+      echo "localhost:$mqtt_port is already listening, but not from a process this script started. Choose another GUIDE_MQTT_FORWARD." >&2
+      exit 1
+    else
+      start_bg mqtt-forward kubectl --context "$kctx" -n "dci-$instance" port-forward svc/dc-nats "$mqtt_port:1883"
+      for _ in 1 2 3 4 5 6 7 8 9 10; do port_open "localhost:$mqtt_port" && break; sleep 1; done
+      port_open "localhost:$mqtt_port" || {
+        echo "mqtt-forward did not open localhost:$mqtt_port; see $run/mqtt-forward.log" >&2
+        exit 1
+      }
+    fi
+  fi
+
   # 2. one simulator actor per sim, each on its own control port
   local built=0 entry name control
   for entry in $sims; do
     name="${entry%%:*}"
     control="localhost:${entry##*:}"
-    if [ ! -f "$HOME/.devicechain/sims/$name.json" ]; then
+    if [ ! -f "$sims_dir/$name.json" ]; then
       echo "dc-simulator[$name]: no handshake, skipped (create it with dcctl sim create)"
       continue
     fi
@@ -152,7 +175,7 @@ up() {
         (cd "$root/backend/sims/dc-simulator" && go build -o "$run/dc-simulator$exe" .)
         built=1
       fi
-      start_bg "dc-simulator-$name" "$run/dc-simulator$exe" --handshake "$HOME/.devicechain/sims/$name.json" --port "${entry##*:}"
+      start_bg "dc-simulator-$name" "$run/dc-simulator$exe" --handshake "$sims_dir/$name.json" --port "${entry##*:}"
       for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do port_open "$control" && break; sleep 1; done
       port_open "$control" || {
         echo "dc-simulator[$name] did not come up on $control; see $run/dc-simulator-$name.log" >&2
@@ -177,7 +200,7 @@ status() {
 down() {
   local entry pairs=""
   for entry in $sims; do pairs="$pairs dc-simulator-${entry%%:*}:dc-simulator"; done
-  for pair in $pairs dc-simulator:dc-simulator port-forward:kubectl; do
+  for pair in $pairs dc-simulator:dc-simulator port-forward:kubectl mqtt-forward:kubectl; do
     local name="${pair%%:*}" want="${pair##*:}"
     if [ -f "$run/$name.pid" ]; then
       local pid

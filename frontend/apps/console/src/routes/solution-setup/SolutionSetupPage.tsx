@@ -192,6 +192,7 @@ function Setup({ storageKey }: { storageKey: string }) {
       </NumberValidityScope>
       <div className="flex flex-wrap gap-2">
         <Button
+          data-shot="solution-review"
           loading={busy}
           disabled={numbers.unreadable}
           disabledReason={numbers.unreadable ? t('common:numberFieldsUnreadable') : null}
@@ -230,6 +231,8 @@ function TemplateChoice({ onChoose }: { onChoose: (recipe: Recipe) => void }) {
               type="button"
               variant="outline"
               aria-label={t(`template_${id}`)}
+              data-shot="solution-template"
+              data-shot-for={id}
               aria-describedby={`solution-${id}`}
               className="flex h-full w-full flex-col items-stretch justify-start gap-0 overflow-hidden whitespace-normal rounded-lg p-0 text-start hover:border-primary"
               onClick={() => onChoose(templateRecipe(id, t))}

@@ -145,11 +145,7 @@ for (const recipe of recipes) {
     // who did something still says it. (4) The sim identities' own addresses also appear in text
     // the console renders from data it does not know is an address (an artifact's provenance, an
     // update's "assigned by"); every text occurrence of one is substituted the same way.
-    // A recipe whose subject IS the toast (an export's "done" notice) keeps it; its setup holds
-    // the pointer over the toast so its timer is paused.
-    if (!recipe.keepToasts) {
-      await page.addStyleTag({ content: '[data-sonner-toaster], [data-sonner-toast] { display: none !important; }' });
-    }
+    await page.addStyleTag({ content: '[data-sonner-toaster], [data-sonner-toast] { display: none !important; }' });
     await page.evaluate(({ persona, simAddresses }) => {
       (document.activeElement as HTMLElement | null)?.blur?.();
       for (const el of document.querySelectorAll('[data-shot-pii]')) {

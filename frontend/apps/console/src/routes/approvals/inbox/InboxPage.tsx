@@ -104,7 +104,7 @@ function Row({ item, target, open, gone, round, onToggle, onChanged }: {
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {path && <Button asChild variant="link"><Link to={path(target.id)}>{t('ownPage')}</Link></Button>}
-        <Button variant={open ? 'outline' : 'default'} aria-expanded={open} aria-describedby={headingId} onClick={onToggle}>
+        <Button data-shot="approval-review" variant={open ? 'outline' : 'default'} aria-expanded={open} aria-describedby={headingId} onClick={onToggle}>
           {t(open ? 'close' : 'review')}
         </Button>
       </div>
