@@ -81,7 +81,7 @@ func CompileGeometry(document []byte) (Compiled, error) {
 	if len(document) == 0 {
 		return Compiled{}, errors.New("the geometry document is empty")
 	}
-	env := geometryEnvelope{}
+	env := geometryEnvelope{document: document}
 	if err := json.Unmarshal(document, &env); err != nil {
 		return Compiled{}, fmt.Errorf("unreadable geometry envelope: %w", err)
 	}
