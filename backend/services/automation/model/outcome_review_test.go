@@ -12,6 +12,7 @@ import (
 	o "github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 type reviewFeed struct {
@@ -51,8 +52,9 @@ func TestOutcomeIndependentVotes(t *testing.T) {
 
 type offerFeed struct {
 	reviewFeed
-	got     o.Offer
-	revoked string
+	got       o.Offer
+	revoked   string
+	revokeErr error
 }
 
 func (f *offerFeed) OfferOutcomeExecution(_ context.Context, in o.Offer) (*ExecutionState, error) {
@@ -62,7 +64,7 @@ func (f *offerFeed) OfferOutcomeExecution(_ context.Context, in o.Offer) (*Execu
 
 func (f *offerFeed) RevokeOutcomeOffer(_ context.Context, digest string) error {
 	f.revoked = digest
-	return nil
+	return f.revokeErr
 }
 
 func approvedOutcome(t *testing.T) (*Api, *trialFeed, func(string, int64) error, *offerFeed, OutcomeDecision) {
@@ -102,6 +104,115 @@ func approvedOutcome(t *testing.T) (*Api, *trialFeed, func(string, int64) error,
 	require.Equal(t, a.Evidence, sender.got.Review)
 	require.Equal(t, []o.Reviewer{{Principal: "voter", Session: "voter-session", Incarnation: "identity-1"}}, sender.got.Reviewers)
 	return api, f, pub, sender, last
+}
+
+func TestOutcomeRequestReturnsStoredVotes(t *testing.T) {
+	api, f, _, sender, _ := approvedOutcome(t)
+	ctx := tenantCtx(tenantA)
+	saved, err := api.OutcomeReview(ctx, sender.got.ReviewDigest)
+	require.NoError(t, err)
+	f.now = f.now.Add(time.Second)
+	got, err := api.RequestOutcomeReview(ctx, "a", 1, "another")
+	require.NoError(t, err)
+	require.Equal(t, saved, got)
+	require.Equal(t, sender.got.ReviewDigest, got.Digest)
+}
+
+func TestOutcomeRequestKeepsRevocationUntilNextDecision(t *testing.T) {
+	api, f, _, sender, _ := approvedOutcome(t)
+	ctx, digest := tenantCtx(tenantA), sender.got.ReviewDigest
+	require.NoError(t, api.RevokeOutcomeApproval(ctx, digest, person))
+	saved, err := api.OutcomeReview(ctx, digest)
+	require.NoError(t, err)
+	require.NotNil(t, saved.RevokedAt)
+	got, err := api.RequestOutcomeReview(ctx, "a", 1, "another")
+	require.NoError(t, err)
+	require.Equal(t, saved, got)
+	_, err = api.OutcomeApprovalUsable(ctx, digest)
+	wantCode(t, err, "OUTCOME_REVOKED")
+
+	f.now = f.now.Add(time.Minute)
+	require.NoError(t, api.tickOutcomes(ctx))
+	next, err := api.RequestOutcomeReview(ctx, "a", 1, "another")
+	require.NoError(t, err)
+	require.NotEqual(t, saved.Digest, next.Digest)
+	require.NotEqual(t, saved.DecisionDigest, next.DecisionDigest)
+	require.Nil(t, next.RevokedAt)
+	_, err = api.OutcomeApprovalUsable(ctx, next.Digest)
+	wantCode(t, err, "OUTCOME_FLOOR_UNMET")
+}
+
+func TestOutcomeUnknownRevokeStaysLocal(t *testing.T) {
+	api, _, _, sender, _ := approvedOutcome(t)
+	err := api.RevokeOutcomeApproval(tenantCtx(tenantA), "unknown", person)
+	require.Empty(t, sender.revoked)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestOutcomeForeignDigestIsMissing(t *testing.T) {
+	api, _, _, sender, _ := approvedOutcome(t)
+	ctx, digest := tenantCtx(tenantB), sender.got.ReviewDigest
+	row, err := api.OutcomeReview(ctx, digest)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Empty(t, row)
+	require.ErrorIs(t, api.RevokeOutcomeApproval(ctx, digest, person), gorm.ErrRecordNotFound)
+	require.Empty(t, sender.revoked)
+	_, err = api.OutcomeApprovalUsable(tenantCtx(tenantA), digest)
+	require.NoError(t, err)
+}
+
+func TestOutcomeWithdrawalRetriesLostReply(t *testing.T) {
+	api, f, _, sender, _ := approvedOutcome(t)
+	ctx, digest := tenantCtx(tenantA), sender.got.ReviewDigest
+	sender.revokeErr = context.DeadlineExceeded
+	require.ErrorIs(t, api.RevokeOutcomeApproval(ctx, digest, person), context.DeadlineExceeded)
+	require.Equal(t, digest, sender.revoked)
+	first, err := api.OutcomeReview(ctx, digest)
+	require.NoError(t, err)
+	require.Equal(t, new(person), first.RevokedBy)
+	require.Equal(t, &f.now, first.RevokedAt)
+
+	f.now = f.now.Add(time.Minute)
+	sender.revoked, sender.revokeErr = "", nil
+	require.NoError(t, api.RevokeOutcomeApproval(ctx, digest, "another"))
+	require.Equal(t, digest, sender.revoked)
+	again, err := api.OutcomeReview(ctx, digest)
+	require.NoError(t, err)
+	require.Equal(t, first, again)
+}
+
+func TestOutcomeWithdrawalWithPreviewOff(t *testing.T) {
+	api, _, _, sender, _ := approvedOutcome(t)
+	ctx, digest := tenantCtx(tenantA), sender.got.ReviewDigest
+	api.OutcomePreview = false
+	require.NoError(t, api.RetireOutcome(ctx, "a", 1))
+	require.NoError(t, api.RevokeOutcomeApproval(ctx, digest, person))
+	require.Equal(t, digest, sender.revoked)
+	row, err := api.OutcomeReview(ctx, digest)
+	require.NoError(t, err)
+	require.NotNil(t, row.RevokedAt)
+	require.Equal(t, sender.got.Review, row.Evidence)
+}
+
+func TestOutcomePreviewOffRefusesNewWork(t *testing.T) {
+	api, f, publish, sender, _ := approvedOutcome(t)
+	ctx, digest := tenantCtx(tenantA), sender.got.ReviewDigest
+	api.OutcomePreview = false
+	require.ErrorIs(t, publish("b", 1), ErrSeamUnserved)
+	require.ErrorIs(t, api.tickOutcomes(ctx), ErrSeamUnserved)
+	_, err := api.RequestOutcomeReview(ctx, "a", 1, person)
+	require.ErrorIs(t, err, ErrSeamUnserved)
+	require.ErrorIs(t, api.ApproveOutcomeReview(reviewContext(tenantA, "another", f.now), digest, 1), ErrSeamUnserved)
+	_, err = api.PrepareOutcomeExecution(ctx, digest)
+	require.ErrorIs(t, err, ErrSeamUnserved)
+}
+
+func TestOutcomeStoredTrialWithPreviewOff(t *testing.T) {
+	api, _, _, _, last := approvedOutcome(t)
+	api.OutcomePreview = false
+	report, err := api.OutcomeTrialReport(tenantCtx(tenantA), "a", 1)
+	require.NoError(t, err)
+	require.Equal(t, last.Digest, report.Last.Digest)
 }
 
 func TestOutcomeReview(t *testing.T) {

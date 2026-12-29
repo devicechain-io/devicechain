@@ -35,7 +35,7 @@ func (api *Api) OutcomeTrialReport(ctx context.Context, token string, version in
 	if err != nil {
 		return nil, err
 	}
-	if !api.OutcomePreview || core.IsSystemContext(ctx) {
+	if core.IsSystemContext(ctx) {
 		return nil, ErrSeamUnserved
 	}
 	r := &OutcomeTrialReport{Actions: map[string]int{}, Reasons: map[string]int{}}

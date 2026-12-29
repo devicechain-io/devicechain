@@ -6,11 +6,13 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
 	o "github.com/devicechain-io/dc-microservice/outcome"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
 
@@ -97,10 +99,42 @@ func (api *Api) outcomeBinding(tx *gorm.DB, s *trialState, tenant, token string,
 	return b, spec, nil
 }
 
+func loadOutcomeReview(db *gorm.DB, tenant, digest string) (OutcomeApproval, error) {
+	var row OutcomeApproval
+	err := db.Where("tenant_id = ? AND digest = ?", tenant, digest).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return row, rdb.NewNotFound("no matching outcome review exists")
+	}
+	return row, err
+}
+
+// OutcomeReview reads the stored evidence and votes even after withdrawal or retirement.
+func (api *Api) OutcomeReview(ctx context.Context, digest string) (OutcomeApproval, error) {
+	var row OutcomeApproval
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return row, err
+	}
+	if core.IsSystemContext(ctx) {
+		return row, ErrSeamUnserved
+	}
+	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{StatementTimeout: 2500 * time.Millisecond}, func(ctx context.Context, tx *gorm.DB) error {
+		if err := rdb.CheckTenantFence(ctx, tx, tenant); err != nil {
+			return err
+		}
+		row, err = loadOutcomeReview(tx, tenant, digest)
+		return err
+	})
+	return row, err
+}
+
 func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version int32, actor string) (OutcomeApproval, error) {
 	var row OutcomeApproval
 	if err := checkActor(actor); err != nil {
 		return row, err
+	}
+	if !api.OutcomePreview {
+		return row, ErrSeamUnserved
 	}
 	r, err := api.OutcomeTrialReport(ctx, token, version)
 	if err != nil {
@@ -126,6 +160,11 @@ func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version 
 			LongestGapMinutes: r.LongestGapMinutes, Actions: r.Actions, Reasons: r.Reasons, DecisionsDigest: r.DecisionsDigest}}
 		wire, digest, err := doc.Freeze(spec)
 		if err != nil {
+			return err
+		}
+		// The frozen digest identifies the whole round, including a final withdrawal.
+		row, err = loadOutcomeReview(tx, rt.TenantId, digest)
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
 		reviews, err := json.Marshal([]promotionRound{{RequestedBy: actor, RequestedAt: now.UTC(), ReviewBy: now.Add(reviewWindow).UTC()}})
@@ -179,8 +218,8 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	var row OutcomeApproval
-	if err := api.RDB.DB(ctx).Where("tenant_id = ? AND digest = ?", tenant, digest).Take(&row).Error; err != nil {
+	row, err := loadOutcomeReview(api.RDB.DB(ctx), tenant, digest)
+	if err != nil {
 		return err
 	}
 	if row.RevokedAt != nil {
@@ -237,8 +276,8 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 		return standingErr
 	}
 	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
-		var current OutcomeApproval
-		if err := tx.Where("tenant_id = ? AND digest = ?", tenant, digest).Take(&current).Error; err != nil {
+		current, err := loadOutcomeReview(tx, tenant, digest)
+		if err != nil {
 			return err
 		}
 		if current.RevokedAt != nil || current != row {
@@ -280,12 +319,17 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 }
 
 // RevokeOutcomeApproval also withdraws a pending request, including after retirement.
+// The public API must authorize the caller before invoking this method.
 func (api *Api) RevokeOutcomeApproval(ctx context.Context, digest, actor string) error {
 	if err := checkActor(actor); err != nil {
 		return err
 	}
-	err := api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, _ *trialState, now time.Time) error {
-		return tx.Model(&OutcomeApproval{}).Where("tenant_id = ? AND digest = ? AND revoked_at IS NULL", rt.TenantId, digest).
+	err := api.writeStoredTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, _ *trialState, now time.Time) error {
+		row, err := loadOutcomeReview(tx, rt.TenantId, digest)
+		if err != nil || row.RevokedAt != nil {
+			return err
+		}
+		return tx.Model(&row).Where("tenant_id = ? AND digest = ?", rt.TenantId, digest).
 			Updates(map[string]any{"revoked_at": now.UTC(), "revoked_by": actor}).Error
 	})
 	if err != nil {

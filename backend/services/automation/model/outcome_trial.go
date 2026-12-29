@@ -47,11 +47,19 @@ func (api *Api) observeTrial(ctx context.Context, b o.Batch) o.Answer {
 
 // All writers take api.write's tenant lock, including publication and pruning.
 func (api *Api) writeTrial(ctx context.Context, fn func(*gorm.DB, *outcomeRuntime, *trialState, time.Time) error) error {
+	if !api.OutcomePreview {
+		return ErrSeamUnserved
+	}
+	return api.writeStoredTrial(ctx, fn)
+}
+
+// Retirement and withdrawal still need the tenant lock and incarnation fence with Preview off.
+func (api *Api) writeStoredTrial(ctx context.Context, fn func(*gorm.DB, *outcomeRuntime, *trialState, time.Time) error) error {
 	tenant, err := tenantOf(ctx)
 	if err != nil {
 		return err
 	}
-	if !api.OutcomePreview || core.IsSystemContext(ctx) {
+	if core.IsSystemContext(ctx) {
 		return ErrSeamUnserved
 	}
 	ctx, inc := rdb.ObserveFreshTenantIncarnation(ctx)
@@ -175,7 +183,7 @@ func (s *trialState) index(token string, version int32) int {
 // A zero due time parks the tenant row when the last publication leaves.
 func (api *Api) RetireOutcome(ctx context.Context, token string, version int32) error {
 	defer api.stopStaleOutcomes(ctx)
-	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
+	return api.writeStoredTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
 		i := s.index(token, version)
 		if i < 0 {
 			return refuse(CodeVersionMismatch, "expected the current outcome publication")
