@@ -8,24 +8,21 @@ import { formatNumber, formatDateTime } from '@/lib/format';
 import { recordName } from '@/lib/record-name';
 import type { DeviceState, Reading } from './live';
 
-/** A device of the floor with what is known about it now. */
+/** A device of the building with what is known about it now. */
 export interface PlanDevice {
   token: string;
   name: string | null;
-  /** Null while it needs a place. */
+  /** Both are null while it needs a place. */
+  floor: string | null;
   room: string | null;
   /** Null when the caller may not see it or there is none. Never drawn then. */
   point: BuildingPlan['placements'][number]['point'];
   readings: Reading[] | 'failed' | undefined;
+  /** There are too many devices to read them all, and this one is not asked for now. */
+  unread: boolean;
   /** The most urgent first. */
   alarms: Alarm[];
   state: DeviceState;
-}
-
-/** One choice, shared by the drawing and the list. */
-export interface Selection {
-  room?: string;
-  device?: string;
 }
 
 export function metresText(metres: number): string {
@@ -37,6 +34,9 @@ export function placeText([right, ahead]: readonly [number, number], metric: boo
   return metric ? t('place', { right: formatNumber(right), ahead: formatNumber(ahead) })
     : t('placePixels', { right: formatNumber(Math.round(right)), ahead: formatNumber(Math.round(ahead)) });
 }
+
+/** The state in words. Nothing is said about readings that were not asked for. */
+export const stateText = ({ state, readings, unread }: PlanDevice, t: TFunction<'buildings'>) => t(state === 'silent' && unread && !readings ? 'notRead' : `state_${state}`);
 
 /** The value with its unit. */
 export function readingText({ value, textValue, unit }: Reading): string {
@@ -54,7 +54,7 @@ export function shownReading({ readings, alarms }: PlanDevice): Reading | undefi
 export function spokenDevice(device: PlanDevice, room: string | undefined, t: TFunction<'buildings'>): string {
   const reading = shownReading(device);
   return [
-    recordName(device), room, t(`state_${device.state}`),
+    recordName(device), room, stateText(device, t),
     reading && `${reading.name} ${readingText(reading)}, ${formatDateTime(reading.occurredTime)}`,
   ].filter(Boolean).join(', ');
 }

@@ -197,7 +197,7 @@ async function rename(name: string) {
 }
 /** Someone else moves a device on the live plan. The draft does not notice. */
 const moves = (deviceToken: string, roomKey: string, x: number, y: number, z = 1) => {
-  placements = placements.map((p) => (p.deviceToken === deviceToken ? { deviceToken, roomKey, point: { x, y, z } } : p));
+  placements = placements.map((p) => (p.deviceToken === deviceToken ? { deviceToken, floorKey: 'g', roomKey, point: { x, y, z } } : p));
   server.epoch = String(Number(server.epoch) + 1);
 };
 const inDialog = async (name: string) => press(within(await screen.findByRole('dialog')).getByRole('button', { name }));

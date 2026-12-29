@@ -175,7 +175,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     });
     if (!live) return;
     const [{ placementEpoch }, lost] = 'building' in live ? [live.building, losePlace(floor, live.placements)] : [live, []];
-    const names = new Map('building' in live ? live.floor.rooms.flatMap(({ devices }) => devices.map((device) => [device.token, device] as const)) : []);
+    const names = new Map('building' in live ? live.floors.flatMap(({ rooms }) => rooms).flatMap(({ devices }) => devices.map((device) => [device.token, device] as const)) : []);
     const description = <>{t('publishText')}{lost.length > 0 && (
       <span className="mt-3 block max-h-40 overflow-y-auto text-foreground">
         <span className="block font-medium">{t('publishLoses', { count: lost.length })}</span>
