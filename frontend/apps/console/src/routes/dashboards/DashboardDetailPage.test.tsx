@@ -67,6 +67,7 @@ describe('DashboardDetailPage', () => {
   it('opens an authored target through the published door even for an author', async () => {
     h.authorities = ['dashboard:read', 'dashboard:write'];
     vi.mocked(getPublishedDashboard).mockResolvedValue({
+      id: '7',
       token: 'ops', name: 'Ops', description: null, definition, version: 2, publishedAt: '2026-10-10T00:00:00Z',
     });
     renderPage('/dashboards/ops?published=1&bind.device=pump-2');
@@ -78,6 +79,7 @@ describe('DashboardDetailPage', () => {
   it('an author loads the draft and never the published door', async () => {
     h.authorities = ['dashboard:read', 'dashboard:write'];
     vi.mocked(getDashboard).mockResolvedValue({
+      id: '7',
       token: 'ops',
       name: 'Ops',
       description: null,
@@ -95,6 +97,7 @@ describe('DashboardDetailPage', () => {
   it('a read-only member loads the published snapshot and never the draft', async () => {
     h.authorities = ['dashboard:read'];
     vi.mocked(getPublishedDashboard).mockResolvedValue({
+      id: '7',
       token: 'ops',
       name: 'Ops',
       description: null,
@@ -128,7 +131,7 @@ describe('DashboardDetailPage', () => {
         title: 'T',
         widgets: [{ type: 'alarm-table' }, { type: 'battery' }, { nope: 1 }],
       });
-      const row = { token: 'ops', name: 'Ops', description: null, definition: withWidgets };
+      const row = { id: '7', token: 'ops', name: 'Ops', description: null, definition: withWidgets };
       vi.mocked(getDashboard).mockResolvedValue({ ...row, updatedAt: null, publishedVersion: 1 });
       vi.mocked(getPublishedDashboard).mockResolvedValue({ ...row, version: 2, publishedAt: '2026-10-10T00:00:00Z' });
       let release!: () => void;

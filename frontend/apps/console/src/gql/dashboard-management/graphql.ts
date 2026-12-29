@@ -102,7 +102,7 @@ export type DashboardsQueryVariables = Exact<{
 }>;
 
 
-export type DashboardsQuery = { dashboards: { results: Array<{ token: string, name: string | null, description: string | null, createdAt: string | null, updatedAt: string | null, publishedVersion: number | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type DashboardsQuery = { dashboards: { results: Array<{ id: string, token: string, name: string | null, description: string | null, createdAt: string | null, updatedAt: string | null, publishedVersion: number | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type DashboardShareLinkMetadataFragment = { id: string, customerToken: string, version: number, createdAt: string, expiresAt: string, revokedAt: string | null };
 
@@ -133,7 +133,7 @@ export type DashboardQueryVariables = Exact<{
 }>;
 
 
-export type DashboardQuery = { dashboard: { token: string, name: string | null, description: string | null, definition: string, updatedAt: string | null, publishedVersion: number | null } | null };
+export type DashboardQuery = { dashboard: { id: string, token: string, name: string | null, description: string | null, definition: string, updatedAt: string | null, publishedVersion: number | null } | null };
 
 export type DashboardPublishedVersionQueryVariables = Exact<{
   token: string;
@@ -147,7 +147,14 @@ export type PublishedDashboardQueryVariables = Exact<{
 }>;
 
 
-export type PublishedDashboardQuery = { publishedDashboard: { token: string, name: string | null, description: string | null, version: number, publishedAt: string, definition: string } | null };
+export type PublishedDashboardQuery = { publishedDashboard: { id: string, token: string, name: string | null, description: string | null, version: number, publishedAt: string, definition: string } | null };
+
+export type PublishedDashboardWithoutIdQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type PublishedDashboardWithoutIdQuery = { publishedDashboard: { token: string, name: string | null, description: string | null, version: number, publishedAt: string, definition: string } | null };
 
 export type CreateDashboardMutationVariables = Exact<{
   request: DashboardCreateRequest;
@@ -272,6 +279,7 @@ export const DashboardsDocument = new TypedDocumentString(`
     query Dashboards($criteria: DashboardSearchCriteria!) {
   dashboards(criteria: $criteria) {
     results {
+      id
       token
       name
       description
@@ -335,6 +343,7 @@ export const RevokeDashboardShareLinkDocument = new TypedDocumentString(`
 export const DashboardDocument = new TypedDocumentString(`
     query Dashboard($token: String!) {
   dashboard(token: $token) {
+    id
     token
     name
     description
@@ -354,6 +363,7 @@ export const DashboardPublishedVersionDocument = new TypedDocumentString(`
 export const PublishedDashboardDocument = new TypedDocumentString(`
     query PublishedDashboard($token: String!) {
   publishedDashboard(token: $token) {
+    id
     token
     name
     description
@@ -363,6 +373,18 @@ export const PublishedDashboardDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<PublishedDashboardQuery, PublishedDashboardQueryVariables>;
+export const PublishedDashboardWithoutIdDocument = new TypedDocumentString(`
+    query PublishedDashboardWithoutId($token: String!) {
+  publishedDashboard(token: $token) {
+    token
+    name
+    description
+    version
+    publishedAt
+    definition
+  }
+}
+    `) as unknown as TypedDocumentString<PublishedDashboardWithoutIdQuery, PublishedDashboardWithoutIdQueryVariables>;
 export const CreateDashboardDocument = new TypedDocumentString(`
     mutation CreateDashboard($request: DashboardCreateRequest!) {
   createDashboard(request: $request) {

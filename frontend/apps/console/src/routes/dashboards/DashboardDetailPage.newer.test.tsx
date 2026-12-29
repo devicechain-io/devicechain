@@ -33,6 +33,7 @@ import { getDashboard, getPublishedDashboard } from '@/lib/api/dashboards';
 import DashboardDetailPage from './DashboardDetailPage';
 
 const stored = (schemaVersion: number) => ({
+  id: '7',
   token: 'ops',
   name: 'Ops',
   description: null,

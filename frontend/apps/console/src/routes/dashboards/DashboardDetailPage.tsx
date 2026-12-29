@@ -26,6 +26,7 @@ import {
   getPublishedDashboard,
   isNotPublishedError,
   type Dashboard,
+  type PublishedDashboard,
 } from '@/lib/api/dashboards';
 import { preloadWidgets } from '@devicechain/widgets';
 import { defaultWidgetRegistry } from './editor/widgetRegistry';
@@ -36,13 +37,16 @@ const NOT_PUBLISHED = Symbol('not-published');
 const loadWorkspace = () => import('./editor/DashboardWorkspace');
 const DashboardWorkspace = lazyRetry(() => loadWorkspace().then(({ DashboardWorkspace }) => ({ default: DashboardWorkspace })));
 
+type OpenedDashboard = Omit<Dashboard, 'id'> & Pick<PublishedDashboard, 'id'>;
+
 // Adapts the published snapshot to the shape the page renders from the draft. The
 // snapshot has no updatedAt: a viewer never saves, so there is no baseline to carry.
-async function loadPublished(token: string): Promise<Dashboard | typeof NOT_PUBLISHED | null> {
+async function loadPublished(token: string): Promise<OpenedDashboard | typeof NOT_PUBLISHED | null> {
   try {
     const published = await getPublishedDashboard(token);
     if (!published) return null;
     return {
+      id: published.id,
       token: published.token,
       name: published.name,
       description: published.description,
