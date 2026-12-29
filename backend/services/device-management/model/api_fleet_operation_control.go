@@ -141,7 +141,8 @@ type FleetApprover struct {
 	Authorities string
 	Session     string
 	// permit says the person started the intent, not this one bulk change. Only RunIntentWave sets it.
-	permit *IntentPermit
+	permit  *IntentPermit
+	outcome *OutcomeOffer
 }
 
 // FleetResumeSafety is an optional change to the effective limits at resume. A nil field keeps the
@@ -394,7 +395,7 @@ func (api *Api) startFleetOperation(ctx context.Context, token, contractDigest s
 			}
 			by.Authorities = k.startAuthorities()
 		}
-		if fleetIntentStarted(op) && by.permit == nil {
+		if outcomeWave(op) != (by.outcome != nil) || fleetIntentStarted(op) && by.permit == nil && by.outcome == nil {
 			return nil, nil, fleetErr(FleetCodeInvalidRequest, "an intent starts its own bulk changes; stop the intent or abort this one")
 		}
 		if op.Dispatch != FleetDispatchReady {
@@ -414,6 +415,11 @@ func (api *Api) startFleetOperation(ctx context.Context, token, contractDigest s
 		}
 		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, op.EffPostsPerSecond); err != nil {
 			return nil, nil, err
+		}
+		if by.outcome != nil {
+			if _, err := by.outcome.lockStep(tx, op.IntentPermitId.Int64); err != nil {
+				return nil, nil, err
+			}
 		}
 		if by.permit != nil {
 			if _, err := lockIntentPermit(tx, by.permit.ID, "SHARE"); err != nil {
@@ -662,7 +668,11 @@ func (api *Api) abortFleetOperation(ctx context.Context, token, actor string, by
 		default:
 			return nil, nil, illegal(op, "aborted")
 		}
-		if byPerson && op.IntentPermitId.Valid {
+		if byPerson && outcomeWave(op) {
+			if err := CloseOutcomePermits(tx, tx.Where("permit_id = ?", op.IntentPermitId.Int64), IntentWaveAborted); err != nil {
+				return nil, nil, err
+			}
+		} else if byPerson && op.IntentPermitId.Valid {
 			if _, err := closeIntentPermits(tx, tx.Where("id = ?", op.IntentPermitId.Int64), IntentWaveAborted, actor); err != nil {
 				return nil, nil, err
 			}

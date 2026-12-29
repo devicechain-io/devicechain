@@ -617,8 +617,9 @@ func (api *Api) abortIntentWaves(ctx context.Context, waves []string, actor stri
 // intentStrandedWaves selects the unfinished waves of closed permits: they were withdrawn, or a crash
 // lost the abort that follows a stop. They write nothing, but no later approval of the intent makes a wave beside them.
 func intentStrandedWaves(db *gorm.DB, _ time.Time) *gorm.DB {
-	return db.Where("dispatch IN ? AND EXISTS (SELECT 1 FROM intent_permits p WHERE p.tenant_id = fleet_operations.tenant_id"+
-		" AND p.id = fleet_operations.intent_permit_id AND p.closed_at IS NOT NULL)",
+	return db.Where("dispatch IN ? AND (EXISTS (SELECT 1 FROM intent_permits p WHERE p.tenant_id = fleet_operations.tenant_id"+
+		" AND p.id = fleet_operations.intent_permit_id AND p.closed_at IS NOT NULL) OR EXISTS (SELECT 1 FROM outcome_offers o"+
+		" WHERE o.tenant_id = fleet_operations.tenant_id AND o.permit_id = fleet_operations.intent_permit_id AND o.closed_at IS NOT NULL))",
 		[]string{FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused})
 }
 

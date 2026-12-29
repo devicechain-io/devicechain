@@ -121,7 +121,7 @@ func TestFleetExpiryTaskCallsRealExpiryRepeatedly(t *testing.T) {
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
 	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, db.AutoMigrate(&model.FleetOperation{}, &model.FleetOperationRuntime{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{}, &model.IntentPermit{}))
+	require.NoError(t, db.AutoMigrate(&model.FleetOperation{}, &model.FleetOperationRuntime{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{}, &model.IntentPermit{}, &model.OutcomeOffer{}))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(context.Background(), "expiry")
 	seed := func(token string) uint {

@@ -443,3 +443,9 @@ func TestOutcomeReservationRacesFixedStartOnPostgres(t *testing.T) {
 	requireFleetCode(t, <-done, intentExecutionConflict)
 	require.Equal(t, IntentExecutionOffered, e.row(t).State)
 }
+
+func TestOutcomePostRacesOnPostgres(t *testing.T) {
+	for _, kind := range []string{"stop", "edit", "drivers"} {
+		t.Run(kind, func(t *testing.T) { outcomeRace(t, actingPG(t, 1), kind) })
+	}
+}

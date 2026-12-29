@@ -241,6 +241,10 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if !api.fleetCanPost(&op) || op.Dispatch != FleetDispatchRunning || op.ExecutionEpoch != lease.Epoch || op.Grantee != lease.Grantee {
 			return abandon(FleetPostFenceRefused)
 		}
+		step, _ := postCtx.Value(outcomeStepKey{}).(*outcomeStep)
+		if outcomeWave(&op) != (step != nil) || step != nil && (!api.IntentActing || step.fence(tx, tenant) != nil) {
+			return errFleetClaimLost
+		}
 		facetPost := op.Kind == FleetKindFacetsSet
 		enablePost := op.Kind == FleetKindDevicesSetEnabled
 		membershipPost = op.Kind == FleetKindGroupsMembership
@@ -258,6 +262,9 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 				return abandon(FleetPostNotActivated)
 			}
 			return err
+		}
+		if step != nil && outcomeRoute(tx, tenant) != nil {
+			return errFleetClaimLost
 		}
 		// 4. The device, by try. The line is read first (unlocked) only to learn which device.
 		var line FleetOperationLine
@@ -364,6 +371,9 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return errFleetClaimLost
 		}
 		deviceToken = dev.Token
+		if step != nil && api.pinOutcome(tx, step, devID) != nil {
+			return errFleetClaimLost
+		}
 		if api.interlocks != nil {
 			var slot *controljournal.Reservation
 			slot, decided, err = api.fleetInterlock(tx, tenant, dev.Token, op.Kind, lineID)
@@ -397,7 +407,11 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			}
 			return err
 		}
-		if decided, err = api.intentLineGate(tx, &op, &line, devID); err != nil {
+		if step != nil {
+			if err := api.outcomeGate(tx, step, &op, &line, devID); err != nil {
+				return err
+			}
+		} else if decided, err = api.intentLineGate(tx, &op, &line, devID); err != nil {
 			return err
 		}
 		if decided != nil {
@@ -561,6 +575,10 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err != nil {
 			return err
 		}
+		if step != nil {
+			result = FleetPostResult{Outcome: FleetPosted}
+			return step.charge(tx, lineID, minted, lease)
+		}
 		if overridden {
 			// The line was applied over a change made since the original, because a person overrode it.
 			// The journal row comes after the claim, which locked the line: lines first, then events.
@@ -632,6 +650,9 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 	case errors.Is(err, errPostAbandoned):
 		return api.fleetAbandoned(ctx, lineID, result)
 	case errors.Is(err, errPostDecided):
+		if ctx.Value(outcomeStepKey{}) != nil {
+			return FleetPostResult{Outcome: FleetPostLostRace}, nil
+		}
 		// Not postCtx: the refusal is bounded by the lease on its own, and must
 		// not inherit what the failed attempt already spent of its post budget.
 		return api.recordFleetRefusal(ctx, tenant, opID, lineID, lease, *decided, expected)
@@ -715,7 +736,7 @@ func fleetClaimImagesOnTx(tx *gorm.DB, op *FleetOperation, lineID uint, prior, p
 		claim["claim_verdict"] = verdict
 	}
 	q := tx
-	if fleetIntentStarted(op) {
+	if fleetIntentStarted(op) && !outcomeWave(op) {
 		q = underIntentPermit(tx, tx)
 	}
 	return fleetClaimLineOnTx(q, lineID, claim, expected)

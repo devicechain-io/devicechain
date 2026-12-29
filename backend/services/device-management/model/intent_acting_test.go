@@ -6,7 +6,9 @@ package model
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -18,10 +20,12 @@ import (
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -1055,4 +1059,233 @@ func TestFixedDriverIgnoresOutcomes(t *testing.T) {
 	fixed, err := e.api.IntentPermits(e.ctx)
 	require.NoError(t, err)
 	require.Empty(t, fixed)
+}
+
+func TestOutcomeSharesWaveQuota(t *testing.T) {
+	e := actingFixture(t, 1)
+	seedIntentWaves(t, e, intentWavesPerTenantDay)
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, db.Model(&FleetOperation{}).Where("token = ?", "oldAa").Update("driver_protocol", ledger.OutcomeProtocol).Error)
+	code, err := intentWaveDue(db, &IntentPermit{IntentTerms: IntentTerms{IntentToken: "fixed"}})
+	require.NoError(t, err)
+	require.Equal(t, IntentWaveTenantLimit, code)
+}
+
+type outcomeRun struct {
+	*actingEnv
+	db     *gorm.DB
+	offer  OutcomeOffer
+	answer outcome.Answer
+	reads  int
+	before func()
+}
+
+func (e *outcomeRun) PrincipalStanding(_ context.Context, names, _ []string) (map[string]bool, error) {
+	if e.before != nil {
+		work := e.before
+		e.before = nil
+		work()
+	}
+	return map[string]bool{names[0]: true}, nil
+}
+
+func outcomeSetup(t *testing.T, env *actingEnv) *outcomeRun {
+	t.Helper()
+	e := &outcomeRun{actingEnv: env, db: env.api.RDB.DB(env.ctx)}
+	db, id := e.db, e.devs[0].ID
+	if db.Dialector.Name() == "sqlite" {
+		controlObservationTables(t, e.api, e.ctx)
+		require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &UnitReplacement{}))
+		for range 2 {
+			require.NoError(t, schema.OutcomePostsSchema.Migrate(db.WithContext(core.WithSystemContext(e.ctx))))
+		}
+	}
+	_, err := e.api.SetIntentExecutionPolicy(e.ctx, true, alice.Name)
+	require.NoError(t, err)
+	g := EntityGroup{TokenReference: rdb.TokenReference{Token: "g"}, MemberType: "device", MembershipMode: "dynamic"}
+	require.NoError(t, db.Create(&g).Error)
+	require.NoError(t, db.Create(&EntityGroupVersion{EntityGroupId: g.ID, Version: 1, MemberType: "device", Selector: `!("excluded" in attr)`}).Error)
+	snapshot := []byte(`{"configuration":[{"key":"k","valueType":"LONG"}],"metrics":[
+	{"ID":11,"MetricKey":"temp","DataType":"DOUBLE","Unit":{"Valid":true,"String":"C"}},
+	{"ID":12,"MetricKey":"actual","DataType":"INT","Unit":{"Valid":true,"String":"C"}}]}`)
+	require.NoError(t, db.Model(&DeviceProfileVersion{}).Where("version = 1").Update("snapshot", datatypes.JSON(snapshot)).Error)
+	setConfigAttr(t, e.api, e.ctx, AttributeScopeShared, "k", AttributeValueLong, "21")
+	rev, err := latestConfigurationRevision(db, id)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&DeviceConfigurationState{DeviceId: id, ReportedRevision: sql.NullInt64{Int64: rev.Revision, Valid: true},
+		ReportedDigest: sql.NullString{String: rev.Digest, Valid: true}, ReportedStatus: sql.NullString{String: "APPLIED", Valid: true},
+		ReportedAt: sql.NullTime{Time: e.now.Add(-time.Hour), Valid: true}}).Error)
+	raw := []byte(`{"groupToken":"g","groupVersion":1,"deviceToken":"dev","profileVersion":"prof@1",
+	"measurement":"temp","unit":"C","scale":1,"plausibleMin":-40,"plausibleMax":60,
+	"settingMeasurement":{"name":"actual","unit":"C","scale":1},"minProgress":1,"responseDeadlineSeconds":900,
+	"configKey":"k","settingUnit":"C","settingType":"LONG","direction":"DIRECT","low":20,"high":22,
+	"minSetting":15,"maxSetting":25,"step":2,"maxAgeSeconds":60,"minIntervalSeconds":1800,
+	"settleSeconds":60,"maxPosts":4,"maxMovement":8}`)
+	var p outcome.Profile
+	require.NoError(t, json.Unmarshal(raw, &p))
+	spec, err := outcome.Parse(raw, p)
+	require.NoError(t, err)
+	f, err := OutcomeFacts(db, spec)
+	require.NoError(t, err)
+	r := outcome.Review{Binding: outcome.Binding{Tenant: e.devs[0].TenantId, Token: "trial", Version: 1, Incarnation: uint64(id), Baseline: f}}
+	doc, digest, err := r.Freeze(spec)
+	require.NoError(t, err)
+	permit, err := reserveOutcome(db, id, "dev", "k")
+	require.NoError(t, err)
+	e.offer = OutcomeOffer{Token: r.Token, Version: 1, Review: string(doc), ReviewDigest: digest, TermsDigest: "terms", PermitId: &permit, StartedAt: &e.now,
+		StartedBy: &alice.Name, StartedSession: &alice.Session, LeaseUntil: new(e.now.Add(5 * time.Minute)), ExpiresAt: e.now.Add(time.Hour)}
+	require.NoError(t, db.Create(&e.offer).Error)
+	sample := func(name string, v int64, age time.Duration) outcome.Sample {
+		at := e.now.Add(-age)
+		return outcome.Sample{Exact: true, Reading: outcome.Reading{ID: name, Unit: "C", Value: v, At: at, Received: at}}
+	}
+	w := outcome.Window{Frame: outcome.Frame{Readings: []outcome.Sample{sample("a", 18, 2*time.Second), sample("b", 18, time.Second)}, Actual: sample("c", 21, time.Second)}}
+	e.answer = outcome.Answer{Complete: true, Position: outcome.Position{Sequence: 3}, Rows: []outcome.Result{{Token: "trial", Version: 1, Facts: f, Window: w}}}
+	e.api.PrincipalStanding, e.api.OutcomeProfiles = e, []string{"prof@1"}
+	e.api.OutcomeObserver = func(context.Context, outcome.Batch) outcome.Answer {
+		pool, err := db.DB()
+		require.NoError(t, err)
+		if db.Dialector.Name() == "sqlite" {
+			require.Zero(t, pool.Stats().InUse, "broker scan held a database connection")
+		}
+		e.reads++
+		return e.answer
+	}
+	return e
+}
+
+func (e *outcomeRun) pass() error { return e.api.driveOutcome(e.ctx, *e.offer.PermitId) }
+
+func (e *outcomeRun) posts(t *testing.T, n int) {
+	t.Helper()
+	var posts []OutcomePost
+	var lines []FleetOperationLine
+	require.NoError(t, e.db.Find(&posts).Error)
+	require.NoError(t, e.db.Where("posting = ?", FleetPostingPosted).Find(&lines).Error)
+	require.Len(t, lines, n)
+	require.Len(t, posts, n)
+	if n == 1 {
+		require.EqualValues(t, lines[0].ID, posts[0].LineId)
+		require.Equal(t, lines[0].PostedRevision.Int64, posts[0].Revision)
+		require.EqualValues(t, 21, posts[0].Before)
+		require.EqualValues(t, 23, posts[0].After)
+		require.NotEmpty(t, posts[0].DecisionDigest)
+		require.Contains(t, lines[0].Prior.String, "21")
+		require.Contains(t, lines[0].PostedValue.String, "23")
+	}
+}
+
+func TestOutcomeAtomicPost(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, *e.offer.PermitId, e.offer.ReviewDigest, e.offer.TermsDigest, ""))
+	e.posts(t, 1)
+	require.NoError(t, e.pass())
+	require.Equal(t, 1, e.reads)
+	e.posts(t, 1)
+}
+
+func TestOutcomeGate(t *testing.T) {
+	for _, kind := range []string{"stop", "lease", "expiry", "hold", "claims", "edit", "replacement", "stale", "value", "reservation"} {
+		t.Run(kind, func(t *testing.T) {
+			outcomeRace(t, actingFixture(t, 1), kind)
+		})
+	}
+}
+
+func outcomeRace(t *testing.T, env *actingEnv, kind string) {
+	e := outcomeSetup(t, env)
+	e.before = func() {
+		switch kind {
+		case "drivers":
+			require.NoError(t, e.pass())
+		case "stop":
+			require.NoError(t, e.api.StopOutcomeExecution(e.ctx, e.offer.ReviewDigest))
+		case "lease", "expiry":
+			col := map[string]string{"lease": "lease_until", "expiry": "expires_at"}[kind]
+			require.NoError(t, e.db.Model(&e.offer).Where("permit_id = ?", *e.offer.PermitId).Update(col, e.now).Error)
+		case "hold":
+			plantHold(t, e.api, e.ctx, ControlScopeDevice, controlDeviceScopeRef(e.devs[0].ID), "pat", pointsAll)
+		case "claims":
+			fleetEffectHook = func() { t.Error("enforcing tenant reached the attribute writer") }
+			t.Cleanup(func() { fleetEffectHook = nil })
+			require.NoError(t, e.db.Exec("INSERT INTO control_admission_policies (tenant_id,requested,effective) VALUES ('acme','ENFORCE','ENFORCE')").Error)
+		case "edit":
+			setConfigAttr(t, e.api, e.ctx, AttributeScopeShared, "k", AttributeValueLong, "22")
+		case "replacement":
+			require.NoError(t, e.db.Create(&DeviceReplacement{DeviceId: e.devs[0].ID, RetiredCredentialTokens: []byte("[]")}).Error)
+		case "stale":
+			fleetPostHook = func(stage string, _ *gorm.DB) {
+				if stage == "claim" {
+					e.now = e.now.Add(time.Minute)
+				}
+			}
+			t.Cleanup(func() { fleetPostHook = nil })
+		case "value":
+			require.NoError(t, e.db.Model(&FleetOperation{}).Where("intent_permit_id = ?", *e.offer.PermitId).Update("intent", `{"key":"k","valueType":"LONG","value":"24","unset":false}`).Error)
+		case "reservation":
+			require.NoError(t, e.db.Where("permit_id = ?", *e.offer.PermitId).Delete(&IntentPermitDevice{}).Error)
+		}
+	}
+	require.NoError(t, e.pass())
+	require.Nil(t, e.before)
+	if kind == "drivers" {
+		e.posts(t, 1)
+		var ops []FleetOperation
+		require.NoError(t, e.db.Where("intent_permit_id IS NOT NULL").Find(&ops).Error)
+		require.Len(t, ops, 1)
+		require.EqualValues(t, ledger.OutcomeProtocol, ops[0].DriverProtocol)
+		require.False(t, ledger.Drivable(ledger.OutcomeProtocol))
+		return
+	}
+	e.posts(t, 0)
+	var line FleetOperationLine
+	require.NoError(t, e.db.Where("intent_permit_id = ?", *e.offer.PermitId).Take(&line).Error)
+	require.Equal(t, FleetPostingPlanned, line.Posting)
+	require.Zero(t, line.Attempts)
+}
+
+func TestOutcomeTwoDrivers(t *testing.T) { outcomeRace(t, actingFixture(t, 1), "drivers") }
+
+func TestOutcomeHistory(t *testing.T) {
+	for _, tc := range []struct {
+		kind, code string
+		count      int
+		age        time.Duration
+		from       int64
+	}{
+		{"interval", "", 1, time.Minute, 20}, {"foreign", "", 1, time.Minute, 20}, {"posts", "POSTS", 4, time.Hour, 20},
+		{"movement", "MOVEMENT", 1, time.Hour, 13}, {"wait", "", 0, 0, 0}, {"refuse", "SETTING", 0, 0, 0},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			e := outcomeSetup(t, actingFixture(t, 1))
+			db := e.db
+			switch tc.kind {
+			case "foreign":
+				db = e.api.RDB.DB(core.WithTenant(e.ctx, "other"))
+			case "wait":
+				e.answer.Rows[0].Window = outcome.Window{}
+			case "refuse":
+				e.answer.Rows[0].Window.Actual.Value = 19
+			}
+			for i := range tc.count {
+				require.NoError(t, db.Create(&OutcomePost{Incarnation: int64(e.devs[0].ID), ConfigKey: "k", PermitId: int64(30 + i), LineId: int64(50 + i),
+					DecisionDigest: fmt.Sprint(i), Before: tc.from, After: 21, PostedAt: e.now.Add(-time.Duration(i+1) * tc.age)}).Error)
+			}
+			require.NoError(t, e.pass())
+			if tc.kind == "foreign" {
+				e.posts(t, 1)
+				return
+			}
+			var ops []FleetOperation
+			require.NoError(t, e.db.Where("intent_permit_id IS NOT NULL").Find(&ops).Error)
+			require.Empty(t, ops)
+			var offer OutcomeOffer
+			require.NoError(t, e.db.Take(&offer).Error)
+			if tc.code != "" {
+				require.Equal(t, new(tc.code), offer.StopCode)
+			} else {
+				require.Nil(t, offer.ClosedAt)
+			}
+		})
+	}
 }

@@ -203,6 +203,10 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 		return api.pauseDriven(ctx, res, op, FleetPauseDependency)
 	}
 
+	// Only the confirming pass carries freshly observed evidence.
+	if outcomeWave(op) && ctx.Value(outcomeStepKey{}) == nil {
+		return res, nil
+	}
 	// 1. The lease.
 	lease, hold, err := api.fleetLease(ctx, op)
 	bulkMetrics.decided(lease, hold, err)

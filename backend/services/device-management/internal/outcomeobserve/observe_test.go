@@ -256,6 +256,7 @@ func reviewFixture(t *testing.T) (context.Context, *model.Api, *outcome.Review, 
 	require.NoError(t, schema.OutcomeOffersSchema.Migrate(db))
 	require.NoError(t, db.AutoMigrate(&model.IntentPermitDevice{}))
 	require.NoError(t, schema.OutcomePermitsSchema.Migrate(db.WithContext(core.WithSystemContext(ctx))))
+	require.NoError(t, schema.OutcomePostsSchema.Migrate(db.WithContext(core.WithSystemContext(ctx))))
 	_, review, freeze := offered(t, ctx, api, b)
 	return ctx, api, review, freeze
 }

@@ -111,7 +111,7 @@ func deletionHoldersUnder(root string) ([]string, error) {
 				// as do profile decoder samples naming a device; keep those covered.
 				crossEntity := fields["CustomerToken"] || fields["AreaToken"] || fields["AssetToken"] || fields["GroupToken"]
 				// The frozen outcome review embeds the device token and incarnation.
-				crossEntity = crossEntity || fields["ReviewDigest"] && fields["Review"]
+				crossEntity = crossEntity || fields["ReviewDigest"] && fields["Review"] || fields["DecisionDigest"] && fields["Incarnation"]
 				if holder && deletionGORMStruct(st) {
 					switch name {
 					case "PendingEntityDeletion", "PendingSessionKick", "PendingRevocationKick": // owner's deletion/session bookkeeping

@@ -215,6 +215,16 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 	return d.charge(posts, now, next)
 }
 
+// FirstStep uses the newly reviewed APPLIED baseline. Earlier permits still
+// consume the rolling budget, but their responses belong to those permits.
+func FirstStep(s Spec, current int64, e Evidence, history []Post, now time.Time) Decision {
+	d := Evaluate(s, current, e, nil, now)
+	if d.Action == Step {
+		return s.doc.charge(history, now, d.Next)
+	}
+	return d
+}
+
 // seconds cannot overflow: Parse bounds all three limits to what a Duration holds.
 func seconds(n int64) time.Duration { return time.Duration(n) * time.Second }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/evidenceexport"
 	"github.com/devicechain-io/dc-device-management/graphql"
+	"github.com/devicechain-io/dc-device-management/internal/outcomeobserve"
 	"github.com/devicechain-io/dc-device-management/internal/usageinventory"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/processor"
@@ -34,6 +35,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
@@ -655,6 +657,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	}
 	if profiles := os.Getenv("DC_OUTCOME_PROFILE_VERSIONS"); profiles != "" {
 		api.OutcomeProfiles = strings.Split(profiles, ",")
+		api.OutcomeObserver = func(ctx context.Context, b outcome.Batch) outcome.Answer {
+			return outcomeobserve.Observe(ctx, api, nmgr, b)
+		}
 	}
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats

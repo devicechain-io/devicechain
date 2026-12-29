@@ -496,7 +496,7 @@ func (api *Api) sampleFleetTenant(ctx context.Context, sample *fleetGaugeSample)
 	// An acting intent's own waves carry its protocol. Any other operation naming an intent did not
 	// come from one, whatever its dispatch and even when this release cannot drive it.
 	var intentInitiated int64
-	if err := db.Model(&FleetOperation{}).Where("initiator LIKE ? AND driver_protocol <> ?", "intent:%", int32(fleetProtocolIntent)).Count(&intentInitiated).Error; err != nil {
+	if err := db.Model(&FleetOperation{}).Where("initiator LIKE ? AND driver_protocol NOT IN ?", "intent:%", intentProtocols).Count(&intentInitiated).Error; err != nil {
 		return err
 	}
 	sample.intentInitiated += float64(intentInitiated)

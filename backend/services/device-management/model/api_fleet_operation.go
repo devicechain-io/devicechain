@@ -141,7 +141,7 @@ func (api *Api) CreateFleetOperation(ctx context.Context, req *FleetOperationCre
 		}
 		return api.fleetCreateStepTwo(ctx, tenant, existing, plan, actor)
 	}
-	if existing.RequestDigest != n.requestDigest || fleetIntentStarted(existing) != (n.permit != nil) {
+	if !n.matchesRequest(existing) {
 		return nil, fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", req.Token)
 	}
 	if isFleetHandoffKind(n.kind) {
@@ -196,13 +196,25 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		// a replay and must be answered as one, not refused for the budget its twin just used.
 		var twin FleetOperation
 		if err := tx.Where("token = ?", req.Token).First(&twin).Error; err == nil {
-			if twin.RequestDigest != n.requestDigest {
+			if !n.matchesRequest(&twin) {
 				return fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", req.Token)
 			}
 			created = &twin
 			return nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
+		}
+		if n.outcome != nil {
+			if _, err := n.outcome.lockStep(tx, *n.outcome.PermitId); err != nil {
+				return err
+			}
+			var count int64
+			if err := intentWaveCount(tx, &count); err != nil {
+				return err
+			}
+			if count >= intentWavesPerTenantDay {
+				return fleetErr(IntentWaveTenantLimit, IntentWaveTenantLimit)
+			}
 		}
 		if n.permit != nil {
 			if err := admitIntentWave(tx, n.permit, req.Token); err != nil {
@@ -232,11 +244,14 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		if n.kind == FleetKindFacetsSet && active.Mode == control.ModeEnforce && !facetClaimsEnabled {
 			return fleetErr(FleetCodeNotActivated, "facets.set requires a newer claims protocol")
 		}
-		if n.permit != nil && active.Mode == control.ModeEnforce {
+		if (n.permit != nil || n.outcome != nil) && active.Mode == control.ModeEnforce {
 			return fleetErr(IntentExecutionClosed, "desired configuration is closed while the tenant enforces claims")
 		}
 		protocol := fleetProtocolFor(n.kind, fleetTargetKindDeviceList, active.Mode == control.ModeEnforce)
 		var permitID sql.NullInt64
+		if n.outcome != nil {
+			protocol, permitID = ledger.RequiredProtocol(ledger.ProtocolFeatures{Outcome: true}), sql.NullInt64{Int64: *n.outcome.PermitId, Valid: true}
+		}
 		if n.permit != nil {
 			protocol, permitID = fleetProtocolIntent, sql.NullInt64{Int64: int64(n.permit.ID), Valid: true}
 		}
@@ -280,7 +295,7 @@ func (api *Api) fleetCreateStepOne(ctx context.Context, tenant string, req *Flee
 		for _, v := range integrity.All(err) {
 			if v.Class == integrity.ClassUnique {
 				if again, perr := api.fleetOperationByToken(ctx, req.Token); perr == nil && again != nil {
-					if again.RequestDigest != n.requestDigest {
+					if !n.matchesRequest(again) {
 						return nil, fleetErr(FleetCodeConflict, "operation token %q is already used by a different request", req.Token)
 					}
 					return again, nil

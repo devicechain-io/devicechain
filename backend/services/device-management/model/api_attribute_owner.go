@@ -100,6 +100,8 @@ type attributeTxState struct {
 	owner      uint
 	locked     bool
 	pool       gorm.ConnPool
+
+	outcomeCheck func(*gorm.DB) error
 }
 
 func attributeRowError(err error) error {
@@ -166,7 +168,13 @@ func (api *Api) runDeviceAttributeTx(ctx context.Context, path string, fn func(t
 					return err
 				}
 			}
-			return api.recheckAttributeWriteFloor(tx, state.floor)
+			if err := api.recheckAttributeWriteFloor(tx, state.floor); err != nil {
+				return err
+			}
+			if state.outcomeCheck != nil {
+				return state.outcomeCheck(tx)
+			}
+			return nil
 		}, attributeActivationTx(db, attributeClaimsEnabled || readsReplacement)...)
 		if err == nil {
 			return nil

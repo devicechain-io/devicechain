@@ -37,6 +37,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionPurge, "DeleteEntityGroup calls purgeGroupScopingRows in its transaction, removing facet references with the deleted group's ID."},
 	"backend/services/device-management/model/model_group_scoping.go:EntityGroupMembership": {
 		deletionPurge, "DeleteEntityGroup calls purgeGroupScopingRows in its transaction, removing membership rows with the deleted group's ID."},
+	"backend/services/device-management/model/outcome.go:OutcomePost": {
+		deletionHistory, "Movement charges survive device deletion by incarnation and setting. Tenant purge erases the history."},
 	"backend/services/device-management/model/outcome.go:OutcomeOffer": {
 		deletionHistory, "Inert evidence pins device identity and physical generation. A replacement cannot reuse it. Tenant purge erases the review and reviewer bindings."},
 	"backend/services/device-management/model/model_profile_decoder.go:ProfileDecoderSample": {

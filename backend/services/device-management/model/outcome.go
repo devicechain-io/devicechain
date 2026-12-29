@@ -8,11 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/control"
+	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
@@ -127,6 +133,7 @@ type OutcomeOffer struct {
 	Version                                             int32
 	ExpiresAt, CreatedAt                                time.Time
 	RevokedAt                                           *time.Time
+	Observation                                         *string
 	PermitId                                            *int64
 	StartedBy, StartedSession, StopCode                 *string
 	StartedAt, LeaseUntil, ClosedAt                     *time.Time
@@ -158,15 +165,32 @@ func (api *Api) OutcomeStanding(ctx context.Context, owner string, reviewers []o
 // LockOutcomeRoute uses the same lock order as a configuration write.
 // Read the durable policy even in a build with dormant claims.
 func (api *Api) LockOutcomeRoute(tx *gorm.DB, tenant string, id uint) string {
-	if requireIntentPolicy(tx, tenant) != nil || intentRouteFence(tx, RouteDesiredConfiguration) != nil {
+	if outcomeRoute(tx, tenant) != nil {
 		return IntentExecutionClosed
 	}
+	if code := api.outcomeParent(tx, id); code != "" {
+		return code
+	}
+	if lockDeviceConfiguration(tx.Statement.Context, tx, id) != nil {
+		return IntentExecutionClosed
+	}
+	return ""
+}
+
+func outcomeRoute(tx *gorm.DB, tenant string) error {
+	if err := requireIntentPolicy(tx, tenant); err != nil {
+		return err
+	}
+	return intentRouteFence(tx, RouteDesiredConfiguration)
+}
+
+func (api *Api) outcomeParent(tx *gorm.DB, id uint) string {
 	if lockConfigurationParent(tx, id) != nil {
 		return string(outcome.TargetChanged)
 	}
 	ctx := tx.Statement.Context
 	active, err := api.readAttributeActivation(tx, api.RDB.EvidencePlacementOf(ctx), attributeClaimsEnabled)
-	if err != nil || active.Verified || lockDeviceConfiguration(ctx, tx, id) != nil {
+	if err != nil || active.Verified {
 		return IntentExecutionClosed
 	}
 	return ""
@@ -290,7 +314,7 @@ func (api *Api) ConfirmOutcomePermit(ctx context.Context, id int64, review, term
 	if reason != "" && reason != IntentExecutionWithdrawn {
 		return fleetErr(FleetCodeInvalidRequest, "unknown withdrawal reason")
 	}
-	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		var row OutcomeOffer
 		q := openOutcomes(tx).Where("permit_id = ? AND review_digest = ? AND terms_digest = ?", id, review, terms)
 		if err := q.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&row).Error; err != nil {
@@ -311,4 +335,255 @@ func (api *Api) ConfirmOutcomePermit(ctx context.Context, id int64, review, term
 		}
 		return tx.Model(&row).Where("review_digest = ?", review).Update("lease_until", fleetTimestampAfter(tx, intentPermitLease, now)).Error
 	})
+	if err == nil && reason == "" && api.OutcomeObserver != nil {
+		return api.driveOutcome(ctx, id)
+	}
+	return err
+}
+
+type OutcomePost struct {
+	rdb.TenantScoped
+	Incarnation, PermitId, LineId int64
+	ConfigKey, DecisionDigest     string
+	Before, After, Revision       int64
+	PostedAt                      time.Time
+}
+
+func (p OutcomePost) AuditLabel() string { return p.DecisionDigest }
+
+func outcomeWave(op *FleetOperation) bool { return op.DriverProtocol == int32(ledger.OutcomeProtocol) }
+
+func (n *fleetNormalized) matchesRequest(op *FleetOperation) bool {
+	return op.RequestDigest == n.requestDigest && fleetIntentStarted(op) == (n.permit != nil || n.outcome != nil) &&
+		outcomeWave(op) == (n.outcome != nil) && (n.outcome == nil || op.IntentPermitId.Int64 == *n.outcome.PermitId)
+}
+
+type outcomeStepKey struct{}
+type outcomeStep struct {
+	OutcomeOffer
+	review   outcome.Review
+	evidence outcome.Evidence
+	history  []outcome.Post
+	postedAt time.Time
+	next     int64
+}
+
+// Until build 4 judges device responses, one post exhausts a permit.
+// Its token is stable across PLANNING, READY and RUNNING retries.
+func unpostedOutcome(db *gorm.DB, id int64) *gorm.DB {
+	return openOutcomes(db).Where("permit_id = ? AND NOT EXISTS (?)", id, db.Model(&OutcomePost{}).Select("1").Where("permit_id = ?", id))
+}
+
+func (o OutcomeOffer) lockStep(tx *gorm.DB, id int64) (OutcomeOffer, error) {
+	var live OutcomeOffer
+	err := unpostedOutcome(tx, id).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("review_digest = ? AND terms_digest = ? AND observation = ?", o.ReviewDigest, o.TermsDigest, o.Observation).Take(&live).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		err = errFleetClaimLost
+	}
+	return live, err
+}
+
+// Confirmation has committed. Neither an SQL session nor a standing lease
+// spans the bounded stream scan. A zero cursor pins the head on the first pass.
+func (api *Api) driveOutcome(ctx context.Context, id int64) error {
+	db := api.RDB.DB(ctx)
+	var s outcomeStep
+	if !api.IntentActing || core.IsSystemContext(ctx) {
+		return core.ErrNoTenant
+	}
+	now := fleetTimestamp(db)
+	q := unpostedOutcome(db, id).Where("lease_until > ? AND expires_at > ?", now, now)
+	res := q.Session(&gorm.Session{}).Limit(1).Find(&s.OutcomeOffer)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return res.Error
+	}
+	r, err := outcome.ParseReview([]byte(s.Review), s.ReviewDigest)
+	if err != nil || r.Tenant != s.TenantId || !slices.Contains(api.OutcomeProfiles, r.Spec.ProfileVersion) || s.StartedBy == nil || s.StartedSession == nil {
+		return errFleetClaimLost
+	}
+	r.Baseline.ReportedAt = r.Baseline.ReportedAt.UTC()
+	s.review = r
+	doc, err := json.Marshal(r.Spec)
+	if err != nil {
+		return err
+	}
+	t := outcome.Target{Token: r.Token, Version: int64(r.Version), Spec: string(doc), Incarnation: r.Incarnation, Generation: r.Generation}
+	var prev outcome.Answer
+	if s.Observation != nil {
+		if !outcome.Decode(*s.Observation, &prev) || len(prev.Rows) != 1 {
+			return errFleetClaimLost
+		}
+		t.Window = prev.Rows[0].Window
+	}
+	a := api.OutcomeObserver(ctx, outcome.Batch{Epoch: r.Epoch, After: prev.Position, Targets: []outcome.Target{t}})
+	if !a.Complete || len(a.Rows) != 1 {
+		return nil
+	}
+	row := a.Rows[0]
+	row.ReportedAt = row.ReportedAt.UTC()
+	if row.Reason != "" || row.Facts != r.Baseline {
+		return nil
+	}
+	wire, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	saved := q.Where(map[string]any{"observation": s.Observation}).Update("observation", string(wire))
+	if saved.Error != nil || saved.RowsAffected != 1 {
+		return saved.Error
+	}
+	s.Observation = new(string(wire))
+	s.evidence = row.Window.Evidence(row.AppliedAt())
+	d, err := s.decide(db)
+	if err != nil {
+		return err
+	}
+	if row.Window.Conflict != nil {
+		d = outcome.Decision{Action: outcome.Refuse, Reason: "CONFLICT"}
+	}
+	switch d.Action {
+	case outcome.Refuse:
+		return db.Transaction(func(tx *gorm.DB) error {
+			return CloseOutcomePermits(tx, unpostedOutcome(tx, id).Where("observation = ?", s.Observation), d.Reason)
+		})
+	case outcome.Step:
+		s.next = d.Next
+		return api.runOutcomeStep(ctx, &s)
+	}
+	return nil
+}
+
+func (s *outcomeStep) decide(db *gorm.DB) (outcome.Decision, error) {
+	r := s.review
+	var rows []OutcomePost
+	// Include the last older post, or enough recent charges to refuse.
+	err := db.Where("incarnation = ? AND config_key = ?", r.Incarnation, r.Spec.ConfigKey).Order("posted_at DESC").Limit(int(r.Spec.MaxPosts) + 1).Find(&rows).Error
+	if err != nil {
+		return outcome.Decision{}, err
+	}
+	s.history = nil
+	for _, p := range slices.Backward(rows) {
+		s.history = append(s.history, outcome.Post{At: p.PostedAt, From: p.Before, To: p.After})
+	}
+	return s.evaluate(db)
+}
+
+func (s *outcomeStep) evaluate(db *gorm.DB) (outcome.Decision, error) {
+	now, err := fleetDBNow(db)
+	if err != nil || s.LeaseUntil == nil || !now.Before(*s.LeaseUntil) || !now.Before(s.ExpiresAt) || now.Before(s.postedAt) {
+		return outcome.Decision{}, errors.Join(errFleetClaimLost, err)
+	}
+	return outcome.FirstStep(s.review.Rule(), s.review.Baseline.Value, s.evidence, s.history, now), nil
+}
+
+func (api *Api) runOutcomeStep(ctx context.Context, s *outcomeStep) error {
+	one, settle := int32(1), int32(intentWaveSettleSeconds)
+	req := &FleetOperationCreateRequest{Token: fmt.Sprintf("outcome-%d", *s.PermitId), Name: "Outcome step", Kind: FleetKindConfigSet, outcome: &s.OutcomeOffer,
+		DeviceTokens: []string{s.review.Spec.DeviceToken}, ConfigSet: &FleetConfigSetIntent{Key: s.review.Spec.ConfigKey, ValueType: "LONG", Value: new(strconv.FormatInt(s.next, 10))},
+		Safety: FleetSafetyRequest{MaxPostsPerSecond: &one, FailureThreshold: &one, AmbiguityThreshold: &one, SettleDeadlineSeconds: &settle}}
+	op, err := api.CreateFleetOperation(ctx, req, "intent:"+s.Token)
+	if err != nil {
+		return err
+	}
+	if op.Dispatch == FleetDispatchReady {
+		if _, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, FleetApprover{Name: *s.StartedBy, Session: *s.StartedSession, Authorities: fleetStartAuthorities, outcome: &s.OutcomeOffer}); err != nil {
+			return err
+		}
+	}
+	_, err = api.DriveFleetOperation(context.WithValue(ctx, outcomeStepKey{}, s), op.Token, DefaultFleetCaps)
+	return err
+}
+
+func (s *outcomeStep) fence(tx *gorm.DB, tenant string) error {
+	ctx, inc := rdb.ObserveFreshTenantIncarnation(tx.Statement.Context)
+	if controljournal.LockCaptureFence(tx) != nil || rdb.CheckTenantFence(ctx, tx, tenant) != nil || !inc.Known || !inc.Epoch.Equal(s.review.Epoch) {
+		return errFleetClaimLost
+	}
+	return nil
+}
+
+func (api *Api) pinOutcome(tx *gorm.DB, s *outcomeStep, id uint) error {
+	r := s.review
+	profile, _, _ := strings.Cut(r.Spec.ProfileVersion, "@")
+	var p DeviceProfile
+	var dev Device
+	if uint64(id) != r.Incarnation || tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("token = ?", profile).Take(&p).Error != nil ||
+		tx.Select("device_type_id").First(&dev, id).Error != nil || pinDeviceTypeProfile(tx, dev.DeviceTypeId, &p.ID) != nil ||
+		AdmitUnit(tx, id, uint(r.Generation)) != nil || api.outcomeParent(tx, id) != "" {
+		return errFleetClaimLost
+	}
+	return nil
+}
+
+func (api *Api) outcomeGate(tx *gorm.DB, s *outcomeStep, op *FleetOperation, l *FleetOperationLine, id uint) error {
+	r := s.review
+	intent, err := fleetIntentFrom(op.Intent)
+	if err != nil || intent.Unset || intent.Reverse || l.ReversesLineId.Valid || intent.ValueType != "LONG" || intent.Key != r.Spec.ConfigKey ||
+		intent.Value == nil || *intent.Value != strconv.FormatInt(s.next, 10) || l.TargetKey != r.Spec.DeviceToken || !l.TargetIncarnation.Valid || l.TargetIncarnation.Int64 != int64(id) ||
+		l.IntentPermitId != op.IntentPermitId || op.TargetCount != 1 || op.Grantee != *s.StartedBy {
+		return errFleetClaimLost
+	}
+	live, err := s.lockStep(tx, l.IntentPermitId.Int64)
+	if err != nil {
+		return err
+	}
+	var reservation IntentPermitDevice
+	if tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("permit_id = ? AND device_id = ? AND incarnation = ? AND config_key = ?", s.PermitId, id, id, intent.Key).Take(&reservation).Error != nil {
+		return errFleetClaimLost
+	}
+	ctx := tx.Statement.Context
+	if api.lockMembershipFamily(ctx, tx, "device") != nil {
+		return errFleetClaimLost
+	}
+	c, err := api.lockedAttributeControl(tx, id, control.Activation{PolicyStamp: control.PolicyStamp{Tenant: s.TenantId}})
+	if err != nil {
+		return err
+	}
+	coverage := c.snapshot.coverage.Devices[id]
+	if coverage == nil || len(coverage.Unresolved) != 0 {
+		return errFleetClaimLost
+	}
+	admission, err := coverage.admit(ctx, control.Effect{Kind: control.KindBulk, Stamp: control.Stamp{Class: control.ClassOptimization}}, intent.Key, c.snapshot.version.at, nil, (*ControlClaim).Covers)
+	if err != nil || admission.Undecided || admission.Verdict.Outcome != control.OutcomeAdmitted || lockDeviceConfiguration(ctx, tx, id) != nil {
+		return errFleetClaimLost
+	}
+	f, err := OutcomeFacts(tx, r.Rule())
+	f.ReportedAt = f.ReportedAt.UTC()
+	if err != nil || f != r.Baseline {
+		return errFleetClaimLost
+	}
+	s.OutcomeOffer = live
+	d, err := s.decide(tx)
+	if err != nil || d.Action != outcome.Step || d.Next != s.next {
+		return errFleetClaimLost
+	}
+	return nil
+}
+
+func (s *outcomeStep) charge(tx *gorm.DB, line uint, rev *DeviceConfigurationRevision, lease FleetLease) error {
+	if rev == nil || rev.Revision <= s.review.Baseline.Revision {
+		return errFleetClaimLost
+	}
+	var claimed FleetOperationLine
+	if err := tx.Select("posted_at").First(&claimed, line).Error; err != nil {
+		return err
+	}
+	digest, err := ledger.Digest([]any{s.ReviewDigest, s.Observation, s.history, s.next})
+	if err != nil {
+		return err
+	}
+	if err := tx.Create(&OutcomePost{Incarnation: int64(s.review.Incarnation), ConfigKey: s.review.Spec.ConfigKey, PermitId: *s.PermitId, LineId: int64(line), DecisionDigest: digest,
+		Before: s.review.Baseline.Value, After: s.next, Revision: rev.Revision, PostedAt: claimed.PostedAt.Time}).Error; err != nil {
+		return err
+	}
+	state := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+	s.postedAt = claimed.PostedAt.Time
+	state.outcomeCheck = func(tx *gorm.DB) error {
+		if d, err := s.evaluate(tx); err != nil || d.Action != outcome.Step || d.Next != s.next {
+			return errFleetClaimLost
+		}
+		return fleetCheckPostLease(lease, tx)
+	}
+	return nil
 }
