@@ -33,6 +33,9 @@ func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, 
 	if err != nil {
 		return nil, err
 	}
+	if err := plan.checkWrite(); err != nil {
+		return nil, err
+	}
 	frame, err := rdb.LockPinned[LocalFrame](tx, b.FrameId, "SHARE")
 	if err != nil {
 		return nil, err

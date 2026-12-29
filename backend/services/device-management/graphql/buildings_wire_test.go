@@ -228,7 +228,22 @@ func TestBuildingPreview(t *testing.T) {
 	}
 }
 
-// A refused room is named with its reason, by save and by create. Nothing else about a failure is.
+func TestBuildingSingleFloorRefusal(t *testing.T) {
+	ctx, api := buildingWire(t)
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "true")
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		doc := strings.Replace(buildingDoc, `"order":0`, `"order":2`, 1)
+		resp := s.Exec(ctx, `mutation($doc:String!){createBuilding(request:{token:"annex",name:"Annex",document:$doc}){token}}`, "", map[string]any{"doc": doc})
+		require.Len(t, resp.Errors, 1)
+		require.Equal(t, "INVALID_VALUE", resp.Errors[0].Extensions["code"])
+		require.Contains(t, resp.Errors[0].Message, "one floor at order 0 and elevation 0")
+	})
+}
+
+// A refused room is named with its reason, by save and by create.
 func TestBuildingRoomRefusal(t *testing.T) {
 	ctx, api := buildingWire(t)
 	b, err := api.BuildingByToken(ctx, "hq")
@@ -294,6 +309,18 @@ func TestBuildingDraftSingleRead(t *testing.T) {
 	require.NoError(t, json.Unmarshal(res.Data, &reply))
 	require.JSONEq(t, string(b.Draft), reply.BuildingDraft.Document)
 	require.Equal(t, *gql.FormatTime(b.UpdatedAt), reply.BuildingDraft.UpdatedAt)
+}
+
+// The editor offers further floors only where a save would be accepted.
+func TestBuildingDraftSeveralFloors(t *testing.T) {
+	ctx, _ := buildingWire(t)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	for value, want := range map[string]string{"": "false", "false": "false", "true": "true"} {
+		t.Setenv("DC_BUILDINGS_V2_WRITES", value)
+		res := s.Exec(ctx, `{buildingDraft(token:"hq"){severalFloors}}`, "", nil)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, `{"buildingDraft":{"severalFloors":`+want+`}}`, string(res.Data))
+	}
 }
 
 func TestDeleteBuildingPreviewOff(t *testing.T) {

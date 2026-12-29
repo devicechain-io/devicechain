@@ -675,6 +675,10 @@
         "enabled": {
           "type": "boolean",
           "description": "Serve buildings and floor pictures. Needs fleetSnapshotScalePreview.enabled and the instance object store, which device-management then mounts too."
+        },
+        "v2Writes": {
+          "type": "boolean",
+          "description": "Allow multi-floor plan writes. Requires buildingsPreview.enabled. Enable in a separate upgrade after every reader and recovery tool supports v2."
         }
       }
     },

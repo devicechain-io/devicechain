@@ -2482,6 +2482,9 @@ taken only while the pod census of fleetSnapshotScalePreview finds every device-
 one image, so with that switch off every write would be refused: refuse to render instead.
 */}}
 {{- define "devicechain.buildingsPreview" -}}
+{{- if and (.Values.buildingsPreview | default dict).v2Writes (not (.Values.buildingsPreview | default dict).enabled) -}}
+{{- fail "buildingsPreview.v2Writes needs buildingsPreview.enabled" -}}
+{{- end -}}
 {{- if (.Values.buildingsPreview | default dict).enabled -}}
 {{- if not (.Values.fleetSnapshotScalePreview | default dict).enabled -}}
 {{- fail "buildingsPreview.enabled needs fleetSnapshotScalePreview.enabled: building changes and floor picture uploads are accepted only while that switch's pod census finds every device-management pod on one image. Turn fleetSnapshotScalePreview.enabled on too, or leave buildingsPreview.enabled off." -}}

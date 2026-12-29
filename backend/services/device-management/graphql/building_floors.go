@@ -3,7 +3,7 @@
 
 package graphql
 
-import "errors"
+import gql "github.com/devicechain-io/dc-microservice/graphql"
 
 type buildingFloor struct {
 	key, name, short string
@@ -24,9 +24,5 @@ func (r *buildingFloor) Picture() *buildingPicture { return r.picture }
 func (r *placement) FloorKey() *string             { return r.floor }
 
 func (r *buildingFloor) Order() (int32, error) {
-	n := int32(r.order)
-	if int(n) != r.order {
-		return 0, errors.New("floor order exceeds GraphQL Int range")
-	}
-	return n, nil
+	return gql.StoredInt32("floor order", r.order)
 }
