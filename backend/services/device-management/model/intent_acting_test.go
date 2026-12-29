@@ -1385,7 +1385,7 @@ func TestOutcomeRevokedBetweenSteps(t *testing.T) {
 	e.feedback(t, 2*time.Minute, 19, 23)
 	require.NoError(t, e.pass())
 	e.api.PrincipalStanding = replacementStanding{e}
-	e.feedback(t, 31*time.Minute, 19, 23)
+	e.feedback(t, 29*time.Minute, 19, 23)
 	require.NoError(t, e.pass())
 	e.posts(t, 1)
 	e.stopped(t, FleetPauseAuthorityRevoked)
@@ -1610,7 +1610,8 @@ func (e *outcomeRun) stopped(t *testing.T, code string) {
 	if code == "" {
 		require.Nil(t, o.ClosedAt)
 	} else {
-		require.Equal(t, &code, o.StopCode)
+		require.NotNil(t, o.StopCode)
+		require.Equal(t, code, *o.StopCode)
 		require.NotNil(t, o.RevokedAt)
 	}
 }
