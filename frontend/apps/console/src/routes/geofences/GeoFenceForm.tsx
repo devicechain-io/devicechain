@@ -15,6 +15,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { FormField } from '@/components/ui/form-field';
 import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
+import { Notice } from '@/components/ui/notice';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -66,6 +67,7 @@ import { recordName } from '@/lib/record-name';
 
 // The editor of prisms and corridors, which most tenants never open.
 const ZoneEditor = lazy(() => import('./zones/ZoneEditor').then((m) => ({ default: m.ZoneEditor })));
+const ZoneView = lazy(() => import('./zones/ZoneView'));
 
 // The ways to describe a fence.
 type Shape = 'drawn' | 'box' | ZoneKind;
@@ -249,6 +251,17 @@ export function GeoFenceForm({
   };
 
   if (savedZone && kinds.loading && !kinds.data) return <LoadingState description={t('common:loading')} />;
+  // A zone this instance takes no writes of is still enforced, so it is still shown.
+  if (unreadable && savedZone && kinds.data) {
+    return (
+      <div className="space-y-4">
+        <Notice>{t('entities:geofenceZoneReadOnly')}</Notice>
+        <RouteSuspense>
+          <ZoneView zone={savedZone} />
+        </RouteSuspense>
+      </div>
+    );
+  }
   if (unreadable) {
     return (
       <ErrorBanner message={t('entities:geofenceUnreadableGeometry')} />

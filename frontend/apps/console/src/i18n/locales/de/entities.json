@@ -163,6 +163,7 @@
   "geofenceTileAttributionHelp": "Die Quellenzeile, die Ihr Kachelanbieter zur Anzeige vorschreibt.",
   "geofenceTileUncredited": "Diese Kachel-URL hat keine Quellenzeile, daher wird sie ignoriert und die Karte zeigt stattdessen die Basiskarte Ihres Mandanten. Kacheln eines Anbieters ohne die von seiner Lizenz geforderte Quellenangabe anzuzeigen, ist ein Lizenzverstoß; deshalb werden beide nur zusammen oder gar nicht verwendet.",
   "geofenceUnreadableGeometry": "Dieser Geofence verwendet eine Form, die dieser Editor nicht zeichnen kann. Er ist unverändert gespeichert und wird weiterhin durchgesetzt — nur das Bearbeiten hier ist nicht möglich. Lassen Sie ihn unverändert, statt ihn neu anzulegen.",
+  "geofenceZoneReadOnly": "Diese Zone kann nicht bearbeitet werden, solange diese Instanz keine Zonen dieser Art annimmt. Sie ist wie unten gezeigt gespeichert und wird weiterhin durchgesetzt.",
   "geofenceHistoryTab": "Verlauf",
   "geofenceCrossingsTab": "Durchgänge",
   "geofenceHeatTab": "Heatmap (Vorschau)",

@@ -163,6 +163,7 @@
   "geofenceTileAttributionHelp": "La línea de créditos que su proveedor de teselas exige mostrar.",
   "geofenceTileUncredited": "Esta URL de teselas no tiene línea de créditos, así que se está ignorando y el mapa muestra el mapa base de su inquilino. Mostrar las teselas de un proveedor sin la atribución que exige su licencia es una infracción de licencia, así que ambas se usan juntas o no se usa ninguna.",
   "geofenceUnreadableGeometry": "Esta geocerca usa una figura que este editor no puede dibujar. Se conserva intacta y se sigue aplicando; lo único que no está disponible es editarla aquí. Déjala como está en lugar de volver a crearla.",
+  "geofenceZoneReadOnly": "Esta zona no se puede editar mientras esta instancia no acepte zonas de su tipo. Se conserva tal como se muestra abajo y se sigue aplicando.",
   "geofenceHistoryTab": "Historial",
   "geofenceCrossingsTab": "Pasos",
   "geofenceHeatTab": "Mapa de calor (vista previa)",

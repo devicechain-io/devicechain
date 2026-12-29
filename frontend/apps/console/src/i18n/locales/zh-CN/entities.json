@@ -163,6 +163,7 @@
   "geofenceTileAttributionHelp": "图块提供方要求您显示的版权署名。",
   "geofenceTileUncredited": "此图块 URL 没有署名，因此已被忽略，地图改为显示您租户的底图。显示图块提供方的图块却不附上其许可证要求的署名属于违反许可，因此两者必须一起使用，否则都不使用。",
   "geofenceUnreadableGeometry": "此地理围栏使用了本编辑器无法绘制的形状。它被完整保存，仍会生效——只是无法在此编辑。请保持原样，不要重新创建。",
+  "geofenceZoneReadOnly": "当此实例不接受这类区域时，无法编辑此区域。它按下方所示保存，仍会生效。",
   "geofenceHistoryTab": "历史",
   "geofenceCrossingsTab": "穿越记录",
   "geofenceHeatTab": "热力图（预览）",

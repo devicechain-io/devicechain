@@ -163,6 +163,7 @@
   "geofenceTileAttributionHelp": "The credit line your tile provider requires you to display.",
   "geofenceTileUncredited": "This tile URL has no credit line, so it is being ignored and the map is showing your tenant's basemap instead. Showing a provider's tiles without the attribution their licence requires is a licence violation, so the two are used together or not at all.",
   "geofenceUnreadableGeometry": "This geofence uses a shape this editor cannot draw. It is stored intact and is still enforced — only editing it here is unavailable. Leave it as it is rather than recreating it.",
+  "geofenceZoneReadOnly": "This zone cannot be edited while this instance does not accept zones of its kind. It is stored as shown below and is still enforced.",
   "geofenceHistoryTab": "History",
   "geofenceCrossingsTab": "Crossings",
   "geofenceHeatTab": "Heat map (Preview)",

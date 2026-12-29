@@ -97,7 +97,10 @@ describe('the zone editors', () => {
     expect(screen.queryByText(CORRIDOR)).toBeNull();
     cleanup();
     render(<GeoFenceForm entity={fence()} onDone={vi.fn()} />);
-    expect(await screen.findByText(/a shape this editor cannot draw/)).toBeTruthy();
+    expect(await screen.findByText(/cannot be edited while this instance does not accept zones of its kind/)).toBeTruthy();
+    // Switched off, it is still enforced, so it is still shown.
+    expect((await screen.findByTestId('zone-plan')).getAttribute('aria-label')).toBe('Plan of the corridor with 3 waypoints');
+    expect(document.body.textContent).toContain('dock, revision 2');
     expect(screen.queryByRole('button')).toBeNull();
   });
 
