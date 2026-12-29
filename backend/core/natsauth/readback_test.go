@@ -26,7 +26,7 @@ func TestARoundSettlingWriterCanReadItsStreamBackAndOtherWritersCannot(t *testin
 	listed := 0
 	for _, st := range streams.All {
 		// Desired configuration has a separate proof-read grant tested below.
-		if st.Shape == streams.ShapeAdvisory || st.Suffix == streams.DeviceDesired {
+		if st.Shape == streams.ShapeAdvisory || st.Suffix == streams.DeviceDesired || st.Suffix == streams.GatewayDesired {
 			continue
 		}
 		name := messaging.StreamName(permInstance, st.Suffix)
@@ -53,10 +53,13 @@ func TestARoundSettlingWriterCanReadItsStreamBackAndOtherWritersCannot(t *testin
 }
 
 func TestOnlyDeviceManagementCanReadDesiredDeliveryProof(t *testing.T) {
-	name := messaging.StreamName(permInstance, streams.DeviceDesired)
 	for area, p := range allAreaPermissions(t) {
-		for _, verb := range []string{"STREAM.MSG.GET.", "DIRECT.GET."} {
-			require.Equal(t, area == "device-management", p.publishes("$JS.API."+verb+name), "%s grant for %s", verb, area)
+		for _, suffix := range []string{streams.DeviceDesired, streams.GatewayDesired} {
+			name := messaging.StreamName(permInstance, suffix)
+			for _, verb := range []string{"STREAM.MSG.GET.", "DIRECT.GET."} {
+				require.Equal(t, area == "device-management", p.publishes("$JS.API."+verb+name), "%s grant for %s on %s", verb, area, name)
+			}
+			require.False(t, p.publishes("$JS.API.DIRECT.GET."+name+".inst1.acme.foo"))
 		}
 	}
 }

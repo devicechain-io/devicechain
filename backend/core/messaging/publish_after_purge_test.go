@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,6 +32,7 @@ func TestDevicePublishCannotReplayAfterTenantPurge(t *testing.T) {
 		{"command-delivery", streams.DeviceCommands},
 		{"device-management", streams.DeviceDesired},
 		{"update-management", streams.DeviceDesired},
+		{"device-management", streams.GatewayDesired},
 	} {
 		t.Run(tc.area, func(t *testing.T) {
 			const tenant, device = "acme", "pump"
@@ -42,8 +44,18 @@ func TestDevicePublishCannotReplayAfterTenantPurge(t *testing.T) {
 			stream := StreamName(ms.InstanceId, tc.suffix)
 			subject := DeviceScopedSubject(ms.InstanceId, tenant, tc.suffix, device)
 
+			send := func(ctx context.Context, msg Message) error {
+				return writer.WriteToDevice(ctx, device, msg)
+			}
+			if tc.suffix == streams.GatewayDesired {
+				subject = GatewayDesiredSubject(ms.InstanceId, tenant, "gw", device)
+				send = func(ctx context.Context, msg Message) error {
+					_, _, err := WriteGatewayDesiredTracked(ctx, writer, "gw", device, msg)
+					return err
+				}
+			}
 			tenantCtx := core.WithTenant(t.Context(), tenant)
-			require.NoError(t, writer.WriteToDevice(tenantCtx, device, Message{Value: []byte("before purge")}))
+			require.NoError(t, send(tenantCtx, Message{Value: []byte("before purge")}))
 			ctx, cancel := context.WithTimeout(tenantCtx, 400*time.Millisecond)
 			defer cancel()
 			// Cut the publishing service off inside the send, before nats.go
@@ -52,7 +64,7 @@ func TestDevicePublishCannotReplayAfterTenantPurge(t *testing.T) {
 				proxy.cut()
 				require.Eventually(t, conn.IsReconnecting, time.Second, time.Millisecond)
 			})
-			sendErr := writer.WriteToDevice(beforeDeadline{ctx, cut}, device, Message{Value: []byte("late")})
+			sendErr := send(beforeDeadline{ctx, cut}, Message{Value: []byte("late")})
 			require.Error(t, sendErr)
 
 			result, err := PurgeTenant(t.Context(), sweeper, ms.InstanceId, tenant, nil)
@@ -281,7 +293,11 @@ func TestDeviceConnectionOwners(t *testing.T) {
 	var owners []string
 	for _, s := range streams.All {
 		if s.DeviceReconnect == streams.RefuseOnReconnect {
-			owners = append(owners, s.Writers...)
+			for _, area := range s.Writers {
+				if !slices.Contains(owners, area) {
+					owners = append(owners, area)
+				}
+			}
 		}
 	}
 	require.ElementsMatch(t, []string{"command-delivery", "device-management", "update-management"}, owners)
@@ -596,7 +612,23 @@ func (j *countingJetStream) PublishMsg(m *nats.Msg, o ...nats.PubOpt) (*nats.Pub
 // The check runs when the device's turn has come, not when the caller asked: what it sees is what holds
 // at the send. A refusal sends nothing and is known to have sent nothing.
 func TestTheSendCheckRunsAfterTheDevicesTurn(t *testing.T) {
-	m, w, _, _ := publisherBehindProxy(t, "update-management", streams.DeviceDesired)
+	testDesiredTurn(t, "update-management", streams.DeviceDesired)
+}
+
+func TestGatewayDesiredTurn(t *testing.T) {
+	testDesiredTurn(t, "device-management", streams.GatewayDesired)
+}
+
+func testDesiredTurn(t *testing.T, area, suffix string) {
+	m, w, _, _ := publisherBehindProxy(t, area, suffix)
+	send := func(msg Message) (bool, error) {
+		if suffix == streams.DeviceDesired {
+			_, refused, err := WriteTracked(orderedCtx(), w, "pump", msg)
+			return refused, err
+		}
+		_, refused, err := WriteGatewayDesiredTracked(orderedCtx(), w, "gw", "pump", msg)
+		return refused, err
+	}
 	js := &countingJetStream{latencyJetStream: &latencyJetStream{latency: time.Second}}
 	m.device.js = js
 	var stopped atomic.Bool // the check runs on the sender's goroutine
@@ -610,13 +642,13 @@ func TestTheSendCheckRunsAfterTheDevicesTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			if err := w.WriteToDevice(orderedCtx(), "pump", Message{Value: []byte("first")}.WithSendCheck(check)); err != nil {
+			if _, err := send(Message{Value: []byte("first")}.WithSendCheck(check)); err != nil {
 				t.Errorf("an allowed message was not sent: %v", err)
 			}
 		})
 		synctest.Wait()
 		wg.Go(func() {
-			_, notSent, err := WriteTracked(orderedCtx(), w, "pump", Message{Value: []byte("second")}.WithSendCheck(check))
+			notSent, err := send(Message{Value: []byte("second")}.WithSendCheck(check))
 			if !errors.Is(err, refusal) || !notSent {
 				t.Errorf("got notSent=%v err=%v", notSent, err)
 			}
