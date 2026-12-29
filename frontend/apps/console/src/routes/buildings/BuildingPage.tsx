@@ -22,7 +22,7 @@ import { readBuilding, thisSession, type BuildingPlan, type Session } from '@/li
 import { useQuery } from '@/lib/hooks/use-query';
 import '@/i18n/lazy/buildings';
 import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
-import { MAX_READ, deviceState, useActiveAlarms, useReadings, useRefresh } from './live';
+import { MAX_READ, deviceState, useActiveAlarms, useDeviceNames, useReadings, useRefresh } from './live';
 import { PlanView } from './PlanView';
 import { RoomDeviceList } from './RoomDeviceList';
 import type { PlanDevice, Selection } from './plan-device';
@@ -76,14 +76,13 @@ function Floor({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; s
   const readings = useReadings(roomTokens, mayReadState, session);
   const alarms = useActiveAlarms(mayReadAlarms, session);
 
-  const devices = useMemo<PlanDevice[]>(() => {
-    const names = new Map(floor.rooms.flatMap((room) => room.devices.map((d) => [d.token, d.name] as const)));
-    return plan.placements.map(({ deviceToken: token, roomKey, point }) => ({
-      token, name: names.get(token) ?? null, room: roomKey, point,
-      readings: readings.get(token), alarms: alarms.data?.of.get(token) ?? [],
-      state: deviceState(alarms.data?.of.get(token), readings.get(token)),
-    }));
-  }, [plan, floor, readings, alarms.data]);
+  const names = useDeviceNames(plan);
+
+  const devices = useMemo<PlanDevice[]>(() => plan.placements.map(({ deviceToken: token, roomKey, point }) => ({
+    token, name: names.get(token) ?? null, room: roomKey, point,
+    readings: readings.get(token), alarms: alarms.data?.of.get(token) ?? [],
+    state: deviceState(alarms.data?.of.get(token), readings.get(token)),
+  })), [plan, names, readings, alarms.data]);
 
   return (
     <div className="space-y-4">

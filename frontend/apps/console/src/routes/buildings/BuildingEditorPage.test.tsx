@@ -474,6 +474,18 @@ it('a device is moved on the live plan with the counter that was read, and a con
   expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
 });
 
+it('a device that was in no room is called by its name when it is placed', async () => {
+  on.DeviceNames = ({ tokens }) => ({ devicesByToken: tokens.map((token: string) => ({ token, name: 'Visitor tag' })) });
+  on.PlaceDevice = () => ({ placeDevice: { deviceToken: 'tag-12' } });
+  show();
+  await tab('Devices');
+  fireEvent.click(await screen.findByRole('button', { name: /^Visitor tag/ }));
+  type('Visitor tag, metres to the right', '12');
+  type('Visitor tag, metres ahead', '6');
+  click('Place here');
+  expect(await screen.findByText('Visitor tag is in Cold store now.')).toBeTruthy();
+});
+
 it('a new building starts with one empty floor in the frame that was chosen', async () => {
   const frame = { id: '7', token: 'site', name: 'Campus', revision: 2, latitude: 48.1, longitude: 11.5, elevationMeters: 520, yawDegrees: 15 };
   on.LocalFrames = () => ({ localFrames: { results: [frame], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } } });

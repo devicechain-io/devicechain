@@ -45,6 +45,7 @@ beforeEach(() => {
     DeviceMetricVocabulary: () => ({ deviceMetricVocabulary: { metrics: [{ metricKey: 'speed', dataType: 'DOUBLE', unit: 'rpm', minValue: null, maxValue: null, allowedValues: null, calculated: false }] } }),
     Alarms: () => ({ alarms: pages([alarm('temp-1', 'WARNING'), alarm('temp-1', 'CRITICAL')]) }),
   };
+  on.DeviceNames = ({ tokens }) => ({ devicesByToken: tokens.map((token: string) => ({ token, name: 'Visitor tag' })) });
   live(plan());
   setAuthTokenGetter(async () => 'ann');
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
@@ -88,6 +89,12 @@ it('draws rooms, picture, scale and one pin per device with a place', async () =
   expect(pictures).toEqual(['/api/device-management/buildings/hq/pictures/pic']);
   expect(document.querySelectorAll('[data-pin]')).toHaveLength(2);
   expect(pin('tag-12')).toBeNull();
+  expect((await list()).getByRole('region', { name: 'Needs a place' }).textContent).toContain('Visitor tag');
+});
+
+it('a device that lost its room keeps its ID when its name cannot be read', async () => {
+  on.DeviceNames = () => refused('UNAVAILABLE');
+  show();
   expect((await list()).getByRole('region', { name: 'Needs a place' }).textContent).toContain('tag-12');
 });
 
@@ -158,7 +165,7 @@ it('says what a member without state and alarm rights is missing, and does not a
   show();
   expect(await screen.findByText(/You cannot see readings/)).toBeTruthy();
   expect(screen.getByText(/You cannot see alarms/)).toBeTruthy();
-  expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding']);
+  expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding', 'DeviceNames']);
 });
 
 it('gives the picture back on leaving, and at once on sign-out', async () => {

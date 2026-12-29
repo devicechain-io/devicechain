@@ -18,6 +18,7 @@ import { searchDevices } from '@/lib/api/pickers';
 import { useQuery } from '@/lib/hooks/use-query';
 import { recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
+import { useDeviceNames } from './live';
 import { PlanCanvas } from './PlanCanvas';
 import { PlaceFields, isPlace, type OpenPlace } from './PointFields';
 import { holds } from './rings';
@@ -46,11 +47,12 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
   const [said, say] = useState<{ problem: WriteProblem } | { done: string } | null>(null);
   const shown = useFloorPicture(plan.building.token, picture.token, session);
 
-  const names = new Map(plan.floor.rooms.flatMap((room) => room.devices.map((d) => [d.token, recordName(d)] as const)));
+  const names = useDeviceNames(plan, device);
+  const nameOf = (token: string) => recordName({ token, name: names.get(token) });
   const rooms = plan.floor.rooms.map((room) => ({ key: room.key, name: room.name, polygon: room.polygon.map(({ x, y }) => [x, y] as const) }));
   const room = isPlace(at) ? rooms.find((r) => holds(r.polygon, at)) : undefined;
   const placed = plan.placements.find((p) => p.deviceToken === device);
-  const name = names.get(device) ?? device;
+  const name = nameOf(device);
 
   function choose(token: string) {
     const known = plan.placements.find((p) => p.deviceToken === token)?.point;
@@ -82,7 +84,7 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
         snap={false}
         chosen={room?.key}
         marks={[
-          ...plan.placements.flatMap((p) => (p.point && p.deviceToken !== device ? [{ key: p.deviceToken, label: names.get(p.deviceToken) ?? p.deviceToken, point: [p.point.x, p.point.y] as const }] : [])),
+          ...plan.placements.flatMap((p) => (p.point && p.deviceToken !== device ? [{ key: p.deviceToken, label: nameOf(p.deviceToken), point: [p.point.x, p.point.y] as const }] : [])),
           ...(device && isPlace(at) ? [{ key: device, label: name, point: at, chosen: true }] : []),
         ]}
         onPoint={device ? (point) => setPlace({ at: point, up }) : undefined}
@@ -90,7 +92,7 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
       <div className="space-y-4 text-sm">
         <p className="text-muted-foreground">{t('placeHelp', { version: plan.building.publishedVersion })}</p>
         <FormField label={t('device')}>
-          <AsyncCombobox value={device} onChange={choose} search={searchDevices} resolve={async (value) => ({ value, label: names.get(value) ?? value })} disabled={busy} />
+          <AsyncCombobox value={device} onChange={choose} search={searchDevices} resolve={async (value) => ({ value, label: nameOf(value) })} disabled={busy} />
         </FormField>
         {device && (
           <>
@@ -116,7 +118,7 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
             {plan.placements.map((p) => (
               <li key={p.deviceToken}>
                 <ToggleButton pressed={p.deviceToken === device} disabled={busy} onClick={() => choose(p.deviceToken)} className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start hover:bg-accent max-sm:justify-between">
-                  <span className="min-w-0 wrap-anywhere">{names.get(p.deviceToken) ?? p.deviceToken}</span>
+                  <span className="min-w-0 wrap-anywhere">{nameOf(p.deviceToken)}</span>
                   <span className="shrink-0 text-xs text-muted-foreground">{rooms.find((r) => r.key === p.roomKey)?.name ?? t('needsPlace')}</span>
                 </ToggleButton>
               </li>

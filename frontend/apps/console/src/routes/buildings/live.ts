@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // What the devices on a plan report now: their readings and their active alarms.
-import { useEffect, useState } from 'react';
-import type { Session } from '@/lib/api/buildings';
+import { useEffect, useMemo, useState } from 'react';
+import type { BuildingPlan, Session } from '@/lib/api/buildings';
 import { listAlarms, type Alarm } from '@/lib/api/alarms';
-import { getDeviceMetricVocabulary } from '@/lib/api/device-management';
+import { getDeviceMetricVocabulary, getDeviceNames } from '@/lib/api/device-management';
 import { getLatestMeasurements, type LatestMeasurement } from '@/lib/api/device-state';
 import { useQuery } from '@/lib/hooks/use-query';
 
@@ -54,6 +54,18 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [key, allowed, session]);
   return readings;
+}
+
+/**
+ * What the devices of the plan are called. The plan names only those in a room, so the others are asked
+ * for, and `chosen` with them: a device about to be placed. Without an answer they keep their ID.
+ */
+export function useDeviceNames({ floor, placements }: BuildingPlan, chosen?: string): ReadonlyMap<string, string | null> {
+  const known = useMemo(() => new Map(floor.rooms.flatMap((room) => room.devices.map((d) => [d.token, d.name ?? null] as const))), [floor]);
+  const wanted = [...new Set([...placements.map((p) => p.deviceToken), ...(chosen ? [chosen] : [])])].filter((token) => !known.has(token)).sort();
+  const key = wanted.join('\n');
+  const { data } = useQuery(() => (key ? getDeviceNames(key.split('\n')) : Promise.resolve([])).catch(() => []), [key]);
+  return useMemo(() => new Map([...(data ?? []).map((d) => [d.token, d.name ?? null] as const), ...known]), [data, known]);
 }
 
 const ALARM_PAGE = 1000;
