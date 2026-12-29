@@ -364,18 +364,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		filter,
 		forwarderDurable,
 		nats.BindStream(captureStream),
-		// Unlimited redelivery: a multi-day outage must never exhaust delivery
-		// attempts and silently drop a buffered event. (No Nak anywhere — redelivery
-		// comes from AckWait lapsing, never from a Nak fuse.)
+		// Both an expired delivery and a delayed NAK can return on a
+		// later pull. An outage must never exhaust delivery attempts.
 		nats.MaxDeliver(-1),
-		// AckWait bounds how long a delivered-but-un-acked message waits before
-		// redelivery. It is a recovery-latency knob, not a correctness bound: a pull
-		// consumer only redelivers in response to a Fetch, and this single-threaded
-		// drain acks every message in a batch before it issues the next Fetch, so a
-		// message can never be concurrently redelivered while still in flight — even if
-		// a slow batch outlives AckWait. Sized above a single publish's worst case so
-		// the redelivery latency after a mid-batch drop stays small.
 		nats.AckWait(a.ackWait()),
+		nats.MaxAckPending(a.forwarderPending()),
 	)
 	if err != nil {
 		return fmt.Errorf("bind durable consumer: %w", err)
@@ -613,6 +606,16 @@ func (a *Agent) connect() error {
 	return nil
 }
 
+// Delayed NAKs occupy ack slots until acceptance. A finite window can
+// strand an unrelated child behind a full window of held events. In
+// accept mode let the byte-bounded stream limit the backlog instead.
+func (a *Agent) forwarderPending() int {
+	if a.retireOnAccept() {
+		return -1
+	}
+	return messaging.ReaderMaxAckPending
+}
+
 // ackWait sizes the consumer's redelivery timeout above a single publish's worst-case
 // duration (the uplink's connect timeout doubles as its publish timeout), so a
 // slow-but-succeeding forward is acked before AckWait could redeliver it.
@@ -653,13 +656,14 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 	// The ack wait follows the retire mode, so a box that switches modes keeps its backlog and
 	// its delivery bookkeeping instead of failing to bind.
 	filterOk := ci.Config.FilterSubject == subject && len(ci.Config.FilterSubjects) == 0
-	if filterOk && ci.Config.AckWait == a.ackWait() {
+	if filterOk && ci.Config.AckWait == a.ackWait() && ci.Config.MaxAckPending == a.forwarderPending() {
 		return nil
 	}
 	cfg := ci.Config
 	cfg.FilterSubject = subject
 	cfg.FilterSubjects = nil
 	cfg.AckWait = a.ackWait()
+	cfg.MaxAckPending = a.forwarderPending()
 	if _, err := a.js.UpdateConsumer(captureStream, &cfg); err != nil {
 		return err
 	}

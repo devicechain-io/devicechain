@@ -107,8 +107,11 @@ func (p *pendingAccepts) accepted(child string) {
 	}
 }
 
-// Spread delayed NAKs over a short horizon. A retry competes for a token
-// again at publish time, so stale reservations cannot override new feedback.
+// At 125/s a 20,000-entry backlog takes 160s. Wrap after three minutes
+// to bound recovery time even if feedback cuts the rate to one per second.
+// The bucket still decides at publish time, including for overlapping turns.
+const maxPaceDelay = 3 * time.Minute
+
 func (p *pendingAccepts) delay(child string) time.Duration {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -121,10 +124,11 @@ func (p *pendingAccepts) delay(child string) time.Duration {
 	if c.bucket.AllowN(now, 1) {
 		return 0
 	}
-	if c.next.Before(now) || c.next.Sub(now) >= 4*time.Second {
+	step := time.Duration(float64(time.Second) / float64(c.bucket.Limit()))
+	if c.next.Before(now) || c.next.Sub(now)+step > maxPaceDelay {
 		c.next = now
 	}
-	c.next = c.next.Add(time.Duration(float64(time.Second) / float64(c.bucket.Limit())))
+	c.next = c.next.Add(step)
 	return c.next.Sub(now)
 }
 
@@ -163,12 +167,14 @@ func (p *pendingAccepts) len() int {
 // redelivered by the spool on its own (the ack wait is at least the accept timeout), and the
 // redelivery holds them again; forgetting only bounds memory.
 func (p *pendingAccepts) expire(olderThan time.Duration) int {
-	cutoff := time.Now().Add(-olderThan)
+	now := time.Now()
+	cutoff := now.Add(-olderThan)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	idleBefore := time.Now().Add(-2 * defaultOverCeilingRetry)
+	// A quiet child can still have a scheduled turn beyond the idle cutoff.
+	idleBefore := now.Add(-2 * defaultOverCeilingRetry)
 	for child, c := range p.pace {
-		if c.active.Before(idleBefore) {
+		if c.active.Before(idleBefore) && c.next.Before(now) {
 			delete(p.pace, child)
 		}
 	}
