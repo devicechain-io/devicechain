@@ -31,7 +31,7 @@ The newest entries come first, 25 to a page. Each row shows:
 | Target | A label for the record that changed, usually its ID. |
 | Rows | How many records the change affected. |
 
-<GuideShot id="audit-journal" alt="The Audit screen filtered to the Create operation and one actor. Each row shows the time, the actor's email address, a green Create badge, a table such as device_replacements, device_credentials, devices, entity_relationships or assets, the target, and 1 row." />
+<GuideShot id="audit-journal" alt="The Audit screen filtered to the Create operation and one actor. Each row shows the time, the actor's email address, a green Create badge, a table such as device_credentials, devices, entity_relationships, assets or device_profile_versions, the target, and 1 row." />
 
 Not every row is a form someone saved. Acknowledging an alarm, for example, is an update to the
 `alarms` table, made under the identity of the person who acknowledged it.

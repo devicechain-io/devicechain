@@ -16,7 +16,7 @@ acknowledging and clearing alarms, and exporting the list.
 
 Choose **Monitor → Alarms** in the sidebar. Each row is one alarm.
 
-<GuideShot id="alarms-list" alt="The Alarms page with the filters All states, All severities and Any acknowledgement and an Export CSV button. A green Live indicator sits beside the description. The table lists Major bp-over-temp alarms on the temperature metric for thermostats bp-therm-001 to bp-therm-012: three are Active with Acknowledge and Clear buttons, the rest are Cleared." />
+<GuideShot id="alarms-list" alt="The Alarms page with the filters All states, All severities, Any acknowledgement and Any maintenance history and an Export CSV button. A green Live indicator sits beside the description. The table lists Warning alarms named Early heat warning and Major alarms named Building Pulse over-temperature, all on the temperature metric, each with the thermostat it is about, its value and when it was raised. The newest are Active with Acknowledge and Clear buttons, the rest are Cleared." />
 
 The columns:
 
@@ -44,8 +44,8 @@ In device-management GraphQL, add `alarmName`, `originatorName`, `lastValueMetri
 
 ## Filtering
 
-Three filters sit above the table: state (**Active** or **Cleared**), severity, and
-acknowledgement (**Unacknowledged** or **Acknowledged**). Each opens a short list you can search.
+Four filters sit above the table: state (**Active** or **Cleared**), severity,
+acknowledgement (**Unacknowledged** or **Acknowledged**), and maintenance history. Each opens a short list you can search.
 
 <GuideShot id="alarms-filter" alt="The Alarms page with the state filter open, offering Active and Cleared, above the alarm list." />
 
@@ -61,7 +61,7 @@ repeat notifications for that alarm.
 **Clear** closes the alarm by hand. Most alarms clear themselves when the rule's condition stops
 holding, so you rarely need it, but it is there for an alarm you know is resolved.
 
-<GuideShot id="alarms-acknowledged" alt="The Alarms page filtered to Acknowledged, showing one Major alarm, bp-over-temp on bp-therm-011, with status Acknowledged and a Clear button. Showing 1–1 of 1 result." />
+<GuideShot id="alarms-acknowledged" alt="The Alarms page filtered to Acknowledged, showing one Major alarm, Building Pulse over-temperature on a thermostat, with status Acknowledged and a Clear button. Showing 1–1 of 1 result." />
 
 Things to expect:
 

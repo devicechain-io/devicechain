@@ -36,11 +36,11 @@ nunca el borrador. Si un panel nunca se ha publicado, se le indica que pida a un
 
 Elige **Supervisión → Paneles** en la barra lateral.
 
-<GuideShot id="dashboards-list" alt="La página Paneles con los botones Importar panel y Nuevo panel. Hay dos paneles, Widget Lab — Stress y Widget Lab, cada uno con una descripción, la hora de actualización y las acciones Clonar y Eliminar." />
+<GuideShot id="dashboards-list" alt="La página Paneles con los botones Importar panel y Nuevo panel. Hay dos paneles, Widget Lab — Stress y Widget Lab, cada uno con una descripción, la hora de actualización y las acciones Compartir, Clonar y Eliminar." />
 
 Cada fila muestra el nombre del panel, su descripción y cuándo se actualizó por última vez.
-Selecciona una fila para abrirlo. **Clonar** hace una copia con un ID nuevo, y **Eliminar** borra
-el panel tras pedirte confirmación. La eliminación no se puede deshacer.
+Selecciona una fila para abrirlo. **Compartir** decide quién puede abrirlo, **Clonar** hace una copia con un ID
+nuevo, y **Eliminar** borra el panel tras pedirte confirmación. La eliminación no se puede deshacer.
 
 ## Crear un panel
 
@@ -129,7 +129,7 @@ plantillas usan la misma revisión.
 
 Al abrir un panel se muestra con datos en vivo.
 
-<GuideShot id="dashboard-view" alt="El panel Widget Lab en modo de visualización. La cabecera tiene los intervalos 15m, 1h (seleccionado), 6h, 24h y 7d, un botón Pausar, un indicador En vivo y los botones Vista previa, Exportar, Historial, Editar y Eliminar. Los widgets incluyen una etiqueta de título, una tarjeta de último valor y un indicador de temperatura de wl-sensor-01, un recuento de alarmas activas de wl-zone-01, una imagen, un gráfico de temperatura y humedad marcado 15m y una tabla de últimos valores con battery, humidity, pressure y temperature." />
+<GuideShot id="dashboard-view" alt="El panel Widget Lab en modo de visualización. La cabecera tiene los intervalos 15m, 1h (seleccionado), 6h, 24h y 7d, Intervalo personalizado, un botón Pausar, un indicador En vivo, un selector de ancho de vista previa en Contenedor y los botones Vista previa, Exportar, Historial, Compartir, Editar y Eliminar. Los widgets incluyen una etiqueta de título, una tarjeta de último valor y un indicador de temperatura de wl-sensor-01, un recuento de alarmas activas de Zone 1, una imagen, un gráfico de temperatura y humedad marcado 15m y una tabla de últimos valores con battery, humidity, pressure y temperature." />
 
 En la parte superior:
 
@@ -146,6 +146,8 @@ En la parte superior:
   [Vista previa con datos sintéticos](#previewing-with-synthetic-data)).
 - **Exportar** copia o descarga el panel (consulta [Exportar](#exporting)).
 - **Historial** abre el historial de versiones (consulta [Versiones](#versions)).
+- **Compartir** decide quién puede abrir el panel.
+- La lista de anchos, al principio **Contenedor**, muestra el panel como se ve en una pantalla más estrecha.
 - **Editar** pasa al editor.
 - **Eliminar** borra el panel.
 
@@ -190,7 +192,7 @@ funciona en el visor /dash; consulta
 El panel *Widget Lab* del inquilino de prueba contiene un widget de cada tipo integrado. Más abajo en
 la página:
 
-<GuideShot id="dashboard-gauges" alt="Widgets indicadores de wl-sensor-01: un indicador lineal y un termómetro de temperatura, con sus bandas de umbral marcadas a lo largo de la escala, un indicador de nivel Tank level lleno hasta su porcentaje de humedad, un icono Battery con su carga, una luz de estado que indica Normal, barras de señal, una luz Powered que indica Apagado y, debajo, una brújula y dos anillos de progreso." />
+<GuideShot id="dashboard-gauges" alt="Widgets indicadores de wl-sensor-01: un indicador lineal y un termómetro de temperatura, con sus bandas de umbral marcadas a lo largo de la escala, un indicador de nivel Tank level lleno hasta su porcentaje de humedad, un icono Battery con su carga, una luz de estado, barras de señal, una luz Powered y, debajo, una brújula y dos anillos de progreso." />
 
 El indicador lineal, el indicador de nivel, la batería, la luz de estado, las barras de señal, la
 brújula y el anillo de progreso muestran cada uno una medición de un dispositivo. Los umbrales
@@ -255,7 +257,7 @@ Las leyendas de series temporales quedan encima de los ejes y ocupan varias lín
 
 Los subtítulos, las tablas de alarmas y las leyendas de comparación muestran los nombres que proporciona la fuente. La información emergente incluye el ID o la clave original. Los valores de las alarmas incluyen la unidad si la fuente la proporciona. Si ningún dispositivo requiere atención, el conteo se muestra en un color neutro, por ejemplo *0 de 8*.
 
-<GuideShot id="dashboard-fleet-table" alt="La tabla de flota Sensors in the zone de wl-zone-01: una fila por dispositivo (wl-sensor-01 y wl-sensor-03) con Temperature (C), ordenada por esa columna, Humidity (%) y Battery (%), cada valor con su antigüedad. Debajo, una tabla de flota más pequeña y un gráfico de barras Temperature by sensor." />
+<GuideShot id="dashboard-fleet-table" alt="La tabla de flota Sensors in the zone de Zone 1: una fila por dispositivo (wl-sensor-01 y wl-sensor-03) con Temperature (C), ordenada por esa columna, Humidity (%) y Battery (%), cada valor con su antigüedad. Debajo, una tabla de flota más pequeña y un gráfico de barras Temperature by sensor." />
 
 La tabla de flota muestra una fila por dispositivo de un grupo y una columna por medición. Haz clic en
 el encabezado de una columna para ordenar por ella. Sus ajustes se describen en
@@ -341,10 +343,10 @@ Un widget con datos que entregar muestra un botón de descarga a la derecha de s
 ## Editar en el lienzo
 
 **Editar** convierte el panel en un lienzo. Los botones pasan a ser **Deshacer**, **Rehacer**,
-**Añadir widget**, **Pegar**, **Vista previa**, **Exportar**, **Historial**, **Guardar** y
-**Hecho**, y aparece una barra de ajustes de diseño.
+**Añadir widget**, **Pegar**, **Vista previa**, **Exportar**, **Historial**, **Pase de escenas**,
+**Compartir**, **Guardar** y **Hecho**, y aparece una barra de ajustes de diseño.
 
-<GuideShot id="dashboard-edit" alt="El panel Widget Lab en modo de edición. La cabecera muestra un indicador En vivo, Deshacer y Rehacer, Añadir widget, Pegar, Vista previa, Exportar, Historial, Guardar desactivado y Hecho. Una barra de ajustes muestra Título Widget Lab, Columnas 12, Celda mínima 56, Separación 8, Margen 0, Tamaño Llenar área, Intervalo de tiempo 1h y Densidad Cómoda. Los widgets aparecen enmarcados en el lienzo, cada uno con su última lectura." />
+<GuideShot id="dashboard-edit" alt="El panel Widget Lab en modo de edición. La cabecera muestra un indicador En vivo, Deshacer y Rehacer, Añadir widget, Pase de escenas, Pegar, un selector de ancho de vista previa, Vista previa, Exportar, Historial, Compartir, Guardar desactivado y Hecho. Una barra de ajustes muestra Título Widget Lab, Columnas 12, Celda mínima 56, Separación 8, Margen 0, Tamaño Llenar área, Intervalo de tiempo 1h, Densidad Cómoda, Paleta Estándar, Aspecto del tablero Plano, una casilla para las descargas del panel y el diseño de página. Debajo hay un botón de estados y un selector de punto de ruptura, y luego el lienzo con sus widgets, cada uno con su última lectura." />
 
 - **Título** es el nombre del panel.
 - **Columnas**, **Celda mínima**, **Separación** y **Margen** definen la cuadrícula a la que se
@@ -409,11 +411,11 @@ solo cambia el borrador. Los espectadores no ven nada nuevo hasta que publicas u
 
 **Añadir widget** abre el menú de widgets, agrupados según lo que hace cada uno.
 
-<GuideShot id="dashboard-add-widget" alt="El menú Añadir widget abierto en modo de edición, con su grupo Telemetría: gráfico de series temporales 6×4, tarjeta de último valor 3×2, indicador 3×3, tabla 6×3, indicador lineal 4×3, indicador de nivel 3×4, batería 3×2, luz de estado 2×2, barras de señal 2×2, brújula 4×4, anillo de progreso 3×3, tarjeta de estadística 3×3, gráfico de barras 6×4, gráfico circular 4×4 y tabla de flota 12×6. Cada entrada muestra su identificador y su versión, por ejemplo timeseries-chart · v1.0.0, y su tamaño en celdas." />
+<GuideShot id="dashboard-add-widget" alt="El menú Añadir widget abierto en modo de edición, con su grupo Telemetría: gráfico de series temporales 6×4, tarjeta de último valor 3×2, indicador 3×3, tabla 6×3, indicador lineal 4×3, indicador de nivel 3×4, batería 3×2, luz de estado 2×2, barras de señal 2×2, brújula 4×4, anillo de progreso 3×3, tarjeta de estadística 3×3, total de flota 3×3 y gráfico de barras 6×4. La lista continúa más abajo. Cada entrada muestra su identificador y su versión, por ejemplo timeseries-chart · v1.0.0, y su tamaño en celdas." />
 
 | Grupo | Widgets |
 |---|---|
-| Telemetría | Gráfico de series temporales, Tarjeta de último valor, Indicador, Tabla, Indicador lineal, Indicador de nivel, Batería, Luz de estado, Barras de señal, Brújula, Anillo de progreso, Tarjeta de estadística, Gráfico de barras, Gráfico circular, Tabla de flota, Recuento de flota, Estado del dispositivo, Anillo de conexión, Tabla de historial, Cuadrícula de estado, Línea de estados, Símbolo SCADA |
+| Telemetría | Gráfico de series temporales, Tarjeta de último valor, Indicador, Tabla, Indicador lineal, Indicador de nivel, Batería, Luz de estado, Barras de señal, Brújula, Anillo de progreso, Tarjeta de estadística, Gráfico de barras, Gráfico circular, Tabla de flota, Recuento de flota, Total de flota, Estado del dispositivo, Anillo de conexión, Tabla de historial, Cuadrícula de estado, Línea de estados, Símbolo SCADA |
 | Estático | Etiqueta, Imagen |
 | Alarmas | Tabla de alarmas, Contador de alarmas, Severidad de alarmas |
 | Control | Botón de comando, Control deslizante de comando, Interruptor de comando |
@@ -492,6 +494,9 @@ Los ajustes dependen del widget. Los más comunes:
   de este dispositivo. Aparece si puedes escribir notas; necesitas `alarm:write` o
   `dashboard:write`. Tus propias notas tienen **Editar** en la lista de eventos, y quienes pueden
   editar paneles pueden eliminar cualquier nota.
+
+  <GuideShot id="dashboard-notes" alt="El panel Lobby climate. El gráfico Temperature marca dos notas: una banda tenue entre dos líneas discontinuas para el tiempo en que las puertas de entrada estuvieron abiertas y una línea discontinua donde se cambió el filtro de aire. Bajo el gráfico están los eventos en este intervalo (2) y un botón para añadir una nota. Al lado hay una tabla de últimos valores." />
+
 - **Estadística** (tarjeta de estadística): qué cifra del intervalo mostrar: promedio (por defecto),
   mínimo, máximo, suma, número de lecturas o la última lectura. La tarjeta escribe bajo la cifra la
   estadística y el intervalo que abarca, por ejemplo «Máximo · 1h». El mismo ajuste **Intervalo de
@@ -619,8 +624,7 @@ Los enlaces públicos no incluyen widgets de imagen.
 
 **Vista previa** sustituye los datos en vivo por valores generados, para que puedas comprobar
 escalas, umbrales y diseño antes de que informe ningún dispositivo. Un selector junto al botón elige
-la forma de los datos: *Sine wave* (onda sinusoidal), *Ramp* (rampa) o *Random walk* (paseo
-aleatorio). Estos nombres aparecen en inglés también en la consola en español. La vista previa
+la forma de los datos: **Onda senoidal**, **Rampa** o **Paseo aleatorio**. La vista previa
 funciona en los modos de visualización y de edición. Elige **Vista previa** de nuevo para volver a
 los datos en vivo.
 

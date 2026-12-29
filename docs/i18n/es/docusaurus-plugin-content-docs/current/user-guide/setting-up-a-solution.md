@@ -3,6 +3,8 @@ title: Configurar una solución
 sidebar_position: 3.9
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Configurar una solución
 
 **Configurar una solución** crea de una sola vez un perfil de dispositivo, un tipo de dispositivo,
@@ -20,6 +22,8 @@ para modificar dispositivos y paneles (`device:write` y `dashboard:write`).
 | **Cámara frigorífica** | Temperatura y batería, una alarma si la cámara permanece demasiado caliente, una alarma de batería baja y un panel de vista general. |
 | **Detalle del dispositivo** | Temperatura y humedad, una alarma si permanece demasiado caliente y un panel que muestra un dispositivo de cerca. |
 | **Vigilancia de alarmas** | Temperatura y si la máquina está en marcha, alarmas de sobrecalentamiento y de parada, y un panel con todas las alarmas activas. |
+
+<GuideShot id="solution-setup-choose" alt="La página Configurar una solución. La elección del punto de partida ofrece tres tarjetas, cada una con una vista previa de su panel: cámara frigorífica, detalle del dispositivo y vigilancia de alarmas, con una línea sobre para qué sirve cada una." />
 
 ### O descríbela {#describe}
 
@@ -60,6 +64,8 @@ probándolo y aprobándolo.
 
 Si el ID ya está en uso, elige otro. Vuelve atrás para cambiar cualquier cosa; el plan se prueba
 entonces de nuevo.
+
+<GuideShot id="solution-setup-review" alt="La revisión de la configuración de una cámara frigorífica. Lo que se creará enumera el perfil de dispositivo, las lecturas de temperatura y de batería, las alarmas por exceso de temperatura y por batería baja con sus límites, el tipo de dispositivo y el panel, con la opción de mostrar el contenido exacto. El comportamiento de las alarmas enumera lo que ocurrió con un valor a cada lado de cada límite, cada línea con una marca verde." />
 
 ## 4. Aprueba y crea {#create}
 

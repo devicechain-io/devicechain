@@ -18,7 +18,8 @@ Las geocercas están en **Organización → Áreas → Geocercas**, en la barra 
 
 ## La lista de geocercas
 
-La lista muestra el nombre con el ID, el número de vértices y la fecha de creación de cada geocerca.
+La lista muestra el nombre con el ID, el número de vértices, el límite de altura y la fecha de creación
+de cada geocerca.
 Haz clic en una fila para abrirla.
 
 <GuideShot id="geofences-list" alt="La lista Geocercas con una geocerca, acme-campus, llamada Acme campus perimeter, con 4 vértices. Arriba a la derecha está el botón Nueva geocerca." />
@@ -31,9 +32,12 @@ Haz clic en **Nueva geocerca**. El panel pide:
   `geo.inFence("acme-campus")`. El botón de al lado genera uno a partir del patrón de tu
   instancia. El ID no puede cambiar una vez creada la geocerca.
 - **Nombre** y **Descripción**: texto libre que puedes cambiar cuando quieras.
+- **Cómo describir la geocerca**, si los marcos locales están activados: **Dibujar en el mapa** o
+  **Caja en un marco local** (consulta [las geocercas de caja](../concepts/geofencing.md#box-fence)).
 - **Límite**: la forma, dibujada sobre el mapa.
+- **Limitar por altura**, opcional: la altura mínima y la máxima que cubre la geocerca.
 
-<GuideShot id="geofences-new" alt="El panel Nueva geocerca: los campos ID, Nombre y Descripción sobre un mapa de Límite de Europa y África. Bajo el mapa, un contador indica 0 de 511 vértices, con los botones Deshacer el último punto y Borrar todos los puntos, y una sección Mapa base plegada." />
+<GuideShot id="geofences-new" alt="El panel Nueva geocerca: los campos Nombre, ID y Descripción, la elección entre dibujar en el mapa (seleccionada) y una caja en un marco local, y un mapa de Límite de Europa y África. Bajo el mapa, un contador indica 0 de 511 vértices, con los botones Deshacer el último punto y Borrar todos los puntos. Debajo hay una casilla para limitar por altura y una sección Mapa base plegada." />
 
 Para dibujar el límite:
 
@@ -104,7 +108,7 @@ o escribe un número de versión. **Actual** aparece cuando estás viendo la úl
 almacenada en la versión elegida se dibuja con trazo continuo, y la forma actual de la geocerca con
 trazo discontinuo detrás, para que puedas compararlas.
 
-<GuideShot id="geofence-history" alt="La pestaña Historial de la geocerca Acme campus perimeter. El control Versión del conjunto de geocercas muestra 1, con los botones Anterior y Siguiente y la etiqueta Actual. El límite cuadrado se dibuja sobre el mapa del mundo incorporado, continuo para la versión 1 y discontinuo para la forma actual, con la leyenda debajo." />
+<GuideShot id="geofence-history" alt="La pestaña Historial de la geocerca Acme campus perimeter. El control Versión del conjunto de geocercas muestra 1, con los botones Anterior y Siguiente y la etiqueta Actual. El límite cuadrado se dibuja sobre un mapa de calles del centro de Chicago, continuo para la versión 1 y discontinuo para la forma actual, con la leyenda debajo." />
 
 El mapa del Historial usa el mismo mapa base que la pestaña Básica (tu preferencia del navegador, luego el mapa base del inquilino, y el mapa del mundo incorporado, sin teselas, cuando ninguno aporta uno), así que el pasado no se muestra sobre un mapa distinto.
 
