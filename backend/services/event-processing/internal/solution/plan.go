@@ -5,164 +5,103 @@ package solution
 
 import (
 	"context"
-	"errors"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
-	"github.com/devicechain-io/dc-microservice/actiongate"
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/solutionwire"
 )
 
-// PackageBindings maps local metric keys to measured keys and alarm keys to
-// proposed new rule tokens. Version 1 fixes the alarm key and action.
-type PackageBindings struct {
-	Profile string
-	Metrics map[string]string
-	Tokens  map[string]string
+type rulePlan struct {
+	*solutionwire.RulePlan
+	required Metric
+	bound    Alarm
 }
 
-// PackageTarget is one consistent read of the active profile, effective policy
-// and draft. Clean requires equality with publication and no pending policy
-// change. TakenTokens covers the tenant, including rules on other profiles.
-type PackageTarget struct {
-	Tenant, Profile              string
-	ProfileID                    uint
-	Version                      int32
-	Protected, Clean, RaiseAlarm bool
-	Metrics                      []*TargetMetric
-	Rules                        []*TargetRule
-	TakenTokens                  map[string]bool
-}
-
-type TargetMetric struct {
-	Metric
-	Tenant    string
-	ProfileID uint
-	Measured  bool
-}
-
-type TargetRule struct {
-	Tenant, Token, Name  string
-	ProfileID            uint
-	Enabled, ProfileWide bool
-	Definition           []byte
-}
-
-// TargetReader must return complete catalogs scoped to tenant and profile,
-// or an error. Only the server supplies this dependency.
-type TargetReader interface {
-	ReadTarget(ctx context.Context, tenant, profile string) (*PackageTarget, error)
-}
-
-// RulePlan describes one independent draft. Create is absent for every
-// incomplete or refused proposal, including an identical existing alarm.
-type RulePlan struct {
-	Alarm             Alarm
-	Required          Metric
-	Measurement       string
-	Missing, Refusals []string
-	Existing          []string // local tokens for comparison, including matching names
-	Identical         bool
-	Checks            []Check
-	Create            *solutionwire.Rule
-}
-
-// PlanPackage compares a file with the caller's tenant. A refused file or
-// unavailable snapshot stops the comparison before any proposal is returned.
-func PlanPackage(ctx context.Context, reader TargetReader, text string, b PackageBindings, lateness time.Duration) ([]RulePlan, error) {
-	person, err := actiongate.AuthorizeApprover(ctx, auth.DeviceRead)
-	if err != nil {
-		return nil, err
-	}
+// PlanPackage compares the file with one snapshot supplied by device-management.
+// The caller's authenticated context alone determines the evaluation tenant.
+func PlanPackage(ctx context.Context, in solutionwire.PlanRequest, lateness time.Duration) solutionwire.PlanAnswer {
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant == "" || tenant != person.Claims.Tenant ||
-		strings.HasPrefix(person.Claims.Username, auth.ServiceAccountSubjectPrefix) ||
-		strings.HasPrefix(person.Claims.Subject, auth.ServiceAccountSubjectPrefix) {
-		return nil, auth.ErrForbidden
-	}
+	b, t := in.Bindings, in.Target
 	if len(b.Metrics) > solutionwire.MaxMetrics || len(b.Tokens) > solutionwire.MaxRules {
-		return nil, errors.New("too many measurement or rule bindings")
+		return solutionwire.PlanAnswer{Refusal: CodeTooMany}
 	}
-	file, err := CompilePackage(text)
-	if err != nil {
-		return nil, err
+	file, refusal := CompilePackage(in.PackageJSON)
+	if refusal != "" {
+		return solutionwire.PlanAnswer{Refusal: refusal}
 	}
+	if !ok || tenant == "" || (b.Profile != "" && !validTarget(t, tenant, b.Profile)) {
+		return solutionwire.PlanAnswer{Refusal: "PROFILE_UNAVAILABLE"}
+	}
+	out := solutionwire.PlanAnswer{Label: file.Recipe.Name, Revision: file.Revision, Metrics: file.Recipe.Metrics}
 	inputs := map[string]Metric{}
-	for _, m := range file.Recipe.Metrics {
+	for _, m := range out.Metrics {
 		inputs[m.Key] = m
 	}
-	plans := make([]RulePlan, len(file.Recipe.Alarms))
-	for i, a := range file.Recipe.Alarms {
-		p := &plans[i]
-		p.Alarm, p.Required, p.Measurement = a, inputs[a.Metric], b.Metrics[a.Metric]
+	for _, a := range file.Recipe.Alarms {
+		p := rulePlan{&solutionwire.RulePlan{Alarm: solutionwire.Alarm(a), Measurement: b.Metrics[a.Metric]}, inputs[a.Metric], a}
+		token := b.Tokens[a.Key]
 		if b.Profile == "" {
-			p.Missing = append(p.Missing, "profile")
+			p.Missing = append(p.Missing, "PROFILE")
 		}
 		if p.Measurement == "" {
-			p.Missing = append(p.Missing, "measurement")
+			p.Missing = append(p.Missing, "MEASUREMENT")
 		}
-		if b.Tokens[a.Key] == "" {
-			p.Missing = append(p.Missing, "rule token")
+		if token == "" {
+			p.Missing = append(p.Missing, "RULE_TOKEN")
 		}
-	}
-	if b.Profile == "" {
-		return plans, nil
-	}
-	if core.ValidateToken(b.Profile) != nil {
-		return nil, errors.New("choose a valid profile token")
-	}
-	t, err := reader.ReadTarget(ctx, tenant, b.Profile)
-	if err != nil || t == nil || t.Tenant != tenant || t.Profile != b.Profile || t.ProfileID == 0 {
-		return nil, errors.New("the selected profile is unavailable in this tenant")
-	}
-	for _, m := range t.Metrics {
-		if m == nil || m.Tenant != t.Tenant || m.ProfileID != t.ProfileID {
-			return nil, errors.New("the profile measurements could not be verified")
+		if b.Profile != "" {
+			p.checkTarget(t, token, b.Tokens)
 		}
-	}
-	for _, r := range t.Rules {
-		if r == nil || r.Tenant != t.Tenant || r.ProfileID != t.ProfileID {
-			return nil, errors.New("the profile rules could not be verified")
-		}
-	}
-	for i := range plans {
-		p := &plans[i]
-		token := b.Tokens[p.Alarm.Key]
-		p.checkTarget(t, token, b.Tokens)
 		if len(p.Missing) == 0 && len(p.Refusals) == 0 {
 			p.preview(ctx, tenant, token, lateness)
 		}
+		out.Alarms = append(out.Alarms, *p.RulePlan)
 	}
-	return plans, nil
+	return out
 }
 
-func (p *RulePlan) checkTarget(t *PackageTarget, token string, tokens map[string]string) {
+func validTarget(t *solutionwire.PackageTarget, tenant, profile string) bool {
+	if core.ValidateToken(profile) != nil || t == nil || t.Tenant != tenant || t.Profile != profile || t.ProfileID == 0 {
+		return false
+	}
+	for _, m := range t.Metrics {
+		if m == nil || m.Tenant != tenant || m.ProfileID != t.ProfileID {
+			return false
+		}
+	}
+	for _, r := range t.Rules {
+		if r == nil || r.Tenant != tenant || r.ProfileID != t.ProfileID {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *rulePlan) checkTarget(t *solutionwire.PackageTarget, token string, tokens map[string]string) {
 	if t.Version < 1 {
-		p.Refusals = append(p.Refusals, "Publish this profile first.")
+		p.Refusals = append(p.Refusals, "NOT_PUBLISHED")
 	}
 	if !t.Protected {
-		p.Refusals = append(p.Refusals, "Enable automation protection first.")
+		p.Refusals = append(p.Refusals, "NOT_PROTECTED")
 	}
 	if !t.Clean {
-		p.Refusals = append(p.Refusals, "Resolve draft edits and pending policy changes first.")
+		p.Refusals = append(p.Refusals, "DRAFT_NOT_CLEAN")
 	}
 	if !t.RaiseAlarm {
-		p.Refusals = append(p.Refusals, "This profile cannot raise alarms.")
+		p.Refusals = append(p.Refusals, "ALARMS_NOT_ALLOWED")
 	}
 	if token != "" {
 		if core.ValidateToken(token) != nil {
-			p.Refusals = append(p.Refusals, "Choose a valid rule token.")
+			p.Refusals = append(p.Refusals, "INVALID_TOKEN")
 		}
 		if t.TakenTokens == nil || t.TakenTokens[token] {
-			p.Refusals = append(p.Refusals, "A fresh rule token could not be confirmed.")
+			p.Refusals = append(p.Refusals, "TOKEN_TAKEN")
 		}
 		for key, other := range tokens {
-			if key != p.Alarm.Key && other == token {
-				p.Refusals = append(p.Refusals, "Choose a different token for each rule.")
+			if key != p.bound.Key && other == token {
+				p.Refusals = append(p.Refusals, "TOKEN_REPEATED")
 				break
 			}
 		}
@@ -171,15 +110,15 @@ func (p *RulePlan) checkTarget(t *PackageTarget, token string, tokens map[string
 		p.checkMeasurement(t.Metrics)
 	}
 	for _, r := range t.Rules {
-		if r.Name == p.Alarm.Name || r.Token == token {
+		if r.Name == p.bound.Name || r.Token == token {
 			p.Existing = append(p.Existing, r.Token)
 		}
-		if r.Token == token {
-			p.Refusals = append(p.Refusals, "The profile already has this rule token.")
+		if r.Token == token && !t.TakenTokens[token] && t.TakenTokens != nil {
+			p.Refusals = append(p.Refusals, "TOKEN_TAKEN")
 		}
 		def, err := rules.Decode(r.Definition)
 		if err != nil {
-			p.Refusals = append(p.Refusals, "An existing rule could not be checked.")
+			p.Refusals = append(p.Refusals, "EXISTING_RULE_UNREADABLE")
 			continue
 		}
 		for _, action := range def.Actions {
@@ -188,72 +127,72 @@ func (p *RulePlan) checkTarget(t *PackageTarget, token string, tokens map[string
 			}
 			raise := action.RaiseAlarm
 			if raise == nil || raise.AlarmKeyTemplate != "" {
-				p.Refusals = append(p.Refusals, "An existing alarm key cannot be predicted.")
+				p.Refusals = append(p.Refusals, "ALARM_KEY_UNPREDICTABLE")
 				continue
 			}
 			key := raise.AlarmKey
 			if key == "" {
 				key = r.Token
 			}
-			if key == p.Alarm.Key {
-				want := p.Alarm.rule()
+			if key == p.bound.Key {
+				want := p.bound.rule()
 				want.ID, want.Name, want.Description = def.ID, def.Name, def.Description
-				if r.Token != token && r.Name != p.Alarm.Name {
+				if r.Token != token && r.Name != p.bound.Name {
 					p.Existing = append(p.Existing, r.Token)
 				}
 				p.Identical = p.Identical || (r.Enabled && r.ProfileWide && reflect.DeepEqual(def, want))
-				p.Refusals = append(p.Refusals, "This alarm key is already in use.")
+				p.Refusals = append(p.Refusals, "ALARM_KEY_IN_USE")
 			}
 		}
 	}
 }
 
-func (p *RulePlan) checkMeasurement(metrics []*TargetMetric) {
-	var found *TargetMetric
+func (p *rulePlan) checkMeasurement(metrics []*solutionwire.TargetMetric) {
+	var found *solutionwire.TargetMetric
 	for _, m := range metrics {
-		if m.Key == p.Measurement {
+		if m.Metric.Key == p.Measurement {
 			if found != nil {
-				p.Refusals = append(p.Refusals, "Multiple measurements have this key.")
+				p.Refusals = append(p.Refusals, "METRIC_AMBIGUOUS")
 				return
 			}
 			found = m
 		}
 	}
 	if found == nil {
-		p.Refusals = append(p.Refusals, "This measurement is missing from the profile.")
+		p.Refusals = append(p.Refusals, "METRIC_MISSING")
 		return
 	}
 	if !found.Measured {
-		p.Refusals = append(p.Refusals, "Choose a measured input instead of a calculated one.")
+		p.Refusals = append(p.Refusals, "METRIC_CALCULATED")
 	}
-	if found.DataType != p.Required.DataType {
-		p.Refusals = append(p.Refusals, "The measurement type does not match.")
+	if found.Metric.DataType != p.required.DataType {
+		p.Refusals = append(p.Refusals, "METRIC_TYPE_DIFFERS")
 	}
-	if found.Unit != p.Required.Unit {
-		p.Refusals = append(p.Refusals, "The measurement unit does not match.")
+	if found.Metric.Unit != p.required.Unit {
+		p.Refusals = append(p.Refusals, "METRIC_UNIT_DIFFERS")
 	}
-	p.Alarm.Metric = found.Key
+	p.bound.Metric = found.Metric.Key
 }
 
-func (p *RulePlan) preview(ctx context.Context, tenant, token string, lateness time.Duration) {
-	m := p.Required
+func (p *rulePlan) preview(ctx context.Context, tenant, token string, lateness time.Duration) {
+	m := p.required
 	m.Key = p.Measurement
-	r := Recipe{Version: RecipeVersion, Name: p.Alarm.Name, Token: "package", Dashboard: "alarms",
-		Metrics: []Metric{m}, Alarms: []Alarm{p.Alarm}}
+	r := Recipe{Version: RecipeVersion, Name: p.bound.Name, Token: "package", Dashboard: "alarms",
+		Metrics: []Metric{m}, Alarms: []Alarm{p.bound}}
 	c, diags := r.compile()
 	if len(diags) != 0 {
-		p.Refusals = append(p.Refusals, "The bound alarm could not be compiled.")
+		p.Refusals = append(p.Refusals, "CHECK_FAILED")
 		return
 	}
 	checks, err := c.RunChecks(ctx, tenant, lateness)
 	if err != nil || len(checks) == 0 || ctx.Err() != nil {
-		p.Refusals = append(p.Refusals, "Alarm checks are unavailable.")
+		p.Refusals = append(p.Refusals, "CHECK_UNAVAILABLE")
 		return
 	}
 	p.Checks = checks
 	for _, check := range checks {
 		if !check.Passed {
-			p.Refusals = append(p.Refusals, "The alarm failed its test.")
+			p.Refusals = append(p.Refusals, "CHECK_FAILED")
 			return
 		}
 	}

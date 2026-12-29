@@ -5,10 +5,8 @@ package solution
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
+	"math"
 	"reflect"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -52,9 +50,9 @@ type CompiledPackage struct {
 
 // CompilePackage checks a file using the recipe compiler. The synthetic bundle
 // is for inspection and engine checks only. Its tokens have no target identity.
-func CompilePackage(text string) (*CompiledPackage, error) {
+func CompilePackage(text string) (*CompiledPackage, solutionwire.Refusal) {
 	if len(text) > maxRecipeBytes {
-		return nil, errors.New("the package exceeds 32 KiB")
+		return nil, "TOO_LARGE"
 	}
 	// Inspect the array sizes before decoding individual measurements or alarms.
 	var lists struct {
@@ -62,138 +60,131 @@ func CompilePackage(text string) (*CompiledPackage, error) {
 		Alarms  []json.RawMessage `json:"alarms"`
 	}
 	if json.Unmarshal([]byte(text), &lists) != nil {
-		return nil, errors.New("use a JSON package with measurement and alarm lists")
+		return nil, "INVALID_FILE"
 	}
 	if len(lists.Metrics) > solutionwire.MaxMetrics || len(lists.Alarms) > solutionwire.MaxRules {
-		return nil, errors.New("select at most eight measurements and eight alarms")
+		return nil, CodeTooMany
 	}
 	var p automationPackage
 	issues, err := strict.UnmarshalStrict([]byte(text), &p)
 	if err != nil || len(issues) != 0 || !utf8.ValidString(text) {
-		return nil, errors.New("use one JSON document with only known fields and no duplicate keys")
+		return nil, "INVALID_FILE"
 	}
-	if p.Version != packageVersion || p.Revision < 1 {
-		return nil, errors.New("the package needs format version 1 and a positive revision")
+	if p.Version != packageVersion {
+		return nil, "UNKNOWN_FORMAT"
 	}
-	if len(p.Alarms) == 0 {
-		return nil, errors.New("select at least one alarm")
+	if p.Revision < 1 || p.Revision > math.MaxInt32 || len(p.Alarms) == 0 {
+		return nil, "INVALID_FILE"
 	}
 	r := Recipe{Version: RecipeVersion, Token: "package", Name: p.Label, Dashboard: "alarms"}
 	used := map[string]bool{}
-	for i, a := range p.Alarms {
+	for _, a := range p.Alarms {
 		if a.ForSeconds == nil {
-			return nil, fmt.Errorf("alarm %d needs a hold time in seconds", i+1)
+			return nil, "INVALID_FILE"
 		}
 		r.Alarms = append(r.Alarms, Alarm{Key: a.Key, Name: a.Key, Metric: a.Metric, Op: a.Op,
 			Threshold: a.Threshold, ForSeconds: *a.ForSeconds, Severity: a.Severity})
 		used[a.Metric] = true
 	}
-	for i, m := range p.Metrics {
+	for _, m := range p.Metrics {
 		if m.Unit == nil || !used[m.Key] {
-			return nil, fmt.Errorf("metric %d needs an explicit unit and a matching alarm", i+1)
+			return nil, "INVALID_FILE"
 		}
 		r.Metrics = append(r.Metrics, Metric{Key: m.Key, Name: m.Key, DataType: m.DataType, Unit: *m.Unit})
 	}
 	c, diags := r.compile()
 	if len(diags) != 0 {
-		reason := strings.ToLower(strings.ReplaceAll(diags[0].Code, "_", " "))
-		return nil, fmt.Errorf("check %s in the package (%s)", diags[0].Path, reason)
+		return nil, "INVALID_FILE"
 	}
-	return &CompiledPackage{Compiled: c, Revision: p.Revision}, nil
+	return &CompiledPackage{Compiled: c, Revision: p.Revision}, ""
 }
 
-// SourceRule is one selected rule of a published profile version.
-type SourceRule struct {
-	Definition  []byte
-	Enabled     bool
-	GroupScoped bool // limited to an entity group
-}
-
-// SourceMetric is one metric of the same version. Unit is empty when it has none.
-type SourceMetric struct {
-	Key, DataType, Unit string
-	Calculated          bool
-}
-
-// ExportPackage takes selected rules and the metric catalog from the same
-// snapshot. Only the measured inputs actually used by those rules travel. The
-// format has no field for a tenant, token or name of the source. An alarm or
-// metric key may be spelled like a token and still travels: it is a key.
-func ExportPackage(label string, revision int, selected []SourceRule, metrics []SourceMetric) (string, error) {
-	if len(selected) == 0 || len(selected) > solutionwire.MaxRules {
-		return "", fmt.Errorf("select between 1 and %d rules", solutionwire.MaxRules)
+// ExportPackage judges each rule independently, then checks the selection
+// together (two portable rules can still collide on the same alarm key).
+func ExportPackage(in solutionwire.ExportRequest) (out solutionwire.ExportAnswer) {
+	if len(in.Rules) > solutionwire.MaxRules {
+		out.Refusal = CodeTooMany
+		return
 	}
-	p := automationPackage{Version: packageVersion, Label: label, Revision: revision}
-	originals := make([]rules.Rule, len(selected))
+	p := automationPackage{Version: packageVersion, Label: in.Label, Revision: in.Revision}
 	seen := map[string]bool{}
-	for i, source := range selected {
-		a, original, err := portableAlarm(source)
-		if err != nil {
-			return "", fmt.Errorf("rule %d: %w", i+1, err)
-		}
-		originals[i] = original
-		p.Alarms = append(p.Alarms, a)
-		if seen[a.Metric] {
+	for _, source := range in.Rules {
+		a, m, reason := portableAlarm(source, in.Metrics)
+		out.Reasons = append(out.Reasons, reason)
+		if reason != "" {
+			out.Refusal = "NOT_EXPORTABLE"
 			continue
 		}
-		seen[a.Metric] = true
-		var found *SourceMetric
-		for j := range metrics {
-			if metrics[j].Key == a.Metric {
-				if found != nil {
-					return "", fmt.Errorf("rule %d matches multiple metrics", i+1)
-				}
-				found = &metrics[j]
-			}
-		}
-		if found == nil || found.Calculated {
-			return "", fmt.Errorf("rule %d needs a measured metric", i+1)
-		}
-		p.Metrics = append(p.Metrics, packageMetric{Key: a.Metric, DataType: found.DataType, Unit: &found.Unit})
-	}
-
-	data, err := json.Marshal(p)
-	if err != nil {
-		return "", errors.New("the package cannot be encoded")
-	}
-	text := string(data)
-	c, err := CompilePackage(text)
-	if err != nil {
-		return "", err
-	}
-	// Compare the actual recompiled definitions, including any future rule fields.
-	for i, original := range originals {
-		rebuilt, err := rules.Decode(c.Bundle.Rules[i].Definition)
-		if err != nil || !reflect.DeepEqual(original, rebuilt) {
-			return "", fmt.Errorf("rule %d would change when rebuilt from the package", i+1)
+		p.Alarms = append(p.Alarms, a)
+		if !seen[a.Metric] {
+			seen[a.Metric] = true
+			p.Metrics = append(p.Metrics, m)
 		}
 	}
-	return text, nil
+	if in.VerdictsOnly {
+		out.Refusal = ""
+		return
+	}
+	if out.Refusal == "" {
+		data, err := json.Marshal(p)
+		if err != nil {
+			out.Refusal = "INVALID_FILE"
+		} else if _, out.Refusal = CompilePackage(string(data)); out.Refusal == "" {
+			out.FileJSON = string(data)
+		}
+	}
+	return
 }
 
-func portableAlarm(source SourceRule) (packageAlarm, rules.Rule, error) {
-	if !source.Enabled || source.GroupScoped {
-		return packageAlarm{}, rules.Rule{}, errors.New("select an enabled profile-wide rule without group scope")
+func portableAlarm(source solutionwire.SourceRule, metrics []solutionwire.SourceMetric) (packageAlarm, packageMetric, solutionwire.ExportReason) {
+	if !source.Enabled {
+		return packageAlarm{}, packageMetric{}, "DISABLED"
+	}
+	if source.GroupScoped {
+		return packageAlarm{}, packageMetric{}, "GROUP_SCOPED"
 	}
 	var r rules.Rule
 	issues, err := strict.UnmarshalStrict(source.Definition, &r)
 	if err != nil || len(issues) != 0 || !utf8.Valid(source.Definition) {
-		return packageAlarm{}, rules.Rule{}, errors.New("invalid rule definition or unknown or duplicate field")
+		return packageAlarm{}, packageMetric{}, "INVALID_RULE"
 	}
 	if (r.Type != rules.TypeThreshold && r.Type != rules.TypeDuration) || r.When.Threshold == nil {
-		return packageAlarm{}, rules.Rule{}, errors.New("use a threshold or duration with a fixed numeric limit")
+		return packageAlarm{}, packageMetric{}, "UNSUPPORTED_CONDITION"
 	}
 	if len(r.Actions) != 1 || r.Actions[0].Type != rules.ActionRaiseAlarm || r.Actions[0].RaiseAlarm == nil {
-		return packageAlarm{}, rules.Rule{}, errors.New("use exactly one raiseAlarm action")
+		return packageAlarm{}, packageMetric{}, "UNSUPPORTED_ACTION"
 	}
 	key := r.Actions[0].RaiseAlarm.AlarmKey
 	if key == "" || r.Actions[0].Guard != "" || r.Actions[0].RaiseAlarm.AlarmKeyTemplate != "" {
-		return packageAlarm{}, rules.Rule{}, errors.New("use a fixed alarm key without a guard or template")
+		return packageAlarm{}, packageMetric{}, "ALARM_KEY_NOT_FIXED"
 	}
 	// Discard runtime identity and authoring prose. Only the local key supplies a name.
 	r.ID, r.Name, r.Description = "", key, ""
 	seconds := int(r.Hold.D() / time.Second)
 	a := packageAlarm{Key: key, Metric: r.When.Metric, Op: string(r.When.Op),
 		Threshold: r.When.Threshold, ForSeconds: &seconds, Severity: string(r.Severity)}
-	return a, r, nil
+	var found *solutionwire.SourceMetric
+	for i := range metrics {
+		if metrics[i].Key == a.Metric {
+			if found != nil {
+				return a, packageMetric{}, "METRIC_AMBIGUOUS"
+			}
+			found = &metrics[i]
+		}
+	}
+	if found == nil || found.Calculated {
+		return a, packageMetric{}, "METRIC_NOT_MEASURED"
+	}
+	m := packageMetric{Key: a.Metric, DataType: found.DataType, Unit: &found.Unit}
+	// Use a neutral label and revision so file metadata never affects a verdict.
+	data, err := json.Marshal(automationPackage{packageVersion, "package", 1, []packageMetric{m}, []packageAlarm{a}})
+	c, refusal := CompilePackage(string(data))
+	if err != nil || refusal != "" {
+		return a, m, "INVALID_RULE"
+	}
+	rebuilt, err := rules.Decode(c.Bundle.Rules[0].Definition)
+	if err != nil || !reflect.DeepEqual(r, rebuilt) {
+		return a, m, "WOULD_CHANGE"
+	}
+	return a, m, ""
 }

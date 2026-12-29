@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-event-processing/internal/rules"
+	"github.com/devicechain-io/dc-microservice/solutionwire"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,22 +23,30 @@ const packageFile = `{"version":1,"label":"Cold room","revision":2,` +
 	`"metrics":[{"key":"temp","dataType":"DOUBLE","unit":"°C"}],` +
 	`"alarms":[{"key":"warm","metric":"temp","op":"gt","threshold":5,"forSeconds":30,"severity":"major"}]}`
 
+type SourceRule = solutionwire.SourceRule
+type SourceMetric = solutionwire.SourceMetric
+
 func packageSource() (SourceRule, SourceMetric) {
 	return SourceRule{Enabled: true, Definition: []byte(packageRule)}, SourceMetric{Key: "temp", DataType: "DOUBLE", Unit: "°C"}
 }
 
+func exportSelection(revision int, rules []SourceRule, metrics []SourceMetric) (string, solutionwire.Refusal) {
+	out := ExportPackage(solutionwire.ExportRequest{Label: "Cold room", Revision: revision, Rules: rules, Metrics: metrics})
+	return out.FileJSON, out.Refusal
+}
+
 func TestPackageDuration(t *testing.T) {
 	r, m := packageSource()
-	text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
-	require.NoError(t, err)
+	text, err := exportSelection(2, []SourceRule{r}, []SourceMetric{m})
+	require.Empty(t, err)
 	c, err := CompilePackage(text)
-	require.NoError(t, err)
+	require.Empty(t, err)
 	require.Equal(t, 30*time.Second, c.rules[0].Hold.D())
 	require.Equal(t, 2, c.Revision)
 	require.Equal(t, "Cold room", c.Recipe.Name)
 	require.JSONEq(t, strings.Replace(packageRule, "Warm", "warm", 1), string(c.Bundle.Rules[0].Definition))
-	checks, err := c.RunChecks(context.Background(), "target", time.Second)
-	require.NoError(t, err)
+	checks, runErr := c.RunChecks(context.Background(), "target", time.Second)
+	require.NoError(t, runErr)
 	require.Len(t, checks, 4)
 	for _, check := range checks {
 		require.True(t, check.Passed)
@@ -49,33 +58,33 @@ func TestPackageDuration(t *testing.T) {
 func TestPackageSeverity(t *testing.T) {
 	r, m := packageSource()
 	r.Definition = []byte(strings.Replace(packageRule, "major", "critical", 1))
-	text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
-	require.NoError(t, err)
+	text, err := exportSelection(2, []SourceRule{r}, []SourceMetric{m})
+	require.Empty(t, err)
 	c, err := CompilePackage(text)
-	require.NoError(t, err)
+	require.Empty(t, err)
 	require.Equal(t, rules.Severity("critical"), c.rules[0].Severity)
 }
 
 func TestPackageSingleAction(t *testing.T) {
 	r, m := packageSource()
 	r.Definition = []byte(strings.Replace(packageRule, `]}`, `,{"type":"sendCommand","sendCommand":{"command":"stop"}}]}`, 1))
-	text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
-	require.ErrorContains(t, err, "one")
-	require.Empty(t, text)
+	out := ExportPackage(solutionwire.ExportRequest{Label: "Cold room", Revision: 2, Rules: []SourceRule{r}, Metrics: []SourceMetric{m}})
+	require.EqualValues(t, "UNSUPPORTED_ACTION", out.Reasons[0])
+	require.Empty(t, out.FileJSON)
 }
 
 func TestPackageNoSourceToken(t *testing.T) {
 	r, m := packageSource()
 	r.Definition = []byte(strings.Replace(packageRule, `"name"`, `"id":"private-id","description":"private-note","name"`, 1))
 	r.Definition = []byte(strings.Replace(string(r.Definition), "Warm", "private-name", 1))
-	text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
-	require.NoError(t, err)
+	text, err := exportSelection(2, []SourceRule{r}, []SourceMetric{m})
+	require.Empty(t, err)
 	require.JSONEq(t, packageFile, text)
 }
 
 func TestPackageUnknownField(t *testing.T) {
 	_, err := CompilePackage(strings.Replace(packageFile, `"severity"`, `"script":"x","severity"`, 1))
-	require.Error(t, err)
+	require.NotEmpty(t, err)
 }
 
 func TestPackageStrict(t *testing.T) {
@@ -87,14 +96,14 @@ func TestPackageStrict(t *testing.T) {
 		{`"major"`, `"unknown"`}, {`"temp"`, `"missing"`}, {`"label"`, `"token":"x","label"`},
 	} {
 		_, err := CompilePackage(strings.Replace(packageFile, change[0], change[1], 1))
-		require.Error(t, err, change)
+		require.NotEmpty(t, err, change)
 	}
 	for _, suffix := range []string{"{}", strings.Repeat(" ", 32769-len(packageFile))} {
 		_, err := CompilePackage(packageFile + suffix)
-		require.Error(t, err)
+		require.NotEmpty(t, err)
 	}
 	_, err := CompilePackage(packageFile + strings.Repeat(" ", 32768-len(packageFile)))
-	require.NoError(t, err)
+	require.Empty(t, err)
 }
 
 func TestPackageRefusesLoss(t *testing.T) {
@@ -107,8 +116,8 @@ func TestPackageRefusesLoss(t *testing.T) {
 	} {
 		r, m := packageSource()
 		r.Definition = []byte(strings.Replace(packageRule, change[0], change[1], 1))
-		text, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
-		require.Error(t, err, change)
+		text, err := exportSelection(2, []SourceRule{r}, []SourceMetric{m})
+		require.NotEmpty(t, err, change)
 		require.Empty(t, text)
 	}
 	for _, edit := range []func(*SourceRule, *SourceMetric){
@@ -119,27 +128,27 @@ func TestPackageRefusesLoss(t *testing.T) {
 	} {
 		r, m := packageSource()
 		edit(&r, &m)
-		_, err := ExportPackage("Cold room", 2, []SourceRule{r}, []SourceMetric{m})
-		require.Error(t, err)
+		_, err := exportSelection(2, []SourceRule{r}, []SourceMetric{m})
+		require.NotEmpty(t, err)
 	}
 }
 
 func TestPackageComparison(t *testing.T) {
 	r, m := packageSource()
 	r.Definition = []byte(strings.Replace(packageRule, "30s", "30.5s", 1))
-	text, err := ExportPackage("Cold room", 1, []SourceRule{r}, []SourceMetric{m})
-	require.ErrorContains(t, err, "would change")
-	require.Empty(t, text)
+	out := ExportPackage(solutionwire.ExportRequest{Label: "Cold room", Revision: 1, Rules: []SourceRule{r}, Metrics: []SourceMetric{m}})
+	require.EqualValues(t, "WOULD_CHANGE", out.Reasons[0])
+	require.Empty(t, out.FileJSON)
 }
 
 func TestPackageSharedReading(t *testing.T) {
 	r, m := packageSource()
 	other, _ := packageSource()
 	other.Definition = []byte(strings.NewReplacer("warm", "cold", "gt", "lt").Replace(packageRule))
-	text, err := ExportPackage("Cold room", 1, []SourceRule{r, other}, []SourceMetric{m})
-	require.NoError(t, err)
+	text, err := exportSelection(1, []SourceRule{r, other}, []SourceMetric{m})
+	require.Empty(t, err)
 	c, err := CompilePackage(text)
-	require.NoError(t, err)
+	require.Empty(t, err)
 	require.Len(t, c.Recipe.Metrics, 1)
 	require.Len(t, c.rules, 2)
 	require.Equal(t, "cold", c.rules[1].Actions[0].RaiseAlarm.AlarmKey)
@@ -156,10 +165,10 @@ func TestPackageLimits(t *testing.T) {
 		selected = append(selected, r)
 		metrics = append(metrics, m)
 	}
-	text, err := ExportPackage("Cold room", 2, selected[:8], metrics)
-	require.NoError(t, err)
+	text, err := exportSelection(2, selected[:8], metrics)
+	require.Empty(t, err)
 	c, err := CompilePackage(text)
-	require.NoError(t, err)
+	require.Empty(t, err)
 	require.Len(t, c.rules, 8)
 	require.Len(t, c.Recipe.Metrics, 8)
 	require.Equal(t, rules.TypeThreshold, c.rules[0].Type)
@@ -169,12 +178,27 @@ func TestPackageLimits(t *testing.T) {
 	} {
 		start := `"` + field + `":[`
 		_, err := CompilePackage(strings.Replace(text, start, start+extra+",", 1))
-		require.Error(t, err)
+		require.NotEmpty(t, err)
 	}
 	for _, selection := range [][]SourceRule{nil, selected, {selected[0], selected[0]}} {
-		_, err := ExportPackage("Cold room", 2, selection, metrics)
-		require.Error(t, err)
+		_, err := exportSelection(2, selection, metrics)
+		require.NotEmpty(t, err)
 	}
-	_, err = ExportPackage("Cold room", 2, selected[:1], append(metrics, metrics[0]))
-	require.Error(t, err)
+	_, err = exportSelection(2, selected[:1], append(metrics, metrics[0]))
+	require.NotEmpty(t, err)
+}
+
+func TestPackageExportEveryVerdict(t *testing.T) {
+	r, m := packageSource()
+	in := solutionwire.ExportRequest{Label: "Cold room", Revision: 2, Metrics: []SourceMetric{m},
+		Rules: []SourceRule{{}, r, {Enabled: true, GroupScoped: true}}}
+	out := ExportPackage(in)
+	require.Equal(t, []solutionwire.ExportReason{"DISABLED", "", "GROUP_SCOPED"}, out.Reasons)
+	require.EqualValues(t, "NOT_EXPORTABLE", out.Refusal)
+	require.Empty(t, out.FileJSON)
+	in.Rules, in.VerdictsOnly = []SourceRule{r}, true
+	out = ExportPackage(in)
+	require.Equal(t, []solutionwire.ExportReason{""}, out.Reasons)
+	require.Empty(t, out.FileJSON)
+	require.Empty(t, out.Refusal)
 }

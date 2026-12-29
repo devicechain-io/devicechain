@@ -28,17 +28,11 @@ func (r *SchemaResolver) CompileSolution(ctx context.Context, args struct{ Recip
 		return &SolutionPlanResolver{diags: diags}, nil
 	}
 	// The checks run the detection core, so they share the previews' and evaluations' allowance.
-	busy := &SolutionPlanResolver{diags: []solution.Diagnostic{{Code: refusalBusy}}}
-	if globalPreviewGate.tryAcquire(tenant) != previewAdmitted {
-		return busy, nil
+	runCtx, release := solutionBudget(ctx, tenant)
+	if release == nil {
+		return &SolutionPlanResolver{diags: []solution.Diagnostic{{Code: refusalBusy}}}, nil
 	}
-	defer globalPreviewGate.release(tenant)
-	if !acquireEvaluationSlot() {
-		return busy, nil
-	}
-	defer releaseEvaluationSlot()
-	runCtx, cancel := context.WithTimeout(ctx, previewBudget(ctx))
-	defer cancel()
+	defer release()
 	checks, err := compiled.RunChecks(runCtx, tenant, r.EvaluationLateness)
 	if err != nil {
 		return nil, err
@@ -48,6 +42,22 @@ func (r *SchemaResolver) CompileSolution(ctx context.Context, args struct{ Recip
 		return nil, err
 	}
 	return &SolutionPlanResolver{bundle: string(bundle), checks: checks}, nil
+}
+
+func solutionBudget(ctx context.Context, tenant string) (context.Context, func()) {
+	if globalPreviewGate.tryAcquire(tenant) != previewAdmitted {
+		return nil, nil
+	}
+	if !acquireEvaluationSlot() {
+		globalPreviewGate.release(tenant)
+		return nil, nil
+	}
+	runCtx, cancel := context.WithTimeout(ctx, previewBudget(ctx))
+	return runCtx, func() {
+		cancel()
+		releaseEvaluationSlot()
+		globalPreviewGate.release(tenant)
+	}
 }
 
 // DraftSolutionFromText asks the tenant's model to fill in a recipe from a description. Like the
