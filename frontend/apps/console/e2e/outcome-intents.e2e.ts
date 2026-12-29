@@ -26,7 +26,15 @@ const checked = (change: object = {}) => ({ checkOutcomeIntent: { canonicalSpec:
   actingAvailable: false, reasons: ['PROFILE_NOT_APPROVED'], ...change } });
 const REFUSED = (message: string, code?: string) => ({ errors: [{ message, ...code && { extensions: { code } } }] });
 
+// The bulk change an intent made to set one device, paused: it can be aborted here, not resumed.
+const change = { token: 'intent-change-7', name: 'Supply setpoint', kind: 'config.set', dispatch: 'PAUSED', evidence: 'OPEN', createdAt: minutes(-20), expiresAt: minutes(40),
+  initiator: `intent:${token}`, targetKind: 'DEVICE_LIST', targetCount: 1, executor: 'IDLE', pauseReason: null, holdCode: null, holdSince: null, lastProgressAt: null, lastErrorCode: null, lastErrorAt: null,
+  reversalOf: null, safety: { effectivePostsPerSecond: 1, effectiveFailureThreshold: 1, effectiveAmbiguityThreshold: 1 }, contractVersion: 1, contractDigest: DIGEST,
+  contract: JSON.stringify({ v: 1, kind: 'config.set', planDigest: TERMS, intent: { key: 'supply-setpoint', valueType: 'LONG', value: '185', unset: false }, safety: { maxPostsPerSecond: 1, failureThreshold: 1, ambiguityThreshold: 1, settleDeadlineSeconds: 600 } }),
+  progress: { planned: 1, retrying: 0, posted: 0, refused: 0, skipped: 0, cancelled: 0, confirmed: 0, serverApplied: 0, failed: 0, superseded: 0, ambiguous: 0, resolved: 0, awaitingEvidence: 0 } };
+
 const usual: Answers = {
+  BulkChange: { bulkChange: change }, BulkChangeContract: { bulkChange: change }, BulkChangeLines: { bulkChangeLines: pages([]) },
   OutcomeIntents: { outcomeIntents: rows(publication()) }, OutcomeExecutions: { outcomeExecutions: rows() }, OutcomeStopTargets: { outcomeStopTargets: rows() },
   OutcomeReviewPolicy: { intentActuationPolicy: { enabled: true } }, OutcomeExecutionPolicy: { intentExecutionPolicy: { available: true, enabled: true } },
   CheckOutcomeIntent: checked(), OutcomeDevice: device(DECLARATION), OutcomeGroupMembers: members('ahu-201'),
@@ -77,6 +85,7 @@ const cases: Case[] = [
     await page.getByRole('button', { name: 'Save to the draft' }).click();
   } },
   { name: 'profile-limits-empty', path: '/device-profiles/air-handler?tab=outcome-limits', answers: { ProfileOutcome: profile({ outcome: null, activeProfileVersion: null }) }, expected: /Not declared/ },
+  { name: 'bulk-change', path: '/bulk-changes/intent-change-7', expected: /cannot be started or resumed by hand/ },
   { name: 'inbox', path: '/approvals', expected: new RegExp(token) },
   { name: 'inbox-open', path: `/approvals?kind=outcome-review&id=${encodeURIComponent(JSON.stringify([token, 3, approval().digest]))}`,
     answers: shown({ approval: approval(), reviewedEvidence: trial() }), expected: /Trial under review/ },
