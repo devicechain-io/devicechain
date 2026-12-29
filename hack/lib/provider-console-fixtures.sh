@@ -15,7 +15,7 @@ provider_fleet_db=rig-provider-fleet
 provider_control_db=rig-provider-contaminated
 
 provider_kind_config() {
-  local host_port="$1"
+  local host_port="$1" address="${2:-127.0.0.1}"
   if ! [[ "$host_port" =~ ^[1-9][0-9]{0,4}$ ]] || ((host_port > 65535)); then
     fail "invalid provider rig host port"
     return 1
@@ -30,7 +30,7 @@ nodes:
     extraPortMappings:
       - containerPort: 443
         hostPort: $host_port
-        listenAddress: 127.0.0.1
+        listenAddress: $address
         protocol: TCP
 EOF
 }
