@@ -52,6 +52,7 @@ async function open(page: Page, query = '', view: keyof typeof VIEWS = 'stack') 
 }
 /** Where the tip of a device's marker is: just below it is the floor of its room. */
 async function under(page: Page, device: string) {
+  await settled(page);
   const box = (await page.locator(`[data-pin="${device}"]`).boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height + 5 };
 }
@@ -66,6 +67,7 @@ for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'da
     await page.getByRole('button', { name: /^Cold store \d/ }).click();
     await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
     await settled(page);
+    await page.getByRole('application').scrollIntoViewIfNeeded();
     await fullPageShot(page, shots, `${view}-cold-store-${width}-${theme}`);
     expect(await faults(page)).toEqual([]);
   });
@@ -249,6 +251,16 @@ test('the full view takes off the floors above the chosen one and stands the oth
   expect((await settled(page)).triangles).toBeGreaterThan(triangles);
   await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
   await expect(page.getByText('The walls are schematic.')).toBeVisible();
+  // The basement is twice as high as the ground floor, and looks it here but not in the stack.
+  const storeys = async () => {
+    await settled(page);
+    const [b, g, first] = await Promise.all(['b', 'g', '1'].map(async (key) => (await page.locator(`[data-floor="${key}"]`).boundingBox())!.y));
+    return (b - g) / (g - first);
+  };
+  expect(await storeys()).toBeCloseTo(2, 0);
+  await show(page, 'stack');
+  await expect(page.locator('[data-floor="b"]')).toBeVisible();
+  expect(await storeys()).toBeCloseTo(1, 0);
 });
 
 for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) test(`a building at the limits, ${view}, ${width}`, async ({ page }) => {
@@ -261,7 +273,8 @@ for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) 
   expect(triangles).toBeLessThanOrEqual(phone ? 150_000 : 1_000_000);
   expect(calls).toBeLessThanOrEqual(phone ? 150 : 500);
   expect(await page.locator('[data-testid=stack] [data-pin]').count()).toBeLessThanOrEqual(phone ? 40 : 150);
-  await fullPageShot(page, shots, `limit-${view}-${width}`);
+  // Not the whole page: the list of 2,000 devices is longer than a picture can be.
+  if (shots) await page.screenshot({ path: `${shots}/limit-${view}-${width}.png` });
   if (!process.env.STACK_MEASURE) return;
   const times = await page.evaluate(async () => {
     const target = document.querySelector('[role=application]')!;

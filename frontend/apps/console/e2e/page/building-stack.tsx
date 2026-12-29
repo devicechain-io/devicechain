@@ -30,7 +30,7 @@ type Spot = [token: string, name: string, room: string, x: number, y: number, va
 
 function juniperHouse() {
   const floor = (key: string, name: string, short: string, order: number, rooms: [string, string, ReturnType<typeof box>][]) =>
-    ({ key, name, short, order, z: order * 3.4, height: 3.4, picture: null, rooms: rooms.map(([room, label, polygon]) => ({ key: room, name: label, polygon, devices: [] as { token: string; name: string }[] })) });
+    ({ key, name, short, order, z: order * (order < 0 ? 6.8 : 3.4), height: order < 0 ? 6.8 : 3.4, picture: null, rooms: rooms.map(([room, label, polygon]) => ({ key: room, name: label, polygon, devices: [] as { token: string; name: string }[] })) });
   const floors = [
     floor('g', 'Ground floor', 'G', 0, [['lobby', 'Lobby', box(12, 0, 24, 8)], ['cafe', 'Café', box(0, 0, 12, 8)], ['hall-0', 'Hall', box(0, 8, 36, 11)], ['server', 'Server room', box(24, 0, 36, 8)], ['kitchen', 'Kitchen', box(0, 11, 14, 20)], ['stairs-0', 'Stairs', box(14, 11, 20, 20)], ['meeting', 'Meeting', box(20, 11, 36, 20)]]),
     floor('b', 'Basement', 'B1', -1, [['plant', 'Plant room', box(0, 0, 24, 11)], ['battery', 'Battery room', box(24, 0, 36, 11)], ['archive', 'Archive', box(0, 11, 14, 20)], ['stairs-b', 'Stairs', box(14, 11, 20, 20)], ['workshop', 'Workshop', box(20, 11, 36, 20)]]),
