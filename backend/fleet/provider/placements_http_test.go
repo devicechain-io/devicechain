@@ -191,7 +191,7 @@ func TestReservationPendingLinks(t *testing.T) {
 	previewRequest(t, h, "POST", "/placements", placementBody(p), 409)
 	s.record.Connected = false
 	require.JSONEq(t, string(first), string(previewRequest(t, h, "POST", "/placements/reserve", body, 200)))
-	previewRequest(t, h, "POST", "/placements/confirm", body, 409)
+	require.Contains(t, string(previewRequest(t, h, "POST", "/placements/confirm", body, 409)), "StaleBinding")
 }
 
 func TestReservationLostReply(t *testing.T) {
@@ -260,4 +260,17 @@ func TestReservationAbandon(t *testing.T) {
 	q.Pending, q.RetiredAt, q.HTTPS, q.MQTT = false, nil, p.HTTPS, p.MQTT
 	require.ErrorIs(t, s.save(q), ErrPlacementConflict)
 	require.JSONEq(t, string(raw), string(previewRequest(t, h, "POST", "/placements/reserve", body, 200)))
+}
+
+// The same request can be reserved and confirmed elsewhere between our lookup and our insert.
+func TestReservationLosesToItsOwnConfirmation(t *testing.T) {
+	h, s, p := placementAPI(t)
+	p.ID, p.Token = "new-id", "new-token"
+	won := p
+	won.InstanceID, won.RequestID, won.Name, won.Tier = "instance-1", "request-1", "Acme", "silver"
+	body := reservationBody(p)
+	body["requestId"], body["name"], body["tier"] = won.RequestID, won.Name, won.Tier
+	s.beforeRegister = func() { require.NoError(t, s.insert(won)) }
+	got := previewRequest(t, h, "POST", "/placements/reserve", body, 200)
+	require.Contains(t, string(got), `"pending":false`)
 }
