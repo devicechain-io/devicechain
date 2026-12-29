@@ -1335,6 +1335,13 @@ zones3dPreview:
 areas3dPreview:
   enabled: false
 
+# Preview. Deliver a device's configuration through the gateway it is assigned to. Turn it on in an
+# upgrade of its own, after every device-management pod runs a release that has it and the broker
+# grants are current, and only then set childConfiguration on the edge agents. Turned off, devices
+# behind a gateway get no configuration through it.
+gatewayConfigPreview:
+  enabled: false
+
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also
 # allows it for the tenant. Turn it on in an upgrade of its own, after every device-management
 # and automation pod runs v2.1 or later. Off, an intent only observes.

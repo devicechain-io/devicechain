@@ -156,6 +156,9 @@ var tunableValues = []string{
 	// Preview: a customer's members may propose alarm acknowledgements. Off by default. It reaches
 	// user-management alone, which device-management asks for each decision.
 	"delegatedAlarmAckPreview.enabled",
+	// Preview: a device's configuration may travel through its gateway. Off by default: every
+	// device-management pod must run a release that has it before the first gateway asks.
+	"gatewayConfigPreview.enabled",
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",
