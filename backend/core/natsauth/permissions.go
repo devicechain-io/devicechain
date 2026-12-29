@@ -238,7 +238,7 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 			g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name, "DIRECT.GET."+name+".>")
 		}
 		// Desired-publish recovery reads individual records from this stream.
-		if st.Suffix == streams.DeviceDesired && area == "device-management" {
+		if (st.Suffix == streams.DeviceDesired || st.Suffix == streams.GatewayDesired) && area == gatewayConfigArea {
 			g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name)
 		}
 		if streams.AppliesBackpressure(st.Suffix) {
@@ -364,7 +364,6 @@ func controlGrant(g *grant, instance, area string) {
 		g.publish(messaging.GatewayNoticesWildcard(instance))
 	}
 	if area == gatewayConfigArea {
-		g.publish(messaging.GatewayDesiredWildcard(instance))
 		g.subscribe(messaging.GatewayReportsWildcard(instance))
 	}
 	if area == gatewayCommandArea {

@@ -5,10 +5,12 @@ package messaging
 
 import (
 	"context"
+	"errors"
 
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/streams"
 )
 
 // GatewayReportsSubject carries a child's configuration reports through its gateway.
@@ -55,6 +57,26 @@ func validGatewayRoute(instanceId, tenant, gateway, child string) bool {
 		}
 	}
 	return gateway != child
+}
+
+// WriteGatewayDesiredTracked publishes one framed revision. As with WriteTracked,
+// a failed attempt with a barrier needs settlement even if its PubAck was lost.
+func WriteGatewayDesiredTracked(ctx context.Context, writer MessageWriter, gateway, child string, msg Message) (barrier PublishBarrier, notSent bool, err error) {
+	w, ok := writer.(*natsWriter)
+	if !ok || w == nil || w.suffix != streams.GatewayDesired || w.device == nil {
+		return PublishBarrier{}, true, errors.New("messaging: gateway desired requires its own device publisher")
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok {
+		return PublishBarrier{}, true, core.ErrNoTenant
+	}
+	instance := w.nmgr.Microservice.InstanceId
+	if !validGatewayRoute(instance, tenant, gateway, child) {
+		return PublishBarrier{}, true, errors.New("messaging: invalid gateway desired route")
+	}
+	subject := GatewayDesiredSubject(instance, tenant, gateway, child)
+	err = w.publishSubject(ctx, subject, &barrier, msg)
+	return barrier, barrier.conn == nil, err
 }
 
 // SubscribeGatewayReports distributes live child reports across the area's replicas.
