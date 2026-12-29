@@ -30,6 +30,7 @@ import esConnectors from './connectors.json';
 import esProvisioning from './provisioning.json';
 import esTrustAnchors from './trustAnchors.json';
 import esBoardReports from './boardReports.json';
+import esBuildings from './buildings.json';
 import esEdgeAgents from './edgeAgents.json';
 import esIntegrations from './integrations.json';
 import esCommandBatches from './commandBatches.json';
@@ -81,6 +82,7 @@ const es = {
     provisioning: esProvisioning,
     trustAnchors: esTrustAnchors,
     boardReports: esBoardReports,
+    buildings: esBuildings,
     edgeAgents: esEdgeAgents,
     integrations: esIntegrations,
     commandBatches: esCommandBatches,

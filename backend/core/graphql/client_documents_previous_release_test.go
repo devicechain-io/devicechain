@@ -70,6 +70,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "getPublishedDashboard",
 		Why:    "An older pod does not serve the id of a published dashboard and refuses the document. getPublishedDashboard recognises exactly that refusal and reads the board again without it, so the board opens; it only cannot be pinned.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#Buildings": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingByToken": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishedBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
 	"frontend/apps/console/src/gql/favourites/graphql.ts#MyFavourites": {
 		Probe:  "frontend/apps/console/src/lib/api/favourites.ts",
 		Symbol: "servedAfterUpgrade",

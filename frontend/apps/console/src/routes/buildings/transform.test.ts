@@ -1,0 +1,37 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { expect, it } from 'vitest';
+import { NO_PICTURE, areaOf, fitted, scaleBar, toPixels, toScreen } from './transform';
+
+const near = (got: readonly number[], want: number[]) => want.forEach((n, i) => expect(got[i]).toBeCloseTo(n, 6));
+
+it('ahead is up on the picture', () => {
+  const lie = { originX: 40, originY: 640, metresPerPixel: 0.02, turnDegrees: 0 };
+  near(toPixels(lie, [0, 0]), [40, 640]);
+  near(toPixels(lie, [2, 6]), [140, 340]);
+});
+
+it('a turned picture turns the plan the way the server does', () => {
+  // Up on this picture points a quarter turn clockwise from ahead: to the right.
+  const lie = { originX: 100, originY: 100, metresPerPixel: 0.1, turnDegrees: 90 };
+  near(toPixels(lie, [1, 0]), [100, 90]);
+  near(toPixels(lie, [0, 1]), [90, 100]);
+});
+
+it('a plan fits its box in the middle and keeps its shape', () => {
+  const area = areaOf([toPixels(NO_PICTURE, [0, 0]), toPixels(NO_PICTURE, [20, 10])]);
+  const view = fitted(area, { width: 400, height: 400 });
+  const [left, bottom] = toScreen(view, toPixels(NO_PICTURE, [0, 0]));
+  const [right, top] = toScreen(view, toPixels(NO_PICTURE, [20, 10]));
+  expect((right - left) / (bottom - top)).toBeCloseTo(2, 6);
+  expect(left + right).toBeCloseTo(400, 6);
+  expect(top + bottom).toBeCloseTo(400, 6);
+});
+
+it.each([[10, 250, 20], [48.7, 250, 5], [700, 200, 0.2]])('the scale bar is a round length: %s px/m', (scale, room, metres) => {
+  const bar = scaleBar(scale, room);
+  expect(bar.metres).toBeCloseTo(metres, 9);
+  expect(bar.width).toBeCloseTo(metres * scale, 6);
+  expect(bar.width).toBeLessThanOrEqual(room);
+});

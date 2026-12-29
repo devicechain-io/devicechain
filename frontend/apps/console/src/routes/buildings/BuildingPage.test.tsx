@@ -1,0 +1,172 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The building pages over a faked service, with the real client and API modules under them.
+import '@/i18n/config';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setAuthTokenGetter } from '@devicechain/client';
+
+const h = vi.hoisted(() => ({ claims: { username: 'ann', authorities: ['*'] as string[], scopeAnchors: [] as string[] } }));
+vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: h.claims, isAuthenticated: true }) }));
+
+import { stopTenantWork } from '@/auth/tenantSession';
+import type { BuildingPlan } from '@/lib/api/buildings';
+import BuildingPage from './BuildingPage';
+import BuildingsPage from './BuildingsPage';
+import { plan, withheldPlan } from './fixtures.testutil';
+
+type Answer = (variables: Record<string, any>) => unknown;
+const refused = (code: string) => ({ errors: [{ message: `refused: ${code}`, extensions: { code } }] });
+const pages = (results: unknown[]) => ({ results, pagination: { pageStart: 1, pageEnd: results.length, totalRecords: results.length } });
+const alarm = (originatorToken: string, severity: string) => ({
+  id: originatorToken, token: `${originatorToken}-${severity}`, originatorType: 'device', originatorId: '1', originatorToken, alarmKey: 'too-warm', metricKey: 'temperature',
+  state: 'ACTIVE', acknowledged: false, severity, raisedTime: '2026-12-29T08:00:00Z', clearedTime: null, acknowledgedTime: null, acknowledgedBy: null, lastValue: 9.6,
+});
+const reading = (name: string, value: number) => ({ id: name, name, value, textValue: null, occurredTime: '2026-12-29T08:05:00Z' });
+
+let on: Record<string, Answer>;
+let sent: string[];
+let pictures: string[];
+let pictureAnswer: () => Promise<Response>;
+const png = () => Promise.resolve(new Response(new Blob(['png'], { type: 'image/png' }), { headers: { 'Content-Type': 'image/png' } }));
+const live = (of: BuildingPlan) => {
+  on.BuildingByToken = () => ({ buildingsByToken: [of.building] });
+  on.PublishedBuilding = () => ({ publishedBuilding: of });
+};
+
+beforeEach(() => {
+  h.claims = { username: 'ann', authorities: ['*'], scopeAnchors: [] };
+  sent = []; pictures = []; pictureAnswer = png;
+  on = {
+    Buildings: () => ({ buildings: pages([plan().building, { ...plan().building, token: 'annex', name: 'Annex', publishedVersion: null }]) }),
+    LatestMeasurements: ({ deviceToken }) => ({ latestMeasurements: deviceToken === 'temp-1' ? [reading('temperature', 9.6)] : deviceToken === 'pump-1' ? [reading('flow', 3), reading('speed', 1450)] : [] }),
+    Alarms: () => ({ alarms: pages([alarm('temp-1', 'WARNING'), alarm('temp-1', 'CRITICAL')]) }),
+  };
+  live(plan());
+  setAuthTokenGetter(async () => 'ann');
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url.includes('/pictures/')) { pictures.push(url); return pictureAnswer(); }
+    const { query, variables } = JSON.parse(init.body as string) as { query: string; variables: Record<string, unknown> };
+    const op = /(?:query|mutation) (\w+)/.exec(query)![1];
+    sent.push(op);
+    const answer = (await on[op](variables)) as object;
+    return Response.json('errors' in answer ? answer : { data: answer });
+  }));
+  URL.createObjectURL = vi.fn(() => 'blob:floor');
+  URL.revokeObjectURL = vi.fn();
+});
+afterEach(() => { cleanup(); setAuthTokenGetter(null); vi.unstubAllGlobals(); });
+
+const show = (path = '/buildings/hq') => render(
+  <MemoryRouter initialEntries={[path]}><Routes><Route path="/buildings" element={<BuildingsPage />} /><Route path="/buildings/:token" element={<BuildingPage />} /></Routes></MemoryRouter>,
+);
+const pin = (token: string) => document.querySelector<HTMLElement>(`[data-pin="${token}"]`);
+const list = async () => within((await screen.findByRole('heading', { name: 'Rooms and devices' })).closest('section')!);
+
+it('lists the buildings and says which has no live plan', async () => {
+  show('/buildings');
+  expect((await screen.findByRole('link', { name: /Juniper House/ })).getAttribute('href')).toBe('/buildings/hq');
+  expect(screen.getByText('Version 3')).toBeTruthy();
+  expect(screen.getByText('Not published')).toBeTruthy();
+});
+
+it('draws rooms, picture, scale and one pin per device with a place', async () => {
+  show();
+  await waitFor(() => expect(document.querySelector('image')?.getAttribute('href')).toBe('blob:floor'));
+  expect(document.querySelectorAll('polygon')).toHaveLength(2);
+  expect(screen.getByTestId('scale').textContent).toMatch(/^\d+ m$/);
+  expect(pictures).toEqual(['/api/device-management/buildings/hq/pictures/pic']);
+  expect(document.querySelectorAll('[data-pin]')).toHaveLength(2);
+  expect(pin('tag-12')).toBeNull();
+  expect((await list()).getByRole('region', { name: 'Needs a place' }).textContent).toContain('tag-12');
+});
+
+it('a pin says reading, time and alarm in words, and marks the alarm by its shape', async () => {
+  show();
+  await waitFor(() => expect(pin('temp-1')?.getAttribute('aria-label')).toMatch(/^Cold store temperature, Cold store, Alarm, temperature 9\.6, .*2026/));
+  expect(pin('temp-1')!.querySelector('[data-state-mark]')).toMatchObject({ dataset: { stateMark: 'alarm' }, textContent: '!' });
+  await waitFor(() => expect(pin('pump-1')!.getAttribute('aria-label')).toContain('Reporting, flow 3'));
+});
+
+it('the drawing and the list share one choice', async () => {
+  show();
+  const rows = await list();
+  fireEvent.click(await rows.findByRole('button', { name: /^Cold store temperature/ }));
+  expect(pin('temp-1')!.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(pin('pump-1')!);
+  const card = within(screen.getByTestId('chosen-device'));
+  expect(card.getByRole('link', { name: 'Pump 1' }).getAttribute('href')).toBe('/devices/pump-1');
+  expect(await card.findByText('1,450')).toBeTruthy();
+  expect(rows.getByRole('button', { name: /^Cold store temperature/ }).getAttribute('aria-pressed')).toBe('false');
+});
+
+it('a device whose position is withheld is in its room in the list and nowhere on the drawing', async () => {
+  live(withheldPlan());
+  show();
+  expect(await screen.findByText(/not where it stands and not the floor picture/)).toBeTruthy();
+  expect((await list()).getByRole('region', { name: 'Plant room' }).textContent).toContain('Pump 1');
+  expect(document.querySelectorAll('polygon')).toHaveLength(2);
+  expect(document.querySelectorAll('[data-pin]')).toHaveLength(0);
+  expect(pictures).toEqual([]);
+});
+
+it.each([
+  ['switched off', () => { on.BuildingByToken = () => refused('FORBIDDEN'); }, /not switched on/],
+  ['an older server', () => { on.BuildingByToken = () => ({ errors: [{ message: 'Cannot query field "buildingsByToken" on type "Query".' }] }); }, /still being upgraded/],
+  ['nothing published', () => live({ ...plan(), building: { ...plan().building, publishedVersion: null } }), /no published plan yet/],
+  ['no such building', () => { on.BuildingByToken = () => ({ buildingsByToken: [] }); }, /hq.*(not|no longer|exist)/],
+  ['a picture that does not load', () => { pictureAnswer = async () => new Response('gone', { status: 503 }); }, /picture could not be loaded/],
+  ['alarms that do not load', () => { on.Alarms = () => refused('UNAVAILABLE'); }, /alarms could not be read/],
+])('says so: %s', async (_name, given, says) => {
+  given();
+  show();
+  expect((await screen.findAllByText(says)).length).toBeGreaterThan(0);
+});
+
+it.each([
+  ['without the right', { authorities: ['alarm:read'], scopeAnchors: [] }],
+  ['limited to a customer', { authorities: ['*'], scopeAnchors: ['customer:west'] }],
+])('asks the server nothing for a member %s', (_name, over) => {
+  h.claims = { username: 'ann', ...over };
+  show();
+  expect(screen.getByText(/You cannot see buildings/)).toBeTruthy();
+  expect(sent).toEqual([]);
+});
+
+it('says what a member without state and alarm rights is missing, and does not ask for it', async () => {
+  h.claims = { username: 'ann', authorities: ['device:read', 'location:installed:read'], scopeAnchors: [] };
+  show();
+  expect(await screen.findByText(/You cannot see readings/)).toBeTruthy();
+  expect(screen.getByText(/You cannot see alarms/)).toBeTruthy();
+  expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding']);
+});
+
+it('gives the picture back on leaving, and at once on sign-out', async () => {
+  const { unmount } = show();
+  await waitFor(() => expect(document.querySelector('image')).toBeTruthy());
+  act(() => stopTenantWork());
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(2));
+  unmount();
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+});
+
+it('a plan or picture that arrives after a tenant switch is dropped', async () => {
+  let late!: (value: unknown) => void;
+  let latePicture!: (value: Response) => void;
+  pictureAnswer = () => new Promise((done) => { latePicture = done; });
+  show();
+  await waitFor(() => expect(pictures).toHaveLength(1));
+  pictureAnswer = () => new Promise(() => {});
+  on.BuildingByToken = () => new Promise((done) => { late = done; });
+  act(() => stopTenantWork());
+  await act(async () => { latePicture(await png()); });
+  expect(URL.createObjectURL).not.toHaveBeenCalled();
+  expect(screen.queryByText('Plant room')).toBeNull();
+  act(() => stopTenantWork());
+  const stale = late;
+  await act(async () => { stale({ buildingsByToken: [plan().building] }); });
+  expect(screen.queryByText('Juniper House')).toBeNull();
+});

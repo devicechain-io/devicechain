@@ -13,6 +13,7 @@ import {
   Megaphone,
   Axis3d,
   Boxes,
+  Building,
   Building2,
   ChevronRight,
   CalendarClock,
@@ -266,6 +267,7 @@ export const NAV: NavNode[] = [
           // by device-management under the same authority.
           { labelKey: 'geofences', href: '/geofences', icon: Pentagon, requires: 'device:read' },
           { labelKey: 'localFrames', href: '/local-frames', icon: Axis3d, requires: 'device:read' },
+          { labelKey: 'buildings', href: '/buildings', icon: Building, requires: 'device:read' },
         ],
       },
       // Facets classify every member family (ADR-061), so they are one cross-cutting
