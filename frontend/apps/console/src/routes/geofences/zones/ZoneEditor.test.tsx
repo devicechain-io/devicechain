@@ -154,6 +154,17 @@ describe('the zone editors', () => {
     expect(confirmed()[2]?.endsWith('6.5')).toBe(true);
   });
 
+  it('show a radius that reaches below zero under the line of zero, inside the side view', async () => {
+    render(<GeoFenceForm entity={fence(stored.replace('"radius":1.5', '"radius":2.5'))} onDone={vi.fn()} />);
+    const side = await screen.findByRole('img', { name: 'Height profile' });
+    const zero = Number(side.querySelector('line')!.getAttribute('y1'));
+    const lower = side.querySelectorAll('polyline')[1].getAttribute('points')!.split(' ').map((p) => Number(p.split(',')[1]));
+    // The first waypoint is at 2 m, so its lower edge is at -0.5 m.
+    expect(lower[0]).toBeGreaterThan(zero);
+    expect(lower[0]).toBeLessThan(Number(side.getAttribute('height')) - 20);
+    expect(screen.getByText(/It reaches from -0.5 m to 13.5 m/)).toBeTruthy();
+  });
+
   it('insert and remove a point in the middle', async () => {
     await open(CORRIDOR);
     points('Add waypoint', [[0, 0, 1], [10, 0, 3]]);

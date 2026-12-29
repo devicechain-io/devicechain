@@ -32,9 +32,11 @@ export function HeightProfile({ draft }: { draft: ZoneDraft }) {
   const marks = [...new Set(prism ? [low, high, 0] : [Math.min(...points.map((p) => p.z)), Math.max(...points.map((p) => p.z)), 0])]
     // Two labels closer than a line of text would cover each other; the first ones win.
     .filter((z, i, all) => all.slice(0, i).every((other) => Math.abs(sy(other) - sy(z)) >= 12));
+  // What the zone reaches is said in words: a radius just below zero is a hair's breadth in the picture.
+  const reach = (z: number) => t('metres', { value: formatExactNumber(Number(z.toFixed(6))) });
   return (
     <figure className="space-y-1">
-      <figcaption className="text-xs text-muted-foreground">{t(prism ? 'profilePrism' : 'profileCorridor')}</figcaption>
+      <figcaption className="text-xs text-muted-foreground">{t(prism ? 'profilePrism' : 'profileCorridor')} {t('profileReach', { from: reach(Math.min(...heights)), to: reach(Math.max(...heights)) })}</figcaption>
       <svg ref={ref} role="img" aria-label={t('profile')} viewBox={`0 0 ${width} ${HEIGHT}`} height={HEIGHT} className="w-full max-w-xl rounded-md border bg-card">
         <line x1={PAD.left} x2={width - PAD.right} y1={sy(0)} y2={sy(0)} className="stroke-muted-foreground" />
         {marks.map((z) => (
