@@ -73,9 +73,11 @@ function Loader({ token }: { token: string }) {
   );
 }
 
+/** The building and its draft as they are on the server now. */
 interface Conflict {
   building: Building;
   plan: PlanDocument;
+  severalFloors: boolean;
 }
 
 const ROOM_REASONS: Record<string, RefusedRoom['problem']> = { CORNERS: 'corners', OUTSIDE: 'outside', CROSSES: 'crosses', OVERLAPS: 'overlaps' };
@@ -98,6 +100,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   /** The whole draft is about to be replaced: nothing can be typed that would be lost with it. */
   const [replacing, setReplacing] = useState(false);
   const [deleted, setDeleted] = useState(false);
+  /** The draft was replaced by one that cannot be edited here. */
+  const [newer, setNewer] = useState(false);
   const { toast } = useToast();
   const [note, setNote] = useState('');
   const [failed, setFailed] = useState('');
@@ -178,13 +182,25 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setFailed(t('blockedRoom', { name: roomName(room.name, of) }));
     setTab('rooms');
   }
-  /** Reads the building again after a change that was refused or not answered. Null when that fails or the session is over. */
-  async function reread(): Promise<Conflict | null> {
+  /**
+   * Reads the building again after a change. Null when that fails, the session is over, or the draft there
+   * cannot be edited here. `replaced` is the edit time of a draft that already took the place of this one.
+   */
+  async function reread(replaced?: string): Promise<Conflict | null> {
     const now = await readEditor(token, session).catch(() => null);
-    const theirs = now && typeof now === 'object' ? parsePlan(now.draft, now.severalFloors) : null;
     if (!session.ownsSession()) return null;
-    if (!theirs) setFailed(t('write_unknown'));
-    return theirs && typeof now === 'object' && now ? { building: now.building, plan: theirs } : null;
+    if (!now || typeof now !== 'object') {
+      setFailed(t('write_unknown'));
+      return null;
+    }
+    const { building: there, draft, severalFloors } = now;
+    const theirs = parsePlan(draft, severalFloors);
+    if (theirs) return { building: there, plan: theirs, severalFloors };
+    if (replaced) {
+      setWork(({ building: before, saved, severalFloors: could }) => ({ building: before, plan: saved, saved, severalFloors: could }));
+      setNewer(true);
+    } else setFailed(t('newerPlan'));
+    return null;
   }
 
   const save = () => run(async () => {
@@ -246,12 +262,12 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       const { done, problem } = { done: undefined, ...await rollbackBuilding(building, version, session) };
       if (!session.ownsSession()) return;
       if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
-      const now = await reread();
+      const now = await reread(done);
       if (!now) return;
       if (problem?.is === 'unknown') return setFailed(t('write_unknown'));
       // The copy was refused, or someone saved over it before it was read back.
       if (now.building.updatedAt !== done) return setConflict(now);
-      setWork(({ severalFloors }) => ({ building: now.building, plan: now.plan, saved: now.plan, severalFloors }));
+      setWork({ ...now, saved: now.plan });
       setNote(t('taken', { version }));
       setTab('rooms');
     });
@@ -281,18 +297,19 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
 
   const loadTheirs = async () => {
     if (!conflict || !await ask({ title: t('theirsTitle'), description: t('theirsText'), confirmLabel: t('theirs') })) return;
-    setWork(({ severalFloors }) => ({ building: conflict.building, plan: conflict.plan, saved: conflict.plan, severalFloors }));
+    setWork({ ...conflict, saved: conflict.plan });
     setConflict(null);
   };
   const keepMine = () => {
     if (!conflict) return;
-    setWork((now) => ({ ...now, building: conflict.building, saved: conflict.plan }));
+    setWork((now) => ({ ...now, building: conflict.building, saved: conflict.plan, severalFloors: conflict.severalFloors }));
     setConflict(null);
     setNote(t('mineKept'));
   };
 
   const picker = several && <FloorPicker floors={byElevation(plan.floors)} value={floor.key} onChange={(key) => showFloor(plan.floors.find((of) => of.key === key)!)} />;
   if (deleted) return <Navigate to="/buildings" replace />;
+  if (newer) return <PageShell title={building.name}><EmptyState description={t('newerPlan')} /></PageShell>;
   return (
     <PageShell
       title={building.name}

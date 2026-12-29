@@ -82,10 +82,17 @@ export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Flo
   return { originX: origin[0], originY: origin[1], metresPerPixel, turnDegrees };
 }
 
-/** The devices that lose their place when these floors go live: their room is gone or no longer holds them. */
-export const losePlace = (floors: readonly Floor[], placements: BuildingPlan['placements']) => placements.filter(({ floorKey, roomKey, point }) =>
-  roomKey !== null && point && !floors.some(({ key, rooms, height }) => key === floorKey && point.z <= height
-    && rooms.some((room) => room.key === roomKey && holds(room.polygon, [point.x, point.y]))));
+/**
+ * The devices that lose their place when these floors go live, by the server's own rule: it looks for the
+ * floor by its key, then for the room on that floor, then whether the room still holds the device. The
+ * same room at the same place on a floor with another key does not keep it.
+ */
+export const losePlace = (floors: readonly Floor[], placements: BuildingPlan['placements']) => placements.filter(({ floorKey, roomKey, point }) => {
+  if (roomKey === null) return false;
+  const floor = floors.find(({ key }) => key === floorKey);
+  const room = floor?.rooms.find(({ key }) => key === roomKey);
+  return !floor || !room || (point !== null && (point.z < 0 || point.z > floor.height || !holds(room.polygon, [point.x, point.y])));
+});
 
 /** Changes one floor. The others stay the very same objects. */
 export const withFloor = (plan: PlanDocument, key: string, change: Partial<Floor>): PlanDocument =>

@@ -1085,3 +1085,69 @@ it('a device is placed in the room of the floor that is shown, not in the one be
   fireEvent.click(screen.getByRole('button', { name: /^Cold store temperature/ }));
   expect(screen.getByRole('radio', { name: /Ground floor/ }).getAttribute('aria-checked')).toBe('true');
 });
+
+// The server looks for the floor by its key: another ground floor with the same room at the same place keeps no device.
+it.each([
+  ['one floor under another key', (): PlanDocument => ({ ...draft(), floors: [{ ...draft().floors[0], key: 'new' }] })],
+  ['two floors with the old one moved upstairs', (): PlanDocument => {
+    const [ground] = draft().floors;
+    return { ...draft(), schemaVersion: 2, floors: [{ ...ground, key: 'new' }, { ...ground, order: 1, z: 3, rooms: [{ ...ground.rooms[0], key: 'other' }] }] };
+  }],
+])('a draft that replaces the ground floor names every device that loses its place: %s', async (_name, document) => {
+  startWith(document());
+  show();
+  await tab('Picture and scale');
+  click('Publish');
+  const said = (await screen.findByRole('dialog')).textContent;
+  expect(said).toContain('2 devices lose their place:');
+  expect(said).toContain('Pump 1');
+  expect(said).toContain('Cold store temperature');
+});
+
+it('with one floor in the draft, a device upstairs is not drawn on the ground floor and keeps its own floor', async () => {
+  const live = towerPlan();
+  const [up, ground] = live.floors;
+  // Right above the plant room.
+  on.PublishedBuilding = () => ({ publishedBuilding: { ...live, floors: [ground, up], building: building(), placements: [...plan().placements, { deviceToken: 'fan-9', floorKey: 'up', roomKey: 'office', point: { x: 3, y: 3, z: 2 } }] } });
+  show();
+  await tab('Devices');
+  const fan = await screen.findByRole('button', { name: /^Fan 9/ });
+  const marks = () => [...document.querySelectorAll('[data-mark]')].map((mark) => mark.getAttribute('data-mark'));
+  expect(marks()).toEqual(['pump-1', 'temp-1']);
+  expect(fan.textContent).toContain('Office, First floor');
+  fireEvent.click(fan);
+  expect(screen.getByRole('radio', { name: /First floor/ }).getAttribute('aria-checked')).toBe('true');
+  expect(marks()).toEqual(['fan-9']);
+  expect(screen.getByText('In Office')).toBeTruthy();
+});
+
+/** Opens a draft with one floor while a version with two is there to be copied back. */
+async function takeTwoFloors() {
+  on.RollbackBuilding = () => {
+    server = { ...server, text: JSON.stringify(twoFloors()), stamp: server.stamp + 1 };
+    return { rollbackBuilding: building() };
+  };
+  show();
+  await tab('Versions');
+  press((await screen.findAllByRole('button', { name: 'Copy to draft' }))[0]);
+  await inDialog('Copy to draft');
+}
+
+it.each([true, false])('a version with two floors replaces a draft with one, also when several floors were not allowed yet when it was opened (allowed: %s)', async (allowed) => {
+  severalFloors = allowed;
+  const first = on.BuildingDraft;
+  on.BuildingDraft = (v) => { const answer = first(v); severalFloors = true; return answer; };
+  await takeTwoFloors();
+  expect(await screen.findByText(/is in the draft now/)).toBeTruthy();
+  toFloor(/First floor/);
+  expect(screen.getByRole('button', { name: /^Office/ })).toBeTruthy();
+  await tab('Picture and scale');
+  expect(screen.getByRole('button', { name: 'Add floor above' })).toBeTruthy();
+});
+
+it('a version with two floors that cannot be edited here takes the old draft off the page', async () => {
+  await takeTwoFloors();
+  expect(await screen.findByText(/made with a newer version/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  expect(screen.queryByText(/did not answer/)).toBeNull();
+});
