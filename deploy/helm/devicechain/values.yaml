@@ -1336,9 +1336,10 @@ areas3dPreview:
   enabled: false
 
 # Preview. Deliver a device's configuration through the gateway it is assigned to. Turn it on in an
-# upgrade of its own, after every device-management pod runs a release that has it and the broker
-# grants are current, and only then set childConfiguration on the edge agents. Turned off, devices
-# behind a gateway get no configuration through it.
+# upgrade of its own, and only then set childConfiguration on the edge agents. Keep it off until
+# every device-management pod and every participating edge agent runs a release that has it, and
+# the broker grants are current. Turned off, devices behind a gateway get no configuration
+# through it.
 gatewayConfigPreview:
   enabled: false
 

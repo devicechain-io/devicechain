@@ -729,7 +729,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Deliver configuration to a device through its gateway. Turn it on in an upgrade of its own, after every device-management pod runs a release that has it, and before childConfiguration is set on an edge agent."
+          "description": "Deliver configuration to a device through its gateway. Keep it off until every device-management pod and every participating edge agent runs a release that has it. Turn it on in an upgrade of its own, before childConfiguration is set on an edge agent."
         }
       }
     },
