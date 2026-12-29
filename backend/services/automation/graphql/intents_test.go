@@ -225,7 +225,7 @@ func TestTheIntentReadsAreGated(t *testing.T) {
 	}
 }
 
-func TestOutcomeScopeBeforeLookup(t *testing.T) {
+func TestOutcomeReviewScopeBeforeLookup(t *testing.T) {
 	r, _ := previewPlane(t)
 	require.NoError(t, schema.NewOutcomesSchema().Migrate(r.IntentStore.RDB.Database))
 	r.IntentStore.OutcomePreview = true
