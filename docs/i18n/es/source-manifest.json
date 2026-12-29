@@ -426,6 +426,10 @@
       "sourceSha256": "eeffa14a99734f091c30fdabd33a7405aa9e04664545806688725248e83331ec",
       "translationSha256": "4ed039785fed6514d631338e149be2311357b55195edd222c2fa3e4dd736a38c"
     },
+    "user-guide/buildings.md": {
+      "sourceSha256": "ceeebb8d18407293f83bc3973c9823711e242b3058c807f78bfeedd405d1f5a8",
+      "translationSha256": "ff6fae924c1205140dce2b1ffda1dd7bb3758d9912df7ae035f34b6e52631cb3"
+    },
     "user-guide/calculated-metrics.md": {
       "sourceSha256": "bd6135fed34388e0aca2881c9b9d94b7f58e693b55f85f43d5e191fef22a0c2c",
       "translationSha256": "c8856964eb546da30e147d34d79460ce4215d08f3d19bafc646a3eb97c0c0502"
@@ -471,8 +475,8 @@
       "translationSha256": "73d89f4a13e4dd2128f0a8aab01a46596b5086c6e64f78fd706604b53aa95b5e"
     },
     "user-guide/index.md": {
-      "sourceSha256": "fc842cb227c43b4003bc1f0818f00e5328711bc0268ded5d97a798f4af0fee8b",
-      "translationSha256": "da4b41813cef5576abd430e8baf43035202bc4e7b5c7a4ab0bebaae9a94b7628"
+      "sourceSha256": "750d8351f856e92cc5c0898f142962a47d0c7a8a0dc378199a5784cd78b6ed77",
+      "translationSha256": "0789479a5365e9daec41127b23af49daf8d9d90cfa9c0752eb7b8178cdcd7c7c"
     },
     "user-guide/ingest-failures.md": {
       "sourceSha256": "3f732b238dc7f7d17d6d3b99478f7c36dd520c8f70dae9f8bac8759d82bc583b",

@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,7 +30,7 @@ export function PlanVersions({ building, session, busy, onTake }: { building: Bu
         {data.map(({ version, publishedAt, publishedBy }) => (
           <DataTableRow key={version}>
             <DataTableCell>{version} {version === building.publishedVersion && <Badge>{t('isLive')}</Badge>}</DataTableCell>
-            <DataTableCell>{formatDateTime(publishedAt)}<span className="block wrap-anywhere text-xs text-muted-foreground">{publishedBy}</span></DataTableCell>
+            <DataTableCell>{formatDateTime(publishedAt)}<span className="block wrap-anywhere text-xs text-muted-foreground">{publishedBy.split(/(?<=@)/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</span></DataTableCell>
             <DataTableCell><Button size="sm" variant="outline" disabled={busy} onClick={() => onTake(version)}>{t('takeVersion')}</Button></DataTableCell>
           </DataTableRow>
         ))}
