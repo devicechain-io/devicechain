@@ -187,7 +187,7 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 		}
 		// The decoder already requires a v1 target to be a single ground
 		// floor. On upgrade, locate ground by order even with a basement.
-		if pinned.SchemaVersion == 2 && plan.SchemaVersion == 1 && !buildingV2Writes() {
+		if pinned.SchemaVersion == 2 && plan.SchemaVersion == 1 && !BuildingV2Writes() {
 			return ErrBuildingConflict
 		}
 		if pinned.SchemaVersion == 1 && plan.SchemaVersion == 2 && plan.ground().Key != pinned.ground().Key {

@@ -27,7 +27,8 @@ func BuildingV2WritesEnabled(getenv func(string) string) (bool, error) {
 	return BuildingsPreviewEnabled(getenv)
 }
 
-func buildingV2Writes() bool {
+// BuildingV2Writes reports whether this pod accepts plans with several floors.
+func BuildingV2Writes() bool {
 	on, _ := BuildingV2WritesEnabled(os.Getenv)
 	return on
 }

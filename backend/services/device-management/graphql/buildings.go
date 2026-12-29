@@ -208,6 +208,8 @@ type buildingDraft struct{ b *model.Building }
 func (r *buildingDraft) Document() string  { return string(r.b.Draft) }
 func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.UpdatedAt) }
 
+func (r *buildingDraft) SeveralFloors() bool { return model.BuildingV2Writes() }
+
 func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*buildingDraft, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
 		return nil, err

@@ -305,6 +305,18 @@ func TestBuildingDraftSingleRead(t *testing.T) {
 	require.Equal(t, *gql.FormatTime(b.UpdatedAt), reply.BuildingDraft.UpdatedAt)
 }
 
+// The editor offers further floors only where a save would be accepted.
+func TestBuildingDraftSeveralFloors(t *testing.T) {
+	ctx, _ := buildingWire(t)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	for value, want := range map[string]string{"": "false", "false": "false", "true": "true"} {
+		t.Setenv("DC_BUILDINGS_V2_WRITES", value)
+		res := s.Exec(ctx, `{buildingDraft(token:"hq"){severalFloors}}`, "", nil)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, `{"buildingDraft":{"severalFloors":`+want+`}}`, string(res.Data))
+	}
+}
+
 func TestDeleteBuildingPreviewOff(t *testing.T) {
 	ctx, api := buildingWire(t)
 	b, err := api.CreateBuilding(ctx, "annex", "Annex", buildingDoc)

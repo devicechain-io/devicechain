@@ -101,7 +101,7 @@ func (p *buildingPlan) checkWrite() error {
 	if p.SchemaVersion == 1 {
 		return nil
 	}
-	if !buildingV2Writes() {
+	if !BuildingV2Writes() {
 		return errors.New("writing building plan v2 is disabled")
 	}
 	for _, f := range p.Floors {
