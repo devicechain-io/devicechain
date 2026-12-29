@@ -1,0 +1,219 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package outcomeobserve reads retained evidence for reviewed outcome targets.
+package outcomeobserve
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/eventenvelope"
+	"github.com/devicechain-io/dc-microservice/eventidentity/eventid"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+var (
+	ErrIncomplete = errors.New("incomplete resolved event read")
+	ErrEvicted    = errors.New("resolved event start evicted")
+	ErrRecreated  = errors.New("resolved event stream recreated")
+	ErrRouting    = errors.New("resolved event route changed")
+)
+
+type Metric struct {
+	Name       string
+	Classifier uint64
+}
+
+type Target struct {
+	Incarnation, UnitGeneration uint64
+	Profile                     string
+	Measurement, Setting        Metric
+}
+
+type Position struct {
+	Subject    string
+	Epoch      time.Time
+	Generation time.Time
+	Sequence   uint64
+}
+
+type Observation struct {
+	Position
+	resolvedevent.ResolvedMeasurementEntry
+	Device, Profile, Source, Principal string
+	Incarnation, UnitGeneration        uint64
+	EventID                            []byte
+	Member                             uint32
+	Entry                              int
+	At, Received                       time.Time
+}
+
+// Read pins the current head without replay on a zero position. Otherwise
+// it returns (after, head] in broker order. Targets are keyed by device token.
+func Read(ctx context.Context, broker *messaging.NatsManager, incarnation rdb.TenantIncarnation, targets map[string]Target, after Position) ([]Observation, Position, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || core.ValidateToken(tenant) != nil || !incarnation.Known {
+		return nil, after, ErrRouting
+	}
+	if broker == nil || broker.Conn() == nil || !broker.Conn().IsConnected() {
+		return nil, after, ErrIncomplete
+	}
+	group, err := broker.TenantShardGroup(tenant, streams.ResolvedEvents)
+	if err != nil {
+		return nil, after, ErrRouting
+	}
+	instance := broker.Microservice.InstanceId
+	suffix := messaging.GroupSuffix(streams.ResolvedEvents, group)
+	subject := messaging.TenantSubjectFilter(instance, tenant, suffix)
+	initial := after == (Position{})
+	if !initial && (after.Subject != subject || !after.Epoch.Equal(incarnation.Epoch)) {
+		return nil, after, ErrRouting
+	}
+	js, err := jetstream.New(broker.Conn())
+	if err != nil {
+		return nil, after, ErrIncomplete
+	}
+	name := messaging.StreamName(instance, suffix)
+	stream, err := js.Stream(ctx, name)
+	if err != nil {
+		return nil, after, ErrIncomplete
+	}
+	info := stream.CachedInfo()
+	head := Position{subject, incarnation.Epoch, info.Created, info.State.LastSeq}
+	check := func(info *jetstream.StreamInfo) error {
+		current, err := broker.TenantShardGroup(tenant, streams.ResolvedEvents)
+		if err != nil || current != group || info.Config.Name != name ||
+			!slices.Equal(info.Config.Subjects, messaging.StreamSubjects(instance, suffix)) {
+			return ErrRouting
+		}
+		s := info.State
+		if info.Created.IsZero() || !info.Created.Equal(head.Generation) || s.LastSeq < head.Sequence ||
+			!initial && (!head.Generation.Equal(after.Generation) || head.Sequence < after.Sequence) {
+			return ErrRecreated
+		}
+		if !initial && s.FirstSeq > 0 && after.Sequence < s.FirstSeq-1 {
+			return ErrEvicted
+		}
+		// A subject-filtered get cannot distinguish a deleted event from
+		// another tenant's sequence. Refuse holes conservatively.
+		if ctx.Err() != nil || s.Lost != nil || s.NumDeleted != 0 {
+			return ErrIncomplete
+		}
+		return nil
+	}
+	if err := check(info); err != nil {
+		return nil, after, err
+	}
+	if initial {
+		return nil, head, nil
+	}
+	var out []Observation
+	remaining := 8 << 20
+	for seq, count := after.Sequence, 0; seq < head.Sequence; count++ {
+		msg, err := stream.GetMsg(ctx, seq+1, jetstream.WithGetMsgSubject(subject))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			// DIRECT.GET may hit a lagging replica. Confirm an empty
+			// tail with the leader before advancing through it.
+			leader, err := broker.Conn().JetStream()
+			if err != nil {
+				return nil, after, ErrIncomplete
+			}
+			last, err := leader.GetLastMsg(name, subject, nats.Context(ctx))
+			if errors.Is(err, nats.ErrMsgNotFound) || err == nil && last.Subject == subject && last.Sequence <= seq {
+				break
+			}
+			return nil, after, ErrIncomplete
+		}
+		if err != nil || msg.Subject != subject || msg.Sequence <= seq {
+			return nil, after, ErrIncomplete
+		}
+		if msg.Sequence > head.Sequence {
+			break
+		}
+		remaining -= (&nats.Msg{Subject: subject, Header: msg.Header, Data: msg.Data}).Size()
+		if count >= 10000 || remaining < 0 {
+			return nil, after, ErrIncomplete
+		}
+		seq = msg.Sequence
+		pos := head
+		pos.Sequence = seq
+		if eventenvelope.Marked(msg.Header) {
+			r, err := eventenvelope.Parse(msg.Data)
+			if err != nil || r.VerifyTenant(tenant) != nil || r.Header().Kind != eventenvelope.KindResolved {
+				return nil, after, ErrIncomplete
+			}
+			for i := range r.Len() {
+				e, err := resolvedevent.UnmarshalEnvelopeMember(r, i)
+				if err != nil || !collect(ctx, tenant, targets, pos, r.Index(i), e, &out) {
+					return nil, after, ErrIncomplete
+				}
+			}
+		} else {
+			e, err := resolvedevent.UnmarshalResolvedEvent(msg.Data)
+			if err != nil || msg.Header.Get(eventenvelope.HeaderName) != "" || !collect(ctx, tenant, targets, pos, 0, e, &out) {
+				return nil, after, ErrIncomplete
+			}
+		}
+	}
+	info, err = stream.Info(ctx)
+	if err != nil {
+		return nil, after, ErrIncomplete
+	}
+	if err := check(info); err != nil {
+		return nil, after, err
+	}
+	return out, head, nil
+}
+
+func collect(ctx context.Context, tenant string, targets map[string]Target, pos Position, member uint32, e *resolvedevent.ResolvedEvent, out *[]Observation) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	p, ok := e.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
+	target, found := targets[e.SourceDeviceToken]
+	if !ok || !found || e.SourceDeviceDisabled || e.DeviceIncarnation == 0 || e.DeviceIncarnation != target.Incarnation ||
+		e.UnitGeneration == nil || *e.UnitGeneration != target.UnitGeneration ||
+		e.ProfileVersionToken == "" || e.ProfileVersionToken != target.Profile ||
+		e.SenderPrincipalKind == nil || *e.SenderPrincipalKind != resolvedevent.PrincipalKind_DEVICE_DIRECT ||
+		e.SenderPrincipalId != e.SourceDeviceToken {
+		return true
+	}
+	id, err := eventid.OfResolved(tenant, e)
+	if err != nil {
+		return false
+	}
+	for i, sample := range p.Entries {
+		for _, m := range sample.Entries {
+			if m.Derived || m.Classifier == nil || m.DataType == nil ||
+				(*m.DataType != string(model.MetricInt) && *m.DataType != string(model.MetricDouble)) {
+				continue
+			}
+			metric := Metric{m.Name, *m.Classifier}
+			if metric != target.Measurement && metric != target.Setting {
+				continue
+			}
+			if len(*out) >= 32768 {
+				return false
+			}
+			*out = append(*out, Observation{
+				Position: pos, ResolvedMeasurementEntry: m, Device: e.SourceDeviceToken,
+				Profile: e.ProfileVersionToken, Source: e.Source, Principal: e.SenderPrincipalId,
+				Incarnation: e.DeviceIncarnation, UnitGeneration: *e.UnitGeneration,
+				EventID: id, Member: member, Entry: i, At: sample.OccurredTime, Received: e.ProcessedTime,
+			})
+		}
+	}
+	return true
+}
