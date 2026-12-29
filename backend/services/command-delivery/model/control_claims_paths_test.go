@@ -284,6 +284,12 @@ var claimsPaths = []claimsPath{
 	{claimsMSG + "gateway_command.go", "GatewayCommandPublisher.PublishGatewayCommand", "GatewayDeviceSubject", "", nil},
 	{claimsMSG + "gateway_command.go", "GatewayCommandsWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants. Nothing can publish on it."}},
 	{claimsMSG + "gateway_command.go", "GatewayResponsesWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
+	{claimsMSG + "gateway_config.go", "GatewayReportsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the configuration report subject, which flows to the cloud."}},
+	{claimsMSG + "gateway_config.go", "WriteGatewayDesiredTracked", "GatewayDesiredSubject", "", &claimsException{1, "The broker send has no product caller yet. Review its hold and assignment checks when delivery is wired."}},
+	{claimsMSG + "messaging.go", "ConcreteSubjectFor", "GatewayDesiredSubject", "", &claimsException{1, "Builds inventory samples and the tenant purge filter."}},
+	{claimsMSG + "gateway_config.go", "GatewayDesiredSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the desired subject. Each caller is reviewed here."}},
+	{claimsMSG + "gateway_config.go", "GatewayDesiredWildcard", "GatewayDesiredSubject", "", &claimsException{1, "Builds a wildcard for grants. Nothing can publish on it."}},
+	{claimsMSG + "gateway_config.go", "MatchesGatewayDesiredSubject", "GatewayDesiredSubject", "", &claimsException{1, "Compares a received subject on the agent's side. It sends nothing."}},
 	{claimsMSG + "messaging.go", "GatewayEventsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the events subject, which flows to the cloud."}},
 	{claimsMSG + "messaging.go", "GatewayLeafWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
 	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteTracked", "", nil},
@@ -635,12 +641,12 @@ func claimsEffect(call claimsCall, watched map[string]bool) string {
 		return qualified
 	}
 	switch name {
-	case "WriteToDevice", "WriteTracked", "PrepareDeviceSend", "ReserveDispatch", "BeginSend", "MarkSent", "MarkSentByToken", "ConfirmDispatch", "PullCommands", "PublishDesiredConfiguration", "PublishDesired", "PublishMetric", "PublishRebirth", "sendDownlink", "GatewayDeviceSubject":
+	case "WriteToDevice", "WriteTracked", "WriteGatewayDesiredTracked", "PrepareDeviceSend", "ReserveDispatch", "BeginSend", "MarkSent", "MarkSentByToken", "ConfirmDispatch", "PullCommands", "PublishDesiredConfiguration", "PublishDesired", "PublishMetric", "PublishRebirth", "sendDownlink", "GatewayDeviceSubject", "GatewayDesiredSubject":
 		return name
 	case "NewReader", "NewWriter":
 		if len(call.Args) > 0 {
 			switch subject := claimsName(call.Args[0]); subject {
-			case "DeviceCommands", "DeviceDesired", "SubjectDeviceCommands", "SubjectDeviceDesired", "SegmentCommands":
+			case "DeviceCommands", "DeviceDesired", "GatewayDesired", "SubjectDeviceCommands", "SubjectDeviceDesired", "SegmentCommands":
 				return name + ":" + subject
 			}
 		}
@@ -743,6 +749,8 @@ func TestUnknownCommandSendersNeedReview(t *testing.T) {
 	func deliver() {
 		m.NewWriter(streams.DeviceCommands)
 		m.NewReader(streams.DeviceDesired)
+		m.NewWriter(streams.GatewayDesired)
+		messaging.WriteGatewayDesiredTracked(ctx, w, gw, child, msg)
 		w.WriteToDevice(ctx, token, msg)
 		a.MarkSentByToken(ctx, token)
 		a.ConfirmDispatch(ctx, token, nonce)

@@ -3,6 +3,7 @@ module github.com/devicechain-io/dc-event-processing
 go 1.27.0
 
 require (
+	github.com/devicechain-io/dc-ai-inference v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-device-management v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-device-state v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-event-sources v0.0.0-00010101000000-000000000000
@@ -24,6 +25,7 @@ require (
 	golang.org/x/time v0.16.0
 	gorm.io/datatypes v1.2.7
 	gorm.io/gorm v1.31.2
+	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730
 )
 
 require (
@@ -60,6 +62,7 @@ require (
 	github.com/nats-io/jwt/v2 v2.9.1 // indirect
 	github.com/nats-io/nkeys v0.5.1 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
+	github.com/ncruces/go-strftime v1.0.0 // indirect
 	github.com/prometheus/common v0.72.0 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
@@ -86,11 +89,13 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gorm.io/driver/mysql v1.5.6 // indirect
 	gorm.io/driver/postgres v1.6.3 // indirect
-	modernc.org/libc v1.22.5 // indirect
-	modernc.org/mathutil v1.5.0 // indirect
-	modernc.org/memory v1.5.0 // indirect
-	modernc.org/sqlite v1.23.1 // indirect
+	modernc.org/libc v1.72.0 // indirect
+	modernc.org/mathutil v1.7.1 // indirect
+	modernc.org/memory v1.11.0 // indirect
+	modernc.org/sqlite v1.49.1 // indirect
 )
+
+replace github.com/devicechain-io/dc-ai-inference => ../ai-inference
 
 replace github.com/devicechain-io/dc-device-management => ../device-management
 

@@ -76,7 +76,7 @@ func (d BoxFrameDocument) Placement() (Frame, error) {
 		{"frame.yawDegrees", d.YawDegrees},
 	} {
 		if field.from == nil {
-			return Frame{}, fmt.Errorf("the box needs %s", field.name)
+			return Frame{}, fmt.Errorf("the geofence needs %s", field.name)
 		}
 	}
 	frame := Frame{

@@ -74,17 +74,11 @@ func (r *SchemaResolver) DevicePath(ctx context.Context, args struct {
 	if _, err := auth.AuthorizeScoped(ctx, auth.LocationRead); err != nil {
 		return nil, err
 	}
-	query := model.DevicePathQuery{DeviceToken: args.DeviceToken}
-	for _, bound := range []struct {
-		name, text string
-		to         *time.Time
-	}{{"startTime", args.StartTime, &query.Start}, {"endTime", args.EndTime, &query.End}} {
-		at, err := time.Parse(time.RFC3339Nano, bound.text)
-		if err != nil {
-			return nil, fmt.Errorf("%s %q is not an RFC 3339 timestamp", bound.name, bound.text)
-		}
-		*bound.to = at
+	start, end, err := pathWindow(args.StartTime, args.EndTime)
+	if err != nil {
+		return nil, err
 	}
+	query := model.DevicePathQuery{DeviceToken: args.DeviceToken, Start: start, End: end}
 	if args.PageSize != nil {
 		query.PageSize = *args.PageSize
 	}
@@ -93,10 +87,7 @@ func (r *SchemaResolver) DevicePath(ctx context.Context, args struct {
 	}
 	var frame *geo.Frame
 	if f := args.Frame; f != nil {
-		frame = &geo.Frame{OriginLat: f.Latitude, OriginLon: f.Longitude, OriginElevation: f.ElevationMeters}
-		if f.YawDegrees != nil {
-			frame.YawDegrees = *f.YawDegrees
-		}
+		frame = f.frame()
 		if err := frame.Validate(); err != nil {
 			return nil, err
 		}
@@ -106,4 +97,24 @@ func (r *SchemaResolver) DevicePath(ctx context.Context, args struct {
 		return nil, err
 	}
 	return &DevicePathResolver{M: *found, Frame: frame, S: r, C: ctx}, nil
+}
+
+func pathWindow(start, end string) (time.Time, time.Time, error) {
+	from, err := time.Parse(time.RFC3339Nano, start)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("startTime %q is not an RFC 3339 timestamp", start)
+	}
+	to, err := time.Parse(time.RFC3339Nano, end)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("endTime %q is not an RFC 3339 timestamp", end)
+	}
+	return from, to, nil
+}
+
+func (f PathFrameInput) frame() *geo.Frame {
+	frame := &geo.Frame{OriginLat: f.Latitude, OriginLon: f.Longitude, OriginElevation: f.ElevationMeters}
+	if f.YawDegrees != nil {
+		frame.YawDegrees = *f.YawDegrees
+	}
+	return frame
 }

@@ -46,14 +46,17 @@ func (api *Api) placeGeoFenceBox(ctx context.Context, raw string) (string, error
 	if len(frames) == 0 {
 		return "", fmt.Errorf("the geofence box names local frame %q, which does not exist", doc.Box.Frame.Token)
 	}
-	number := func(v float64) *geo.Decimal { d := geo.Decimal(v); return &d }
-	f := frames[0]
-	doc.Box.Frame = geo.BoxFrameDocument{Token: f.Token, Revision: f.Revision,
-		Latitude: number(f.Latitude), Longitude: number(f.Longitude),
-		ElevationMeters: number(f.ElevationMeters), YawDegrees: number(f.YawDegrees)}
+	doc.Box.Frame = frames[0].frozenPlacement()
 	doc.Geometry = nil // derived from the box
 	placed, err := json.Marshal(doc)
 	return string(placed), err
+}
+
+func (f *LocalFrame) frozenPlacement() geo.BoxFrameDocument {
+	number := func(v float64) *geo.Decimal { d := geo.Decimal(v); return &d }
+	return geo.BoxFrameDocument{Token: f.Token, Revision: f.Revision,
+		Latitude: number(f.Latitude), Longitude: number(f.Longitude),
+		ElevationMeters: number(f.ElevationMeters), YawDegrees: number(f.YawDegrees)}
 }
 
 // canonicalizeBox validates a placed box. It returns the box in the stored form and its outline as

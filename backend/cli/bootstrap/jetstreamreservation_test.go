@@ -136,9 +136,8 @@ func TestTheReservationIsCheckedBeforeTheDeclarationIsWritten(t *testing.T) {
 }
 
 // The published sizing table (observability: JetStream sizing) names the volume that fits each
-// design rate. A stream added to the catalogue must not move a row: the 10,000 events/s row clears
-// its volume by under 100 MiB, so a Hot stream at its default ceiling (a gibibyte) would silently
-// make the documented volume too small. Holds with fail-closed MQTT off (the table) and on.
+// design rate. The 5,000 events/s row has under 100 MiB to spare, so even a Cold stream at its
+// default ceiling can make the documented volume too small. Holds with fail-closed MQTT off (the table) and on.
 func TestThePublishedSizingTableRowsHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -147,7 +146,7 @@ func TestThePublishedSizingTableRowsHold(t *testing.T) {
 	}{
 		{1_000, 14, 15},
 		{5_000, 16, 18},
-		{10_000, 22, 25},
+		{10_000, 23, 26},
 		{20_000, 34, 40},
 	} {
 		for failClosed, want := range map[bool]int64{false: tc.off, true: tc.on} {

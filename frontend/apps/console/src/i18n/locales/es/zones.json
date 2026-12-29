@@ -1,0 +1,23 @@
+{
+  "planPrism_one": "Plano del prisma con {{count}} esquina",
+  "planPrism_other": "Plano del prisma con {{count}} esquinas",
+  "planCorridor_one": "Plano del corredor con {{count}} punto de paso",
+  "planCorridor_other": "Plano del corredor con {{count}} puntos de paso",
+  "zoomIn": "Acercar",
+  "zoomOut": "Alejar",
+  "fit": "Mostrar toda la zona",
+  "axes": "x a la derecha, y hacia arriba, en metros",
+  "profile": "Perfil de alturas",
+  "profilePrism": "De lado: las alturas que cubre el prisma.",
+  "profileCorridor": "De lado: la altura de la línea a lo largo del recorrido. La zona llega a {{radius}} de la línea en todas las direcciones.",
+  "profileReach": "Llega de {{from}} a {{to}}.",
+  "metres": "{{value}} m",
+  "shape": "Figura",
+  "prism": "Prisma",
+  "corridor": "Corredor",
+  "frame": "Marco local",
+  "frameValue": "{{frame}}, revisión {{revision}}",
+  "heights": "Alturas",
+  "heightsValue": "{{from}} a {{to}}",
+  "radiusLabel": "Radio"
+}
