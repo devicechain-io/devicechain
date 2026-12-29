@@ -5,7 +5,6 @@ import {
   defineWidget,
   useAlarmStream,
   useWidgetSelect,
-  useWidgetThemeRoot,
   useWidgetTimeZone,
   formatTimestamp,
   viewerLocale,
@@ -14,6 +13,7 @@ import {
 } from '@devicechain/widget-sdk';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { openStage, useDark, useReducedMotion } from '../viewport3d';
 import { readings, units, type Reading, type Scene } from './model';
 import scenes from './scenes.json';
 import type { Stage } from './stage';
@@ -57,36 +57,6 @@ function Connected(props: WidgetProps) {
 function WithAlarms({ source, ...props }: WidgetProps & { source: Source }) {
   const alarms = useAlarmStream(source, { datasource: props.widget.datasource, state: 'ACTIVE', pageSize: 100 });
   return <View {...props} alarms={alarms} />;
-}
-
-function useDark(ref: React.RefObject<HTMLElement | null>) {
-  const root = useWidgetThemeRoot();
-  const [dark, setDark] = useState(false);
-  useLayoutEffect(() => {
-    const el = ref.current!;
-    function read() {
-      const lightness = getComputedStyle(el).getPropertyValue('--card').trim().split(/\s+/)[2];
-      setDark(parseFloat(lightness) < 50);
-    }
-    read();
-    const observer = new MutationObserver(read);
-    for (const target of [root, document.documentElement, el.closest('.dark')]) {
-      if (target) observer.observe(target, { attributes: true, attributeFilter: ['style', 'class', 'data-theme'] });
-    }
-    return () => observer.disconnect();
-  }, [root, ref]);
-  return dark;
-}
-
-function useReducedMotion() {
-  const [reduce, set] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
-  useEffect(() => {
-    const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const changed = () => set(mq.matches);
-    mq?.addEventListener('change', changed);
-    return () => mq?.removeEventListener('change', changed);
-  }, []);
-  return reduce;
 }
 
 function View({ widget, data, alarms }: WidgetProps & { alarms?: AlarmStreamState }) {
@@ -263,25 +233,23 @@ function Viewport(props: ViewportProps) {
   });
   useEffect(() => {
     const el = canvas.current!;
-    let live = true;
-    const lost = () => setLost(true);
-    el.addEventListener('webglcontextlost', lost);
-    import('./stage.js')
-      .then(({ mount }) => {
-        if (!live) return;
-        const pins = Array.from(el.parentElement!.querySelectorAll<HTMLElement>('.sc-pin'));
-        stage.current = mount(el, scene, dark, pins, setHover, (id) => latest.current.choose(id));
+    const close = openStage<Stage>(
+      el,
+      () =>
+        import('./stage.js').then(({ mount }) => () => {
+          const pins = Array.from(el.parentElement!.querySelectorAll<HTMLElement>('.sc-pin'));
+          return mount(el, scene, dark, pins, setHover, (id) => latest.current.choose(id));
+        }),
+      (opened) => {
+        stage.current = opened;
         const p = latest.current;
-        stage.current.update(p.rows, p.focus, p.moving);
-      })
-      .catch(() => {
-        if (live) lost();
-      });
+        opened.update(p.rows, p.focus, p.moving);
+      },
+      () => setLost(true),
+    );
     return () => {
-      live = false;
-      el.removeEventListener('webglcontextlost', lost);
-      stage.current?.dispose();
       stage.current = undefined;
+      close();
     };
   }, [scene, dark, setHover, setLost]);
   return (

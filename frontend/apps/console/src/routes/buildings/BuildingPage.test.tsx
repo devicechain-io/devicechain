@@ -235,7 +235,7 @@ it('a building with one floor has no picker, no floor headings and no list of al
   show();
   const rows = await list();
   await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('Alarm'));
-  expect(screen.queryByRole('radiogroup')).toBeNull();
+  expect(screen.queryByRole('radiogroup', { name: 'Floors' })).toBeNull();
   expect(rows.queryByRole('region', { name: 'Active alarms' })).toBeNull();
   expect(rows.getAllByRole('region').map((part) => part.getAttribute('aria-label'))).toEqual(['Plant room', 'Cold store', 'Needs a place']);
 });
