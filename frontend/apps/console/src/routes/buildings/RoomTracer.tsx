@@ -135,11 +135,11 @@ export function RoomTracer({ picture, lie, rooms, refused = null, onChange }: Pa
         {ring ? <PointFields ring={ring} onChange={setRing} />
           : room ? (
             <>
-              <FormField label={t('roomName')} htmlFor="room-name"><Input id="room-name" value={room.name} maxLength={128} onChange={(event) => change({ name: event.target.value })} /></FormField>
+              <FormField label={t('roomName')} htmlFor="room-name"><Input id="room-name" value={room.name} maxLength={128} onChange={(event) => { change({ name: event.target.value }); say(''); }} /></FormField>
               {problem && <Notice role="status">{t(`problem_${problem}`)}</Notice>}
               <PointFields key={room.key} ring={room.polygon} onChange={(polygon) => change({ polygon })} />
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="outline" onClick={() => choose(undefined)}>{t('roomDone')}</Button>
+                <Button size="sm" variant="outline" onClick={() => { choose(undefined); say(''); }}>{t('roomDone')}</Button>
                 <Button size="sm" variant="outline" onClick={() => { onChange(rooms.filter((r) => r !== room)); choose(undefined); say(t('roomRemoved', { name: room.name })); }}><Trash2 />{t('removeRoom')}</Button>
               </div>
             </>

@@ -101,6 +101,7 @@
   "frame": "Lokales Bezugssystem",
   "frameHelp": "Es legt fest, wo das Gebäude auf der Karte steht und wohin „vorn“ zeigt.",
   "noFrames": "Es gibt noch kein lokales Bezugssystem. Legen Sie zuerst eines unter „Lokale Bezugssysteme“ an.",
+  "openFrames": "Lokale Bezugssysteme öffnen",
   "groundFloor": "Erdgeschoss",
   "frameMoved": "Dieses lokale Bezugssystem wurde gerade geändert. Wählen Sie es noch einmal und legen Sie das Gebäude an.",
   "createRefused": "Das Gebäude wurde nicht angelegt. Vielleicht ist die ID schon vergeben; versuchen Sie eine andere.",

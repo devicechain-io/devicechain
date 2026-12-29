@@ -47,6 +47,16 @@ it.each([1, 1.5 ** 3])('a room is drawn by clicking its corners and the first on
   expect((screen.getByLabelText('Name of the room') as HTMLInputElement).value).toBe('Room 1');
 });
 
+it('asks for a name only until the new room has one', () => {
+  show();
+  press('Draw a room');
+  const corners: Point[] = [[8, 5], [11, 5], [11, 7], [8, 7]];
+  [...corners, corners[0]].forEach(click);
+  expect(screen.getByRole('status').textContent).toBe('Room 1 is closed. Give it a name.');
+  fireEvent.change(screen.getByLabelText('Name of the room'), { target: { value: 'Office' } });
+  expect(screen.getByRole('status').textContent).toBe('');
+});
+
 it('the keyboard alone draws a room, takes a corner back and stops', () => {
   show();
   press('Draw a room');

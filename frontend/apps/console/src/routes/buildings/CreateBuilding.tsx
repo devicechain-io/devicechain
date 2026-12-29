@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -51,6 +51,7 @@ export function CreateBuilding() {
         <Combobox value={chosen} onChange={setChosen} allowClear={false}
           options={known.map((f) => ({ value: f.token, label: f.name || f.token, description: f.name ? f.token : undefined }))} />
       </FormField>
+      {frames.data && known.length === 0 && <Link to="/local-frames" className="text-sm font-medium text-primary underline-offset-4 hover:underline">{t('openFrames')}</Link>}
       <Button loading={busy} disabled={busy || !frame || !name.trim() || !token.trim()} onClick={() => void create()}>{t('createNow')}</Button>
     </div>
   );

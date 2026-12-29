@@ -101,6 +101,7 @@
   "frame": "Marco local",
   "frameHelp": "Indica dónde está el edificio en el mapa y hacia dónde es adelante.",
   "noFrames": "Todavía no hay ningún marco local. Crea primero uno en Marcos locales.",
+  "openFrames": "Abrir Marcos locales",
   "groundFloor": "Planta baja",
   "frameMoved": "Este marco local acaba de cambiar. Elígelo de nuevo y crea el edificio.",
   "createRefused": "No se creó el edificio. Puede que el ID ya esté en uso; prueba con otro.",

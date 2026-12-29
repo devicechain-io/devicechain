@@ -486,6 +486,12 @@ it('a device that was in no room is called by its name when it is placed', async
   expect(await screen.findByText('Visitor tag is in Cold store now.')).toBeTruthy();
 });
 
+it('without a local frame it leads to the page that makes one', async () => {
+  on.LocalFrames = () => ({ localFrames: { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } } });
+  render(<MemoryRouter><CreateBuilding /></MemoryRouter>);
+  expect((await screen.findByRole('link', { name: 'Open Local frames' })).getAttribute('href')).toBe('/local-frames');
+});
+
 it('a new building starts with one empty floor in the frame that was chosen', async () => {
   const frame = { id: '7', token: 'site', name: 'Campus', revision: 2, latitude: 48.1, longitude: 11.5, elevationMeters: 520, yawDegrees: 15 };
   on.LocalFrames = () => ({ localFrames: { results: [frame], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } } });

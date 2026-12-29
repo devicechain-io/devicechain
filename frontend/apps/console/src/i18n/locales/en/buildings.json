@@ -101,6 +101,7 @@
   "frame": "Local frame",
   "frameHelp": "It says where the building stands on the map and which way is ahead.",
   "noFrames": "There is no local frame yet. Create one under Local frames first.",
+  "openFrames": "Open Local frames",
   "groundFloor": "Ground floor",
   "frameMoved": "This local frame was changed a moment ago. Choose it again and create the building.",
   "createRefused": "The building was not created. The ID may already be in use; try another one.",
