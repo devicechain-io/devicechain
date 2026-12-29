@@ -66,7 +66,7 @@ export function openViewport(canvas, draw, { visible: shown, maxPixelRatio = 1.5
       world.traverse((o) => {
         if (o.geometry && o.material) {
           resources.add(o.geometry);
-          resources.add(o.material);
+          for (const material of [o.material].flat()) resources.add(material);
         }
       });
       resources.forEach((r) => r.dispose());

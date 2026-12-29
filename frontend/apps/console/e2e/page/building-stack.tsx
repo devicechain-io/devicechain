@@ -1,0 +1,105 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The building in 3D with a floor picker, the flat plan and the list around it, on made-up buildings:
+//
+//   building-stack.html                  four floors with a basement and an alarm on floor 2
+//   building-stack.html?size=limit       60 floors, 2,000 rooms and 2,000 devices, the most a building can hold
+//   &withheld                            the answer for someone who may not see where devices stand
+//   &lang=de                             the language (default en)
+//   &theme=dark                          dark; anything else is light
+import '@/i18n/config';
+import '@fontsource-variable/inter';
+import '@/index.css';
+
+import i18n from 'i18next';
+import { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
+import { ToggleButton } from '@/components/ui/toggle-button';
+import type { DeviceState } from '@/routes/buildings/live';
+import { PlanView } from '@/routes/buildings/PlanView';
+import { RoomDeviceList } from '@/routes/buildings/RoomDeviceList';
+import { PlanViews } from '@/routes/buildings/stack/PlanViews';
+import type { StackDevice, StackSelection } from '@/routes/buildings/stack/StackView';
+
+const query = new URLSearchParams(location.search);
+const box = (x0: number, y0: number, x1: number, y1: number) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => ({ x, y }));
+type Spot = [token: string, name: string, room: string, x: number, y: number, value: number | null, state?: DeviceState];
+
+function juniperHouse() {
+  const floor = (key: string, name: string, short: string, order: number, rooms: [string, string, ReturnType<typeof box>][]) =>
+    ({ key, name, short, order, z: order * 3.4, height: 3.4, rooms: rooms.map(([room, label, polygon]) => ({ key: room, name: label, polygon, devices: [] as { token: string; name: string }[] })) });
+  const floors = [
+    floor('g', 'Ground floor', 'G', 0, [['lobby', 'Lobby', box(12, 0, 24, 8)], ['cafe', 'Café', box(0, 0, 12, 8)], ['hall-0', 'Hall', box(0, 8, 36, 11)], ['server', 'Server room', box(24, 0, 36, 8)], ['kitchen', 'Kitchen', box(0, 11, 14, 20)], ['stairs-0', 'Stairs', box(14, 11, 20, 20)], ['meeting', 'Meeting', box(20, 11, 36, 20)]]),
+    floor('b', 'Basement', 'B1', -1, [['plant', 'Plant room', box(0, 0, 24, 11)], ['battery', 'Battery room', box(24, 0, 36, 11)], ['archive', 'Archive', box(0, 11, 14, 20)], ['stairs-b', 'Stairs', box(14, 11, 20, 20)], ['workshop', 'Workshop', box(20, 11, 36, 20)]]),
+    floor('1', 'Floor 1', '1', 1, [['office', 'Open office', box(0, 0, 24, 8)], ['east', 'East office', box(24, 0, 36, 8)], ['hall-1', 'Hall', box(0, 8, 36, 11)], ['studio-1', 'Print room', box(0, 11, 14, 20)], ['stairs-1', 'Stairs', box(14, 11, 20, 20)],
+      ['north', 'North office', [{ x: 20, y: 11 }, { x: 36, y: 11 }, { x: 36, y: 16 }, { x: 28, y: 20 }, { x: 20, y: 20 }]]]),
+    floor('2', 'Floor 2', '2', 2, [['studio', 'Studio', box(0, 11, 14, 20)], ['stairs-2', 'Stairs', box(14, 11, 20, 20)], ['board', 'Board room', box(20, 11, 28, 20)], ['hall-2', 'Hall', box(0, 8, 28, 11)],
+      ['cold', 'Cold store', box(16, 0, 28, 8)], ['lab', 'Lab', box(0, 0, 16, 8)]]),
+  ];
+  const spots: Spot[] = [
+    ['studio-climate', 'Studio climate', 'studio', 6, 16, 21.2], ['lab-humidity', 'Lab humidity', 'lab', 6, 4, 45], ['cold-1', 'Cold store temperature', 'cold', 22, 4, 9.6, 'alarm'], ['cold-door', 'Cold store door', 'cold', 26, 7, 1, 'warning'], ['board-air', 'Board room air', 'board', 24, 16, 610],
+    ['office-climate', 'Office climate', 'office', 5, 4, 22.4], ['office-air', 'Office air', 'office', 16, 5, 1180, 'warning'], ['east-climate', 'East climate', 'east', 30, 4, 21.9], ['printer', 'Printer', 'studio-1', 6, 16, null],
+    ['fridge', 'Café fridge', 'cafe', 4, 4, 3.8], ['door', 'Entrance', 'lobby', 18, 1.5, 1], ['racks', 'Server racks', 'server', 30, 4, 24.1], ['leak', 'Kitchen leak', 'kitchen', 5, 14, 0],
+    ['pump-1', 'Pump 1', 'plant', 8, 7, 3.2], ['pump-2', 'Pump 2', 'plant', 8, 3, null], ['tank', 'Buffer tank', 'plant', 3, 5, 72], ['charger', 'Battery', 'battery', 30, 5, 87],
+  ];
+  return { floors, spots };
+}
+
+function atTheLimit(): ReturnType<typeof juniperHouse> {
+  const spots: Spot[] = [];
+  const floors = Array.from({ length: 60 }, (_, f) => ({
+    key: `f${f}`, name: `Floor ${f}`, short: String(f), order: f, z: f * 3.2, height: 3.2,
+    rooms: Array.from({ length: f < 20 ? 34 : 33 }, (_, r) => {
+      const [x, y] = [(r % 9) * 6, Math.floor(r / 9) * 8];
+      // 24 corners each: about what a drawing of one megabyte leaves for a room.
+      const ring = [...Array.from({ length: 11 }, (_, i) => ({ x: x + i * 0.6, y: y + (i % 2) * 0.2 })), { x: x + 6, y: y }, { x: x + 6, y: y + 8 },
+        ...Array.from({ length: 10 }, (_, i) => ({ x: x + 6 - (i + 1) * 0.55, y: y + 8 + (i % 2 ? 0 : -0.2) })), { x, y: y + 8 }];
+      if (spots.length < 2000) spots.push([`d${f}-${r}`, `Sensor ${f}.${r}`, `r${f}-${r}`, x + 3, y + 4, r, r === 7 && f % 6 === 0 ? 'alarm' : 'reporting']);
+      return { key: `r${f}-${r}`, name: `Room ${f}.${r}`, polygon: ring, devices: [] as { token: string; name: string }[] };
+    }),
+  }));
+  return { floors, spots };
+}
+
+const { floors, spots } = query.get('size') === 'limit' ? atTheLimit() : juniperHouse();
+const withheld = query.has('withheld');
+const floorOf = new Map(floors.flatMap(({ key, rooms }) => rooms.map((room) => [room.key, key] as const)));
+const time = '2026-12-29T08:05:00Z';
+const devices: StackDevice[] = [
+  ...spots.map(([token, name, room, x, y, value, state]): StackDevice => ({
+    token, name, room, floor: floorOf.get(room)!, point: withheld ? null : { x, y, z: 1 }, alarms: [],
+    readings: value === null ? [] : [{ id: token, name: 'value', value, textValue: null, occurredTime: time } as never],
+    state: state ?? (value === null ? 'silent' : 'reporting'),
+  })),
+  { token: 'tag-12', name: 'Tool tag 12', room: null, floor: null, point: null, alarms: [], readings: [], state: 'silent' },
+];
+
+function Page() {
+  const [chosen, choose] = useState<StackSelection>({ floor: floors.find(({ order }) => order === 0)!.key });
+  const [plan, readAgain] = useState(floors);
+  // What a poll does: the same plan as new objects.
+  Object.assign(window, { readAgain: () => readAgain(structuredClone(floors)) });
+  const floor = floors.find(({ key }) => key === chosen.floor)!;
+  const here = devices.filter((d) => d.floor === floor.key || d.floor === null);
+  return (
+    <main className="space-y-4 bg-background p-4 text-foreground" data-chosen={[chosen.floor, chosen.room, chosen.device].join('/')}>
+      <h1 className="text-lg font-semibold">Juniper House</h1>
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_23rem]">
+        <PlanViews floors={plan} devices={devices} chosen={chosen} onSelect={choose}>
+          <PlanView rooms={floor.rooms} devices={here} picture={null} backdrop={null} chosen={chosen} onChoose={(next) => choose({ floor: floor.key, ...next })} />
+        </PlanViews>
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-1">
+            {floors.map(({ key, short }) => <ToggleButton key={key} pressed={key === chosen.floor} onClick={() => choose({ floor: key })} className="rounded border border-input px-2 text-xs">{short}</ToggleButton>)}
+          </div>
+          <RoomDeviceList rooms={floor.rooms} devices={here} chosen={chosen} onChoose={(next) => choose({ floor: floor.key, ...next })} />
+        </div>
+      </div>
+    </main>
+  );
+}
+
+document.documentElement.classList.toggle('dark', query.get('theme') === 'dark');
+void i18n.changeLanguage(query.get('lang') ?? 'en').then(() => createRoot(document.getElementById('root')!).render(<MemoryRouter><Page /></MemoryRouter>));
