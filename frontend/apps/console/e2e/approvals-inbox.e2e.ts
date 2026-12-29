@@ -7,6 +7,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 import { join } from 'node:path';
+import { faults, shootPage } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
 const NOW = '2026-12-25T14:00:00Z';
@@ -115,7 +116,7 @@ const everything: Answers = {
   BulkChangesWaiting: { bulkChanges: pages([bulk]) }, BulkChange: { bulkChange: bulk }, BulkChangeContract: { bulkChange: bulk }, BulkChangeLines: { bulkChangeLines: pages(lines) },
   UpdateRollouts: { updateRollouts: pages([rollout]) }, UpdateRollout: { updateRollout: rollout }, UpdateRolloutTargets: { updateRolloutTargets: pages(rolloutTargets) },
   IntentApprovalsWaiting: { intentApprovalsWaiting: { limited: false, reviews: [{ token: 'night-setback', cohortSize: 184, requiredApprovals: 2, approval }] } },
-  IntentReview: intentReview,
+  IntentReview: intentReview, OutcomeReviewsWaiting: { intentApprovalsWaiting: { outcomes: { limited: false, reviews: [] } } },
 };
 const nothing: Answers = {
   ...everything, AgentProposals: { agentProposals: pages([]) }, CommandAgentProposals: { agentProposals: pages([]) }, IntentAgentProposals: { agentProposals: pages([]) },
@@ -166,33 +167,7 @@ async function visit(page: Page, baseURL: string, item: Case, theme: string, wid
   await page.evaluate(() => document.fonts.ready);
 }
 
-/** What a person would call broken: sideways scrolling, cut-off text, a control the browser draws itself. */
-const faults = (page: Page) => page.evaluate(() => {
-  const found: string[] = [];
-  if (document.documentElement.scrollWidth > innerWidth) found.push(`the page is ${document.documentElement.scrollWidth} wide`);
-  const visible = (element: Element) => { const box = element.getBoundingClientRect(); return box.width > 1 && box.height > 1 && !element.closest('[aria-hidden="true"]'); };
-  for (const element of document.querySelectorAll('select,summary,progress,meter,input[type="checkbox"],input[type="radio"],input[type="date"],input[type="number"],input[type="range"],input[type="file"]')) {
-    if (visible(element)) found.push(`native ${element.localName}`);
-  }
-  for (const element of document.querySelectorAll<HTMLElement>('main *')) {
-    const { overflowX, textOverflow } = getComputedStyle(element);
-    if (visible(element) && overflowX !== 'visible' && textOverflow !== 'ellipsis' && element.scrollWidth > element.clientWidth + 1 && !element.closest('table') && !element.querySelector('table')) {
-      found.push(`${element.localName}.${element.className.slice(0, 60)} holds ${element.scrollWidth} in ${element.clientWidth}`);
-    }
-    if (visible(element) && element.getBoundingClientRect().right > innerWidth + 1 && !element.closest('table') && !element.querySelector('table')) found.push(`${element.localName} ends outside the window: ${element.textContent?.slice(0, 40)}`);
-  }
-  return found;
-});
-
-async function shot(page: Page, name: string) {
-  if (!process.env.APPROVALS_SHOTS) return;
-  // The page scrolls inside the shell: make the window as tall as what it holds.
-  const extra = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('main, main *')].filter(e => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.clientHeight > 300).map(e => e.scrollHeight - e.clientHeight)));
-  const { width, height } = page.viewportSize()!;
-  await page.setViewportSize({ width, height: height + extra });
-  await page.screenshot({ path: join(process.env.APPROVALS_SHOTS, `${name}.png`), animations: 'disabled' });
-  await page.setViewportSize({ width, height });
-}
+const shot = (page: Page, name: string) => shootPage(page, process.env.APPROVALS_SHOTS, name);
 
 for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (const item of cases) {
   // The look of the dark theme is for the pictures: its layout is the light one's.
