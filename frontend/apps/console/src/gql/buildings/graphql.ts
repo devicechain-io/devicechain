@@ -33,6 +33,13 @@ export type PublishedBuildingQueryVariables = Exact<{
 
 export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floor: { key: string, name: string, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }, placements: Array<{ deviceToken: string, roomKey: string | null, point: { x: number, y: number, z: number } | null }> } | null };
 
+export type BuildingDraftQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BuildingDraftQuery = { buildingDraft: string | null };
+
 export class TypedDocumentString<TResult, TVariables>
   extends String
   implements DocumentTypeDecoration<TResult, TVariables>
@@ -129,3 +136,8 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<PublishedBuildingQuery, PublishedBuildingQueryVariables>;
+export const BuildingDraftDocument = new TypedDocumentString(`
+    query BuildingDraft($token: String!) {
+  buildingDraft(token: $token)
+}
+    `) as unknown as TypedDocumentString<BuildingDraftQuery, BuildingDraftQueryVariables>;

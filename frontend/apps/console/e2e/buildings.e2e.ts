@@ -5,6 +5,7 @@
 // scrolls sideways or is cut off, and no native control is drawn. BUILDING_SHOTS names a directory to
 // also save a picture of every case.
 
+import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { faults, fullPageShot } from './page-checks';
 import { prepareReview } from './review-fixtures';
@@ -52,6 +53,15 @@ const answers: Record<string, (variables: Json) => unknown> = {
   }))) }),
 };
 const refuse = () => null;
+const draft = {
+  schemaVersion: 1, frame: { id: '7', token: 'site', revision: 2, latitude: 48.1, longitude: 11.5, elevationMeters: 520, yawDegrees: 0 },
+  floors: [{
+    key: 'g', name: 'Ground floor', short: 'G', order: 0, z: 0, height: 3,
+    backdrop: { pictureToken: 'pic', widthPx: lie.widthPx, heightPx: lie.heightPx, origin: [lie.originX, lie.originY], metresPerPixel: lie.metresPerPixel, turnDegrees: 0 },
+    rooms: shapes.map(([key, name, polygon]) => ({ key, name, kind: 'ROOM', polygon })),
+  }],
+};
+answers.BuildingDraft = () => ({ buildingDraft: JSON.stringify(draft) });
 
 /** The scanned drawing the rooms were traced from. */
 async function drawing(page: Page): Promise<Buffer> {
@@ -96,7 +106,32 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'plan-withheld', over: { PublishedBuilding: () => plan(true) }, go: async (page) => { await page.goto(PLAN); await expect(page.locator('main polygon')).toHaveCount(6); }, says: /not where it stands/ },
   { name: 'plan-no-picture', pictureStatus: 503, go: async (page) => { await page.goto(PLAN); }, says: /picture could not be loaded/ },
   { name: 'plan-unpublished', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => { await page.goto(PLAN); }, says: /no published plan yet/ },
+  { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
+  { name: 'edit-picture-refused', go: async (page) => {
+    await edit(page, 'Picture and scale');
+    await page.locator('input[type=file]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
+  }, says: /not a PNG or JPEG/ },
+  { name: 'edit-rooms', go: (page) => edit(page, 'Rooms'), says: /4 corners/ },
+  { name: 'edit-room', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /Name of the room/ },
+  { name: 'edit-room-overlap', go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: /^Stairs/ }).click();
+    await page.getByRole('spinbutton', { name: 'Corner 2, metres to the right' }).fill('24');
+  }, says: /partly over another one/ },
+  { name: 'edit-drawing', go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: /^Stairs/ }).click();
+    await page.getByRole('button', { name: 'Remove room' }).click();
+    await page.getByRole('button', { name: 'Draw a room' }).click();
+    const canvas = page.getByTestId('canvas');
+    await canvas.focus();
+    for (const key of ['Enter', 'Shift+ArrowRight', 'Enter', 'Shift+ArrowUp']) await canvas.press(key);
+  }, says: /Corner 2 set/ },
 ];
+async function edit(page: Page, tab: string) {
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab', { name: tab }).click();
+}
 
 const shots = process.env.BUILDING_SHOTS;
 for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (const item of cases) {
@@ -132,4 +167,45 @@ test('every pin and every row of the list can be reached and chosen with the key
   await page.getByRole('region', { name: 'Needs a place' }).getByRole('button').focus();
   await page.keyboard.press('Space');
   await expect(page.getByTestId('chosen-device')).toContainText('tag-12');
+});
+
+/** A photo taken with the camera on its side: 400 by 300 as stored, red on the left, with the note to turn it a quarter clockwise. */
+async function sidewaysPhoto(page: Page): Promise<Buffer> {
+  const jpeg = Buffer.from(await page.evaluate(async () => {
+    const canvas = new OffscreenCanvas(400, 300);
+    const pen = canvas.getContext('2d')!;
+    pen.fillStyle = '#00f'; pen.fillRect(0, 0, 400, 300);
+    pen.fillStyle = '#f00'; pen.fillRect(0, 0, 200, 300);
+    return [...new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg' })).arrayBuffer())];
+  }));
+  const note = Buffer.concat([Buffer.from('Exif\0\0MM\0*', 'latin1'), Buffer.from([0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0])]);
+  return Buffer.concat([jpeg.subarray(0, 2), Buffer.from([255, 225, 0, note.length + 2]), note, jpeg.subarray(2)]);
+}
+
+test('a photo is turned upright, drawn afresh as PNG and stored by its content', async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', 1440, 'en');
+  let body: Buffer | null = null;
+  let address = '';
+  await page.route('**/buildings/*/pictures/*', (route) => {
+    if (route.request().method() !== 'PUT') return route.fallback();
+    body = route.request().postDataBuffer();
+    address = route.request().url();
+    return route.fulfill({ json: { token: 'pic-2', sha256: 'x', widthPx: 300, heightPx: 400 } });
+  });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab', { name: 'Picture and scale' }).click();
+  await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+  await expect(page.getByText('You have changes that are not saved.')).toBeVisible();
+  const png = body!;
+  expect(createHash('sha256').update(png).digest('hex')).toBe(address.split('/').pop());
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([300, 400]);
+  expect(png.includes('Exif')).toBe(false);
+  const top = await page.evaluate(async (bytes) => {
+    const picture = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+    const pen = new OffscreenCanvas(1, 1).getContext('2d')!;
+    pen.drawImage(picture, -150, -20);
+    return [...pen.getImageData(0, 0, 1, 1).data];
+  }, [...png]);
+  expect(top[0]).toBeGreaterThan(200);
+  expect(top[2]).toBeLessThan(60);
 });

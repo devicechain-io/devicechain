@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { BuildingPlan } from '@/lib/api/buildings';
+import type { PlanDocument } from './plan-document';
 
 const at = (corners: [number, number][]) => corners.map(([x, y]) => ({ x, y }));
 export const picture = { token: 'pic', widthPx: 1000, heightPx: 700, originX: 40, originY: 640, metresPerPixel: 0.02, turnDegrees: 0 };
@@ -30,3 +31,17 @@ export const withheldPlan = () => {
   const all = plan();
   return { ...all, positionWithheld: true, floor: { ...all.floor, picture: null }, placements: all.placements.map((p) => ({ ...p, point: null })) };
 };
+
+/** The draft behind that plan, as the server answers it. */
+export const draft = (): PlanDocument => ({
+  schemaVersion: 1,
+  frame: { id: '7', token: 'site', revision: 2, latitude: 48.1, longitude: 11.5, elevationMeters: 520, yawDegrees: 0 },
+  floors: [{
+    key: 'g', name: 'Ground floor', short: 'G', order: 0, z: 0, height: 3,
+    backdrop: { pictureToken: 'pic', widthPx: 1000, heightPx: 700, origin: [40, 640], metresPerPixel: 0.02, turnDegrees: 0 },
+    rooms: [
+      { key: 'plant', name: 'Plant room', kind: 'ROOM', polygon: [[0, 0], [10, 0], [10, 8], [0, 8]], area: { id: '3', token: 'plant-area' } },
+      { key: 'cold', name: 'Cold store', kind: 'ROOM', polygon: [[10, 0], [18, 0], [18, 8], [10, 8]] },
+    ],
+  }],
+});

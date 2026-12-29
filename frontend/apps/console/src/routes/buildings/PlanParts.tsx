@@ -8,14 +8,17 @@ import { metresText } from './plan-device';
 import { scaleBar, toScreen, type Point, type View } from './transform';
 
 export interface ShownFloorPicture {
-  url: string;
+  /** Null when it may not be seen or is not there yet: its frame is drawn. */
+  url: string | null;
   widthPx: number;
   heightPx: number;
 }
 
 export function Picture({ picture, view }: { picture: ShownFloorPicture; view: View }) {
   const [x, y] = toScreen(view, [0, 0]);
-  return <image href={picture.url} x={x} y={y} width={picture.widthPx * view.scale} height={picture.heightPx * view.scale} preserveAspectRatio="none" className="dark:opacity-60" />;
+  const size = { x, y, width: picture.widthPx * view.scale, height: picture.heightPx * view.scale };
+  if (picture.url === null) return <rect {...size} className="fill-muted/40 stroke-border" />;
+  return <image href={picture.url} {...size} preserveAspectRatio="none" className="dark:opacity-60" />;
 }
 
 /** Where a room's name goes, in its top left corner. None when it is wider than the room. */
@@ -45,10 +48,12 @@ export function Room({ room, corners, name, over, chosen, alarm, onChoose }: { r
 
 export function ScaleBar({ left, top, pixelsPerMetre, room }: { left: number; top: number; pixelsPerMetre: number; room: number }) {
   const bar = scaleBar(pixelsPerMetre, room);
+  const line = `M.5 -6v6h${bar.width}v-6`;
   return (
-    <g transform={`translate(${left} ${top})`} className="text-muted-foreground">
-      <path d={`M.5 -6v6h${bar.width}v-6`} fill="none" stroke="currentColor" />
-      <text x={bar.width + 8} className="fill-current text-xs" data-testid="scale">{metresText(bar.metres)}</text>
+    <g transform={`translate(${left} ${top})`} >
+      <path d={line} className="fill-none stroke-card stroke-4" />
+      <path d={line} className="fill-none stroke-foreground" />
+      <text x={bar.width + 8} strokeWidth={4} className="fill-foreground stroke-card text-xs [paint-order:stroke]" data-testid="scale">{metresText(bar.metres)}</text>
     </g>
   );
 }

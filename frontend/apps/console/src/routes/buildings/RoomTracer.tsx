@@ -22,12 +22,15 @@ import type { Backdrop, Point } from './transform';
 export interface TracedRoom {
   key: string;
   name: string;
-  corners: Ring;
+  polygon: Ring;
+  kind: 'ROOM';
+  /** The Area it stands for, when someone linked one. Kept as it is. */
+  area?: { id: string; token: string };
 }
 
 /** What is wrong with a room as it is now. */
 export function roomProblem(room: TracedRoom, rooms: readonly TracedRoom[]) {
-  return room.name.trim() ? ringProblem(room.corners, rooms.filter((r) => r !== room).map((r) => r.corners)) : 'unnamed';
+  return room.name.trim() ? ringProblem(room.polygon, rooms.filter((r) => r !== room).map((r) => r.polygon)) : 'unnamed';
 }
 
 const same = (a: Point, b: Point) => a[0] === b[0] && a[1] === b[1];
@@ -51,11 +54,11 @@ export function RoomTracer({ picture, lie, rooms, onChange }: { picture: ShownFl
     say(t('drawStopped'));
   }
   function close(corners: Ring) {
-    const wrong = ringProblem(corners, rooms.map((r) => r.corners));
+    const wrong = ringProblem(corners, rooms.map((r) => r.polygon));
     if (wrong) return say(t(`problem_${wrong}`));
     let number = rooms.length + 1;
     while (rooms.some((r) => r.name === t('roomNumber', { number }))) number++;
-    const added = { key: `room-${crypto.randomUUID().slice(0, 8)}`, name: t('roomNumber', { number }), corners };
+    const added: TracedRoom = { key: `room-${crypto.randomUUID().slice(0, 8)}`, name: t('roomNumber', { number }), kind: 'ROOM', polygon: corners };
     onChange([...rooms, added]);
     setRing(undefined);
     choose(added.key);
@@ -74,7 +77,7 @@ export function RoomTracer({ picture, lie, rooms, onChange }: { picture: ShownFl
   }
 
   return (
-    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+    <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           {ring ? (
@@ -96,7 +99,7 @@ export function RoomTracer({ picture, lie, rooms, onChange }: { picture: ShownFl
           onPoint={ring && add}
           onUndo={ring && undo}
           onCancel={ring && stop}
-          onMoveCorner={room && ((index, point) => change({ corners: room.corners.map((p, i) => (i === index ? point : p)) }))}
+          onMoveCorner={room && ((index, point) => change({ polygon: room.polygon.map((p, i) => (i === index ? point : p)) }))}
         />
         <p role="status" className="min-h-5 text-sm">{said}</p>
       </div>
@@ -106,7 +109,7 @@ export function RoomTracer({ picture, lie, rooms, onChange }: { picture: ShownFl
             <>
               <FormField label={t('roomName')} htmlFor="room-name"><Input id="room-name" value={room.name} maxLength={128} onChange={(event) => change({ name: event.target.value })} /></FormField>
               {problem && <Notice role="status">{t(`problem_${problem}`)}</Notice>}
-              <PointFields key={room.key} ring={room.corners} onChange={(corners) => change({ corners })} />
+              <PointFields key={room.key} ring={room.polygon} onChange={(polygon) => change({ polygon })} />
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" onClick={() => choose(undefined)}>{t('roomDone')}</Button>
                 <Button size="sm" variant="outline" onClick={() => { onChange(rooms.filter((r) => r !== room)); choose(undefined); say(t('roomRemoved', { name: room.name })); }}><Trash2 />{t('removeRoom')}</Button>
@@ -121,7 +124,7 @@ export function RoomTracer({ picture, lie, rooms, onChange }: { picture: ShownFl
                     <li key={r.key}>
                       <ToggleButton pressed={false} onClick={() => choose(r.key)} className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start text-sm hover:bg-accent max-sm:justify-between">
                         <span className="min-w-0 wrap-anywhere">{r.name}</span>
-                        <span className={cn('shrink-0 text-xs text-muted-foreground', wrong && 'font-medium text-destructive')}>{wrong ? t('needsWork') : t('cornerCount', { count: r.corners.length })}</span>
+                        <span className={cn('shrink-0 text-xs text-muted-foreground', wrong && 'font-medium text-destructive')}>{wrong ? t('needsWork') : t('cornerCount', { count: r.polygon.length })}</span>
                       </ToggleButton>
                     </li>
                   );

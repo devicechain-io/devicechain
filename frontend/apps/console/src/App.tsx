@@ -28,6 +28,7 @@ const DeviceDetailPage = lazy(() => import('@/routes/devices/DeviceDetailPage'))
 const SolutionSetupPage = lazy(() => import('@/routes/solution-setup/SolutionSetupPage'));
 const BuildingsPage = lazy(() => import('@/routes/buildings/BuildingsPage'));
 const BuildingPage = lazy(() => import('@/routes/buildings/BuildingPage'));
+const BuildingEditorPage = lazy(() => import('@/routes/buildings/BuildingEditorPage'));
 const BulkChangesPage = lazy(() => import('@/routes/bulk-changes/BulkChangesPage'));
 const BulkChangeDetailPage = lazy(() => import('@/routes/bulk-changes/BulkChangeDetailPage'));
 const ProvisioningProfilesPage = lazy(() => import('@/routes/provisioning/ProvisioningProfilesPage'));
@@ -151,6 +152,7 @@ export default function App() {
           <Route path="solution-setup" element={<SolutionSetupPage />} />
           <Route path="buildings" element={<BuildingsPage />} />
           <Route path="buildings/:token" element={<BuildingPage />} />
+          <Route path="buildings/:token/edit" element={<BuildingEditorPage />} />
           <Route element={<BulkChangesGate />}>
             <Route path="bulk-changes" element={<BulkChangesPage />} />
             <Route path="bulk-changes/:token" element={<BulkChangeDetailPage />} />

@@ -10,7 +10,7 @@ import { RoomTracer, type TracedRoom } from './RoomTracer';
 import { toPixels, toScreen, zoomed, type Point } from './transform';
 
 const shown = { ...picture, url: 'blob:floor' };
-const next: TracedRoom = { key: 'cold', name: 'Cold store', corners: [[10, 0], [18, 0], [18, 8], [10, 8]] };
+const next: TracedRoom = { key: 'cold', name: 'Cold store', kind: 'ROOM', polygon: [[10, 0], [18, 0], [18, 8], [10, 8]] };
 let rooms: readonly TracedRoom[];
 function Editor({ start }: { start: TracedRoom[] }) {
   const [now, set] = useState<readonly TracedRoom[]>(start);
@@ -43,7 +43,7 @@ it.each([1, 1.5 ** 3])('a room is drawn by clicking its corners and the first on
   const corners: Point[] = [[8, 5], [11, 5], [11, 7], [8, 7]];
   [...corners, corners[0]].forEach(click);
   zoom = 1;
-  near(rooms[0].corners, corners);
+  near(rooms[0].polygon, corners);
   expect((screen.getByLabelText('Name of the room') as HTMLInputElement).value).toBe('Room 1');
 });
 
@@ -56,7 +56,7 @@ it('the keyboard alone draws a room, takes a corner back and stops', () => {
   expect(screen.getByRole('status').textContent).toMatch(/last corner was taken back/);
   keys('^ArrowLeft', 'ArrowRight', 'Enter');
   press('Close room');
-  const [a, b, c, d] = rooms[0].corners;
+  const [a, b, c, d] = rooms[0].polygon;
   expect(b[1]).toBe(a[1]);
   expect(c[0]).toBe(b[0]);
   expect(d).toEqual([a[0], c[1]]);
@@ -72,8 +72,8 @@ it('a corner near a neighbour takes over its place, so that both share the wall'
   show(next);
   press('Draw a room');
   ([[7, 0.1], [9.95, 0.05], [10.05, 7.9], [7, 7.9], [7, 0.1]] as Point[]).forEach(click);
-  expect(rooms[1].corners[1]).toEqual([10, 0]);
-  expect(rooms[1].corners[2]).toEqual([10, 8]);
+  expect(rooms[1].polygon[1]).toEqual([10, 0]);
+  expect(rooms[1].polygon[2]).toEqual([10, 8]);
 });
 
 it('a room over another one or with crossing walls is not closed, and the reason is said', () => {
@@ -90,18 +90,18 @@ it('corners are typed, added and removed as numbers, and dragged in the drawing'
   click([14, 4]);
   const ahead = screen.getByRole('spinbutton', { name: 'Corner 3, metres ahead' });
   fireEvent.change(ahead, { target: { value: '9.5' } });
-  expect(rooms[0].corners[2]).toEqual([18, 9.5]);
+  expect(rooms[0].polygon[2]).toEqual([18, 9.5]);
   fireEvent.change(screen.getByRole('spinbutton', { name: 'New corner, metres to the right' }), { target: { value: '9' } });
   fireEvent.change(screen.getByRole('spinbutton', { name: 'New corner, metres ahead' }), { target: { value: '4' } });
   press('Add corner');
-  expect(rooms[0].corners[4]).toEqual([9, 4]);
+  expect(rooms[0].polygon[4]).toEqual([9, 4]);
   press('Remove corner 5');
-  expect(rooms[0].corners).toHaveLength(4);
+  expect(rooms[0].polygon).toHaveLength(4);
   const grip = canvas().querySelector('[data-corner="2"]')!;
   fireEvent.pointerDown(grip, at([18, 9.5]));
   fireEvent.pointerMove(canvas(), at([16, 7]));
   fireEvent.pointerUp(canvas(), at([16, 7]));
-  near([rooms[0].corners[2]], [[16, 7]]);
+  near([rooms[0].polygon[2]], [[16, 7]]);
 });
 
 it('a changed room says what is wrong with it, here and in the list', () => {

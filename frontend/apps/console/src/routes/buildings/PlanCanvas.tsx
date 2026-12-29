@@ -27,7 +27,7 @@ export interface PlanCanvasProps {
   lie: Backdrop;
   /** False while there is no scale yet: places are then picture pixels. */
   metric?: boolean;
-  rooms: { key: string; name: string; corners: Ring }[];
+  rooms: { key: string; name: string; polygon: Ring }[];
   chosen?: string;
   onChoose?: (room: string | undefined) => void;
   /** The corners set so far while a room is drawn. */
@@ -61,10 +61,10 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms, chosen, 
   // The keyboard places finer than the hand: it reaches less far than one of its steps.
   const step = scaleBar(perMetre, 14).metres;
   const meant = (point: Point, corner?: number, reach = REACH / perMetre): Point => {
-    const ring = corner === undefined ? undefined : edited?.corners;
+    const ring = corner === undefined ? undefined : edited?.polygon;
     const beside = ring ? [ring[(corner! + 1) % ring.length], ring[(corner! + ring.length - 1) % ring.length]]
       : drawing?.length ? [drawing[0], drawing[drawing.length - 1]] : [];
-    return snapped(point, rooms.filter((room) => !ring || room !== edited).map((room) => room.corners), beside, reach);
+    return snapped(point, rooms.filter((room) => !ring || room !== edited).map((room) => room.polygon), beside, reach);
   };
   const under = (event: PointerEvent): Point => {
     const edge = event.currentTarget.getBoundingClientRect();
@@ -72,7 +72,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms, chosen, 
   };
   const act = (point: Point, reach?: number) => {
     if (onPoint) onPoint(meant(point, undefined, reach));
-    else onChoose?.(rooms.find((room) => holds(room.corners, point))?.key);
+    else onChoose?.(rooms.find((room) => holds(room.polygon, point))?.key);
   };
   const zoomBy = (factor: number) => setZoom(({ times, centre }) => ({ times: Math.max(1, Math.min(MOST, times * factor)), centre }));
 
@@ -145,12 +145,12 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms, chosen, 
         <svg aria-hidden="true" width={box.width} height={box.height} className="absolute inset-0">
           <Picture picture={picture} view={view} />
           {rooms.map((room) => {
-            const corners = room.corners.map(onScreen);
+            const corners = room.polygon.map(onScreen);
             return corners.length > 0 && <Room key={room.key} room={room.name} corners={corners} name={nameRect(room.name, corners)} over chosen={room.key === chosen} alarm={false} />;
           })}
           {open.length > 0 && <polyline points={line.map((p) => p.join(',')).join(' ')} className="fill-none stroke-primary stroke-3" />}
           {open.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={i === 0 ? 7 : 5} className="fill-card stroke-primary stroke-2" />)}
-          {onMoveCorner && edited?.corners.map(onScreen).map(([x, y], i) => <circle key={i} data-corner={i} cx={x} cy={y} r={7} className="cursor-move fill-card stroke-primary stroke-2" />)}
+          {onMoveCorner && edited?.polygon.map(onScreen).map(([x, y], i) => <circle key={i} data-corner={i} cx={x} cy={y} r={7} className="cursor-move fill-card stroke-primary stroke-2" />)}
           {marks.map((mark) => {
             const [x, y] = onScreen(mark.point);
             return (

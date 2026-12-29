@@ -102,10 +102,16 @@ const PUBLISHED_BUILDING = graphql(`
   }
 `);
 
+const BUILDING_DRAFT = graphql(`
+  query BuildingDraft($token: String!) {
+    buildingDraft(token: $token)
+  }
+`);
+
 /** Why there is nothing to show, when the server itself said so. */
 export type BuildingRefusal = 'upgrading' | 'off';
 
-const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding'].map((field) => unservedField('Query', field));
+const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft'].map((field) => unservedField('Query', field));
 
 /**
  * The answer, or the refusal every building operation can give. Ask only for a caller who may read
@@ -139,6 +145,15 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
   });
 }
 
+/** The plan being worked on. The building is read first: when someone saves in between, a save over it is refused. */
+export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string } | null | BuildingRefusal> {
+  return answered(async () => {
+    const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
+    const draft = building && (await gql('device-management', BUILDING_DRAFT, { token }, session)).buildingDraft;
+    return draft ? { building, draft } : null;
+  });
+}
+
 const pictureUrl = (building: string, part: string) =>
   `/api/device-management/buildings/${encodeURIComponent(building)}/pictures/${encodeURIComponent(part)}`;
 
@@ -153,4 +168,47 @@ export async function downloadPicture(building: string, picture: string, session
   const picked = await response.blob();
   if (picked.type !== 'image/png') throw new Error('not a picture');
   return picked;
+}
+
+/** A picture as the building holds it now. */
+export interface StoredPicture {
+  token: string;
+  widthPx: number;
+  heightPx: number;
+}
+
+export type UploadProblem = 'gone' | 'forbidden' | 'refused' | 'unavailable' | 'unreachable';
+const TRIES = 4;
+const AGAIN = [408, 409, 502, 503, 504];
+
+/**
+ * Stores a cleaned picture. The address names its content, so sending it again after a lost or busy
+ * answer finds the same stored picture and never makes a second one.
+ */
+export async function uploadPicture(
+  building: string, picture: { png: Blob; sha256: string }, session: Session, signal: AbortSignal, waitMs = 5_000,
+): Promise<StoredPicture | UploadProblem> {
+  let problem: UploadProblem = 'unreachable';
+  for (let turn = 0; turn < TRIES; turn++) {
+    if (turn > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    const bearer = await resolveAuthToken().catch(() => null);
+    if (signal.aborted || !session.ownsSession()) return 'unreachable';
+    if (!bearer) return 'forbidden';
+    try {
+      const response = await fetch(pictureUrl(building, picture.sha256), {
+        method: 'PUT', body: picture.png, headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'image/png' }, signal,
+      });
+      if (response.ok) {
+        const { token, widthPx, heightPx } = (await response.json()) as StoredPicture;
+        return { token, widthPx, heightPx };
+      }
+      if (!AGAIN.includes(response.status)) {
+        return response.status === 404 ? 'gone' : response.status === 401 || response.status === 403 ? 'forbidden' : 'refused';
+      }
+      problem = 'unavailable';
+    } catch {
+      problem = 'unreachable';
+    }
+  }
+  return problem;
 }
