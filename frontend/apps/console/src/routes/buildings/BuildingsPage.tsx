@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus } from 'lucide-react';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
@@ -34,24 +34,40 @@ export default function BuildingsPage() {
   const { t } = useTranslation('buildings');
   const { claims } = useAuth();
   const session = useTenantSession();
-  const [creating, setCreating] = useState(false);
+  if (mayReadBuildings(claims)) return <Buildings key={session} mayEdit={mayEditBuildings(claims)} />;
+  return <Page><EmptyState description={t('notAllowed')} /></Page>;
+}
+
+function Page({ action, children }: { action?: ReactNode; children: ReactNode }) {
+  const { t } = useTranslation('buildings');
   return (
-    <PageShell title={t('title')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>} description={t('intro')} banner="areas"
-      action={mayEditBuildings(claims) && <Button onClick={() => setCreating(true)}><Plus />{t('create')}</Button>}>
-      {mayReadBuildings(claims) ? <Buildings key={session} /> : <EmptyState description={t('notAllowed')} />}
-      <FormDrawer open={creating} onOpenChange={setCreating} title={t('create')} description={t('createText')}><CreateBuilding key={session} /></FormDrawer>
+    <PageShell title={t('title')} titleAdornment={<Badge variant="secondary">{t('preview')}</Badge>} description={t('intro')} banner="areas" action={action}>
+      {children}
     </PageShell>
   );
 }
 
-function Buildings() {
+function Buildings({ mayEdit }: { mayEdit: boolean }) {
   const { t } = useTranslation('buildings');
   const [session] = useState(thisSession);
+  const [creating, setCreating] = useState(false);
   const [pageNumber, setPageNumber] = useState(1);
   const { data, error, refetch } = useQuery(() => listBuildings({ pageNumber, pageSize: PAGE_SIZE }, session), [pageNumber, session]);
-  if (!data) return error ? <ErrorState description={error} onRetry={refetch} /> : <LoadingState />;
-  if (typeof data === 'string') return <EmptyState description={t(data)} />;
-  if (data.results.length === 0 && pageNumber === 1) return <EmptyState description={t('empty')} />;
+  if (typeof data === 'string') return <Page><EmptyState description={t(data)} /></Page>;
+  return (
+    <Page action={data && mayEdit && <Button onClick={() => setCreating(true)}><Plus />{t('create')}</Button>}>
+      {!data ? (error ? <ErrorState description={error} onRetry={refetch} /> : <LoadingState />)
+        : data.results.length === 0 && pageNumber === 1 ? <EmptyState description={t('empty')} />
+          : <List data={data} pageNumber={pageNumber} onPageChange={setPageNumber} />}
+      <FormDrawer open={creating} onOpenChange={setCreating} title={t('create')} description={t('createText')}><CreateBuilding /></FormDrawer>
+    </Page>
+  );
+}
+
+type Found = Exclude<Awaited<ReturnType<typeof listBuildings>>, string>;
+
+function List({ data, pageNumber, onPageChange }: { data: Found; pageNumber: number; onPageChange: (pageNumber: number) => void }) {
+  const { t } = useTranslation('buildings');
   return (
     <div className="space-y-3">
       <DataTable>
@@ -74,7 +90,7 @@ function Buildings() {
           ))}
         </DataTableBody>
       </DataTable>
-      <Pagination pageNumber={pageNumber} pageSize={PAGE_SIZE} pagination={data.pagination} onPageChange={setPageNumber} />
+      <Pagination pageNumber={pageNumber} pageSize={PAGE_SIZE} pagination={data.pagination} onPageChange={onPageChange} />
     </div>
   );
 }

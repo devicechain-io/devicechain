@@ -73,6 +73,13 @@ it('lists the buildings and says which has no live plan', async () => {
   expect(screen.getByText('Not published')).toBeTruthy();
 });
 
+it.each([['switched on', false], ['switched off', true]])('offers a new building only while buildings are %s', async (_name, off) => {
+  if (off) on.Buildings = () => refused('FORBIDDEN');
+  show('/buildings');
+  await screen.findByText(off ? /not switched on/ : 'Annex');
+  expect(screen.queryAllByRole('button', { name: 'New building' })).toHaveLength(off ? 0 : 1);
+});
+
 it('draws rooms, picture, scale and one pin per device with a place', async () => {
   show();
   await waitFor(() => expect(document.querySelector('image')?.getAttribute('href')).toBe('blob:floor'));
