@@ -387,7 +387,7 @@ CREATE POLICY adoption_project ON fleet.provider_management_authorizations USING
 CREATE POLICY adoption_project ON fleet.provider_placements USING ((project_id = ( SELECT k.project_id
  FROM fleet.provider_adoption_keys k
  WHERE (k.key_hash = sha256(convert_to(NULLIF(current_setting('devicechain.adoption_key'::text, true), ''::text), 'UTF8'::name))))));
-CREATE POLICY retire_once ON fleet.provider_placements AS RESTRICTIVE FOR UPDATE USING ((retired_at IS NULL)) WITH CHECK (((retired_at IS NOT NULL) AND (retired_by IS NOT NULL)));
+CREATE POLICY retire_once ON fleet.provider_placements AS RESTRICTIVE FOR UPDATE USING ((retired_at IS NULL)) WITH CHECK (((retired_at IS NOT NULL) AND (retired_by IS NOT NULL)) OR ((NOT pending) AND (retired_at IS NULL) AND (confirmed_at IS NOT NULL) AND (confirmed_by IS NOT NULL) AND (https = pinned_https) AND (mqtt = pinned_mqtt)));
 CREATE SCHEMA fleet;
 CREATE SEQUENCE fleet.audit_events_id_seq
  START WITH 1
@@ -734,6 +734,15 @@ CREATE TABLE fleet.provider_placements (
  mqtt text NOT NULL,
  registered_at timestamp with time zone NOT NULL,
  registered_by jsonb NOT NULL,
+ instance_id text,
+ request_id text,
+ name text,
+ tier text,
+ pending boolean DEFAULT false NOT NULL,
+ pinned_https text,
+ pinned_mqtt text,
+ confirmed_at timestamp with time zone,
+ confirmed_by jsonb,
  retired_at timestamp with time zone,
  retired_by jsonb,
  CONSTRAINT placement_instance_v1 CHECK ((tenant_id IS NULL))
@@ -921,5 +930,6 @@ CREATE UNIQUE INDEX ux_cloud_identities_ownership_nonce ON fleet.cloud_identitie
 CREATE UNIQUE INDEX ux_cloud_operations_cluster_uid_operation_name ON fleet.cloud_operations USING btree (cluster_uid, operation_name);
 CREATE UNIQUE INDEX ux_import_records_imported_address ON fleet.import_records USING btree (cluster_uid, address) WHERE (decision = 'IMPORTED'::text);
 CREATE UNIQUE INDEX ux_placement_local ON fleet.provider_placements USING btree (cluster_id, enrollment_uid, instance_uid, token);
+CREATE UNIQUE INDEX ux_placement_request ON fleet.provider_placements USING btree (project_id, request_id) WHERE (request_id <> ''::text);
 CREATE UNIQUE INDEX ux_runs_cluster_uid_epoch ON fleet.runs USING btree (cluster_uid, epoch);
 CREATE UNIQUE INDEX ux_runs_run_uid ON fleet.runs USING btree (run_uid);

@@ -222,6 +222,21 @@ func TestOpenAPIMatchesProviderRoutes(t *testing.T) {
 				if method == "GET" && strings.HasSuffix(route, "/placements") {
 					request("good", path+"?limit=0", "")
 				}
+				if strings.HasSuffix(route, "/reserve") || strings.HasSuffix(route, "/confirm") {
+					body, err := json.Marshal(reservationBody(p))
+					require.NoError(t, err)
+					request("good", path, string(body))
+					p.ID, p.Token = "new-id", "new-token"
+					body, err = json.Marshal(reservationBody(p))
+					require.NoError(t, err)
+					previewRequest(t, mux, "POST", "/placements/reserve", reservationBody(p), 200)
+					request("good", path, string(body))
+				}
+				if strings.HasSuffix(route, "/abandon") {
+					p.ID, p.Token = "new-id", "new-token"
+					previewRequest(t, mux, "POST", "/placements/reserve", reservationBody(p), 200)
+					request("good", strings.Replace(path, "global-a", p.ID, 1), "")
+				}
 				if method == "POST" && strings.HasSuffix(route, "/placements") {
 					for _, token := range []string{p.Token, "other"} {
 						p.Token = token

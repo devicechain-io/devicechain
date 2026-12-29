@@ -482,6 +482,8 @@ A request carries an identity token from the provider's configured issuer, and t
 
 Under `/provider/v1/projects/{project}`, use `POST /placements` with `placements:write` after verifying the local tenant on a ready, adopted Instance. Send its inventory `instanceId`, full `binding`, permanent platform `id`, local `token` and observed `https` and `mqtt` origins. With `inventory:read`, reconcile a lost reply using `GET /placements/{id}` or page through `GET /placements` with `limit` and `after` (`nextAfter` from the previous page). `POST /placements/{id}/retire` requires `placements:write` and permanently reserves both keys. Entries with `retiredAt` are historical.
 
+For a new tenant, post the same fields plus `name`, `tier` and a unique `requestId` to `POST /placements/reserve`, then have the cell operator run `dcctl tenant create` on that Instance with `--id` set to the local `token`, `--name` and `--tier` (use `--resume` after a lost reply). After checking the active local record, repeat the exact body at `POST /placements/confirm` to publish the origins, or use `POST /placements/{id}/abandon` for an unused reservation and keep both keys reserved permanently.
+
 ### Usage across instances (Preview) {#provider-usage}
 
 The provider can collect the sealed daily usage of every enrolled instance and add it up by instance, tenant and month. The owner of each instance has to [publish the figures](./running-as-a-service.md#publishing-usage) and give the provider's Kubernetes identity access to them. The cluster observer then reads them every ten minutes with the kubeconfig it uses for the inventory, and keeps them in the provider's database after the instance has dropped them.

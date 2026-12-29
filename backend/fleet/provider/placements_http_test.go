@@ -47,11 +47,11 @@ func (s *directoryFixture) registerPlacement(_ context.Context, project string, 
 	if err := p.check(project, s.record, time.Now(), age); err != nil {
 		return err
 	}
-	return d.insert(p)
+	return d.save(p)
 }
 
-func (s *directoryFixture) retirePlacement(_ context.Context, project string, actor Actor, id string) error {
-	return (placements{s.tx, project, actor}).retire(id)
+func (s *directoryFixture) retirePlacement(_ context.Context, project string, actor Actor, id string, pending bool) error {
+	return (placements{s.tx, project, actor}).retire(id, pending)
 }
 
 func placementAPI(t *testing.T) (http.Handler, *directoryFixture, Placement) {
@@ -132,4 +132,99 @@ func TestPlacementHTTPRetired(t *testing.T) {
 	next := previewRequest(t, h, "GET", "/placements?after="+page.NextAfter, nil, 200)
 	require.Contains(t, string(next), "global-b")
 	require.NotContains(t, string(next), "global-a")
+}
+
+func reservationBody(p Placement) map[string]any {
+	body := placementBody(p)
+	body["name"], body["tier"], body["requestId"] = "Acme", "silver", "request-1"
+	return body
+}
+
+func TestReservationPendingLinks(t *testing.T) {
+	h, s, p := placementAPI(t)
+	p.ID, p.Token = "new-id", "new-token"
+	body := reservationBody(p)
+	s.readOnly = true
+	previewRequest(t, h, "POST", "/placements/reserve", body, 404)
+	s.readOnly = false
+	body["name"] = strings.Repeat("x", 8192)
+	previewRequest(t, h, "POST", "/placements/reserve", body, 400)
+	body = reservationBody(p)
+	first := previewRequest(t, h, "POST", "/placements/reserve", body, 200)
+	for _, raw := range [][]byte{first, previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200),
+		previewRequest(t, h, "GET", "/placements?after=global-a", nil, 200)} {
+		require.Contains(t, string(raw), `"pending":true`)
+		require.NotContains(t, string(raw), "example.org")
+	}
+	previewRequest(t, h, "POST", "/placements", placementBody(p), 409)
+	s.record.Connected = false
+	require.JSONEq(t, string(first), string(previewRequest(t, h, "POST", "/placements/reserve", body, 200)))
+	previewRequest(t, h, "POST", "/placements/confirm", body, 409)
+}
+
+func TestReservationLostReply(t *testing.T) {
+	h, s, p := placementAPI(t)
+	p.ID, p.Token = "new-id", "new-token"
+	body := reservationBody(p)
+	previewRequest(t, h, "POST", "/placements/reserve", body, 200)
+	original := s.record.Binding
+	s.record.Binding.ClusterID = "other"
+	body["binding"] = s.record.Binding
+	previewRequest(t, h, "POST", "/placements/reserve", body, 409)
+	s.record.Binding = original
+	s.record.Binding.InstanceUID = "replacement"
+	previewRequest(t, h, "POST", "/placements/confirm", reservationBody(p), 409)
+	body["binding"] = s.record.Binding
+	previewRequest(t, h, "POST", "/placements/reserve", body, 409)
+	body["id"] = "other-id"
+	previewRequest(t, h, "POST", "/placements/reserve", body, 409)
+}
+
+func TestReservationConfirmation(t *testing.T) {
+	h, s, p := placementAPI(t)
+	p.ID, p.Token = "new-id", "new-token"
+	body := reservationBody(p)
+	previewRequest(t, h, "POST", "/placements/confirm", body, 404)
+	previewRequest(t, h, "POST", "/placements/reserve", body, 200)
+	for _, field := range []string{"tier", "name", "token", "requestId", "instanceId"} {
+		wrong := reservationBody(p)
+		wrong[field] = "different"
+		previewRequest(t, h, "POST", "/placements/confirm", wrong, 409)
+	}
+	active := previewRequest(t, h, "POST", "/placements/confirm", body, 200)
+	require.Contains(t, string(active), `"pending":false`)
+	require.Contains(t, string(active), p.HTTPS)
+	require.Contains(t, string(active), p.MQTT)
+	s.record.Connected = false
+	for _, path := range []string{"/placements/confirm", "/placements/reserve"} {
+		require.JSONEq(t, string(active), string(previewRequest(t, h, "POST", path, body, 200)))
+	}
+}
+
+func TestReservationInsertLoser(t *testing.T) {
+	d, p := placementFixture(t)
+	p.ID, p.Token = "new-id", "new-token"
+	p.RequestID, p.Name, p.Tier, p.Pending = "request-1", "Acme", "silver", true
+	require.NoError(t, d.insert(p))
+	p.Binding.ClusterID, p.RequestID = "other", "request-2"
+	require.ErrorIs(t, d.insert(p), ErrPlacementConflict)
+}
+
+func TestReservationAbandon(t *testing.T) {
+	h, s, p := placementAPI(t)
+	previewRequest(t, h, "POST", "/placements/"+p.ID+"/abandon", nil, 404)
+	p.ID, p.Token = "new-id", "new-token"
+	body := reservationBody(p)
+	previewRequest(t, h, "POST", "/placements/reserve", body, 200)
+	previewRequest(t, h, "POST", "/placements/"+p.ID+"/retire", nil, 404)
+	raw := previewRequest(t, h, "POST", "/placements/"+p.ID+"/abandon", nil, 200)
+	require.Contains(t, string(raw), "retiredAt")
+	s.record.Connected = false
+	require.Contains(t, string(previewRequest(t, h, "POST", "/placements/confirm", body, 409)), "PlacementConflict")
+	// A confirmation that already passed admission must also lose at the write.
+	q, err := s.get(p.ID)
+	require.NoError(t, err)
+	q.Pending, q.RetiredAt, q.HTTPS, q.MQTT = false, nil, p.HTTPS, p.MQTT
+	require.ErrorIs(t, s.save(q), ErrPlacementConflict)
+	require.JSONEq(t, string(raw), string(previewRequest(t, h, "POST", "/placements/reserve", body, 200)))
 }

@@ -78,6 +78,34 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {description: PlacementConflict for a reserved ID or local tenant, or StaleBinding for an ineligible cell or origins.}
         '503': {$ref: '#/components/responses/Unavailable'}
+  /placements/reserve:
+    post:
+      operationId: reservePlacement
+      x-project-permission: placements:write
+      description: Pin a new tenant before local creation. Repeat identical input to reconcile a lost reply.
+      requestBody: &reservationBody
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlacementReservation'}
+      responses: &reservationResponses
+        '200':
+          description: Saved placement.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Placement'}
+        '400': {description: Invalid request or body over 8192 bytes.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {description: PlacementConflict for a reserved ID or local tenant, or StaleBinding for an ineligible cell or origins.}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /placements/confirm:
+    post:
+      operationId: confirmPlacement
+      x-project-permission: placements:write
+      description: Attest that the active local tenant matches the entire reservation. Resubmit the exact reserve body after checking the pinned cell.
+      requestBody: *reservationBody
+      responses: *reservationResponses
   /placements/{id}:
     parameters:
       - $ref: '#/components/parameters/Id'
@@ -102,6 +130,21 @@ paths:
       responses:
         '200':
           description: Permanently retired placement. Both keys stay reserved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Placement'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /placements/{id}/abandon:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: abandonPlacement
+      x-project-permission: placements:write
+      responses:
+        '200':
+          description: Abandon an unconfirmed reservation permanently. Both keys and request ID stay reserved.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Placement'}
@@ -788,16 +831,36 @@ components:
           enum: [notAdopted, awaitingInstance, awaitingProvider, managed, approvalSpent]
         planDigest: {type: string, description: The accepted adoption plan the Instance's owner approves.}
         approvedAt: {type: string, format: date-time}
+    PlacementReservation:
+      type: object
+      additionalProperties: false
+      required: [instanceId, id, token, binding, https, mqtt, name, tier, requestId]
+      properties:
+        instanceId: {type: string}
+        id: {type: string}
+        token: {type: string, description: Local tenant ID for dcctl.}
+        binding: {$ref: '#/components/schemas/Binding'}
+        https: {type: string}
+        mqtt: {type: string}
+        name: {type: string, minLength: 1}
+        tier: {type: string}
+        requestId: {type: string, pattern: '^[0-9A-Za-z-]{8,64}$', description: Permanent within the project.}
     Placement:
       type: object
-      required: [id, token, binding, https, mqtt]
+      required: [id, token, binding, https, mqtt, pending]
+      description: Only use origins when pending is false and retiredAt is absent. Pending entries return empty origins.
       properties:
         id: {type: string}
         token: {type: string}
         binding: {$ref: '#/components/schemas/Binding'}
         https: {type: string}
         mqtt: {type: string}
-        retiredAt: {type: string, format: date-time, description: Present only for permanently retired entries.}
+        pending: {type: boolean}
+        instanceId: {type: string}
+        name: {type: string}
+        tier: {type: string}
+        requestId: {type: string}
+        retiredAt: {type: string, format: date-time, description: Permanent retirement or abandonment.}
     Binding:
       type: object
       additionalProperties: false

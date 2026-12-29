@@ -23,12 +23,19 @@ var ErrPlacementConflict = errors.New("placement identity already used")
 
 // Placement is a pinned directory entry. Reads include tombstones for reconciliation.
 type Placement struct {
-	ID        string     `json:"id"`
-	Token     string     `json:"token"`
-	Binding   Binding    `gorm:"embedded" json:"binding"`
-	HTTPS     string     `gorm:"column:https" json:"https"`
-	MQTT      string     `json:"mqtt"`
-	RetiredAt *time.Time `json:"retiredAt,omitempty"`
+	ID          string     `json:"id"`
+	Token       string     `json:"token"`
+	Binding     Binding    `gorm:"embedded" json:"binding"`
+	HTTPS       string     `gorm:"column:https" json:"https"`
+	MQTT        string     `json:"mqtt"`
+	InstanceID  string     `json:"instanceId,omitempty"`
+	RequestID   string     `json:"requestId,omitempty"`
+	Name        string     `json:"name,omitempty"`
+	Tier        string     `json:"tier,omitempty"`
+	Pending     bool       `json:"pending"`
+	PinnedHTTPS string     `gorm:"column:pinned_https" json:"-"`
+	PinnedMQTT  string     `json:"-"`
+	RetiredAt   *time.Time `json:"retiredAt,omitempty"`
 }
 
 // The operator confirms the existing local tenant and both public origins.
@@ -77,10 +84,23 @@ func (d placements) list(after string, limit int) ([]Placement, error) {
 	return page, err
 }
 
+// Keep the approved origins out of even legacy reads until confirmation.
+func (p Placement) held() Placement {
+	p.Pending = true
+	p.PinnedHTTPS, p.PinnedMQTT = p.HTTPS, p.MQTT
+	p.HTTPS, p.MQTT = "", ""
+	return p
+}
+
 func (d placements) insert(p Placement) error {
+	if p.Pending {
+		p = p.held()
+	}
 	b := p.Binding
 	q := d.tx.Table("provider_placements").Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{
-		"project_id": d.project, "id": p.ID, "token": p.Token,
+		"project_id": d.project, "id": p.ID, "token": p.Token, "pending": p.Pending,
+		"request_id": p.RequestID, "instance_id": p.InstanceID, "name": p.Name, "tier": p.Tier,
+		"pinned_https": p.PinnedHTTPS, "pinned_mqtt": p.PinnedMQTT,
 		"cluster_id": b.ClusterID, "enrollment_uid": b.EnrollmentUID, "instance_name": b.InstanceName, "instance_uid": b.InstanceUID,
 		"https": p.HTTPS, "mqtt": p.MQTT, "registered_at": rdb.WallNowExpr(d.tx, time.Now), "registered_by": datatypes.NewJSONType(d.actor.session()),
 	})
@@ -90,8 +110,25 @@ func (d placements) insert(p Placement) error {
 	return q.Error
 }
 
-func (d placements) retire(id string) error {
-	q := d.rows().Where("id = ? AND retired_at IS NULL", id).Updates(map[string]any{
+// Only the winning insert owns these immutable inputs. Confirmation and
+// abandonment compete for the same unretired pending row.
+func (d placements) save(p Placement) error {
+	if p.Pending || p.RequestID == "" {
+		return d.insert(p)
+	}
+	q := d.rows().Where("id = ? AND request_id = ? AND pending AND retired_at IS NULL", p.ID, p.RequestID).
+		Updates(map[string]any{
+			"pending": false, "https": gorm.Expr("pinned_https"), "mqtt": gorm.Expr("pinned_mqtt"),
+			"confirmed_at": rdb.WallNowExpr(d.tx, time.Now), "confirmed_by": datatypes.NewJSONType(d.actor.session()),
+		})
+	if q.Error == nil && q.RowsAffected != 1 {
+		return ErrPlacementConflict
+	}
+	return q.Error
+}
+
+func (d placements) retire(id string, pending bool) error {
+	q := d.rows().Where("id = ? AND pending = ? AND retired_at IS NULL", id, pending).Updates(map[string]any{
 		"retired_at": rdb.WallNowExpr(d.tx, time.Now), "retired_by": datatypes.NewJSONType(d.actor.session()),
 	})
 	if q.Error == nil && q.RowsAffected != 1 {
@@ -146,10 +183,10 @@ func (s *PostgresStore) registerPlacement(ctx context.Context, project string, a
 		if err := p.check(project, r, now, maxAge); err != nil {
 			return err
 		}
-		return d.insert(p)
+		return d.save(p)
 	})
 }
 
-func (s *PostgresStore) retirePlacement(ctx context.Context, project string, actor Actor, id string) error {
-	return s.changePlacement(ctx, project, actor, func(d placements) error { return d.retire(id) })
+func (s *PostgresStore) retirePlacement(ctx context.Context, project string, actor Actor, id string, pending bool) error {
+	return s.changePlacement(ctx, project, actor, func(d placements) error { return d.retire(id, pending) })
 }

@@ -368,6 +368,8 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 在已接管且就绪的实例上核实本地租户后，使用 `placements:write` 权限向 `/provider/v1/projects/{project}` 下的 `POST /placements` 提交清单中的 `instanceId`、完整的 `binding`、永久平台 `id`、本地 `token` 和观测到的 `https` 与 `mqtt` 地址。如果响应丢失，可凭 `inventory:read` 权限调用 `GET /placements/{id}` 核对，或通过 `GET /placements` 分页查询，将上一页的 `nextAfter` 作为 `after`，用 `limit` 指定页大小。`POST /placements/{id}/retire` 需要 `placements:write` 权限，注销后两个键都永久保留。带有 `retiredAt` 的条目仅供历史查询。
 
+新建租户时，在上述字段中加上 `name`、`tier` 和唯一的 `requestId`，提交到 `POST /placements/reserve`，再由目标实例的操作员执行 `dcctl tenant create`，将本地 `token` 作为 `--id`，并指定 `--name` 和 `--tier`（响应丢失时用 `--resume`）。核实本地租户已启用后，将完全相同的请求体提交到 `POST /placements/confirm` 以发布地址，或用 `POST /placements/{id}/abandon` 放弃未使用的预留并永久保留两个键。
+
 ### 跨实例用量（预览）{#provider-usage}
 
 提供方可以采集每个已注册实例的已封存每日用量，并按实例、租户和月份汇总。每个实例的所有者需要[发布用量数据](./running-as-a-service.md#publishing-usage)，并授权提供方的 Kubernetes 身份读取。之后，集群观察者每十分钟使用读取清单时的同一 kubeconfig 读取数据，并保存在提供方的数据库中；即使实例已不再保留这些数据，提供方仍会保留。

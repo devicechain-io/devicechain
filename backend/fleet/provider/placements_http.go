@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -16,7 +17,7 @@ type PlacementStore interface {
 	placement(context.Context, string, string) (Placement, error)
 	listPlacements(context.Context, string, string, int) ([]Placement, error)
 	registerPlacement(context.Context, string, Actor, string, Placement, time.Duration) error
-	retirePlacement(context.Context, string, Actor, string) error
+	retirePlacement(context.Context, string, Actor, string, bool) error
 }
 
 func (s *PostgresStore) Placements() PlacementStore { return s }
@@ -52,17 +53,27 @@ func (h *handler) listPlacements(w http.ResponseWriter, r *http.Request, project
 }
 
 func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
-	var body struct {
-		InstanceID string `json:"instanceId"`
-		Placement
-	}
-	if !decodeBody(w, r, &body) {
+	var p Placement
+	if !decodeBody(w, r, &p) {
 		return
 	}
-	p := body.Placement
+	instance := p.InstanceID
+	reserve := strings.HasSuffix(r.Pattern, "/reserve")
+	confirm := strings.HasSuffix(r.Pattern, "/confirm")
+	if reserve || confirm {
+		if !validRequestID(p.RequestID) || core.ValidateToken(p.Tier) != nil || p.Name == "" || strings.TrimSpace(p.Name) != p.Name {
+			fail(w, http.StatusBadRequest, "InvalidRequest")
+			return
+		}
+	} else if p.RequestID != "" || p.Tier != "" || p.Name != "" {
+		fail(w, http.StatusBadRequest, "InvalidRequest")
+		return
+	} else {
+		p.InstanceID = "" // Preserve existing registration replay semantics.
+	}
 	b := p.Binding
-	if body.InstanceID == "" || core.ValidateToken(p.ID) != nil || core.ValidateToken(p.Token) != nil ||
-		p.RetiredAt != nil || p.HTTPS == "" || p.MQTT == "" ||
+	if instance == "" || core.ValidateToken(p.ID) != nil || core.ValidateToken(p.Token) != nil ||
+		p.Pending || p.RetiredAt != nil || p.HTTPS == "" || p.MQTT == "" ||
 		b.ClusterID == "" || b.EnrollmentUID == "" || b.InstanceName == "" || b.InstanceUID == "" {
 		fail(w, http.StatusBadRequest, "InvalidRequest")
 		return
@@ -71,9 +82,13 @@ func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, proj
 	// the observation, the Instance and even the active placement.
 	ctx, directory := r.Context(), h.store.Placements()
 	saved, err := directory.placement(ctx, project, p.ID)
-	if errors.Is(err, ErrNotFound) {
-		err = directory.registerPlacement(ctx, project, actor, body.InstanceID, p, h.maxAge)
+	if errors.Is(err, ErrNotFound) && !confirm {
+		p.Pending = reserve
+		err = directory.registerPlacement(ctx, project, actor, instance, p, h.maxAge)
 		if err == nil {
+			if reserve {
+				p = p.held()
+			}
 			writeJSON(w, http.StatusOK, p)
 			return
 		}
@@ -81,23 +96,46 @@ func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, proj
 			storeError(w, err)
 			return
 		}
-		// A concurrent insert may have won either unique key, in any project.
+		// A concurrent insert may have won any unique key, in any project.
 		saved, err = directory.placement(ctx, project, p.ID)
 	}
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && (confirm || !errors.Is(err, ErrNotFound)) {
 		storeError(w, err)
 		return
 	}
-	p.RetiredAt = saved.RetiredAt
-	if saved != p {
+	expected := p
+	if saved.Pending {
+		expected = p.held()
+	} else {
+		expected.PinnedHTTPS, expected.PinnedMQTT = saved.PinnedHTTPS, saved.PinnedMQTT
+	}
+	expected.RetiredAt = saved.RetiredAt
+	if saved != expected || (confirm && saved.Pending && saved.RetiredAt != nil) {
 		fail(w, http.StatusConflict, "PlacementConflict")
 		return
+	}
+	if confirm && saved.Pending {
+		err = directory.registerPlacement(ctx, project, actor, instance, p, h.maxAge)
+		if err != nil && !errors.Is(err, ErrPlacementConflict) {
+			storeError(w, err)
+			return
+		}
+		saved, err = directory.placement(ctx, project, p.ID)
+		if err != nil {
+			storeError(w, err)
+			return
+		}
+		if saved.Pending {
+			fail(w, http.StatusConflict, "PlacementConflict")
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, saved)
 }
 
 func (h *handler) retirePlacement(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
-	if err := h.store.Placements().retirePlacement(r.Context(), project, actor, r.PathValue("id")); err != nil {
+	abandon := strings.HasSuffix(r.Pattern, "/abandon")
+	if err := h.store.Placements().retirePlacement(r.Context(), project, actor, r.PathValue("id"), abandon); err != nil {
 		storeError(w, err)
 		return
 	}

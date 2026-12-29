@@ -53,8 +53,59 @@ func TestFleetPGPlacementLocksAndRole(t *testing.T) {
 		require.Zero(t, n)
 		return nil
 	}))
-	require.NoError(t, store.retirePlacement(ctx, "project-a", f.actor, p.ID))
+	require.NoError(t, store.retirePlacement(ctx, "project-a", f.actor, p.ID, false))
 	got, err := store.placement(ctx, "project-a", p.ID)
 	require.NoError(t, err)
 	require.NotNil(t, got.RetiredAt)
+}
+
+func TestFleetPGReservationSingleWinner(t *testing.T) {
+	env := pgtest.OpenArea(t, "fleet")
+	f := seedAdoptionFixture(t, env.Gorm)
+	ctx := t.Context()
+	r, p := readyCell(time.Now())
+	const key = "placement-test"
+	hash := sha256.Sum256([]byte(key))
+	require.NoError(t, f.db.Exec("INSERT INTO provider_adoption_keys (key_hash, project_id) VALUES (?, 'project-a')", hash[:]).Error)
+	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test',?)", PermissionPlace).Error)
+	p.Pending, p.Name, p.Tier = true, "Acme", "silver"
+	seed := f.list.DeepCopy()
+	var cells [2]InventoryRecord
+	for i, cluster := range []string{"cluster-1", "cluster-2"} {
+		if i == 1 {
+			require.NoError(t, f.db.Exec("INSERT INTO provider_clusters (id, project_id, registered_enrollment_uid) VALUES ('cluster-2','project-a','enrollment-1')").Error)
+			f.list = seed
+			f.list.Items[0].UID = "uid-2"
+		}
+		require.NoError(t, f.Observe(ctx, "project-a", cluster, time.Now(), verifiedEnrollment("enrollment-1"), f.list))
+		var err error
+		f.record, err = f.AdoptionTarget(ctx, "project-a", cluster, "test")
+		require.NoError(t, err)
+		require.NoError(t, f.AcceptPlan(ctx, "project-a", f.actor, f.plan(t), BuildCatalog("v1.14.0"), time.Minute))
+		f.list.Items[0].Spec.Host, f.list.Items[0].Spec.TLS = r.Spec.Host, true
+		f.list.Items[0].Spec.MQTTHost, f.list.Items[0].Spec.MQTTExposure = r.Spec.MQTTHost, "gateway"
+		f.list.Items[0].Status.ObservedGeneration = r.Generation
+		f.list.Items[0].Status.Conditions = r.Status.Conditions
+		require.NoError(t, f.Observe(ctx, "project-a", cluster, time.Now(), verifiedEnrollment("enrollment-1"), f.list))
+		cells[i] = f.record
+	}
+	_, db, _ := chartLogin(t, env)
+	store := NewPostgresStore(db).WithAdoptionKeys(map[string]string{"project-a": key})
+	start, results := make(chan struct{}), make(chan error, 2)
+	for _, cell := range cells {
+		q := p
+		q.Binding, q.InstanceID, q.RequestID = cell.Binding, cell.ID, cell.Binding.ClusterID
+		go func() {
+			<-start
+			results <- store.registerPlacement(ctx, "project-a", f.actor, cell.ID, q, time.Minute)
+		}()
+	}
+	close(start)
+	require.ElementsMatch(t, []error{nil, ErrPlacementConflict}, []error{<-results, <-results})
+	winner, err := store.placement(ctx, "project-a", p.ID)
+	require.NoError(t, err)
+	require.True(t, winner.Pending)
+	winner.Pending, winner.HTTPS, winner.MQTT = false, p.HTTPS, p.MQTT
+	require.NoError(t, store.registerPlacement(ctx, "project-a", f.actor, winner.InstanceID, winner, time.Minute))
+	require.ErrorIs(t, store.retirePlacement(ctx, "project-a", f.actor, winner.ID, true), ErrNotFound)
 }

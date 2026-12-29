@@ -26,6 +26,15 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 			MQTT          string    `gorm:"type:text;not null"`
 			RegisteredAt  time.Time `gorm:"not null"`
 			RegisteredBy  string    `gorm:"type:jsonb;not null"`
+			InstanceID    *string   `gorm:"type:text"`
+			RequestID     *string   `gorm:"type:text"`
+			Name          *string   `gorm:"type:text"`
+			Tier          *string   `gorm:"type:text"`
+			Pending       bool      `gorm:"not null;default:false"`
+			PinnedHTTPS   *string   `gorm:"column:pinned_https;type:text"`
+			PinnedMQTT    *string   `gorm:"type:text"`
+			ConfirmedAt   *time.Time
+			ConfirmedBy   *string `gorm:"type:jsonb"`
 			RetiredAt     *time.Time
 			RetiredBy     *string `gorm:"type:jsonb"`
 		}
@@ -43,6 +52,10 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 			if err := tx.Exec("CREATE INDEX IF NOT EXISTS ix_placement_project ON provider_placements (project_id, id)").Error; err != nil {
 				return err
 			}
+			if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_placement_request ON provider_placements
+				(project_id, request_id) WHERE request_id <> ''`).Error; err != nil {
+				return err
+			}
 			if tx.Dialector.Name() == "sqlite" {
 				return nil
 			}
@@ -53,7 +66,9 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 				"DROP POLICY IF EXISTS adoption_project ON provider_placements",
 				"CREATE POLICY adoption_project ON provider_placements USING (" + own + ")",
 				"DROP POLICY IF EXISTS retire_once ON provider_placements",
-				"CREATE POLICY retire_once ON provider_placements AS RESTRICTIVE FOR UPDATE USING (retired_at IS NULL) WITH CHECK (retired_at IS NOT NULL AND retired_by IS NOT NULL)",
+				"CREATE POLICY retire_once ON provider_placements AS RESTRICTIVE FOR UPDATE USING (retired_at IS NULL) WITH CHECK (" +
+					"(retired_at IS NOT NULL AND retired_by IS NOT NULL) OR " +
+					"(NOT pending AND retired_at IS NULL AND confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND https = pinned_https AND mqtt = pinned_mqtt))",
 			} {
 				if err := tx.Exec(stmt).Error; err != nil {
 					return err
