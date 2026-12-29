@@ -104,7 +104,8 @@ type FleetOperationCreateRequest struct {
 	DeviceTokens      []string
 	Safety            FleetSafetyRequest
 	// permit makes this a wave of an acting intent. Only RunIntentWave sets it; no API input reaches it.
-	permit *IntentPermit
+	permit  *IntentPermit
+	outcome *OutcomeOffer
 }
 
 // FleetPlanLine is one planned line: admitted when Code is empty, refused at plan time otherwise.
@@ -158,10 +159,11 @@ type fleetNormalized struct {
 	// reversal is set when the request reverses an earlier operation.
 	reversal *fleetReversalNormalized
 	permit   *IntentPermit
+	outcome  *OutcomeOffer
 }
 
 func (n *fleetNormalized) approvalKind() string {
-	if n.permit != nil {
+	if n.permit != nil || n.outcome != nil {
 		return string(approval.KindIntentStanding)
 	}
 	return FleetApprovalHumanDirect
@@ -214,7 +216,7 @@ func normalizeFleetRequest(req *FleetOperationCreateRequest) (*fleetNormalized, 
 	if err != nil {
 		return nil, err
 	}
-	return &fleetNormalized{kind: req.Kind, intent: intent, intentJSON: string(intentJSON), tokens: tokens, safety: safety, requestDigest: digest, permit: req.permit}, nil
+	return &fleetNormalized{kind: req.Kind, intent: intent, intentJSON: string(intentJSON), tokens: tokens, safety: safety, requestDigest: digest, permit: req.permit, outcome: req.outcome}, nil
 }
 
 func normalizeFleetIntent(req *FleetOperationCreateRequest) (any, error) {

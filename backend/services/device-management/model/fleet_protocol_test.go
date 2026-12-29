@@ -239,6 +239,7 @@ func TestFleetDriverRequiresImplementedCombination(t *testing.T) {
 		{FleetKindGroupsMembership, 2, fleetTargetKindSnapshot},
 		// Also cover each field independently from the other two.
 		{"config.set", newerConfigProtocol(), fleetTargetKindDeviceList},
+		{"config.set", int32(ledger.OutcomeProtocol), fleetTargetKindDeviceList},
 		{FleetKindFacetsSet, 1, fleetTargetKindDeviceList},
 		{"config.set", 1, fleetTargetKindSnapshot},
 		// A newer kind must be skipped even with protocol and target values this build drives.

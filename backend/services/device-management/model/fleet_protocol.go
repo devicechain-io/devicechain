@@ -36,9 +36,9 @@ func fleetProtocolSQL() (string, string) {
 	if attributeClaimsEnabled {
 		protocols = "1, 2"
 	}
-	protocol := fmt.Sprintf("driver_protocol IN (%s, %d)", protocols, ledger.StandingApprovalProtocol)
+	protocol := fmt.Sprintf("driver_protocol IN (%s, %d, %d)", protocols, ledger.StandingApprovalProtocol, ledger.OutcomeProtocol)
 	config := "kind = '" + FleetKindConfigSet + "' AND " + protocol + " AND target_kind = '" + fleetTargetKindDeviceList + "'"
-	drive := "(" + config + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
+	drive := "(" + config + fmt.Sprintf(" AND (driver_protocol <> %d OR intent_permit_id IS NOT NULL)", ledger.OutcomeProtocol) + ") OR (kind IN ('" + FleetKindFacetsSet + "', '" + FleetKindDevicesSetEnabled + "') AND driver_protocol = 2 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 	if attributeClaimsEnabled && facetClaimsEnabled {
 		drive += " OR (kind = '" + FleetKindFacetsSet + "' AND driver_protocol = 3 AND target_kind = '" + fleetTargetKindDeviceList + "')"
 	}
@@ -83,7 +83,7 @@ func fleetOperationMaintainable(op *FleetOperation) bool {
 }
 
 func fleetCanMaintain(kind string, protocol ledger.DriverProtocol, target string) bool {
-	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || protocol == fleetProtocolIntent || attributeClaimsEnabled && protocol == 2)) ||
+	return target == fleetTargetKindDeviceList && ((kind == FleetKindConfigSet && (protocol == 1 || protocol == fleetProtocolIntent || protocol == ledger.OutcomeProtocol || attributeClaimsEnabled && protocol == 2)) ||
 		(fleetServerAppliedKind(kind) && protocol == 2) ||
 		(kind == FleetKindFacetsSet && attributeClaimsEnabled && facetClaimsEnabled && protocol == 3))
 }
@@ -206,7 +206,7 @@ func fleetIsSnapshotPlan(op *FleetOperation) bool {
 const fleetProtocolIntent = ledger.StandingApprovalProtocol
 
 func fleetIntentStarted(op *FleetOperation) bool {
-	return ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolIntent
+	return ledger.DriverProtocol(op.DriverProtocol) == fleetProtocolIntent || outcomeWave(op)
 }
 
 // Snapshot discovery requires the complete feature set even for a one-key
