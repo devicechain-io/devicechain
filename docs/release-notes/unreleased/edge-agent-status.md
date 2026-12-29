@@ -1,5 +1,6 @@
 ---
 section: whats-new
+order: 80
 ---
 
 ## en
@@ -8,7 +9,7 @@ section: whats-new
 
 ## es
 
-- **Tus agentes de borde en la Consola (vista previa).** **Conectar → Agentes de borde** muestra cada pasarela con la versión de su agente, el último contacto, los eventos en espera y los comandos en espera. La consulta `edgeAgents` devuelve lo mismo. Consulta [los agentes en la Consola](./edge-services.md#agent-status).
+- **Tus agentes de borde en la consola (vista previa).** **Conectar → Agentes de borde** muestra cada pasarela con la versión de su agente, el último contacto, los eventos en espera y los comandos en espera. La consulta `edgeAgents` devuelve lo mismo. Consulta [los agentes en la consola](./edge-services.md#agent-status).
 
 ## zh-CN
 

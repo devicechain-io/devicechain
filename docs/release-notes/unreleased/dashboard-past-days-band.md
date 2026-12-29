@@ -1,5 +1,6 @@
 ---
 section: whats-new
+order: 25
 ---
 
 ## en

@@ -1,5 +1,6 @@
 ---
 section: whats-new
+order: 55
 ---
 
 ## en
@@ -8,7 +9,7 @@ section: whats-new
 
 ## es
 
-- **Los mapas conservan el recorrido y los marcadores.** Un mapa ya no pierde sus marcadores, su recorrido ni su zoom cuando el mapa base del tenant llega después de los datos, y el recorrido de un trayecto ya no se queda sin dibujar mientras el mapa sigue cargando sus teselas.
+- **Los mapas conservan el recorrido y los marcadores.** Un mapa ya no pierde sus marcadores, su recorrido ni su zoom cuando el mapa base del inquilino llega después de los datos, y el recorrido de un trayecto ya no se queda sin dibujar mientras el mapa sigue cargando sus teselas.
 
 ## zh-CN
 

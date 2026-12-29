@@ -1,5 +1,6 @@
 ---
 section: before-upgrade
+order: 14
 ---
 
 ## en
@@ -12,4 +13,4 @@ section: before-upgrade
 
 ## zh-CN
 
-- **提供商控制台权限。** 升级后，在您授予 `management:authorize`、`operations:request` 和 `operations:approve` 之前，任何人都无法从控制台更改实例。对 `POST /instances/{id}/operations` 的请求现在需要 `operations:request`，而不是 `adoption:plan`。
+- **提供方控制台权限。** 升级后，在你授予 `management:authorize`、`operations:request` 和 `operations:approve` 之前，任何人都无法从控制台更改实例。对 `POST /instances/{id}/operations` 的请求现在需要 `operations:request`，而不是 `adoption:plan`。

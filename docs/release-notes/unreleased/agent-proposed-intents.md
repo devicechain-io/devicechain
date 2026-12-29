@@ -1,5 +1,6 @@
 ---
 section: whats-new
+order: 61
 ---
 
 ## en
@@ -8,7 +9,7 @@ section: whats-new
 
 ## es
 
-- **Los agentes de IA pueden proponer intenciones (vista previa).** En una instancia que ejecuta el área de automatización, un agente conectado por MCP puede proponer una intención nueva con la herramienta `propose_intent`. La plataforma comprueba el documento y cuenta sus dispositivos, y una persona lo aprueba en la consola. La intención se crea entonces y se publica en `SHADOW`, donde solo observa. Si los dispositivos han cambiado entretanto, no se crea nada. Antes, una política debe permitir las propuestas. Consulte [Proponer una intención](../concepts/mcp.md#proposing-an-intent).
+- **Los agentes de IA pueden proponer intenciones (vista previa).** En una instancia que ejecuta el área de automatización, un agente conectado por MCP puede proponer una intención nueva con la herramienta `propose_intent`. La plataforma comprueba el documento y cuenta sus dispositivos, y una persona lo aprueba en la consola. La intención se crea entonces y se publica en `SHADOW`, donde solo observa. Si los dispositivos han cambiado entretanto, no se crea nada. Antes, una política debe permitir las propuestas. Consulta [Proponer una intención](../concepts/mcp.md#proposing-an-intent).
 
 ## zh-CN
 

@@ -1,5 +1,6 @@
 ---
 section: whats-new
+order: 120
 ---
 
 ## en
@@ -12,4 +13,4 @@ section: whats-new
 
 ## zh-CN
 
-- **现在可以用 `dcctl upgrade --values` 更改三项设置。** `fleetMembershipPreview.enabled` 允许执行 `groups.membership` 批量变更（预览）。`delegatedAlarmAckPreview.enabled` 允许客户的成员提出告警确认（预览）。`functionalAreas.dashboard-management.shareLinks.epoch` 使此前签发的所有仪表板分享链接失效，这是恢复备份后要执行的步骤。在您设置之前，两项预览功能保持关闭，纪元保持不变。参见[调优实例](./tuning-an-instance.md)。
+- **现在可以用 `dcctl upgrade --values` 更改三项设置。** `fleetMembershipPreview.enabled` 允许执行 `groups.membership` 批量变更（预览）。`delegatedAlarmAckPreview.enabled` 允许客户的成员提出告警确认（预览）。`functionalAreas.dashboard-management.shareLinks.epoch` 使此前签发的所有仪表板分享链接失效，这是恢复备份后要执行的步骤。在你设置之前，两项预览功能保持关闭，纪元保持不变。参见[调优实例](./tuning-an-instance.md)。

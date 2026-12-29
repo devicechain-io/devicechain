@@ -1,5 +1,6 @@
 ---
 section: before-upgrade
+order: 2
 ---
 
 ## en

@@ -1,5 +1,6 @@
 ---
 section: whats-new
+order: 67
 ---
 
 ## en

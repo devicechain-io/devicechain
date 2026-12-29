@@ -1,5 +1,6 @@
 ---
 section: whats-new
+order: 48
 ---
 
 ## en
@@ -8,7 +9,7 @@ section: whats-new
 
 ## es
 
-- **Los valores que se muestran una sola vez se ven y se copian igual.** El secreto de un perfil de aprovisionamiento o de una cuenta de servicio, el token de una integración y el enlace de una invitación tienen un botón de copia junto al valor y una advertencia clara de que solo se muestran una vez. Si el navegador no permite que la Console copie, el valor queda seleccionado para que lo copies a mano; ahora también funciona con el enlace de una invitación.
+- **Los valores que se muestran una sola vez se ven y se copian igual.** El secreto de un perfil de aprovisionamiento o de una cuenta de servicio, el token de una integración y el enlace de una invitación tienen un botón de copia junto al valor y una advertencia clara de que solo se muestran una vez. Si el navegador no permite que la consola copie, el valor queda seleccionado para que lo copies a mano; ahora también funciona con el enlace de una invitación.
 
 ## zh-CN
 

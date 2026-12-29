@@ -160,6 +160,8 @@ Una alarma pasa por `ACTIVE/no reconocida` → `ACTIVE/reconocida` → `CLEARED`
 
 Una alarma nombra el dispositivo que la levantó. Consultas las alarmas a nivel de todo el inquilino con filtros (estado, severidad, reconocimiento, dispositivo de origen) en lugar de leerlas desde una entidad superior.
 
+Una lectura que llega tarde a la detección de reglas, por ejemplo porque el servicio de gestión de dispositivos se detuvo mientras la procesaba, se guarda, pero no genera por sí sola una alarma.
+
 ### Severidad y escalamiento
 
 Cada alarma lleva una **severidad**: `CRITICAL`, `MAJOR`, `MINOR`, `WARNING` o `INDETERMINATE`. Una sola condición puede declarar reglas en varios niveles de severidad (por ejemplo `temp > 80 → MAJOR`, `temp > 100 → CRITICAL`). Cuando esas reglas levantan bajo la misma clave de alarma, el motor **escala en el mismo lugar una única alarma activa** hasta el nivel más alto que se cumple en ese momento, y la desescala a medida que las condiciones ceden, en lugar de abrir una alarma separada por nivel. Una acción de levantar alarma sin clave de alarma usa como clave la propia regla (sus tokens de perfil y de regla), así que las reglas que se dejan con ese valor por defecto abren alarmas separadas.

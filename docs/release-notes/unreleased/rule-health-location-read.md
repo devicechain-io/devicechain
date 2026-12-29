@@ -1,5 +1,6 @@
 ---
-section: whats-new
+section: before-upgrade
+order: 9
 ---
 
 ## en

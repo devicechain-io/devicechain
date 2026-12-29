@@ -160,6 +160,8 @@ An alarm moves through `ACTIVE/unacknowledged` → `ACTIVE/acknowledged` → `CL
 
 An alarm names the device that raised it. You query alarms tenant-wide with filters (state, severity, acknowledgement, originating device) rather than reading them off a parent entity.
 
+A reading that reaches rule detection late, for example because device management stopped while handling it, is stored but does not raise an alarm on its own.
+
 ### Severity and escalation
 
 Each alarm carries a **severity**: `CRITICAL`, `MAJOR`, `MINOR`, `WARNING`, or `INDETERMINATE`. A single condition can declare rules at several severity tiers (for example `temp > 80 → MAJOR`, `temp > 100 → CRITICAL`). When those rules raise under the same alarm key, the engine **escalates a single active alarm in place** to the highest tier currently met, and de-escalates as conditions ease, rather than opening a separate alarm per tier. A raise alarm action with no alarm key is keyed on the rule itself (its profile and rule tokens), so rules left at that default open separate alarms.

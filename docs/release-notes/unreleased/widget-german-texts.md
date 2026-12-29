@@ -1,5 +1,6 @@
 ---
 section: whats-new
+order: 54
 ---
 
 ## en
@@ -8,7 +9,7 @@ section: whats-new
 
 ## es
 
-- **Los widgets de los paneles están en alemán.** Con la Console o un panel en alemán, los mensajes, botones y encabezados de tabla de todos los widgets también aparecen en alemán, igual que los encabezados de columna de los archivos que exporta un widget.
+- **Los widgets de los paneles están en alemán.** Con la consola o un panel en alemán, los mensajes, botones y encabezados de tabla de todos los widgets también aparecen en alemán, igual que los encabezados de columna de los archivos que exporta un widget.
 
 ## zh-CN
 
