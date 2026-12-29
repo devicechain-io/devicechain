@@ -127,6 +127,8 @@ export function lazyBoundaries() {
     { what: 'console resource search', chunk: 'searchSources', markers: ['refusedSearchPaths'] },
     { what: 'the English instance settings catalog', chunk: 'SettingsPage', markers: ['localeIssueNotATag'] },
     { what: 'the English devices catalog', chunk: 'devices', markers: ['overviewTrendWindow'] },
+    { what: 'the favourites list', chunk: 'Favourites', markers: ['max-h-[60dvh]'] },
+    { what: 'the favourites requests', chunk: 'favourites', markers: ['FavouriteDevices', 'SetFavourite('] },
     { what: 'dashboard state authoring', chunk: 'StateEditor', markers: ['stateWidgetAction'] },
   ];
 }

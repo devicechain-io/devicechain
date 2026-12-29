@@ -36,6 +36,11 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   `PageShell`, so a new page gets all of it by having a sidebar entry. The list is a link on a
   detail page. A detail page passes **only its own actions** to `PageShell`, never a way back.
 
+- **The star beside a title is [`FavouriteButton`](src/routes/favourites/FavouriteButton.tsx).** A page
+  with a sidebar entry gets it from `AppLayout`; its favourite is keyed by the entry's address, so
+  changing the address loses it. A device and a dashboard place their own, with the record's `id`,
+  never its token, which another record can take over.
+
 - **Tabs.** The detail page owns the tabs; each tab wraps its content in its own
   [`SectionPanel`](src/components/ui/section-panel.tsx). The editing tabs share **one form
   state and one submit** (see the full-replace rule below); read-only or

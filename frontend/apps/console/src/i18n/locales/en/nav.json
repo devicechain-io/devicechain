@@ -60,5 +60,11 @@
   "apiExplorer": "API explorer",
   "operate": "Operate",
   "solutionSetup": "Set up a solution",
-  "path": "Path"
+  "path": "Path",
+  "favourites": "Favourites",
+  "favourite": "Pin to favourites",
+  "favouritesEmpty": "Choose the star beside the title of a page, a device or a dashboard to keep it here.",
+  "favouritesFull": "Remove a favourite first: you can pin up to 10.",
+  "favouriteRemove": "Remove {{name}} from favourites",
+  "favouriteUnavailable": "Unavailable"
 }

@@ -14,6 +14,9 @@ import { useAuth } from '@/auth/AuthProvider';
 import { CurrentUserProvider } from '@/auth/CurrentUserProvider';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { RouteSuspense } from '@/components/RouteSuspense';
+import { TitleMarkContext } from '@/components/ui/page-shell';
+import { FavouriteButton } from '@/routes/favourites/FavouriteButton';
+import { FavouritesContext, pageKey, useFavouritePins } from '@/routes/favourites/useFavourites';
 
 /** Where an address is in the sidebar: its section, its list, and whether it is a record of that list. */
 export function placeOf(pathname: string) {
@@ -45,7 +48,11 @@ function TenantShell() {
   const { pathname } = useLocation();
   const nav = useVisibleNav();
   const place = placeOf(pathname);
+  const favourites = useFavouritePins();
+  // A page can be pinned when it is a sidebar entry this person sees; a record has a star of its own.
+  const page = place && !place.detail && navLeaves(nav).some(({ href }) => href === place.list.href) ? pageKey(place.list.href) : null;
   return (
+    <FavouritesContext value={favourites}>
     <SidebarProvider>
       <SidebarSkipLink />
       <AppSidebar nav={nav} />
@@ -70,11 +77,14 @@ function TenantShell() {
           {/* Key the boundary by route so a page crash auto-clears on navigation. */}
           <ErrorBoundary key={pathname}>
             <RouteSuspense>
-              <PageTitleContext value={announce}><Outlet /></PageTitleContext>
+              <TitleMarkContext value={page && <FavouriteButton kind="PAGE" id={page} />}>
+                <PageTitleContext value={announce}><Outlet /></PageTitleContext>
+              </TitleMarkContext>
             </RouteSuspense>
           </ErrorBoundary>
         </SidebarPage>
       </SidebarInset>
     </SidebarProvider>
+    </FavouritesContext>
   );
 }
