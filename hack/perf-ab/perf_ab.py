@@ -23,8 +23,6 @@ SCHEMA = 1
 HOT_MIN_UPDATES = 1000
 # A relative band is meaningless for a metric that is ~0 in every arm.
 TINY = 1e-9
-# Components using less CPU than this are background, not per-event cost: not reported as metrics.
-MIN_CORES = 0.1
 # Floor for the band (percent): replicates of a deterministic count can agree to 3 digits by luck.
 DEFAULT_FLOOR_PCT = 2.0
 # CPU ratios come from cAdvisor counters sampled over the window and move with whatever else the
@@ -154,9 +152,9 @@ def stmt_deltas(pre, post, warnings, who):
     return groups
 
 
-def _insert_into(table):
+def _insert_into(table, prefix=""):
     # INSERT INTO ["schema".]"table" [AS alias] ( ... ; the services qualify every table with their schema
-    return re.compile(r'^insert into\s+(?:"[^"]+"\.)?"?%s"?\s*(?:as\s+\w+\s*)?\(' % table, re.I)
+    return re.compile(r'^' + prefix + r'insert into\s+(?:"[^"]+"\.)?"?%s"?\s*(?:as\s+\w+\s*)?\(' % table, re.I)
 
 
 EVENTS_INSERT = _insert_into("events")
@@ -164,9 +162,12 @@ EVENTS_INSERT = _insert_into("events")
 HOT_STATEMENTS = {
     "events_insert": EVENTS_INSERT,
     "measurement_events_insert": _insert_into("measurement_events"),
-    "device_states_upsert": _insert_into("device_states"),
+    # ColumnTable.UpsertFresh wraps the INSERT in a CTE. Folded writes still use a plain INSERT.
+    "device_states_upsert": _insert_into("device_states", r"(?:with w as\s*\(\s*)?"),
     "latest_measurements_upsert": _insert_into("latest_measurements"),
 }
+STATE_ROWS = "stmt.device_states_upsert.rows_per_call"
+STATE_NOTE = "For device_states, rows/call counts SQL result rows. The WITH query can return one row for a whole batch."
 
 
 # Statements the platform issues at a rate that does not follow the offered load (leader locks,
@@ -511,17 +512,17 @@ def summarize(d):
         tgt = comp if name == "container_cpu_usage_seconds_total" else thr
         tgt[c] = tgt.get(c, 0.0) + d1
     total_cpu = 0.0
-    for c, v in comp.items():
+    info["cpu_cores"] = {}
+    for c, v in sorted(comp.items(), key=lambda kv: -kv[1]):
         if c.endswith(".standby-backup"):
-            if v / window >= 0.1:
-                warnings.append("a base backup ran on a standby in the window (%s used %.2f cores); it is left out of the CPU metrics" % (c, v / window))
-            continue
-        if v / window < MIN_CORES:
-            continue
-        m["cpu.%s.s_per_1k_events" % c] = v / (events / 1000.0)
-        total_cpu += v
+            if v / window < 0.1:
+                continue
+            warnings.append("a base backup ran on a standby in the window (%s used %.2f cores); it is left out of the CPU metrics" % (c, v / window))
+        else:
+            m["cpu.%s.s_per_1k_events" % c] = v / (events / 1000.0)
+            total_cpu += v
+        info["cpu_cores"][c] = round(v / window, 3)
     m["cpu.total.s_per_1k_events"] = total_cpu / (events / 1000.0)
-    info["cpu_cores"] = {c: round(v / window, 3) for c, v in sorted(comp.items(), key=lambda kv: -kv[1]) if v / window >= MIN_CORES}
     instance_cpu(pre, post, window, events, m, info, warnings)
     info["throttled_s_per_s"] = {c: round(v / window, 4) for c, v in thr.items() if v / window >= 0.02}
     if info["throttled_s_per_s"]:
@@ -688,11 +689,13 @@ def render_md(s):
         L.append("Sim tier `%s`: ingest ceiling %s/s, burst %s." % (meta["tier"], meta.get("tierIngestPerS"), meta.get("tierBurst")))
     L.append("")
     L += ["| metric | per event |", "|---|---:|"]
-    for k in sorted(m):
+    for k in sorted(m.keys() | {STATE_ROWS}):
         if k.startswith(("rate.", "loss.")):
             continue
-        L.append("| %s | %s |" % (k, fmt(m[k])))
+        L.append("| %s | %s |" % (k, fmt(m[k]) if k in m else "not measured"))
     L.append("")
+    if STATE_ROWS in m:
+        L += [STATE_NOTE, ""]
     L.append("CPU cores (mean over the window): " + ", ".join("%s %.2f" % kv for kv in info.get("cpu_cores", {}).items()))
     if info.get("nats_server_share"):
         L.append("NATS message share by server: " + json.dumps(info["nats_server_share"], sort_keys=True))
@@ -845,9 +848,24 @@ def cmd_compare(argv):
             layouts[label] = s.get("layout", {}).get("run")
         L = ["", "## %s against %s   (noise band from %s)" % (label, base_label, source), "",
              "| metric | %s | %s | delta | band | |" % (base_label, label), "|---|---:|---:|---:|---:|---|"]
-        for k in sorted(set(base_vals) & set(vals)):
-            a, b = mean(base_vals[k]), mean(vals[k])
+        for k in sorted(base_vals.keys() | vals.keys() | {STATE_ROWS}):
+            left, right = base_vals.get(k, []), vals.get(k, [])
+            if k.startswith(("cpu.", "stmt.device_states_upsert.")):
+                # Require samples from every replicate before computing a delta.
+                if len(left) != len(base_sums) or len(right) != len(sums):
+                    a = fmt(mean(left)) if len(left) == len(base_sums) else "not measured"
+                    b = fmt(mean(right)) if len(right) == len(sums) else "not measured"
+                    note = "(info)"
+                    if bool(left) != bool(right):
+                        note = "only in %s" % (base_label if left else label)
+                    L.append("| %s | %s | %s | - | - | %s |" % (k, a, b, note))
+                    continue
+            elif not left or not right:
+                continue
+            a, b = mean(left), mean(right)
             if abs(a) < TINY and abs(b) < TINY:
+                if k.startswith("cpu."):
+                    L.append("| %s | %s | %s | - | - | (info) |" % (k, fmt(a), fmt(b)))
                 continue
             if k.startswith("rate.offered"):
                 continue
@@ -865,6 +883,8 @@ def cmd_compare(argv):
             elif k not in bands:
                 mark = (mark + " (no replicate band: floor)").strip()
             L.append("| %s | %s | %s | %+.1f%% | %.1f%% | %s |" % (k, fmt(a), fmt(b), d, band, mark))
+        if STATE_ROWS in base_vals or STATE_ROWS in vals:
+            L += ["", STATE_NOTE]
         sys.stdout.write("\n".join(L) + "\n")
         for s in sums:
             for w in s.get("warnings", []):
@@ -883,6 +903,10 @@ def cmd_compare(argv):
 # self-test: the maths against a synthetic raw tree, including the refusals
 # ---------------------------------------------------------------------------
 def self_test():
+    import contextlib
+    import io
+    import shutil
+
     rc = 0
     with tempfile.TemporaryDirectory() as tmp:
         arm = os.path.join(tmp, "arm")
@@ -899,15 +923,18 @@ def self_test():
                     json.dump({"routes": [{"rid": 1, "in_msgs": base * 4, "out_msgs": base * 4, "in_bytes": base * 100, "out_bytes": base * 100}]}, f)
                 with open(os.path.join(d, "nats-%s-connz.json" % pod), "w") as f:
                     json.dump({"connections": [{"cid": 7, "in_msgs": base * 2, "out_msgs": base * 3, "in_bytes": 0, "out_bytes": 0}]}, f)
-            stmts = [{"q": "INSERT INTO events (a,b) VALUES ($1,$2),($3,$4)", "id": "1", "db": "x", "calls": 100 * scale, "rows": 3200 * scale, "ms": 5 * scale, "walb": 0, "walr": 0},
-                     {"q": "INSERT INTO device_states (a) VALUES ($1) ON CONFLICT", "id": "2", "db": "x", "calls": 50 * scale, "rows": 1600 * scale, "ms": 1, "walb": 0, "walr": 0}]
+            stmts = [{"q": "INSERT INTO events (a,b) VALUES ($1,$2),($3,$4)", "id": "1", "db": "x", "calls": 100 * scale, "rows": 3200 * scale, "ms": 5 * scale, "walb": 0, "walr": 0}]
+            # Recorded pg_stat_statements prefix from the envelope runs. The outer SELECT returns one row.
+            state = {"q": 'WITH w AS (INSERT INTO "device-state"."device_states" AS t ("tenant_id","created_at","updated_at","device_token","incarnation","external_id","source","active","',
+                     "id": "2", "db": "app", "calls": 12117 * scale, "rows": 12117 * scale}
             for name in ("tsdb", "rdb"):
                 with open(os.path.join(d, "db-%s.json" % name), "w") as f:
                     json.dump({"t": 1000 + 100 * scale, "lsn": 5000 + 3200 * 2000 * scale, "inRecovery": False, "wal": {"wal_records": 10 + 6400 * scale},
                                "ckptTimed": 5 + scale, "ckptReq": 1 + 2 * scale,
-                               "reset": "r", "dealloc": 0, "stmts": stmts if name == "tsdb" else []}, f)
+                               "reset": "r", "dealloc": 0, "stmts": stmts if name == "tsdb" else [state]}, f)
             with open(os.path.join(d, "cadvisor-n1.prom"), "w") as f:
                 f.write('container_cpu_usage_seconds_total{container="svc",namespace="dci",pod="device-state-abc12345-xyz12"} %d 1\n' % (10 + 32 * scale))
+                f.write('container_cpu_usage_seconds_total{container="svc",namespace="dci",pod="event-processing-abc12345-xyz12"} %d 1\n' % (10 + 5 * scale))
                 f.write('container_cpu_usage_seconds_total{container="svc",namespace="dci",pod="perf-ab-loadgen"} %d 1\n' % (10 + 99 * scale))
             with open(os.path.join(d, "pods.json"), "w") as f:
                 json.dump([], f)
@@ -939,7 +966,7 @@ def self_test():
         s = load(os.path.join(arm, "summary.json"))["metrics"]
         want = {"nats.total_msgs_per_event": (2 * 2 * 10000) / 3200.0, "nats.client_in_msgs_per_event": 2 * 2000 / 3200.0,
                 "nats.nonclient_out_msgs_per_event": (2 * 10000 - 2 * 3000) / 3200.0, "nats.route_in_msgs_per_event": 2 * 4000 / 3200.0,
-                "db.tsdb.wal_bytes_per_event": 2000.0, "stmt.events_insert.rows_per_call": 32.0, "stmt.device_states_upsert.rows_per_call": 32.0,
+                "db.tsdb.wal_bytes_per_event": 2000.0, "stmt.events_insert.rows_per_call": 32.0,
                 "cpu.device-state.s_per_1k_events": 32 / 3.2, "rate.achieved_eps": 32.0, "nats.js_api_calls_per_event": 2 * 100 / 3200.0,
                 # the S0 additions: checkpoint cause, HOT ratio, dead tuples, autovacuum, DB CPU by role (postgres container only)
                 "db.tsdb.checkpoints_timed": 1.0, "db.tsdb.checkpoints_requested": 2.0,
@@ -956,6 +983,48 @@ def self_test():
             sys.stderr.write("self-test: the loadgen pod's CPU was counted\n")
             rc = 1
         summ = load(os.path.join(arm, "summary.json"))
+        cpu = "cpu.event-processing.s_per_1k_events"
+        if (s.get(cpu) != 5 / 3.2 or summ["info"]["cpu_cores"].get("event-processing") != 0.05
+                or s["cpu.total.s_per_1k_events"] != (32 + 5 + 64 + 16 + 8 + 4) / 3.2):
+            sys.stderr.write("self-test: test_low_cpu_total: 0.05 core service missing from list or total\n")
+            rc = 1
+        state_rows = "stmt.device_states_upsert.rows_per_call"
+        if s.get(state_rows) != 1 or s.get("stmt.device_states_upsert.calls_per_s") != 121.17:
+            sys.stderr.write("self-test: test_state_cte: expected 1 result row/call at 121.17 calls/s\n")
+            rc = 1
+
+        # A second arm lacks one service and has only an unrelated write in the same CTE.
+        other = os.path.join(tmp, "other")
+        shutil.copytree(arm, other)
+        with open(os.path.join(other, "meta.json"), "w") as f:
+            json.dump({"arm": "other", "offered": 32}, f)
+        for when in ("pre", "post"):
+            snap = os.path.join(other, "raw", when)
+            cad = os.path.join(snap, "cadvisor-n1.prom")
+            with open(cad) as f:
+                lines = f.readlines()
+            with open(cad, "w") as f:
+                f.writelines(line for line in lines if "event-processing" not in line)
+            db = os.path.join(snap, "db-rdb.json")
+            doc = load(db)
+            doc["stmts"][0]["q"] = doc["stmts"][0]["q"].replace("device_states", "device_states_history")
+            with open(db, "w") as f:
+                json.dump(doc, f)
+        with contextlib.redirect_stdout(io.StringIO()) as report:
+            summarize(other)
+        missing = "| %s | not measured |" % state_rows
+        if state_rows in load(os.path.join(other, "summary.json"))["metrics"] or missing not in report.getvalue():
+            sys.stderr.write("self-test: test_no_state_match: expected %s\n" % missing)
+            rc = 1
+        for arms, values in (([arm, other], "1.562 | not measured"), ([other, arm], "not measured | 1.562")):
+            with contextlib.redirect_stdout(io.StringIO()) as comparison:
+                cmd_compare(arms)
+            if "| %s | %s | - | - | only in t |" % (cpu, values) not in comparison.getvalue():
+                sys.stderr.write("self-test: test_one_arm_cpu: expected %s for %s\n" % (values, cpu))
+                rc = 1
+        if "| %s | not measured | 1.000 | - | - |" % state_rows not in comparison.getvalue():
+            sys.stderr.write("self-test: test_no_state_match: missing upsert received a comparison value\n")
+            rc = 1
         # a HOT ratio over a handful of updates is absent, not a number (devices: 10 updates)
         if "db.rdb.hot_ratio.device-management/devices" in s or "db.tsdb.hot_ratio" in s:
             sys.stderr.write("self-test: a HOT ratio was reported over fewer than %d updates\n" % HOT_MIN_UPDATES)
