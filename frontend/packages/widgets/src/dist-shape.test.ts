@@ -423,3 +423,28 @@ describe('the built package', () => {
     }
   });
 });
+
+// `/scada` is for code with no React in it (a 3D scene), so its WHOLE graph is bundled here,
+// dependencies included: anything it reaches shows up as an input, whoever imported it.
+describe('the built /scada entry', () => {
+  it('bundles to the state rules and the band rule only, small and free of React', async () => {
+    const result = await esbuild.build({
+      entryPoints: [path.join(distDir, 'scada.js')],
+      bundle: true,
+      write: false,
+      metafile: true,
+      minify: true,
+      format: 'esm',
+      platform: 'browser',
+      logLevel: 'silent',
+    });
+    const inputs = Object.keys(result.metafile.inputs);
+    // Reach control: the band rule really was followed into the SDK.
+    expect(inputs.some((f) => f.includes('widget-sdk/dist/'))).toBe(true);
+    const foreign = inputs.filter((f) => !/^(dist|\.\.\/widget-sdk\/dist)\//.test(f));
+    expect(foreign, 'nothing outside the two packages').toEqual([]);
+    const code = result.outputFiles[0].text;
+    expect(code).toContain('reverse');
+    expect(code.length).toBeLessThan(2_500);
+  });
+});
