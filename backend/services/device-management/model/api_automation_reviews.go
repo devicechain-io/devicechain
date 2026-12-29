@@ -222,6 +222,11 @@ func (api *Api) RunAutomationReview(ctx context.Context, person actiongate.Appro
 	if err != nil {
 		return nil, err
 	}
+	// Compare authored limits. Only the published baseline has a version stamp.
+	base.Outcome, err = outcomeDocument(base.Outcome, "")
+	if err != nil {
+		return nil, err
+	}
 	classification, err := classifyAutomationReview(base, draft)
 	if err != nil {
 		return nil, err

@@ -109,48 +109,74 @@ func ParseCandidate(doc []byte) (Spec, error) {
 	if !ok || err != nil || n < 1 || strconv.FormatInt(n, 10) != version {
 		return Spec{}, errors.New("invalid profile version")
 	}
-	m := d.SettingMeasurement
-	for _, field := range [][2]string{
-		{"groupToken", d.GroupToken}, {"deviceToken", d.DeviceToken}, {"profileVersion", token},
-		{"settingMeasurement.name", m.Name},
-		{"measurement", d.Measurement}, {"configKey", d.ConfigKey},
-	} {
+	for _, field := range [][2]string{{"groupToken", d.GroupToken}, {"deviceToken", d.DeviceToken}} {
 		if err := intent.ValidateToken(field[0], field[1]); err != nil {
 			return Spec{}, err
-		}
-	}
-	for _, unit := range []string{d.Unit, d.SettingUnit} {
-		if unit == "" || strings.TrimSpace(unit) != unit || strings.ContainsRune(unit, 0) || len(unit) > intent.MaxTokenLen {
-			return Spec{}, errors.New("invalid unit")
 		}
 	}
 	switch {
 	case d.GroupVersion < 1 || d.GroupVersion > math.MaxInt32:
 		return Spec{}, errors.New("invalid group version")
-	case m.Name == d.Measurement || m.Unit != d.SettingUnit || m.Scale < 1:
-		return Spec{}, errors.New("invalid setting measurement")
-	case d.MinSetting < math.MinInt64/m.Scale || d.MaxSetting > math.MaxInt64/m.Scale:
-		return Spec{}, errors.New("setting exceeds scaled range")
-	case d.SettingType != intent.ValueTypeLong || d.Scale < 1 ||
-		d.Direction != "DIRECT" && d.Direction != "INVERSE":
-		return Spec{}, errors.New("unsupported profile")
 	case d.Low < d.PlausibleMin || d.Low > d.High || d.High > d.PlausibleMax:
 		return Spec{}, errors.New("invalid target band")
-	case d.MinProgress < 1 || uint64(d.MinProgress) > uint64(d.PlausibleMax)-uint64(d.PlausibleMin) ||
-		d.ResponseDeadlineSeconds <= d.SettleSeconds || d.ResponseDeadlineSeconds > math.MaxInt64/int64(time.Second):
-		return Spec{}, errors.New("invalid response limits")
-	case d.MinSetting >= d.MaxSetting || d.Step <= 0 || uint64(d.Step) > uint64(d.MaxSetting)-uint64(d.MinSetting):
-		return Spec{}, errors.New("invalid setting limits")
-	case d.MaxAgeSeconds < 1 || d.MaxAgeSeconds > 300 || d.MinIntervalSeconds < 1800 ||
-		d.MinIntervalSeconds > math.MaxInt64/int64(time.Second) || d.SettleSeconds < 1 || d.SettleSeconds > d.MinIntervalSeconds:
-		return Spec{}, errors.New("invalid timing")
-	case d.MaxPosts < 1 || d.MaxPosts > 4 || d.Step > math.MaxInt64/4 ||
-		d.MaxMovement < d.Step || d.MaxMovement > 4*d.Step:
-		return Spec{}, errors.New("invalid rolling limits")
+	}
+	if err := d.validateEquipment(token); err != nil {
+		return Spec{}, err
 	}
 	digest, err := ledger.Digest(d)
 	if err != nil {
 		return Spec{}, err
 	}
 	return Spec{d, digest}, nil
+}
+
+// ParseDeclaration checks an unversioned equipment draft with the candidate's limits.
+func ParseDeclaration(raw []byte, token string) (Profile, error) {
+	var d document
+	if err := intent.DecodeFields(raw, &d, equipmentFields[1:]...); err != nil {
+		return Profile{}, err
+	}
+	if d.PlausibleMin > d.PlausibleMax {
+		return Profile{}, errors.New("plausibleMin exceeds plausibleMax")
+	}
+	return d.Profile, d.validateEquipment(token)
+}
+
+func (d document) validateEquipment(token string) error {
+	m := d.SettingMeasurement
+	for _, field := range [][2]string{
+		{"profileVersion", token},
+		{"settingMeasurement.name", m.Name},
+		{"measurement", d.Measurement}, {"configKey", d.ConfigKey},
+	} {
+		if err := intent.ValidateToken(field[0], field[1]); err != nil {
+			return err
+		}
+	}
+	for _, unit := range []string{d.Unit, d.SettingUnit} {
+		if unit == "" || strings.TrimSpace(unit) != unit || strings.ContainsRune(unit, 0) || len(unit) > intent.MaxTokenLen {
+			return errors.New("invalid unit or settingUnit")
+		}
+	}
+	switch {
+	case m.Name == d.Measurement || m.Unit != d.SettingUnit || m.Scale < 1:
+		return errors.New("invalid settingMeasurement name, unit or scale")
+	case d.MinSetting < math.MinInt64/m.Scale || d.MaxSetting > math.MaxInt64/m.Scale:
+		return errors.New("minSetting or maxSetting exceeds scaled range")
+	case d.SettingType != intent.ValueTypeLong || d.Scale < 1 ||
+		d.Direction != "DIRECT" && d.Direction != "INVERSE":
+		return errors.New("invalid settingType, scale or direction")
+	case d.MinProgress < 1 || uint64(d.MinProgress) > uint64(d.PlausibleMax)-uint64(d.PlausibleMin) ||
+		d.ResponseDeadlineSeconds <= d.SettleSeconds || d.ResponseDeadlineSeconds > math.MaxInt64/int64(time.Second):
+		return errors.New("invalid response limits (minProgress or responseDeadlineSeconds)")
+	case d.MinSetting >= d.MaxSetting || d.Step <= 0 || uint64(d.Step) > uint64(d.MaxSetting)-uint64(d.MinSetting):
+		return errors.New("invalid setting limits (minSetting, maxSetting or step)")
+	case d.MaxAgeSeconds < 1 || d.MaxAgeSeconds > 300 || d.MinIntervalSeconds < 1800 ||
+		d.MinIntervalSeconds > math.MaxInt64/int64(time.Second) || d.SettleSeconds < 1 || d.SettleSeconds > d.MinIntervalSeconds:
+		return errors.New("invalid timing (maxAgeSeconds, minIntervalSeconds or settleSeconds)")
+	case d.MaxPosts < 1 || d.MaxPosts > 4 || d.Step > math.MaxInt64/4 ||
+		d.MaxMovement < d.Step || d.MaxMovement > 4*d.Step:
+		return errors.New("invalid rolling limits (maxPosts, step or maxMovement)")
+	}
+	return nil
 }

@@ -70,17 +70,7 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 	if !s.MatchesEquipment(snap.Outcome) {
 		return f, gorm.ErrRecordNotFound
 	}
-	for _, m := range snap.Metrics {
-		if m == nil || m.Expression.Valid || !m.Unit.Valid || m.DataType != string(MetricInt) && m.DataType != string(MetricDouble) {
-			continue
-		}
-		if m.MetricKey == p.Measurement && m.Unit.String == p.Unit {
-			f.Measurement = uint64(m.ID)
-		}
-		if m.MetricKey == p.SettingMeasurement.Name && m.Unit.String == p.SettingUnit {
-			f.Setting = uint64(m.ID)
-		}
-	}
+	f.Measurement, f.Setting = outcomeMeasurements(snap.Metrics, p.Profile)
 	rev, err := latestConfigurationRevision(tx, d.ID)
 	if err != nil {
 		return f, err

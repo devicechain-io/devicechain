@@ -161,6 +161,7 @@ type Profile struct {
 	Location                 *Location          `json:"location,omitempty"`
 	ConfigurationDeclaration []ConfigKey        `json:"configurationDeclaration,omitempty"`
 	Decoder                  Doc                `json:"decoder,omitempty"`
+	Outcome                  Doc                `json:"outcome,omitempty"`
 	Metrics                  []Metric           `json:"metrics,omitempty"`
 	CalculatedMetrics        []CalculatedMetric `json:"calculatedMetrics,omitempty"`
 	Commands                 []Command          `json:"commands,omitempty"`
