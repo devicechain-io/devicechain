@@ -1,0 +1,221 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { routes } from './App';
+import { createCommand, customerLink } from './placement';
+import { MemorySession } from './provider';
+import type { Instance, Placement, PlacementReservation } from './contract.generated';
+import en from './i18n/locales/en/fleet.json';
+
+const text = en.tenants;
+const west: Instance = {
+  id: 'one', mode: 'observeOnly', desiredGeneration: 4, ready: 'True', stale: false, connected: true,
+  binding: { clusterId: 'west', enrollmentUid: 'e1', instanceName: 'factory', instanceUid: 'u1' },
+  observedAt: '2026-12-29T15:00:00Z', observationAgeSeconds: 3,
+  spec: { provider: 'gke', managed: true, tls: true, host: 'west.example.org', mqttExposure: 'gateway', mqttHost: 'mqtt.west.example.org' },
+};
+const east: Instance = {
+  ...west, id: 'two', binding: { ...west.binding, clusterId: 'east', instanceUid: 'u2' }, spec: { ...west.spec!, host: 'east.example.org' },
+};
+const active: Placement = {
+  id: 'p1', token: 'acme-1', binding: west.binding, https: 'https://west.example.org', mqtt: 'mqtts://mqtt.west.example.org:8883',
+  pending: false, instanceId: 'one', name: "O'Hara Mills", tier: 'silver', requestId: 'request-1',
+};
+const pending: Placement = { ...active, pending: true, https: '', mqtt: '' };
+
+type Post = { path: string; body?: PlacementReservation };
+type Served = { placement?: Placement; instances?: Instance[]; post?: (post: Post) => Placement | Response };
+
+// The provider as these pages see it. A Response with status 500 stands for any lost answer.
+async function open(path: string, served: Served) {
+  const posts: Post[] = [];
+  const send = vi.fn<typeof fetch>(async (input, init) => {
+    const target = String(input).replace('/provider/v1/projects/alpha', '');
+    if (init?.method === 'POST') {
+      const post = { path: target, body: init.body ? JSON.parse(String(init.body)) : undefined };
+      posts.push(post);
+      const answer = served.post!(post);
+      return answer instanceof Response ? answer : Response.json(answer);
+    }
+    if (target.startsWith('/instances?')) return Response.json({ items: served.instances ?? [west, east] });
+    if (target.startsWith('/placements?')) return Response.json({ items: served.placement ? [served.placement] : [] });
+    if (served.placement && target.startsWith('/placements/')) return Response.json({ ...served.placement });
+    return Response.json({ code: 'NotFound' }, { status: 404 });
+  });
+  vi.stubGlobal('fetch', send);
+  const router = createMemoryRouter(routes(new MemorySession('provider-secret')), { initialEntries: ['/projects/alpha/' + path] });
+  render(<RouterProvider router={router} />);
+  await screen.findByRole('heading', { level: 1 });
+  return { posts, send, router };
+}
+
+const refused = (code: string, status = 409) => Response.json({ code }, { status });
+const lost = () => new Response(null, { status: 500 });
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
+const click = async (name: string) => act(async () => { fireEvent.click(button(name)); });
+const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const anchors = () => screen.queryAllByRole('link').map(link => link.getAttribute('href')!).filter(href => !href.startsWith('/'));
+
+async function reserve() {
+  type(text.name, ' Acme ');
+  type(text.tier, 'silver');
+  fireEvent.click(screen.getByRole('combobox', { name: en.instance }));
+  fireEvent.click(screen.getByRole('option', { name: 'factory · west' }));
+  await click(text.reserveSend);
+}
+async function confirm(tier: string) {
+  type(text.tierThere, tier);
+  await click(text.confirmSend);
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
+});
+
+it.each([['pending', pending], ['abandoned', { ...pending, retiredAt: '2026-12-29T15:00:00Z' }],
+  ['retired', { ...active, retiredAt: '2026-12-29T15:00:00Z' }]] as const)('never shows a customer link for a %s tenant', async (state, placement) => {
+  await open('tenants/p1', { placement });
+  expect(screen.getByText(text.states[state])).toBeTruthy();
+  expect(anchors()).toEqual([]);
+  expect(document.body.textContent).not.toContain('https://');
+  expect(screen.queryByText(text.link)).toBeNull();
+  // Not even where a provider answered with addresses it should have held back.
+  expect(customerLink({ ...placement, https: active.https }, west)).toBeUndefined();
+});
+
+it('links only to the https address the provider approved for that instance', async () => {
+  expect(customerLink(active, west)).toBe('https://west.example.org');
+  for (const [https, host] of [
+    ['http://west.example.org', 'west.example.org'], ['https://west.example.org', 'moved.example.org'],
+    ['https://west.example.org/path', 'west.example.org/path'], ['https://a@evil.example', 'a@evil.example'], ['', ''],
+  ]) expect(customerLink({ ...active, https }, { ...west, spec: { ...west.spec!, host } })).toBeUndefined();
+  expect(customerLink(active, { ...west, spec: { ...west.spec!, tls: false } })).toBeUndefined();
+  // A replacement instance with the same name and address is not the tenant's home.
+  await open('tenants/p1', { placement: active, instances: [{ ...west, binding: { ...west.binding, instanceUid: 'new' } }] });
+  expect(screen.getByText(text.noLink)).toBeTruthy();
+  expect(anchors()).toEqual([]);
+});
+
+it('opens and copies the plain link, and sends the instance nothing of the provider', async () => {
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+  const { send } = await open('tenants/p1', { placement: active });
+  expect(anchors()).toEqual(['https://west.example.org']);
+  expect(screen.getByRole('link', { name: 'factory' }).getAttribute('href')).toBe('/projects/alpha/instances/one');
+  expect(screen.getByRole('link', { name: 'https://west.example.org' }).getAttribute('rel')).toBe('noopener noreferrer');
+  await click(text.copyLink);
+  expect(writeText).toHaveBeenCalledWith('https://west.example.org');
+  expect(screen.getByText(text.copied)).toBeTruthy();
+  for (const [url] of send.mock.calls) expect(String(url)).toMatch(/^\/provider\/v1\/projects\/alpha\//);
+  expect(document.body.innerHTML).not.toContain('provider-secret');
+});
+
+it('reserves on the chosen instance and then shows the exact command', async () => {
+  const served: Served = { post: ({ body }) => served.placement = { ...body!, pending: true, https: '', mqtt: '' } };
+  const { posts, router } = await open('reserve', served);
+  await click(text.reserveSend);
+  expect(screen.getByRole('alert').textContent).toBe(text.refused.InvalidRequest);
+  expect(posts).toEqual([]);
+  await reserve();
+  const { body } = posts[0];
+  expect(body).toMatchObject({ name: 'Acme', tier: 'silver', instanceId: 'one', binding: west.binding, https: active.https, mqtt: active.mqtt });
+  expect(router.state.location.pathname).toBe('/projects/alpha/tenants/' + body!.id);
+  expect(screen.getByText(`dcctl tenant create --server west.example.org --tls --id ${body!.token} --name 'Acme' --tier silver ` +
+    '--email "$OPERATOR_EMAIL" --password "$OPERATOR_PASSWORD"')).toBeTruthy();
+  expect(createCommand(pending, 'h')).toContain(`--name 'O'\\''Hara Mills' `);
+  expect(sessionStorage.length).toBe(0);
+});
+
+it('after a lost reply offers only to look again or repeat the same request, even after a reload', async () => {
+  const served: Served = { post: lost };
+  const first = await open('reserve', served);
+  await reserve();
+  const stuck = () => {
+    expect(screen.getByRole('alert').textContent).toBe(text.lost);
+    expect(screen.queryByRole('combobox', { name: en.instance })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByText('east')).toBeNull();
+  };
+  stuck();
+  cleanup();
+  const { posts, router } = await open('reserve', served);
+  stuck();
+  await click(text.lookAgain);
+  expect(screen.getByRole('alert').textContent).toBe(text.absent);
+  await click(text.sendAgain);
+  stuck();
+  expect(posts).toEqual(first.posts);
+  served.placement = { ...posts[0].body!, pending: true, https: '', mqtt: '' };
+  await click(text.lookAgain);
+  expect(router.state.location.pathname).toBe('/projects/alpha/tenants/' + posts[0].body!.id);
+  expect(posts).toHaveLength(1);
+});
+
+it('treats another tenant’s answer as unknown, and a refusal as final', async () => {
+  let answer: Placement | Response = pending;
+  await open('reserve', { post: () => answer });
+  await reserve();
+  expect(screen.getByRole('alert').textContent).toBe(text.lost);
+  answer = refused('StaleBinding');
+  await click(text.sendAgain);
+  expect(screen.getByRole('alert').textContent).toBe(text.refused.StaleBinding);
+  expect(button(text.reserveSend)).toBeTruthy();
+});
+
+it('never shows a confirmation with the wrong tier as a success', async () => {
+  let answer: Placement | Response = refused('PlacementConflict');
+  const served: Served = { placement: pending, post: () => answer };
+  const { posts } = await open('tenants/p1', served);
+  await confirm('gold');
+  expect(screen.getByRole('alert').textContent).toBe(text.refused.WrongTier);
+  expect(posts).toEqual([]);
+  await confirm('silver');
+  expect(screen.getByRole('alert').textContent).toBe(text.refused.PlacementConflict);
+  for (const wrong of [{ ...active, tier: 'gold' }, lost()]) {
+    answer = wrong;
+    await confirm('silver');
+    expect(screen.getByRole('alert').textContent).toBe(text.lostChange);
+    expect(screen.queryByText(text.states.active)).toBeNull();
+  }
+  served.post = () => served.placement = active;
+  await confirm('silver');
+  expect(posts.at(-1)).toEqual({ path: '/placements/confirm', body: { ...active, pending: undefined } });
+  expect(screen.getByText(text.states.active)).toBeTruthy();
+  expect(anchors()).toEqual(['https://west.example.org']);
+});
+
+it('offers no creation or confirmation on an instance that is not ready', async () => {
+  await open('tenants/p1', { placement: pending, instances: [{ ...west, stale: true }] });
+  expect(screen.getByText(text.notEligible)).toBeTruthy();
+  expect(screen.queryByText(text.confirm)).toBeNull();
+  cleanup();
+  await open('reserve', { instances: [{ ...west, mode: 'discovered' }] });
+  expect(screen.getByText(text.noInstances)).toBeTruthy();
+});
+
+it.each([['abandon', pending], ['retire', active]] as const)('will %s only when asked twice', async (kind, placement) => {
+  const served: Served = { placement, post: () => served.placement = { ...placement, retiredAt: '2026-12-29T15:00:00Z' } };
+  const { posts } = await open('tenants/p1', served);
+  await click(text[kind].title);
+  expect(posts).toEqual([]);
+  await click(text[kind].send);
+  expect(posts).toEqual([{ path: `/placements/p1/${kind}`, body: undefined }]);
+  expect(screen.getByText(text.states[kind === 'abandon' ? 'abandoned' : 'retired'])).toBeTruthy();
+  expect(screen.queryByRole('button', { name: text[kind].title })).toBeNull();
+});
+
+it('lists where each tenant lives, and leads to the other sections', async () => {
+  await open('tenants', { placement: { ...active, name: undefined, tier: undefined } });
+  expect(screen.getByRole('link', { name: 'acme-1' }).getAttribute('href')).toBe('/projects/alpha/tenants/p1');
+  expect(screen.getByRole('cell', { name: 'west' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: text.reserve }).getAttribute('href')).toBe('/projects/alpha/reserve');
+  expect(screen.getByRole('link', { name: en.usage.open }).getAttribute('href')).toBe('/projects/alpha/usage');
+  expect(screen.getByRole('link', { name: en.usage.toInstances }).getAttribute('href')).toBe('/projects/alpha/instances');
+  expect(anchors()).toEqual([]);
+});

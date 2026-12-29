@@ -192,6 +192,26 @@ export class ProviderClient {
     return this.request<api.ExportUsageResponse>(api.exportUsage, signal, { query });
   }
 
+  listPlacements(query: api.ListPlacementsQuery, signal?: AbortSignal) {
+    return this.request<api.ListPlacementsResponse>(api.listPlacements, signal, { query });
+  }
+
+  getPlacement(id: string, signal?: AbortSignal) {
+    return this.request<api.GetPlacementResponse>(api.getPlacement, signal, { id });
+  }
+
+  reservePlacement(body: api.ReservePlacementRequest) {
+    return this.request<api.ReservePlacementResponse>(api.reservePlacement, undefined, { body });
+  }
+
+  confirmPlacement(body: api.ConfirmPlacementRequest) {
+    return this.request<api.ConfirmPlacementResponse>(api.confirmPlacement, undefined, { body });
+  }
+
+  endPlacement(id: string, kind: 'retire' | 'abandon') {
+    return this.request<api.Placement>(kind === 'retire' ? api.retirePlacement : api.abandonPlacement, undefined, { id });
+  }
+
   acceptAdoption(digest: string, signal?: AbortSignal) {
     return this.request<api.AcceptAdoptionResponse>(api.acceptAdoption, signal, { body: { digest } });
   }

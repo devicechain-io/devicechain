@@ -250,5 +250,70 @@
       "ENVELOPE_EXPIRED": "Niemand hat sie rechtzeitig genehmigt.",
       "Cancelled": "Die Anforderung wurde zurückgezogen."
     }
+  },
+  "tenants": {
+    "title": "Mandanten",
+    "open": "Mandanten anzeigen",
+    "pagination": "Mandantenseiten",
+    "empty": "In diesem Projekt sind noch keine Mandanten verzeichnet.",
+    "name": "Mandantenname",
+    "status": "Status",
+    "tier": "Stufe",
+    "token": "Mandanten-ID auf der Instanz",
+    "id": "Verzeichnis-ID",
+    "endedAt": "Beendet am",
+    "details": "Details",
+    "reserve": "Platz für einen Mandanten reservieren",
+    "reserveHelp": "Damit wird ein Platz auf einer Instanz freigehalten. Der Mandant wird noch nicht angelegt. Die nächste Seite zeigt, wie Sie ihn anlegen.",
+    "choose": "Instanz auswählen",
+    "noInstances": "Keine übernommene Instanz ist bereit und hat öffentliche Adressen für Konsole und Geräte.",
+    "reserveSend": "Diesen Platz reservieren",
+    "sending": "Wird reserviert…",
+    "unknown": "Ergebnis unbekannt",
+    "lost": "Die Antwort ging verloren. Wir wissen nicht, ob der Platz reserviert wurde. Sehen Sie erneut nach, bevor Sie etwas anderes tun, und reservieren Sie diesen Mandanten nicht auf einer anderen Instanz.",
+    "absent": "Der Anbieter hat derzeit keinen solchen Eintrag. Die Anfrage kann noch eintreffen. Sehen Sie erneut nach oder senden Sie dieselbe Anfrage noch einmal für dieselbe Instanz.",
+    "lookAgain": "Erneut nachsehen",
+    "sendAgain": "Dieselbe Anfrage erneut senden",
+    "lostChange": "Die Antwort ging verloren. Wir wissen nicht, ob die Änderung gespeichert wurde. Sehen Sie erneut nach, bevor Sie fortfahren.",
+    "link": "Kundenlink",
+    "linkHelp": "Geben Sie diesen dauerhaften Link an den Kunden weiter. Er meldet sich dort mit seinem Konto auf der Instanz an.",
+    "noLink": "Es wird kein Link angezeigt, weil die Instanz die genehmigte Adresse derzeit nicht meldet.",
+    "copyLink": "Link kopieren",
+    "copied": "Kopiert",
+    "copyFailed": "Kopieren nicht möglich. Markieren und kopieren Sie den Text.",
+    "create": "1. Mandanten anlegen",
+    "createHelp": "Eine für die Instanz zuständige Person führt diesen Befehl aus. Er liest ihre Anmeldedaten aus OPERATOR_EMAIL und OPERATOR_PASSWORD.",
+    "notEligible": "Die Instanz hat sich geändert oder ist nicht bereit. Der Mandant kann dort derzeit weder angelegt noch bestätigt werden. Prüfen Sie die Instanz oder geben Sie diese Reservierung auf.",
+    "copyCommand": "Befehl kopieren",
+    "confirm": "2. Mandanten bestätigen",
+    "confirmHelp": "Öffnen Sie den Mandanten auf der Instanz. Prüfen Sie, dass er aktiviert ist und dass ID und Name mit den Details unten übereinstimmen. Geben Sie dann die dort angezeigte Stufe ein.",
+    "tierThere": "Auf der Instanz angezeigte Stufe",
+    "confirmSend": "Diesen Mandanten bestätigen",
+    "keep": "Zurück",
+    "missing": "In diesem Projekt ist kein solcher Mandant verzeichnet.",
+    "states": {
+      "active": "Aktiv",
+      "pending": "Wartet auf Bestätigung",
+      "retired": "Stillgelegt",
+      "abandoned": "Aufgegeben"
+    },
+    "abandon": {
+      "title": "Diese Reservierung aufgeben",
+      "help": "Tun Sie dies nur, wenn der Mandant nicht auf der Instanz angelegt wurde. Es ist endgültig, und die Mandanten-ID kann auf dieser Instanz nicht mehr verwendet werden.",
+      "send": "Endgültig aufgeben"
+    },
+    "retire": {
+      "title": "Diesen Mandanten stilllegen",
+      "help": "Damit verschwindet der Kundenlink dauerhaft aus dieser Konsole. Der Mandant wird auf der Instanz weder gelöscht noch angehalten.",
+      "send": "Endgültig stilllegen"
+    },
+    "refused": {
+      "InvalidRequest": "Geben Sie Name, Stufe und Mandanten-ID ein und wählen Sie eine Instanz. Stufe und ID können Buchstaben, Ziffern, Bindestriche und Unterstriche enthalten.",
+      "StaleBinding": "Die Instanz hat sich geändert, ist nicht bereit oder ihre letzte Beobachtung ist zu alt. Es wurde nichts geändert.",
+      "PlacementConflict": "Das stimmt nicht mit den gespeicherten Daten des Anbieters überein, oder die Mandanten-ID ist auf dieser Instanz bereits vergeben. Es wurde nichts geändert.",
+      "NotFound": "Sie haben keine Berechtigung für diese Aktion, oder der Eintrag hat sich bereits geändert.",
+      "Unauthorized": "Ihre Sitzung ist nicht mehr gültig. Melden Sie sich erneut an.",
+      "WrongTier": "Das ist nicht die reservierte Stufe. Es wurde nichts bestätigt. Korrigieren Sie zuerst die Stufe auf der Instanz."
+    }
   }
 }
