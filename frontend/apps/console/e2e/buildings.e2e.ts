@@ -52,7 +52,7 @@ const answers: Record<string, (variables: Json) => unknown> = {
     state: 'ACTIVE', acknowledged: false, severity, raisedTime: '2026-12-29T08:00:00Z', clearedTime: null, acknowledgedTime: null, acknowledgedBy: null, lastValue: 1,
   }))) }),
 };
-const refuse = () => null;
+const refused = (code: string, more: Json = {}) => ({ errors: [{ message: 'building change failed', extensions: { code, ...more } }] });
 const draft = {
   schemaVersion: 1, frame: { id: '7', token: 'site', revision: 2, latitude: 48.1, longitude: 11.5, elevationMeters: 520, yawDegrees: 0 },
   floors: [{
@@ -61,7 +61,8 @@ const draft = {
     rooms: shapes.map(([key, name, polygon]) => ({ key, name, kind: 'ROOM', polygon })),
   }],
 };
-answers.BuildingDraft = () => ({ buildingDraft: JSON.stringify(draft) });
+const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt } });
+answers.BuildingDraft = () => drafted(draft);
 answers.BuildingVersions = () => ({ buildingVersions: [3, 2, 1].map((version) => ({ version, publishedAt: `2026-12-${10 + version * 3}T09:30:00Z`, publishedBy: version === 2 ? 'lee@example.com' : 'sam@example.com' })) });
 answers.LocalFrames = () => ({ localFrames: pages([{ name: 'Campus north', description: null, metadata: null, createdAt: building.updatedAt, updatedAt: building.updatedAt, ...draft.frame }]) });
 /** A building as it is right after it was created. */
@@ -103,7 +104,7 @@ const drawn = async (page: Page) => {
 };
 const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: (page: Page) => Promise<void>; says: RegExp }[] = [
   { name: 'list', go: async (page) => { await page.goto('/buildings'); }, says: /Warehouse by the river/ },
-  { name: 'list-off', over: { Buildings: refuse }, go: async (page) => { await page.goto('/buildings'); }, says: /not switched on/ },
+  { name: 'list-off', over: { Buildings: () => refused('FEATURE_SWITCHED_OFF') }, go: async (page) => { await page.goto('/buildings'); }, says: /not switched on/ },
   { name: 'plan', go: drawn, says: /Needs a place/ },
   { name: 'plan-device', go: async (page) => { await drawn(page); await page.locator('[data-pin="cold-1"]').click(); await expect(page.getByTestId('chosen-device')).toBeVisible(); }, says: /too-warm/ },
   { name: 'plan-room', go: async (page) => { await drawn(page); await page.getByRole('button', { name: /^Floor picture/ }).click(); await page.getByRole('button', { name: /^Plant room/ }).click(); }, says: /Plant room/ },
@@ -136,7 +137,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: 'New building' }).click();
     await page.getByRole('textbox', { name: 'Name' }).fill('Annex');
   }, says: /where the building stands/ },
-  { name: 'edit-new', over: { BuildingDraft: () => ({ buildingDraft: JSON.stringify(empty) }) }, go: async (page) => { await page.goto(`${PLAN}/edit`); }, says: /Choose a floor picture and set its scale/ },
+  { name: 'edit-new', over: { BuildingDraft: () => drafted(empty) }, go: async (page) => { await page.goto(`${PLAN}/edit`); }, says: /Choose a floor picture and set its scale/ },
   { name: 'edit-scale', go: async (page) => {
     await edit(page, 'Picture and scale');
     await page.getByRole('spinbutton', { name: 'Second point, pixels from the left' }).fill('1480');
@@ -148,23 +149,63 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-versions', go: (page) => edit(page, 'Versions'), says: /lee@example.com/ },
   { name: 'edit-conflict', go: async (page) => {
     await rename(page);
-    let stamp = 0;
     await page.route('**/api/device-management/graphql', (route) => {
       const { query } = route.request().postDataJSON();
-      if (query.includes('SaveBuildingDraft')) return route.fulfill({ json: { errors: [{ message: 'modified', extensions: { code: 'STALE_WRITE' } }] } });
-      if (query.includes('BuildingByToken')) return route.fulfill({ json: { data: { buildingsByToken: [{ ...building, updatedAt: `2026-12-29T10:00:0${++stamp}Z` }] } } });
+      if (query.includes('SaveBuildingDraft')) return route.fulfill({ json: refused('STALE_WRITE') });
+      if (query.includes('BuildingDraft')) return route.fulfill({ json: { data: drafted(draft, '2026-12-29T10:00:01Z') } });
       return route.fallback();
     });
     await page.getByRole('button', { name: 'Save' }).click();
   }, says: /Someone else changed this plan/ },
-  { name: 'edit-refused-room', over: { PublishBuilding: () => ({ errors: [{ message: 'building change failed', extensions: { code: 'INVALID_ARGUMENT', room: 'stairs', reason: 'OVERLAPS' } }] }) }, go: async (page) => {
+  { name: 'edit-refused-room', over: { PublishBuilding: () => refused('INVALID_ARGUMENT', { room: 'stairs', reason: 'OVERLAPS' }) }, go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Publish' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Publish' }).click();
   }, says: /partly over another one/ },
   { name: 'edit-publish', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Publish' }).click(); }, says: /Publish this plan\?/ },
+  { name: 'edit-publish-loses', over: { BuildingDraft: () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.filter((r) => r.key !== 'plant') }] }) }, go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: 'Publish' }).click();
+  }, says: /6 devices lose their place/ },
+  { name: 'edit-half-drawn', go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: 'Draw a room' }).click();
+    await page.getByTestId('canvas').press('Enter');
+    await page.getByRole('tab', { name: 'Versions' }).click();
+    await page.getByRole('tab', { name: 'Rooms' }).click();
+  }, says: /still drawing a room/ },
+  { name: 'edit-corner-empty', go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: /^Stairs/ }).click();
+    await page.getByRole('spinbutton', { name: 'Corner 2, metres to the right' }).fill('');
+  }, says: /missing a number/ },
+  { name: 'edit-picture-full', go: async (page) => {
+    await page.route('**/buildings/*/pictures/*', (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 507 }) : route.fallback()));
+    await edit(page, 'Picture and scale');
+    await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+  }, says: /no space left for floor pictures/ },
+  { name: 'edit-devices-moved', over: { PlaceDevice: () => refused('STALE_WRITE') }, go: async (page) => {
+    await edit(page, 'Devices');
+    await page.getByRole('button', { name: /^Main meter/ }).click();
+    await moved(page, { json: { data: { publishedBuilding: { ...plan().publishedBuilding, placements: plan().publishedBuilding.placements.map((p) => (p.deviceToken === 'meter-1' ? { ...p, point: { x: 33, y: 6, z: 2 } } : p)) } } } });
+  }, says: /check the place and try again/ },
+  { name: 'edit-devices-stale', over: { PlaceDevice: () => refused('STALE_WRITE') }, go: async (page) => {
+    await edit(page, 'Devices');
+    await page.getByRole('button', { name: /^Main meter/ }).click();
+    await moved(page, { status: 503 });
+  }, says: /may be out of date/ },
+  { name: 'edit-delete', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => {
+    await edit(page, 'Rooms');
+    await page.getByRole('button', { name: 'Delete' }).click();
+  }, says: /Delete this building\?/ },
   { name: 'edit-leave', go: async (page) => { await rename(page); await page.getByRole('link', { name: 'View live plan' }).click(); }, says: /Leave without saving\?/ },
 ];
+/** Moves the main meter while the live plan answers something else than before. */
+async function moved(page: Page, answer: { status: number } | { json: Json }) {
+  await page.getByRole('spinbutton', { name: 'Main meter, metres to the right' }).fill('24');
+  await page.route('**/api/device-management/graphql', (route) => (route.request().postDataJSON().query.includes('publishedBuilding(') ? route.fulfill(answer) : route.fallback()));
+  await page.getByRole('button', { name: 'Move here' }).click();
+}
 async function rename(page: Page) {
   await edit(page, 'Rooms');
   await page.getByRole('button', { name: /^Stairs/ }).click();
