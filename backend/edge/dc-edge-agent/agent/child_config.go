@@ -29,9 +29,14 @@ const (
 	childReportStream = "child-config-reports"
 	maxConfigChildren = 64
 	maxChildStatuses  = 8
-	configRetry       = 11 * time.Second // DM's sync cooldown is ten seconds
-	configLease       = 50 * time.Minute // from first send, shorter than DM's hour
-	configRenew       = 30 * time.Minute
+	childReportLimit  = maxChildStatuses + 1
+	childReportSlots  = maxConfigChildren * childReportLimit
+
+	// JetStream charges subject, headers and record overhead against MaxBytes.
+	childReportBytes = childReportSlots * (ota.MaxReportBytes + 1024)
+	configRetry      = 11 * time.Second // DM's sync cooldown is ten seconds
+	configLease      = 50 * time.Minute // from first send, shorter than DM's hour
+	configRenew      = 30 * time.Minute
 )
 
 type configSession struct {
@@ -40,27 +45,36 @@ type configSession struct {
 	boundSends int
 }
 
-type configReceipt struct {
-	configSession
-	revision int64
-	digest   string
+type delivery struct {
+	Revision int64
+	Digest   string
+	Sent     time.Time
+}
+
+// Evidence for reports only. Never restore downlink authority or a document.
+type reportSession struct {
+	Route ota.GatewayConfigRoute
+	Until time.Time
+	Sent  []delivery
 }
 
 func (s configSession) renewalDue(now time.Time) bool {
 	return !now.Before(s.expires.Add(configRenew - configLease))
 }
 
-// Only reports and their admission order survive. Neither a document nor
-// authority to deliver one can be recovered from this file.
+// Older spools have no delivery evidence. A queued sync alone proves nothing.
 type childState struct {
 	Sync     []byte
 	LastSync []byte // settled, for agent-initiated sessions
 	Order    uint64
 	Statuses [][]byte // immutable encoded reports, including their original route
 
-	configReceipt
-	detached          configReceipt
-	detachedAt        time.Time
+	Current, Previous reportSession
+	DetachedAt        time.Time
+
+	configSession
+	revision          int64
+	digest            string
 	opening           configSession
 	next, retryStatus time.Time
 }
@@ -89,22 +103,26 @@ func (a *Agent) ensureChildCapture(js nats.JetStreamContext) error {
 	if err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 		return err
 	}
-	if info != nil {
-		if up.bridge != nil && info.Config.Metadata["gateway"] == up.gateway && slices.Equal(info.Config.Subjects, []string{filter}) {
-			return nil
-		}
+	if info != nil && (up.bridge == nil || info.Config.Metadata["gateway"] != up.gateway || !slices.Equal(info.Config.Subjects, []string{filter})) {
 		if err := js.DeleteStream(childReportStream); err != nil {
 			return err
 		}
+		info = nil
 	}
 	if up.bridge == nil {
 		return nil
 	}
-	_, err = js.AddStream(&nats.StreamConfig{
+	ensure := js.AddStream
+	cfg := nats.StreamConfig{
 		Name: childReportStream, Subjects: []string{filter}, Metadata: map[string]string{"gateway": up.gateway},
 		Storage: nats.FileStorage, Retention: nats.WorkQueuePolicy, Discard: nats.DiscardOld,
-		MaxMsgs: maxConfigChildren, MaxBytes: maxConfigChildren * ota.MaxReportBytes,
-	})
+	}
+	if info != nil {
+		cfg, ensure = info.Config, js.UpdateStream
+	}
+	cfg.MaxMsgsPerSubject = childReportLimit
+	cfg.MaxMsgs, cfg.MaxBytes = childReportSlots, childReportBytes
+	_, err = ensure(&cfg)
 	return err
 }
 
@@ -129,7 +147,7 @@ func (a *Agent) startChildConfig(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := sub.SetPendingLimits(maxConfigChildren, maxConfigChildren*ota.MaxReportBytes); err != nil {
+	if err := sub.SetPendingLimits(childReportSlots, childReportBytes); err != nil {
 		return err
 	}
 	go func() {
@@ -209,11 +227,15 @@ func (b *configBridge) capture(m *nats.Msg) {
 // report pending for the durable consumer's AckWait, without a hot retry.
 func (b *configBridge) storeReport(m *nats.Msg) bool {
 	child, ok := messaging.ParseDeviceFromScopedSubject(m.Subject, messaging.SubjectDeviceReports)
-	if _, err := b.a.uplink.childTopic(child, messaging.SegmentReports); !ok || err != nil {
+	up := b.a.uplink
+	if _, err := up.childTopic(child, messaging.SegmentReports); !ok || err != nil ||
+		m.Subject != messaging.DeviceScopedSubject(up.instanceID, up.tenant, messaging.SubjectDeviceReports, child) {
+		b.refuse("configuration_subject")
 		return true
 	}
 	report, err := ota.DecodeDeviceReport(m.Data)
 	if err != nil || report.Sync == nil && report.ConfigStatus == nil {
+		b.refuse("configuration_report")
 		return true
 	}
 	b.mu.Lock()
@@ -222,37 +244,40 @@ func (b *configBridge) storeReport(m *nats.Msg) bool {
 	if report.Sync != nil {
 		// Coalesce retries without cancelling an identical exchange. Leave
 		// the current binding available for late statuses until replacement.
-		if !bytes.Equal(c.Sync, m.Data) {
-			c.opening = configSession{}
-			c.Sync = m.Data
+		if bytes.Equal(c.Sync, m.Data) {
+			return true
 		}
+		c.opening = configSession{}
+		c.Sync = m.Data
 		for _, v := range b.children {
 			c.Order = max(c.Order, v.Order)
 		}
 		c.Order++
 	} else {
-		s := report.ConfigStatus
-		receipt := c.configReceipt
-		// The local broker timestamps the original publish, including on
-		// redelivery. Never lend a detached route to a later publication.
-		if !c.detachedAt.IsZero() {
-			meta, err := m.Metadata()
-			if err != nil {
-				return true
-			}
-			if !meta.Timestamp.After(c.detachedAt) {
-				receipt = c.detached
-			}
+		meta, err := m.Metadata()
+		if err != nil || meta.Stream != childReportStream {
+			b.refuse("configuration_metadata")
+			return true
 		}
-		if receipt.route.AssignmentID == "" || receipt.revision != s.Revision || receipt.digest != s.Digest || !time.Now().Before(receipt.expires) {
+		// Redelivery keeps the original broker timestamp. During a detach
+		// only pre-detach publications qualify. A returning subscriber can
+		// report its own exact delivery without reopening the old downlink.
+		if !c.DetachedAt.IsZero() && meta.Timestamp.After(c.DetachedAt) && !b.subscribed(child) {
+			b.refuse("configuration_detached")
+			return true
+		}
+		route := c.reportRoute(report.ConfigStatus, meta.Timestamp)
+		if route.AssignmentID == "" {
+			b.refuse("configuration_unmatched")
 			return true
 		}
 		if len(c.Statuses) >= maxChildStatuses {
 			b.refuse("configuration_spool_full")
 			return true
 		}
-		wire, err := ota.EncodeGatewayReport(receipt.route, m.Data)
+		wire, err := ota.EncodeGatewayReport(route, m.Data)
 		if err != nil {
+			b.refuse("configuration_encoding")
 			return true
 		}
 		c.Statuses = append(c.Statuses, wire)
@@ -273,10 +298,26 @@ func (b *configBridge) activate(client mqtt.Client) {
 	}
 }
 
+// Pick the newest exact delivery as of the original publication. A sync
+// never transfers evidence to another assignment, even on a live renewal.
+func (c *childState) reportRoute(s *ota.ConfigStatusReport, published time.Time) ota.GatewayConfigRoute {
+	for _, session := range []*reportSession{&c.Current, &c.Previous} {
+		if !time.Now().Before(session.Until) {
+			continue
+		}
+		for _, d := range session.Sent {
+			if d.Revision == s.Revision && d.Digest == s.Digest && !published.Before(d.Sent) {
+				return session.Route
+			}
+		}
+	}
+	return ota.GatewayConfigRoute{}
+}
+
 func (c *childState) invalidate() {
-	c.configReceipt, c.detached = configReceipt{}, configReceipt{}
+	c.configSession, c.revision, c.digest = configSession{}, 0, ""
 	c.opening = configSession{}
-	c.next, c.detachedAt = time.Time{}, time.Time{}
+	c.next = time.Time{}
 }
 
 func (c *childState) confirm() {
@@ -285,6 +326,11 @@ func (c *childState) confirm() {
 		c.revision, c.digest = 0, ""
 	}
 	c.configSession = c.opening
+	if c.Current.Route != c.route {
+		c.Previous = c.Current
+		// DM keeps a confirmed route for one hour from establishment.
+		c.Current = reportSession{Route: c.route, Until: c.expires.Add(time.Hour - configLease)}
+	}
 }
 
 func (b *configBridge) retry() {
@@ -312,9 +358,9 @@ func (b *configBridge) retry() {
 		now := time.Now()
 		if !listening {
 			if c.revision != 0 {
-				c.detached, c.detachedAt = c.configReceipt, now
+				c.DetachedAt = now
 			}
-			c.configReceipt, c.opening, c.next = configReceipt{}, configSession{}, time.Time{}
+			c.invalidate()
 		}
 		var wire []byte
 		if len(c.Statuses) > 0 && !now.Before(c.retryStatus) {
@@ -395,7 +441,9 @@ func (b *configBridge) desired(client mqtt.Client, m mqtt.Message) {
 	if c.route.AssignmentID == "" || c.route != route || !time.Now().Before(c.expires) {
 		if route.SessionID == c.route.SessionID && c.route.AssignmentID != "" && route.AssignmentID != c.route.AssignmentID {
 			c.invalidate()
+			c.Current, c.Previous = reportSession{}, reportSession{}
 			b.children[child] = c
+			b.save(child, c)
 		}
 		return
 	}
@@ -408,9 +456,20 @@ func (b *configBridge) desired(client mqtt.Client, m mqtt.Message) {
 	if !b.subscribed(child) || !client.IsConnectionOpen() || !time.Now().Before(c.expires) {
 		return
 	}
+	sent := time.Now()
 	if b.a.nc.IsConnected() && b.a.nc.Publish(b.localDesired(child), inner) == nil {
+		if len(c.Current.Sent) != 0 && c.Current.Sent[0].Revision == rev.Revision {
+			return
+		}
 		c.revision, c.digest = rev.Revision, rev.Digest
-		b.children[child] = c
+		c.Current.Sent = append([]delivery{{rev.Revision, rev.Digest, sent}}, c.Current.Sent...)
+		if len(c.Current.Sent) > maxChildStatuses {
+			c.Current.Sent = c.Current.Sent[:maxChildStatuses]
+		}
+		if !b.save(child, c) {
+			// A later successful spool write can still checkpoint the receipt.
+			b.children[child] = c
+		}
 	}
 }
 
@@ -451,8 +510,6 @@ func (b *configBridge) receive(child string, c childState, wire []byte) {
 	c.opening, c.next = configSession{}, time.Time{}
 	if c.Sync != nil {
 		c.LastSync, c.Sync = c.Sync, nil
-		b.save(child, c)
-	} else {
-		b.children[child] = c
 	}
+	b.save(child, c)
 }
