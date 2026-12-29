@@ -13012,8 +13012,6 @@ type OutcomeExecution {
 enum OutcomeDeliveryStatus {
     """Preview: may change in a minor release. Delivery is uncertain, even after Stop or a lost broker reply."""
     UNKNOWN
-    """Preview: may change in a minor release. Reserved for proof that the setting never left the service."""
-    WITHHELD
     """Preview: may change in a minor release. The broker accepted the change. It may still arrive after Stop."""
     HANDED
     """Preview: may change in a minor release. The device reported the revision as received or rejected."""

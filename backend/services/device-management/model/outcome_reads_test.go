@@ -162,17 +162,3 @@ func TestOutcomeDeliveryPageQueries(t *testing.T) {
 	require.Len(t, readHistory(t, e), 5)
 	require.Len(t, stmts.taken(), one)
 }
-
-func TestOutcomeDeliveryUnresolved(t *testing.T) {
-	e, rev, _ := pendingHandoff(t)
-	// The admission ledger is PostgreSQL-only. Exercise the same read on SQLite.
-	require.NoError(t, e.db.Exec(`CREATE TABLE desired_publish_obligations
-		(tenant_id TEXT, route TEXT, device_token TEXT, revision INTEGER, digest TEXT, cleared BOOLEAN)`).Error)
-	routeExclusionEnabled = true
-	require.NoError(t, e.db.Exec(`INSERT INTO desired_publish_obligations VALUES (?, ?, 'dev', ?, ?, false)`,
-		e.offer.TenantId, RouteDesiredConfiguration, rev.Revision, rev.Digest).Error)
-	require.NoError(t, e.api.StopOutcomeExecution(e.ctx, e.offer.ReviewDigest))
-	row := readHistory(t, e)[0]
-	require.True(t, row.UnresolvedAttempt)
-	require.Equal(t, new("UNKNOWN"), row.DeliveryStatus)
-}

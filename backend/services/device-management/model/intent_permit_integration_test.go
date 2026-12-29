@@ -614,3 +614,25 @@ func TestOutcomeStopWinsSecondTransactionPG(t *testing.T) {
 	require.NoError(t, lock.Commit().Error)
 	require.ErrorIs(t, <-done, errControlDeferred)
 }
+
+// jsonb containment finds the later revision that still carries the post, and
+// not one whose key was written again by somebody else.
+func TestOutcomeDeliveryCarriedPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	e.api.DeviceDesiredPublisher = nil
+	require.NoError(t, e.pass())
+	require.Equal(t, new("UNKNOWN"), readHistory(t, e)[0].DeliveryStatus)
+	first := desiredOf(t, e.api, e.ctx, "dev")
+	require.Len(t, first.OutcomeSources, 1)
+	setShared(t, e.api, e.ctx, "dev", "k", AttributeValueLong, "22")
+	require.Empty(t, desiredOf(t, e.api, e.ctx, "dev").OutcomeSources)
+	e.report(t, ConfigurationApplied)
+	require.Equal(t, new("UNKNOWN"), readHistory(t, e)[0].DeliveryStatus, "an independent revision")
+
+	next := *desiredOf(t, e.api, e.ctx, "dev")
+	next.ID, next.Revision, next.OutcomeSources = 0, next.Revision+1, first.OutcomeSources
+	require.NoError(t, e.db.Create(&next).Error)
+	require.NoError(t, e.db.Create(&DeviceConfigurationReport{DeviceId: next.DeviceId, Revision: next.Revision,
+		Digest: next.Digest, Status: string(ConfigurationRejected), Source: "REPORT"}).Error)
+	require.Equal(t, new("REPORTED"), readHistory(t, e)[0].DeliveryStatus, "a carried revision")
+}

@@ -16,11 +16,10 @@ import (
 
 type OutcomeExecution struct {
 	OutcomeOffer
-	State, Spec       string
-	LastBulkChange    *string
-	PendingDelivery   bool
-	DeliveryStatus    *string
-	UnresolvedAttempt bool
+	State, Spec     string
+	LastBulkChange  *string
+	PendingDelivery bool
+	DeliveryStatus  *string
 }
 
 func (o OutcomeOffer) executionState(now time.Time) string {
@@ -41,8 +40,8 @@ func (o OutcomeOffer) executionState(now time.Time) string {
 // Only revisions that actually carry the posted key generation count. The
 // same setting or digest can recur after an independent writer takes over.
 // A lost commit can leave handed_at NULL even after a successful publish.
-// Recovery and the normal sender both delete proven attempts. Even after
-// closure, an empty ledger cannot prove WITHHELD. Dormant sends have no ledger.
+// Recovery and the normal sender both delete proven attempts, and dormant
+// sends have no ledger, so nothing here can prove that a setting never left.
 func outcomeDeliveryEvidence(db *gorm.DB) string {
 	source := `v.outcome_sources @> jsonb_build_array(jsonb_build_object(
 		'lineId', p.line_id, 'configKey', p.config_key, 'keyGeneration', p.key_generation))`
@@ -55,20 +54,7 @@ func outcomeDeliveryEvidence(db *gorm.DB) string {
 	revisions := ` WHERE v.tenant_id = p.tenant_id AND v.device_id = p.incarnation
 		AND ((v.revision = p.revision AND v.digest = p.digest)
 			OR (v.revision > p.revision AND ` + source + `))`
-	attempt := "FALSE"
-	if routeFenced(db) || routeExclusionEnabled && db.Migrator().HasTable(&desiredPublishObligation{}) {
-		table := desiredObligationTable
-		if db.Dialector.Name() == "sqlite" {
-			table = desiredPublishObligation{}.TableName()
-		}
-		attempt = `EXISTS (SELECT 1 FROM ` + table + ` a
-			JOIN devices d ON d.tenant_id = a.tenant_id AND d.token = a.device_token
-			JOIN device_configuration_revisions v ON v.tenant_id = a.tenant_id AND v.device_id = d.id
-				AND v.revision = a.revision AND v.digest = a.digest` + revisions + `
-			AND a.route = '` + RouteDesiredConfiguration + `' AND NOT a.cleared)`
-	}
-	return attempt + ` AS unresolved_attempt,
-		CASE WHEN p.line_id IS NULL THEN NULL
+	return `CASE WHEN p.line_id IS NULL THEN NULL
 			WHEN p.applied_at IS NOT NULL OR l.settlement = ? THEN 'APPLIED'
 			ELSE COALESCE((
 				SELECT CASE WHEN MAX(CASE WHEN r.status = ? OR s.reported_status = ? THEN 1 ELSE 0 END) = 1
