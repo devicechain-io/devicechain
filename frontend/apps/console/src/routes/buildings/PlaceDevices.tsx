@@ -116,7 +116,7 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
           <>
             <fieldset disabled={busy} className="grid min-w-0 grid-cols-3 gap-2">
               <PlaceFields name={name} point={at} onChange={(next) => setPlace({ at: next, up })} />
-              <NumberField aria-label={t('metres_2', { name })} value={up} min={0} step={ANY_STEP} className="h-9" onValueChange={(next) => setPlace({ at, up: next })} />
+              <NumberField aria-label={t('metres_2', { name })} value={up} min={0} step={ANY_STEP} emptyOnInvalid className="h-9" onValueChange={(next) => setPlace({ at, up: next })} />
               <span className="text-xs text-muted-foreground">{t('right')}</span><span className="text-xs text-muted-foreground">{t('ahead')}</span><span className="text-xs text-muted-foreground">{t('up')}</span>
             </fieldset>
             <p role="status">{room ? t('inRoom', { name: room.name }) : t(isPlace(at) ? 'inNoRoom' : 'choosePlace')}</p>

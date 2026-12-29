@@ -638,6 +638,14 @@ it.each([['a change that was made', false], ['a conflict', true]])('after %s a p
   expect(screen.queryAllByRole('button', { name: /^Pump 1/ })).toHaveLength(conflict ? 1 : 0);
 });
 
+it('a height that is empty or no number does not move a device to its old one', async () => {
+  await pickPump();
+  type('Pump 1, metres to the right', '3');
+  expect(button('Move here').disabled).toBe(false);
+  type('Pump 1, metres above the floor', '2x');
+  expect(button('Move here').disabled).toBe(true);
+});
+
 /** Asks for version 2, and holds the answer back until it is released. */
 async function takeTwo() {
   let release!: () => void;
@@ -668,6 +676,64 @@ it('a draft someone saved over the copied version is not called that version', a
   await release();
   expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
   expect(screen.queryByText(/^Version 2 is in the draft now/)).toBeNull();
+});
+
+it('a room that is half drawn stays through a look at another tab, is unsaved, and is not published around', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Draw a room');
+  for (const key of ['Enter', 'ArrowRight', 'Enter']) fireEvent.keyDown(screen.getByTestId('canvas'), { key });
+  expect(screen.getByText('You have changes that are not saved.')).toBeTruthy();
+  expect(button('Publish').disabled).toBe(true);
+  expect(screen.getByText(/still drawing a room/)).toBeTruthy();
+  await tab('Devices');
+  await tab('Rooms');
+  expect(field('Corner 2, metres ahead')).toBeTruthy();
+  click('Stop drawing');
+  expect(screen.getByText('All changes are saved.')).toBeTruthy();
+  expect(button('Publish').disabled).toBe(false);
+});
+
+it.each(['', '3x'])('a floor height of “%s” is not saved as the old one, also after a look at another tab', async (text) => {
+  show();
+  await tab('Picture and scale');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name of the floor' }), { target: { value: 'Hall' } });
+  type('Height (m)', text);
+  expect(field('Height (m)').value).toBe(text);
+  expect(button('Save').disabled).toBe(true);
+  expect(screen.getByText(/^The floor needs a name and a height/)).toBeTruthy();
+  await tab('Rooms');
+  expect(button('Save').disabled).toBe(true);
+  await tab('Picture and scale');
+  expect(field('Height (m)').value).toBe('');
+  type('Height (m)', '4');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0]).toMatchObject({ name: 'Hall', height: 4 });
+});
+
+it.each(['', '1-'])('a corner number of “%s” is not saved as the old one', async (text) => {
+  await rename('Freezer');
+  type('Corner 2, metres to the right', text);
+  expect(field('Corner 2, metres to the right').value).toBe(text);
+  expect(button('Save').disabled).toBe(true);
+  expect(screen.getByText(/missing a number/)).toBeTruthy();
+  expect(document.querySelector('svg')!.innerHTML).not.toContain('NaN');
+  type('Corner 2, metres to the right', '17');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].rooms[1].polygon[1]).toEqual([17, 0]);
+});
+
+it('a direction that is no number does not give the picture its scale', async () => {
+  show();
+  await tab('Picture and scale');
+  type('Second point, pixels from the left', '540');
+  type('Second point, pixels from the bottom', '60');
+  type('True distance between them (m)', '20');
+  expect(button('Use this scale').disabled).toBe(false);
+  type('Direction to the second point (°)', '9o');
+  expect(button('Use this scale').disabled).toBe(true);
 });
 
 it('a building that was never published can be deleted, after a question', async () => {

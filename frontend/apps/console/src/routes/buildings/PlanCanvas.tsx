@@ -14,7 +14,7 @@ import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { Picture, Room, ScaleBar, nameRect, type ShownFloorPicture } from './PlanParts';
 import { placeText } from './plan-device';
-import { holds, snapped, type Ring } from './rings';
+import { holds, isBlank, snapped, type Ring } from './rings';
 import { fromScreen, scaleBar, toMetres, toPixels, toScreen, zoomed, type Backdrop, type Point, type Zoom } from './transform';
 
 const UNMEASURED = { width: 720, height: 480 };
@@ -45,7 +45,7 @@ export interface PlanCanvasProps {
   onMoveCorner?: (index: number, point: Point) => void;
 }
 
-export function PlanCanvas({ label, picture, lie, metric = true, rooms, snap = true, chosen, onChoose, drawing, marks = [], onPoint, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
+export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, snap = true, chosen, onChoose, drawing: begun, marks = [], onPoint, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -58,6 +58,9 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms, snap = t
   const [grip, setGrip] = useState<{ from: Point; centre: Point; corner?: number; moved: boolean }>();
   const view = zoomed(area, box, zoom);
   const perMetre = view.scale / lie.metresPerPixel;
+  // A corner without its numbers is nowhere on the drawing.
+  const drawing = begun?.filter((corner) => !isBlank(corner));
+  const rooms = given.map((room) => ({ ...room, polygon: room.polygon.filter((corner) => !isBlank(corner)) }));
 
   const inside = ([x, y]: Point): Point => [Math.max(0, Math.min(picture.widthPx, x)), Math.max(0, Math.min(picture.heightPx, y))];
   const onScreen = (point: Point) => toScreen(view, toPixels(lie, point));

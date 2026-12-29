@@ -117,7 +117,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   }, [plan]);
   const floorOk = floor.name.trim() !== '' && floor.height >= 0.1 && floor.height <= 10_000;
   const notSavable = wrongRoom ? t('blockedRoom', { name: wrongRoom.name || t('roomName') }) : !floorOk ? t('blockedFloor') : null;
-  const notPublishable = !mayLook ? t('publishNoRight') : notSavable ?? (!hasPicture ? t('publishNoPicture') : floor.rooms.length === 0 ? t('publishNoRooms') : dirty ? t('publishUnsaved') : null);
+  const notPublishable = !mayLook ? t('publishNoRight') : notSavable ?? (!hasPicture ? t('publishNoPicture') : floor.rooms.length === 0 ? t('publishNoRooms') : work.outline?.length ? t('publishOutline') : dirty ? t('publishUnsaved') : null);
 
   /** Runs one change. Its answer is dropped when the session is over. */
   async function run<T>(act: () => Promise<T>): Promise<T | undefined> {
@@ -289,7 +289,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           <SectionPanel title={t('floor')}>
             <FormRow>
               <FormField label={t('floorName')} htmlFor="floor-name"><Input id="floor-name" value={floor.name} maxLength={128} onChange={(event) => change({ name: event.target.value })} /></FormField>
-              <FormField label={t('floorHeight')} htmlFor="floor-height"><NumberField id="floor-height" value={String(floor.height)} min={0.1} max={10_000} step={ANY_STEP} onValueChange={(text) => { if (text) change({ height: Number(text) }); }} /></FormField>
+              <FormField label={t('floorHeight')} htmlFor="floor-height"><NumberField id="floor-height" value={Number.isNaN(floor.height) ? '' : String(floor.height)} min={0.1} max={10_000} step={ANY_STEP} emptyOnInvalid onValueChange={(text) => change({ height: text === '' ? NaN : Number(text) })} /></FormField>
             </FormRow>
           </SectionPanel>
           <SectionPanel title={t('picture')}>
@@ -303,7 +303,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         </TabsContent>
         <TabsContent value="rooms">
           {work.picture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
-          <RoomTracer {...paper} rooms={floor.rooms} refused={refused} onChange={(rooms) => change({ rooms })} />
+          <RoomTracer {...paper} rooms={floor.rooms} refused={refused} outline={work.outline} onOutline={(outline) => setWork((now) => ({ ...now, outline }))} onChange={(rooms) => change({ rooms })} />
         </TabsContent>
         <TabsContent value="devices">
           {!mayLook ? <EmptyState description={t('placeNoRight')} />

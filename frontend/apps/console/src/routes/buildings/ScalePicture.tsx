@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { NumberField } from '@/components/ui/number-field';
+import { NumberValidityScope, useNumberValidity } from '@/components/ui/number-validity';
 import { Notice } from '@/components/ui/notice';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import { cn } from '@/lib/utils';
@@ -35,6 +36,7 @@ export function ScalePicture({ picture, now, rooms, onScale }: {
   const [turn, setTurn] = useState<0 | 1>(now ? 1 : 0);
   const [distance, setDistance] = useState('');
   const [direction, setDirection] = useState('');
+  const numbers = useNumberValidity();
   const set = (which: 0 | 1, to: OpenPlace) => setPoints(([a, b]) => (which === 0 ? [to, b] : [a, to]));
 
   const [zero, second] = points;
@@ -72,15 +74,17 @@ export function ScalePicture({ picture, now, rooms, onScale }: {
           </div>
         ))}
         {outside && <Notice role="status">{t('pointOutside')}</Notice>}
-        <FormField label={t('distance')} htmlFor="scale-distance">
-          <NumberField id="scale-distance" value={distance} min={0} step={ANY_STEP} onValueChange={setDistance} />
-        </FormField>
-        <FormField label={t('direction')} htmlFor="scale-direction" description={t('directionHelp')}>
-          <NumberField id="scale-direction" value={direction} min={0} max={360} step={ANY_STEP} onValueChange={setDirection} />
-        </FormField>
+        <NumberValidityScope validity={numbers}>
+          <FormField label={t('distance')} htmlFor="scale-distance">
+            <NumberField id="scale-distance" value={distance} min={0} step={ANY_STEP} onValueChange={setDistance} />
+          </FormField>
+          <FormField label={t('direction')} htmlFor="scale-direction" description={t('directionHelp')}>
+            <NumberField id="scale-direction" value={direction} min={0} max={360} step={ANY_STEP} onValueChange={setDirection} />
+          </FormField>
+        </NumberValidityScope>
         {lie && <p role="status">{t(next ? 'sizeNext' : 'sizeNow', { width: metresText(round(picture.widthPx * lie.metresPerPixel)), height: metresText(round(picture.heightPx * lie.metresPerPixel)) })}</p>}
         {rooms.length > 0 && <Notice>{t('roomsStay', { count: rooms.length })}</Notice>}
-        <Button disabled={!next} onClick={() => next && onScale(next)}>{t('useScale')}</Button>
+        <Button disabled={!next || numbers.unreadable} onClick={() => next && onScale(next)}>{t('useScale')}</Button>
       </div>
     </div>
   );

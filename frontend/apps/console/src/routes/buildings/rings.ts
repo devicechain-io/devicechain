@@ -8,7 +8,10 @@ import { mm, type Point } from './transform';
 
 export type Ring = readonly Point[];
 export const MAX_CORNERS = 64;
-export type RingProblem = 'few' | 'many' | 'crosses' | 'overlaps';
+export type RingProblem = 'blank' | 'few' | 'many' | 'crosses' | 'overlaps';
+
+/** A corner whose number was cleared and not typed again is kept as not a number. It has no place until then. */
+export const isBlank = (corner: Point) => corner.some(Number.isNaN);
 
 const whole = ([x, y]: Point): Point => [Math.round(x * 1000), Math.round(y * 1000)];
 const side = (a: Point, b: Point, p: Point) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
@@ -51,6 +54,7 @@ function overlap(one: Ring, two: Ring): boolean {
 
 /** What keeps a closed ring from being a room beside the others. */
 export function ringProblem(corners: Ring, others: readonly Ring[]): RingProblem | null {
+  if (corners.some(isBlank)) return 'blank';
   if (corners.length < 3) return 'few';
   if (corners.length > MAX_CORNERS) return 'many';
   const ring = corners.map(whole);
@@ -64,7 +68,7 @@ export function ringProblem(corners: Ring, others: readonly Ring[]): RingProblem
     return cross(a, b, c, d) || onEdge(a, b, c) || onEdge(a, b, d) || onEdge(c, d, a) || onEdge(c, d, b);
   }));
   if (crossing) return 'crosses';
-  return others.some((other) => overlap(ring, other.map(whole))) ? 'overlaps' : null;
+  return others.some((other) => !other.some(isBlank) && overlap(ring, other.map(whole))) ? 'overlaps' : null;
 }
 
 /** The place meant by a point close to other rooms: their corner, else their wall, else the line of the corners before and after it. */

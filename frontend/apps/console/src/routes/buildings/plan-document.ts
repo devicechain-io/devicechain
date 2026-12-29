@@ -24,6 +24,7 @@ export interface Floor {
   short: string;
   order: 0;
   z: 0;
+  /** Not a number while its field is empty: such a plan is not saved. */
   height: number;
   backdrop: { pictureToken: string; widthPx: number; heightPx: number; origin: Point; metresPerPixel: number; turnDegrees: number };
   rooms: TracedRoom[];
@@ -88,9 +89,11 @@ export interface PlanWork {
   saved: PlanDocument;
   /** A new picture that is not part of the plan before it has a scale. */
   picture?: StoredPicture;
+  /** The corners of a room that is being drawn. They join the plan when it is closed. */
+  outline?: Point[];
 }
 
-export const isDirty = ({ plan, saved, picture }: PlanWork) => picture !== undefined || !samePlan(plan, saved);
+export const isDirty = ({ plan, saved, picture, outline }: PlanWork) => picture !== undefined || !!outline?.length || !samePlan(plan, saved);
 
 let kept: { session: Session; work: PlanWork } | null = null;
 
