@@ -95,6 +95,11 @@ def judge_observer(ev):
 STALE = dict(status=409, code="StaleBinding")
 
 
+def wire(body):
+    """A request as the contract takes it. `pending` is what the rig expects to read back, never sent."""
+    return {k: v for k, v in body.items() if k != "pending"}
+
+
 def judge_placement(ev):
     """The dead cell takes no placement, new or held, and the living one takes a whole one."""
     bad, b = [], ev["b"]
@@ -247,8 +252,8 @@ class FleetRig(rig.Rig):
         for name, view in views.items():
             self.adopt(name, view)
             want = self.expected(name)
-            row, reply = self.fleet.call("POST", "placements", dict(
-                want, id=f"home-of-handoff-{name}", instanceId=view["id"]))
+            row, reply = self.fleet.call("POST", "placements", wire(dict(
+                want, id=f"home-of-handoff-{name}", instanceId=view["id"])))
             ev[name]["placement"] = reply
             if row["status"] != 200:
                 raise SystemExit(f"cells-rig: the home on cell {name} was not saved: HTTP {row['status']} {reply.get('code', '')}")
@@ -273,7 +278,7 @@ class FleetRig(rig.Rig):
                     instanceId=self.fleet.views()[name]["id"])
 
     def ask(self, step, body):
-        row, reply = self.fleet.call("POST", "placements/" + step, body)
+        row, reply = self.fleet.call("POST", "placements/" + step, wire(body))
         return row["status"], reply
 
     def refusal(self, step, body):

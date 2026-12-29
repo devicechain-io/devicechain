@@ -188,6 +188,16 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               `provider-console-rig.sh` checks the stamped private rollout, enrollment,
                               publication, both sign-ins, project isolation, revocation, databases and
                               unchanged observer and ordinary instance on its own kind cluster.
+                              `cells-rig.sh` runs two kind clusters with one instance on each and a Fleet with its
+                              own database on neither: with one cluster's node paused, and again with Fleet stopped, a
+                              customer of the other signs in, reads their device and stores a reading; Fleet shows the
+                              paused cluster stale within a minute, keeps the other current, refuses to place a tenant
+                              on the paused one and places one on the other, and no saved placement moves. Four planted
+                              defects (a sign-in that needs Fleet, a client that falls back to the other cluster, a Fleet
+                              that reads the clusters in turn, and one that ignores how old its observation is) each turn
+                              their own judge red, and `selftest` runs the judges offline. It needs about 60 GB free. Run
+                              it on every release candidate and whenever Fleet's placement routes, cluster readers or
+                              observation freshness change.
                               All need a real cluster for live runs, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit
