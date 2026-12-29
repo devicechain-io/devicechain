@@ -25,7 +25,10 @@ export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: App
     [plan.dashboard.definition, registry],
   );
   const bindings = useMemo(() => previewBindings(t('sampleDevice')), [t]);
-  const hub = useMemo(() => new SyntheticDataSource(), []);
+  const hub = useMemo(
+    () => new SyntheticDataSource({ onOff: recipe.metrics.filter((m) => m.dataType === 'BOOLEAN').map((m) => m.key) }),
+    [recipe.metrics],
+  );
   useEffect(() => () => hub.disposeAll(), [hub]);
 
   return (
