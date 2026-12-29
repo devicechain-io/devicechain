@@ -65,21 +65,21 @@ func bridgeRig(t *testing.T) *configRig {
 	})
 	r.reboot()
 	r.send(r.local, "test/tenant1/device-reports/dev1", []byte(childSync))
-	r.bind()
+	r.bindReport(r.next(r.reports).Payload(), "open")
 	return r
 }
 
 func (r *configRig) bind() {
-	r.bindReport(r.next(r.reports).Payload())
+	r.bindReport(r.next(r.reports).Payload(), "renew_"+r.route.AssignmentID)
 }
 
-func (r *configRig) bindReport(wire []byte) {
+func (r *configRig) bindReport(wire []byte, assignment string) {
 	t := r.T
 	route, sync, err := ota.DecodeGatewayReport(wire)
 	require.NotEqual(t, r.route.SessionID, route.SessionID)
 	require.NoError(t, err)
 	require.Equal(t, childSync, string(sync))
-	require.Empty(t, route.AssignmentID)
+	require.Equal(t, assignment, route.AssignmentID)
 	route = r.challenge("dev1", route)
 	echo := r.next(r.reports).Payload()
 	want, err := ota.EncodeGatewayReport(route, sync)
@@ -177,6 +177,29 @@ func TestChildStatusAfterAgentRestart(t *testing.T) {
 	r.reboot()
 	r.bind()
 	r.lateStatus(original)
+}
+
+func TestChildRetryNeverFallsBackToOpen(t *testing.T) {
+	r := bridgeRig(t)
+	r.reboot()
+	check := func() {
+		route, _, err := ota.DecodeGatewayReport(r.next(r.reports).Payload())
+		require.NoError(t, err)
+		require.Equal(t, "renew_"+r.route.AssignmentID, route.AssignmentID)
+	}
+	check()
+	b := r.bridge
+	b.mu.Lock()
+	c := b.children["dev1"]
+	c.opening.expires, c.next = time.Time{}, time.Time{}
+	b.children["dev1"] = c
+	b.mu.Unlock()
+	b.retry()
+	check()
+	r.send(r.local, "test/tenant1/device-reports/dev1", []byte(childSync))
+	route, _, err := ota.DecodeGatewayReport(r.next(r.reports).Payload())
+	require.NoError(t, err)
+	require.Equal(t, "open", route.AssignmentID)
 }
 
 func TestChildStatusRequiresDelivery(t *testing.T) {
@@ -307,7 +330,7 @@ func TestChildSyncAlwaysGetsAnswer(t *testing.T) {
 	r := bridgeRig(t)
 	r.send(r.cloud, childCloud+"dev1/desired", r.reportApplied())
 	r.send(r.local, "test/tenant1/device-reports/dev1", []byte(childSync))
-	r.bind()
+	r.bindReport(r.next(r.reports).Payload(), "open")
 	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
 	waitUntil(t, 5*time.Second, func() bool { return len(r.got) > 0 })
 	require.Equal(t, r.inner, r.next(r.got).Payload())
@@ -364,7 +387,7 @@ func TestRenewalKeepsBindingAndRepeatsRevision(t *testing.T) {
 	b.mu.Unlock()
 	require.Equal(t, c.opening, retry, "retry changed the session or lease")
 	original := r.route
-	r.bindReport(first.Payload())
+	r.bindReport(first.Payload(), "renew_"+original.AssignmentID)
 	// A held document may never be repeated on the replacement session.
 	r.lateStatus(original)
 	want, err := ota.EncodeGatewayReport(original, []byte(applied))
@@ -403,7 +426,7 @@ func TestQueuedStatusBlocksChildSync(t *testing.T) {
 	b.mu.Unlock()
 	require.Empty(t, opening.route.SessionID, "session opened before status settled")
 	r.settle(status)
-	r.bind()
+	r.bindReport(r.next(r.reports).Payload(), "open")
 }
 
 func TestSubscriptionReturnOpensFreshSession(t *testing.T) {
@@ -460,7 +483,7 @@ func TestDeadOpeningStartsFreshSession(t *testing.T) {
 	}
 	next, _, err := ota.DecodeGatewayReport(r.next(r.reports).Payload())
 	require.NoError(t, err)
-	require.Empty(t, next.AssignmentID)
+	require.Equal(t, "renew_"+bound.AssignmentID, next.AssignmentID)
 	require.NotEqual(t, first.SessionID, next.SessionID)
 }
 
@@ -514,6 +537,7 @@ func TestCaptureRetriesStoreFailure(t *testing.T) {
 func TestRepeatedChallengeCannotSettleBoundSync(t *testing.T) {
 	c := childState{Sync: []byte(childSync), next: time.Now()}
 	c.opening.route.SessionID = "nonce"
+	c.opening.route.AssignmentID = "open"
 	c.opening.expires = c.next.Add(configLease)
 	b := configBridge{children: map[string]childState{"dev1": c}, a: &Agent{}, file: "reports"}
 	b.a.cfg.Local.StoreDir = t.TempDir()
@@ -526,7 +550,7 @@ func TestRepeatedChallengeCannotSettleBoundSync(t *testing.T) {
 	bad, err := ota.EncodeGatewayReport(route, []byte(`{"v":1,"kind":"sync","syncId":"nonce","config":{"haveRevision":1}}`))
 	require.NoError(t, err)
 	b.receive("dev1", c, bad)
-	require.Empty(t, b.children["dev1"].opening.route.AssignmentID)
+	require.Equal(t, "open", b.children["dev1"].opening.route.AssignmentID)
 	b.receive("dev1", c, challenge)
 	c = b.children["dev1"]
 	require.Equal(t, route, c.opening.route)
@@ -597,6 +621,54 @@ func TestCapturePrecedesLocalMQTT(t *testing.T) {
 	})
 }
 
+func TestChildCaptureAcrossDisabledRestart(t *testing.T) {
+	for _, gateway := range []string{"gw1", "gw2"} {
+		t.Run(gateway, func(t *testing.T) {
+			cfg := cmdConfigNoListener(fmt.Sprintf("127.0.0.1:%d", startCloudBroker(t)), dctest.JetStreamStoreDir(t))
+			cfg.ChildConfiguration, cfg.Commands.Enabled = true, false
+			stop := runReady(t, newAgent(t, cfg, nil))
+			stop()
+			// Next boot stops after local capture, before the consumer binds.
+			a := newAgent(t, cfg, nil)
+			var err error
+			a.srv, err = a.newServer(true)
+			require.NoError(t, err)
+			defer a.srv.Shutdown()
+			require.NoError(t, a.connect())
+			defer a.nc.Close()
+			_, err = a.js.Publish("test.tenant1.device-reports.dev1", []byte(childSync))
+			require.NoError(t, err)
+			a.nc.Close()
+			a.srv.Shutdown()
+			a.srv.WaitForShutdown()
+
+			cfg.ChildConfiguration, cfg.Uplink.GatewayToken = false, gateway
+			off := newAgent(t, cfg, nil)
+			stop = runReady(t, off)
+			info, err := off.js.ConsumerInfo(childReportStream, childReportStream)
+			stop()
+			if gateway == "gw1" {
+				require.NoError(t, err)
+				require.False(t, info.PushBound)
+			}
+			cfg.ChildConfiguration, cfg.Uplink.GatewayToken = true, "gw1"
+			on := startAgent(t, cfg)
+			b := on.uplink.bridge
+			waitUntil(t, testMQTTConnect, func() bool {
+				s, err := on.js.StreamInfo(childReportStream)
+				return err == nil && s.State.Msgs == 0
+			})
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if gateway == "gw1" {
+				require.Equal(t, childSync, string(b.children["dev1"].Sync))
+			} else {
+				require.Empty(t, b.children)
+			}
+		})
+	}
+}
+
 func TestDesiredSubscriptionRetriesOnSameConnection(t *testing.T) {
 	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
@@ -640,7 +712,7 @@ func TestIdleChildrenMakeRoomOldestFirst(t *testing.T) {
 		child := m.Topic()[len(childCloud) : len(m.Topic())-len("/reports")]
 		route, _, err := ota.DecodeGatewayReport(m.Payload())
 		require.NoError(t, err)
-		if route.AssignmentID == "" {
+		if route.AssignmentID == "open" {
 			r.challenge(child, route)
 		} else {
 			r.send(r.cloud, childCloud+child+"/desired", m.Payload())

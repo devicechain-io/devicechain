@@ -69,6 +69,10 @@ type childState struct {
 	Order    uint64
 	Statuses [][]byte // immutable encoded reports, including their original route
 
+	// Persist before the first bound send, even if its echo is lost.
+	// Missing on legacy spools: wait for a child publication.
+	SyncAssignment string
+
 	Current, Previous reportSession
 	DetachedAt        time.Time
 
@@ -103,7 +107,7 @@ func (a *Agent) ensureChildCapture(js nats.JetStreamContext) error {
 	if err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 		return err
 	}
-	if info != nil && (up.bridge == nil || info.Config.Metadata["gateway"] != up.gateway || !slices.Equal(info.Config.Subjects, []string{filter})) {
+	if info != nil && (info.Config.Metadata["gateway"] != up.gateway || !slices.Equal(info.Config.Subjects, []string{filter})) {
 		if err := js.DeleteStream(childReportStream); err != nil {
 			return err
 		}
@@ -153,7 +157,7 @@ func (a *Agent) startChildConfig(ctx context.Context) error {
 	go func() {
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
-		defer sub.Unsubscribe()
+		// As for telemetry, nc.Close detaches without deleting the durable.
 		for {
 			select {
 			case <-ctx.Done():
@@ -244,11 +248,13 @@ func (b *configBridge) storeReport(m *nats.Msg) bool {
 	if report.Sync != nil {
 		// Coalesce retries without cancelling an identical exchange. Leave
 		// the current binding available for late statuses until replacement.
-		if bytes.Equal(c.Sync, m.Data) {
+		if bytes.Equal(c.Sync, m.Data) && c.SyncAssignment == ota.GatewayConfigOpen {
 			return true
 		}
 		c.opening = configSession{}
+		c.SyncAssignment = ota.GatewayConfigOpen
 		c.Sync = m.Data
+		c.next = time.Time{}
 		for _, v := range b.children {
 			c.Order = max(c.Order, v.Order)
 		}
@@ -372,9 +378,9 @@ func (b *configBridge) retry() {
 			sync = c.LastSync
 		}
 		// The old binding is needed even between status retransmissions.
-		if len(c.Statuses) == 0 && listening && sync != nil && !now.Before(c.next) {
+		if len(c.Statuses) == 0 && listening && sync != nil && c.SyncAssignment != "" && !now.Before(c.next) {
 			// A refused bound sync is silent. After three unanswered sends,
-			// restart the exchange with a fresh unbound session.
+			// rotate the nonce but keep the same assignment constraint.
 			if c.opening.boundSends >= 3 || c.opening.renewalDue(now) {
 				report, err := ota.DecodeDeviceReport(sync)
 				if err != nil || report.Sync == nil {
@@ -385,11 +391,14 @@ func (b *configBridge) retry() {
 				for id == report.Sync.SyncID {
 					id = uuid.NewString()
 				}
-				c.opening = configSession{route: ota.GatewayConfigRoute{SessionID: id}, expires: now.Add(configLease)}
+				c.opening = configSession{
+					route:   ota.GatewayConfigRoute{SessionID: id, AssignmentID: c.SyncAssignment},
+					expires: now.Add(configLease),
+				}
 			}
 			wire, err = ota.EncodeGatewayReport(c.opening.route, sync)
 			if err == nil {
-				if c.opening.route.AssignmentID != "" {
+				if !c.opening.route.OpensSession() {
 					c.opening.boundSends++
 				}
 				c.next = now.Add(configRetry)
@@ -435,7 +444,7 @@ func (b *configBridge) desired(client mqtt.Client, m mqtt.Message) {
 		return
 	}
 	route.AttemptID = ""
-	if route == c.opening.route && !c.next.IsZero() {
+	if route == c.opening.route && !route.OpensSession() && !c.next.IsZero() {
 		c.confirm() // a revision can arrive before the bound sync echo
 	}
 	if c.route.AssignmentID == "" || c.route != route || !time.Now().Before(c.expires) {
@@ -487,12 +496,13 @@ func (b *configBridge) receive(child string, c childState, wire []byte) {
 	if err != nil || route.AssignmentID == "" || route.SessionID != c.opening.route.SessionID || !time.Now().Before(c.opening.expires) {
 		return
 	}
-	if c.opening.route.AssignmentID == "" {
+	if c.opening.route.OpensSession() {
 		r, _ := ota.DecodeDeviceReport(body)
-		if r.Sync != nil && r.Sync.SyncID == route.SessionID && r.Sync.Config.HaveRevision == 0 {
+		if !route.OpensSession() && r.Sync != nil && r.Sync.SyncID == route.SessionID && r.Sync.Config.HaveRevision == 0 {
 			c.opening.route = route
+			c.SyncAssignment = ota.GatewayConfigRenew + route.AssignmentID
 			c.next = time.Time{}
-			b.children[child] = c
+			b.save(child, c)
 		}
 		return
 	}
