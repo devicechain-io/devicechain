@@ -11,9 +11,12 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrOutcomeBaseline returns the verified identity with no usable configuration.
@@ -124,6 +127,9 @@ type OutcomeOffer struct {
 	Version                                             int32
 	ExpiresAt, CreatedAt                                time.Time
 	RevokedAt                                           *time.Time
+	PermitId                                            *int64
+	StartedBy, StartedSession, StopCode                 *string
+	StartedAt, LeaseUntil, ClosedAt                     *time.Time
 }
 
 func (o OutcomeOffer) AuditLabel() string { return o.ReviewDigest }
@@ -164,4 +170,88 @@ func (api *Api) LockOutcomeRoute(tx *gorm.DB, tenant string, id uint) string {
 		return IntentExecutionClosed
 	}
 	return ""
+}
+
+// OpenOutcomePermit requires the live review locked for update. No lease
+// exists until the first independent confirmation after this transaction.
+func (o OutcomeOffer) OpenOutcomePermit(tx *gorm.DB, r outcome.Review, claims *auth.Claims) error {
+	if o.PermitId != nil || o.ClosedAt != nil {
+		return fleetErr(IntentExecutionNeedsReview, "this review was already started")
+	}
+	var missing int64
+	if err := tx.Model(&IntentPermitDevice{}).Where("config_key IS NULL").Count(&missing).Error; err != nil {
+		return err
+	}
+	if missing != 0 {
+		return fleetErr("RESERVATION_UNRESOLVED", "RESERVATION_UNRESOLVED")
+	}
+	id, err := reserveOutcome(tx, uint(r.Incarnation), r.Spec.DeviceToken, r.Spec.ConfigKey)
+	if err != nil {
+		return err
+	}
+	q := tx.Model(&o).Where("review_digest = ?", o.ReviewDigest)
+	if err := q.Updates(map[string]any{"permit_id": id, "started_by": claims.Username,
+		"started_session": string(claims.SessionID), "started_at": fleetTimestamp(tx)}).Error; err != nil {
+		return err
+	}
+	// The one-open-token index can also have waited.
+	now, err := fleetDBNow(tx)
+	if err != nil {
+		return err
+	}
+	if !now.Before(o.ExpiresAt) {
+		return fleetErr(IntentExecutionExpired, IntentExecutionExpired)
+	}
+	return fleetStepUpFresh(claims, now, "letting an intent act")
+}
+
+func reserveOutcome(tx *gorm.DB, device uint, token, key string) (int64, error) {
+	var id int64
+	query := tx.Raw(`SELECT nextval('"device-management".intent_permits_id_seq')`)
+	if tx.Dialector.Name() == "sqlite" {
+		// Keep the fixture's ids separate from SQLite's auto-increment.
+		query = tx.Model(&OutcomeOffer{}).Select("COALESCE(MIN(permit_id), 0) - 1")
+	}
+	if err := query.Scan(&id).Error; err != nil {
+		return 0, err
+	}
+	return id, tx.Create(&IntentPermitDevice{PermitId: id, DeviceId: int64(device), Incarnation: deviceIncarnationOf(device),
+		Token: token, ConfigKey: &key}).Error
+}
+
+func (api *Api) StopOutcomeExecution(ctx context.Context, digest string) error {
+	if core.IsSystemContext(ctx) {
+		return core.ErrNoTenant
+	}
+	return api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		return CloseOutcomePermits(tx, tx.Where("review_digest = ? AND permit_id IS NOT NULL", digest), IntentExecutionUserStop)
+	})
+}
+
+// CloseOutcomePermits also retires the offer so a fresh review of the
+// same version can be offered. The permanent digest row is never removed.
+func CloseOutcomePermits(tx, scope *gorm.DB, code string) error {
+	var rows []OutcomeOffer
+	if err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Order("review_digest").Find(&rows).Error; err != nil {
+		return err
+	}
+	if len(rows) == 0 && code == IntentExecutionUserStop {
+		return rdb.NewNotFound("no such outcome permit")
+	}
+	for _, o := range rows {
+		if o.ClosedAt != nil {
+			continue
+		}
+		q := tx.Model(&o).Where("review_digest = ?", o.ReviewDigest)
+		now := fleetTimestamp(tx)
+		if err := q.Updates(map[string]any{"closed_at": now, "stop_code": code, "revoked_at": now}).Error; err != nil {
+			return err
+		}
+		if o.PermitId != nil {
+			if err := tx.Where("permit_id = ?", *o.PermitId).Delete(&IntentPermitDevice{}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

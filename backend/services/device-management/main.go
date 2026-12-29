@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/jackc/pgx/v5/pgconn"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -651,6 +652,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	}
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
 		return nil, nil, err
+	}
+	if profiles := os.Getenv("DC_OUTCOME_PROFILE_VERSIONS"); profiles != "" {
+		api.OutcomeProfiles = strings.Split(profiles, ",")
 	}
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats

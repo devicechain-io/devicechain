@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/internal/outcomeobserve"
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/outcome"
 )
 
@@ -62,9 +63,27 @@ func (r *SchemaResolver) OfferOutcomeExecution(ctx context.Context, args struct{
 }
 
 func (r *SchemaResolver) RevokeOutcomeOffer(ctx context.Context, args struct{ ReviewDigest string }) (bool, error) {
-	if err := r.outcomeCaller(ctx); err != nil {
+	if err := intentSeamCaller(ctx); err != nil {
 		return false, err
 	}
 	err := outcomeobserve.Revoke(ctx, r.GetApi(ctx), args.ReviewDigest)
+	return err == nil, err
+}
+
+func (r *SchemaResolver) StartOutcomeExecution(ctx context.Context, args struct{ ReviewDigest, TermsDigest string }) (string, error) {
+	if _, err := fleetCaller(ctx, auth.IntentActuationPolicy, auth.DeviceWrite, auth.FleetOperate); err != nil {
+		return "", err
+	}
+	if err := outcomeobserve.Start(ctx, r.GetApi(ctx), args.ReviewDigest, args.TermsDigest); err != nil {
+		return "", err
+	}
+	return model.IntentExecutionUnconfirmed, nil
+}
+
+func (r *SchemaResolver) StopOutcomeExecution(ctx context.Context, args struct{ ReviewDigest string }) (bool, error) {
+	if _, err := fleetCaller(ctx, auth.DeviceWrite); err != nil {
+		return false, err
+	}
+	err := r.GetApi(ctx).StopOutcomeExecution(ctx, args.ReviewDigest)
 	return err == nil, err
 }

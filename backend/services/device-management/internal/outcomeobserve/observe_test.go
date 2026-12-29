@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -20,6 +21,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	re "github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -70,14 +72,20 @@ func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 	return f, api, outcome.Batch{After: f.start, Targets: []outcome.Target{{Token: "trial", Version: 1, Spec: spec, Incarnation: 7}}}
 }
 
-// seed writes rows as they stand. PostgreSQL's write guards want each row's own protocol, so they are
-// off for this one transaction.
+// seed writes rows as they stand. PostgreSQL's write guards want each row's own protocol. The database
+// is this test's own, so it turns off those it can and carries the attribute writer's marker.
 func seed(t *testing.T, db *gorm.DB, rows ...any) {
 	t.Helper()
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 		if tx.Name() == "postgres" {
-			if err := tx.Exec("SET LOCAL session_replication_role = replica").Error; err != nil {
-				return err
+			for _, set := range []string{
+				"SET LOCAL session_replication_role = replica",
+				"SET LOCAL devicechain.attr_protocol = '1'",
+				`ALTER TABLE "device-management".device_replacements DISABLE TRIGGER USER`,
+			} {
+				if err := tx.Exec(set).Error; err != nil {
+					return err
+				}
 			}
 		}
 		for _, row := range rows {
@@ -231,7 +239,7 @@ func offered(t *testing.T, ctx context.Context, api *model.Api, b outcome.Batch)
 	return facts, review, freeze
 }
 
-func TestOutcomeOffer(t *testing.T) {
+func reviewFixture(t *testing.T) (context.Context, *model.Api, *outcome.Review, func() outcome.Offer) {
 	f, api, b := door(t)
 	ctx := f.ctx
 	db := api.RDB.DB(ctx)
@@ -243,7 +251,23 @@ func TestOutcomeOffer(t *testing.T) {
 	}
 	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD activation_epoch integer").Error)
 	require.NoError(t, schema.OutcomeOffersSchema.Migrate(db))
-	facts, review, freeze := offered(t, ctx, api, b)
+	require.NoError(t, db.AutoMigrate(&model.IntentPermitDevice{}))
+	require.NoError(t, schema.OutcomePermitsSchema.Migrate(db.WithContext(core.WithSystemContext(ctx))))
+	_, review, freeze := offered(t, ctx, api, b)
+	return ctx, api, review, freeze
+}
+
+func TestRevokeBeforeOffer(t *testing.T) {
+	ctx, api, _, freeze := reviewFixture(t)
+	o := freeze()
+	require.NoError(t, Revoke(ctx, api, o.ReviewDigest))
+	_, err := Offer(ctx, api, o)
+	require.EqualError(t, err, model.IntentExecutionTermsChanged)
+}
+
+func TestOutcomeOffer(t *testing.T) {
+	ctx, api, review, freeze := reviewFixture(t)
+	db := api.RDB.DB(ctx)
 	o := freeze()
 	refused := func(in outcome.Offer, code string) {
 		t.Helper()
@@ -293,7 +317,7 @@ func TestOutcomeOffer(t *testing.T) {
 	var revisions []model.DeviceConfigurationRevision
 	require.NoError(t, db.Find(&revisions).Error)
 	require.Len(t, revisions, 1)
-	require.Equal(t, facts.Digest, revisions[0].Digest)
+	require.Equal(t, review.Baseline.Digest, revisions[0].Digest)
 	require.NoError(t, db.Model(&model.AttributeGeneration{}).Where("device_id = 7").Update("generation", 10).Error)
 	refused(next, "BASELINE_CHANGED")
 	require.NoError(t, db.Model(&model.AttributeGeneration{}).Where("device_id = 7").Update("generation", 9).Error)
@@ -301,4 +325,82 @@ func TestOutcomeOffer(t *testing.T) {
 	released := sample().OccurredTime.Add(-2 * time.Hour)
 	require.NoError(t, db.Create(&model.UnitReplacement{DeviceID: 7, Generation: new(uint(1)), CommandsReleased: &released, UpdatesReleased: &released}).Error)
 	refused(next, "TARGET_CHANGED")
+}
+
+func (standing) PrincipalIncarnationStanding(_ context.Context, pairs []model.PrincipalIncarnation, _ []string) (map[model.PrincipalIncarnation]bool, error) {
+	return map[model.PrincipalIncarnation]bool{pairs[0]: true}, nil
+}
+
+func offeredOutcome(t *testing.T) (context.Context, *model.Api, string, string) {
+	ctx, api, _, freeze := reviewFixture(t)
+	o := freeze()
+	terms, err := Offer(ctx, api, o)
+	require.NoError(t, err)
+	api.OutcomeProfiles = []string{"room@1"}
+	ctx = auth.WithClaims(ctx, &auth.Claims{Username: "pat", Tenant: "one", TokenType: auth.TokenTypeAccess, SessionID: "sid",
+		Amr: auth.AmrPasswordOTP(), MfaTime: jwt.NewNumericDate(time.Now())})
+	return ctx, api, o.ReviewDigest, terms
+}
+
+func TestOutcomeProfileList(t *testing.T) {
+	ctx, api, digest, terms := offeredOutcome(t)
+	for _, api.OutcomeProfiles = range [][]string{nil, {"room@2"}} {
+		require.EqualError(t, Start(ctx, api, digest, terms), "PROFILE_NOT_APPROVED")
+	}
+}
+
+func TestOutcomeRechecksTerms(t *testing.T) {
+	ctx, api, digest, terms := offeredOutcome(t)
+	require.EqualError(t, Start(ctx, api, digest, terms+"x"), model.IntentExecutionTermsChanged)
+	api.PrincipalStanding = nil
+	require.EqualError(t, Start(ctx, api, digest, terms), "INVALID_STANDING")
+	api.PrincipalStanding = standing{}
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.AttributeGeneration{}).Where("device_id = 7").Update("generation", 10).Error)
+	require.EqualError(t, Start(ctx, api, digest, terms), "BASELINE_CHANGED")
+}
+
+func TestOutcomeTenantBoundary(t *testing.T) {
+	ctx, api, digest, terms := offeredOutcome(t)
+	other := core.WithTenant(ctx, "two")
+	require.Error(t, Start(other, api, digest, terms))
+	require.NoError(t, Start(ctx, api, digest, terms))
+	require.Error(t, api.StopOutcomeExecution(other, digest))
+	var row model.OutcomeOffer
+	require.NoError(t, api.RDB.DB(ctx).Take(&row).Error)
+	require.Nil(t, row.ClosedAt)
+	require.Nil(t, row.LeaseUntil)
+	require.Equal(t, "pat", *row.StartedBy)
+	require.Equal(t, "sid", *row.StartedSession)
+	require.NoError(t, api.StopOutcomeExecution(ctx, digest))
+	require.Error(t, Start(ctx, api, digest, terms))
+}
+
+func TestFixedAndOutcomeReservation(t *testing.T) {
+	ctx, api, digest, terms := offeredOutcome(t)
+	require.NoError(t, Start(ctx, api, digest, terms))
+	db := api.RDB.DB(ctx)
+	spec := intent.Spec{Target: intent.Target{GroupToken: "g", GroupVersion: 1}, Class: intent.ClassOptimization,
+		Point: intent.Point{ConfigKey: "heat"}, Value: intent.Value{ValueType: "LONG", Value: new("20")},
+		Ceiling: intent.Ceiling{MaxDevices: 1}, Reconcile: intent.Reconcile{MinIntervalSeconds: 300, MaxLinesPerReconcile: 1, MaxActuationsPerDevicePerDay: 2}}
+	doc, err := intent.Canonical(spec)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.IntentOffer{Token: "fixed", Reviewed: `[{"DeviceID":7,"Token":"thermostat"}]`,
+		IntentTerms: model.IntentTerms{IntentToken: "fixed", Spec: string(doc), Reviewers: `[{"Principal":"rae","Incarnation":"i"}]`,
+			TermsDigest: "fixed-terms", ExpiresAt: time.Now().Add(time.Hour)}}).Error)
+	fixed := func() error {
+		_, err := api.StartIntentExecution(ctx, "fixed", "fixed-terms", model.FleetApprover{Name: "pat"})
+		return err
+	}
+	require.Error(t, fixed())
+	require.NoError(t, api.StopOutcomeExecution(ctx, digest))
+	require.NoError(t, fixed())
+}
+
+func TestOutcomeWithdrawal(t *testing.T) {
+	ctx, api, digest, terms := offeredOutcome(t)
+	require.NoError(t, Start(ctx, api, digest, terms))
+	require.NoError(t, Revoke(ctx, api, digest))
+	var rows []model.IntentPermitDevice
+	require.NoError(t, api.RDB.DB(ctx).Find(&rows).Error)
+	require.Empty(t, rows)
 }

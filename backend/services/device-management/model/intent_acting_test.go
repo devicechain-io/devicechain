@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/schema"
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
@@ -38,7 +40,7 @@ func actingFixture(t *testing.T, n int) *actingEnv {
 	t.Helper()
 	d := driveFixture(t, n, FleetSafetyRequest{})
 	db := d.api.RDB.DB(d.ctx)
-	require.NoError(t, db.AutoMigrate(&IntentExecutionPolicy{}, &IntentOffer{}, &IntentPermit{}, &IntentPermitDevice{}))
+	require.NoError(t, db.AutoMigrate(&IntentExecutionPolicy{}, &IntentOffer{}, &IntentPermit{}, &IntentPermitDevice{}, &OutcomeOffer{}))
 	// driveFixture's own operation is not part of these tests.
 	_, err := d.api.AbortFleetOperation(d.ctx, "drv", alice.Name)
 	require.NoError(t, err)
@@ -945,4 +947,52 @@ func TestANewDeviceInTheGroupClosesThePermit(t *testing.T) {
 	}
 	row := e.run(t, intentNotReviewed)
 	require.Equal(t, []string{IntentExecutionStopped, intentNotReviewed, ""}, []string{row.State, row.Permit.StopCode, row.Permit.LastWaveToken})
+}
+
+func TestFixedSurvivesLegacyReservation(t *testing.T) {
+	e := actingFixture(t, 1)
+	db := e.api.RDB.DB(e.ctx)
+	require.NoError(t, schema.OutcomePermitsSchema.Migrate(db.WithContext(core.WithSystemContext(e.ctx))))
+	id := int64(e.devs[0].ID)
+	require.NoError(t, db.Create(&IntentPermitDevice{DeviceId: id, Incarnation: id, PermitId: 77}).Error)
+	permit := e.start(t).Permit
+	var fixed IntentPermitDevice
+	require.NoError(t, db.Where("permit_id = ?", permit.ID).Take(&fixed).Error)
+	require.Equal(t, "k", *fixed.ConfigKey)
+}
+
+func TestOutcomePermitLifecycle(t *testing.T) {
+	e := actingFixture(t, 1)
+	db := e.api.RDB.DB(e.ctx)
+	d := e.devs[0]
+	var review outcome.Review
+	review.Incarnation, review.Spec.DeviceToken, review.Spec.ConfigKey = uint64(d.ID), d.Token, "k"
+	row := OutcomeOffer{ReviewDigest: "review", ExpiresAt: e.now.Add(time.Hour)}
+	require.NoError(t, db.Create(&row).Error)
+	claims, _ := auth.ClaimsFromContext(e.person(e.now))
+	open := func() error {
+		return db.Transaction(func(tx *gorm.DB) error {
+			return row.OpenOutcomePermit(tx, review, claims)
+		})
+	}
+	legacy := IntentPermitDevice{PermitId: 77, DeviceId: 9, Incarnation: 9}
+	require.NoError(t, db.Create(&legacy).Error)
+	requireFleetCode(t, open(), "RESERVATION_UNRESOLVED")
+	require.NoError(t, db.Delete(&legacy).Error)
+	e.now = e.now.Add(6 * time.Minute)
+	requireFleetCode(t, open(), FleetCodeStepUpRequired)
+	claims, _ = auth.ClaimsFromContext(e.person(e.now))
+	require.NoError(t, open())
+	e.api.IntentActing, e.api.PrincipalStanding = false, nil
+	require.Error(t, e.api.StopOutcomeExecution(core.WithTenant(e.ctx, "other"), row.ReviewDigest))
+	for range 2 {
+		require.NoError(t, e.api.StopOutcomeExecution(e.ctx, row.ReviewDigest))
+	}
+	require.NoError(t, db.Take(&row).Error)
+	require.NotNil(t, row.ClosedAt)
+	require.Equal(t, IntentExecutionUserStop, *row.StopCode)
+	var rows []IntentPermitDevice
+	require.NoError(t, db.Find(&rows).Error)
+	require.Empty(t, rows)
+	requireFleetCode(t, open(), IntentExecutionNeedsReview)
 }

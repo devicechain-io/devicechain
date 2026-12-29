@@ -9741,6 +9741,23 @@ type Mutation {
         """The intent's token."""
         intentToken: String!
     ): IntentExecution!
+    """
+    Preview: may change in a minor release. Reserves one setting and returns AWAITING_CONFIRMATION. Sends nothing.
+    Requires a personal whole-tenant sign-in, intent:actuation-policy, device:write,
+    fleet:operate and a second factor within five minutes. An unlisted profile
+    version is refused with PROFILE_NOT_APPROVED.
+    """
+    startOutcomeExecution(
+        """Digest of the frozen review."""
+        reviewDigest: String!
+        """Exact digest returned when the offer was stored."""
+        termsDigest: String!
+    ): String!
+    """Preview: may change in a minor release. Permanently closes this permit and releases its reservation. Requires device:write."""
+    stopOutcomeExecution(
+        """Digest of the started review. Repeating a stop is harmless."""
+        reviewDigest: String!
+    ): Boolean!
     """Preview: may change in a minor release. Automation service only. Stores a reviewed outcome without granting permission to act."""
     offerOutcomeExecution(
         """The exact outcome offer JSON with the frozen review, its digest, expiry and reviewers."""

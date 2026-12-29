@@ -173,14 +173,17 @@ func TestObserveOutcomesServiceOnly(t *testing.T) {
 func TestOutcomeOfferServiceOnly(t *testing.T) {
 	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	ctx := context.WithValue(core.WithTenant(t.Context(), "acme"), util.ContextApiKey, &model.Api{})
-	for _, op := range []string{`offerOutcomeExecution(request: "{}") { state termsDigest }`, `revokeOutcomeOffer(reviewDigest: "x")`} {
+	for op, code := range map[string]string{
+		`offerOutcomeExecution(request: "{}") { state termsDigest }`: model.IntentExecutionUnavailable,
+		`revokeOutcomeOffer(reviewDigest: "")`:                       "INVALID_REVIEW",
+	} {
 		for _, kind := range []string{auth.TokenTypeAccess, auth.TokenTypeService} {
 			res := s.Exec(auth.WithClaims(ctx, seamClaims("automation", kind, auth.DeviceRead)), "mutation { "+op+" }", "", nil)
 			require.Len(t, res.Errors, 1)
 			if kind == auth.TokenTypeAccess {
 				require.Equal(t, auth.ErrForbidden.Error(), res.Errors[0].Message)
 			} else {
-				require.Equal(t, model.IntentExecutionUnavailable, res.Errors[0].Extensions["code"])
+				require.Equal(t, code, res.Errors[0].Extensions["code"])
 			}
 		}
 	}

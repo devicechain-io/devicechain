@@ -8,10 +8,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
@@ -24,6 +26,26 @@ import (
 func Refusal(code string) error { return &model.FleetOperationError{Code: code, Message: code} }
 
 func Offer(ctx context.Context, api *model.Api, o outcome.Offer) (string, error) {
+	return offerOrStart(ctx, api, o, nil, "")
+}
+
+func Start(ctx context.Context, api *model.Api, digest, terms string) error {
+	claims, err := api.IntentStarter(ctx)
+	if err != nil {
+		return err
+	}
+	var row model.OutcomeOffer
+	var reviewers []outcome.Reviewer
+	if core.IsSystemContext(ctx) || api.RDB.DB(ctx).Where("review_digest = ?", digest).Take(&row).Error != nil ||
+		row.TermsDigest != terms || !outcome.Decode(row.Reviewers, &reviewers) {
+		return Refusal(model.IntentExecutionTermsChanged)
+	}
+	o := outcome.Offer{Review: row.Review, ReviewDigest: digest, Reviewers: reviewers, ExpiresAt: row.ExpiresAt}
+	_, err = offerOrStart(ctx, api, o, claims, terms)
+	return err
+}
+
+func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter *auth.Claims, terms string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, intentseam.PreviewTimeout)
 	defer cancel()
 	tenant, ok := core.TenantFromContext(ctx)
@@ -33,11 +55,14 @@ func Offer(ctx context.Context, api *model.Api, o outcome.Offer) (string, error)
 		r.Version < 1 || r.CompilerBuild != intent.CompilerBuild || r.RequiredApprovals != int32(floor) || len(o.Reviewers) != floor {
 		return "", Refusal("INVALID_REVIEW")
 	}
+	if starter != nil && !slices.Contains(api.OutcomeProfiles, r.Spec.ProfileVersion) {
+		return "", Refusal("PROFILE_NOT_APPROVED")
+	}
 	if !api.OutcomeStanding(ctx, r.Publisher, o.Reviewers) {
 		return "", Refusal("INVALID_STANDING")
 	}
 	digest, err := o.TermsDigest()
-	if err != nil {
+	if err != nil || starter != nil && digest != terms {
 		return "", Refusal("INVALID_REVIEW")
 	}
 	reviewers, _ := json.Marshal(o.Reviewers)
@@ -69,15 +94,20 @@ func Offer(ctx context.Context, api *model.Api, o outcome.Offer) (string, error)
 			return Refusal(string(outcome.BaselineChanged))
 		}
 		// Both the permanent review key and the live publication key must agree.
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
-			return err
+		if starter == nil {
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+				return err
+			}
 		}
 		var live model.OutcomeOffer
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND token = ? AND version = ? AND revoked_at IS NULL", tenant, r.Token, r.Version).Limit(1).Find(&live).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND review_digest = ? AND revoked_at IS NULL", tenant, o.ReviewDigest).Limit(1).Find(&live).Error; err != nil {
 			return err
 		}
-		if live.TermsDigest != digest || live.ReviewDigest != o.ReviewDigest || live.Review != o.Review || live.Reviewers != row.Reviewers {
+		if live.TermsDigest != digest || live.Token != r.Token || live.Version != r.Version || !live.ExpiresAt.Equal(o.ExpiresAt) || live.Review != o.Review || live.Reviewers != row.Reviewers {
 			return Refusal(model.IntentExecutionTermsChanged)
+		}
+		if starter != nil {
+			return live.OpenOutcomePermit(tx, r, starter)
 		}
 		now, err := rdb.WallNow(tx, time.Now)
 		if err != nil || !now.Before(live.ExpiresAt) {
@@ -90,6 +120,9 @@ func Offer(ctx context.Context, api *model.Api, o outcome.Offer) (string, error)
 		if errors.As(err, &refusal) {
 			return "", refusal
 		}
+		if starter != nil && rdb.IsUniqueViolation(err) {
+			return "", Refusal("SETTING_RESERVED")
+		}
 		return "", Refusal("OFFER_UNAVAILABLE")
 	}
 	return digest, nil
@@ -101,8 +134,17 @@ func Revoke(ctx context.Context, api *model.Api, digest string) error {
 		return Refusal("INVALID_REVIEW")
 	}
 	db := api.RDB.DB(ctx)
-	if db.Model(&model.OutcomeOffer{}).Where("tenant_id = ? AND review_digest = ? AND revoked_at IS NULL", tenant, digest).
-		Update("revoked_at", rdb.WallNowExpr(db, time.Now)).Error != nil {
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		tombstone := model.OutcomeOffer{ReviewDigest: digest, RevokedAt: &now, ExpiresAt: now}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&tombstone).Error; err != nil {
+			return err
+		}
+		return model.CloseOutcomePermits(tx, tx.Where("tenant_id = ? AND review_digest = ? AND revoked_at IS NULL", tenant, digest), model.IntentExecutionWithdrawn)
+	}); err != nil {
 		return Refusal("OFFER_UNAVAILABLE")
 	}
 	return nil

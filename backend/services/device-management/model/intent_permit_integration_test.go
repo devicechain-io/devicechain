@@ -421,3 +421,25 @@ func TestAWithdrawalStopsEveryNamedPermitOnPostgres(t *testing.T) {
 	require.NoError(t, e.api.WithdrawIntentPermits(e.ctx, ids))
 	require.Equal(t, IntentExecutionActive, e.row(t).State)
 }
+
+func TestOutcomeReservationRacesFixedStartOnPostgres(t *testing.T) {
+	e := actingPG(t, 1)
+	_, err := e.api.SetIntentExecutionPolicy(e.ctx, true, alice.Name)
+	require.NoError(t, err)
+	row, err := e.api.OfferIntentExecution(e.ctx, e.offer)
+	require.NoError(t, err)
+	tx := e.api.RDB.DB(e.ctx).Begin()
+	defer tx.Rollback()
+	d := e.devs[0]
+	_, err = reserveOutcome(tx, d.ID, d.Token, "k")
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.api.StartIntentExecution(e.person(e.now), row.IntentToken, row.TermsDigest, alice)
+		done <- err
+	}()
+	requireStillWaiting(t, done)
+	require.NoError(t, tx.Commit().Error)
+	requireFleetCode(t, <-done, intentExecutionConflict)
+	require.Equal(t, IntentExecutionOffered, e.row(t).State)
+}
