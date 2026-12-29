@@ -243,6 +243,30 @@ func TestBuildingSingleFloorRefusal(t *testing.T) {
 	})
 }
 
+// A plan over a limit is answered with the limit, not only refused: the editor shows the message as it is.
+func TestBuildingLimitRefusal(t *testing.T) {
+	ctx, api := buildingWire(t)
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "")
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	const room = `{"key":"a","name":"Lab","kind":"ROOM","polygon":[[0,0],[4,0],[4,4],[0,4]]}`
+	two := strings.Replace(buildingDoc, `"schemaVersion":1`, `"schemaVersion":2`, 1)
+	two = strings.Replace(two, `"floors":[`, `"floors":[{"key":"up","name":"Up","short":"1","order":1,"z":3,"height":3,"backdrop":{"pictureToken":"none","widthPx":1,"heightPx":1,"origin":[0,0],"metresPerPixel":1,"turnDegrees":0},"rooms":[]},`, 1)
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		for reason, doc := range map[string]string{
+			"a building holds at most 2000":        strings.Replace(buildingDoc, room, room+strings.Repeat(","+room, 2000), 1),
+			"plan exceeds 1 MiB":                   buildingDoc + strings.Repeat(" ", 1<<20),
+			"writing building plan v2 is disabled": two,
+		} {
+			resp := s.Exec(ctx, `mutation($doc:String!){createBuilding(request:{token:"annex",name:"Annex",document:$doc}){token}}`, "", map[string]any{"doc": doc})
+			require.Len(t, resp.Errors, 1, reason)
+			require.Equal(t, "INVALID_VALUE", resp.Errors[0].Extensions["code"], reason)
+			require.Contains(t, resp.Errors[0].Message, reason)
+		}
+	})
+}
+
 // A refused room is named with its reason, by save and by create.
 func TestBuildingRoomRefusal(t *testing.T) {
 	ctx, api := buildingWire(t)

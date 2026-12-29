@@ -83,7 +83,7 @@ const maxPlanBytes = 1 << 20
 // rollback validate snapshots already stored by the server.
 func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error) {
 	if len(raw) > maxPlanBytes {
-		return nil, nil, errors.New("plan exceeds 1 MiB")
+		return nil, nil, &InvalidArgumentError{Msg: "plan exceeds 1 MiB"}
 	}
 	p, doc, err := readBuildingDocument(raw, publish)
 	if err != nil {
@@ -102,7 +102,7 @@ func (p *buildingPlan) checkWrite() error {
 		return nil
 	}
 	if !BuildingV2Writes() {
-		return errors.New("writing building plan v2 is disabled")
+		return &InvalidArgumentError{Msg: "writing building plan v2 is disabled"}
 	}
 	for _, f := range p.Floors {
 		if _, err := gql.StoredInt32("floor order", f.Order); err != nil {
@@ -151,8 +151,11 @@ func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, erro
 		return nil, nil, err
 	}
 	doc, err := json.Marshal(p)
-	if err != nil || len(doc) > maxPlanBytes {
-		return nil, nil, errors.New("cannot encode plan within 1 MiB")
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(doc) > maxPlanBytes {
+		return nil, nil, &InvalidArgumentError{Msg: "plan exceeds 1 MiB"}
 	}
 	return &p, doc, nil
 }

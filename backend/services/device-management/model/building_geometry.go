@@ -97,9 +97,9 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop, keys map[string]bool) e
 	const maxRooms = 2000
 	if len(keys)+len(rooms) > maxRooms {
 		if key := rooms[maxRooms-len(keys)].Key; core.ValidateToken(key) == nil {
-			return fmt.Errorf("too many rooms starting with room %s", key)
+			return &InvalidArgumentError{Msg: fmt.Sprintf("too many rooms starting with room %s, a building holds at most %d", key, maxRooms)}
 		}
-		return errors.New("too many rooms")
+		return &InvalidArgumentError{Msg: fmt.Sprintf("too many rooms, a building holds at most %d", maxRooms)}
 	}
 	var edges []planEdge
 	for i := range rooms {
