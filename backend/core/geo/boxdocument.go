@@ -64,18 +64,32 @@ type BoxSizeDocument struct {
 	Height *Decimal `json:"height"`
 }
 
+// Placement reads the frozen numbers shared by local geofence shapes.
+func (d BoxFrameDocument) Placement() (Frame, error) {
+	if d.Latitude == nil || d.Longitude == nil || d.ElevationMeters == nil || d.YawDegrees == nil {
+		return Frame{}, errors.New("a local frame needs latitude, longitude, elevation and yaw")
+	}
+	frame := Frame{
+		OriginLat:       float64(*d.Latitude),
+		OriginLon:       float64(*d.Longitude),
+		OriginElevation: float64(*d.ElevationMeters),
+		YawDegrees:      float64(*d.YawDegrees),
+	}
+	return frame, frame.Validate()
+}
+
 // Box validates the document and returns the box it describes.
 func (d BoxDocument) Box() (Box, error) {
-	var b Box
+	frame, err := d.Frame.Placement()
+	if err != nil {
+		return Box{}, err
+	}
+	b := Box{Frame: frame}
 	for _, f := range []struct {
 		name string
 		from *Decimal
 		to   *float64
 	}{
-		{"frame.latitude", d.Frame.Latitude, &b.Frame.OriginLat},
-		{"frame.longitude", d.Frame.Longitude, &b.Frame.OriginLon},
-		{"frame.elevationMeters", d.Frame.ElevationMeters, &b.Frame.OriginElevation},
-		{"frame.yawDegrees", d.Frame.YawDegrees, &b.Frame.YawDegrees},
 		{"center.x", d.Center.X, &b.Center.X},
 		{"center.y", d.Center.Y, &b.Center.Y},
 		{"center.z", d.Center.Z, &b.Center.Z},
@@ -88,9 +102,6 @@ func (d BoxDocument) Box() (Box, error) {
 			return Box{}, fmt.Errorf("the box needs %s", f.name)
 		}
 		*f.to = float64(*f.from)
-	}
-	if err := b.Frame.Validate(); err != nil {
-		return Box{}, err
 	}
 	if !(math.Hypot(b.Center.X, b.Center.Y) <= MaxBoxDistanceM && math.Abs(b.Center.Z) <= MaxBoxDistanceM) {
 		return Box{}, fmt.Errorf("the box's centre must be within %d metres of the frame's origin", MaxBoxDistanceM)

@@ -71,6 +71,39 @@ func TestPlanarRingMillimetres(t *testing.T) {
 	}
 }
 
+func TestPlanarRingFixRounding(t *testing.T) {
+	r, err := NewPlanarRing([][2]float64{{-2, -2}, {2, -2}, {2, 2}, {-2, 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []float64{0.1234, 3.4567, -2, 2.0004, 2.0006} {
+		// The old path rounded the fix exactly like a plan corner.
+		p, ok := planPoint{x, 0.1234}.mm(millimetres)
+		want := ok && p.x >= -2000 && p.x <= 2000
+		if got := r.Contains(x, 0.1234); got != want {
+			t.Errorf("x=%v: got %v, exact grid gave %v", x, got, want)
+		}
+	}
+}
+
+func TestPlanarRingContainsAllocations(t *testing.T) {
+	result := testing.Benchmark(BenchmarkPlanarRingContains)
+	if result.MemAllocs != 0 {
+		t.Errorf("Contains: %s %s", result, result.MemString())
+	}
+}
+
+func BenchmarkPlanarRingContains(b *testing.B) {
+	r, err := NewPlanarRing([][2]float64{{-2, -2}, {2, -2}, {2, 2}, {-2, 2}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		r.Contains(0.1234, 0.5678)
+	}
+}
+
 func TestPrismConcavity(t *testing.T) {
 	corners := [][2]float64{{0, 0}, {4, 0}, {4, 2}, {2, 2}, {2, 4}, {0, 4}}
 	for range 2 {

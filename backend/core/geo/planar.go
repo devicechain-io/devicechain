@@ -31,12 +31,12 @@ func millimetres(x float64) int64 {
 	return q.Int64()
 }
 
-func (p planPoint) mm() (mmPoint, bool) {
+func (p planPoint) mm(round func(float64) int64) (mmPoint, bool) {
 	// Bound both inputs before conversion, then check reach on the rounded plan.
 	if !(math.Abs(p[0]) <= MaxBoxDistanceM+0.001 && math.Abs(p[1]) <= MaxBoxDistanceM+0.001) {
 		return mmPoint{}, false
 	}
-	q := mmPoint{millimetres(p[0]), millimetres(p[1])}
+	q := mmPoint{round(p[0]), round(p[1])}
 	return q, q.x*q.x+q.y*q.y <= (MaxBoxDistanceM*1000)*(MaxBoxDistanceM*1000)
 }
 
@@ -69,7 +69,7 @@ func NewPlanarRing(corners [][2]float64) (PlanarRing, error) {
 	}
 	ring := make([]mmPoint, n)
 	for i, p := range corners {
-		q, ok := planPoint(p).mm()
+		q, ok := planPoint(p).mm(millimetres)
 		if !ok {
 			return PlanarRing{}, fmt.Errorf("corner %d must be within %d metres of the frame origin", i, MaxBoxDistanceM)
 		}
@@ -100,7 +100,8 @@ func NewPlanarRing(corners [][2]float64) (PlanarRing, error) {
 // Contains includes walls and corners. Count a ray through a vertex just
 // once by taking the lower end of each edge and omitting the top.
 func (r PlanarRing) Contains(x, y float64) bool {
-	p, ok := planPoint{x, y}.mm()
+	// Fixes are computed floats. Only authored corners need decimal tie handling.
+	p, ok := planPoint{x, y}.mm(func(m float64) int64 { return int64(math.Round(m * 1000)) })
 	if !ok || len(r.corners) < 3 {
 		return false
 	}
