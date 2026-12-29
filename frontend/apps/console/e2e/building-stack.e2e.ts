@@ -7,6 +7,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 import { faults, fullPageShot } from './page-checks';
+import { expectPainted, painted, watchPainted } from './painted';
 
 const shots = process.env.STACK_SHOTS;
 
@@ -34,8 +35,16 @@ async function settled(page: Page): Promise<Gl> {
 }
 
 const errors: string[] = [];
-test.beforeEach(({ page }) => { errors.length = 0; page.on('pageerror', ({ message }) => errors.push(message)); });
-test.afterEach(() => { expect(errors).toEqual([]); });
+test.beforeEach(async ({ page }) => {
+  errors.length = 0;
+  page.on('pageerror', ({ message }) => errors.push(message));
+  // Looking at every frame takes time of its own.
+  if (!process.env.STACK_MEASURE) await watchPainted(page);
+});
+test.afterEach(async ({ page }) => {
+  expect(errors).toEqual([]);
+  if (!process.env.STACK_MEASURE) expect((await painted(page)).empty, 'frames in which the building was missing').toBe(0);
+});
 
 const toFloor = (page: Page, short: string) => page.getByTestId('floors').getByRole('radio', { name: new RegExp(`^${short}\\b`) }).click();
 const VIEWS = { plan: 'Flat plan', stack: 'Stacked floors', full: '3D with walls' };
@@ -61,6 +70,7 @@ for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'da
   test(`${view}, ${theme}, ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await open(page, `theme=${theme}`, view);
+    await expectPainted(page, theme);
     await fullPageShot(page, shots, `${view}-ground-${width}-${theme}`);
     expect(await faults(page)).toEqual([]);
     await toFloor(page, '2');
@@ -71,6 +81,7 @@ for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'da
     const names = (await page.locator('[data-room-name]:visible').evaluateAll((all) => all.map((element) => { const { x, y, right, bottom } = element.getBoundingClientRect(); return { x, y: y + 2, right, bottom: bottom - 2 }; })));
     expect(names.length).toBeGreaterThan(1);
     expect(names.filter((a, i) => names.some((b, j) => j > i && a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom))).toEqual([]);
+    await expectPainted(page, theme);
     await fullPageShot(page, shots, `${view}-cold-store-${width}-${theme}`);
     expect(await faults(page)).toEqual([]);
   });
@@ -81,6 +92,7 @@ for (const lang of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(
   await page.goto(`/e2e/page/building-stack.html?lang=${lang}`);
   await page.locator('[data-shot-option="full"]').click();
   await expect(page.locator('[data-floor="g"]')).toBeVisible();
+  await expectPainted(page);
   await fullPageShot(page, shots, `full-${lang}-${width}`);
   expect(await faults(page)).toEqual([]);
 });
@@ -120,6 +132,23 @@ test('a room, a marker, a dot and a floor name are chosen with the mouse, and th
   await page.locator('[data-floor="2"]').click();
   await page.mouse.click(spot.x, spot.y - 5);
   expect(await chosen(page)).toMatch(/^2\/studio\//);
+});
+
+for (const width of [1440, 400]) test(`the name of a room stands in that room, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page);
+  for (const floor of ['g', '2']) {
+    await page.locator(`[data-floor="${floor}"]`).click();
+    await settled(page);
+    const names = page.locator('[data-room-name]:visible');
+    const rooms = await names.evaluateAll((all) => all.map((element) => element.getAttribute('data-room-name')!));
+    expect(rooms.length).toBeGreaterThan(2);
+    for (const room of rooms) {
+      const { x, y, width: across, height } = (await page.locator(`[data-room-name="${room}"]`).boundingBox())!;
+      await page.mouse.click(x + across / 2, y + height / 2);
+      expect(await chosen(page)).toBe(`${floor}/${room}/`);
+    }
+  }
 });
 
 test('a dot on another floor is chosen, and dragging turns the building without choosing', async ({ page }) => {
@@ -245,6 +274,44 @@ test('nothing is drawn while nothing changes, also when the plan was read again'
   }
 });
 
+// Giving a canvas another size empties it, and a scene at rest is drawn only when it is told to.
+test('the building stays in the picture in every frame while its size changes', async ({ page }) => {
+  await open(page);
+  await settled(page);
+  const begun = (await painted(page)).frames;
+  // A side bar slides, or a window is dragged.
+  await page.getByTestId('stack').evaluate(async (element) => {
+    for (let i = 0; i < 20; i++) { element.style.width = `${600 - i * 5}px`; await new Promise(requestAnimationFrame); }
+    element.style.width = '';
+  });
+  await expectPainted(page);
+  // The page is zoomed: fewer and larger pixels.
+  const browser = await page.context().newCDPSession(page);
+  for (const zoom of [1.25, 1.5, 1]) {
+    await browser.send('Emulation.setDeviceMetricsOverride', { width: Math.round(1280 / zoom), height: Math.round(720 / zoom), deviceScaleFactor: zoom, mobile: false });
+    await settled(page);
+    await expectPainted(page);
+  }
+  // The window changes while the page is hidden, then while the building is scrolled away.
+  const hide = (hidden: boolean) => page.evaluate((value) => { Object.defineProperty(document, 'hidden', { value, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+  await hide(true);
+  await page.setViewportSize({ width: 1200, height: 600 });
+  await page.waitForTimeout(200);
+  await hide(false);
+  await settled(page);
+  await expectPainted(page);
+  await page.evaluate(() => { document.body.style.minHeight = '4000px'; scrollTo(0, 3500); });
+  await page.waitForTimeout(200);
+  await page.setViewportSize({ width: 1300, height: 700 });
+  await page.waitForTimeout(200);
+  await page.evaluate(() => scrollTo(0, 0));
+  await expectPainted(page);
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await expect.poll(async () => (await painted(page)).light).toBeLessThan(0.5);
+  await expectPainted(page, 'dark');
+  expect((await painted(page)).frames).toBeGreaterThan(begun + 40);
+});
+
 test('the full view takes off the floors above the chosen one and stands the others at their real height', async ({ page }) => {
   await open(page, '', 'full');
   await expect(page.locator('[data-floor="b"]')).toBeVisible();
@@ -276,6 +343,7 @@ for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) 
   expect(triangles).toBeLessThanOrEqual(phone ? 150_000 : 1_000_000);
   expect(calls).toBeLessThanOrEqual(phone ? 150 : 500);
   expect(await page.locator('[data-testid=stack] [data-pin]').count()).toBeLessThanOrEqual(phone ? 40 : 150);
+  if (!process.env.STACK_MEASURE) await expectPainted(page);
   // Not the whole page: the list of 2,000 devices is longer than a picture can be.
   if (shots) await page.screenshot({ path: `${shots}/limit-${view}-${width}.png` });
   if (!process.env.STACK_MEASURE) return;

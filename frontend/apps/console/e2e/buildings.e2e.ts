@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { faults, fullPageShot } from './page-checks';
+import { expectPainted, watchPainted } from './painted';
 import { prepareReview } from './review-fixtures';
 
 type Json = Record<string, unknown>;
@@ -132,7 +133,7 @@ const towered = async (page: Page) => {
   await expect(page.locator('main image')).toBeVisible();
   await expect(page.getByRole('radio', { name: '1 First floor, 1 device with an alarm' })).toBeVisible();
 };
-const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: (page: Page) => Promise<void>; says: RegExp }[] = [
+const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: (page: Page) => Promise<void>; says: RegExp; scene?: boolean }[] = [
   { name: 'list', go: async (page) => { await page.goto('/buildings'); }, says: /Warehouse by the river/ },
   { name: 'list-off', over: { Buildings: () => refused('FEATURE_SWITCHED_OFF') }, go: async (page) => { await page.goto('/buildings'); }, says: /not switched on/ },
   { name: 'plan', go: drawn, says: /Needs a place/ },
@@ -163,13 +164,13 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('region', { name: 'Active alarms' }).getByRole('button', { name: /Cold store temperature/ }).click();
     await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
     await page.waitForTimeout(500);
-  }, says: /too-warm/ })),
+  }, says: /too-warm/, scene: true })),
   { name: 'tower-full-withheld', over: { PublishedBuilding: () => tower(true) }, go: async (page) => {
     await page.goto(PLAN);
     await page.getByRole('radio', { name: '3D with walls' }).click();
     await expect(page.locator('[data-floor="g"]')).toBeVisible();
     await expect(page.locator('[data-pin]')).toHaveCount(0);
-  }, says: /not where it stands/ },
+  }, says: /not where it stands/, scene: true },
   { name: 'plan-no-picture', pictureStatus: 503, go: async (page) => { await page.goto(PLAN); }, says: /picture could not be loaded/ },
   { name: 'plan-unpublished', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => { await page.goto(PLAN); }, says: /no published plan yet/ },
   { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
@@ -299,14 +300,17 @@ async function edit(page: Page, tab: string) {
 
 const shots = process.env.BUILDING_SHOTS;
 for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (const item of cases) {
-  // The dark theme's look is for the pictures: its layout is the light one's.
-  if (theme === 'dark' && !shots) continue;
+  // The dark theme's look is for the pictures: its layout is the light one's. A scene is painted by itself.
+  if (theme === 'dark' && !shots && !item.scene) continue;
   test(`${item.name} ${width} ${theme}`, async ({ page, baseURL }) => {
     await serve(page, baseURL!, theme, width, 'en', item.over, item.pictureStatus);
+    if (item.scene) await watchPainted(page);
     await item.go(page);
     await expect(page.getByText(item.says).first()).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
+    if (item.scene) await expectPainted(page, theme);
     await fullPageShot(page, shots, `${item.name}-${width}-${theme}`);
+    if (item.scene) await expectPainted(page, theme);
     expect(await faults(page)).toEqual([]);
   });
 }
@@ -377,6 +381,24 @@ for (const view of ['Stacked floors', '3D with walls']) test(`${view}: the view 
   await expect(page.getByRole('radio', { name: /Ground floor/ })).toBeChecked();
   await alarm.click();
   await expect(page.getByRole('radio', { name: /Ground floor/ })).toBeChecked();
+});
+
+test('the building stays in the picture while the menu beside it closes and opens', async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => tower() });
+  await watchPainted(page);
+  await towered(page);
+  await page.getByRole('radio', { name: 'Stacked floors' }).click();
+  await expectPainted(page);
+  const width = () => page.locator('[data-testid=stack] canvas').evaluate((canvas) => canvas.clientWidth);
+  const before = await width();
+  const menu = page.getByRole('button', { name: /sidebar/i }).first();
+  await menu.click();
+  await expect.poll(width).toBeGreaterThan(before);
+  await page.waitForTimeout(500);
+  await expectPainted(page);
+  await menu.click();
+  await expect.poll(width).toBe(before);
+  await expectPainted(page);
 });
 
 test('floors are picked with the keyboard at 400 px, one picture at a time, and an alarm goes to its floor', async ({ page, baseURL }) => {
