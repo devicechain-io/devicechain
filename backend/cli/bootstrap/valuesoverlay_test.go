@@ -325,6 +325,9 @@ func TestEvidenceAndShareLinkTuningTypes(t *testing.T) {
 		{"numeric tenant", "dashboard-management", "shareLinks: {tenants: [42]}", "tenants"},
 		{"comma in tenant", "dashboard-management", "shareLinks: {tenants: ['acme,west']}", "tenants"},
 		{"leading underscore", "dashboard-management", "shareLinks: {tenants: [_west]}", "tenants"},
+		{"numeric epoch", "dashboard-management", "shareLinks: {epoch: 2}", "epoch"},
+		{"upper case epoch", "dashboard-management", "shareLinks: {epoch: B2}", "epoch"},
+		{"epoch too long", "dashboard-management", "shareLinks: {epoch: '" + strings.Repeat("1", 17) + "'}", "epoch"},
 		{"tenant too long", "dashboard-management", "shareLinks: {tenants: [" + strings.Repeat("a", 129) + "]}", "tenants"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -404,7 +407,7 @@ func TestARefusedKeyIsNamedAndRefusedBeforeAnyChange(t *testing.T) {
 		"ingress.tls.enabled": "ingress:\n  tls:\n    enabled: false\n",
 		"functionalAreas.device-management.extraEnv":              "functionalAreas:\n  device-management:\n    extraEnv:\n      - name: X\n        value: y\n",
 		"functionalAreas.dashboard-management.extraEnv":           "functionalAreas:\n  dashboard-management:\n    extraEnv:\n      - name: DC_DASHBOARD_SHARE_LINK_TENANTS\n        value: acme\n",
-		"functionalAreas.dashboard-management.shareLinks.epoch":   "functionalAreas:\n  dashboard-management:\n    shareLinks:\n      epoch: 2\n",
+		"functionalAreas.device-management.shareLinks.epoch":      "functionalAreas:\n  device-management:\n    shareLinks:\n      epoch: \"2\"\n",
 		"functionalAreas.device-management.shareLinks.tenants":    "functionalAreas:\n  device-management:\n    shareLinks:\n      tenants: [acme]\n",
 		"functionalAreas.dashboard-management.evidenceSpoolMiB":   "functionalAreas:\n  dashboard-management:\n    evidenceSpoolMiB: 1024\n",
 		"functionalAreas.event-management.replicas":               "functionalAreas:\n  event-management:\n    replicas: 1\n",

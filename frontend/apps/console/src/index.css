@@ -349,6 +349,8 @@
   }
   .form-row > [data-form-field] {
     display: grid;
+    /* A long value is cut short inside its field rather than pushed over the next one. */
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: subgrid;
   }
   .form-row > [data-form-field] > * {

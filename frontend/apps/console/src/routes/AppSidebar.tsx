@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { lazy, Suspense, useId, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -30,6 +30,7 @@ import {
   Palette,
   ScrollText,
   Send,
+  Star,
   Rocket,
   ShieldCheck,
   SlidersHorizontal,
@@ -47,6 +48,7 @@ import {
   Router,
   Mails,
 } from 'lucide-react';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ErrorBoundary } from '@/components/ui/error-boundary';
 import { TextTooltip } from '@/components/ui/tooltip';
 import { Badge } from '@/components/ui/badge';
@@ -76,9 +78,12 @@ import { useCurrentTenant } from '@/auth/TenantProvider';
 import { useBrandingLogoSrc } from '@/lib/useBrandingLogo';
 import { eligibleSources } from '@/routes/approvals/inbox/eligibility';
 import { bulkAccess } from '@/routes/bulk-changes/access';
+import { useFavourites } from '@/routes/favourites/useFavourites';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
 import { NavUser } from '@/routes/NavUser';
 import { useUpdateAccess } from '@/lib/updateAuthority';
+import { lazyRetry } from '@/lib/lazyRetry';
+import { LoadingState } from '@/components/ui/loading-state';
 import { readNavState, writeNavState, type NavOpenState } from '@/lib/navState';
 
 interface NavLeaf {
@@ -328,6 +333,7 @@ export function navLeaves(nodes: readonly NavNode[] = NAV): NavLeaf[] {
 
 // Its reads and strings stay out of the first download.
 const WaitingCount = lazy(() => import('@/routes/approvals/inbox/WaitingCount'));
+const Favourites = lazyRetry(() => import('@/routes/favourites/Favourites'));
 
 function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean): boolean {
   if (leaf.href === '/bulk-changes') return bulkAccess(claims).read;
@@ -440,12 +446,14 @@ export function AppSidebar({ nav }: { nav: NavNode[] }) {
       </SidebarHeader>
 
       <SidebarContent className="overflow-x-hidden">
+        <ActiveEntryInView pathname={pathname} entries={navLeaves(nav).length} />
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
               {nav.map((node) =>
                 isLeaf(node) ? (
-                  <SidebarMenuItem key={node.labelKey}>
+                  <Fragment key={node.labelKey}>
+                  <SidebarMenuItem>
                     <SidebarMenuButton
                       asChild
                       isActive={isActive(pathname, node.href)}
@@ -461,6 +469,8 @@ export function AppSidebar({ nav }: { nav: NavNode[] }) {
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
+                  {node.href === '/' && <FavouritesEntry nav={nav} />}
+                  </Fragment>
                 ) : (
                   <NavSectionView
                     key={node.id}
@@ -485,6 +495,45 @@ export function AppSidebar({ nav }: { nav: NavNode[] }) {
   );
 }
 
+// Keeps the entry of the current page on screen: after a navigation, and when entries appear above it.
+// Inside the content, so it also runs when the phone's drawer opens.
+function ActiveEntryInView({ pathname, entries }: { pathname: string; entries: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    ref.current?.parentElement?.querySelector('a[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [pathname, entries]);
+  return <span ref={ref} hidden />;
+}
+
+// The person's own list. Not an entry of NAV, so it cannot be pinned itself. Open only where it was opened:
+// it closes, and forgets the names it showed, on every navigation.
+function FavouritesEntry({ nav }: { nav: NavNode[] }) {
+  const { t } = useTranslation('nav');
+  const { key } = useLocation();
+  const { isMobile } = useSidebar();
+  const [openedAt, setOpenedAt] = useState<string>();
+  const favourites = useFavourites();
+  if (!favourites || favourites.unavailable) return null;
+  return (
+    <SidebarMenuItem>
+      <Popover open={openedAt === key} onOpenChange={(open) => setOpenedAt(open ? key : undefined)}>
+        <PopoverTrigger asChild>
+          <SidebarMenuButton type="button" data-shot="favourites" tooltip={t('favourites')} className="text-[0.9375rem] font-medium">
+            <Star />
+            <span>{t('favourites')}</span>
+            <Badge variant="secondary" className="ml-auto text-[0.625rem]">{t('approvals:preview')}</Badge>
+          </SidebarMenuButton>
+        </PopoverTrigger>
+        <PopoverContent data-shot="favourites-list" side={isMobile ? 'bottom' : 'right'} aria-label={t('favourites')} className="w-80 max-w-[calc(100vw-2rem)]">
+          <ErrorBoundary>
+            <Suspense fallback={<LoadingState className="h-16" />}><Favourites pages={navLeaves(nav)} /></Suspense>
+          </ErrorBoundary>
+        </PopoverContent>
+      </Popover>
+    </SidebarMenuItem>
+  );
+}
+
 const subLinkClass = (active: boolean) =>
   cn(
     // Squared, edge-to-edge rows; the active item is shown by font/color
@@ -498,12 +547,13 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
   const active = isActive(pathname, leaf.href);
   const hintId = useId();
   const hint = leaf.hintKey ? t(leaf.hintKey) : undefined;
-  const preview = <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>;
+  const preview = <Badge variant="secondary" className="ms-auto shrink-0 whitespace-nowrap px-1.5 text-[0.625rem]">{t('approvals:preview')}</Badge>;
   const link = (
     <SidebarMenuSubButton asChild isActive={active} className={subLinkClass(active)}>
       <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
         <leaf.icon />
-        <span>{t(leaf.labelKey)}</span>
+        {/* An entry is one line: beside a badge, a long label is cut short. */}
+        <span className="truncate">{t(leaf.labelKey)}</span>
         {leaf.labelKey === 'approvals' && (
           // The count takes the badge's place: German and Spanish do not fit both on one line.
           <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
@@ -580,7 +630,7 @@ function Disclosure({
   );
 }
 
-function NavSectionView({
+export function NavSectionView({
   section,
   pathname,
   stored,

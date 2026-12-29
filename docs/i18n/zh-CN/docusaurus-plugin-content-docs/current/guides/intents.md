@@ -267,7 +267,7 @@ mutation Publish($token: String!, $digest: String!) {
 
 ### 开启 {#acting-intents-on}
 
-1. 运维人员在 `functionalAreas.device-management.extraEnv` 中将 `DC_INTENT_EXECUTION_PREVIEW_ENABLED` 设为 `"true"`，并用 `dcctl upgrade --values` 应用。请在所有 device-management 和 automation Pod 都运行 v2.1 之后再执行此操作。
+1. 运维人员在 values 文件中将 `intentExecutionPreview.enabled` 设为 `true`，并用 `dcctl upgrade --values` 应用。请在所有 device-management 和 automation Pod 都运行 v2.1 之后再执行此操作。请在该文件中保留已有的自定义设置。
 2. 拥有租户范围 `intent:actuation-policy` 权限的人员在 device-management 端点调用 `setIntentExecutionPolicy(enabled: true)`。使用 `intentExecutionPolicy` 读取该设置。
 3. 让已发布版本完成[审核并获得批准](#intent-promotion-review)。
 4. 在 automation 端点调用 `prepareIntentExecution(token, version, approvalDigest)`。它会再次检查批准和审核人，并把条款交给 device-management。此时尚不会执行任何操作。

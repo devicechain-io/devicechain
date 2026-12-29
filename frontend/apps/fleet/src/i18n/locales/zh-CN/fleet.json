@@ -105,7 +105,8 @@
       "complete": "已封存",
       "partial": "不完整，仍可能增加",
       "missing": "缺失",
-      "absent": "租户不在该实例上"
+      "absent": "租户不在该实例上",
+      "empty": "没有可统计的租户"
     },
     "day": "日期",
     "status": "状态",

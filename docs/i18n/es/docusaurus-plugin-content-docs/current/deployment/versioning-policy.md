@@ -137,6 +137,10 @@ recurso `ui://devicechain/device-status`; y `ui://devicechain/proposal-review` c
 `submit` y `reviewUrl` de las herramientas de propuesta, y su argumento `expectedDigest` con los campos de entrada GraphQL
 del mismo nombre en `AgentAlarmProposalInput`, `AgentCommandProposalInput`, `AgentBulkChangeProposalInput` y `AgentIntentProposalInput`. Promoción: la regla predeterminada de dos versiones menores.
 
+En **v2.1** los favoritos se incorporan al nivel de vista previa: la consulta `myFavourites` y la mutación `setFavourite` de
+user-management, con `Favourite`, `FavouriteTarget` y `FavouriteKind`; `ids` en `DashboardSearchCriteria` e `id` en
+`PublishedDashboard`, de dashboard-management; y la lista [Favoritos](../user-guide/console-at-a-glance.md#favourites) de la consola. Promoción: la regla predeterminada de dos versiones menores.
+
 La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,

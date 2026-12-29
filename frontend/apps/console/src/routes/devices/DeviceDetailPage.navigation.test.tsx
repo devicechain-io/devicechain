@@ -26,6 +26,7 @@ vi.mock('@/lib/updateAuthority', () => ({
 
 import DeviceDetailPage from './DeviceDetailPage';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { FavouritesContext } from '@/routes/favourites/useFavourites';
 
 function device(token: string, name: string) {
   return {
@@ -72,6 +73,16 @@ function GoTo({ to }: { to: string }) {
 }
 
 describe('DeviceDetailPage across a direct device-to-device navigation', () => {
+  it('pins the device by its record ID', async () => {
+    const set = vi.fn(async () => undefined);
+    render(<MemoryRouter initialEntries={['/devices/dev-1']}>
+      <FavouritesContext value={{ pins: [], error: null, unavailable: false, retry: () => undefined, set }}>
+        <ConfirmProvider><Routes><Route path="/devices/:token" element={<DeviceDetailPage />} /></Routes></ConfirmProvider>
+      </FavouritesContext>
+    </MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin to favourites' }));
+    expect(set).toHaveBeenCalledWith({ kind: 'DEVICE', key: 'id-dev-1' }, true);
+  });
   it('opens command history from a proposal result link', async () => {
     render(<MemoryRouter initialEntries={['/devices/dev-1?tab=commands#command-c1']}>
       <ConfirmProvider><Routes><Route path="/devices/:token" element={<DeviceDetailPage />} /></Routes></ConfirmProvider>

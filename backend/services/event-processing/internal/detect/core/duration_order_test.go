@@ -37,8 +37,14 @@ func raisedAt(series string, sec int) Detection {
 	return Detection{RuleID: "r", Series: series, Kind: Duration, Edge: EdgeRaised, At: at(sec)}
 }
 
-func resolvedAt(series string, sec int) Detection {
-	return Detection{RuleID: "r", Series: series, Kind: Duration, Edge: EdgeResolved, At: at(sec)}
+func raisedAfter(series string, sec, fall int) Detection {
+	d := raisedAt(series, sec)
+	d.PreviousFall = at(fall)
+	return d
+}
+
+func resolvedAt(series string, sec, raised int) Detection {
+	return Detection{RuleID: "r", Series: series, Kind: Duration, Edge: EdgeResolved, At: at(sec), RaisedAt: at(raised)}
 }
 
 // expectDetections compares whole slices; nil and empty are the same answer ("nothing").
@@ -135,7 +141,7 @@ func TestDurationRefusesAndCountsSamplesPastItsHold(t *testing.T) {
 	// Another device's reading moves the frontier to 195.
 	expectDetections(t, "other non@200", send(e, 2, "other", 200, false), raisedAt("d", 110))
 
-	expectDetections(t, "d non@150 (past the hold, ends the raise)", send(e, 3, "d", 150, false), resolvedAt("d", 150))
+	expectDetections(t, "d non@150 (past the hold, ends the raise)", send(e, 3, "d", 150, false), resolvedAt("d", 150, 110))
 	expectDetections(t, "e m@150 (refused)", send(e, 4, "e", 150, true))
 	expectDetections(t, "f m@185 (refused: 185+10 is the frontier)", send(e, 5, "f", 185, true))
 	expectDetections(t, "h non@150 (past the hold, nothing raised)", send(e, 6, "h", 150, false))
@@ -152,11 +158,11 @@ func TestDurationFallingEdgePastTheHoldStillResolves(t *testing.T) {
 	e := durEngine(5*time.Second, 10*time.Second)
 	send(e, 1, "d", 100, true)
 	expectDetections(t, "frontier 195", send(e, 2, "other", 200, false), raisedAt("d", 110))
-	expectDetections(t, "d non@150", send(e, 3, "d", 150, false), resolvedAt("d", 150))
+	expectDetections(t, "d non@150", send(e, 3, "d", 150, false), resolvedAt("d", 150, 110))
 	expectLate(t, e, 0)
 	// The run went with the alarm: a later match opens a fresh one and raises a full hold after it.
 	expectDetections(t, "d m@190", send(e, 4, "d", 190, true))
-	expectDetections(t, "frontier 200", advanceTo(e, 205), raisedAt("d", 200))
+	expectDetections(t, "frontier 200", advanceTo(e, 205), raisedAfter("d", 200, 150))
 }
 
 // A store-and-forward batch is used as far back as the hold reaches, not only from the frontier on.
@@ -217,9 +223,9 @@ func TestDurationBreakAfterTheRaiseRestartsAtTheNewestMatch(t *testing.T) {
 	e := durEngine(30*time.Second, 10*time.Second)
 	send(e, 1, "d", 0, true)
 	expectDetections(t, "m@45", send(e, 2, "d", 45, true), raisedAt("d", 10))
-	expectDetections(t, "late non@20", send(e, 3, "d", 20, false), resolvedAt("d", 20))
+	expectDetections(t, "late non@20", send(e, 3, "d", 20, false), resolvedAt("d", 20, 10))
 	expectDetections(t, "frontier 54", advanceTo(e, 84))
-	expectDetections(t, "frontier 55", advanceTo(e, 85), raisedAt("d", 55))
+	expectDetections(t, "frontier 55", advanceTo(e, 85), raisedAfter("d", 55, 20))
 }
 
 // A break older than the raise arrives after the hold was decided: it cannot withdraw the alarm, and
@@ -231,8 +237,8 @@ func TestDurationBreakOlderThanTheRaiseIsIgnored(t *testing.T) {
 	expectDetections(t, "m@45", send(e, 2, "d", 45, true), raisedAt("d", 10))
 	expectDetections(t, "late non@8", send(e, 3, "d", 8, false))
 	expectLate(t, e, 1)
-	expectDetections(t, "late non@30", send(e, 4, "d", 30, false), resolvedAt("d", 30))
-	expectDetections(t, "frontier 55", advanceTo(e, 85), raisedAt("d", 55))
+	expectDetections(t, "late non@30", send(e, 4, "d", 30, false), resolvedAt("d", 30, 10))
+	expectDetections(t, "frontier 55", advanceTo(e, 85), raisedAfter("d", 55, 30))
 	expectLate(t, e, 0)
 }
 
@@ -293,7 +299,7 @@ func TestDurationRestoresARaiseWrittenWithoutItsRun(t *testing.T) {
 		t.Fatalf("restore: %v", err)
 	}
 	expectDetections(t, "m@20", send(e, 2, "d", 20, true))
-	expectDetections(t, "late non@15", send(e, 3, "d", 15, false), resolvedAt("d", 15))
+	expectDetections(t, "late non@15", send(e, 3, "d", 15, false), resolvedAt("d", 15, 10))
 }
 
 // A kept break is written under its own checkpoint key, never under "active". A binary from before
@@ -359,13 +365,13 @@ func TestClearRaisedKeepsABreakFromTheSameDrain(t *testing.T) {
 	e := durEngine(5*time.Second, 10*time.Second)
 	send(e, 1, "d", 0, true)
 	e.ProcessResolved(2, at(16), []Event{{Seq: 2, Key: SeriesKey{Rule: "r", Series: "d"}, Time: at(12), Match: false}})
-	expectDetections(t, "batch at 16 carrying non@12", e.Drain(), raisedAt("d", 10), resolvedAt("d", 12))
+	expectDetections(t, "batch at 16 carrying non@12", e.Drain(), raisedAt("d", 10), resolvedAt("d", 12, 10))
 	e.ClearRaised(SeriesKey{Rule: "r", Series: "d"})
 	expectDetections(t, "late m@11", send(e, 3, "d", 11, true))
 	expectDetections(t, "frontier 30", advanceTo(e, 35))
 	// Positive control: a match after the break still opens a run and raises.
 	expectDetections(t, "m@36", send(e, 4, "d", 36, true))
-	expectDetections(t, "frontier 46", advanceTo(e, 51), raisedAt("d", 46))
+	expectDetections(t, "frontier 46", advanceTo(e, 51), raisedAfter("d", 46, 12))
 }
 
 // ClearRaised leaves a RESTARTED run alone: its hold timer is still live, so it raises on its own.
@@ -375,8 +381,8 @@ func TestClearRaisedKeepsARestartedRunsLiveHold(t *testing.T) {
 	send(e, 1, "d", 0, true)
 	k := SeriesKey{Rule: "r", Series: "d"}
 	e.ProcessResolved(2, at(16), []Event{{Seq: 2, Key: k, Time: at(13), Match: true}, {Seq: 2, Key: k, Time: at(12), Match: false}})
-	expectDetections(t, "batch at 16 carrying m@13, non@12", e.Drain(), raisedAt("d", 10), resolvedAt("d", 12))
+	expectDetections(t, "batch at 16 carrying m@13, non@12", e.Drain(), raisedAt("d", 10), resolvedAt("d", 12, 10))
 	e.ClearRaised(k)
 	expectDetections(t, "frontier 22", advanceTo(e, 27))
-	expectDetections(t, "frontier 23", advanceTo(e, 28), raisedAt("d", 23))
+	expectDetections(t, "frontier 23", advanceTo(e, 28), raisedAfter("d", 23, 12))
 }

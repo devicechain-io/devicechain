@@ -57,6 +57,14 @@ import { FunctionalAreasPanel } from './FunctionalAreasPanel';
 
 const FUNCTIONAL_AREAS_TAB = 'functional-areas';
 
+// The server describes a setting in English only. One this build does not know keeps that text.
+const HELP_KEY: Record<string, string> = {
+  'basemap.default': 'settingBasemapHelp',
+  'branding.default': 'settingBrandingHelp',
+  'entity.token_masks': 'settingTokenMasksHelp',
+  'locale.default': 'settingLocaleHelp',
+};
+
 /** Renders a stored JSON value multi-line for editing; an unparseable value is
  *  shown verbatim rather than lost. */
 function pretty(json: string): string {
@@ -268,7 +276,7 @@ function SettingPanel({
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-1">
           <p className="font-mono text-xs text-muted-foreground">{setting.key}</p>
-          <HintText>{setting.description}</HintText>
+          <HintText>{HELP_KEY[setting.key] ? t(HELP_KEY[setting.key]) : setting.description}</HintText>
         </div>
         {setting.overridden ? (
           <Badge variant="default">{t('overriddenBadge')}</Badge>

@@ -278,7 +278,7 @@ Las intenciones que actúan son una versión preliminar y están desactivadas de
 
 ### Activarlo {#acting-intents-on}
 
-1. El operador establece `DC_INTENT_EXECUTION_PREVIEW_ENABLED` en `"true"` en `functionalAreas.device-management.extraEnv` y lo aplica con `dcctl upgrade --values`. Hazlo solo cuando todos los pods de device-management y automation ejecuten v2.1.
+1. El operador establece `intentExecutionPreview.enabled` en `true` en el archivo de valores y lo aplica con `dcctl upgrade --values`. Hazlo solo cuando todos los pods de device-management y automation ejecuten v2.1. Conserva en ese archivo los ajustes que ya tengas.
 2. Una persona con `intent:actuation-policy` en todo el tenant llama a `setIntentExecutionPolicy(enabled: true)` en el endpoint de device-management. `intentExecutionPolicy` lo consulta.
 3. Haz que la versión publicada se [revise y apruebe](#intent-promotion-review).
 4. Llama a `prepareIntentExecution(token, version, approvalDigest)` en el endpoint de automation. Vuelve a comprobar la aprobación y a los revisores y entrega los términos a device-management. Todavía no actúa nada.

@@ -17,6 +17,10 @@
 //   layout.html?surface=header             a standard page header whose action slot holds four filters
 //                                          (one with no width of its own) and a button, beside a 16rem
 //                                          sidebar, as the Alarms page lays it out
+//   layout.html?surface=chrome             narrow chrome: every sidebar section open, the language picker at
+//                                          the user menu's width, and a form row whose first field holds a
+//                                          value longer than the field
+//   &menu=1                                (canvas) the page's Add widget button above the canvas
 //   &labels=none                           (versions) a history in which no version has a label
 //   &lang=es                               the locale (default en)
 //   &theme=light                           light; anything else is dark, the console default
@@ -36,7 +40,7 @@ import '@/index.css';
 import { parseDashboardDefinition, SyntheticDataSource } from '@devicechain/dashboards';
 import BroadcastPlayer from '@devicechain/host-widgets/broadcast';
 import '@devicechain/host-widgets/broadcast.css';
-import { DashboardRenderer } from '@devicechain/widgets';
+import { createBuiltinWidgetRegistry, DashboardRenderer } from '@devicechain/widgets';
 import i18n from 'i18next';
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -45,8 +49,15 @@ import { MemoryRouter } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { FormField } from '@/components/ui/form-field';
+import { FormRow } from '@/components/ui/form-row';
+import { Input } from '@/components/ui/input';
 import { PageShell } from '@/components/ui/page-shell';
+import { Sidebar, SidebarContent, SidebarGroup, SidebarMenu, SidebarProvider } from '@/components/ui/sidebar';
+import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { ToastProvider } from '@/components/ui/toast';
+import { isLeaf, NAV, NavSectionView } from '@/routes/AppSidebar';
+import { AddWidgetMenu } from '@/routes/dashboards/editor/AddWidgetMenu';
 import { WidgetConfigPanel } from '@/routes/dashboards/editor/WidgetConfigPanel';
 import { DashboardCanvas } from '@/routes/dashboards/editor/DashboardCanvas';
 import { VersionHistorySheet } from '@/routes/dashboards/editor/VersionHistorySheet';
@@ -227,12 +238,13 @@ function Ready({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }
 
-function Canvas({ initial, board = BOARD }: { initial: string | null; board?: typeof BOARD }) {
+function Canvas({ initial, board = BOARD, top = 0 }: { initial: string | null; board?: typeof BOARD; top?: number }) {
   const [definition, setDefinition] = useState(board);
   const [selected, setSelected] = useState<string | null>(initial);
   const [hub] = useState(() => new SyntheticDataSource({ generator: 'sine', min: 42, max: 42 }));
   return (
-    <div style={{ position: 'fixed', inset: 0 }} data-testid="canvas-host">
+    // Below the page's own bar it is in the flow of the page, as in the editor: a fixed box would stack by itself.
+    <div style={top ? { position: 'relative', top, height: `calc(100vh - ${top}px)` } : { position: 'fixed', inset: 0 }} data-testid="canvas-host">
       <DashboardCanvas
         definition={definition}
         onChange={(next) => setDefinition(next)}
@@ -244,6 +256,39 @@ function Canvas({ initial, board = BOARD }: { initial: string | null; board?: ty
         onSelect={setSelected}
       />
     </div>
+  );
+}
+
+const EVERYTHING_OPEN = new Proxy({}, { get: () => true });
+
+function Chrome() {
+  return (
+    <SidebarProvider>
+      <Sidebar>
+        <SidebarContent className="overflow-x-hidden" data-testid="nav">
+          <SidebarGroup>
+            <SidebarMenu>
+              {NAV.map((node) => !isLeaf(node) && (
+                <NavSectionView key={node.id} section={node} pathname="/none" stored={EVERYTHING_OPEN} onToggle={() => {}} />
+              ))}
+            </SidebarMenu>
+          </SidebarGroup>
+        </SidebarContent>
+      </Sidebar>
+      <div className="space-y-6 p-4">
+        <div className="w-72 overflow-hidden px-3 py-2" data-testid="languages">
+          <LocaleSwitcher className="w-full" twoColumns />
+        </div>
+        <div style={{ width: 420 }} data-testid="row">
+          <FormRow>
+            <FormField label="Type" htmlFor="row-type">
+              <Combobox id="row-type" value="" onChange={() => {}} options={[]} placeholder="Selecciona un tipo de dispositivo para continuar" />
+            </FormField>
+            <FormField label="ID" htmlFor="row-id"><Input id="row-id" /></FormField>
+          </FormRow>
+        </div>
+      </div>
+    </SidebarProvider>
   );
 }
 
@@ -275,7 +320,19 @@ async function main() {
       />
     );
   } else if (surface === 'canvas') {
-    page = <Canvas initial={params.get('selected')} />;
+    page = <Canvas initial={params.get('selected')} top={params.has('menu') ? 60 : 0} />;
+    if (params.has('menu')) {
+      page = (
+        <>
+          {page}
+          <div style={{ position: 'fixed', top: 0, left: 0 }} data-testid="add-widget">
+            <AddWidgetMenu registry={createBuiltinWidgetRegistry()} onAdd={() => {}} />
+          </div>
+        </>
+      );
+    }
+  } else if (surface === 'chrome') {
+    page = <Chrome />;
   } else if (surface === 'label') {
     page = <Canvas board={LABEL_BOARD} initial="shift-label" />;
   } else if (surface === 'label-viewer') {

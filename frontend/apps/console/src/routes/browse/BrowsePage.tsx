@@ -419,16 +419,12 @@ function MembersTable({
     <div>
       <DataTable>
         <DataTableHead>
-          <DataTableHeaderCell>{t('common:colToken')}</DataTableHeaderCell>
-          <DataTableHeaderCell>{t('colId')}</DataTableHeaderCell>
+          <DataTableHeaderCell>{t('common:colName')}</DataTableHeaderCell>
         </DataTableHead>
         <DataTableBody>
           {members.map((m) => (
             <DataTableRow key={m.id}>
-              <DataTableCell className="font-medium text-foreground">{m.token}</DataTableCell>
-              <DataTableCell className="font-mono text-xs text-muted-foreground">
-                {m.id}
-              </DataTableCell>
+              <DataTableCell><RecordCell record={m} /></DataTableCell>
             </DataTableRow>
           ))}
         </DataTableBody>
