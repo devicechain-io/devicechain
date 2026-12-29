@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/time/rate"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
 	"github.com/devicechain-io/dc-microservice/messaging"
@@ -44,8 +45,9 @@ func (a *Agent) retireOnAccept() bool { return a.cfg.Uplink.RetireOn == config.R
 
 // pendingAccepts holds the spool messages published and not yet accepted, by idempotency key.
 type pendingAccepts struct {
-	mu sync.Mutex
-	m  map[string]pendingEntry
+	mu   sync.Mutex
+	m    map[string]pendingEntry
+	pace map[string]*childPace
 }
 
 type pendingEntry struct {
@@ -55,7 +57,80 @@ type pendingEntry struct {
 	at time.Time
 }
 
-func newPendingAccepts() *pendingAccepts { return &pendingAccepts{m: map[string]pendingEntry{}} }
+func newPendingAccepts() *pendingAccepts {
+	return &pendingAccepts{m: map[string]pendingEntry{}, pace: map[string]*childPace{}}
+}
+
+// Only a shed creates a bucket. Start at one publish window per second,
+// then probe for headroom by one event/s per window of accepted events.
+// Coalesce a wave of refusals into one decrease per second.
+type childPace struct {
+	bucket *rate.Limiter
+	active time.Time
+	cut    time.Time
+	next   time.Time
+	good   int
+}
+
+func (p *pendingAccepts) refused(child string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	c := p.pace[child]
+	if c == nil {
+		// Bound child churn between expiry passes, even for unsolicited notices.
+		if len(p.pace) >= recentSentMaxEntries {
+			for victim := range p.pace {
+				delete(p.pace, victim)
+				break
+			}
+		}
+		c = &childPace{bucket: rate.NewLimiter(uplinkWindow, uplinkWindow/4), cut: now}
+		p.pace[child] = c
+	} else if now.Sub(c.cut) >= time.Second {
+		c.bucket.SetLimitAt(now, max(1, c.bucket.Limit()*0.75))
+		c.cut = now
+	}
+	c.active, c.good = now, 0
+}
+
+func (p *pendingAccepts) accepted(child string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c := p.pace[child]; c != nil {
+		c.active = time.Now()
+		c.good++
+		if c.good == uplinkWindow {
+			c.bucket.SetLimitAt(c.active, c.bucket.Limit()+1)
+			c.good = 0
+		}
+	}
+}
+
+// At 125/s a 20,000-entry backlog takes 160s. Wrap after three minutes
+// to bound recovery time even if feedback cuts the rate to one per second.
+// The bucket still decides at publish time, including for overlapping turns.
+const maxPaceDelay = 3 * time.Minute
+
+func (p *pendingAccepts) delay(child string) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c := p.pace[child]
+	if c == nil {
+		return 0
+	}
+	now := time.Now()
+	c.active = now
+	if c.bucket.AllowN(now, 1) {
+		return 0
+	}
+	step := time.Duration(float64(time.Second) / float64(c.bucket.Limit()))
+	if c.next.Before(now) || c.next.Sub(now)+step > maxPaceDelay {
+		c.next = now
+	}
+	c.next = c.next.Add(step)
+	return c.next.Sub(now)
+}
 
 // put holds msg under altId. A redelivery of the same event replaces the earlier delivery and
 // keeps the time the event was first held.
@@ -92,9 +167,17 @@ func (p *pendingAccepts) len() int {
 // redelivered by the spool on its own (the ack wait is at least the accept timeout), and the
 // redelivery holds them again; forgetting only bounds memory.
 func (p *pendingAccepts) expire(olderThan time.Duration) int {
-	cutoff := time.Now().Add(-olderThan)
+	now := time.Now()
+	cutoff := now.Add(-olderThan)
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// A quiet child can still have a scheduled turn beyond the idle cutoff.
+	idleBefore := now.Add(-2 * defaultOverCeilingRetry)
+	for child, c := range p.pace {
+		if c.active.Before(idleBefore) && c.next.Before(now) {
+			delete(p.pace, child)
+		}
+	}
 	n := 0
 	for k, e := range p.m {
 		if e.at.Before(cutoff) {
@@ -112,6 +195,8 @@ func (a *Agent) handleAccept(altIds []string) {
 		// refused afterwards.
 		a.sent.take(id)
 		if msg, ok := a.pending.take(id); ok {
+			_, child, _ := messaging.ParseDeviceEventsSubject(msg.Subject)
+			a.pending.accepted(child)
 			a.ackAndCount(msg)
 			a.accepted.Add(1)
 		}
@@ -135,11 +220,26 @@ func (a *Agent) overCeilingRetryDelay() time.Duration {
 	return defaultOverCeilingRetry
 }
 
+// JetStream deliveries support exactly one settlement. Tests substitute a
+// virtual durable so both positive and negative replies drive the same clock.
+type spoolDelivery interface {
+	AckSync(...nats.AckOpt) error
+	NakWithDelay(time.Duration, ...nats.AckOpt) error
+}
+
+func (a *Agent) delivery(msg *nats.Msg) spoolDelivery {
+	if a.deliveryOverride != nil {
+		return a.deliveryOverride(msg)
+	}
+	return msg
+}
+
 // handleOverCeiling is the answer to an event the platform shed at the tenant's ingest ceiling.
 // It is counted (a refusal is never silent) and the event stays in the spool, offered again
 // after a delay: nothing is dead-lettered, because the event is not bad and the spool still
 // holds it.
 func (a *Agent) handleOverCeiling(n messaging.GatewayNotice) {
+	a.pending.refused(n.Device)
 	a.overCeiling.Add(1)
 	a.refused.Add(1)
 	if a.metrics != nil {
@@ -150,10 +250,14 @@ func (a *Agent) handleOverCeiling(n messaging.GatewayNotice) {
 			"device", n.Device, "retry_in", a.overCeilingRetryDelay())
 	}
 	if msg, ok := a.pending.take(n.AltId); ok {
-		if err := msg.NakWithDelay(a.overCeilingRetryDelay()); err != nil {
-			// The entry is still in the spool; the ack wait offers it again.
-			a.log.Warn("could not schedule a shed event for retry; the spool will offer it again at its ack wait", "err", err)
-		}
+		a.retryLater(msg, a.overCeilingRetryDelay())
+	}
+}
+
+func (a *Agent) retryLater(msg *nats.Msg, delay time.Duration) {
+	if err := a.delivery(msg).NakWithDelay(delay); err != nil {
+		// The entry is still in the spool; the ack wait offers it again.
+		a.log.Warn("could not schedule an event for retry; the spool will offer it again at its ack wait", "err", err)
 	}
 }
 

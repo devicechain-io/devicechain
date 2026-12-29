@@ -148,6 +148,9 @@ type Agent struct {
 	// in prod, so forwards go to the real uplink.
 	publishOverride func(topic string, payload []byte) error
 
+	// deliveryOverride substitutes the spool delivery in virtual-time tests.
+	deliveryOverride func(*nats.Msg) spoolDelivery
+
 	// metrics is the E3 observability surface (loopback Prometheus /metrics + /healthz).
 	// nil until Run starts it, and nil for the whole life of an agent whose configured
 	// metricsPort is 0 (disabled).
@@ -358,18 +361,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		filter,
 		forwarderDurable,
 		nats.BindStream(captureStream),
-		// Unlimited redelivery: a multi-day outage must never exhaust delivery
-		// attempts and silently drop a buffered event. (No Nak anywhere — redelivery
-		// comes from AckWait lapsing, never from a Nak fuse.)
+		// Both an expired delivery and a delayed NAK can return on a
+		// later pull. An outage must never exhaust delivery attempts.
 		nats.MaxDeliver(-1),
-		// AckWait bounds how long a delivered-but-un-acked message waits before
-		// redelivery. It is a recovery-latency knob, not a correctness bound: a pull
-		// consumer only redelivers in response to a Fetch, and this single-threaded
-		// drain acks every message in a batch before it issues the next Fetch, so a
-		// message can never be concurrently redelivered while still in flight — even if
-		// a slow batch outlives AckWait. Sized above a single publish's worst case so
-		// the redelivery latency after a mid-batch drop stays small.
 		nats.AckWait(a.ackWait()),
+		nats.MaxAckPending(a.forwarderPending()),
 	)
 	if err != nil {
 		return fmt.Errorf("bind durable consumer: %w", err)
@@ -598,6 +594,16 @@ func (a *Agent) connect() error {
 	return nil
 }
 
+// Delayed NAKs occupy ack slots until acceptance. A finite window can
+// strand an unrelated child behind a full window of held events. In
+// accept mode let the byte-bounded stream limit the backlog instead.
+func (a *Agent) forwarderPending() int {
+	if a.retireOnAccept() {
+		return -1
+	}
+	return messaging.ReaderMaxAckPending
+}
+
 // ackWait sizes the consumer's redelivery timeout above a single publish's worst-case
 // duration (the uplink's connect timeout doubles as its publish timeout), so a
 // slow-but-succeeding forward is acked before AckWait could redeliver it.
@@ -638,13 +644,14 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 	// The ack wait follows the retire mode, so a box that switches modes keeps its backlog and
 	// its delivery bookkeeping instead of failing to bind.
 	filterOk := ci.Config.FilterSubject == subject && len(ci.Config.FilterSubjects) == 0
-	if filterOk && ci.Config.AckWait == a.ackWait() {
+	if filterOk && ci.Config.AckWait == a.ackWait() && ci.Config.MaxAckPending == a.forwarderPending() {
 		return nil
 	}
 	cfg := ci.Config
 	cfg.FilterSubject = subject
 	cfg.FilterSubjects = nil
 	cfg.AckWait = a.ackWait()
+	cfg.MaxAckPending = a.forwarderPending()
 	if _, err := a.js.UpdateConsumer(captureStream, &cfg); err != nil {
 		return err
 	}
@@ -826,6 +833,14 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 			a.log.Warn("forward failed — leaving event buffered for redelivery", "subject", msg.Subject, "err", err)
 			return
 		}
+		// Return a paced delivery before registering it as sent. The durable owns
+		// the wait, so neither a sibling nor shutdown waits for this child.
+		if a.retireOnAccept() {
+			if delay := a.pending.delay(ev.child); delay > 0 {
+				a.retryLater(msg, delay)
+				continue
+			}
+		}
 		// Held BEFORE the publish: a notice can arrive before this goroutine is scheduled
 		// again, and a refusal that finds nothing held is a refusal whose payload was lost.
 		a.sent.put(ev)
@@ -886,7 +901,7 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 // direction the drop metric must never take). AckSync ties the count to a confirmed
 // removal; its round-trip is negligible on the in-process pipe against the SyncAlways fsync.
 func (a *Agent) ackAndCount(msg *nats.Msg) {
-	if err := msg.AckSync(); err != nil {
+	if err := a.delivery(msg).AckSync(); err != nil {
 		a.log.Warn("ack not confirmed; event will be redelivered", "err", err)
 		return
 	}
