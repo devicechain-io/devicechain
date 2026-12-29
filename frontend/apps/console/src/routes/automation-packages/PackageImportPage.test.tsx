@@ -262,6 +262,7 @@ describe('importing alarm rules', () => {
   });
 
   it.each([
+    [refused('FEATURE_SWITCHED_OFF'), /turned off on this installation/],
     [refused('FORBIDDEN'), /turned off on this installation/],
     [unserved('Query', 'exportAutomationPackage'), /still being upgraded/],
   ])('says when the installation does not offer it', async (answer, text) => {

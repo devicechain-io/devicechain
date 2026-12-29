@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/solutionwire"
@@ -16,6 +17,34 @@ import (
 
 func AutomationPackagesEnabled(getenv func(string) string) (bool, error) {
 	return fleetPreviewEnabled(getenv, "DC_AUTOMATION_PACKAGES_PREVIEW")
+}
+
+// AutomationPackagesRefusal is the answer while packages are switched off: the refusal for the
+// rights the operation asks for (auth.DeviceRead, or auth.DeviceWrite to apply), else ErrFeatureOff.
+func AutomationPackagesRefusal(ctx context.Context, right auth.Authority) error {
+	var err error
+	if right == auth.DeviceWrite {
+		_, err = authorizePackageAuthor(ctx)
+	} else {
+		_, err = authorizePackageReader(ctx, "automation packages")
+	}
+	if err != nil {
+		return err
+	}
+	return ErrFeatureOff
+}
+
+// authorizePackageReader is who may export or plan: a person with device:read over the whole tenant.
+func authorizePackageReader(ctx context.Context, operation string) (actiongate.Approver, error) {
+	person, err := authorizeAutomationPerson(ctx, auth.DeviceRead, operation)
+	if err != nil {
+		return person, err
+	}
+	tenant, ok := core.TenantFromContext(ctx)
+	if !ok || tenant == "" || tenant != person.Claims.Tenant || core.IsSystemContext(ctx) {
+		return person, auth.ErrForbidden
+	}
+	return person, nil
 }
 
 // AutomationPackageSource is what an export starts from: the rows as published, with
@@ -28,13 +57,8 @@ type AutomationPackageSource struct {
 // AutomationPackageSource selects rules in request order and the metric catalog
 // from the same published version, even after a rollback or a draft edit.
 func (api *Api) AutomationPackageSource(ctx context.Context, profileToken string, version int32, ruleTokens []string) (*AutomationPackageSource, error) {
-	reader, err := authorizeAutomationPerson(ctx, auth.DeviceRead, "automation package exports")
-	if err != nil {
+	if _, err := authorizePackageReader(ctx, "automation package exports"); err != nil {
 		return nil, err
-	}
-	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant != reader.Claims.Tenant || core.IsSystemContext(ctx) {
-		return nil, auth.ErrForbidden
 	}
 	if version < 1 || len(ruleTokens) > solutionwire.MaxRules {
 		return nil, &InvalidArgumentError{Msg: fmt.Sprintf("select a published version and at most %d rules", solutionwire.MaxRules)}

@@ -193,6 +193,15 @@ func packageDraftDigest(draft string, revision int32) string {
 }
 
 func packageWriter(ctx context.Context, requestID string) (actiongate.Approver, error) {
+	person, err := authorizePackageAuthor(ctx)
+	if err != nil {
+		return person, err
+	}
+	return person, actiongate.CheckRequest(requestID, nil)
+}
+
+// authorizePackageAuthor is who may apply: the rights, apart from the request they send.
+func authorizePackageAuthor(ctx context.Context) (actiongate.Approver, error) {
 	person, err := AuthorizeReviewPerson(ctx, auth.DeviceWrite)
 	if err != nil {
 		return person, err
@@ -201,7 +210,7 @@ func packageWriter(ctx context.Context, requestID string) (actiongate.Approver, 
 	if !ok || tenant == "" || core.IsSystemContext(ctx) || tenant != person.Claims.Tenant || auth.Authorize(ctx, auth.DeviceRead) != nil {
 		return person, auth.ErrForbidden
 	}
-	return person, actiongate.CheckRequest(requestID, nil)
+	return person, nil
 }
 
 // ReplayPackageRule must precede planning. A successful apply dirties its own baseline.

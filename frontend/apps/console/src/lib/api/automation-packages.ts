@@ -102,7 +102,7 @@ const UNSERVED = [
   unservedField('Mutation', 'applyAutomationPackageRule'),
 ];
 
-const ANSWERED = ['FORBIDDEN', 'NOT_A_PERSON', 'CONFLICT', 'BUSY', 'CHECK_UNAVAILABLE', 'UPGRADE_IN_PROGRESS'] as const;
+const ANSWERED = ['FEATURE_SWITCHED_OFF', 'FORBIDDEN', 'NOT_A_PERSON', 'CONFLICT', 'BUSY', 'CHECK_UNAVAILABLE', 'UPGRADE_IN_PROGRESS'] as const;
 export type PackageProblem = (typeof ANSWERED)[number];
 
 /** The server's own refusal: this request wrote nothing. Undefined when no such answer came. */
@@ -124,7 +124,7 @@ export async function packagesOffered(options?: RequestOptions): Promise<Package
   } catch (err) {
     const problem = packageProblem(err);
     if (problem === 'UPGRADE_IN_PROGRESS') return 'upgrading';
-    if (problem === 'FORBIDDEN' || problem === 'NOT_A_PERSON') return 'off';
+    if (problem === 'FEATURE_SWITCHED_OFF' || problem === 'FORBIDDEN' || problem === 'NOT_A_PERSON') return 'off';
     throw err;
   }
 }

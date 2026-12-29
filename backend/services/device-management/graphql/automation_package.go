@@ -41,7 +41,7 @@ func (r *SchemaResolver) ExportAutomationPackage(ctx context.Context, args struc
 }) (*exportResult, error) {
 	api := r.GetApi(ctx)
 	if !api.AutomationPackages {
-		return nil, auth.ErrForbidden
+		return nil, model.AutomationPackagesRefusal(ctx, auth.DeviceRead)
 	}
 	src, err := api.AutomationPackageSource(ctx, args.ProfileToken, args.Version, args.RuleTokens)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -112,7 +112,7 @@ type alarmPlan struct {
 func (r *SchemaResolver) PlanAutomationPackage(ctx context.Context, args planArgs) (*packageReview, error) {
 	api := r.GetApi(ctx)
 	if !api.AutomationPackages {
-		return nil, auth.ErrForbidden
+		return nil, model.AutomationPackagesRefusal(ctx, auth.DeviceRead)
 	}
 	b := w.PackageBindings{Metrics: map[string]string{}, Tokens: map[string]string{}}
 	if args.Bindings.ProfileToken != nil {
@@ -181,7 +181,7 @@ func (r *SchemaResolver) ApplyAutomationPackageRule(ctx context.Context, args st
 }) (*appliedRule, error) {
 	api := r.GetApi(ctx)
 	if !api.AutomationPackages {
-		return nil, auth.ErrForbidden
+		return nil, model.AutomationPackagesRefusal(ctx, auth.DeviceWrite)
 	}
 	profile := ""
 	if args.Bindings.ProfileToken != nil {

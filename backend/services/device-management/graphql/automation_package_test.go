@@ -21,13 +21,24 @@ const packagePlanQuery = `{ planAutomationPackage(packageJson:"file", bindings:`
 const packageApply = `mutation($d:String!){ applyAutomationPackageRule(requestId:"one", packageJson:"file", bindings:` + packageBindings + `, alarmKey:"hot", reviewedDigest:$d) { profileToken ruleToken replayed drifted } }`
 const packageExport = `{ exportAutomationPackage(profileToken:"profile",version:2,ruleTokens:[],label:"sample",revision:1) { rules { ruleToken exportable reason } fileJson refusal } }`
 
+// Off, a caller with the rights is told so; one without them is refused for the rights, as when on.
 func TestPackagePreviewOff(t *testing.T) {
 	ctx, _, schema := automationWireRig(t)
-	for _, doc := range []string{packageExport, packagePlanQuery, packageApply} {
+	scoped := automationWireClaims("reader")
+	scoped.ScopeAnchors = []string{"customer:mine"}
+	reader := automationWireClaims("reader")
+	reader.Authorities = []string{string(auth.DeviceRead)}
+	code := func(ctx context.Context, doc string) any {
 		res := schema.Exec(ctx, doc, "", map[string]any{"d": "digest"})
 		require.Len(t, res.Errors, 1)
-		require.Equal(t, "FORBIDDEN", res.Errors[0].Extensions["code"], res.Errors)
+		return res.Errors[0].Extensions["code"]
 	}
+	for _, doc := range []string{packageExport, packagePlanQuery, packageApply} {
+		require.Equal(t, "FEATURE_SWITCHED_OFF", code(ctx, doc), doc)
+		require.Equal(t, "SCOPED_GRANT_NOT_SUPPORTED", code(auth.WithClaims(ctx, scoped), doc), doc)
+	}
+	require.Equal(t, "FORBIDDEN", code(auth.WithClaims(ctx, reader), packageApply))
+	require.Equal(t, "FEATURE_SWITCHED_OFF", code(auth.WithClaims(ctx, reader), packageExport))
 }
 
 type packagePeer struct {

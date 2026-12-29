@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/devicechain-io/dc-microservice/auth"
-	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	w "github.com/devicechain-io/dc-microservice/solutionwire"
 	"gorm.io/gorm"
@@ -35,13 +33,9 @@ type PackageTarget struct {
 }
 
 func (api *Api) AutomationPackageTarget(ctx context.Context, token string) (*PackageTarget, error) {
-	person, err := authorizeAutomationPerson(ctx, auth.DeviceRead, "automation package plans")
+	person, err := authorizePackageReader(ctx, "automation package plans")
 	if err != nil {
 		return nil, err
-	}
-	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant == "" || tenant != person.Claims.Tenant || core.IsSystemContext(ctx) {
-		return nil, auth.ErrForbidden
 	}
 	if token == "" { // An incomplete plan still needs the same reader.
 		return nil, nil
