@@ -67,3 +67,12 @@ describe('agent origin', () => {
     expect(decodeToken(jwt({ ...login, ...extra }))?.agentOrigin).toBe(true);
   });
 });
+
+describe('a superuser inside a tenant', () => {
+  it('is told apart from a member by the sudo claim alone', () => {
+    const claims = { typ: 'access', tenant: 'oem', authorities: ['*'], exp: 4102444800 };
+    expect(decodeToken(jwt({ ...claims, sudo: true }))?.actingAsSuperuser).toBe(true);
+    expect(decodeToken(jwt(claims))?.actingAsSuperuser).toBeUndefined();
+    expect(decodeToken(jwt({ ...claims, sudo: 'true' }))?.actingAsSuperuser).toBeUndefined();
+  });
+});
