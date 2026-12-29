@@ -7,20 +7,64 @@
 package outcome
 
 import (
+	"encoding/json"
 	"errors"
+	"math/big"
 	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/ledger"
 )
 
 // Reading values are exact multiples of 1/scale in the declared unit.
+// ID identifies the scoped event, entry and measurement across redelivery.
 type Reading struct {
-	Sequence uint64
+	ID       string
 	At       time.Time
 	Received time.Time
 	Unit     string
 	Value    int64
+}
+
+// FeedbackValue scales a bounded decimal exactly. A nil result breaks the streak.
+func FeedbackValue(raw string, scale int64) *int64 {
+	if raw == "" || scale <= 0 {
+		return nil
+	}
+	decimal, err := ledger.Canonical(json.Number(raw))
+	if err != nil {
+		return nil
+	}
+	r, ok := new(big.Rat).SetString(string(decimal))
+	if !ok {
+		return nil
+	}
+	r.Mul(r, big.NewRat(scale, 1))
+	if !r.IsInt() || !r.Num().IsInt64() {
+		return nil
+	}
+	return new(r.Num().Int64())
+}
+
+// Evidence carries the baseline acknowledgement before the first post, the
+// latest outcome observations (oldest first) and the latest setting observation.
+type Evidence struct {
+	BaselineAppliedAt time.Time
+	Readings          []Reading
+	Actual            Reading
+}
+
+func (r Reading) invalid(now time.Time, maxAge time.Duration) string {
+	switch {
+	case r.ID == "":
+		return "EVIDENCE"
+	case r.At.IsZero() || r.Received.Before(r.At) || r.Received.After(now):
+		return "TIME"
+	case now.Sub(r.At) > maxAge:
+		return "STALE"
+	}
+	return ""
 }
 
 // Post records actual movement, including posts under earlier rules on this key.
@@ -55,25 +99,26 @@ func (d Decision) Intended() (intent.Intended, error) {
 	return intent.Intended{ValueType: intent.ValueTypeLong, ValueDigest: digest}, err
 }
 
-// Evaluate uses the latest consecutive samples, oldest first, already scoped to
-// the reviewed source and incarnation. Supply every post for this device/key in
+// Evaluate requires observations scoped to the reviewed measurements, source
+// and incarnation. Supply every post for this device/key in
 // (now-24h, now] across replacements, plus the last post even if older, in order.
 // All times are recorded wall times. A refusal requires intervention.
-func Evaluate(spec Spec, current int64, readings []Reading, posts []Post, now time.Time) Decision {
+func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time) Decision {
 	d := spec.doc
 	if spec.digest == "" || now.IsZero() || current < d.MinSetting || current > d.MaxSetting {
 		return Decision{Refuse, 0, "BASELINE"}
 	}
 	now = now.UTC()
+	readings := e.Readings
 	if len(readings) == 0 || len(readings) > 2 {
 		return Decision{Refuse, 0, "EVIDENCE"}
 	}
+	maxAge := time.Duration(d.MaxAgeSeconds) * time.Second
 	for _, r := range readings {
+		if reason := r.invalid(now, maxAge); reason != "" {
+			return Decision{Refuse, 0, reason}
+		}
 		switch {
-		case r.At.IsZero() || r.Received.Before(r.At) || r.Received.After(now):
-			return Decision{Refuse, 0, "TIME"}
-		case now.Sub(r.At) > seconds(d.MaxAgeSeconds):
-			return Decision{Refuse, 0, "STALE"}
 		case r.Unit != d.Unit:
 			return Decision{Refuse, 0, "UNIT"}
 		case r.Value < d.PlausibleMin || r.Value > d.PlausibleMax:
@@ -81,24 +126,44 @@ func Evaluate(spec Spec, current int64, readings []Reading, posts []Post, now ti
 		}
 	}
 	first, last := readings[0], readings[len(readings)-1]
-	if len(readings) == 2 && (last.Sequence <= first.Sequence || last.Sequence-first.Sequence != 1 ||
-		!last.At.After(first.At) || last.Received.Before(first.Received)) {
+	if len(readings) == 2 && (last.ID == first.ID ||
+		!last.At.After(first.At) || !last.Received.After(first.Received)) {
 		return Decision{Refuse, 0, "ORDER"}
 	}
+	applied, expected := e.BaselineAppliedAt, current
 	if len(posts) > 0 {
 		p := posts[len(posts)-1]
+		applied = p.AppliedAt
 		switch {
-		case p.At.IsZero() || p.At.After(now) || p.To != current:
+		case p.At.IsZero() || p.At.After(now) || p.To != current || p.From == p.To:
 			return Decision{Refuse, 0, "HISTORY"}
 		case p.AppliedAt.IsZero() && now.Sub(p.At) >= time.Hour:
 			return Decision{Refuse, 0, "UNANSWERED"}
 		case p.AppliedAt.IsZero():
-			return Decision{Wait, 0, "APPLIED"}
+			expected = p.From
 		case p.AppliedAt.Before(p.At) || p.AppliedAt.After(now) || p.AppliedAt.Sub(p.At) >= time.Hour:
 			return Decision{Refuse, 0, "ACK"}
-		case first.At.Sub(p.AppliedAt) < seconds(d.SettleSeconds):
-			return Decision{Wait, 0, "SETTLE"}
 		}
+	} else if applied.IsZero() || applied.After(now) {
+		return Decision{Refuse, 0, "BASELINE"}
+	}
+	settled := applied.Add(time.Duration(d.SettleSeconds) * time.Second)
+	if !applied.IsZero() && !now.After(settled) {
+		return Decision{Wait, 0, "SETTLE"}
+	}
+	actual, m := e.Actual, d.SettingMeasurement
+	// Divide with a remainder check to avoid overflowing expected * scale.
+	if actual.invalid(now, maxAge) != "" || actual.Unit != m.Unit ||
+		actual.At.Before(last.At) || actual.Received.Before(last.Received) ||
+		!actual.At.After(settled) || actual.Value%m.Scale != 0 || actual.Value/m.Scale != expected {
+		return Decision{Refuse, 0, "SETTING"}
+	}
+	if applied.IsZero() {
+		return Decision{Wait, 0, "APPLIED"}
+	}
+	// Receipt cannot precede the sample, so both times must be past settling.
+	if !first.At.After(settled) {
+		return Decision{Wait, 0, "SETTLE"}
 	}
 	if d.Low <= last.Value && last.Value <= d.High {
 		return Decision{Hold, 0, ""}
@@ -111,6 +176,9 @@ func Evaluate(spec Spec, current int64, readings []Reading, posts []Post, now ti
 		return Decision{Refuse, 0, "OVERSHOOT"}
 	}
 	up := below == (d.Direction == "DIRECT")
+	if len(posts) > 0 && up != (current > posts[len(posts)-1].From) {
+		return Decision{Refuse, 0, "REVERSAL"}
+	}
 	delta := d.Step
 	if !up {
 		delta = -delta
@@ -122,9 +190,6 @@ func Evaluate(spec Spec, current int64, readings []Reading, posts []Post, now ti
 	return d.charge(posts, now, next)
 }
 
-// seconds cannot overflow: Parse bounds all three limits to what a Duration holds.
-func seconds(n int64) time.Duration { return time.Duration(n) * time.Second }
-
 // Reserve the proposed step first. Unsigned subtraction of ordered endpoints
 // gives the exact distance even from MinInt64 to MaxInt64.
 func (d document) charge(posts []Post, now time.Time, next int64) Decision {
@@ -135,7 +200,7 @@ func (d document) charge(posts []Post, now time.Time, next int64) Decision {
 			return Decision{Refuse, 0, "HISTORY"}
 		}
 		age := now.Sub(p.At)
-		if age < seconds(d.MinIntervalSeconds) {
+		if age < time.Duration(d.MinIntervalSeconds)*time.Second {
 			return Decision{Wait, 0, "INTERVAL"}
 		}
 		if age >= 24*time.Hour {

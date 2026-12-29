@@ -6,6 +6,7 @@ package outcome
 import (
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,20 @@ type Profile struct {
 	SettingUnit    string `json:"settingUnit"`
 	SettingType    string `json:"settingType"`
 	Direction      string `json:"direction"`
+
+	SettingMeasurement SettingMeasurement `json:"settingMeasurement"`
+}
+
+// SettingMeasurement reports the physical setting in the LONG's unit.
+type SettingMeasurement struct {
+	Name  string `json:"name"`
+	Unit  string `json:"unit"`
+	Scale int64  `json:"scale"`
+}
+
+func (m *SettingMeasurement) UnmarshalJSON(data []byte) error {
+	type fields SettingMeasurement
+	return intent.DecodeFields(data, (*fields)(m), "name", "unit", "scale")
 }
 
 type document struct {
@@ -43,6 +58,10 @@ type document struct {
 	SettleSeconds      int64  `json:"settleSeconds"`
 	MaxPosts           int64  `json:"maxPosts"`
 	MaxMovement        int64  `json:"maxMovement"`
+
+	// Required progress in scaled outcome units by the deadline after APPLIED.
+	MinProgress             int64 `json:"minProgress"`
+	ResponseDeadlineSeconds int64 `json:"responseDeadlineSeconds"`
 }
 
 // Spec is a validated rule. Its zero value cannot authorize a step.
@@ -60,12 +79,20 @@ func Parse(doc []byte, approved Profile) (Spec, error) {
 	err := intent.DecodeFields(doc, &d, "groupToken", "groupVersion", "deviceToken", "profileVersion",
 		"measurement", "unit", "scale", "plausibleMin", "plausibleMax", "configKey", "settingUnit",
 		"settingType", "direction", "low", "high", "minSetting", "maxSetting", "step",
-		"maxAgeSeconds", "minIntervalSeconds", "settleSeconds", "maxPosts", "maxMovement")
+		"maxAgeSeconds", "minIntervalSeconds", "settleSeconds", "maxPosts", "maxMovement",
+		"settingMeasurement", "minProgress", "responseDeadlineSeconds")
 	if err != nil {
 		return Spec{}, err
 	}
+	token, version, ok := strings.Cut(d.ProfileVersion, "@")
+	n, err := strconv.ParseInt(version, 10, 32)
+	if !ok || err != nil || n < 1 || strconv.FormatInt(n, 10) != version {
+		return Spec{}, errors.New("invalid profile version")
+	}
+	m := d.SettingMeasurement
 	for _, field := range [][2]string{
-		{"groupToken", d.GroupToken}, {"deviceToken", d.DeviceToken}, {"profileVersion", d.ProfileVersion},
+		{"groupToken", d.GroupToken}, {"deviceToken", d.DeviceToken}, {"profileVersion", token},
+		{"settingMeasurement.name", m.Name},
 		{"measurement", d.Measurement}, {"configKey", d.ConfigKey},
 	} {
 		if err := intent.ValidateToken(field[0], field[1]); err != nil {
@@ -80,11 +107,16 @@ func Parse(doc []byte, approved Profile) (Spec, error) {
 	switch {
 	case d.GroupVersion < 1 || d.GroupVersion > math.MaxInt32:
 		return Spec{}, errors.New("invalid group version")
+	case m.Name == d.Measurement || m.Unit != d.SettingUnit || m.Scale < 1:
+		return Spec{}, errors.New("invalid setting measurement")
 	case d.Profile != approved || d.SettingType != intent.ValueTypeLong || d.Scale < 1 ||
 		d.Direction != "DIRECT" && d.Direction != "INVERSE":
 		return Spec{}, errors.New("unsupported profile")
 	case d.Low < d.PlausibleMin || d.Low > d.High || d.High > d.PlausibleMax:
 		return Spec{}, errors.New("invalid target band")
+	case d.MinProgress < 1 || uint64(d.MinProgress) > uint64(d.PlausibleMax)-uint64(d.PlausibleMin) ||
+		d.ResponseDeadlineSeconds <= d.SettleSeconds || d.ResponseDeadlineSeconds > math.MaxInt64/int64(time.Second):
+		return Spec{}, errors.New("invalid response limits")
 	case d.MinSetting >= d.MaxSetting || d.Step <= 0 || uint64(d.Step) > uint64(d.MaxSetting)-uint64(d.MinSetting):
 		return Spec{}, errors.New("invalid setting limits")
 	case d.MaxAgeSeconds < 1 || d.MaxAgeSeconds > 300 || d.MinIntervalSeconds < 1800 ||
