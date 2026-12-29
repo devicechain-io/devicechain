@@ -375,6 +375,10 @@ func TestOutcomeTrialReport(t *testing.T) {
 			rep, err := api.OutcomeTrialReport(ctx, "a", 1)
 			require.NoError(t, err)
 			require.Equal(t, tc.counts, rep.Counts)
+			page, err := api.OutcomeIntents(ctx, OutcomeFilter{}, nil, 25)
+			require.NoError(t, err)
+			require.Equal(t, tc.counts, page.Rows[0].Trial.Counts)
+			require.Equal(t, tc.covered, page.Rows[0].Trial.CoveredMinutes)
 			require.Equal(t, tc.covered, rep.CoveredMinutes)
 			require.Equal(t, tc.gap, rep.LongestGapMinutes)
 			require.True(t, *rep.Standing.Qualifies)
@@ -393,7 +397,68 @@ func TestOutcomeTrialReport(t *testing.T) {
 				stale, err := api.OutcomeTrialReport(ctx, "a", 1)
 				require.NoError(t, err)
 				require.False(t, stale.Counts)
+				require.False(t, stale.Fresh)
 			}
 		})
 	}
+}
+
+func TestOutcomeListTie(t *testing.T) { outcomeListTie(t, sqliteStorage(t)) }
+
+func outcomeListTie(t *testing.T, st storage) {
+	api, _, pub := trial(t, st)
+	require.NoError(t, pub("a", 2))
+	require.NoError(t, pub("b", 1))
+	ctx := tenantCtx(tenantA)
+	var cursor *string
+	for i, want := range []outcomeKey{{"b", 1}, {"a", 2}, {"a", 1}} {
+		page, err := api.OutcomeIntents(ctx, OutcomeFilter{}, cursor, 1)
+		require.NoError(t, err)
+		require.Len(t, page.Rows, 1)
+		require.Equal(t, want, outcomeKey{page.Rows[0].Token, page.Rows[0].Version})
+		require.Equal(t, i == 2, page.Rows[0].Trial == nil)
+		cursor = page.NextCursor
+	}
+	require.Nil(t, cursor)
+}
+
+func TestOutcomeListTenant(t *testing.T) {
+	api, _, _ := trial(t, sqliteStorage(t))
+	page, err := api.OutcomeIntents(tenantCtx(tenantB), OutcomeFilter{}, nil, 25)
+	require.NoError(t, err)
+	require.Empty(t, page.Rows)
+}
+
+func TestOutcomeListFrozen(t *testing.T) {
+	api, f, _, sender, last := approvedOutcome(t)
+	ctx, digest := tenantCtx(tenantA), sender.got.ReviewDigest
+	page, err := api.OutcomeIntents(ctx, OutcomeFilter{}, nil, 25)
+	require.NoError(t, err)
+	require.Equal(t, "outcome:"+digest, page.Rows[0].EvidenceDigest)
+	require.NotNil(t, page.Rows[0].Approval)
+	require.Equal(t, []string{"voter"}, page.Rows[0].Approval.Reviewers)
+	f.now = f.now.Add(time.Minute)
+	require.NoError(t, api.tickOutcomes(ctx))
+	next, err := api.RequestOutcomeReview(ctx, "a", 1, "other")
+	require.NoError(t, err)
+	f.now, f.change = f.now.Add(time.Minute), o.BaselineChanged
+	require.NoError(t, api.tickOutcomes(ctx))
+	require.NoError(t, api.RevokeOutcomeApproval(ctx, digest, person))
+	require.NoError(t, api.RDB.DB(ctx).Where("digest = ?", last.Digest).Delete(&OutcomeDecision{}).Error)
+	api.OutcomePreview = false
+	latest, err := api.OutcomeIntents(ctx, OutcomeFilter{}, nil, 25)
+	require.NoError(t, err)
+	require.Equal(t, "outcome:"+next.Digest, latest.Rows[0].Approval.Digest)
+	old, err := api.OutcomeIntents(ctx, OutcomeFilter{ReviewDigest: &digest}, nil, 25)
+	require.NoError(t, err)
+	row := old.Rows[0]
+	require.Equal(t, "outcome:"+digest, row.Approval.Digest)
+	require.NotNil(t, row.Approval.RevokedAt)
+	require.Equal(t, 0, row.Trial.CoveredMinutes)
+	require.Equal(t, "BASELINE_CHANGED", row.Trial.ResetReason)
+	require.Equal(t, trialMinutes, row.ReviewedEvidence.CoveredMinutes)
+	require.Equal(t, page.Rows[0].ReviewedEvidence, row.ReviewedEvidence)
+	wrong, err := api.OutcomeIntents(ctx, OutcomeFilter{ReviewDigest: &digest, Version: new(int32(2))}, nil, 25)
+	require.NoError(t, err)
+	require.Empty(t, wrong.Rows)
 }

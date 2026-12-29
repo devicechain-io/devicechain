@@ -215,9 +215,7 @@ func (api *Api) requestOutcomeReview(ctx context.Context, token string, version 
 		if err != nil {
 			return err
 		}
-		doc := o.Review{Binding: b, Report: o.Trial{First: o.Endpoint{At: r.First.EvaluatedAt, Digest: r.First.Digest},
-			Last: o.Endpoint{At: r.Last.EvaluatedAt, Digest: r.Last.Digest}, CoveredMinutes: r.CoveredMinutes,
-			LongestGapMinutes: r.LongestGapMinutes, Actions: r.Actions, Reasons: r.Reasons, DecisionsDigest: r.DecisionsDigest}}
+		doc := o.Review{Binding: b, Report: r.summary()}
 		wire, digest, err := doc.Freeze(spec)
 		if err != nil {
 			return err

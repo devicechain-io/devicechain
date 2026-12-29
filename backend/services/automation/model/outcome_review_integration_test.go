@@ -76,7 +76,10 @@ func TestOutcomeDeclineLosesToApprovalOnPostgres(t *testing.T) {
 func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
 	api, f, a := postgresOutcomeReview(t)
 	ctx := tenantCtx(tenantA)
-	_, err := api.OutcomeApprovalUsable(ctx, a.Digest)
+	page, err := api.OutcomeIntents(ctx, OutcomeFilter{}, nil, 25)
+	require.NoError(t, err)
+	require.Equal(t, "outcome:"+a.Digest, page.Rows[0].Approval.Digest)
+	_, err = api.OutcomeApprovalUsable(ctx, a.Digest)
 	wantCode(t, err, "OUTCOME_FLOOR_UNMET")
 	require.NoError(t, api.ApproveOutcomeReview(reviewContext(tenantA, "voter", f.now), a.Digest, 1))
 	for range 2 {
@@ -87,3 +90,5 @@ func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
 	_, err = api.OutcomeApprovalUsable(ctx, a.Digest)
 	wantCode(t, err, "OUTCOME_REVOKED")
 }
+
+func TestOutcomeListAsRuntimeRole(t *testing.T) { outcomeListTie(t, pgStorage(t)) }

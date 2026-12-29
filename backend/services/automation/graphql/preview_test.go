@@ -315,3 +315,56 @@ func TestOutcomePreviewOff(t *testing.T) {
 		require.ErrorIs(t, errs[0], model.ErrSeamUnserved)
 	}
 }
+
+const listOutcomes = `{ outcomeIntents(token:"room") { rows { token version retired trial { counts } approval { digest } reviewedEvidence { counts } evidenceDigest } nextCursor } }`
+
+func TestOutcomeListScopeBeforeLookup(t *testing.T) {
+	r, _ := previewPlane(t)
+	r.Lifecycle.Strict = func(string) bool { t.Fatal("looked up tenant"); return false }
+	ctx := person("acme", auth.IntentRead, auth.DeviceRead)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ScopeAnchors = []string{"customer:one"}
+	errs := exec(t, r, auth.WithClaims(ctx, c), listOutcomes)
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], auth.ErrScopeUnsupported)
+}
+
+func TestOutcomeListPreviewOff(t *testing.T) {
+	r, _ := previewPlane(t)
+	ctx := person("acme", auth.IntentRead, auth.DeviceRead)
+	db := r.IntentStore.RDB.DB(ctx)
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(db))
+	require.NoError(t, db.Create(&model.OutcomeVersion{Token: "room", Version: 1}).Error)
+	s := gqlcore.MustParseSchema(SchemaContent, r)
+	resp := s.Exec(ctx, listOutcomes, "", nil)
+	require.Empty(t, resp.Errors)
+	require.JSONEq(t, `{"outcomeIntents":{"rows":[{"token":"room","version":1,"retired":true,"trial":null,"approval":null,"reviewedEvidence":null,"evidenceDigest":null}],"nextCursor":null}}`, string(resp.Data))
+	for _, grant := range []auth.Authority{auth.IntentRead, auth.DeviceRead} {
+		require.NotEmpty(t, exec(t, r, person("acme", grant), listOutcomes))
+	}
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.SessionID = ""
+	require.NotEmpty(t, exec(t, r, auth.WithClaims(ctx, c), listOutcomes))
+}
+
+// A superuser acting in the tenant may stop an outcome, so it may also find it.
+func TestOutcomeSuperuserFindsButNeverPublishes(t *testing.T) {
+	r, _ := previewPlane(t)
+	r.IntentStore.OutcomePreview = true
+	ctx := person("acme", auth.IntentRead, auth.IntentWrite, auth.DeviceRead)
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(r.IntentStore.RDB.DB(ctx)))
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ActingAsSuperuser = true
+	ctx = auth.WithClaims(ctx, c)
+	require.Empty(t, exec(t, r, ctx, listOutcomes))
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"]} {
+		errs := exec(t, r, ctx, doc)
+		require.Len(t, errs, 1)
+		var refusal *RefusalError
+		require.ErrorAs(t, errs[0], &refusal)
+		require.Equal(t, CodeAgentNotPermitted, refusal.Code)
+	}
+	for _, err := range exec(t, r, ctx, mutationDocs["retireOutcomeIntent"]) {
+		require.NotContains(t, err.Error(), "personal session")
+	}
+}

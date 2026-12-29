@@ -838,7 +838,55 @@ type OutcomeIntentCheck {
   """(Preview: may change in a minor release.) Codes explaining any restrictions.""" reasons: [String!]!
 }
 
+"""(Preview: may change in a minor release.) A page of outcome publications, ordered by token and version descending."""
+type OutcomeIntentPage {
+  """(Preview: may change in a minor release.) Publications in this page.""" rows: [OutcomeIntent!]!
+  """(Preview: may change in a minor release.) Continuation for the same filters, null at the end.""" nextCursor: String
+}
+
+"""(Preview: may change in a minor release.) A published outcome version and its review history."""
+type OutcomeIntent {
+  """(Preview: may change in a minor release.) Outcome identifier.""" token: String!
+  """(Preview: may change in a minor release.) Published version.""" version: Int!
+  """(Preview: may change in a minor release.) Canonical outcome rule.""" spec: String!
+  """(Preview: may change in a minor release.) Digest of the canonical rule.""" specDigest: String!
+  """(Preview: may change in a minor release.) Person who published this version.""" publisher: String!
+  """(Preview: may change in a minor release.) Publication time in UTC.""" publishedAt: String!
+  """(Preview: may change in a minor release.) True after retirement or replacement.""" retired: Boolean!
+  """(Preview: may change in a minor release.) Live 24-hour report computed on the database clock. Null for retired versions.""" trial: OutcomeTrial
+  """(Preview: may change in a minor release.) Latest review receipt, or the exact review selected by reviewDigest.""" approval: IntentApproval
+  """(Preview: may change in a minor release.) Frozen report at the time of that request. Later decisions and restarts never change it.""" reviewedEvidence: OutcomeTrial
+  """(Preview: may change in a minor release.) Tagged digest for requesting review of the live trial, null until eligible.""" evidenceDigest: String
+}
+
+"""(Preview: may change in a minor release.) Trial evidence as of the live read or frozen request."""
+type OutcomeTrial {
+  """(Preview: may change in a minor release.) Start of this trial after any restart.""" since: String!
+  """(Preview: may change in a minor release.) Earliest decision in the window, if any.""" firstAt: String
+  """(Preview: may change in a minor release.) Closing decision in the window, if any.""" lastAt: String
+  """(Preview: may change in a minor release.) Minutes with complete evidence out of 1,440.""" coveredMinutes: Int!
+  """(Preview: may change in a minor release.) Longest run of minutes without complete evidence.""" longestGapMinutes: Int!
+  """(Preview: may change in a minor release.) Whether the window meets the trial requirements.""" counts: Boolean!
+  """(Preview: may change in a minor release.) Whether closing evidence was fresh at evaluation of this report.""" fresh: Boolean!
+  """(Preview: may change in a minor release.) Owner standing at the closing tick, null if unknown.""" ownerQualified: Boolean
+  """(Preview: may change in a minor release.) Decisions grouped by action.""" actions: [IntentShadowCodeCount!]!
+  """(Preview: may change in a minor release.) Decisions grouped by nonempty reason.""" reasons: [IntentShadowCodeCount!]!
+  """(Preview: may change in a minor release.) Pending reset or recorded baseline restart. Null if unavailable, including frozen reviews.""" resetReason: String
+  """(Preview: may change in a minor release.) Digest of the ordered decision digests.""" decisionsDigest: String!
+  """(Preview: may change in a minor release.) Starting setting as an exact decimal integer.""" baseline: String!
+  """(Preview: may change in a minor release.) Independent votes needed for approval.""" requiredApprovals: Int!
+}
+
 type Query {
+  """(Preview: may change in a minor release.) Read outcome publications even when Preview is off. Requires a personal tenant-wide session with intent:read and device:read."""
+  outcomeIntents(
+    """(Preview: may change in a minor release.) Only this outcome token.""" token: String
+    """(Preview: may change in a minor release.) Only this version.""" version: Int
+    """(Preview: may change in a minor release.) Only this historical review, by raw or outcome-prefixed digest.""" reviewDigest: String
+    """(Preview: may change in a minor release.) Cursor from the previous page.""" after: String
+    """(Preview: may change in a minor release.) Page size, capped at 100.""" first: Int! = 25
+  ): OutcomeIntentPage!
+
   """(Preview: may change in a minor release.) Check a proposed outcome. Requires a personal tenant-wide session with intent:write and device:read."""
   checkOutcomeIntent(
     """(Preview: may change in a minor release.) Outcome token.""" token: String!

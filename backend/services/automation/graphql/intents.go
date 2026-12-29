@@ -472,14 +472,16 @@ type IntentPreviewDeclarationResolver struct {
 func (r *IntentPreviewDeclarationResolver) DeclaredValueType() *string { return r.declaredValueType }
 func (r *IntentPreviewDeclarationResolver) Count() int32               { return r.count }
 
-func (r *SchemaResolver) outcomeCaller(ctx context.Context, rule boundaryRule) (*model.Api, string, error) {
+func (r *SchemaResolver) outcomeCaller(ctx context.Context, rule boundaryRule, required auth.Authority) (*model.Api, string, error) {
+	// Whoever may stop an outcome must be able to find it.
+	superuser := rule == stopsOnly || required == auth.IntentRead
 	also := publishAlsoNeeds
 	if rule == stopsOnly {
 		also = nil
 	}
-	api, actor, err := r.intentWriter(ctx, rule, writeAuthorities, also...)
+	api, actor, err := r.intentWriter(ctx, rule, []auth.Authority{required}, also...)
 	tenant, _ := core.TenantFromContext(ctx)
-	if c, _ := auth.ClaimsFromContext(ctx); err == nil && (c.TokenType != auth.TokenTypeAccess || c.SessionID == "" || c.ActingAsSuperuser || c.Tenant != tenant) {
+	if c, _ := auth.ClaimsFromContext(ctx); err == nil && (c.TokenType != auth.TokenTypeAccess || c.SessionID == "" || c.ActingAsSuperuser && !superuser || c.Tenant != tenant) {
 		return nil, "", &RefusalError{Code: CodeAgentNotPermitted, Msg: "outcomes require a personal session"}
 	}
 	return api, actor, err
@@ -497,7 +499,7 @@ func (r *OutcomeCheckResolver) ActingAvailable() bool  { return r.x.ActingAvaila
 func (r *OutcomeCheckResolver) Reasons() []string      { return r.x.Reasons }
 
 func (r *SchemaResolver) CheckOutcomeIntent(ctx context.Context, args struct{ Token, Spec string }) (*OutcomeCheckResolver, error) {
-	api, _, err := r.outcomeCaller(ctx, readsOnly)
+	api, _, err := r.outcomeCaller(ctx, readsOnly, auth.IntentWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -509,7 +511,7 @@ func (r *SchemaResolver) PublishOutcomeIntent(ctx context.Context, args struct {
 	Token, Spec, TargetDigest string
 	ExpectedVersion           int32
 }) (*IntentVersionResolver, error) {
-	api, actor, err := r.outcomeCaller(ctx, boundaryRequired)
+	api, actor, err := r.outcomeCaller(ctx, boundaryRequired, auth.IntentWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +527,7 @@ func (r *SchemaResolver) RetireOutcomeIntent(ctx context.Context, args struct {
 	Token   string
 	Version int32
 }) (bool, error) {
-	api, _, err := r.outcomeCaller(ctx, stopsOnly)
+	api, _, err := r.outcomeCaller(ctx, stopsOnly, auth.IntentWrite)
 	if err == nil {
 		err = api.RetireOutcome(ctx, args.Token, args.Version)
 	}

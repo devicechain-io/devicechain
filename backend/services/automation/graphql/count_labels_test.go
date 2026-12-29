@@ -35,6 +35,13 @@ var configurationCountLabels = map[string]string{
 
 // Exact schema coordinates only: a new numeric field is denied until labelled or reviewed here.
 var numericLabelExemptions = map[string]string{
+	"Query.outcomeIntents(version:)": "Publication version filter.",
+	"Query.outcomeIntents(first:)":   "Requested page size.",
+	"OutcomeIntent.version":          "Publication version.",
+	"OutcomeTrial.coveredMinutes":    "Trial duration with evidence.",
+	"OutcomeTrial.longestGapMinutes": "Duration without evidence.",
+	"OutcomeTrial.requiredApprovals": "Human approval quorum.",
+
 	"OutcomeIntentCheck.nextVersion":                  "Outcome publication version identifier.",
 	"Mutation.publishOutcomeIntent(expectedVersion:)": "Outcome publication version identifier.",
 	"Mutation.retireOutcomeIntent(version:)":          "Outcome publication version identifier.",
