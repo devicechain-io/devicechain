@@ -323,11 +323,14 @@ func TestBuildingUpstairsReferencesPostgres(t *testing.T) {
 	f := newPgFixture(t)
 	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
 	db := f.api.RDB.DB(f.ctx)
-	plan := twoFloors(t, string(b.Draft))
+	original := b.Draft
+	plan := twoFloors(t, string(original))
 	plan.Floors[0].Rooms[0].Area = nil
 	require.NoError(t, db.Model(b).Update("draft", datatypes.JSON(planBytes(t, plan))).Error)
 	_, err := f.api.DeleteArea(f.ctx, "west")
 	require.ErrorIs(t, err, ErrEntityInUse)
+	// The retention check builds its own floors from a one-floor draft.
+	require.NoError(t, db.Model(b).Update("draft", original).Error)
 
 	require.NoError(t, f.mgr.Database.WithContext(core.WithSystemContext(f.ctx)).AutoMigrate(&rdb.PurgedTenant{}))
 	store := &pictureStore{}
