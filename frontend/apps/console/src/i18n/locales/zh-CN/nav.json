@@ -58,5 +58,13 @@
   "alarmMaintenance": "告警维护",
   "eventHistory": "事件历史",
   "apiExplorer": "API 浏览器",
-  "solutionSetup": "设置解决方案"
+  "operate": "运维",
+  "solutionSetup": "设置解决方案",
+  "path": "路径",
+  "favourites": "收藏夹",
+  "favourite": "收藏",
+  "favouritesEmpty": "选择页面、设备或仪表板标题旁的星标，即可将其保存在这里。",
+  "favouritesFull": "最多可收藏 10 项。请先移除一项。",
+  "favouriteRemove": "从收藏夹中移除“{{name}}”",
+  "favouriteUnavailable": "不可用"
 }

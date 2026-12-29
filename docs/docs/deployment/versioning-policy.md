@@ -136,6 +136,10 @@ resource, its link from `aggregate_measurements`, and that tool's `window`, `uni
 result fields of the proposal tools, and their `expectedDigest` argument with the GraphQL input fields of the
 same name on `AgentAlarmProposalInput`, `AgentCommandProposalInput`, `AgentBulkChangeProposalInput` and `AgentIntentProposalInput`. Promotion: the default two-minor rule.
 
+In **v2.1** favourites join the preview tier: user-management's `myFavourites` query and `setFavourite` mutation with
+`Favourite`, `FavouriteTarget` and `FavouriteKind`; dashboard-management's `ids` in `DashboardSearchCriteria` and `id` on
+`PublishedDashboard`; and the console's [Favourites](../user-guide/console-at-a-glance.md#favourites) list. Promotion: the default two-minor rule.
+
 Automation review: device-management's `automationReviewPolicy`, `automationReviewBreakGlass`,
 `automationReview`, `automationReviews`, `setAutomationReviewPolicy`,
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,

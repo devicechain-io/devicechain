@@ -97,6 +97,15 @@ const nativeDateTime = nativeInputTypes(
   ['date', 'datetime-local', 'time'],
   'Use DatePicker, DateTimePicker or TimeField from the component library.',
 );
+// An error a query reported can be tried again; only an error with its own fixed text may go without.
+const errorStateRetry = {
+  selector: "JSXOpeningElement[name.name='ErrorState']:has(JSXAttribute[name.name='description'] > JSXExpressionContainer > Identifier[name=/[eE]rror$/]):not(:has(JSXAttribute[name.name='onRetry']))",
+  message: 'Pass onRetry={refetch}: every failed load can be tried again (CONVENTIONS.md).',
+};
+const labelledCheckbox = {
+  selector: "JSXElement[openingElement.name.name='label'] JSXOpeningElement[name.name='Checkbox']",
+  message: 'Use CheckboxField: the label beside the box, its help under the label (CONVENTIONS.md).',
+};
 const visibleNativeControls = [
   ...nativeTitles,
   nativeDateTime,
@@ -172,6 +181,8 @@ export default [
         'error',
         ...visibleNativeControls,
         ...nativeElements(['select', 'input', 'textarea', 'button']),
+        errorStateRetry,
+        labelledCheckbox,
       ],
     },
   },

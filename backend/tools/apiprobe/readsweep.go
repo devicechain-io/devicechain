@@ -519,6 +519,8 @@ var sweepTokenArgs = map[string]string{
 	"automation.intentConfigurationCounts.token": "intent",
 	// The intent's events feed: the same intent read as a page of its journal (empty for the probe's draft).
 	"automation.intentEvents.token": "intent",
+	// The intent's permission to act: null for a draft, which was never reviewed.
+	"device-management.intentExecution.intentToken": "intent",
 	// Both protection reads are keyed by the protected profile, including the empty
 	// break-glass ledger. The policy receipt's own key is not a separate resource.
 	"device-management.automationReviewPolicy.profileToken":     "device-profile",
@@ -821,6 +823,7 @@ var sweepExemptions = map[string]string{
 	"device-management.configurationKeyState":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it pages the rows configurationKeyStateDigest summarizes",
 	"device-management.groupTargetsIntersect":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the devices and group versions the sweep reads through their own doors",
 	"device-management.previewIntentExecution":      "answers only the automation service, so the tenant administrator running this sweep is refused. It owns no rows and reads the same group, device, configuration and claim evidence as the individual queries",
+	"device-management.intentPermits":               "answers only the automation service, so the tenant administrator running this sweep is refused. The rows are the permissions intentExecution reads through its own door",
 	"device-management.previewIntentBulkChange":     "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it runs the planner planBulkChange runs, and writes nothing",
 	"device-management.bulkChangeGranteeStanding":   "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it asks user-management's principalStanding, which is itself exempt",
 	"device-management.intentBulkChangeReadiness":   "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the database catalog and the orphaned-attribute probe that bulkChangeReadiness also reports",

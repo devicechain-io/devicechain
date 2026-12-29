@@ -67,7 +67,7 @@ A decoded key with no metric is still stored, without a unit.
 In the console, open **Connect → Integrations** and choose **New integration**:
 
 - **Sender type**: **The Things Stack v3**. It cannot be changed later.
-- **Token**: the integration's name in the URL, such as `ttn-eu1`. It cannot be changed later.
+- **ID**: the integration's name in the URL, such as `ttn-eu1`. It cannot be changed later.
 - **Device types**: `Room sensor`.
 - **Device identifier**: **DevEUI**, or **Device id** to match the end device id from The Things Stack instead. Choose **Device id** for devices registered without a DevEUI: under **DevEUI**, a message that carries none is refused with `400`.
 - **Store link metrics**: on, if you want the signal strength, signal-to-noise ratio and gateway count of each uplink stored beside its readings, as `lorawan.rssi`, `lorawan.snr` and `lorawan.gateways`.

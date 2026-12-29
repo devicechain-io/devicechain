@@ -77,22 +77,30 @@ func TestIntentReviewStandingBindsServiceTenantAndSignIn(t *testing.T) {
 	srv := httptest.NewServer(gqlcore.NewHttpHandler(schema, providers, gate))
 	defer srv.Close()
 	client := seamclient.NewPromotionStandingWith(reviewTransport{svcclient.NewExplicitToken("automation"), token.Token}, srv.URL)
+	check := func(ctx context.Context, sessions []model.PromotionSession) error {
+		_, err := client.CheckIntentReviewers(ctx, sessions)
+		return err
+	}
 	sessions := []model.PromotionSession{{Principal: id.Email, Sid: sid}}
 	acme := core.WithTenant(ctx, "acme")
-	require.NoError(t, client.CheckIntentReviewers(acme, sessions))
-	require.ErrorIs(t, client.CheckIntentReviewers(ctx, sessions), core.ErrNoTenant)
+	reviewers, err := client.CheckIntentReviewers(acme, sessions)
+	require.NoError(t, err)
+	require.Len(t, reviewers, 1)
+	require.Equal(t, id.Email, reviewers[0].Principal)
+	require.NotEmpty(t, reviewers[0].Incarnation, "the identity that voted, which device-management asks about later")
+	require.ErrorIs(t, check(ctx, sessions), core.ErrNoTenant)
 	// The token is instance-scoped, so the tenant is the one automation asks in (its reviewer's
 	// signed tenant claim). The same token and sign-in asking in another tenant is answered from
 	// that tenant's membership: not qualifying there, though the person qualifies in acme.
-	require.Error(t, client.CheckIntentReviewers(core.WithTenant(ctx, "other"), sessions))
+	require.Error(t, check(core.WithTenant(ctx, "other"), sessions))
 	otherCaller := auth.WithClaims(core.WithTenant(context.WithValue(ctx, ContextIdentityKey, mgr), "other"), claims)
 	res := schema.Exec(otherCaller, `query($s:[PrincipalSessionInput!]!){intentReviewStanding(sessions:$s){sid qualifies}}`, "",
 		map[string]any{"s": sessionVars([2]string{id.Email, sid})})
 	require.Empty(t, res.Errors)
 	require.JSONEq(t, `{"intentReviewStanding":[{"sid":"`+sid+`","qualifies":false}]}`, string(res.Data))
-	require.Error(t, client.CheckIntentReviewers(acme, []model.PromotionSession{{Principal: "other@example.invalid", Sid: sid}}))
+	require.Error(t, check(acme, []model.PromotionSession{{Principal: "other@example.invalid", Sid: sid}}))
 	delete(kv.records, "sid."+sid)
-	require.Error(t, client.CheckIntentReviewers(acme, sessions))
+	require.Error(t, check(acme, sessions))
 
 	for _, name := range []string{"wrong service", "agent", "missing grant", "access token", "missing tenant"} {
 		t.Run(name, func(t *testing.T) {

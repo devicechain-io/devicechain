@@ -76,7 +76,7 @@ Elige una para cada flota.
 Úsala cuando creas los dispositivos tú y conoces el certificado de cada uno.
 
 1. Crea el dispositivo (consulta [Importar dispositivos](./importing-devices.md) para muchos a la vez). Su token lo eliges tú.
-2. Añade una credencial `X509_CERTIFICATE`. En la consola, abre la pestaña **Credenciales** del dispositivo, elige el tipo certificado, pega `device.crt` y elige el ancla. Con GraphQL:
+2. Añade una credencial `X509_CERTIFICATE`. En la consola, abre la sección **Credenciales** del dispositivo, elige el tipo certificado, pega `device.crt` y elige el ancla. Con GraphQL:
 
    ```graphql
    mutation {

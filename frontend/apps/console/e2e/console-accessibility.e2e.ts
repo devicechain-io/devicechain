@@ -165,6 +165,48 @@ test('keyboard creates a device after an announced save error', async ({ page, b
   expect(session.api.some(({ operation, errors }) => operation === 'CreateDevice' && !errors.length)).toBe(true);
 });
 
+for (const width of [1440, 390]) {
+  test(`keyboard pins a page and removes a favourite at ${width} px`, async ({ page, baseURL }) => {
+    await page.setViewportSize({ width, height: 800 });
+    let pins = [{ kind: 'DEVICE', key: '12' }, { kind: 'DASHBOARD', key: '7' }];
+    await prepareReview(page, '/devices', 'populated', 'en', 'light', baseURL!);
+    await page.route('**/api/*/graphql', async (route) => {
+      const { query, variables } = route.request().postDataJSON();
+      const answer = (data: object) => route.fulfill({ json: { data } });
+      if (/query MyFavourites\b/.test(query)) return answer({ myFavourites: pins });
+      if (/query FavouriteDevices\b/.test(query)) return answer({ devicesById: [{ id: '12', token: 'pier-04', name: 'Pier 04 temperature sensor' }] });
+      if (variables?.criteria?.ids) return answer({ dashboards: { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } } });
+      if (!/mutation SetFavourite\b/.test(query)) return route.fallback();
+      const { kind, key } = variables.target;
+      pins = pins.filter((pin) => pin.kind !== kind || pin.key !== key);
+      if (variables.pinned) pins = [{ kind, key }, ...pins];
+      return answer({ setFavourite: pins });
+    });
+    await page.goto('/devices');
+    const star = page.getByRole('button', { name: 'Pin to favourites', exact: true });
+    await star.press('Enter');
+    await expect(star).toHaveAttribute('aria-pressed', 'true');
+    await expect(star).toBeFocused();
+
+    if (width < 768) await page.getByRole('button', { name: 'Toggle sidebar' }).press('Enter');
+    const entry = page.getByRole('button', { name: /^Favourites/ });
+    await entry.press('Enter');
+    const list = page.getByRole('dialog', { name: 'Favourites' });
+    await expect(list.getByRole('listitem')).toHaveCount(3);
+    await expect(list.getByText('Unavailable')).toHaveCount(1);
+    await expect(list).toBeInViewport({ ratio: 1 });
+    expect(await violations(page)).toEqual([]);
+    await screenshot(page, `favourites.${width}`);
+    await tabTo(page, list.getByRole('button', { name: 'Remove Unavailable from favourites' }));
+    await page.keyboard.press('Enter');
+    await expect(list.getByRole('listitem')).toHaveCount(2);
+    await tabTo(page, list.getByRole('link', { name: 'Pier 04 temperature sensor' }));
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(/\/devices\/pier-04$/);
+    await expect(list).toBeHidden();
+  });
+}
+
 test('keyboard cancels a confirmation and returns to its row action', async ({ page, baseURL }) => {
   await open(page, baseURL!, '/dashboards', 'dark');
   const row = page.getByRole('row', { name: /Cold-chain overview/ });

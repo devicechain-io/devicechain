@@ -98,6 +98,7 @@ import {
 import { ErrorState } from '@/components/ui/error-state';
 import { PageShell } from '@/components/ui/page-shell';
 import { CopyToken } from '@/components/ui/copy-token';
+import { FavouriteButton } from '@/routes/favourites/FavouriteButton';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import './dashboard-phone.css';
@@ -524,6 +525,7 @@ function stillUnbound(def: DashboardDefinition, n: UnboundPaste): boolean {
 // this screen does not own is not to mention it — carrying it through would mean a save
 // writing a description read at mount over one someone else edited since.
 export function DashboardWorkspace({
+  id,
   token,
   name,
   updatedAt,
@@ -533,6 +535,8 @@ export function DashboardWorkspace({
   drilled = false,
   registry = defaultWidgetRegistry(),
 }: {
+  /** Null from a service of the previous release, which does not serve a published board's; it cannot be pinned then. */
+  id?: string | null;
   token: string;
   name: string | null;
   updatedAt: string | null;
@@ -1440,7 +1444,10 @@ export function DashboardWorkspace({
     <div className="contents" data-console-shortcuts={mode === 'edit' ? 'editor' : undefined}>
     <PageShell
       title={heading}
-      titleAdornment={displayName ? <CopyToken value={token} /> : undefined}
+      titleAdornment={<>
+        {displayName && <CopyToken value={token} />}
+        {id && <FavouriteButton kind="DASHBOARD" id={id} />}
+      </>}
       banner="dashboard"
       description={
         <div className="mt-1">

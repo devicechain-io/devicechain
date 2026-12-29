@@ -249,6 +249,20 @@ describe('publishing and serving', () => {
     expect(doc).not.toContain('updatedAt');
   });
 
+  it('opens a board from a service of the previous release, which does not serve the id', async () => {
+    const refusal = 'Cannot query field "id" on type "PublishedDashboard".';
+    gqlMock.mockImplementation(async (_area: string, doc: unknown) => {
+      if (/\bid\b/.test(String(doc))) throw new GraphQLRequestError(refusal, 200, [{ message: refusal }]);
+      return { publishedDashboard: { token: 'ops', version: 2, definition: '{}' } };
+    });
+    expect(await getPublishedDashboard('ops')).toMatchObject({ token: 'ops', id: null });
+    // Nothing else is taken for that refusal.
+    gqlMock.mockReset();
+    gqlMock.mockRejectedValue(new GraphQLRequestError('PublishedDashboard id failed', 200));
+    await expect(getPublishedDashboard('ops')).rejects.toThrow('id failed');
+    expect(gqlMock).toHaveBeenCalledTimes(1);
+  });
+
   it('reads which version is live from metadata only', async () => {
     gqlMock.mockResolvedValue({ dashboard: { publishedVersion: 4 } });
     await expect(getPublishedVersion('ops')).resolves.toBe(4);

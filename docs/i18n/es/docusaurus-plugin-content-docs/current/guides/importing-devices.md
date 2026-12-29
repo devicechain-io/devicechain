@@ -54,7 +54,7 @@ Los dispositivos siempre se crean **habilitados**; no hay columna para deshabili
 
 | Modo | Qué hace | Secretos en el archivo |
 | --- | --- | --- |
-| **Ninguna** (`NONE`) | Crea solo los dispositivos. Las credenciales se añaden después, desde la pestaña **Credenciales** del dispositivo o por GraphQL. | No |
+| **Ninguna** (`NONE`) | Crea solo los dispositivos. Las credenciales se añaden después, desde la sección **Credenciales** del dispositivo o por GraphQL. | No |
 | **Credenciales de fábrica** (`FACTORY_CREDENTIALS`) | Crea cada dispositivo junto con la credencial que su fábrica proporcionó, en una sola transacción. Una fila nunca termina con un dispositivo sin credencial, ni al revés. | Sí: el archivo ya existe en tu fábrica; la importación lo consume y no crea ninguno |
 
 No existe un modo que genere credenciales y te entregue un archivo de secretos. DeviceChain no crea archivos que contengan secretos.

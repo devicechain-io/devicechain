@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   authorities: [] as string[],
-  workspace: [] as Array<{ updatedAt: string | null; name: string | null }>,
+  workspace: [] as Array<{ id?: string | null; updatedAt: string | null; name: string | null }>,
   preload: vi.fn(),
 }));
 
@@ -28,8 +28,8 @@ vi.mock('@/auth/AuthProvider', () => ({
   useAuth: () => ({ claims: { authorities: h.authorities } }),
 }));
 vi.mock('./editor/DashboardWorkspace', () => ({
-  DashboardWorkspace: (props: { updatedAt: string | null; name: string | null }) => {
-    h.workspace.push({ updatedAt: props.updatedAt, name: props.name });
+  DashboardWorkspace: (props: { id?: string | null; updatedAt: string | null; name: string | null }) => {
+    h.workspace.push({ id: props.id, updatedAt: props.updatedAt, name: props.name });
     return <div data-testid="workspace" />;
   },
 }));
@@ -67,6 +67,7 @@ describe('DashboardDetailPage', () => {
   it('opens an authored target through the published door even for an author', async () => {
     h.authorities = ['dashboard:read', 'dashboard:write'];
     vi.mocked(getPublishedDashboard).mockResolvedValue({
+      id: '7',
       token: 'ops', name: 'Ops', description: null, definition, version: 2, publishedAt: '2026-10-10T00:00:00Z',
     });
     renderPage('/dashboards/ops?published=1&bind.device=pump-2');
@@ -78,6 +79,7 @@ describe('DashboardDetailPage', () => {
   it('an author loads the draft and never the published door', async () => {
     h.authorities = ['dashboard:read', 'dashboard:write'];
     vi.mocked(getDashboard).mockResolvedValue({
+      id: '7',
       token: 'ops',
       name: 'Ops',
       description: null,
@@ -95,6 +97,7 @@ describe('DashboardDetailPage', () => {
   it('a read-only member loads the published snapshot and never the draft', async () => {
     h.authorities = ['dashboard:read'];
     vi.mocked(getPublishedDashboard).mockResolvedValue({
+      id: '7',
       token: 'ops',
       name: 'Ops',
       description: null,
@@ -106,6 +109,7 @@ describe('DashboardDetailPage', () => {
     await screen.findByTestId('workspace');
     expect(getPublishedDashboard).toHaveBeenCalledWith('ops');
     expect(getDashboard).not.toHaveBeenCalled();
+    expect(h.workspace[h.workspace.length - 1]?.id).toBe('7');
     // A viewer never saves, so there is no draft baseline to carry.
     expect(h.workspace[h.workspace.length - 1]?.updatedAt).toBeNull();
   });
@@ -128,7 +132,7 @@ describe('DashboardDetailPage', () => {
         title: 'T',
         widgets: [{ type: 'alarm-table' }, { type: 'battery' }, { nope: 1 }],
       });
-      const row = { token: 'ops', name: 'Ops', description: null, definition: withWidgets };
+      const row = { id: '7', token: 'ops', name: 'Ops', description: null, definition: withWidgets };
       vi.mocked(getDashboard).mockResolvedValue({ ...row, updatedAt: null, publishedVersion: 1 });
       vi.mocked(getPublishedDashboard).mockResolvedValue({ ...row, version: 2, publishedAt: '2026-10-10T00:00:00Z' });
       let release!: () => void;

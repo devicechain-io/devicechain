@@ -84,13 +84,13 @@ export DC_URL=http://localhost MQTT_HOST=devicechain-control-plane
 
 脚本创建该类型的两个设备 `coldroom-a1` 和 `coldroom-a2`，并为每个设备配置一个 `MQTT_BASIC` 凭据。设备出示用户名 `<tenant>:<credentialId>` 及其密码；平台只保存密码的摘要。
 
-在控制台中：**Devices → Devices**，然后打开设备的 **Credentials** 标签页。参见[设备](/user-guide/devices)和[设备凭据](../guides/device-credentials.md)。
+在控制台中：**Devices → Devices**，然后打开设备的 **Credentials** 部分。参见[设备](/user-guide/devices)和[设备凭据](../guides/device-credentials.md)。
 
 ## 4. 客户，以及哪个设备属于它 {#4-a-customer}
 
 脚本创建一个客户类型和客户 `acme`，并把 `coldroom-a1` **分配**给它：即从设备到客户的 `assigned` 类型关系。`coldroom-a2` 被有意留作未分配，仍在同一个租户中。这样最后一步就能展示：客户看到一个设备，而运维人员看到两个。
 
-在控制台中：**Organization → Customers**，以及设备的 **Assignment** 标签页。参见[资产、客户与区域](/user-guide/assets-customers-areas)和[管理分配](../guides/managing-assignments.md)。
+在控制台中：**Organization → Customers**，以及设备的 **Assignment** 部分。参见[资产、客户与区域](/user-guide/assets-customers-areas)和[管理分配](../guides/managing-assignments.md)。
 
 ## 5. 读数 {#5-readings}
 

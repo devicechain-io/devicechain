@@ -547,7 +547,7 @@ export function DeviceCommandsPanel({
                 description={t('payloadFreeformHint')}
               >
                 <Textarea
-                  className="min-h-[2.25rem] py-1.5 font-sans"
+                  className="min-h-[2.25rem] py-1.5"
                   rows={1}
                   value={payload}
                   placeholder={t('payloadFreeformPlaceholder')}

@@ -8,7 +8,7 @@ title: 设备凭据
 设备的**身份**是稳定的令牌。**凭据**是认证时提交的材料，与身份分开保存。设备可以持有多个凭据并轮换，而无需改变身份。
 
 :::note 状态
-已提供。通过控制台设备详情页的**凭据（Credentials）**选项卡，或 device-management GraphQL API 管理。
+已提供。通过控制台设备详情页的**凭据（Credentials）**部分，或 device-management GraphQL API 管理。
 :::
 
 ## 凭据类型 {#credential-types}
@@ -29,7 +29,7 @@ title: 设备凭据
 
 因此，无论类型，读取设备凭据都不会提供以该设备身份认证所需的内容。你仍然可以按令牌查找凭据：`deviceCredentials` 接受令牌或指纹作为条件中的 `credentialId`，平台会先计算你输入的令牌的摘要再进行匹配。
 
-所有返回凭据的查询仍然需要 **`device:write`**，而不是 `device:read`，因为列表会显示设备的用户名、到期时间和状态。只读用户不能列出设备凭据，所以控制台不向其显示**凭据（Credentials）**选项卡。这不会减少 `device:write` 持有者的能力，他们本来就能为租户任何设备注册凭据。它的作用是让这份列表不进入所有启用租户成员都获得的只读基础权限。
+所有返回凭据的查询仍然需要 **`device:write`**，而不是 `device:read`，因为列表会显示设备的用户名、到期时间和状态。只读用户不能列出设备凭据，所以控制台不向其显示**凭据（Credentials）**部分。这不会减少 `device:write` 持有者的能力，他们本来就能为租户任何设备注册凭据。它的作用是让这份列表不进入所有启用租户成员都获得的只读基础权限。
 
 ## 设备如何提交凭据 {#how-a-device-presents-a-credential}
 
@@ -131,7 +131,7 @@ mutation {
 
 ## 注册凭据（控制台） {#register-a-credential-console}
 
-1. 打开设备详情页，选择**凭据（Credentials）**选项卡。
+1. 打开设备详情页，打开**连接设置（Connection）**选项卡的**凭据（Credentials）**部分。
 2. 选择凭据**类型**并填写对应字段：生成或粘贴访问令牌、输入 MQTT-basic 用户名和密码。密码可以自己输入，也可以点击**生成强密码（Generate strong password）**。
 3. 点击**添加凭据（Add credential）**。
 4. 页面随即显示一个带复制按钮的提示框，内含密码（`MQTT_BASIC`）或访问令牌（`ACCESS_TOKEN`）。**请立即复制**：这是它唯一一次显示。复制好后点击**完成（Done）**。离开页面、刷新页面或打开另一台设备也会清除该提示框。

@@ -25,7 +25,7 @@ import type {
   DashboardUpdateRequest,
   ScopeAnchorKind,
 } from '@/gql/dashboard-management/graphql';
-import { refusedAsUnserved, unservedArgument } from './rolling-upgrade';
+import { refusedAsUnserved, unservedArgument, unservedField } from './rolling-upgrade';
 
 // Public types are derived from the generated operation results so they always
 // reflect the actual selection sets and can never drift from the schema.
@@ -33,13 +33,15 @@ export { listDashboards, type DashboardListItem, type DashboardSearchResults, ty
 
 export type Dashboard = NonNullable<DashboardQuery['dashboard']>;
 export type DashboardVersion = DashboardVersionsQuery['dashboardVersions'][number];
-export type PublishedDashboard = NonNullable<PublishedDashboardQuery['publishedDashboard']>;
+/** `id` is null from a service of the previous release, which does not serve it. */
+export type PublishedDashboard = Omit<NonNullable<PublishedDashboardQuery['publishedDashboard']>, 'id'> & { id: string | null };
 
 // ── Dashboards ──────────────────────────────────────────────────────────
 
 const DASHBOARD_BY_TOKEN = graphql(`
   query Dashboard($token: String!) {
     dashboard(token: $token) {
+      id
       token
       name
       description
@@ -75,6 +77,19 @@ export async function getPublishedVersion(token: string): Promise<number | null>
 const PUBLISHED_DASHBOARD = graphql(`
   query PublishedDashboard($token: String!) {
     publishedDashboard(token: $token) {
+      id
+      token
+      name
+      description
+      version
+      publishedAt
+      definition
+    }
+  }
+`);
+const PUBLISHED_DASHBOARD_WITHOUT_ID = graphql(`
+  query PublishedDashboardWithoutId($token: String!) {
+    publishedDashboard(token: $token) {
       token
       name
       description
@@ -99,8 +114,14 @@ export function isNotPublishedError(err: unknown): boolean {
 // The snapshot viewers are served: null when the dashboard does not exist, and a thrown
 // error for which isNotPublishedError is true when it exists but was never published.
 export async function getPublishedDashboard(token: string): Promise<PublishedDashboard | null> {
-  const data = await gql('dashboard-management', PUBLISHED_DASHBOARD, { token });
-  return data.publishedDashboard ?? null;
+  try {
+    return (await gql('dashboard-management', PUBLISHED_DASHBOARD, { token })).publishedDashboard ?? null;
+  } catch (err) {
+    if (!refusedAsUnserved(err, [unservedField('PublishedDashboard', 'id')])) throw err;
+  }
+  // During an upgrade the previous release may answer. The board must open all the same.
+  const { publishedDashboard } = await gql('dashboard-management', PUBLISHED_DASHBOARD_WITHOUT_ID, { token });
+  return publishedDashboard ? { ...publishedDashboard, id: null } : null;
 }
 
 const CREATE_DASHBOARD = graphql(`

@@ -58,5 +58,13 @@
   "alarmMaintenance": "Mantenimiento de alarmas",
   "eventHistory": "Historial de eventos",
   "apiExplorer": "Explorador de API",
-  "solutionSetup": "Configurar una solución"
+  "operate": "Operar",
+  "solutionSetup": "Configurar una solución",
+  "path": "Ruta",
+  "favourites": "Favoritos",
+  "favourite": "Fijar en favoritos",
+  "favouritesEmpty": "Elige la estrella junto al título de una página, un dispositivo o un panel para tenerlo aquí.",
+  "favouritesFull": "Puedes fijar hasta 10 favoritos. Quita uno primero.",
+  "favouriteRemove": "Quitar {{name}} de favoritos",
+  "favouriteUnavailable": "No disponible"
 }

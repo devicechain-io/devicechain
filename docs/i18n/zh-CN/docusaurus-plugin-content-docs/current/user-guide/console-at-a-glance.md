@@ -13,7 +13,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 主页 {#the-home-page}
 
-登录后会进入主页。主页会按姓名问候你，并显示租户中有多少台 **Devices**（设备）和多少个 **Device Types**（设备类型）。选择任一数字即可打开对应列表。拥有 `state:read` 权限时，还会显示 **Devices online**（在线设备）和 **Devices offline**（离线设备）；从未上报过数据的设备不计入这两项。拥有 `alarm:read` 权限时，**Active alarms by severity**（按严重程度统计的活动告警）会显示每种严重程度的数量；选择其中一项即可打开按该严重程度和活动状态筛选的告警列表。
+登录后会进入主页。主页会按姓名问候你，并显示租户中有多少台 **Devices**（设备）和多少个 **Device types**（设备类型）。选择任一数字即可打开对应列表。拥有 `state:read` 权限时，还会显示 **Devices online**（在线设备）和 **Devices offline**（离线设备）；从未上报过数据的设备不计入这两项。拥有 `alarm:read` 权限时，**Active alarms by severity**（按严重程度统计的活动告警）会显示每种严重程度的数量；选择其中一项即可打开按该严重程度和活动状态筛选的告警列表。
 
 <GuideShot id="console-home" alt="控制台主页。左侧是侧边栏。页眉显示 Home，右上角是租户标识“acme (sim)”。页面标题为“Welcome, Dana Okafor”，显示两张卡片：13 Devices 和 1 Device Types。" />
 
@@ -31,7 +31,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 搜索和窄屏显示 {#search-and-narrow-screens}
 
-点击页眉的搜索按钮，或按 Ctrl+K 或 ⌘K。按名称或令牌搜索页面或资源。用方向键选择结果，再按回车键打开。搜索遵循你的访问权限，每类资源最多返回四条结果。搜索面板也提供主题切换，以及你具备相应写入权限时可用的创建快捷操作。
+点击页眉的搜索按钮，或按 Ctrl+K 或 ⌘K。按名称或 ID 搜索页面或资源。用方向键选择结果，再按回车键打开。搜索遵循你的访问权限，每类资源最多返回四条结果。搜索面板也提供主题切换，以及你具备相应写入权限时可用的创建快捷操作。
 
 在手机上，通过列表的筛选按钮查看生效的筛选条件，通过仪表板的操作菜单使用仪表板操作。宽表格可在页面内滚动。
 
@@ -41,35 +41,45 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="console-sidebar" alt="控制台侧边栏。DeviceChain 徽标和 Management Console 字样下方列出 Home，以及六个可折叠的分区：Monitor、Devices、Connect、Organization、Access 和 Settings。每个分区标题都带有箭头，表示可展开和收起。底部是当前登录用户的姓名和邮箱。" />
 
-**Home**（主页）是单个页面。其余每个条目都是一个**可折叠分区**，把相关页面归为一组。选择分区标题即可展开或收起，选择其中的页面即可进入该页面。
+**Home**（主页）是单个页面，**Favourites**（收藏夹）会打开你自己的列表。其余每个条目都是一个**可折叠分区**，把相关页面归为一组。选择分区标题即可展开或收起，选择其中的页面即可进入该页面。
 
 | 条目 | 内容 |
 | --- | --- |
 | **Home** | 主页。 |
-| **Monitor**（监控） | 列出所有等待您批准的事项的 **Approvals**（审批，预览版）、团队创建的 **Dashboards**（仪表板）、通过电子邮件发送仪表板的 **Board reports**（仪表板报告，预览版）、规则已触发的 **Alarms**（告警）、用于搜索已存储事件的 **Event history**（事件历史）、记录被拒事件的 **Ingest failures**（摄取失败）、设置告警路由和静默时段的 **Notification Policies**（通知策略），以及设置投递目的地的 **Notification Channels**（通知渠道）。 |
-| **Devices** | **Devices**、**Device Types**（设备类型）、**Device Profiles**（设备配置文件，包含该配置文件的规则、指标和命令）、**Device Groups**（设备分组）、**Command Batches**（命令批次）、**Maintenance Windows**（维护窗口）和 **Updates**（更新，其中的 **Artifacts**（制品）、**Rollouts**（发布）和 **Signers**（签名者）用于空中升级）。 |
-| **Connect**（连接） | 设备和其他系统接入租户的方式：**Provisioning Profiles**（预配置文件）、**Trust Anchors**（信任锚）、**Integrations**（集成）和 **Connectors**（连接器，通向其他系统的出站连接）。 |
+| **Favourites**（收藏夹，预览版） | 你收藏的页面、设备和仪表板；参见[收藏夹](#favourites)。 |
+| **Monitor**（监控） | 列出所有等待您批准的事项的 **Approvals**（审批，预览版）、团队创建的 **Dashboards**（仪表板）、通过电子邮件发送仪表板的 **Board reports**（仪表板报告，预览版）、规则已触发的 **Alarms**（告警）、用于搜索已存储事件的 **Event history**（事件历史）、记录被拒事件的 **Ingest failures**（摄取失败）、设置告警路由和静默时段的 **Notification policies**（通知策略），以及设置投递目的地的 **Notification channels**（通知渠道）。 |
+| **Devices** | **Devices**、**Device types**（设备类型）、**Device profiles**（设备配置文件，包含该配置文件的规则、指标和命令）和 **Device groups**（设备分组）。 |
+| **Operate**（运维） | 对多台设备进行操作：**Bulk changes**（批量变更）、**Command batches**（命令批次）、**Updates**（更新，其中的 **Artifacts**（制品）、**Rollouts**（发布）和 **Signers**（签名者）用于空中升级）、用于中断性命令的 **Maintenance windows**（维护窗口），以及 **Alarm maintenance**（告警维护，即告警不通知任何人的时段）。 |
+| **Connect**（连接） | 设备和其他系统接入租户的方式：**Provisioning profiles**（预配置文件）、**Trust anchors**（信任锚）、**Integrations**（集成）和 **Connectors**（连接器，通向其他系统的出站连接）。 |
 | **Organization**（组织） | **Assets**（资产）、**Customers**（客户）和 **Areas**（区域，含 **Geofences** 地理围栏）；**Facets**（分面），即用于描述和筛选实体的键；以及 **Browse**（浏览），按分面查找实体的查询构建器。 |
-| **Access**（访问） | **Members**（成员）、**Service Accounts**（服务账号）、**Roles**（角色）、**Sign-in Security**（登录安全）和 **Audit**（审计，租户内“谁修改了什么”的记录）。 |
+| **Access**（访问） | **Members**（成员）、**Service accounts**（服务账号）、**Roles**（角色）、**Sign-in security**（登录安全）和 **Audit**（审计，租户内“谁修改了什么”的记录）。 |
 | **Settings**（设置） | **Branding**（品牌）、**Map**（地图）和 **Language**（语言）。 |
 
 当你在整个租户范围内有权批准某些事项时，会显示 **Approvals**（审批，预览版）；参见[审批](approvals.md)。审查代理提议还要求运维人员已启用代理操作。
 
 你只会看到角色允许访问的条目。例如，如果你的角色无权读取告警，侧边栏中就没有 **Alarms**。只有当你的安装环境运行了更新服务时，才会出现 **Updates**。**Access** 和 **Settings** 两个分区主要面向租户管理员；其中每个条目是否出现取决于你自己的权限。
 
-如果你的访问权限仅限于租户的部分客户，侧边栏只有 **Home**、**Dashboards**、**Alarms**、**Event history** 和 **Devices**。参见[客户用户能看到什么](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees)。
+如果你的访问权限仅限于租户的部分客户，侧边栏只有 **Home**、**Favourites**、**Dashboards**、**Alarms**、**Event history**、**Devices** 和 **Alarm maintenance**。参见[客户用户能看到什么](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees)。
 
 你的姓名和邮箱地址位于侧边栏底部，选择它们会打开用户菜单，参见[登录](/user-guide/signing-in#the-user-menu)。
 
 若想给页面腾出更多空间，可以使用页眉左侧的按钮，把侧边栏折叠成仅含图标的窄条。再次使用该按钮即可展开。
 
+### 收藏夹（预览版） {#favourites}
+
+选择页面、设备或仪表板标题旁的星标即可收藏。已收藏时星标为实心；再次选择即可取消收藏。收藏的是页面本身，不包含你当时使用的筛选条件或打开的标签页。从侧边栏进入的页面，以及你能打开的任何设备或仪表板，都可以收藏。
+
+**Home** 下方的 **Favourites** 列出你收藏的内容，最新的在最前面。选择某个条目即可前往，选择旁边的叉号即可移除。最多可收藏 10 项；要再添加，请先移除一项。
+
+此列表只属于你，并且属于你当前登录的租户，在任何浏览器中都相同。设备和仪表板显示其当前名称。如果它已被删除，或不再在你的访问权限范围内，该条目会显示 **Unavailable**（不可用），只能移除；恢复访问权限后，它会重新出现。
+
 ## 页眉与租户标识 {#the-page-header-and-the-tenant-chip}
 
-每个页面都有一个页眉栏。左侧是你所在部分的名称。在详情页（例如某一台设备）上，右侧的链接可以回到列表。
+每个页面都有一个页眉栏。左侧显示你所在的位置：分区、列表，以及详情页上当前打开的记录。选择列表名称即可回到该列表。
 
 最右侧的租户标识显示当前租户的名称。点击下方的 ID 即可复制。如果租户没有名称，标识会直接显示可复制的 ID。
 
-<GuideShot id="console-tenant-chip" alt="租户标识：一张小卡片，包含建筑图标、租户名称“acme (sim)”，下方是等宽字体显示的令牌“sim-acme”。" />
+<GuideShot id="console-tenant-chip" alt="租户标识：一张小卡片，包含建筑图标、租户名称“acme (sim)”，下方是等宽字体显示的 ID “sim-acme”。" />
 
 如果租户上传了徽标，标识中会用徽标取代建筑图标。如果你的访问权限仅限于租户的部分客户，标识还会显示这些客户和你的角色，例如 **Acme · viewer**。你在控制台中看到和修改的一切都属于这个租户。若要切换到其他租户，请退出登录，再次登录时选择该租户。
 

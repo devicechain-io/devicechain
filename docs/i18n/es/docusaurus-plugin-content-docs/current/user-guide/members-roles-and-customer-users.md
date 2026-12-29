@@ -112,9 +112,10 @@ control.
 
 ### Cambiar el acceso de un miembro {#changing-access}
 
-Desde el menú de una fila:
+Selecciona un miembro para abrir su página. Tiene su propia dirección, así que puedes enviar un enlace a otro
+administrador. Allí, o desde el menú de una fila de la lista:
 
-- **Editar acceso** cambia los **Roles** del miembro y lo que **Puede ver**. Si cambias ambos en un
+- **Editar acceso**, en la página el panel **Acceso**, cambia los **Roles** del miembro y lo que **Puede ver**. Si cambias ambos en un
   mismo guardado, se guardan juntos: si se rechaza uno, no cambia ninguno.
 - **Deshabilitar** deja al miembro fuera de este inquilino sin quitarlo, y **Habilitar** le vuelve a
   dar entrada.
@@ -154,7 +155,7 @@ cada uno:
 
 {/* TODO(screenshot): roles-list, the Roles page with platform and tenant roles. */}
 
-Elige **Nuevo rol** para definir uno. Dale un token (no se puede cambiar después), un nombre y una
+Elige **Nuevo rol** para definir uno. Dale un ID (no se puede cambiar después), un nombre y una
 descripción, y elige sus **Autoridades** en la lista de casillas. La lista agrupa las autoridades
 por el área sobre la que actúan, así que `device:read` y `device:write` aparecen juntas bajo
 `device`. `*` concede todas las autoridades del inquilino, incluidas las que se añadan en versiones
@@ -197,8 +198,8 @@ sus atributos, como todos los dispositivos de una región.
 
 ### Qué ve un usuario de cliente {#what-a-customer-user-sees}
 
-La barra lateral de un usuario de cliente contiene solo **Inicio**, **Paneles**, **Alarmas**,
-**Historial de eventos** y **Dispositivos**, y en ellas:
+La barra lateral de un usuario de cliente contiene solo **Inicio**, **Favoritos**, **Paneles**, **Alarmas**,
+**Historial de eventos**, **Dispositivos** y **Mantenimiento de alarmas**, y en ellas:
 
 - **Dispositivos** lista los dispositivos asignados ahora a sus clientes y los que están ahora en sus
   grupos. Un dispositivo que pasa a otro cliente, o que sale del grupo, sale de su lista de
@@ -224,7 +225,7 @@ almacenada de un dispositivo.
 
 El distintivo de inquilino, arriba a la derecha, muestra a qué está limitado y su rol, por ejemplo
 **Acme · viewer** o **Acme, Ala norte · viewer** (los nombres de sus clientes y grupos y después el
-token del rol).
+ID del rol).
 
 Para que un usuario de cliente pueda enviar comandos, dale un rol que incluya `command:write`.
 Entonces puede enviar un comando a los dispositivos que puede ver, y se le rechaza para cualquier
@@ -235,7 +236,7 @@ otro.
 La página de un cliente en la consola tiene dos pestañas para esto:
 
 - **Dispositivos** lista los dispositivos asignados al cliente: los que ven sus usuarios. Asigna un
-  dispositivo desde la pestaña **Asignación** del propio dispositivo.
+  dispositivo desde la sección **Asignación** del propio dispositivo.
 - **Usuarios** lista los miembros limitados a este cliente. **Invitar usuario** abre la invitación
   con **Puede ver** ya fijado en este cliente. La pestaña solo se muestra a los administradores que
   pueden leer los miembros.

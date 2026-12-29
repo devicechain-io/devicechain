@@ -407,12 +407,12 @@ declarados. Renueva `DC_TOKEN` con el paso 3 si ha caducado.
 
 ### Generar tu primera alarma {#first-alarm}
 
-1. En **Devices → Device Profiles**, crea un perfil con token `temp-probe-profile`, nombre
-   **Temperature probe profile** y categoría **sensor**. En **Metrics**, añade una métrica con token
+1. En **Devices → Device Profiles**, crea un perfil con ID `temp-probe-profile`, nombre
+   **Temperature probe profile** y categoría **sensor**. En **Metrics**, añade una métrica con ID
    y clave `temperature`, tipo de dato **Double** y unidad `Cel`.
 2. En **Devices → Device Types**, abre `temp-probe`. En **Profile**, adjunta `temp-probe-profile`.
    Consulta [Tipos de dispositivo y perfiles](../user-guide/device-types-and-profiles.md).
-3. En **Detection Rules** del perfil, elige **New detection rule → Form**. Indica token
+3. En **Detection Rules** del perfil, elige **New detection rule → Form**. Indica el ID
    `temperature-high`, nombre **Temperature high**, tipo **Threshold**, severidad **Warning** y
    **Enabled**. Configura la condición `temperature > 25` y añade una acción **Raise alarm** con
    clave de alarma `temperature-high`. Guarda la regla y elige **Publish** en **Versions**. Un
@@ -424,7 +424,7 @@ declarados. Renueva `DC_TOKEN` con el paso 3 si ha caducado.
 
 ### Enviar tu primer comando {#first-command}
 
-1. En **Commands** del mismo perfil, añade un comando con token y clave `identify`, nombre
+1. En **Commands** del mismo perfil, añade un comando con ID y clave `identify`, nombre
    **Identify**, impacto **Normal** y sin esquema de parámetros. Vuelve a **Publish** el perfil.
 2. El `curl` HTTP del paso 6 no recibe comandos. Antes de enviar uno, sigue
    [Recibir comandos](../guides/connecting-a-device.md#receiving-commands) para iniciar un suscriptor

@@ -27,7 +27,7 @@ The recipes for Microsoft Entra ID, Okta and Google Workspace below are written 
 5. Choose the tenants it serves.
 6. If people should be created on first sign-in, turn on provisioning and pick the default roles (`setIdpJit`). Add group-to-role mappings if the provider sends groups (`setIdpRoleMappings`). The console has no controls for these yet, so use the admin API.
 7. Choose **Enable**.
-8. Optionally set the session ceiling (12 hours by default; `setIdpSessionMaxAge` in the admin API, as the console has no control for it yet) and, once everyone has a way in, turn on **Require SSO** for the tenant (**Admin → Tenants**). The console asks you to confirm first, because it ends the tenant's password sessions.
+8. Optionally set the session ceiling (12 hours by default; `setIdpSessionMaxAge` in the admin API, as the console has no control for it yet) and, once everyone has a way in, turn on **Require SSO** for the tenant (**Admin → Tenants → the tenant → Security**). The console asks you to confirm first, because it ends the tenant's password sessions.
 
 The same steps are available in the admin GraphQL API: `createIdpConnection`, `approveIdpDiscovery`, `addIdpDomain`, `setIdpConnectionTenants`, `setIdpJit`, `setIdpRoleMappings`, `updateIdpConnection` (`enabled: true`), `setIdpSessionMaxAge` and `setTenantSsoEnforced`. A superuser can also use `setIdpRequiredClaims` to change the claims a connection requires.
 

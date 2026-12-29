@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -110,7 +111,15 @@ func (api *Api) SetIntentActuationPolicy(ctx context.Context, enabled bool, acto
 			"enabled": enabled, "generation": out.Generation, "installation": installation, "changed_at": out.ChangedAt, "changed_by": actor,
 		}).Error
 	})
-	return out, err
+	if err != nil || enabled {
+		return out, err
+	}
+	if err := api.withdrawPermits(ctx, tenant, out); err != nil {
+		log.Warn().Err(err).Str("tenant", tenant).Msg("Review is off, but the withdrawal of its acting intents is not confirmed")
+		return out, refuse(CodeWithdrawalUnconfirmed, "review is off, but it is not confirmed that every acting intent has stopped; "+
+			"repeat this request to confirm it. Without that, each one stops within five minutes")
+	}
+	return out, nil
 }
 
 type promotionRow struct {
@@ -131,10 +140,14 @@ type PromotionSession struct {
 	Sid       string `json:"sid"`
 }
 
+// PromotionReviewer is a reviewer as the identity that voted. It outlives the sign-in, but not a reset
+// of the identity or its deletion.
+type PromotionReviewer struct{ Principal, Incarnation string }
+
 // PromotionStanding confirms every named reviewer under the current tenant's review authorities.
 // A missing answer or transport failure refuses the review.
 type PromotionStanding interface {
-	CheckIntentReviewers(context.Context, []PromotionSession) error
+	CheckIntentReviewers(context.Context, []PromotionSession) ([]PromotionReviewer, error)
 }
 
 type promotionVote struct {
@@ -451,7 +464,10 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 	for _, vote := range round.Votes {
 		sessions = append(sessions, vote.PromotionSession)
 	}
-	if api.PromotionStanding == nil || api.PromotionStanding.CheckIntentReviewers(ctx, sessions) != nil {
+	if api.PromotionStanding == nil {
+		return out, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
+	}
+	if _, err := api.PromotionStanding.CheckIntentReviewers(ctx, sessions); err != nil {
 		return out, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
 	}
 	standingCheckedAt := api.now().UTC()
@@ -523,5 +539,8 @@ func (api *Api) RevokeIntentApproval(ctx context.Context, token, digest, actor s
 		out = promotionReceipt(row, evidence, rounds, now, true)
 		return nil
 	})
+	if err == nil {
+		api.stopActing(ctx, tenant, token)
+	}
 	return out, err
 }

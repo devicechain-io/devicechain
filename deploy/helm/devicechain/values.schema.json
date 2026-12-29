@@ -678,6 +678,39 @@
         }
       }
     },
+    "intentExecutionPreview": {
+      "type": "object",
+      "description": "Preview opt-in for intents that act on devices.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Let approved intents change the reviewed devices, in tenants that also allow it. Turn it on in an upgrade of its own, after every device-management and automation pod runs v2.1 or later. If device-management's extraEnv already sets DC_INTENT_EXECUTION_PREVIEW_ENABLED, that entry takes precedence."
+        }
+      }
+    },
+    "fleetMembershipPreview": {
+      "type": "object",
+      "description": "Preview opt-in for bulk changes of device group membership.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Run bulk changes of kind groups.membership. Turn it on in an upgrade of its own, after every device-management pod runs v2.0 or later. If device-management's extraEnv already sets DC_FLEET_MEMBERSHIP_PREVIEW_ENABLED, that entry takes precedence."
+        }
+      }
+    },
+    "delegatedAlarmAckPreview": {
+      "type": "object",
+      "description": "Preview opt-in for delegated alarm acknowledgement.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Let a customer's members propose alarm acknowledgements for a second person to approve. Turn it on in an upgrade of its own, after every user-management and device-management pod runs v2.0 or later. If user-management's extraEnv already sets DC_DELEGATED_ALARM_ACK_ENABLED, that entry takes precedence."
+        }
+      }
+    },
     "fleetSnapshotScalePreview": {
       "type": "object",
       "description": "Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods.",
@@ -1194,6 +1227,11 @@
                   "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
                   "maxLength": 128
                 }
+              },
+              "epoch": {
+                "type": "string",
+                "description": "Key epoch of the share links. A new value ends every link issued under the previous one, for example after restoring a backup. 1 to 16 characters of 0-9 and a-z; quote a number. Empty is the same as 1. If extraEnv already sets DC_DASHBOARD_SHARE_LINK_EPOCH, that entry takes precedence.",
+                "pattern": "^[0-9a-z]{0,16}$"
               }
             }
           },

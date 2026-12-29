@@ -23,13 +23,13 @@ import GuideShot from '@site/src/components/GuideShot';
 
 点击 **New connector**（新建连接器）。抽屉首先是所有连接器都有的字段：
 
-- **Token**（令牌）：规则用来指代该连接器的标识符。旁边的按钮会按实例的令牌模式生成一个。
+- **ID**：规则用来指代该连接器的标识符。旁边的按钮会按实例的模式生成一个。
 - **Name**（名称）和 **Description**（描述）：自由文本。
 - **Type**（类型）：连接器所用的发布传输方式：MQTT、Apache Kafka、AWS SNS 或 AWS SQS。更改类型会清空下方的字段，因为每种类型需要不同的设置。
 
 表单其余部分取决于类型。标有 `*` 的字段为必填。
 
-<GuideShot id="connectors-new" alt="New connector 抽屉，包含 Token、Name、Description 以及设置为 MQTT 的 Type，随后是 MQTT 字段：Broker URLs、Topic、设置为 Default (1) 的 QoS 和 Client ID。" />
+<GuideShot id="connectors-new" alt="New connector 抽屉，包含 ID、Name、Description 以及设置为 MQTT 的 Type，随后是 MQTT 字段：Broker URLs、Topic、设置为 Default (1) 的 QoS 和 Client ID。" />
 
 | 类型 | 设置 |
 | --- | --- |

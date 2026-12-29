@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -21,8 +22,12 @@ import (
 
 type promotionStandingFunc func(context.Context, []PromotionSession) error
 
-func (f promotionStandingFunc) CheckIntentReviewers(ctx context.Context, sessions []PromotionSession) error {
-	return f(ctx, sessions)
+func (f promotionStandingFunc) CheckIntentReviewers(ctx context.Context, sessions []PromotionSession) ([]PromotionReviewer, error) {
+	var out []PromotionReviewer
+	for i, session := range sessions {
+		out = append(out, PromotionReviewer{session.Principal, fmt.Sprintf("identity-%d", i+1)})
+	}
+	return out, f(ctx, sessions)
 }
 
 func reviewContext(tenant, username string, at time.Time) context.Context {
@@ -141,6 +146,7 @@ func promotionWorkflow(t *testing.T, st storage) {
 	wantCode(t, err, CodeIndependentReview)
 	_, err = api.ApproveIntentActivation(reviewContext(tenantA, person, observed), token, 1, request.Digest, 1)
 	wantCode(t, err, CodeIndependentReview)
+	api.Execution = &executorFake{}
 	_, err = api.SetIntentActuationPolicy(ctx, false, person)
 	require.NoError(t, err)
 	_, err = api.ApproveIntentActivation(rc, token, 1, request.Digest, 1)
@@ -274,6 +280,7 @@ func TestPromotionRechecksAfterStanding(t *testing.T) {
 					_, err := api.CompleteEvaluation(ctx, r.claim(), outcome(intent.OutcomeDiscarded))
 					require.NoError(t, err)
 				case "opt out":
+					api.Execution = &executorFake{}
 					_, err := api.SetIntentActuationPolicy(ctx, false, person)
 					require.NoError(t, err)
 				case "suspend":

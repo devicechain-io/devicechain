@@ -680,6 +680,28 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- /* Settings read by one service each. An extraEnv entry of the same name wins, so a
+            release that already carries one keeps its value and gets no duplicate. */}}
+            {{- $typedEnv := dict }}
+            {{- if and (eq $area "device-management") (($root.Values.intentExecutionPreview | default dict).enabled) }}
+            {{- $_ := set $typedEnv "DC_INTENT_EXECUTION_PREVIEW_ENABLED" "true" }}
+            {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.fleetMembershipPreview | default dict).enabled) }}
+            {{- $_ := set $typedEnv "DC_FLEET_MEMBERSHIP_PREVIEW_ENABLED" "true" }}
+            {{- end }}
+            {{- if and (eq $area "user-management") (($root.Values.delegatedAlarmAckPreview | default dict).enabled) }}
+            {{- $_ := set $typedEnv "DC_DELEGATED_ALARM_ACK_ENABLED" "true" }}
+            {{- end }}
+            {{- if and (eq $area "dashboard-management") (($areaCfg.shareLinks | default dict).epoch) }}
+            {{- $_ := set $typedEnv "DC_DASHBOARD_SHARE_LINK_EPOCH" $areaCfg.shareLinks.epoch }}
+            {{- end }}
+            {{- range get $areaCfg "extraEnv" | default list }}
+            {{- $_ := unset $typedEnv (toString (get . "name")) }}
+            {{- end }}
+            {{- range $name, $value := $typedEnv }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
             {{- /* Both services check the list for themselves, so both get the one value,
             and neither does in a profile that cannot send a report. */}}
             {{- if and (has "notification-management" $enabledAreas) (has $area (list "notification-management" "user-management")) }}

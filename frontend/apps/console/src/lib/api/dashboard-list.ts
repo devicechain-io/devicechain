@@ -14,6 +14,7 @@ const DASHBOARDS = graphql(`
   query Dashboards($criteria: DashboardSearchCriteria!) {
     dashboards(criteria: $criteria) {
       results {
+        id
         token
         name
         description
@@ -34,12 +35,15 @@ export async function listDashboards(opts: {
   pageNumber: number;
   pageSize: number;
   name?: string;
+  /** Only these records. A service of the previous release does not know this and refuses. */
+  ids?: string[];
 }): Promise<DashboardSearchResults> {
   const data = await gql('dashboard-management', DASHBOARDS, {
     criteria: {
       pageNumber: opts.pageNumber,
       pageSize: opts.pageSize,
       name: opts.name ?? null,
+      ...(opts.ids && { ids: opts.ids }),
     },
   });
   return data.dashboards;

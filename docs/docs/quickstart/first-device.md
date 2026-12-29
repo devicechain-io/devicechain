@@ -411,12 +411,12 @@ commands. Refresh `DC_TOKEN` with step 3 if it has expired.
 
 ### Raise your first alarm {#first-alarm}
 
-1. Under **Devices → Device Profiles**, create a profile with token `temp-probe-profile`, name
-   **Temperature probe profile** and category **sensor**. In **Metrics**, add a metric with token
+1. Under **Devices → Device profiles**, create a profile with ID `temp-probe-profile`, name
+   **Temperature probe profile** and category **sensor**. In **Metrics**, add a metric with ID
    and key `temperature`, data type **Double** and unit `Cel`.
-2. Under **Devices → Device Types**, open `temp-probe`. On **Profile**, attach
+2. Under **Devices → Device types**, open `temp-probe`. On **Profile**, attach
    `temp-probe-profile`. See [Device types and profiles](../user-guide/device-types-and-profiles.md).
-3. On the profile's **Detection Rules** tab, choose **New detection rule → Form**. Set token
+3. On the profile's **Detection rules** tab, choose **New detection rule → Form**. Set ID
    `temperature-high`, name **Temperature high**, type **Threshold**, severity **Warning** and
    **Enabled**. Set the condition to `temperature > 25` and add a **Raise alarm** action with alarm
    key `temperature-high`. Save the rule, then **Publish** from **Versions**. A saved draft does
@@ -428,7 +428,7 @@ commands. Refresh `DC_TOKEN` with step 3 if it has expired.
 
 ### Send your first command {#first-command}
 
-1. On the same profile's **Commands** tab, add a command with token and command key `identify`,
+1. On the same profile's **Commands** tab, add a command with ID and command key `identify`,
    name **Identify**, impact **Normal** and no parameter schema. **Publish** the profile again.
 2. The HTTP `curl` in step 6 cannot receive commands. Before sending one, follow
    [Receiving commands](../guides/connecting-a-device.md#receiving-commands) to start an MQTT

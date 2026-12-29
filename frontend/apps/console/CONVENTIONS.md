@@ -15,7 +15,7 @@ rules do not apply to them.
 
 The tenant, tier, and AI-provider detail pages share one shape. Copy it for the next one.
 
-- **Header.** Title is the human name, falling back to the token when unnamed
+- **Header.** (`token` below is the field; its label on screen is "ID".) Title is the human name, falling back to the token when unnamed
   (`entity.name || entity.token`). When the entity has a human name *distinct from its
   token*, that **token rides on the same line as the title** via `titleAdornment`, as a
   click-to-copy [`CopyToken`](src/components/ui/copy-token.tsx) chip — a token is the id
@@ -25,18 +25,21 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   simply is the token (e.g. a role) title by the token and add no chip. Other identifying
   metadata (tier, enabled state, counts) sits *below* as badges/pills in the `description`
   slot, one row. The **`action`** slot holds only the entity's OWN actions (Enable/Disable,
-  Delete) — never the back link (see Back navigation). See
+  Delete) — never a way back (see the top bar below). See
   [`TierDetailPage.tsx`](src/routes/admin/tiers/TierDetailPage.tsx) and
   [`TenantDetailPage.tsx`](src/routes/admin/tenants/TenantDetailPage.tsx).
 
-- **Back navigation lives in the layout top bar, not the page header.** Both
+- **The top bar says where the page is, and is the way back.** Both
   [`AppLayout`](src/routes/AppLayout.tsx) and [`AdminLayout`](src/routes/admin/AdminLayout.tsx)
-  render a route-derived back-link on the RIGHT of the top bar — beside the context
-  indicator (the tenant chip; in admin, the "Admin" badge) — and set the top-bar title to
-  `<Singular> Detail` on a detail page. A detail page therefore passes **only its own
-  actions** to `PageShell`, never a `BackLink`: navigation ("leave this entity") stays
-  visually separate from acting on the entity, and every detail page gets a back-link for
-  free without wiring one.
+  draw a [`TopBarPath`](src/components/ui/top-bar.tsx): section, list, record. Section and list
+  come from the sidebar entry the address belongs to, the record from the `title` of the page's
+  `PageShell`, so a new page gets all of it by having a sidebar entry. The list is a link on a
+  detail page. A detail page passes **only its own actions** to `PageShell`, never a way back.
+
+- **The star beside a title is [`FavouriteButton`](src/routes/favourites/FavouriteButton.tsx).** A page
+  with a sidebar entry gets it from `AppLayout`; its favourite is keyed by the entry's address, so
+  changing the address loses it. A device and a dashboard place their own, with the record's `id`,
+  never its token, which another record can take over.
 
 - **Tabs.** The detail page owns the tabs; each tab wraps its content in its own
   [`SectionPanel`](src/components/ui/section-panel.tsx). The editing tabs share **one form
@@ -50,6 +53,12 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   keeping the prior `data`, so a bare `if (loading)` unmounts the whole form after every
   save and dumps the operator from whatever tab they were on back to the default. With
   `&& !data` the form stays mounted and the refetch repaints in place.
+
+- **One early return for every other state.** `if (!entity) return <PendingPage id={token} query={query} />`
+  ([`pending-page.tsx`](src/components/ui/pending-page.tsx)) shows loading, then the error with
+  Retry, then "not found" with a way back to the list. Don't write the three branches by hand,
+  and pass the token as `useQuery`'s third argument so the previous record is never shown under
+  the next one's address.
 
 - **Width.** Detail forms span the page. Don't clamp the tabs container with `max-w-*`;
   individual inputs size themselves.
@@ -71,6 +80,41 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
   saves with a button therefore calls `useNumberValidity()`, wraps its fields in
   `NumberValidityScope`, and turns Save off (with `disabledReason`) while `unreadable` is true.
   The shared ESLint restrictions are enabled as each surface completes its migration.
+- **A record's `token` is called "ID" on screen.** "Token" is kept for secrets: access tokens,
+  bearer tokens. On a create form the name comes first and the ID follows with
+  [`IdField`](src/components/ui/id-field.tsx) (`seed` is the name): it fills itself in, adds
+  "-2" when the ID is taken, and stops following once the user types. An edit form shows the
+  same field `locked`. Don't write another placeholder or hint for it.
+- **A record is called by its name, and by its ID when it has none.** In a list,
+  [`RecordCell`](src/components/ui/record-cell.tsx) is the first column (after a status dot at
+  most): the name, the ID under it, badges beside it. No separate "ID" column. In a toast use
+  `recordName(record)`; in a question before something that cannot be undone,
+  `quotedRecord(record)`, which quotes the name and adds the ID, so the question's own text has
+  no quotes ([`record-name.ts`](src/lib/record-name.ts)). Both go into the text's `{{token}}`,
+  and never anywhere but a text: an API takes `record.token`.
+- **Ask, act, say so** is [`useConfirmedAction`](src/lib/hooks/use-confirmed-action.ts): the
+  question, the call, the toast, and what happens next. Don't write another try/catch for it.
+- **A checkbox with a label is [`CheckboxField`](src/components/ui/checkbox-field.tsx)**: the label
+  beside the box, its explanation (`hint`) under the label. A lint rule refuses a `Checkbox`
+  inside a `<label>`; a bare `Checkbox` is for a table cell.
+- **`Textarea` is for prose. Pass `code`** when a machine reads the value: JSON, an expression, a
+  key, a list of IDs.
+- **Something to know before going on is a [`Notice`](src/components/ui/notice.tsx)** (`warning` or
+  `error`), with its one remedy in `action`. Don't colour a box by hand, and use `text-warning`,
+  never a raw amber.
+- **On or off is [`StatusBadge`](src/routes/common.tsx)**, in every list and header. A value the server
+  sends in capitals (`ACCESS_TOKEN`) gets words of its own and is never shown raw.
+- **The facts of a record are a [`DetailList`](src/components/ui/detail-list.tsx)** of `Detail`s; a
+  value that is missing reads "—".
+- **A value to take away is a [`CopyField`](src/components/CopyField.tsx)**; one that is shown only
+  once goes in a `RevealOnceDialog` with its `warning`.
+- **Fields side by side go in a [`FormRow`](src/components/ui/form-row.tsx)**, which keeps their
+  controls on one line when a label wraps. On a phone the fields stack.
+- **The field that decides which other fields there are comes first**, before the name: the type of a
+  channel, connector or integration.
+- **A create page offers Cancel**, a ghost button after the create button that goes to the list.
+- **A `Combobox` in the filter row above a list passes `filter`** and no width: it is as wide as
+  its longest choice in the language shown.
 - **Closed enums use [`Combobox`](src/components/ui/combobox.tsx), never a native
   `<select>`.** A native select renders an OS-drawn arrow that doesn't match the theme (a
   visible tell). Set `allowClear={false}` when the field is required. This applies even to
@@ -131,6 +175,8 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
 
 ## Navigation (admin sidebar)
 
+- **Names are in sentence case** ("Device types"), and a sidebar entry has the same words as the
+  title of the page it opens.
 - **Groups** are collapsible via `SidebarMenuSub`. Nest a screen under a parent when it is
   configuration *of* that parent's domain, and give the parent an explicit **List** child
   for its own list page. Established instances: Tiers under Tenants (a tier is packaging of
@@ -156,6 +202,16 @@ The tenant, tier, and AI-provider detail pages share one shape. Copy it for the 
 - **Pass bare buttons to `action`; the shell lays them out.** It right-aligns them, puts a
   gap between them, and wraps them below the description when the header runs out of room.
   One button or several, just pass them (a fragment is fine).
+- **Filters go in the `filters` slot, actions in `action`.** The `filters` row sits between the
+  header and the list on every page, so a control that narrows the list is never mistaken for a
+  button that does something. `action` is for things that create or change.
+- **Every failed load can be tried again.** `ErrorState` for a query always takes
+  `onRetry={refetch}`; ESLint refuses one without it. For an error a retry cannot fix, use a
+  plain message instead.
+- **An empty list says which kind of empty it is.** With a filter set, pass `onClearFilters` to
+  [`EmptyState`](src/components/ui/empty-state.tsx): it says nothing matches and offers to clear
+  the filters. With none, say what the page would hold and pass `create` when the reader may
+  create the first one.
 - Use [`ListFilters`](src/components/ui/list-filters.tsx) for list criteria. Search stays in
   the toolbar. Pass each criterion's current value, or whether it differs from its default.
 - [`SectionPanel`](src/components/ui/section-panel.tsx) — the titled card. One per tab; it

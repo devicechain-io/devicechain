@@ -53,7 +53,7 @@ The platform accepts RSA keys of 2,048 to 8,192 bits, ECDSA on P-256 or P-384, a
 
 ## Add the CA as a trust anchor {#trust-anchor}
 
-A trust anchor tells the tenant which CA to believe. In the console, open **Trust Anchors**, choose to add one, and paste or upload `ca.crt`. The console refuses a file that contains a private key. The console pages are described in [Provisioning and trust anchors](../user-guide/provisioning-and-trust-anchors.md). Over GraphQL:
+A trust anchor tells the tenant which CA to believe. In the console, open **Trust anchors**, choose to add one, and paste or upload `ca.crt`. The console refuses a file that contains a private key. The console pages are described in [Provisioning and trust anchors](../user-guide/provisioning-and-trust-anchors.md). Over GraphQL:
 
 ```graphql
 mutation {
@@ -76,7 +76,7 @@ Pick one for each fleet.
 Use this when you create devices yourself and know each device's certificate.
 
 1. Create the device (see [Importing devices](./importing-devices.md) for many at once). Its token is your choice.
-2. Add an `X509_CERTIFICATE` credential. In the console, open the device's **Credentials** tab, choose the certificate type, paste `device.crt` and pick the anchor. Over GraphQL:
+2. Add an `X509_CERTIFICATE` credential. In the console, open the device's **Credentials** section, choose the certificate type, paste `device.crt` and pick the anchor. Over GraphQL:
 
    ```graphql
    mutation {
@@ -100,7 +100,7 @@ The platform verifies the chain when you create the credential, and refuses one 
 
 Use this for a fleet that comes off a production line with certificates already installed. No device has to exist beforehand.
 
-1. Create a **certificate profile**. In the console, open **Provisioning Profiles**, choose the **Certificate** mode and pick the anchor. Over GraphQL, create a provisioning profile that names the anchor:
+1. Create a **certificate profile**. In the console, open **Provisioning profiles**, choose the **Certificate** mode and pick the anchor. Over GraphQL, create a provisioning profile that names the anchor:
 
    ```graphql
    mutation {

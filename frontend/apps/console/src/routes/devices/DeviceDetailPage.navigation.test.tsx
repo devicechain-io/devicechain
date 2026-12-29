@@ -26,6 +26,7 @@ vi.mock('@/lib/updateAuthority', () => ({
 
 import DeviceDetailPage from './DeviceDetailPage';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { FavouritesContext } from '@/routes/favourites/useFavourites';
 
 function device(token: string, name: string) {
   return {
@@ -38,6 +39,8 @@ function device(token: string, name: string) {
     createdAt: '2026-08-12T12:00:00Z',
     enabled: true,
     disabledAt: null,
+    gateway: null,
+    children: { results: [], pagination: { totalRecords: 0 } },
     deviceType: { id: 'dt-1', token: 'sensor', name: 'Sensor', icon: 'cpu', backgroundColor: '#000', foregroundColor: '#fff', borderColor: '#000' },
   };
 }
@@ -70,6 +73,16 @@ function GoTo({ to }: { to: string }) {
 }
 
 describe('DeviceDetailPage across a direct device-to-device navigation', () => {
+  it('pins the device by its record ID', async () => {
+    const set = vi.fn(async () => undefined);
+    render(<MemoryRouter initialEntries={['/devices/dev-1']}>
+      <FavouritesContext value={{ pins: [], error: null, unavailable: false, retry: () => undefined, set }}>
+        <ConfirmProvider><Routes><Route path="/devices/:token" element={<DeviceDetailPage />} /></Routes></ConfirmProvider>
+      </FavouritesContext>
+    </MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin to favourites' }));
+    expect(set).toHaveBeenCalledWith({ kind: 'DEVICE', key: 'id-dev-1' }, true);
+  });
   it('opens command history from a proposal result link', async () => {
     render(<MemoryRouter initialEntries={['/devices/dev-1?tab=commands#command-c1']}>
       <ConfirmProvider><Routes><Route path="/devices/:token" element={<DeviceDetailPage />} /></Routes></ConfirmProvider>
@@ -96,5 +109,46 @@ describe('DeviceDetailPage across a direct device-to-device navigation', () => {
     await waitFor(async () =>
       expect(((await screen.findByLabelText('Name')) as HTMLInputElement).value).toBe('Device Two'),
     );
+  });
+
+  const open = (entry: string) => render(<MemoryRouter initialEntries={[entry]}>
+    <ConfirmProvider>
+      <GoTo to="/devices/dev-1?tab=basic" />
+      <Routes><Route path="/devices/:token" element={<DeviceDetailPage />} /></Routes>
+    </ConfirmProvider>
+  </MemoryRouter>);
+  const isOpen = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-expanded') === 'true';
+
+  // The address of every tab the page had before its sections were grouped.
+  it.each([
+    ['basic', 'Details', 'Basic'], ['assignment', 'Details', 'Assignment'], ['facets', 'Details', 'Facets'],
+    ['connectivity', 'Connection', 'Connectivity'], ['credentials', 'Connection', 'Credentials'],
+    ['connect', 'Connection', 'Send data'], ['gateway', 'Connection', 'Gateway'], ['replacement', 'Connection', 'Replacement'],
+    ['commands', 'Commands', 'Commands'], ['configuration', 'Commands', 'Configuration'],
+  ])('a link to the old tab "%s" opens its section and no other', async (id, tab, section) => {
+    open(`/devices/dev-1?tab=${id}`);
+    expect((await screen.findByRole('tab', { name: tab })).getAttribute('aria-selected')).toBe('true');
+    expect(isOpen(section)).toBe(true);
+    expect(document.querySelectorAll('h2 > [aria-expanded="true"]')).toHaveLength(1);
+  });
+
+  it('keeps what was typed in a section that is closed, and a second link opens it again', async () => {
+    open('/devices/dev-1?tab=basic');
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Half typed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Basic' }));
+    expect(isOpen('Basic')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'go-/devices/dev-1?tab=basic' }));
+    expect(isOpen('Basic')).toBe(true);
+    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('Half typed');
+  });
+
+  it('loads a section only when it is opened', async () => {
+    open('/devices/dev-1?tab=connectivity');
+    await screen.findByRole('button', { name: 'Credentials' });
+    const asked = () => gqlMock.mock.calls.some((c) => /query DeviceCredentials/.test(String(c[1])));
+    expect(asked()).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Credentials' }));
+    await waitFor(() => expect(asked()).toBe(true));
+    expect(isOpen('Connectivity')).toBe(true);
   });
 });

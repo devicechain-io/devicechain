@@ -74,10 +74,10 @@ const rules = {
   // A drawer id is the `shot` prop of a FormDrawer call site (a template literal counts).
   // The lookbehind keeps `data-shot="x"` from passing as a drawer id.
   'data-shot-drawer': (v) => new RegExp(`(?<![\\w-])shot=(?:"${esc(v)}"|\\{\`${esc(v)}[\`$])`),
-  // A tab id is the `value` of a TabsTrigger, or the `value:` of a registry resource's tab entry
+  // A tab id is the `value` of a TabsTrigger, the `id` of a section of the device page, or the `value:` of a registry resource's tab entry
   // (ResourceDetailPage renders those through one dynamic TabsTrigger), or the `key:` of an
   // instance setting's editor (the admin settings page keys one tab per setting).
-  'data-shot-tab': (v) => new RegExp(`<TabsTrigger[^>]*value="${esc(v)}"|\\b(?:value|key):\\s*['"]${esc(v)}['"]`),
+  'data-shot-tab': (v) => new RegExp(`<TabsTrigger[^>]*value="${esc(v)}"|<DeviceSection id="${esc(v)}"|\\b(?:value|key):\\s*['"]${esc(v)}['"]`),
 };
 
 // Every [data-shot*="v"] / [data-testid="v"] / [data-shot-mask] inside a selector string.

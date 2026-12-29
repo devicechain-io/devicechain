@@ -23,7 +23,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **预配置文件**（provisioning profile）让设备群自行注册。每台设备出厂时带有同一组密钥和机密，第一次通电时自行报到，你无需先创建每一台设备。本章讲控制台一侧。固件如何发出请求、会收到什么应答，参见[设备自注册](/guides/device-self-registration)。
 
-打开 **Connect → Provisioning Profiles**。列表显示每个预配置文件的名称、令牌、设备类型和策略，它已注册的设备数（若设有上限则与上限对比），以及状态，其中**已禁用**、**已过期**或标有 **Rotate required**（需要轮换）的预配置文件会带徽标。
+打开 **Connect → Provisioning Profiles**。列表显示每个预配置文件的名称、ID、设备类型和策略，它已注册的设备数（若设有上限则与上限对比），以及状态，其中**已禁用**、**已过期**或标有 **Rotate required**（需要轮换）的预配置文件会带徽标。
 
 ### 创建预配置文件 {#creating-a-profile}
 
@@ -60,11 +60,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **信任锚**（trust anchor）是一份证书颁发机构（CA）证书。只有证书链通向你已登记的某个信任锚时，设备证书才会被接受。打开 **Connect → Trust Anchors**。列表显示每个信任锚的主体、过期时间，以及有多少凭据和预配置文件在使用它，已禁用、已过期或 **Expires in N d**（N 天后过期）的信任锚会带徽标。
 
-<GuideShot id="trust-anchors-list" alt="Trust anchors（信任锚）页面。描述说明这些是本租户信任的、用来为其设备的客户端证书担保的证书颁发机构。右上角有 New trust anchor 按钮。表格只有一行：Acme device CA，令牌 acme-device-ca，主体 CN=Acme Device CA,O=Acme Properties，一个过期日期，In use 为“Credentials 0 · Profiles 0”，以及绿色的 Enabled 徽标。" />
+<GuideShot id="trust-anchors-list" alt="Trust anchors（信任锚）页面。描述说明这些是本租户信任的、用来为其设备的客户端证书担保的证书颁发机构。右上角有 New trust anchor 按钮。表格只有一行：Acme device CA，ID acme-device-ca，主体 CN=Acme Device CA,O=Acme Properties，一个过期日期，In use 为“Credentials 0 · Profiles 0”，以及绿色的 Enabled 徽标。" />
 
 ### 添加信任锚 {#adding-an-anchor}
 
-选择 **New trust anchor**（新建信任锚），为它设置令牌和名称，并提供 **CA certificate (PEM)**（CA 证书）：粘贴文本，或选择文件。
+选择 **New trust anchor**（新建信任锚），为它设置 ID 和名称，并提供 **CA certificate (PEM)**（CA 证书）：粘贴文本，或选择文件。
 
 - 只提供一份证书。它可以是根证书，也可以是中间证书（如果你只想信任某一个子 CA）。
 - 只提供证书，**绝不要提供私钥**。表单会拒绝包含私钥的文本。
@@ -82,7 +82,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 设备上的证书凭据 {#certificate-credentials}
 
-设备可以持有一种证书类型的凭据。打开设备，再打开其 **Credentials** 选项卡（参见[凭据](/user-guide/devices#credentials)）。在 **Type** 中选择 **X509_CERTIFICATE**，然后：
+设备可以持有一种证书类型的凭据。打开设备，再打开其 **Credentials** 部分（参见[凭据](/user-guide/devices#credentials)）。在 **Type** 中选择 **X509_CERTIFICATE**，然后：
 
 1. 粘贴 **Device certificate (PEM)**（设备证书）。这是设备自己的证书，后面可以附上把它连到信任锚的中间证书。只能是证书，绝不能是私钥。
 2. 选择证书链必须到达的 **Trust anchor**（信任锚）。只会提供已启用且未过期的信任锚。
@@ -90,13 +90,13 @@ import GuideShot from '@site/src/components/GuideShot';
 
 平台会立即验证证书链，并拒绝证书链无法完成认证的证书。随后它计算证书的 **SHA-256 pin**（指纹），将其作为凭据的 id，并以 **Certificate pinned**（证书已固定）的形式回显，同时给出通用名称和有效期截止日期。该 pin 是公开的；它用于标识证书，不是机密。
 
-该选项卡的每一行显示通用名称、pin、信任锚，以及证书及其证书链中最早的过期时间，临近或已过期时会加以标记。一台设备最多可以持有**三个**证书凭据；在你尝试添加第四个之前，控制台就会提示这一点。没有信任锚的证书凭据无法完成认证；请移除后重新添加。
+该部分的每一行显示通用名称、pin、信任锚，以及证书及其证书链中最早的过期时间，临近或已过期时会加以标记。一台设备最多可以持有**三个**证书凭据；在你尝试添加第四个之前，控制台就会提示这一点。没有信任锚的证书凭据无法完成认证；请移除后重新添加。
 
 ## 证书预配置文件 {#certificate-profiles}
 
 **Authenticates by** 为 **Certificate** 的预配置文件指定的是一个信任锚，而不是机密。没有需要签发、显示或轮换的内容。设备的令牌由其证书派生：`pv-` 加上证书的通用名称，而通用名称就是设备的外部 id。
 
-在你为这种预配置文件预期设备时，这条规则会体现出来。在设备表单中，把 **External id**（外部 id）设为证书的通用名称并让令牌留空，或者把令牌设为派生出的值。为证书预配置文件预期的设备之后不能更改外部 id。一个租户最多可以有八个证书预配置文件。
+在你为这种预配置文件预期设备时，这条规则会体现出来。在设备表单中，把 **External id**（外部 id）设为证书的通用名称，并把 ID 设为派生出的值。为证书预配置文件预期的设备之后不能更改外部 id。一个租户最多可以有八个证书预配置文件。
 
 打开证书预配置文件，找到**证书续期**。拥有 `device:write` 权限的成员可以使用
 **保存续期设置**更改策略。
@@ -120,6 +120,6 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - [设备自注册](/guides/device-self-registration)：固件一侧、错误代码，以及机密泄露后的恢复。
 - [设备凭据](/guides/device-credentials)
-- [设备](/user-guide/devices)：设备页面及其 Credentials 选项卡。
+- [设备](/user-guide/devices)：设备页面及其 Credentials 部分。
 - [入站集成](/user-guide/inbound-integrations)：本身不是设备的发送方。
 - [审计](/user-guide/audit)：注册和凭据变更都会被记录。

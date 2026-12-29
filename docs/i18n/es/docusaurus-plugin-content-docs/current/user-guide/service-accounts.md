@@ -42,7 +42,7 @@ Un inquilino puede tener hasta 200 cuentas de servicio.
 
 Elige **Nueva cuenta de servicio** y rellena:
 
-- **Token**, un identificador único dentro del inquilino (letras, dígitos, guiones y guiones
+- **ID**, un identificador único dentro del inquilino (letras, dígitos, guiones y guiones
   bajos). Da nombre a la cuenta en el registro de auditoría y no se puede cambiar después.
 - **Nombre** y **Descripción**, opcionales.
 - **Roles**, lo que la cuenta puede hacer.
@@ -164,7 +164,7 @@ que hay que hacer cuando un secreto se ha filtrado.
 ## Deshabilitar y eliminar {#disabling-and-deleting}
 
 **Deshabilitar** impide que la cuenta obtenga tokens nuevos, tras confirmarlo; **Habilitar** se
-lo vuelve a permitir. **Eliminar** borra la cuenta y todos sus secretos. Su token se puede reutilizar para una
+lo vuelve a permitir. **Eliminar** borra la cuenta y todos sus secretos. Su ID se puede reutilizar para una
 cuenta nueva, que recibe un ID de cliente nuevo, así que un secreto antiguo nunca funciona con
 ella.
 

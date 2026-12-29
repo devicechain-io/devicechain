@@ -21,7 +21,7 @@ Conectar un dispositivo por MQTT significa acertar con tres identificadores dist
 
 | Identificador | Qué es | Dónde va |
 | --- | --- | --- |
-| **Token del dispositivo** | La identidad del dispositivo en el registro, p. ej. `sensor-001`. Lo eliges tú. | El campo `device` del cuerpo del evento y el segmento `{token}` del topic. Ambos deben coincidir: un evento que dice venir de un dispositivo distinto al de su topic se rechaza. |
+| **ID del dispositivo** | La identidad del dispositivo en el registro, p. ej. `sensor-001`. Lo eliges tú. | El campo `device` del cuerpo del evento y el segmento `{token}` del topic. Ambos deben coincidir: un evento que dice venir de un dispositivo distinto al de su topic se rechaza. |
 | **Id de credencial** | Lo que el dispositivo presenta para demostrar que es él mismo. La consola lo etiqueta **Token de acceso** en una credencial `ACCESS_TOKEN` y **Usuario** en `MQTT_BASIC`. | Por MQTT autentica la conexión, y el cuerpo del evento no lleva ninguna. Por HTTP autentica cada evento, desde el cuerpo. El nombre de usuario MQTT es `{tenant}:{credentialId}`. Un token de acceso se muestra una sola vez, al establecerlo, y no puede volver a leerse. |
 | **Client id de MQTT** | `{instanceId}:{tenant}:{deviceToken}`. Es una clave de sesión, no una etiqueta. | La conexión MQTT. No aparece en ninguna parte de la consola. |
 
@@ -213,7 +213,7 @@ Un client id incorrecto, un prefijo `{tenant}:` ausente y una credencial incorre
 ### Publicación de un evento {#publishing-an-event}
 
 :::tip Deja que la consola lo escriba
-La pestaña **Enviar datos** de la página de un dispositivo en la consola construye este comando, y el de HTTP más abajo, para ese dispositivo: su token, su credencial y lecturas de ejemplo para las métricas que declara su perfil publicado. Consulta [Enviar datos](/user-guide/devices#send-data).
+La sección **Enviar datos** de la página de un dispositivo en la consola construye este comando, y el de HTTP más abajo, para ese dispositivo: su token, su credencial y lecturas de ejemplo para las métricas que declara su perfil publicado. Consulta [Enviar datos](/user-guide/devices#send-data).
 :::
 
 Publica el cuerpo del evento en el topic de eventos de tu dispositivo:
@@ -486,7 +486,7 @@ La plataforma registra un `config.status` solo cuando el dispositivo tiene esa r
 
 ### Restaurar o copiar una configuración {#restore-copy-configuration}
 
-La configuración de un dispositivo puede volver a una revisión anterior, o hacerse igual a la de otro dispositivo: por ejemplo, para deshacer un cambio erróneo o para dar a una unidad de reemplazo la configuración de la unidad que reemplazó. Ambas cosas se hacen desde la pestaña **Configuración** de la página del dispositivo, por un operador con `device:write`, o con las mutaciones `restoreDeviceConfiguration` y `copyDeviceConfiguration`.
+La configuración de un dispositivo puede volver a una revisión anterior, o hacerse igual a la de otro dispositivo: por ejemplo, para deshacer un cambio erróneo o para dar a una unidad de reemplazo la configuración de la unidad que reemplazó. Ambas cosas se hacen desde la sección **Configuración** de la página del dispositivo, por un operador con `device:write`, o con las mutaciones `restoreDeviceConfiguration` y `copyDeviceConfiguration`.
 
 - **Restaurar** toma una de las revisiones del propio dispositivo del historial de revisiones. **Copiar de otro dispositivo** toma la revisión más reciente de otro dispositivo del mismo inquilino.
 - La consola muestra primero una vista previa: cada clave, su valor actual, el valor que tendrá y si se añade, se cambia o se elimina. Nada cambia hasta que eliges **Aplicar**.

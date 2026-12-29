@@ -7,9 +7,11 @@ import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import '@/i18n/lazy/deviceEsim';
-import { AlertTriangle, HelpCircle, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { HelpCircle, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { FavouriteButton } from '@/routes/favourites/FavouriteButton';
 import { StartMaintenanceAction, MaintenanceBanner } from '@/routes/alarm-maintenance/EntityMaintenance';
 import { PageShell } from '@/components/ui/page-shell';
+import { PendingPage } from '@/components/ui/pending-page';
 import { DeviceRejectedNotice } from './DeviceRejectedNotice';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -27,7 +29,8 @@ import {
   DataTableRow,
 } from '@/components/ui/data-table';
 import { useToast } from '@/components/ui/toast';
-import { useConfirm } from '@/components/ui/confirm-dialog';
+import { Notice } from '@/components/ui/notice';
+import { useConfirmedAction } from '@/lib/hooks/use-confirmed-action';
 import { useQuery } from '@/lib/hooks/use-query';
 import { useAuth } from '@/auth/AuthProvider';
 import { hasAuthority, isScoped } from '@devicechain/client';
@@ -37,7 +40,7 @@ import { listPresenceTransitions } from '@/lib/api/event-management';
 import { EventHistory } from '@/components/EventHistory';
 import { formatTime } from '@/lib/utils';
 import { presenceKind, presenceSourceLabelKey } from '@/lib/presence';
-import { errMessage, useReload } from '@/routes/common';
+import { useReload } from '@/routes/common';
 import { DeviceForm } from '@/routes/devices/DeviceForm';
 import { DeviceEnabledAction } from '@/routes/devices/DeviceEnabledAction';
 import { DeviceGatewayPanel } from '@/routes/devices/DeviceGatewayPanel';
@@ -56,13 +59,19 @@ import { DroppedMeasurementsNotice, DroppedMeasurementsTable } from '@/routes/de
 import { mayWrite } from '@/lib/scope';
 import { useUpdateAccess } from '@/lib/updateAuthority';
 import { EntityAttributesPanel } from '@/components/EntityAttributesPanel';
+import { Detail, DetailList } from '@/components/ui/detail-list';
+import { DEVICE_TABS, DeviceSection, DeviceSections, tabOf, type DeviceSectionId, type DeviceTab } from './DeviceSection';
+import { DeviceSilence } from './DeviceSilence';
 import { DeviceOverviewHeader, getOverviewAssignments } from './DeviceOverviewHeader';
 import { OVERVIEW_REFRESH_MS, useOverviewQuery } from './device-overview-data';
+import { recordName, quotedRecord } from '@/lib/record-name';
 
 const DeviceOverview = lazy(() => import('./DeviceOverview'));
 
 // The tab that holds the device's live state, its latest readings and the discarded-keys table.
 const CONNECTIVITY_TAB = 'connectivity';
+const OVERVIEW = 'overview';
+const SECTION_STACK = 'space-y-4';
 const BODY_PADDING = 'p-4 sm:p-6';
 const MANUAL_ACTIVATION = 'manual';
 
@@ -73,7 +82,7 @@ export default function DeviceDetailPage() {
   const token = useParams<{ token: string }>().token ?? '';
   const navigate = useNavigate();
   const { toast } = useToast();
-  const confirm = useConfirm();
+  const confirmed = useConfirmedAction();
   const { claims } = useAuth();
   // Credentials are device:write, list included: for ACCESS_TOKEN the
   // readable credential id IS the bearer secret, so reading
@@ -97,95 +106,79 @@ export default function DeviceDetailPage() {
   const canReadCustomer = hasAuthority(claims, 'customer:read');
   // The Alarms tab lists what was raised on this device; alarm:read is what the list needs.
   const canReadAlarms = hasAuthority(claims, 'alarm:read');
-  // The Updates tab belongs to an opt-in area: shown only once the area is KNOWN to be deployed
+  // The Updates section belongs to an opt-in area: shown only once the area is KNOWN to be deployed
   // and the caller may read it (fail closed while discovery is pending), so it never appears
   // on an instance without update-management or 403s a caller without artifact:read.
   const updates = useUpdateAccess();
 
   const [version, reload] = useReload();
-  const { data: device, loading, error } = useQuery(() => getDevice(token), [token, version], [token]);
+  const query = useQuery(() => getDevice(token), [token, version], [token]);
+  const { data: device } = query;
   const canReadESIM = hasAuthority(claims, 'device:read');
   const canReadESIMIdentifiers = hasAuthority(claims, 'device:esim:identifiers:read');
   const esim = useQuery(
     () => canReadESIM ? getDeviceESIM(token) : Promise.resolve(null),
     [version], [token, canReadESIM, canReadESIMIdentifiers],
   );
-  // The keys the platform discards from this device's messages. Read once, for the notice above
-  // the tabs and the table on the Connectivity tab. A role without state:read, or any failure,
+  // The keys the platform discards from this device's messages, for the notice above
+  // the tabs and the table in the Connectivity section. A role without state:read, or any failure,
   // yields no notice (see DroppedMeasurementsNotice) rather than breaking the page.
-  const { current: droppedResult } = useOverviewQuery(token, canReadState, () => getDroppedMeasurements(token), 0, version);
-  const dropped = droppedResult?.value;
+  const droppedKeys = useOverviewQuery(token, canReadState, () => getDroppedMeasurements(token), OVERVIEW_REFRESH_MS, version);
+  const dropped = droppedKeys.error ? undefined : droppedKeys.data?.value;
   const presence = useOverviewQuery(token, !!device && canReadState, () => getDeviceState(token), OVERVIEW_REFRESH_MS);
   const assignments = useOverviewQuery(token, !!device && !scoped && (canReadArea || canReadCustomer),
     () => getOverviewAssignments(token, canReadArea, canReadCustomer), 0, version);
   const [searchParams] = useSearchParams();
-  const { hash, pathname } = useLocation();
+  const { hash, pathname, key: visit } = useLocation();
   const canReadUpdates = updates.present && updates.canRead;
-  const visibleTabs: Record<string, boolean> = {
+  const visible: Record<DeviceSectionId, boolean> = {
     overview: true, basic: true, assignment: !scoped, gateway: !scoped, facets: !scoped,
     esim: canReadESIM && !!esim.data,
     connectivity: canReadState || canReadLocation || canReadEvents, events: canReadEvents,
     alarms: canReadAlarms, commands: canReadCommands || canSend, configuration: !scoped,
-    updates: canReadUpdates, credentials: canManageCredentials, connect: canManageCredentials,
-    replacement: canManageCredentials,
+    updates: canReadUpdates,
+    // Send data writes the credential into its command, and a replacement returns the new unit's
+    // credential, so both ride the credentials gate.
+    credentials: canManageCredentials, connect: canManageCredentials, replacement: canManageCredentials,
   };
-  const requestedTab = searchParams.get('tab') ?? 'overview';
-  const tab = visibleTabs[requestedTab] === true ? requestedTab : 'overview';
-  const setTab = (value: string, nextHash = hash) => {
+  // The address names a section, as it did when each was a tab of its own; the tab follows from it.
+  const requested = searchParams.get('tab') ?? 'overview';
+  const section = (Object.keys(visible) as DeviceSectionId[]).find((id) => id === requested && visible[id]) ?? 'overview';
+  const readings = useOverviewQuery(token, !!device && canReadState && section === OVERVIEW,
+    () => getLatestMeasurements(token), OVERVIEW_REFRESH_MS);
+  const setTab = (value: DeviceSectionId, nextHash = hash) => {
     const params = new URLSearchParams(searchParams);
     params.set('tab', value);
     navigate({ pathname, search: params.toString(), hash: nextHash }, { preventScrollReset: true });
   };
+  const firstOf = (tab: string) => DEVICE_TABS[tab as DeviceTab].find((id) => visible[id]);
+  const hasCommands = firstOf('commands') !== undefined;
+  const hasConnection = firstOf('connection') !== undefined;
   const linkedCommandId = commandAnchor(hash, '#commandId-');
   const selectCommand = (commandToken: string) => setTab('commands', `#command-${encodeURIComponent(commandToken)}`);
-  const openTab = (value: string, nextHash?: string) => {
+  const openTab = (value: DeviceSectionId, nextHash?: string) => {
     // Move focus before the overview link unmounts. Radix owns tab keyboard navigation.
-    document.querySelector<HTMLButtonElement>(`[data-shot-tab="${value}"]`)?.focus();
+    document.querySelector<HTMLButtonElement>(`[data-shot-tab="${tabOf(value)}"]`)?.focus();
     setTab(value, nextHash);
   };
 
-  if (loading && !device) {
-    return (
-      <PageShell title={token} banner="devices">
-        <LoadingState description={t('loadingDevice')} />
-      </PageShell>
-    );
-  }
-  if (error && !device) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={error} />
-      </PageShell>
-    );
-  }
-  if (!device) {
-    return (
-      <PageShell title={token} banner="devices">
-        <ErrorState description={t('deviceNotFound', { token })} />
-      </PageShell>
-    );
-  }
+  if (!device) return <PendingPage id={token} query={query} banner="devices" />;
 
-  const remove = async () => {
-    if (
-      !(await confirm({
+  const remove = () =>
+    confirmed(
+      {
         title: t('deleteDeviceTitle'),
-        description: t('deleteDeviceConfirm', { token: device.token }),
+        description: t('deleteDeviceConfirm', { token: quotedRecord(device) }),
         confirmLabel: t('delete'),
-      }))
-    )
-      return;
-    try {
-      await deleteDevice(device.token);
-      toast(t('deviceDeleted', { token: device.token }));
-      navigate('/devices');
-    } catch (err) {
-      toast(errMessage(err), 'error');
-    }
-  };
+      },
+      () => deleteDevice(device.token),
+      t('deviceDeleted', { token: recordName(device) }),
+      () => navigate('/devices'),
+    );
 
   return (
     <PageShell
+      title={recordName(device)}
       banner="devices"
       bodyClassName={BODY_PADDING}
       header={<DeviceOverviewHeader
@@ -196,6 +189,7 @@ export default function DeviceDetailPage() {
         areas={assignments.data?.value.areas ?? []}
         customers={assignments.data?.value.customers ?? []}
         actions={<>
+          <FavouriteButton kind="DEVICE" id={device.id} />
           <StartMaintenanceAction target={{ type: 'DEVICE', token: device.token }} />
           {canWriteDevice && (
             <>
@@ -208,54 +202,117 @@ export default function DeviceDetailPage() {
         </>}
       />}
     >
-      <MaintenanceBanner target={{ type: 'DEVICE', token: device.token }} />
-      <DroppedMeasurementsNotice rows={dropped} onShowDetails={() => setTab(CONNECTIVITY_TAB)} />
-      {/* Connectivity + events sit in their own tabs, so they load only when
-          opened and the page stays digestible. */}
-      {canWriteDevice && <DeviceRejectedNotice deviceToken={device.token} />}
-      <Tabs value={tab} onValueChange={setTab} activationMode={MANUAL_ACTIVATION}>
-        <TabsList aria-label={t('overviewDeviceTabs')} className="overflow-x-auto whitespace-nowrap [&>button]:shrink-0">
+      <div className="mb-4 space-y-3 empty:hidden">
+        <MaintenanceBanner target={{ type: 'DEVICE', token: device.token }} />
+        <DroppedMeasurementsNotice rows={dropped} onShowDetails={() => setTab(CONNECTIVITY_TAB)} />
+        {canWriteDevice && <DeviceRejectedNotice deviceToken={device.token} />}
+      </div>
+      <DeviceSections value={{ visible, section, visit, onOpen: setTab }}>
+      {/* Keyed by device, so no section of one device stays open, or typed in, on the next. */}
+      <Tabs key={device.token} value={tabOf(section)} activationMode={MANUAL_ACTIVATION}
+        onValueChange={(tab) => setTab(firstOf(tab) ?? OVERVIEW)}>
+        <TabsList aria-label={t('overviewDeviceTabs')}>
           <TabsTrigger value="overview">{t('overviewTab')}</TabsTrigger>
-          <TabsTrigger value="basic">{t('tabBasic')}</TabsTrigger>
-          {visibleTabs.esim && <TabsTrigger value="esim">{t('deviceEsim:title')}</TabsTrigger>}
-          {!scoped && <TabsTrigger value="assignment">{t('tabAssignment')}</TabsTrigger>}
-          {!scoped && <TabsTrigger value="gateway">{t('tabGateway')}</TabsTrigger>}
-          {/* The device's share of the facet-value authoring surface the other three
-              member families get through the registry kit's detailTabs. */}
-          {!scoped && <TabsTrigger value="facets">{t('facets:panelTab')}</TabsTrigger>}
-          {visibleTabs.connectivity && <TabsTrigger value="connectivity">{t('tabConnectivity')}</TabsTrigger>}
-          {visibleTabs.events && <TabsTrigger value="events">{t('tabEvents')}</TabsTrigger>}
-          {canReadAlarms && <TabsTrigger value="alarms">{t('tabAlarms')}</TabsTrigger>}
-          {visibleTabs.commands && <TabsTrigger value="commands">{t('tabCommands')}</TabsTrigger>}
-          {!scoped && <TabsTrigger value="configuration">{t('tabConfiguration')}</TabsTrigger>}
-          {updates.present && updates.canRead && (
-            <TabsTrigger value="updates">{t('tabUpdates')}</TabsTrigger>
-          )}
-          {canManageCredentials && (
-            <TabsTrigger value="credentials">{t('tabCredentials')}</TabsTrigger>
-          )}
-          {/* Send data writes the credential into its command, and for an ACCESS_TOKEN
-              the credential id IS the bearer, so it rides the credentials gate. */}
-          {canManageCredentials && (
-            <TabsTrigger value="connect">{t('tabConnect')}</TabsTrigger>
-          )}
-          {/* Replacement rides the same gate as credentials, and for the same
-              reason rather than by association: the mutation returns the credential
-              minted for the incoming unit, whose id is the bearer for an
-              ACCESS_TOKEN. Showing the tab to a viewer would present a form whose
-              every submission 403s. */}
-          {canManageCredentials && (
-            <TabsTrigger value="replacement">{t('tabReplacement')}</TabsTrigger>
-          )}
+          {visible.events && <TabsTrigger value="events">{t('tabReadingsEvents')}</TabsTrigger>}
+          {visible.alarms && <TabsTrigger value="alarms">{t('tabAlarms')}</TabsTrigger>}
+          {hasCommands && <TabsTrigger value="commands">{t('tabCommands')}</TabsTrigger>}
+          {hasConnection && <TabsTrigger value="connection">{t('tabConnection')}</TabsTrigger>}
+          <TabsTrigger value="details">{t('tabDetails')}</TabsTrigger>
         </TabsList>
         <TabsContent value="overview">
+          {presence.data && <DeviceSilence key={device.token} device={device} deviceQuery={query} presence={presence}
+            readings={readings} dropped={droppedKeys} openTab={openTab} />}
           <Suspense fallback={<LoadingState description={t('overviewLoading')} />}>
-            <DeviceOverview key={device.token} token={device.token} areas={assignments.data?.value.areas ?? []}
+            <DeviceOverview key={device.token} token={device.token} readings={readings} areas={assignments.data?.value.areas ?? []}
               canReadUpdates={canReadUpdates} openTab={openTab} />
           </Suspense>
         </TabsContent>
-        <TabsContent value="basic">
+        <TabsContent value="events">
           <SectionPanel>
+            {/* Keyed by device so no filter or page of one device's history survives a move to another. */}
+            <EventHistory key={device.token} deviceToken={device.token} />
+          </SectionPanel>
+        </TabsContent>
+        <TabsContent value="alarms">
+          <SectionPanel>
+            <DeviceAlarmsPanel key={device.token} deviceToken={device.token} />
+          </SectionPanel>
+        </TabsContent>
+        <TabsContent value="commands" className={SECTION_STACK}>
+          <DeviceSection id="commands" title={t('tabCommands')}>
+            <DeviceCommandsPanel
+              deviceToken={device.token}
+              deviceName={device.name || device.token}
+              canRead={canReadCommands}
+              canIssue={canSend}
+              canCancel={canSend && !scoped}
+              anchorToken={commandAnchor(hash)}
+              anchorId={linkedCommandId}
+              onSelectCommand={selectCommand}
+            />
+          </DeviceSection>
+          <DeviceSection id="configuration" title={t('tabConfiguration')}>
+            {/* Keyed by device so no state survives a move to another device. */}
+            <DeviceConfigurationPanel
+              key={device.token}
+              deviceToken={device.token}
+              canWrite={canManageCredentials}
+            />
+          </DeviceSection>
+          <DeviceSection id="updates" title={t('tabUpdates')}>
+            <DeviceUpdatesPanel
+              key={device.token}
+              deviceToken={device.token}
+              deviceEnabled={device.enabled}
+              canWrite={updates.canWrite && !scoped}
+            />
+          </DeviceSection>
+        </TabsContent>
+        <TabsContent value="connection" className={SECTION_STACK}>
+          <DeviceSection id="connectivity" title={t('tabConnectivity')}>
+            <div className="space-y-4">
+              {canReadState && <DeviceStatePanel presence={presence} />}
+              {canReadEvents && <SectionPanel title={t('presenceTimelineTitle')}>
+                <PresenceTimelinePanel deviceToken={device.token} />
+              </SectionPanel>}
+              {canReadState && <SectionPanel title={t('latestReadingsTitle')}>
+                <DeviceReadingsPanel deviceToken={device.token} />
+              </SectionPanel>}
+              {Array.isArray(dropped) && dropped.length > 0 && (
+                <SectionPanel>
+                  <DroppedMeasurementsTable rows={dropped} />
+                </SectionPanel>
+              )}
+              {/* No SectionPanel wrapper here, deliberately: the position panel owns
+                  its own card because it can decide to render NOTHING. A device whose
+                  profile declares no position — and which has no stored position —
+                  gets no panel at all, and a wrapper here would leave its heading
+                  stranded above an empty box. */}
+              {canReadLocation && <DeviceLocationPanel deviceToken={device.token} />}
+            </div>
+          </DeviceSection>
+          <DeviceSection id="credentials" title={t('tabCredentials')}>
+            <DeviceCredentialsPanel deviceToken={device.token} />
+          </DeviceSection>
+          <DeviceSection id="connect" title={t('tabConnect')}>
+            <DeviceConnectPanel key={device.token} deviceToken={device.token} deviceEnabled={device.enabled} />
+          </DeviceSection>
+          <DeviceSection id="gateway" title={t('tabGateway')}>
+            <DeviceGatewayPanel key={device.token} deviceToken={device.token} canWrite={canManageCredentials} />
+          </DeviceSection>
+          <DeviceSection id="esim" title={t('deviceEsim:title')}>
+            {esim.data && (
+              <DeviceESIMPanel key={device.token} token={device.token} inventory={esim.data.inventory}
+                canReadIdentifiers={canReadESIMIdentifiers} canRecord={canWriteDevice && canReadESIMIdentifiers}
+                onRefresh={esim.refetch} />
+            )}
+          </DeviceSection>
+          <DeviceSection id="replacement" title={t('tabReplacement')}>
+            <DeviceReplacementPanel deviceToken={device.token} />
+          </DeviceSection>
+        </TabsContent>
+        <TabsContent value="details" className={SECTION_STACK}>
+          <DeviceSection id="basic" title={t('tabBasic')}>
             <DeviceForm
               // Re-seeded when the stored aliases change, so the form is measured against them.
               key={JSON.stringify(device.aliases ?? null)}
@@ -269,132 +326,23 @@ export default function DeviceDetailPage() {
                 reload();
               }}
             />
-          </SectionPanel>
-          {/* Provenance rides the credentials gate: the credential list it reads is device:write,
-              and the profile fields are refused to a scoped member. */}
-          {canManageCredentials && (
-            <div className="mt-4">
-              <DeviceProvisioningPanel key={device.token} deviceToken={device.token} canWrite={canManageCredentials} />
-            </div>
-          )}
-        </TabsContent>
-        {visibleTabs.esim && esim.data && (
-          <TabsContent value="esim">
-            <DeviceESIMPanel key={device.token} token={device.token} inventory={esim.data.inventory}
-              canReadIdentifiers={canReadESIMIdentifiers} canRecord={canWriteDevice && canReadESIMIdentifiers}
-              onRefresh={esim.refetch} />
-          </TabsContent>
-        )}
-        <TabsContent value="assignment">
-          <SectionPanel>
-            <DeviceAssignmentPanel deviceToken={device.token} onChanged={assignments.refetch} />
-          </SectionPanel>
-        </TabsContent>
-        <TabsContent value="gateway">
-          <SectionPanel>
-            <DeviceGatewayPanel key={device.token} deviceToken={device.token} canWrite={canManageCredentials} />
-          </SectionPanel>
-        </TabsContent>
-        <TabsContent value="facets">
-          <SectionPanel>
-            <EntityAttributesPanel entityType="device" entityToken={device.token} />
-          </SectionPanel>
-        </TabsContent>
-        <TabsContent value="connectivity">
-          <div className="space-y-4">
-            {canReadState && <SectionPanel title={t('tabConnectivity')}>
-              <DeviceStatePanel presence={presence} />
-            </SectionPanel>}
-            {canReadEvents && <SectionPanel title={t('presenceTimelineTitle')}>
-              <PresenceTimelinePanel deviceToken={device.token} />
-            </SectionPanel>}
-            {canReadState && <SectionPanel title={t('latestReadingsTitle')}>
-              <DeviceReadingsPanel deviceToken={device.token} />
-            </SectionPanel>}
-            {Array.isArray(dropped) && dropped.length > 0 && (
-              <SectionPanel>
-                <DroppedMeasurementsTable rows={dropped} />
-              </SectionPanel>
+            {/* Provenance rides the credentials gate: the credential list it reads is device:write,
+                and the profile fields are refused to a scoped member. */}
+            {canManageCredentials && (
+              <div className="mt-4">
+                <DeviceProvisioningPanel key={device.token} deviceToken={device.token} canWrite={canManageCredentials} />
+              </div>
             )}
-            {/* No SectionPanel wrapper here, deliberately: the position panel owns
-                its own card because it can decide to render NOTHING. A device whose
-                profile declares no position — and which has no stored position —
-                gets no panel at all, and a wrapper here would leave its heading
-                stranded above an empty box. */}
-            {canReadLocation && <DeviceLocationPanel deviceToken={device.token} />}
-          </div>
+          </DeviceSection>
+          <DeviceSection id="assignment" title={t('tabAssignment')}>
+            <DeviceAssignmentPanel deviceToken={device.token} onChanged={assignments.refetch} />
+          </DeviceSection>
+          <DeviceSection id="facets" title={t('facets:panelTab')}>
+            <EntityAttributesPanel entityType="device" entityToken={device.token} />
+          </DeviceSection>
         </TabsContent>
-        <TabsContent value="events">
-          <SectionPanel>
-            {/* Keyed by device so no filter or page of one device's history survives a move to another. */}
-            <EventHistory key={device.token} deviceToken={device.token} />
-          </SectionPanel>
-        </TabsContent>
-        {canReadAlarms && (
-          <TabsContent value="alarms">
-            <SectionPanel>
-              <DeviceAlarmsPanel key={device.token} deviceToken={device.token} />
-            </SectionPanel>
-          </TabsContent>
-        )}
-        <TabsContent value="commands">
-          <SectionPanel>
-            <DeviceCommandsPanel
-              deviceToken={device.token}
-              deviceName={device.name || device.token}
-              canRead={canReadCommands}
-              canIssue={canSend}
-              canCancel={canSend && !scoped}
-              anchorToken={commandAnchor(hash)}
-              anchorId={linkedCommandId}
-              onSelectCommand={selectCommand}
-            />
-          </SectionPanel>
-        </TabsContent>
-        <TabsContent value="configuration">
-          <SectionPanel>
-            {/* Keyed by device so no state survives a move to another device. */}
-            <DeviceConfigurationPanel
-              key={device.token}
-              deviceToken={device.token}
-              canWrite={canManageCredentials}
-            />
-          </SectionPanel>
-        </TabsContent>
-        {updates.present && updates.canRead && (
-          <TabsContent value="updates">
-            <SectionPanel>
-              <DeviceUpdatesPanel
-                key={device.token}
-                deviceToken={device.token}
-                deviceEnabled={device.enabled}
-                canWrite={updates.canWrite && !scoped}
-              />
-            </SectionPanel>
-          </TabsContent>
-        )}
-        {canManageCredentials && (
-          <TabsContent value="credentials">
-            <SectionPanel>
-              <DeviceCredentialsPanel deviceToken={device.token} />
-            </SectionPanel>
-          </TabsContent>
-        )}
-        {canManageCredentials && (
-          <TabsContent value="connect">
-            <SectionPanel title={t('tabConnect')}>
-              <DeviceConnectPanel key={device.token} deviceToken={device.token} deviceEnabled={device.enabled} />
-            </SectionPanel>
-          </TabsContent>
-        )}
-        {canManageCredentials && (
-          <TabsContent value="replacement">
-            <SectionPanel>
-              <DeviceReplacementPanel deviceToken={device.token} />
-            </SectionPanel>
-          </TabsContent>
-        )}
       </Tabs>
+      </DeviceSections>
     </PageShell>
   );
 }
@@ -404,11 +352,11 @@ function DeviceStatePanel({ presence }: {
   presence: ReturnType<typeof useOverviewQuery<Awaited<ReturnType<typeof getDeviceState>>>>;
 }) {
   const { t } = useTranslation('devices');
-  const { data, loading, error } = presence;
+  const { data, loading, error, refetch } = presence;
   const state = data?.value;
 
   if (!data && loading) return <LoadingState description={t('loadingState')} />;
-  if (!data && error) return <ErrorState description={error} />;
+  if (!data && error) return <ErrorState description={error} onRetry={refetch} />;
   if (!data) return null;
   if (!state) return <EmptyState description={t('noStateRecorded')} />;
 
@@ -451,41 +399,30 @@ function DeviceStatePanel({ presence }: {
         per-device override the product does not offer.
       */}
       {kind === 'quiet' && (
-        <div className="space-y-1 rounded-md border border-warning/40 bg-warning/5 p-3">
-          <p className="flex items-center gap-2 text-sm font-medium text-warning">
-            <AlertTriangle size={16} /> {t('quietPresenceTitle')}
-          </p>
-          <p className="text-sm text-muted-foreground">{t('quietPresenceBody')}</p>
-        </div>
+        <Notice title={t('quietPresenceTitle')}>{t('quietPresenceBody')}</Notice>
       )}
-      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-        <dt className="text-muted-foreground">{t('presenceSourceLabel')}</dt>
+      <DetailList>
         {/*
           An unrecognised source is shown verbatim rather than worded as one of the
           two we know. presenceKind has already treated it conservatively; dressing it
           up as "Inferred" would hide the disagreement worth seeing.
         */}
-        <dd className="text-foreground">{sourceKey ? t(sourceKey) : state.presenceSource}</dd>
+        <Detail label={t('presenceSourceLabel')}>{sourceKey ? t(sourceKey) : state.presenceSource}</Detail>
         {/*
           The last-applied presence transition's stamp. Null until any source has spoken
           for this device; a demoted (INFERRED) row still carries the stamp of the release.
           Session 0 means the transport reported none, which is not worth a row.
         */}
-        <dt className="text-muted-foreground">{t('presenceTimeLabel')}</dt>
-        <dd className="text-foreground" data-shot-mask>{formatTime(state.presenceTime)}</dd>
+        <Detail label={t('presenceTimeLabel')} data-shot-mask>{formatTime(state.presenceTime)}</Detail>
         {state.sessionId !== '0' && (
           <>
-            <dt className="text-muted-foreground">{t('presenceSessionLabel')}</dt>
-            <dd className="text-foreground" data-shot-mask>{state.sessionId}</dd>
+            <Detail label={t('presenceSessionLabel')} data-shot-mask>{state.sessionId}</Detail>
           </>
         )}
-        <dt className="text-muted-foreground">{t('lastConnectLabel')}</dt>
-        <dd className="text-foreground" data-shot-mask>{formatTime(state.lastConnectTime)}</dd>
-        <dt className="text-muted-foreground">{t('lastActivityLabel')}</dt>
-        <dd className="text-foreground" data-shot-mask>{formatTime(state.lastActivityTime)}</dd>
-        <dt className="text-muted-foreground">{t('lastDisconnectLabel')}</dt>
-        <dd className="text-foreground" data-shot-mask>{formatTime(state.lastDisconnectTime)}</dd>
-      </dl>
+        <Detail label={t('lastConnectLabel')} data-shot-mask>{formatTime(state.lastConnectTime)}</Detail>
+        <Detail label={t('lastActivityLabel')} data-shot-mask>{formatTime(state.lastActivityTime)}</Detail>
+        <Detail label={t('lastDisconnectLabel')} data-shot-mask>{formatTime(state.lastDisconnectTime)}</Detail>
+      </DetailList>
     </div>
   );
 }
@@ -506,13 +443,13 @@ const PRESENCE_TIMELINE_PAGE = 10;
 
 function PresenceTimelinePanel({ deviceToken }: { deviceToken: string }) {
   const { t } = useTranslation('devices');
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => listPresenceTransitions({ deviceToken, pageNumber: 1, pageSize: PRESENCE_TIMELINE_PAGE }),
     [deviceToken],
   );
 
   if (loading) return <LoadingState description={t('loadingPresenceTimeline')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
 
   const results = data?.results ?? [];
   if (results.length === 0) {
@@ -559,13 +496,13 @@ function PresenceTimelinePanel({ deviceToken }: { deviceToken: string }) {
 // degrades to an ErrorState rather than breaking the page.
 function DeviceReadingsPanel({ deviceToken }: { deviceToken: string }) {
   const { t } = useTranslation('devices');
-  const { data, loading, error } = useQuery(
+  const { data, loading, error, refetch } = useQuery(
     () => getLatestMeasurements(deviceToken),
     [deviceToken],
   );
 
   if (loading) return <LoadingState description={t('loadingReadings')} />;
-  if (error) return <ErrorState description={error} />;
+  if (error) return <ErrorState description={error} onRetry={refetch} />;
 
   const readings = data?.readings ?? [];
   // An older device-state (mid-upgrade) cannot serve a text reading: say so in its cell rather

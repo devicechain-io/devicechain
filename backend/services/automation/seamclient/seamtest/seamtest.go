@@ -48,7 +48,7 @@ type Request struct {
 	Header http.Header
 }
 
-var topLevelField = regexp.MustCompile(`^query \w+(?:\([^)]*\))? \{\s*(\w+)`)
+var topLevelField = regexp.MustCompile(`^(?:query|mutation) \w+(?:\([^)]*\))? \{\s*(\w+)`)
 
 // Field is the top-level field the request selects (configurationKeyStateDigest, say), or ""
 // when the query is not one named query of one field.

@@ -58,5 +58,13 @@
   "alarmMaintenance": "Alarmwartung",
   "eventHistory": "Ereignisverlauf",
   "apiExplorer": "API-Explorer",
-  "solutionSetup": "Lösung einrichten"
+  "operate": "Betrieb",
+  "solutionSetup": "Lösung einrichten",
+  "path": "Pfad",
+  "favourites": "Favoriten",
+  "favourite": "Als Favorit anheften",
+  "favouritesEmpty": "Wählen Sie den Stern neben dem Titel einer Seite, eines Geräts oder eines Dashboards, damit der Eintrag hier erscheint.",
+  "favouritesFull": "Sie können bis zu 10 Favoriten anheften. Entfernen Sie zuerst einen.",
+  "favouriteRemove": "{{name}} aus den Favoriten entfernen",
+  "favouriteUnavailable": "Nicht verfügbar"
 }

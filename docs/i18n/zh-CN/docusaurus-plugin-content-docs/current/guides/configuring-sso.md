@@ -27,7 +27,7 @@ title: 配置单点登录
 5. 选择它所服务的租户。
 6. 如果要在首次登录时创建用户，请开启预配并选择默认角色（`setIdpJit`）。如果提供商会发送组，请添加组到角色的映射（`setIdpRoleMappings`）。控制台暂时还没有这些设置项，请使用管理 API。
 7. 选择 **Enable**。
-8. 可选：设置会话上限（默认 12 小时；控制台暂时还没有该设置项，请使用管理 API 中的 `setIdpSessionMaxAge`）；等每个人都有了登录途径后，再为该租户开启 **Require SSO**（**Admin → Tenants**）。 控制台会先请求确认，因为这会结束该租户内的密码会话。
+8. 可选：设置会话上限（默认 12 小时；控制台暂时还没有该设置项，请使用管理 API 中的 `setIdpSessionMaxAge`）；等每个人都有了登录途径后，再为该租户开启 **Require SSO**（**Admin → Tenants → 该租户 → 安全**）。 控制台会先请求确认，因为这会结束该租户内的密码会话。
 
 同样的步骤也可以通过管理 GraphQL API 完成：`createIdpConnection`、`approveIdpDiscovery`、`addIdpDomain`、`setIdpConnectionTenants`、`setIdpJit`、`setIdpRoleMappings`、`updateIdpConnection`（`enabled: true`）、`setIdpSessionMaxAge` 和 `setTenantSsoEnforced`。超级用户还可以使用 `setIdpRequiredClaims` 更改连接所要求的声明。
 

@@ -89,6 +89,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `functionalAreas.user-management.unscopedClientCredentials` | 供 v1.18 user-management Pod 使用的过渡设置。设为 `enforce` 可在滚动升级期间拒绝指定资源却未提供作用域的请求。v2.0 Pod 始终以 `invalid_scope` 拒绝此类请求。更早版本的 Pod 会忽略此设置。Chart 仅在 user-management 的此路径接受 `observe` 和 `enforce`。 |
 | `functionalAreas.device-management.evidenceSpoolMiB` | 签名的批量变更证据下载在其中暂存的临时卷大小，单位 MiB（288 到 65536，默认 320）。仅适用于 device-management |
 | `functionalAreas.dashboard-management.shareLinks.tenants` | 允许使用仪表板公开分享链接的租户令牌列表。为空（默认）时保持关闭。仅在升级到引入该功能的版本已在所有 Pod 上完成后再开启。仅适用于 dashboard-management |
+| `functionalAreas.dashboard-management.shareLinks.epoch` | 分享链接的密钥纪元，由 1 到 16 个 `0-9` 和 `a-z` 字符组成，需加引号。为空（默认）等同于 `"1"`。设置新值会使此前签发的所有链接失效，这是[恢复备份后](../user-guide/dashboards.md#public-dashboard-share-links)要执行的步骤。仅限 dashboard-management |
 | `functionalAreas.<area>.profiler.enabled`、`.blockRate`、`.mutexFraction` | 诊断用的性能分析监听器，默认关闭（见 [可观测性](./observability.md)）。其 `address` 不可调整 |
 | `frontend.replicas`、`frontend.resources` | 控制台的 Pod |
 | `metrics.alerts`、`metrics.grafanaDashboards` | 告警规则和仪表板 |
@@ -99,6 +100,9 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `instance.config.infrastructure.tracing` | 分布式追踪（OpenTelemetry），默认关闭；参见[可观测性](./observability.md)。请在版本滚动发布完成后，通过一次独立升级启用：早期版本的 Pod 会拒绝此键 |
 | `areas3dPreview.enabled` | 是否允许保存带高度范围的围栏和局部坐标系中的长方体，以及穿越门规则（预览），默认关闭；参见[地理围栏](../concepts/geofencing.md#height-range)。请在所有 Pod 都运行 v2.1 或更高版本后，通过一次独立升级启用 |
 | `buildingsPreview.enabled` | 是否提供建筑模型：楼层平面图、放置在其中的设备以及楼层图片（预览），默认关闭。还需要同时设置 `fleetSnapshotScalePreview.enabled: true`，否则升级会被拒绝。开启后 device-management 也会使用实例的对象存储，因此如果对象存储位于 ReadWriteOnce 卷上，使用它的所有 Pod 必须位于同一节点。请在所有 Pod 都运行包含该功能的版本后，通过一次独立升级启用 |
+| `intentExecutionPreview.enabled` | 是否允许已批准的意图更改设备（预览），默认关闭；租户管理员也必须允许，参见[允许一个已批准的意图执行](../guides/intents.md#acting-intents)。请在所有 device-management 和 automation Pod 都运行 v2.1 或更高版本后，通过一次独立升级启用 |
+| `fleetMembershipPreview.enabled` | 是否允许执行 `groups.membership` [批量变更](../guides/bulk-changes.md)（预览），默认关闭。请在所有 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
+| `delegatedAlarmAckPreview.enabled` | 是否允许客户的成员提出[告警确认](../reference/graphql-api.md)并由另一人批准（预览），默认关闭。请在所有 user-management 和 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
 | `instance.config.infrastructure.messaging.envelopes.resolved`、`.inbound`、`.inboundLingerMillis` | 事件是否以信封形式写入，默认关闭 |
 | `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |

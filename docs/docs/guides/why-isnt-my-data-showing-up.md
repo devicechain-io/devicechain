@@ -20,7 +20,7 @@ Each row is one refused event, newest first:
 | --- | --- |
 | **Recorded** | When the platform recorded the refusal. It is the platform's clock, not the device's. |
 | **Reason** | Why. See the table below. |
-| **Device token** | The token the **sender named**. It is the sender's claim, not proof that the device exists: for an unknown device it names nothing in your registry. |
+| **Device ID** | The ID the **sender named**. It is the sender's claim, not proof that the device exists: for an unknown device it names nothing in your registry. |
 | **What the platform said** | The platform's own wording, shortened to 512 bytes. |
 | **Also folded in** | How many further records of the same reason from the same device were counted on this row. See [flood bound](#flood-bound). |
 
@@ -41,6 +41,8 @@ The rows are a report. They are **not a queue**: nothing is re-sent, and the ori
 If the table is empty and the data is still missing, the platform recorded no refusal: look at whether the device is [disabled](./device-credentials.md#disabling-a-device) (a disabled device's events are discarded and counted, not listed here), the device's connection, its [live state](../user-guide/devices.md) and whether its events reach the broker at all.
 
 ## On a device's page {#device-page}
+
+Start here when you know which device is quiet: [Why is this device silent?](../user-guide/devices.md#device-silence) on its **Overview** checks the path of a reading and names the first problem.
 
 When events from a device were rejected in the last 24 hours, its detail page says so, with a link to the reasons for that device.
 

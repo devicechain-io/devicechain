@@ -40,7 +40,7 @@ La demostración se ejecuta en la pestaña del navegador durante un máximo de 2
 
 ## Búsqueda y pantallas estrechas {#search-and-narrow-screens}
 
-Abre el botón de búsqueda de la cabecera o pulsa Ctrl+K o ⌘K. Busca una página o un recurso por nombre o token. Usa las flechas y pulsa Intro para abrir un resultado. La búsqueda respeta tu acceso y devuelve hasta cuatro resultados por tipo de recurso. También permite cambiar de tema y ofrece atajos de creación si tienes el permiso de escritura correspondiente.
+Abre el botón de búsqueda de la cabecera o pulsa Ctrl+K o ⌘K. Busca una página o un recurso por nombre o ID. Usa las flechas y pulsa Intro para abrir un resultado. La búsqueda respeta tu acceso y devuelve hasta cuatro resultados por tipo de recurso. También permite cambiar de tema y ofrece atajos de creación si tienes el permiso de escritura correspondiente.
 
 En un teléfono, usa el botón de filtros de la lista para ver los filtros activos y el menú de acciones del panel para acceder a sus acciones. Las tablas anchas pueden desplazarse dentro de la página.
 
@@ -51,15 +51,17 @@ inquilino en un orden fijo.
 
 <GuideShot id="console-sidebar" alt="La barra lateral de la consola. Bajo el logotipo de DeviceChain y las palabras Consola de gestión enumera Inicio y seis secciones plegables: Supervisión, Dispositivos, Conectar, Organización, Acceso y Configuración. El encabezado de cada sección lleva una flecha que indica que se abre y se cierra. El nombre y el correo de la persona que inició sesión están al pie." />
 
-**Inicio** es una sola página. Cada una de las demás entradas es una **sección plegable** que agrupa
+**Inicio** es una sola página y **Favoritos** abre tu propia lista. Cada una de las demás entradas es una **sección plegable** que agrupa
 páginas relacionadas. Selecciona el encabezado de una sección para abrirla o cerrarla, y selecciona
 una página dentro de ella para ir allí.
 
 | Entrada | Qué contiene |
 | --- | --- |
 | **Inicio** | La página de inicio. |
+| **Favoritos** (vista previa) | Las páginas, los dispositivos y los paneles que has fijado; consulta [Favoritos](#favourites). |
 | **Supervisión** | **Aprobaciones** (vista previa) para todo lo que espera tu aprobación, los **Paneles** que crea tu equipo, los **Informes de paneles** (vista previa) que envían un panel por correo, las **Alarmas** que han generado tus reglas, el **Historial de eventos** para buscar eventos almacenados, los **Fallos de ingesta** para eventos rechazados, las **Políticas de notificación** para el enrutamiento de alarmas y las horas de silencio, y los **Canales de notificación** para los destinos de entrega. |
-| **Dispositivos** | **Dispositivos**, **Tipos de dispositivo**, **Perfiles de dispositivo** (que contienen las reglas, métricas y comandos del perfil), **Grupos de dispositivos**, **Lotes de comandos**, **Ventanas de mantenimiento** y **Actualizaciones** (**Artefactos**, **Despliegues** y **Firmantes** para las actualizaciones remotas, OTA). |
+| **Dispositivos** | **Dispositivos**, **Tipos de dispositivo**, **Perfiles de dispositivo** (que contienen las reglas, métricas y comandos del perfil) y **Grupos de dispositivos**. |
+| **Operar** | Actuar sobre muchos dispositivos: **Cambios masivos**, **Lotes de comandos**, **Actualizaciones** (**Artefactos**, **Despliegues** y **Firmantes** para las actualizaciones remotas, OTA), **Ventanas de mantenimiento** para los comandos que interrumpen, y **Mantenimiento de alarmas**, los momentos en que las alarmas no avisan a nadie. |
 | **Conectar** | Cómo llegan al inquilino los dispositivos y otros sistemas: **Perfiles de aprovisionamiento**, **Anclas de confianza**, **Integraciones** y **Conectores** (conexiones salientes con otros sistemas). |
 | **Organización** | **Activos**, **Clientes** y **Áreas** (incluidas las **Geocercas**); **Facetas**, las claves con las que describes y filtras entidades; y **Explorar**, un generador de consultas para encontrar entidades por sus facetas. |
 | **Acceso** | **Miembros**, **Cuentas de servicio**, **Roles**, **Seguridad de inicio de sesión** y **Auditoría**, el registro del inquilino de quién cambió qué. |
@@ -73,7 +75,7 @@ de actualizaciones. Las secciones **Acceso** y **Configuración** son sobre todo
 inquilino; cada entrada aparece según tus propios permisos.
 
 Si tu acceso está limitado a algunos de los clientes del inquilino, la barra lateral contiene solo
-**Inicio**, **Paneles**, **Alarmas**, **Historial de eventos** y **Dispositivos**. Consulta
+**Inicio**, **Favoritos**, **Paneles**, **Alarmas**, **Historial de eventos**, **Dispositivos** y **Mantenimiento de alarmas**. Consulta
 [Qué ve un usuario de cliente](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees).
 
 Tu nombre y tu correo aparecen al pie de la barra lateral. Abren el menú de usuario, que se
@@ -82,15 +84,29 @@ describe en [Iniciar sesión](./signing-in.md#the-user-menu).
 Para dejar más espacio a la página, usa el botón de la izquierda de la cabecera para contraer la
 barra lateral en una franja estrecha de iconos. Vuelve a usarlo para expandirla.
 
+### Favoritos (vista previa) {#favourites}
+
+Elige la estrella junto al título de una página, un dispositivo o un panel para fijarlo. La estrella está
+rellena mientras la página está fijada; elígela de nuevo para quitarla. Se fija la página en sí, sin los
+filtros ni la pestaña que tenías abiertos. Puedes fijar las páginas a las que llegas desde la barra
+lateral y cualquier dispositivo o panel que puedas abrir.
+
+**Favoritos**, debajo de **Inicio**, muestra lo que has fijado, empezando por lo más reciente. Elige una
+entrada para ir allí, o la cruz que tiene al lado para quitarla. Puedes fijar hasta 10; para añadir otro,
+quita uno primero.
+
+La lista es solo tuya y pertenece al inquilino en el que has iniciado sesión. Es la misma en todos los
+navegadores. Un dispositivo o un panel aparece con su nombre actual. Si se eliminó, o si tu acceso ya no lo
+incluye, la entrada dice **No disponible** y solo se puede quitar; vuelve a aparecer si recuperas el acceso.
+
 ## La cabecera de página y el distintivo de inquilino
 
-Todas las páginas tienen una barra de cabecera. A la izquierda está el nombre de la sección en la
-que estás. En una página de detalle, como la de un dispositivo, un enlace a la derecha te lleva
-de vuelta a la lista.
+Todas las páginas tienen una barra de cabecera. A la izquierda indica dónde estás: la sección,
+la lista y, en una página de detalle, el registro abierto. El nombre de la lista te lleva de vuelta a ella.
 
 En el extremo derecho, el distintivo muestra el nombre del inquilino actual. Selecciona el ID que aparece debajo para copiarlo. Si el inquilino no tiene nombre, el distintivo muestra su ID, que puedes copiar.
 
-<GuideShot id="console-tenant-chip" alt="El distintivo de inquilino: una pequeña tarjeta con un icono de edificio, el nombre del inquilino 'acme (sim)' y, debajo, el token 'sim-acme' en letra monoespaciada." />
+<GuideShot id="console-tenant-chip" alt="El distintivo de inquilino: una pequeña tarjeta con un icono de edificio, el nombre del inquilino 'acme (sim)' y, debajo, el ID 'sim-acme' en letra monoespaciada." />
 
 Si tu inquilino ha subido un logotipo, el distintivo muestra el logotipo en lugar del icono de
 edificio.

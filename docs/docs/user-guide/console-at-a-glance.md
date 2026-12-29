@@ -16,12 +16,12 @@ It is for anyone new to the console. Read it once, and the later chapters will m
 ## The home page
 
 After you sign in, you land on the home page. It welcomes you by name and shows how many
-**Devices** and **Device Types** your tenant has. Select either count to open that list.
+**Devices** and **Device types** your tenant has. Select either count to open that list.
 With `state:read`, it also shows **Devices online** and **Devices offline**; devices that have
 never reported count in neither. With `alarm:read`, **Active alarms by severity** shows a count
 per severity; select one to open the alarm list filtered to that severity and the active state.
 
-<GuideShot id="console-home" alt="The console home page. The sidebar is on the left. The header reads Home, with the tenant chip 'acme (sim)' at the top right. The page is titled 'Welcome, Dana Okafor' and shows two cards: 13 Devices and 1 Device Types." />
+<GuideShot id="console-home" alt="The console home page. The sidebar is on the left. The header reads Home, with the tenant chip 'acme (sim)' at the top right. The page is titled 'Welcome, Dana Okafor' and shows two cards: 13 Devices and 1 Device types." />
 
 The **Home** entry at the top of the sidebar always brings you back here. It is not the
 same as **Dashboards**, which holds the dashboards your team builds.
@@ -38,7 +38,7 @@ The demo runs in the browser tab for up to 20 minutes. After a reload, choose **
 
 ## Search and narrow screens {#search-and-narrow-screens}
 
-Open the search button in the header or press Ctrl+K or ⌘K. Search for a page or a resource by name or token. Use the arrow keys and Enter to open a result. Search follows your access and returns up to four results per resource kind. The palette also offers theme switching and creation shortcuts when you have the relevant write permission.
+Open the search button in the header or press Ctrl+K or ⌘K. Search for a page or a resource by name or ID. Use the arrow keys and Enter to open a result. Search follows your access and returns up to four results per resource kind. The palette also offers theme switching and creation shortcuts when you have the relevant write permission.
 
 On a phone, use the list filters button to see the active filters and the dashboard actions menu to reach board actions. Wide tables can scroll within the page.
 
@@ -49,17 +49,19 @@ in a fixed order.
 
 <GuideShot id="console-sidebar" alt="The console sidebar. Under the DeviceChain logo and the words Management Console it lists Home, then six collapsible sections: Monitor, Devices, Connect, Organization, Access and Settings. Each section heading has an arrow showing that it opens and closes. The signed-in user's name and email are at the bottom." />
 
-**Home** is a single page. Every other entry is a **collapsible section** that groups related
+**Home** is a single page, and **Favourites** opens your own list. Every other entry is a **collapsible section** that groups related
 pages. Select a section's heading to open or close it, and select a page inside it to go there.
 
 | Entry | What it holds |
 | --- | --- |
 | **Home** | The home page. |
-| **Monitor** | **Approvals** (preview) for everything that waits for your approval, **Dashboards** built by your team, **Board reports** (preview) that send a dashboard by email, **Alarms** raised by your rules, **Event history** for searching stored events, **Ingest failures** for refused events, **Notification Policies** for alarm routing and quiet hours, and **Notification Channels** for delivery destinations. |
-| **Devices** | **Devices**, **Device Types**, **Device Profiles** (which hold the profile's rules, metrics and commands), **Device Groups**, **Command Batches**, **Maintenance Windows** and **Updates** (**Artifacts**, **Rollouts** and **Signers** for over-the-air updates). |
-| **Connect** | How devices and other systems reach the tenant: **Provisioning Profiles**, **Trust Anchors**, **Integrations** and **Connectors** (outbound connections to other systems). |
+| **Favourites** (preview) | The pages, devices and dashboards you pinned; see [Favourites](#favourites). |
+| **Monitor** | **Approvals** (preview) for everything that waits for your approval, **Dashboards** built by your team, **Board reports** (preview) that send a dashboard by email, **Alarms** raised by your rules, **Event history** for searching stored events, **Ingest failures** for refused events, **Notification policies** for alarm routing and quiet hours, and **Notification channels** for delivery destinations. |
+| **Devices** | **Devices**, **Device types**, **Device profiles** (which hold the profile's rules, metrics and commands) and **Device groups**. |
+| **Operate** | Acting on many devices: **Bulk changes**, **Command batches**, **Updates** (**Artifacts**, **Rollouts** and **Signers** for over-the-air updates), **Maintenance windows** for disruptive commands, and **Alarm maintenance**, the times when alarms notify nobody. |
+| **Connect** | How devices and other systems reach the tenant: **Provisioning profiles**, **Trust anchors**, **Integrations** and **Connectors** (outbound connections to other systems). |
 | **Organization** | **Assets**, **Customers** and **Areas** (including **Geofences**); **Facets**, the keys you use to describe and filter entities; and **Browse**, a query builder for finding entities by their facets. |
-| **Access** | **Members**, **Service Accounts**, **Roles**, **Sign-in Security** and **Audit**, the tenant's record of who changed what. |
+| **Access** | **Members**, **Service accounts**, **Roles**, **Sign-in security** and **Audit**, the tenant's record of who changed what. |
 | **Settings** | **Branding**, **Map** and **Language**. |
 
 **Approvals** (preview) appears when you may approve something on the whole tenant; see [Approvals](approvals.md). Reviewing agent proposals also needs the operator to have enabled agent actions.
@@ -69,7 +71,7 @@ You see only the entries your role allows. If your role cannot read alarms, for 
 and **Settings** sections are mostly for tenant administrators; each entry in them appears according to your own permissions.
 
 If your access is limited to some of the tenant's customers, the sidebar holds only **Home**,
-**Dashboards**, **Alarms**, **Event history** and **Devices**. See
+**Favourites**, **Dashboards**, **Alarms**, **Event history**, **Devices** and **Alarm maintenance**. See
 [What a customer user sees](/user-guide/members-roles-and-customer-users#what-a-customer-user-sees).
 
 Your name and email address sit at the bottom of the sidebar. They open the user menu, which
@@ -78,14 +80,28 @@ is described in [Signing in](/user-guide/signing-in#the-user-menu).
 To make more room for the page, use the button at the left of the page header to collapse the
 sidebar to a narrow strip of icons. Use it again to expand it.
 
+### Favourites (preview) {#favourites}
+
+Choose the star beside the title of a page, a device or a dashboard to pin it. The star is filled while
+the page is pinned; choose it again to remove the pin. A pin holds the page itself, without the filters
+or the tab you had open. Pages you reach from the sidebar can be pinned, and so can any device or
+dashboard you can open.
+
+**Favourites**, under **Home**, lists what you pinned, newest first. Choose an entry to go there, or the
+cross beside it to remove it. You can pin up to 10; to add another, remove one first.
+
+The list is yours alone and belongs to the tenant you are signed in to. It is the same in every browser.
+A device or dashboard shows its current name. When it was deleted, or your access no longer includes it,
+the entry reads **Unavailable** and can only be removed; it comes back if your access does.
+
 ## The page header and the tenant chip
 
-Every page has a header bar. On the left is the name of the section you are in. On a detail
-page, such as one device, a link on the right takes you back to the list.
+Every page has a header bar. On the left it says where you are: the section, the list and, on a
+detail page, the record that is open. The name of the list takes you back to it.
 
 At the far right, the tenant chip shows the name of the current tenant. Select the ID underneath to copy it. If the tenant has no name, the chip shows its copyable ID.
 
-<GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'acme (sim)' and, below it, the token 'sim-acme' in a monospace font." />
+<GuideShot id="console-tenant-chip" alt="The tenant chip: a small card with a building icon, the tenant name 'acme (sim)' and, below it, the ID 'sim-acme' in a monospace font." />
 
 If your tenant has uploaded a logo, the chip shows the logo in place of the building icon.
 If your access is limited to some of the tenant's customers, the chip also shows those customers and your role, for example **Acme · viewer**.
@@ -98,7 +114,7 @@ DeviceChain is made of several services, and whoever installs it decides which o
 are optional, such as the AI service or the outbound connectors service. If a page needs a service
 your installation does not run, the page shows **Not deployed** instead of its usual content.
 
-<GuideShot id="console-area-unavailable" alt="The AI Providers page of the admin console showing an empty state titled 'Not deployed'. The text explains that the instance was deployed without the ai-inference service, so the feature is unavailable, that nothing is wrong with the session, and that an administrator chooses which services an instance runs." />
+<GuideShot id="console-area-unavailable" alt="The AI providers page of the admin console showing an empty state titled 'Not deployed'. The text explains that the instance was deployed without the ai-inference service, so the feature is unavailable, that nothing is wrong with the session, and that an administrator chooses which services an instance runs." />
 
 The message names the missing service. Nothing is wrong with your session or your account. If
 you need the feature, ask your administrator, using the service name from the message.
