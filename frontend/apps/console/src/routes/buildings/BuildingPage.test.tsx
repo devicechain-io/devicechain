@@ -189,7 +189,7 @@ it('says what a member without state and alarm rights is missing, and does not a
   show();
   expect(await screen.findByText(/You cannot see readings/)).toBeTruthy();
   expect(screen.getByText(/You cannot see alarms/)).toBeTruthy();
-  expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding', 'DeviceNames']);
+  await waitFor(() => expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding', 'DeviceNames']));
 });
 
 it('gives the picture back on leaving, and at once on sign-out', async () => {
