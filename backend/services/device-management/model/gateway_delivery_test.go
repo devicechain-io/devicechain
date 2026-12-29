@@ -1,0 +1,154 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"testing"
+
+	"github.com/devicechain-io/dc-microservice/controljournal"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+)
+
+func deliveryFixture(t *testing.T) (*Api, context.Context, *DeviceConfigurationRevision) {
+	t.Helper()
+	api, ctx, subject, _ := gatewayConfigFixture(t)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
+	require.NoError(t, err)
+	db := api.RDB.DB(core.WithSystemContext(ctx))
+	require.NoError(t, db.AutoMigrate(&controlProjection{}, &controlOwner{}, &controlRelease{},
+		&controljournal.ActivationStage{}, &controljournal.DeliveryHold{}, &rdb.PurgedTenant{}))
+	require.NoError(t, db.Exec(`ATTACH DATABASE ':memory:' AS "device-management"`).Error)
+	require.NoError(t, db.Exec("CREATE TABLE "+desiredObligationTable+` (tenant_id, route, attempt_id, boot_id,
+ placement_group, placement_epoch, erasure_epoch, device_token, revision, digest, gateway_subject, frame_hash, cleared DEFAULT false)`).Error)
+	forceClaimsWriter(t, "acme")
+	api.GatewayDesiredInstance = "desired"
+	api.DesiredSessions = func(context.Context, string, string) (bool, bool, error) { return false, true, nil }
+	api.DeviceDesiredPublisher = &recordingDesired{}
+	return api, ctx, readConfig(t, api, ctx).Desired
+}
+
+func TestGatewayUncertainNoDirect(t *testing.T) {
+	api, ctx, rev := deliveryFixture(t)
+	var paths []string
+	api.DeviceDesiredPublisher = desiredPublishFunc(func(send context.Context) DesiredPublishOutcome {
+		gateway, _ := GatewayDesiredMessage(send)
+		paths = append(paths, gateway)
+		return DesiredPublishUnknown
+	})
+	require.NoError(t, api.sendObligatedDesired(ctx, ctx, "dev", rev))
+	require.Equal(t, []string{"a"}, paths)
+	rows, err := listPendingDesiredPublishObligations(api.RDB.DB(ctx), "acme", "", 2)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, messaging.GatewayDesiredSubject("desired", "acme", "a", "dev"), rows[0].GatewaySubject)
+	require.NotEmpty(t, rows[0].FrameHash)
+}
+
+func TestGatewayAssignmentMoved(t *testing.T) {
+	api, ctx, rev := deliveryFixture(t)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Exec(`CREATE TEMP TRIGGER move AFTER INSERT ON desired_publish_obligations BEGIN
+ UPDATE devices SET gateway_id = NULL WHERE token = 'dev'; END;`).Error)
+	require.Error(t, api.sendObligatedDesired(ctx, ctx, "dev", rev))
+	require.Empty(t, api.DeviceDesiredPublisher.(*recordingDesired).snapshot())
+}
+
+func TestGatewayDeliveryHold(t *testing.T) {
+	api, ctx, rev := deliveryFixture(t)
+	require.NoError(t, api.RDB.DB(ctx).Exec(`CREATE TEMP TRIGGER hold AFTER INSERT ON desired_publish_obligations BEGIN
+ INSERT INTO control_delivery_holds (tenant_id) VALUES ('acme'); END;`).Error)
+	require.ErrorIs(t, api.sendObligatedDesired(ctx, ctx, "dev", rev), errControlDeferred)
+	require.Empty(t, api.DeviceDesiredPublisher.(*recordingDesired).snapshot())
+}
+
+func TestGatewayProofExact(t *testing.T) {
+	api, ctx, rev := deliveryFixture(t)
+	broker, _, _ := desiredBroker(t)
+	writer, err := broker.NewWriter(streams.GatewayDesired)
+	require.NoError(t, err)
+	var msg messaging.Message
+	api.DeviceDesiredPublisher = desiredPublishFunc(func(send context.Context) DesiredPublishOutcome {
+		_, msg = GatewayDesiredMessage(send)
+		return DesiredPublishUnknown
+	})
+	require.NoError(t, api.sendObligatedDesired(ctx, ctx, "dev", rev))
+	db := api.RDB.DB(ctx)
+	rows, err := listPendingDesiredPublishObligations(db, "acme", "", 2)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	row := rows[0]
+	route, inner, err := ota.DecodeGatewayDesired(msg.Value)
+	require.NoError(t, err)
+	require.Equal(t, row.AttemptID, route.AttemptID)
+	direct, err := DesiredConfigurationMessage(ctx, rev)
+	require.NoError(t, err)
+	require.Equal(t, direct.Value, inner)
+	js, err := jetstream.New(broker.Conn())
+	require.NoError(t, err)
+	check := func(gateway string, copy messaging.Message, pending int) {
+		t.Helper()
+		_, _, err := messaging.WriteGatewayDesiredTracked(ctx, writer, gateway, "dev", copy)
+		require.NoError(t, err)
+		require.NoError(t, recoverDesiredPublishes(db, "acme", js, "desired"))
+		left, err := listPendingDesiredPublishObligations(db, "acme", "", 2)
+		require.NoError(t, err)
+		require.Len(t, left, pending)
+	}
+	check("b", msg, 1)
+	check("a", msg.WithCorrelationID("another"), 1)
+	changed := msg
+	changed.Value = append([]byte(" "), msg.Value...)
+	check("a", changed, 1)
+	check("a", msg, 0)
+}
+
+func TestGatewayDesiredRoutes(t *testing.T) {
+	on, err := GatewayDesiredPreviewEnabled(func(string) string { return "" })
+	require.NoError(t, err)
+	require.False(t, on)
+	api, ctx, rev := deliveryFixture(t)
+	var paths []string
+	api.DeviceDesiredPublisher = desiredPublishFunc(func(send context.Context) DesiredPublishOutcome {
+		g, _ := GatewayDesiredMessage(send)
+		paths = append(paths, g)
+		return DesiredSentAndFlushed
+	})
+	push := func() error { return api.sendObligatedDesired(ctx, ctx, "dev", rev) }
+	direct := context.WithValue(ctx, desiredSyncKey{}, (*gatewayReport)(nil))
+	require.NoError(t, api.sendObligatedDesired(direct, direct, "dev", rev))
+	api.DesiredSessions = func(context.Context, string, string) (bool, bool, error) { return true, true, nil }
+	require.NoError(t, push())
+	api.DesiredSessions = func(context.Context, string, string) (bool, bool, error) { return false, false, nil }
+	require.ErrorIs(t, push(), ErrDesiredPresenceUnknown)
+	api.DesiredSessions = nil
+	require.ErrorIs(t, push(), ErrDesiredPresenceUnknown)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Model(&gatewayBinding{}).Where("device_token = ?", "dev").UpdateColumn("assignment_id", "").Error)
+	require.NoError(t, push(), "a generation alone is not a configuration binding")
+	require.Equal(t, []string{"", "", ""}, paths)
+}
+
+func TestGatewayDesiredStaleBinding(t *testing.T) {
+	for _, change := range []string{
+		"UPDATE gateway_bindings SET confirmed = false",
+		"UPDATE gateway_bindings SET expires_at = CURRENT_TIMESTAMP",
+		"UPDATE gateway_bindings SET generation = generation + 1",
+		"UPDATE devices SET disabled_at = CURRENT_TIMESTAMP WHERE token = 'a'",
+		"UPDATE devices SET disabled_at = CURRENT_TIMESTAMP WHERE token = 'dev'",
+	} {
+		api, ctx, rev := deliveryFixture(t)
+		require.NoError(t, api.RDB.DB(ctx).Exec(change).Error)
+		require.Error(t, api.sendObligatedDesired(ctx, ctx, "dev", rev), change)
+		require.Empty(t, api.DeviceDesiredPublisher.(*recordingDesired).snapshot())
+	}
+}

@@ -93,8 +93,10 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_configuration_delivery.go", "Api.syncDeviceConfiguration", "sendDesiredConfiguration", "", nil},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.sendDesiredConfiguration", "PublishDesiredConfiguration", "",
 		&claimsException{2, "One dormant fast path and one verified SHADOW delivery under the owner lock."}},
-	{claimsDM + "model/desired_publish.go", "Api.sendObligatedDesired", "PublishDesiredConfiguration", "",
-		&claimsException{1, "Publishes a committed revision after the attempt row is stored, under the same owner lock."}},
+	{claimsDM + "model/desired_publish.go", "Api.sendObligatedDesired", "PublishDesiredConfiguration", "requireShadowRoute", nil},
+	{claimsDM + "model/gateway_delivery.go", "desiredRoute.pin", "GatewayDesiredSubject", "", nil},
+	{claimsDM + "main.go", "createNatsComponents", "NewWriter:GatewayDesired", "", nil},
+	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteGatewayDesiredTracked", "", nil},
 	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteTracked", "", nil},
 	{claimsMSG + "device_publish.go", "WriteTracked", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
@@ -285,8 +287,7 @@ var claimsPaths = []claimsPath{
 	{claimsMSG + "gateway_command.go", "GatewayCommandsWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants. Nothing can publish on it."}},
 	{claimsMSG + "gateway_command.go", "GatewayResponsesWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
 	{claimsMSG + "gateway_config.go", "GatewayReportsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the configuration report subject, which flows to the cloud."}},
-	// The first product caller needs a reviewed delivery gate.
-	{claimsMSG + "gateway_config.go", "WriteGatewayDesiredTracked", "GatewayDesiredSubject", "", &claimsException{1, "Broker send has no product caller. Review its hold and assignment checks before wiring delivery."}},
+	{claimsMSG + "gateway_config.go", "WriteGatewayDesiredTracked", "GatewayDesiredSubject", "", nil},
 	{claimsMSG + "messaging.go", "ConcreteSubjectFor", "GatewayDesiredSubject", "", &claimsException{1, "Builds inventory samples and the tenant purge filter."}},
 	{claimsMSG + "gateway_config.go", "GatewayDesiredSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the desired subject. Each caller is reviewed here."}},
 	{claimsMSG + "gateway_config.go", "GatewayDesiredWildcard", "GatewayDesiredSubject", "", &claimsException{1, "Builds a wildcard for grants. Nothing can publish on it."}},

@@ -103,6 +103,9 @@ const SystemActorDeviceSync = "system:device-sync"
 // The handoff transaction ignores caller cancellation so it can hold the fence
 // until the detached writer returns. The publish deadline precedes the transaction's.
 func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) error {
+	if api.GatewayDesiredInstance != "" && (!attributeClaimsEnabled || !routeExclusionEnabled) {
+		return errControlDeferred
+	}
 	if !attributeClaimsEnabled && !routeExclusionEnabled {
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
@@ -110,6 +113,9 @@ func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev 
 	txCtx, publishCtx, cancel := desiredHandoffContexts(ctx)
 	defer cancel()
 	if routeExclusionEnabled {
+		if !routeFenced(api.RDB.DB(txCtx)) {
+			return errControlDeferred
+		}
 		return api.sendObligatedDesired(txCtx, publishCtx, token, rev)
 	}
 	db := api.RDB.DB(txCtx)
@@ -364,7 +370,9 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 	if err != nil {
 		return nil, err
 	}
-	if via == nil && current != nil && api.DeviceDesiredPublisher != nil {
+	if current != nil && api.DeviceDesiredPublisher != nil && (via == nil || api.GatewayDesiredInstance != "") {
+		// A typed nil means an explicit direct sync. An echo stays on its original binding.
+		ctx = context.WithValue(ctx, desiredSyncKey{}, via)
 		if err := api.sendDesiredConfiguration(ctx, deviceToken, current); err != nil {
 			log.Warn().Err(err).Str("device", deviceToken).Msg("Deferred desired configuration delivery at the tenant control fence.")
 		}

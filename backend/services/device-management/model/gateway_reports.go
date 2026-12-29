@@ -39,7 +39,7 @@ type gatewayReport struct {
 	gateway, child     string
 	gatewayID, childID uint
 	route              ota.GatewayConfigRoute
-	sync               bool
+	sync, delivery     bool
 }
 
 // HandleGatewayReport is deliberately unsubscribed. An initial sync only
@@ -69,7 +69,7 @@ func (api *Api) HandleGatewayReport(ctx context.Context, instance, subject strin
 	if pair[0].Token != child {
 		pair[0], pair[1] = pair[1], pair[0]
 	}
-	r := gatewayReport{gateway, child, pair[1].ID, pair[0].ID, route, report.Sync != nil}
+	r := gatewayReport{gateway, child, pair[1].ID, pair[0].ID, route, report.Sync != nil, false}
 	switch {
 	case route.AssignmentID == "":
 		err = unitTransaction(db, func(tx *gorm.DB) error {
@@ -142,9 +142,16 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 		return err
 	}
 	if !establish {
-		if b.Generation != b.BoundGeneration || b.GatewayId != r.gatewayID ||
+		if b.Generation <= 0 || b.Generation != b.BoundGeneration || b.GatewayId != r.gatewayID ||
 			b.SessionId != r.route.SessionID || b.AssignmentId != r.route.AssignmentID || !now.Before(b.ExpiresAt) {
 			return ErrGatewayBinding
+		}
+		if r.delivery {
+			// The binding must outlast the writer's entire bounded turn.
+			if !b.Confirmed || !now.Add(desiredHandoffWindow).Before(b.ExpiresAt) {
+				return ErrGatewayBinding
+			}
+			return nil
 		}
 		if !r.sync {
 			return nil

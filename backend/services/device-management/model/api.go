@@ -337,6 +337,9 @@ type Api struct {
 	// repairs a miss). Injected at wiring time and may be nil — in tests, or before wiring —
 	// which disables delivery without disabling the revision.
 	DeviceDesiredPublisher DeviceDesiredPublisher
+	GatewayDesiredInstance string
+	// DesiredSessions resolves current direct and gateway broker sessions for a bound child.
+	DesiredSessions func(ctx context.Context, child, gateway string) (direct, connected bool, err error)
 
 	// GeoFenceSetPublisher emits the MANIFEST of each newly-minted fence-set version
 	// (ADR-078) — which fences it holds and the content address of each one's geometry —

@@ -1009,8 +1009,19 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	DeviceDesiredWriter = desiredpub
-	Api.DeviceDesiredPublisher = processor.NewDesiredConfigurationWriter(desiredpub,
+	desired := processor.NewDesiredConfigurationWriter(desiredpub,
 		FactPublishFails.WithLabelValues(factDeviceDesired))
+	preview, err := model.GatewayDesiredPreviewEnabled(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if preview {
+		if desired.Gateway, err = nmgr.NewWriter(streams.GatewayDesired); err != nil {
+			return err
+		}
+		Api.GatewayDesiredInstance = nmgr.Microservice.InstanceId
+	}
+	Api.DeviceDesiredPublisher = desired
 
 	// Add the geofence-set writer and inject a publisher into the shared Api (ADR-078): a
 	// change to the fence SET — created, geometry edited, deleted — mints a new fence-set
