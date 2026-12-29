@@ -113,7 +113,7 @@ var intentSeamOperations = []string{
 
 // outcomeOfferOperations store a reviewed outcome and list its permits. Their types are declared after the bulk-change
 // section marker too.
-var outcomeOfferOperations = []string{"offerOutcomeExecution", "outcomePermits"}
+var outcomeOfferOperations = []string{"offerOutcomeExecution", "outcomePermits", "outcomeExecutions", "outcomeStopTargets"}
 
 // preServeDroppedOperations are the fields preServeSDL takes out. proposeBulkChange is an agent's
 // request for a bulk change: its types name bulk-change types and are declared after the marker too.
