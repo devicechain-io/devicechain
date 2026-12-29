@@ -130,6 +130,8 @@ export function lazyBoundaries() {
     { what: 'the favourites list', chunk: 'Favourites', markers: ['max-h-[60dvh]'] },
     { what: 'the favourites requests', chunk: 'favourites', markers: ['FavouriteDevices', 'SetFavourite('] },
     { what: 'dashboard state authoring', chunk: 'StateEditor', markers: ['stateWidgetAction'] },
+    // The building in 3D: its page loads this only when a 3D view is chosen (e2e/buildings.e2e.ts).
+    { what: 'three.js for the building in 3D', chunk: 'scene', markers: ['THREE.WebGLRenderer'] },
   ];
 }
 
