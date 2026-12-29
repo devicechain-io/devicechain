@@ -518,3 +518,28 @@ func TestOutcomeAckDuringSweepPG(t *testing.T) {
 	e.stopped(t, "UNANSWERED")
 	e.posts(t, 1)
 }
+
+func TestOutcomeHistoryDeliveryPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	require.NoError(t, e.pass())
+	history := func(pending bool) {
+		t.Helper()
+		rows := readHistory(t, e)
+		require.Len(t, rows, 1)
+		require.Equal(t, IntentExecutionActive, rows[0].State)
+		require.Equal(t, e.firstStep(t).Token, *rows[0].LastBulkChange)
+		require.Equal(t, pending, rows[0].PendingDelivery)
+	}
+	history(true)
+
+	e.report(t, ConfigurationApplied)
+	require.NoError(t, e.db.Model(&OutcomePost{}).Where("permit_id = ?", e.offer.PermitId).Update("posted_at", e.now.Add(-10*time.Minute)).Error)
+	require.NoError(t, e.db.Model(&DeviceConfigurationReport{}).Where("source = ?", "REPORT").Update("created_at", e.now.Add(-2*time.Minute)).Error)
+	e.feedback(t, 0, 19, 23)
+	require.NoError(t, e.pass())
+	e.posts(t, 1)
+	var post OutcomePost
+	require.NoError(t, e.db.Take(&post).Error)
+	require.NotNil(t, post.AppliedAt)
+	history(false)
+}
