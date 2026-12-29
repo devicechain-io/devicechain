@@ -95,7 +95,7 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 		// Both the permanent review key and the live publication key must agree.
 		if starter == nil {
 			expired := tx.Where("token = ? AND version = ? AND review_digest <> ? AND revoked_at IS NULL AND permit_id IS NULL AND expires_at <= ?",
-				r.Token, r.Version, o.ReviewDigest, row.CreatedAt)
+				r.Token, r.Version, o.ReviewDigest, row.CreatedAt.UTC())
 			if err := model.CloseOutcomePermits(tx, expired, model.IntentExecutionExpired); err != nil {
 				return err
 			}
