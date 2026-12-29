@@ -91,6 +91,16 @@ it('a pin says reading, time and alarm in words, and marks the alarm by its shap
   await waitFor(() => expect(pin('pump-1')!.getAttribute('aria-label')).toContain('Reporting, flow 3'));
 });
 
+it('shows the reading in alarm, with its name and unit, on the plan and in the list', async () => {
+  on.LatestMeasurements = () => ({ latestMeasurements: [reading('battery', 88), reading('temperature', 9.6)] });
+  on.DeviceMetricVocabulary = () => ({ deviceMetricVocabulary: { metrics: [{ metricKey: 'temperature', dataType: 'DOUBLE', unit: '°C', minValue: null, maxValue: null, allowedValues: null, calculated: false }] } });
+  show();
+  await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('Alarm, temperature 9.6 °C'));
+  expect(within(screen.getByTestId('plan')).getByText('9.6 °C temperature')).toBeTruthy();
+  expect((await list()).getByRole('button', { name: /^Cold store temperature/ }).textContent).toMatch(/9\.6 °Ctemperature$/);
+  expect(pin('pump-1')!.getAttribute('aria-label')).toContain('Reporting, battery 88,');
+});
+
 it('the drawing and the list share one choice', async () => {
   show();
   const rows = await list();

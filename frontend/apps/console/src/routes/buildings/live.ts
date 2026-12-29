@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 import type { Session } from '@/lib/api/buildings';
 import { listAlarms, type Alarm } from '@/lib/api/alarms';
+import { getDeviceMetricVocabulary } from '@/lib/api/device-management';
 import { getLatestMeasurements, type LatestMeasurement } from '@/lib/api/device-state';
 import { useQuery } from '@/lib/hooks/use-query';
 
@@ -14,7 +15,14 @@ const AT_ONCE = 6;
 /** On a floor with more devices, only those of the chosen room are read. */
 export const MAX_READ = 200;
 
-export type Readings = ReadonlyMap<string, LatestMeasurement[] | 'failed'>;
+/** A reading with the unit the device's profile gives it. Without one the value stands bare. */
+export type Reading = LatestMeasurement & { unit?: string };
+export type Readings = ReadonlyMap<string, Reading[] | 'failed'>;
+
+async function unitsOf(device: string): Promise<ReadonlyMap<string, string>> {
+  const metrics = await getDeviceMetricVocabulary(device);
+  return new Map((metrics ?? []).flatMap(({ metricKey, unit }) => (unit ? [[metricKey, unit] as const] : [])));
+}
 
 /** The last readings of the devices, read again every minute while the page is in view. */
 export function useReadings(devices: readonly string[], allowed: boolean, session: Session): Readings {
@@ -24,14 +32,20 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
     if (!allowed || !key) return;
     let stopped = false;
     let timer: number | undefined;
+    // Asked once for each device; after a failure again in the next round.
+    const units = new Map<string, ReadonlyMap<string, string>>();
     const live = () => !stopped && session.ownsSession();
     const round = async () => {
       const waiting = document.hidden ? [] : key.split('\n');
       await Promise.all(Array.from({ length: AT_ONCE }, async () => {
         for (let token = waiting.shift(); token && live(); token = waiting.shift()) {
           const device = token;
-          const answer = await getLatestMeasurements(device).then(({ readings: all }) => all, () => 'failed' as const);
-          if (live()) setReadings((old) => new Map(old).set(device, answer));
+          const [answer, unit] = await Promise.all([
+            getLatestMeasurements(device).then(({ readings: all }) => all, () => 'failed' as const),
+            units.get(device) ?? unitsOf(device).catch(() => undefined),
+          ]);
+          if (unit) units.set(device, unit);
+          if (live()) setReadings((old) => new Map(old).set(device, answer === 'failed' ? answer : answer.map((r) => ({ ...r, unit: unit?.get(r.name) }))));
         }
       }));
       if (live()) timer = window.setTimeout(() => void round(), REFRESH_MS);

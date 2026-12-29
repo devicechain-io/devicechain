@@ -9,13 +9,12 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import type { BuildingRoom } from '@/lib/api/buildings';
 import { formatDateTime } from '@/lib/format';
-import { useMetricUnits } from '@/lib/hooks/use-metric-units';
 import { recordName } from '@/lib/record-name';
 import { cn } from '@/lib/utils';
 import { AlarmSeverityBadge } from '@/routes/alarms/badges';
 import '@/i18n/lazy/buildings';
 import { DeviceMark } from './DeviceMark';
-import { firstReading, readingText, type PlanDevice, type Selection } from './plan-device';
+import { readingText, shownReading, type PlanDevice, type Selection } from './plan-device';
 
 interface ListProps {
   rooms: BuildingRoom[];
@@ -63,7 +62,7 @@ export function RoomDeviceList({ rooms, devices, chosen, onChoose }: ListProps) 
 
 function DeviceRow({ device, chosen, onChoose }: { device: PlanDevice; chosen: boolean; onChoose: () => void }) {
   const { t } = useTranslation('buildings');
-  const reading = firstReading(device);
+  const reading = shownReading(device);
   return (
     <ToggleButton pressed={chosen} onClick={onChoose} className={cn(ROW, 'gap-2.5 py-1.5', chosen && 'bg-primary/10')}>
       <DeviceMark state={device.state} />
@@ -73,14 +72,18 @@ function DeviceRow({ device, chosen, onChoose }: { device: PlanDevice; chosen: b
           {t(`state_${device.state}`)}{reading && ` · ${formatDateTime(reading.occurredTime)}`}
         </span>
       </span>
-      {reading && <span className="max-w-24 shrink-0 truncate font-medium tabular-nums">{readingText(reading)}</span>}
+      {reading && (
+        <span className="max-w-32 shrink-0 text-end">
+          <span className="block truncate font-medium tabular-nums">{readingText(reading)}</span>
+          <span className="block truncate text-xs text-muted-foreground">{reading.name}</span>
+        </span>
+      )}
     </ToggleButton>
   );
 }
 
 function Chosen({ device, room }: { device: PlanDevice; room: string | undefined }) {
   const { t } = useTranslation('buildings');
-  const unitOf = useMetricUnits([device.token]);
   return (
     <div className="mb-4 space-y-2 rounded-md border border-border p-3 text-sm" data-testid="chosen-device">
       <Link to={`/devices/${encodeURIComponent(device.token)}`} className="font-medium text-primary underline-offset-4 hover:underline">{recordName(device)}</Link>
@@ -95,7 +98,7 @@ function Chosen({ device, room }: { device: PlanDevice; room: string | undefined
               {device.readings.map((reading) => (
                 <div key={reading.name} className="flex flex-wrap justify-between gap-x-3">
                   <dt className="min-w-0 wrap-anywhere text-muted-foreground">{reading.name}</dt>
-                  <dd className="tabular-nums">{readingText(reading)} {unitOf(device.token, reading.name)} <span className="text-xs text-muted-foreground">{formatDateTime(reading.occurredTime)}</span></dd>
+                  <dd className="tabular-nums">{readingText(reading)} <span className="text-xs text-muted-foreground">{formatDateTime(reading.occurredTime)}</span></dd>
                 </div>
               ))}
             </dl>

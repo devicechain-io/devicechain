@@ -13,7 +13,7 @@ import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { DeviceMark } from './DeviceMark';
 import { Picture, Room, ScaleBar, nameRect } from './PlanParts';
-import { firstReading, readingText, spokenDevice, type PlanDevice, type Selection } from './plan-device';
+import { readingText, shownReading, spokenDevice, type PlanDevice, type Selection } from './plan-device';
 import { NO_PICTURE, areaOf, fitted, toPixels, toScreen, type Backdrop } from './transform';
 
 const UNMEASURED = { width: 720, height: 480 };
@@ -69,15 +69,17 @@ export function PlanView({ rooms, devices, picture, backdrop, chosen, onChoose }
       </svg>
       <div role="group" aria-label={t('pins')}>
         {pins.map(({ device, left, top }) => {
-          const reading = firstReading(device);
-          const width = reading ? Math.min(96, 20 + 7.5 * readingText(reading).length) : 0;
-          const label = reading && placeLabel(left, top, drawing, taken, MARK, 1, { width });
+          const reading = shownReading(device);
+          // The value first: a long name is what gets cut.
+          const text = reading && `${readingText(reading)} ${reading.name}`;
+          const width = text ? Math.min(168, 20 + 7.5 * text.length) : 0;
+          const label = text && placeLabel(left, top, drawing, taken, MARK, 1, { width });
           if (label) taken.push(label);
           return (
             <span key={device.token}>
               {label && (
                 <span aria-hidden className="pointer-events-none absolute flex items-center justify-center" style={label}>
-                  <span className="max-w-full truncate rounded-full border border-input bg-card px-2 py-0.5 text-xs font-medium tabular-nums text-foreground">{readingText(reading)}</span>
+                  <span className="max-w-full truncate rounded-full border border-input bg-card px-2 py-0.5 text-xs font-medium tabular-nums text-foreground">{text}</span>
                 </span>
               )}
               <ToggleButton

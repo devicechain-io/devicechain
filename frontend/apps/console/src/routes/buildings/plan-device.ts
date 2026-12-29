@@ -4,10 +4,9 @@
 import i18n, { type TFunction } from 'i18next';
 import type { Alarm } from '@/lib/api/alarms';
 import type { BuildingPlan } from '@/lib/api/buildings';
-import type { LatestMeasurement } from '@/lib/api/device-state';
 import { formatNumber, formatDateTime } from '@/lib/format';
 import { recordName } from '@/lib/record-name';
-import type { DeviceState } from './live';
+import type { DeviceState, Reading } from './live';
 
 /** A device of the floor with what is known about it now. */
 export interface PlanDevice {
@@ -17,7 +16,8 @@ export interface PlanDevice {
   room: string | null;
   /** Null when the caller may not see it or there is none. Never drawn then. */
   point: BuildingPlan['placements'][number]['point'];
-  readings: LatestMeasurement[] | 'failed' | undefined;
+  readings: Reading[] | 'failed' | undefined;
+  /** The most urgent first. */
   alarms: Alarm[];
   state: DeviceState;
 }
@@ -38,18 +38,21 @@ export function placeText([right, ahead]: readonly [number, number], metric: boo
     : t('placePixels', { right: formatNumber(Math.round(right)), ahead: formatNumber(Math.round(ahead)) });
 }
 
-export function readingText(reading: LatestMeasurement): string {
-  return reading.value !== null ? formatNumber(reading.value) : reading.textValue ?? '—';
+/** The value with its unit. */
+export function readingText({ value, textValue, unit }: Reading): string {
+  const text = value !== null ? formatNumber(value) : textValue ?? '—';
+  return unit ? `${text} ${unit}` : text;
 }
 
-/** The reading shown where there is room for one: the first by name, so that it stays the same one. */
-export function firstReading({ readings }: PlanDevice): LatestMeasurement | undefined {
-  return Array.isArray(readings) ? readings[0] : undefined;
+/** The reading shown where there is room for one: what the most urgent alarm is about, else the first by name. */
+export function shownReading({ readings, alarms }: PlanDevice): Reading | undefined {
+  if (!Array.isArray(readings)) return undefined;
+  return readings.find(({ name }) => name === alarms[0]?.metricKey) ?? readings[0];
 }
 
 /** Everything the drawing shows of a device, as one sentence for a screen reader. */
 export function spokenDevice(device: PlanDevice, room: string | undefined, t: TFunction<'buildings'>): string {
-  const reading = firstReading(device);
+  const reading = shownReading(device);
   return [
     recordName(device), room, t(`state_${device.state}`),
     reading && `${reading.name} ${readingText(reading)}, ${formatDateTime(reading.occurredTime)}`,
