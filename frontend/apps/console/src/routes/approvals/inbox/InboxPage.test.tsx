@@ -23,6 +23,7 @@ vi.mock('@/lib/capabilities', async importOriginal => ({
   useAreaStatus: (area: string) => h.absent.includes(area) ? 'absent' : 'available',
 }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: h.toast }) }));
+import { approval as outcomeApproval, publication, trial } from '@/routes/outcome-intents/fixtures';
 import InboxPage from './InboxPage';
 import WaitingCount from './WaitingCount';
 import { useReviewAction } from '@/routes/automation-reviews/PolicyChangeReview';
@@ -226,6 +227,7 @@ describe('the approvals inbox', () => {
         { ...bulk, token: 'wave', name: 'Wave of an intent', initiator: 'intent:comfort@3' }, { ...bulk, token: 'agp_2', name: 'Change of a proposal' }], pagination: { totalRecords: 4 } } });
       answers['query UpdateRollouts('] = () => ({ updateRollouts: { results: [rollout, { ...rollout, token: 'held', name: 'Held by hand', pauseReason: 'MANUAL' }], pagination: { totalRecords: 2 } } });
       answers['query IntentApprovalsWaiting '] = () => ({ intentApprovalsWaiting: { reviews: [{ token: 'comfort', cohortSize: 40, requiredApprovals: 2, approval }], limited: false } });
+      answers['query OutcomeReviewsWaiting '] = () => ({ intentApprovalsWaiting: { outcomes: { reviews: [], limited: false } } });
       answers['query IntentReview('] = readIntent();
     });
     const openIntent = async () => {
@@ -390,6 +392,75 @@ describe('the approvals inbox', () => {
       fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
       await within(open).findByText('Approving needs a fresh second factor');
       expect(within(open).queryByText('Approval recorded.')).toBeNull();
+    });
+  });
+
+  describe('reviews of outcome intents', () => {
+    const outcome = outcomeApproval({ requestedBy: 'fay' });
+    const waiting = { token: 'room-201-comfort', requiredApprovals: 1, approval: outcome };
+    const row = publication({ publisher: 'fay', approval: outcome, reviewedEvidence: trial({ coveredMinutes: 1300 }) });
+    beforeEach(() => {
+      h.authorities = ['device:read', 'device:write', 'fleet:operate', 'intent:read'];
+      answers['query AgentProposals('] = () => page([]);
+      answers['query AutomationApprovalsWaiting '] = () => ({ automationApprovalsWaiting: { reviews: [], policyChanges: [], limited: false } });
+      answers['query BulkChangesWaiting('] = () => ({ bulkChanges: { results: [], pagination: { totalRecords: 0 } } });
+      answers['query IntentApprovalsWaiting '] = () => ({ intentApprovalsWaiting: { reviews: [], limited: false } });
+      answers['query OutcomeReviewsWaiting '] = () => ({ intentApprovalsWaiting: { outcomes: { reviews: [waiting], limited: false } } });
+      answers['query OutcomeIntents('] = () => ({ outcomeIntents: { rows: [row], nextCursor: null } });
+    });
+    const open = async () => {
+      show();
+      await screen.findByRole('heading', { level: 2, name: 'Outcome intent review: room-201-comfort' });
+      fireEvent.click(within(item(/room-201/)).getByRole('button', { name: 'Review' }));
+      return within(await screen.findByRole('region', { name: 'Review' }));
+    };
+
+    it('says the list is incomplete when the service could not read them, never that nothing waits', async () => {
+      answers['query OutcomeReviewsWaiting '] = () => ({ intentApprovalsWaiting: { outcomes: null } });
+      show();
+      expect((await screen.findByRole('alert')).textContent).toContain('Outcome intent reviews: no answer.');
+      expect(screen.queryByText('Nothing waits for your approval.')).toBeNull();
+    });
+    it('keeps every other list when an older pod does not know them', async () => {
+      answers['query OutcomeReviewsWaiting '] = unserved('outcomes', 'IntentApprovalsWaiting');
+      answers['query AutomationApprovalsWaiting '] = () => ({ automationApprovalsWaiting: { reviews: [review], policyChanges: [], limited: false } });
+      show();
+      await screen.findByRole('heading', { level: 2, name: /boiler/ });
+      expect((await screen.findByRole('alert')).textContent).not.toContain('Intent reviews: no');
+    });
+    it('says nothing waits when the list is empty', async () => {
+      answers['query OutcomeReviewsWaiting '] = () => ({ intentApprovalsWaiting: { outcomes: { reviews: [], limited: false } } });
+      show();
+      await screen.findByText('Nothing waits for your approval.');
+    });
+    it('shows the warning and the frozen trial, and votes on exactly that review', async () => {
+      answers['mutation ApproveIntentActivation('] = () => ({ approveIntentActivation: { state: 'APPROVED' } });
+      const view = await open();
+      await view.findByText(/For slow comfort adjustments only/);
+      view.getByText(/1,300 of 1,440 minutes/);
+      expect(sent('query OutcomeIntents(')[0][2]).toMatchObject({ token: 'room-201-comfort', version: 3, reviewDigest: outcome.digest });
+      fireEvent.click(view.getByRole('button', { name: 'Approve' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog.textContent).toContain('Nothing changes on the device now');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Approve' }));
+      await view.findByText('Approval recorded. Nothing has started.');
+      expect(sent('mutation ApproveIntentActivation')[0][2]).toEqual({ token: 'room-201-comfort', version: 3, digest: outcome.digest, round: 1 });
+    });
+    it('refuses through its own operation', async () => {
+      answers['mutation DeclineOutcomeReview('] = () => ({ declineOutcomeReview: { state: 'REVOKED' } });
+      const view = await open();
+      fireEvent.click(await view.findByRole('button', { name: 'Refuse' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Refuse' }));
+      await waitFor(() => expect(sent('mutation DeclineOutcomeReview(')[0]?.[2]).toEqual({ token: 'room-201-comfort', version: 3, digest: outcome.digest, round: 1 }));
+    });
+    it('offers no vote to who published it, nor on a review that ran out', async () => {
+      for (const change of [{ publisher: 'ann' }, { approval: { ...outcome, reviewBy: '2020-01-01T00:00:00Z' } }]) {
+        answers['query OutcomeIntents('] = () => ({ outcomeIntents: { rows: [{ ...row, ...change }], nextCursor: null } });
+        const view = await open();
+        expect((await view.findByRole<HTMLButtonElement>('button', { name: 'Approve' })).disabled).toBe(true);
+        expect(view.getByRole<HTMLButtonElement>('button', { name: 'Refuse' }).disabled).toBe(true);
+        cleanup(); h.session++;
+      }
     });
   });
 

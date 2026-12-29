@@ -260,5 +260,17 @@
   "error_BASELINE_CHANGED": "The current configuration of the device could not be confirmed.",
   "error_DESIRED_CONFIGURATION_CLOSED": "The device takes no configuration changes right now.",
   "error_OFFER_UNAVAILABLE": "It is not ready to start any more. Refresh and look again.",
-  "error_FORBIDDEN": "You do not have the permission this needs."
+  "error_FORBIDDEN": "You do not have the permission this needs.",
+  "reviewNotFound": "This review was not found.",
+  "frozenTrial": "Trial under review",
+  "people": "Who is behind it",
+  "approve": "Approve",
+  "decline": "Refuse",
+  "approveTitle": "Approve this outcome intent?",
+  "approveConfirm": "This records your approval. Nothing changes on the device now: a person still has to start it.",
+  "approvedNow": "Approval recorded. Nothing has started.",
+  "declineTitle": "Refuse this outcome intent?",
+  "declineConfirm": "The review ends for everyone. A new one can be asked for later.",
+  "declinedNow": "Refused. The review is closed.",
+  "voteInvolved": "You published it, asked for this review or have already voted, so someone else has to decide."
 }

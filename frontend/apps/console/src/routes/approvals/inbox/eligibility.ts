@@ -25,6 +25,6 @@ export function eligibleSources(claims: DecodedClaims | null, absent: AreaAbsent
   if (can('device:read', 'device:write')) out.push('changeReviews');
   if (bulkAccess(claims).operate) out.push('bulkChanges');
   if (can('artifact:read', 'artifact:write') && !absent('update-management')) out.push('rollouts');
-  if (can('intent:read', 'device:read', 'device:write', 'fleet:operate') && !absent('automation')) out.push('intents');
+  if (can('intent:read', 'device:read', 'device:write', 'fleet:operate') && !absent('automation')) out.push('intents', 'outcomes');
   return out;
 }

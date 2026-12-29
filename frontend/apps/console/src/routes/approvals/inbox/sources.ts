@@ -7,6 +7,7 @@ import { getApprovalStanding } from '@/lib/api/approval-standing';
 import { getAutomationApprovalsWaiting, getBulkChangesWaiting, getBulkChangeWaiting } from '@/lib/api/approvals-inbox';
 import { COMMANDS_KIND, OTA_KIND } from '@/lib/api/bulk-changes';
 import { getIntentApprovalsWaiting } from '@/lib/api/intent-approvals';
+import { getOutcomeReviewsWaiting } from '@/lib/api/outcome-intents';
 import { getRollout, listRollouts, type UpdateRollout } from '@/lib/api/update-management';
 import { bulkAccess } from '@/routes/bulk-changes/access';
 import { hasExpired } from '@/lib/hooks/use-expired';
@@ -113,6 +114,17 @@ async function intents() {
   })) };
 }
 
+// In a request of its own, so that an older pod that does not know them refuses nothing else. A list the service
+// could not read throws: it is never shown as nothing waiting.
+async function outcomes() {
+  const { reviews, limited } = await getOutcomeReviewsWaiting();
+  return { limited, items: reviews.map(({ token, requiredApprovals, approval }): WaitingItem => ({
+    kind: 'outcome-review', id: intentId(token, approval.version, approval.digest), subject: token, scope: 1,
+    proposer: { name: approval.requestedBy }, createdAt: approval.requestedAt, deadline: approval.reviewBy,
+    approvals: { done: approval.reviewers.length, required: requiredApprovals },
+  })) };
+}
+
 export function buildSources(ids: WaitingSource['id'][], claims: DecodedClaims): WaitingSource[] {
   const read: Record<WaitingSource['id'], () => Omit<WaitingSource, 'id'>> = {
     alarms: () => proposals('device-management', claims),
@@ -122,6 +134,7 @@ export function buildSources(ids: WaitingSource['id'][], claims: DecodedClaims):
     bulkChanges: () => bulkChanges(claims),
     rollouts: () => rollouts,
     intents: () => ({ load: intents }),
+    outcomes: () => ({ load: outcomes }),
   };
   return ids.map(id => ({ id, ...read[id]() }));
 }

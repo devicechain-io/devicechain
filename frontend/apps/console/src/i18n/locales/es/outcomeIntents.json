@@ -260,5 +260,17 @@
   "error_BASELINE_CHANGED": "No se pudo confirmar la configuración actual del dispositivo.",
   "error_DESIRED_CONFIGURATION_CLOSED": "El dispositivo no acepta cambios de configuración ahora mismo.",
   "error_OFFER_UNAVAILABLE": "Ya no está lista para iniciar. Actualiza y vuelve a comprobarlo.",
-  "error_FORBIDDEN": "No tienes el permiso necesario."
+  "error_FORBIDDEN": "No tienes el permiso necesario.",
+  "reviewNotFound": "No se encontró esta revisión.",
+  "frozenTrial": "Prueba en revisión",
+  "people": "Quién está detrás",
+  "approve": "Aprobar",
+  "decline": "Rechazar",
+  "approveTitle": "¿Aprobar esta intención de resultado?",
+  "approveConfirm": "Esto registra tu aprobación. Ahora no cambia nada en el dispositivo: todavía tiene que iniciarla una persona.",
+  "approvedNow": "Aprobación registrada. No se ha iniciado nada.",
+  "declineTitle": "¿Rechazar esta intención de resultado?",
+  "declineConfirm": "La revisión termina para todos. Más adelante se puede pedir otra.",
+  "declinedNow": "Rechazada. La revisión está cerrada.",
+  "voteInvolved": "La publicaste, pediste esta revisión o ya votaste, así que tiene que decidir otra persona."
 }

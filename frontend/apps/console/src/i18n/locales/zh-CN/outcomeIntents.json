@@ -260,5 +260,17 @@
   "error_BASELINE_CHANGED": "无法确认设备的当前配置。",
   "error_DESIRED_CONFIGURATION_CLOSED": "该设备目前不接受配置更改。",
   "error_OFFER_UNAVAILABLE": "它已不再处于可启动状态。请刷新后再查看。",
-  "error_FORBIDDEN": "您没有所需的权限。"
+  "error_FORBIDDEN": "您没有所需的权限。",
+  "reviewNotFound": "未找到此审阅。",
+  "frozenTrial": "待审阅的试运行",
+  "people": "相关人员",
+  "approve": "批准",
+  "decline": "拒绝",
+  "approveTitle": "批准此结果意图？",
+  "approveConfirm": "这将记录您的批准。设备目前不会有任何更改：仍需由人员启动。",
+  "approvedNow": "已记录批准，尚未启动任何内容。",
+  "declineTitle": "拒绝此结果意图？",
+  "declineConfirm": "该审阅对所有人终止，之后可以重新申请。",
+  "declinedNow": "已拒绝，审阅已关闭。",
+  "voteInvolved": "您发布了它、申请了此审阅或已投票，因此必须由他人决定。"
 }
