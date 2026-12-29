@@ -58,6 +58,7 @@ func newReconcilerRig(t *testing.T) *reconcilerRig {
 	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(db))
 	require.NoError(t, schema.NewIntentStatusEpochSchema().Migrate(db))
 	require.NoError(t, schema.NewShadowStorageSchema().Migrate(db))
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(db))
 	sqldb, err := db.DB()
 	require.NoError(t, err)
 	// One usable connection, and one held so the shared-cache database outlives a discarded one.
