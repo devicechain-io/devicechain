@@ -4,8 +4,10 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -61,15 +63,20 @@ func TestPlacementPreservesSurvey(t *testing.T) {
 	}
 }
 
-func draftWithoutRoom(b *Building) string {
-	return strings.Replace(string(b.Draft), `"key":"a"`, `"key":"c"`, 1)
+func draftWithoutRoom(t *testing.T, b *Building) string {
+	t.Helper()
+	var doc bytes.Buffer // PostgreSQL spaces its JSON
+	require.NoError(t, json.Compact(&doc, b.Draft))
+	out := strings.Replace(doc.String(), `"key":"a"`, `"key":"c"`, 1)
+	require.NotEqual(t, doc.String(), out)
+	return out
 }
 
 func publishWithoutRoom(t *testing.T, api *Api, ctx context.Context, epoch int64) {
 	t.Helper()
 	b, err := api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
-	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), draftWithoutRoom(b))
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), draftWithoutRoom(t, b))
 	require.NoError(t, err)
 	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), epoch, "editor")
 	require.NoError(t, err)

@@ -7,6 +7,7 @@ package model
 
 import (
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -176,18 +177,30 @@ func TestPlacementBeforeSurveyPostgres(t *testing.T) {
 	require.Equal(t, got, storedInstallation(t, f.api, f.ctx, edit.DeviceId))
 }
 
+// duringSurvey runs act while a survey of the device is written and not committed.
+func duringSurvey(t *testing.T, f *pgFixture, id uint, act func()) {
+	t.Helper()
+	in := InstalledPositionInput{Latitude: 41, Longitude: -3}
+	require.NoError(t, f.mgr.DB(f.ctx).Transaction(func(tx *gorm.DB) error {
+		cols := in.installedColumns(InstalledSourceSurvey, time.Now().UTC().Truncate(time.Microsecond))
+		if err := writeInstalledOnTx(tx, &Device{}, id, cols); err != nil {
+			return err
+		}
+		act()
+		return nil
+	}))
+}
+
 // A placement that meets an uncommitted survey is refused whole; run again, it
 // keeps the survey.
 func TestPlacementDuringSurveyPostgres(t *testing.T) {
 	f, edit, point := placementPgFixture(t)
 	var refused error
-	duringDeviceUpdate(t, f, func(*gorm.DB) { _, refused = f.api.PlaceDevice(f.ctx, edit, point) })
-	_, err := survey(f, edit.DeviceToken)
-	require.NoError(t, err)
+	duringSurvey(t, f, edit.DeviceId, func() { _, refused = f.api.PlaceDevice(f.ctx, edit, point) })
 	require.ErrorIs(t, refused, errDevicesBusy)
 	require.Zero(t, f.count(&Placement{}))
 	want := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
-	_, err = f.api.PlaceDevice(f.ctx, edit, point)
+	_, err := f.api.PlaceDevice(f.ctx, edit, point)
 	require.NoError(t, err)
 	require.Equal(t, want, storedInstallation(t, f.api, f.ctx, edit.DeviceId))
 }
@@ -201,7 +214,7 @@ func TestPlacementPublishAgainstSurveyPostgres(t *testing.T) {
 		require.NoError(t, err)
 		b, err := f.api.BuildingByToken(f.ctx, "hq")
 		require.NoError(t, err)
-		saved, err := f.api.SaveBuildingDraft(f.ctx, "hq", buildingStamp(b), draftWithoutRoom(b))
+		saved, err := f.api.SaveBuildingDraft(f.ctx, "hq", buildingStamp(b), draftWithoutRoom(t, b))
 		require.NoError(t, err)
 		return f, edit, func() error {
 			_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(saved), epoch, "editor")
@@ -217,9 +230,7 @@ func TestPlacementPublishAgainstSurveyPostgres(t *testing.T) {
 	t.Run("survey first", func(t *testing.T) {
 		f, edit, publish := setup(t)
 		var refused error
-		duringDeviceUpdate(t, f, func(*gorm.DB) { refused = publish() })
-		_, err := survey(f, edit.DeviceToken)
-		require.NoError(t, err)
+		duringSurvey(t, f, edit.DeviceId, func() { refused = publish() })
 		require.True(t, rdb.IsLockContention(refused), "%v", refused)
 		require.NotNil(t, pins(t, f)[0].SpaceKey)
 		want := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
