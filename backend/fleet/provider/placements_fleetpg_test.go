@@ -23,7 +23,7 @@ func TestFleetPGPlacementLocksAndRole(t *testing.T) {
 	ctx := t.Context()
 	const key = "placement-test"
 	hash := sha256.Sum256([]byte(key))
-	require.NoError(t, f.db.Exec("INSERT INTO provider_adoption_keys (key_hash, project_id) VALUES (?, 'project-a')", hash[:]).Error)
+	require.NoError(t, f.db.Exec("INSERT INTO provider_adoption_keys (project_id, key_hash) VALUES ('project-a', ?)", hash[:]).Error)
 	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test',?)", PermissionPlace).Error)
 	require.NoError(t, f.AcceptPlan(ctx, "project-a", f.actor, f.plan(t), BuildCatalog("v1.14.0"), time.Minute))
 	r, p := readyCell(time.Now())
@@ -71,7 +71,7 @@ func TestFleetPGReservationSingleWinner(t *testing.T) {
 	r, p := readyCell(time.Now())
 	const key = "placement-test"
 	hash := sha256.Sum256([]byte(key))
-	require.NoError(t, f.db.Exec("INSERT INTO provider_adoption_keys (key_hash, project_id) VALUES (?, 'project-a')", hash[:]).Error)
+	require.NoError(t, f.db.Exec("INSERT INTO provider_adoption_keys (project_id, key_hash) VALUES ('project-a', ?)", hash[:]).Error)
 	require.NoError(t, f.db.Exec("INSERT INTO provider_project_grants VALUES ('project-a','issuer','actor','inc1.test',?)", PermissionPlace).Error)
 	p.Pending, p.Name, p.Tier = true, "Acme", "silver"
 	seed := f.list.DeepCopy()
