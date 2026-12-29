@@ -357,6 +357,28 @@ test('the flat plan never asks for three.js, a choice stays from view to view, a
   await expect(page.getByTestId('chosen-device')).toContainText('Leak sensor');
 });
 
+for (const view of ['Stacked floors', '3D with walls']) test(`${view}: the view goes along when a chosen device moves to another floor`, async ({ page, baseURL }) => {
+  let now = tower();
+  await page.clock.install();
+  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => now });
+  await towered(page);
+  await page.getByRole('radio', { name: view }).click();
+  const alarm = page.getByRole('region', { name: 'Active alarms' }).getByRole('button', { name: /Cold store temperature/ });
+  await alarm.click();
+  await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-room-name="f1-store"]')).toBeAttached();
+  const { publishedBuilding: before } = now;
+  now = { publishedBuilding: { ...before, placements: before.placements.map((p) => (p.deviceToken === 'cold-1' ? { ...p, floorKey: 'g', roomKey: 'plant', point: { x: 14.5, y: 1.6, z: 1 } } : p)) } };
+  await page.clock.fastForward(61_000);
+  // The 3D view names the rooms of the floor it is on.
+  await expect(page.locator('[data-room-name="plant"]')).toBeAttached();
+  await expect(page.locator('[data-room-name="f1-store"]')).toHaveCount(0);
+  await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
+  await expect(page.getByRole('radio', { name: /Ground floor/ })).toBeChecked();
+  await alarm.click();
+  await expect(page.getByRole('radio', { name: /Ground floor/ })).toBeChecked();
+});
+
 test('floors are picked with the keyboard at 400 px, one picture at a time, and an alarm goes to its floor', async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', 400, 'en', { PublishedBuilding: () => tower() });
   const asked: string[] = [];
