@@ -56,6 +56,11 @@ func openPromotions(tx *gorm.DB, tenant string, now time.Time, generation int64)
 		Where("intents.id = "+number("IntentID")+" AND intents.token = "+subject("Token")).
 		Where("intents.published_version = "+number("Version")+" AND intents.epoch = "+number("Epoch")).
 		Where("EXISTS (?)", planned)
+	tx = tx.Where(number("PolicyGeneration")+" = ?", generation).Where("EXISTS (?)", current)
+	return openReviewRounds(tx, tenant, now)
+}
+
+func openReviewRounds(tx *gorm.DB, tenant string, now time.Time) *gorm.DB {
 	expires, reviewBy, at := "reviews::jsonb -> -1 ->> 'ExpiresAt'", "(reviews::jsonb -> -1 ->> 'ReviewBy')::timestamptz", "?"
 	var clock any = now
 	if !isPostgres(tx) {
@@ -63,13 +68,16 @@ func openPromotions(tx *gorm.DB, tenant string, now time.Time, generation int64)
 		clock = now.UTC().Format(time.RFC3339Nano)
 	}
 	return tx.Where("tenant_id = ? AND revoked_at IS NULL", tenant).
-		Where(number("PolicyGeneration")+" = ?", generation).Where("EXISTS (?)", current).
 		Where("("+expires+") IS NULL").Where(reviewBy+" > "+at, clock).Order(reviewBy).Order("digest")
 }
 
 // IntentApprovalsWaiting lists the open reviews that wait for THIS person's vote. It votes on
 // nothing: ApproveIntentActivation checks the subject, the round and the standing again.
 func (api *Api) IntentApprovalsWaiting(ctx context.Context) (WaitingPromotions, error) {
+	return api.waitingPromotions(ctx, false)
+}
+
+func (api *Api) waitingPromotions(ctx context.Context, outcomes bool) (WaitingPromotions, error) {
 	var out WaitingPromotions
 	tenant, err := tenantOf(ctx)
 	if err != nil {
@@ -82,7 +90,7 @@ func (api *Api) IntentApprovalsWaiting(ctx context.Context) (WaitingPromotions, 
 	if err := checkActor(claims.Username); err != nil {
 		return out, err
 	}
-	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{StatementTimeout: 2500 * time.Millisecond}, func(_ context.Context, tx *gorm.DB) error {
+	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{StatementTimeout: 2500 * time.Millisecond}, func(ctx context.Context, tx *gorm.DB) error {
 		out = WaitingPromotions{}
 		policy, err := api.currentActuationPolicy(tx, tenant)
 		if err != nil || !policy.Enabled {
@@ -91,6 +99,9 @@ func (api *Api) IntentApprovalsWaiting(ctx context.Context) (WaitingPromotions, 
 		now, err := api.dbNow(tx)
 		if err != nil {
 			return err
+		}
+		if outcomes {
+			return api.waitingOutcomes(ctx, tx, tenant, claims.Username, now, policy.Generation, &out)
 		}
 		var rows []promotionRow
 		if err := openPromotions(tx, tenant, now, policy.Generation).Limit(promotionScanLimit + 1).Find(&rows).Error; err != nil {
