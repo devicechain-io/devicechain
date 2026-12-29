@@ -210,6 +210,9 @@ func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.Updated
 
 func (r *buildingDraft) SeveralFloors() bool { return model.BuildingV2Writes() }
 
+// EquipmentWrites is false because this release reads plans with equipment and refuses to write them.
+func (r *buildingDraft) EquipmentWrites() bool { return false }
+
 func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*buildingDraft, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
 		return nil, err

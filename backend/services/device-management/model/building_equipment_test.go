@@ -76,6 +76,7 @@ func TestEquipmentCeiling(t *testing.T) {
 	body := strings.Replace(pumpBody, "[1,2,1]", "[1,2,1.0005]", 1)
 	_, _, err := readBuildingDocument([]byte(equipmentDoc(planWith(squareRoom), body)), true)
 	require.ErrorContains(t, err, "height")
+	require.ErrorAs(t, err, new(*InvalidArgumentError), "the editor shows this reason")
 }
 
 func TestEquipmentAnchor(t *testing.T) {

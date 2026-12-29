@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -345,6 +346,27 @@ func TestBuildingDraftSeveralFloors(t *testing.T) {
 		res := s.Exec(ctx, `{buildingDraft(token:"hq"){severalFloors}}`, "", nil)
 		require.Empty(t, res.Errors)
 		require.JSONEq(t, `{"buildingDraft":{"severalFloors":`+want+`}}`, string(res.Data))
+	}
+}
+
+// Whatever the switches say, the editor is told exactly what a save of such a plan would answer.
+func TestBuildingDraftEquipmentWrites(t *testing.T) {
+	ctx, api := buildingWire(t)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	for _, value := range []string{"", "false", "true"} {
+		t.Setenv("DC_BUILDINGS_V2_WRITES", value)
+		t.Setenv("DC_BUILDINGS_V3_WRITES", value)
+		b, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(b.Draft, &doc))
+		doc["schemaVersion"], doc["equipment"] = 3, []any{}
+		raw, err := json.Marshal(doc)
+		require.NoError(t, err)
+		_, refused := api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), string(raw))
+		res := s.Exec(ctx, `{buildingDraft(token:"hq"){equipmentWrites}}`, "", nil)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, fmt.Sprintf(`{"buildingDraft":{"equipmentWrites":%t}}`, refused == nil), string(res.Data), "%q: %v", value, refused)
 	}
 }
 
