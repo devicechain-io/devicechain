@@ -8,7 +8,7 @@ title: Credenciales de dispositivo
 La **identidad** de un dispositivo es su token estable. Sus **credenciales** son el material que presenta para autenticarse, y se mantienen separadas de esa identidad. Un dispositivo puede tener varias credenciales y rotarlas sin cambiar su identidad.
 
 :::note Estado
-Disponible. Gestionas las credenciales desde la pestaña **Credenciales** de la página de detalle del dispositivo en la consola, o mediante la API GraphQL de device-management.
+Disponible. Gestionas las credenciales desde la sección **Credenciales** de la página de detalle del dispositivo en la consola, o mediante la API GraphQL de device-management.
 :::
 
 ## Tipos de credencial
@@ -29,7 +29,7 @@ Un secreto es de **solo escritura**, y ambos tipos lo tienen: la contraseña de 
 
 Así que, sea cual sea el tipo, leer las credenciales de un dispositivo no te da lo necesario para autenticarte como ese dispositivo. Aun así puedes encontrar una credencial por su token: `deviceCredentials` acepta el token, o la huella, como `credentialId` en sus criterios, y la plataforma calcula el resumen del token que escribes antes de buscar coincidencias.
 
-Toda consulta que devuelve una credencial sigue requiriendo **`device:write`**, no `device:read`, porque el listado nombra los usuarios, las caducidades y el estado de un dispositivo. Un usuario de solo lectura no puede listar las credenciales de un dispositivo, y por eso la consola no le muestra la pestaña **Credenciales**. El requisito no le quita nada a quien tiene `device:write`, que ya puede registrar una credencial para cualquier dispositivo del inquilino. Lo que hace es mantener el listado fuera de la base de solo lectura que recibe todo miembro habilitado del inquilino.
+Toda consulta que devuelve una credencial sigue requiriendo **`device:write`**, no `device:read`, porque el listado nombra los usuarios, las caducidades y el estado de un dispositivo. Un usuario de solo lectura no puede listar las credenciales de un dispositivo, y por eso la consola no le muestra la sección **Credenciales**. El requisito no le quita nada a quien tiene `device:write`, que ya puede registrar una credencial para cualquier dispositivo del inquilino. Lo que hace es mantener el listado fuera de la base de solo lectura que recibe todo miembro habilitado del inquilino.
 
 ## Cómo presenta un dispositivo una credencial
 
@@ -131,7 +131,7 @@ La métrica `devicechain_devicemanagement_credential_checks_total` cuenta cada v
 
 ## Registrar una credencial (consola)
 
-1. Abre la página de detalle del dispositivo y selecciona la pestaña **Credenciales**.
+1. Abre la página de detalle del dispositivo y abre la sección **Credenciales** de la pestaña **Conexión**.
 2. Elige el **tipo** de credencial y completa los campos de ese tipo: genera o pega un token de acceso, o introduce un usuario y una contraseña para MQTT-basic. Para la contraseña, escribe una o haz clic en **Generar contraseña segura**.
 3. Haz clic en **Agregar credencial**.
 4. Aparece un aviso con la contraseña (en `MQTT_BASIC`) o el token de acceso (en `ACCESS_TOKEN`) y un botón para copiarlo. **Cópialo ahora**: es la única vez que se muestra. Haz clic en **Listo** cuando la tengas. Salir de la página, recargarla o abrir otro dispositivo también borra el aviso.

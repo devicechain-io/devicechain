@@ -204,7 +204,7 @@ gql device-management "$DC_TOKEN" 'mutation($t:String!,$d:String!){setDeviceProf
 {"data":{"setDeviceProfileDecoder":{"token":"room-sensor"}}}
 ```
 
-In the console, the same document goes in **Devices → Device Profiles →** your profile **→ Decoder**, where the field table writes these expressions for you.
+In the console, the same document goes in **Devices → Device profiles →** your profile **→ Decoder**, where the field table writes these expressions for you.
 
 ## 4. The rule, and publishing {#4-the-rule}
 

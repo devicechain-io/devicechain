@@ -29,9 +29,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 在表单中编写 {#authoring-in-the-form}
 
-表单是编写单条规则最快的方式。你需要填写名称、可选的描述、令牌（规则的永久 ID）、**Rule type**（规则类型）和 **Severity**（严重程度），然后填写该规则类型所需的字段。
+表单是编写单条规则最快的方式。你需要填写名称、可选的描述、ID（规则的永久 ID）、**Rule type**（规则类型）和 **Severity**（严重程度），然后填写该规则类型所需的字段。
 
-<GuideShot id="rule-form-new" alt="表单模式下的 New detection rule 抽屉。顶部的 Start from a preset 框提供 Device silent、Above threshold for a duration 和 Low battery。下方是 Name、Description 和 Token 输入框，设为 Threshold 的 Rule type，设为 none 的 Severity，一个 Enabled 复选框，一个 Scope to an entity group 复选框，以及 Condition 部分。" />
+<GuideShot id="rule-form-new" alt="表单模式下的 New detection rule 抽屉。顶部的 Start from a preset 框提供 Device silent、Above threshold for a duration 和 Low battery。下方是 Name、Description 和 ID 输入框，设为 Threshold 的 Rule type，设为 none 的 Severity，一个 Enabled 复选框，一个 Scope to an entity group 复选框，以及 Condition 部分。" />
 
 表单各部分，自上而下：
 

@@ -28,7 +28,7 @@ Las entradas más recientes aparecen primero, 25 por página. Cada fila muestra:
 | Actor | Quién lo hizo: la identidad con la sesión iniciada, normalmente una dirección de correo. |
 | Operación | **Crear**, **Actualizar** o **Eliminar**. |
 | Tabla | El tipo de registro que cambió, como `devices`, `assets`, `device_credentials` o `alarms`. |
-| Objetivo | Una etiqueta del registro que cambió, normalmente su token o un ID. |
+| Objetivo | Una etiqueta del registro que cambió, normalmente su ID. |
 | Filas | Cuántos registros afectó el cambio. |
 
 <GuideShot id="audit-journal" alt="La pantalla Auditoría filtrada por la operación Crear y un actor. Cada fila muestra la hora, la dirección de correo del actor, una insignia verde Crear, una tabla como device_replacements, device_credentials, devices, entity_relationships o assets, el objetivo y 1 fila." />

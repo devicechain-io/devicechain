@@ -277,7 +277,7 @@ Turn either on only after every `event-sources` and `device-management` replica 
 
 ### 3. Send a payload {#device-connection-send}
 
-The **Send data** tab of a device in the console has a **Raw payload** choice that builds these commands for the device's own credential. Put the six bytes in a file:
+The **Send data** section of a device in the console has a **Raw payload** choice that builds these commands for the device's own credential. Put the six bytes in a file:
 
 ```bash
 printf '\x00\xd7\x5a\x0c\xe4\x01' > payload.bin
@@ -303,7 +303,7 @@ mosquitto_pub --cafile instance-ca.crt \
   -f payload.bin
 ```
 
-A `202` or an MQTT acknowledgement means the payload was received, not that it decoded. Look for the readings on the device's Events tab: `temperature` 21.5, `humidity` 45, `battery` 3300 and `door` 1.
+A `202` or an MQTT acknowledgement means the payload was received, not that it decoded. Look for the readings on the device's Readings and events tab: `temperature` 21.5, `humidity` 45, `battery` 3300 and `door` 1.
 
 ### 4. When it does not work {#device-connection-failures}
 

@@ -11,9 +11,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 本章面向租户管理员以及发布设备软件的人员，介绍控制台界面；更新如何端到端运作，请参阅[空中更新](/concepts/over-the-air-updates)，创建密钥和为制品签名请参阅[为更新签名](/guides/signing-updates)。
 
-更新服务是可选的，并非每个安装都运行它。如果你的实例没有运行，侧边栏中就没有 **Updates** 组，设备也没有 Updates 选项卡。参见[启用](/concepts/over-the-air-updates#enabling)。
+更新服务是可选的，并非每个安装都运行它。如果你的实例没有运行，侧边栏中就没有 **Updates**（更新）组，设备也没有 Updates 部分。参见[启用](/concepts/over-the-air-updates#enabling)。
 
-侧边栏中，**Devices → Updates** 有三个界面：**Artifacts**（制品）、**Rollouts**（发布）和 **Signers**（签名者）。更新整个设备组在 [Rollouts](#rollouts) 上进行。为设备分配更新在设备自己的页面上进行，即其 [Updates 选项卡](#assigning-an-update-to-a-device)。
+侧边栏中，**Operate → Updates**（运维 → 更新） 有三个界面：**Artifacts**（制品）、**Rollouts**（发布）和 **Signers**（签名者）。更新整个设备组在 [Rollouts](#rollouts) 上进行。为设备分配更新在设备自己的页面上进行，即其 [Updates 部分](#assigning-an-update-to-a-device)。
 
 ## 制品 {#artifacts}
 
@@ -27,18 +27,18 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Available**（可用）：内容已存储并通过校验，因此制品可以分配。
 - **Retired**（已停用）：制品已不再用于新的分配。其元数据和内容保留。
 
-**Any trust**（任意信任状态）和 **Any state**（任意状态）选择器会筛选整个目录。**Filter this page…**（筛选本页）框则不同：它只缩小已加载页面的范围，按名称、版本、部件、令牌或摘要匹配。要查看更多，请使用 **Next**（下一页）。
+**Any trust**（任意信任状态）和 **Any state**（任意状态）选择器会筛选整个目录。**Filter this page…**（筛选本页）框则不同：它只缩小已加载页面的范围，按名称、版本、部件、ID 或摘要匹配。要查看更多，请使用 **Next**（下一页）。
 
 ### 添加制品 {#adding-an-artifact}
 
 点击 **New artifact**（新建制品）。你从文件开始，其余由控制台一步完成：在浏览器中计算文件的大小和 SHA-256，声明制品，并上传内容。
 
-<GuideShot id="updates-artifact-new" alt="New artifact 抽屉。有“Choose file”按钮并附说明 Largest accepted: 512 MiB，然后是 Kind、Name、Version、Component、Token、Compatible device profiles 和 Media type 字段。" />
+<GuideShot id="updates-artifact-new" alt="New artifact 抽屉。有“Choose file”按钮并附说明 Largest accepted: 512 MiB，然后是 Kind、Name、Version、Component、ID、Compatible device profiles 和 Media type 字段。" />
 
 1. 点击 **Choose file**（选择文件）。按钮下方显示你的实例接受的最大文件；更大的文件在发送任何内容之前就会被拒绝。
 2. 选择 **Kind**（类型）：Firmware、Software 或 Configuration。
 3. 输入 **Name**（名称）、**Version**（版本）和 **Component**（部件）。版本是平台不解析的标签。部件是此更新所针对的设备部分，例如 `firmware` 或 `app/agent`。名称、部件和版本的组合必须唯一。
-4. **Token**（令牌）会根据名称和版本自动填入，你可以修改。
+4. **ID**会根据名称和版本自动填入，你可以修改。
 5. 选择 **Compatible device profiles**（兼容的设备配置文件）。制品只能分配给使用这些配置文件的设备，因此至少选择一个。
 6. 可选：设置 **Media type**（媒体类型，留空则为 `application/octet-stream`）、**Source**（来源）和 **Notes**（备注）。
 7. 点击 **Declare and upload**（声明并上传）。
@@ -49,7 +49,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 制品页面 {#the-artifact-page}
 
-打开制品即可看到它的页面。页眉显示名称和版本、令牌，以及其信任状态、状态和类型的徽章。**Retire**（停用）在你确认后将制品从新的分配中撤下。停用无法撤销。
+打开制品即可看到它的页面。页眉显示名称和版本、ID，以及其信任状态、状态和类型的徽章。**Retire**（停用）在你确认后将制品从新的分配中撤下。停用无法撤销。
 
 <GuideShot id="updates-artifact-signed" alt="Thermostat firmware 2.4.0 的页面，带有 Signed、Available 和 FIRMWARE 徽章以及 Retire 按钮。Details 面板列出部件、版本、大小、媒体类型、摘要、声明时间和最后更改时间、兼容的配置文件 bp-thermostat-profile，以及记录的 notes、source 和 uploadedBy 条目。其下的 Signatures and trust 面板显示 Signed 徽章和一个来自 Acme release signing key 的签名。" />
 
@@ -83,7 +83,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 签名者 {#signers}
 
-**签名者**是你的租户信任的、可为制品担保的公钥。只存储公钥；私钥保留在签名者手中。打开 **Devices → Updates → Signers**。
+**签名者**是你的租户信任的、可为制品担保的公钥。只存储公钥；私钥保留在签名者手中。打开 **Operate → Updates → Signers**。
 
 <GuideShot id="updates-signers-list" alt="Signers 列表，有两个签名者：Acme release signing key，ED25519，Active，有 2 个仅由它签名的制品和 Revoke 按钮；以及 Contract manufacturer key (2025)，ECDSA_P256，Revoked，附有吊销时间和 0 个仅由它签名的制品。" />
 
@@ -112,11 +112,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 为设备分配更新 {#assigning-an-update-to-a-device}
 
-更新逐台分配，在设备的页面上进行。打开设备并选择 **Updates** 选项卡。只有当你的实例运行更新服务，且你有权读取更新时，该选项卡才会出现。
+更新逐台分配，在设备的页面上进行。打开设备并打开 **Commands** 选项卡中的 **Updates** 部分。只有当你的实例运行更新服务，且你有权读取更新时，该部分才会出现。
 
-<GuideShot id="updates-device-tab" alt="Lobby thermostat 设备的 Updates 选项卡。在 Current update 下，Thermostat firmware 2.4.0 为 Signed 和 QUEUED，附有部件、尝试 ID、进度 Not reported、上次报告时间、分配者、Needs reboot Yes，以及固定的签名者 Acme release signing key（ACTIVE）。随后是“Cancel update”按钮。下方的 Assign an update 部分有 Artifact 选择器、一条设备已有更新正在进行的说明，以及禁用的 Assign 按钮。" />
+<GuideShot id="updates-device-tab" alt="Lobby thermostat 设备的 Updates 部分。在 Current update 下，Thermostat firmware 2.4.0 为 Signed 和 QUEUED，附有部件、尝试 ID、进度 Not reported、上次报告时间、分配者、Needs reboot Yes，以及固定的签名者 Acme release signing key（ACTIVE）。随后是“Cancel update”按钮。下方的 Assign an update 部分有 Artifact 选择器、一条设备已有更新正在进行的说明，以及禁用的 Assign 按钮。" />
 
-顶部的链接指向签名指南和签名者的工作方式。**Refresh**（刷新）重新加载该选项卡。
+顶部的链接指向签名指南和签名者的工作方式。**Refresh**（刷新）重新加载该部分。
 
 ### 当前更新 {#current-update}
 
@@ -148,13 +148,13 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 被禁用的设备 {#a-disabled-device}
 
-当设备被禁用时，选项卡会说明它已与更新隔绝。在设备重新启用之前不能分配新的更新，**Assign** 处于禁用状态。禁用设备不会召回已在进行中的更新；如果不希望它继续，请在此选项卡上取消。取消时，仍在排队的更新会立即取消；设备已经接手的更新在设备被禁用期间保持 **Cancel pending**，因为它的报告会被拒绝：取消在设备重新启用并确认时完成，否则更新会在其所处阶段的截止期以超时结束。
+当设备被禁用时，该部分会说明它已与更新隔绝。在设备重新启用之前不能分配新的更新，**Assign** 处于禁用状态。禁用设备不会召回已在进行中的更新；如果不希望它继续，请在此部分中取消。取消时，仍在排队的更新会立即取消；设备已经接手的更新在设备被禁用期间保持 **Cancel pending**，因为它的报告会被拒绝：取消在设备重新启用并确认时完成，否则更新会在其所处阶段的截止期以超时结束。
 
 ## 发布 {#rollouts}
 
 **Rollouts**（发布）每次只更新少量设备，从而更新整个设备组。当一次一台太慢、一次全部又风险太大时使用它。
 
-**New rollout**（新建发布）需要填写令牌、可选的名称、**Artifact**（制品，仅列出可用的制品）、**Device group**（设备组）、**Devices updating at once**（同时更新的设备数）以及可选的 **Failure threshold**（失败阈值）。发布以草稿形式创建，此时不会向任何设备发送内容。
+**New rollout**（新建发布）需要填写 ID、可选的名称、**Artifact**（制品，仅列出可用的制品）、**Device group**（设备组）、**Devices updating at once**（同时更新的设备数）以及可选的 **Failure threshold**（失败阈值）。发布以草稿形式创建，此时不会向任何设备发送内容。
 
 ### 分阶段发布 {#rollout-stages}
 
@@ -186,7 +186,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - **Start**（开始）冻结设备组当前的成员作为本次发布的设备，并通知前几台设备更新。之后加入该组的设备不包括在内；离开该组的设备仍留在发布中。
 - **Pause**（暂停）停止通知更多设备。已在更新的设备会继续，**Resume**（恢复）从停下的地方继续。
-- **Abort**（中止）取消尚未通知的设备并结束发布。已在更新的设备会被留下完成更新；你可以在其自己的 [Updates 选项卡](#assigning-an-update-to-a-device)中取消其中任意一台。
+- **Abort**（中止）取消尚未通知的设备并结束发布。已在更新的设备会被留下完成更新；你可以在其自己的 [Updates 部分](#assigning-an-update-to-a-device)中取消其中任意一台。
 
 摘要显示待处理、进行中、成功、失败、未知、已取消和已跳过的设备数量，**Devices**（设备）表列出每台设备及其结果，并可按结果筛选。被跳过的设备是按与单台分配相同的规则被拒绝的（例如已停用的设备，或正忙于另一项更新的设备），其 **Reason**（原因）列会说明原因。结果未知的设备计为失败，并继续占用 **Devices updating at once** 中的名额。
 
