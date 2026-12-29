@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-device-management/packageclient"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/credential"
@@ -361,6 +362,9 @@ type Api struct {
 	// a pod of the previous release cannot evaluate them.
 	Areas3D bool
 	Zones3D bool
+
+	AutomationPackages bool
+	PackageClient      *packageclient.Client
 
 	// CalculatedMetricsCeiling, when set, supplies how many calculated metrics one of the
 	// tenant's profiles may publish. NIL MEANS THE PLATFORM DEFAULT, WHICH IS ZERO: with

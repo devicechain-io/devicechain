@@ -117,6 +117,20 @@ func TestPackagePlanMissingAndAmbiguous(t *testing.T) {
 	}
 }
 
+// A rule with the same numbers on a measurement in another unit is not the alarm of the file.
+func TestPackagePlanUnitMismatchIsNotPresent(t *testing.T) {
+	ctx, s, b := planInput()
+	r := &TargetRule{Tenant: "local", Token: "existing", ProfileID: 42, Enabled: true, ProfileWide: true}
+	r.Definition = []byte(strings.Replace(packageRule, "temp", "room_c", 1))
+	s.Rules = []*TargetRule{r}
+	s.Metrics[0].Metric.Unit = "°F"
+	p, err := planSnapshot(ctx, s, packageFile, b)
+	require.Empty(t, err)
+	require.False(t, p[0].Identical)
+	require.Contains(t, p[0].Refusals, solutionwire.RuleRefusal("METRIC_UNIT_DIFFERS"))
+	require.Contains(t, p[0].Refusals, solutionwire.RuleRefusal("ALARM_KEY_IN_USE"))
+}
+
 func TestPackagePlanConflicts(t *testing.T) {
 	ctx, s, b := planInput()
 	r := &TargetRule{Tenant: "local", Token: "existing", ProfileID: 42, Enabled: true, ProfileWide: true}

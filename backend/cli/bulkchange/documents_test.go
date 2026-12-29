@@ -54,8 +54,14 @@ var intentSeamOperations = []string{
 // are declared after the bulk-change section marker too.
 var agentProposalOperations = []string{"proposeBulkChange"}
 
+// automationPackageOperations are the operations of automation packages. Their types are declared
+// after the bulk-change section marker too.
+var automationPackageOperations = []string{
+	"exportAutomationPackage", "planAutomationPackage", "applyAutomationPackageRule",
+}
+
 // unservedDroppedOperations are the fields unservedSDL takes out.
-var unservedDroppedOperations = slices.Concat(bulkChangeOperations, intentSeamOperations, agentProposalOperations)
+var unservedDroppedOperations = slices.Concat(bulkChangeOperations, intentSeamOperations, agentProposalOperations, automationPackageOperations)
 
 // unservedSDL is the served schema with bulk changes taken out: what a build from before they were
 // served answers (bulkChangeReadiness only). It drops the bulk-change section of type definitions and

@@ -13,6 +13,7 @@ import (
 	"fmt"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-device-management/packageclient"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 )
@@ -29,6 +30,11 @@ type Validator struct {
 // endpoint URL.
 func NewValidator(client *svcclient.Client, graphqlURL string) *Validator {
 	return &Validator{client: client, url: graphqlURL}
+}
+
+// Packages shares the validator's device:read client and endpoint.
+func (v *Validator) Packages() *packageclient.Client {
+	return &packageclient.Client{Peer: v.client, URL: v.url}
 }
 
 // validateQuery compiles + cost-gates each submitted rule, returning the per-rule
