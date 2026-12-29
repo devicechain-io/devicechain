@@ -57,8 +57,10 @@ func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *Pl
 			return 0, ErrBuildingConflict
 		}
 	}
+	var changes positionChanges
 	db := api.RDB.DB(ctx)
 	err := unitTransaction(db, func(tx *gorm.DB) error {
+		changes = nil // Discard evictions from rolled-back attempts.
 		if _, err := boundUnitWaits(tx); err != nil {
 			return err
 		}
@@ -96,10 +98,19 @@ func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *Pl
 			return ErrBuildingConflict
 		}
 		if point == nil {
+			if p.InferredAt != nil {
+				plan, err := placementPlan(tx, source)
+				if err != nil {
+					return err
+				}
+				if err := changes.clear(tx, device, p, plan.Frame); err != nil {
+					return err
+				}
+			}
 			if err := tx.Delete(&p).Error; err != nil {
 				return err
 			}
-		} else if err := writePlacement(tx, edit, point, &p); err != nil {
+		} else if err := changes.writePlacement(tx, device, edit, point, &p); err != nil {
 			return err
 		}
 		for _, rev := range revisions {
@@ -112,19 +123,33 @@ func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *Pl
 	if err != nil {
 		return 0, err
 	}
+	changes.evict(api, ctx)
 	return target.Epoch + 1, nil
 }
 
-func writePlacement(tx *gorm.DB, edit PlacementEdit, point *PlacementPoint, p *Placement) error {
-	target := edit.Target
+func placementPlan(tx *gorm.DB, target PlacementRevision) (*buildingPlan, error) {
 	var v BuildingVersion
 	if err := buildingVersion(tx, target.BuildingId, target.Version, &v); err != nil {
-		return err
+		return nil, err
 	}
 	plan, _, err := decodeBuildingPlan(v.Document, true)
+	return plan, err
+}
+
+func (changes *positionChanges) writePlacement(tx *gorm.DB, device *Device, edit PlacementEdit, point *PlacementPoint, p *Placement) error {
+	target := edit.Target
+	plan, err := placementPlan(tx, target)
 	if err != nil {
 		return err
 	}
+	previous := plan
+	if edit.From != nil && p.InferredAt != nil {
+		previous, err = placementPlan(tx, *edit.From)
+		if err != nil {
+			return err
+		}
+	}
+	owned := p.ownsPosition(device, previous.Frame)
 	p.DeviceId, p.DeviceToken = edit.DeviceId, edit.DeviceToken
 	p.FloorKey, p.SpaceKey = point.FloorKey, &point.SpaceKey
 	p.XMm, p.YMm, p.ZMm = &point.XMm, &point.YMm, &point.ZMm
@@ -142,10 +167,15 @@ func writePlacement(tx *gorm.DB, edit PlacementEdit, point *PlacementPoint, p *P
 		}
 		p.BuildingId = target.BuildingId
 	}
+	if err := changes.infer(tx, device, p, plan.Frame, owned); err != nil {
+		return err
+	}
 	if p.ID == 0 {
 		return tx.Create(p).Error
 	}
-	return tx.Model(p).Updates(p).Error
+	// Include a nil stamp when an independent writer took over.
+	return tx.Model(p).Select("BuildingId", "FloorKey", "SpaceKey", "XMm", "YMm", "ZMm",
+		"UpdatedBy", "InferredAt", "UpdatedAt").Updates(p).Error
 }
 
 func (p Placement) fits(floor planFloor) bool {
@@ -166,23 +196,30 @@ func advancePlacementEpoch(tx *gorm.DB, id uint) error {
 		UpdateColumn("placement_epoch", gorm.Expr("placement_epoch + 1")).Error
 }
 
-func reconcileBuildingPlacements(tx *gorm.DB, b *Building, plan *buildingPlan, actor string) error {
+func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Building, plan *buildingPlan, actor string) error {
 	var pins []Placement
 	if err := tx.Where("building_id = ? AND space_key IS NOT NULL", b.ID).Find(&pins).Error; err != nil {
 		return err
 	}
 	var lost []uint
+	owned := make(map[uint]Placement)
 	for _, p := range pins {
 		if !p.fits(plan.Floors[0]) {
 			lost = append(lost, p.ID)
+			if p.InferredAt != nil {
+				owned[p.DeviceId] = p
+			}
 		}
 	}
 	if len(lost) == 0 {
 		return nil
 	}
+	if err := changes.clearLost(tx, owned, plan.Frame); err != nil {
+		return err
+	}
 	err := rdb.ForEachKeyBatch(lost, func(ids []uint) error {
 		return tx.Model(&Placement{}).Where("id IN ?", ids).Updates(map[string]any{
-			"floor_key": plan.Floors[0].Key, "space_key": nil, "x_mm": nil, "y_mm": nil, "z_mm": nil, "updated_by": actor,
+			"floor_key": plan.Floors[0].Key, "space_key": nil, "x_mm": nil, "y_mm": nil, "z_mm": nil, "inferred_at": nil, "updated_by": actor,
 		}).Error
 	})
 	if err != nil {

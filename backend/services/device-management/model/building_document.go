@@ -39,6 +39,11 @@ type planFrame struct {
 	YawDegrees      geo.Decimal `json:"yawDegrees"`
 }
 
+func (f planFrame) geoFrame() geo.Frame {
+	return geo.Frame{OriginLat: float64(f.Latitude), OriginLon: float64(f.Longitude),
+		OriginElevation: float64(f.ElevationMeters), YawDegrees: float64(f.YawDegrees)}
+}
+
 type planFloor struct {
 	Key      string         `json:"key"`
 	Name     string         `json:"name"`
@@ -84,8 +89,7 @@ func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error)
 		return nil, nil, errors.New("unexpected, repeated, missing or null plan field")
 	}
 	f := p.Frame
-	frame := geo.Frame{OriginLat: float64(f.Latitude), OriginLon: float64(f.Longitude),
-		OriginElevation: float64(f.ElevationMeters), YawDegrees: float64(f.YawDegrees)}
+	frame := f.geoFrame()
 	if p.SchemaVersion != 1 || len(p.Floors) != 1 || !validPlanID(f.ID) || core.ValidateToken(f.Token) != nil || f.Revision < 1 {
 		return nil, nil, errors.New("expected plan v1 with a frame revision and one floor")
 	}
