@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -267,7 +268,26 @@ func TestObserveAppliedAfterPublication(t *testing.T) {
 	require.Empty(t, row.Window)
 }
 
-type standing struct{ model.ReviewStandingChecker }
+type standing struct {
+	model.ReviewStandingChecker
+	deny bool
+}
+
+func (s standing) PrincipalSessionStanding(_ context.Context, pairs []model.PrincipalSession, required []string) (map[model.PrincipalSession]bool, error) {
+	pat := model.PrincipalSession{Principal: "pat", Sid: "sid"}
+	if len(pairs) == 1 && pairs[0].Sid == "" {
+		// An empty sign-in must be rejected locally even with a broken checker.
+		return map[model.PrincipalSession]bool{pairs[0]: true}, nil
+	}
+	if len(pairs) != 1 || pairs[0] != pat {
+		return nil, auth.ErrForbidden
+	}
+	allowed := !s.deny && len(required) == 3
+	for _, a := range []auth.Authority{auth.IntentActuationPolicy, auth.DeviceWrite, auth.FleetOperate} {
+		allowed = allowed && slices.Contains(required, string(a))
+	}
+	return map[model.PrincipalSession]bool{pat: allowed}, nil
+}
 
 func (standing) PrincipalStanding(context.Context, []string, []string) (map[string]bool, error) {
 	return map[string]bool{"owner": true}, nil
@@ -424,6 +444,22 @@ func TestOutcomeStartRefusesProfileRollback(t *testing.T) {
 	var row model.OutcomeOffer
 	require.NoError(t, db.Take(&row).Error)
 	require.Nil(t, row.PermitId)
+}
+
+func TestOutcomeStartNeedsPersonalStanding(t *testing.T) {
+	ctx, api, digest, terms := offeredOutcome(t)
+	claims, _ := auth.ClaimsFromContext(ctx)
+	for _, sid := range []auth.SessionID{"", "sid"} {
+		claims.SessionID = sid
+		api.PrincipalStanding = standing{deny: true}
+		require.EqualError(t, Start(ctx, api, digest, terms), "INVALID_STANDING")
+	}
+	api.PrincipalStanding = standing{}
+	require.NoError(t, Start(ctx, api, digest, terms))
+	var row model.OutcomeOffer
+	require.NoError(t, api.RDB.DB(ctx).Where("review_digest = ?", digest).Take(&row).Error)
+	require.Equal(t, "pat", *row.StartedBy)
+	require.Equal(t, "sid", *row.StartedSession)
 }
 
 func TestOutcomeOfferAfterClosure(t *testing.T) {

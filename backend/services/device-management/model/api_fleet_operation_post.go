@@ -47,6 +47,9 @@ type FleetLease struct {
 	Epoch    int64
 	Grantee  string
 	Deadline time.Time
+
+	outcomePermit  int64
+	outcomeSession string
 }
 
 // FleetPostOutcome is what one attempt to post a line came to.
@@ -411,7 +414,7 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 			return err
 		}
 		if step != nil {
-			if err := api.outcomeGate(tx, step, &op, &line, devID); err != nil {
+			if err := api.outcomeGate(tx, step, &op, &line, devID, lease); err != nil {
 				return err
 			}
 		} else if decided, err = api.intentLineGate(tx, &op, &line, devID); err != nil {

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -363,6 +364,12 @@ func TestAWaveIsAnOrdinaryBoundedBulkChange(t *testing.T) {
 	require.Equal(t, int32(6), op.DriverProtocol, "no v2.0 driver selects this protocol")
 	require.Equal(t, "intent:dim-lamps@2", op.Initiator)
 	require.Equal(t, alice.Name, op.Grantee, "the person's standing is re-checked by the ordinary lease")
+	e.api.PrincipalStanding = e.standing
+	lease, hold, err := e.api.fleetLease(e.ctx, op)
+	require.NoError(t, err)
+	require.Empty(t, hold)
+	require.NotNil(t, lease)
+	require.Equal(t, 1, e.standing.asked)
 	require.Equal(t, []int32{1, 1, 1}, []int32{op.MaxPostsPerSecond, op.FailureThreshold.Int32, op.AmbiguityThreshold.Int32})
 	var contract FleetOperationContract
 	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", op.ID).First(&contract).Error)
@@ -1138,13 +1145,21 @@ type outcomeRun struct {
 	before func()
 }
 
+// Email standing succeeds even after account replacement.
 func (e *outcomeRun) PrincipalStanding(_ context.Context, names, _ []string) (map[string]bool, error) {
+	return map[string]bool{names[0]: true}, nil
+}
+
+func (e *outcomeRun) PrincipalSessionStanding(_ context.Context, pairs []PrincipalSession, required []string) (map[PrincipalSession]bool, error) {
 	if e.before != nil {
 		work := e.before
 		e.before = nil
 		work()
 	}
-	return map[string]bool{names[0]: true}, nil
+	if !slices.Equal(required, fleetStandingAuthorities) || len(pairs) != 1 {
+		return nil, errors.New("wrong posting question")
+	}
+	return map[PrincipalSession]bool{pairs[0]: pairs[0] == (PrincipalSession{Principal: alice.Name, Sid: alice.Session})}, nil
 }
 
 func outcomeSetup(t *testing.T, env *actingEnv) *outcomeRun {
@@ -1349,8 +1364,96 @@ func TestOutcomeAtomicPost(t *testing.T) {
 	e.posts(t, 1)
 }
 
+type replacementStanding struct{ *outcomeRun }
+
+func (replacementStanding) PrincipalSessionStanding(_ context.Context, pairs []PrincipalSession, _ []string) (map[PrincipalSession]bool, error) {
+	return map[PrincipalSession]bool{pairs[0]: pairs[0] == (PrincipalSession{Principal: alice.Name, Sid: "replacement"})}, nil
+}
+
+func TestOutcomeRecreatedEmail(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.api.PrincipalStanding = replacementStanding{e}
+	require.NoError(t, e.pass())
+	e.posts(t, 0)
+	e.stopped(t, FleetPauseAuthorityRevoked)
+}
+
+func TestOutcomeRevokedBetweenSteps(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	require.NoError(t, e.pass())
+	e.report(t, ConfigurationApplied)
+	e.feedback(t, 2*time.Minute, 19, 23)
+	require.NoError(t, e.pass())
+	e.api.PrincipalStanding = replacementStanding{e}
+	e.feedback(t, 31*time.Minute, 19, 23)
+	require.NoError(t, e.pass())
+	e.posts(t, 1)
+	e.stopped(t, FleetPauseAuthorityRevoked)
+}
+
+type uncertainStanding struct {
+	PrincipalStandingChecker
+	err error
+}
+
+func (s uncertainStanding) PrincipalSessionStanding(context.Context, []PrincipalSession, []string) (map[PrincipalSession]bool, error) {
+	return map[PrincipalSession]bool{}, s.err
+}
+
+func TestOutcomeLeaseBinding(t *testing.T) {
+	e, op := waitingOutcome(t)
+	s := &outcomeStep{OutcomeOffer: e.offer}
+	ctx := context.WithValue(e.ctx, outcomeStepKey{}, s)
+	assertHeld := func() {
+		t.Helper()
+		lease, hold, err := e.api.fleetLease(ctx, &op)
+		require.NoError(t, err)
+		require.Nil(t, lease)
+		require.Equal(t, FleetHoldAuthorityUnavailable, hold)
+	}
+	s.PermitId = new(*e.offer.PermitId + 1)
+	assertHeld()
+	s.PermitId = e.offer.PermitId
+	s.StartedBy = new("another")
+	assertHeld()
+	s.StartedBy = e.offer.StartedBy
+	s.StartedSession = new("replacement")
+	e.api.PrincipalStanding = replacementStanding{e}
+	assertHeld()
+
+	// A legacy empty binding can agree with its contract. It is still unusable.
+	s.StartedSession = new("")
+	change := e.db.Model(&FleetOperationContract{}).Where("operation_id = ? AND version = ?", op.ID, op.ContractVersion).Update("actor_session", "")
+	require.NoError(t, change.Error)
+	require.EqualValues(t, 1, change.RowsAffected)
+	assertHeld()
+}
+
+func TestOutcomeUnknownStanding(t *testing.T) {
+	email := &fakeStanding{answer: map[string]bool{alice.Name: true}}
+	for name, checker := range map[string]PrincipalStandingChecker{
+		"absent":     email,
+		"timeout":    uncertainStanding{email, context.DeadlineExceeded},
+		"incomplete": uncertainStanding{email, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, op := waitingOutcome(t)
+			e.api.PrincipalStanding = checker
+			require.NoError(t, e.pass())
+			rt, err := e.api.FleetOperationRuntimeOf(e.ctx, &op)
+			require.NoError(t, err)
+			require.Equal(t, FleetHoldAuthorityUnavailable, rt.HoldCode)
+			e.stopped(t, "")
+			e.posts(t, 0)
+			e.api.PrincipalStanding = e
+			require.NoError(t, e.pass())
+			e.posts(t, 1)
+		})
+	}
+}
+
 func TestOutcomeGate(t *testing.T) {
-	for _, kind := range []string{"stop", "lease", "expiry", "hold", "claims", "edit", "replacement", "stale", "value", "reservation"} {
+	for _, kind := range []string{"stop", "lease", "expiry", "hold", "claims", "edit", "replacement", "stale", "value", "reservation", "session", "starter"} {
 		t.Run(kind, func(t *testing.T) {
 			outcomeRace(t, actingFixture(t, 1), kind)
 		})
@@ -1363,6 +1466,13 @@ func outcomeRace(t *testing.T, env *actingEnv, kind string) {
 		switch kind {
 		case "drivers":
 			require.NoError(t, e.pass())
+		case "session", "starter":
+			column := map[string]string{"session": "started_session", "starter": "started_by"}[kind]
+			// Change only the database row. Updating through e.offer would also
+			// overwrite the fake identity's fields through its shared pointers.
+			change := e.db.Model(&OutcomeOffer{}).Where("permit_id = ?", *e.offer.PermitId).Update(column, "replacement")
+			require.NoError(t, change.Error)
+			require.EqualValues(t, 1, change.RowsAffected)
 		case "stop":
 			require.NoError(t, e.api.StopOutcomeExecution(e.ctx, e.offer.ReviewDigest))
 		case "lease", "expiry":
@@ -1407,6 +1517,16 @@ func outcomeRace(t *testing.T, env *actingEnv, kind string) {
 	require.NoError(t, e.db.Where("intent_permit_id = ?", *e.offer.PermitId).Take(&line).Error)
 	require.Equal(t, FleetPostingPlanned, line.Posting)
 	require.Zero(t, line.Attempts)
+	if kind == "session" || kind == "starter" {
+		rev, err := latestConfigurationRevision(e.db, e.devs[0].ID)
+		require.NoError(t, err)
+		require.Equal(t, e.answer.Rows[0].Facts.Revision, rev.Revision)
+		review, err := outcome.ParseReview([]byte(e.offer.Review), e.offer.ReviewDigest)
+		require.NoError(t, err)
+		facts, err := OutcomeFacts(e.db, review.Rule())
+		require.NoError(t, err)
+		require.EqualValues(t, 21, facts.Value)
+	}
 }
 
 func TestOutcomeTwoDrivers(t *testing.T) { outcomeRace(t, actingFixture(t, 1), "drivers") }

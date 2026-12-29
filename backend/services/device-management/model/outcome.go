@@ -198,6 +198,23 @@ func (api *Api) OutcomeStanding(ctx context.Context, owner string, reviewers []o
 	return true
 }
 
+// OutcomeStarterStanding asks about exactly one personal sign-in outside SQL
+// transactions. Only an explicit negative answer can revoke a running wave.
+func (api *Api) OutcomeStarterStanding(ctx context.Context, pair PrincipalSession, required []string) (allowed, answered bool) {
+	checker, ok := api.PrincipalStanding.(PrincipalSessionStandingChecker)
+	if !ok || strings.TrimSpace(pair.Principal) == "" || strings.TrimSpace(pair.Sid) == "" {
+		return false, false
+	}
+	ask, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+	defer cancel()
+	reply, err := checker.PrincipalSessionStanding(ask, []PrincipalSession{pair}, required)
+	if err != nil || ask.Err() != nil || len(reply) != 1 {
+		return false, false
+	}
+	allowed, answered = reply[pair]
+	return allowed, answered
+}
+
 // LockOutcomeRoute uses the same lock order as a configuration write.
 // Read the durable policy even in a build with dormant claims.
 func (api *Api) LockOutcomeRoute(tx *gorm.DB, tenant string, r outcome.Review) string {
@@ -453,7 +470,7 @@ func (o OutcomeOffer) lockStep(tx *gorm.DB, id int64) (OutcomeOffer, error) {
 	var live OutcomeOffer
 	err := openOutcomes(tx).Where("permit_id = ? AND step_number = ?", id, o.StepNumber).Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("review_digest = ? AND terms_digest = ?", o.ReviewDigest, o.TermsDigest).Where(map[string]any{"observation": o.Observation}).Take(&live).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && (live.StartedBy == nil || live.StartedSession == nil) {
 		err = errFleetClaimLost
 	}
 	return live, err
@@ -820,7 +837,7 @@ func (api *Api) pinOutcome(tx *gorm.DB, s *outcomeStep, id uint) error {
 	return nil
 }
 
-func (api *Api) outcomeGate(tx *gorm.DB, s *outcomeStep, op *FleetOperation, l *FleetOperationLine, id uint) error {
+func (api *Api) outcomeGate(tx *gorm.DB, s *outcomeStep, op *FleetOperation, l *FleetOperationLine, id uint, lease FleetLease) error {
 	r := s.review
 	intent, err := fleetIntentFrom(op.Intent)
 	if err != nil || op.Token != s.stepToken() || intent.Unset || intent.Reverse || l.ReversesLineId.Valid || intent.ValueType != "LONG" || intent.Key != r.Spec.ConfigKey ||
@@ -831,6 +848,10 @@ func (api *Api) outcomeGate(tx *gorm.DB, s *outcomeStep, op *FleetOperation, l *
 	live, err := s.lockStep(tx, l.IntentPermitId.Int64)
 	if err != nil {
 		return err
+	}
+	if live.PermitId == nil || *live.PermitId != lease.outcomePermit || *live.StartedBy != lease.Grantee ||
+		*live.StartedSession != lease.outcomeSession || lease.outcomeSession == "" {
+		return errFleetClaimLost
 	}
 	var reservation IntentPermitDevice
 	if tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("permit_id = ? AND device_id = ? AND incarnation = ? AND config_key = ?", s.PermitId, id, id, intent.Key).Take(&reservation).Error != nil {

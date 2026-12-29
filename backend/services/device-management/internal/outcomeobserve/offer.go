@@ -63,6 +63,13 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 	if !api.OutcomeStanding(ctx, r.Publisher, o.Reviewers) {
 		return "", Refusal("INVALID_STANDING")
 	}
+	if starter != nil {
+		pair := model.PrincipalSession{Principal: starter.Username, Sid: string(starter.SessionID)}
+		required := []string{string(auth.IntentActuationPolicy), string(auth.DeviceWrite), string(auth.FleetOperate)}
+		if allowed, _ := api.OutcomeStarterStanding(ctx, pair, required); !allowed {
+			return "", Refusal("INVALID_STANDING")
+		}
+	}
 	digest, err := o.TermsDigest()
 	if err != nil || starter != nil && digest != terms {
 		return "", Refusal("INVALID_REVIEW")

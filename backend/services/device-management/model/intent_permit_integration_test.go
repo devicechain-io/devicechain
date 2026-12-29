@@ -445,7 +445,7 @@ func TestOutcomeReservationRacesFixedStartOnPostgres(t *testing.T) {
 }
 
 func TestOutcomePostRacesOnPostgres(t *testing.T) {
-	for _, kind := range []string{"stop", "edit", "drivers"} {
+	for _, kind := range []string{"stop", "edit", "drivers", "session"} {
 		t.Run(kind, func(t *testing.T) { outcomeRace(t, actingPG(t, 1), kind) })
 	}
 }
