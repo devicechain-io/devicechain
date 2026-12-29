@@ -8,6 +8,9 @@ var tableSweepExemptionsAutomation = tableSweepArea{
 		"automation.agent_proposals": "the ledger of intents AI agents asked for, written only by proposeIntent, which accepts nothing but an " +
 			"AI agent's access token carrying intent:propose. The probe runs as a person, whom it refuses with AGENT_ONLY. The table's tenant " +
 			"column is proved by the purge coverage gate, and its reads are swept through agentProposals.",
+		"automation.outcome_versions":  "Outcome publication has no served operation yet. The purge drill inserts a version for each tenant.",
+		"automation.outcome_decisions": "The shadow writer is dormant. The storage suite covers retention and the purge drill inserts each tenant's decision.",
+		"automation.outcome_approvals": "Outcome review has no served operation yet. The purge drill seeds an approval pointing to each tenant's decision.",
 		"automation.intent_actuation_policies": "created only by changing the tenant's opt-in. The probe leaves actuation " +
 			"disabled and sweeps the default through intentActuationPolicy. The purge drill seeds the tenant row.",
 		"automation.intent_promotions": "requires an opted-in tenant and a published intent with 24 hours of shadow evidence. " +

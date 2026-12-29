@@ -262,6 +262,9 @@ func TestPurgeDrillErasesOneTenantAndLeavesTheOther(t *testing.T) {
 	var drillTables []string
 	for _, entry := range seedPlan.Entries {
 		switch entry.Table.String() {
+		case "automation.outcome_versions", "automation.outcome_decisions", "automation.outcome_approvals":
+			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
+			require.Equal(t, "tenant_id", entry.Column)
 		case "device-management.alarm_cycle_owners", "device-management.alarm_cycles", "device-management.alarm_cycle_milestones":
 			require.Equal(t, tenantpurge.ClassDirect, entry.Class)
 			require.Equal(t, "tenant_id", entry.Column)

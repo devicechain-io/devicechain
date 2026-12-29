@@ -95,10 +95,10 @@ func TestTheTokenIsUniquePerTenant(t *testing.T) {
 
 func TestTheChainAppendsTheIntentsSchemaOnce(t *testing.T) {
 	require.NoError(t, rdb.CheckMigrationIDs(Migrations))
-	require.GreaterOrEqual(t, len(Migrations), 3)
+	require.GreaterOrEqual(t, len(Migrations), 4)
 	require.Equal(t, []string{BaselineID, IntentsSchemaID, IntentReconcileSchemaID}, []string{Migrations[0].ID, Migrations[1].ID, Migrations[2].ID})
-	require.Equal(t, []string{ConfigurationCountsSchemaID, IntentPromotionSchemaID, AgentProposalsSchemaID},
-		[]string{Migrations[len(Migrations)-3].ID, Migrations[len(Migrations)-2].ID, Migrations[len(Migrations)-1].ID})
+	require.Equal(t, []string{ConfigurationCountsSchemaID, IntentPromotionSchemaID, AgentProposalsSchemaID, OutcomesSchemaID},
+		[]string{Migrations[len(Migrations)-4].ID, Migrations[len(Migrations)-3].ID, Migrations[len(Migrations)-2].ID, Migrations[len(Migrations)-1].ID})
 }
 
 func TestTheManifestValidatesForTheArea(t *testing.T) {
@@ -106,6 +106,7 @@ func TestTheManifestValidatesForTheArea(t *testing.T) {
 	require.NoError(t, rdb.ValidateManifest(Area, RuntimeGrants))
 	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions",
 		"intent_events", "intent_runtime", "intent_plans", "intent_evaluation_events", "intent_prune_queue", "intent_configuration_counts",
+		"outcome_versions", "outcome_decisions", "outcome_approvals",
 		"intent_actuation_policies", "intent_promotions", "intent_authorship", "agent_proposals"}
 	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
 	require.Empty(t, ungranted)
@@ -165,7 +166,7 @@ func TestTheManifestKeepsTheJournalsAppendOnly(t *testing.T) {
 		byTable[g.Table] = g
 		for _, p := range g.Privs {
 			if p == rdb.PrivDelete {
-				require.Contains(t, []string{"intent_runtime", "intent_plans", "intent_evaluation_events"}, g.Table, "only the reconciler deletes")
+				require.Contains(t, []string{"intent_runtime", "intent_plans", "intent_evaluation_events", "outcome_decisions"}, g.Table, "only runtime and retained evidence are deleted")
 			}
 		}
 	}
@@ -174,6 +175,9 @@ func TestTheManifestKeepsTheJournalsAppendOnly(t *testing.T) {
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, byTable["intent_evaluation_events"].Privs)
 	require.Empty(t, byTable["intent_evaluation_events"].Columns)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete}, byTable["intent_runtime"].Privs)
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["outcome_versions"].Privs)
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, byTable["outcome_decisions"].Privs)
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["outcome_approvals"].Privs)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["intent_versions"].Privs)
 	require.Empty(t, byTable["intent_versions"].Columns)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["intent_events"].Privs)

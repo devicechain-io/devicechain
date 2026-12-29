@@ -18,6 +18,7 @@ import (
 func TestTheManifestCoversTheChainExactly(t *testing.T) {
 	chain := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable,
 		"intents", "intent_versions", "intent_events", "intent_runtime", "intent_evaluation_events", "intent_prune_queue",
+		"outcome_versions", "outcome_decisions", "outcome_approvals",
 		"intent_configuration_counts", "intent_actuation_policies", "intent_promotions", "intent_authorship", "agent_proposals", "intent_plans"}
 	ungranted, unknown := ManifestCoverage(chain, RuntimeGrants)
 	require.Empty(t, ungranted)
@@ -30,7 +31,7 @@ func TestTheManifestCoversTheChainExactly(t *testing.T) {
 }
 
 // Every grant is a row privilege on a table of the area's own schema. DELETE is granted on the
-// reconciler's two tables alone (the runtime row's own lifecycle and the prune pass); nothing else
+// runtime and retained evidence tables alone (the runtime row's own lifecycle and the prune pass); nothing else
 // a serving pod does removes a row. UPDATE is granted on intents and intent_runtime as whole rows,
 // never on intent_plans, and on intent_events only for its note columns
 // (TestTheManifestKeepsTheJournalsAppendOnly pins those). The migration table is read-only to the
@@ -39,19 +40,19 @@ func TestTheManifestGrantsOnlyWhatServingNeeds(t *testing.T) {
 	for _, g := range RuntimeGrants {
 		for _, p := range g.Privs {
 			if p == rdb.PrivDelete {
-				require.Containsf(t, []string{"intent_runtime", "intent_plans", "intent_evaluation_events"}, g.Table, "%s: only the reconciler's evidence and runtime tables are deleted from", g.Table)
+				require.Containsf(t, []string{"intent_runtime", "intent_plans", "intent_evaluation_events", "outcome_decisions"}, g.Table, "%s: only runtime and retained evidence are deleted", g.Table)
 			}
 			if p == rdb.PrivUpdate {
 				require.Containsf(t, []string{"intents", "intent_runtime", "intent_prune_queue", "intent_configuration_counts", "intent_actuation_policies", "agent_proposals"}, g.Table, "%s: only these are updated as a whole row", g.Table)
 			}
 		}
-		if g.Table != "intent_events" && g.Table != "intent_promotions" && g.Table != "intent_authorship" {
+		if g.Table != "intent_events" && g.Table != "intent_promotions" && g.Table != "intent_authorship" && g.Table != "outcome_approvals" {
 			require.Empty(t, g.Columns, g.Table)
 		}
 		if g.Table == "intent_authorship" {
 			require.Equal(t, map[rdb.Priv][]string{rdb.PrivUpdate: {"draft_authors"}}, g.Columns)
 		}
-		if g.Table == "intent_promotions" {
+		if g.Table == "intent_promotions" || g.Table == "outcome_approvals" {
 			require.Equal(t, map[rdb.Priv][]string{rdb.PrivUpdate: {"reviews", "revoked_at", "revoked_by"}}, g.Columns)
 		}
 		if g.Table == rdb.MigrationTableName(Area) {
