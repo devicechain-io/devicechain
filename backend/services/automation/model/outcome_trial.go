@@ -1,0 +1,309 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/intent"
+	"github.com/devicechain-io/dc-microservice/ledger"
+	o "github.com/devicechain-io/dc-microservice/outcome"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+)
+
+type trialState struct {
+	o.Batch
+	Published map[string]publication
+	Reset     bool
+}
+
+type publication struct {
+	Owner, Refusal string
+	Baseline       o.Facts
+	Head           o.Position
+}
+
+func (api *Api) observeTrial(ctx context.Context, b o.Batch) o.Answer {
+	seam, ok := api.Seam.(interface {
+		ObserveOutcomes(context.Context, o.Batch) (o.Answer, error)
+	})
+	if !ok {
+		return o.Answer{Reason: FailNoSeam}
+	}
+	a, err := seam.ObserveOutcomes(ctx, b)
+	if err != nil {
+		return o.Answer{Reason: o.Reason(failureCode(err))}
+	}
+	return a
+}
+
+// All writers take api.write's tenant lock, including publication and pruning.
+func (api *Api) writeTrial(ctx context.Context, fn func(*gorm.DB, *outcomeRuntime, *trialState, time.Time) error) error {
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return err
+	}
+	if !api.OutcomePreview || core.IsSystemContext(ctx) {
+		return ErrSeamUnserved
+	}
+	ctx, inc := rdb.ObserveFreshTenantIncarnation(ctx)
+	return api.write(ctx, tenant, func(tx *gorm.DB, _ time.Time) error {
+		var rt outcomeRuntime
+		if err := tx.Where("tenant_id = ?", tenant).Limit(1).Find(&rt).Error; err != nil {
+			return err
+		}
+		s := trialState{Batch: o.Batch{Epoch: inc.Epoch.UTC()}, Published: map[string]publication{}}
+		if !inc.Known || rt.TenantId != "" && (!o.Decode(rt.State, &s) || !s.Epoch.Equal(inc.Epoch) || !s.ValidSize()) {
+			return ErrClaimLost
+		}
+		now, err := api.dbNow(tx)
+		if err != nil {
+			return err
+		}
+		return fn(tx, &rt, &s, now)
+	})
+}
+
+func (rt *outcomeRuntime) store(tx *gorm.DB, s *trialState) error {
+	wire, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	rt.State = string(wire)
+	if rt.TenantId == "" {
+		return tx.Create(rt).Error
+	}
+	result := tx.Model(rt).Select("state", "claim_gen", "claim_until", "due_at").Updates(rt)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrClaimLost
+	}
+	return nil
+}
+
+// PublishOutcome accepts the next version and an independently reviewed profile.
+// Pin a fresh empty window without advancing the existing targets' cursor.
+func (api *Api) PublishOutcome(ctx context.Context, t o.Target, approved o.Profile, actor string) error {
+	tenant, err := tenantOf(ctx)
+	if err != nil {
+		return err
+	}
+	if !api.OutcomePreview || core.IsSystemContext(ctx) {
+		return ErrSeamUnserved
+	}
+	spec, err := o.Parse([]byte(t.Spec), approved)
+	if err != nil || checkActor(actor) != nil || intent.ValidateToken("token", t.Token) != nil || t.Version < 1 || t.Version > math.MaxInt32 || t.Incarnation == 0 {
+		return refuse(CodeInvalidSpec, "invalid outcome publication")
+	}
+	doc, err := ledger.Canonical(spec.Parameters())
+	if err != nil {
+		return err
+	}
+	t.Spec, t.Window, t.Start = string(doc), o.Window{}, 0
+	c, inc := rdb.ObserveFreshTenantIncarnation(ctx)
+	if err := rdb.CheckTenantFence(c, api.RDB.DB(c), tenant); err != nil {
+		return err
+	}
+	a := api.observeTrial(ctx, o.Batch{Epoch: inc.Epoch.UTC(), Targets: []o.Target{t}})
+	if !a.Complete {
+		return refuse(CodeDependencyUnavailable, "cannot pin outcome head: %s", a.Reason)
+	}
+	if a.Rows[0].Reason != "" {
+		return refuse(CodeTargetRejected, "outcome target changed")
+	}
+	t.Window, t.Start = a.Rows[0].Window, a.Position.Sequence
+	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
+		if len(s.Targets) == 0 {
+			s.After = a.Position
+		}
+		if !s.Epoch.Equal(inc.Epoch) || s.After.Subject != a.Position.Subject || !s.After.Generation.Equal(a.Position.Generation) || s.After.Sequence > t.Start {
+			return refuse(CodeConflict, "outcome stream moved")
+		}
+		i := slices.IndexFunc(s.Targets, func(x o.Target) bool { return x.Token == t.Token })
+		if i < 0 {
+			if len(s.Targets) >= o.MaxTargets {
+				return &Error{Code: CodeQuotaExceeded, Quota: "publishedOutcomesPerTenant", Message: "outcome publication limit reached"}
+			}
+			i = len(s.Targets)
+			s.Targets = append(s.Targets, o.Target{})
+		}
+		if t.Version != s.Targets[i].Version+1 {
+			return refuse(CodeConflict, "expected the next outcome version")
+		}
+		s.Targets[i], s.Published[t.Token] = t, publication{Owner: actor, Baseline: a.Rows[0].Facts, Head: a.Position}
+		v := OutcomeVersion{Token: t.Token, Version: int32(t.Version), Spec: t.Spec, SpecDigest: spec.Digest(), CompilerBuild: intent.CompilerBuild, PublishedBy: actor, PublishedAt: now}
+		if err := tx.Create(&v).Error; err != nil {
+			return err
+		}
+		rt.ClaimUntil = time.Time{}
+		return rt.store(tx, s)
+	})
+}
+
+func (api *Api) tickOutcomes(ctx context.Context) error {
+	// Always reload, including after a lost commit reply. Never resubmit old decisions.
+	var claim outcomeRuntime
+	var state *trialState
+	err := api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
+		if rt.TenantId == "" || now.Before(rt.DueAt) || now.Before(rt.ClaimUntil) {
+			return nil
+		}
+		rt.ClaimGen++
+		rt.ClaimUntil = now.Add(ClaimLease)
+		claim, state = *rt, s
+		return rt.store(tx, s)
+	})
+	if err != nil || state == nil {
+		return err
+	}
+
+	// A reset retries from a new head. Preserve the durable cursor until that succeeds.
+	before := state.After
+	if state.Reset {
+		state.After = o.Position{}
+		for i := range state.Targets {
+			state.Targets[i].Start, state.Targets[i].Window = 0, o.Window{}
+		}
+	}
+	a := api.observeTrial(ctx, state.Batch)
+	standing := map[string]StandingAnswer{}
+	if obs, ok := api.Seam.(Observer); ok && a.Complete {
+		budget, cancel := context.WithTimeout(ctx, DefaultLockTimeout)
+		defer cancel()
+		for _, p := range state.Published {
+			if _, asked := standing[p.Owner]; !asked {
+				standing[p.Owner], _ = obs.Standing(budget, p.Owner)
+			}
+		}
+	}
+	now, err := api.dbNow(api.RDB.DB(ctx))
+	if err != nil {
+		return err
+	}
+	rows, err := state.evaluate(claim.TenantId, before, a, standing, now)
+	if err != nil {
+		return err
+	}
+	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, old *trialState, at time.Time) error {
+		// State equality checks every publication, window and the input position.
+		if now.Before(rt.DueAt) || rt.ClaimGen != claim.ClaimGen || rt.State != claim.State || !at.Before(rt.ClaimUntil) {
+			return ErrClaimLost
+		}
+		if err := tx.Create(&rows).Error; err != nil {
+			return err
+		}
+		if !a.Complete {
+			old.Reset = old.Reset || a.Reason == o.ResetRequired
+			state = old
+		}
+		rt.DueAt, rt.ClaimUntil = now.Truncate(time.Minute).Add(time.Minute), time.Time{}
+		if err := rt.store(tx, state); err != nil {
+			return err
+		}
+		end, err := api.dbNow(tx)
+		if err == nil && !end.Before(claim.ClaimUntil) {
+			return ErrClaimLost
+		}
+		return err
+	})
+}
+
+type trialEvidence struct {
+	Before, After o.Position
+	Publication   publication
+	Target        o.Target
+	Standing      StandingAnswer
+	BatchReason   o.Reason
+	Result        o.Result
+	Posts         []o.Post
+	Complete      bool
+}
+
+func (s *trialState) evaluate(tenant string, before o.Position, a o.Answer, standing map[string]StandingAnswer, now time.Time) ([]OutcomeDecision, error) {
+	rows := make([]OutcomeDecision, len(s.Targets))
+	for i, t := range s.Targets {
+		p := s.Published[t.Token]
+		e := trialEvidence{Before: before, After: before, Publication: p, Target: t, Standing: standing[p.Owner], BatchReason: a.Reason}
+		d := o.Decision{Action: o.Wait, Reason: string(a.Reason)}
+		if a.Complete {
+			r := a.Rows[i]
+			if s.Reset {
+				p.Head, p.Baseline = a.Position, r.Facts
+				e.Publication = p
+			}
+			e.After, e.Result = a.Position, r
+			s.Targets[i].Window, s.Targets[i].Start = r.Window, 0
+			var profile o.Profile
+			if err := json.Unmarshal([]byte(t.Spec), &profile); err != nil {
+				return nil, err
+			}
+			spec, err := o.Parse([]byte(t.Spec), profile)
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case p.Refusal != "":
+				d = o.Decision{Action: o.Refuse, Reason: p.Refusal}
+			case r.Reason != "":
+				d = o.Decision{Action: o.Refuse, Reason: string(r.Reason)}
+			case r.Window.Conflict != nil:
+				d = o.Decision{Action: o.Refuse, Reason: "CONFLICT"}
+			case r.AppliedAt().IsZero():
+				d.Reason = "APPLIED"
+			default:
+				inputs := r.Window.Evidence(r.AppliedAt())
+				d = o.Evaluate(spec, p.Baseline.Value, inputs, e.Posts, now)
+				e.Complete = d.Action == o.Step || d.Action == o.Hold || d.Reason == "STREAK" ||
+					d.Reason == "SETTLE" && inputs.FreshReadings(spec, now)
+			}
+			if d.Action == o.Refuse {
+				p.Refusal = d.Reason
+			}
+			s.Published[t.Token] = p
+		}
+		raw, err := ledger.Canonical(e)
+		if err != nil {
+			return nil, err
+		}
+		row := OutcomeDecision{TenantScoped: rdb.TenantScoped{TenantId: tenant}, Token: t.Token, Version: int32(t.Version), EvaluatedAt: now, Evidence: string(raw), Action: string(d.Action), Reason: d.Reason}
+		if d.Action == o.Step {
+			row.Next = &d.Next
+		}
+		row.Digest, err = ledger.Digest(row)
+		if err != nil {
+			return nil, err
+		}
+		rows[i] = row
+	}
+	if a.Complete {
+		s.After, s.Reset = a.Position, false
+	}
+	return rows, nil
+}
+
+func (r *Reconciler) outcomePass(ctx context.Context) error {
+	tenants, err := r.API.RDB.TenantsWithMatching(ctx, &outcomeRuntime{}, func(db *gorm.DB) *gorm.DB {
+		return db.Where("due_at <= ? AND claim_until <= ?", rdb.WallNowExpr(db, r.API.now), rdb.WallNowExpr(db, r.API.now))
+	})
+	if err != nil {
+		return err
+	}
+	_, err = core.ForEachTenantN(ctx, tenants, ReconcileWorkers, func(ctx context.Context, _ string) error {
+		if !r.held() {
+			return core.ErrStopSweep
+		}
+		ctx, cancel := context.WithTimeout(ctx, ClaimLease)
+		defer cancel()
+		return r.API.tickOutcomes(ctx)
+	})
+	return err
+}

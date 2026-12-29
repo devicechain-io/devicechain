@@ -106,7 +106,7 @@ func TestTheManifestValidatesForTheArea(t *testing.T) {
 	require.NoError(t, rdb.ValidateManifest(Area, RuntimeGrants))
 	tables := []string{rdb.MigrationTableName(Area), "audit_events", rdb.FenceTable, "intents", "intent_versions",
 		"intent_events", "intent_runtime", "intent_plans", "intent_evaluation_events", "intent_prune_queue", "intent_configuration_counts",
-		"outcome_versions", "outcome_decisions", "outcome_approvals",
+		"outcome_runtime", "outcome_versions", "outcome_decisions", "outcome_approvals",
 		"intent_actuation_policies", "intent_promotions", "intent_authorship", "agent_proposals"}
 	ungranted, unknown := ManifestCoverage(tables, RuntimeGrants)
 	require.Empty(t, ungranted)
@@ -175,6 +175,7 @@ func TestTheManifestKeepsTheJournalsAppendOnly(t *testing.T) {
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, byTable["intent_evaluation_events"].Privs)
 	require.Empty(t, byTable["intent_evaluation_events"].Columns)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate, rdb.PrivDelete}, byTable["intent_runtime"].Privs)
+	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate}, byTable["outcome_runtime"].Privs)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["outcome_versions"].Privs)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}, byTable["outcome_decisions"].Privs)
 	require.ElementsMatch(t, []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}, byTable["outcome_approvals"].Privs)

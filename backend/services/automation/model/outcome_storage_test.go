@@ -17,8 +17,9 @@ func TestOutcomeModelsMatchAndRequireTenant(t *testing.T) {
 	migrated := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, schema.NewOutcomesSchema().Migrate(migrated))
 	live := sqlitetest.OpenMemory(t, nil)
-	db := partialupdatetest.NewSQLiteDB(t, &OutcomeVersion{}, &OutcomeDecision{}, &OutcomeApproval{})
+	db := partialupdatetest.NewSQLiteDB(t, &outcomeRuntime{}, &OutcomeVersion{}, &OutcomeDecision{}, &OutcomeApproval{})
 	for table, row := range map[string]any{
+		"outcome_runtime":   &outcomeRuntime{},
 		"outcome_versions":  &OutcomeVersion{Token: "room"},
 		"outcome_decisions": &OutcomeDecision{Token: "room"},
 		"outcome_approvals": &OutcomeApproval{},

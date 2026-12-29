@@ -6,6 +6,7 @@ package seamclient
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 
 	"github.com/devicechain-io/dc-microservice/outcome"
 )
@@ -31,7 +32,7 @@ func (c *Client) ObserveOutcomes(ctx context.Context, b outcome.Batch) (outcome.
 		}
 		if !a.Complete {
 			switch a.Reason {
-			case outcome.Unavailable, outcome.TargetChanged, outcome.ResetRequired:
+			case outcome.Unavailable, outcome.ResetRequired:
 				if len(a.Rows) == 0 && a.Position == b.After {
 					return true, nil
 				}
@@ -45,7 +46,13 @@ func (c *Client) ObserveOutcomes(ctx context.Context, b outcome.Batch) (outcome.
 		}
 		for i, r := range a.Rows {
 			t := b.Targets[i]
-			if r.Token != t.Token || r.Version != t.Version || r.Incarnation != t.Incarnation || r.Generation != t.Generation ||
+			if r.Token != t.Token || r.Version != t.Version {
+				return false, bad
+			}
+			if r.Reason == outcome.TargetChanged && reflect.DeepEqual(r, outcome.Result{Token: t.Token, Version: t.Version, Reason: outcome.TargetChanged}) {
+				continue
+			}
+			if r.Reason != "" || r.Incarnation != t.Incarnation || r.Generation != t.Generation ||
 				r.Window.Binding == "" || !r.Window.ValidSize() {
 				return false, bad
 			}

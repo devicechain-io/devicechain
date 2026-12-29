@@ -369,7 +369,7 @@ func TestDeviceManagementSecretsExemptionBothDirections(t *testing.T) {
 // soon as the probe starts writing the corresponding table.
 func TestIntentReviewTableExemptions(t *testing.T) {
 	for _, name := range []string{"intent_actuation_policies", "intent_promotions",
-		"outcome_versions", "outcome_decisions", "outcome_approvals"} {
+		"outcome_runtime", "outcome_versions", "outcome_decisions", "outcome_approvals"} {
 		assertTableExemptionBothDirections(t, "automation", name)
 	}
 }

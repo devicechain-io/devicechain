@@ -15,6 +15,16 @@ const OutcomesSchemaID = "20270615000003"
 
 var _ = MigrationChain.Register(NewOutcomesSchema())
 
+type outcomeRuntimeSnapshot struct {
+	TenantId   string    `gorm:"primaryKey;size:128;not null"`
+	ClaimGen   int64     `gorm:"not null"`
+	ClaimUntil time.Time `gorm:"not null"`
+	DueAt      time.Time `gorm:"not null"`
+	State      string    `gorm:"type:text;not null"`
+}
+
+func (outcomeRuntimeSnapshot) TableName() string { return "outcome_runtime" }
+
 type outcomeVersionSnapshot struct {
 	TenantId      string    `gorm:"primaryKey;size:128;not null"`
 	Token         string    `gorm:"primaryKey;size:128;not null"`
@@ -56,12 +66,12 @@ func (outcomeApprovalSnapshot) TableName() string { return "outcome_approvals" }
 
 // NewOutcomesSchema leaves the v1 publication and evaluation shapes alone.
 // Every key starts with the directly purgeable tenant token. No foreign key
-// constrains the order in which older pods erase the three tables.
+// constrains the order in which older pods erase the tables.
 func NewOutcomesSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: OutcomesSchemaID,
 		Migrate: func(db *gorm.DB) error {
-			for _, row := range []any{&outcomeVersionSnapshot{}, &outcomeDecisionSnapshot{}, &outcomeApprovalSnapshot{}} {
+			for _, row := range []any{&outcomeRuntimeSnapshot{}, &outcomeVersionSnapshot{}, &outcomeDecisionSnapshot{}, &outcomeApprovalSnapshot{}} {
 				if !db.Migrator().HasTable(row) {
 					if err := db.Migrator().CreateTable(row); err != nil {
 						return err

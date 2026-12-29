@@ -20,7 +20,11 @@ type Batch struct {
 	Targets []Target
 }
 
+const MaxTargets = 4
+
 type Target struct {
+	// Start skips events through a later publication head on the common stream.
+	Start                   uint64
 	Token                   string
 	Version                 int64
 	Spec                    string
@@ -61,6 +65,7 @@ type Facts struct {
 }
 
 type Result struct {
+	Reason  Reason
 	Token   string
 	Version int64
 	Facts
@@ -92,7 +97,7 @@ func (b Batch) ValidSize() bool {
 			return false
 		}
 	}
-	return len(b.Targets) > 0 && len(b.Targets) <= 4
+	return len(b.Targets) > 0 && len(b.Targets) <= MaxTargets
 }
 
 // Decode requires the exact wire shape, including explicit zeros for the first
@@ -120,4 +125,22 @@ func (f Frame) Evidence(applied time.Time) Evidence {
 		}
 	}
 	return e
+}
+
+func (f Facts) AppliedAt() time.Time {
+	if f.ReportStatus == "APPLIED" && f.ReportRevision == f.Revision && f.ReportDigest == f.Digest {
+		return f.ReportedAt
+	}
+	return time.Time{}
+}
+
+// FreshReadings checks the readings even when Evaluate stopped at settling
+// before inspecting their clocks.
+func (e Evidence) FreshReadings(s Spec, now time.Time) bool {
+	for _, r := range e.Readings {
+		if r.timing(now, seconds(s.doc.MaxAgeSeconds)) != "" {
+			return false
+		}
+	}
+	return len(e.Readings) != 0
 }

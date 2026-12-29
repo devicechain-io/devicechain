@@ -17,6 +17,7 @@ var purgeCoverageAutomation = purgeCoverageArea{
 		{"automation.intent_actuation_policies", `automation.intent_actuation_policies`, "tenant_id = ?", 1},
 		{"automation.intent_promotions", `automation.intent_promotions`, "tenant_id = ?", 1},
 		{"automation.agent_proposals", `automation.agent_proposals`, "tenant_id = ?", 1},
+		{"automation.outcome_runtime", `automation.outcome_runtime`, "tenant_id = ?", 1},
 		{"automation.outcome_versions", `automation.outcome_versions`, "tenant_id = ?", 1},
 		{"automation.outcome_decisions", `automation.outcome_decisions`, "tenant_id = ?", 1},
 		{"automation.outcome_approvals", `automation.outcome_approvals`, "tenant_id = ?", 1},

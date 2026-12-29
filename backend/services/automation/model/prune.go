@@ -323,6 +323,9 @@ func (p *Pruner) Pass(ctx context.Context) error {
 	if failed > 0 && lastErr == nil {
 		lastErr = errors.New("an intent's plans could not be pruned")
 	}
+	if p.Limits.Keep <= 0 {
+		limits.Keep = 8192 // Four decisions a minute for a day, plus margin.
+	}
 	return errors.Join(core.PassResult(visited, failed, lastErr), p.pruneOutcomes(ctx, limits))
 }
 

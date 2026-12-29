@@ -64,6 +64,7 @@ var RuntimeGrants = []rdb.Grant{
 	// The draft is mutable. The published author set is insert-only.
 	{Table: "intent_authorship", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert},
 		Columns: map[rdb.Priv][]string{rdb.PrivUpdate: {"draft_authors"}}},
+	{Table: "outcome_runtime", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivUpdate}},
 	{Table: "outcome_versions", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert}},
 	{Table: "outcome_decisions", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert, rdb.PrivDelete}},
 	{Table: "outcome_approvals", Privs: []rdb.Priv{rdb.PrivSelect, rdb.PrivInsert},

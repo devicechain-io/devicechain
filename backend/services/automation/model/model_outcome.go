@@ -9,6 +9,17 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 )
 
+type outcomeRuntime struct {
+	TenantId   string    `gorm:"primaryKey;size:128;not null"`
+	ClaimGen   int64     `gorm:"not null"`
+	ClaimUntil time.Time `gorm:"not null"`
+	DueAt      time.Time `gorm:"not null"`
+	State      string    `gorm:"type:text;not null"`
+}
+
+func (outcomeRuntime) TableName() string { return "outcome_runtime" }
+func (outcomeRuntime) AuditExempt() bool { return true }
+
 // OutcomeVersion freezes the strict outcome document, including the device,
 // profile, setting, timing and movement limits. A token names a separate
 // version stream from v1. The migration owns the tenant-first composite keys.

@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-device-management/model"
@@ -19,11 +17,12 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 )
 
 func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager, b outcome.Batch) outcome.Answer {
-	fail := outcome.Answer{Position: b.After, Reason: outcome.TargetChanged}
+	fail := outcome.Answer{Position: b.After, Reason: outcome.Unavailable}
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || !b.ValidSize() {
 		return fail
@@ -56,28 +55,40 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 			}
 			for i, s := range rules {
 				f, err := model.OutcomeFacts(tx, s)
+				if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, unitswap.ErrBlocked) {
+					continue
+				}
 				if err != nil {
 					return true, err
 				}
 				t := b.Targets[i]
-				if f.Incarnation != t.Incarnation || f.Generation != t.Generation {
-					return true, gorm.ErrRecordNotFound
+				if f.Incarnation == t.Incarnation && f.Generation == t.Generation {
+					rows[i] = f
 				}
-				rows[i] = f
 			}
 			return false, nil
 		})
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			fail.Reason = outcome.Unavailable
-		}
 		return rows, err
 	}
 	before, err := snapshot()
 	if err != nil {
 		return fail
 	}
+	bind := func(i int, f outcome.Facts, w outcome.Window, pos Position) (string, error) {
+		t := b.Targets[i]
+		w.Binding = ""
+		return ledger.Digest([]any{tenant, pos, rules[i].Digest(), outcome.Result{Token: t.Token, Version: t.Version, Facts: f, Window: w}})
+	}
 	targets := map[string]Target{}
 	for i, f := range before {
+		t := b.Targets[i]
+		pos := b.After
+		pos.Sequence = max(pos.Sequence, t.Start)
+		want, err := bind(i, f, t.Window, pos)
+		if f.Device == "" || t.Window.Binding != "" && (err != nil || want != t.Window.Binding || b.After == (Position{})) {
+			before[i] = outcome.Facts{}
+			continue
+		}
 		p := rules[i].Parameters()
 		metrics := append(targets[f.Device].Metrics, Metric{p.Measurement, f.Measurement}, Metric{p.SettingMeasurement.Name, f.Setting})
 		targets[f.Device] = Target{f.Incarnation, f.Generation, f.Profile, metrics}
@@ -91,30 +102,26 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 		return fail
 	}
 	after, err := snapshot()
-	if err != nil || !slices.Equal(before, after) {
+	if err != nil {
 		return fail
 	}
 	a := outcome.Answer{Complete: true, Position: head}
 	for i, f := range before {
 		t, s := b.Targets[i], rules[i]
 		row := outcome.Result{Token: t.Token, Version: t.Version, Facts: f, Window: t.Window}
-		bind := func(pos Position) (string, error) {
-			row.Window.Binding = ""
-			return ledger.Digest([]any{tenant, pos, s.Digest(), row})
+		if f.Device == "" || f != after[i] || t.Start > head.Sequence {
+			a.Rows = append(a.Rows, outcome.Result{Token: t.Token, Version: t.Version, Reason: outcome.TargetChanged})
+			continue
 		}
-		if t.Window.Binding != "" {
-			if want, err := bind(b.After); err != nil || want != t.Window.Binding || b.After == (Position{}) {
-				return fail
-			}
-		} else {
+		if t.Window.Binding == "" {
 			row.Window = outcome.Window{}
 		}
 		for _, e := range events {
-			if e.Device == f.Device {
+			if e.Device == f.Device && e.Sequence > t.Start {
 				reduce(s, &row, e)
 			}
 		}
-		row.Window.Binding, err = bind(head)
+		row.Window.Binding, err = bind(i, f, row.Window, head)
 		if err != nil {
 			return fail
 		}
@@ -148,11 +155,7 @@ func reduce(s outcome.Spec, r *outcome.Result, e Observation) {
 		w.Readings = append(w.Readings, m)
 		w.Readings = w.Readings[max(0, len(w.Readings)-2):]
 	}
-	var applied time.Time
-	if r.ReportStatus == string(model.ConfigurationApplied) && r.ReportRevision == r.Revision && r.ReportDigest == r.Digest {
-		applied = r.ReportedAt
-	}
-	if d := outcome.Evaluate(s, r.Value, w.Evidence(applied), nil, e.Received); d.Action == outcome.Refuse && d.Reason != "BASELINE" && w.Conflict == nil {
+	if d := outcome.Evaluate(s, r.Value, w.Evidence(r.AppliedAt()), nil, e.Received); d.Action == outcome.Refuse && d.Reason != "BASELINE" && w.Conflict == nil {
 		w.Conflict = new(w.Frame)
 	}
 }

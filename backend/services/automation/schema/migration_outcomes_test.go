@@ -24,6 +24,7 @@ func TestOutcomeMigrationReplays(t *testing.T) {
 	require.NoError(t, m.Migrate(db))
 	require.True(t, indexExists(t, db, "idx_outcome_retention"))
 	require.True(t, db.Migrator().HasTable("outcome_approvals"))
+	require.True(t, db.Migrator().HasTable("outcome_runtime"))
 	var count int64
 	require.NoError(t, db.Table("outcome_versions").Count(&count).Error)
 	require.EqualValues(t, 1, count)

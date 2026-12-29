@@ -82,9 +82,11 @@ func TestObserveReplacement(t *testing.T) {
 	require.NoError(t, api.RDB.DB(f.ctx).Create(&model.DeviceReplacement{DeviceId: 7, RetiredCredentialTokens: []byte("[]")}).Error)
 	released := sample().OccurredTime.Add(-2 * time.Hour)
 	require.NoError(t, api.RDB.DB(f.ctx).Create(&model.UnitReplacement{DeviceID: 7, Generation: new(uint(1)), CommandsReleased: &released, UpdatesReleased: &released}).Error)
-	require.Equal(t, outcome.TargetChanged, Observe(f.ctx, api, f.manager, b).Reason)
+	require.Equal(t, outcome.TargetChanged, Observe(f.ctx, api, f.manager, b).Rows[0].Reason)
 	b.Targets[0].Generation = 1
-	require.True(t, Observe(f.ctx, api, f.manager, b).Complete)
+	require.Empty(t, Observe(f.ctx, api, f.manager, b).Rows[0].Reason)
+	require.NoError(t, api.RDB.DB(f.ctx).Model(&model.UnitReplacement{}).Where("device_id = ?", 7).Update("commands_released", nil).Error)
+	require.Equal(t, outcome.TargetChanged, Observe(f.ctx, api, f.manager, b).Rows[0].Reason)
 }
 
 func TestObserveSharedHole(t *testing.T) {
@@ -94,4 +96,44 @@ func TestObserveSharedHole(t *testing.T) {
 	}
 	require.NoError(t, f.stream.DeleteMsg(f.ctx, 2))
 	require.Equal(t, outcome.Answer{Position: f.start, Reason: outcome.Unavailable}, Observe(f.ctx, api, f.manager, b))
+}
+
+func TestObserveOneChangedOfFour(t *testing.T) {
+	f, api, b := door(t)
+	for _, token := range []string{"b", "c", "d"} {
+		target := b.Targets[0]
+		target.Token = token
+		b.Targets = append(b.Targets, target)
+	}
+	b.Targets[0].Incarnation++
+	f.publish(t, message(t, "one", sample()))
+	a := Observe(f.ctx, api, f.manager, b)
+	require.True(t, a.Complete, "%+v", a)
+	require.Len(t, a.Rows, 4)
+	require.Empty(t, a.Rows[0].Window)
+	require.Equal(t, outcome.TargetChanged, a.Rows[0].Reason)
+	for _, row := range a.Rows[1:] {
+		require.NotEmpty(t, row.Window.Readings)
+	}
+}
+
+func TestObserveLaterPublication(t *testing.T) {
+	f, api, b := door(t)
+	f.publish(t, message(t, "one", sample()))
+	first := b.After
+	b.After = Position{}
+	head := Observe(f.ctx, api, f.manager, b)
+	require.True(t, head.Complete)
+	later := b.Targets[0]
+	later.Start, later.Window = head.Position.Sequence, head.Rows[0].Window
+	b.Targets[0].Token = "earlier"
+	b.After, b.Targets = first, append(b.Targets, later)
+	a := Observe(f.ctx, api, f.manager, b)
+	require.True(t, a.Complete)
+	require.NotEmpty(t, a.Rows[0].Window.Readings)
+	require.Equal(t, head.Rows[0], a.Rows[1])
+	b.Targets[1].Window.Binding = "stale"
+	a = Observe(f.ctx, api, f.manager, b)
+	require.True(t, a.Complete)
+	require.Equal(t, outcome.TargetChanged, a.Rows[1].Reason)
 }

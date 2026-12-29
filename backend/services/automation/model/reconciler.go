@@ -69,6 +69,14 @@ func (r *Reconciler) held() bool { return r.BoundaryHeld != nil && r.BoundaryHel
 
 // Pass is one tick. See Reconciler.
 func (r *Reconciler) Pass(ctx context.Context) error {
+	err := r.intentPass(ctx)
+	if r.API != nil && r.API.OutcomePreview && r.held() {
+		return errors.Join(err, r.outcomePass(ctx))
+	}
+	return err
+}
+
+func (r *Reconciler) intentPass(ctx context.Context) error {
 	if !r.held() {
 		if r.Backlog != nil {
 			r.Backlog(DueBacklog{})

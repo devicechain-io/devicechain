@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-automation/model"
 	"github.com/devicechain-io/dc-automation/seamclient"
@@ -75,4 +76,25 @@ func TestOutcomeUnsupported(t *testing.T) {
 			require.ErrorIs(t, err, model.ErrSeamUnserved)
 		}
 	}
+}
+
+func TestOutcomeChangedRowShape(t *testing.T) {
+	b := outcome.Batch{Targets: []outcome.Target{{Token: "a", Version: 1, Incarnation: 7}}}
+	a := outcome.Answer{Complete: true, Position: outcome.Position{Subject: "s", Generation: time.Now()},
+		Rows: []outcome.Result{{Token: "a", Version: 1, Reason: outcome.TargetChanged}}}
+	c := seamclient.NewWith(countQuerier(func(_ context.Context, _, _, _ string, _ map[string]any, out any) error {
+		wire, err := json.Marshal(a)
+		require.NoError(t, err)
+		body, err := json.Marshal(map[string]string{"observeOutcomes": string(wire)})
+		require.NoError(t, err)
+		return json.Unmarshal(body, out)
+	}), "")
+	_, err := c.ObserveOutcomes(tenantCtx(t), b)
+	require.NoError(t, err)
+	a.Rows[0].Window.Binding = "stale"
+	_, err = c.ObserveOutcomes(tenantCtx(t), b)
+	require.Error(t, err)
+	a = outcome.Answer{Reason: outcome.TargetChanged}
+	_, err = c.ObserveOutcomes(tenantCtx(t), b)
+	require.Error(t, err)
 }
