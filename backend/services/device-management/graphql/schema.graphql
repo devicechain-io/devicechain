@@ -11744,18 +11744,23 @@ type BuildingVersion {
     """Sign-in name of the publisher.""" publishedBy: String!
 }
 
-"""Preview. One published floor and its current device placements at the same instant."""
+"""(Preview: may change in a minor release.) Published floors and current device placements at the same instant."""
 type BuildingPlan {
     """Building and revisions.""" building: Building!
     """Published ground floor.""" floor: BuildingFloor!
+    """(Preview: may change in a minor release.) All published floors in document order. The floor with order zero is ground.""" floors: [BuildingFloor!]!
     """Includes devices still needing a place.""" placements: [Placement!]!
     """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
 }
 
-"""Preview. Ground floor of a building."""
+"""(Preview: may change in a minor release.) One floor of a published building."""
 type BuildingFloor {
     """Stable floor key.""" key: String!
     """Floor label.""" name: String!
+    """(Preview: may change in a minor release.) Compact floor label.""" short: String!
+    """(Preview: may change in a minor release.) Signed floor order, with ground at zero.""" order: Int!
+    """(Preview: may change in a minor release.) Elevation in metres relative to ground.""" z: Float!
+    """(Preview: may change in a minor release.) Floor height in metres.""" height: Float!
     """Rooms in document order.""" rooms: [BuildingRoom!]!
     """The picture the plan was traced from. Null without location:installed:read, because a drawing can name devices.""" picture: BuildingPicture
 }
@@ -11794,6 +11799,7 @@ type BuildingDevice {
 """Preview. Current placement on a published floor."""
 type Placement {
     """Current device token.""" deviceToken: String!
+    """(Preview: may change in a minor release.) Key of the room's floor. Null when this device needs a place.""" floorKey: String
     """Null when this device needs a place.""" roomKey: String
     """Null if withheld or the device needs a place.""" point: LocalPoint
 }

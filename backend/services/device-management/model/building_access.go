@@ -53,11 +53,18 @@ func (api *Api) BuildingsByToken(ctx context.Context, tokens []string) ([]Buildi
 }
 
 func (live *PublishedBuildingPlan) Floor() (*planFloor, error) {
+	_, ground, err := live.Floors()
+	return ground, err
+}
+
+// Floors returns the published floors in document order and the ground floor
+// from the same validated document.
+func (live *PublishedBuildingPlan) Floors() ([]planFloor, *planFloor, error) {
 	plan, _, err := readBuildingDocument(live.Version.Document, true)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return plan.ground(), nil
+	return plan.Floors, plan.ground(), nil
 }
 
 // Validated plans have exactly one floor at order zero, in any array slot.

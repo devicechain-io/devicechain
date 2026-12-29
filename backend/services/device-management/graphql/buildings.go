@@ -70,18 +70,14 @@ func (r *SchemaResolver) BuildingsByToken(ctx context.Context, a struct{ Tokens 
 
 type buildingPlan struct {
 	b        *building
-	floor    buildingFloor
+	floor    *buildingFloor
+	floors   []*buildingFloor
 	pins     []*placement
 	withheld bool
 }
 
-type buildingFloor struct {
-	key, name string
-	rooms     []*buildingRoom
-	picture   *buildingPicture
-}
-
 type buildingRoom struct {
+	floor     string
 	key, name string
 	polygon   []*localPoint
 	devices   []*DeviceResolver
@@ -99,6 +95,7 @@ func (r *buildingPicture) TurnDegrees() float64    { return r.b.TurnDegrees }
 
 type placement struct {
 	token string
+	floor *string
 	room  *string
 	point *localPoint
 }
@@ -106,13 +103,9 @@ type placement struct {
 type localPoint struct{ x, y, z float64 }
 
 func (r *buildingPlan) Building() *building        { return r.b }
-func (r *buildingPlan) Floor() *buildingFloor      { return &r.floor }
+func (r *buildingPlan) Floor() *buildingFloor      { return r.floor }
 func (r *buildingPlan) Placements() []*placement   { return r.pins }
 func (r *buildingPlan) PositionWithheld() bool     { return r.withheld }
-func (r *buildingFloor) Key() string               { return r.key }
-func (r *buildingFloor) Name() string              { return r.name }
-func (r *buildingFloor) Rooms() []*buildingRoom    { return r.rooms }
-func (r *buildingFloor) Picture() *buildingPicture { return r.picture }
 func (r *buildingRoom) Key() string                { return r.key }
 func (r *buildingRoom) Name() string               { return r.name }
 func (r *buildingRoom) Polygon() []*localPoint     { return r.polygon }
@@ -132,22 +125,29 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 	if err != nil {
 		return nil, err
 	}
-	f, err := live.Floor()
+	floors, ground, err := live.Floors()
 	if err != nil {
 		return nil, errors.New("invalid published floor")
 	}
-	out := &buildingPlan{b: &building{live.Building}, withheld: positionWithheld(ctx), floor: buildingFloor{key: f.Key, name: f.Name}}
-	if !out.withheld {
-		out.floor.picture = &buildingPicture{f.Backdrop}
-	}
+	out := &buildingPlan{b: &building{live.Building}, withheld: positionWithheld(ctx)}
 	rooms := make(map[string]*buildingRoom)
-	for _, room := range f.Rooms {
-		entry := &buildingRoom{key: room.Key, name: room.Name}
-		for _, p := range room.Polygon {
-			entry.polygon = append(entry.polygon, &localPoint{x: p[0], y: p[1]})
+	for _, f := range floors {
+		level := &buildingFloor{key: f.Key, name: f.Name, short: f.Short, order: f.Order, z: f.Z, height: f.Height}
+		out.floors = append(out.floors, level)
+		if f.Key == ground.Key {
+			out.floor = level
 		}
-		rooms[room.Key] = entry
-		out.floor.rooms = append(out.floor.rooms, entry)
+		if !out.withheld {
+			level.picture = &buildingPicture{f.Backdrop}
+		}
+		for _, room := range f.Rooms {
+			entry := &buildingRoom{floor: f.Key, key: room.Key, name: room.Name}
+			for _, p := range room.Polygon {
+				entry.polygon = append(entry.polygon, &localPoint{x: p[0], y: p[1]})
+			}
+			rooms[room.Key] = entry
+			level.rooms = append(level.rooms, entry)
+		}
 	}
 	devices := make(map[uint]*DeviceResolver)
 	for _, d := range live.Devices {
@@ -160,9 +160,10 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 			continue
 		}
 		room := rooms[*p.SpaceKey]
-		if room == nil || devices[p.DeviceId] == nil {
+		if room == nil || room.floor != p.FloorKey || devices[p.DeviceId] == nil {
 			return nil, errors.New("inconsistent published placement")
 		}
+		pin.floor = &p.FloorKey
 		room.devices = append(room.devices, devices[p.DeviceId])
 		if !out.withheld {
 			pin.point = &localPoint{float64(*p.XMm) / 1000, float64(*p.YMm) / 1000, float64(*p.ZMm) / 1000}
