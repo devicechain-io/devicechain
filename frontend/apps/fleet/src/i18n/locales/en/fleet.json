@@ -250,5 +250,70 @@
       "ENVELOPE_EXPIRED": "Nobody approved it in time.",
       "Cancelled": "The request was withdrawn."
     }
+  },
+  "tenants": {
+    "title": "Tenants",
+    "open": "View tenants",
+    "pagination": "Tenant pages",
+    "empty": "No tenants are listed in this project yet.",
+    "name": "Tenant name",
+    "status": "Status",
+    "tier": "Tier",
+    "token": "Tenant ID on the instance",
+    "id": "Directory ID",
+    "endedAt": "Ended at",
+    "details": "Details",
+    "reserve": "Reserve a place for a tenant",
+    "reserveHelp": "This keeps a place on one instance. It does not create the tenant yet. The next page shows how to create it.",
+    "choose": "Choose an instance",
+    "noInstances": "No adopted instance is ready with a public address for the console and for devices.",
+    "reserveSend": "Reserve this place",
+    "sending": "Reserving…",
+    "unknown": "Outcome unknown",
+    "lost": "The answer was lost. We don’t know if the place was reserved. Look again before you do anything else, and do not reserve this tenant on another instance.",
+    "absent": "The provider has no such entry right now. The request may still arrive. Look again, or send the same request again for the same instance.",
+    "lookAgain": "Look again",
+    "sendAgain": "Send the same request again",
+    "lostChange": "The answer was lost. We don’t know if the change was saved. Look again before you go on.",
+    "link": "Customer link",
+    "linkHelp": "Give this permanent link to the customer. They sign in there with their account on the instance.",
+    "noLink": "No link is shown, because the instance does not report the approved address right now.",
+    "copyLink": "Copy link",
+    "copied": "Copied",
+    "copyFailed": "Could not copy. Select the text and copy it.",
+    "create": "1. Create the tenant",
+    "createHelp": "An operator of the instance runs this command. It reads that operator’s sign-in from OPERATOR_EMAIL and OPERATOR_PASSWORD.",
+    "notEligible": "The instance changed or is not ready, so the tenant cannot be created or confirmed there now. Look at the instance, or abandon this reservation.",
+    "copyCommand": "Copy command",
+    "confirm": "2. Confirm the tenant",
+    "confirmHelp": "Open the tenant on the instance. Check that it is enabled and that its ID and name match the details below. Then enter the tier you see there.",
+    "tierThere": "Tier shown on the instance",
+    "confirmSend": "Confirm this tenant",
+    "keep": "Go back",
+    "missing": "No such tenant is listed in this project.",
+    "states": {
+      "active": "Active",
+      "pending": "Waiting for confirmation",
+      "retired": "Retired",
+      "abandoned": "Abandoned"
+    },
+    "abandon": {
+      "title": "Abandon this reservation",
+      "help": "Do this only if the tenant was not created on the instance. It is permanent, and the tenant ID cannot be used on this instance again.",
+      "send": "Abandon permanently"
+    },
+    "retire": {
+      "title": "Retire this tenant",
+      "help": "This removes the customer link from this console for good. It does not delete the tenant or stop its service on the instance.",
+      "send": "Retire permanently"
+    },
+    "refused": {
+      "InvalidRequest": "Enter a name, a tier and a tenant ID, and choose an instance. The tier and the ID can use letters, digits, hyphens and underscores.",
+      "StaleBinding": "The instance changed, is not ready, or its last observation is too old. Nothing was changed.",
+      "PlacementConflict": "This does not match what the provider has saved, or the tenant ID is already taken on this instance. Nothing was changed.",
+      "NotFound": "You don’t have permission for this action, or the entry has already changed.",
+      "Unauthorized": "Your session is no longer valid. Sign in again to continue.",
+      "WrongTier": "This is not the reserved tier. Nothing was confirmed. Correct the tier on the instance first."
+    }
   }
 }

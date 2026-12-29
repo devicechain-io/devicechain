@@ -250,5 +250,70 @@
       "ENVELOPE_EXPIRED": "Nadie lo aprobó a tiempo.",
       "Cancelled": "La solicitud se retiró."
     }
+  },
+  "tenants": {
+    "title": "Inquilinos",
+    "open": "Ver inquilinos",
+    "pagination": "Páginas de inquilinos",
+    "empty": "Este proyecto aún no tiene inquilinos en la lista.",
+    "name": "Nombre del inquilino",
+    "status": "Estado",
+    "tier": "Nivel",
+    "token": "ID del inquilino en la instancia",
+    "id": "ID del directorio",
+    "endedAt": "Fecha de fin",
+    "details": "Detalles",
+    "reserve": "Reservar un lugar para un inquilino",
+    "reserveHelp": "Esto guarda un lugar en una instancia. Todavía no crea el inquilino. La página siguiente muestra cómo crearlo.",
+    "choose": "Elige una instancia",
+    "noInstances": "Ninguna instancia adoptada está lista con una dirección pública para la consola y para los dispositivos.",
+    "reserveSend": "Reservar este lugar",
+    "sending": "Reservando…",
+    "unknown": "Resultado desconocido",
+    "lost": "Se perdió la respuesta. No sabemos si el lugar quedó reservado. Vuelve a consultar antes de hacer otra cosa y no reserves este inquilino en otra instancia.",
+    "absent": "El proveedor no tiene esa entrada en este momento. La solicitud aún puede llegar. Vuelve a consultar o envía de nuevo la misma solicitud para la misma instancia.",
+    "lookAgain": "Volver a consultar",
+    "sendAgain": "Enviar de nuevo la misma solicitud",
+    "lostChange": "Se perdió la respuesta. No sabemos si se guardó el cambio. Vuelve a consultar antes de continuar.",
+    "link": "Enlace del cliente",
+    "linkHelp": "Entrega este enlace permanente al cliente. Allí inicia sesión con su cuenta en la instancia.",
+    "noLink": "No se muestra ningún enlace porque la instancia no informa de la dirección aprobada en este momento.",
+    "copyLink": "Copiar enlace",
+    "copied": "Copiado",
+    "copyFailed": "No se pudo copiar. Selecciona el texto y cópialo.",
+    "create": "1. Crear el inquilino",
+    "createHelp": "Un operador de la instancia ejecuta este comando. Lee sus credenciales de OPERATOR_EMAIL y OPERATOR_PASSWORD.",
+    "notEligible": "La instancia cambió o no está lista, así que ahora no se puede crear ni confirmar el inquilino allí. Revisa la instancia o abandona esta reserva.",
+    "copyCommand": "Copiar comando",
+    "confirm": "2. Confirmar el inquilino",
+    "confirmHelp": "Abre el inquilino en la instancia. Comprueba que esté habilitado y que su ID y su nombre coincidan con los detalles de abajo. Después, escribe el nivel que ves allí.",
+    "tierThere": "Nivel que muestra la instancia",
+    "confirmSend": "Confirmar este inquilino",
+    "keep": "Volver",
+    "missing": "Este proyecto no tiene ese inquilino en la lista.",
+    "states": {
+      "active": "Activo",
+      "pending": "Pendiente de confirmación",
+      "retired": "Retirado",
+      "abandoned": "Abandonado"
+    },
+    "abandon": {
+      "title": "Abandonar esta reserva",
+      "help": "Hazlo solo si el inquilino no se creó en la instancia. Es permanente y el ID del inquilino no se podrá volver a usar en esta instancia.",
+      "send": "Abandonar de forma permanente"
+    },
+    "retire": {
+      "title": "Retirar este inquilino",
+      "help": "Esto quita para siempre el enlace del cliente de esta consola. No elimina el inquilino ni detiene su servicio en la instancia.",
+      "send": "Retirar de forma permanente"
+    },
+    "refused": {
+      "InvalidRequest": "Escribe un nombre, un nivel y un ID de inquilino, y elige una instancia. El nivel y el ID admiten letras, dígitos, guiones y guiones bajos.",
+      "StaleBinding": "La instancia cambió, no está lista o su última observación es demasiado antigua. No se cambió nada.",
+      "PlacementConflict": "Esto no coincide con lo que guardó el proveedor, o el ID del inquilino ya está en uso en esta instancia. No se cambió nada.",
+      "NotFound": "No tienes permiso para esta acción o la entrada ya cambió.",
+      "Unauthorized": "Tu sesión ya no es válida. Vuelve a iniciar sesión para continuar.",
+      "WrongTier": "Este no es el nivel reservado. No se confirmó nada. Corrige primero el nivel en la instancia."
+    }
   }
 }

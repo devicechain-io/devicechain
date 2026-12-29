@@ -11,7 +11,8 @@ import { locales, setLocale } from './i18n/config';
 import { browserSession, type ProviderSession, segment } from './provider';
 import { inventoryRoutes } from './inventory';
 import { usageRoutes } from './usage';
-import type { AdoptionPlan, Instance } from './contract.generated';
+import { tenantRoutes } from './tenants';
+import type { AdoptionPlan, Instance, Placement } from './contract.generated';
 import { Button } from './components/ui/button';
 import { HiddenField, TextField } from './components/ui/fields';
 import { Select } from './components/ui/select';
@@ -24,6 +25,7 @@ export function routes(session: ProviderSession): RouteObject[] {
       { index: true, element: <ProjectPicker /> },
       ...inventoryRoutes(session),
       ...usageRoutes(session),
+      ...tenantRoutes(session),
       { path: '*', element: <ProjectPicker /> },
     ] : [{ path: '*', element: <SignedOut external={session.external} error={session.error} issuerError={session.issuerError} /> }],
   }];
@@ -53,14 +55,22 @@ function Preferences() {
 
 const noSubscription = () => () => {};
 
+// The project's sections: the name in the path row, and the link that opens it from another one.
+const sections = {
+  instances: ['instances', 'usage.toInstances'], tenants: ['tenants.title', 'tenants.open'], usage: ['usage.title', 'usage.open'],
+} as const;
+type Section = keyof typeof sections;
+
 function Shell({ session }: { session: ProviderSession }) {
   const { t } = useTranslation();
   const { project, id } = useParams();
-  const loaded = useMatches().at(-1)?.loaderData as { instance?: Instance; plan?: AdoptionPlan } | undefined;
-  const name = (loaded?.instance ?? loaded?.plan)?.binding.instanceName || id;
+  const loaded = useMatches().at(-1)?.loaderData as { instance?: Instance; plan?: AdoptionPlan; placement?: Placement } | undefined;
+  const name = (loaded?.instance ?? loaded?.plan)?.binding.instanceName || loaded?.placement?.name || loaded?.placement?.token || id;
   const navigation = useNavigation();
   const home = `/projects/${encodeURIComponent(project ?? '')}/`;
-  const usage = useLocation().pathname.startsWith(home + 'usage');
+  const { pathname } = useLocation();
+  const section: Section = pathname.startsWith(home + 'usage') ? 'usage' :
+    pathname.startsWith(home + 'tenants') || pathname.startsWith(home + 'reserve') ? 'tenants' : 'instances';
   const expiryError: ProviderSession['error'] = 'unauthorized';
   const error = useSyncExternalStore(session.subscribe ?? noSubscription, () => session.error);
   const [expired, setExpired] = useState(false);
@@ -120,10 +130,14 @@ function Shell({ session }: { session: ProviderSession }) {
                 <ChevronRight size={14} />
                 <Link className="link" to={home + 'instances'}>{project}</Link>
                 <ChevronRight size={14} />
-                {t(usage ? 'usage.title' : 'instances')}
+                {section === 'tenants' ? <Link className="link" to={home + section}>{t(sections[section][0])}</Link> : t(sections[section][0])}
                 {id && <><ChevronRight size={14} />{name}</>}
               </nav>
-              <Link className="link ml-auto" to={home + (usage ? 'instances' : 'usage')}>{t(usage ? 'usage.toInstances' : 'usage.open')}</Link>
+              <div className="ml-auto flex flex-wrap gap-x-4 gap-y-2 whitespace-nowrap">
+                {(Object.keys(sections) as Section[]).filter(other => other !== section).map(other => (
+                  <Link key={other} className="link" to={home + other}>{t(sections[other][1])}</Link>
+                ))}
+              </div>
             </div>
           )}
           {expired || error === 'unauthorized' ? <SignedOut external={session.external} error={expiryError} /> :
