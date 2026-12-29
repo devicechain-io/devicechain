@@ -28,7 +28,7 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 	"backend/services/device-management/model/effect_permit.go:effectPermit": {
 		deletionHistory, "A permit receipt records the device id, token and token generation it was decided for, and has no foreign key to devices, on purpose: withdrawing a device must not erase a possible exposure. Acquire, consume and recover lock the live device and refuse a changed token or generation, so a receipt never applies to replacement hardware. Release still resolves a withdrawn device's receipt. The tenant purge erases the rows."},
 	"backend/services/device-management/model/model_buildings.go:Placement": {
-		deletionPurge, "Storage only. Tenant purge erases placements. Piece 6 must remove a device's placement by tenant and DeviceId on deletion before enabling writes. DeviceToken alone cannot identify a recreated device."},
+		deletionPurge, "DeleteDevice removes the placement by tenant and device ID in the deletion transaction. Published reads require the live device ID and token. Tenant purge erases leftovers."},
 	"backend/services/device-management/model/model_detection_rule_scope_ref.go:DetectionRuleScopeRef": {
 		deletionPurge, "DeleteEntityGroup refuses a group pinned by live rules; syncProfileScopeRefsAndEnroll hard-deletes refs on profile publish/rollback/delete before group deletion can proceed."},
 	"backend/services/device-management/model/model_fleet_target_snapshots.go:FleetTargetSnapshot": {

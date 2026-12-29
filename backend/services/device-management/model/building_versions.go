@@ -94,7 +94,7 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		if err := replaceBuildingSpaces(tx, &v, plan.Floors[0]); err != nil {
 			return err
 		}
-		if err := reconcileBuildingPlacements(tx, b, plan); err != nil {
+		if err := reconcileBuildingPlacements(tx, b, plan, publishedBy); err != nil {
 			return err
 		}
 		return rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict)

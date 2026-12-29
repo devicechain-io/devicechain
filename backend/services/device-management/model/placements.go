@@ -1,0 +1,216 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"errors"
+
+	"github.com/devicechain-io/dc-microservice/limit"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type PlacementRevision struct {
+	BuildingId uint
+	Version    int32
+	Epoch      int64
+}
+
+type PlacementEdit struct {
+	Target      PlacementRevision
+	From        *PlacementRevision // Required only for a move between buildings.
+	DeviceId    uint
+	DeviceToken string
+	UpdatedBy   string
+}
+
+type PlacementPoint struct {
+	FloorKey string
+	SpaceKey string
+	XMm      int32
+	YMm      int32
+	ZMm      int32
+}
+
+func (api *Api) PlaceDevice(ctx context.Context, edit PlacementEdit, point PlacementPoint) (int64, error) {
+	return api.editPlacement(ctx, edit, &point)
+}
+
+func (api *Api) UnplaceDevice(ctx context.Context, edit PlacementEdit) (int64, error) {
+	return api.editPlacement(ctx, edit, nil)
+}
+
+// The building lock serializes all changes to its pins, including publication.
+// A device can be absent from both buildings, so recheck ownership under its row lock.
+func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *PlacementPoint) (int64, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return 0, err
+	}
+	target := edit.Target
+	source := target
+	if edit.From != nil {
+		source = *edit.From
+		if point == nil || source.BuildingId == target.BuildingId {
+			return 0, ErrBuildingConflict
+		}
+	}
+	err := unitTransaction(api.RDB.DB(ctx), func(tx *gorm.DB) error {
+		if _, err := boundUnitWaits(tx); err != nil {
+			return err
+		}
+		revisions := []PlacementRevision{target}
+		if edit.From != nil {
+			revisions = append(revisions, source)
+			if source.BuildingId < target.BuildingId {
+				revisions[0], revisions[1] = source, target
+			}
+		}
+		for _, expected := range revisions {
+			b, err := rdb.LockPinned[Building](tx, expected.BuildingId, "UPDATE")
+			if err != nil {
+				return err
+			}
+			if b.PublishedVersion == nil || *b.PublishedVersion != expected.Version || b.PlacementEpoch != expected.Epoch {
+				return ErrBuildingConflict
+			}
+		}
+		device, err := readLockedDevice(tx, edit.DeviceToken, true)
+		if err != nil {
+			return err
+		}
+		if device.ID != edit.DeviceId {
+			return ErrBuildingConflict
+		}
+		var p Placement
+		if err := tx.Where("device_id = ?", device.ID).Limit(1).Find(&p).Error; err != nil {
+			return err
+		}
+		if p.ID != 0 && (p.BuildingId != source.BuildingId || p.DeviceToken != device.Token) {
+			return ErrBuildingConflict
+		}
+		if p.ID == 0 && (point == nil || edit.From != nil) {
+			return ErrBuildingConflict
+		}
+		if point == nil {
+			if err := tx.Delete(&p).Error; err != nil {
+				return err
+			}
+		} else if err := writePlacement(tx, edit, point, &p); err != nil {
+			return err
+		}
+		for _, rev := range revisions {
+			if err := advancePlacementEpoch(tx, rev.BuildingId); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return target.Epoch + 1, nil
+}
+
+func writePlacement(tx *gorm.DB, edit PlacementEdit, point *PlacementPoint, p *Placement) error {
+	target := edit.Target
+	var v BuildingVersion
+	if err := buildingVersion(tx, target.BuildingId, target.Version, &v); err != nil {
+		return err
+	}
+	plan, _, err := decodeBuildingPlan(v.Document, true)
+	if err != nil {
+		return err
+	}
+	p.DeviceId, p.DeviceToken = edit.DeviceId, edit.DeviceToken
+	p.FloorKey, p.SpaceKey = point.FloorKey, &point.SpaceKey
+	p.XMm, p.YMm, p.ZMm = &point.XMm, &point.YMm, &point.ZMm
+	p.UpdatedBy = edit.UpdatedBy
+	if !p.fits(plan.Floors[0]) {
+		return errors.New("point outside published room")
+	}
+	if p.BuildingId != target.BuildingId {
+		var count int64
+		if err := tx.Model(&Placement{}).Where("building_id = ?", target.BuildingId).Count(&count).Error; err != nil {
+			return err
+		}
+		if count >= 2000 {
+			return limit.Exceeded("building placements", int(count)+1, 2000)
+		}
+		p.BuildingId = target.BuildingId
+	}
+	if p.ID == 0 {
+		return tx.Create(p).Error
+	}
+	return tx.Model(p).Updates(p).Error
+}
+
+func (p Placement) fits(floor planFloor) bool {
+	if floor.Key != p.FloorKey || *p.ZMm < 0 || float64(*p.ZMm)/1000 > floor.Height {
+		return false
+	}
+	for _, room := range floor.Rooms {
+		if room.Key == *p.SpaceKey {
+			return room.contains(float64(*p.XMm)/1000, float64(*p.YMm)/1000)
+		}
+	}
+	return false
+}
+
+// Epoch changes do not consume the draft edit timestamp.
+func advancePlacementEpoch(tx *gorm.DB, id uint) error {
+	return tx.Model(&Building{}).Where("id = ?", id).
+		UpdateColumn("placement_epoch", gorm.Expr("placement_epoch + 1")).Error
+}
+
+func reconcileBuildingPlacements(tx *gorm.DB, b *Building, plan *buildingPlan, actor string) error {
+	var pins []Placement
+	if err := tx.Where("building_id = ? AND space_key IS NOT NULL", b.ID).Find(&pins).Error; err != nil {
+		return err
+	}
+	var lost []uint
+	for _, p := range pins {
+		if !p.fits(plan.Floors[0]) {
+			lost = append(lost, p.ID)
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	err := rdb.ForEachKeyBatch(lost, func(ids []uint) error {
+		return tx.Model(&Placement{}).Where("id IN ?", ids).Updates(map[string]any{
+			"floor_key": plan.Floors[0].Key, "space_key": nil, "x_mm": nil, "y_mm": nil, "z_mm": nil, "updated_by": actor,
+		}).Error
+	})
+	if err != nil {
+		return err
+	}
+	return advancePlacementEpoch(tx, b.ID)
+}
+
+// Discover the parent before the device lock. A concurrent first pin or
+// transfer to a different parent forces the existing delete retry to start over.
+func lockPlacementParent(tx *gorm.DB, id uint) (uint, error) {
+	var p Placement
+	if err := tx.Select("building_id").Where("device_id = ?", id).Limit(1).Find(&p).Error; err != nil || p.BuildingId == 0 {
+		return 0, err
+	}
+	_, err := rdb.LockPinned[Building](tx, p.BuildingId, "UPDATE")
+	return p.BuildingId, err
+}
+
+func deleteDevicePlacement(tx *gorm.DB, id, locked uint) error {
+	var p Placement
+	if err := tx.Clauses(clause.Returning{}).Where("device_id = ?", id).Delete(&p).Error; err != nil {
+		return err
+	}
+	if p.BuildingId != locked {
+		return errDevicesBusy
+	}
+	if locked == 0 {
+		return nil
+	}
+	return advancePlacementEpoch(tx, locked)
+}

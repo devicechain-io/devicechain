@@ -30,15 +30,11 @@ func replaceBuildingSpaces(tx *gorm.DB, v *BuildingVersion, floor planFloor) err
 	return rdb.CreateChunked(tx, &spaces).Error
 }
 
-// Piece 6 will reconcile pins under the building lock. No placement writers exist yet.
-func reconcileBuildingPlacements(tx *gorm.DB, b *Building, plan *buildingPlan) error {
-	return nil
-}
-
 type PublishedBuildingPlan struct {
-	Building *Building
-	Version  BuildingVersion
-	Rooms    []BuildingSpace
+	Building   *Building
+	Version    BuildingVersion
+	Rooms      []BuildingSpace
+	Placements []Placement
 }
 
 func (api *Api) PublishedBuilding(ctx context.Context, token string) (*PublishedBuildingPlan, error) {
@@ -58,8 +54,12 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 		if err := buildingVersion(tx, b.ID, *b.PublishedVersion, &live.Version); err != nil {
 			return err
 		}
-		return tx.Where("building_id = ? AND version = ?", b.ID, live.Version.Version).
-			Order("space_key").Find(&live.Rooms).Error
+		if err := tx.Where("building_id = ? AND version = ?", b.ID, live.Version.Version).
+			Order("space_key").Find(&live.Rooms).Error; err != nil {
+			return err
+		}
+		current := tx.Model(&Device{}).Select("1").Where("devices.tenant_id = placements.tenant_id AND devices.id = placements.device_id AND devices.token = placements.device_token")
+		return tx.Where("building_id = ? AND EXISTS (?)", b.ID, current).Order("device_id").Find(&live.Placements).Error
 	})
 	if err != nil {
 		return nil, err

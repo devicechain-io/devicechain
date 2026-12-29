@@ -18,6 +18,11 @@ import (
 func readyBuilding(t *testing.T) (*Api, context.Context, *Building) {
 	t.Helper()
 	api, ctx, doc := buildingFixture(t)
+	return api, ctx, seedReadyBuilding(t, api, ctx, doc)
+}
+
+func seedReadyBuilding(t *testing.T, api *Api, ctx context.Context, doc string) *Building {
+	t.Helper()
 	b, err := api.CreateBuilding(ctx, "hq", "HQ", doc)
 	require.NoError(t, err)
 	ref := "fixture"
@@ -25,7 +30,7 @@ func readyBuilding(t *testing.T) (*Api, context.Context, *Building) {
 		BuildingId: b.ID, Token: "pic", Status: "READY", ObjectRef: &ref,
 		WidthPx: 100, HeightPx: 100, SizeBytes: 1, SHA256: strings.Repeat("a", 64), CreatedBy: "author",
 	}).Error)
-	return api, ctx, b
+	return b
 }
 
 func buildingStamp(b *Building) string {

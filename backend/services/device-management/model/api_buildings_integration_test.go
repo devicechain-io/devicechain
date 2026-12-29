@@ -74,3 +74,35 @@ func TestBuildingPublishAgainstSavePostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, <-done, ErrBuildingConflict)
 }
+
+func TestPlacementConcurrentPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(b), 0, "author")
+	require.NoError(t, err)
+	d, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "meter", DeviceTypeToken: "dt-a"})
+	require.NoError(t, err)
+	edit := PlacementEdit{Target: PlacementRevision{BuildingId: b.ID, Version: 1}, DeviceId: d.ID, DeviceToken: d.Token, UpdatedBy: "editor"}
+	point := PlacementPoint{FloorKey: "g", SpaceKey: "a"}
+	was := unitWaitLimit
+	t.Cleanup(func() { unitWaitLimit = was })
+	unitWaitLimit = "20s"
+	sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+	creates := f.mgr.Database.Callback().Create()
+	done := make(chan error, 1)
+	require.NoError(t, creates.After("gorm:create").Register("test:placement", func(tx *gorm.DB) {
+		if tx.Statement.Table != "placements" || tx.Error != nil {
+			return
+		}
+		writer := backendPID(t, tx)
+		go func() {
+			_, err := f.api.PlaceDevice(f.ctx, edit, point)
+			done <- err
+		}()
+		waitForRowWaiter(t, sys, done, "place", writer, "%buildings%FOR UPDATE%")
+	}))
+	t.Cleanup(func() { _ = creates.Remove("test:placement") })
+	_, err = f.api.PlaceDevice(f.ctx, edit, point)
+	require.NoError(t, err)
+	require.ErrorIs(t, <-done, ErrBuildingConflict)
+}
