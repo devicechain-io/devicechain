@@ -3,6 +3,8 @@ title: Informes de paneles
 sidebar_position: 18.5
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Informes de paneles {#board-reports}
 
 Un **informe de panel** es un panel publicado que se envía por correo electrónico según una programación: cada lunes por la mañana, el primer día del mes, cada día al final de un turno. Este capítulo muestra cómo configurar uno, cómo detener uno que ya no quieres y cómo averiguar por qué alguien no lo recibió. Los informes de paneles son una vista previa y pueden cambiar en una versión menor.
@@ -30,15 +32,19 @@ Elige **Supervisión → Informes de paneles**. Ves los informes que has configu
 | **Próximo envío** | La próxima vez que se envía, en tu zona horaria. Un guion significa que no hay nada previsto. |
 | **Estado** | **Activo**, **En pausa** o **Hay que guardarlo de nuevo** (consulta [más abajo](#renew)). **Detenido para ti** significa que no lo recibes. |
 
+<GuideShot id="board-reports-list" alt="La página Informes de paneles con un informe, Lobby climate, weekly, del panel lobby-climate. Muestra la dirección del propietario, la programación de los lunes a las 07:00 (America/Chicago), el próximo envío y una insignia de activo, con un botón de menú al final de la fila. Arriba a la derecha hay un botón para crear un informe." />
+
 ## Crear un informe {#create}
 
-1. Elige **Nuevo informe** y dale un nombre y un token.
+1. Elige **Nuevo informe** y dale un nombre y un ID.
 2. Elige el panel. Solo se ofrecen paneles publicados, y cada envío usa la versión publicada en ese momento.
 3. Elige la repetición: **Diaria**, **Semanal**, **Mensual** o **Personalizada** para una expresión cron. Un informe se envía como máximo una vez al día.
 4. Indica la hora y la zona horaria. Un informe mensual fijado en el día 29, 30 o 31 no se envía en los meses que no tienen ese día.
 5. Comprueba el periodo que abarca. Sigue a la programación: 1 día, 7 días o 31 días.
 6. Elige el canal de correo y los destinatarios, 20 como máximo.
 7. Elige **Crear informe** y después **Enviarme una prueba** en el menú del informe para verlo tal como quedará. La prueba te llega solo a ti, como máximo cinco veces por hora.
+
+<GuideShot id="board-report-new" alt="El panel para crear un informe, ya rellenado: el nombre Lobby climate, monthly, el ID que se obtiene de él, el panel Lobby climate, la repetición semanal, la hora 7:00, el lunes como día de la semana, una zona horaria, un período cubierto de 7 días y el canal de correo Facilities mail. Debajo están la dirección del destinatario, una nota de que todas las personas de la lista reciben el mismo informe y el botón para crearlo." />
 
 :::warning Los destinatarios ven lo que tú puedes ver
 El informe se lee con **tus** permisos en el momento del envío, y todas las personas de la lista reciben el mismo correo. No añadas a nadie que no deba ver esas lecturas.

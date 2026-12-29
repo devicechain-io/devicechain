@@ -54,8 +54,7 @@ valores por defecto.
 ## Mapa
 
 **Mapa** define los mosaicos de mapa sobre los que dibujan el editor de geocercas y los widgets de
-mapa de los paneles de este inquilino, y dónde se abre una geocerca nueva. La barra superior de la
-página muestra *Basemap*, en inglés también en la consola en español.
+mapa de los paneles de este inquilino, y dónde se abre una geocerca nueva.
 
 <GuideShot id="settings-basemap" alt="La página Mapa. Bajo Origen de mosaicos, una lista Proveedor en Personalizado…, un campo Plantilla de URL de mosaicos, un campo Atribución y una línea que indica que se hereda el valor por defecto de la instancia: https://tile.openstreetmap.org/{z}/{x}/{y}.png. Una nota avisa de que una clave de API en una URL de mosaicos no es secreta. Bajo Vista por defecto aparecen vacíos los campos Latitud, Longitud y Zoom." />
 
@@ -88,9 +87,9 @@ Consulta [Mapas base](../concepts/basemaps.md) para elegir proveedor y conocer l
 ## Idioma
 
 **Idioma** define el idioma en que se abre la consola para los miembros de este inquilino que no han
-elegido uno. La barra superior de la página muestra *Locale*, en inglés también en la consola en español.
+elegido uno.
 
-<GuideShot id="settings-locale" alt="La página Idioma. Idioma predeterminado ofrece Heredar (seleccionado), English y Español. Una nota explica que es un valor por defecto, no una imposición, y debajo está el botón Guardar idioma." />
+<GuideShot id="settings-locale" alt="La página Idioma. Idioma predeterminado ofrece Heredar (seleccionado), English, Español, Deutsch y chino simplificado. Una nota explica que es un valor por defecto, no una imposición, y debajo está el botón Guardar idioma." />
 
 Elige **Heredar** para seguir el valor predeterminado que tu operador haya definido para toda la
 instancia, o elige un idioma, y después **Guardar idioma**.

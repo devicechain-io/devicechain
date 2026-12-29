@@ -56,7 +56,7 @@ cuatro campos para todas las familias:
   letras, dígitos, guiones y guiones bajos, y debe empezar por una letra o un dígito.
 - **Nombre** y **Descripción**: texto libre.
 
-<GuideShot id="assets-new" alt="El panel Nuevo activo, con un selector de tipo de activo, un campo ID con un botón para generarlo, los campos Nombre y Descripción, y un botón Crear activo." />
+<GuideShot id="assets-new" alt="El panel Nuevo activo, con un campo Nombre, un selector de tipo de activo, un campo ID con un botón para generarlo, un campo Descripción y un botón Crear activo." />
 
 Haz clic en **Crear activo** para guardar. El botón sigue desactivado hasta que eliges un tipo y
 escribes un ID.
@@ -77,7 +77,7 @@ La pestaña **Básico** contiene el mismo formulario que usaste para crear la in
 el tipo, el nombre y la descripción y hacer clic en **Guardar cambios**. El ID se muestra, pero no
 se puede editar.
 
-<GuideShot id="asset-detail-basic" alt="La página de detalle de HVAC Unit 1, en la pestaña Básico: tipo de activo HVAC Unit, el ID de solo lectura con la nota de que el id del activo no puede cambiar, Nombre, Descripción y el botón Guardar cambios. Junto a Básico están las pestañas Facetas, Jerarquía, Propiedades y Dispositivos." />
+<GuideShot id="asset-detail-basic" alt="La página de detalle de HVAC Unit 1, en la pestaña Básico: tipo de activo HVAC Unit, el ID de solo lectura con la nota de que se fijó al crearlo y no se puede cambiar, Nombre, Descripción y el botón Guardar cambios. Junto a Básico están las pestañas Facetas, Jerarquía, Propiedades y Dispositivos." />
 
 Todos los activos, clientes y áreas tienen además una pestaña **Facetas**, que se describe
 [más abajo](#facets). Los activos tienen tres pestañas más: Jerarquía, Propiedades y Dispositivos.
@@ -111,7 +111,7 @@ La pestaña **Dispositivos** lista los dispositivos asignados a este activo: es 
 asignación de un dispositivo. Haz clic en un dispositivo para abrirlo. Para asignar un
 dispositivo a un activo, consulta [gestión de asignaciones](../guides/managing-assignments.md).
 
-<GuideShot id="asset-detail-devices" alt="La pestaña Dispositivos de HVAC Unit 1, con un único dispositivo, bp-therm-001." />
+<GuideShot id="asset-detail-devices" alt="La pestaña Dispositivos de HVAC Unit 1, con un único dispositivo, Lobby thermostat, con ID bp-therm-001." />
 
 ### Dispositivos y Usuarios (clientes) {#customer-devices-and-users}
 

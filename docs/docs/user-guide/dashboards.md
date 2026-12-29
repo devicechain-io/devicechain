@@ -36,11 +36,11 @@ draft. If a dashboard has never been published, they are told to ask an author t
 
 Choose **Monitor → Dashboards** in the sidebar.
 
-<GuideShot id="dashboards-list" alt="The Dashboards page with Import dashboard and New dashboard buttons. Two dashboards are listed, Widget Lab — Stress and Widget Lab, each with a description, an updated time, and Clone and Delete actions." />
+<GuideShot id="dashboards-list" alt="The Dashboards page with Import dashboard and New dashboard buttons. Two dashboards are listed, Widget Lab — Stress and Widget Lab, each with a description, an updated time, and Share, Clone and Delete actions." />
 
 Each row shows the dashboard's name, description and when it was last updated. Select a row to open
-it. **Clone** makes a copy under a new ID, and **Delete** removes the dashboard after you
-confirm. Deleting cannot be undone.
+it. **Share** decides who can open it, **Clone** makes a copy under a new ID, and **Delete**
+removes the dashboard after you confirm. Deleting cannot be undone.
 
 ## Creating a dashboard
 
@@ -129,7 +129,7 @@ the templates use the same review.
 
 Opening a dashboard shows it with live data.
 
-<GuideShot id="dashboard-view" alt="The Widget Lab dashboard in view mode. The header has the time ranges 15m, 1h (selected), 6h, 24h and 7d, a Pause button, a Live indicator, and Preview, Export, History, Edit and Delete buttons. Widgets include a title label, a latest-value card and a gauge for temperature on wl-sensor-01, an Active alarms count for wl-zone-01, an image, a Temperature and humidity chart marked 15m, and a Latest values table listing battery, humidity, pressure and temperature." />
+<GuideShot id="dashboard-view" alt="The Widget Lab dashboard in view mode. The header has the time ranges 15m, 1h (selected), 6h, 24h and 7d, Custom range, a Pause button, a Live indicator, a preview width picker reading Container, and Preview, Export, History, Share, Edit and Delete buttons. Widgets include a title label, a latest-value card and a gauge for temperature on wl-sensor-01, an Active alarms count for Zone 1, an image, a Temperature and humidity chart marked 15m, and a Latest values table listing battery, humidity, pressure and temperature." />
 
 Along the top:
 
@@ -145,6 +145,8 @@ Along the top:
 - **Preview** swaps live data for generated data (see [Previewing with synthetic data](#previewing-with-synthetic-data)).
 - **Export** copies or downloads the dashboard (see [Exporting](#exporting)).
 - **History** opens the version history (see [Versions](#versions)).
+- **Share** decides who can open the dashboard.
+- The width list, **Container** at first, shows the dashboard as it looks on a narrower screen.
 - **Edit** switches to the editor.
 - **Delete** removes the dashboard.
 
@@ -186,7 +188,7 @@ see [Linking to a board with a device chosen](/user-guide/viewing-dashboards-in-
 
 The test tenant's *Widget Lab* dashboard holds one of every built-in widget. Further down the page:
 
-<GuideShot id="dashboard-gauges" alt="Indicator widgets on wl-sensor-01: a linear gauge and a thermometer for temperature, with their threshold bands marked along the scale, a Tank level gauge filled to its humidity percentage, a Battery icon with its charge, a Status light reading Normal, Signal bars, a Powered light reading Off, and below them a compass and two progress rings." />
+<GuideShot id="dashboard-gauges" alt="Indicator widgets on wl-sensor-01: a linear gauge and a thermometer for temperature, with their threshold bands marked along the scale, a Tank level gauge filled to its humidity percentage, a Battery icon with its charge, a Status light, Signal bars, a Powered light, and below them a compass and two progress rings." />
 
 The linear and level gauges, battery, status light, signal bars, compass and progress ring each show
 one measurement of one device. Thresholds mark their bands along the scale, as on the linear gauge
@@ -265,7 +267,7 @@ Time-series legends sit above the axis labels, wrap when needed, and use differe
 
 Widget subtitles, alarm tables and comparison legends use display names when the source supplies them. Their tooltips include the original ID or key. Alarm values show a unit when the source supplies one. A fleet count with no devices in an attention band shows a neutral count such as *0 of 8*.
 
-<GuideShot id="dashboard-fleet-table" alt="The Sensors in the zone fleet table for wl-zone-01: one row per device (wl-sensor-01 and wl-sensor-03) with Temperature (C), sorted by that column, Humidity (%) and Battery (%), each value with its age. Below it, a smaller fleet table and a Temperature by sensor bar chart." />
+<GuideShot id="dashboard-fleet-table" alt="The Sensors in the zone fleet table for Zone 1: one row per device (wl-sensor-01 and wl-sensor-03) with Temperature (C), sorted by that column, Humidity (%) and Battery (%), each value with its age. Below it, a smaller fleet table and a Temperature by sensor bar chart." />
 
 The fleet table shows one row per device of a group and one column per measurement. Click a column
 heading to sort by it. Its settings are described under [Configuring a widget](#configuring-a-widget).
@@ -368,10 +370,11 @@ image (PNG)** (the charts drawn on a canvas: the timeseries chart, the gauge and
 ## Editing on the canvas
 
 **Edit** turns the dashboard into a canvas. The buttons change to **Undo**, **Redo**, **Add
-widget**, **Paste**, **Preview**, **Export**, **History**, **Save** and **Done**, and a bar of
+widget**, **Paste**, **Preview**, **Export**, **History**, **Broadcast show**,
+**Share**, **Save** and **Done**, and a bar of
 layout settings appears.
 
-<GuideShot id="dashboard-edit" alt="The Widget Lab dashboard in edit mode. The header shows a Live indicator, Undo and Redo, Add widget, Paste, Preview, Export, History, a disabled Save and Done. A settings bar shows Title Widget Lab, Columns 12, Min cell 56, Gutter 8, Padding 0, Size Fill area, Time range 1h and Density Comfortable. Widgets are outlined on the canvas, each showing its latest reading." />
+<GuideShot id="dashboard-edit" alt="The Widget Lab dashboard in edit mode. The header shows a Live indicator, Undo and Redo, Add widget, Broadcast show, Paste, a preview width picker, Preview, Export, History, Share, a disabled Save and Done. A settings bar shows Title Widget Lab, Columns 12, Min cell 56, Gutter 8, Padding 0, Size Fill area, Time range 1h, Density Comfortable, Palette Standard, Board look Flat, a checkbox for board downloads and Page layout Standard page. Below are a States button and a Breakpoint picker, then the canvas with its widgets, each showing its latest reading." />
 
 - **Title** is the dashboard's name.
 - **Columns**, **Min cell**, **Gutter** and **Padding** set the grid widgets snap to. The cells
@@ -432,11 +435,11 @@ draft only. Viewers see nothing new until you publish a version.
 
 **Add widget** opens the widget menu, grouped by what each widget does.
 
-<GuideShot id="dashboard-add-widget" alt="The Add widget menu open in edit mode, showing its Telemetry group: Timeseries chart 6×4, Latest card 3×2, Gauge 3×3, Table 6×3, Linear gauge 4×3, Level gauge 3×4, Battery 3×2, Status light 2×2, Signal bars 2×2, Compass 4×4, Progress ring 3×3, Stat card 3×3, Bar chart 6×4, Pie chart 4×4 and Fleet table 12×6. Each entry shows its id and version, for example timeseries-chart · v1.0.0, and its size in cells." />
+<GuideShot id="dashboard-add-widget" alt="The Add widget menu open in edit mode, showing its Telemetry group: Timeseries chart 6×4, Latest card 3×2, Gauge 3×3, Table 6×3, Linear gauge 4×3, Level gauge 3×4, Battery 3×2, Status light 2×2, Signal bars 2×2, Compass 4×4, Progress ring 3×3, Stat card 3×3, Fleet total 3×3 and Bar chart 6×4. The list continues below. Each entry shows its id and version, for example timeseries-chart · v1.0.0, and its size in cells." />
 
 | Group | Widgets |
 |---|---|
-| Telemetry | Timeseries chart, Latest card, Gauge, Table, Linear gauge, Level gauge, Battery, Status light, Signal bars, Compass, Progress ring, Stat card, Bar chart, Pie chart, Fleet table, Fleet count, Device status, Online doughnut, History table, Status grid, State timeline, Scada symbol |
+| Telemetry | Timeseries chart, Latest card, Gauge, Table, Linear gauge, Level gauge, Battery, Status light, Signal bars, Compass, Progress ring, Stat card, Bar chart, Pie chart, Fleet table, Fleet count, Fleet total, Device status, Online doughnut, History table, Status grid, State timeline, Scada symbol |
 | Static | Label, Image |
 | Alarms | Alarm table, Alarm count, Alarm severity |
 | Control | Command button, Command slider, Command toggle |
@@ -504,6 +507,9 @@ The settings depend on the widget. Common ones:
   browser's time zone) and whether the note is about the whole dashboard or only this device. It
   appears if you may write notes; you need `alarm:write` or `dashboard:write`. Your own notes have
   **Edit** in the list of events, and everyone who can edit dashboards can delete any note.
+
+  <GuideShot id="dashboard-notes" alt="The Lobby climate dashboard. The Temperature chart marks two notes: a faint band between two dashed lines for the time the front doors were held open, and a dashed line where the air filter was replaced. Under the chart are Events in this range (2) and an Add note button. Beside it is a Latest values table." />
+
 - **Statistic** (stat card): which figure of the span to show: average (the default), minimum,
   maximum, sum, number of readings, or the latest reading. The card prints the statistic and the
   span it covers under the figure, for example "Maximum · 1h". The same **Time span** setting

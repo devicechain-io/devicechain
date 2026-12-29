@@ -41,7 +41,7 @@ varios inquilinos, el visor te pide que elijas uno.
 Cada opción muestra el nombre del inquilino y, debajo, su ID. Si dos nombres coinciden,
 usa los ID para distinguirlos. Los inquilinos sin nombre aparecen por su ID.
 
-<GuideShot id="dash-signin" alt="La tarjeta de inicio de sesión de /dash con un campo de correo que contiene sam.rivera@widgetlab.example, un campo de contraseña vacío, un botón para iniciar sesión, otro para iniciar sesión con SSO y los botones de idioma EN English y ES Español." />
+<GuideShot id="dash-signin" alt="La tarjeta de inicio de sesión de /dash con un campo de correo que contiene sam.rivera@widgetlab.example, un campo de contraseña vacío, un botón para iniciar sesión, otro para iniciar sesión con SSO y los botones de idioma English, Español, Deutsch y chino simplificado." />
 
 El visor guarda su sesión solo en la memoria de la página. No comparte la sesión de la consola: haber
 iniciado sesión en la consola no te da acceso aquí, y cerrar sesión en uno no afecta al otro. Si
@@ -55,14 +55,12 @@ inquilino o a grupos de dispositivos, la lista contiene los paneles publicados c
 clientes o grupos; si no, contiene todos los paneles publicados del inquilino. La lista muestra los 200 primeros, y lo indica cuando
 hay más.
 
-{/* TODO(screenshot): dash-list, the Your dashboards list above the token field. */}
-
-Debajo de la lista, también puedes abrir un panel por su **Token del panel**, que puedes copiar de su
+Debajo de la lista, también puedes abrir un panel por su **ID del panel**, que puedes copiar de su
 página en la consola: escríbelo y elige **Cargar publicado**. El visor obtiene la versión que se
 publicó por última vez. Un panel que nunca se ha publicado no se puede abrir aquí; el
 visor te pide que un autor lo publique.
 
-<GuideShot id="dash-load" alt="La página Cargar un panel. El campo del token del panel contiene wl-gallery, con la pista de que obtiene la versión publicada por última vez, y un botón Cargar publicado. Debajo, bajo la opción de pegar una definición exportada, hay un cuadro para la definición en JSON, otro opcional para el manifiesto de vinculación con un ejemplo de su forma, y un botón Renderizar. La cabecera tiene los botones de idioma y el de cerrar sesión." />
+<GuideShot id="dash-load" alt="La página Cargar un panel. La lista de tus paneles muestra Widget Lab y Widget Lab — Stress, cada uno con su descripción. El campo ID del panel contiene wl-gallery, con la pista de que obtiene la versión publicada por última vez, y un botón Cargar publicado. Debajo, bajo la opción de pegar una definición exportada, hay un cuadro para la definición en JSON, otro opcional para el manifiesto de vinculación con un ejemplo de su forma, y un botón Renderizar. La cabecera tiene los botones de idioma y el de cerrar sesión." />
 
 La mitad inferior acepta en su lugar un panel que exportaste desde la consola: pega la definición y,
 si quieres, un manifiesto de vinculación que apunte sus slots a dispositivos concretos, y elige
@@ -72,11 +70,12 @@ si quieres, un manifiesto de vinculación que apunte sus slots a dispositivos co
 ## El panel
 
 El panel cargado ocupa la página bajo una cabecera estrecha. La cabecera muestra el título del
-panel, el intervalo de tiempo y **Pausar** (consulta [Intervalo de tiempo y pausa](#time-range-and-pause))
-y un indicador de conexión, y ofrece el selector de idioma, **Tema oscuro** (o **Tema claro**),
+panel, el intervalo de tiempo con **Intervalo personalizado** y **Pausar** (consulta [Intervalo de tiempo y pausa](#time-range-and-pause)),
+un indicador de conexión y la hora de la última actualización. Tiene **Actualizar datos** y **Descargar datos del
+panel**, y ofrece el selector de idioma, **Tema oscuro** (o **Tema claro**),
 **Cambiar**, que vuelve al formulario de carga, y **Cerrar sesión**.
 
-<GuideShot id="dash-view" alt="El panel Widget Lab en el visor /dash, con tema claro. La cabecera muestra Widget Lab, los intervalos 15m, 1h (seleccionado), 6h, 24h y 7d, un botón Pausar, un indicador En vivo y los botones de idioma, Tema oscuro, Cambiar y Cerrar sesión. Debajo: una tarjeta de título, una lectura de temperatura, un indicador de temperatura, un recuento de alarmas activas, una imagen, un gráfico de líneas de temperatura y humedad marcado 15m y una tabla de últimos valores." />
+<GuideShot id="dash-view" alt="El panel Widget Lab en el visor /dash, con tema claro. La cabecera muestra Widget Lab, los intervalos 15m, 1h (seleccionado), 6h, 24h y 7d, Intervalo personalizado, un botón Pausar, un indicador En vivo, la hora de la última actualización, los botones para actualizar y para descargar los datos del panel, los de idioma, Tema oscuro, Cambiar y Cerrar sesión. Debajo: una tarjeta de título, una lectura de temperatura, un indicador de temperatura, un recuento de alarmas activas, una imagen, un gráfico de líneas de temperatura y humedad marcado 15m y una tabla de últimos valores." />
 
 Los widgets están en vivo: los valores, los gráficos y las alarmas se actualizan a medida que llegan
 datos. El indicador de conexión muestra **En vivo** mientras la conexión en vivo del panel está
@@ -90,8 +89,7 @@ servidor comprueba esos permisos en cada acción. Consulta
 
 Los títulos del panel y de los widgets son texto que escribió el autor del panel, así que se quedan
 tal como se escribieron, en el idioma que sea, aunque cambies el idioma del visor. En estas capturas
-están en inglés. Algunos textos propios de los widgets, como los encabezados de las tablas o los
-estados de las alarmas, también aparecen en inglés en el visor en español.
+están en inglés.
 
 ### Claro y oscuro
 
@@ -195,7 +193,7 @@ pantalla mural se queda en su panel. El modo quiosco tampoco tiene controles de 
 pero un panel abierto con `paused=1` muestra igualmente su insignia **En pausa** junto al indicador de
 conexión, de modo que una pantalla mural congelada lo dice.
 
-<GuideShot id="dash-kiosk" alt="El panel Widget Lab en modo quiosco: sin cabecera, un indicador En vivo en la esquina superior izquierda, un botón de pantalla completa en la esquina superior derecha, y debajo la tarjeta de título y los mismos widgets en vivo." />
+<GuideShot id="dash-kiosk" alt="El panel Widget Lab en modo quiosco: sin cabecera. En la esquina superior izquierda hay un indicador En vivo, la hora de la última actualización y los botones para actualizar y para descargar los datos del panel; en la esquina superior derecha, un botón de pantalla completa. Debajo están la tarjeta de título y los mismos widgets en vivo." />
 
 ### Reproducir un pase de escenas {#broadcast-kiosk}
 

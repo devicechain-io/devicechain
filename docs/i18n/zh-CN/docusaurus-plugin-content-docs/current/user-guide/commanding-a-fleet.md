@@ -73,7 +73,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 被取消的批次会标注取消时间以及因此停止的命令数。
 
-<GuideShot id="batch-detail-cancelled" alt="set-setpoint 批次 batch-setpoint-cancelled 的详情页，带有 Device list、Partial fan-out allowed 和 Cancelled — 2 stopped 徽章以及 Retry… 按钮。Summary 显示 Resolved 2、Accepted 2、Refused 0，以及一行：Called off on 10/14/2026, 3:01:33 PM, which stopped 2 commands still held by the platform。" />
+<GuideShot id="batch-detail-cancelled" alt="set-setpoint 批次 batch-setpoint-cancelled 的详情页，带有 Device list、Partial fan-out allowed 和 Cancelled — 2 stopped 徽章以及 Retry… 按钮。Summary 显示 Resolved 2、Accepted 2、Refused 0，以及一行说明批次何时被取消，并因此停止了平台仍持有的 2 条命令。" />
 
 徽章和摘要保留第一次取消的时间和数量。如果平台仍为已取消的批次暂存着命令，按钮会显示为 **Cancel again**（再次取消），再次取消会停止剩余部分，而不会改写那条记录。没有可停止的内容时，该按钮会消失。
 

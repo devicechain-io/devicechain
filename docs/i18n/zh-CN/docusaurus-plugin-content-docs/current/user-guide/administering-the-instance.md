@@ -17,7 +17,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 侧边栏在标志下方显示 **Admin Console**（管理控制台），页眉右侧有一个 **Admin**（管理）徽章。**Platform**（平台）下的条目有：
 
-- **Tenants**（租户），包含 **List**（列表）、**Tiers**（层级）和 **Deletions**（删除）。
+- **Tenants**（租户），包含 **List**（列表）、**Tiers**（层级）和 **Tenant deletions**（租户删除记录）。
 - **Identities**（身份），包含 **List**、**Roles**（角色）和 **Identity providers**（身份提供商）。
 - **AI Providers**（AI 提供商）、**Audit**（审计）和 **Settings**（设置）。
 
@@ -25,7 +25,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Tenants → List**（租户 → 列表）是实例的租户注册表。租户是平台保存的一条记录，而不是平台去部署的东西：创建租户立即生效，不需要新的服务器或服务。
 
-<GuideShot id="admin-tenants" alt="Tenants 列表，共三行。harbor-view-pilot（名称 Harbor View pilot）属于 pilot 层级，显示 Disabled 徽章和红色的 Deleting since 10/14/2026 徽章。sim-acme 和 sim-widgets 属于 silver 层级，状态为 Enabled。三行的 Config 列均为空。右上角有“New tenant”按钮。" />
+<GuideShot id="admin-tenants" alt="Tenants 列表，共三行。Harbor View pilot（ID harbor-view-pilot）属于 pilot 层级，显示 Disabled 徽章和带有开始日期的红色 Deleting 徽章。Acme Properties（ID sim-acme）和 Widget Lab（ID sim-widgets）属于 silver 层级，状态为 Enabled。三行的 Config 列均为空。右上角有“New tenant”按钮。" />
 
 点击租户名称打开详情。名称相同时，可使用**租户 ID** 列中的复制按钮区分租户。
 没有名称的租户以 ID 作为链接。详情页和顶部栏也显示租户名称。
@@ -45,7 +45,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 如果未收到响应，请在同一标签页中重试，以继续使用同一个 ID。如果该 ID 对应的租户仍处于正常状态，且所有提交的设置都与首次请求一致，控制台会确认创建成功。如果你后来修改了表单，控制台会显示该租户的名称和页面链接，供你在那里进行更改。如果该 ID 属于其他租户或已删除的租户，可选择 **开始新的尝试**来生成新 ID。
 
-<GuideShot id="admin-tenant-new" alt="New tenant 表单。Tenant ID 字段显示生成的 UUID 和复制按钮。下方是 Name（占位符 Acme Corp）、显示 Select a tier… 的 Tier 选择器、Config (JSON)、Ingest rate 和 Ingest burst、Outbound rate 和 Outbound burst（均显示 default），以及未勾选的 External AI routing 复选框。" />
+<GuideShot id="admin-tenant-new" alt="New tenant 表单。Tenant ID 字段显示生成的 UUID 和复制按钮。下方是 Name（占位符 Acme Corp）、显示 Select a tier… 的 Tier 选择器、Config (JSON)、Ingest rate 和 Ingest burst、Outbound rate 和 Outbound burst（均显示 default），以及自注册限额的开头部分。" />
 
 使用具有 `tenant:write` 权限的运维身份，运行 `dcctl tenant create --name "Acme Manufacturing" --tier silver --email ops@example.com --password "$DC_PASSWORD"`，并用 `--instance` 或 `--server` 选择实例。CLI 会在发送前保存名称、层级和生成的 UUIDv4。可用 `--id` 指定 ID。如果答复丢失，请使用相同的目标及登录选项运行 `dcctl tenant create --resume` 重新发送同一请求。如果服务器明确拒绝请求（例如层级拼写错误），则没有创建任何租户，已保存的请求会被删除，下次运行将重新开始；`--resume` 例外：当无法读取注册表或注册表已列出该 ID 时会保留它。出现冲突时，只有具备 `tenant:read` 权限并确认该 ID 对应的租户处于活动且启用状态、名称和层级均匹配，才会报告成功。允许使用重复名称，CLI 查到同名租户时会给出提示。
 
@@ -55,23 +55,23 @@ import GuideShot from '@site/src/components/GuideShot';
 
 打开租户即可编辑它。页面显示名称及旁边的 ID、层级和状态徽章，以及两个操作：**Disable**（禁用；已禁用时为 **Enable**，启用）和 **Delete**（删除）。被禁用的租户不允许其任何成员进入，直到你重新启用（实例超级用户仍可作为应急访问进入，每次进入都会被审计）。
 
-选项卡上方的 **Single sign-on**（单点登录）面板说明该租户的人员是否必须通过单点登录登录。**Require SSO**（要求单点登录）会先让你确认，因为租户的密码会话会在下次刷新时结束。除非至少有一个已启用的身份提供商连接为该租户服务，否则会被拒绝。超级用户不受此限制，因此身份提供商故障不会把你锁在外面。参见[要求单点登录](/concepts/single-sign-on#require-sso)。
+**Security**（安全）选项卡中的 **Single sign-on**（单点登录）面板说明该租户的人员是否必须通过单点登录登录。**Require SSO**（要求单点登录）会先让你确认，因为租户的密码会话会在下次刷新时结束。除非至少有一个已启用的身份提供商连接为该租户服务，否则会被拒绝。超级用户不受此限制，因此身份提供商故障不会把你锁在外面。参见[要求单点登录](/concepts/single-sign-on#require-sso)。
 
 **Basic**（基本信息）选项卡可编辑名称、层级和配置。ID 可见但不可更改。更改层级会在一分钟内生效。
 
-<GuideShot id="admin-tenant-basic" alt="租户 acme (sim) 的页面，ID sim-acme，带有 silver 和 Enabled 徽章，以及 Disable 和 Delete 按钮。Single sign-on 面板说明该设置并显示 Not required，带有“Require SSO”按钮。下方的选项卡为 Basic、Settings、Effective settings 和 AI models，当前打开 Basic：ID sim-acme（灰色）、Name acme (sim)、Tier Silver 和空的 Config (JSON) 字段。" />
+<GuideShot id="admin-tenant-basic" alt="租户 Acme Properties 的页面，ID sim-acme，带有 silver 和 Enabled 徽章，以及 Disable 和 Delete 按钮。选项卡为 Basic、Security、Settings、Effective settings 和 AI models。当前打开 Basic：ID sim-acme（灰色）、Name Acme Properties、Tier Silver、空的 Config (JSON) 字段和“Save changes”按钮。" />
 
-租户页面还有一个 **Two-factor authentication（双重身份验证）** 面板，带有 **Require two-factor（要求双重验证）**（或 **Stop requiring（停止要求）**）。它对租户的密码登录要求第二因素；当租户的层级已要求时，该按钮不可用。超级用户不受约束，单点登录遵循其连接自身的要求。参见[双重身份验证](/guides/two-factor-authentication#require)。
+**Security** 选项卡还有一个 **Two-factor authentication（双重身份验证）** 面板，带有 **Require two-factor（要求双重验证）**（或 **Stop requiring（停止要求）**）。它对租户的密码登录要求第二因素；当租户的层级已要求时，该按钮不可用。超级用户不受约束，单点登录遵循其连接自身的要求。参见[双重身份验证](/guides/two-factor-authentication#require)。
 
 ### 租户的设置 {#a-tenants-settings}
 
-**Settings** 选项卡保存这个租户所遵循的限额，适用于需要与其层级不同的情形。留空的字段会继承：先取层级的值，再取平台默认值。这些字段包括摄取速率和突发量、出站连接器的出站速率和突发量、**External AI routing**（租户是否同意把规则描述发送给外部 AI 模型，默认关闭）、AI 起草速率和突发量、**Held command ceiling**（暂存命令上限）、**Shed priority**（负载削减优先级）以及三个地理围栏限额：**Geofence count**（地理围栏数量）、**Points per geofence**（每个地理围栏的角点数）和 **Geofence point budget**（地理围栏角点总预算）。控制台中的每个字段都带有简短说明。**Save changes**（保存更改）会同时保存 Basic 和 Settings 选项卡。
+**Settings** 选项卡保存这个租户所遵循的限额，适用于需要与其层级不同的情形。留空的字段会继承：先取层级的值，再取平台默认值。这些字段包括摄取速率和突发量、出站连接器的出站速率和突发量、自注册速率和突发量、**External AI routing**（租户是否同意把规则描述发送给外部 AI 模型，默认关闭）、AI 起草速率和突发量、**Held command ceiling**（暂存命令上限）、**Shed priority**（负载削减优先级）以及三个地理围栏限额：**Geofence count**（地理围栏数量）、**Points per geofence**（每个地理围栏的角点数）和 **Geofence point budget**（地理围栏角点总预算）。控制台中的每个字段都带有简短说明。**Save changes**（保存更改）会同时保存 Basic 和 Settings 选项卡。
 
-<GuideShot id="admin-tenant-settings" alt="acme (sim) 的 Settings 选项卡：Ingest rate (readings/sec)、Ingest burst、Outbound rate (calls/sec) 和 Outbound burst，均显示 default；External AI routing 复选框“Allow external AI routing for NL→rule authoring”，未勾选；AI drafting rate (requests/min) 和 AI drafting burst；以及 Held command ceiling 的开头部分。" />
+<GuideShot id="admin-tenant-settings" alt="Acme Properties 的 Settings 选项卡：Ingest rate (readings/sec)、Ingest burst、Outbound rate (calls/sec)、Outbound burst、Self-registration rate (registrations/sec) 和 Self-registration burst，均显示 default；External AI routing 下的复选框“Allow external AI to draft rules for this tenant”，未勾选；AI drafting rate (requests/min) 和 AI drafting burst；以及 Held command ceiling 的开头部分。" />
 
-**Effective settings**（生效设置）选项卡是只读的。它显示摄取、出站和 AI 起草速率及突发量的结果：层级的值、此租户的覆盖值，以及实际生效的值，并用徽章标明来源。单值设置（暂存命令上限、负载削减优先级、地理围栏限额等）以同样的方式解析，并接在同一张表中。设置的回退顺序是：自身的覆盖值、层级、平台默认值。平台默认值是真实的限额，绝不是“无限制”。当值来自某个服务自身的默认值时，控制台显示 **Set by the service**（由服务设定）。说明中的层级名称链接到该层级。
+**Effective settings**（生效设置）选项卡是只读的。它显示摄取、出站、自注册和 AI 起草速率及突发量的结果：层级的值、此租户的覆盖值，以及实际生效的值，并用徽章标明来源。单值设置（暂存命令上限、负载削减优先级、地理围栏限额等）以同样的方式解析，并接在同一张表中。设置的回退顺序是：自身的覆盖值、层级、平台默认值。平台默认值是真实的限额，绝不是“无限制”。当值来自某个服务自身的默认值时，控制台显示 **Set by the service**（由服务设定）。说明中的层级名称链接到该层级。
 
-<GuideShot id="admin-tenant-effective" alt="acme (sim) 的 Effective settings 选项卡。说明中以链接形式给出 Silver 层级。表格列出 Ingest rate、Ingest burst、Outbound rate、Outbound burst、AI drafting rate 和 AI drafting burst；Tier 和 Override 列显示短横线，每个 Effective 单元格显示 Set by the service 并带有 Platform default 徽章。" />
+<GuideShot id="admin-tenant-effective" alt="Acme Properties 的 Effective settings 选项卡。说明中以链接形式给出 Silver 层级。表格列出摄取、出站、AI 起草和自注册的速率与突发量以及 Held command ceiling；它们的 Tier 和 Override 列显示短横线，Effective 列显示 Set by the service 并带有 Platform default 徽章。Shed priority 的 Tier 和 Effective 列均为 60，带有 Tier 徽章。" />
 
 **AI models**（AI 模型）选项卡为租户的每项 AI 功能选择所用的 AI 模型。它需要可选的 AI 服务；在没有该服务的实例上，选项卡会说明该功能区未部署。限额和授权如何运作，请参阅[租户层级](/concepts/tenant-tiers)和[治理与配额](/concepts/governance)。
 
@@ -97,7 +97,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 删除列表 {#the-deletions-list}
 
-**Tenants → Deletions**（租户 → 删除）按从新到旧的顺序列出实例上的所有租户删除。使用 **All**（全部）、**In progress**（进行中）和 **Completed**（已完成）按钮进行过滤。每一行显示 ID、删除的请求时间、状态（附带与该租户 Deletion 选项卡相同的一行摘要）、已擦除的记录数，以及已清理或仍保存数据的存储系统数量。
+**Tenants → Tenant deletions**（租户 → 租户删除记录）按从新到旧的顺序列出实例上的所有租户删除。使用 **All**（全部）、**In progress**（进行中）和 **Completed**（已完成）按钮进行过滤。每一行显示 ID、删除的请求时间、状态（附带与该租户 Deletion 选项卡相同的一行摘要）、已擦除的记录数，以及已清理或仍保存数据的存储系统数量。
 
 这个列表是长期记录。删除完成后，租户的行和页面都会消失，因此已完成的删除只出现在这里。当有人要求你证明某个客户的数据已被擦除时，请打开它。完整时间线请参阅[租户删除](/deployment/tenant-deletion)。
 
@@ -115,11 +115,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 <GuideShot id="admin-tier-basic" alt="Pilot 层级的页面，ID pilot，带有 pilot 标签、0 个租户和 Delete 按钮。Basic 选项卡显示 ID pilot（灰色）、Name Pilot、描述“限时评估：摄取上限较小，负载下最先被卸载”、一排色板（其中青色被选中，旁边是预览标签），以及“Save changes”按钮。" />
 
-**Settings** 保存层级的 **Ceilings**（上限）：摄取、出站和 AI 起草的速率及突发量。字段留空则使用平台默认值。仍可在租户自己的 Settings 选项卡上为其设置覆盖值。当层级下有租户时，保存后新的上限会在一分钟内对它们生效，无需重启。
+**Settings** 保存层级的 **Ceilings**（上限）：摄取、出站、AI 起草和自注册的速率及突发量。字段留空则使用平台默认值。仍可在租户自己的 Settings 选项卡上为其设置覆盖值。当层级下有租户时，保存后新的上限会在一分钟内对它们生效，无需重启。
 
 层级还可以携带暂存命令上限、负载削减优先级、三个地理围栏限额以及其他单值上限，该层级的租户以同样方式继承它们。同一选项卡在速率下方为每一项提供了字段；留空则使用平台默认值。租户在其 Settings 选项卡上自己的值仍优先于层级的值。
 
-<GuideShot id="admin-tier-settings" alt="Pilot 层级的 Settings 选项卡，标题为 Ceilings：Ingest rate 50、Ingest burst 100、Outbound rate 5、Outbound burst 10，AI drafting rate 和 AI drafting burst 均显示 platform default。有“Save changes”按钮。" />
+<GuideShot id="admin-tier-settings" alt="Pilot 层级的 Settings 选项卡，标题为 Ceilings：Ingest rate 50、Ingest burst 100、Outbound rate 5、Outbound burst 10、Shed priority 10。AI 起草、自注册、Held command ceiling、Geofence count 和 Points per geofence 均显示 platform default。" />
 
 **AI models** 选择该层级授予哪些 AI 模型，需要可选的 AI 服务。只要还有任何租户属于某个层级，该层级就不能删除。参见[租户层级](/concepts/tenant-tiers)。
 
@@ -133,14 +133,14 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **New identity**（新建身份）需要填写电子邮件、密码、名和姓，以及任何 **System roles**（系统角色）。系统角色控制对管理控制台及其 API 的访问；普通人员请留空。租户成员关系在身份创建之后再添加。
 
-<GuideShot id="admin-identity-new" alt="New identity 表单，说明这是以电子邮件为键的全局主体，成员关系在创建后添加。字段：Email、Password、First name、Last name 和 System roles 选择器，以及“Create identity”（填写完整前禁用）和 Cancel 按钮。" />
+<GuideShot id="admin-identity-new" alt="New identity 表单，说明这是一个可以登录、以电子邮件地址识别的人员，创建后再授予其租户访问权限。字段：Email、Password、First name、Last name 和 System roles 选择器，以及“Create identity”（填写完整前禁用）和 Cancel 按钮。" />
 
 身份页面顶部有 **Disable** 和 **Delete**。被禁用的身份无法登录，其会话在下次刷新时结束。删除会移除该身份及其所有成员关系。
 
 - **Access**（访问）设置身份的 **System roles**（之后选择 **Save** 保存），并通过 **Set password**（设置密码）替换其密码。
 - **Memberships**（成员关系）列出它所属的租户，每个都带有状态和租户角色。更改角色后选择 **Save roles**（保存角色），或对该成员关系执行 **Disable** 或 **Remove**（移除）。禁用成员关系只会让此人无法进入那一个租户。要添加成员关系，请在 **Add to tenant**（添加到租户）下选择租户和角色，然后选择 **Add membership**（添加成员关系）。由[身份提供商](#identity-providers)连接管理的成员关系，在该连接仍存在且仍服务该租户期间，无法在此更改：**Save roles**、**Disable** 和 **Remove** 会被拒绝，返回 `MANAGED_BY_IDP`，因为此人下次通过该提供商登录时会撤销这一更改。要撤销此人的访问权限，请禁用该身份、将此人从提供商的组中移除，或让该连接不再服务该租户。一旦连接被删除或不再服务该租户，该成员关系即可像其他成员关系一样编辑。
 
-<GuideShot id="admin-identity-detail" alt="Maria Chen（maria.chen@acme-properties.example）的页面，状态为 Enabled，带有 Disable 和 Delete 按钮。Access 面板包含带 Save 的 System roles 选择器，以及带 Set 的 Set password 字段。Memberships 面板显示 sim-acme，Enabled，角色为 Facilities viewer，以及 Save roles、Disable 和 Remove 按钮。下方是 Add to tenant 和 Roles 选择器以及“Add membership”按钮。" />
+<GuideShot id="admin-identity-detail" alt="Maria Chen（maria.chen@acme-properties.example）的页面，状态为 Enabled，带有 Disable 和 Delete 按钮。Access 面板包含带 Save 的 System roles 选择器，以及带 Set 的 Set password 字段。Two-factor authentication 面板显示 Off。Memberships 面板显示 Acme Properties（ID sim-acme），Enabled，角色为 Facilities viewer，以及 Save roles、Disable 和 Remove 按钮。下方是 Add to tenant 和 Roles 选择器以及“Add membership”按钮。" />
 
 列表有一个 **Two-factor（双重验证）** 列。在身份页面上，**Two-factor authentication（双重身份验证）** 区域显示它是否已开启，并为丢了手机的人提供 **Reset two-factor（重置双重验证）**：它会移除验证器和恢复码，并结束所有会话。如果该身份自上一次成功验证以来出现过错误代码，其密码可能已被他人知晓，因此重置还会要求提供新密码。参见[双重身份验证](/guides/two-factor-authentication#reset)，以及无法登录的运维人员适用的 [break-glass](/guides/two-factor-authentication#break-glass)。 管理 API 的 `clearPassword` 也会移除此人的第二因素，因为没有密码后，它已无物可保护。
 
@@ -154,7 +154,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 租户自己的管理员会把这些租户角色分配给其成员，也可以定义自己的角色；这些角色只存在于该租户中，并且只携带租户权限项。他们无需管理控制台即可自行管理成员、邀请和角色；参见[成员、角色与客户用户](/user-guide/members-roles-and-customer-users)。
 
-<GuideShot id="admin-role-detail" alt="facilities-viewer 租户角色。Scope 显示 tenant 已选中，system 不可用。ID facilities-viewer（灰色）、Name Facilities viewer、描述“读取设备、实时状态、遥测和告警，并确认告警。不改动其他任何内容。”Authorities 列出 device:read、state:read、event:read、alarm:read、alarm:write、dashboard:read 和 location:read。有“Save changes”按钮和 Delete 按钮。" />
+<GuideShot id="admin-role-detail" alt="Facilities viewer 租户角色的页面，标题为其名称，旁边是其 ID。Scope 显示 tenant 已选中，system 不可用。ID facilities-viewer（灰色）、Name Facilities viewer、描述“读取设备、实时状态、遥测和告警，并确认告警。不改动其他任何内容。”Authorities 列出 device:read、state:read、event:read、alarm:read、alarm:write、dashboard:read 和 location:read。有“Save changes”按钮和 Delete 按钮。" />
 
 ## 身份提供商 {#identity-providers}
 
@@ -187,7 +187,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **Tenants** 明确指定通过此连接登录可以进入哪些租户，不能进入其他任何租户。更改列表后选择 **Save tenants**（保存租户）。
 
-<GuideShot id="admin-identity-provider-tenants" alt="Acme Google Workspace 的 Tenants 选项卡。在 Served tenants 下，Tenants served 选择器中是 acme (sim)。“Save tenants”按钮为灰色，因为没有任何更改。" />
+<GuideShot id="admin-identity-provider-tenants" alt="Acme Google Workspace 的 Tenants 选项卡。在 Served tenants 下，Tenants served 选择器中是 Acme Properties (sim-acme)。“Save tenants”按钮为灰色，因为没有任何更改。" />
 
 **Domains**（域）列出此连接所代表的电子邮件域，以及每个域由谁在何时声明。在 **Add a domain**（添加域）下添加一个，或 **Remove** 它。免费邮箱提供商和公共后缀会被拒绝，且一个域只能属于一个连接。
 
@@ -213,17 +213,17 @@ AI 提供商界面需要可选的 AI 服务。这些截图中的实例没有运�
 
 成员资格和身份提供商的选择器会同时显示租户名称和 ID。审计租户筛选器和现有租户的审计行也会显示两者。已完成的删除记录和保留的审计行会显示租户 ID 及发出删除请求的时间戳。
 
-<GuideShot id="admin-audit" alt="按 Mutation 类别和执行者 superuser@devicechain.local 过滤的 Audit 页面。每一行都是 superuser@devicechain.local 的 Mutation：对 iam_identities lee.park@acme-properties.example 的一次 Update，对 iam_memberships 和 iam_membership_tenant_roles 的 Create，对 iam_tenants harbor-view-pilot 的一次 Create 和一次 Update，以及对 acme-google 身份提供商连接及其租户和域的多次 Create 和一次 Update。Tenant 列显示短横线。右上角有“Export CSV”按钮。" />
+<GuideShot id="admin-audit" alt="按 Mutation 类别和执行者 superuser@devicechain.local 过滤的 Audit 页面。每一行都是 superuser@devicechain.local 的 Mutation：对 iam_tenant_purges 的一次 Create，对 iam_tenants harbor-view-pilot 的一次 Create 和一次 Update，对 acme-google 身份提供商连接及其租户和域的多次 Create 和一次 Update，以及对 iam_memberships、iam_membership_tenant_roles 和 iam_identities 的 Create。Tenant 列显示短横线。右上角有“Export CSV”按钮。" />
 
 该截图过滤为运维人员自己的变更。未过滤时，日志主要是登录记录。
 
 ## 设置 {#settings}
 
-**Settings** 保存实例范围的设置，每项设置各占一个选项卡。默认值存在于平台代码中，只存储你的覆盖值，因此每个选项卡都显示 **Default**（默认）或 **Overridden**（已覆盖）徽章。**Save override**（保存覆盖值）存储你的值；**Reset to default**（重置为默认值）移除它。
+**Settings** 保存实例范围的设置，每项设置各占一个选项卡。默认值存在于平台代码中，只存储你的覆盖值，因此每项设置都显示 **Default**（默认）或 **Overridden**（已覆盖）徽章。**Save override**（保存覆盖值）存储你的值；**Reset to default**（重置为默认值）移除它。最后一个选项卡 **Functional areas**（功能区域）是只读的：它列出此实例运行的功能区域，以及如何启用其他功能区域。
 
 **Branding**（品牌）设置每个租户在未自行设置时获得的默认应用标题、颜色、标志高度和标志，并带有实时预览。此处的标志是一个 https 地址，与其他内容一起通过 **Save override** 保存。参见[白标](/concepts/white-labeling)。
 
-<GuideShot id="admin-settings" alt="System settings 页面的 Branding 选项卡，选项卡有 Token masks、Branding、Map 和 Language。设置 branding.default 带有 Default 徽章。字段：App title DeviceChain；Primary、Accent、Sidebar background 和 Sidebar foreground 颜色，均显示 inherit；Logo max height 28；以及 Logo 字段，其中是 https:// 占位符，帮助文字介绍了上传或 https 地址。Preview 卡片显示 DeviceChain、一个 Primary 按钮和示例文字。有 Save override 和 Reset to default 按钮。" />
+<GuideShot id="admin-settings" alt="System settings 页面的 Branding 选项卡，选项卡有 Token masks、Branding、Map、Language 和 Functional areas。设置 branding.default 带有 Default 徽章。字段：App title DeviceChain；Primary、Accent、Sidebar background 和 Sidebar foreground 颜色，均显示 inherit；Logo max height 28；以及带有 https:// 占位符的 Logo 字段。Preview 卡片显示 DeviceChain、一个 Primary 按钮和示例文字。" />
 
 **Token masks**（令牌掩码）设置控制台为新记录生成令牌的方式。掩码由字面文本加占位符组成：`{slug}`（取自记录的名称）、`{uuid}`、`{alphanumeric-N}` 和 `{numeric-N}`。`default` 条目适用于没有自己掩码的任何类型，每行都会预览一个示例令牌。**Add a mask**（添加掩码）为某个实体类型添加一行。参见[令牌掩码](/concepts/system-settings#token-masks)。
 

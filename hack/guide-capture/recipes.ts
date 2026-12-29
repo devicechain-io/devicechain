@@ -627,9 +627,10 @@ export const recipes: Recipe[] = [
     id: 'batch-detail-cancelled',
     session: 'tenant',
     route: '/command-batches/batch-setpoint-cancelled',
-    anchor: '[data-shot="batch-cancel"]',
+    // Not the Cancel button: it shows only until the page has counted that nothing is left to stop.
+    anchor: '[data-shot="batch-retry"]',
     allowEmpty: true,
-    sources: ['routes/command-batches/CancelBatchAction.tsx'],
+    sources: ['routes/command-batches/RetryBatchAction.tsx'],
   },
   {
     id: 'batch-cancel-confirm',

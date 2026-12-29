@@ -29,7 +29,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 每个选项先显示租户名称，下方显示租户 ID。如果名称相同，请用 ID 区分。未命名的租户只显示 ID。
 
-<GuideShot id="dash-signin" alt="/dash 登录卡片，Email 字段为 sam.rivera@widgetlab.example，Password 字段为空，有 Sign in 按钮、Sign in with SSO 按钮，以及 EN English 和 ES Español 语言按钮。" />
+<GuideShot id="dash-signin" alt="/dash 登录卡片，Email 字段为 sam.rivera@widgetlab.example，Password 字段为空，有 Sign in 按钮、Sign in with SSO 按钮，以及 English、Español、Deutsch 和简体中文语言按钮。" />
 
 查看器只把会话保存在页面的内存中。它不与控制台共享会话：登录控制台并不会让你登录这里，退出其中一个也不影响另一个。重新加载页面，或在另一个标签页中打开 `/dash/`，都会要求你重新登录。
 
@@ -37,19 +37,17 @@ import GuideShot from '@site/src/components/GuideShot';
 
 登录后，**Load a dashboard**（加载仪表板）会列出 **Your dashboards**（你的仪表板）：你可以打开的已发布仪表板。选择其中一个即可打开。如果你的访问权限仅限于租户的部分客户或设备组，列表中是共享给这些客户或组的已发布仪表板；否则是租户中的所有已发布仪表板。列表显示前 200 个，超出时会注明。
 
-{/* TODO(screenshot): dash-list, the Your dashboards list above the token field. */}
+在列表下方，你也可以通过 **Dashboard ID**（仪表板 ID）打开仪表板，ID 可在控制台中其页面上复制：输入 ID，然后选择 **Load published**（加载已发布版本）。查看器会获取最近一次发布的版本。从未发布过的仪表板无法在这里打开；查看器会提示你请作者发布它。
 
-在列表下方，你也可以通过 **Dashboard token**（仪表板令牌）打开仪表板，令牌可在控制台中其页面上复制：输入令牌，然后选择 **Load published**（加载已发布版本）。查看器会获取最近一次发布的版本。从未发布过的仪表板无法在这里打开；查看器会提示你请作者发布它。
-
-<GuideShot id="dash-load" alt="Load a dashboard 页面。Dashboard token 字段为 wl-gallery，提示为 Fetches the version of this dashboard that was last published，并有“Load published”按钮。下方的 Or paste an exported definition 下有 Definition (JSON) 框、带有结构示例的 Binding manifest (JSON, optional) 框，以及 Render 按钮。页眉有语言按钮和 Sign out。" />
+<GuideShot id="dash-load" alt="Load a dashboard 页面。Your dashboards 列出 Widget Lab 和 Widget Lab — Stress，各附描述。Dashboard ID 字段为 wl-gallery，提示为 Fetches the version of this dashboard that was last published，并有“Load published”按钮。下方的 Or paste an exported definition 下有 Definition (JSON) 框、带有结构示例的 Binding manifest (JSON, optional) 框，以及 Render 按钮。页眉有语言按钮和 Sign out。" />
 
 下半部分接受你从控制台导出的仪表板：粘贴定义，以及可选的、将其槽位指向特定设备的绑定清单，然后选择 **Render**（渲染）。参见[导出](/user-guide/dashboards#exporting)，绑定清单请参阅[嵌入](/concepts/dashboards#embedding-definitions-slots-and-binding-manifests)。
 
 ## 看板 {#the-board}
 
-加载后的看板占满窄页眉下方的整个页面。页眉显示仪表板的标题、时间范围和 **Pause**（参见[时间范围与暂停](#time-range-and-pause)）以及连接指示器，并提供语言切换、**Dark theme**（深色主题；或 **Light theme**，浅色主题）、返回加载表单的 **Change**（更换），以及 **Sign out**（退出登录）。
+加载后的看板占满窄页眉下方的整个页面。页眉显示仪表板的标题、时间范围（含 **Custom range**，自定义范围）和 **Pause**（参见[时间范围与暂停](#time-range-and-pause)）、连接指示器以及最近更新时间，还有 **Refresh data**（刷新数据）和 **Download board data**（下载看板数据）按钮，并提供语言切换、**Dark theme**（深色主题；或 **Light theme**，浅色主题）、返回加载表单的 **Change**（更换），以及 **Sign out**（退出登录）。
 
-<GuideShot id="dash-view" alt="/dash 查看器中的 Widget Lab 看板，浅色主题。页眉显示 Widget Lab、时间范围 15m、1h（已选中）、6h、24h 和 7d、一个 Pause 按钮、一个 Live 指示器，以及 English、Español、Dark theme、Change 和 Sign out 按钮。下方有：标题卡片、温度读数、温度仪表、Active alarms 计数、一张图片、标有 15m 的温度和湿度折线图，以及 Latest values 表格。" />
+<GuideShot id="dash-view" alt="/dash 查看器中的 Widget Lab 看板，浅色主题。页眉显示 Widget Lab、时间范围 15m、1h（已选中）、6h、24h 和 7d、Custom range、一个 Pause 按钮、一个 Live 指示器、看板的上次更新时间、Refresh data 和 Download board data、语言按钮、Dark theme、Change 和 Sign out。下方有：标题卡片、温度读数、温度仪表、Active alarms 计数、一张图片、标有 15m 的温度和湿度折线图，以及 Latest values 表格。" />
 
 组件是实时的：数值、图表和告警随数据到达而更新，看板的实时连接正常时，连接指示器显示 **Live**；设备只是暂时没有上报数据并不会改变它。连接中断时它显示 **Reconnecting**，中断 20 秒后显示 **Offline**，如果浏览器本身断网则立即显示 **Offline**；连接恢复后，组件会自行继续更新。查看器无法修改仪表板，但组件的操作对有权使用它们的人仍然有效。角色被授予 `alarm:write` 的人可以在看板上确认和清除告警，拥有 `command:write` 的人可以向真实设备发送命令。服务器会对每个操作检查这些权限。参见[操作与权限](/concepts/dashboards#actions-and-permissions)。
 
@@ -111,7 +109,7 @@ import GuideShot from '@site/src/components/GuideShot';
 在展示模式下，看板占满整个页面。连接指示器位于左上角。展示模式控件可见时，可以选择**下载看板数据**。如果看板支持刷新，还可以选择**刷新数据**。
 如果浏览器支持全屏，右上角会显示全屏按钮，进入全屏后会变为退出全屏。设置 `chrome=0` 可隐藏这些控件。展示模式下没有退出登录控件，因此墙面显示器会一直停留在其看板上。展示模式同样没有时间范围和暂停控件，但以 `paused=1` 打开的看板仍会在连接指示器旁显示 **Paused** 徽标，所以冻结的墙面显示器会如实说明。
 
-<GuideShot id="dash-kiosk" alt="展示模式下的 Widget Lab 看板：没有页眉，左上角有 Live 指示器，右上角有 Fullscreen 按钮，下方是标题卡片和同样的实时组件。" />
+<GuideShot id="dash-kiosk" alt="展示模式下的 Widget Lab 看板：没有页眉。左上角有 Live 指示器、上次更新时间、Refresh data 和 Download board data，右上角有 Fullscreen 按钮，下方是标题卡片和同样的实时组件。" />
 
 ### 播放仪表板场景轮播 {#broadcast-kiosk}
 

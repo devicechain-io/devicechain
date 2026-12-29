@@ -3,6 +3,8 @@ title: Aprobaciones
 sidebar_position: 3
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Aprobaciones {#approvals}
 
 :::note Vista previa
@@ -38,6 +40,8 @@ Primero aparece el elemento que vence antes. Los que no vencen van después, del
 3. Apruébalo, inícialo, promuévelo o recházalo con los botones que hay debajo. Algunas decisiones piden un código nuevo de tu aplicación de autenticación.
 
 La decisión es la misma operación, con las mismas comprobaciones, que en la página propia del elemento. Elige **Abrir su propia página** para verlo todo. Tras decidir, el elemento sigue abierto hasta que lo cierres, para que puedas leer el resultado.
+
+<GuideShot id="approvals-review" alt="La página Aprobaciones con un elemento abierto para revisarlo, el cambio masivo Winter setpoints, offices. Muestra quién lo propuso, cuándo caduca y sus 3 destinos, y después el contrato de ejecución: la clave de ajuste compartido setpoint, el valor nuevo 20.5 y los límites de seguridad. Debajo hay una casilla para confirmar que revisaste el contrato y sus destinos y un botón para iniciar el cambio, desactivado hasta marcarla. Arriba a la derecha del elemento están el enlace a su propia página y el botón para cerrarlo." />
 
 ## Cuando la lista está incompleta {#incomplete}
 

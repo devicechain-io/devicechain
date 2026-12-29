@@ -2,6 +2,8 @@
 title: Geofencing
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Geofencing
 
 A **geofence** is a named boundary on the Earth's surface. Devices report where they are, and detection rules ask whether a reported position is inside a fence. Both halves move over time — *where the device was* and *what the fence was* — so an honest answer depends on comparing the right version of each.
@@ -117,9 +119,15 @@ A local frame is an origin (latitude, longitude and height above the WGS84 ellip
 
 Every change to the origin or the heading adds a **revision**, and the newest 200 revisions stay readable. A box keeps the revision it was saved with, so moving or deleting a frame never moves a fence that is in force. Deleting a frame deletes its revisions too, and is not refused because a box was drawn in it. A later release may refuse it while something else uses the frame. To move a box to the frame's current placement, change one of its numbers in the console, or send its document again over GraphQL.
 
+<GuideShot id="local-frame-revisions" alt="The Revisions tab of the local frame Loading dock. A table lists two placements, newest first, each with when it was saved, its latitude, longitude, height above the ellipsoid and the heading of the y axis. Revision 2 changed the heading from 0 to 12 degrees." />
+
 ### Drawing a box {#box-fence}
 
-On a new geofence, choose **Box in a local frame**, pick the frame, and enter the centre, the heading and the size. The outline appears on the map as you type. Over GraphQL, the kind is `BOX_3D`:
+On a new geofence, choose **Box in a local frame**, pick the frame, and enter the centre, the heading and the size. The outline appears on the map as you type.
+
+<GuideShot id="geofences-new-box" alt="The New geofence drawer with Box in a local frame selected. The local frame is Loading dock. Fields hold the centre x, y and z in metres, the heading, and the depth, width and height of the box. A map below shows the outline of the box on the ground." />
+
+Over GraphQL, the kind is `BOX_3D`:
 
 ```json
 {
