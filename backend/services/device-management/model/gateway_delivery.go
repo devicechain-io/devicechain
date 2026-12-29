@@ -17,8 +17,6 @@ func GatewayDesiredPreviewEnabled(getenv func(string) string) (bool, error) {
 	return fleetPreviewEnabled(getenv, "DC_GATEWAY_DESIRED_PREVIEW")
 }
 
-var ErrDesiredPresenceUnknown = errors.New("gateway desired session presence unavailable")
-
 type desiredSyncKey struct{}
 type gatewayDeliveryKey struct{}
 
@@ -40,12 +38,11 @@ type desiredRoute struct {
 }
 
 // A generation-only row from an ordinary gateway assignment is not a binding.
-// Resolve presence outside the transactions. Neither transaction may choose a
-// different route if the original selection can no longer be proved.
+// Both transactions recheck the selected route and defer if it changed.
 func (api *Api) desiredRoute(db *gorm.DB, row desiredPublishObligation, id uint) (desiredRoute, error) {
 	ctx := db.Statement.Context
 	if via, sync := ctx.Value(desiredSyncKey{}).(*gatewayReport); sync {
-		return desiredRoute{via: via}, nil
+		return desiredRoute{via: via, unbound: via == nil && api.GatewayDesiredInstance != ""}, nil
 	}
 	if api.GatewayDesiredInstance == "" {
 		return desiredRoute{}, nil
@@ -55,19 +52,9 @@ func (api *Api) desiredRoute(db *gorm.DB, row desiredPublishObligation, id uint)
 	if found.Error != nil || found.RowsAffected == 0 {
 		return desiredRoute{unbound: true}, found.Error
 	}
-	if api.DesiredSessions == nil {
-		return desiredRoute{}, ErrDesiredPresenceUnknown
-	}
 	var g Device
 	if err := db.Select("token").Where("id = ?", b.GatewayId).Take(&g).Error; err != nil {
 		return desiredRoute{}, err
-	}
-	direct, connected, err := api.DesiredSessions(ctx, row.DeviceToken, g.Token)
-	if err != nil || (!direct && !connected) {
-		return desiredRoute{}, errors.Join(ErrDesiredPresenceUnknown, err)
-	}
-	if direct {
-		return desiredRoute{}, nil
 	}
 	return desiredRoute{via: &gatewayReport{gateway: g.Token, child: row.DeviceToken, gatewayID: b.GatewayId, childID: id,
 		route: ota.GatewayConfigRoute{SessionID: b.SessionId, AssignmentID: b.AssignmentId}}}, nil

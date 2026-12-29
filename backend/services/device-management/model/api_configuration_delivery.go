@@ -305,12 +305,14 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 	if err != nil {
 		return nil, err
 	}
-	var seen []DeviceConfigurationState
-	if err := api.RDB.DB(ctx).Select("id", "last_sync_at").Where("device_id = ?", deviceId).Limit(1).Find(&seen).Error; err != nil {
-		return nil, err
-	}
-	if len(seen) == 1 && seen[0].LastSyncAt.Valid && syncClock().Sub(seen[0].LastSyncAt.Time) < SyncCooldown {
-		return nil, ErrSyncThrottled
+	if via == nil {
+		var seen []DeviceConfigurationState
+		if err := api.RDB.DB(ctx).Select("id", "last_sync_at").Where("device_id = ?", deviceId).Limit(1).Find(&seen).Error; err != nil {
+			return nil, err
+		}
+		if len(seen) == 1 && seen[0].LastSyncAt.Valid && syncClock().Sub(seen[0].LastSyncAt.Time) < SyncCooldown {
+			return nil, ErrSyncThrottled
+		}
 	}
 	var current *DeviceConfigurationRevision
 	run := func(fn func(*gorm.DB) error) error { return api.RDB.DB(ctx).Transaction(fn) }
@@ -325,7 +327,19 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 				return err
 			}
 		}
-		if err := via.lockParent(tx, deviceId); err != nil {
+		if via == nil && api.GatewayDesiredInstance != "" {
+			// Serialize even with a first challenge on a pre-upgrade assignment
+			// that has no binding row yet. Preserve the generation and lease.
+			d, err := lockEnabledParent(tx, deviceId, unitLockStrength)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&gatewayBinding{}).
+				Where("tenant_id = ? AND device_token = ? AND device_id = ? AND assignment_id <> ''", d.TenantId, d.Token, d.ID).
+				Updates(map[string]any{"assignment_id": "", "confirmed": false}).Error; err != nil {
+				return err
+			}
+		} else if err := via.lockParent(tx, deviceId); err != nil {
 			return err
 		}
 		admit := api.prepareConfigurationAdmission(tx, deviceId, control.Effect{}, nil)
@@ -354,7 +368,7 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 				if err := admit(tx, doc, latest); err != nil {
 					var refusal *ConfigurationRefusal
 					if errors.As(err, &refusal) {
-						return touchConfigurationSync(tx, deviceId, syncClock())
+						return touchConfigurationSync(tx, deviceId, via)
 					}
 					return err
 				}
@@ -365,7 +379,7 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 			}
 			current = rev
 		}
-		return touchConfigurationSync(tx, deviceId, syncClock())
+		return touchConfigurationSync(tx, deviceId, via)
 	})
 	if err != nil {
 		return nil, err
@@ -382,7 +396,11 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 
 // touchConfigurationSync records that the device synced, creating the state row when the device
 // has never reported. It touches no reported field.
-func touchConfigurationSync(tx *gorm.DB, deviceId uint, at time.Time) error {
+func touchConfigurationSync(tx *gorm.DB, deviceId uint, via *gatewayReport) error {
+	if via != nil {
+		return nil // LastSyncAt belongs exclusively to the direct cooldown.
+	}
+	at := syncClock()
 	res := tx.Model(&DeviceConfigurationState{}).Where("device_id = ?", deviceId).
 		Update("last_sync_at", sql.NullTime{Time: at, Valid: true})
 	if res.Error != nil {

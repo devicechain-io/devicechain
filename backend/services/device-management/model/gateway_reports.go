@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -42,7 +43,7 @@ type gatewayReport struct {
 	sync, delivery     bool
 }
 
-// HandleGatewayReport is deliberately unsubscribed. An initial sync only
+// HandleGatewayReport answers only after the transaction ends. An initial sync
 // establishes a challenge. Only an echo may affect configuration state.
 func (api *Api) HandleGatewayReport(ctx context.Context, instance, subject string, body []byte) (ota.GatewayConfigRoute, error) {
 	tenant, gateway, child, ok := messaging.ParseGatewayReportSubject(instance, subject)
@@ -58,33 +59,59 @@ func (api *Api) HandleGatewayReport(ctx context.Context, instance, subject strin
 		return ota.GatewayConfigRoute{}, err
 	}
 	ctx = core.WithTenant(ctx, tenant)
-	db := api.RDB.DB(ctx)
-	var pair []Device
-	if err := db.Select("id", "token").Where("token IN ?", []string{child, gateway}).Find(&pair).Error; err != nil {
+	r := gatewayReport{gateway: gateway, child: child, route: route, sync: report.Sync != nil}
+	err = api.recordGatewayReport(ctx, &r, report)
+	var refusal *ConfigurationReportRefusal
+	final := errors.Is(err, ErrGatewayBinding) || errors.Is(err, gorm.ErrRecordNotFound) || errors.As(err, &refusal)
+	if err != nil && (route.AssignmentID == "" || !final) {
+		// Including throttle and uncertain commit. The agent will retry.
 		return ota.GatewayConfigRoute{}, err
 	}
-	if len(pair) != 2 {
-		return ota.GatewayConfigRoute{}, ErrGatewayBinding
+	if api.GatewayReply != nil && ctx.Err() == nil {
+		if route.AssignmentID == "" {
+			sync, encodeErr := json.Marshal(ota.SyncReport{V: ota.ReportVersion, Kind: ota.KindSync,
+				SyncID: route.SessionID, Config: &ota.SyncConfig{}})
+			if encodeErr != nil {
+				return ota.GatewayConfigRoute{}, encodeErr
+			}
+			body, encodeErr = ota.EncodeGatewayReport(r.route, sync)
+			if encodeErr != nil {
+				return ota.GatewayConfigRoute{}, encodeErr
+			}
+		}
+		// A settlement retires the exact bound frame even on final refusal.
+		if sendErr := api.GatewayReply(messaging.GatewayDesiredSubject(instance, tenant, gateway, child), body); sendErr != nil {
+			return ota.GatewayConfigRoute{}, errors.Join(err, sendErr)
+		}
 	}
-	if pair[0].Token != child {
+	return r.route, err
+}
+
+func (api *Api) recordGatewayReport(ctx context.Context, r *gatewayReport, report ota.DeviceReport) error {
+	db := api.RDB.DB(ctx)
+	var pair []Device
+	if err := db.Select("id", "token").Where("token IN ?", []string{r.child, r.gateway}).Find(&pair).Error; err != nil {
+		return err
+	}
+	if len(pair) != 2 {
+		return ErrGatewayBinding
+	}
+	if pair[0].Token != r.child {
 		pair[0], pair[1] = pair[1], pair[0]
 	}
-	r := gatewayReport{gateway, child, pair[1].ID, pair[0].ID, route, report.Sync != nil, false}
+	r.gatewayID, r.childID = pair[1].ID, pair[0].ID
 	switch {
-	case route.AssignmentID == "":
-		err = unitTransaction(db, func(tx *gorm.DB) error {
+	case r.route.AssignmentID == "":
+		return unitTransaction(db, func(tx *gorm.DB) error {
 			return r.lock(tx, true)
 		})
 	case r.sync:
-		_, err = api.syncDeviceConfiguration(ctx, child, &r)
+		_, err := api.syncDeviceConfiguration(ctx, r.child, r)
+		return err
 	default:
 		s := report.ConfigStatus
-		err = api.applyDeviceConfigurationReport(ctx, child, s.Revision, s.Digest, ConfigurationStatus(s.Status), s.Errors, &r)
+		return api.applyDeviceConfigurationReport(ctx, r.child, s.Revision, s.Digest, ConfigurationStatus(s.Status), s.Errors, r)
 	}
-	if err != nil {
-		return ota.GatewayConfigRoute{}, err
-	}
-	return r.route, nil
 }
 
 func (api *Api) configurationReporter(ctx context.Context, token string, via *gatewayReport) (uint, error) {
@@ -107,7 +134,7 @@ func (r *gatewayReport) lock(tx *gorm.DB, establish bool) error {
 	return boundedUnitWrite(tx, func() error {
 		var child, gateway *Device
 		for _, id := range []uint{min(r.childID, r.gatewayID), max(r.childID, r.gatewayID)} {
-			d, err := lockEnabledParent(tx, id)
+			d, err := lockEnabledParent(tx, id, "SHARE")
 			if err != nil {
 				return err
 			}
@@ -141,30 +168,42 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 	if err != nil {
 		return err
 	}
-	if !establish {
-		if b.Generation <= 0 || b.Generation != b.BoundGeneration || b.GatewayId != r.gatewayID ||
-			b.SessionId != r.route.SessionID || b.AssignmentId != r.route.AssignmentID || !now.Before(b.ExpiresAt) {
-			return ErrGatewayBinding
-		}
-		if r.delivery {
-			// The binding must outlast the writer's entire bounded turn.
-			if !b.Confirmed || !now.Add(desiredHandoffWindow).Before(b.ExpiresAt) {
-				return ErrGatewayBinding
-			}
+	const lease = time.Hour
+	live := b.Generation > 0 && b.Generation == b.BoundGeneration && b.GatewayId == r.gatewayID &&
+		b.AssignmentId != "" && now.Before(b.ExpiresAt)
+	if establish {
+		if live && b.SessionId == r.route.SessionID {
+			r.route.AssignmentID = b.AssignmentId
 			return nil
 		}
-		if !r.sync {
-			return nil
+		// Expiry is fixed at establishment, including across confirmations.
+		if b.SessionId != r.route.SessionID && now.Before(b.ExpiresAt.Add(SyncCooldown-lease)) {
+			return ErrSyncThrottled
 		}
-	} else {
 		b.BoundGeneration = b.Generation
 		b.GatewayId = r.gatewayID
 		b.SessionId = r.route.SessionID
 		b.AssignmentId = uuid.NewString()
 		r.route.AssignmentID = b.AssignmentId
+		b.Confirmed = false
+		b.ExpiresAt = now.Add(lease)
+		return tx.Model(&b).Select("*").Updates(b).Error
 	}
-	// Only an echoed sync makes a binding eligible for a future push.
-	b.Confirmed = !establish
-	b.ExpiresAt = now.Add(time.Minute)
-	return tx.Model(&b).Select("*").Updates(b).Error
+	if !live || b.SessionId != r.route.SessionID || b.AssignmentId != r.route.AssignmentID {
+		return ErrGatewayBinding
+	}
+	if r.delivery {
+		// The binding must outlast the writer's entire bounded turn.
+		if !b.Confirmed || !now.Add(desiredHandoffWindow).Before(b.ExpiresAt) {
+			return ErrGatewayBinding
+		}
+		return nil
+	}
+	if !r.sync && !b.Confirmed {
+		return ErrGatewayBinding
+	}
+	if b.Confirmed {
+		return nil
+	}
+	return tx.Model(&b).Update("confirmed", true).Error
 }

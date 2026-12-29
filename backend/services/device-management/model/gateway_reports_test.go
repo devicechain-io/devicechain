@@ -86,6 +86,8 @@ func TestGatewaySubjectChild(t *testing.T) {
 	_, err = api.HandleGatewayReport(ctx, "i", messaging.GatewayReportsSubject("i", "else", "a", "dev"), wire)
 	require.Error(t, err)
 	require.Nil(t, reportedState(t, api, ctx))
+	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, sync))
+	require.NoError(t, err)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
 	require.NoError(t, err)
 }
@@ -140,7 +142,7 @@ func TestGatewaySessionAndExpiry(t *testing.T) {
 	require.NoError(t, err)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
 	require.ErrorIs(t, err, ErrGatewayBinding)
-	clock.advance(time.Minute)
+	clock.advance(time.Hour)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, status))
 	require.ErrorIs(t, err, ErrGatewayBinding)
 	require.Nil(t, reportedState(t, api, ctx))
@@ -155,7 +157,7 @@ func TestGatewayBoundReports(t *testing.T) {
 	require.Nil(t, reportedState(t, api, ctx))
 	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
 	require.NoError(t, err)
-	require.True(t, reportedState(t, api, ctx).LastSyncAt.Valid)
+	require.Nil(t, reportedState(t, api, ctx), "gateway must not start the direct cooldown")
 	require.Empty(t, pub.snapshot())
 	var bound gatewayBinding
 	require.NoError(t, api.RDB.DB(ctx).Take(&bound).Error)
@@ -176,4 +178,105 @@ func TestGatewayBoundReports(t *testing.T) {
 	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, string(body)))
 	require.Equal(t, ReportRejectedStale, refusalReason(err))
 	require.False(t, readConfig(t, api, ctx).Pending)
+}
+
+// Replies must be ordinary REPORT frames, even when the document route is closed.
+func recordGatewayReplies(t *testing.T, api *Api) *[][]byte {
+	t.Helper()
+	var replies [][]byte
+	api.GatewayReply = func(subject string, body []byte) error {
+		require.Equal(t, messaging.GatewayDesiredSubject("i", "acme", "a", "dev"), subject)
+		replies = append(replies, body)
+		return nil
+	}
+	return &replies
+}
+
+func TestGatewayChallengeReplay(t *testing.T) {
+	clock := fakeSyncClock(t)
+	api, ctx, subject, status := gatewayConfigFixture(t)
+	replies := recordGatewayReplies(t, api)
+	first := gatewayFrame(t, "", childSync)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, first)
+	require.NoError(t, err)
+	bound := gatewayFrame(t, route.AssignmentID, childSync)
+	clock.advance(59 * time.Minute)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, bound)
+	require.NoError(t, err)
+	again, err := api.HandleGatewayReport(ctx, "i", subject, first)
+	require.NoError(t, err)
+	require.Equal(t, route, again)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, status))
+	require.NoError(t, err, "retry lost confirmation")
+	require.Len(t, *replies, 4)
+	require.Equal(t, (*replies)[0], (*replies)[2])
+	require.Equal(t, bound, (*replies)[1])
+	require.Equal(t, gatewayFrame(t, route.AssignmentID, status), (*replies)[3])
+	got, inner, err := ota.DecodeGatewayReport((*replies)[0])
+	require.NoError(t, err)
+	require.Equal(t, route, got)
+	require.JSONEq(t, `{"v":1,"kind":"sync","syncId":"live","config":{"haveRevision":0}}`, string(inner))
+	clock.advance(time.Minute)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, bound)
+	require.ErrorIs(t, err, ErrGatewayBinding)
+}
+
+func TestGatewayCooldown(t *testing.T) {
+	clock := fakeSyncClock(t)
+	api, ctx, subject, _ := gatewayConfigFixture(t)
+	replies := recordGatewayReplies(t, api)
+	_, err := api.SyncDeviceConfiguration(ctx, "dev", 0)
+	require.NoError(t, err)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	clock.advance(9 * time.Second)
+	for range 2 {
+		_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
+		require.NoError(t, err)
+	}
+	next, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "new"}, []byte(childSync))
+	require.NoError(t, err)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, next)
+	require.ErrorIs(t, err, ErrSyncThrottled)
+	require.Len(t, *replies, 3)
+	clock.advance(time.Second)
+	fresh, err := api.HandleGatewayReport(ctx, "i", subject, next)
+	require.NoError(t, err)
+	require.NotEqual(t, route.AssignmentID, fresh.AssignmentID)
+	_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
+	require.NoError(t, err, "gateway extended direct cooldown")
+}
+
+func TestGatewayUnconfirmedStatus(t *testing.T) {
+	api, ctx, subject, status := gatewayConfigFixture(t)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	replies := recordGatewayReplies(t, api)
+	wire := append(gatewayFrame(t, route.AssignmentID, status), '\n')
+	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
+	require.ErrorIs(t, err, ErrGatewayBinding)
+	require.Nil(t, reportedState(t, api, ctx))
+	require.Equal(t, [][]byte{wire}, *replies)
+}
+
+func TestGatewayFailedCommitSilent(t *testing.T) {
+	api, ctx, subject, status := gatewayConfigFixture(t)
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
+	require.NoError(t, err)
+	replies := recordGatewayReplies(t, api)
+	db := api.RDB.DB(ctx)
+	// All statements succeed. Only COMMIT sees the missing parent.
+	require.NoError(t, db.Exec(`PRAGMA foreign_keys = ON;
+ CREATE TABLE missing (id INTEGER PRIMARY KEY);
+ CREATE TABLE deferred_check (id INTEGER REFERENCES missing(id) DEFERRABLE INITIALLY DEFERRED);
+ CREATE TRIGGER fail_report AFTER INSERT ON device_configuration_states BEGIN INSERT INTO deferred_check VALUES (1); END;
+ CREATE TRIGGER fail_update AFTER UPDATE ON device_configuration_states BEGIN INSERT INTO deferred_check VALUES (1); END;`).Error)
+	wire := gatewayFrame(t, route.AssignmentID, status)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
+	require.ErrorContains(t, err, "FOREIGN KEY")
+	_, err = api.HandleGatewayReport(ctx, "i", subject, wire[:len(wire)-1])
+	require.Error(t, err)
+	require.Empty(t, *replies)
 }

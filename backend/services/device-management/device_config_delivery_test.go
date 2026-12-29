@@ -652,3 +652,33 @@ func TestUpdateFamilyReportsAreLeftToUpdateManagement(t *testing.T) {
 		require.Zero(t, f.counter(t, "config_reports_rejected_total", reason), reason)
 	}
 }
+
+func TestGatewayReportPreview(t *testing.T) {
+	for _, preview := range []string{"", "true"} {
+		t.Run("preview="+preview, func(t *testing.T) {
+			t.Setenv("DC_GATEWAY_DESIRED_PREVIEW", preview)
+			f := startDeliveryFixture(t)
+			up := messaging.GatewayReportsSubject(f.instance, "acme", "gw", "dev")
+			body, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "live", AssignmentID: "gone"},
+				[]byte(`{"v":1,"kind":"sync","config":{"haveRevision":0}}`))
+			require.NoError(t, err)
+			if preview == "" {
+				_, err = f.nc.Request(up, body, time.Second)
+				require.ErrorIs(t, err, nats.ErrNoResponders)
+				return
+			}
+			got := make(chan *nats.Msg, 1)
+			_, err = messaging.SubscribeSynced(f.nc, messaging.GatewayDesiredSubject(f.instance, "acme", "gw", "dev"),
+				func(m *nats.Msg) { got <- m })
+			require.NoError(t, err)
+			require.NoError(t, f.nc.Publish(up, body))
+			select {
+			case m := <-got:
+				require.Equal(t, body, m.Data)
+				require.Empty(t, m.Header)
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing settlement of refused bound sync")
+			}
+		})
+	}
+}

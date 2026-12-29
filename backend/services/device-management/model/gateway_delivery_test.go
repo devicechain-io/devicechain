@@ -32,7 +32,6 @@ func deliveryFixture(t *testing.T) (*Api, context.Context, *DeviceConfigurationR
  placement_group, placement_epoch, erasure_epoch, device_token, revision, digest, gateway_subject, frame_hash, cleared DEFAULT false)`).Error)
 	forceClaimsWriter(t, "acme")
 	api.GatewayDesiredInstance = "desired"
-	api.DesiredSessions = func(context.Context, string, string) (bool, bool, error) { return false, true, nil }
 	api.DeviceDesiredPublisher = &recordingDesired{}
 	return api, ctx, readConfig(t, api, ctx).Desired
 }
@@ -124,18 +123,34 @@ func TestGatewayDesiredRoutes(t *testing.T) {
 		return DesiredSentAndFlushed
 	})
 	push := func() error { return api.sendObligatedDesired(ctx, ctx, "dev", rev) }
-	direct := context.WithValue(ctx, desiredSyncKey{}, (*gatewayReport)(nil))
-	require.NoError(t, api.sendObligatedDesired(direct, direct, "dev", rev))
-	api.DesiredSessions = func(context.Context, string, string) (bool, bool, error) { return true, true, nil }
 	require.NoError(t, push())
-	api.DesiredSessions = func(context.Context, string, string) (bool, bool, error) { return false, false, nil }
-	require.ErrorIs(t, push(), ErrDesiredPresenceUnknown)
-	api.DesiredSessions = nil
-	require.ErrorIs(t, push(), ErrDesiredPresenceUnknown)
+	_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
+	require.NoError(t, err)
+	require.NoError(t, push())
+	require.Equal(t, []string{"a", ""}, paths)
+	var b gatewayBinding
+	require.NoError(t, api.RDB.DB(ctx).Take(&b).Error)
+	require.Empty(t, b.AssignmentId)
+	require.False(t, b.Confirmed)
+	require.EqualValues(t, 1, b.Generation)
+}
+
+func TestGatewayEnforceReplies(t *testing.T) {
+	api, ctx, rev := deliveryFixture(t)
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.Model(&gatewayBinding{}).Where("device_token = ?", "dev").UpdateColumn("assignment_id", "").Error)
-	require.NoError(t, push(), "a generation alone is not a configuration binding")
-	require.Equal(t, []string{"", "", ""}, paths)
+	require.NoError(t, db.Exec(`INSERT INTO control_admission_policies (tenant_id, requested, effective, revision, activation_epoch)
+ VALUES ('acme', 'ENFORCE', 'ENFORCE', 3, 17)`).Error)
+	require.ErrorIs(t, api.sendObligatedDesired(ctx, ctx, "dev", rev), errControlDeferred)
+	replies := recordGatewayReplies(t, api)
+	subject := messaging.GatewayReportsSubject("i", "acme", "a", "dev")
+	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+	require.NoError(t, err)
+	wire := append(gatewayFrame(t, route.AssignmentID, childSync), ' ')
+	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
+	require.NoError(t, err)
+	require.Len(t, *replies, 2)
+	require.Equal(t, wire, (*replies)[1])
+	require.Empty(t, api.DeviceDesiredPublisher.(*recordingDesired).snapshot())
 }
 
 func TestGatewayDesiredStaleBinding(t *testing.T) {

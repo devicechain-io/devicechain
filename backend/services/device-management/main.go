@@ -1109,6 +1109,21 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 
+	if preview {
+		// One serial callback per subscription. The shared helper bounds each
+		// turn and confirms the queue subscription before startup returns.
+		nc := nmgr.Conn()
+		Api.GatewayReply = func(subject string, body []byte) error {
+			if !nc.IsConnected() {
+				return messaging.ErrDevicePublishUnavailable
+			}
+			return nc.Publish(subject, body)
+		}
+		return messaging.SubscribeGatewayReports(nc, Microservice.InstanceId, Microservice.FunctionalArea,
+			func(ctx context.Context, subject string, body []byte) {
+				_, _ = Api.HandleGatewayReport(ctx, Microservice.InstanceId, subject, body)
+			})
+	}
 	return nil
 }
 
