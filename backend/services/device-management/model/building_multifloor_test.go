@@ -211,7 +211,7 @@ func TestBuildingV1GroundBeforeRoom(t *testing.T) {
 	require.ErrorAs(t, err, &room)
 	invalid := strings.Replace(raw, `"order":0`, `"order":1`, 1)
 	_, _, err = decodeBuildingPlan([]byte(invalid), false)
-	require.EqualError(t, err, "invalid ground floor")
+	require.ErrorContains(t, err, "one floor at order 0 and elevation 0")
 	require.NotErrorAs(t, err, &room)
 }
 
@@ -244,6 +244,8 @@ func TestBuildingFloorRefusal(t *testing.T) {
 }
 
 func TestBuildingV2WriteRefused(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "")
 	api, ctx, doc := buildingFixture(t)
 	b := seedReadyBuilding(t, api, ctx, doc)
 	raw := planBytes(t, twoFloors(t, doc))
@@ -257,4 +259,90 @@ func TestBuildingV2WriteRefused(t *testing.T) {
 	read, err := api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
 	require.JSONEq(t, string(b.Draft), string(read.Draft))
+}
+
+func TestBuildingV2NeedsPreview(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "false")
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "true")
+	api, ctx, doc := buildingFixture(t)
+	_, err := api.CreateBuilding(ctx, "hq", "HQ", string(planBytes(t, twoFloors(t, doc))))
+	require.EqualError(t, err, "writing building plan v2 is disabled")
+}
+
+func TestBuildingV2PublishDisabled(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	stamp := storePlan(t, api, ctx, b, twoFloors(t, string(b.Draft)))
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "false")
+	_, err := api.PublishBuilding(ctx, "hq", stamp, 0, "author")
+	require.EqualError(t, err, "writing building plan v2 is disabled")
+}
+
+func TestBuildingV2RollbackDisabled(t *testing.T) {
+	api, ctx, edit, _ := floorFixture(t)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "false")
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	require.Len(t, live.Rooms, 2)
+	_, err = api.RollbackBuilding(ctx, "hq", 2, buildingStamp(b))
+	require.EqualError(t, err, "writing building plan v2 is disabled")
+	saved, err := api.RollbackBuilding(ctx, "hq", 1, buildingStamp(b))
+	require.NoError(t, err)
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), edit.Target.Epoch, "editor")
+	require.NoError(t, err)
+}
+
+func TestBuildingGroundKeyOnUpgrade(t *testing.T) {
+	enableBuildingV2(t)
+	api, ctx, b := readyBuilding(t)
+	p := twoFloors(t, string(b.Draft))
+	p.Floors[0].Key = "replacement"
+	p.Floors[1].Key = "g"
+	_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(planBytes(t, p)))
+	require.ErrorContains(t, err, "ground floor key")
+	p.Floors[0].Key, p.Floors[1].Key = "g", "upper"
+	p.Floors[0], p.Floors[1] = p.Floors[1], p.Floors[0]
+	_, err = api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(planBytes(t, p)))
+	require.NoError(t, err)
+}
+
+func TestBuildingDowngrade(t *testing.T) {
+	enableBuildingV2(t)
+	api, ctx, doc := buildingFixture(t)
+	p := twoFloors(t, doc)
+	b := seedReadyBuilding(t, api, ctx, string(planBytes(t, p)))
+	p.SchemaVersion = 1
+	for _, floors := range [][]planFloor{p.Floors, p.Floors[1:], p.Floors[:1]} {
+		bad := p
+		bad.Floors = append([]planFloor{}, floors...)
+		if len(floors) == 1 && floors[0].Order == 0 {
+			bad.Floors[0].Z = 1
+		}
+		_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(planBytes(t, bad)))
+		require.ErrorContains(t, err, "elevation 0")
+	}
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), doc)
+	require.NoError(t, err)
+	v, err := api.PublishBuilding(ctx, "hq", buildingStamp(saved), 0, "editor")
+	require.NoError(t, err)
+	require.Equal(t, string(saved.Draft), string(v.Document))
+}
+
+func TestBuildingWriteOrderBounds(t *testing.T) {
+	enableBuildingV2(t)
+	api, ctx, doc := buildingFixture(t)
+	p := twoFloors(t, doc)
+	for _, order := range []int64{2147483647, -2147483648, 2147483648, -2147483649} {
+		p.Floors[1].Order, p.Floors[1].Z = int(order), 3
+		if order < 0 {
+			p.Floors[1].Z = -4
+		}
+		_, err := api.CreateBuilding(ctx, fmt.Sprintf("site%d", order), "HQ", string(planBytes(t, p)))
+		if order == int64(int32(order)) {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "floor order")
+		}
+	}
 }

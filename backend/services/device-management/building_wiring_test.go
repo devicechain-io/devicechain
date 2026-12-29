@@ -28,14 +28,19 @@ import (
 func TestBuildingsPreviewInvalidStopsStartup(t *testing.T) {
 	host, port := startEmbeddedNats(t)
 	db := putest.NewSQLiteDB(t, evictionTables()...)
-	for value, ok := range map[string]bool{"true": true, "yes": false} {
-		t.Setenv("DC_BUILDINGS_PREVIEW", value)
+	for _, tc := range []struct{ preview, writes, invalid string }{
+		{"true", "true", ""},
+		{"yes", "", "DC_BUILDINGS_PREVIEW"},
+		{"false", "yes", "DC_BUILDINGS_V2_WRITES"},
+	} {
+		t.Setenv("DC_BUILDINGS_PREVIEW", tc.preview)
+		t.Setenv("DC_BUILDINGS_V2_WRITES", tc.writes)
 		nmgr := startNatsManager(t, host, port, fmt.Sprintf("buildings%d", time.Now().UnixNano()))
 		_, _, err := buildApis(nmgr, &rdb.RdbManager{Database: db}, dmtest.DeviceSecretKey(), dmtest.EnrollmentKeys(), dmconfig.NewDeviceManagementConfiguration())
-		if ok {
+		if tc.invalid == "" {
 			require.NoError(t, err)
 		} else {
-			require.ErrorContains(t, err, "DC_BUILDINGS_PREVIEW must be true or false")
+			require.ErrorContains(t, err, tc.invalid+" must be true or false")
 		}
 	}
 }

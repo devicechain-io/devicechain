@@ -16,10 +16,10 @@ import (
 	"gorm.io/datatypes"
 )
 
-// Seed a stored v2 draft as in the model publication tests. Authoring still refuses v2.
 func upstairsWire(t *testing.T) context.Context {
 	t.Helper()
 	ctx, api := buildingWire(t)
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "true")
 	db := api.RDB.DB(ctx)
 	_, tail, _ := strings.Cut(buildingDoc, `"floors":[`)
 	ground := strings.TrimSuffix(tail, "]}")

@@ -370,6 +370,7 @@ func TestBuildingPictureWaitLetsOtherPurgePostgres(t *testing.T) {
 }
 
 func TestBuildingFloorChangeAgainstSurveyPostgres(t *testing.T) {
+	enableBuildingV2(t)
 	for _, first := range []string{"survey", "publish"} {
 		t.Run(first, func(t *testing.T) {
 			f, edit, point := placementPgFixture(t)

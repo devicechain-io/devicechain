@@ -12,8 +12,15 @@ import (
 	"gorm.io/datatypes"
 )
 
+func enableBuildingV2(t *testing.T) {
+	t.Helper()
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "true")
+}
+
 func storePlan(t *testing.T, api *Api, ctx context.Context, b *Building, plan buildingPlan) string {
 	t.Helper()
+	enableBuildingV2(t)
 	require.NoError(t, api.RDB.DB(ctx).Model(b).Update("draft", datatypes.JSON(planBytes(t, plan))).Error)
 	saved, err := api.BuildingByToken(ctx, b.Token)
 	require.NoError(t, err)
@@ -51,8 +58,10 @@ func floorFixture(t *testing.T) (*Api, context.Context, PlacementEdit, buildingP
 	b, err := api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
 	plan := twoFloors(t, string(b.Draft))
-	stamp := storePlan(t, api, ctx, b, plan)
-	v, err := api.PublishBuilding(ctx, "hq", stamp, 0, "author")
+	enableBuildingV2(t)
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(planBytes(t, plan)))
+	require.NoError(t, err)
+	v, err := api.PublishBuilding(ctx, "hq", buildingStamp(saved), 0, "author")
 	require.NoError(t, err)
 	edit.Target.Version = v.Version
 	edit.Target.Epoch, err = api.BuildingPlacement(ctx, "hq", edit, "b", &geo.Local{X: 3, Y: 2, Z: 1})

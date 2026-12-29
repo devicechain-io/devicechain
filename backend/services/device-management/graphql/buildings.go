@@ -268,6 +268,9 @@ func buildingError(err error) error {
 	if room, ok := errors.AsType[*model.RoomRefusal](err); ok {
 		return room
 	}
+	if invalid, ok := errors.AsType[*model.InvalidArgumentError](err); ok {
+		return invalid
+	}
 	if err == nil || errors.Is(err, model.ErrBuildingConflict) || errors.Is(err, model.ErrBuildingPictureUnavailable) {
 		return err
 	}

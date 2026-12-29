@@ -386,6 +386,10 @@ spec:
             {{- if and (eq $area "device-management") (include "devicechain.buildingsPreview" $root) }}
             - name: DC_BUILDINGS_PREVIEW
               value: "true"
+            {{- if $root.Values.buildingsPreview.v2Writes }}
+            - name: DC_BUILDINGS_V2_WRITES
+              value: "true"
+            {{- end }}
             {{- end }}
             {{- if $usageReports }}
             - name: DC_USAGE_REPORTS
