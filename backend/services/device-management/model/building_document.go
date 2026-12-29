@@ -1,15 +1,17 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package model includes the dormant stage-one building plan. Nothing in
-// the running service calls the plan decoder or its geometry yet.
+// Package model includes versioned building plans.
 package model
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -74,9 +76,18 @@ type buildingRoom struct {
 	Area    *planReference `json:"area,omitempty"`
 }
 
-// decodeBuildingPlan checks a complete v1 snapshot. Store only the returned
-// bytes. Reference resolution and picture readiness belong to the caller.
+// All existing callers, including rollback and draft re-encoding, require
+// single-floor semantics until every reader understands multiple floors.
 func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error) {
+	p, doc, err := readBuildingDocument(raw, publish)
+	if err == nil && p.SchemaVersion != 1 {
+		return nil, nil, errors.New("writing building plan v2 is disabled")
+	}
+	return p, doc, err
+}
+
+// readBuildingDocument checks a snapshot without authorizing storage.
+func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, error) {
 	const maxPlanBytes = 1 << 20
 	var p buildingPlan
 	if len(raw) > maxPlanBytes || !utf8.Valid(raw) {
@@ -90,29 +101,26 @@ func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error)
 	}
 	f := p.Frame
 	frame := f.geoFrame()
-	if p.SchemaVersion != 1 || len(p.Floors) != 1 || !validPlanID(f.ID) || core.ValidateToken(f.Token) != nil || f.Revision < 1 {
-		return nil, nil, errors.New("expected plan v1 with a frame revision and one floor")
+	// Keep one-floor documents on v1, including the original strict shape.
+	switch p.SchemaVersion {
+	case 1:
+		if len(p.Floors) != 1 {
+			return nil, nil, errors.New("expected plan v1 with a frame revision and one floor")
+		}
+	case 2:
+		if len(p.Floors) < 2 || len(p.Floors) > 60 {
+			return nil, nil, errors.New("plan v2 requires 2 to 60 floors")
+		}
+	default:
+		return nil, nil, errors.New("unsupported building plan version")
+	}
+	if !validPlanID(f.ID) || core.ValidateToken(f.Token) != nil || f.Revision < 1 {
+		return nil, nil, errors.New("expected a frame revision")
 	}
 	if err := frame.Validate(); err != nil {
 		return nil, nil, err
 	}
-	floor := &p.Floors[0]
-	b := floor.Backdrop
-	floor.Z = roundToScale(floor.Z, 3)
-	floor.Height = roundToScale(floor.Height, 3)
-	if core.ValidateToken(floor.Key) != nil || !planLabel(&floor.Name, 128) || !planLabel(&floor.Short, 16) ||
-		floor.Order != 0 || floor.Z != 0 || floor.Height < geo.MinBoxSideM || floor.Height > geo.MaxBoxSideM {
-		return nil, nil, errors.New("invalid ground floor")
-	}
-	if core.ValidateToken(b.PictureToken) != nil || b.WidthPx <= 0 || b.HeightPx <= 0 || b.WidthPx > 40_000_000/b.HeightPx ||
-		b.MetresPerPixel <= 0 || b.TurnDegrees < 0 || b.TurnDegrees >= 360 ||
-		b.Origin[0] < 0 || b.Origin[0] > float64(b.WidthPx) || b.Origin[1] < 0 || b.Origin[1] > float64(b.HeightPx) {
-		return nil, nil, errors.New("invalid plan calibration")
-	}
-	if publish && len(floor.Rooms) == 0 {
-		return nil, nil, errors.New("publishing requires a room")
-	}
-	if err := validateRooms(floor.Rooms, b); err != nil {
+	if err := p.validateFloors(publish); err != nil {
 		return nil, nil, err
 	}
 	doc, err := json.Marshal(p)
@@ -120,6 +128,66 @@ func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error)
 		return nil, nil, errors.New("cannot encode plan within 1 MiB")
 	}
 	return &p, doc, nil
+}
+
+func (p *buildingPlan) validateFloors(publish bool) error {
+	floorKeys := make(map[string]bool)
+	roomKeys := make(map[string]bool)
+	ground := false
+	for i := range p.Floors {
+		f := &p.Floors[i]
+		if core.ValidateToken(f.Key) != nil {
+			return fmt.Errorf("invalid floor key at index %d", i)
+		}
+		if floorKeys[f.Key] {
+			return fmt.Errorf("duplicate floor %s", f.Key)
+		}
+		floorKeys[f.Key] = true
+		ground = ground || f.Order == 0
+		if err := f.validate(roomKeys); err != nil {
+			if p.SchemaVersion == 1 {
+				return err
+			}
+			if room, ok := errors.AsType[*RoomRefusal](err); ok {
+				room.Floor = f.Key
+				return room
+			}
+			return fmt.Errorf("floor %s: %w", f.Key, err)
+		}
+	}
+	if !ground {
+		return errors.New("missing ground floor at order zero")
+	}
+	if publish && len(roomKeys) == 0 {
+		return errors.New("publishing requires a room")
+	}
+	// Preserve document order. Compare the rounded dimensions in millimetres
+	// so adjoining floors can meet exactly even for decimal heights.
+	ordered := slices.Clone(p.Floors)
+	slices.SortFunc(ordered, func(a, b planFloor) int { return cmp.Compare(a.Order, b.Order) })
+	for i := 1; i < len(ordered); i++ {
+		lower, upper := ordered[i-1], ordered[i]
+		if lower.Order == upper.Order || roundToScale(upper.Z-lower.Z, 3) < lower.Height {
+			return fmt.Errorf("floors %s and %s overlap or disagree with their order", lower.Key, upper.Key)
+		}
+	}
+	return nil
+}
+
+func (floor *planFloor) validate(roomKeys map[string]bool) error {
+	b := floor.Backdrop
+	floor.Z = roundToScale(floor.Z, 3)
+	floor.Height = roundToScale(floor.Height, 3)
+	if !planLabel(&floor.Name, 128) || !planLabel(&floor.Short, 16) ||
+		(floor.Order == 0 && floor.Z != 0) || floor.Height < geo.MinBoxSideM || floor.Height > geo.MaxBoxSideM {
+		return errors.New("invalid floor label, elevation or height")
+	}
+	if core.ValidateToken(b.PictureToken) != nil || b.WidthPx <= 0 || b.HeightPx <= 0 || b.WidthPx > 40_000_000/b.HeightPx ||
+		b.MetresPerPixel <= 0 || b.TurnDegrees < 0 || b.TurnDegrees >= 360 ||
+		b.Origin[0] < 0 || b.Origin[0] > float64(b.WidthPx) || b.Origin[1] < 0 || b.Origin[1] > float64(b.HeightPx) {
+		return errors.New("invalid plan calibration")
+	}
+	return validateRooms(floor.Rooms, b, roomKeys)
 }
 
 func validPlanID(s string) bool {
