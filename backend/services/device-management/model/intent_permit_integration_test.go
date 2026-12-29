@@ -450,6 +450,38 @@ func TestOutcomePostRacesOnPostgres(t *testing.T) {
 	}
 }
 
+func TestOutcomeAbortWaitsForPostPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	s := outcomeStep{OutcomeOffer: e.offer}
+	done := make(chan error, 1)
+	var waited bool
+	var abortErr error
+	fleetPostHook = func(stage string, tx *gorm.DB) {
+		switch stage {
+		case "claim":
+			var pid int
+			require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+			go func() {
+				_, err := e.api.abortFleetOperation(e.ctx, s.stepToken(), "intent:trial", false)
+				done <- err
+			}()
+			waitForBlockedBackends(t, e.db, 1, pid)
+			waited = true
+		case "done":
+			if waited {
+				abortErr = <-done // give the abort its turn before finishDriven
+			}
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	require.NoError(t, e.pass())
+	require.True(t, waited)
+	require.NoError(t, abortErr)
+	e.posts(t, 1)
+	require.Equal(t, FleetDispatchDispatched, e.firstStep(t).Dispatch)
+	e.stopped(t, "")
+}
+
 func TestOutcomeStepTwoDriversPG(t *testing.T) {
 	e := outcomeSetup(t, actingPG(t, 1))
 	require.NoError(t, e.pass())

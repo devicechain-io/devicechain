@@ -360,6 +360,15 @@ func (p OutcomePost) AuditLabel() string { return p.DecisionDigest }
 
 func outcomeWave(op *FleetOperation) bool { return op.DriverProtocol == int32(ledger.OutcomeProtocol) }
 
+// Include already closed rows. A repeated USER stop must find its permit
+// while the sweep cancels the remaining line, preserving the first reason.
+func (op *FleetOperation) closeOutcomePermit(tx *gorm.DB, reason string) error {
+	if !op.IntentPermitId.Valid || reason == "" {
+		return errFleetClaimLost
+	}
+	return CloseOutcomePermits(tx, tx.Where("permit_id = ?", op.IntentPermitId.Int64), reason)
+}
+
 func (n *fleetNormalized) matchesRequest(op *FleetOperation) bool {
 	return op.RequestDigest == n.requestDigest && fleetIntentStarted(op) == (n.permit != nil || n.outcome != nil) &&
 		outcomeWave(op) == (n.outcome != nil) && (n.outcome == nil || op.IntentPermitId.Int64 == *n.outcome.PermitId)
@@ -452,9 +461,11 @@ func (api *Api) driveOutcome(ctx context.Context, id int64, act bool) error {
 		}
 		return nil
 	})
-	if err != nil || !act || !a.Complete || d.Action == outcome.Refuse {
+	if err != nil {
 		return err
 	}
+	// The response sweep can retire a stale step too. Leave the permit
+	// transaction before taking the operation fence, as a post does the reverse.
 	s.next = d.Next
 	op, err := api.fleetOperationByToken(ctx, s.stepToken())
 	if err != nil {
@@ -464,21 +475,24 @@ func (api *Api) driveOutcome(ctx context.Context, id int64, act bool) error {
 		if !outcomeWave(op) || op.IntentPermitId.Int64 != id {
 			return errFleetClaimLost
 		}
+		if op.Dispatch == FleetDispatchAborted {
+			// A person's abort already closed the permit in fleetControl.
+			// An expired plan (or interrupted cleanup) only spent the token.
+			return s.advance(db)
+		}
 		intent, err := fleetIntentFrom(op.Intent)
 		if err != nil {
 			return err
 		}
-		if op.Dispatch == FleetDispatchAborted {
-			return s.advance(db)
-		}
-		if d.Action != outcome.Step || intent.Value == nil || *intent.Value != strconv.FormatInt(d.Next, 10) {
-			if _, err := api.abortFleetOperation(ctx, op.Token, "intent:"+s.Token, false); err != nil {
+		if op.Dispatch == FleetDispatchPaused || d.Action != outcome.Step || intent.Value == nil || *intent.Value != strconv.FormatInt(d.Next, 10) {
+			aborted, err := api.abortFleetOperation(ctx, op.Token, "intent:"+s.Token, false)
+			if err != nil || aborted == nil {
 				return err
 			}
 			return s.advance(db)
 		}
 	}
-	if d.Action == outcome.Step {
+	if act && a.Complete && d.Action == outcome.Step {
 		return api.runOutcomeStep(ctx, &s)
 	}
 	return nil

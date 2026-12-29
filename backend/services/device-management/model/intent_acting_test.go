@@ -1401,6 +1401,160 @@ func TestOutcomeEarlierPermit(t *testing.T) {
 	require.NoError(t, e.db.Where("permit_id = ?", e.offer.PermitId).Take(&post).Error)
 }
 
+func (e *outcomeRun) firstStep(t *testing.T) FleetOperation {
+	t.Helper()
+	var op FleetOperation
+	require.NoError(t, e.db.Where("intent_permit_id = ?", e.offer.PermitId).First(&op).Error)
+	return op
+}
+
+func waitingOutcome(t *testing.T) (*outcomeRun, FleetOperation) {
+	t.Helper()
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.api.PrincipalStanding = nil
+	require.NoError(t, e.pass())
+	e.api.PrincipalStanding = e
+	op := e.firstStep(t)
+	require.Equal(t, FleetDispatchRunning, op.Dispatch)
+	e.posts(t, 0)
+	return e, op
+}
+
+func TestOutcomeDropsUnpostedStep(t *testing.T) {
+	for _, kind := range []string{"hold", "wait", "incomplete", "baseline", "target", "sweep"} {
+		t.Run(kind, func(t *testing.T) {
+			e, op := waitingOutcome(t)
+			e.feedback(t, time.Second, 21, 21)
+			row := &e.answer.Rows[0]
+			var code string
+			switch kind {
+			case "wait":
+				row.Window = outcome.Window{}
+			case "incomplete":
+				e.answer.Complete = false
+			case "baseline":
+				row.Revision++
+				code = string(outcome.BaselineChanged)
+			case "target":
+				row.Generation++
+				code = string(outcome.TargetChanged)
+			}
+			if kind == "sweep" {
+				require.NoError(t, e.api.sweepOutcomeResponses(e.ctx))
+			} else {
+				require.NoError(t, e.pass())
+			}
+			e.stopped(t, code)
+			require.Equal(t, FleetDispatchAborted, e.firstStep(t).Dispatch)
+			var line FleetOperationLine
+			require.NoError(t, e.db.Where("operation_id = ?", op.ID).Take(&line).Error)
+			require.Equal(t, FleetPostingCancelled, line.Posting)
+		})
+	}
+}
+
+func TestOutcomeOperationStop(t *testing.T) {
+	for _, code := range []string{FleetPauseUser, FleetPauseAuthorityRevoked, FleetPauseDependency, IntentWaveAborted} {
+		t.Run(code, func(t *testing.T) {
+			e, op := waitingOutcome(t)
+			var err error
+			switch code {
+			case FleetPauseUser:
+				_, err = e.api.PauseFleetOperation(e.ctx, op.Token, "bob")
+			case IntentWaveAborted:
+				_, err = e.api.AbortFleetOperation(e.ctx, op.Token, "bob")
+			default:
+				_, err = e.api.fleetAutoPause(e.ctx, op.Token, op.ExecutionEpoch, code)
+			}
+			require.NoError(t, err)
+			e.stopped(t, code)
+			_, err = e.api.ExpireFleetOperations(e.ctx)
+			require.NoError(t, err)
+			require.Equal(t, FleetDispatchAborted, e.firstStep(t).Dispatch)
+			e.stopped(t, code)
+			e.posts(t, 0)
+		})
+	}
+}
+
+func TestOutcomeRecoversPausedStep(t *testing.T) {
+	e, op := waitingOutcome(t)
+	// A previous writer committed PAUSED without closing the permit.
+	require.NoError(t, e.db.Model(&op).Updates(map[string]any{"dispatch": FleetDispatchPaused, "pause_reason": FleetPauseUser}).Error)
+	require.NoError(t, e.api.sweepOutcomeResponses(e.ctx))
+	e.stopped(t, FleetPauseUser)
+	require.Equal(t, FleetDispatchAborted, e.firstStep(t).Dispatch)
+}
+
+func TestOutcomeExpiredUnstarted(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	s := outcomeStep{OutcomeOffer: e.offer}
+	req := setReq(s.stepToken(), "dev")
+	req.outcome = &e.offer
+	req.ConfigSet = &FleetConfigSetIntent{Key: "k", ValueType: "LONG", Value: new("23")}
+	op, err := e.api.CreateFleetOperation(e.ctx, req, "intent:trial")
+	require.NoError(t, err)
+	require.Equal(t, FleetDispatchReady, op.Dispatch)
+	require.NoError(t, e.db.Model(op).Update("expires_at", e.now).Error)
+	n, err := e.api.ExpireFleetOperations(e.ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, FleetAbortExpiredUnstarted, e.firstStep(t).PauseReason)
+	require.NoError(t, e.pass())
+	e.stopped(t, "")
+	require.NoError(t, e.pass())
+	e.posts(t, 1)
+	var post OutcomePost
+	require.NoError(t, e.db.Take(&post).Error)
+	require.EqualValues(t, 2, post.StepNumber)
+}
+
+func TestOutcomeAbortAfterPost(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	s := outcomeStep{OutcomeOffer: e.offer}
+	var abortErr error
+	fleetPostHook = func(stage string, _ *gorm.DB) {
+		if stage == "done" { // post committed, finishDriven has not run
+			_, abortErr = e.api.abortFleetOperation(e.ctx, s.stepToken(), "intent:trial", false)
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	require.NoError(t, e.pass())
+	require.NoError(t, abortErr)
+	e.posts(t, 1)
+	require.Equal(t, FleetDispatchDispatched, e.firstStep(t).Dispatch)
+	e.stopped(t, "")
+}
+
+func TestOutcomeWaitingIsNotStalled(t *testing.T) {
+	e, op := waitingOutcome(t)
+	e.feedback(t, fleetExecutorStall+time.Second, 18, 21)
+	_, err := e.api.DriveFleetOperation(e.ctx, op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	state, err := e.api.FleetExecutor(e.ctx, &FleetOperation{ID: op.ID})
+	require.NoError(t, err)
+	require.Equal(t, "HELD", state)
+	sample := fleetGaugeSample{operations: map[string]float64{}, holds: map[string]float64{}}
+	require.NoError(t, e.api.sampleFleetTenant(e.ctx, &sample))
+	require.EqualValues(t, 1, sample.operations[FleetDispatchRunning])
+	require.Zero(t, sample.oldestRunnable)
+	require.NoError(t, e.pass())
+	e.posts(t, 1)
+}
+
+func TestOutcomeDependencyStillStalls(t *testing.T) {
+	e, op := waitingOutcome(t)
+	var line FleetOperationLine
+	require.NoError(t, e.db.Where("operation_id = ?", op.ID).Take(&line).Error)
+	require.NoError(t, e.api.RecordFleetLineRetry(e.ctx, line.ID, FleetHoldPostError, e.now))
+	e.now = e.now.Add(fleetExecutorStall)
+	_, err := e.api.DriveFleetOperation(e.ctx, op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	state, err := e.api.FleetExecutor(e.ctx, &op)
+	require.NoError(t, err)
+	require.Equal(t, "STALLED", state)
+}
+
 func TestOutcomeStaleSeal(t *testing.T) {
 	e := outcomeSetup(t, actingFixture(t, 1))
 	e.before = func() { e.now = e.now.Add(2 * time.Minute) }
@@ -1408,9 +1562,7 @@ func TestOutcomeStaleSeal(t *testing.T) {
 	e.posts(t, 0)
 	e.feedback(t, 0, 24, 21)
 	require.NoError(t, e.pass())
-	var op FleetOperation
-	require.NoError(t, e.db.Where("intent_permit_id = ?", e.offer.PermitId).First(&op).Error)
-	require.Equal(t, FleetDispatchAborted, op.Dispatch)
+	require.Equal(t, FleetDispatchAborted, e.firstStep(t).Dispatch)
 	e.stopped(t, "")
 	require.NoError(t, e.pass())
 	var post OutcomePost

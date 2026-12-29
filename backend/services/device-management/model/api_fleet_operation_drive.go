@@ -205,7 +205,8 @@ func (api *Api) DriveFleetOperation(ctx context.Context, token string, caps Flee
 
 	// Only the confirming pass carries freshly observed evidence.
 	if outcomeWave(op) && ctx.Value(outcomeStepKey{}) == nil {
-		return res, nil
+		// Waiting for confirmation must not reset a real dependency failure.
+		return res, api.holdForUndecidedLines(db, op, res)
 	}
 	// 1. The lease.
 	lease, hold, err := api.fleetLease(ctx, op)
