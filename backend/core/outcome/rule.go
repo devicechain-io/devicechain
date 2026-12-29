@@ -72,7 +72,7 @@ func Evaluate(spec Spec, current int64, readings []Reading, posts []Post, now ti
 		switch {
 		case r.At.IsZero() || r.Received.Before(r.At) || r.Received.After(now):
 			return Decision{Refuse, 0, "TIME"}
-		case now.Sub(r.At) > time.Duration(d.MaxAgeSeconds)*time.Second:
+		case now.Sub(r.At) > seconds(d.MaxAgeSeconds):
 			return Decision{Refuse, 0, "STALE"}
 		case r.Unit != d.Unit:
 			return Decision{Refuse, 0, "UNIT"}
@@ -96,7 +96,7 @@ func Evaluate(spec Spec, current int64, readings []Reading, posts []Post, now ti
 			return Decision{Wait, 0, "APPLIED"}
 		case p.AppliedAt.Before(p.At) || p.AppliedAt.After(now) || p.AppliedAt.Sub(p.At) >= time.Hour:
 			return Decision{Refuse, 0, "ACK"}
-		case first.At.Sub(p.AppliedAt) < time.Duration(d.SettleSeconds)*time.Second:
+		case first.At.Sub(p.AppliedAt) < seconds(d.SettleSeconds):
 			return Decision{Wait, 0, "SETTLE"}
 		}
 	}
@@ -122,6 +122,9 @@ func Evaluate(spec Spec, current int64, readings []Reading, posts []Post, now ti
 	return d.charge(posts, now, next)
 }
 
+// seconds cannot overflow: Parse bounds all three limits to what a Duration holds.
+func seconds(n int64) time.Duration { return time.Duration(n) * time.Second }
+
 // Reserve the proposed step first. Unsigned subtraction of ordered endpoints
 // gives the exact distance even from MinInt64 to MaxInt64.
 func (d document) charge(posts []Post, now time.Time, next int64) Decision {
@@ -132,7 +135,7 @@ func (d document) charge(posts []Post, now time.Time, next int64) Decision {
 			return Decision{Refuse, 0, "HISTORY"}
 		}
 		age := now.Sub(p.At)
-		if age < time.Duration(d.MinIntervalSeconds)*time.Second {
+		if age < seconds(d.MinIntervalSeconds) {
 			return Decision{Wait, 0, "INTERVAL"}
 		}
 		if age >= 24*time.Hour {
