@@ -23,6 +23,12 @@ var bareTableAllowList = []siteEntry{
 			"carries tenant_id = ? itself; the outer statement is the same model, so the tenant-scope callback also " +
 			"scopes it. Neither names a table other than the model's own and the fixed alias.",
 	},
+	{
+		Path: "backend/services/event-management/model/device_event_page.go", Func: "seekDeviceEvents", Count: 1,
+		Why: "The page of one device's events is cut by time in a subquery and ordered outside it, which avoids a " +
+			"walk of the tenant's whole key. Both statements are built from the Event model, so the tenant-scope " +
+			"callback adds the tenant to each. Neither names a table other than the model's own and the fixed alias.",
+	},
 }
 
 // BareTableAllowKeys lists the function sites that a strict scan must exercise.

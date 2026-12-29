@@ -681,16 +681,9 @@ func TestIntegrationTimeLeadingKeysRerunDoesNothing(t *testing.T) {
 // parameters and may switch to a generic plan after five executions, so the device read and
 // its COUNT are also planned generically.
 //
-// 🔴 THE SEED HAS 100 DEVICES A TENANT, AND THAT NUMBER IS A FINDING, NOT A CONVENIENCE.
-// The trim's version of this test seeded 40, and at 40 the device PAGE (not its COUNT) is
-// now planned on events_pkey: the key gives the page's whole order (occurred_time DESC,
-// event_id DESC) with no sort, and with only 40 distinct tokens in the table the planner
-// expects to find five rows of one device within about 200 of the tenant's newest. Before,
-// every candidate needed an incremental sort on event_id and the device index won. At 100
-// distinct tokens the device index wins again. The cost of the walk is the planner's guess
-// being wrong: in a table with few distinct devices, the page of a device that has been
-// quiet for a while walks the tenant's newer rows until it finds its five. That is recorded
-// with the change; this test pins the per-device plan where it is the planner's choice.
+// The device page is on the per-device index whatever the number of devices: seekDeviceEvents
+// asks for an order both indexes give (see TestIntegrationQuietDevicePageReadsOnlyItsRows for
+// a table with few devices, where the plain page walks events_pkey).
 func TestIntegrationReadsAreServedByTheTimeLeadingKeys(t *testing.T) {
 	inst := freshInstance(t, "itrekeyplan")
 	mgr := newPostgresManager(t, inst)

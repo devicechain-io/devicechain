@@ -864,7 +864,7 @@ func readEventPage[T any](ctx context.Context, manager *rdb.RdbManager, mdl rdb.
 	filters func(*gorm.DB) *gorm.DB, criteria EventSearchCriteria, rows []T) ([]T, rdb.SearchResultsPagination, error) {
 	if criteria.IncludeTotal != nil && !*criteria.IncludeTotal {
 		db, window := manager.ListPageOf(ctx, mdl, filters, criteria.Pagination)
-		if err := db.Find(&rows).Error; err != nil {
+		if err := seekDeviceEvents(db, mdl, criteria).Find(&rows).Error; err != nil {
 			return nil, rdb.SearchResultsPagination{}, err
 		}
 		rows, window = rdb.TrimPage(rows, window)
@@ -872,7 +872,7 @@ func readEventPage[T any](ctx context.Context, manager *rdb.RdbManager, mdl rdb.
 			TotalRecordsAbsent: true, HasMore: &window.HasMore}, nil
 	}
 	db, pag := manager.ListOf(ctx, mdl, filters, criteria.Pagination)
-	if err := db.Find(&rows).Error; err != nil {
+	if err := seekDeviceEvents(db, mdl, criteria).Find(&rows).Error; err != nil {
 		return nil, pag, err
 	}
 	// int64: a page number near MaxInt32 times the page size overflows the int32 page fields.
