@@ -242,3 +242,11 @@ func TestPictureChecksDoNotOverlap(t *testing.T) {
 	require.NotEmpty(t, w.Header().Get("Retry-After"))
 	require.Empty(t, store.data)
 }
+
+func TestPictureQuotaResponse(t *testing.T) {
+	w := httptest.NewRecorder()
+	fail(w, model.ErrPictureQuota)
+	require.Equal(t, http.StatusInsufficientStorage, w.Code)
+	require.Contains(t, w.Body.String(), "256 MiB")
+	require.Empty(t, w.Header().Get("Retry-After"))
+}
