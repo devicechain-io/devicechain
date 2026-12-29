@@ -111,7 +111,9 @@ function Review({ row, onDone }: { row: OutcomePublication; onDone: () => void }
 
 function Versions({ rows, shown, more }: { rows: OutcomePublication[]; shown: OutcomePublication; more: boolean }) {
   const { t } = useTranslation('outcomeIntents');
-  return <SectionPanel title={t('versions')}>
+  const { claims } = useAuth();
+  return <SectionPanel title={t('versions')} action={outcomeAccess(claims).create && <Button variant="outline" asChild>
+    <Link to={`/outcome-intents/new?from=${encodeURIComponent(shown.token)}`}>{t('newVersion')}</Link></Button>}>
     <ul className="space-y-2 text-sm">{rows.map(row => <li key={row.version} className="flex flex-wrap items-center gap-x-3 gap-y-1">
       {row.version === shown.version ? <span className="font-medium" aria-current="true">{t('version', { version: row.version })}</span>
         : <Link className="text-primary underline" to={`?version=${row.version}`}>{t('version', { version: row.version })}</Link>}

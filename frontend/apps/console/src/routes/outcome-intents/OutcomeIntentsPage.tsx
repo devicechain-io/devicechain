@@ -5,6 +5,7 @@ import '@/i18n/lazy/outcomeIntents';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { Plus } from 'lucide-react';
 import { useAuth } from '@/auth/AuthProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -39,7 +40,8 @@ export default function OutcomeIntentsPage() {
   const runs = useQuery(() => access.runs ? listOutcomeRuns() : Promise.resolve(null), [tick], [access.runs]);
   const known = runs.data && !runs.error ? runs.data.rows : null;
 
-  return <PageShell title={t('title')} description={t('description')} banner="devices">
+  return <PageShell title={t('title')} description={t('description')} banner="devices"
+    action={access.create && <Button asChild><Link to="new"><Plus />{t('create')}</Link></Button>}>
     <div className="space-y-4">
       {access.stop && <StopPanel runs={runs.data?.rows} version={tick} linked={access.read} onStopped={reload} />}
       {access.superuser && <p className="text-sm text-muted-foreground">{t('superuserCreate')}</p>}
