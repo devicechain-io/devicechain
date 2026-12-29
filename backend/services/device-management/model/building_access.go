@@ -114,7 +114,7 @@ func (api *Api) BuildingPlacement(ctx context.Context, token string, edit Placem
 		return 0, ErrBuildingConflict
 	}
 	var room BuildingSpace
-	if err := api.RDB.DB(ctx).Where("building_id = ? AND version = ? AND space_key = ?", b.ID, edit.Target.Version, key).First(&room).Error; err != nil {
+	if err := api.RDB.DB(ctx).Select("floor_key").Where("building_id = ? AND version = ? AND space_key = ?", b.ID, edit.Target.Version, key).First(&room).Error; err != nil {
 		return 0, err
 	}
 	xy := planPoint{point.X, point.Y}.mm()

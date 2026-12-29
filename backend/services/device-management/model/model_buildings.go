@@ -48,6 +48,12 @@ type BuildingSpace struct {
 	FloorKey   string    `gorm:"not null;size:128"`
 	SpaceKey   string    `gorm:"not null;size:128"`
 	AreaId     *uint
+
+	// Write only. Legacy publishers leave these NULL during the rollout.
+	FloorOrder *int64  `gorm:"->:false;<-:create" json:"-"`
+	OriginXMm  *int64  `gorm:"->:false;<-:create" json:"-"`
+	OriginYMm  *int64  `gorm:"->:false;<-:create" json:"-"`
+	OutlineMm  *string `gorm:"type:jsonb;->:false;<-:create" json:"-"`
 }
 
 // Placement pins the device row ID. A nil space and nil coordinates mean it needs a place.

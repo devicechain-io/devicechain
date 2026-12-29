@@ -6,6 +6,7 @@
 package model
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -411,4 +412,37 @@ func TestBuildingFloorChangeAgainstSurveyPostgres(t *testing.T) {
 			require.Equal(t, InstalledSourceSurvey, derefString(got.InstalledSource))
 		})
 	}
+}
+
+func TestRoomIndexPostgresAbort(t *testing.T) {
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(b), 0, "author")
+	require.NoError(t, err)
+	current, err := f.api.BuildingByToken(f.ctx, "hq")
+	require.NoError(t, err)
+	stamp := storePlan(t, f.api, f.ctx, current, twoFloors(t, string(b.Draft)))
+	updates := f.mgr.Database.Callback().Update()
+	stop := errors.New("abort before commit")
+	require.NoError(t, updates.After("gorm:update").Register("test:index_abort", func(tx *gorm.DB) {
+		if tx.Statement.Table == "buildings" && tx.Error == nil {
+			var count int64
+			require.NoError(t, tx.Session(&gorm.Session{NewDB: true}).Model(&BuildingSpace{}).
+				Where("building_id = ? AND version = 2 AND outline_mm IS NOT NULL", b.ID).Count(&count).Error)
+			require.EqualValues(t, 2, count)
+			live, err := f.api.PublishedBuilding(f.ctx, "hq")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, live.Version.Version)
+			require.Len(t, live.Rooms, 1)
+			_ = tx.AddError(stop)
+		}
+	}))
+	t.Cleanup(func() { _ = updates.Remove("test:index_abort") })
+	_, err = f.api.PublishBuilding(f.ctx, "hq", stamp, 0, "author")
+	require.ErrorIs(t, err, stop)
+	var rows []indexedRoom
+	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&BuildingSpace{}).Where("building_id = ?", b.ID).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.EqualValues(t, 1, rows[0].Version)
+	require.NotEmpty(t, rows[0].OutlineMm)
 }

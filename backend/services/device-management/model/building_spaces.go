@@ -7,6 +7,7 @@ import (
 	"context"
 	"strconv"
 
+	"github.com/devicechain-io/dc-device-management/internal/roomindex"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -19,6 +20,13 @@ func replaceBuildingSpaces(tx *gorm.DB, v *BuildingVersion, floors []planFloor) 
 	for _, floor := range floors {
 		for _, room := range floor.Rooms {
 			space := BuildingSpace{BuildingId: v.BuildingId, Version: v.Version, FloorKey: floor.Key, SpaceKey: room.Key}
+			origin, outline, err := roomindex.Local(room.Polygon)
+			if err != nil {
+				return err
+			}
+			space.FloorOrder = new(int64(floor.Order))
+			space.OriginXMm, space.OriginYMm = &origin[0], &origin[1]
+			space.OutlineMm = new(string(outline))
 			if room.Area != nil {
 				id, err := strconv.ParseUint(room.Area.ID, 10, 0)
 				if err != nil {
@@ -57,7 +65,8 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 		if err := buildingVersion(tx, b.ID, *b.PublishedVersion, &live.Version); err != nil {
 			return err
 		}
-		if err := tx.Where("building_id = ? AND version = ?", b.ID, live.Version.Version).
+		if err := tx.Select("id", "created_at", "tenant_id", "building_id", "version", "floor_key", "space_key", "area_id").
+			Where("building_id = ? AND version = ?", b.ID, live.Version.Version).
 			Order("space_key").Find(&live.Rooms).Error; err != nil {
 			return err
 		}
