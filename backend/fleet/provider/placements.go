@@ -38,6 +38,8 @@ type Placement struct {
 	RetiredAt   *time.Time `json:"retiredAt,omitempty"`
 }
 
+func (Placement) TableName() string { return "provider_placements" }
+
 // The operator confirms the existing local tenant and both public origins.
 // Even an adopted Instance may publish only its observed TLS endpoints.
 func (p Placement) check(project string, r InventoryRecord, now time.Time, maxAge time.Duration) error {
@@ -63,7 +65,7 @@ type placements struct {
 }
 
 func (d placements) rows() *gorm.DB {
-	return d.tx.Table("provider_placements").Where("project_id = ?", d.project)
+	return d.tx.Model(&Placement{}).Where("project_id = ?", d.project)
 }
 
 func (d placements) get(id string) (Placement, error) {
@@ -97,7 +99,7 @@ func (d placements) insert(p Placement) error {
 		p = p.held()
 	}
 	b := p.Binding
-	q := d.tx.Table("provider_placements").Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{
+	q := d.tx.Model(&Placement{}).Clauses(clause.OnConflict{DoNothing: true}).Create(map[string]any{
 		"project_id": d.project, "id": p.ID, "token": p.Token, "pending": p.Pending,
 		"request_id": p.RequestID, "instance_id": p.InstanceID, "name": p.Name, "tier": p.Tier,
 		"pinned_https": p.PinnedHTTPS, "pinned_mqtt": p.PinnedMQTT,
