@@ -710,6 +710,14 @@ var genericPlanSeq int
 // LIMIT read names no chunk. conn's session carries whatever planner settings the caller set.
 func explainGenericScans(t *testing.T, conn *pgx.Conn, sql, device, tenant string) []planScan {
 	t.Helper()
+	scans, err := planIndexScans(explainGeneric(t, conn, sql, device, tenant))
+	require.NoError(t, err)
+	return scans
+}
+
+// explainGeneric is explainGenericScans' plan, unread.
+func explainGeneric(t *testing.T, conn *pgx.Conn, sql, device, tenant string) []byte {
+	t.Helper()
 	param := strings.ReplaceAll(strings.ReplaceAll(sql, "'"+device+"'", "$1"), "'"+tenant+"'", "$2")
 	require.Contains(t, param, "$1", "the device literal must be in the statement: %s", sql)
 	require.Contains(t, param, "$2", "the tenant literal must be in the statement: %s", sql)
@@ -727,9 +735,7 @@ func explainGenericScans(t *testing.T, conn *pgx.Conn, sql, device, tenant strin
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	require.Len(t, results[0].Rows, 1)
-	scans, err := planIndexScans(results[0].Rows[0][0])
-	require.NoError(t, err)
-	return scans
+	return results[0].Rows[0][0]
 }
 
 // scansOf keeps the scans of one hypertable's chunks (and the hypertable itself).
