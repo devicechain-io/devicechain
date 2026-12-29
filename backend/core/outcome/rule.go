@@ -48,17 +48,17 @@ func FeedbackValue(raw string, scale int64) *int64 {
 }
 
 // Evidence carries the baseline acknowledgement before the first post, the
-// latest outcome observations (oldest first) and the latest setting observation.
+// latest two outcome observations (oldest first, fewer if unavailable) and the
+// latest setting observation. A zero Actual means missing. Every supplied
+// observation must have a nonempty ID.
 type Evidence struct {
 	BaselineAppliedAt time.Time
 	Readings          []Reading
 	Actual            Reading
 }
 
-func (r Reading) invalid(now time.Time, maxAge time.Duration) string {
+func (r Reading) timing(now time.Time, maxAge time.Duration) string {
 	switch {
-	case r.ID == "":
-		return "EVIDENCE"
 	case r.At.IsZero() || r.Received.Before(r.At) || r.Received.After(now):
 		return "TIME"
 	case now.Sub(r.At) > maxAge:
@@ -102,7 +102,10 @@ func (d Decision) Intended() (intent.Intended, error) {
 // Evaluate requires observations scoped to the reviewed measurements, source
 // and incarnation. Supply every post for this device/key in
 // (now-24h, now] across replacements, plus the last post even if older, in order.
-// All times are recorded wall times. A refusal requires intervention.
+// All times are recorded wall times. Missing, late, stale or unsettled evidence
+// waits. Contradictions take precedence and require intervention. A step needs
+// two distinct outcomes strictly increasing in both times, and a matching
+// setting at least as recent as the second outcome in both times.
 func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time) Decision {
 	d := spec.doc
 	if spec.digest == "" || now.IsZero() || current < d.MinSetting || current > d.MaxSetting {
@@ -110,27 +113,21 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 	}
 	now = now.UTC()
 	readings := e.Readings
-	if len(readings) == 0 || len(readings) > 2 {
+	if len(readings) > 2 {
 		return Decision{Refuse, 0, "EVIDENCE"}
 	}
-	maxAge := time.Duration(d.MaxAgeSeconds) * time.Second
+	// Inspect both outcomes for contradictions before waiting on either one.
 	for _, r := range readings {
-		if reason := r.invalid(now, maxAge); reason != "" {
-			return Decision{Refuse, 0, reason}
-		}
 		switch {
+		case r.ID == "":
+			return Decision{Refuse, 0, "EVIDENCE"}
 		case r.Unit != d.Unit:
 			return Decision{Refuse, 0, "UNIT"}
 		case r.Value < d.PlausibleMin || r.Value > d.PlausibleMax:
 			return Decision{Refuse, 0, "IMPLAUSIBLE"}
 		}
 	}
-	first, last := readings[0], readings[len(readings)-1]
-	if len(readings) == 2 && (last.ID == first.ID ||
-		!last.At.After(first.At) || !last.Received.After(first.Received)) {
-		return Decision{Refuse, 0, "ORDER"}
-	}
-	applied, expected := e.BaselineAppliedAt, current
+	applied, alternative := e.BaselineAppliedAt, current
 	if len(posts) > 0 {
 		p := posts[len(posts)-1]
 		applied = p.AppliedAt
@@ -140,26 +137,54 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 		case p.AppliedAt.IsZero() && now.Sub(p.At) >= time.Hour:
 			return Decision{Refuse, 0, "UNANSWERED"}
 		case p.AppliedAt.IsZero():
-			expected = p.From
+			// The setting may change before the acknowledgement arrives.
+			alternative = p.From
 		case p.AppliedAt.Before(p.At) || p.AppliedAt.After(now) || p.AppliedAt.Sub(p.At) >= time.Hour:
 			return Decision{Refuse, 0, "ACK"}
 		}
 	} else if applied.IsZero() || applied.After(now) {
 		return Decision{Refuse, 0, "BASELINE"}
 	}
+	actual, m := e.Actual, d.SettingMeasurement
+	if actual == (Reading{}) {
+		return Decision{Wait, 0, "SETTING"}
+	}
+	if actual.ID == "" || actual.Unit != m.Unit {
+		return Decision{Refuse, 0, "SETTING"}
+	}
+	maxAge := time.Duration(d.MaxAgeSeconds) * time.Second
+	if reason := actual.timing(now, maxAge); reason != "" {
+		if reason == "STALE" {
+			reason = "SETTING"
+		}
+		return Decision{Wait, 0, reason}
+	}
 	settled := applied.Add(time.Duration(d.SettleSeconds) * time.Second)
-	if !applied.IsZero() && !now.After(settled) {
+	if !applied.IsZero() && (!now.After(settled) || !actual.At.After(settled)) {
 		return Decision{Wait, 0, "SETTLE"}
 	}
-	actual, m := e.Actual, d.SettingMeasurement
-	// Divide with a remainder check to avoid overflowing expected * scale.
-	if actual.invalid(now, maxAge) != "" || actual.Unit != m.Unit ||
-		actual.At.Before(last.At) || actual.Received.Before(last.Received) ||
-		!actual.At.After(settled) || actual.Value%m.Scale != 0 || actual.Value/m.Scale != expected {
+	setting := actual.Value / m.Scale
+	if actual.Value%m.Scale != 0 || setting != current && setting != alternative {
 		return Decision{Refuse, 0, "SETTING"}
 	}
 	if applied.IsZero() {
 		return Decision{Wait, 0, "APPLIED"}
+	}
+	if len(readings) == 0 {
+		return Decision{Wait, 0, "EVIDENCE"}
+	}
+	for _, r := range readings {
+		if reason := r.timing(now, maxAge); reason != "" {
+			return Decision{Wait, 0, reason}
+		}
+	}
+	first, last := readings[0], readings[len(readings)-1]
+	if len(readings) == 2 && (last.ID == first.ID ||
+		!last.At.After(first.At) || !last.Received.After(first.Received)) {
+		return Decision{Wait, 0, "ORDER"}
+	}
+	if actual.At.Before(last.At) || actual.Received.Before(last.Received) {
+		return Decision{Wait, 0, "SETTING"}
 	}
 	// Receipt cannot precede the sample, so both times must be past settling.
 	if !first.At.After(settled) {

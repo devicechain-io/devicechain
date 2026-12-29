@@ -6,6 +6,8 @@ package outcome
 import (
 	"encoding/json"
 	"math"
+	"math/rand/v2"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +102,29 @@ func TestSettingDeclaration(t *testing.T) {
 	}
 }
 
+func TestSettingScaleBounds(t *testing.T) {
+	for _, tc := range []struct {
+		scale, low, high int64
+		valid            bool
+	}{
+		{math.MaxInt64, 10, 20, false},
+		{2, math.MinInt64/2 - 1, 0, false},
+		{2, 0, math.MaxInt64/2 + 1, false},
+		{2, math.MinInt64 / 2, math.MaxInt64 / 2, true},
+	} {
+		p := approved
+		p.SettingMeasurement.Scale = tc.scale
+		doc := strings.NewReplacer(
+			`"scale":1}`, `"scale":`+strconv.FormatInt(tc.scale, 10)+"}",
+			`"minSetting":15`, `"minSetting":`+strconv.FormatInt(tc.low, 10),
+			`"maxSetting":25`, `"maxSetting":`+strconv.FormatInt(tc.high, 10),
+		).Replace(thermostat)
+		if _, err := Parse([]byte(doc), p); (err == nil) != tc.valid {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
 var now = time.Unix(200000, 0).UTC()
 
 func pair(a, b int64) []Reading {
@@ -159,30 +184,41 @@ func TestBandAndBounds(t *testing.T) {
 func TestDistinctReadings(t *testing.T) {
 	s := mustParse(t, thermostat)
 	r := pair(199, 199)
+	check(t, s, 20, nil, nil, Decision{Wait, 0, "EVIDENCE"})
+	check(t, s, 20, append(r, r[0]), nil, Decision{Refuse, 0, "EVIDENCE"})
 	check(t, s, 20, r[:1], nil, Decision{Wait, 0, "STREAK"})
+	check(t, s, 20, []Reading{r[1], r[0]}, nil, Decision{Wait, 0, "ORDER"})
 	r[1].ID = r[0].ID
-	check(t, s, 20, r, nil, Decision{Refuse, 0, "ORDER"})
+	check(t, s, 20, r, nil, Decision{Wait, 0, "ORDER"})
 	r[1] = r[0]
-	check(t, s, 20, r, nil, Decision{Refuse, 0, "ORDER"})
+	check(t, s, 20, r, nil, Decision{Wait, 0, "ORDER"})
 }
 
 func TestEqualReceiptTimes(t *testing.T) {
 	r := pair(199, 199)
 	r[0].Received = r[1].Received
-	check(t, mustParse(t, thermostat), 20, r, nil, Decision{Refuse, 0, "ORDER"})
+	check(t, mustParse(t, thermostat), 20, r, nil, Decision{Wait, 0, "ORDER"})
 }
 
 func TestActualSetting(t *testing.T) {
 	s := mustParse(t, thermostat)
-	for _, actual := range []Reading{
-		{}, {"s", now.Add(-1), now, "°C", 20}, {"s", now, now.Add(1), "°C", 20},
-		{"s", now, now, "K", 20}, {"s", now, now, "°C", 19},
-		{"s", now.Add(-6 * time.Minute), now, "°C", 20},
+	for _, tc := range []struct {
+		actual Reading
+		want   Decision
+	}{
+		{Reading{}, Decision{Wait, 0, "SETTING"}},
+		{Reading{"", now, now, "°C", 20}, Decision{Refuse, 0, "SETTING"}},
+		{Reading{"s", now.Add(-1), now, "°C", 20}, Decision{Wait, 0, "SETTING"}},
+		{Reading{"s", now, now.Add(1), "°C", 20}, Decision{Wait, 0, "TIME"}},
+		{Reading{"s", now.Add(1), now, "°C", 20}, Decision{Wait, 0, "TIME"}},
+		{Reading{"s", now, now, "K", 20}, Decision{Refuse, 0, "SETTING"}},
+		{Reading{"s", now, now, "°C", 19}, Decision{Refuse, 0, "SETTING"}},
+		{Reading{"s", now.Add(-6 * time.Minute), now, "°C", 19}, Decision{Wait, 0, "SETTING"}},
 	} {
 		e := evidence(pair(199, 199), 20)
-		e.Actual = actual
-		if got := Evaluate(s, 20, e, nil, now); got != (Decision{Refuse, 0, "SETTING"}) {
-			t.Errorf("actual %+v: got %+v", actual, got)
+		e.Actual = tc.actual
+		if got := Evaluate(s, 20, e, nil, now); got != tc.want {
+			t.Errorf("actual %+v: got %+v, want %+v", tc.actual, got, tc.want)
 		}
 	}
 }
@@ -191,7 +227,44 @@ func TestActualReceiptBehind(t *testing.T) {
 	e := evidence(pair(199, 199), 20)
 	e.Readings[1].At = now.Add(-1)
 	e.Actual.At, e.Actual.Received = now.Add(-1), now.Add(-1)
-	if got := Evaluate(mustParse(t, thermostat), 20, e, nil, now); got != (Decision{Refuse, 0, "SETTING"}) {
+	if got := Evaluate(mustParse(t, thermostat), 20, e, nil, now); got != (Decision{Wait, 0, "SETTING"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestSettingSettlement(t *testing.T) {
+	s := mustParse(t, thermostat)
+	e := evidence(pair(199, 199), 20)
+	e.BaselineAppliedAt = now.Add(-61 * time.Second)
+	e.Actual.Value = 19
+	for _, age := range []time.Duration{30 * time.Second, time.Second, time.Second - 1} {
+		e.Actual.At = now.Add(-age)
+		e.Actual.Received = e.Actual.At
+		want := Decision{Wait, 0, "SETTLE"}
+		if age < time.Second {
+			// A settled disagreement wins even with a pre-settle outcome and a later sample.
+			want = Decision{Refuse, 0, "SETTING"}
+		}
+		if got := Evaluate(s, 20, e, nil, now); got != want {
+			t.Errorf("age %v: got %+v, want %+v", age, got, want)
+		}
+	}
+}
+
+func TestContradictionBeforeWait(t *testing.T) {
+	s := mustParse(t, thermostat)
+	e := evidence(pair(199, 601), 20)
+	e.Readings[0].At = now.Add(-6 * time.Minute)
+	if got := Evaluate(s, 20, e, nil, now); got != (Decision{Refuse, 0, "IMPLAUSIBLE"}) {
+		t.Fatal(got)
+	}
+	e.Readings[1].Value, e.Readings[1].Unit = 199, "K"
+	if got := Evaluate(s, 20, e, nil, now); got != (Decision{Refuse, 0, "UNIT"}) {
+		t.Fatal(got)
+	}
+	e.Readings = nil
+	e.Actual.Value = 19
+	if got := Evaluate(s, 20, e, nil, now); got != (Decision{Refuse, 0, "SETTING"}) {
 		t.Fatal(got)
 	}
 }
@@ -222,14 +295,18 @@ func TestBaselineAndPending(t *testing.T) {
 		t.Fatal(got)
 	}
 	posts := []Post{{At: now.Add(-time.Minute), From: 18, To: 20}}
-	e.Actual.Value = 18
-	if got := Evaluate(s, 20, e, posts, now); got != (Decision{Wait, 0, "APPLIED"}) {
-		t.Fatal(got)
+	for _, value := range []int64{18, 20} {
+		e.Actual.Value = value
+		if got := Evaluate(s, 20, e, posts, now); got != (Decision{Wait, 0, "APPLIED"}) {
+			t.Errorf("pending %d: got %+v", value, got)
+		}
 	}
 	e.Actual.Value = 17
 	if got := Evaluate(s, 20, e, posts, now); got != (Decision{Refuse, 0, "SETTING"}) {
 		t.Fatal(got)
 	}
+	posts[0].At = now.Add(-time.Hour)
+	check(t, s, 20, nil, posts, Decision{Refuse, 0, "UNANSWERED"})
 }
 
 func TestFeedbackExactScale(t *testing.T) {
@@ -268,7 +345,7 @@ func TestReadingAge(t *testing.T) {
 		r[0].At = now.Add(-age)
 		want := Decision{Step, 22, ""}
 		if age > 5*time.Minute {
-			want = Decision{Refuse, 0, "STALE"}
+			want = Decision{Wait, 0, "STALE"}
 		}
 		check(t, s, 20, r, nil, want)
 	}
@@ -278,18 +355,19 @@ func TestFeedback(t *testing.T) {
 	s := mustParse(t, thermostat)
 	for _, tc := range []struct {
 		edit   func(*Reading)
+		action Action
 		reason string
 	}{
-		{func(r *Reading) { r.At = now.Add(1) }, "TIME"},
-		{func(r *Reading) { r.Received = now.Add(1) }, "TIME"},
-		{func(r *Reading) { r.At = now.Add(-time.Minute) }, "ORDER"},
-		{func(r *Reading) { r.ID = "" }, "EVIDENCE"},
-		{func(r *Reading) { r.Unit = "K" }, "UNIT"},
-		{func(r *Reading) { r.Value = -401 }, "IMPLAUSIBLE"},
+		{func(r *Reading) { r.At = now.Add(1) }, Wait, "TIME"},
+		{func(r *Reading) { r.Received = now.Add(1) }, Wait, "TIME"},
+		{func(r *Reading) { r.At = now.Add(-time.Minute) }, Wait, "ORDER"},
+		{func(r *Reading) { r.ID = "" }, Refuse, "EVIDENCE"},
+		{func(r *Reading) { r.Unit = "K" }, Refuse, "UNIT"},
+		{func(r *Reading) { r.Value = -401 }, Refuse, "IMPLAUSIBLE"},
 	} {
 		r := pair(199, 199)
 		tc.edit(&r[1])
-		check(t, s, 20, r, nil, Decision{Refuse, 0, tc.reason})
+		check(t, s, 20, r, nil, Decision{tc.action, 0, tc.reason})
 	}
 }
 
@@ -344,5 +422,106 @@ func TestExactLong(t *testing.T) {
 	want, _ := intent.ValueDigest(intent.ValueTypeLong, "9007199254740993")
 	if err != nil || v.ValueDigest != want || d.Next != 9007199254740993 {
 		t.Fatalf("got %+v %+v %v", d, v, err)
+	}
+}
+
+func TestStepRequiresCompleteEvidence(t *testing.T) {
+	s := mustParse(t, thermostat)
+	rng := rand.New(rand.NewPCG(7, 31))
+	steps := 0
+	for i := range 6000 {
+		current := int64(14 + rng.IntN(13))
+		side := int64(199 + 22*rng.IntN(2))
+		e := evidence(pair(side, side), current)
+		posts := make([]Post, rng.IntN(6))
+		to := current
+		for j := len(posts) - 1; j >= 0; j-- {
+			at := now.Add(-time.Duration(len(posts)-j) * time.Hour)
+			from := to + int64(rng.IntN(9)-4)
+			posts[j] = Post{at, at, from, to}
+			to = from
+		}
+		if len(posts) != 0 {
+			p := &posts[len(posts)-1]
+			switch rng.IntN(10) {
+			case 0:
+				p.AppliedAt = time.Time{}
+			case 1:
+				p.At = now.Add(-15 * time.Minute)
+				p.AppliedAt = p.At
+			case 2:
+				p.To++
+			case 3:
+				p.AppliedAt = p.At.Add(-1)
+			case 4:
+				posts[0].At = p.At
+			}
+		}
+		r := []*Reading{&e.Readings[0], &e.Readings[1], &e.Actual}[rng.IntN(3)]
+		switch rng.IntN(16) {
+		case 0:
+			e.Readings = e.Readings[:rng.IntN(2)]
+		case 1:
+			e.Readings = append(e.Readings, *r)
+		case 2:
+			r.ID = ""
+		case 3:
+			e.Readings[1].ID = "a"
+		case 4:
+			r.Unit = "K"
+		case 5:
+			r.At = now.Add(time.Duration(rng.IntN(500)-450) * time.Second)
+		case 6:
+			r.Received = now.Add(time.Duration(rng.IntN(120)-90) * time.Second)
+		case 7:
+			r.Value = int64(rng.IntN(1200) - 500)
+		case 8:
+			e.Readings[0].Received = now
+		case 9:
+			e.BaselineAppliedAt = now.Add(-time.Minute)
+		}
+
+		got := Evaluate(s, current, e, posts, now)
+		if got.Action != Step {
+			continue
+		}
+		steps++
+		// Check the thermostat's contract directly, independent of the evaluator.
+		ok := current >= 15 && current <= 25 && got.Next >= 15 && got.Next <= 25
+		applied := e.BaselineAppliedAt
+		count, movement := 1, int64(2)
+		for j, p := range posts {
+			ok = ok && !p.At.IsZero() && now.Sub(p.At) >= 30*time.Minute && (j == 0 || p.At.After(posts[j-1].At))
+			if now.Sub(p.At) < 24*time.Hour {
+				count++
+				movement += max(p.To-p.From, p.From-p.To)
+			}
+		}
+		if len(posts) > 0 {
+			p := posts[len(posts)-1]
+			applied = p.AppliedAt
+			ok = ok && p.To == current && (p.To-p.From)*(got.Next-current) > 0 &&
+				!applied.Before(p.At) && applied.Sub(p.At) < time.Hour
+		}
+		if len(e.Readings) != 2 {
+			t.Fatalf("case %d: step with %d readings", i, len(e.Readings))
+		}
+		a, b, setting := e.Readings[0], e.Readings[1], e.Actual
+		for _, sample := range []Reading{a, b, setting} {
+			ok = ok && sample.ID != "" && sample.Unit == "°C" && sample.At.Sub(applied) > time.Minute &&
+				now.Sub(sample.At) <= 5*time.Minute && !sample.Received.Before(sample.At) && !sample.Received.After(now)
+		}
+		ok = ok && count <= 4 && movement <= 8 && !applied.IsZero() &&
+			a.ID != b.ID && a.At.Before(b.At) && a.Received.Before(b.Received) &&
+			setting.Value == current && !b.At.After(setting.At) && !b.Received.After(setting.Received) &&
+			min(a.Value, b.Value) >= -400 && max(a.Value, b.Value) <= 600 &&
+			((max(a.Value, b.Value) < 200 && got.Next == current+2) ||
+				(min(a.Value, b.Value) > 220 && got.Next == current-2))
+		if !ok {
+			t.Fatalf("case %d: unsafe %+v for %d, %+v, %+v", i, got, current, e, posts)
+		}
+	}
+	if steps == 0 {
+		t.Fatal("no steps exercised")
 	}
 }

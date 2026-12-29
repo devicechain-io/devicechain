@@ -32,6 +32,7 @@ type Profile struct {
 }
 
 // SettingMeasurement reports the physical setting in the LONG's unit.
+// Both ends of the approved setting range must fit in int64 after scaling.
 type SettingMeasurement struct {
 	Name  string `json:"name"`
 	Unit  string `json:"unit"`
@@ -109,6 +110,8 @@ func Parse(doc []byte, approved Profile) (Spec, error) {
 		return Spec{}, errors.New("invalid group version")
 	case m.Name == d.Measurement || m.Unit != d.SettingUnit || m.Scale < 1:
 		return Spec{}, errors.New("invalid setting measurement")
+	case d.MinSetting < math.MinInt64/m.Scale || d.MaxSetting > math.MaxInt64/m.Scale:
+		return Spec{}, errors.New("setting exceeds scaled range")
 	case d.Profile != approved || d.SettingType != intent.ValueTypeLong || d.Scale < 1 ||
 		d.Direction != "DIRECT" && d.Direction != "INVERSE":
 		return Spec{}, errors.New("unsupported profile")
