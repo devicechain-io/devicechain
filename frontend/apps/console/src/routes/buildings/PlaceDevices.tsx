@@ -18,6 +18,7 @@ import { searchDevices } from '@/lib/api/pickers';
 import { useQuery } from '@/lib/hooks/use-query';
 import { recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
+import { groundOf } from './floor-selection';
 import { useDeviceNames } from './live';
 import { PlanCanvas } from './PlanCanvas';
 import { PlaceFields, isPlace, type OpenPlace } from './PointFields';
@@ -32,8 +33,9 @@ export function PlaceDevices({ building, session }: { building: Building; sessio
   const data = fresh ?? query.data;
   if (!data) return query.error ? <ErrorState description={query.error} onRetry={query.refetch} /> : <LoadingState />;
   if (typeof data === 'string') return <EmptyState description={t(data)} />;
-  if (!('building' in data) || !data.floor.picture) return <EmptyState description={t('publishFirst')} />;
-  return <Placing plan={data} picture={data.floor.picture} session={session} onChanged={setFresh} />;
+  const picture = 'building' in data && groundOf(data.floors).picture;
+  if (!('building' in data) || !picture) return <EmptyState description={t('publishFirst')} />;
+  return <Placing plan={data} picture={picture} session={session} onChanged={setFresh} />;
 }
 
 const ANY_STEP = 'any';
@@ -58,7 +60,7 @@ function Placing({ plan, picture, session, onChanged }: { plan: BuildingPlan; pi
 
   const names = useDeviceNames(plan, device);
   const nameOf = (token: string) => recordName({ token, name: names.get(token) });
-  const rooms = plan.floor.rooms.map((room) => ({ key: room.key, name: room.name, polygon: room.polygon.map(({ x, y }) => [x, y] as const) }));
+  const rooms = groundOf(plan.floors).rooms.map((room) => ({ key: room.key, name: room.name, polygon: room.polygon.map(({ x, y }) => [x, y] as const) }));
   const room = isPlace(at) ? rooms.find((r) => holds(r.polygon, at)) : undefined;
   const placed = plan.placements.find((p) => p.deviceToken === device);
   const name = nameOf(device);

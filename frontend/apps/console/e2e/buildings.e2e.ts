@@ -31,14 +31,33 @@ const building = { token: 'juniper-house', name: 'Juniper House', updatedAt: '20
 const lie = { widthPx: 1500, heightPx: 900, originX: 40, originY: 850, metresPerPixel: 0.025, turnDegrees: 0 };
 const plan = (withheld = false) => ({ publishedBuilding: {
   building, positionWithheld: withheld,
-  floor: {
-    key: 'g', name: 'Ground floor', picture: withheld ? null : { token: 'pic', ...lie },
+  floors: [{
+    key: 'g', name: 'Ground floor', short: 'G', order: 0, z: 0, height: 3, picture: withheld ? null : { token: 'pic', ...lie },
     rooms: shapes.map(([key, name, corners]) => ({
       key, name, polygon: corners.map(([x, y]) => ({ x, y })), devices: things.filter((d) => d[1] === key).map(([token, , label]) => ({ token, name: label })),
     })),
-  },
-  placements: things.map(([deviceToken, roomKey, , at]) => ({ deviceToken, roomKey, point: withheld || !at ? null : { x: at[0], y: at[1], z: 1 } })),
+  }],
+  placements: things.map(([deviceToken, roomKey, , at]) => ({ deviceToken, floorKey: roomKey && 'g', roomKey, point: withheld || !at ? null : { x: at[0], y: at[1], z: 1 } })),
 } });
+
+/** The same building with floors under and over the ground floor, in the order they were drawn. `more` adds storeys on top. */
+const tower = (withheld = false, more = 0) => {
+  const { publishedBuilding: { floors: [ground], placements, ...rest } } = plan(withheld);
+  const storey = (key: string, name: string, short: string, order: number, rooms: string[], device: string, label: string) => ({
+    ...ground, key, name, short, order, z: order * 4,
+    rooms: ground.rooms.filter((room) => rooms.includes(room.key)).map((room, i) => ({ ...room, key: `${key}-${room.key}`, devices: i === 0 ? [{ token: device, name: label }] : [] })),
+  });
+  const spot = (deviceToken: string, floorKey: string, roomKey: string, x: number, y: number) => ({ deviceToken, floorKey, roomKey: `${floorKey}-${roomKey}`, point: withheld ? null : { x, y, z: 1 } });
+  return { publishedBuilding: { ...rest,
+    floors: [
+      ...Array.from({ length: more }, (_, i) => ({ ...ground, key: `s${i + 3}`, name: `Storey ${i + 3}`, short: String(i + 3), order: i + 3, z: (i + 3) * 4, rooms: [] })),
+      storey('f1', 'First floor', '1', 1, ['store', 'stairs', 'plant'], 'cold-1', 'Cold store temperature'), storey('f2', 'Second floor, laboratories and offices', '2', 2, ['stairs', 'switch', 'corridor'], 'fan-1', 'Air handler'),
+      { ...ground, rooms: ground.rooms.map((room) => ({ ...room, devices: room.devices.filter(({ token }) => !['cold-1', 'fan-1', 'leak-1'].includes(token)) })) },
+      storey('b1', 'Basement', 'B1', -1, ['plant', 'battery'], 'leak-1', 'Leak sensor'),
+    ],
+    placements: [...placements.filter(({ deviceToken }) => !['cold-1', 'fan-1', 'leak-1'].includes(deviceToken)), spot('cold-1', 'f1', 'store', 7, 16), spot('fan-1', 'f2', 'stairs', 18, 16), spot('leak-1', 'b1', 'plant', 14.5, 1.6)],
+  } };
+};
 
 const answers: Record<string, (variables: Json) => unknown> = {
   Buildings: () => ({ buildings: pages([building, { ...building, token: 'annex', name: 'Annex', publishedVersion: null }, { ...building, token: 'warehouse-by-the-river', name: 'Warehouse by the river', publishedVersion: 12 }]) }),
@@ -102,6 +121,11 @@ const drawn = async (page: Page) => {
   await expect(page.locator('[data-pin="cold-1"] [data-state-mark="alarm"]')).toBeVisible();
   await expect(page.locator('[data-pin="battery-1"]')).toHaveAttribute('aria-label', /87/);
 };
+const towered = async (page: Page) => {
+  await page.goto(PLAN);
+  await expect(page.locator('main image')).toBeVisible();
+  await expect(page.getByRole('radio', { name: '1 First floor, 1 device with an alarm' })).toBeVisible();
+};
 const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: (page: Page) => Promise<void>; says: RegExp }[] = [
   { name: 'list', go: async (page) => { await page.goto('/buildings'); }, says: /Warehouse by the river/ },
   { name: 'list-off', over: { Buildings: () => refused('FEATURE_SWITCHED_OFF') }, go: async (page) => { await page.goto('/buildings'); }, says: /not switched on/ },
@@ -109,6 +133,24 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'plan-device', go: async (page) => { await drawn(page); await page.locator('[data-pin="cold-1"]').click(); await expect(page.getByTestId('chosen-device')).toBeVisible(); }, says: /too-warm/ },
   { name: 'plan-room', go: async (page) => { await drawn(page); await page.getByRole('button', { name: /^Floor picture/ }).click(); await page.getByRole('button', { name: /^Plant room/ }).click(); }, says: /Plant room/ },
   { name: 'plan-withheld', over: { PublishedBuilding: () => plan(true) }, go: async (page) => { await page.goto(PLAN); await expect(page.locator('main polygon')).toHaveCount(6); }, says: /not where it stands/ },
+  { name: 'tower', over: { PublishedBuilding: () => tower() }, go: async (page) => { await towered(page); }, says: /Active alarms/ },
+  { name: 'tower-alarm', over: { PublishedBuilding: () => tower() }, go: async (page) => {
+    await towered(page);
+    await page.getByRole('region', { name: 'Active alarms' }).getByRole('button', { name: /Cold store temperature/ }).click();
+    await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
+  }, says: /Store, First floor/ },
+  { name: 'tower-withheld', over: { PublishedBuilding: () => tower(true) }, go: async (page) => {
+    await page.goto(PLAN);
+    await page.getByRole('radio', { name: /Second floor/ }).click();
+    await expect(page.locator('main polygon')).toHaveCount(3);
+    await expect(page.locator('[data-pin]')).toHaveCount(0);
+  }, says: /not where it stands/ },
+  { name: 'tower-tall', over: { PublishedBuilding: () => tower(false, 56) }, go: async (page) => {
+    await towered(page);
+    // From the list, so that the picker has to bring the floor into view by itself.
+    await page.getByRole('button', { name: 'Storey 58' }).click();
+    await expect(page.getByRole('radio', { name: '58 Storey 58' })).toBeInViewport({ ratio: 1 });
+  }, says: /No rooms are drawn on this floor/ },
   { name: 'plan-no-picture', pictureStatus: 503, go: async (page) => { await page.goto(PLAN); }, says: /picture could not be loaded/ },
   { name: 'plan-unpublished', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => { await page.goto(PLAN); }, says: /no published plan yet/ },
   { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
@@ -232,7 +274,7 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
 
 // The other languages where they are longest.
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(`withheld in ${language}, ${width}`, async ({ page, baseURL }) => {
-  await serve(page, baseURL!, 'light', width, language, { PublishedBuilding: () => plan(true) });
+  await serve(page, baseURL!, 'light', width, language, { PublishedBuilding: () => tower(true) });
   await page.goto(PLAN);
   await expect(page.locator('main polygon')).toHaveCount(6);
   await fullPageShot(page, shots, `plan-withheld-${language}-${width}`);
@@ -250,6 +292,33 @@ test('every pin and every row of the list can be reached and chosen with the key
   await page.getByRole('region', { name: 'Needs a place' }).getByRole('button').focus();
   await page.keyboard.press('Space');
   await expect(page.getByTestId('chosen-device')).toContainText('tag-12');
+});
+
+test('floors are picked with the keyboard at 400 px, one picture at a time, and an alarm goes to its floor', async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', 400, 'en', { PublishedBuilding: () => tower() });
+  const asked: string[] = [];
+  await page.route('**/buildings/*/pictures/*', (route) => { asked.push(route.request().url()); return route.fallback(); });
+  await towered(page);
+  // Held as long as a person holds it: the radio group picks what is focused while the key is down.
+  const arrow = (key: string) => page.keyboard.press(key, { delay: 80 });
+  await expect(page.getByRole('radio', { name: /Ground floor/ })).toBeChecked();
+  expect(asked).toHaveLength(1);
+  await page.getByRole('radio', { name: /Ground floor/ }).focus();
+  await arrow('ArrowLeft');
+  await expect(page.getByRole('radio', { name: /Basement/ })).toBeChecked();
+  await expect(page.locator('[data-pin]')).toHaveCount(1);
+  await arrow('ArrowRight');
+  await expect(page.getByRole('radio', { name: /Ground floor/ })).toBeFocused();
+  await arrow('ArrowRight');
+  await expect(page.getByRole('radio', { name: /First floor/ })).toBeFocused();
+  await expect(page.locator('main polygon')).toHaveCount(3);
+
+  await page.getByRole('radio', { name: /Ground floor/ }).click();
+  await page.getByRole('region', { name: 'Active alarms' }).getByRole('button', { name: /Cold store temperature/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('radio', { name: /First floor/ })).toBeChecked();
+  await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-pin="cold-1"]')).toBeInViewport();
 });
 
 /** A photo taken with the camera on its side: 400 by 300 as stored, red on the left, with the note to turn it a quarter clockwise. */

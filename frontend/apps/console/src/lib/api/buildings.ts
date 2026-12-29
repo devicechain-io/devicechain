@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Buildings and the published plan of their floor, served by device-management. Its own module and
+// Buildings and the published plan of their floors, served by device-management. Its own module and
 // generated documents, so the first download does not carry them.
 import { GraphQLRequestError, gql, isForbiddenError, isStaleWrite, resolveAuthToken, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/buildings';
@@ -12,8 +12,9 @@ import { refusedAsUnserved, unservedField } from './rolling-upgrade';
 
 export type Building = BuildingsQuery['buildings']['results'][number];
 export type BuildingPlan = NonNullable<PublishedBuildingQuery['publishedBuilding']>;
-export type BuildingRoom = BuildingPlan['floor']['rooms'][number];
-export type FloorPicture = NonNullable<BuildingPlan['floor']['picture']>;
+export type BuildingFloor = BuildingPlan['floors'][number];
+export type BuildingRoom = BuildingFloor['rooms'][number];
+export type FloorPicture = NonNullable<BuildingFloor['picture']>;
 
 /** The session this was called in: a request of an earlier one is neither sent nor answered. */
 export type Session = Required<Pick<RequestOptions, 'ownsSession' | 'signal'>>;
@@ -64,9 +65,13 @@ const PUBLISHED_BUILDING = graphql(`
         placementEpoch
       }
       positionWithheld
-      floor {
+      floors {
         key
         name
+        short
+        order
+        z
+        height
         picture {
           token
           widthPx
@@ -91,6 +96,7 @@ const PUBLISHED_BUILDING = graphql(`
       }
       placements {
         deviceToken
+        floorKey
         roomKey
         point {
           x
@@ -183,7 +189,9 @@ const UNPLACE_DEVICE = graphql(`
 export type BuildingRefusal = 'upgrading' | 'off';
 
 const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
-  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)));
+  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)))
+  // A release that knows only one floor.
+  .concat(unservedField('BuildingPlan', 'floors'));
 
 /** The server's code when the buildings preview is off, given to a caller who has the rights. */
 const switchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';

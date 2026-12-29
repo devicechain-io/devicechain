@@ -1,8 +1,9 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// One building: its floor as a drawing, and the same rooms and devices as text beside it.
-import { useMemo, useState } from 'react';
+// One building: the floor someone picks as a drawing, and the rooms and devices of all floors as text
+// beside it.
+import { useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority } from '@devicechain/client';
@@ -22,10 +23,12 @@ import { readBuilding, thisSession, type BuildingPlan, type Session } from '@/li
 import { useQuery } from '@/lib/hooks/use-query';
 import '@/i18n/lazy/buildings';
 import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
-import { MAX_READ, deviceState, useActiveAlarms, useDeviceNames, useReadings, useRefresh } from './live';
+import { FloorPicker } from './FloorPicker';
+import { byElevation, settled, toDevice, toFloor, toRoom, type FloorSelection } from './floor-selection';
+import { MAX_READ, deviceState, useActiveAlarms, useDeviceNames, useReadings, useRefresh, type DeviceState } from './live';
 import { PlanView } from './PlanView';
 import { RoomDeviceList } from './RoomDeviceList';
-import type { PlanDevice, Selection } from './plan-device';
+import type { PlanDevice } from './plan-device';
 import { useFloorPicture } from './useFloorPicture';
 
 export default function BuildingPage() {
@@ -54,35 +57,62 @@ function Building({ token }: { token: string }) {
     >
       {typeof data === 'string' ? <EmptyState description={t(data)} />
         : !data ? (query.current === null ? <NotFoundState id={token} /> : <PendingRecord id={token} query={query} />)
-          : 'building' in data ? <Floor plan={data} stale={query.refreshError !== null} session={session} />
+          : 'building' in data ? <Plan plan={data} stale={query.refreshError !== null} session={session} />
             : <EmptyState description={t('noVersion')} />}
     </PageShell>
   );
 }
 
-function Floor({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; session: Session }) {
+function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; session: Session }) {
   const { t } = useTranslation('buildings');
   const { claims } = useAuth();
-  const [chosen, choose] = useState<Selection>({});
+  const { placements, positionWithheld } = plan;
+  const floors = useMemo(() => byElevation(plan.floors), [plan]);
+  const several = floors.length > 1;
+  const [wanted, choose] = useState<FloorSelection | null>(null);
+  const chosen = settled(wanted, floors);
+  const floor = floors.find(({ key }) => key === chosen.floor)!;
   const [pictureOn, setPictureOn] = useState(true);
-  const { floor, positionWithheld } = plan;
+  // Only the floor shown asks for its picture.
   const picture = useFloorPicture(plan.building.token, floor.picture?.token, session);
+  const drawing = useRef<HTMLDivElement>(null);
 
   const mayReadState = hasAuthority(claims, 'state:read');
   const mayReadAlarms = hasAuthority(claims, 'alarm:read');
-  const tokens = useMemo(() => plan.placements.map((p) => p.deviceToken).sort(), [plan]);
-  const crowded = tokens.length > MAX_READ;
-  const roomTokens = crowded ? plan.placements.filter((p) => p.roomKey !== null && p.roomKey === chosen.room).map((p) => p.deviceToken).sort() : tokens;
-  const readings = useReadings(roomTokens, mayReadState, session);
+  const crowded = placements.length > MAX_READ;
+  const here = placements.filter((p) => p.floorKey === chosen.floor);
+  const crowdedFloor = crowded && (!several || here.length > MAX_READ);
+  const asked = !crowded ? placements : crowdedFloor ? here.filter((p) => p.roomKey === chosen.room) : here;
+  const askedTokens = asked.map((p) => p.deviceToken).sort();
+  const readings = useReadings(askedTokens, mayReadState, session);
   const alarms = useActiveAlarms(mayReadAlarms, session);
 
   const names = useDeviceNames(plan);
 
-  const devices = useMemo<PlanDevice[]>(() => plan.placements.map(({ deviceToken: token, roomKey, point }) => ({
-    token, name: names.get(token) ?? null, room: roomKey, point,
-    readings: readings.get(token), alarms: alarms.data?.of.get(token) ?? [],
-    state: deviceState(alarms.data?.of.get(token), readings.get(token)),
-  })), [plan, names, readings, alarms.data]);
+  const askedKey = askedTokens.join('\n');
+  const devices = useMemo<PlanDevice[]>(() => {
+    const reads = new Set(askedKey.split('\n'));
+    return placements.map(({ deviceToken: token, floorKey, roomKey, point }) => ({
+      token, name: names.get(token) ?? null, floor: floorKey, room: roomKey, point,
+      readings: readings.get(token), unread: several && !reads.has(token), alarms: alarms.data?.of.get(token) ?? [],
+      state: deviceState(alarms.data?.of.get(token), readings.get(token)),
+    }));
+  }, [placements, several, askedKey, names, readings, alarms.data]);
+  const alarmsOn = useMemo(() => {
+    const on = new Map<string, { count: number; state: DeviceState }>();
+    for (const { floor: key, alarms: active, state } of devices) {
+      if (key === null || active.length === 0) continue;
+      const known = on.get(key);
+      on.set(key, { count: (known?.count ?? 0) + 1, state: known?.state === 'alarm' ? 'alarm' : state });
+    }
+    return on;
+  }, [devices]);
+
+  function chooseInList(next: FloorSelection) {
+    choose(next);
+    // On a phone the list is below the drawing, and what was asked for is now up there.
+    if (next.floor !== chosen.floor) drawing.current?.scrollIntoView?.({ block: 'nearest' });
+  }
 
   return (
     <div className="space-y-4">
@@ -92,27 +122,34 @@ function Floor({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; s
       {!mayReadAlarms ? <Notice>{t('noAlarmRight')}</Notice>
         : alarms.error ? <Notice role="status">{t('alarmsFailed')}</Notice>
           : alarms.data?.complete === false && <Notice role="status">{t('alarmsPartial')}</Notice>}
-      {crowded && mayReadState && <Notice>{t('crowded', { count: MAX_READ })}</Notice>}
+      {crowded && mayReadState && <Notice>{t(crowdedFloor ? 'crowded' : 'crowdedBuilding', { count: MAX_READ })}</Notice>}
+      {several && <p role="status" className="sr-only">{t('floorShown', { name: floor.name })}</p>}
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_23rem]">
-        <SectionPanel
-          title={floor.name}
-          action={floor.picture && picture !== 'failed' && (
-            <ToggleButton pressed={pictureOn} onClick={() => setPictureOn((on) => !on)} className="rounded-full">
-              <Badge variant={pictureOn ? 'default' : 'outline'}>{t('picture')}</Badge>
-            </ToggleButton>
-          )}
-        >
-          {floor.picture && picture === 'failed' && <Notice role="status" className="mb-3">{t('pictureFailed')}</Notice>}
-          <PlanView
-            rooms={floor.rooms}
-            devices={devices}
-            picture={floor.picture && typeof picture === 'object' && pictureOn ? { ...floor.picture, url: picture.url } : null}
-            backdrop={floor.picture}
-            chosen={chosen}
-            onChoose={choose}
-          />
-        </SectionPanel>
-        <RoomDeviceList rooms={floor.rooms} devices={devices} chosen={chosen} onChoose={choose} />
+        <div ref={drawing} className="min-w-0">
+          <SectionPanel
+            title={floor.name}
+            action={floor.picture && picture !== 'failed' && (
+              <ToggleButton pressed={pictureOn} onClick={() => setPictureOn((on) => !on)} className="rounded-full">
+                <Badge variant={pictureOn ? 'default' : 'outline'}>{t('picture')}</Badge>
+              </ToggleButton>
+            )}
+          >
+            {several && <FloorPicker floors={floors} value={floor.key} onChange={(key) => choose(toFloor(key))} alarms={alarmsOn} />}
+            {floor.picture && picture === 'failed' && <Notice role="status" className="mb-3">{t('pictureFailed')}</Notice>}
+            {floor.rooms.length === 0 ? <EmptyState description={t('floorNoRooms')} /> : (
+              <PlanView
+                rooms={floor.rooms}
+                devices={devices.filter((device) => device.floor === floor.key)}
+                picture={floor.picture && typeof picture === 'object' && pictureOn ? { ...floor.picture, url: picture.url } : null}
+                backdrop={floor.picture}
+                chosen={chosen}
+                onRoom={(room) => choose(toRoom(chosen, floor.key, room))}
+                onDevice={(device) => choose(toDevice(chosen, device))}
+              />
+            )}
+          </SectionPanel>
+        </div>
+        <RoomDeviceList floors={floors} devices={devices} chosen={chosen} onChoose={chooseInList} />
       </div>
     </div>
   );

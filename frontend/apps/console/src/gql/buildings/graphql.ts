@@ -87,7 +87,7 @@ export type PublishedBuildingQueryVariables = Exact<{
 }>;
 
 
-export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floor: { key: string, name: string, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }, placements: Array<{ deviceToken: string, roomKey: string | null, point: { x: number, y: number, z: number } | null }> } | null };
+export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floors: Array<{ key: string, name: string, short: string, order: number, z: number, height: number, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }>, placements: Array<{ deviceToken: string, floorKey: string | null, roomKey: string | null, point: { x: number, y: number, z: number } | null }> } | null };
 
 export type BuildingDraftQueryVariables = Exact<{
   token: string;
@@ -219,9 +219,13 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
       placementEpoch
     }
     positionWithheld
-    floor {
+    floors {
       key
       name
+      short
+      order
+      z
+      height
       picture {
         token
         widthPx
@@ -246,6 +250,7 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
     }
     placements {
       deviceToken
+      floorKey
       roomKey
       point {
         x

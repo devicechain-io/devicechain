@@ -12,7 +12,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 const REFRESH_MS = 60_000;
 /** There is no read for many devices at once, so a few are asked at a time. */
 const AT_ONCE = 6;
-/** On a floor with more devices, only those of the chosen room are read. */
+/** With more devices in the building, only those of the floor shown are read, or of the chosen room when that floor has more. */
 export const MAX_READ = 200;
 
 /** A reading with the unit the device's profile gives it. Without one the value stands bare. */
@@ -58,8 +58,8 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
  * What the devices of the plan are called. The plan names only those in a room, so the others are asked
  * for, and `chosen` with them: a device about to be placed. Without an answer they keep their ID.
  */
-export function useDeviceNames({ floor, placements }: BuildingPlan, chosen?: string): ReadonlyMap<string, string | null> {
-  const known = useMemo(() => new Map(floor.rooms.flatMap((room) => room.devices.map((d) => [d.token, d.name ?? null] as const))), [floor]);
+export function useDeviceNames({ floors, placements }: BuildingPlan, chosen?: string): ReadonlyMap<string, string | null> {
+  const known = useMemo(() => new Map(floors.flatMap(({ rooms }) => rooms).flatMap((room) => room.devices.map((d) => [d.token, d.name ?? null] as const))), [floors]);
   const wanted = [...new Set([...placements.map((p) => p.deviceToken), ...(chosen ? [chosen] : [])])].filter((token) => !known.has(token)).sort();
   const key = wanted.join('\n');
   const { data } = useQuery(() => (key ? getDeviceNames(key.split('\n')) : Promise.resolve([])).catch(() => []), [key]);
@@ -69,7 +69,8 @@ export function useDeviceNames({ floor, placements }: BuildingPlan, chosen?: str
 const ALARM_PAGE = 1000;
 const ALARM_PAGES = 5;
 const URGENCY = ['CRITICAL', 'MAJOR', 'MINOR', 'WARNING', 'INDETERMINATE'];
-const rank = (severity: string) => (URGENCY.indexOf(severity) + URGENCY.length + 1) % (URGENCY.length + 1);
+/** The most urgent is 0. */
+export const rank = (severity: string) => (URGENCY.indexOf(severity) + URGENCY.length + 1) % (URGENCY.length + 1);
 
 export interface ActiveAlarms {
   /** By device, the most urgent first. */
