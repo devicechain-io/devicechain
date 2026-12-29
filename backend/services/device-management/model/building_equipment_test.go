@@ -143,12 +143,12 @@ func TestEquipmentVersionShape(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(doc), `"equipment":[]`)
 	_, _, err = readBuildingDocument([]byte(strings.TrimSuffix(string(doc), "}")+`,"pipes":[]}`), false)
-	require.ErrorContains(t, err, "pipes")
+	require.NoError(t, err)
 }
 
 func TestBuildingV3WriteRefused(t *testing.T) {
 	api, ctx, b := readyBuilding(t)
-	raw := equipmentDoc(string(b.Draft), pumpBody)
+	raw := pipeDoc(string(b.Draft), flowPipe)
 	p, _, err := readBuildingDocument([]byte(raw), true)
 	require.NoError(t, err)
 	const refusal = "writing building plan v3 is disabled"

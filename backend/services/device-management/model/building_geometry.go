@@ -67,6 +67,10 @@ func (b PlanBackdrop) covers(p planPoint) bool {
 		y >= (b.Origin[1]-float64(b.HeightPx))*scale-tol && y <= b.Origin[1]*scale+tol
 }
 
+func (b PlanBackdrop) containsPoint(p planPoint) bool {
+	return math.Hypot(p[0], p[1]) <= geo.MaxBoxDistanceM && b.covers(p)
+}
+
 // RoomRefusal names the room of the caller's own plan that cannot stay as it is, so that an
 // editor can show it there. Its key passed ValidateToken, which bounds it.
 type RoomRefusal struct{ Floor, Room, Reason string }
@@ -121,7 +125,7 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop, keys map[string]bool) e
 		ring := make([]mmPoint, n)
 		for j, p := range r.Polygon {
 			p = planPoint{roundToScale(p[0], 3), roundToScale(p[1], 3)}
-			if math.Hypot(p[0], p[1]) > geo.MaxBoxDistanceM || !b.covers(p) {
+			if !b.containsPoint(p) {
 				return &RoomRefusal{Room: r.Key, Reason: RoomOutside}
 			}
 			r.Polygon[j], ring[j] = p, p.mm()
