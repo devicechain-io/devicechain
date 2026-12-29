@@ -13,7 +13,7 @@
 // visible, a draft that survives a glance at another tab. A test that only
 // asserted "the fields render" would have passed against the textarea too.
 
-import '@/i18n/config';
+import i18n from '@/i18n/config';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -702,4 +702,17 @@ describe('an edit made while a save re-reads the list', () => {
     reload.resolve([setting(KEY, '{"a":7}', { overridden: true })]);
     await waitFor(() => expect(rawJson().value).toBe(JSON.stringify({ a: 7 }, null, 2)));
   });
+});
+
+it('explains the known settings in the reader’s language, and keeps the server’s text for any other', async () => {
+  await i18n.changeLanguage('es');
+  try {
+    await renderWith([setting(MASKS, '{"default":"{slug}"}'), setting('future.setting', '{}')]);
+    expect(screen.getByText(/^Las plantillas que usa la consola/)).toBeTruthy();
+    expect(screen.queryByText(`about ${MASKS}`)).toBeNull();
+    selectTab('future.setting');
+    expect(await screen.findByText('about future.setting')).toBeTruthy();
+  } finally {
+    await i18n.changeLanguage('en');
+  }
 });

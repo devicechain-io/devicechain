@@ -1,6 +1,5 @@
 {
   "anyOf": "cualquiera de…",
-  "colId": "Id",
   "description": "Filtra una familia por sus facetas, previsualiza las coincidencias en vivo y guarda el filtro como un grupo dinámico",
   "dynamicBadge": "dinámico",
   "evaluating": "Evaluando…",

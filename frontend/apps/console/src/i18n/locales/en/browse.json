@@ -1,6 +1,5 @@
 {
   "anyOf": "any of…",
-  "colId": "Id",
   "description": "Filter a family by its facets, preview the matches live, and save the filter as a dynamic group",
   "dynamicBadge": "dynamic",
   "evaluating": "Evaluating…",
