@@ -1,8 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Private helper for hack/provider-console-rig.sh. No driver errors or credential
-// arguments. The TOTP subcommand writes only to the private PTY driver.
+// Private helper for hack/provider-console-rig.sh, and hack/cells-rig.sh for migrate.
+// No driver errors or credential arguments. The TOTP subcommand writes only to the private PTY driver.
 package main
 
 import (
@@ -14,8 +14,12 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/provider"
+	"github.com/devicechain-io/dc-fleet/schema"
 	cred "github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-user-management/providerdb"
+	"github.com/go-gormigrate/gormigrate/v2"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func read(name string) string {
@@ -34,6 +38,14 @@ func main() {
 			os.Exit(2)
 		}
 		_, _ = os.Stdout.WriteString(cred.GenerateTOTP(seed, time.Now()))
+		return
+	}
+	// The fleet chain on a standalone database, whose DSN file names the schema.
+	if mode == "migrate" {
+		db, err := gorm.Open(postgres.Open(read("dsn")), &gorm.Config{})
+		if err != nil || gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate() != nil {
+			os.Exit(1)
+		}
 		return
 	}
 	var plan struct {

@@ -7,7 +7,8 @@
 # WHAT IT PROVES. While cell A's node is paused, a customer of cell B signs in with a password, reads
 # their own device and stores a new reading; nothing A's clients send reaches B, and none of A's
 # readings is in B's event store. Both cells hold the SAME tenant and device tokens, so a request that
-# reached the wrong cell would find something there.
+# reached the wrong cell would find something there. The same journey holds while Fleet is stopped,
+# and Fleet's saved placements do not move in either outage.
 #
 # Everything observed is judged by one function per property in hack/lib/cells_rig.py. The clean run
 # and the planted runs call the same ones, and `selftest` feeds each of them good evidence and
@@ -31,7 +32,7 @@ hack_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 self="$hack_dir/cells-rig.sh"
 root="$(dirname "$hack_dir")"
 rig="${DC_CELLS_RIG_DIR:-${TMPDIR:-/tmp}/cells-rig-$UID}"
-driver="$hack_dir/lib/cells_rig.py"
+driver="$hack_dir/lib/cells_fleet.py"
 min_free_gb=60
 
 # Each cell has its own loopback address, so its host name is served on the ordinary port 443.
@@ -54,7 +55,7 @@ provider_owned_name() {
     cluster | node | kind.yaml | kubeconfig | kubeconfig.?????? | ca.crt | member.cred | tenant.tok | int.tok | passphrase) ;;
     .cache | .config | .docker | .kube | .local | .devicechain | .terraform | .terraform.d) ;;
     # the rig's own directory
-    bin | registry | tag | evidence | *.log) ;;
+    bin | registry | tag | evidence | fleet | *.log) ;;
     *) return 1 ;;
   esac
 }
@@ -110,6 +111,55 @@ cell_instance() {
   handoff_seed
 }
 
+# Enroll the cell's executor and give Fleet a credential that can read the enrollment and the
+# instances, and nothing else.
+cell_enroll() {
+  use_cell "$1"
+  owned_node
+  export HOME="$rig_tmp"  # dcctl reads the instance's escrow artifact there
+  local digest accept='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+  rig_registry_load "$(<"$rig/registry")"
+  digest=$(curl -sfI -H "Accept: $accept" "http://$rig_registry_host/v2/operator/manifests/$(<"$rig/tag")" |
+    tr -d '\r' | awk -F': ' 'tolower($1)=="docker-content-digest" {print $2}')
+  "$rig/bin/dcctl" executor enroll --kube-context "kind-$cluster" --owner cells-rig --image "$rig_registry_ref/operator@$digest"
+  k get executorenrollments.core.devicechain.io cluster -o jsonpath='{.metadata.uid}' >"$rig/fleet/enrollment-$cell"
+  k -n default create serviceaccount fleet-reader
+  k create clusterrole fleet-reader-enrollment --verb=get --resource=executorenrollments.core.devicechain.io --resource-name=cluster
+  k create clusterrole fleet-reader-instances --verb=list --resource=instances.core.devicechain.io
+  k create clusterrolebinding fleet-reader-enrollment --clusterrole=fleet-reader-enrollment --serviceaccount=default:fleet-reader
+  k create clusterrolebinding fleet-reader-instances --clusterrole=fleet-reader-instances --serviceaccount=default:fleet-reader
+  k config view --minify --raw -o json |
+    jq --rawfile token <(k -n default create token fleet-reader --duration=24h) \
+      '.users[0].user = {token: ($token | rtrimstr("\n"))}' >"$rig/fleet/$cell.kubeconfig"
+}
+
+# Fleet's own process, database and signing key. None of them is on either cell.
+fleet() {
+  local dir="$rig/fleet" name image id
+  name=$(<"$rig/registry")
+  go build -C "$root/backend/fleet" -o "$dir/provider" ./provider/cmd/fleet-provider
+  go build -C "$root/backend/cli" -o "$dir/helper" ./internal/providerrig
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=fleet.cells.test -addext subjectAltName=DNS:fleet.cells.test \
+    -keyout "$dir/tls.key" -out "$dir/tls.crt"
+  openssl genrsa -out "$dir/token.key" 2048
+  openssl rsa -in "$dir/token.key" -pubout -out "$dir/token.pub"
+  jq -n --arg key "$(openssl rand -hex 32)" '{cells: $key}' >"$dir/adoption-keys.json"
+  jq -n --arg dir "$dir" '["a", "b"] | map({project: "cells", clusterId: "cell-\(.)", kubeconfig: "\($dir)/\(.).kubeconfig"})' >"$dir/readers.json"
+  openssl rand -hex 24 >"$dir/db-password"
+  image=$("$hack_dir/docker-pull.sh" postgres:16@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f)
+  id=$(docker run -d --name "$name-fleetdb" --label "$rig_registry_label=$name" --publish 127.0.0.1::5432 \
+    --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD_FILE=/password -v "$dir/db-password:/password:ro" "$image")
+  echo "$id" >"$dir/db"
+  local tries=0
+  until docker exec "$id" pg_isready -q -h 127.0.0.1 -U postgres; do
+    ((++tries < 60)) || fail "Fleet's database did not start"
+    sleep 1
+  done
+  docker exec "$id" psql -X -q -U postgres -c 'CREATE SCHEMA fleet'
+  echo "postgres://postgres:$(<"$dir/db-password")@$(docker port "$id" 5432/tcp)/postgres?sslmode=disable&search_path=fleet" >"$dir/dsn"
+  (cd "$dir" && ./helper migrate)
+}
+
 build() {
   CGO_ENABLED=0 make -C "$root/backend/cli" build BUILDDIR="$rig/bin"
   rig_registry_load "$(<"$rig/registry")"
@@ -140,17 +190,18 @@ up() {
   done
   provider_claim_tmp "$rig" || fail "$rig exists: run down first"
   disk_guard
-  mkdir "$rig/evidence"
+  mkdir "$rig/evidence" "$rig/fleet"
   name="cells-$(openssl rand -hex 8)"
   rig_registry_prepare "$name"
   echo "$name" >"$rig/registry"
   echo "v3.0.0-${name/-/.h}" >"$rig/tag"
   rig_registry_start "$name" "$root"
   say "building this tree and creating two clusters"
-  together build cluster-a cluster-b
+  together build cluster-a cluster-b fleet
   rig_registry_attach "$name"
   say "installing one instance on each"
   together instance-a instance-b
+  together enroll-a enroll-b
   say "up passed"
 }
 
@@ -172,10 +223,21 @@ down() {
     [[ ! -e "$rig/$c" ]] || bash "$self" "_down-$c" || { say "cell $c was not removed" >&2; failed=1; }
   done
   if [[ -f "$rig/registry" ]]; then
+    fleet_db_remove "$(<"$rig/registry")" || failed=1
     rig_registry_remove "$(<"$rig/registry")" || failed=1
   fi
   ((failed == 0)) || return 1
   provider_remove_tmp "$rig"
+}
+
+fleet_db_remove() {
+  local id
+  [[ -s "$rig/fleet/db" ]] || return 0
+  id=$(docker ps -aq --no-trunc --filter "name=^/$1-fleetdb$" --filter "label=$rig_registry_label=$1") || return
+  [[ -z $id ]] || {
+    [[ $id == "$(<"$rig/fleet/db")" ]] || { say "$1-fleetdb is not the recorded container" >&2; return 1; }
+    docker rm -fv "$id" >/dev/null
+  }
 }
 
 cell_down() {
@@ -264,8 +326,10 @@ main() {
       run
       ;;
     _build) build ;;
+    _fleet) fleet ;;
     _cluster-[ab]) cell_cluster "${1#_cluster-}" ;;
     _instance-[ab]) cell_instance "${1#_instance-}" ;;
+    _enroll-[ab]) cell_enroll "${1#_enroll-}" ;;
     _down-[ab]) cell_down "${1#_down-}" ;;
     *) echo "usage: hack/cells-rig.sh selftest | up | run | all | down" >&2; return 2 ;;
   esac
