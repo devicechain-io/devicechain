@@ -3,6 +3,8 @@ title: Setting up a solution
 sidebar_position: 3.9
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Setting up a solution
 
 **Set up a solution** creates a device profile, a device type, alarms and a dashboard in one go, so
@@ -21,6 +23,8 @@ and dashboards (`device:write` and `dashboard:write`).
 | **Cold room** | Temperature and battery, an alarm when the room stays too warm, an alarm for a low battery, and an overview dashboard. |
 | **Device detail** | Temperature and humidity, an alarm when it stays too warm, and a dashboard that shows one device closely. |
 | **Alarm watch** | Temperature and whether the machine is running, alarms for overheating and stopping, and a dashboard of all active alarms. |
+
+<GuideShot id="solution-setup-choose" alt="The Set up a solution page. Choose a starting point offers three cards, each with a preview of its dashboard: Cold room, Device detail and Alarm watch, with one line on what each is for." />
 
 ### Describe it instead {#describe}
 
@@ -61,6 +65,8 @@ creates nothing: you still check the form, test it and approve it.
 
 If the ID is already in use, choose another one. Go back to change anything; the plan is then
 tested again.
+
+<GuideShot id="solution-setup-review" alt="The review of a Cold room setup. What will be created lists the device profile, the readings Temperature and Battery, the alarms Too warm and Low battery with their limits, the device type and the dashboard, with Show the exact content below. How the alarms behaved lists what happened for a value on each side of each limit, every line with a green tick." />
 
 ## 4. Approve and create {#create}
 
