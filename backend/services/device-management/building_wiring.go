@@ -17,10 +17,6 @@ import (
 
 func wireBuildingPictures(ctx context.Context, api *model.Api, ms *core.Microservice) {
 	preview := model.BuildingsPreview()
-	if !preview {
-		return
-	}
-
 	infra := ms.InstanceConfiguration.Infrastructure
 	cfg := blob.Config(infra.Blob)
 	if cfg.Backend == "" {
@@ -36,6 +32,12 @@ func wireBuildingPictures(ctx context.Context, api *model.Api, ms *core.Microser
 	if err == nil {
 		store, err = blob.New(ctx, cfg, ms.InstanceId)
 	}
+	if err == nil {
+		api.BuildingPictureStorage = model.PictureStorage{Store: store, Backend: cfg.Backend, Instance: ms.InstanceId, Deleted: provisioningTenantGate(infra)}
+	}
+	if !preview {
+		return
+	}
 	mux := ms.Mux()
 	if err != nil {
 		log.Warn().Err(err).Msg("Building picture storage unavailable")
@@ -47,9 +49,7 @@ func wireBuildingPictures(ctx context.Context, api *model.Api, ms *core.Microser
 		return
 	}
 
-	storage := model.PictureStorage{Store: store, Backend: cfg.Backend, Instance: ms.InstanceId, Deleted: provisioningTenantGate(infra)}
-	api.BuildingPictureStorage = storage
-	h := buildingpictures.New(api, ms.Readiness.Validator, ms.Readiness.AudiencePolicy, preview, storage, api.ConfirmBuildingWrite)
+	h := buildingpictures.New(api, ms.Readiness.Validator, ms.Readiness.AudiencePolicy, preview, api.BuildingPictureStorage, api.ConfirmBuildingWrite)
 	mux.Handle(buildingpictures.Path, h)
 	mux.HandleFunc(buildingpictures.ReadPath, h.Read)
 }

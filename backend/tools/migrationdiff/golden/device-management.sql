@@ -2572,6 +2572,7 @@ CREATE TABLE "device-management".building_picture_deletions (
  token character varying(128) NOT NULL,
  sha256 character(64) NOT NULL,
  object_ref text NOT NULL,
+ size_bytes integer NOT NULL,
  lease_until timestamp with time zone
 );
 CREATE TABLE "device-management".building_pictures (

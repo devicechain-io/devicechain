@@ -14,6 +14,7 @@ import (
 
 	dmconfig "github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-device-management/schema"
 	dmtest "github.com/devicechain-io/dc-device-management/test"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/blob"
@@ -52,6 +53,15 @@ func TestBuildingPicturesPreviewOff(t *testing.T) {
 	ms.InstanceConfiguration.Infrastructure.Blob = config.BlobConfiguration{Backend: blob.BackendFilesystem, Directory: dir}
 	wireBuildingPictures(t.Context(), &model.Api{}, ms)
 	require.NoDirExists(t, dir)
+	previous := provisioningTenantGate
+	t.Cleanup(func() { provisioningTenantGate = previous })
+	provisioningTenantGate = func(config.InfrastructureConfiguration) func(string) bool {
+		return func(string) bool { return false }
+	}
+	api := &model.Api{}
+	ms.InstanceConfiguration.Infrastructure.Blob.Directory = t.TempDir()
+	wireBuildingPictures(t.Context(), api, ms)
+	require.NotNil(t, api.BuildingPictureStorage.Store)
 	for _, method := range []string{"GET", "PUT"} {
 		r := httptest.NewRequest(method, "/buildings/hq/pictures/pic", nil)
 		_, pattern := ms.Mux().Handler(r)
@@ -87,6 +97,7 @@ func TestBuildingPicturesSharedStore(t *testing.T) {
 	ms := &core.Microservice{InstanceId: "inst", Readiness: core.NewReadinessGate()}
 	ms.InstanceConfiguration.Infrastructure.Blob.Directory = dir
 	db := putest.NewSQLiteDB(t, &model.Building{}, &model.BuildingPicture{})
+	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db.WithContext(core.WithSystemContext(t.Context()))))
 	api := model.NewApi(&rdb.RdbManager{Database: db})
 	ctx := core.WithTenant(t.Context(), "acme")
 	require.NoError(t, db.WithContext(ctx).Create(&model.Building{Token: "hq", Draft: datatypes.JSON("{}")}).Error)

@@ -231,7 +231,7 @@ func (api *Api) DeleteBuilding(ctx context.Context, token, expectedUpdatedAt str
 		if b.PublishedVersion != nil {
 			return ErrEntityInUse
 		}
-		if err := releaseBuildingPictures(tx, b); err != nil {
+		if err := releaseBuildingPictures(tx, b, 0); err != nil {
 			return err
 		}
 		result := tx.Delete(b)
@@ -239,7 +239,9 @@ func (api *Api) DeleteBuilding(ctx context.Context, token, expectedUpdatedAt str
 		return result.Error
 	}, readCommittedTx(db)...)
 	if err == nil && api.BuildingPictureStorage.Store != nil {
-		api.retryBuildingPictures(ctx)
+		ctx, cancel := context.WithTimeout(ctx, pictureCleanup)
+		defer cancel()
+		api.BuildingPictureStorage.drainPictures(db.WithContext(ctx))
 	}
 	return deleted && err == nil, err
 }
