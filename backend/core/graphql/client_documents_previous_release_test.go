@@ -96,6 +96,66 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "getIntentApprovalsWaiting",
 		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
 	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeIntents": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages send it. An older pod serves no outcome intents and refuses it; servedAfterUpgrade recognises that refusal and the page says it is available after the upgrade, never that there are none.",
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#CheckOutcomeIntent": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages send it. An older pod serves no outcome intents and refuses it; servedAfterUpgrade recognises that refusal and the page says it is available after the upgrade, never that there are none.",
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#PublishOutcomeIntent": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages and their review send it. An older pod serves no outcome intents and refuses it before anything runs; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#RetireOutcomeIntent": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages and their review send it. An older pod serves no outcome intents and refuses it before anything runs; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#DeclineOutcomeReview": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages and their review send it. An older pod serves no outcome intents and refuses it before anything runs; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#PrepareOutcomeExecution": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages and their review send it. An older pod serves no outcome intents and refuses it before anything runs; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeReviewsWaiting": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the approvals inbox sends it, in a request of its own. An older pod's refusal reads there as outcome reviews not having answered, never as nothing waiting; every other list is read as usual.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeExecutions": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages send it. An older pod serves no outcome intents and refuses it; servedAfterUpgrade recognises that refusal and the page says it is available after the upgrade, never that there are none.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeStopTargets": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages send it. An older pod serves no outcome intents and refuses it; servedAfterUpgrade recognises that refusal and the page says it is available after the upgrade, never that there are none.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#StartOutcomeExecution": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages and their review send it. An older pod serves no outcome intents and refuses it before anything runs; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#StopOutcomeExecution": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages and their review send it. An older pod serves no outcome intents and refuses it before anything runs; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeExecutionPolicy": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome intents pages send it. An older pod serves no outcome intents and refuses it; servedAfterUpgrade recognises that refusal and the page says it is available after the upgrade, never that there are none.",
+	},
 	"frontend/apps/console/src/gql/event-management/graphql.ts#FailedEventReplayAvailable": {
 		Probe:  "frontend/apps/console/src/lib/api/ingest-failures.ts",
 		Symbol: "getReplayAvailable",
