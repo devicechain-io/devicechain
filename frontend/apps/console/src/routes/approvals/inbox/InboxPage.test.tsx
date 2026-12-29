@@ -4,7 +4,7 @@
 import '@/i18n/config';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { consumeStepUpReturn, setStepUpReturn } from '@/lib/stepUpReturn';
@@ -399,6 +399,8 @@ describe('the approvals inbox', () => {
     const outcome = outcomeApproval({ requestedBy: 'fay' });
     const waiting = { token: 'room-201-comfort', requiredApprovals: 1, approval: outcome };
     const row = publication({ publisher: 'fay', approval: outcome, reviewedEvidence: trial({ coveredMinutes: 1300 }) });
+    // The review is loaded on demand: its first load must not count against the wait of a test on a busy machine.
+    beforeAll(async () => { await import('./OutcomeReview'); });
     beforeEach(() => {
       h.authorities = ['device:read', 'device:write', 'fleet:operate', 'intent:read'];
       answers['query AgentProposals('] = () => page([]);
