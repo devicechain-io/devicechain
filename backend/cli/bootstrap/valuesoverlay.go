@@ -149,6 +149,7 @@ var tunableValues = []string{
 	// Preview: building models and floor pictures. Off by default. On, device-management also uses
 	// the instance object store, and the chart refuses it without fleetSnapshotScalePreview.
 	"buildingsPreview.enabled",
+	"buildingsPreview.v2Writes",
 	// Preview: approved intents may change devices, in tenants that also allow it. Off by default.
 	"intentExecutionPreview.enabled",
 	// Preview: bulk changes of device group membership may run. Off by default.

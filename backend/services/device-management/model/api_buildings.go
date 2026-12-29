@@ -20,7 +20,7 @@ import (
 
 var ErrBuildingConflict = rdb.NewStaleWriteError("building")
 
-// CreateBuilding takes a complete v1 plan. The author selects the frame
+// CreateBuilding takes a complete plan. The author selects the frame
 // incarnation and revision. Only the server supplies its placement.
 func (api *Api) CreateBuilding(ctx context.Context, token, name, document string) (*Building, error) {
 	if err := refuseScopedWrite(ctx); err != nil {
@@ -185,7 +185,15 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 		if err != nil {
 			return err
 		}
-		if plan.SchemaVersion != pinned.SchemaVersion || plan.Frame.ID != fmt.Sprint(b.FrameId) || plan.Frame.ID != pinned.Frame.ID ||
+		// The decoder already requires a v1 target to be a single ground
+		// floor. On upgrade, locate ground by order even with a basement.
+		if pinned.SchemaVersion == 2 && plan.SchemaVersion == 1 && !buildingV2Writes() {
+			return ErrBuildingConflict
+		}
+		if pinned.SchemaVersion == 1 && plan.SchemaVersion == 2 && plan.ground().Key != pinned.ground().Key {
+			return &InvalidArgumentError{Msg: "keep the ground floor key when upgrading to plan v2"}
+		}
+		if plan.Frame.ID != fmt.Sprint(b.FrameId) || plan.Frame.ID != pinned.Frame.ID ||
 			plan.Frame.Token != pinned.Frame.Token || plan.Frame.Revision != pinned.Frame.Revision {
 			return ErrBuildingConflict
 		}

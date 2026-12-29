@@ -731,6 +731,7 @@ generated from the schema; do not edit it by hand.
 | `areas3dPreview.enabled` | boolean | `false` | Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later. |
 | `buildingsPreview` | object | - | Preview opt-in for building models: floor plans, placed devices and floor pictures. |
 | `buildingsPreview.enabled` | boolean | `false` | Serve buildings and floor pictures. Needs fleetSnapshotScalePreview.enabled and the instance object store, which device-management then mounts too. |
+| `buildingsPreview.v2Writes` | boolean | `false` | Allow multi-floor plan writes. Requires buildingsPreview.enabled. Enable in a separate upgrade after every reader and recovery tool supports v2. |
 | `intentExecutionPreview` | object | - | Preview opt-in for intents that act on devices. |
 | `intentExecutionPreview.enabled` | boolean | `false` | Let approved intents change the reviewed devices, in tenants that also allow it. Turn it on in an upgrade of its own, after every device-management and automation pod runs v2.1 or later. If device-management's extraEnv already sets DC_INTENT_EXECUTION_PREVIEW_ENABLED, that entry takes precedence. |
 | `fleetMembershipPreview` | object | - | Preview opt-in for bulk changes of device group membership. |

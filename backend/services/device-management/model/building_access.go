@@ -18,6 +18,20 @@ func BuildingsPreviewEnabled(getenv func(string) string) (bool, error) {
 	return fleetPreviewEnabled(getenv, "DC_BUILDINGS_PREVIEW")
 }
 
+// BuildingV2WritesEnabled gates authoring separately from reading stored plans.
+func BuildingV2WritesEnabled(getenv func(string) string) (bool, error) {
+	writes, err := fleetPreviewEnabled(getenv, "DC_BUILDINGS_V2_WRITES")
+	if err != nil || !writes {
+		return false, err
+	}
+	return BuildingsPreviewEnabled(getenv)
+}
+
+func buildingV2Writes() bool {
+	on, _ := BuildingV2WritesEnabled(os.Getenv)
+	return on
+}
+
 // BuildingsPreview is independent of the writer census. Earlier pods never
 // need to parse a new setting in the shared configuration.
 func BuildingsPreview() bool {

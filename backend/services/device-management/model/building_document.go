@@ -18,6 +18,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/geo"
+	gql "github.com/devicechain-io/dc-microservice/graphql"
 )
 
 type buildingPlan struct {
@@ -85,10 +86,30 @@ func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error)
 		return nil, nil, errors.New("plan exceeds 1 MiB")
 	}
 	p, doc, err := readBuildingDocument(raw, publish)
-	if err == nil && p.SchemaVersion != 1 {
-		return nil, nil, errors.New("writing building plan v2 is disabled")
+	if err != nil {
+		return nil, nil, err
 	}
-	return p, doc, err
+	if err := p.checkWrite(); err != nil {
+		return nil, nil, err
+	}
+	return p, doc, nil
+}
+
+// Create and save decode caller input. Publish and rollback copy stored JSON
+// directly, so apply the same write policy without re-encoding those bytes.
+func (p *buildingPlan) checkWrite() error {
+	if p.SchemaVersion == 1 {
+		return nil
+	}
+	if !buildingV2Writes() {
+		return errors.New("writing building plan v2 is disabled")
+	}
+	for _, f := range p.Floors {
+		if _, err := gql.StoredInt32("floor order", f.Order); err != nil {
+			return &InvalidArgumentError{Msg: err.Error()}
+		}
+	}
+	return nil
 }
 
 // readBuildingDocument validates both drafts and published snapshots.
@@ -110,11 +131,8 @@ func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, erro
 	// Keep one-floor documents on v1, including the original strict shape.
 	switch p.SchemaVersion {
 	case 1:
-		if len(p.Floors) != 1 {
-			return nil, nil, errors.New("expected plan v1 with a frame revision and one floor")
-		}
-		if p.Floors[0].Order != 0 {
-			return nil, nil, errors.New("invalid ground floor")
+		if len(p.Floors) != 1 || p.Floors[0].Order != 0 {
+			return nil, nil, &InvalidArgumentError{Msg: "plan v1 requires exactly one floor at order 0 and elevation 0"}
 		}
 	case 2:
 		if len(p.Floors) < 2 || len(p.Floors) > 60 {
@@ -187,8 +205,11 @@ func (floor *planFloor) validate(roomKeys map[string]bool) error {
 	b := floor.Backdrop
 	floor.Z = roundToScale(floor.Z, 3)
 	floor.Height = roundToScale(floor.Height, 3)
+	if floor.Order == 0 && floor.Z != 0 {
+		return &InvalidArgumentError{Msg: "the ground floor at order 0 must have elevation 0"}
+	}
 	if !planLabel(&floor.Name, 128) || !planLabel(&floor.Short, 16) ||
-		(floor.Order == 0 && floor.Z != 0) || floor.Height < geo.MinBoxSideM || floor.Height > geo.MaxBoxSideM ||
+		floor.Height < geo.MinBoxSideM || floor.Height > geo.MaxBoxSideM ||
 		floor.Z < -geo.MaxBoxDistanceM || roundToScale(floor.Z+floor.Height, 3) > geo.MaxBoxDistanceM {
 		return errors.New("invalid floor label, elevation or height")
 	}

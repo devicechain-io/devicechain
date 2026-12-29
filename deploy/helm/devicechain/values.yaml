@@ -1336,6 +1336,8 @@ areas3dPreview:
 # on in an upgrade of its own, after every device-management pod runs this release.
 buildingsPreview:
   enabled: false
+  # Enable separately after every reader and recovery tool supports stacked floors.
+  v2Writes: false
 
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also
 # allows it for the tenant. Turn it on in an upgrade of its own, after every device-management

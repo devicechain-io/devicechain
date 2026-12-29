@@ -25,6 +25,7 @@ func TestBuildingUpstairsArea(t *testing.T) {
 }
 
 func TestBuildingSavePreservesStoredV2(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "false")
 	api, ctx, b := readyBuilding(t)
 	original := string(b.Draft)
 	raw := datatypes.JSON(planBytes(t, twoFloors(t, original)))
