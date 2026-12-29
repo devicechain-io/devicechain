@@ -112,9 +112,13 @@ Each day carries four figures.
 | `devicesPeak` | The largest number of distinct devices with an event in any one UTC hour of the day. |
 | `devicesAvg` | The average of the day's 24 hourly distinct-device counts. An hour with no events, or one not yet final, counts as zero. |
 
-A device that is registered but sends nothing appears in none of these figures. For example, if
-the same ten devices each send one event in every hour of a whole day, the day reads 240 events,
-10 active devices, a peak of 10 and an average of 10.
+DeviceChain also records an event each time a device connects and each time it disconnects, and
+these count like any other event. A device that only connects is therefore an active device that
+day. A registered device that neither connects nor sends anything appears in none of these figures.
+
+For example, if the same ten devices stay connected and each send one event in every hour of a whole
+day, the day reads 240 events, 10 active devices, a peak of 10 and an average of 10. Each connection
+or disconnection during the day adds one event.
 
 The record reports and never enforces: nothing in it limits, throttles or bills anyone. It covers
 events only; it has no figures for registered devices, commands, AI requests, connector calls or
