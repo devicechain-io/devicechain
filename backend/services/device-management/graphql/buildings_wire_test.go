@@ -141,13 +141,21 @@ func TestBuildingPinReply(t *testing.T) {
 		require.Contains(t, string(list.Data), `"totalRecords":2`)
 		b, err := api.BuildingByToken(ctx, "hq")
 		require.NoError(t, err)
-		for _, mutation := range []string{
+		// A caller who may not read positions can draft but not publish: which pins a
+		// smaller room loses would tell them where a device is.
+		writer := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "editor", Tenant: "acme", Authorities: []string{"device:write"}})
+		for i, mutation := range []string{
 			`mutation($ts:String!, $doc:String!){saveBuildingDraft(token:"hq",expectedUpdatedAt:$ts,document:$doc){updatedAt}}`,
 			`mutation($ts:String!){rollbackBuilding(token:"hq",version:1,expectedUpdatedAt:$ts){updatedAt}}`,
 			`mutation($ts:String!){publishBuilding(token:"hq",expectedUpdatedAt:$ts,expectedEpoch:"2"){version publishedBy}}`,
 		} {
 			vars["ts"] = *gql.FormatTime(b.UpdatedAt)
-			res = s.Exec(ctx, mutation, "", vars)
+			res = s.Exec(writer, mutation, "", vars)
+			if i == 2 {
+				require.Len(t, res.Errors, 1)
+				require.Equal(t, "FORBIDDEN", res.Errors[0].Extensions["code"])
+				res = s.Exec(ctx, mutation, "", vars)
+			}
 			require.Empty(t, res.Errors)
 			b, err = api.BuildingByToken(ctx, "hq")
 			require.NoError(t, err)

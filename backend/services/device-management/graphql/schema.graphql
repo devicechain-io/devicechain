@@ -9689,7 +9689,7 @@ type Mutation {
         """Last observed draft revision.""" expectedUpdatedAt: String!
         """Complete plan JSON.""" document: String!
     ): Building!
-    """Preview. Publish the draft and reconcile placements. Requires a person with tenant-wide device:write."""
+    """Preview. Publish the draft and reconcile placements. Requires a person with tenant-wide device:write and location:installed:read."""
     publishBuilding(
         """Building token.""" token: String!
         """Last observed draft revision.""" expectedUpdatedAt: String!

@@ -197,12 +197,12 @@ func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {
 	return new(string(v.Document)), nil
 }
 
-func (r *SchemaResolver) buildingWriter(ctx context.Context, pin bool) (string, error) {
+func (r *SchemaResolver) buildingWriter(ctx context.Context, positions bool) (string, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
 		return "", err
 	}
 	c, _ := auth.ClaimsFromContext(ctx)
-	if pin && positionWithheld(ctx) {
+	if positions && positionWithheld(ctx) {
 		return "", auth.ErrForbidden
 	}
 	if control.FromClaims(c, false) != control.ClassManual || c.Username == "" {
@@ -265,11 +265,13 @@ func buildingEpoch(id gql.ID) (int64, error) {
 	return n, nil
 }
 
+// PublishBuilding needs the position right too: the epoch and the lost pins it leaves show
+// whether a device stood in the part of a room the new plan cut off.
 func (r *SchemaResolver) PublishBuilding(ctx context.Context, a struct {
 	Token, ExpectedUpdatedAt string
 	ExpectedEpoch            gql.ID
 }) (*buildingVersion, error) {
-	actor, err := r.buildingWriter(ctx, false)
+	actor, err := r.buildingWriter(ctx, true)
 	if err != nil {
 		return nil, err
 	}
