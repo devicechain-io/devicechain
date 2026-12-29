@@ -15,6 +15,8 @@ const KERB = 0.012;
 const GAP = 0.1;
 /** The width of a small dot on the screen. */
 const DOT = 9;
+/** A small dot is hard to hit: this near on the screen is on it. */
+const REACH = 10;
 
 const triangulate = (ring) => {
   const points = ring.map(({ x, y }) => new T.Vector2(x, y));
@@ -44,8 +46,8 @@ const DOTS = {
     }`,
 };
 
-export function mount(canvas, onFrame, maxPixelRatio) {
-  const viewport = openViewport(canvas, draw, { maxPixelRatio });
+export function mount(canvas, onFrame) {
+  const viewport = openViewport(canvas, draw);
   const world = new T.Scene();
   const camera = new T.PerspectiveCamera(30, 1, 1, 1000);
   const basic = (more) => new T.MeshBasicMaterial({ vertexColors: true, side: T.DoubleSide, ...more });
@@ -119,7 +121,35 @@ export function mount(canvas, onFrame, maxPixelRatio) {
   }
 
   /** Pulled apart, a floor is flat: what hangs on it lies on it. */
-  const lift = (z) => (state.kind === 'full' ? z : 0) + 0.05;
+  const lift = (z) => (state.kind === 'full' ? z : 0);
+
+  /** Where in the picture a point of the world is, from the upper left. */
+  const onScreen = (place) => {
+    point.set(...place).project(camera);
+    return [((1 + point.x) * size[0]) / 2, ((1 - point.y) * size[1]) / 2];
+  };
+  const sight = new T.Raycaster();
+  /** Whether a floor or a wall that is drawn stands before a dot. Glass does not hide it. */
+  const isHidden = (place) => {
+    const eye = camera.position;
+    const way = new T.Vector3(...place).sub(eye);
+    const distance = way.length();
+    sight.set(eye, way.divideScalar(distance));
+    // A dot is drawn this much nearer than it is, see DOTS.
+    sight.far = distance - dotMaterial.uniforms.lead.value;
+    const solid = drawn.flatMap(({ ground: g, walls }) => [g, walls]).filter((mesh) => mesh.visible);
+    return sight.intersectObjects(solid, false).some(({ object, face }) => [object.material].flat()[face.materialIndex] !== glass);
+  };
+  /** The nearest dot within reach that can be seen. */
+  function dotAt(left, top) {
+    if (!dotMaterial.visible) return null;
+    return state.dots.map((d) => {
+      const i = floors.findIndex(({ key }) => key === d.floor);
+      const place = toWorld([d.point.x, d.point.y], drawn[i].level + lift(d.point.z), state.extent);
+      const [x, y] = onScreen(place);
+      return { d, place, far: Math.hypot(x - left, y - top) };
+    }).filter(({ far }) => far < REACH).sort((a, b) => a.far - b.far).find(({ place }) => !isHidden(place))?.d ?? null;
+  }
 
   const aim = () => {
     if (!state || !size[1]) return;
@@ -168,12 +198,12 @@ export function mount(canvas, onFrame, maxPixelRatio) {
     dotMaterial.uniforms.size.value = DOT * viewport.renderer.getPixelRatio();
     dotMaterial.uniforms.lead.value = (DOT * now.size) / height / Math.tan(now.pitch) + 0.05;
     viewport.renderer.render(world, camera);
+    const shapes = drawn;
     onFrame({
-      width, height,
-      level: (i) => drawn[i].level,
+      floors, width, height,
+      level: (i) => shapes[i].level,
       project(plan, up, i) {
-        point.set(...toWorld(plan, drawn[i].level + lift(up), state.extent)).project(camera);
-        return [((1 + point.x) * width) / 2, ((1 - point.y) * height) / 2];
+        return onScreen(toWorld(plan, shapes[i].level + lift(up), state.extent));
       },
       towards: back,
     });
@@ -218,6 +248,7 @@ export function mount(canvas, onFrame, maxPixelRatio) {
         if (before?.kind !== next.kind) hand = { ...STILL };
       }
       aim();
+      viewport.limitPixels(next.limits.maxPixelRatio);
       viewport.invalidate();
     },
     /** Turns and tilts by radians and moves by parts of the picture's height. */
@@ -238,10 +269,12 @@ export function mount(canvas, onFrame, maxPixelRatio) {
       viewport.invalidate();
     },
     pick(left, top) {
-      if (!state || !size[1]) return null;
+      if (!now) return null;
+      const dot = dotAt(left, top);
+      if (dot) return { floor: dot.floor, room: dot.room, device: dot.token };
       const at = (depth) => new T.Vector3((left / size[0]) * 2 - 1, 1 - (top / size[1]) * 2, depth).unproject(camera);
       const from = at(-1), way = at(1).sub(from);
-      return pickAt(from.toArray(), way.toArray(), floors, levels, state.kind, Math.max(0, floors.findIndex(({ key }) => key === state.chosen.floor)), state.extent);
+      return pickAt(from.toArray(), way.toArray(), floors, drawn.map(({ level }, i) => level ?? levels[i]), state.kind, Math.max(0, floors.findIndex(({ key }) => key === state.chosen.floor)), state.extent);
     },
     dispose() {
       viewport.dispose(world, [ground, wall, glass]);

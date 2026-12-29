@@ -78,25 +78,31 @@ const devices: PlanDevice[] = [
   { token: 'tag-12', name: 'Tool tag 12', room: null, floor: null, point: null, alarms: [], readings: [], unread: false, state: 'silent' },
 ];
 
+const top = floors[floors.length - 1];
+
 function Page() {
   const [chosen, choose] = useState<FloorSelection>(() => settled(null, floors));
   const [plan, readAgain] = useState(floors);
   // What a poll does: the same plan as new objects.
-  Object.assign(window, { readAgain: () => readAgain(structuredClone(floors)) });
-  const floor = floors.find(({ key }) => key === chosen.floor)!;
+  Object.assign(window, {
+    readAgain: () => readAgain(structuredClone(floors)),
+    // A new version with one more floor on top.
+    addFloor: () => readAgain([...floors, { ...top, rooms: top.rooms.map((room) => ({ ...room, key: `${room.key}-3` })), key: '3', name: 'Floor 3', short: '3', order: 3, z: 10.2 }]),
+  });
+  const floor = plan.find(({ key }) => key === chosen.floor)!;
   const [view, show] = useState<Shown>(FLAT);
   return (
     <main className="space-y-4 bg-background p-4 text-foreground" data-chosen={[chosen.floor, chosen.room, chosen.device].join('/')}>
       <h1 className="text-lg font-semibold">Juniper House</h1>
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_23rem]">
         <div className="min-w-0">
-          <FloorPicker floors={floors} value={floor.key} onChange={(key) => choose(toFloor(key))} />
+          <FloorPicker floors={plan} value={floor.key} onChange={(key) => choose(toFloor(key))} />
           <PlanViews shown={view} onShow={show} floors={plan} devices={devices} chosen={chosen} onSelect={choose}>
             <PlanView rooms={floor.rooms} devices={devices.filter((d) => d.floor === floor.key)} picture={null} backdrop={null} chosen={chosen}
               onRoom={(room) => choose(toRoom(chosen, floor.key, room))} onDevice={(device) => choose(toDevice(chosen, device))} />
           </PlanViews>
         </div>
-        <RoomDeviceList floors={floors} devices={devices} chosen={chosen} onChoose={choose} />
+        <RoomDeviceList floors={plan} devices={devices} chosen={chosen} onChoose={choose} />
       </div>
     </main>
   );

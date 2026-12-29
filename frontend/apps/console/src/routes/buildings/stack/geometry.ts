@@ -184,9 +184,10 @@ const URGENT: Record<DeviceState, number> = { alarm: 0, warning: 1, reporting: 2
 /**
  * Which devices get a marker to press and which a small dot. Devices without a place, or whose place is
  * withheld, get neither, and in the full view only the floor that is looked into has any: the others are
- * inside the building. The markers are in the order of the floors and rooms, for the keyboard.
+ * inside the building. `unmarked` counts the devices with an alarm that got no marker because there are too
+ * many: a wall may hide their dot, so the view has to say it. The markers are in the order of the floors and rooms, for the keyboard.
  */
-export function marksOf<D extends Marked>(devices: readonly D[], floors: readonly StackFloor[], kind: StackKind, chosen: { floor: string; device?: string }, limits: Limits): { pins: D[]; dots: D[] } {
+export function marksOf<D extends Marked>(devices: readonly D[], floors: readonly StackFloor[], kind: StackKind, chosen: { floor: string; device?: string }, limits: Limits): { pins: D[]; dots: D[]; unmarked: number } {
   const index = new Map(floors.map(({ key }, i) => [key, i]));
   const place = new Map(floors.flatMap(({ rooms }) => rooms).map(({ key }, i) => [key, i]));
   const drawn = devices.filter(({ point, room, floor }) => point && room !== null && floor !== null && index.has(floor) && (kind === 'stack' || floor === chosen.floor));
@@ -194,9 +195,10 @@ export function marksOf<D extends Marked>(devices: readonly D[], floors: readonl
     .sort((a, b) => Number(b.token === chosen.device) - Number(a.token === chosen.device) || URGENT[a.state] - URGENT[b.state] || Number(b.floor === chosen.floor) - Number(a.floor === chosen.floor))
     .slice(0, limits.pins);
   const pinned = new Set(wanted);
+  const dots = drawn.filter((d) => !pinned.has(d) && (limits.everywhere || d.floor === chosen.floor || URGENT[d.state] < 2));
   return {
     pins: wanted.sort((a, b) => place.get(a.room!)! - place.get(b.room!)!),
-    dots: drawn.filter((d) => !pinned.has(d) && (limits.everywhere || d.floor === chosen.floor || URGENT[d.state] < 2)),
+    dots, unmarked: dots.filter((d) => URGENT[d.state] < 2).length,
   };
 }
 

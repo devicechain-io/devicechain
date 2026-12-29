@@ -106,6 +106,15 @@ describe('which devices are drawn', () => {
     expect(pins.map((d) => d.token)).toEqual(expect.arrayContaining(['mine', 'hot']));
     expect(pins.length + dots.length).toBe(all.length);
   });
+
+  it('counts the alarms and warnings that got no marker, and nothing else', () => {
+    const alarms = Array.from({ length: PHONE.pins }, (_, i) => device(`hot-${i}`, 'g', 'alarm'));
+    const more = [device('warm', 'g', 'warning'), device('calm', 'g'), device('withheld', 'g', 'alarm', null)];
+    for (const kind of ['stack', 'full'] as const) {
+      expect(marksOf([...alarms, ...more], floors, kind, { floor: 'g' }, PHONE).unmarked).toBe(1);
+      expect(marksOf(more, floors, kind, { floor: 'g' }, PHONE).unmarked).toBe(0);
+    }
+  });
 });
 
 /** Where a point is in the picture: -1 to 1 from left to right and from bottom to top. */

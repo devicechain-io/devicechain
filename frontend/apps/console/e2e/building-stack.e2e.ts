@@ -274,6 +274,39 @@ test('nothing is drawn while nothing changes, also when the plan was read again'
   }
 });
 
+for (const view of ['stack', 'full'] as const) test(`a new version with one more floor is drawn at once, ${view}`, async ({ page }) => {
+  await open(page, '', view);
+  await settled(page);
+  await page.evaluate(() => (window as unknown as { addFloor(): void }).addFloor());
+  await toFloor(page, '3');
+  await expect(page.locator('[data-floor="3"]')).toBeVisible();
+  await expect(page.locator('[data-floor="g"]')).toBeVisible();
+  await settled(page);
+  await expectPainted(page);
+  // The page itself is still there: an error in the view would have taken it away.
+  await expect(page.getByRole('heading', { name: 'Juniper House' })).toBeVisible();
+});
+
+test('3D stays open when the window becomes as narrow as a phone and wide again', async ({ page }) => {
+  // More pixels than the narrow view draws, so that it has to change how many.
+  const browser = await page.context().newCDPSession(page);
+  const wide = (width: number) => browser.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 2, mobile: false });
+  await wide(1100);
+  await open(page, '', 'full');
+  await page.evaluate(() => document.querySelector('[data-testid=stack] canvas')!.addEventListener('webglcontextlost', () => Object.assign(window, { lost: true })));
+  for (const width of [700, 1100]) {
+    await wide(width);
+    await settled(page);
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId('stack')).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expectPainted(page);
+    const { across, drawn: pixels } = await page.locator('[data-testid=stack] canvas').evaluate((canvas: HTMLCanvasElement) => ({ across: canvas.clientWidth, drawn: canvas.width }));
+    expect(pixels / across).toBeCloseTo(width < 768 ? 1.5 : 2, 1);
+  }
+  expect(await page.evaluate(() => 'lost' in window)).toBe(false);
+});
+
 // Giving a canvas another size empties it, and a scene at rest is drawn only when it is told to.
 test('the building stays in the picture in every frame while its size changes', async ({ page }) => {
   await open(page);

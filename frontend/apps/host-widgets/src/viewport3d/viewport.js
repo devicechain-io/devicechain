@@ -16,7 +16,6 @@ export function openViewport(canvas, draw, { visible: shown, maxPixelRatio = 1.5
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'low-power' });
   if (!gl) throw new Error('WebGL2');
   const renderer = new T.WebGLRenderer({ canvas, context: gl, alpha: true, antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
   let width = 0,
     height = 0,
     frame = 0,
@@ -29,7 +28,10 @@ export function openViewport(canvas, draw, { visible: shown, maxPixelRatio = 1.5
     if (ready() && !frame) frame = requestAnimationFrame(step);
   }
   function fit() {
-    if (resized) renderer.setSize(width, height, false);
+    if (resized) {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
+      renderer.setSize(width, height, false);
+    }
     resized = false;
   }
   function step(time) {
@@ -72,6 +74,13 @@ export function openViewport(canvas, draw, { visible: shown, maxPixelRatio = 1.5
   return {
     renderer,
     invalidate,
+    /** Draws with other pixels in the same graphics context: a new one would make the browser drop this one. */
+    limitPixels(most) {
+      if (most === maxPixelRatio) return;
+      maxPixelRatio = most;
+      resized = true;
+      visibility();
+    },
     /** Frees the graphics memory of everything in `world` and of `extra`, and gives the context back. */
     dispose(world, extra = []) {
       disposed = true;

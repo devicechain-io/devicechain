@@ -21,6 +21,8 @@ export interface SceneState {
 
 /** What was just drawn, for the things that lie over the picture. */
 export interface Frame {
+  /** The floors that were drawn: the numbers below count these. After a new version they are not those of the plan until the next frame. */
+  floors: readonly StackFloor[];
   width: number;
   height: number;
   level(floor: number): number;
@@ -34,8 +36,9 @@ export interface StackStage {
   /** Turns and tilts by radians, zooms by a factor and moves by parts of the picture's height. `held`: without gliding there. */
   move(by: { yaw?: number; pitch?: number; zoom?: number; right?: number; up?: number; held?: boolean }): void;
   reset(): void;
-  pick(left: number, top: number): Hit | null;
+  /** What someone sees there, also while the view is on its way. */
+  pick(left: number, top: number): (Hit & { device?: string }) | null;
   dispose(): void;
 }
 
-export function mount(canvas: HTMLCanvasElement, onFrame: (frame: Frame) => void, maxPixelRatio: number): StackStage;
+export function mount(canvas: HTMLCanvasElement, onFrame: (frame: Frame) => void): StackStage;

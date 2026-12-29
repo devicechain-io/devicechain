@@ -58,9 +58,11 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
   const at = useMemo(() => new Map(floors.map(({ key }, i) => [key, i])), [floors]);
   const top = at.get(chosen.floor) ?? 0;
 
-  const { pins, dots } = marksOf(devices, floors, kind, chosen, limits);
+  const { pins, dots, unmarked } = marksOf(devices, floors, kind, chosen, limits);
   const alarms = new Map<string, 'alarm' | 'warning'>();
   const troubled = new Map<string, { count: number; worst: 'alarm' | 'warning' }>();
+  // Also devices whose place is withheld: the room they are in and their alarm are no secret, only where they stand
+  // is. The list names them with both.
   for (const { state, room, floor } of devices) {
     if ((state !== 'alarm' && state !== 'warning') || room === null || floor === null) continue;
     if (alarms.get(room) !== 'alarm') alarms.set(room, state);
@@ -79,7 +81,8 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
   useLayoutEffect(() => {
     overlay.current = () => {
       const now = frame.current;
-      if (!now || !root.current) return;
+      // A frame from before a new version has other floors. The next one comes right after.
+      if (!now || now.floors !== floors || !root.current) return;
       const put = (selector: string, place: (element: HTMLElement, key: string) => boolean) => {
         for (const element of root.current!.querySelectorAll<HTMLElement>(`[${selector}]`)) {
           element.style.visibility = place(element, element.getAttribute(selector)!) ? 'visible' : 'hidden';
@@ -143,16 +146,15 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
     latest.current = state;
     if (state) stage.current?.update(state);
   });
-  const ratio = limits.maxPixelRatio;
   useEffect(() => {
     const close = openStage<StackStage>(
       canvas.current!,
-      () => import('./scene.js').then(({ mount }) => () => mount(canvas.current!, (now) => { frame.current = now; overlay.current(); setReady(true); }, ratio)),
+      () => import('./scene.js').then(({ mount }) => () => mount(canvas.current!, (now) => { frame.current = now; overlay.current(); setReady(true); })),
       (opened) => { stage.current = opened; if (latest.current) opened.update(latest.current); },
       (why) => gone.current(why),
     );
     return () => { stage.current = undefined; frame.current = undefined; close(); };
-  }, [ratio]);
+  }, []);
 
   // ---- Hands on the building: one turns it, two zoom and move it.
   const fingers = useRef(new Map<number, { x: number; y: number }>());
@@ -190,22 +192,8 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
     const { x, y, moved } = press.current!;
     const hit = !moved && event.type === 'pointerup' ? stage.current?.pick(x, y) : null;
     if (!hit) return;
-    const dot = nearestDot(x, y);
-    onSelect(dot ? toDevice(chosen, dot) : hit.room ? toRoom(chosen, hit.floor, hit.room) : toFloor(hit.floor));
-  }
-  /** A small dot is hard to hit: the nearest one within a finger's width of it. */
-  function nearestDot(x: number, y: number): PlanDevice | null {
-    const now = frame.current;
-    if (!now) return null;
-    let best: PlanDevice | null = null;
-    let reach = 10;
-    for (const device of dots) {
-      const { point, floor } = device;
-      const [left, up] = now.project([point!.x, point!.y], point!.z, at.get(floor!)!);
-      const far = Math.hypot(left - x, up - y);
-      if (far < reach) { reach = far; best = device; }
-    }
-    return best;
+    const device = devices.find(({ token }) => token === hit.device);
+    onSelect(device ? toDevice(chosen, device) : hit.room ? toRoom(chosen, hit.floor, hit.room) : toFloor(hit.floor));
   }
   function key(event: KeyboardEvent<HTMLDivElement>) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -297,6 +285,7 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
           })}
         </div>
       </div>
+      {unmarked > 0 && <p role="status" className="text-xs text-muted-foreground">{t('unmarked', { count: unmarked })}</p>}
       {kind === 'full' && <p className="text-xs text-muted-foreground">{t('schematic')}</p>}
       <div className="flex flex-wrap items-center gap-2">
         {button(t('turnLeft'), <RotateCw size={16} />, { yaw: -TURN })}
