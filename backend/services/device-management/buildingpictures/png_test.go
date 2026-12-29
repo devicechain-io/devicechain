@@ -5,6 +5,7 @@ package buildingpictures
 
 import (
 	"bytes"
+	"compress/zlib"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"runtime"
 	"testing"
 	"testing/iotest"
 )
@@ -97,28 +99,99 @@ func TestCountStreamedBytes(t *testing.T) {
 	refuse(t, bytes.NewReader(make([]byte, 20_000_000)), ErrInvalidPNG)
 }
 
+// A single pixel occupies only the first pass even with Adam7. Each row
+// starts with filter zero and holds transparent black RGBA samples.
+func rgbaPNG(t *testing.T, width, height, rows int, depth, interlace byte) []byte {
+	t.Helper()
+	header := make([]byte, 13)
+	binary.BigEndian.PutUint32(header, uint32(width))
+	binary.BigEndian.PutUint32(header[4:], uint32(height))
+	header[8], header[9], header[12] = depth, 6, interlace
+
+	var data bytes.Buffer
+	w, err := zlib.NewWriterLevel(&data, zlib.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := make([]byte, 1+width*4*int(depth)/8)
+	for range rows {
+		if _, err := w.Write(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Join([][]byte{
+		[]byte("\x89PNG\r\n\x1a\n"), chunk("IHDR", header),
+		chunk("IDAT", data.Bytes()), chunk("IEND", nil),
+	}, nil)
+}
+
+func refuseBeforeDecode(t *testing.T, body []byte, want error) {
+	t.Helper()
+	_, err := checkPNG(bytes.NewReader(body), func(io.Reader) (image.Image, error) {
+		t.Fatalf("pixel decoder called, want %v before decode", want)
+		return nil, ErrInvalidPNG
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("got %v, want %v", err, want)
+	}
+}
+
+func TestReject16BitBeforeDecode(t *testing.T) {
+	refuseBeforeDecode(t, rgbaPNG(t, 1, 1, 1, 16, 0), ErrBitDepth)
+}
+
+func TestRejectInterlacedBeforeDecode(t *testing.T) {
+	refuseBeforeDecode(t, rgbaPNG(t, 1, 1, 1, 8, 1), ErrInterlaced)
+}
+
+func TestPixelLimitAllocations(t *testing.T) {
+	// Measure only CheckPNG. TotalAlloc includes discarded buffers even
+	// if a collection runs while the picture is being re-encoded.
+	body := rgbaPNG(t, 4000, 5000, 5000, 8, 0)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := CheckPNG(bytes.NewReader(body))
+	runtime.ReadMemStats(&after)
+	if err != nil || got.Width != 4000 || got.Height != 5000 || len(got.Bytes) == 0 {
+		t.Fatalf("at pixel limit: got %dx%d, %d bytes, %v", got.Width, got.Height, len(got.Bytes), err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n >= 130_000_000 {
+		t.Fatalf("CheckPNG allocated %d bytes, want under 130 MB", n)
+	}
+}
+
+func TestRejectExcessScanlines(t *testing.T) {
+	// One 1x1 scanline is five bytes. Supply 10 MB of valid scanlines in
+	// one zlib stream, with a valid checksum and no bytes after IEND.
+	body := rgbaPNG(t, 1, 1, 2_000_000, 8, 0)
+	refuse(t, bytes.NewReader(body), ErrInvalidPNG)
+
+	// Check that the decoder stops early, even allowing for read-ahead.
+	r := bytes.NewReader(body)
+	if _, err := png.Decode(r); err == nil || r.Len() < len(body)/2 {
+		t.Fatalf("decoder left %d of %d bytes unread, error %v", r.Len(), len(body), err)
+	}
+}
+
 func TestDimensionsBeforeDecode(t *testing.T) {
 	raw := samplePNG(t)
 	for _, size := range [][2]uint32{
-		{16_385, 1}, {1, 16_385}, {8000, 5001}, {65_536, 65_536},
+		{16_385, 1}, {1, 16_385}, {4000, 5001}, {65_536, 65_536},
 	} {
 		header := bytes.Clone(raw[16:29])
 		binary.BigEndian.PutUint32(header, size[0])
 		binary.BigEndian.PutUint32(header[4:], size[1])
 		body := bytes.Join([][]byte{raw[:8], chunk("IHDR", header), raw[33:]}, nil)
-		_, err := checkPNG(bytes.NewReader(body), func(io.Reader) (image.Image, error) {
-			t.Fatalf("pixel decoder called for %dx%d", size[0], size[1])
-			return nil, ErrInvalidPNG
-		})
-		if !errors.Is(err, ErrDimensions) {
-			t.Fatalf("%dx%d: got %v, want dimension refusal", size[0], size[1], err)
-		}
+		refuseBeforeDecode(t, body, ErrDimensions)
 	}
 }
 
 func TestHeaderAtLimits(t *testing.T) {
 	raw := samplePNG(t)
-	for _, size := range [][2]uint32{{16_384, 1}, {1, 16_384}, {8000, 5000}} {
+	for _, size := range [][2]uint32{{16_384, 1}, {1, 16_384}, {4000, 5000}} {
 		header := bytes.Clone(raw[16:29])
 		binary.BigEndian.PutUint32(header, size[0])
 		binary.BigEndian.PutUint32(header[4:], size[1])

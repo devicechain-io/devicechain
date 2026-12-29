@@ -18,13 +18,15 @@ import (
 
 const (
 	MaxBytes  = 20_000_000
-	MaxPixels = 40_000_000
+	MaxPixels = 20_000_000
 	MaxSide   = 16_384
 )
 
 var (
 	ErrTooLarge   = errors.New("picture exceeds byte limit")
 	ErrDimensions = errors.New("picture exceeds dimension limits")
+	ErrBitDepth   = errors.New("PNG bit depth exceeds 8")
+	ErrInterlaced = errors.New("interlaced PNG refused")
 	ErrInvalidPNG = errors.New("invalid PNG")
 	ErrMetadata   = errors.New("PNG metadata refused")
 	ErrAnimation  = errors.New("animated PNG refused")
@@ -42,11 +44,12 @@ type Picture struct {
 // CheckPNG accepts one still PNG. An exact-limit body requires one EOF probe
 // to distinguish it from a longer stream. Never trust a declared length.
 //
-// Per call, the input and output share one buffer capped at 20 MB. At most
-// 40 million pixels at 8 bytes each (16-bit RGBA) cost 320 MB. Even counting
-// all Adam7 pass images together adds at most another 320 MB. Budget 660 MB
-// for bulk data plus codec state and scanlines bounded by MaxSide. Callers
-// must limit concurrent checks and set read deadlines.
+// A non-interlaced PNG at up to 8 bits per sample needs one pixel array of
+// at most 80 MB (20 million pixels at 4 bytes each). Input and output share
+// a 20 MB buffer. Allow another 20 MB during buffer growth, plus codec state
+// and scanlines bounded by MaxSide. TestPixelLimitAllocations checks total
+// allocations under 130 MB for a compressible RGBA image at the pixel limit.
+// Callers must limit concurrent checks and set read deadlines.
 func CheckPNG(r io.Reader) (Picture, error) {
 	return checkPNG(r, png.Decode)
 }
@@ -59,6 +62,15 @@ func checkPNG(r io.Reader, decode func(io.Reader) (image.Image, error)) (Picture
 	cfg, err := png.DecodeConfig(bytes.NewReader(buf))
 	if err != nil {
 		return Picture{}, ErrInvalidPNG
+	}
+	// DecodeConfig verified the first IHDR, but image.Config omits the
+	// bit depth and interlace method (bytes 8 and 12 of the IHDR payload).
+	ihdr := buf[16:29]
+	if ihdr[8] > 8 {
+		return Picture{}, ErrBitDepth
+	}
+	if ihdr[12] != 0 {
+		return Picture{}, ErrInterlaced
 	}
 	if cfg.Width > MaxSide || cfg.Height > MaxSide || int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
 		return Picture{}, ErrDimensions
