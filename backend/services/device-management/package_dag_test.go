@@ -50,6 +50,7 @@ var frozenPackages = []string{
 	"internal/usageinventory",
 	"model",
 	"model/identity",
+	"packageclient",
 	"processor",
 	"proto",
 	"provisioning",
@@ -90,6 +91,7 @@ var frozenPackageEdges = []string{
 	"model -> internal/intentseam",
 	"model -> internal/selector",
 	"model -> model/identity",
+	"model -> packageclient",
 	// The readiness check compares the installed claim guard with the migration's own source text.
 	"model -> schema",
 	"processor -> config",
@@ -99,6 +101,7 @@ var frozenPackageEdges = []string{
 	"provisioning -> model",
 	"revocationupload -> model",
 	"ruleverify -> model",
+	"ruleverify -> packageclient",
 	"test -> model",
 }
 
