@@ -15,6 +15,7 @@ import { useIsMobile } from '@/lib/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { DeviceMark } from '../DeviceMark';
+import { holds } from '../rings';
 import { byElevation, toDevice, toFloor, toRoom, type FloorSelection } from '../floor-selection';
 import type { DeviceState } from '../live';
 import { readingText, shownReading, spokenDevice, type PlanDevice } from '../plan-device';
@@ -101,12 +102,13 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
       put('data-room-name', (element, key) => {
         const { middle, polygon } = named.find((room) => room.key === key)!;
         const spot = now.project(middle, 0, top);
-        // Under a marker that would hide it.
+        // Under a marker that would hide it, as long as that is still in the room.
         for (const [x, y] of tips) if (Math.abs(x - spot[0]) < element.offsetWidth / 2 + 12 && y > spot[1] - 6 && y < spot[1] + 42) spot[1] = y + 10;
-        const across = polygon.map(({ x, y }) => now.project([x, y], 0, top)[0]);
+        const outline = polygon.map(({ x, y }) => now.project([x, y], 0, top));
+        const across = outline.map(([x]) => x);
         element.style.transform = `translate(${spot[0]}px,${spot[1]}px) translate(-50%,-50%)`;
         const name = { x: spot[0], y: spot[1], half: element.offsetWidth / 2 };
-        const free = onPicture(spot) && Math.max(...across) - Math.min(...across) > name.half * 2.8
+        const free = onPicture(spot) && holds(outline, spot) && Math.max(...across) - Math.min(...across) > name.half * 2.8
           && names.every(({ x, y, half }) => Math.abs(x - name.x) > half + name.half || Math.abs(y - name.y) > 14);
         if (free) names.push(name);
         return free;

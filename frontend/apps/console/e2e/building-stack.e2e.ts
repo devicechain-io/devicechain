@@ -134,6 +134,23 @@ test('a room, a marker, a dot and a floor name are chosen with the mouse, and th
   expect(await chosen(page)).toMatch(/^2\/studio\//);
 });
 
+for (const width of [1440, 400]) test(`the name of a room stands in that room, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page);
+  for (const floor of ['g', '2']) {
+    await page.locator(`[data-floor="${floor}"]`).click();
+    await settled(page);
+    const names = page.locator('[data-room-name]:visible');
+    const rooms = await names.evaluateAll((all) => all.map((element) => element.getAttribute('data-room-name')!));
+    expect(rooms.length).toBeGreaterThan(2);
+    for (const room of rooms) {
+      const { x, y, width: across, height } = (await page.locator(`[data-room-name="${room}"]`).boundingBox())!;
+      await page.mouse.click(x + across / 2, y + height / 2);
+      expect(await chosen(page)).toBe(`${floor}/${room}/`);
+    }
+  }
+});
+
 test('a dot on another floor is chosen, and dragging turns the building without choosing', async ({ page }) => {
   await open(page);
   await expect(page.locator('[data-pin="lab-humidity"]')).toHaveCount(0);
