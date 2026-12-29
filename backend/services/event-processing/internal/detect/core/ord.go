@@ -59,6 +59,11 @@ func (e *Engine) step(phase uint8, t time.Time, rule, series string, idx int32) 
 
 // stamp gives a detection its place in the current step.
 func (e *Engine) stamp(d Detection) Detection {
+	key := SeriesKey{Rule: d.RuleID, Series: d.Series}
+	d.PreviousFall = e.lastFall[key]
+	if d.Edge == EdgeResolved {
+		d.RaisedAt = e.raised[key]
+	}
 	if e.trackOrd {
 		d.ord = e.cur
 		e.cur.sub++

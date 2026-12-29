@@ -6,7 +6,11 @@ package model
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -297,4 +301,164 @@ func sameEvents(a, b []AlarmEventType) bool {
 func (c *captureAlarmPublisher) PublishAlarmEventDedup(ctx context.Context, e *AlarmStateChangeEvent, _ string) error {
 	c.PublishAlarmEvent(ctx, e)
 	return nil
+}
+
+func cycleRequest(key string, i int) *RaiseAlarmRequest {
+	req := &RaiseAlarmRequest{AlarmKey: key, RuleID: "r", Severity: "major", RequiresPosition: new(bool),
+		Edge: AlarmEdgeRaised, OccurredTime: tsec(10 + i*10)}
+	if i >= 2 {
+		req.PreviousClearedTime = tsec(i / 2 * 20)
+	}
+	if i%2 == 1 {
+		req.Edge, req.RaisedTime = AlarmEdgeResolved, tsec(i*10)
+	}
+	return req
+}
+
+// Delay each edge to each later slot, duplicating every delivery.
+func TestAlarmCycleOneLate(t *testing.T) {
+	api, pub := newContributorTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	for late := range 6 {
+		for dest := late; dest < 6; dest++ {
+			key := fmt.Sprintf("late-%d-to-%d", late, dest)
+			order := []int{0, 1, 2, 3, 4, 5}
+			copy(order[late:dest], order[late+1:])
+			order[dest] = late
+			pub.events = nil
+			for _, i := range order {
+				req := cycleRequest(key, i)
+				for range 2 {
+					if err := api.ApplyRaiseAlarmRequest(ctx, dev, req, "MAJOR"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				row := loadAlarm(t, api, ctx, key)
+				if err := api.RDB.DB(ctx).Model(row).Update("acknowledged", true).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row := loadAlarm(t, api, ctx, key); row.ContributorVersion != 6 {
+				t.Fatalf("%s: duplicate write or missed edge, version %d", key, row.ContributorVersion)
+			}
+			if len(pub.events) != 6 {
+				t.Fatalf("%s: got %v", key, eventTypes(pub.events))
+			}
+			for i, ev := range pub.events {
+				want := AlarmEventRaised
+				if i%2 == 1 {
+					want = AlarmEventCleared
+				}
+				if ev.EventType != want || !ev.OccurredTime.Equal(tsec(10+i*10)) ||
+					!ev.RaisedTime.Equal(tsec(10+i/2*20)) || (i%2 == 0 && ev.Acknowledged) {
+					t.Fatalf("%s transition %d: %+v", key, i, ev)
+				}
+			}
+		}
+	}
+}
+
+func TestAlarmCyclePermutations(t *testing.T) {
+	api, _ := newContributorTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	order := []int{0, 1, 2, 3, 4, 5}
+	var visit func(int)
+	visit = func(start int) {
+		if start < len(order) {
+			for i := start; i < len(order); i++ {
+				order[start], order[i] = order[i], order[start]
+				visit(start + 1)
+				order[start], order[i] = order[i], order[start]
+			}
+			return
+		}
+		key := fmt.Sprint(order)
+		for _, i := range order {
+			if err := api.ApplyRaiseAlarmRequest(ctx, dev, cycleRequest(key, i), "MAJOR"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a := loadAlarm(t, api, ctx, key)
+		if a.State != string(AlarmStateCleared) || !a.ClearedTime.Time.Equal(tsec(60)) || !a.RaisedTime.Equal(tsec(50)) {
+			t.Fatalf("%s: %+v", key, a)
+		}
+	}
+	visit(0)
+}
+
+func TestAlarmCyclePredecessors(t *testing.T) {
+	api, pub := newContributorTestApi(t)
+	ctx := core.WithTenant(t.Context(), "acme")
+	apply := func(r *RaiseAlarmRequest, severity string, want ...AlarmEventType) {
+		t.Helper()
+		pub.events = nil
+		if err := api.ApplyRaiseAlarmRequest(ctx, dev, r, severity); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(eventTypes(pub.events), want) {
+			t.Fatalf("%s: events %v, want %v", r.AlarmKey, eventTypes(pub.events), want)
+		}
+	}
+	apply(cycleRequest("first", 1), "MAJOR", AlarmEventRaised, AlarmEventCleared)
+	apply(cycleRequest("first", 1), "MAJOR")
+	if a := loadAlarm(t, api, ctx, "first"); a.ContributorVersion != 2 {
+		t.Fatalf("resolve redelivery repeated a write: %+v", a)
+	}
+	apply(cycleRequest("first", 0), "MAJOR")
+	apply(cycleRequest("missing", 2), "MAJOR", AlarmEventRaised)
+	if a := loadAlarm(t, api, ctx, "missing"); a.ContributorVersion != 1 {
+		t.Fatal("previous clear created a tombstone")
+	}
+	zero := cycleRequest("equal", 0)
+	zero.OccurredTime = tsec(20)
+	apply(zero, "MAJOR", AlarmEventRaised)
+	apply(cycleRequest("equal", 2), "MAJOR", AlarmEventCleared, AlarmEventRaised)
+
+	apply(cycleRequest("manual", 0), "MAJOR", AlarmEventRaised)
+	if _, err := api.ClearAlarm(ctx, loadAlarm(t, api, ctx, "manual").Token); err != nil {
+		t.Fatal(err)
+	}
+	apply(cycleRequest("manual", 1), "MAJOR")
+	raiseEdge(t, api, ctx, "shared", "other", "CRITICAL", 5)
+	apply(cycleRequest("shared", 0), "MAJOR")
+	apply(cycleRequest("shared", 2), "MAJOR")
+	apply(cycleRequest("shared", 3), "MAJOR")
+	if a := loadAlarm(t, api, ctx, "shared"); a.State != string(AlarmStateActive) || a.Severity != "CRITICAL" {
+		t.Fatalf("other contributor lost: %+v", a)
+	}
+
+	apply(cycleRequest("inactive", 0), "MAJOR", AlarmEventRaised)
+	apply(cycleRequest("inactive", 1), "MAJOR", AlarmEventCleared)
+	apply(cycleRequest("inactive", 3), "MAJOR", AlarmEventRaised, AlarmEventCleared)
+	apply(cycleRequest("invalid", 1), "UNKNOWN")
+	future := cycleRequest("future", 1)
+	future.RaisedTime = tsec(21)
+	apply(future, "MAJOR")
+	apply(cycleRequest("bad-clear", 0), "MAJOR", AlarmEventRaised)
+	bad := cycleRequest("bad-clear", 3)
+	bad.PreviousClearedTime = tsec(31)
+	apply(bad, "MAJOR", AlarmEventCleared)
+}
+
+func TestAlarmEdgeRollingJSON(t *testing.T) {
+	old := []byte(`{"edge":"resolved","ruleId":"r","occurredTime":"2026-01-01T00:00:00Z"}`)
+	req, err := UnmarshalRaiseAlarmRequest(old)
+	if err != nil || !req.RaisedTime.IsZero() || !req.PreviousClearedTime.IsZero() {
+		t.Fatalf("old producer: %+v %v", req, err)
+	}
+	raw, err := MarshalRaiseAlarmRequest(req)
+	if err != nil || strings.Contains(string(raw), "raisedTime") || strings.Contains(string(raw), "previousClearedTime") {
+		t.Fatalf("zero stamps: %s %v", raw, err)
+	}
+	req.RaisedTime, req.PreviousClearedTime = tsec(30), tsec(20)
+	raw, err = MarshalRaiseAlarmRequest(req)
+	var legacy struct {
+		Edge         string
+		RuleID       string
+		OccurredTime time.Time
+	}
+	if err != nil || json.Unmarshal(raw, &legacy) != nil || legacy.Edge != AlarmEdgeResolved ||
+		legacy.RuleID != "r" || !legacy.OccurredTime.Equal(req.OccurredTime) {
+		t.Fatalf("old consumer: %+v %v", legacy, err)
+	}
 }

@@ -436,3 +436,32 @@ func TestEveryKindHasStrictEpisodeEdges(t *testing.T) {
 		assertStrictEpisodeEdges(t, ds)
 	}
 }
+
+func TestAlarmPredecessors(t *testing.T) {
+	rules := []Rule{{ID: "r", Kind: Threshold}}
+	for _, restart := range []bool{false, true} {
+		e := NewEngine(rules, time.Minute)
+		var fall, raise time.Time
+		for i, sec := range []int{1, 2, 2, 2, 3, 4} {
+			if restart {
+				data, err := e.Snapshot()
+				if err != nil {
+					t.Fatal(err)
+				}
+				e, err = Restore(rules, time.Minute, data)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := feedEvent(e, uint64(i+1), "r", "d", sec, 90, i%2 == 0)
+			if len(got) != 1 || !got[0].PreviousFall.Equal(fall) || !got[0].RaisedAt.Equal(raise) {
+				t.Fatalf("restart=%v edge %d: want previous fall %v raise %v, got %+v", restart, i, fall, raise, got)
+			}
+			if i%2 == 0 {
+				raise = got[0].At
+			} else {
+				fall, raise = got[0].At, time.Time{}
+			}
+		}
+	}
+}

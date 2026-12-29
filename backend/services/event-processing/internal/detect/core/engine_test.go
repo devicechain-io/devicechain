@@ -213,11 +213,9 @@ func runClean(rules []Rule, steps []step) []Detection {
 	return all
 }
 
-// identity strips the informational Value payload (slice 6a), leaving the dedup identity
-// (RuleID, Series, Kind, At) — the exact key a downstream at-least-once collapse uses. Value is
-// deterministic too (TestDeterministic compares full structs), but it is not part of identity, so
-// the replay/expected set comparison must not depend on it.
+// identity drops reading and cycle metadata. Determinism still compares complete detections.
 func identity(d Detection) Detection {
+	d.PreviousFall, d.RaisedAt = time.Time{}, time.Time{}
 	d.Value, d.HasValue = 0, false
 	return d
 }
