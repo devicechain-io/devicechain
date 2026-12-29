@@ -94,6 +94,17 @@ func TestOutcomeChangedRowShape(t *testing.T) {
 	a.Rows[0].Window.Binding = "stale"
 	_, err = c.ObserveOutcomes(tenantCtx(t), b)
 	require.Error(t, err)
+	a.Rows[0] = outcome.Result{Token: "a", Version: 1, Reason: outcome.Unavailable}
+	_, err = c.ObserveOutcomes(tenantCtx(t), b)
+	require.NoError(t, err)
+	a.Rows[0].Window.Binding = "stale"
+	a.Rows[0].Reason = "BASELINE_CHANGED"
+	a.Rows[0].Facts = outcome.Facts{Device: "d", Incarnation: 7, Revision: 1, KeyGeneration: 1}
+	_, err = c.ObserveOutcomes(tenantCtx(t), b)
+	require.Error(t, err)
+	a.Rows[0].Window = outcome.Window{}
+	_, err = c.ObserveOutcomes(tenantCtx(t), b)
+	require.NoError(t, err)
 	a = outcome.Answer{Reason: outcome.TargetChanged}
 	_, err = c.ObserveOutcomes(tenantCtx(t), b)
 	require.Error(t, err)

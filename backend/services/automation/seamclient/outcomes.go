@@ -49,11 +49,17 @@ func (c *Client) ObserveOutcomes(ctx context.Context, b outcome.Batch) (outcome.
 			if r.Token != t.Token || r.Version != t.Version {
 				return false, bad
 			}
-			if r.Reason == outcome.TargetChanged && reflect.DeepEqual(r, outcome.Result{Token: t.Token, Version: t.Version, Reason: outcome.TargetChanged}) {
+			if (r.Reason == outcome.TargetChanged || r.Reason == outcome.Unavailable) &&
+				reflect.DeepEqual(r, outcome.Result{Token: t.Token, Version: t.Version, Reason: r.Reason}) {
 				continue
 			}
-			if r.Reason != "" || r.Incarnation != t.Incarnation || r.Generation != t.Generation ||
-				r.Window.Binding == "" || !r.Window.ValidSize() {
+			if r.Incarnation != t.Incarnation || r.Generation != t.Generation {
+				return false, bad
+			}
+			if r.Reason == outcome.BaselineChanged && r.Device != "" && r.Revision > 0 && r.KeyGeneration > 0 && reflect.DeepEqual(r.Window, outcome.Window{}) {
+				continue
+			}
+			if r.Reason != "" || r.Window.Binding == "" || !r.Window.ValidSize() {
 				return false, bad
 			}
 		}

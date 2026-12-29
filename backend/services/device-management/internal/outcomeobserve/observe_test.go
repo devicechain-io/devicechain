@@ -135,5 +135,34 @@ func TestObserveLaterPublication(t *testing.T) {
 	b.Targets[1].Window.Binding = "stale"
 	a = Observe(f.ctx, api, f.manager, b)
 	require.True(t, a.Complete)
+	require.EqualValues(t, "BASELINE_CHANGED", a.Rows[1].Reason)
+	require.Equal(t, head.Rows[0].Facts, a.Rows[1].Facts)
+	require.Empty(t, a.Rows[1].Window)
+}
+
+func TestObserveMissingConfigurationWaits(t *testing.T) {
+	f, api, b := door(t)
+	require.NoError(t, api.RDB.DB(f.ctx).Where("device_id = ?", 7).Delete(&model.DeviceConfigurationRevision{}).Error)
+	replaced := b.Targets[0]
+	replaced.Token, replaced.Incarnation = "other", 8
+	b.Targets = append(b.Targets, replaced)
+	a := Observe(f.ctx, api, f.manager, b)
+	require.True(t, a.Complete)
+	require.Equal(t, outcome.Unavailable, a.Rows[0].Reason)
 	require.Equal(t, outcome.TargetChanged, a.Rows[1].Reason)
+}
+
+func TestObserveAppliedAfterPublication(t *testing.T) {
+	f, api, b := door(t)
+	db := api.RDB.DB(f.ctx).Model(&model.DeviceConfigurationState{}).Where("device_id = ?", 7)
+	require.NoError(t, db.Update("reported_status", "RECEIVED").Error)
+	a := Observe(f.ctx, api, f.manager, b)
+	require.Zero(t, a.Rows[0].AppliedAt())
+	b.After, b.Targets[0].Window = a.Position, a.Rows[0].Window
+	require.NoError(t, db.Update("reported_status", "APPLIED").Error)
+	f.publish(t, message(t, "one", sample()))
+	row := Observe(f.ctx, api, f.manager, b).Rows[0]
+	require.EqualValues(t, "BASELINE_CHANGED", row.Reason)
+	require.NotZero(t, row.AppliedAt())
+	require.Empty(t, row.Window)
 }

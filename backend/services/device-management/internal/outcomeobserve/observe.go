@@ -58,7 +58,7 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 				if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, unitswap.ErrBlocked) {
 					continue
 				}
-				if err != nil {
+				if err != nil && !errors.Is(err, model.ErrOutcomeBaseline) {
 					return true, err
 				}
 				t := b.Targets[i]
@@ -80,13 +80,17 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 		return ledger.Digest([]any{tenant, pos, rules[i].Digest(), outcome.Result{Token: t.Token, Version: t.Version, Facts: f, Window: w}})
 	}
 	targets := map[string]Target{}
+	changed := make([]bool, len(before))
 	for i, f := range before {
 		t := b.Targets[i]
 		pos := b.After
 		pos.Sequence = max(pos.Sequence, t.Start)
 		want, err := bind(i, f, t.Window, pos)
-		if f.Device == "" || t.Window.Binding != "" && (err != nil || want != t.Window.Binding || b.After == (Position{})) {
-			before[i] = outcome.Facts{}
+		if err != nil {
+			return fail
+		}
+		changed[i] = t.Window.Binding != "" && (want != t.Window.Binding || b.After == (Position{}))
+		if f.KeyGeneration == 0 || changed[i] {
 			continue
 		}
 		p := rules[i].Parameters()
@@ -109,8 +113,20 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 	for i, f := range before {
 		t, s := b.Targets[i], rules[i]
 		row := outcome.Result{Token: t.Token, Version: t.Version, Facts: f, Window: t.Window}
-		if f.Device == "" || f != after[i] || t.Start > head.Sequence {
+		if f.Device == "" || after[i].Device == "" {
 			a.Rows = append(a.Rows, outcome.Result{Token: t.Token, Version: t.Version, Reason: outcome.TargetChanged})
+			continue
+		}
+		if t.Start > head.Sequence {
+			fail.Reason = outcome.ResetRequired
+			return fail
+		}
+		if after[i].KeyGeneration == 0 {
+			a.Rows = append(a.Rows, outcome.Result{Token: t.Token, Version: t.Version, Reason: outcome.Unavailable})
+			continue
+		}
+		if changed[i] || f != after[i] {
+			a.Rows = append(a.Rows, outcome.Result{Token: t.Token, Version: t.Version, Reason: outcome.BaselineChanged, Facts: after[i]})
 			continue
 		}
 		if t.Window.Binding == "" {

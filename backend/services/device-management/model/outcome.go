@@ -5,12 +5,16 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/outcome"
 	"gorm.io/gorm"
 )
+
+// ErrOutcomeBaseline returns the verified identity with no usable configuration.
+var ErrOutcomeBaseline = errors.New("outcome configuration baseline unavailable")
 
 // OutcomeFacts runs entirely on the seam's repeatable-read snapshot.
 func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
@@ -61,8 +65,12 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 	if err != nil {
 		return f, err
 	}
-	if rev == nil || f.Measurement == 0 || f.Setting == 0 {
+	if f.Measurement == 0 || f.Setting == 0 {
 		return f, gorm.ErrRecordNotFound
+	}
+	f.Device, f.Profile, f.Incarnation, f.Generation = d.Token, p.ProfileVersion, uint64(d.ID), uint64(generation)
+	if rev == nil {
+		return f, ErrOutcomeBaseline
 	}
 	if generation != 0 {
 		var swap UnitReplacement
@@ -78,7 +86,7 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 		return f, err
 	}
 	if isStale(rev, doc) {
-		return f, gorm.ErrRecordNotFound
+		return f, ErrOutcomeBaseline
 	}
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(doc.Canonical, &values); err != nil {
@@ -94,13 +102,12 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 		return f, err
 	}
 	if f.KeyGeneration == 0 {
-		return f, gorm.ErrRecordNotFound
+		return f, ErrOutcomeBaseline
 	}
 	var r DeviceConfigurationState
 	if err := tx.Where("device_id = ?", d.ID).Limit(1).Find(&r).Error; err != nil {
 		return f, err
 	}
-	f.Device, f.Profile, f.Incarnation, f.Generation = d.Token, p.ProfileVersion, uint64(d.ID), uint64(generation)
 	f.Revision, f.Digest = rev.Revision, rev.Digest
 	f.ReportStatus, f.ReportRevision, f.ReportDigest, f.ReportedAt = r.ReportedStatus.String, r.ReportedRevision.Int64, r.ReportedDigest.String, r.ReportedAt.Time
 	return f, nil

@@ -28,6 +28,7 @@ type publication struct {
 	Owner, Refusal string
 	Baseline       o.Facts
 	Head           o.Position
+	Since          time.Time `json:",omitzero"`
 }
 
 func (api *Api) observeTrial(ctx context.Context, b o.Batch) o.Answer {
@@ -55,20 +56,29 @@ func (api *Api) writeTrial(ctx context.Context, fn func(*gorm.DB, *outcomeRuntim
 	}
 	ctx, inc := rdb.ObserveFreshTenantIncarnation(ctx)
 	return api.write(ctx, tenant, func(tx *gorm.DB, _ time.Time) error {
-		var rt outcomeRuntime
-		if err := tx.Where("tenant_id = ?", tenant).Limit(1).Find(&rt).Error; err != nil {
+		rt, s, err := loadTrial(tx, tenant, inc)
+		if err != nil {
 			return err
-		}
-		s := trialState{Batch: o.Batch{Epoch: inc.Epoch.UTC()}, Published: map[string]publication{}}
-		if !inc.Known || rt.TenantId != "" && (!o.Decode(rt.State, &s) || !s.Epoch.Equal(inc.Epoch) || !s.ValidSize()) {
-			return ErrClaimLost
 		}
 		now, err := api.dbNow(tx)
 		if err != nil {
 			return err
 		}
-		return fn(tx, &rt, &s, now)
+		return fn(tx, rt, s, now)
 	})
+}
+
+func loadTrial(tx *gorm.DB, tenant string, inc *rdb.TenantIncarnation) (*outcomeRuntime, *trialState, error) {
+	var rt outcomeRuntime
+	if err := tx.Where("tenant_id = ?", tenant).Limit(1).Find(&rt).Error; err != nil {
+		return nil, nil, err
+	}
+	s := trialState{Batch: o.Batch{Epoch: inc.Epoch.UTC()}, Published: map[string]publication{}}
+	if !inc.Known || rt.TenantId != "" && (!o.Decode(rt.State, &s) || !s.Epoch.Equal(inc.Epoch) ||
+		len(s.Targets) != len(s.Published) || len(s.Targets) > 0 && !s.ValidSize()) {
+		return nil, nil, ErrClaimLost
+	}
+	return &rt, &s, nil
 }
 
 func (rt *outcomeRuntime) store(tx *gorm.DB, s *trialState) error {
@@ -123,7 +133,7 @@ func (api *Api) PublishOutcome(ctx context.Context, t o.Target, approved o.Profi
 	t.Window, t.Start = a.Rows[0].Window, a.Position.Sequence
 	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
 		if len(s.Targets) == 0 {
-			s.After = a.Position
+			s.After, s.Reset, rt.DueAt = a.Position, false, now
 		}
 		if !s.Epoch.Equal(inc.Epoch) || s.After.Subject != a.Position.Subject || !s.After.Generation.Equal(a.Position.Generation) || s.After.Sequence > t.Start {
 			return refuse(CodeConflict, "outcome stream moved")
@@ -136,13 +146,40 @@ func (api *Api) PublishOutcome(ctx context.Context, t o.Target, approved o.Profi
 			i = len(s.Targets)
 			s.Targets = append(s.Targets, o.Target{})
 		}
-		if t.Version != s.Targets[i].Version+1 {
+		var last OutcomeVersion
+		if err := tx.Select("version").Where("tenant_id = ? AND token = ?", tenant, t.Token).
+			Order("version DESC").Limit(1).Find(&last).Error; err != nil {
+			return err
+		}
+		if t.Version != int64(last.Version)+1 {
 			return refuse(CodeConflict, "expected the next outcome version")
 		}
-		s.Targets[i], s.Published[t.Token] = t, publication{Owner: actor, Baseline: a.Rows[0].Facts, Head: a.Position}
+		s.Targets[i], s.Published[t.Token] = t, publication{Owner: actor, Baseline: a.Rows[0].Facts, Head: a.Position, Since: now}
 		v := OutcomeVersion{Token: t.Token, Version: int32(t.Version), Spec: t.Spec, SpecDigest: spec.Digest(), CompilerBuild: intent.CompilerBuild, PublishedBy: actor, PublishedAt: now}
 		if err := tx.Create(&v).Error; err != nil {
 			return err
+		}
+		rt.ClaimUntil = time.Time{}
+		return rt.store(tx, s)
+	})
+}
+
+func (s *trialState) index(token string, version int32) int {
+	return slices.IndexFunc(s.Targets, func(t o.Target) bool { return t.Token == token && t.Version == int64(version) })
+}
+
+// RetireOutcome fences in-flight ticks and leaves the immutable version stream intact.
+// A zero due time parks the tenant row when the last publication leaves.
+func (api *Api) RetireOutcome(ctx context.Context, token string, version int32) error {
+	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, _ time.Time) error {
+		i := s.index(token, version)
+		if i < 0 {
+			return refuse(CodeVersionMismatch, "expected the current outcome publication")
+		}
+		s.Targets = slices.Delete(s.Targets, i, i+1)
+		delete(s.Published, token)
+		if len(s.Targets) == 0 {
+			rt.DueAt = time.Time{}
 		}
 		rt.ClaimUntil = time.Time{}
 		return rt.store(tx, s)
@@ -154,7 +191,7 @@ func (api *Api) tickOutcomes(ctx context.Context) error {
 	var claim outcomeRuntime
 	var state *trialState
 	err := api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
-		if rt.TenantId == "" || now.Before(rt.DueAt) || now.Before(rt.ClaimUntil) {
+		if len(s.Targets) == 0 || now.Before(rt.DueAt) || now.Before(rt.ClaimUntil) {
 			return nil
 		}
 		rt.ClaimGen++
@@ -217,6 +254,14 @@ func (api *Api) tickOutcomes(ctx context.Context) error {
 	})
 }
 
+func trialSpec(t o.Target) (o.Spec, error) {
+	var profile o.Profile
+	if err := json.Unmarshal([]byte(t.Spec), &profile); err != nil {
+		return o.Spec{}, err
+	}
+	return o.Parse([]byte(t.Spec), profile)
+}
+
 type trialEvidence struct {
 	Before, After o.Position
 	Publication   publication
@@ -236,23 +281,26 @@ func (s *trialState) evaluate(tenant string, before o.Position, a o.Answer, stan
 		d := o.Decision{Action: o.Wait, Reason: string(a.Reason)}
 		if a.Complete {
 			r := a.Rows[i]
-			if s.Reset {
-				p.Head, p.Baseline = a.Position, r.Facts
+			// The first read after a baseline change has no binding to compare.
+			if !s.Reset && r.Reason == "" && t.Window.Binding == "" && r.Facts != p.Baseline {
+				r.Reason, r.Window = o.BaselineChanged, o.Window{}
+			}
+			if s.Reset || r.Reason == o.BaselineChanged {
+				p.Head, p.Baseline, p.Since = a.Position, r.Facts, now
 				e.Publication = p
 			}
 			e.After, e.Result = a.Position, r
 			s.Targets[i].Window, s.Targets[i].Start = r.Window, 0
-			var profile o.Profile
-			if err := json.Unmarshal([]byte(t.Spec), &profile); err != nil {
-				return nil, err
-			}
-			spec, err := o.Parse([]byte(t.Spec), profile)
+			spec, err := trialSpec(t)
 			if err != nil {
 				return nil, err
 			}
 			switch {
 			case p.Refusal != "":
 				d = o.Decision{Action: o.Refuse, Reason: p.Refusal}
+			case r.Reason == o.BaselineChanged || r.Reason == o.Unavailable:
+				d.Reason = string(r.Reason)
+				s.Targets[i].Start = a.Position.Sequence
 			case r.Reason != "":
 				d = o.Decision{Action: o.Refuse, Reason: string(r.Reason)}
 			case r.Window.Conflict != nil:
@@ -292,7 +340,7 @@ func (s *trialState) evaluate(tenant string, before o.Position, a o.Answer, stan
 
 func (r *Reconciler) outcomePass(ctx context.Context) error {
 	tenants, err := r.API.RDB.TenantsWithMatching(ctx, &outcomeRuntime{}, func(db *gorm.DB) *gorm.DB {
-		return db.Where("due_at <= ? AND claim_until <= ?", rdb.WallNowExpr(db, r.API.now), rdb.WallNowExpr(db, r.API.now))
+		return db.Where("due_at <> ? AND due_at <= ? AND claim_until <= ?", time.Time{}, rdb.WallNowExpr(db, r.API.now), rdb.WallNowExpr(db, r.API.now))
 	})
 	if err != nil {
 		return err

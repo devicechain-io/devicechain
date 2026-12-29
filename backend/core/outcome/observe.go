@@ -75,9 +75,10 @@ type Result struct {
 type Reason string
 
 const (
-	Unavailable   Reason = "EVIDENCE_UNAVAILABLE"
-	TargetChanged Reason = "TARGET_CHANGED"
-	ResetRequired Reason = "RESET_REQUIRED"
+	Unavailable     Reason = "EVIDENCE_UNAVAILABLE"
+	TargetChanged   Reason = "TARGET_CHANGED"
+	BaselineChanged Reason = "BASELINE_CHANGED"
+	ResetRequired   Reason = "RESET_REQUIRED"
 )
 
 type Answer struct {
@@ -134,7 +135,7 @@ func (f Facts) AppliedAt() time.Time {
 	return time.Time{}
 }
 
-// FreshReadings checks the readings even when Evaluate stopped at settling
+// FreshReadings checks both sensors even when Evaluate stopped at settling
 // before inspecting their clocks.
 func (e Evidence) FreshReadings(s Spec, now time.Time) bool {
 	for _, r := range e.Readings {
@@ -142,5 +143,5 @@ func (e Evidence) FreshReadings(s Spec, now time.Time) bool {
 			return false
 		}
 	}
-	return len(e.Readings) != 0
+	return len(e.Readings) != 0 && e.Actual.timing(now, seconds(s.doc.MaxAgeSeconds)) == ""
 }

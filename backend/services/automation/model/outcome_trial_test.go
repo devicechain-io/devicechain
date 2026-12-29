@@ -11,18 +11,21 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/ledger"
 	o "github.com/devicechain-io/dc-microservice/outcome"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 )
 
 type trialFeed struct {
 	*storeSeam
 	now      time.Time
+	applied  time.Time
 	conflict bool
 	settling bool
 	during   func()
 	after    uint64
 	head     uint64
 	reason   o.Reason
+	change   o.Reason
 }
 
 func (f *trialFeed) ObserveOutcomes(_ context.Context, b o.Batch) (o.Answer, error) {
@@ -40,7 +43,7 @@ func (f *trialFeed) ObserveOutcomes(_ context.Context, b o.Batch) (o.Answer, err
 	a := o.Answer{Complete: true, Position: o.Position{Subject: "s", Generation: time.Unix(1, 0).UTC(), Sequence: f.head}}
 	for _, target := range b.Targets {
 		row := o.Result{Token: target.Token, Version: target.Version, Window: o.Window{Binding: "bound"},
-			Facts: o.Facts{Incarnation: 7, Value: 21, Revision: 1, ReportRevision: 1, Digest: "d", ReportDigest: "d", ReportStatus: "APPLIED", ReportedAt: f.now.Add(-time.Hour)}}
+			Facts: o.Facts{Incarnation: 7, Value: 21, Revision: 1, ReportRevision: 1, Digest: "d", ReportDigest: "d", ReportStatus: "APPLIED", ReportedAt: f.applied}}
 		if b.After.Subject != "" {
 			s := o.Sample{Exact: true, Reading: o.Reading{ID: "one", Value: 180, Unit: "C", At: f.now.Add(-time.Second), Received: f.now.Add(-time.Second)}}
 			row.Window.Readings = []o.Sample{s}
@@ -57,6 +60,12 @@ func (f *trialFeed) ObserveOutcomes(_ context.Context, b o.Batch) (o.Answer, err
 				row.Window.Conflict.Actual.Value = 19
 			}
 		}
+		if f.change != "" {
+			row.Reason, row.Window = f.change, o.Window{}
+			if f.change == o.Unavailable {
+				row.Facts = o.Facts{}
+			}
+		}
 		a.Rows = append(a.Rows, row)
 	}
 	return a, nil
@@ -64,6 +73,7 @@ func (f *trialFeed) ObserveOutcomes(_ context.Context, b o.Batch) (o.Answer, err
 
 func trial(t *testing.T, st storage) (*Api, *trialFeed, func(string, int64) error) {
 	f := &trialFeed{storeSeam: newStoreSeam(), now: time.Now().UTC()}
+	f.applied = f.now.Add(-time.Hour)
 	api := st.api(f)
 	api.Now = func() time.Time { return f.now }
 	api.OutcomePreview = true
@@ -154,6 +164,31 @@ func TestOutcomeFifthPublication(t *testing.T) {
 	require.Equal(t, CodeQuotaExceeded, refusal.Code)
 }
 
+func TestOutcomeBaselineRestarts(t *testing.T) {
+	api, f, _ := trial(t, sqliteStorage(t))
+	for _, reason := range []o.Reason{"", "BASELINE_CHANGED", "", o.Unavailable, ""} {
+		if reason == "BASELINE_CHANGED" {
+			f.applied = f.applied.Add(time.Minute)
+		}
+		f.change = reason
+		require.NoError(t, api.tickOutcomes(tenantCtx(tenantA)))
+		f.now = f.now.Add(time.Minute)
+	}
+	rows := decisions(t, api)
+	require.Equal(t, "WAIT", rows[1].Action)
+	require.Equal(t, "BASELINE_CHANGED", rows[1].Reason)
+	require.Equal(t, "STEP", rows[2].Action)
+	require.Equal(t, "WAIT", rows[3].Action)
+	require.Equal(t, "STEP", rows[4].Action)
+	var changed, next trialEvidence
+	require.NoError(t, json.Unmarshal([]byte(rows[1].Evidence), &changed))
+	require.NoError(t, json.Unmarshal([]byte(rows[2].Evidence), &next))
+	require.Equal(t, changed.Result.Facts, next.Publication.Baseline)
+	require.Equal(t, changed.After, next.Publication.Head)
+	require.Equal(t, changed.After.Sequence, next.Target.Start)
+	require.Empty(t, next.Target.Window)
+}
+
 func TestOutcomeWaitPreservesPosition(t *testing.T) {
 	api, f, _ := trial(t, sqliteStorage(t))
 	f.fail = ErrSeamUnserved
@@ -216,4 +251,119 @@ func TestOutcomeStaleDuringSettling(t *testing.T) {
 	var e trialEvidence
 	require.NoError(t, json.Unmarshal([]byte(row.Evidence), &e))
 	require.False(t, e.Complete)
+}
+
+func TestOutcomeRetire(t *testing.T) {
+	api, f, publish := trial(t, sqliteStorage(t))
+	ctx := tenantCtx(tenantA)
+	require.NoError(t, api.tickOutcomes(ctx))
+	for _, token := range []string{"b", "c", "d"} {
+		require.NoError(t, publish(token, 1))
+	}
+	f.now = f.now.Add(time.Minute)
+	f.during = func() { require.NoError(t, api.RetireOutcome(ctx, "a", 1)) }
+	require.ErrorIs(t, api.tickOutcomes(ctx), ErrClaimLost)
+	f.during = nil
+	require.NoError(t, api.tickOutcomes(ctx))
+	rows := decisions(t, api)
+	require.Len(t, rows, 4)
+	require.Equal(t, "a", rows[0].Token)
+	require.Equal(t, "b", rows[1].Token)
+	require.Error(t, publish("a", 1))
+	require.NoError(t, publish("a", 2))
+	require.Error(t, api.RetireOutcome(ctx, "a", 1))
+	for _, token := range []string{"b", "c", "d"} {
+		require.NoError(t, api.RetireOutcome(ctx, token, 1))
+	}
+	require.NoError(t, api.RetireOutcome(ctx, "a", 2))
+	f.now = f.now.Add(time.Minute)
+	f.during = func() { t.Fatal("observed after retirement") }
+	require.NoError(t, api.tickOutcomes(ctx))
+	f.during = nil
+	require.NoError(t, publish("a", 3))
+}
+
+func TestOutcomeTrialReport(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		covered, gap int
+		counts       bool
+	}{
+		{"90 percent", 1296, 1, true},
+		{"89 percent", 1282, 2, false},
+		{"30 minute gap", 1410, 30, true},
+		{"31 minute gap", 1409, 31, false},
+		{"earlier baseline", 1439, 1, true},
+		{"incomplete", 1439, 1, true},
+		{"last incomplete", 1439, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, f, _ := trial(t, sqliteStorage(t))
+			ctx := tenantCtx(tenantA)
+			f.now = f.now.Add(24 * time.Hour)
+			require.NoError(t, api.tickOutcomes(ctx))
+			last := decisions(t, api)[0]
+			var ev trialEvidence
+			require.NoError(t, json.Unmarshal([]byte(last.Evidence), &ev))
+			var rows []OutcomeDecision
+			var digests []string
+			for i := range 1440 {
+				row, e := last, ev
+				row.EvaluatedAt = f.now.Add(time.Duration(i-1439) * time.Minute)
+				switch tc.name {
+				case "90 percent", "89 percent":
+					if i%10 == 0 || tc.name == "89 percent" && i%10 == 1 && i < 140 {
+						continue
+					}
+				case "30 minute gap", "31 minute gap":
+					if i >= 100 && i < 100+tc.gap {
+						continue
+					}
+				case "earlier baseline":
+					if i == 0 {
+						e.Publication.Baseline.KeyGeneration++
+					}
+				case "incomplete", "last incomplete":
+					if i == 0 && tc.name == "incomplete" || i == 1439 && tc.name == "last incomplete" {
+						row.Action, row.Reason, row.Next, e.Complete = "WAIT", "TIME", nil, false
+					}
+				}
+				e.Standing.Qualifies = new(i == 1439)
+				raw, err := json.Marshal(e)
+				require.NoError(t, err)
+				row.Evidence, row.Digest = string(raw), ""
+				row.Digest, err = ledger.Digest(row)
+				require.NoError(t, err)
+				rows = append(rows, row)
+				if tc.name != "earlier baseline" || i != 0 {
+					digests = append(digests, row.Digest)
+				}
+			}
+			db := api.RDB.DB(ctx)
+			require.NoError(t, db.Where("digest = ?", last.Digest).Delete(&OutcomeDecision{}).Error)
+			require.NoError(t, rdb.CreateChunked(db, &rows).Error)
+			rep, err := api.OutcomeTrialReport(ctx, "a", 1)
+			require.NoError(t, err)
+			require.Equal(t, tc.counts, rep.Counts)
+			require.Equal(t, tc.covered, rep.CoveredMinutes)
+			require.Equal(t, tc.gap, rep.LongestGapMinutes)
+			require.True(t, *rep.Standing.Qualifies)
+			require.Equal(t, digests[0], rep.First.Digest)
+			require.Equal(t, digests[len(digests)-1], rep.Last.Digest)
+			digest, err := ledger.Digest(digests)
+			require.NoError(t, err)
+			require.Equal(t, digest, rep.DecisionsDigest)
+			if tc.name == "incomplete" {
+				require.EqualValues(t, 1, rep.Actions["WAIT"])
+				require.EqualValues(t, 1, rep.Reasons["TIME"])
+				again, err := api.OutcomeTrialReport(ctx, "a", 1)
+				require.NoError(t, err)
+				require.Equal(t, rep, again)
+				f.now = f.now.Add(6 * time.Minute)
+				stale, err := api.OutcomeTrialReport(ctx, "a", 1)
+				require.NoError(t, err)
+				require.False(t, stale.Counts)
+			}
+		})
+	}
 }
