@@ -1,0 +1,398 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The building in 3D in a real browser with a real graphics context: what can be chosen and how, that
+// nothing is drawn while nothing changes, and what is left when the graphics go away. STACK_SHOTS names a
+// directory for pictures; STACK_MEASURE=1 also measures frames on a building at the limits.
+
+import { expect, test, type Page } from '@playwright/test';
+import { faults, fullPageShot } from './page-checks';
+import { expectPainted, painted, watchPainted } from './painted';
+
+const shots = process.env.STACK_SHOTS;
+
+interface Gl { frames: number; calls: number; triangles: number; dots: number }
+
+/** Counts what the page asks the graphics card for. */
+const countDrawing = (page: Page) => page.addInitScript(() => {
+  const gl: Gl = { frames: 0, calls: 0, triangles: 0, dots: 0 };
+  Object.assign(window, { gl });
+  const { drawArrays, clear } = WebGL2RenderingContext.prototype;
+  WebGL2RenderingContext.prototype.clear = function (mask) { Object.assign(gl, { frames: gl.frames + 1, calls: 0, triangles: 0, dots: 0 }); clear.call(this, mask); };
+  WebGL2RenderingContext.prototype.drawArrays = function (mode, first, count) {
+    gl.calls += 1;
+    if (mode === this.TRIANGLES) gl.triangles += count / 3;
+    if (mode === this.POINTS) gl.dots += count;
+    drawArrays.call(this, mode, first, count);
+  };
+});
+const drawn = (page: Page) => page.evaluate(() => ({ ...(window as unknown as { gl: Gl }).gl }));
+/** Waits until two looks in a row find the same number of frames. */
+async function settled(page: Page): Promise<Gl> {
+  let before = -1;
+  await expect.poll(async () => { const { frames } = await drawn(page); const same = frames === before && frames > 0; before = frames; return same; }, { intervals: [250] }).toBe(true);
+  return drawn(page);
+}
+
+const errors: string[] = [];
+test.beforeEach(async ({ page }) => {
+  errors.length = 0;
+  page.on('pageerror', ({ message }) => errors.push(message));
+  // Looking at every frame takes time of its own.
+  if (!process.env.STACK_MEASURE) await watchPainted(page);
+});
+test.afterEach(async ({ page }) => {
+  expect(errors).toEqual([]);
+  if (!process.env.STACK_MEASURE) expect((await painted(page)).empty, 'frames in which the building was missing').toBe(0);
+});
+
+const toFloor = (page: Page, short: string) => page.getByTestId('floors').getByRole('radio', { name: new RegExp(`^${short}\\b`) }).click();
+const VIEWS = { plan: 'Flat plan', stack: 'Stacked floors', full: '3D with walls' };
+const show = (page: Page, view: keyof typeof VIEWS) => page.getByRole('radio', { name: VIEWS[view] }).click();
+const chosen = (page: Page) => page.locator('main').getAttribute('data-chosen');
+async function open(page: Page, query = '', view: keyof typeof VIEWS = 'stack') {
+  await countDrawing(page);
+  await page.goto(`/e2e/page/building-stack.html?${query}`);
+  await expect(page.getByTestId('plan')).toBeVisible();
+  if (view === 'plan') return;
+  await show(page, view);
+  // Long enough for a building at the limits, drawn without a graphics card on a busy machine.
+  await expect(page.locator('[data-floor="g"], [data-floor="f0"]').first()).toBeVisible({ timeout: 20_000 });
+}
+/** Where the tip of a device's marker is: just below it is the floor of its room. */
+async function under(page: Page, device: string) {
+  await settled(page);
+  const box = (await page.locator(`[data-pin="${device}"]`).boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height + 5 };
+}
+
+for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'dark']) for (const width of [1440, 400]) {
+  test(`${view}, ${theme}, ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, `theme=${theme}`, view);
+    await expectPainted(page, theme);
+    await fullPageShot(page, shots, `${view}-ground-${width}-${theme}`);
+    expect(await faults(page)).toEqual([]);
+    await toFloor(page, '2');
+    await page.getByRole('button', { name: /^Cold store \d/ }).click();
+    await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
+    await settled(page);
+    await page.getByRole('application').scrollIntoViewIfNeeded();
+    const names = (await page.locator('[data-room-name]:visible').evaluateAll((all) => all.map((element) => { const { x, y, right, bottom } = element.getBoundingClientRect(); return { x, y: y + 2, right, bottom: bottom - 2 }; })));
+    expect(names.length).toBeGreaterThan(1);
+    expect(names.filter((a, i) => names.some((b, j) => j > i && a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom))).toEqual([]);
+    await expectPainted(page, theme);
+    await fullPageShot(page, shots, `${view}-cold-store-${width}-${theme}`);
+    expect(await faults(page)).toEqual([]);
+  });
+}
+
+for (const lang of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(`full in ${lang}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto(`/e2e/page/building-stack.html?lang=${lang}`);
+  await page.locator('[data-shot-option="full"]').click();
+  await expect(page.locator('[data-floor="g"]')).toBeVisible();
+  await expectPainted(page);
+  await fullPageShot(page, shots, `full-${lang}-${width}`);
+  expect(await faults(page)).toEqual([]);
+});
+
+test('three.js is asked for when 3D is opened and not before', async ({ page }) => {
+  const asked: string[] = [];
+  page.on('request', (request) => { if (/three|scene\.js/.test(request.url())) asked.push(request.url()); });
+  await open(page, '', 'plan');
+  await page.getByRole('button', { name: /^Café fridge/ }).first().click();
+  await page.waitForLoadState('networkidle');
+  expect(asked).toEqual([]);
+  await show(page, 'stack');
+  await expect(page.locator('[data-floor="g"]')).toBeVisible();
+  expect(asked.some((url) => url.includes('three'))).toBe(true);
+});
+
+test('a room, a marker, a dot and a floor name are chosen with the mouse, and the choice stays from view to view', async ({ page }) => {
+  await open(page);
+  const cold = await under(page, 'cold-1');
+  await page.mouse.click(cold.x, cold.y);
+  expect(await chosen(page)).toBe('2/cold/');
+  await show(page, 'full');
+  await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
+  expect(await chosen(page)).toBe('2/cold/');
+  await page.locator('[data-pin="cold-1"]').click();
+  await show(page, 'plan');
+  await expect(page.locator('[data-testid=plan] [data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
+  await show(page, 'stack');
+  await expect(page.locator('[data-testid=stack] [data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
+  expect(await chosen(page)).toBe('2/cold/cold-1');
+  await page.locator('[data-floor="1"]').click();
+  expect(await chosen(page)).toBe('1//');
+  // Its floor is no longer the chosen one, so this device is a dot now, where its marker was.
+  await page.locator('[data-floor="2"]').click();
+  await settled(page);
+  const spot = await under(page, 'studio-climate');
+  await page.locator('[data-floor="2"]').click();
+  await page.mouse.click(spot.x, spot.y - 5);
+  expect(await chosen(page)).toMatch(/^2\/studio\//);
+});
+
+for (const width of [1440, 400]) test(`the name of a room stands in that room, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page);
+  for (const floor of ['g', '2']) {
+    await page.locator(`[data-floor="${floor}"]`).click();
+    await settled(page);
+    const names = page.locator('[data-room-name]:visible');
+    const rooms = await names.evaluateAll((all) => all.map((element) => element.getAttribute('data-room-name')!));
+    expect(rooms.length).toBeGreaterThan(2);
+    for (const room of rooms) {
+      const { x, y, width: across, height } = (await page.locator(`[data-room-name="${room}"]`).boundingBox())!;
+      await page.mouse.click(x + across / 2, y + height / 2);
+      expect(await chosen(page)).toBe(`${floor}/${room}/`);
+    }
+  }
+});
+
+test('a dot on another floor is chosen, and dragging turns the building without choosing', async ({ page }) => {
+  await open(page);
+  await expect(page.locator('[data-pin="lab-humidity"]')).toHaveCount(0);
+  await settled(page);
+  // The lab lies left of the cold store on the same floor: look for the dot along the way.
+  const cold = await under(page, 'cold-1');
+  let found = '';
+  for (let dx = 60; dx < 200 && !found.endsWith('lab-humidity'); dx += 6) for (let dy = 20; dy < 110 && !found.endsWith('lab-humidity'); dy += 8) {
+    await page.mouse.click(cold.x - dx, cold.y + dy);
+    found = (await chosen(page))!;
+    await page.keyboard.press('Escape');
+    await toFloor(page, 'G');
+  }
+  expect(found).toBe('2/lab/lab-humidity');
+  const before = await page.locator('[data-pin="fridge"]').boundingBox();
+  await page.mouse.move(cold.x, cold.y);
+  await page.mouse.down();
+  await page.mouse.move(cold.x + 90, cold.y + 10, { steps: 5 });
+  await page.mouse.up();
+  expect(await chosen(page)).toBe('g//');
+  expect((await page.locator('[data-pin="fridge"]').boundingBox())!.x).not.toBeCloseTo(before!.x, 0);
+});
+
+test('everything works with the keyboard alone', async ({ page }) => {
+  await open(page);
+  await page.getByRole('radio', { name: VIEWS.stack }).focus();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('application')).toBeFocused();
+  await page.keyboard.press('PageUp');
+  await page.keyboard.press('PageUp');
+  expect(await chosen(page)).toBe('2//');
+  const pin = page.locator('[data-pin="cold-1"]');
+  const before = (await pin.boundingBox())!;
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(async () => (await pin.boundingBox())!.x).not.toBe(before.x);
+  await page.keyboard.press('Home');
+  await expect.poll(async () => Math.round((await pin.boundingBox())!.x)).toBe(Math.round(before.x));
+  // From the picture on to the floor names, then the markers.
+  await page.keyboard.press('Tab');
+  await expect(page.locator('[data-floor="2"]')).toBeFocused();
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Tab');
+  await expect(page.locator('[data-pin]:focus')).toHaveCount(1);
+  await pin.focus();
+  await page.keyboard.press('Enter');
+  expect(await chosen(page)).toBe('2/cold/cold-1');
+  await page.getByRole('button', { name: /^Lab \d/ }).focus();
+  await page.keyboard.press('Space');
+  expect(await chosen(page)).toBe('2/lab/');
+  await page.getByRole('application').focus();
+  await page.keyboard.press('Escape');
+  expect(await chosen(page)).toBe('2//');
+});
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 400, height: 860 } });
+  test('a tap chooses a room and a marker', async ({ page }) => {
+    await open(page);
+    const cold = await under(page, 'cold-1');
+    await page.touchscreen.tap(cold.x, cold.y);
+    expect(await chosen(page)).toBe('2/cold/');
+    await page.locator('[data-pin="cold-1"]').tap();
+    expect(await chosen(page)).toBe('2/cold/cold-1');
+  });
+});
+
+const lose = (page: Page) => page.locator('[data-testid=stack] canvas').evaluate((canvas: HTMLCanvasElement) => canvas.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext());
+
+test('after the graphics context is lost the flat plan is back with the same choice, says why, and 3D can be opened again', async ({ page }) => {
+  await open(page);
+  await page.locator('[data-pin="cold-1"]').click();
+  await page.getByRole('application').focus();
+  await lose(page);
+  await expect(page.getByRole('alert')).toContainText('The 3D view stopped');
+  await expect(page.getByRole('alert')).toBeFocused();
+  await expect(page.locator('[data-testid=plan] [data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('chosen-device')).toContainText('Cold store temperature');
+  await fullPageShot(page, shots, 'context-lost-1440-light');
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.locator('[data-testid=stack] [data-pin="cold-1"]')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('without WebGL the flat plan stays and says so', async ({ page }) => {
+  await page.addInitScript(() => {
+    const { getContext } = HTMLCanvasElement.prototype;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, kind: string, ...more: unknown[]) {
+      return kind.startsWith('webgl') ? null : (getContext as (...args: unknown[]) => unknown).call(this, kind, ...more);
+    } as typeof getContext;
+  });
+  await page.goto('/e2e/page/building-stack.html');
+  await show(page, 'full');
+  await expect(page.getByRole('alert')).toContainText('cannot be shown here');
+  await expect(page.getByTestId('plan')).toBeVisible();
+});
+
+test('a withheld place is drawn neither as a marker nor as a dot, and its alarm still shows on the room and the floor', async ({ page }) => {
+  await open(page);
+  expect((await settled(page)).dots).toBeGreaterThan(5);
+  await open(page, 'withheld');
+  const { dots, triangles } = await settled(page);
+  expect(triangles).toBeGreaterThan(0);
+  expect(dots).toBe(0);
+  await expect(page.locator('[data-testid=stack] [data-pin]')).toHaveCount(0);
+  await expect(page.locator('[data-floor="2"]')).toHaveAccessibleName('Floor 2, 2 devices with an alarm');
+  await page.locator('[data-floor="2"]').click();
+  await expect(page.getByRole('button', { name: /^Cold store temperature/ }).first()).toContainText('Critical');
+});
+
+test('nothing is drawn while nothing changes, also when the plan was read again', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const view of ['stack', 'full'] as const) {
+    await open(page, '', view);
+    const { frames } = await settled(page);
+    await page.evaluate(() => (window as unknown as { readAgain(): void }).readAgain());
+    await page.waitForTimeout(1500);
+    expect((await drawn(page)).frames).toBe(frames);
+    // It glides to a new choice, and stops there.
+    await toFloor(page, '2');
+    await expect.poll(async () => (await drawn(page)).frames).toBeGreaterThan(frames + 5);
+    await settled(page);
+  }
+});
+
+for (const view of ['stack', 'full'] as const) test(`a new version with one more floor is drawn at once, ${view}`, async ({ page }) => {
+  await open(page, '', view);
+  await settled(page);
+  await page.evaluate(() => (window as unknown as { addFloor(): void }).addFloor());
+  await toFloor(page, '3');
+  await expect(page.locator('[data-floor="3"]')).toBeVisible();
+  await expect(page.locator('[data-floor="g"]')).toBeVisible();
+  await settled(page);
+  await expectPainted(page);
+  // The page itself is still there: an error in the view would have taken it away.
+  await expect(page.getByRole('heading', { name: 'Juniper House' })).toBeVisible();
+});
+
+test('3D stays open when the window becomes as narrow as a phone and wide again', async ({ page }) => {
+  // More pixels than the narrow view draws, so that it has to change how many.
+  const browser = await page.context().newCDPSession(page);
+  const wide = (width: number) => browser.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 2, mobile: false });
+  await wide(1100);
+  await open(page, '', 'full');
+  await page.evaluate(() => document.querySelector('[data-testid=stack] canvas')!.addEventListener('webglcontextlost', () => Object.assign(window, { lost: true })));
+  for (const width of [700, 1100]) {
+    await wide(width);
+    await settled(page);
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId('stack')).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expectPainted(page);
+    const { across, drawn: pixels } = await page.locator('[data-testid=stack] canvas').evaluate((canvas: HTMLCanvasElement) => ({ across: canvas.clientWidth, drawn: canvas.width }));
+    expect(pixels / across).toBeCloseTo(width < 768 ? 1.5 : 2, 1);
+  }
+  expect(await page.evaluate(() => 'lost' in window)).toBe(false);
+});
+
+// Giving a canvas another size empties it, and a scene at rest is drawn only when it is told to.
+test('the building stays in the picture in every frame while its size changes', async ({ page }) => {
+  await open(page);
+  await settled(page);
+  const begun = (await painted(page)).frames;
+  // A side bar slides, or a window is dragged.
+  await page.getByTestId('stack').evaluate(async (element) => {
+    for (let i = 0; i < 20; i++) { element.style.width = `${600 - i * 5}px`; await new Promise(requestAnimationFrame); }
+    element.style.width = '';
+  });
+  await expectPainted(page);
+  // The page is zoomed: fewer and larger pixels.
+  const browser = await page.context().newCDPSession(page);
+  for (const zoom of [1.25, 1.5, 1]) {
+    await browser.send('Emulation.setDeviceMetricsOverride', { width: Math.round(1280 / zoom), height: Math.round(720 / zoom), deviceScaleFactor: zoom, mobile: false });
+    await settled(page);
+    await expectPainted(page);
+  }
+  // The window changes while the page is hidden, then while the building is scrolled away.
+  const hide = (hidden: boolean) => page.evaluate((value) => { Object.defineProperty(document, 'hidden', { value, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, hidden);
+  await hide(true);
+  await page.setViewportSize({ width: 1200, height: 600 });
+  await page.waitForTimeout(200);
+  await hide(false);
+  await settled(page);
+  await expectPainted(page);
+  await page.evaluate(() => { document.body.style.minHeight = '4000px'; scrollTo(0, 3500); });
+  await page.waitForTimeout(200);
+  await page.setViewportSize({ width: 1300, height: 700 });
+  await page.waitForTimeout(200);
+  await page.evaluate(() => scrollTo(0, 0));
+  await expectPainted(page);
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await expect.poll(async () => (await painted(page)).light).toBeLessThan(0.5);
+  await expectPainted(page, 'dark');
+  expect((await painted(page)).frames).toBeGreaterThan(begun + 40);
+});
+
+test('the full view takes off the floors above the chosen one and stands the others at their real height', async ({ page }) => {
+  await open(page, '', 'full');
+  await expect(page.locator('[data-floor="b"]')).toBeVisible();
+  await expect(page.locator('[data-floor="1"]')).toBeHidden();
+  const { triangles } = await settled(page);
+  await toFloor(page, '2');
+  expect((await settled(page)).triangles).toBeGreaterThan(triangles);
+  await expect(page.locator('[data-pin="cold-1"]')).toBeVisible();
+  await expect(page.getByText('The walls are schematic.')).toBeVisible();
+  // The basement is twice as high as the ground floor, and looks it here but not in the stack.
+  const storeys = async () => {
+    await settled(page);
+    const [b, g, first] = await Promise.all(['b', 'g', '1'].map(async (key) => (await page.locator(`[data-floor="${key}"]`).boundingBox())!.y));
+    return (b - g) / (g - first);
+  };
+  expect(await storeys()).toBeCloseTo(2, 0);
+  await show(page, 'stack');
+  await expect(page.locator('[data-floor="b"]')).toBeVisible();
+  expect(await storeys()).toBeCloseTo(1, 0);
+});
+
+for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) test(`a building at the limits, ${view}, ${width}`, async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, 'size=limit', view);
+  await toFloor(page, '30');
+  const { calls, triangles } = await settled(page);
+  const phone = width < 768;
+  expect(triangles).toBeLessThanOrEqual(phone ? 150_000 : 1_000_000);
+  expect(calls).toBeLessThanOrEqual(phone ? 150 : 500);
+  expect(await page.locator('[data-testid=stack] [data-pin]').count()).toBeLessThanOrEqual(phone ? 40 : 150);
+  if (!process.env.STACK_MEASURE) await expectPainted(page);
+  // Not the whole page: the list of 2,000 devices is longer than a picture can be.
+  if (shots) await page.screenshot({ path: `${shots}/limit-${view}-${width}.png` });
+  if (!process.env.STACK_MEASURE) return;
+  const times = await page.evaluate(async () => {
+    const target = document.querySelector('[role=application]')!;
+    const box = target.getBoundingClientRect();
+    const send = (type: string, x: number) => target.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: box.left + x, clientY: box.top + 200, buttons: 1, bubbles: true }));
+    Element.prototype.setPointerCapture = () => {};
+    const all: number[] = [];
+    const next = () => new Promise<number>((resolve) => { requestAnimationFrame(resolve); });
+    send('pointerdown', 100);
+    let last = await next();
+    for (let i = 1; i <= 120; i++) { send('pointermove', 100 + i * 2); const now = await next(); all.push(now - last); last = now; }
+    send('pointerup', 340);
+    return all.sort((a, b) => a - b);
+  });
+  const card = await page.evaluate(() => { const gl = document.createElement('canvas').getContext('webgl2')!; return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')!.UNMASKED_RENDERER_WEBGL); });
+  console.log(JSON.stringify({ view, width, calls, triangles, middleMs: times[60], slowestTwentiethMs: times[114], card }));
+});

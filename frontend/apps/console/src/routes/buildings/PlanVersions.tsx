@@ -19,6 +19,7 @@ export function PlanVersions({ building, session, busy, onTake }: { building: Bu
   const { data, error, refetch } = useQuery(() => listVersions(building.token, session), [building.token, building.publishedVersion, session]);
   if (!data) return error ? <ErrorState description={error} onRetry={refetch} /> : <LoadingState />;
   if (data.length === 0) return <EmptyState description={t('noVersion')} />;
+  // Newest first, and the newest is the live one: publishing always adds a version, and copying one changes only the draft.
   return (
     <DataTable>
       <DataTableHead>
@@ -27,9 +28,9 @@ export function PlanVersions({ building, session, busy, onTake }: { building: Bu
         <DataTableHeaderCell>{null}</DataTableHeaderCell>
       </DataTableHead>
       <DataTableBody>
-        {data.map(({ version, publishedAt, publishedBy }) => (
+        {data.map(({ version, publishedAt, publishedBy }, row) => (
           <DataTableRow key={version}>
-            <DataTableCell>{version} {version === building.publishedVersion && <Badge>{t('isLive')}</Badge>}</DataTableCell>
+            <DataTableCell>{version} {row === 0 && <Badge>{t('isLive')}</Badge>}</DataTableCell>
             <DataTableCell>{formatDateTime(publishedAt)}<span className="block wrap-anywhere text-xs text-muted-foreground">{publishedBy.split(/(?<=@)/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</span></DataTableCell>
             <DataTableCell><Button size="sm" variant="outline" disabled={busy} onClick={() => onTake(version)}>{t('takeVersion')}</Button></DataTableCell>
           </DataTableRow>

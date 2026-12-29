@@ -23,7 +23,7 @@ func authorizeBuilding(ctx context.Context, right auth.Authority) error {
 		return err
 	}
 	if !model.BuildingsPreview() {
-		return auth.ErrForbidden
+		return model.ErrFeatureOff
 	}
 	return nil
 }
@@ -236,8 +236,8 @@ func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {
 }
 
 func (r *SchemaResolver) buildingWriter(ctx context.Context, positions bool) (string, error) {
-	if !model.BuildingsPreview() {
-		return "", auth.ErrForbidden
+	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
+		return "", err
 	}
 	return r.manualBuildingWriter(ctx, positions)
 }

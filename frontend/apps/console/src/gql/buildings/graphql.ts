@@ -87,14 +87,14 @@ export type PublishedBuildingQueryVariables = Exact<{
 }>;
 
 
-export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floor: { key: string, name: string, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }, placements: Array<{ deviceToken: string, roomKey: string | null, point: { x: number, y: number, z: number } | null }> } | null };
+export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floors: Array<{ key: string, name: string, short: string, order: number, z: number, height: number, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }>, placements: Array<{ deviceToken: string, floorKey: string | null, roomKey: string | null, point: { x: number, y: number, z: number } | null }> } | null };
 
 export type BuildingDraftQueryVariables = Exact<{
   token: string;
 }>;
 
 
-export type BuildingDraftQuery = { buildingDraft: string | null };
+export type BuildingDraftQuery = { buildingDraft: { document: string, updatedAt: string, severalFloors: boolean } | null };
 
 export type BuildingVersionsQueryVariables = Exact<{
   token: string;
@@ -136,7 +136,15 @@ export type RollbackBuildingMutationVariables = Exact<{
 }>;
 
 
-export type RollbackBuildingMutation = { rollbackBuilding: { token: string } };
+export type RollbackBuildingMutation = { rollbackBuilding: { updatedAt: string } };
+
+export type DeleteBuildingMutationVariables = Exact<{
+  token: string;
+  expectedUpdatedAt: string;
+}>;
+
+
+export type DeleteBuildingMutation = { deleteBuilding: boolean };
 
 export type PlaceDeviceMutationVariables = Exact<{
   request: PlaceDeviceRequest;
@@ -211,9 +219,13 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
       placementEpoch
     }
     positionWithheld
-    floor {
+    floors {
       key
       name
+      short
+      order
+      z
+      height
       picture {
         token
         widthPx
@@ -238,6 +250,7 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
     }
     placements {
       deviceToken
+      floorKey
       roomKey
       point {
         x
@@ -250,7 +263,11 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
     `) as unknown as TypedDocumentString<PublishedBuildingQuery, PublishedBuildingQueryVariables>;
 export const BuildingDraftDocument = new TypedDocumentString(`
     query BuildingDraft($token: String!) {
-  buildingDraft(token: $token)
+  buildingDraft(token: $token) {
+    document
+    updatedAt
+    severalFloors
+  }
 }
     `) as unknown as TypedDocumentString<BuildingDraftQuery, BuildingDraftQueryVariables>;
 export const BuildingVersionsDocument = new TypedDocumentString(`
@@ -306,10 +323,15 @@ export const RollbackBuildingDocument = new TypedDocumentString(`
     version: $version
     expectedUpdatedAt: $expectedUpdatedAt
   ) {
-    token
+    updatedAt
   }
 }
     `) as unknown as TypedDocumentString<RollbackBuildingMutation, RollbackBuildingMutationVariables>;
+export const DeleteBuildingDocument = new TypedDocumentString(`
+    mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {
+  deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)
+}
+    `) as unknown as TypedDocumentString<DeleteBuildingMutation, DeleteBuildingMutationVariables>;
 export const PlaceDeviceDocument = new TypedDocumentString(`
     mutation PlaceDevice($request: PlaceDeviceRequest!) {
   placeDevice(request: $request)

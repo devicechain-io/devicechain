@@ -12,8 +12,9 @@ import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { DeviceMark } from './DeviceMark';
+import type { FloorSelection } from './floor-selection';
 import { Picture, Room, ScaleBar, nameRect } from './PlanParts';
-import { readingText, shownReading, spokenDevice, type PlanDevice, type Selection } from './plan-device';
+import { readingText, shownReading, spokenDevice, type PlanDevice } from './plan-device';
 import { NO_PICTURE, areaOf, fitted, toPixels, toScreen, type Backdrop } from './transform';
 
 const UNMEASURED = { width: 720, height: 480 };
@@ -21,16 +22,18 @@ const MARK = 15;
 
 interface PlanViewProps {
   rooms: BuildingRoom[];
+  /** Those of this floor. */
   devices: PlanDevice[];
   /** The picture to draw, once it is there and wanted. */
   picture: (FloorPicture & { url: string }) | null;
   /** How the picture lies on the plan, also while it is not drawn. */
   backdrop: Backdrop | null | undefined;
-  chosen: Selection;
-  onChoose: (selection: Selection) => void;
+  chosen: FloorSelection;
+  onRoom: (room: string) => void;
+  onDevice: (device: PlanDevice) => void;
 }
 
-export function PlanView({ rooms, devices, picture, backdrop, chosen, onChoose }: PlanViewProps) {
+export function PlanView({ rooms, devices, picture, backdrop, chosen, onRoom, onDevice }: PlanViewProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -63,7 +66,7 @@ export function PlanView({ rooms, devices, picture, backdrop, chosen, onChoose }
         {drawn.map(({ room, points, name }) => (
           <Room key={room.key} room={room.name} corners={points} name={name} over={picture !== null}
             chosen={chosen.room === room.key} alarm={devices.some((d) => d.room === room.key && d.state === 'alarm')}
-            onChoose={() => onChoose(chosen.room === room.key && !chosen.device ? {} : { room: room.key })} />
+            onChoose={() => onRoom(room.key)} />
         ))}
         <ScaleBar left={view.left + 4} top={box.height - 10} pixelsPerMetre={view.scale / lie.metresPerPixel} room={box.width * 0.3} />
       </svg>
@@ -86,7 +89,7 @@ export function PlanView({ rooms, devices, picture, backdrop, chosen, onChoose }
                 pressed={chosen.device === device.token}
                 aria-label={spokenDevice(device, names.get(device.room!), t)}
                 data-pin={device.token}
-                onClick={() => onChoose(chosen.device === device.token ? {} : { room: device.room!, device: device.token })}
+                onClick={() => onDevice(device)}
                 className={cn('absolute flex size-6 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-offset-2 max-sm:min-h-6 max-sm:min-w-6',
                   chosen.device === device.token && 'z-10 outline-2 outline-offset-2 outline-ring')}
                 style={{ left, top }}

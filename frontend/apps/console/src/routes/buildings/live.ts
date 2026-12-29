@@ -12,7 +12,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 const REFRESH_MS = 60_000;
 /** There is no read for many devices at once, so a few are asked at a time. */
 const AT_ONCE = 6;
-/** On a floor with more devices, only those of the chosen room are read. */
+/** With more devices in the building, only those of the floor shown are read, or of the chosen room when that floor has more. */
 export const MAX_READ = 200;
 
 /** A reading with the unit the device's profile gives it. Without one the value stands bare. */
@@ -24,27 +24,34 @@ async function unitsOf(device: string): Promise<ReadonlyMap<string, string>> {
   return new Map((metrics ?? []).flatMap(({ metricKey, unit }) => (unit ? [[metricKey, unit] as const] : [])));
 }
 
-/** The last readings of the devices, read again every minute while the page is in view. */
+/**
+ * The last readings of the devices, read again every minute while the page is in view. A device that is no
+ * longer asked for has none: its last one would stay as it was and look current.
+ */
 export function useReadings(devices: readonly string[], allowed: boolean, session: Session): Readings {
   const [readings, setReadings] = useState<Readings>(new Map());
   const key = devices.join('\n');
+  const [askedKey, setAskedKey] = useState(key);
+  if (askedKey !== key) {
+    setAskedKey(key);
+    const asked = new Set(devices);
+    setReadings(new Map([...readings].filter(([device]) => asked.has(device))));
+  }
   useEffect(() => {
     if (!allowed || !key) return;
     let stopped = false;
     let timer: number | undefined;
-    // Asked once for each device; after a failure again in the next round.
-    const units = new Map<string, ReadonlyMap<string, string>>();
     const live = () => !stopped && session.ownsSession();
     const round = async () => {
       const waiting = document.hidden ? [] : key.split('\n');
       await Promise.all(Array.from({ length: AT_ONCE }, async () => {
         for (let token = waiting.shift(); token && live(); token = waiting.shift()) {
           const device = token;
+          // The unit is asked for each time: a new version of the profile may change it.
           const [answer, unit] = await Promise.all([
             getLatestMeasurements(device).then(({ readings: all }) => all, () => 'failed' as const),
-            units.get(device) ?? unitsOf(device).catch(() => undefined),
+            unitsOf(device).catch(() => undefined),
           ]);
-          if (unit) units.set(device, unit);
           if (live()) setReadings((old) => new Map(old).set(device, answer === 'failed' ? answer : answer.map((r) => ({ ...r, unit: unit?.get(r.name) }))));
         }
       }));
@@ -60,8 +67,8 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
  * What the devices of the plan are called. The plan names only those in a room, so the others are asked
  * for, and `chosen` with them: a device about to be placed. Without an answer they keep their ID.
  */
-export function useDeviceNames({ floor, placements }: BuildingPlan, chosen?: string): ReadonlyMap<string, string | null> {
-  const known = useMemo(() => new Map(floor.rooms.flatMap((room) => room.devices.map((d) => [d.token, d.name ?? null] as const))), [floor]);
+export function useDeviceNames({ floors, placements }: BuildingPlan, chosen?: string): ReadonlyMap<string, string | null> {
+  const known = useMemo(() => new Map(floors.flatMap(({ rooms }) => rooms).flatMap((room) => room.devices.map((d) => [d.token, d.name ?? null] as const))), [floors]);
   const wanted = [...new Set([...placements.map((p) => p.deviceToken), ...(chosen ? [chosen] : [])])].filter((token) => !known.has(token)).sort();
   const key = wanted.join('\n');
   const { data } = useQuery(() => (key ? getDeviceNames(key.split('\n')) : Promise.resolve([])).catch(() => []), [key]);
@@ -71,7 +78,8 @@ export function useDeviceNames({ floor, placements }: BuildingPlan, chosen?: str
 const ALARM_PAGE = 1000;
 const ALARM_PAGES = 5;
 const URGENCY = ['CRITICAL', 'MAJOR', 'MINOR', 'WARNING', 'INDETERMINATE'];
-const rank = (severity: string) => (URGENCY.indexOf(severity) + URGENCY.length + 1) % (URGENCY.length + 1);
+/** The most urgent is 0. */
+export const rank = (severity: string) => (URGENCY.indexOf(severity) + URGENCY.length + 1) % (URGENCY.length + 1);
 
 export interface ActiveAlarms {
   /** By device, the most urgent first. */
@@ -82,19 +90,18 @@ export interface ActiveAlarms {
 
 async function activeAlarms(session: Session): Promise<ActiveAlarms> {
   const of = new Map<string, Alarm[]>();
-  for (let pageNumber = 1; pageNumber <= ALARM_PAGES; pageNumber++) {
+  let complete = false;
+  for (let pageNumber = 1; pageNumber <= ALARM_PAGES && !complete; pageNumber++) {
     const { results } = await listAlarms({ pageNumber, pageSize: ALARM_PAGE, state: 'ACTIVE' });
     if (!session.ownsSession()) break;
     for (const alarm of results) {
       const device = alarm.originatorType === 'device' && alarm.originatorToken;
       if (device) of.set(device, [...(of.get(device) ?? []), alarm]);
     }
-    if (results.length < ALARM_PAGE) {
-      for (const alarms of of.values()) alarms.sort((a, b) => rank(a.severity) - rank(b.severity));
-      return { of, complete: true };
-    }
+    complete = results.length < ALARM_PAGE;
   }
-  return { of, complete: false };
+  for (const alarms of of.values()) alarms.sort((a, b) => rank(a.severity) - rank(b.severity));
+  return { of, complete };
 }
 
 export function useActiveAlarms(allowed: boolean, session: Session) {
