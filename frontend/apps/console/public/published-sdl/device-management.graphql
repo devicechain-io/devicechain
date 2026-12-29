@@ -2008,18 +2008,49 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     """
     geometry: String!
     # The geometry kind, derived from the document above rather than stored separately.
-    # POLYGON_2D, POLYGON_2_5D (polygon + height range) and BOX_3D; VOXEL_3D and PRISM_3D are
-    # reserved names that are rejected on write until the engine can evaluate them. The kind belongs
+    # VOXEL_3D remains reserved. The kind belongs
     # to the FENCE, not to the rule language — a rule asks whether a device is inside a
     # fence, and that question does not change when the fence gains a third dimension.
     """
     The geometry kind, read from the geometry document: POLYGON_2D, POLYGON_2_5D (Preview), a
     polygon with a height range, or BOX_3D (Preview), a box in a local frame. geoFenceKinds lists the kinds this instance accepts on write.
-    VOXEL_3D and PRISM_3D are reserved names that are refused.
+    PRISM_3D and CORRIDOR_3D are alarm-only zones in a local frame (Preview). VOXEL_3D is reserved.
     """
     kind: String!
     """Caller-defined metadata as a JSON document, or null when none is set."""
     metadata: String
+}
+
+"""Preview. A prism or corridor as it would be stored, with the values that confirm it. All of them were read together."""
+type ZoneReview {
+    """The canonical geometry document, with the frame's placement and the map outline."""
+    geometry: String!
+    """ZoneConfirmation.geometryDigest for this document."""
+    geometryDigest: String!
+    """Token of the local frame the zone lies in."""
+    frameToken: String!
+    """The frame's LocalFrame.id. Null for a stored zone, which keeps its own placement when its frame is moved or deleted; the write then does not compare it."""
+    frameId: String
+    """The placement revision the zone lies in."""
+    frameRevision: Int!
+    """The current fence-set version, zero before the first fence."""
+    fenceSetVersion: Int!
+}
+
+"""A person's approval of one prism or corridor write, with a second factor verified within five minutes."""
+input ZoneConfirmation {
+    """Exact token of the fence being created or edited."""
+    fenceToken: String!
+    """Lowercase SHA-256 hex of the canonical geometry JSON, including frozen placement and map outline, before database formatting."""
+    geometryDigest: String!
+    """Local frame token from the reviewed zone."""
+    frameToken: String!
+    """LocalFrame.id, which changes when a deleted frame is recreated. Not compared when the request brings no new zone, because a stored zone keeps its own placement."""
+    frameId: String!
+    """Reviewed placement revision: the one the stored zone was saved with when the request brings no new zone."""
+    frameRevision: Int!
+    """Reviewed currentFenceSetVersion, zero before the first fence."""
+    fenceSetVersion: Int!
 }
 
 # Data required to create a geofence. geometry is the JSON document described
@@ -8555,9 +8586,21 @@ type Query {
     ): [GeoFence!]!
     """
     The geofence geometry kinds this instance accepts on write. Preview: POLYGON_2_5D and BOX_3D are
-    listed only where an operator has turned three-dimensional areas on. Requires device:read.
+    listed only where an operator has turned three-dimensional areas on. PRISM_3D and CORRIDOR_3D
+    have a separate Preview switch. Requires device:read.
     """
     geoFenceKinds: [String!]!
+    """
+    Preview. What a person confirms before a prism or corridor is written. Writes nothing, and
+    is refused to whoever could not make the write: it needs a person's own session with device:write
+    and location:read, without a limit to part of the tenant. The write checks every value again.
+    """
+    reviewZone(
+        """Token of the geofence to create or edit."""
+        fenceToken: String!
+        """The new geometry, placed in the live frame. Omit to review the zone stored under the token, before a change to its other fields."""
+        geometry: String
+    ): ZoneReview!
     """Lists the tenant's geofences, one page at a time. Requires device:read."""
     geoFences(
         """The facets the listed geofences must match, and the page to return."""
@@ -10270,6 +10313,8 @@ type Mutation {
     createGeoFence(
         """The geofence to create."""
         request: GeoFenceCreateRequest!
+        """Required for a prism or corridor."""
+        zoneConfirmation: ZoneConfirmation
     ): GeoFence!
     # Update an existing geofence. Same authorities as creation, for the same reason: reshaping a
     # fence is the same question-shaping primitive as minting one. The request's `token` must
@@ -10285,6 +10330,8 @@ type Mutation {
         token: String!
         """The fields to change."""
         request: GeoFenceUpdateRequest!
+        """Required when editing a prism or corridor or changing another fence into one."""
+        zoneConfirmation: ZoneConfirmation
     ): GeoFence!
     # Delete a single geofence. device:write alone — removing a fence constructs no question and
     # answers none, and delete-then-recreate is no way around the gate on creation.
