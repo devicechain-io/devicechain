@@ -20,6 +20,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// pictureLease is how long one attempt owns its row, and the most its Put may take.
+const pictureLease = 2 * time.Minute
+
 var ErrPictureBusy = errors.New("picture upload in progress or lease lost")
 
 // PictureStorage needs the store's namespace to record a recoverable ref
@@ -68,6 +71,12 @@ func (d *PictureTarget) locked(ctx context.Context, fn func(*gorm.DB) error) err
 	}
 	ctx, live := rdb.ObserveFreshTenantIncarnation(ctx)
 	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Wait for the building before taking the fence lock: held over that wait,
+		// it would delay the purge of every other tenant.
+		b, err := rdb.LockPinned[Building](tx, d.building.ID, "UPDATE")
+		if err != nil {
+			return err
+		}
 		if err := controljournal.LockCaptureFence(tx); err != nil {
 			return err
 		}
@@ -76,10 +85,6 @@ func (d *PictureTarget) locked(ctx context.Context, fn func(*gorm.DB) error) err
 		}
 		if !live.Known || !live.Epoch.Equal(d.epoch) {
 			return rdb.ErrTenantPurged
-		}
-		b, err := rdb.LockPinned[Building](tx, d.building.ID, "UPDATE")
-		if err != nil {
-			return err
 		}
 		if b.Token != d.building.Token {
 			return ErrBuildingConflict
@@ -103,6 +108,7 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 	p.Token, p.BuildingId, p.SizeBytes = rand.Text(), d.building.ID, int32(len(data))
 	name := d.ref(p).String()
 	var expired *BuildingPicture
+	var stop time.Time
 	err := d.locked(ctx, func(tx *gorm.DB) error {
 		var old BuildingPicture
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -114,6 +120,7 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		stop = time.Now().Add(pictureLease)
 		now, err := rdb.WallNow(tx, time.Now)
 		if err != nil {
 			return err
@@ -127,7 +134,7 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 			}
 			expired = &old
 		}
-		until := now.Add(2 * time.Minute)
+		until := now.Add(pictureLease)
 		p.Status, p.LeaseUntil, p.ObjectRef = "PENDING", &until, &name
 		return tx.Create(&p).Error
 	})
@@ -137,11 +144,12 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 	if p.Status == "READY" {
 		return &p, nil
 	}
+	// Counted from before the lease was read, so Put never outlives it.
+	putCtx, cancel := context.WithDeadline(ctx, stop)
+	defer cancel()
 	if expired != nil {
 		d.discard(*expired)
 	}
-	putCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	ref, err := d.Put(putCtx, d.key(p), bytes.NewReader(data), blob.PutOptions{ContentType: "image/png", MaxSize: int64(len(data))})
 	if err == nil && ref.String() != name {
 		err = errors.New("unexpected picture storage namespace")
