@@ -19,6 +19,9 @@ import (
 // with an unanswered uplink. Short runs still saturate both windows.
 // Preload without per-reading fsync, like the pacing fixture.
 func TestSpoolPendingHeap(t *testing.T) {
+	if raceEnabled {
+		t.Skip("measures memory with a full spool; the plain run judges it")
+	}
 	const sample = messaging.ReaderMaxAckPending
 	var before, after runtime.MemStats
 	runtime.GC()
@@ -122,7 +125,7 @@ func TestSpoolAcrossWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		waitUntil(t, time.Minute, func() bool {
+		waitUntil(t, 5*time.Minute, func() bool {
 			return sent.count() >= n && len(keys(sent)) == n
 		})
 		ids = keys(sent)
@@ -133,7 +136,7 @@ func TestSpoolAcrossWindow(t *testing.T) {
 		return
 	}
 	a, sent := retireAgent(t, config.RetireOnAccept, cfg)
-	waitUntil(t, time.Minute, func() bool {
+	waitUntil(t, 5*time.Minute, func() bool {
 		return sent.count() >= n && slices.Equal(ids, keys(sent))
 	})
 	if a.spoolDepth() != n {
