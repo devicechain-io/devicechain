@@ -9753,12 +9753,12 @@ type Mutation {
         """The intent's token."""
         intentToken: String!
     ): IntentExecution!
-    """Preview. Automation service only. Stores a reviewed outcome without granting permission to act."""
+    """Preview: may change in a minor release. Automation service only. Stores a reviewed outcome without granting permission to act."""
     offerOutcomeExecution(
         """The exact outcome offer JSON with the frozen review, its digest, expiry and reviewers."""
         request: String!
     ): OutcomeOffer!
-    """Preview. Automation service only. Withdraws an outcome offer. Repeating it is harmless."""
+    """Preview: may change in a minor release. Automation service only. Withdraws an outcome offer. Repeating it is harmless."""
     revokeOutcomeOffer(
         """The digest of the frozen review to withdraw."""
         reviewDigest: String!
@@ -12702,7 +12702,7 @@ type BulkChangeReversalPreview {
   contractDigest: String!
 }
 
-"""Preview. A stored outcome offer. It authorizes no device changes."""
+"""Preview: may change in a minor release. A stored outcome offer. It authorizes no device changes."""
 type OutcomeOffer {
     """OFFERED when device-management confirmed the terms."""
     state: String!

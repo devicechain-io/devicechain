@@ -5,6 +5,7 @@ package sdldesc_test
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,9 +111,13 @@ var intentSeamOperations = []string{
 	"previewIntentBulkChange", "bulkChangeGranteeStanding", "intentBulkChangeReadiness",
 }
 
+// outcomeOfferOperations store a reviewed outcome. Their type is declared after the bulk-change
+// section marker too.
+var outcomeOfferOperations = []string{"offerOutcomeExecution"}
+
 // preServeDroppedOperations are the fields preServeSDL takes out. proposeBulkChange is an agent's
 // request for a bulk change: its types name bulk-change types and are declared after the marker too.
-var preServeDroppedOperations = append(append([]string{"proposeBulkChange"}, servedBulkChangeOperations...), intentSeamOperations...)
+var preServeDroppedOperations = slices.Concat([]string{"proposeBulkChange"}, servedBulkChangeOperations, intentSeamOperations, outcomeOfferOperations)
 
 const bulkChangeSectionMarker = "\n# Bulk changes\n"
 
