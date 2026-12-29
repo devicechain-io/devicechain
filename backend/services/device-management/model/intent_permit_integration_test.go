@@ -543,3 +543,74 @@ func TestOutcomeHistoryDeliveryPG(t *testing.T) {
 	require.NotNil(t, post.AppliedAt)
 	history(false)
 }
+
+func TestOutcomeHandoffLocksPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	e.api.DeviceDesiredPublisher = nil
+	require.NoError(t, e.pass())
+	rev := desiredOf(t, e.api, e.ctx, "dev")
+	enableRouteExclusion(t, true)
+	send := func() error { return e.api.sendDesiredConfiguration(e.ctx, "dev", rev) }
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		t.Fatal("published while Stop owned the offer")
+		return DesiredNotSent
+	})
+	lock := e.db.Begin()
+	defer lock.Rollback()
+	require.NoError(t, lock.Exec("SELECT 1 FROM outcome_offers WHERE review_digest = ? FOR UPDATE", e.offer.ReviewDigest).Error)
+	require.ErrorIs(t, send(), errControlDeferred)
+	require.NoError(t, lock.Rollback().Error)
+
+	// Losing the answer keeps this exact attempt pending even when a later
+	// attempt succeeds. An independent reader sees no handoff yet.
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		return DesiredPublishUnknown
+	})
+	require.NoError(t, send())
+	pending := func() []desiredPublishObligation {
+		rows, err := listPendingDesiredPublishObligations(e.db, e.offer.TenantId, "", 2)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows
+	}
+	lost := pending()
+	t.Cleanup(func() { _, _ = deleteProvenDesiredPublishObligation(e.db, lost[0]) })
+
+	// With publication inside the broker call, Stop must wait for commit.
+	stopped := make(chan error, 1)
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		var before OutcomePost
+		require.NoError(t, e.db.Take(&before).Error)
+		require.Nil(t, before.HandedAt)
+		go func() { stopped <- e.api.StopOutcomeExecution(e.ctx, e.offer.ReviewDigest) }()
+		requireStillWaiting(t, stopped)
+		return DesiredSentAndFlushed
+	})
+	require.NoError(t, send())
+	require.NoError(t, <-stopped)
+	require.Equal(t, lost, pending())
+	var post OutcomePost
+	require.NoError(t, e.db.Take(&post).Error)
+	require.NotNil(t, post.HandedAt)
+}
+
+func TestOutcomeStopWinsSecondTransactionPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	e.api.DeviceDesiredPublisher = nil
+	require.NoError(t, e.pass())
+	rev := desiredOf(t, e.api, e.ctx, "dev")
+	enableRouteExclusion(t, true)
+	e.api.DeviceDesiredPublisher = desiredPublishFunc(func(context.Context) DesiredPublishOutcome {
+		t.Error("Stop won before the configuration lock")
+		return DesiredNotSent
+	})
+	lock := e.db.Begin()
+	defer lock.Rollback()
+	require.NoError(t, lockDeviceConfiguration(e.ctx, lock, rev.DeviceId))
+	done := make(chan error, 1)
+	go func() { done <- e.api.sendDesiredConfiguration(e.ctx, "dev", rev) }()
+	waitBlockedBy(t, e.db, unitBackend(t, lock), "%pg_advisory_xact_lock%")
+	require.NoError(t, e.api.StopOutcomeExecution(e.ctx, e.offer.ReviewDigest))
+	require.NoError(t, lock.Commit().Error)
+	require.ErrorIs(t, <-done, errControlDeferred)
+}

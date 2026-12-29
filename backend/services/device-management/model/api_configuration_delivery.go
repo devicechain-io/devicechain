@@ -103,13 +103,13 @@ const SystemActorDeviceSync = "system:device-sync"
 // The handoff transaction ignores caller cancellation so it can hold the fence
 // until the detached writer returns. The publish deadline precedes the transaction's.
 func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev *DeviceConfigurationRevision) error {
-	if !attributeClaimsEnabled && !routeExclusionEnabled {
+	if !attributeClaimsEnabled && !routeExclusionEnabled && rev.OutcomeSources == nil {
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
 	}
 	txCtx, publishCtx, cancel := desiredHandoffContexts(ctx)
 	defer cancel()
-	if routeExclusionEnabled {
+	if routeExclusionEnabled || rev.OutcomeSources != nil {
 		return api.sendObligatedDesired(txCtx, publishCtx, token, rev)
 	}
 	db := api.RDB.DB(txCtx)
