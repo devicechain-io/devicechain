@@ -183,10 +183,12 @@ func (r *SchemaResolver) CompareRuleVersions(ctx context.Context, args struct{ I
 				return env, true, nil
 			}
 		}
-		// A version whose rule set is on record but does not hold the rule had no such rule
-		// (the projection keeps only enabled rules): no command actions. A version with nothing
-		// on record is unknown, which the engine treats as different.
+		// Other projected rules establish that this version was seen. With no rows,
+		// require positive evidence of an empty publication.
 		known := len(rows) > 0
+		if !known {
+			known = r.confirmEmptyVersion(ctx, tenant, p.ProfileToken, version)
+		}
 		history[version] = historicalRule{found: known}
 		return nil, known, nil
 	}
@@ -237,6 +239,29 @@ func (r *SchemaResolver) CompareRuleVersions(ctx context.Context, args struct{ I
 		return nil, err
 	}
 	return &CompareRuleVersionsResultResolver{out: &out, result: string(raw), digest: fmt.Sprintf("%x", sha256.Sum256(raw))}, nil
+}
+
+// Both the fact consumer and reconcile persist rules before marking a version active.
+// The marker alone can outlive lost rows. Confirm the exact version against the
+// publisher's frozen snapshot, leaving missing or conflicting evidence unknown.
+func (r *SchemaResolver) confirmEmptyVersion(ctx context.Context, tenant, profile, version string) bool {
+	if r.Profiles == nil || r.PublishedRules == nil {
+		return false
+	}
+	active, found, err := r.Profiles.Load(ctx, tenant, profile)
+	if err != nil || !found || active.ActiveVersionToken != version {
+		return false
+	}
+	profiles, err := r.PublishedRules.ActiveProfiles(ctx, tenant)
+	if err != nil {
+		return false
+	}
+	for _, p := range profiles {
+		if p.ProfileToken == profile && p.VersionToken == version {
+			return p.Rules != nil && len(p.Rules) == 0
+		}
+	}
+	return false
 }
 
 type CompareRuleVersionsResultResolver struct {
