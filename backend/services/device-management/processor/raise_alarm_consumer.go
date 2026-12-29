@@ -22,17 +22,18 @@ import (
 // ADR-054 / ADR-057): event-processing's REACT dispatcher emits an alarm request for each edge of a
 // detection rule's raiseAlarm action — a RAISED edge on the rising edge, a RESOLVED edge on the
 // falling one — and this consumer routes both to the alarm-object integrator
-// (Api.ApplyAlarmContributorEdge). The integrator reference-counts the rules currently raising the
+// (Api.ApplyRaiseAlarmRequest). The integrator reference-counts the rules currently raising the
 // (device, alarmKey) alarm: a raise adds/updates the rule's contribution (max-tier severity over the
 // active set), a resolve removes it, and the alarm clears when the set empties — so a rule-driven
 // alarm is the same first-class Alarm object with the same ack/clear and
 // alarm-events→notification flow (ADR-041/017) as before, now cleared by edge integration rather than
 // the retired measurement evaluator's per-sample re-evaluation.
 //
-// It is a dedicated consumer (alarm edges must not share a failure fate with any other pipeline). An
-// at-least-once, out-of-order redelivery is safe: the contributor reduction ignores a stale edge and
-// lets a resolve win a raise at an equal event time (RaiseAlarmRequest.OccurredTime), so any order
-// re-derives one deterministic alarm state.
+// This dedicated consumer isolates alarm delivery failures from other pipelines.
+// Out-of-order delivery converges on the same contributor activity. With predecessor
+// stamps, one overtaken edge per contributor preserves the cycle transitions. If two
+// adjacent edges lag, intermediate episodes can merge, but the latest cycle still
+// raises and notifies when this rule is the sole contributor.
 //
 // THROUGHPUT IS DATABASE ROUND TRIPS, NOT CPU. One edge is about ten sequential round trips (the
 // device lookup and its preload, the alarm lookup, a write transaction with its audit row), and the
@@ -40,9 +41,8 @@ import (
 // at ~110 edges/s. So the read loop fans out to Workers lanes (config raiseAlarm.workers) rather
 // than applying inline. The lane is chosen by hashing (tenant, device, alarm key), so every edge for
 // ONE alarm goes to the same lane and is applied in the order it was read; edges for different
-// alarms overlap. Correctness never depended on that order (the fold is order-independent, and the
-// CAS retries a conflict); keeping it means a single replica does not manufacture the reordering
-// the fold exists to absorb. With Workers below 2 the loop applies inline, as before.
+// alarms overlap. Keeping read order avoids extra repairs and prevents one
+// replica from reordering consecutive cycles. With Workers below 2 the loop applies inline, as before.
 //
 // SOLE ALARM-RAISE PATH: since the 6d cutover (ADR-057) deleted the measurement-driven evaluator, this
 // is the only RAISER of the (device, alarmKey) alarm row — there is no peer to double-raise or

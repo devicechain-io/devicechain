@@ -279,8 +279,9 @@ func TestAlarmCyclesPurgeAfterContributorFence(t *testing.T) {
 
 	writer := make(chan error, 1)
 	go func() {
-		writer <- r.api.applyContributorEdgeOnce(core.WithTenant(ctx, r.tenant), r.devices["acme-pump"],
-			"hot", "temp", "rule-hot", true, "MAJOR", nil, tsec(3), new(bool), nil)
+		_, err := r.api.applyContributorEdgeOnce(core.WithTenant(ctx, r.tenant), r.devices["acme-pump"],
+			RaiseAlarmRequest{AlarmKey: "hot", MetricKey: "temp", RuleID: "rule-hot", OccurredTime: tsec(3), RequiresPosition: new(bool)}, "MAJOR")
+		writer <- err
 	}()
 	select {
 	case <-pastFence:

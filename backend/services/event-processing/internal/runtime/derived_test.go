@@ -347,3 +347,22 @@ func TestPublishTimesOnlyAPositiveAcknowledgement(t *testing.T) {
 		t.Fatalf("a drop or a failed write was timed as an acknowledgement: %v", m.ackWaits)
 	}
 }
+
+func TestAlarmPredecessorReplay(t *testing.T) {
+	reg := NewRuleRegistry([]ScopedRule{{Tenant: "acme", ProfileVersionToken: "p@1", Compiled: thresholdRule("acme/r1")}})
+	p := NewPublisher(&fakeWriter{}, reg, newFakeMetrics())
+	d := core.Detection{RuleID: "acme/r1", Series: "d1", Kind: core.Threshold, At: time.Unix(40, 0), Edge: core.EdgeResolved}
+	old, ok := p.Prepare(d, time.Time{}, false)
+	if !ok || strings.Contains(string(old.Payload), "raisedTime") || strings.Contains(string(old.Payload), "previousClearedTime") {
+		t.Fatalf("legacy payload %s", old.Payload)
+	}
+	d.PreviousFall, d.RaisedAt = time.Unix(20, 0), time.Unix(30, 0)
+	for _, replay := range []bool{false, true} {
+		out, ok := p.Prepare(d, time.Time{}, replay)
+		var ev DerivedEvent
+		if !ok || json.Unmarshal(out.Payload, &ev) != nil || !ev.PreviousClearedTime.Equal(d.PreviousFall) ||
+			!ev.RaisedTime.Equal(d.RaisedAt) || out.DedupID != old.DedupID {
+			t.Fatalf("changed identity or lost predecessors: %+v", out)
+		}
+	}
+}

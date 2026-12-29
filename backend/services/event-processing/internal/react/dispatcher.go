@@ -177,7 +177,7 @@ type CommandSink interface {
 // alarm integrator is an upsert keyed on (device, alarmKey) whose contributor-set mutations are
 // idempotent and ordered by (OccurredTime, Edge): an older edge is ignored and at an equal
 // OccurredTime a resolve wins a raise (RaiseAlarmRequest.OccurredTime), so an at-least-once
-// redelivery in ANY order re-derives the same state without a sequence field. Token is not needed
+// redelivery converges on contributor activity. Cycle history can still depend on order. Token is not needed
 // for that; it lets the broker drop a retry's re-publish before the fold ever sees it.
 type AlarmRequest struct {
 	Tenant string
@@ -198,8 +198,10 @@ type AlarmRequest struct {
 	// Edge is "raised" (rising) or "resolved" (falling) — runtime.EdgeRaised / EdgeResolved. A raised
 	// request raises/escalates; a resolved request removes this rule's contribution (and clears the
 	// alarm if it was the last contributor).
-	Edge         string
-	OccurredTime time.Time
+	Edge                string
+	OccurredTime        time.Time
+	PreviousClearedTime time.Time
+	RaisedTime          time.Time
 	// Value is the triggering scalar the detection carried, stamped on the alarm so a re-raise
 	// annotates the real last value rather than a zero. It is nil when the rule shape has none — a
 	// silence-driven absence/duration fire, or a metric-less raw-CEL leaf — and device-management then
@@ -797,18 +799,24 @@ func (d *Dispatcher) dispatchAction(ctx context.Context, ev runtime.DerivedEvent
 		}
 		contributorID := stableContributorID(ev.RuleID)
 		req := AlarmRequest{
-			RequiresPosition: d.requiresPosition(ev, rule),
-			Tenant:           ev.Tenant,
-			Token:            alarmToken(ev, a),
-			DeviceToken:      ev.Series,
-			AlarmKey:         alarmKey,
-			MetricKey:        ruleMetric(rule),
-			Severity:         string(rule.Severity),
-			RuleID:           contributorID,
-			Edge:             edgeOrRaised(ev.Edge),
-			OccurredTime:     ev.OccurredTime,
-			Value:            ev.Value,
-			DisplaySource:    alarmDisplaySource(ev, rule),
+			RequiresPosition:    d.requiresPosition(ev, rule),
+			Tenant:              ev.Tenant,
+			Token:               alarmToken(ev, a),
+			DeviceToken:         ev.Series,
+			AlarmKey:            alarmKey,
+			MetricKey:           ruleMetric(rule),
+			Severity:            string(rule.Severity),
+			RuleID:              contributorID,
+			Edge:                edgeOrRaised(ev.Edge),
+			OccurredTime:        ev.OccurredTime,
+			PreviousClearedTime: ev.PreviousClearedTime,
+			Value:               ev.Value,
+			DisplaySource:       alarmDisplaySource(ev, rule),
+		}
+		// Guards gate only the rise. Its structural clear must never invent
+		// a raise that the guard might have refused.
+		if resolved && a.Guard == "" {
+			req.RaisedTime = ev.RaisedTime
 		}
 		if err := d.alarms.Dispatch(ctx, req); err != nil {
 			res.Failed = append(res.Failed, FailedAction{Kind: action, Token: req.Token})
