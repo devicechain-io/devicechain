@@ -2009,6 +2009,22 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     metadata: String
 }
 
+"""Preview. A prism or corridor as it would be stored, with the values that confirm it. All of them were read together."""
+type ZoneReview {
+    """The canonical geometry document, with the frame's placement and the map outline."""
+    geometry: String!
+    """ZoneConfirmation.geometryDigest for this document."""
+    geometryDigest: String!
+    """Token of the local frame the zone lies in."""
+    frameToken: String!
+    """The frame's LocalFrame.id. Null for a stored zone, which keeps its own placement when its frame is moved or deleted; the write then does not compare it."""
+    frameId: String
+    """The placement revision the zone lies in."""
+    frameRevision: Int!
+    """The current fence-set version, zero before the first fence."""
+    fenceSetVersion: Int!
+}
+
 """A person's approval of one prism or corridor write, with a second factor verified within five minutes."""
 input ZoneConfirmation {
     """Exact token of the fence being created or edited."""
@@ -8543,6 +8559,17 @@ type Query {
     have a separate Preview switch. Requires device:read.
     """
     geoFenceKinds: [String!]!
+    """
+    Preview. What a person confirms before a prism or corridor is written. Writes nothing, and
+    is refused to whoever could not make the write: it needs a person's own session with device:write
+    and location:read, without a limit to part of the tenant. The write checks every value again.
+    """
+    reviewZone(
+        """Token of the geofence to create or edit."""
+        fenceToken: String!
+        """The new geometry, placed in the live frame. Omit to review the zone stored under the token, before a change to its other fields."""
+        geometry: String
+    ): ZoneReview!
     """Lists the tenant's geofences, one page at a time. Requires device:read."""
     geoFences(
         """The facets the listed geofences must match, and the page to return."""

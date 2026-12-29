@@ -116,27 +116,104 @@ func (api *Api) prepareFence(ctx context.Context, raw string) (fenceWrite, error
 	return w, err
 }
 
+// zoneWriter returns the person a zone write acts for, or the refusal every such write gets.
+func zoneWriter(ctx context.Context, enabled bool) (actiongate.Approver, error) {
+	if !enabled {
+		return actiongate.Approver{}, errors.New("prism and corridor writes require the v2.2 zones Preview")
+	}
+	person, err := policyPerson(ctx)
+	if err != nil {
+		return person, err
+	}
+	tenant, _ := core.TenantFromContext(ctx)
+	if person.Sid == "" || tenant == "" || person.Claims.Tenant != tenant || core.IsSystemContext(ctx) {
+		return person, auth.ErrForbidden
+	}
+	return person, auth.Authorize(ctx, auth.LocationRead)
+}
+
+// digestZone returns the canonical document and the digest a person confirms for it.
+func digestZone(raw string, placement *geo.BoxFrameDocument) (doc string, positions int, digest string, err error) {
+	if doc, positions, err = canonicalZone(raw, placement); err == nil {
+		digest = GeoFenceGeometryHash([]byte(doc))
+	}
+	return doc, positions, digest, err
+}
+
+// ZoneReview is what a person looks at before confirming a zone write.
+type ZoneReview struct {
+	Geometry, GeometryDigest string
+	FrameToken               string
+	FrameId                  *string // nil for a stored zone, whose frame may be gone
+	FrameRevision            int32
+	FenceSetVersion          int32
+}
+
+// ReviewZone returns the canonical form of a zone and the values that confirm it. A nil
+// geometry reviews the zone stored under the token. It writes and locks nothing: the
+// write checks every value again under its own locks.
+func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *string) (*ZoneReview, error) {
+	if _, err := zoneWriter(ctx, api.Zones3D); err != nil {
+		return nil, err
+	}
+	if geometry != nil && len(*geometry) > maxGeoFenceRequestBytes {
+		return nil, fmt.Errorf("a zone document is at most %d bytes", maxGeoFenceRequestBytes)
+	}
+	review := &ZoneReview{}
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) (err error) {
+		var raw string
+		var placement *geo.BoxFrameDocument
+		if geometry == nil {
+			var stored GeoFence
+			if err := tx.Where("token = ?", fenceToken).First(&stored).Error; err != nil {
+				return err
+			}
+			raw = string(stored.Geometry)
+		} else {
+			raw = *geometry
+			// Only the name is read here. The decoder below checks the whole document.
+			var named struct {
+				Zone struct{ Frame struct{ Token string } }
+			}
+			if err := json.Unmarshal([]byte(raw), &named); err != nil {
+				return errors.New("invalid zone JSON")
+			}
+			var frame LocalFrame
+			if err := tx.Where("token = ?", named.Zone.Frame.Token).First(&frame).Error; err != nil {
+				return err
+			}
+			live, id := frame.frozenPlacement(), fmt.Sprint(frame.ID)
+			placement, review.FrameId = &live, &id
+		}
+		if review.Geometry, _, review.GeometryDigest, err = digestZone(raw, placement); err != nil {
+			return err
+		}
+		doc, err := geo.DecodeZone([]byte(review.Geometry), nil)
+		if err != nil {
+			return err
+		}
+		review.FrameToken, review.FrameRevision = doc.Zone.Frame.Token, doc.Zone.Frame.Revision
+		review.FenceSetVersion, err = api.CurrentFenceSetVersion(ctx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return review, nil
+}
+
 // Check the locked old row too. Neither a label edit nor a conversion back
 // to a polygon can bypass a zone's gate.
 func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFence) error {
 	if !w.zone && (old == nil || !zoneKind(old.Kind())) {
 		return nil
 	}
-	if !enabled {
-		return errors.New("prism and corridor writes require the v2.2 zones Preview")
-	}
 	ctx := tx.Statement.Context
-	person, err := policyPerson(ctx)
+	person, err := zoneWriter(ctx, enabled)
 	if err != nil {
 		return err
 	}
 	tenant, _ := core.TenantFromContext(ctx)
-	if person.Sid == "" || tenant == "" || person.Claims.Tenant != tenant || core.IsSystemContext(ctx) {
-		return auth.ErrForbidden
-	}
-	if err := auth.Authorize(ctx, auth.LocationRead); err != nil {
-		return err
-	}
 	a, _ := ctx.Value(zoneConfirmationKey{}).(*ZoneConfirmation)
 	if a == nil || a.FenceToken != token {
 		return errors.New("confirm the exact fence token")
@@ -148,14 +225,17 @@ func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFe
 	if err != nil {
 		return err
 	}
-	doc, count, err := canonicalZone(raw, placement)
+	doc, count, digest, err := digestZone(raw, placement)
 	if err != nil {
 		return err
 	}
 	if w.zone || w.geometry == "" {
 		w.geometry, w.positions = doc, count
 	}
-	if a.GeometryDigest != GeoFenceGeometryHash([]byte(w.geometry)) {
+	if w.geometry != doc { // a polygon that replaces a zone
+		digest = GeoFenceGeometryHash([]byte(w.geometry))
+	}
+	if a.GeometryDigest != digest {
 		return errors.New("confirm the canonical geometry digest")
 	}
 	w.approval, w.person = a, person

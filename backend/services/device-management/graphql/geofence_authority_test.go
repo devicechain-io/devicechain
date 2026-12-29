@@ -67,9 +67,16 @@ func TestZoneWire(t *testing.T) {
 	const canonical = `{"kind":"CORRIDOR_3D","geometry":{"coordinates":[[0,0],[0,0]],"type":"LineString"},"zone":{"frame":{"token":"bay","revision":1,"latitude":0,"longitude":0,"elevationMeters":0,"yawDegrees":0},"points":[[0,0,0],[0,0,5]],"radius":1}}`
 	a := map[string]any{"fenceToken": "yard", "frameId": fmt.Sprint(f.ID), "frameToken": "bay", "frameRevision": float64(1), "geometryDigest": model.GeoFenceGeometryHash([]byte(canonical)), "fenceSetVersion": float64(0)}
 	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
-	res := schema.Exec(ctx, `mutation($r:GeoFenceCreateRequest!,$a:ZoneConfirmation){createGeoFence(request:$r,zoneConfirmation:$a){token}}`, "", map[string]any{"a": a, "r": map[string]any{"token": "yard", "geometry": raw}})
+	const review = `query($g:String){reviewZone(fenceToken:"yard",geometry:$g){geometryDigest frameToken frameId frameRevision fenceSetVersion}}`
+	res := schema.Exec(ctx, review, "", map[string]any{"g": raw})
+	require.Empty(t, res.Errors)
+	require.JSONEq(t, fmt.Sprintf(`{"reviewZone":{"geometryDigest":%q,"frameToken":"bay","frameId":%q,"frameRevision":1,"fenceSetVersion":0}}`, a["geometryDigest"], a["frameId"]), string(res.Data))
+	res = schema.Exec(ctx, `mutation($r:GeoFenceCreateRequest!,$a:ZoneConfirmation){createGeoFence(request:$r,zoneConfirmation:$a){token}}`, "", map[string]any{"a": a, "r": map[string]any{"token": "yard", "geometry": raw}})
 	require.Empty(t, res.Errors)
 	a["fenceSetVersion"] = float64(1)
+	res = schema.Exec(ctx, review, "", nil)
+	require.Empty(t, res.Errors)
+	require.Contains(t, string(res.Data), `"frameId":null`)
 	res = schema.Exec(ctx, `mutation($r:GeoFenceUpdateRequest!,$a:ZoneConfirmation){updateGeoFence(token:"yard",request:$r,zoneConfirmation:$a){name}}`, "", map[string]any{"a": a, "r": map[string]any{"name": "edited"}})
 	require.Empty(t, res.Errors)
 	require.JSONEq(t, `{"updateGeoFence":{"name":"edited"}}`, string(res.Data))
