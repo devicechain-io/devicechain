@@ -74,17 +74,31 @@ func (r *SchemaResolver) RequestIntentActivation(ctx context.Context, args struc
 	return &IntentApprovalResolver{out}, err
 }
 
-func (r *SchemaResolver) ApproveIntentActivation(ctx context.Context, args struct {
+type intentVoteArgs struct {
 	Token          string
 	Version        int32
 	ApprovalDigest string
 	Round          int32
-}) (*IntentApprovalResolver, error) {
+}
+
+func (r *SchemaResolver) ApproveIntentActivation(ctx context.Context, args intentVoteArgs) (*IntentApprovalResolver, error) {
+	return r.reviewIntent(ctx, args, false)
+}
+
+func (r *SchemaResolver) DeclineOutcomeReview(ctx context.Context, args intentVoteArgs) (*IntentApprovalResolver, error) {
+	return r.reviewIntent(ctx, args, true)
+}
+
+func (r *SchemaResolver) reviewIntent(ctx context.Context, args intentVoteArgs, decline bool) (*IntentApprovalResolver, error) {
 	api, _, err := r.intentWriter(ctx, boundaryRequired, []auth.Authority{auth.FleetOperate}, auth.IntentRead, auth.DeviceRead, auth.DeviceWrite)
 	if err != nil {
 		return nil, err
 	}
-	out, err := api.ApproveIntentActivation(ctx, args.Token, args.Version, args.ApprovalDigest, args.Round)
+	vote := api.ApproveIntentActivation
+	if decline {
+		vote = api.DeclineOutcomeReview
+	}
+	out, err := vote(ctx, args.Token, args.Version, args.ApprovalDigest, args.Round)
 	return &IntentApprovalResolver{out}, err
 }
 

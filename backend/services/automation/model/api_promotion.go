@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/approval"
@@ -163,6 +164,7 @@ type promotionRound struct {
 	ReviewBy    time.Time
 	Votes       []promotionVote
 	ExpiresAt   *time.Time
+	Refused     bool `json:",omitempty"`
 }
 
 // IntentPromotion is a review receipt. Its evidence captures the journal at request time and
@@ -294,6 +296,9 @@ func (api *Api) RequestIntentActivation(ctx context.Context, token string, versi
 	}
 	if err := checkActor(actor); err != nil {
 		return out, err
+	}
+	if raw, ok := strings.CutPrefix(digest, outcomePrefix); ok {
+		return api.requestOutcomeActivation(ctx, tenant, token, version, raw, actor, renew)
 	}
 	err = api.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
 		subject, from, to, err := api.promotionSubject(tx, tenant, token, version, true)
@@ -445,7 +450,7 @@ func (api *Api) confirmReviewers(ctx context.Context, sessions []PromotionSessio
 
 // Check standing outside SQL. Apply only to the same rounds, after reloading
 // the subject and checking for concurrent votes or revocation under the lock.
-func (api *Api) prepareVote(ctx context.Context, claims *auth.Claims, subject PromotionSubject, rounds []promotionRound, revoked bool, expectedRound int32) (func(time.Time) error, error) {
+func (api *Api) prepareVote(ctx context.Context, claims *auth.Claims, subject PromotionSubject, rounds []promotionRound, revoked bool, expectedRound int32, decline bool) (func(time.Time) error, error) {
 	if int32(len(rounds)) != expectedRound {
 		return nil, refuse(CodeReviewRoundMismatch, "re-read the current review round before voting")
 	}
@@ -475,6 +480,10 @@ func (api *Api) prepareVote(ctx context.Context, claims *auth.Claims, subject Pr
 		if !auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, now) {
 			return &Error{Code: CodeInvalidStanding, Message: "the second factor is no longer recent", StepUpRequired: true}
 		}
+		if decline {
+			round.Refused = true
+			return nil
+		}
 		round.Votes = append(round.Votes, promotionVote{PromotionSession: reviewer, At: now.UTC(), StepUpAt: claims.MfaTime.Time.UTC(), StandingCheckedAt: standingCheckedAt})
 		if int32(len(round.Votes)) >= subject.RequiredApprovals {
 			expires := now.Add(promotionLife).UTC()
@@ -491,6 +500,9 @@ func (api *Api) prepareVote(ctx context.Context, claims *auth.Claims, subject Pr
 // generation, and request round still match. It reviews the saved report and checks the live
 // subject. The standing RPC runs outside database locks.
 func (api *Api) ApproveIntentActivation(ctx context.Context, token string, version int32, digest string, expectedRound int32) (IntentPromotion, error) {
+	if raw, ok := strings.CutPrefix(digest, outcomePrefix); ok {
+		return api.voteOutcome(ctx, token, version, raw, expectedRound, false)
+	}
 	var out IntentPromotion
 	tenant, err := tenantOf(ctx)
 	if err != nil {
@@ -509,7 +521,7 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 	if evidence.Subject.Version != version {
 		return out, refuse(CodeVersionMismatch, "the review is for a different published version")
 	}
-	record, err := api.prepareVote(ctx, claims, evidence.Subject, rounds, seen.RevokedAt != nil, expectedRound)
+	record, err := api.prepareVote(ctx, claims, evidence.Subject, rounds, seen.RevokedAt != nil, expectedRound, false)
 	if err != nil {
 		return out, err
 	}
@@ -546,6 +558,11 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 
 // RevokeIntentApproval revokes the pinned review regardless of current journal retention.
 func (api *Api) RevokeIntentApproval(ctx context.Context, token, digest, actor string) (IntentPromotion, error) {
+	if raw, ok := strings.CutPrefix(digest, outcomePrefix); ok {
+		op := &outcomeOperation{token: token}
+		err := api.revokeOutcomeApproval(ctx, raw, actor, op)
+		return op.receipt, err
+	}
 	var out IntentPromotion
 	tenant, err := tenantOf(ctx)
 	if err != nil {

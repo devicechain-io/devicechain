@@ -11,7 +11,7 @@ var tableSweepExemptionsAutomation = tableSweepArea{
 		"automation.outcome_runtime":   "The outcome preview is disabled and the probe has no trial to retire. The purge drill seeds a row per tenant.",
 		"automation.outcome_versions":  "Outcome publication is disabled. The purge drill inserts a version for each tenant.",
 		"automation.outcome_decisions": "The shadow writer is dormant. The storage suite covers retention and the purge drill inserts each tenant's decision.",
-		"automation.outcome_approvals": "Outcome review has no served operation yet. The purge drill seeds an approval pointing to each tenant's decision.",
+		"automation.outcome_approvals": "The probe leaves outcome Preview off and has no qualifying 24-hour trial. The purge drill seeds an approval pointing to each tenant's decision.",
 		"automation.intent_actuation_policies": "created only by changing the tenant's opt-in. The probe leaves actuation " +
 			"disabled and sweeps the default through intentActuationPolicy. The purge drill seeds the tenant row.",
 		"automation.intent_promotions": "requires an opted-in tenant and a published intent with 24 hours of shadow evidence. " +

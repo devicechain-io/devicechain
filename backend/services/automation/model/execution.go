@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -117,6 +118,9 @@ func (api *Api) approvedTerms(db *gorm.DB, in *Intent, digest string, number int
 // PrepareIntentExecution hands the approved terms to device-management, where a person may start
 // them. The review must still be current in full, and every counted reviewer still qualified.
 func (api *Api) PrepareIntentExecution(ctx context.Context, token string, version int32, digest string) (*ExecutionState, error) {
+	if raw, ok := strings.CutPrefix(digest, outcomePrefix); ok {
+		return api.prepareOutcomeExecution(ctx, raw, &outcomeOperation{token: token, version: &version})
+	}
 	receipt, err := api.IntentApproval(ctx, token, version, digest)
 	if err != nil {
 		return nil, err
@@ -328,7 +332,7 @@ func (api *Api) reportOutcomes(ctx context.Context, renew bool) error {
 			if renew {
 				offer = new(o.Offer)
 			}
-			err := api.checkOutcome(ctx, p.ReviewDigest, nil, offer, true)
+			err := api.checkOutcome(ctx, p.ReviewDigest, nil, offer, true, nil)
 			switch CodeOf(err) {
 			case CodeVersionMismatch, CodeActuationOff, "OUTCOME_POLICY_CHANGED", "OUTCOME_REVOKED", "OUTCOME_EXPIRED":
 				err = driver.ConfirmOutcomePermit(ctx, p, permitWithdrawn)

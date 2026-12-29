@@ -118,7 +118,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 			"Query.checkOutcomeIntent", "OutcomeIntentCheck", "Mutation.publishOutcomeIntent", "Mutation.retireOutcomeIntent",
 			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Query.intentApprovalsWaiting", "Mutation.setIntentActuationPolicy",
 			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
-			"Mutation.prepareIntentExecution", "IntentExecutionTerms",
+			"Mutation.prepareIntentExecution", "IntentExecutionTerms", "Mutation.declineOutcomeReview",
 		},
 		"device-management": {
 			"ControlHoldPlaceRequest.requestId", "PendingControlHold",

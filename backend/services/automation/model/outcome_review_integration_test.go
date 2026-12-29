@@ -17,7 +17,7 @@ import (
 )
 
 // The report, the review and its use compare values read back from the store, on the store's clock.
-func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
+func postgresOutcomeReview(t *testing.T) (*Api, *trialFeed, OutcomeApproval) {
 	st := pgStorage(t)
 	api, f, _ := trial(t, st)
 	api.Seam = &offerFeed{reviewFeed: reviewFeed{trialFeed: f}}
@@ -54,7 +54,29 @@ func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
 	a, err := api.RequestOutcomeReview(ctx, "a", 1, "requester")
 	require.NoError(t, err)
 	require.Equal(t, last.Digest, a.DecisionDigest)
-	_, err = api.OutcomeApprovalUsable(ctx, a.Digest)
+	return api, f, a
+}
+
+func TestOutcomeDeclineLosesToApprovalOnPostgres(t *testing.T) {
+	api, f, a := postgresOutcomeReview(t)
+	tag := "outcome:" + a.Digest
+	standing := api.PromotionStanding
+	api.PromotionStanding = promotionStandingFunc(func(context.Context, []PromotionSession) error {
+		api.PromotionStanding = standing
+		_, err := api.ApproveIntentActivation(reviewContext(tenantA, "voter", f.now), "a", 1, tag, 1)
+		return err
+	})
+	_, err := api.DeclineOutcomeReview(reviewContext(tenantA, "other", f.now), "a", 1, tag, 1)
+	wantCode(t, err, CodeConflict)
+	got, err := api.RequestIntentActivation(tenantCtx(tenantA), "a", 1, tag, person, false)
+	require.NoError(t, err)
+	require.Equal(t, "APPROVED", got.State)
+}
+
+func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
+	api, f, a := postgresOutcomeReview(t)
+	ctx := tenantCtx(tenantA)
+	_, err := api.OutcomeApprovalUsable(ctx, a.Digest)
 	wantCode(t, err, "OUTCOME_FLOOR_UNMET")
 	require.NoError(t, api.ApproveOutcomeReview(reviewContext(tenantA, "voter", f.now), a.Digest, 1))
 	for range 2 {

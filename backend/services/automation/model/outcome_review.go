@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -128,14 +129,73 @@ func (api *Api) OutcomeReview(ctx context.Context, digest string) (OutcomeApprov
 	return row, err
 }
 
+const outcomePrefix = "outcome:"
+
+// Only public operations supply a token. Withdrawal has no version argument.
+type outcomeOperation struct {
+	token   string
+	version *int32
+	decline bool
+	receipt IntentPromotion
+}
+
+func (op *outcomeOperation) decode(row OutcomeApproval, tenant string) (o.Review, []promotionRound, error) {
+	r, err := o.ParseReview([]byte(row.Evidence), row.Digest)
+	var rounds []promotionRound
+	if err != nil || r.Tenant != tenant || r.Report.Last.Digest != row.DecisionDigest || !o.Decode(row.Reviews, &rounds) || len(rounds) != 1 {
+		return r, nil, refuse(CodeStaleEvidence, "invalid stored outcome approval")
+	}
+	if op != nil && (op.token != r.Token || op.version != nil && *op.version != r.Version) {
+		return r, nil, refuse(CodeVersionMismatch, "the review is for a different outcome publication")
+	}
+	return r, rounds, nil
+}
+
+func (op *outcomeOperation) answer(row OutcomeApproval, tenant string, now time.Time) error {
+	r, rounds, err := op.decode(row, tenant)
+	if err != nil {
+		return err
+	}
+	op.receipt = promotionReceipt(promotionRow{Digest: outcomePrefix + row.Digest, RevokedAt: row.RevokedAt},
+		PromotionEvidence{Subject: PromotionSubject{Token: r.Token, Version: r.Version}}, rounds, now, true)
+	return nil
+}
+
+func (api *Api) requestOutcomeActivation(ctx context.Context, tenant, token string, version int32, digest, actor string, renew bool) (IntentPromotion, error) {
+	op := &outcomeOperation{token: token, version: &version}
+	if !api.OutcomePreview {
+		return op.receipt, ErrSeamUnserved
+	}
+	if renew {
+		return op.receipt, refuse(CodeReviewClosed, "outcome reviews cannot be renewed")
+	}
+	// Replays survive trial advancement, retirement and withdrawal. A concurrent
+	// first request is checked again under the same lock at insertion.
+	err := api.writeTrial(ctx, func(tx *gorm.DB, _ *outcomeRuntime, _ *trialState, now time.Time) error {
+		row, err := loadOutcomeReview(tx, tenant, digest)
+		if err != nil {
+			return err
+		}
+		return op.answer(row, tenant, now)
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		_, err = api.requestOutcomeReview(ctx, token, version, actor, digest, op)
+	}
+	return op.receipt, err
+}
+
 func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version int32, actor string) (OutcomeApproval, error) {
-	var row OutcomeApproval
 	if err := checkActor(actor); err != nil {
-		return row, err
+		return OutcomeApproval{}, err
 	}
 	if !api.OutcomePreview {
-		return row, ErrSeamUnserved
+		return OutcomeApproval{}, ErrSeamUnserved
 	}
+	return api.requestOutcomeReview(ctx, token, version, actor, "", nil)
+}
+
+func (api *Api) requestOutcomeReview(ctx context.Context, token string, version int32, actor, expected string, op *outcomeOperation) (OutcomeApproval, error) {
+	var row OutcomeApproval
 	r, err := api.OutcomeTrialReport(ctx, token, version)
 	if err != nil {
 		return row, err
@@ -162,9 +222,15 @@ func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version 
 		if err != nil {
 			return err
 		}
+		if op != nil && digest != expected {
+			return refuse(CodePromotionDigestMismatch, "review requires the current outcome evidence digest")
+		}
 		// The frozen digest identifies the whole round, including a final withdrawal.
 		row, err = loadOutcomeReview(tx, rt.TenantId, digest)
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			if err == nil && op != nil {
+				return op.answer(row, rt.TenantId, now)
+			}
 			return err
 		}
 		reviews, err := json.Marshal([]promotionRound{{RequestedBy: actor, RequestedAt: now.UTC(), ReviewBy: now.Add(reviewWindow).UTC()}})
@@ -172,20 +238,37 @@ func (api *Api) RequestOutcomeReview(ctx context.Context, token string, version 
 			return err
 		}
 		row = OutcomeApproval{Digest: digest, DecisionDigest: r.Last.Digest, Evidence: string(wire), Reviews: string(reviews)}
-		return tx.Create(&row).Error
+		if err := tx.Create(&row).Error; err != nil || op == nil {
+			return err
+		}
+		return op.answer(row, rt.TenantId, now)
 	})
 	return row, err
 }
 
 func (api *Api) ApproveOutcomeReview(ctx context.Context, digest string, expectedRound int32) error {
-	return api.checkOutcome(ctx, digest, &expectedRound, nil, false)
+	return api.checkOutcome(ctx, digest, &expectedRound, nil, false, nil)
+}
+
+func (api *Api) DeclineOutcomeReview(ctx context.Context, token string, version int32, digest string, round int32) (IntentPromotion, error) {
+	raw, ok := strings.CutPrefix(digest, outcomePrefix)
+	if !ok {
+		return IntentPromotion{}, refuse(CodePromotionDigestMismatch, "an outcome review digest is required")
+	}
+	return api.voteOutcome(ctx, token, version, raw, round, true)
+}
+
+func (api *Api) voteOutcome(ctx context.Context, token string, version int32, digest string, round int32, decline bool) (IntentPromotion, error) {
+	op := &outcomeOperation{token: token, version: &version, decline: decline}
+	err := api.checkOutcome(ctx, digest, &round, nil, false, op)
+	return op.receipt, err
 }
 
 // OutcomeApprovalUsable is a point-in-time check. The caller must check again
 // at each effect. No remote call holds the tenant write lock.
 func (api *Api) OutcomeApprovalUsable(ctx context.Context, digest string) (o.Offer, error) {
 	var offer o.Offer
-	if err := api.checkOutcome(ctx, digest, nil, &offer, false); err != nil {
+	if err := api.checkOutcome(ctx, digest, nil, &offer, false, nil); err != nil {
 		return o.Offer{}, err
 	}
 	return offer, nil
@@ -197,8 +280,12 @@ type outcomeOffers interface {
 }
 
 func (api *Api) PrepareOutcomeExecution(ctx context.Context, digest string) (*ExecutionState, error) {
-	offer, err := api.OutcomeApprovalUsable(ctx, digest)
-	if err != nil {
+	return api.prepareOutcomeExecution(ctx, digest, nil)
+}
+
+func (api *Api) prepareOutcomeExecution(ctx context.Context, digest string, op *outcomeOperation) (*ExecutionState, error) {
+	var offer o.Offer
+	if err := api.checkOutcome(ctx, digest, nil, &offer, false, op); err != nil {
 		return nil, err
 	}
 	seam, ok := api.Seam.(outcomeOffers)
@@ -208,7 +295,7 @@ func (api *Api) PrepareOutcomeExecution(ctx context.Context, digest string) (*Ex
 	return seam.OfferOutcomeExecution(ctx, offer)
 }
 
-func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, offer *o.Offer, acting bool) error {
+func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, offer *o.Offer, acting bool, op *outcomeOperation) error {
 	tenant, err := tenantOf(ctx)
 	if err != nil {
 		return err
@@ -222,16 +309,16 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 	if err != nil {
 		return err
 	}
+	r, rounds, err := op.decode(row, tenant)
+	if err != nil {
+		return err
+	}
 	if row.RevokedAt != nil {
 		return refuse("OUTCOME_REVOKED", "review revoked")
 	}
-	r, err := o.ParseReview([]byte(row.Evidence), digest)
-	var rounds []promotionRound
-	if err != nil || r.Tenant != tenant || r.Report.Last.Digest != row.DecisionDigest || !o.Decode(row.Reviews, &rounds) || len(rounds) != 1 {
-		return refuse(CodeStaleEvidence, "invalid stored outcome approval")
-	}
 	round := &rounds[0]
 	subject := PromotionSubject{Owner: r.Publisher, Publisher: r.Publisher, Authors: []string{}, RequiredApprovals: r.RequiredApprovals}
+	var reviewer string
 	var record func(time.Time) error
 	var standingErr error
 	if vote != nil {
@@ -239,7 +326,8 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 		if err != nil {
 			return err
 		}
-		record, err = api.prepareVote(ctx, claims, subject, rounds, false, *vote)
+		reviewer = claims.Username
+		record, err = api.prepareVote(ctx, claims, subject, rounds, false, *vote, op != nil && op.decline)
 		if err != nil {
 			return err
 		}
@@ -314,19 +402,42 @@ func (api *Api) checkOutcome(ctx context.Context, digest string, vote *int32, of
 		if err != nil {
 			return err
 		}
-		return tx.Model(&row).Where("tenant_id = ? AND digest = ?", tenant, digest).Update("reviews", string(raw)).Error
+		row.Reviews = string(raw)
+		changes := map[string]any{"reviews": row.Reviews}
+		if round.Refused {
+			row.RevokedAt, row.RevokedBy = &now, &reviewer
+			changes["revoked_at"], changes["revoked_by"] = now.UTC(), reviewer
+		}
+		if err := tx.Model(&row).Where("tenant_id = ? AND digest = ?", tenant, digest).Updates(changes).Error; err != nil || op == nil {
+			return err
+		}
+		return op.answer(row, tenant, now)
 	})
 }
 
 // RevokeOutcomeApproval also withdraws a pending request, including after retirement.
 // The public API must authorize the caller before invoking this method.
 func (api *Api) RevokeOutcomeApproval(ctx context.Context, digest, actor string) error {
+	return api.revokeOutcomeApproval(ctx, digest, actor, nil)
+}
+
+func (api *Api) revokeOutcomeApproval(ctx context.Context, digest, actor string, op *outcomeOperation) error {
 	if err := checkActor(actor); err != nil {
 		return err
 	}
 	err := api.writeStoredTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, _ *trialState, now time.Time) error {
 		row, err := loadOutcomeReview(tx, rt.TenantId, digest)
-		if err != nil || row.RevokedAt != nil {
+		if err != nil {
+			return err
+		}
+		first := row.RevokedAt == nil
+		if first {
+			row.RevokedAt, row.RevokedBy = &now, &actor
+		}
+		if op != nil {
+			err = op.answer(row, rt.TenantId, now)
+		}
+		if err != nil || !first {
 			return err
 		}
 		return tx.Model(&row).Where("tenant_id = ? AND digest = ?", rt.TenantId, digest).

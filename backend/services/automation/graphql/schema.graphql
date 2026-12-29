@@ -1235,6 +1235,20 @@ type Mutation {
         round: Int!
     ): IntentApproval!
     """
+    (Preview: may change in a minor release.) Refuse a pending outcome review. Requires an independent
+    person with tenant-wide intent:read, device:read, device:write and fleet:operate, and recent TOTP.
+    """
+    declineOutcomeReview(
+        """The outcome intent's token."""
+        token: String!
+        """The reviewed publication version."""
+        version: Int!
+        """The exact tagged digest of the outcome review."""
+        approvalDigest: String!
+        """The pending review round."""
+        round: Int!
+    ): IntentApproval!
+    """
     Preview. Hands the terms of an approved review to device-management. It lets nothing act: a tenant
     administrator then reads intentExecution there and starts exactly those terms with startIntentExecution.
     The approval must be current and every reviewer still qualified. Refused by device-management while

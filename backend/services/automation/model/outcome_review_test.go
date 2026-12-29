@@ -52,6 +52,7 @@ func TestOutcomeIndependentVotes(t *testing.T) {
 
 type offerFeed struct {
 	reviewFeed
+	accept    bool
 	got       o.Offer
 	revoked   string
 	revokeErr error
@@ -59,6 +60,10 @@ type offerFeed struct {
 
 func (f *offerFeed) OfferOutcomeExecution(_ context.Context, in o.Offer) (*ExecutionState, error) {
 	f.got = in
+	if f.accept {
+		digest, err := in.TermsDigest()
+		return &ExecutionState{State: "OFFERED", TermsDigest: digest}, err
+	}
 	return nil, ErrSeamUnserved
 }
 
@@ -67,7 +72,7 @@ func (f *offerFeed) RevokeOutcomeOffer(_ context.Context, digest string) error {
 	return f.revokeErr
 }
 
-func approvedOutcome(t *testing.T) (*Api, *trialFeed, func(string, int64) error, *offerFeed, OutcomeDecision) {
+func pendingOutcome(t *testing.T) (*Api, *trialFeed, func(string, int64) error, OutcomeApproval, OutcomeDecision) {
 	api, f, pub := reviewTrial(t)
 	ctx := tenantCtx(tenantA)
 	last := decisions(t, api)[0]
@@ -84,6 +89,12 @@ func approvedOutcome(t *testing.T) (*Api, *trialFeed, func(string, int64) error,
 	a, err := api.RequestOutcomeReview(ctx, "a", 1, "requester")
 	require.NoError(t, err)
 	require.Equal(t, last.Digest, a.DecisionDigest)
+	return api, f, pub, a, last
+}
+
+func approvedOutcome(t *testing.T) (*Api, *trialFeed, func(string, int64) error, *offerFeed, OutcomeDecision) {
+	api, f, pub, a, last := pendingOutcome(t)
+	ctx := tenantCtx(tenantA)
 	vote := func(name string) error {
 		return api.ApproveOutcomeReview(reviewContext(tenantA, name, f.now), a.Digest, 1)
 	}
@@ -94,7 +105,7 @@ func approvedOutcome(t *testing.T) (*Api, *trialFeed, func(string, int64) error,
 	wantCode(t, usable(), "OUTCOME_FLOOR_UNMET")
 	sender := &offerFeed{reviewFeed: api.Seam.(reviewFeed)}
 	api.Seam = sender
-	_, err = api.PrepareOutcomeExecution(ctx, a.Digest)
+	_, err := api.PrepareOutcomeExecution(ctx, a.Digest)
 	wantCode(t, err, "OUTCOME_FLOOR_UNMET")
 	require.Empty(t, sender.got)
 	require.NoError(t, vote("voter"))
