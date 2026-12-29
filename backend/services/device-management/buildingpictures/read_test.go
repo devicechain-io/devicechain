@@ -57,7 +57,7 @@ func readFixture(t *testing.T) *pictureRead {
 	h.storage.Store, h.confirm = src, nil
 	r := httptest.NewRequest("GET", "/buildings/hq/pictures/"+p.Token, nil)
 	f := &pictureRead{h, src, r, fmt.Sprintf(`"%x"`, sha256.Sum256(store.data))}
-	pictureLogin(t, f.Handler, f.r, "acme", false, string(auth.DeviceRead))
+	pictureLogin(t, f.Handler, f.r, "acme", false, string(auth.DeviceRead), string(auth.LocationInstalledRead))
 	return f
 }
 
@@ -108,15 +108,26 @@ func TestPicturePending(t *testing.T) {
 	require.Zero(t, f.opens)
 }
 
+func TestPictureNeedsInstalledPosition(t *testing.T) {
+	f := readFixture(t)
+	pictureLogin(t, f.Handler, f.r, "acme", false, string(auth.DeviceRead))
+	require.Equal(t, 403, f.get().Code)
+	f.r.Header.Set("If-None-Match", f.etag)
+	require.Equal(t, 403, f.get().Code)
+	require.Zero(t, f.opens)
+	f.r.URL.Path = "/buildings/missing/pictures/missing"
+	require.Equal(t, 403, f.get().Code)
+}
+
 func TestPictureAccessBefore304(t *testing.T) {
 	f := readFixture(t)
 	f.r.Header.Set("If-None-Match", f.etag)
 	require.Equal(t, 304, f.get().Code)
-	pictureLogin(t, f.Handler, f.r, "acme", true, string(auth.DeviceRead))
+	pictureLogin(t, f.Handler, f.r, "acme", true, string(auth.DeviceRead), string(auth.LocationInstalledRead))
 	require.Equal(t, 403, f.get().Code)
-	pictureLogin(t, f.Handler, f.r, "acme", false, string(auth.DeviceWrite))
+	pictureLogin(t, f.Handler, f.r, "acme", false, string(auth.LocationInstalledRead))
 	require.Equal(t, 403, f.get().Code)
-	pictureLogin(t, f.Handler, f.r, "other", false, string(auth.DeviceRead))
+	pictureLogin(t, f.Handler, f.r, "other", false, string(auth.DeviceRead), string(auth.LocationInstalledRead))
 	db := f.api.RDB.DB(core.WithTenant(t.Context(), "other"))
 	require.NoError(t, db.Create(&model.Building{Token: "hq", Draft: datatypes.JSON("{}")}).Error)
 	require.Equal(t, 404, f.get().Code)

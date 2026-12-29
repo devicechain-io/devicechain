@@ -1672,6 +1672,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = wireRevocation(Api, Configuration, Microservice, Microservice.InstanceConfiguration.Infrastructure); err != nil {
 				return err
 			}
+			wireBuildingPictures(ctx, Api, Microservice)
 			Api.GeoFenceCapRefusals = processor.NewGeoFenceCapRefusalCounter(
 				Microservice.NewCounterVec(
 					"geofence_cap_refusals_total",

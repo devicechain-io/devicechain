@@ -38,6 +38,7 @@ import (
 var frozenPackages = []string{
 	".",
 	"automationreview",
+	"buildingpictures",
 	"config",
 	"contract",
 	"evidenceexport",
@@ -61,6 +62,7 @@ var frozenPackages = []string{
 
 var frozenPackageEdges = []string{
 	". -> automationreview",
+	". -> buildingpictures",
 	". -> config",
 	". -> evidenceexport",
 	". -> evidencekeys",
@@ -74,6 +76,7 @@ var frozenPackageEdges = []string{
 	". -> ruleverify",
 	". -> schema",
 	"automationreview -> model",
+	"buildingpictures -> model",
 	"evidenceexport -> evidencekeys",
 	"evidenceexport -> model",
 	"gqlclient -> model",

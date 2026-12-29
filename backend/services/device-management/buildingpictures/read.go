@@ -28,6 +28,10 @@ func (h *Handler) Read(w http.ResponseWriter, r *http.Request) {
 	if ctx == nil {
 		return
 	}
+	if !auth.CanReadInstalledPosition(ctx) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	building, token := r.PathValue("token"), r.PathValue("pictureToken")
 	if core.ValidateToken(building) != nil || core.ValidateToken(token) != nil {
 		http.NotFound(w, r)
