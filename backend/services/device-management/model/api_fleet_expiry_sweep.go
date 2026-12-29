@@ -130,11 +130,20 @@ func (api *Api) SweepExpiredFleetOperations(ctx context.Context) error {
 }
 
 func (api *Api) sweepOutcomeResponses(ctx context.Context) error {
-	rows, _, err := api.OutcomePermits(ctx, "")
-	for _, row := range rows {
-		if e := api.driveOutcome(ctx, *row.PermitId, false); !errors.Is(e, errFleetClaimLost) {
-			err = errors.Join(err, e)
+	var result error
+	for after := ""; ; {
+		rows, next, err := api.OutcomePermits(ctx, after)
+		if err != nil {
+			return errors.Join(result, err)
 		}
+		for _, row := range rows {
+			if err := api.driveOutcome(ctx, *row.PermitId, false); err != nil && !errors.Is(err, errFleetClaimLost) {
+				result = errors.Join(result, err)
+			}
+		}
+		if next == "" {
+			return result
+		}
+		after = next
 	}
-	return err
 }

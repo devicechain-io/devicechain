@@ -1391,6 +1391,128 @@ func TestOutcomeResponse(t *testing.T) {
 	}
 }
 
+func postedOutcome(t *testing.T, skew time.Duration) *outcomeRun {
+	t.Helper()
+	e := outcomeSetup(t, actingFixture(t, 1))
+	require.NoError(t, e.pass())
+	e.report(t, ConfigurationApplied)
+	// Set both pod stamps independently of the SQLite database clock.
+	at := e.now.Add(skew)
+	require.NoError(t, e.db.Model(&DeviceConfigurationState{}).Where("device_id = ?", e.devs[0].ID).
+		Updates(map[string]any{"reported_at": at, "captured_reported_at": at}).Error)
+	require.NoError(t, e.db.Model(&DeviceConfigurationReport{}).Where("source = ?", "REPORT").Update("created_at", at).Error)
+	return e
+}
+
+func TestOutcomeReportBeforePost(t *testing.T) {
+	e := postedOutcome(t, -time.Second)
+	e.feedback(t, 2*time.Minute, 19, 23)
+	require.NoError(t, e.pass())
+	e.stopped(t, "")
+	var post OutcomePost
+	require.NoError(t, e.db.Take(&post).Error)
+	require.Equal(t, &post.PostedAt, post.AppliedAt)
+	e.feedback(t, 30*time.Minute, 19, 23)
+	require.NoError(t, e.pass())
+	e.posts(t, 2)
+}
+
+func TestOutcomeFutureReport(t *testing.T) {
+	for _, complete := range []bool{true, false} {
+		t.Run(fmt.Sprint(complete), func(t *testing.T) {
+			e := postedOutcome(t, time.Second)
+			e.feedback(t, 0, 18, 21)
+			e.answer.Complete = complete
+			require.NoError(t, e.pass())
+			e.stopped(t, "")
+			e.posts(t, 1)
+			e.answer.Complete = true
+			e.feedback(t, 2*time.Minute, 19, 23)
+			require.NoError(t, e.pass())
+			e.stopped(t, "")
+		})
+	}
+}
+
+func TestOutcomeFutureReportBlocksStep(t *testing.T) {
+	e := postedOutcome(t, 0)
+	e.feedback(t, 2*time.Minute, 19, 23)
+	require.NoError(t, e.pass())
+	// A later report can update the projection without replacing the first verdict.
+	at := e.now.Add(30*time.Minute + time.Second)
+	require.NoError(t, e.db.Model(&DeviceConfigurationState{}).Where("device_id = ?", e.devs[0].ID).
+		Updates(map[string]any{"reported_at": at, "captured_reported_at": at}).Error)
+	e.feedback(t, 30*time.Minute, 19, 23)
+	require.NoError(t, e.pass())
+	e.posts(t, 1)
+	e.stopped(t, "")
+	e.now = at
+	require.NoError(t, e.pass())
+	e.posts(t, 2)
+}
+
+func TestOutcomeProgressRead(t *testing.T) {
+	for _, kind := range []string{"incomplete", "straddles", "at-deadline", "outage"} {
+		t.Run(kind, func(t *testing.T) {
+			e := postedOutcome(t, 0)
+			delay := 15 * time.Minute
+			switch kind {
+			case "incomplete", "outage":
+				e.answer.Complete = false
+				delay += time.Second
+			case "straddles":
+				delay -= time.Second
+				read := e.api.OutcomeObserver
+				e.api.OutcomeObserver = func(ctx context.Context, b outcome.Batch) outcome.Answer {
+					a := read(ctx, b)
+					e.now = e.now.Add(2 * time.Second)
+					e.api.OutcomeObserver = read
+					return a
+				}
+			}
+			e.feedback(t, delay, 18, 23)
+			require.NoError(t, e.pass())
+			if kind == "at-deadline" {
+				e.stopped(t, "PROGRESS")
+				return
+			}
+			e.stopped(t, "")
+			if kind == "outage" {
+				e.feedback(t, 15*time.Minute, 18, 23)
+				require.NoError(t, e.pass())
+				e.stopped(t, "EVIDENCE_UNAVAILABLE")
+				return
+			}
+			// The next scan sees progress received exactly at the deadline.
+			e.answer.Complete = true
+			e.feedback(t, 0, 19, 23)
+			e.answer.Rows[0].Window.Readings[0].Value = 18
+			require.NoError(t, e.pass())
+			e.feedback(t, 16*time.Minute, 19, 23)
+			require.NoError(t, e.pass())
+			e.posts(t, 2)
+		})
+	}
+}
+
+func TestOutcomeSweepFifthPermit(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	r, err := outcome.ParseReview([]byte(e.offer.Review), e.offer.ReviewDigest)
+	require.NoError(t, err)
+	for i := range outcome.MaxTargets {
+		o := e.offer
+		o.Token = fmt.Sprintf("trial%d", i)
+		r.Token = o.Token
+		doc, digest, err := r.Freeze(r.Rule())
+		require.NoError(t, err)
+		o.Review, o.ReviewDigest, o.PermitId = string(doc), digest, new(*o.PermitId+int64(i)+1)
+		require.NoError(t, e.db.Create(&o).Error)
+	}
+	require.NoError(t, e.api.sweepOutcomeResponses(e.ctx))
+	require.Equal(t, outcome.MaxTargets+1, e.reads)
+	e.posts(t, 0)
+}
+
 func TestOutcomeEarlierPermit(t *testing.T) {
 	e := outcomeSetup(t, actingFixture(t, 1))
 	require.NoError(t, e.db.Create(&OutcomePost{Incarnation: int64(e.devs[0].ID), ConfigKey: "k", PermitId: 44,

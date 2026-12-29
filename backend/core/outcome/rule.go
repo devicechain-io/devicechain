@@ -49,12 +49,13 @@ func FeedbackValue(raw string, scale int64) *int64 {
 
 // Evidence carries the baseline acknowledgement before the first post, the
 // latest two outcome observations (oldest first, fewer if unavailable) and the
-// latest setting observation. A zero Actual means missing. Every supplied
-// observation must have a nonempty ID.
+// latest setting observation. A zero Actual means missing unless InexactSetting
+// is set. Every supplied observation must have a nonempty ID.
 type Evidence struct {
 	BaselineAppliedAt time.Time
 	Readings          []Reading
 	Actual            Reading
+	InexactSetting    bool
 }
 
 func (r Reading) timing(now time.Time, maxAge time.Duration) string {
@@ -139,13 +140,18 @@ func Evaluate(spec Spec, current int64, e Evidence, posts []Post, now time.Time)
 		case p.AppliedAt.IsZero():
 			// The setting may change before the acknowledgement arrives.
 			alternative = p.From
-		case p.AppliedAt.Before(p.At) || p.AppliedAt.After(now) || p.AppliedAt.Sub(p.At) >= time.Hour:
+		case p.AppliedAt.After(now):
+			return Decision{Wait, 0, "TIME"}
+		case p.AppliedAt.Before(p.At) || p.AppliedAt.Sub(p.At) >= time.Hour:
 			return Decision{Refuse, 0, "ACK"}
 		}
 	} else if applied.IsZero() || applied.After(now) {
 		return Decision{Refuse, 0, "BASELINE"}
 	}
 	actual, m := e.Actual, d.SettingMeasurement
+	if e.InexactSetting {
+		return Decision{Refuse, 0, "SETTING"}
+	}
 	if actual == (Reading{}) {
 		return Decision{Wait, 0, "SETTING"}
 	}

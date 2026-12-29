@@ -441,6 +441,12 @@ func (api *Api) driveOutcome(ctx context.Context, id int64, act bool) error {
 			return err
 		}
 	}
+	// A complete read covers the deadline only if it began that late.
+	// The clock after the locks below still governs expiry and freshness.
+	readAt, err := fleetDBNow(db)
+	if err != nil {
+		return err
+	}
 	a := api.OutcomeObserver(ctx, outcome.Batch{Epoch: r.Epoch, After: prev.Position, Targets: []outcome.Target{t}})
 	var d outcome.Decision
 	err = db.Transaction(func(tx *gorm.DB) error {
@@ -452,7 +458,7 @@ func (api *Api) driveOutcome(ctx context.Context, id int64, act bool) error {
 		if err := lockDeviceConfiguration(ctx, tx, uint(r.Incarnation)); err != nil {
 			return err
 		}
-		d, err = s.judge(tx, a)
+		d, err = s.judge(tx, a, readAt)
 		if err != nil {
 			return err
 		}
@@ -548,14 +554,19 @@ func (s *outcomeStep) ack(db *gorm.DB) (time.Time, string, error) {
 		if v.Source != "REPORT" || v.Status != string(ConfigurationApplied) || v.Digest != p.Digest || v.CreatedAt.IsZero() {
 			return applied, "ACK", nil
 		}
+		// Revision and digest establish order. Keep the same lower bound
+		// across retries even when the reporting pod trails the database.
 		applied = v.CreatedAt
+		if applied.Before(p.PostedAt) {
+			applied = p.PostedAt
+		}
 	}
 	var state DeviceConfigurationState
 	if err := db.Where("device_id = ?", p.Incarnation).Limit(1).Find(&state).Error; err != nil {
 		return applied, "", err
 	}
 	if state.ReportedRevision.Int64 == p.Revision {
-		if !sameCapturedPair(&state) || state.ReportedDigest.String != p.Digest || !state.ReportedAt.Valid || state.ReportedAt.Time.Before(p.PostedAt) ||
+		if !sameCapturedPair(&state) || state.ReportedDigest.String != p.Digest || !state.ReportedAt.Valid || state.ReportedAt.Time.IsZero() ||
 			(state.ReportedStatus.String == string(ConfigurationReceived)) != applied.IsZero() {
 			return applied, "ACK", nil
 		}
@@ -566,7 +577,7 @@ func (s *outcomeStep) ack(db *gorm.DB) (time.Time, string, error) {
 	return applied, "", nil
 }
 
-func (s *outcomeStep) judge(tx *gorm.DB, a outcome.Answer) (outcome.Decision, error) {
+func (s *outcomeStep) judge(tx *gorm.DB, a outcome.Answer, readAt time.Time) (outcome.Decision, error) {
 	refuse := func(code string) outcome.Decision { return outcome.Decision{Action: outcome.Refuse, Reason: code} }
 	var row outcome.Result
 	complete := a.Complete && len(a.Rows) == 1
@@ -606,8 +617,9 @@ func (s *outcomeStep) judge(tx *gorm.DB, a outcome.Answer) (outcome.Decision, er
 	if err != nil || !now.Before(s.ExpiresAt) || s.LeaseUntil != nil && !now.Before(*s.LeaseUntil) {
 		return refuse(IntentExecutionExpired), err
 	}
-	if s.last != nil && row.ReportRevision == s.last.Revision && row.ReportedAt.After(now) {
-		return refuse("ACK"), nil
+	if s.last != nil && (s.response.AppliedAt.After(now) || row.ReportRevision == s.last.Revision && row.ReportedAt.After(now)) {
+		// Replay from the same cursor when the database clock catches up.
+		return outcome.Decision{Action: outcome.Wait, Reason: "TIME"}, nil
 	}
 	s.evidence.BaselineAppliedAt = s.review.Baseline.AppliedAt()
 	fields := map[string]any{}
@@ -633,7 +645,7 @@ func (s *outcomeStep) judge(tx *gorm.DB, a outcome.Answer) (outcome.Decision, er
 				}
 			}
 			if !resp.Progress && d.Action != outcome.Refuse {
-				if !now.Before(resp.Deadline(s.review.Rule())) {
+				if complete && !readAt.Before(resp.Deadline(s.review.Rule())) {
 					d = refuse("PROGRESS")
 				} else if d.Action == outcome.Step {
 					d = outcome.Decision{Action: outcome.Wait, Reason: "PROGRESS"}

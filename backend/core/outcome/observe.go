@@ -118,6 +118,8 @@ func (f Frame) Evidence(applied time.Time) Evidence {
 	e := Evidence{BaselineAppliedAt: applied}
 	if f.Actual.Exact {
 		e.Actual = f.Actual.Reading
+	} else if f.Actual != (Sample{}) {
+		e.InexactSetting = true
 	}
 	for _, r := range f.Readings {
 		if r.Exact {

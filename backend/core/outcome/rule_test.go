@@ -135,7 +135,7 @@ func pair(a, b int64) []Reading {
 }
 
 func evidence(readings []Reading, current int64) Evidence {
-	return Evidence{now.Add(-time.Hour), readings, Reading{"setting", now, now, "°C", current}}
+	return Evidence{BaselineAppliedAt: now.Add(-time.Hour), Readings: readings, Actual: Reading{"setting", now, now, "°C", current}}
 }
 
 func check(t *testing.T, s Spec, current int64, readings []Reading, posts []Post, want Decision) {
@@ -266,6 +266,22 @@ func TestContradictionBeforeWait(t *testing.T) {
 	e.Actual.Value = 19
 	if got := Evaluate(s, 20, e, nil, now); got != (Decision{Refuse, 0, "SETTING"}) {
 		t.Fatal(got)
+	}
+}
+
+func TestInexactSettingRemembered(t *testing.T) {
+	s := mustParse(t, thermostat)
+	r := Response{Post: Post{now.Add(-time.Hour), now.Add(-time.Hour), 18, 20}}
+	var f Frame
+	if got := r.Observe(s, f.Evidence(time.Time{}), now); got != (Decision{Wait, 0, "SETTING"}) {
+		t.Fatal(got)
+	}
+	f.Actual = Sample{Reading: Reading{ID: "edit", Unit: approved.SettingUnit, At: now, Received: now}, Raw: "20.5"}
+	d := r.Observe(s, f.Evidence(time.Time{}), now)
+	f.Actual = Sample{Reading: Reading{"restore", now, now, approved.SettingUnit, 20}, Raw: "20", Exact: true}
+	r.Observe(s, f.Evidence(time.Time{}), now)
+	if d != (Decision{Refuse, 0, "SETTING"}) || r.Conflict != "SETTING" {
+		t.Fatalf("edit %+v, remembered %q", d, r.Conflict)
 	}
 }
 
@@ -404,6 +420,7 @@ func TestAfterPost(t *testing.T) {
 		want    Decision
 	}{
 		{time.Time{}, Decision{Refuse, 0, "UNANSWERED"}},
+		{now.Add(time.Second), Decision{Wait, 0, "TIME"}},
 		{now.Add(-2*time.Minute + 1), Decision{Wait, 0, "SETTLE"}},
 		{now.Add(-2 * time.Minute), Decision{Wait, 0, "SETTLE"}},
 		{now.Add(-2*time.Minute - 1), Decision{Step, 22, ""}},
