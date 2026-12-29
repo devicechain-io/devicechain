@@ -69,7 +69,7 @@ func outcomeReviews(tx *gorm.DB, tenant string, filter OutcomeFilter) *gorm.DB {
 	if filter.ReviewDigest != nil {
 		q = q.Where("digest = ?", strings.TrimPrefix(*filter.ReviewDigest, "outcome:"))
 	}
-	return q.Select("digest, decision_digest, evidence, reviews, revoked_at, " + token + " AS rt, " + version + " AS rv, " +
+	return q.Select("tenant_id, digest, decision_digest, evidence, reviews, revoked_at, " + token + " AS rt, " + version + " AS rv, " +
 		"row_number() OVER (PARTITION BY " + token + ", " + version + " ORDER BY " + at + " DESC, digest DESC) AS rn")
 }
 
@@ -91,7 +91,7 @@ func (api *Api) OutcomeIntents(ctx context.Context, f OutcomeFilter, after *stri
 			return err
 		}
 		filter := func(db *gorm.DB) *gorm.DB {
-			db = db.Where("tenant_id = ?", tenant)
+			db = db.Where("outcome_versions.tenant_id = ?", tenant)
 			if f.Token != nil {
 				db = db.Where("token = ?", *f.Token)
 			}
@@ -102,7 +102,7 @@ func (api *Api) OutcomeIntents(ctx context.Context, f OutcomeFilter, after *stri
 				db = db.Where("review.digest IS NOT NULL")
 			}
 			return db.Select("outcome_versions.*, review.digest, review.decision_digest, review.evidence, review.reviews, review.revoked_at").
-				Joins("LEFT JOIN (?) AS review ON review.rt = outcome_versions.token AND review.rv = outcome_versions.version AND review.rn = 1", outcomeReviews(tx, tenant, f))
+				Joins("LEFT JOIN (?) AS review ON review.tenant_id = outcome_versions.tenant_id AND review.rt = outcome_versions.token AND review.rv = outcome_versions.version AND review.rn = 1", outcomeReviews(tx, tenant, f))
 		}
 		versions, pag, cursor, err := rdb.FindKeysetPage(ctx, api.RDB, OutcomeVersion{}, filter, page,
 			func(v outcomePublication) outcomeKey { return outcomeKey{v.Token, v.Version} },
