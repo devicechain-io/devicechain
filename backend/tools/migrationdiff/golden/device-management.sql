@@ -3088,7 +3088,8 @@ CREATE TABLE "device-management".device_profiles (
  active_since timestamp with time zone,
  configuration_declaration jsonb,
  decoder_declaration jsonb,
- capability_binding_draft jsonb
+ capability_binding_draft jsonb,
+ outcome_declaration jsonb
 );
 CREATE TABLE "device-management".device_replacements (
  id bigint NOT NULL,

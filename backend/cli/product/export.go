@@ -80,5 +80,10 @@ func PlanBundle(ctx context.Context, c Client, ep Endpoints, b *Bundle, o Option
 	if err != nil {
 		return nil, fmt.Errorf("reading the tenant: %w", err)
 	}
+	for _, p := range b.Profiles {
+		if l.OutcomeUnserved && p.Outcome != nil {
+			return nil, fmt.Errorf("profile %q declares outcome limits, which this instance does not serve: upgrade it, or remove them from the bundle", p.Token)
+		}
+	}
 	return BuildPlan(b, l, c, ep, o), nil
 }

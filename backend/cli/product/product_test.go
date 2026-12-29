@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 func f64(v float64) *float64 { return &v }
@@ -786,5 +788,36 @@ func TestEnvNameIsAValidVariable(t *testing.T) {
 	}
 	if _, err := parseHandle("env:" + envName("a b")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// beforeOutcome is an instance of the release before outcome limits.
+type beforeOutcome struct{ *fakeTenant }
+
+func (b beforeOutcome) Query(ctx context.Context, endpoint, query string, vars map[string]any, out any) error {
+	if strings.Contains(query, " outcome ") {
+		return &userclient.GraphQLError{Messages: []string{
+			`Cannot query field "outcome" on type "DeviceProfile".`, `Cannot query field "outcome" on type "DeviceProfileVersion".`}}
+	}
+	return b.fakeTenant.Query(ctx, endpoint, query, vars, out)
+}
+
+func TestAnInstanceWithoutOutcomeLimitsIsStillRead(t *testing.T) {
+	f, dir := seeded(t)
+	old := beforeOutcome{f}
+	b, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := PlanBundle(context.Background(), old, ep(), b, env(defaultEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Empty() {
+		t.Fatalf("the plan is not empty:\n%s", planText(p))
+	}
+	b.Profiles[1].Outcome = Doc(`{"measurement":"temp"}`)
+	if _, err = PlanBundle(context.Background(), old, ep(), b, env(defaultEnv)); err == nil || !strings.Contains(err.Error(), "does not serve") {
+		t.Fatalf("a bundle with limits must be refused, got %v", err)
 	}
 }
