@@ -24,10 +24,19 @@ import (
 	"gorm.io/gorm"
 )
 
+// doorStore, when set, replaces door's in-memory store with a migrated one.
+var doorStore func(*testing.T) *rdb.RdbManager
+
 func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 	f := setup(t)
-	db := sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, db.AutoMigrate(&rdb.PurgedTenant{}, &model.DeviceReplacement{}, &model.UnitReplacement{}))
+	mgr := &rdb.RdbManager{}
+	if doorStore != nil {
+		mgr = doorStore(t)
+	} else {
+		mgr.Database = sqlitetest.OpenMemory(t, nil)
+		require.NoError(t, mgr.Database.AutoMigrate(&rdb.PurgedTenant{}, &model.DeviceReplacement{}, &model.UnitReplacement{}))
+	}
+	db := mgr.Database
 	const spec = `{"groupToken":"g","groupVersion":1,"deviceToken":"thermostat","profileVersion":"room@1",
 	"measurement":"temp","unit":"C","scale":10,"plausibleMin":-400,"plausibleMax":600,
 	"settingMeasurement":{"name":"setting","unit":"C","scale":1},"minProgress":2,"responseDeadlineSeconds":900,
@@ -52,12 +61,14 @@ func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 		&model.DeviceConfigurationState{DeviceId: 7, ReportedRevision: sql.NullInt64{Int64: 2, Valid: true},
 			ReportedStatus: sql.NullString{String: "APPLIED", Valid: true}, ReportedDigest: sql.NullString{String: digest, Valid: true}, ReportedAt: sql.NullTime{Time: at, Valid: true}},
 	}
-	require.NoError(t, db.AutoMigrate(rows...))
-	require.NoError(t, rdb.RegisterTenantScoping(db))
+	if doorStore == nil {
+		require.NoError(t, db.AutoMigrate(rows...))
+		require.NoError(t, rdb.RegisterTenantScoping(db))
+	}
 	for _, row := range rows {
 		require.NoError(t, db.WithContext(f.ctx).Create(row).Error)
 	}
-	api := &model.Api{RDB: &rdb.RdbManager{Database: db}, IntentSeam: intentseam.New()}
+	api := &model.Api{RDB: mgr, IntentSeam: intentseam.New()}
 	return f, api, outcome.Batch{After: f.start, Targets: []outcome.Target{{Token: "trial", Version: 1, Spec: spec, Incarnation: 7}}}
 }
 
@@ -183,6 +194,26 @@ func (standing) ApproverIncarnation(_ context.Context, p model.PrincipalSession,
 	return p.Principal + "-" + p.Sid, nil
 }
 
+// offered is a review of door's target as it stands, and a function that freezes it as an offer.
+func offered(t *testing.T, ctx context.Context, api *model.Api, b outcome.Batch) (outcome.Facts, *outcome.Review, func() outcome.Offer) {
+	t.Helper()
+	db := api.RDB.DB(ctx)
+	var profile outcome.Profile
+	raw := []byte(b.Targets[0].Spec)
+	require.NoError(t, json.Unmarshal(raw, &profile))
+	spec, err := outcome.Parse(raw, profile)
+	require.NoError(t, err)
+	facts, err := model.OutcomeFacts(db, spec)
+	require.NoError(t, err)
+	review := &outcome.Review{Binding: outcome.Binding{Tenant: "one", Token: "trial", Version: 1, Publisher: "owner", RequiredApprovals: 1, CompilerBuild: intent.CompilerBuild, PolicyGeneration: 1, Incarnation: 7, Baseline: facts}}
+	freeze := func() outcome.Offer {
+		wire, digest, err := review.Freeze(spec)
+		require.NoError(t, err)
+		return outcome.Offer{Review: string(wire), ReviewDigest: digest, ExpiresAt: time.Now().UTC().Add(time.Hour), Reviewers: []outcome.Reviewer{{Principal: "rae", Incarnation: "rae-session", Session: "session"}}}
+	}
+	return facts, review, freeze
+}
+
 func TestOutcomeOffer(t *testing.T) {
 	f, api, b := door(t)
 	ctx := f.ctx
@@ -195,19 +226,7 @@ func TestOutcomeOffer(t *testing.T) {
 	}
 	require.NoError(t, db.Exec("ALTER TABLE control_admission_policies ADD activation_epoch integer").Error)
 	require.NoError(t, schema.OutcomeOffersSchema.Migrate(db))
-	var profile outcome.Profile
-	raw := []byte(b.Targets[0].Spec)
-	require.NoError(t, json.Unmarshal(raw, &profile))
-	spec, err := outcome.Parse(raw, profile)
-	require.NoError(t, err)
-	facts, err := model.OutcomeFacts(db, spec)
-	require.NoError(t, err)
-	review := outcome.Review{Binding: outcome.Binding{Tenant: "one", Token: "trial", Version: 1, Publisher: "owner", RequiredApprovals: 1, CompilerBuild: intent.CompilerBuild, PolicyGeneration: 1, Incarnation: 7, Baseline: facts}}
-	freeze := func() outcome.Offer {
-		wire, digest, err := review.Freeze(spec)
-		require.NoError(t, err)
-		return outcome.Offer{Review: string(wire), ReviewDigest: digest, ExpiresAt: time.Now().UTC().Add(time.Hour), Reviewers: []outcome.Reviewer{{Principal: "rae", Incarnation: "rae-session", Session: "session"}}}
-	}
+	facts, review, freeze := offered(t, ctx, api, b)
 	o := freeze()
 	refused := func(in outcome.Offer, code string) {
 		t.Helper()
@@ -227,7 +246,7 @@ func TestOutcomeOffer(t *testing.T) {
 	require.NoError(t, db.Exec("INSERT INTO control_admission_policies (tenant_id, effective, requested) VALUES ('one','ENFORCE','ENFORCE')").Error)
 	refused(o, model.IntentExecutionClosed)
 	require.NoError(t, db.Exec("DELETE FROM control_admission_policies").Error)
-	_, err = intent.Parse([]byte(o.Review))
+	_, err := intent.Parse([]byte(o.Review))
 	require.Error(t, err)
 	terms, err := Offer(ctx, api, o)
 	require.NoError(t, err)

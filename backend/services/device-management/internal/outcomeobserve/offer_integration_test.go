@@ -1,0 +1,121 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package outcomeobserve
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/rdbtest"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func postgresStore(t *testing.T) *rdb.RdbManager {
+	t.Helper()
+	port, err := strconv.Atoi(cmp.Or(os.Getenv("DC_IT_PGPORT"), "5432"))
+	require.NoError(t, err)
+	host, user := cmp.Or(os.Getenv("DC_IT_PGHOST"), "localhost"), cmp.Or(os.Getenv("DC_IT_PGUSER"), "postgres")
+	password := cmp.Or(os.Getenv("DC_IT_PGPASSWORD"), "postgres")
+	database := fmt.Sprintf("dcoutcome%d", time.Now().UnixNano())
+	require.NoError(t, rdbtest.EnsureDatabase(context.Background(), host, port, user, password, database, ""))
+	mgr := &rdb.RdbManager{
+		Microservice: &core.Microservice{InstanceId: database, FunctionalArea: "device-management"},
+		Migrations:   schema.Migrations,
+		InstanceConfig: config.DatastoreConfiguration{Type: "postgres95",
+			Configuration: map[string]interface{}{"hostname": host, "port": port, "username": user, "password": password}},
+	}
+	require.NoError(t, mgr.ExecuteInitialize(context.Background()))
+	t.Cleanup(func() {
+		if db, err := mgr.Database.DB(); err == nil {
+			_ = db.Close()
+		}
+	})
+	return mgr
+}
+
+// Two offers for one publication, the second started while the first holds its uncommitted row.
+func TestConcurrentOffersPostgres(t *testing.T) {
+	doorStore = postgresStore
+	t.Cleanup(func() { doorStore = nil })
+	for _, same := range []bool{true, false} {
+		t.Run(fmt.Sprintf("same=%t", same), func(t *testing.T) {
+			f, api, b := door(t)
+			ctx, db := f.ctx, api.RDB.DB(f.ctx)
+			api.PrincipalStanding, api.IntentActing = standing{}, true
+			require.NoError(t, db.Create(&model.IntentExecutionPolicy{Enabled: true}).Error)
+			_, review, freeze := offered(t, ctx, api, b)
+			first := freeze()
+			second := first
+			if !same {
+				review.Report.Last.Digest = "changed"
+				second = freeze()
+			}
+			type answer struct {
+				digest string
+				err    error
+			}
+			late := make(chan answer, 1)
+			var once sync.Once
+			creates := api.RDB.Database.Callback().Create()
+			require.NoError(t, creates.After("gorm:create").Register("test:outcome_offer", func(tx *gorm.DB) {
+				if tx.Statement.Table != "outcome_offers" {
+					return
+				}
+				once.Do(func() {
+					go func() {
+						digest, err := Offer(ctx, api, second)
+						late <- answer{digest, err}
+					}()
+					require.Eventually(t, func() bool {
+						var waiting int64
+						err := db.Raw("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0").Scan(&waiting).Error
+						return err == nil && waiting == 1
+					}, 3*time.Second, 10*time.Millisecond, "the second offer never waited")
+				})
+			}))
+			digest, err := Offer(ctx, api, first)
+			require.NoError(t, err)
+			got := <-late
+			if same {
+				require.Equal(t, answer{digest: digest}, got)
+			} else {
+				require.EqualError(t, got.err, model.IntentExecutionTermsChanged)
+			}
+			var rows []model.OutcomeOffer
+			require.NoError(t, db.Find(&rows).Error)
+			require.Len(t, rows, 1)
+			require.Equal(t, digest, rows[0].TermsDigest)
+			require.NoError(t, Revoke(ctx, api, first.ReviewDigest))
+			_, err = Offer(ctx, api, second)
+			if same {
+				require.EqualError(t, err, model.IntentExecutionTermsChanged)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// The facts and the observation read the same on the migrated tables.
+func TestObservePostgres(t *testing.T) {
+	doorStore = postgresStore
+	t.Cleanup(func() { doorStore = nil })
+	t.Run("disagreement", TestObserveInterveningDisagreement)
+	t.Run("replacement", TestObserveReplacement)
+	t.Run("missing configuration", TestObserveMissingConfigurationWaits)
+}
