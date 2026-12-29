@@ -120,6 +120,8 @@
   "publish": "Veröffentlichen",
   "publishTitle": "Diesen Plan veröffentlichen?",
   "publishText": "Alle, die dieses Gebäude sehen dürfen, bekommen sofort den neuen Plan. Geräte bleiben in ihren Räumen; fehlt der Raum oder liegt das Gerät nun außerhalb, braucht es einen neuen Platz.",
+  "publishLoses_one": "{{count}} Gerät verliert seinen Platz:",
+  "publishLoses_other": "{{count}} Geräte verlieren ihren Platz:",
   "publishedNow": "Version {{version}} ist jetzt sichtbar.",
   "publishOther": "Der sichtbare Plan hat sich geändert. Vielleicht hat ihn jemand anders veröffentlicht, oder Ihre eigene Veröffentlichung ist ohne Antwort durchgegangen. Sehen Sie unter „Versionen“ nach.",
   "publishMoved": "Während der Veröffentlichung wurden Geräte umgesetzt. Es wurde nichts veröffentlicht; Sie können es jetzt noch einmal tun.",

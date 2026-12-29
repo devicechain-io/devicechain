@@ -120,6 +120,8 @@
   "publish": "发布",
   "publishTitle": "发布此平面图？",
   "publishText": "所有能查看此建筑的人会立即看到新的平面图。设备保留在原房间；如果房间已不存在或不再包含该设备，则需要重新放置。",
+  "publishLoses_one": "{{count}} 台设备将失去位置：",
+  "publishLoses_other": "{{count}} 台设备将失去位置：",
   "publishedNow": "版本 {{version}} 已生效。",
   "publishOther": "生效的平面图已更改。可能有人发布了它，或者您的发布已成功但没有收到响应。请查看“版本”。",
   "publishMoved": "发布期间有设备被移动。没有发布任何内容，您现在可以重新发布。",

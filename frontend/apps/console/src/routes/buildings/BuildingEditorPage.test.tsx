@@ -18,6 +18,7 @@ import { mayLeave } from '@/lib/leave-guard';
 import BuildingEditorPage from './BuildingEditorPage';
 import { CreateBuilding } from './CreateBuilding';
 import { PictureImport } from './PictureImport';
+import type { BuildingPlan } from '@/lib/api/buildings';
 import type { WorkerAnswer } from './picture.worker';
 import { draft, plan } from './fixtures.testutil';
 import { keepWork, keptWork, type PlanDocument } from './plan-document';
@@ -37,7 +38,7 @@ beforeEach(() => {
   put = async () => Response.json(stored);
   on = {
     BuildingByToken: () => ({ buildingsByToken: [plan().building] }),
-    BuildingDraft: () => ({ buildingDraft: JSON.stringify(draft()) }),
+    BuildingDraft: () => ({ buildingDraft: { document: JSON.stringify(draft()), updatedAt: plan().building.updatedAt } }),
   };
   setAuthTokenGetter(async () => 'ann');
   vi.stubGlobal('Worker', class {
@@ -62,7 +63,7 @@ afterEach(() => { cleanup(); stopTenantWork(); setAuthTokenGetter(null); vi.unst
 
 const show = () => render(
   <MemoryRouter initialEntries={['/buildings/hq/edit']}><ConfirmProvider><Link to="/devices">All devices</Link><Routes>
-    <Route path="/buildings/:token/edit" element={<BuildingEditorPage />} /><Route path="/devices" element={<p>The devices</p>} />
+    <Route path="/buildings/:token/edit" element={<BuildingEditorPage />} /><Route path="/devices" element={<p>The devices</p>} /><Route path="/buildings" element={<p>The buildings</p>} />
   </Routes></ConfirmProvider></MemoryRouter>,
 );
 const tab = async (name: string) => { const to = await screen.findByRole('tab', { name }); fireEvent.mouseDown(to, { button: 0 }); };
@@ -134,7 +135,8 @@ it('without the right to read positions the picture is not asked for, and corner
 // ---- Saving, leaving and publishing, against a server that keeps one draft and checks what a change expects.
 
 const refusal = (extensions: object, message = 'building change failed') => ({ errors: [{ message, extensions }] });
-let server: { text: string; stamp: number; version: number; epoch: string };
+let server: { text: string; stamp: number; version: number | null; epoch: string };
+let placements: BuildingPlan['placements'];
 const building = () => ({ ...plan().building, updatedAt: `2026-12-20T10:00:0${server.stamp}Z`, publishedVersion: server.version, placementEpoch: server.epoch });
 /** The store keeps a document's fields in its own order: the shorter name first, then by letter. */
 const asStored = (text: string) => JSON.stringify(JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
@@ -147,9 +149,10 @@ const someoneElse = (name: string) => {
 };
 beforeEach(() => {
   server = { text: JSON.stringify(draft()), stamp: 0, version: 3, epoch: '4' };
+  placements = plan().placements;
   const current = (v: Record<string, any>) => v.expectedUpdatedAt === building().updatedAt;
   on.BuildingByToken = () => ({ buildingsByToken: [building()] });
-  on.BuildingDraft = () => ({ buildingDraft: asStored(server.text) });
+  on.BuildingDraft = () => ({ buildingDraft: { document: asStored(server.text), updatedAt: building().updatedAt } });
   on.SaveBuildingDraft = (v) => {
     if (!current(v)) return refusal({ code: 'STALE_WRITE' });
     server = { ...server, text: v.document, stamp: server.stamp + 1 };
@@ -157,7 +160,7 @@ beforeEach(() => {
   };
   on.PublishBuilding = (v) => {
     if (!current(v) || v.expectedEpoch !== server.epoch) return refusal({ code: 'STALE_WRITE' });
-    server = { ...server, stamp: server.stamp + 1, version: server.version + 1 };
+    server = { ...server, stamp: server.stamp + 1, version: server.version! + 1 };
     return { publishBuilding: { version: server.version } };
   };
   on.RollbackBuilding = (v) => {
@@ -166,7 +169,7 @@ beforeEach(() => {
     return { rollbackBuilding: building() };
   };
   on.BuildingVersions = () => ({ buildingVersions: [{ version: 3, publishedAt: '2026-12-20T10:00:00Z', publishedBy: 'ann' }, { version: 2, publishedAt: '2026-12-01T10:00:00Z', publishedBy: 'bo' }] });
-  on.PublishedBuilding = () => ({ publishedBuilding: { ...plan(), building: building() } });
+  on.PublishedBuilding = () => ({ publishedBuilding: { ...plan(), building: building(), placements } });
   on.Devices = () => ({ devices: { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } } });
 });
 
@@ -182,6 +185,12 @@ async function rename(name: string) {
   fireEvent.click(await screen.findByRole('button', { name: /^Cold store/ }));
   type('Name of the room', name);
 }
+/** Someone else moves a device on the live plan. The draft does not notice. */
+const moves = (deviceToken: string, roomKey: string, x: number, y: number, z = 1) => {
+  placements = placements.map((p) => (p.deviceToken === deviceToken ? { deviceToken, roomKey, point: { x, y, z } } : p));
+  server.epoch = String(Number(server.epoch) + 1);
+};
+const inDialog = async (name: string) => press(within(await screen.findByRole('dialog')).getByRole('button', { name }));
 const saved = () => screen.findByText(/^The draft is saved/);
 
 it('a saved room is in the draft, in metres, and everything else in the plan is as it was', async () => {
@@ -511,4 +520,95 @@ it('a new building starts with one empty floor in the frame that was chosen', as
     floors: [{ key: 'ground', name: 'Ground floor', short: '0', order: 0, z: 0, height: 3, rooms: [],
       backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 } }],
   });
+});
+
+// ---- What an outside review found: each of these was wrong once.
+
+it('a save expects the edit time that came with the draft, not an older one of the building', async () => {
+  let read = 0;
+  on.BuildingByToken = () => {
+    const now = building();
+    if (read++ === 0) someoneElse('Cold store');
+    return { buildingsByToken: [now] };
+  };
+  await rename('Freezer');
+  click('Save');
+  await saved();
+  expect(calls('SaveBuildingDraft')[0].variables.expectedUpdatedAt).toBe('2026-12-20T10:00:01Z');
+});
+
+it('publishing first names every device that loses its place, also one moved after the draft was opened and saved', async () => {
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: /^Cold store/ }));
+  click('Remove room');
+  moves('pump-1', 'cold', 12, 6);
+  click('Save');
+  await saved();
+  click('Publish');
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog.textContent).toContain('2 devices lose their place:Pump 1Cold store temperature');
+  await inDialog('Cancel');
+  expect(calls('PublishBuilding')).toEqual([]);
+  click('Publish');
+  await inDialog('Publish');
+  expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
+  expect(calls('PublishBuilding')[0].variables.expectedEpoch).toBe('5');
+});
+
+it('a device moved while the question is open stops the publishing, and the next question shows it', async () => {
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: /^Cold store/ }));
+  type('Corner 1, metres to the right', '13');
+  type('Corner 4, metres to the right', '13');
+  click('Save');
+  await saved();
+  click('Publish');
+  expect((await screen.findByRole('dialog')).textContent).not.toContain('place:');
+  moves('pump-1', 'cold', 11, 6);
+  await inDialog('Publish');
+  expect(await screen.findByText(/Devices were moved while you were publishing/)).toBeTruthy();
+  expect(server.version).toBe(3);
+  click('Publish');
+  expect((await screen.findByRole('dialog')).textContent).toContain('1 device loses its place:Pump 1');
+});
+
+it('nothing is published when the live plan cannot be read first', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  on.PublishedBuilding = () => null;
+  click('Publish');
+  expect(await screen.findByText(/^The server did not answer/)).toBeTruthy();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+/** Asks for version 2, and holds the answer back until it is released. */
+async function takeTwo() {
+  let release!: () => void;
+  const roll = on.RollbackBuilding;
+  on.RollbackBuilding = async (v) => { await new Promise<void>((go) => { release = go; }); return roll(v); };
+  show();
+  await tab('Versions');
+  press((await screen.findAllByRole('button', { name: 'Copy to draft' }))[1]);
+  await inDialog('Copy to draft');
+  await waitFor(() => expect(calls('RollbackBuilding')).toHaveLength(1));
+  return () => act(async () => release());
+}
+
+it('while a version replaces the draft nothing can be typed into it', async () => {
+  const release = await takeTwo();
+  await tab('Picture and scale');
+  expect(screen.queryByRole('textbox', { name: 'Name of the floor' })).toBeNull();
+  await release();
+  expect(await screen.findByText(/^Version 2 is in the draft now/)).toBeTruthy();
+  await tab('Picture and scale');
+  expect(screen.getByRole('textbox', { name: 'Name of the floor' })).toBeTruthy();
+});
+
+it('a draft someone saved over the copied version is not called that version', async () => {
+  const roll = on.RollbackBuilding;
+  on.RollbackBuilding = (v) => { const done = roll(v); someoneElse('Their store'); return done; };
+  const release = await takeTwo();
+  await release();
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(screen.queryByText(/^Version 2 is in the draft now/)).toBeNull();
 });

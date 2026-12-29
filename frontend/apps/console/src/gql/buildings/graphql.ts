@@ -94,7 +94,7 @@ export type BuildingDraftQueryVariables = Exact<{
 }>;
 
 
-export type BuildingDraftQuery = { buildingDraft: string | null };
+export type BuildingDraftQuery = { buildingDraft: { document: string, updatedAt: string } | null };
 
 export type BuildingVersionsQueryVariables = Exact<{
   token: string;
@@ -136,7 +136,15 @@ export type RollbackBuildingMutationVariables = Exact<{
 }>;
 
 
-export type RollbackBuildingMutation = { rollbackBuilding: { token: string } };
+export type RollbackBuildingMutation = { rollbackBuilding: { updatedAt: string } };
+
+export type DeleteBuildingMutationVariables = Exact<{
+  token: string;
+  expectedUpdatedAt: string;
+}>;
+
+
+export type DeleteBuildingMutation = { deleteBuilding: boolean };
 
 export type PlaceDeviceMutationVariables = Exact<{
   request: PlaceDeviceRequest;
@@ -250,7 +258,10 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
     `) as unknown as TypedDocumentString<PublishedBuildingQuery, PublishedBuildingQueryVariables>;
 export const BuildingDraftDocument = new TypedDocumentString(`
     query BuildingDraft($token: String!) {
-  buildingDraft(token: $token)
+  buildingDraft(token: $token) {
+    document
+    updatedAt
+  }
 }
     `) as unknown as TypedDocumentString<BuildingDraftQuery, BuildingDraftQueryVariables>;
 export const BuildingVersionsDocument = new TypedDocumentString(`
@@ -306,10 +317,15 @@ export const RollbackBuildingDocument = new TypedDocumentString(`
     version: $version
     expectedUpdatedAt: $expectedUpdatedAt
   ) {
-    token
+    updatedAt
   }
 }
     `) as unknown as TypedDocumentString<RollbackBuildingMutation, RollbackBuildingMutationVariables>;
+export const DeleteBuildingDocument = new TypedDocumentString(`
+    mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {
+  deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)
+}
+    `) as unknown as TypedDocumentString<DeleteBuildingMutation, DeleteBuildingMutationVariables>;
 export const PlaceDeviceDocument = new TypedDocumentString(`
     mutation PlaceDevice($request: PlaceDeviceRequest!) {
   placeDevice(request: $request)

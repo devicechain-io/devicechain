@@ -120,6 +120,8 @@
   "publish": "Publish",
   "publishTitle": "Publish this plan?",
   "publishText": "Everyone who can see this building gets the new plan at once. Devices stay in their rooms; one whose room is gone or no longer holds it needs a new place.",
+  "publishLoses_one": "{{count}} device loses its place:",
+  "publishLoses_other": "{{count}} devices lose their place:",
   "publishedNow": "Version {{version}} is live.",
   "publishOther": "The live plan has changed. Someone may have published it, or your own publishing went through without an answer. Look at Versions.",
   "publishMoved": "Devices were moved while you were publishing. Nothing was published; you can publish again now.",

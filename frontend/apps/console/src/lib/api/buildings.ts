@@ -104,7 +104,10 @@ const PUBLISHED_BUILDING = graphql(`
 
 const BUILDING_DRAFT = graphql(`
   query BuildingDraft($token: String!) {
-    buildingDraft(token: $token)
+    buildingDraft(token: $token) {
+      document
+      updatedAt
+    }
   }
 `);
 
@@ -153,7 +156,7 @@ const PUBLISH_BUILDING = graphql(`
 const ROLLBACK_BUILDING = graphql(`
   mutation RollbackBuilding($token: String!, $version: Int!, $expectedUpdatedAt: String!) {
     rollbackBuilding(token: $token, version: $version, expectedUpdatedAt: $expectedUpdatedAt) {
-      token
+      updatedAt
     }
   }
 `);
@@ -208,12 +211,12 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
   });
 }
 
-/** The plan being worked on. The building is read first: when someone saves in between, a save over it is refused. */
+/** The plan being worked on. Its edit time comes with it: the building read before may be older. */
 export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string } | null | BuildingRefusal> {
   return answered(async () => {
     const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
     const draft = building && (await gql('device-management', BUILDING_DRAFT, { token }, session)).buildingDraft;
-    return draft ? { building, draft } : null;
+    return draft ? { building: { ...building, updatedAt: draft.updatedAt }, draft: draft.document } : null;
   });
 }
 
@@ -313,13 +316,13 @@ export const createBuilding = (request: BuildingCreateRequest, session: Session)
 export const saveDraft = ({ token, updatedAt }: Building, document: string, session: Session) =>
   written(gql('device-management', SAVE_BUILDING_DRAFT, { token, expectedUpdatedAt: updatedAt, document }, session).then((data) => data.saveBuildingDraft));
 
-/** Refused when the draft or the places of the devices are not the ones this building was read with. */
-export const publishBuilding = ({ token, updatedAt, placementEpoch }: Building, session: Session) =>
+/** Refused when the draft is not the one this building was read with, or devices were moved since `placementEpoch`. */
+export const publishBuilding = ({ token, updatedAt }: Building, placementEpoch: string, session: Session) =>
   written(gql('device-management', PUBLISH_BUILDING, { token, expectedUpdatedAt: updatedAt, expectedEpoch: placementEpoch }, session).then((data) => data.publishBuilding.version));
 
-/** Copies a published version into the draft. Nothing goes live by it. */
+/** Copies a published version into the draft, and says when. Nothing goes live by it. */
 export const rollbackBuilding = ({ token, updatedAt }: Building, version: number, session: Session) =>
-  written(gql('device-management', ROLLBACK_BUILDING, { token, version, expectedUpdatedAt: updatedAt }, session));
+  written(gql('device-management', ROLLBACK_BUILDING, { token, version, expectedUpdatedAt: updatedAt }, session).then((data) => data.rollbackBuilding.updatedAt));
 
 export const placeDevice = (request: PlaceDeviceRequest, session: Session) => written(gql('device-management', PLACE_DEVICE, { request }, session));
 export const unplaceDevice = (request: UnplaceDeviceRequest, session: Session) => written(gql('device-management', UNPLACE_DEVICE, { request }, session));

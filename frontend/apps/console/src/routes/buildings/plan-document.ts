@@ -6,9 +6,10 @@
 //
 // Unsaved work lives in memory only: someone can follow a link and come back to it. It belongs to the
 // session it was made in, so after a sign-out or a tenant switch there is nothing to come back to.
-import type { Building, Session, StoredPicture } from '@/lib/api/buildings';
+import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
 import type { TracedRoom } from './RoomTracer';
+import { holds } from './rings';
 import type { Backdrop, Point } from './transform';
 
 export interface PlanDocument {
@@ -65,6 +66,10 @@ export function parsePlan(text: string): PlanDocument | null {
 export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Floor): Backdrop {
   return { originX: origin[0], originY: origin[1], metresPerPixel, turnDegrees };
 }
+
+/** The devices that lose their place when this floor goes live: their room is gone or no longer holds them. */
+export const losePlace = ({ rooms, height }: Floor, placements: BuildingPlan['placements']) => placements.filter(({ roomKey, point }) =>
+  roomKey !== null && point && !(point.z <= height && rooms.some((room) => room.key === roomKey && holds(room.polygon, [point.x, point.y]))));
 
 export const withFloor = (plan: PlanDocument, change: Partial<Floor>): PlanDocument => ({ ...plan, floors: [{ ...plan.floors[0], ...change }] });
 

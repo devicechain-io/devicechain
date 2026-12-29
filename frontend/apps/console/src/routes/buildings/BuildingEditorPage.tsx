@@ -22,9 +22,10 @@ import { PageShell } from '@/components/ui/page-shell';
 import { NotFoundState, PendingRecord } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { publishBuilding, readEditor, rollbackBuilding, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
+import { publishBuilding, readBuilding, readEditor, rollbackBuilding, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
 import { useLeaveGuard } from '@/lib/hooks/use-leave-guard';
 import { useQuery } from '@/lib/hooks/use-query';
+import { recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
 import { mayEditBuildings } from './BuildingsPage';
 import { PictureImport } from './PictureImport';
@@ -32,7 +33,7 @@ import { PlaceDevices } from './PlaceDevices';
 import { PlanVersions } from './PlanVersions';
 import { RoomTracer, roomProblem, type RefusedRoom } from './RoomTracer';
 import { ScalePicture } from './ScalePicture';
-import { NO_PICTURE_YET, isDirty, keepWork, keptWork, lieOf, parsePlan, samePlan, trimmed, withFloor, withPicture, type Floor, type PlanDocument, type PlanWork } from './plan-document';
+import { NO_PICTURE_YET, isDirty, keepWork, keptWork, lieOf, losePlace, parsePlan, samePlan, trimmed, withFloor, withPicture, type Floor, type PlanDocument, type PlanWork } from './plan-document';
 import type { Backdrop } from './transform';
 import { useFloorPicture } from './useFloorPicture';
 
@@ -82,6 +83,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [work, setWork] = useState(start);
   const [tab, setTab] = useState(start.plan.floors[0].backdrop.pictureToken === NO_PICTURE_YET ? 'picture' : 'rooms');
   const [busy, setBusy] = useState(false);
+  /** The whole draft is about to be replaced: nothing can be typed that would be lost with it. */
+  const [replacing, setReplacing] = useState(false);
   const [note, setNote] = useState('');
   const [failed, setFailed] = useState('');
   const [conflict, setConflict] = useState<Conflict | null>(null);
@@ -113,13 +116,14 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const notPublishable = !mayLook ? t('publishNoRight') : notSavable ?? (!hasPicture ? t('publishNoPicture') : floor.rooms.length === 0 ? t('publishNoRooms') : dirty ? t('publishUnsaved') : null);
 
   /** Runs one change. Its answer is dropped when the session is over. */
-  async function run(act: () => Promise<void>) {
+  async function run<T>(act: () => Promise<T>): Promise<T | undefined> {
     setBusy(true);
     setNote('');
     setFailed('');
     setRefused(null);
-    await act().catch(() => setFailed(t('write_unknown')));
+    const got = await act().catch(() => void setFailed(t('write_unknown')));
     setBusy(false);
+    return got ?? undefined;
   }
   function explain(problem: WriteProblem) {
     const room = problem.is === 'room' ? floor.rooms.find((r) => r.key === problem.room) : undefined;
@@ -157,10 +161,26 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setConflict(now);
   });
 
-  const publish = async () => {
-    if (!await confirm({ title: t('publishTitle'), description: t('publishText'), confirmLabel: t('publish'), destructive: false })) return;
+  const publish = async (button: HTMLElement) => {
+    // Devices are moved without the draft noticing. Who publishes sees what that does to them, and only that is agreed to.
+    const live = await run(async () => {
+      const now = await readBuilding(token, session);
+      if (!session.ownsSession()) return;
+      if (now && typeof now === 'object') return now;
+      setFailed(t(now ? `write_${now}` : 'write_unknown'));
+    });
+    if (!live) return;
+    const [{ placementEpoch }, lost] = 'building' in live ? [live.building, losePlace(floor, live.placements)] : [live, []];
+    const names = new Map('building' in live ? live.floor.rooms.flatMap(({ devices }) => devices.map((device) => [device.token, device] as const)) : []);
+    const description = <>{t('publishText')}{lost.length > 0 && (
+      <span className="mt-3 block max-h-40 overflow-y-auto text-foreground">
+        <span className="block font-medium">{t('publishLoses', { count: lost.length })}</span>
+        {lost.map(({ deviceToken }) => <span key={deviceToken} className="block wrap-anywhere">{recordName(names.get(deviceToken) ?? { token: deviceToken })}</span>)}
+      </span>
+    )}</>;
+    if (!await confirm({ title: t('publishTitle'), description, confirmLabel: t('publish'), destructive: false, returnFocusTo: button })) return;
     await run(async () => {
-      const { done, problem } = { done: undefined, ...await publishBuilding(building, session) };
+      const { done, problem } = { done: undefined, ...await publishBuilding(building, placementEpoch, session) };
       if (!session.ownsSession()) return;
       if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
       const now = await reread();
@@ -174,18 +194,21 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
 
   const takeVersion = async (version: number) => {
     if (!await confirm({ title: t('takeTitle', { version }), description: t(dirty ? 'takeTextUnsaved' : 'takeText'), confirmLabel: t('takeVersion'), destructive: dirty })) return;
+    setReplacing(true);
     await run(async () => {
-      const { problem } = await rollbackBuilding(building, version, session);
+      const { done, problem } = { done: undefined, ...await rollbackBuilding(building, version, session) };
       if (!session.ownsSession()) return;
       if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
       const now = await reread();
       if (!now) return;
-      if (problem?.is === 'conflict') return setConflict(now);
-      if (problem) return setFailed(t('write_unknown'));
+      if (problem?.is === 'unknown') return setFailed(t('write_unknown'));
+      // The copy was refused, or someone saved over it before it was read back.
+      if (now.building.updatedAt !== done) return setConflict(now);
       setWork({ building: now.building, plan: now.plan, saved: now.plan });
       setNote(t('taken', { version }));
       setTab('rooms');
     });
+    setReplacing(false);
   };
 
   function applyScale(picture: StoredPicture, lie: Backdrop) {
@@ -215,7 +238,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" asChild><Link to={`/buildings/${encodeURIComponent(token)}`}>{t('viewPlan')}</Link></Button>
           <Button variant="outline" disabled={busy || !dirty || !!notSavable || !!conflict || samePlan(plan, work.saved)} onClick={() => void save()}>{t('common:save')}</Button>
-          <Button disabled={busy || !!notPublishable || !!conflict} onClick={() => void publish()}>{t('publish')}</Button>
+          <Button disabled={busy || !!notPublishable || !!conflict} onClick={(event) => void publish(event.currentTarget)}>{t('publish')}</Button>
         </div>
       }
     >
@@ -236,9 +259,9 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       </div>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          <TabsTrigger value="picture">{t('tabPicture')}</TabsTrigger>
-          <TabsTrigger value="rooms" disabled={!hasPicture}>{t('rooms')}</TabsTrigger>
-          <TabsTrigger value="devices">{t('tabDevices')}</TabsTrigger>
+          <TabsTrigger value="picture" disabled={replacing}>{t('tabPicture')}</TabsTrigger>
+          <TabsTrigger value="rooms" disabled={replacing || !hasPicture}>{t('rooms')}</TabsTrigger>
+          <TabsTrigger value="devices" disabled={replacing}>{t('tabDevices')}</TabsTrigger>
           <TabsTrigger value="versions">{t('tabVersions')}</TabsTrigger>
         </TabsList>
         <TabsContent value="picture" className="space-y-4">
@@ -264,7 +287,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         <TabsContent value="devices">
           {!mayLook ? <EmptyState description={t('placeNoRight')} />
             : building.publishedVersion === null ? <EmptyState description={t('publishFirst')} />
-              : <PlaceDevices key={building.publishedVersion} building={building} session={session} onMoved={({ placementEpoch }) => setWork((now) => ({ ...now, building: { ...now.building, placementEpoch } }))} />}
+              : <PlaceDevices key={building.publishedVersion} building={building} session={session} />}
         </TabsContent>
         <TabsContent value="versions"><PlanVersions building={building} session={session} busy={busy || !!conflict} onTake={(version) => void takeVersion(version)} /></TabsContent>
       </Tabs>

@@ -25,7 +25,7 @@ import { holds } from './rings';
 import { mm } from './transform';
 import { useFloorPicture } from './useFloorPicture';
 
-export function PlaceDevices({ building, session, onMoved }: { building: Building; session: Session; onMoved: (building: Building) => void }) {
+export function PlaceDevices({ building, session }: { building: Building; session: Session }) {
   const { t } = useTranslation('buildings');
   const query = useQuery(() => readBuilding(building.token, session), [building.token, session]);
   const [fresh, setFresh] = useState<BuildingPlan>();
@@ -33,7 +33,7 @@ export function PlaceDevices({ building, session, onMoved }: { building: Buildin
   if (!data) return query.error ? <ErrorState description={query.error} onRetry={query.refetch} /> : <LoadingState />;
   if (typeof data === 'string') return <EmptyState description={t(data)} />;
   if (!('building' in data) || !data.floor.picture) return <EmptyState description={t('publishFirst')} />;
-  return <Placing plan={data} picture={data.floor.picture} session={session} onChanged={(plan) => { setFresh(plan); onMoved(plan.building); }} />;
+  return <Placing plan={data} picture={data.floor.picture} session={session} onChanged={setFresh} />;
 }
 
 const ANY_STEP = 'any';

@@ -120,6 +120,8 @@
   "publish": "Publicar",
   "publishTitle": "¿Publicar este plano?",
   "publishText": "Todas las personas que pueden ver este edificio reciben el plano nuevo de inmediato. Los dispositivos siguen en sus salas; si la sala ya no existe o ya no contiene el dispositivo, necesita un lugar nuevo.",
+  "publishLoses_one": "{{count}} dispositivo pierde su lugar:",
+  "publishLoses_other": "{{count}} dispositivos pierden su lugar:",
   "publishedNow": "La versión {{version}} ya está en vigor.",
   "publishOther": "El plano en vigor ha cambiado. Puede que lo haya publicado otra persona, o que tu publicación se hiciera sin que llegara la respuesta. Mira en Versiones.",
   "publishMoved": "Se movieron dispositivos mientras publicabas. No se publicó nada; ya puedes publicar otra vez.",
