@@ -142,4 +142,17 @@ describe('run review panel', () => {
         start: new Date('2026-11-10T10:00').toISOString(), end: new Date('2026-11-10T11:00').toISOString() })) });
     await screen.findByText('was FAIL, now PASS');
   });
+  it('shows why a comparison was refused', async () => {
+    const message = 'INVALID_INPUT: each window must end at least two minutes before now';
+    h.run.mockRejectedValue(new GraphQLRequestError(message, 200, [{ message, extensions: { code: 'REVIEW_REFUSED' } }]));
+    show(true);
+    await screen.findByRole('link', { name: 'review-1' });
+    fireEvent.change(screen.getByLabelText('Device IDs'), { target: { value: 'device-1' } });
+    for (const role of ['INCIDENT', 'NORMAL']) {
+      fireEvent.change(document.getElementById(`review-${role}-start`)!, { target: { value: '2026-11-10T10:00' } });
+      fireEvent.change(document.getElementById(`review-${role}-end`)!, { target: { value: '2026-11-10T11:00' } });
+    }
+    fireEvent.submit(screen.getByRole('button', { name: 'Run review' }).closest('form')!);
+    await screen.findByText('This draft cannot be reviewed with the selected inputs. Reason from the server: each window must end at least two minutes before now');
+  });
 });
