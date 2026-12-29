@@ -28,7 +28,11 @@ func TestBuildingViewPostgres(t *testing.T) {
 }
 
 func TestBuildingViewMoveAndPublishPostgres(t *testing.T) {
-	f := postgresView(t)
+	pg := newPgFixture(t)
+	b := seedReadyBuilding(t, pg.api, pg.ctx, buildingDocumentForTest(t, pg.api, pg.ctx))
+	// Seeding stores two floors in b; the next plan starts from the one-floor draft.
+	original := string(b.Draft)
+	f := seedView(t, pg.api, pg.ctx, b)
 	ctx := f.db.Statement.Context
 	require.Len(t, f.read(t, f.member).Rooms[0].Devices, 1)
 	edit := PlacementEdit{Target: PlacementRevision{BuildingId: f.b.ID, Version: 1},
@@ -37,7 +41,7 @@ func TestBuildingViewMoveAndPublishPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, f.read(t, f.member).Rooms[0].Devices, "pin moved to an unlinked room")
 
-	plan := twoFloors(t, string(f.b.Draft))
+	plan := twoFloors(t, original)
 	plan.Floors[1].Rooms[0].Area = nil
 	stamp := storePlan(t, f.api, ctx, f.b, plan)
 	_, err = f.api.PublishBuilding(ctx, f.b.Token, stamp, epoch, "editor")
