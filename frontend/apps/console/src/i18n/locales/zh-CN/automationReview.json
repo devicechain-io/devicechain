@@ -90,6 +90,7 @@
   "METRIC": "指标",
   "COMMAND": "命令",
   "DECODER": "解码器",
+  "OUTCOME": "结果意图的限制",
   "LOCATION": "位置",
   "CONFIGURATION": "配置",
   "SEMANTICS": "语义",
