@@ -33,8 +33,15 @@ export const byElevation = <F extends FloorLike>(floors: readonly F[]): F[] => [
 /** Never the first of the list: that can be any floor. */
 export const groundOf = <F extends FloorLike>(floors: readonly F[]): F => floors.find((floor) => floor.order === 0) ?? floors[0];
 
-/** The choice as far as the plan still has it: a new version may have dropped the floor or the room. Starts on the ground floor. */
-export function settled(chosen: FloorSelection | null, floors: readonly FloorLike[]): FloorSelection {
+/**
+ * The choice as far as the plan still has it: a new version may have dropped the floor or the room. Starts on
+ * the ground floor. A chosen device takes the choice along to where it is now, given the `devices` of the plan.
+ */
+export function settled(chosen: FloorSelection | null, floors: readonly FloorLike[], devices: readonly DeviceSpot[] = []): FloorSelection {
+  const spot = devices.find(({ token }) => token === chosen?.device);
+  if (chosen && spot && ((spot.floor ?? chosen.floor) !== chosen.floor || (spot.room ?? undefined) !== chosen.room)) {
+    return settled({ floor: spot.floor ?? chosen.floor, room: spot.room ?? undefined, device: spot.token }, floors);
+  }
   const floor = floors.find(({ key }) => key === chosen?.floor);
   if (!chosen || !floor) return { floor: groundOf(floors).key };
   return !chosen.room || floor.rooms.some(({ key }) => key === chosen.room) ? chosen : { ...chosen, room: undefined };

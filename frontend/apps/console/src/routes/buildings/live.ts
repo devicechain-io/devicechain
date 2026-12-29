@@ -24,10 +24,19 @@ async function unitsOf(device: string): Promise<ReadonlyMap<string, string>> {
   return new Map((metrics ?? []).flatMap(({ metricKey, unit }) => (unit ? [[metricKey, unit] as const] : [])));
 }
 
-/** The last readings of the devices, read again every minute while the page is in view. */
+/**
+ * The last readings of the devices, read again every minute while the page is in view. A device that is no
+ * longer asked for has none: its last one would stay as it was and look current.
+ */
 export function useReadings(devices: readonly string[], allowed: boolean, session: Session): Readings {
   const [readings, setReadings] = useState<Readings>(new Map());
   const key = devices.join('\n');
+  const [askedKey, setAskedKey] = useState(key);
+  if (askedKey !== key) {
+    setAskedKey(key);
+    const asked = new Set(devices);
+    setReadings(new Map([...readings].filter(([device]) => asked.has(device))));
+  }
   useEffect(() => {
     if (!allowed || !key) return;
     let stopped = false;

@@ -343,3 +343,44 @@ it('a meter right above a room of the ground floor is drawn upstairs only', asyn
   fireEvent.click(floors().getByRole('radio', { name: /First floor/ }));
   expect(pins()).toEqual(['fan-9']);
 });
+
+const aMinuteLater = () => act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+it('a device that was chosen by its alarm takes the drawing along when it moves to another floor', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const rows = await inTower();
+    const row = async () => within(await rows.findByRole('region', { name: 'Active alarms' })).getByRole('button', { name: /Fan 9/ });
+    fireEvent.click(await row());
+    expect(floorShown()).toMatch(/^1/);
+    const tower = towerPlan();
+    live({ ...tower, placements: tower.placements.map((p) => (p.deviceToken === 'fan-9' ? { ...p, floorKey: 'g', roomKey: 'cold', point: { x: 12, y: 4, z: 1 } } : p)) });
+    await aMinuteLater();
+    await waitFor(() => expect(floorShown()).toMatch(/^G/));
+    expect(pins()).toContain('fan-9');
+    expect(screen.getByTestId('chosen-device').textContent).toContain('Cold store, Ground floor');
+    // Letting go of it stays where it is now.
+    fireEvent.click(await row());
+    expect(screen.queryByTestId('chosen-device')).toBeNull();
+    expect(floorShown()).toMatch(/^G/);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('in a building with too many devices the readings of a floor that was left are no longer shown as current', async () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ deviceToken: `m-${i}`, floorKey: 'up', roomKey: 'office', point: null }));
+  on.DeviceNames = () => refused('UNAVAILABLE');
+  let holdBack = false;
+  on.LatestMeasurements = () => (holdBack ? new Promise(() => {}) : { latestMeasurements: [{ name: 'flow', value: 47.25, textValue: null, classifier: null, occurredTime: '2026-12-20T10:00:00Z' }] });
+  const rows = await inTower({ placements: [...towerPlan().placements, ...many] });
+  const pump = () => rows.getByRole('button', { name: /^Pump 1/ }).textContent;
+  await waitFor(() => expect(pump()).toContain('47.25'));
+  holdBack = true;
+  fireEvent.click(floors().getByRole('radio', { name: /Basement/ }));
+  expect(pump()).toContain('Not read');
+  expect(pump()).not.toContain('47.25');
+  // Back on its floor the old reading does not return before it was read again.
+  fireEvent.click(floors().getByRole('radio', { name: /Ground floor/ }));
+  expect(pump()).not.toContain('47.25');
+});

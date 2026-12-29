@@ -70,7 +70,8 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   const floors = useMemo(() => byElevation(plan.floors), [plan]);
   const several = floors.length > 1;
   const [wanted, choose] = useState<FloorSelection | null>(null);
-  const chosen = settled(wanted, floors);
+  const spots = useMemo(() => placements.map(({ deviceToken, floorKey, roomKey }) => ({ token: deviceToken, floor: floorKey, room: roomKey })), [placements]);
+  const chosen = settled(wanted, floors, spots);
   const floor = floors.find(({ key }) => key === chosen.floor)!;
   const [pictureOn, setPictureOn] = useState(true);
   // Only the floor shown asks for its picture.
@@ -94,10 +95,10 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
     const reads = new Set(askedKey.split('\n'));
     return placements.map(({ deviceToken: token, floorKey, roomKey, point }) => ({
       token, name: names.get(token) ?? null, floor: floorKey, room: roomKey, point,
-      readings: readings.get(token), unread: several && !reads.has(token), alarms: alarms.data?.of.get(token) ?? [],
+      readings: readings.get(token), unread: !reads.has(token), alarms: alarms.data?.of.get(token) ?? [],
       state: deviceState(alarms.data?.of.get(token), readings.get(token)),
     }));
-  }, [placements, several, askedKey, names, readings, alarms.data]);
+  }, [placements, askedKey, names, readings, alarms.data]);
   const alarmsOn = useMemo(() => {
     const on = new Map<string, { count: number; state: DeviceState }>();
     for (const { floor: key, alarms: active, state } of devices) {
