@@ -17,7 +17,7 @@
   "exportRevisionFirst": "Escribe una revisión igual o superior a 1.",
   "exportShow": "Mostrar el archivo",
   "exportTextTitle": "Esto es exactamente lo que sale",
-  "exportTextHelp": "No contiene el inquilino, el perfil ni lecturas de tus dispositivos. Las claves de las alarmas y de las lecturas se incluyen tal como las ves.",
+  "exportTextHelp": "No contiene el inquilino, el perfil ni lecturas de tus dispositivos. Los nombres de las reglas y las claves de las alarmas y de las lecturas se incluyen tal como las ves.",
   "exportDownload": "Descargar",
   "exportInvalid": "Estas reglas no se pueden escribir en un solo archivo. Usa un nombre corto en texto sin formato y no combines reglas que activen la misma alarma.",
   "reason_DISABLED": "Esta regla está deshabilitada.",

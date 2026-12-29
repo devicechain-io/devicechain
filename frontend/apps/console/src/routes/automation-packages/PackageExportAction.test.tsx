@@ -37,6 +37,8 @@ it('offers only what can be exported, says why the rest cannot, and downloads ex
   name('Cold rooms');
   fireEvent.click(screen.getByRole('button', { name: 'Show the file' }));
   expect((await screen.findByTestId('package-text')).textContent).toBe('{"rules":"too-warm"}');
+  // What leaves is said before it does: the rules' names are part of the file.
+  expect(screen.getByText(/Rule names, alarm keys and reading keys are included/)).toBeTruthy();
   expect(service.sent[service.sent.length - 1].variables).toEqual({ profileToken: 'cold', version: 3, ruleTokens: ['too-warm'], label: 'Cold rooms', revision: 1 });
 
   const blobs: Blob[] = [];

@@ -17,7 +17,7 @@
   "exportRevisionFirst": "请输入不小于 1 的修订号。",
   "exportShow": "显示文件",
   "exportTextTitle": "以下就是将要导出的全部内容",
-  "exportTextHelp": "其中不含租户、设备配置，也不含设备的实际读数。告警键和读数键会按所见原样包含在内。",
+  "exportTextHelp": "其中不含租户、设备配置，也不含设备的实际读数。规则名称、告警键和读数键会按所见原样包含在内。",
   "exportDownload": "下载",
   "exportInvalid": "这些规则无法写入同一个文件。请使用简短的纯文本名称，并且不要同时选择触发同一告警的规则。",
   "reason_DISABLED": "此规则已停用。",

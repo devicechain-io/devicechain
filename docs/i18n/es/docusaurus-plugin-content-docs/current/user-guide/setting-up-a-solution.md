@@ -97,7 +97,8 @@ y está desactivada hasta que un operador [la active](../deployment/tuning-an-in
    puede contener reglas que comparan una lectura medida con un límite fijo, con o sin tiempo de
    espera, y activan una alarma.
 3. Pon un nombre al contenido y elige **Mostrar el archivo**. Lo que ves es exactamente lo que sale:
-   ni el inquilino, ni el perfil, ni lecturas de tus dispositivos. Después, descárgalo.
+   ni el inquilino, ni el perfil, ni lecturas de tus dispositivos. Sí contiene los nombres de las
+   reglas que elegiste, para que una regla importada se llame igual. Después, descárgalo.
 
 ### Importar {#import-file}
 

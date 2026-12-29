@@ -95,7 +95,8 @@ operator [turns it on](../deployment/tuning-an-instance.md).
 2. Select up to eight rules. A rule that cannot be exported says why. A file can hold rules that
    compare one measured reading with a fixed limit, with or without a hold time, and raise one alarm.
 3. Give the content a name and choose **Show the file**. What you see is exactly what leaves: no
-   tenant, no profile and no readings of your devices. Then download it.
+   tenant, no profile and no readings of your devices. It does hold the names of the rules you chose,
+   so that an imported rule is called the same. Then download it.
 
 ### Import {#import-file}
 

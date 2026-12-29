@@ -17,7 +17,7 @@
   "exportRevisionFirst": "Enter a revision of 1 or higher.",
   "exportShow": "Show the file",
   "exportTextTitle": "This is exactly what leaves",
-  "exportTextHelp": "It holds no tenant, no profile and no readings of your devices. Alarm keys and reading keys are included as you see them.",
+  "exportTextHelp": "It holds no tenant, no profile and no readings of your devices. Rule names, alarm keys and reading keys are included as you see them.",
   "exportDownload": "Download",
   "exportInvalid": "These rules cannot be written to one file. Use a short name in plain text, and do not combine rules that raise the same alarm.",
   "reason_DISABLED": "This rule is disabled.",

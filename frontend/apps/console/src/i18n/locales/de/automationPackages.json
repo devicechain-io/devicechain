@@ -17,7 +17,7 @@
   "exportRevisionFirst": "Geben Sie eine Revision ab 1 ein.",
   "exportShow": "Datei anzeigen",
   "exportTextTitle": "Genau dieser Text wird weitergegeben",
-  "exportTextHelp": "Er enthält weder Mandant noch Profil noch Messwerte Ihrer Geräte. Die Schlüssel der Alarme und Messwerte sind so enthalten, wie Sie sie sehen.",
+  "exportTextHelp": "Er enthält weder Mandant noch Profil noch Messwerte Ihrer Geräte. Die Namen der Regeln und die Schlüssel der Alarme und Messwerte sind so enthalten, wie Sie sie sehen.",
   "exportDownload": "Herunterladen",
   "exportInvalid": "Diese Regeln lassen sich nicht in eine Datei schreiben. Verwenden Sie eine kurze Bezeichnung in einfachem Text und kombinieren Sie keine Regeln, die denselben Alarm auslösen.",
   "reason_DISABLED": "Diese Regel ist deaktiviert.",
