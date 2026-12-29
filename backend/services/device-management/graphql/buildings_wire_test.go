@@ -138,16 +138,21 @@ func TestBuildingTenantAlias(t *testing.T) {
 	require.Zero(t, list.data["b"].(map[string]any)["pagination"].(map[string]any)["totalRecords"])
 }
 
+// confirmBuildingPods lets the pod census confirm these pods. Call it inside synctest.
+func confirmBuildingPods(t *testing.T, ctx context.Context, api *model.Api, pods *[]model.SnapshotScalePod) {
+	api.EnableSnapshotScalePreview("self", func(context.Context) ([]model.SnapshotScalePod, error) { return *pods, nil })
+	for range 8 {
+		require.NoError(t, api.RunSnapshotScaleCensus(ctx))
+		time.Sleep(model.SnapshotScaleCensusPeriod)
+	}
+}
+
 func TestBuildingPinReply(t *testing.T) {
 	ctx, api := buildingWire(t)
 	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	synctest.Test(t, func(t *testing.T) {
 		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
-		api.EnableSnapshotScalePreview("self", func(context.Context) ([]model.SnapshotScalePod, error) { return pods, nil })
-		for range 8 {
-			require.NoError(t, api.RunSnapshotScaleCensus(ctx))
-			time.Sleep(model.SnapshotScaleCensusPeriod)
-		}
+		confirmBuildingPods(t, ctx, api, &pods)
 		for _, c := range []*auth.Claims{
 			{TokenType: auth.TokenTypeAccess, Authorities: []string{"device:write"}},
 			{TokenType: auth.TokenTypeService, Authorities: []string{"*"}},
@@ -213,4 +218,48 @@ func TestBuildingPreview(t *testing.T) {
 		t.Setenv("DC_BUILDINGS_PREVIEW", value)
 		require.NotEmpty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
 	}
+}
+
+// A refused room is named with its reason, by save and by create. Nothing else about a failure is.
+func TestBuildingRoomRefusal(t *testing.T) {
+	ctx, api := buildingWire(t)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	const save = `mutation($at:String!,$doc:String!){saveBuildingDraft(token:"hq",expectedUpdatedAt:$at,document:$doc){token}}`
+	const create = `mutation($doc:String!){createBuilding(request:{token:"annex",name:"Annex",document:$doc}){token}}`
+	room := func(key, corners string) string {
+		return `{"key":"` + key + `","name":"Lab","kind":"ROOM","polygon":[` + corners + `]}`
+	}
+	good := room("a", "[0,0],[4,0],[4,4],[0,4]")
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		for name, c := range map[string]struct{ rooms, key, reason string }{
+			"two corners":        {room("b", "[0,0],[4,0]"), "b", "CORNERS"},
+			"off the picture":    {good + "," + room("b", "[5,5],[11,5],[11,9]"), "b", "OUTSIDE"},
+			"a bow tie":          {room("b", "[0,0],[4,4],[4,0],[0,4]"), "b", "CROSSES"},
+			"doubles back":       {room("b", "[0,0],[4,0],[2,0],[2,3]"), "b", "CROSSES"},
+			"over the first":     {good + "," + room("c", "[4,0],[8,0],[8,4],[4,4]") + "," + room("b", "[3,1],[5,1],[5,3],[3,3]") + "," + room("d", "[1,1],[2,1],[2,2]"), "b", "OVERLAPS"},
+			"around the earlier": {room("b", "[1,1],[2,1],[2,2]") + "," + good, "a", "OVERLAPS"},
+		} {
+			doc := strings.Replace(buildingDoc, good, c.rooms, 1)
+			require.NotEqual(t, buildingDoc, doc)
+			for _, mutation := range []string{save, create} {
+				resp := s.Exec(ctx, mutation, "", map[string]any{"at": *gql.FormatTime(b.UpdatedAt), "doc": doc})
+				require.Len(t, resp.Errors, 1, name)
+				require.Equal(t, map[string]any{"code": "INVALID_ARGUMENT", "room": c.key, "reason": c.reason}, resp.Errors[0].Extensions, name)
+			}
+		}
+		// A room that is wrong in another way, and a failing database, stay general.
+		general := func(doc string) {
+			resp := s.Exec(ctx, save, "", map[string]any{"at": *gql.FormatTime(b.UpdatedAt), "doc": doc})
+			require.Len(t, resp.Errors, 1)
+			require.Equal(t, "building change failed", resp.Errors[0].Message)
+			require.NotContains(t, resp.Errors[0].Extensions, "room")
+		}
+		general(strings.Replace(buildingDoc, `"kind":"ROOM"`, `"kind":"HALL"`, 1))
+		require.NoError(t, api.RDB.DB(ctx).Migrator().DropTable("buildings"))
+		general(buildingDoc)
+	})
 }

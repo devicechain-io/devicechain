@@ -235,12 +235,16 @@ func (r *SchemaResolver) buildingWriter(ctx context.Context, positions bool) (st
 }
 
 // Keep database and JSON diagnostics out of the response, preserving
-// integrity classification and the model's typed stale-write refusal.
+// integrity classification, the model's typed stale-write refusal and the
+// room of the caller's own plan that was refused.
 type buildingFailure struct{ cause error }
 
 func (buildingFailure) Error() string   { return "building change failed" }
 func (e buildingFailure) Unwrap() error { return e.cause }
 func buildingError(err error) error {
+	if room, ok := errors.AsType[*model.RoomRefusal](err); ok {
+		return room
+	}
 	if err == nil || errors.Is(err, model.ErrBuildingConflict) || errors.Is(err, model.ErrBuildingPictureUnavailable) {
 		return err
 	}

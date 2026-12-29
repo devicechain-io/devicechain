@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sort"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/geo"
@@ -64,6 +65,26 @@ func (b PlanBackdrop) covers(p planPoint) bool {
 		y >= (b.Origin[1]-float64(b.HeightPx))*scale-tol && y <= b.Origin[1]*scale+tol
 }
 
+// RoomRefusal names the room of the caller's own plan that cannot stay as it is, so that an
+// editor can show it there. Its key passed ValidateToken, which bounds it.
+type RoomRefusal struct{ Room, Reason string }
+
+const (
+	RoomCorners  = "CORNERS"
+	RoomOutside  = "OUTSIDE"
+	RoomCrosses  = "CROSSES"
+	RoomOverlaps = "OVERLAPS"
+)
+
+func (e *RoomRefusal) Error() string {
+	return fmt.Sprintf("room %s is refused: %s", e.Room, e.Reason)
+}
+
+// Extensions gives the refusal its wire code and the room.
+func (e *RoomRefusal) Extensions() map[string]any {
+	return map[string]any{"code": CodeInvalidArgument, "room": e.Room, "reason": e.Reason}
+}
+
 func validateRooms(rooms []buildingRoom, b PlanBackdrop) error {
 	if len(rooms) > 2000 {
 		return errors.New("too many rooms")
@@ -79,13 +100,13 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop) error {
 		keys[r.Key] = true
 		n := len(r.Polygon)
 		if n < 3 || n > 64 {
-			return fmt.Errorf("room %s needs 3 to 64 corners", r.Key)
+			return &RoomRefusal{r.Key, RoomCorners}
 		}
 		ring := make([]mmPoint, n)
 		for j, p := range r.Polygon {
 			p = planPoint{roundToScale(p[0], 3), roundToScale(p[1], 3)}
 			if math.Hypot(p[0], p[1]) > geo.MaxBoxDistanceM || !b.covers(p) {
-				return fmt.Errorf("room %s corner %d outside plan", r.Key, j)
+				return &RoomRefusal{r.Key, RoomOutside}
 			}
 			r.Polygon[j], ring[j] = p, p.mm()
 		}
@@ -97,16 +118,16 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop) error {
 			for k, c := range ring[:j] {
 				d := ring[k+1]
 				if a == c || (k+1 != j && next != k && intersects(a, end, c, d)) {
-					return fmt.Errorf("room %s repeats a corner or crosses itself", r.Key)
+					return &RoomRefusal{r.Key, RoomCrosses}
 				}
 			}
 			prev := ring[(j+n-1)%n]
 			if side(prev, a, end) == 0 && !between(prev, end, a) {
-				return fmt.Errorf("room %s doubles back", r.Key)
+				return &RoomRefusal{r.Key, RoomCrosses}
 			}
 		}
 		if area == 0 {
-			return fmt.Errorf("room %s has zero area", r.Key)
+			return &RoomRefusal{r.Key, RoomCrosses}
 		}
 		for j, a := range ring {
 			end := ring[(j+1)%n]
@@ -122,7 +143,16 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop) error {
 	if len(rooms) < 2 {
 		return nil
 	}
-	return disjointRooms(edges)
+	if disjointRooms(edges) == nil {
+		return nil
+	}
+	// Edges are in room order and more rooms never undo an overlap, so the first
+	// failing prefix ends in the later room of a pair, always the same one.
+	later := sort.Search(len(rooms), func(i int) bool {
+		end := sort.Search(len(edges), func(j int) bool { return edges[j].room > i })
+		return disjointRooms(edges[:end]) != nil
+	})
+	return &RoomRefusal{rooms[later].Key, RoomOverlaps}
 }
 
 func intersects(a, b, c, d mmPoint) bool {
