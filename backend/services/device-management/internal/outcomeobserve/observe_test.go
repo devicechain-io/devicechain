@@ -66,6 +66,7 @@ func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 	if doorStore == nil {
 		require.NoError(t, db.AutoMigrate(rows...))
 		require.NoError(t, rdb.RegisterTenantScoping(db))
+		require.NoError(t, rdb.RegisterTokenGrammar(db))
 	}
 	seed(t, db.WithContext(f.ctx), rows...)
 	api := &model.Api{RDB: mgr, IntentSeam: intentseam.New()}

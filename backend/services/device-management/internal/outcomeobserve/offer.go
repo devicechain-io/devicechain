@@ -139,7 +139,8 @@ func Revoke(ctx context.Context, api *model.Api, digest string) error {
 		if err != nil {
 			return err
 		}
-		tombstone := model.OutcomeOffer{ReviewDigest: digest, RevokedAt: &now, ExpiresAt: now}
+		// Only the digest is known here. The store refuses a row without a token.
+		tombstone := model.OutcomeOffer{ReviewDigest: digest, Token: "withdrawn", RevokedAt: &now, ExpiresAt: now}
 		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&tombstone).Error; err != nil {
 			return err
 		}
