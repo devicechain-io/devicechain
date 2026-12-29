@@ -611,6 +611,14 @@ select_drill_clis() {
   *) fail "invalid candidate mode" ;;
   esac
 }
+# shadow_roll_pair: the published pairs a SHADOW intent is carried across.
+shadow_roll_pair() {
+  [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]] || {
+    resolve_baseline_tag
+    [[ "$upgrade_images" == pull && "$baseline_tag" =~ ^v2\.0\.(0|[1-9][0-9]*)$ &&
+       "$upgrade_tag" =~ ^v2\.1\.0-rc\.(0|[1-9][0-9]*)$ ]]
+  }
+}
 apiprobe="$work/bin/apiprobe"
 receipt="$work/receipt.json"
 sweep_receipt="$work/receipt-coverage.json"
@@ -10079,6 +10087,12 @@ STUB
      (upgrade_images=build select_drill_clis) 2>/dev/null; then
     fail "accepted a mismatched release CLI or a release CLI in build mode"
   fi
+  upgrade_tag=v2.1.0-rc.1 baseline_tag=v2.0.0 shadow_roll_pair || fail "refused the v2.0 to v2.1 SHADOW carryover"
+  DC_UPGRADE_CANDIDATE=1 shadow_roll_pair || fail "refused the candidate SHADOW carryover"
+  if (upgrade_tag=v2.1.0-rc.1 baseline_tag=v1.18.0 shadow_roll_pair) || (upgrade_tag=v2.1.0 baseline_tag=v2.0.0 shadow_roll_pair) ||
+     (upgrade_images=build upgrade_tag=v2.1.0-rc.1 baseline_tag=v2.0.0 shadow_roll_pair); then
+    fail "SHADOW carryover accepted another pair"
+  fi
   DC_V118_TARGET_DCCTL=/missing DC_UPGRADE_CANDIDATE=invalid DC_UPGRADE_RIG_BULKROLL=invalid \
     bash "$repo_root/hack/upgrade-rig.sh" --self-test unscoped
 )
@@ -11364,7 +11378,7 @@ v20-report) cmd_v20_report "${2:-}" ;;
 bulkroll-verdict) cmd_bulkroll_verdict ;;
 v117-refusal) cmd_v117_refusal ;;
 shadow-seed|shadow-verify)
-  [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]] || fail "shadow carryover requires the candidate drill"
+  shadow_roll_pair || fail "shadow carryover requires the candidate drill, or a pull drill from v2.0 to a v2.1 RC"
   DC_INTENT_RIG_CLUSTER="$cluster" DC_INTENT_RIG_INSTANCE="$instance" \
     DC_INTENT_RIG_STATE="$work/shadow" DC_INTENT_RIG_KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" \
     DC_INTENT_RIG_EXISTING_API="$api_scheme://$api_server" bash "$repo_root/hack/intent-rig.sh" "$1"
