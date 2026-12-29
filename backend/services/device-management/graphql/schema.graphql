@@ -12992,6 +12992,22 @@ type OutcomeExecution {
     lastBulkChange: String
     """True if delivery of the latest post is still unresolved. A setting already sent may apply after Stop."""
     pendingDelivery: Boolean!
+    """Preview: may change in a minor release. Delivery evidence for the latest post. Null before the first post."""
+    deliveryStatus: OutcomeDeliveryStatus
+}
+
+"""Preview: may change in a minor release. Strongest stored evidence for the posted setting, including later revisions that carry it."""
+enum OutcomeDeliveryStatus {
+    """Preview: may change in a minor release. Delivery is uncertain, even after Stop or a lost broker reply."""
+    UNKNOWN
+    """Preview: may change in a minor release. Reserved for proof that the setting never left the service."""
+    WITHHELD
+    """Preview: may change in a minor release. The broker accepted the change. It may still arrive after Stop."""
+    HANDED
+    """Preview: may change in a minor release. The device reported the revision as received or rejected."""
+    REPORTED
+    """Preview: may change in a minor release. The device reported application or the bulk change confirmed the setting."""
+    APPLIED
 }
 
 """(Preview: may change in a minor release.) A page of open permits."""

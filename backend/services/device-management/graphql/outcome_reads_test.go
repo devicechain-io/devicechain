@@ -17,13 +17,14 @@ import (
 )
 
 const executionFields = `token version reviewDigest termsDigest spec state expiresAt startedBy startedAt
-	confirmedUntil stoppedAt stopCode lastBulkChange pendingDelivery`
+	confirmedUntil stoppedAt stopCode lastBulkChange pendingDelivery deliveryStatus`
 
 func outcomeHistory(t *testing.T, grant auth.Authority) context.Context {
 	t.Helper()
 	ctx, api := fleetWireCtx(t, person(grant))
 	db := api.RDB.DB(ctx)
-	require.NoError(t, db.AutoMigrate(&model.OutcomeOffer{}, &model.OutcomePost{}))
+	require.NoError(t, db.AutoMigrate(&model.OutcomeOffer{}, &model.OutcomePost{},
+		&model.DeviceConfigurationRevision{}, &model.DeviceConfigurationReport{}))
 	const spec = `{"groupToken":"g","groupVersion":1,"deviceToken":"thermostat","profileVersion":"room@1",
 	"measurement":"temp","unit":"C","scale":10,"plausibleMin":-400,"plausibleMax":600,
 	"settingMeasurement":{"name":"setting","unit":"C","scale":1},"minProgress":2,"responseDeadlineSeconds":900,
@@ -56,6 +57,10 @@ func outcomeHistory(t *testing.T, grant auth.Authority) context.Context {
 		require.NoError(t, err)
 		row.Review, row.ReviewDigest, row.Reviewers = string(wire), digest, "private-reviewers"
 		require.NoError(t, db.Create(&row).Error)
+		if token == "stopped" {
+			require.NoError(t, db.Create(&model.OutcomePost{PermitId: *row.PermitId, LineId: 1,
+				StepNumber: 1, HandedAt: &past}).Error)
+		}
 	}
 	return ctx
 }
@@ -71,6 +76,8 @@ func TestOutcomePublicProjection(t *testing.T) {
 	ctx := outcomeHistory(t, auth.DeviceRead)
 	data := executionData(t, ctx, `(token:"running")`)
 	require.Contains(t, data, "thermostat")
+	require.Contains(t, data, `"deliveryStatus":null`)
+	require.Contains(t, executionData(t, ctx, `(token:"stopped")`), `"deliveryStatus":"HANDED"`)
 	require.Contains(t, data, `"startedBy":"ana"`)
 	require.Contains(t, data, `"state":"ACTIVE"`)
 	require.NotContains(t, data, "private-")

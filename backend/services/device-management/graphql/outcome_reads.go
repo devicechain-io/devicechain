@@ -33,6 +33,7 @@ func (r *outcomeExecution) StoppedAt() *string      { return optionalTime(r.m.Cl
 func (r *outcomeExecution) StopCode() *string       { return r.m.StopCode }
 func (r *outcomeExecution) LastBulkChange() *string { return r.m.LastBulkChange }
 func (r *outcomeExecution) PendingDelivery() bool   { return r.m.PendingDelivery }
+func (r *outcomeExecution) DeliveryStatus() *string { return r.m.DeliveryStatus }
 func (r *outcomeExecution) ExpiresAt() string {
 	return r.m.ExpiresAt.UTC().Format(time.RFC3339Nano)
 }
