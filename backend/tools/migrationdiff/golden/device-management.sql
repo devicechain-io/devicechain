@@ -2877,6 +2877,8 @@ CREATE TABLE "device-management".desired_publish_obligations (
  revision bigint NOT NULL,
  digest character varying(71) NOT NULL,
  cleared boolean DEFAULT false NOT NULL,
+ gateway_subject text DEFAULT ''::text NOT NULL,
+ frame_hash character varying(71) DEFAULT ''::character varying NOT NULL,
  CONSTRAINT desired_publish_obligations_attempt_id_check CHECK ((length(btrim((attempt_id)::text)) > 0)),
  CONSTRAINT desired_publish_obligations_boot_id_check CHECK ((length(btrim((boot_id)::text)) > 0)),
  CONSTRAINT desired_publish_obligations_device_token_check CHECK ((length(btrim((device_token)::text)) > 0)),
