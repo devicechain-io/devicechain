@@ -142,6 +142,44 @@ func TestGatewayDesiredRoutes(t *testing.T) {
 	require.EqualValues(t, 1, b.Generation)
 }
 
+// A child that turned to a direct connection stays direct until it publishes
+// through the gateway again. The agent's cached renewal cannot take it back.
+func TestGatewayRenewalAfterDirectSync(t *testing.T) {
+	clock := fakeSyncClock(t)
+	api, ctx, rev := deliveryFixture(t)
+	var paths []string
+	api.DeviceDesiredPublisher = desiredPublishFunc(func(send context.Context) DesiredPublishOutcome {
+		g, _ := GatewayDesiredMessage(send)
+		paths = append(paths, g)
+		return DesiredSentAndFlushed
+	})
+	pushed := func() string {
+		require.NoError(t, api.sendObligatedDesired(ctx, ctx, "dev", rev))
+		return paths[len(paths)-1]
+	}
+	require.Equal(t, "a", pushed())
+	var bound gatewayBinding
+	require.NoError(t, api.RDB.DB(ctx).Take(&bound).Error)
+	clock.advance(2 * SyncCooldown)
+	_, err := api.SyncDeviceConfiguration(ctx, "dev", 0)
+	require.NoError(t, err)
+	clock.advance(2 * SyncCooldown)
+	subject := messaging.GatewayReportsSubject("i", "acme", "a", "dev")
+	open := func(assignment string) (ota.GatewayConfigRoute, error) {
+		wire, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "next", AssignmentID: assignment}, []byte(childSync))
+		require.NoError(t, err)
+		return api.HandleGatewayReport(ctx, "i", subject, wire)
+	}
+	_, err = open("renew_" + bound.AssignmentId)
+	require.ErrorIs(t, err, ErrGatewayBinding)
+	require.Empty(t, pushed())
+	route, err := open("open")
+	require.NoError(t, err)
+	_, err = open(route.AssignmentID)
+	require.NoError(t, err)
+	require.Equal(t, "a", pushed())
+}
+
 func TestGatewayEnforceReplies(t *testing.T) {
 	api, ctx, rev := deliveryFixture(t)
 	db := api.RDB.DB(ctx)

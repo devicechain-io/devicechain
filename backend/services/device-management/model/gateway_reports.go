@@ -190,7 +190,9 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 		// The stable part survives lost challenges, lease expiry and restart.
 		// Check under the assignment lock before replay OR replacement.
 		pin := fmt.Sprintf("d%d_g%d_", child.ID, b.Generation)
-		if r.route.AssignmentID != ota.GatewayConfigOpen && !strings.HasPrefix(r.route.AssignmentID, ota.GatewayConfigRenew+pin) {
+		// A direct sync cleared the assignment: only the child may move back here.
+		if r.route.AssignmentID != ota.GatewayConfigOpen &&
+			(b.AssignmentId == "" || !strings.HasPrefix(r.route.AssignmentID, ota.GatewayConfigRenew+pin)) {
 			return ErrGatewayBinding
 		}
 		if live && b.SessionId == r.route.SessionID {
