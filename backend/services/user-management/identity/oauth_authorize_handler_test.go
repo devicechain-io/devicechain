@@ -8,9 +8,11 @@ import (
 	"context"
 	"fmt"
 	"github.com/devicechain-io/dc-microservice/core"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -606,4 +608,63 @@ func TestAnUndescribedScopeStillRenders(t *testing.T) {
 	if got != "some-future-scope" {
 		t.Errorf("ScopeDescription(unknown) = %q, want the token itself", got)
 	}
+}
+
+// A browser applies the consent page's form-action to the redirects that follow a form post, so a
+// 302 to the client leaves the person on the consent page. The answer to a browser is a page that
+// moves it on; a client that drives the forms itself, and the first GET, keep the 302.
+func TestAuthorizeReturnsABrowserToTheClientByNavigation(t *testing.T) {
+	const redirect = "http://127.0.0.1:5000/cb"
+	const state = `a+b/c= &"'><script>x</script>%2F;é`
+	form := validParams()
+	form.Set("redirect_uri", redirect)
+	form.Set("state", state)
+	form.Set("step", "consent")
+	send := func(svc AuthorizeService, method, action, accept string) *httptest.ResponseRecorder {
+		form.Set("action", action)
+		req := httptest.NewRequest(method, AuthorizePath, strings.NewReader(form.Encode()))
+		if method == http.MethodGet {
+			req = httptest.NewRequest(method, AuthorizePath+"?"+form.Encode(), nil)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", accept)
+		rec := httptest.NewRecorder()
+		AuthorizeHandler(svc).ServeHTTP(rec, req)
+		return rec
+	}
+	const browser = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+	refresh := regexp.MustCompile(`http-equiv="refresh" content="0;url=([^"]+)"`)
+	svc := &fakeAuthorizeSvc{client: validClient(), email: "a@b.c", code: "the-code"}
+
+	for action, want := range map[string][2]string{"allow": {"code", "the-code"}, "deny": {"error", "access_denied"}} {
+		t.Run(action, func(t *testing.T) {
+			rec := send(svc, http.MethodPost, action, browser)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Empty(t, rec.Header().Get("Location"))
+			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+			require.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
+			require.Contains(t, rec.Header().Get("Content-Security-Policy"), "form-action 'self';")
+			require.NotContains(t, rec.Body.String(), "<script>")
+			link := ssoGoLink.FindStringSubmatch(rec.Body.String())
+			meta := refresh.FindStringSubmatch(rec.Body.String())
+			require.Len(t, link, 2, rec.Body.String())
+			require.Len(t, meta, 2, rec.Body.String())
+
+			api := send(svc, http.MethodPost, action, "*/*")
+			require.Equal(t, http.StatusFound, api.Code)
+			for _, target := range []string{html.UnescapeString(link[1]), html.UnescapeString(meta[1]), api.Header().Get("Location")} {
+				u := mustParse(t, target)
+				require.Equal(t, redirect, u.Scheme+"://"+u.Host+u.Path)
+				require.Equal(t, want[1], u.Query().Get(want[0]))
+				require.Equal(t, state, u.Query().Get("state"))
+			}
+		})
+	}
+
+	form.Set("response_type", "token")
+	require.Equal(t, http.StatusFound, send(svc, http.MethodGet, "", browser).Code)
+
+	unknown := send(&fakeAuthorizeSvc{resolveErr: ErrAuthorizeRedirectUnregistered}, http.MethodPost, "deny", browser)
+	require.Equal(t, http.StatusBadRequest, unknown.Code)
+	require.NotContains(t, unknown.Body.String(), redirect, "an unregistered address is never offered")
 }
