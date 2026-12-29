@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -105,4 +106,135 @@ func TestPlacementConcurrentPostgres(t *testing.T) {
 	_, err = f.api.PlaceDevice(f.ctx, edit, point)
 	require.NoError(t, err)
 	require.ErrorIs(t, <-done, ErrBuildingConflict)
+}
+
+func placementPgFixture(t *testing.T) (*pgFixture, PlacementEdit, PlacementPoint) {
+	t.Helper()
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(b), 0, "author")
+	require.NoError(t, err)
+	d, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: "meter", DeviceTypeToken: "dt-a"})
+	require.NoError(t, err)
+	edit := PlacementEdit{Target: PlacementRevision{BuildingId: b.ID, Version: 1}, DeviceId: d.ID, DeviceToken: d.Token, UpdatedBy: "editor"}
+	return f, edit, PlacementPoint{FloorKey: "g", SpaceKey: "a", XMm: 3000, YMm: 2000, ZMm: 1000}
+}
+
+func survey(f *pgFixture, token string) (*InstalledPosition, error) {
+	source := InstalledSourceSurvey
+	return f.api.SetInstalledPosition(f.ctx, PositionFamilyDevice, token,
+		InstalledPositionInput{Latitude: 41, Longitude: -3, Source: &source})
+}
+
+// duringDeviceUpdate runs act once, inside the next transaction that updates a
+// device row and before that transaction commits.
+func duringDeviceUpdate(t *testing.T, f *pgFixture, act func(tx *gorm.DB)) {
+	t.Helper()
+	ran := false
+	updates := f.mgr.Database.Callback().Update()
+	require.NoError(t, updates.After("gorm:update").Register("test:device_update", func(tx *gorm.DB) {
+		if ran || tx.Statement.Table != "devices" || tx.Error != nil {
+			return
+		}
+		ran = true
+		act(tx)
+	}))
+	t.Cleanup(func() {
+		_ = updates.Remove("test:device_update")
+		require.True(t, ran, "no device update was observed")
+	})
+}
+
+// surveyBehind starts a survey while tx holds the device and returns once it waits.
+func surveyBehind(t *testing.T, f *pgFixture, tx *gorm.DB, token string) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	writer := backendPID(t, tx)
+	go func() {
+		_, err := survey(f, token)
+		done <- err
+	}()
+	sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+	waitForRowWaiter(t, sys, done, "survey", writer, "UPDATE%devices%")
+	return done
+}
+
+// A survey that waits behind a placement is the later write and stays, also
+// when the device is taken off the plan again.
+func TestPlacementBeforeSurveyPostgres(t *testing.T) {
+	f, edit, point := placementPgFixture(t)
+	var done <-chan error
+	duringDeviceUpdate(t, f, func(tx *gorm.DB) { done = surveyBehind(t, f, tx, edit.DeviceToken) })
+	epoch, err := f.api.PlaceDevice(f.ctx, edit, point)
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	got := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+	require.Equal(t, InstalledSourceSurvey, derefString(got.InstalledSource))
+	edit.Target.Epoch = epoch
+	_, err = f.api.UnplaceDevice(f.ctx, edit)
+	require.NoError(t, err)
+	require.Equal(t, got, storedInstallation(t, f.api, f.ctx, edit.DeviceId))
+}
+
+// A placement that meets an uncommitted survey is refused whole; run again, it
+// keeps the survey.
+func TestPlacementDuringSurveyPostgres(t *testing.T) {
+	f, edit, point := placementPgFixture(t)
+	var refused error
+	duringDeviceUpdate(t, f, func(*gorm.DB) { _, refused = f.api.PlaceDevice(f.ctx, edit, point) })
+	_, err := survey(f, edit.DeviceToken)
+	require.NoError(t, err)
+	require.ErrorIs(t, refused, errDevicesBusy)
+	require.Zero(t, f.count(&Placement{}))
+	want := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+	_, err = f.api.PlaceDevice(f.ctx, edit, point)
+	require.NoError(t, err)
+	require.Equal(t, want, storedInstallation(t, f.api, f.ctx, edit.DeviceId))
+}
+
+// Publishing a plan without the room clears the pin. While a survey holds the
+// device it is refused whole; a survey that waits behind it stays.
+func TestPlacementPublishAgainstSurveyPostgres(t *testing.T) {
+	setup := func(t *testing.T) (*pgFixture, PlacementEdit, func() error) {
+		f, edit, point := placementPgFixture(t)
+		epoch, err := f.api.PlaceDevice(f.ctx, edit, point)
+		require.NoError(t, err)
+		b, err := f.api.BuildingByToken(f.ctx, "hq")
+		require.NoError(t, err)
+		saved, err := f.api.SaveBuildingDraft(f.ctx, "hq", buildingStamp(b), draftWithoutRoom(b))
+		require.NoError(t, err)
+		return f, edit, func() error {
+			_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(saved), epoch, "editor")
+			return err
+		}
+	}
+	pins := func(t *testing.T, f *pgFixture) []Placement {
+		live, err := f.api.PublishedBuilding(f.ctx, "hq")
+		require.NoError(t, err)
+		require.Len(t, live.Placements, 1)
+		return live.Placements
+	}
+	t.Run("survey first", func(t *testing.T) {
+		f, edit, publish := setup(t)
+		var refused error
+		duringDeviceUpdate(t, f, func(*gorm.DB) { refused = publish() })
+		_, err := survey(f, edit.DeviceToken)
+		require.NoError(t, err)
+		require.True(t, rdb.IsLockContention(refused), "%v", refused)
+		require.NotNil(t, pins(t, f)[0].SpaceKey)
+		want := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+		require.NoError(t, publish())
+		require.Nil(t, pins(t, f)[0].SpaceKey)
+		require.Equal(t, want, storedInstallation(t, f.api, f.ctx, edit.DeviceId))
+	})
+	t.Run("publish first", func(t *testing.T) {
+		f, edit, publish := setup(t)
+		var done <-chan error
+		duringDeviceUpdate(t, f, func(tx *gorm.DB) { done = surveyBehind(t, f, tx, edit.DeviceToken) })
+		require.NoError(t, publish())
+		require.NoError(t, <-done)
+		require.Nil(t, pins(t, f)[0].SpaceKey)
+		got := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+		require.Equal(t, InstalledSourceSurvey, derefString(got.InstalledSource))
+	})
 }

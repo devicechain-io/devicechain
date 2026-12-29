@@ -61,11 +61,15 @@ func TestPlacementPreservesSurvey(t *testing.T) {
 	}
 }
 
+func draftWithoutRoom(b *Building) string {
+	return strings.Replace(string(b.Draft), `"key":"a"`, `"key":"c"`, 1)
+}
+
 func publishWithoutRoom(t *testing.T, api *Api, ctx context.Context, epoch int64) {
 	t.Helper()
 	b, err := api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
-	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), strings.Replace(string(b.Draft), `"key":"a"`, `"key":"c"`, 1))
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), draftWithoutRoom(b))
 	require.NoError(t, err)
 	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), epoch, "editor")
 	require.NoError(t, err)
