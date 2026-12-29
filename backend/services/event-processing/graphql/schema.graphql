@@ -186,6 +186,18 @@ type Query {
         input: CompareRuleVersionsInput!
     ): CompareRuleVersionsResult
 
+    """(Preview: may change in a minor release.) Only device-management may request export verdicts and a portable package as JSON."""
+    exportPackageSnapshot(
+        """(Preview: may change in a minor release.) Published rules and measurements as JSON."""
+        requestJson: String!
+    ): String!
+
+    """(Preview: may change in a minor release.) Only device-management may request a tested package plan as JSON. Saves nothing."""
+    planPackageSnapshot(
+        """(Preview: may change in a minor release.) Package, bindings and target snapshot as JSON."""
+        requestJson: String!
+    ): String!
+
     """
     (Preview: may change in a minor release.) Turns a solution recipe into the exact device bundle to approve,
     and tests every alarm in it with values on both sides of its limit. A recipe names what a device
