@@ -69,6 +69,28 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 				"CREATE POLICY retire_once ON provider_placements AS RESTRICTIVE FOR UPDATE USING (retired_at IS NULL) WITH CHECK (" +
 					"(retired_at IS NOT NULL AND retired_by IS NOT NULL) OR " +
 					"(NOT pending AND retired_at IS NULL AND confirmed_at IS NOT NULL AND confirmed_by IS NOT NULL AND https = pinned_https AND mqtt = pinned_mqtt))",
+				// The policy above sees only the new row. This compares it with the
+				// old one: a row may be confirmed or retired, and nothing else.
+				`CREATE OR REPLACE FUNCTION provider_placements_guard() RETURNS trigger LANGUAGE plpgsql AS $fn$
+	BEGIN
+		IF OLD.retired_at IS NULL AND NEW.retired_at IS NOT NULL AND NEW.retired_by IS NOT NULL
+			AND to_jsonb(NEW) - ARRAY['retired_at', 'retired_by'] = to_jsonb(OLD) - ARRAY['retired_at', 'retired_by'] THEN
+			RETURN NEW;
+		END IF;
+		IF OLD.retired_at IS NULL AND NEW.retired_at IS NULL AND NEW.retired_by IS NULL
+			AND OLD.pending AND NOT NEW.pending AND NEW.confirmed_at IS NOT NULL AND NEW.confirmed_by IS NOT NULL
+			AND OLD.pinned_https <> '' AND OLD.pinned_mqtt <> ''
+			AND NEW.https = OLD.pinned_https AND NEW.mqtt = OLD.pinned_mqtt
+			AND to_jsonb(NEW) - ARRAY['pending', 'https', 'mqtt', 'confirmed_at', 'confirmed_by']
+				= to_jsonb(OLD) - ARRAY['pending', 'https', 'mqtt', 'confirmed_at', 'confirmed_by'] THEN
+			RETURN NEW;
+		END IF;
+		RAISE EXCEPTION 'a placement may only be confirmed or retired' USING ERRCODE = 'restrict_violation';
+	END
+	$fn$`,
+				`CREATE OR REPLACE TRIGGER tr_provider_placements_guard
+					BEFORE UPDATE ON provider_placements
+					FOR EACH ROW EXECUTE FUNCTION provider_placements_guard()`,
 			} {
 				if err := tx.Exec(stmt).Error; err != nil {
 					return err
