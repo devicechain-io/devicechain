@@ -65,7 +65,8 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		return nil, err
 	}
 	var v BuildingVersion
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
 		if err != nil {
 			return err
@@ -97,7 +98,7 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 			return err
 		}
 		return rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict)
-	})
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +115,8 @@ func (api *Api) RollbackBuilding(ctx context.Context, token string, number int32
 		return nil, err
 	}
 	var saved Building
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
 		if err != nil {
 			return err
@@ -130,7 +132,7 @@ func (api *Api) RollbackBuilding(ctx context.Context, token string, number int32
 			return err
 		}
 		return tx.First(&saved, b.ID).Error
-	})
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
