@@ -72,6 +72,7 @@ func TestSpoolPacedDrain(t *testing.T) {
 }
 
 func TestSpoolPacedSibling(t *testing.T) {
+	skipFullSpoolUnderRace(t)
 	t.Parallel()
 	a, sent := retireAgent(t, config.RetireOnAccept, paceStore(t))
 	// Exercise both a partially filled durable and a backlog twice its window.

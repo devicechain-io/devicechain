@@ -15,13 +15,21 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 )
 
+// skipFullSpoolUnderRace leaves the tests that fill the 32,768-event window or the whole spool to the
+// plain build. Under the race detector the agent cannot offer that many events before their accept
+// timeout, so the wait never ends. The pacing, restart and lost-answer tests run in both builds.
+func skipFullSpoolUnderRace(t *testing.T) {
+	t.Helper()
+	if raceEnabled {
+		t.Skip("a full window is judged by the plain build")
+	}
+}
+
 // Fill the default file stream with one-field readings, then open it
 // with an unanswered uplink. Short runs still saturate both windows.
 // Preload without per-reading fsync, like the pacing fixture.
 func TestSpoolPendingHeap(t *testing.T) {
-	if raceEnabled {
-		t.Skip("measures memory with a full spool; the plain run judges it")
-	}
+	skipFullSpoolUnderRace(t)
 	const sample = messaging.ReaderMaxAckPending
 	var before, after runtime.MemStats
 	runtime.GC()
@@ -100,6 +108,7 @@ func TestSpoolPendingHeap(t *testing.T) {
 // Send past the durable window. Withhold all answers and
 // require every key back from the same file store, including the oldest.
 func TestSpoolAcrossWindow(t *testing.T) {
+	skipFullSpoolUnderRace(t)
 	store := paceStore(t)
 	cfg := func(c *config.Configuration, a *Agent) {
 		store(c, a)
@@ -125,7 +134,7 @@ func TestSpoolAcrossWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		waitUntil(t, 5*time.Minute, func() bool {
+		waitUntil(t, time.Minute, func() bool {
 			return sent.count() >= n && len(keys(sent)) == n
 		})
 		ids = keys(sent)
@@ -136,7 +145,7 @@ func TestSpoolAcrossWindow(t *testing.T) {
 		return
 	}
 	a, sent := retireAgent(t, config.RetireOnAccept, cfg)
-	waitUntil(t, 5*time.Minute, func() bool {
+	waitUntil(t, time.Minute, func() bool {
 		return sent.count() >= n && slices.Equal(ids, keys(sent))
 	})
 	if a.spoolDepth() != n {

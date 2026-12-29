@@ -5,5 +5,5 @@
 
 package agent
 
-// raceEnabled is true under the race detector, which slows a full spool too much to measure it.
+// raceEnabled is true under the race detector, which slows the agent by an order of magnitude.
 const raceEnabled = true
