@@ -73,9 +73,9 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_delete.go", "Api.deleteEntityAttributesOnTx", "delete AttributeGeneration", "", &claimsException{1, "Device cascade deletes the generation heads of the deleted owner."}},
 	{claimsDM + "model/api_attribute_orphans.go", "Api.deleteAttributeOrphanBatch", "delete EntityAttribute", "", &claimsException{1, "Orphan sweep rechecks owner absence before removing unreachable attributes."}},
 	{claimsDM + "model/api_attribute_orphans.go", "Api.deleteAttributeOrphanBatch", "delete AttributeGeneration", "", &claimsException{1, "Orphan sweep deletes the generation heads of the missing owner."}},
-	{claimsDM + "model/api_configuration.go", "mintConfigurationRevision", "write DeviceConfigurationRevision", "", nil},
+	{claimsDM + "model/api_configuration.go", "Api.mintConfigurationRevision", "write DeviceConfigurationRevision", "", nil},
 	{claimsDM + "model/api_configuration_restore.go", "Api.applyConfigurationDocument", "mintConfigurationRevision", "admit", nil},
-	{claimsDM + "model/api_configuration.go", "reconcileDeclaredConfiguration", "mintConfigurationRevision", "admit", nil},
+	{claimsDM + "model/api_configuration.go", "Api.reconcileDeclaredConfiguration", "mintConfigurationRevision", "admit", nil},
 	// Sync and repair can apply a changed profile declaration to stored SHARED values. Both admit
 	// the changed keys: sync before it mints, repair inside reconcileDeclaredConfiguration.
 	{claimsDM + "model/api_configuration_delivery.go", "Api.syncDeviceConfiguration", "mintConfigurationRevision", "admit", nil},

@@ -1228,6 +1228,23 @@ func TestOutcomePreviewOffSweep(t *testing.T) {
 	require.Error(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
 }
 
+func TestOutcomePreviewOffSweepReachesEveryTenant(t *testing.T) {
+	e, _ := outcomeLease(t)
+	require.NoError(t, e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", ""))
+	var row OutcomeOffer
+	require.NoError(t, e.api.RDB.DB(e.ctx).Take(&row).Error)
+	for i := range fleetExpiryTenantsPerPass + 2 {
+		other := row
+		other.TenantId = fmt.Sprintf("other-%02d", i)
+		require.NoError(t, e.api.RDB.DB(core.WithTenant(e.ctx, other.TenantId)).Create(&other).Error)
+	}
+	e.api.OutcomePreview = false
+	require.NoError(t, e.api.SweepExpiredFleetOperations(t.Context()))
+	var open int64
+	require.NoError(t, openOutcomes(e.api.RDB.DB(core.WithSystemContext(t.Context()))).Model(&OutcomeOffer{}).Count(&open).Error)
+	require.Zero(t, open)
+}
+
 func TestOutcomeLeaseLapseAndExpiry(t *testing.T) {
 	e, read := outcomeLease(t)
 	confirm := func() error { return e.api.ConfirmOutcomePermit(e.ctx, 7, "r", "t", "") }
@@ -1501,6 +1518,92 @@ func TestOutcomeAppliedBaselineAllowsTrialAndFirstStep(t *testing.T) {
 	require.True(t, x.TrialAllowed)
 	require.NoError(t, e.pass())
 	e.posts(t, 1)
+}
+
+func TestOutcomeSourceCarry(t *testing.T) {
+	e := postedOutcome(t, 0)
+	var post OutcomePost
+	require.NoError(t, e.db.Take(&post).Error)
+	require.Nil(t, post.HandedAt)
+	want := []OutcomeSource{{LineId: post.LineId, ConfigKey: "k", KeyGeneration: post.KeyGeneration}}
+	original := desiredOf(t, e.api, e.ctx, "dev")
+	require.Equal(t, post.Revision, original.Revision)
+	require.Equal(t, want, original.OutcomeSources)
+	setShared(t, e.api, e.ctx, "dev", "other", AttributeValueLong, "9")
+	next := desiredOf(t, e.api, e.ctx, "dev")
+	require.Greater(t, next.Revision, original.Revision)
+	require.Equal(t, want, next.OutcomeSources)
+	// Restore skips k because its value still matches. Its head still belongs to the post.
+	cfg, err := e.api.RestoreDeviceConfiguration(e.ctx, "dev", original.Revision)
+	require.NoError(t, err)
+	require.Equal(t, want, cfg.Desired.OutcomeSources)
+}
+
+func TestOutcomeSourceSameValue(t *testing.T) {
+	e := postedOutcome(t, 0)
+	before := desiredOf(t, e.api, e.ctx, "dev")
+	setShared(t, e.api, e.ctx, "dev", "k", AttributeValueLong, "23")
+	after := desiredOf(t, e.api, e.ctx, "dev")
+	require.Equal(t, before.Digest, after.Digest)
+	require.Greater(t, after.Revision, before.Revision)
+	require.Nil(t, after.OutcomeSources)
+	require.NotEmpty(t, revisionsOf(t, e.api, e.ctx, "dev")[1].OutcomeSources)
+}
+
+func TestOutcomeSourceOrdinary(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	before := desiredOf(t, e.api, e.ctx, "dev")
+	require.Nil(t, before.OutcomeSources)
+	var count int64
+	require.NoError(t, e.db.Model(&DeviceConfigurationRevision{}).Where("outcome_sources IS NOT NULL").Count(&count).Error)
+	require.Zero(t, count)
+	setShared(t, e.api, e.ctx, "dev", "k", AttributeValueLong, "21")
+	require.Equal(t, before, desiredOf(t, e.api, e.ctx, "dev"))
+}
+
+func TestOutcomeSourceRestore(t *testing.T) {
+	e := postedOutcome(t, 0)
+	posted := desiredOf(t, e.api, e.ctx, "dev")
+	require.NotEmpty(t, posted.OutcomeSources)
+	setShared(t, e.api, e.ctx, "dev", "k", AttributeValueLong, "20")
+	cfg, err := e.api.RestoreDeviceConfiguration(e.ctx, "dev", posted.Revision)
+	require.NoError(t, err)
+	require.Equal(t, posted.Digest, cfg.Desired.Digest)
+	require.Nil(t, cfg.Desired.OutcomeSources)
+}
+
+func TestOutcomeSourceCopy(t *testing.T) {
+	e := postedOutcome(t, 0)
+	posted := desiredOf(t, e.api, e.ctx, "dev")
+	_, err := e.api.CreateDevice(e.ctx, &DeviceCreateRequest{Token: "copy", DeviceTypeToken: "sensor"})
+	require.NoError(t, err)
+	cfg, err := e.api.CopyDeviceConfiguration(e.ctx, "dev", "copy", nil)
+	require.NoError(t, err)
+	require.Equal(t, posted.Digest, cfg.Desired.Digest)
+	require.Nil(t, cfg.Desired.OutcomeSources)
+}
+
+func TestOutcomeSourceProfileSync(t *testing.T) {
+	e := postedOutcome(t, 0)
+	posted := desiredOf(t, e.api, e.ctx, "dev")
+	require.NotEmpty(t, posted.OutcomeSources)
+	clock := fakeSyncClock(t)
+	other := ConfigurationKey{Key: "other", ValueType: "LONG"}
+	for _, keys := range [][]ConfigurationKey{{other}, {other, {Key: "k", ValueType: "LONG"}}} {
+		_, err := e.api.SetDeviceProfileConfigurationDeclaration(e.ctx, "prof", keys)
+		require.NoError(t, err)
+		_, err = e.api.PublishDeviceProfile(e.ctx, "prof", nil, nil, "tester")
+		require.NoError(t, err)
+		rev, err := e.api.SyncDeviceConfiguration(e.ctx, "dev", 0)
+		require.NoError(t, err)
+		if len(keys) == 1 {
+			require.Equal(t, "{}", rev.Document)
+			require.Nil(t, rev.OutcomeSources)
+			clock.advance(SyncCooldown + time.Second)
+		} else {
+			require.Equal(t, posted.OutcomeSources, rev.OutcomeSources)
+		}
+	}
 }
 
 func TestOutcomeAtomicPost(t *testing.T) {
