@@ -134,9 +134,11 @@ function Collected({ usage: { ageSeconds, problem } }: { usage: InstanceUsage })
   return <>{age}{problem && <span className="block text-xs text-warning">{t('usage.problem.' + problem)}</span>}</>;
 }
 
-const monthBar = (figure: Figure) => (day: UsageDay): Bar => ({
-  day: day.day, value: day[figure], state: day[figure] === null ? 'missing' : day.missing.includes(figure) ? 'partial' : 'complete',
-});
+// The service names the figures a day still lacks. No figure and nothing lacking is a day without tenants.
+const monthBar = (figure: Figure) => (day: UsageDay): Bar => {
+  const missing = day.missing.includes(figure);
+  return { day: day.day, value: day[figure], state: day[figure] === null ? (missing ? 'missing' : 'empty') : missing ? 'partial' : 'complete' };
+};
 
 const tenantBar = (figure: Figure) => (day: TenantUsageDay): Bar => ({
   day: day.day, value: day[figure], state: day.state === 'absent' ? 'absent' : day[figure] === null ? 'missing' : 'complete',

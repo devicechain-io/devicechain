@@ -105,7 +105,8 @@
       "complete": "Cerrado",
       "partial": "Incompleto, aún puede aumentar",
       "missing": "Falta",
-      "absent": "El inquilino no estaba en la instancia"
+      "absent": "El inquilino no estaba en la instancia",
+      "empty": "Sin inquilinos que contar"
     },
     "day": "Día",
     "status": "Estado",
