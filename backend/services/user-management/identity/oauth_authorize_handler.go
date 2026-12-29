@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
@@ -65,8 +66,8 @@ type AuthorizeService interface {
 // AuthorizeHandler builds the OAuth 2.1 authorization endpoint (ADR-047 / RFC 6749
 // §4.1.1). It is a browser-facing, server-rendered flow (no JS): GET
 // shows the login form; the login POST authenticates and shows the tenant-select +
-// consent form; the consent POST issues a code and 302-redirects back to the
-// client. Provider login uses a one-time browser-bound continuation instead of
+// consent form; the consent POST issues a code and sends the browser back to
+// the client. Provider login uses a one-time browser-bound continuation instead of
 // exposing a bearer. On instances, state is carried statelessly in hidden form fields — including a
 // short-lived identity token as the proof of authentication across the two POSTs —
 // so no server-side session is needed. Every request re-resolves the client and
@@ -122,7 +123,7 @@ func AuthorizeHandler(svc AuthorizeService) http.Handler {
 		}
 		if verr != nil {
 			if re, ok := verr.(*authorizeRedirectError); ok {
-				redirectAuthorizeError(w, r, p.RedirectURI, re.Code, re.Desc, p.State)
+				redirectAuthorizeError(w, r, svc, p.RedirectURI, re.Code, re.Desc, p.State)
 				return
 			}
 			renderAuthorizeError(w, http.StatusBadRequest, "Invalid request", "The request is invalid.")
@@ -174,12 +175,8 @@ func handleAuthorizeSsoBegin(w http.ResponseWriter, r *http.Request, svc Authori
 	//
 	// It is a page that moves the browser on, not a 302: this page's CSP pins form-action to
 	// itself, and a browser applies that to the redirects that follow a form submission, so a
-	// 302 to the provider would be blocked. A meta refresh (and a link, for a browser that
-	// ignores it) is navigation, not a form submission.
-	authorizePageHeaders(w)
-	_ = authorizeSsoGoTmpl.Execute(w, map[string]string{
-		"Refresh": "0;url=" + begin.AuthorizationURL, "URL": begin.AuthorizationURL,
-	})
+	// 302 to the provider would be blocked.
+	renderAuthorizeGo(w, "Redirecting to your identity provider", "continue to sign in", begin.AuthorizationURL)
 }
 
 // handleAuthorizeSsoReturn is the page the callback sends the browser back to: either a
@@ -218,7 +215,7 @@ func handleAuthorizeSsoReturn(w http.ResponseWriter, r *http.Request, svc Author
 		// stays the page it always was.
 		var re *authorizeRedirectError
 		_ = errors.As(err, &re)
-		redirectAuthorizeError(w, r, res.Params.RedirectURI, re.Code, re.Desc, res.Params.State)
+		redirectAuthorizeError(w, r, svc, res.Params.RedirectURI, re.Code, re.Desc, res.Params.State)
 	case errors.Is(err, ErrSsoCodeInvalid):
 		renderAuthorizeError(w, http.StatusBadRequest, "Sign-in expired",
 			"This sign-in link is not valid or has already been used. Start the authorization again.")
@@ -347,7 +344,7 @@ func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc Authoriz
 		return
 	}
 	if r.PostFormValue("action") != "allow" {
-		redirectAuthorizeError(w, r, p.RedirectURI, "access_denied", "the user denied the request", p.State)
+		redirectAuthorizeError(w, r, svc, p.RedirectURI, "access_denied", "the user denied the request", p.State)
 		return
 	}
 	if err != nil {
@@ -363,7 +360,7 @@ func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc Authoriz
 	var rerr *authorizeRedirectError
 	if errors.As(err, &rerr) {
 		// The mint-time re-assert refused the request (the resource): the client is told why.
-		redirectAuthorizeError(w, r, p.RedirectURI, rerr.Code, rerr.Desc, p.State)
+		redirectAuthorizeError(w, r, svc, p.RedirectURI, rerr.Code, rerr.Desc, p.State)
 		return
 	}
 	if errors.Is(err, ErrInvalidToken) {
@@ -389,16 +386,16 @@ func handleAuthorizeConsent(w http.ResponseWriter, r *http.Request, svc Authoriz
 	}
 	if provider && err != nil && !errors.Is(err, ErrAuthorizeClientUnknown) {
 		// No tenant is involved here, so what is left is a store or key that did not answer.
-		redirectAuthorizeError(w, r, p.RedirectURI, "server_error", "sign-in is temporarily unavailable", p.State)
+		redirectAuthorizeError(w, r, svc, p.RedirectURI, "server_error", "sign-in is temporarily unavailable", p.State)
 		return
 	}
 	if err != nil {
 		// Most commonly the subject can't act in the selected tenant; report it as a
 		// denial on the (trusted) redirect_uri rather than leaking the reason.
-		redirectAuthorizeError(w, r, p.RedirectURI, "access_denied", "the grant could not be issued", p.State)
+		redirectAuthorizeError(w, r, svc, p.RedirectURI, "access_denied", "the grant could not be issued", p.State)
 		return
 	}
-	redirectAuthorizeCode(w, r, p.RedirectURI, code, p.State)
+	redirectAuthorizeCode(w, r, svc, p.RedirectURI, code, p.State)
 }
 
 // authorizeValues returns the request parameters: the query string for GET, the
@@ -414,7 +411,7 @@ func authorizeValues(w http.ResponseWriter, r *http.Request) (url.Values, error)
 	return r.PostForm, nil
 }
 
-// redirectAuthorizeCode 302-redirects to the (already validated) redirect_uri with
+// redirectAuthorizeCode sends the caller to the (already validated) redirect_uri with
 // the authorization code + state (RFC 6749 §4.1.2).
 //
 // Both redirect helpers are reachable ONLY from step 3 of AuthorizeHandler, i.e.
@@ -434,18 +431,43 @@ func authorizeValues(w http.ResponseWriter, r *http.Request) (url.Values, error)
 // empty Location for an unresolved client. Both fail if the matcher is forced to
 // return true, so they are load-bearing rather than decorative. If you weaken
 // redirectURIMatches, this endpoint becomes the classic code-stealing open redirect.
-func redirectAuthorizeCode(w http.ResponseWriter, r *http.Request, redirectURI, code, state string) {
-	authorizeRedirectHeaders(w)
-	http.Redirect(w, r, buildRedirect(redirectURI, map[string]string{"code": code, "state": state}), http.StatusFound)
+func redirectAuthorizeCode(w http.ResponseWriter, r *http.Request, svc AuthorizeService, redirectURI, code, state string) {
+	returnToClient(w, r, svc, buildRedirect(redirectURI, map[string]string{"code": code, "state": state}))
 }
 
-// redirectAuthorizeError 302-redirects to the (already validated) redirect_uri with
+// redirectAuthorizeError sends the caller to the (already validated) redirect_uri with
 // an error code + state (RFC 6749 §4.1.2.1).
-func redirectAuthorizeError(w http.ResponseWriter, r *http.Request, redirectURI, code, desc, state string) {
-	authorizeRedirectHeaders(w)
-	http.Redirect(w, r, buildRedirect(redirectURI, map[string]string{
+func redirectAuthorizeError(w http.ResponseWriter, r *http.Request, svc AuthorizeService, redirectURI, code, desc, state string) {
+	returnToClient(w, r, svc, buildRedirect(redirectURI, map[string]string{
 		"error": code, "error_description": desc, "state": state,
-	}), http.StatusFound)
+	}))
+}
+
+// returnToClient sends the caller on to target, a validated redirect_uri with its answer.
+//
+// A browser that submitted one of these forms gets a page that moves it on: form-action 'self'
+// also covers the redirects that follow a form submission, in Chromium the ones the client's own
+// callback makes as well, so a 302 leaves the person on the consent page. Everything else gets the
+// 302: a GET is not a form submission, and a client that drives the forms without a browser (it
+// does not ask for text/html) reads the Location. So does the provider realm, whose consent page
+// names its one callback in form-action.
+func returnToClient(w http.ResponseWriter, r *http.Request, svc AuthorizeService, target string) {
+	_, provider := svc.(*providerIssuer)
+	if !provider && r.Method == http.MethodPost && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		renderAuthorizeGo(w, "Returning to the application", "continue to the application", target)
+		return
+	}
+	authorizeRedirectHeaders(w)
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+// renderAuthorizeGo is a page that moves the browser on to target. A meta refresh (and a link, for
+// a browser that ignores it) is navigation, not a form submission, so form-action does not apply.
+func renderAuthorizeGo(w http.ResponseWriter, title, link, target string) {
+	authorizePageHeaders(w)
+	_ = authorizeGoTmpl.Execute(w, map[string]string{
+		"Title": title, "Link": link, "Refresh": "0;url=" + target, "URL": target,
+	})
 }
 
 // authorizeRedirectHeaders keeps the address, which carries the code or the request's state,
@@ -702,10 +724,10 @@ var authorizeConsentTmpl = template.Must(template.New("consent").Parse(hiddenPar
 </div>
 </form></body></html>`))
 
-var authorizeSsoGoTmpl = template.Must(template.New("ssogo").Parse(`
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="{{.Refresh}}"><title>Single sign-on — DeviceChain</title>` + pageStyle + `</head>
-<body><div class="card"><h1>Redirecting to your identity provider</h1>
-<p class="muted">If nothing happens, <a href="{{.URL}}" style="color:#a5b4fc">continue to sign in</a>.</p></div></body></html>`))
+var authorizeGoTmpl = template.Must(template.New("go").Parse(`
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="{{.Refresh}}"><title>{{.Title}} — DeviceChain</title>` + pageStyle + `</head>
+<body><div class="card"><h1>{{.Title}}</h1>
+<p class="muted">If nothing happens, <a href="{{.URL}}" style="color:#a5b4fc">{{.Link}}</a>.</p></div></body></html>`))
 
 var authorizeErrorTmpl = template.Must(template.New("error").Parse(`
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}} — DeviceChain</title>` + pageStyle + `</head>
