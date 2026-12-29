@@ -97,6 +97,7 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
         element.toggleAttribute('data-covered', kind === 'stack' && isCovered(place, now.towards, i, floors.length, now.level, extent));
         return onPicture(spot);
       });
+      const names: { x: number; y: number; half: number }[] = [];
       put('data-room-name', (element, key) => {
         const { middle, polygon } = named.find((room) => room.key === key)!;
         const spot = now.project(middle, 0, top);
@@ -104,7 +105,11 @@ export function StackView({ floors: given, devices, kind, chosen, onSelect, onUn
         for (const [x, y] of tips) if (Math.abs(x - spot[0]) < element.offsetWidth / 2 + 12 && y > spot[1] - 6 && y < spot[1] + 42) spot[1] = y + 10;
         const across = polygon.map(({ x, y }) => now.project([x, y], 0, top)[0]);
         element.style.transform = `translate(${spot[0]}px,${spot[1]}px) translate(-50%,-50%)`;
-        return onPicture(spot) && Math.max(...across) - Math.min(...across) > element.offsetWidth * 1.4;
+        const name = { x: spot[0], y: spot[1], half: element.offsetWidth / 2 };
+        const free = onPicture(spot) && Math.max(...across) - Math.min(...across) > name.half * 2.8
+          && names.every(({ x, y, half }) => Math.abs(x - name.x) > half + name.half || Math.abs(y - name.y) > 14);
+        if (free) names.push(name);
+        return free;
       });
       // The chosen floor's name first, then those with an alarm; one that would lie on another stays away.
       const taken: number[] = [];
