@@ -90,9 +90,9 @@ const (
 	// parallel to its parts, each {"minMeters", "maxMeters"}. Same additive story.
 	GeoFenceKindVoxel3D = "VOXEL_3D"
 
-	// GeoFenceKindPrism3D describes a local ring between two heights, reserved on write.
+	// GeoFenceKindPrism3D describes a local ring between two heights.
 	GeoFenceKindPrism3D = geo.KindPrism3D
-	// GeoFenceKindCorridor3D has a stored form but remains unsupported on write.
+	// GeoFenceKindCorridor3D follows a line of local waypoints.
 	GeoFenceKindCorridor3D = geo.KindCorridor3D
 )
 
@@ -668,11 +668,10 @@ func validateGeoFenceGeometry(raw string) (string, int, error) {
 	if err := json.Unmarshal([]byte(raw), &probe); err != nil || probe == nil {
 		return "", 0, fmt.Errorf("geofence geometry must be a JSON object")
 	}
-	// Name the reserved kind even on a complete zone request. Keep "zone"
-	// outside the accepted envelope until the write gate lands.
+	// Zone documents need the separate frame-locked path in fenceWrite.confirm.
 	var kind string
 	if probe["zone"] != nil && json.Unmarshal(probe["kind"], &kind) == nil &&
-		(kind == GeoFenceKindPrism3D || kind == GeoFenceKindCorridor3D) {
+		zoneKind(kind) {
 		return "", 0, reservedGeoFenceKind(kind)
 	}
 	if err := rejectUnknownKeys(probe, geoFenceEnvelopeKeys, "geofence geometry"); err != nil {
@@ -791,7 +790,7 @@ func geoFencePositionsIn(document []byte) (int, error) {
 	}
 	// Reprice the local positions, including ring closure, even if the map
 	// overlay has been simplified or lost.
-	if geom.Kind == GeoFenceKindPrism3D || geom.Kind == GeoFenceKindCorridor3D {
+	if zoneKind(geom.Kind) {
 		doc, err := geo.DecodeZone(document, nil)
 		if err != nil {
 			return 0, err

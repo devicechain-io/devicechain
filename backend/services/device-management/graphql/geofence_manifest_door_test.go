@@ -115,9 +115,7 @@ func TestGeometryOnlyOneTenantHoldsIsNotReachableByTheOther(t *testing.T) {
 	r := &SchemaResolver{}
 
 	if _, err := r.CreateGeoFence(withAuthorities(acme, auth.DeviceWrite, auth.DeviceRead, auth.LocationRead),
-		struct {
-			Request model.GeoFenceCreateRequest
-		}{Request: model.GeoFenceCreateRequest{Token: "acme-only", Geometry: distinctTestGeometry}}); err != nil {
+		createGeoFenceArgs{Request: model.GeoFenceCreateRequest{Token: "acme-only", Geometry: distinctTestGeometry}}); err != nil {
 		t.Fatalf("seed acme-only fence: %v", err)
 	}
 

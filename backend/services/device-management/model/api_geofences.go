@@ -159,15 +159,8 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 	// The CANONICAL document is what gets stored, never request.Geometry. Storing the
 	// authored text would put a document in the column that the size bound was never
 	// applied to — see validateGeoFenceGeometry.
-	placed, err := api.placeGeoFenceBox(ctx, request.Geometry)
+	write, err := api.prepareFence(ctx, request.Geometry)
 	if err != nil {
-		return nil, err
-	}
-	canonicalGeometry, incoming, err := validateGeoFenceGeometry(placed)
-	if err != nil {
-		return nil, err
-	}
-	if err := api.admitGeoFenceKind(canonicalGeometry); err != nil {
 		return nil, err
 	}
 
@@ -184,13 +177,6 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 	if err != nil {
 		return nil, err
 	}
-	if incoming > caps.PositionCeiling {
-		return nil, api.refuseGeoFenceCap(governance.GeoFencePositionCeilingField,
-			fmt.Errorf("geofence has %d positions across its rings; this tenant's %s is %d (%s)",
-				incoming, governance.GeoFencePositionCeilingField, caps.PositionCeiling,
-				governance.GeoFencePositionCeilingBecause))
-	}
-
 	metadataJSON, err := rdb.JSONInputOf("metadata", request.Metadata)
 	if err != nil {
 		return nil, err
@@ -202,10 +188,19 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 			Description: rdb.NullStrOf(request.Description),
 		},
 		MetadataEntity: rdb.MetadataEntity{Metadata: metadataJSON},
-		Geometry:       datatypes.JSON(canonicalGeometry),
 	}
 	var minted *GeoFenceSetVersion
 	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := write.confirm(tx, api.Zones3D, request.Token, nil); err != nil {
+			return err
+		}
+		if write.positions > caps.PositionCeiling {
+			return api.refuseGeoFenceCap(governance.GeoFencePositionCeilingField,
+				fmt.Errorf("geofence has %d positions across its rings; this tenant's %s is %d (%s)",
+					write.positions, governance.GeoFencePositionCeilingField, caps.PositionCeiling,
+					governance.GeoFencePositionCeilingBecause))
+		}
+		created.Geometry = datatypes.JSON(write.geometry)
 		// The fence-count bound is checked inside the transaction so it reads the same
 		// state the insert lands in. It is a count-then-insert with no lock, and what that
 		// costs is smaller than it looks: two concurrent creates both mint a fence-set
@@ -238,8 +233,8 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 			return err
 		}
 		var err error
-		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt)
-		return err
+		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
+		return write.finish(tx, err)
 	})
 	if err != nil {
 		return nil, err
@@ -303,17 +298,10 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 	if err != nil {
 		return nil, err
 	}
-	canonicalGeometry := ""
-	incoming := 0
+	var write fenceWrite
 	if replaceGeometry {
-		if geometry, err = api.placeGeoFenceBox(ctx, geometry); err != nil {
-			return nil, err
-		}
-		canonicalGeometry, incoming, err = validateGeoFenceGeometry(geometry)
+		write, err = api.prepareFence(ctx, geometry)
 		if err != nil {
-			return nil, err
-		}
-		if err := api.admitGeoFenceKind(canonicalGeometry); err != nil {
 			return nil, err
 		}
 	}
@@ -399,6 +387,10 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		if len(locked) == 0 {
 			return gorm.ErrRecordNotFound
 		}
+		if err := write.confirm(tx, api.Zones3D, token, &locked[0]); err != nil {
+			return err
+		}
+		incoming := write.positions
 		// 🔴 AN UNCOUNTABLE STORED DOCUMENT IS TREATED AS ZERO, WHICH MAKES THIS EDIT LOOK
 		// LIKE GROWTH AND DEMANDS THE CAP. Unreachable — every write to this column is
 		// canonicalized by validateGeoFenceGeometry first — but the polarity is a choice, and
@@ -449,7 +441,7 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 			assignments["metadata"] = metadataJSON
 		}
 		if replaceGeometry {
-			assignments["geometry"] = datatypes.JSON(canonicalGeometry)
+			assignments["geometry"] = datatypes.JSON(write.geometry)
 		}
 		res := rdb.AdvancingFrom(tx, locked[0].UpdatedAt).Model(&locked[0]).Omit(clause.Associations).
 			Where("id = ?", locked[0].ID).Updates(assignments)
@@ -460,8 +452,8 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 			return gorm.ErrRecordNotFound
 		}
 		var err error
-		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt)
-		return err
+		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
+		return write.finish(tx, err)
 	})
 	if err != nil {
 		return nil, err
@@ -519,7 +511,7 @@ func (api *Api) DeleteGeoFence(ctx context.Context, token string) (bool, error) 
 		}
 		deleted = true
 		var err error
-		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt)
+		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, nil)
 		return err
 	})
 	if err != nil {
@@ -1103,7 +1095,7 @@ func (api *Api) deviceTypeIdsForTenant(ctx context.Context) ([]uint, error) {
 // one at a time, so a scheme that burned numbers would leave holes it reads as truncated
 // history.
 func (api *Api) mintGeoFenceSetVersion(tx *gorm.DB, now time.Time,
-	capsAttempt geoFenceCapsAttempt) (*GeoFenceSetVersion, error) {
+	capsAttempt geoFenceCapsAttempt, approval *ZoneConfirmation) (*GeoFenceSetVersion, error) {
 	// The version number and the snapshot to compare against come out of ONE row read,
 	// inside tx. Reaching for fenceSetVersionRow instead would read through
 	// api.RDB.DB(ctx) — OUTSIDE this transaction — comparing against a row a concurrent
@@ -1116,6 +1108,10 @@ func (api *Api) mintGeoFenceSetVersion(tx *gorm.DB, now time.Time,
 	next := int32(1)
 	if len(latest) == 1 {
 		next = latest[0].Version + 1
+	}
+	// Compare at the mint itself. A competing mint of next loses the unique index race.
+	if approval != nil && approval.FenceSetVersion != next-1 {
+		return nil, errors.New("the confirmed fence-set version is stale")
 	}
 
 	fences := make([]GeoFence, 0)

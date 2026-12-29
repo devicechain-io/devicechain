@@ -5,15 +5,19 @@ package graphql
 
 import (
 	"context"
-	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/controljournal/controltest"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/glebarez/sqlite"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -46,6 +50,29 @@ func geoFenceTestCtx(t *testing.T) context.Context {
 	}
 	ctx := core.WithTenant(context.Background(), "acme")
 	return context.WithValue(ctx, gqlcore.ContextApiKey, model.NewApi(&rdb.RdbManager{Database: db}))
+}
+
+// A vertical segment above (0,0) has an exact, independently known overlay.
+func TestZoneWire(t *testing.T) {
+	ctx := withAuthorities(geoFenceTestCtx(t), auth.DeviceWrite, auth.LocationRead)
+	api := ctx.Value(gqlcore.ContextApiKey).(*model.Api)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.DeviceProfile{}, &model.DeviceProfileVersion{}, &model.LocalFrame{}, &model.LocalFrameRevision{}))
+	api.Zones3D = true
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.TokenType, c.Tenant, c.SessionID = auth.TokenTypeAccess, "acme", "alice"
+	c.MfaTime, c.Amr = jwt.NewNumericDate(time.Now()), auth.AmrPasswordOTP()
+	f, err := api.CreateLocalFrame(ctx, &model.LocalFrameCreateRequest{Token: "bay"})
+	require.NoError(t, err)
+	const raw = `{"kind":"CORRIDOR_3D","zone":{"frame":{"token":"bay","revision":1},"points":[[0,0,0],[0,0,5]],"radius":1}}`
+	const canonical = `{"kind":"CORRIDOR_3D","geometry":{"coordinates":[[0,0],[0,0]],"type":"LineString"},"zone":{"frame":{"token":"bay","revision":1,"latitude":0,"longitude":0,"elevationMeters":0,"yawDegrees":0},"points":[[0,0,0],[0,0,5]],"radius":1}}`
+	a := map[string]any{"fenceToken": "yard", "frameId": fmt.Sprint(f.ID), "frameToken": "bay", "frameRevision": float64(1), "geometryDigest": model.GeoFenceGeometryHash([]byte(canonical)), "fenceSetVersion": float64(0)}
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	res := schema.Exec(ctx, `mutation($r:GeoFenceCreateRequest!,$a:ZoneConfirmation){createGeoFence(request:$r,zoneConfirmation:$a){token}}`, "", map[string]any{"a": a, "r": map[string]any{"token": "yard", "geometry": raw}})
+	require.Empty(t, res.Errors)
+	a["fenceSetVersion"] = float64(1)
+	res = schema.Exec(ctx, `mutation($r:GeoFenceUpdateRequest!,$a:ZoneConfirmation){updateGeoFence(token:"yard",request:$r,zoneConfirmation:$a){name}}`, "", map[string]any{"a": a, "r": map[string]any{"name": "edited"}})
+	require.Empty(t, res.Errors)
+	require.JSONEq(t, `{"updateGeoFence":{"name":"edited"}}`, string(res.Data))
 }
 
 // callGeoFenceReads invokes every geofence read door and hands each (name, error) pair
@@ -111,15 +138,10 @@ func callGeoFenceReads(t *testing.T, ctx context.Context, check func(name string
 func callGeoFenceWrites(t *testing.T, ctx context.Context, token string, check func(name string, err error)) {
 	t.Helper()
 	r := &SchemaResolver{}
-	_, err := r.CreateGeoFence(ctx, struct {
-		Request model.GeoFenceCreateRequest
-	}{Request: model.GeoFenceCreateRequest{Token: token, Geometry: authTestGeometry}})
+	_, err := r.CreateGeoFence(ctx, createGeoFenceArgs{Request: model.GeoFenceCreateRequest{Token: token, Geometry: authTestGeometry}})
 	check("createGeoFence", err)
 
-	_, err = r.UpdateGeoFence(ctx, struct {
-		Token   string
-		Request model.GeoFenceUpdateRequest
-	}{Token: token, Request: model.GeoFenceUpdateRequest{
+	_, err = r.UpdateGeoFence(ctx, updateGeoFenceArgs{Token: token, Request: model.GeoFenceUpdateRequest{
 		Geometry: gqlcore.OptionalStringOf(authTestGeometry),
 	}})
 	check("updateGeoFence", err)
@@ -188,17 +210,12 @@ func TestGeoFenceWriteAuthorityAdmitsMutations(t *testing.T) {
 func TestFenceAuthoringNeedsThePositionAuthorityButDeletingDoesNot(t *testing.T) {
 	ctx := withAuthorities(geoFenceTestCtx(t), auth.DeviceRead, auth.DeviceWrite)
 	r := &SchemaResolver{}
-	if _, err := r.CreateGeoFence(ctx, struct {
-		Request model.GeoFenceCreateRequest
-	}{Request: model.GeoFenceCreateRequest{Token: "yard", Geometry: authTestGeometry}}); err == nil {
+	if _, err := r.CreateGeoFence(ctx, createGeoFenceArgs{Request: model.GeoFenceCreateRequest{Token: "yard", Geometry: authTestGeometry}}); err == nil {
 		t.Error("createGeoFence admitted a caller without location:read; a fence author can " +
 			"binary-search a position out of repeated containment answers")
 	}
 
-	if _, err := r.UpdateGeoFence(ctx, struct {
-		Token   string
-		Request model.GeoFenceUpdateRequest
-	}{Token: "yard", Request: model.GeoFenceUpdateRequest{
+	if _, err := r.UpdateGeoFence(ctx, updateGeoFenceArgs{Token: "yard", Request: model.GeoFenceUpdateRequest{
 		Geometry: gqlcore.OptionalStringOf(authTestGeometry),
 	}}); err == nil {
 		t.Error("updateGeoFence admitted a caller without location:read; reshaping an existing " +
