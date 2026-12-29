@@ -1,0 +1,23 @@
+{
+  "planPrism_one": "Grundriss des Prismas mit {{count}} Ecke",
+  "planPrism_other": "Grundriss des Prismas mit {{count}} Ecken",
+  "planCorridor_one": "Grundriss des Korridors mit {{count}} Wegpunkt",
+  "planCorridor_other": "Grundriss des Korridors mit {{count}} Wegpunkten",
+  "zoomIn": "Vergrößern",
+  "zoomOut": "Verkleinern",
+  "fit": "Ganze Zone zeigen",
+  "axes": "x nach rechts, y nach oben, in Metern",
+  "profile": "Höhenprofil",
+  "profilePrism": "Von der Seite: die Höhen, die das Prisma abdeckt.",
+  "profileCorridor": "Von der Seite: die Höhe der Linie entlang des Wegs. Die Zone reicht in jeder Richtung {{radius}} um die Linie.",
+  "profileReach": "Höhen von {{from}} bis {{to}}.",
+  "metres": "{{value}} m",
+  "shape": "Form",
+  "prism": "Prisma",
+  "corridor": "Korridor",
+  "frame": "Lokales Bezugssystem",
+  "frameValue": "{{frame}}, Revision {{revision}}",
+  "heights": "Höhen",
+  "heightsValue": "{{from}} bis {{to}}",
+  "radiusLabel": "Radius"
+}

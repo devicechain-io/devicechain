@@ -7,6 +7,7 @@
 
 import { Disclosure } from '@/components/ui/disclosure';
 import { useMemo, useState } from 'react';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -14,6 +15,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { FormField } from '@/components/ui/form-field';
 import { IdField } from '@/components/ui/id-field';
 import { ErrorBanner } from '@/components/ui/error-banner';
+import { Notice } from '@/components/ui/notice';
 import { errMessage } from '@/routes/common';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -28,6 +30,7 @@ import { useTenantBasemap } from '@/auth/TenantProvider';
 import { useQuery } from '@/lib/hooks/use-query';
 import { FenceMap } from './FenceMap';
 import { BoxFields } from './BoxFields';
+import { zoneOf } from './zones/zone';
 import { EMPTY_BOX, boxComplete, boxOf, toBoxDocument } from './box';
 import { HeightRangeField, draftOf, rangeOf } from './HeightRangeField';
 import {
@@ -49,6 +52,7 @@ import {
   type GeometryProblem,
   type Vertex,
 } from './geometry';
+import { RouteSuspense } from '@/components/RouteSuspense';
 import { recordName } from '@/lib/record-name';
 
 // The basemap now cascades (ADR-079): the tenant owns one, and these two keys are a
@@ -59,6 +63,8 @@ import { recordName } from '@/lib/record-name';
 // point every self-hosted instance at a public tile service that never agreed to
 // serve it. What changed is that a blank field no longer means a blank map — it
 // means "use whatever the tenant configured".
+
+const ZoneView = lazy(() => import('./zones/ZoneView'));
 
 // The two ways to describe a fence.
 const DRAWN = 'drawn';
@@ -102,6 +108,7 @@ export function GeoFenceForm({
   const heightOffered = hadHeight || (kinds.data ?? []).includes(POLYGON_2_5D);
   // A fence keeps the way it was made: only a new one can choose between drawing and a box.
   const savedBox = useMemo(() => (opened ? boxOf(opened.geometry) : null), [opened]);
+  const savedZone = useMemo(() => (opened ? zoneOf(opened.geometry) : null), [opened]);
   const [shape, setShape] = useState<'drawn' | 'box'>(savedBox ? 'box' : 'drawn');
   const [box, setBox] = useState(savedBox?.draft ?? EMPTY_BOX);
   const boxOffered = !editing && (kinds.data ?? []).includes(BOX_3D);
@@ -230,6 +237,17 @@ export function GeoFenceForm({
     writePreference(TILE_ATTRIBUTION_KEY, nextAttribution);
   };
 
+  // A prism or corridor cannot be edited here, but it is still enforced, so it is still shown.
+  if (savedZone) {
+    return (
+      <div className="space-y-4">
+        <Notice>{t('entities:geofenceZoneReadOnly')}</Notice>
+        <RouteSuspense>
+          <ZoneView zone={savedZone} />
+        </RouteSuspense>
+      </div>
+    );
+  }
   if (unreadable) {
     return (
       <ErrorBanner message={t('entities:geofenceUnreadableGeometry')} />

@@ -118,9 +118,14 @@ Cada día lleva cuatro cifras.
 | `devicesPeak` | El mayor número de dispositivos distintos con un evento en una sola hora UTC del día. |
 | `devicesAvg` | La media de los 24 recuentos horarios de dispositivos distintos del día. Una hora sin eventos, o una que aún no es definitiva, cuenta como cero. |
 
-Un dispositivo registrado que no envía nada no aparece en ninguna de estas cifras. Por ejemplo, si
-los mismos diez dispositivos envían cada uno un evento en cada hora de un día entero, el día marca
-240 eventos, 10 dispositivos activos, un pico de 10 y una media de 10.
+DeviceChain también registra un evento cada vez que un dispositivo se conecta y cada vez que se
+desconecta, y estos cuentan como cualquier otro. Por eso, un dispositivo que solo se conecta es un
+dispositivo activo ese día. Un dispositivo registrado que no se conecta ni envía nada no aparece en
+ninguna de estas cifras.
+
+Por ejemplo, si los mismos diez dispositivos permanecen conectados y envían cada uno un evento en cada
+hora de un día entero, el día marca 240 eventos, 10 dispositivos activos, un pico de 10 y una media
+de 10. Cada conexión o desconexión durante el día añade un evento.
 
 El registro informa y nunca impone: nada en él limita, regula ni factura a nadie. Cubre solo los
 eventos; no tiene cifras de dispositivos registrados, comandos, solicitudes de IA, llamadas de

@@ -53,7 +53,8 @@
 #   scripts, .ko.yaml, Go constants, Tofu defaults — found by pattern rather than
 #   from a list, so a new pin is covered the day it lands. Excluded: _legacy/
 #   (archived, not built), docs/ (prose quotes references, it does not pull them)
-#   and *_test.go (fixtures). Two members are REQUIRED of the result, read from
+#   and *_test.go and testdata/ (fixtures, some with made-up digests). Two
+#   members are REQUIRED of the result, read from
 #   their own files by their own one readers: the object store's image (in
 #   deploy/) and .ko.yaml's base (at the root). One would prove only that the
 #   search reached deploy/; a search narrowed to it would still find that one.
@@ -114,7 +115,7 @@ usage() {
 
 # enumerate prints every digest-pinned reference in the tracked tree, once each.
 enumerate() {
-  git grep -hoE "$REF_RE" -- . ':(exclude)_legacy' ':(exclude)docs' ':(exclude)*_test.go' |
+  git grep -hoE "$REF_RE" -- . ':(exclude)_legacy' ':(exclude)docs' ':(exclude)*_test.go' ':(exclude)*/testdata/*' |
     sort -u
 }
 

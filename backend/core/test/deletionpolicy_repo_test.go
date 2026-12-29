@@ -25,6 +25,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionPurge, "share_reconciler calls DeleteSharesOfEntity on entity-deleted. This branch has no share-incarnation fence for a share created concurrently with deletion."},
 	"backend/services/device-management/model/api_package_apply.go:PackageReceipt": {
 		deletionHistory, "A receipt pins the staged rule and profile by ID until tenant purge so a retry cannot recreate deleted work."},
+	"backend/services/device-management/model/gateway_reports.go:gatewayBinding": {
+		deletionPurge, "The devices delete trigger removes the child's binding, including on old writers. A gateway with children cannot be deleted until each move or clear has invalidated its generation."},
 	"backend/services/device-management/model/desired_publish_obligations.go:desiredPublishObligation": {
 		deletionHistory, "A pending row pins the device token, revision and binding of one desired publish and has no foreign key to devices, on purpose: deleting a device must not erase evidence of a publish that may still arrive. It is removed only by the attempt's own proof (PubAck or a proven refusal); until then it vetoes the tenant's relational purge sweep, so the purge can remove a row only after that proof has cleared it."},
 	"backend/services/device-management/model/effect_permit.go:effectPermit": {

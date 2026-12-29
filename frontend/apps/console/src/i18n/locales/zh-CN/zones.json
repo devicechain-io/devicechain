@@ -1,0 +1,23 @@
+{
+  "planPrism_one": "棱柱平面图，{{count}} 个角点",
+  "planPrism_other": "棱柱平面图，{{count}} 个角点",
+  "planCorridor_one": "走廊平面图，{{count}} 个航点",
+  "planCorridor_other": "走廊平面图，{{count}} 个航点",
+  "zoomIn": "放大",
+  "zoomOut": "缩小",
+  "fit": "显示整个区域",
+  "axes": "x 向右，y 向上，单位为米",
+  "profile": "高度剖面",
+  "profilePrism": "侧视：棱柱覆盖的高度。",
+  "profileCorridor": "侧视：沿线路的高度。区域向线路各个方向延伸 {{radius}}。",
+  "profileReach": "范围为 {{from}} 至 {{to}}。",
+  "metres": "{{value}} 米",
+  "shape": "形状",
+  "prism": "棱柱",
+  "corridor": "走廊",
+  "frame": "局部坐标系",
+  "frameValue": "{{frame}}，修订 {{revision}}",
+  "heights": "高度",
+  "heightsValue": "{{from}} 至 {{to}}",
+  "radiusLabel": "半径"
+}
