@@ -70,6 +70,14 @@ it('shows missing days as missing, never as zero', async () => {
   expect(within(screen.getByText('Dec 3').closest('tr')!).getByText('0')).toBeTruthy();
 });
 
+it('does not call a day without tenants missing', async () => {
+  const quiet = { day: '2026-12-01', eventsIngested: null, registeredDevices: null, commandsAccepted: null, missing: [] };
+  open('/projects/alpha/usage?month=2026-12', { ...month, days: [quiet, ...month.days.slice(1)] });
+  const chart = await screen.findByRole('group', { name: en.usage.eventsIngested });
+  expect([...chart.querySelectorAll('[data-state]')].map(bar => bar.getAttribute('data-state'))).toEqual(['empty', 'missing', 'complete']);
+  expect(screen.getByText(en.usage.state.empty)).toBeTruthy();
+});
+
 it('downloads the CSV with the session header and reports a cut file', async () => {
   const send = open('/projects/alpha/usage?month=2026-12', month, new Response('month\n'), new Response(new ReadableStream({
     start: controller => controller.error(new TypeError('connection cut')),
