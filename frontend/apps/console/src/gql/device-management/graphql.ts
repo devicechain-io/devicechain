@@ -483,6 +483,8 @@ export type AutomationReviewProfileChangeArea =
   | 'LOCATION'
   /** (Preview: may change in a minor release.) Metric. */
   | 'METRIC'
+  /** (Preview: may change in a minor release.) Outcome equipment limits. */
+  | 'OUTCOME'
   /** (Preview: may change in a minor release.) Rule. */
   | 'RULE'
   /** (Preview: may change in a minor release.) Semantics. */

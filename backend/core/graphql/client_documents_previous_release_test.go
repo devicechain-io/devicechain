@@ -156,6 +156,26 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    "Only the outcome intents pages send it. An older pod serves no outcome intents and refuses it; servedAfterUpgrade recognises that refusal and the page says it is available after the upgrade, never that there are none.",
 	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#ProfileOutcome": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome limits tab of a device profile sends it. An older pod serves no equipment limits and refuses it; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade, never that none are declared.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeDevice": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the page that creates an outcome intent sends it. An older pod serves no equipment limits and refuses it; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade, never that none are declared.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#SetDeviceProfileOutcome": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome limits tab of a device profile sends it. An older pod serves no equipment limits and refuses it before anything runs; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#ClearDeviceProfileOutcome": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the outcome limits tab of a device profile sends it. An older pod serves no equipment limits and refuses it before anything runs; servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade.",
+	},
 	"frontend/apps/console/src/gql/event-management/graphql.ts#FailedEventReplayAvailable": {
 		Probe:  "frontend/apps/console/src/lib/api/ingest-failures.ts",
 		Symbol: "getReplayAvailable",
