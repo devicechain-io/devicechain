@@ -47,11 +47,12 @@ func TestBuildingUpstairsAreaIdentity(t *testing.T) {
 	plan := twoFloors(t, doc)
 	upper := &plan.Floors[1].Rooms[0]
 	upper.Area = &planReference{ID: upper.Area.ID, Token: "east"}
-	err := lockBuildingAreas(db, &plan)
-	require.ErrorContains(t, err, "inconsistent area reference")
+	refused := &RoomRefusal{Floor: plan.Floors[1].Key, Room: upper.Key, Reason: RoomArea}
+	require.Equal(t, refused, lockBuildingAreas(db, &plan))
 	plan.Floors[0].Rooms[0].Area = nil
-	err = lockBuildingAreas(db, &plan)
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Equal(t, refused, lockBuildingAreas(db, &plan))
+	upper.Area = &planReference{ID: "4711", Token: "west"}
+	require.Equal(t, refused, lockBuildingAreas(db, &plan), "an ID that is gone, though its token is in use again")
 }
 
 func TestBuildingUpstairsPicture(t *testing.T) {

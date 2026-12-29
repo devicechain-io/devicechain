@@ -289,6 +289,7 @@ func TestBuildingRoomRefusal(t *testing.T) {
 			"a bow tie":          {room("b", "[0,0],[4,4],[4,0],[0,4]"), "b", "CROSSES"},
 			"doubles back":       {room("b", "[0,0],[4,0],[2,0],[2,3]"), "b", "CROSSES"},
 			"over the first":     {good + "," + room("c", "[4,0],[8,0],[8,4],[4,4]") + "," + room("b", "[3,1],[5,1],[5,3],[3,3]") + "," + room("d", "[1,1],[2,1],[2,2]"), "b", "OVERLAPS"},
+			"a deleted area":     {strings.Replace(room("b", "[0,0],[4,0],[4,4]"), `]]}`, `]],"area":{"id":"99","token":"gone"}}`, 1), "b", "AREA"},
 			"around the earlier": {room("b", "[1,1],[2,1],[2,2]") + "," + good, "a", "OVERLAPS"},
 		} {
 			doc := strings.Replace(buildingDoc, good, c.rooms, 1)
