@@ -201,6 +201,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
       const { query } = route.request().postDataJSON();
       if (query.includes('SaveBuildingDraft')) return route.fulfill({ json: refused('STALE_WRITE') });
       if (query.includes('BuildingDraft')) return route.fulfill({ json: { data: drafted(draft, '2026-12-29T10:00:01Z') } });
+      if (query.includes('BuildingByToken')) return route.fulfill({ json: { data: { buildingsByToken: [{ ...building, updatedAt: '2026-12-29T10:00:01Z' }] } } });
       return route.fallback();
     });
     await page.getByRole('button', { name: 'Save' }).click();

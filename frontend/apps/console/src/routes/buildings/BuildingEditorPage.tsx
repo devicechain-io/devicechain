@@ -324,10 +324,10 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       </div>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
-          <TabsTrigger value="picture" disabled={replacing}>{t('tabPicture')}</TabsTrigger>
-          <TabsTrigger value="rooms" disabled={replacing || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
-          <TabsTrigger value="devices" disabled={replacing}>{t('tabDevices')}</TabsTrigger>
-          <TabsTrigger value="versions">{t('tabVersions')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="picture" disabled={replacing}>{t('tabPicture')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={replacing || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="devices" disabled={replacing}>{t('tabDevices')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="versions">{t('tabVersions')}</TabsTrigger>
         </TabsList>
         <TabsContent value="picture" className="space-y-4">
           <SectionPanel title={t('floor')}>
