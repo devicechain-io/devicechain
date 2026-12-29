@@ -13,6 +13,7 @@ import alarms from './alarms.json';
 import approvals from './approvals.json';
 import approvalsInbox from './approvalsInbox.json';
 import audit from './audit.json';
+import automationPackages from './automationPackages.json';
 import automationReview from './automationReview.json';
 import basemap from './basemap.json';
 import branding from './branding.json';
@@ -64,6 +65,7 @@ export default {
   approvals,
   approvalsInbox,
   audit,
+  automationPackages,
   automationReview,
   basemap,
   branding,
