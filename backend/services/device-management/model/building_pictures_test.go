@@ -6,12 +6,14 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/blob"
+	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -19,9 +21,10 @@ import (
 
 type pictureStore struct {
 	blob.Store
-	onPut   func()
-	writes  []blob.Ref
-	deletes []blob.Ref
+	onPut    func()
+	onDelete func() error
+	writes   []blob.Ref
+	deletes  []blob.Ref
 }
 
 func (s *pictureStore) Put(_ context.Context, k blob.Key, _ io.Reader, _ blob.PutOptions) (blob.Ref, error) {
@@ -35,6 +38,9 @@ func (s *pictureStore) Put(_ context.Context, k blob.Key, _ io.Reader, _ blob.Pu
 
 func (s *pictureStore) Delete(ctx context.Context, ref blob.Ref) error {
 	s.deletes = append(s.deletes, ref)
+	if s.onDelete != nil {
+		return s.onDelete()
+	}
 	return ctx.Err()
 }
 
@@ -172,4 +178,153 @@ func TestPictureLostCommitReply(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "READY", p.Status)
 	require.Empty(t, store.deletes)
+}
+
+const testPictureLimit = 256 << 20
+
+// The schema caps each row at 20 MB. Fill the rest with fresh reservations.
+func fillPictures(t *testing.T, db *gorm.DB, building uint, total int32) {
+	t.Helper()
+	for i := 0; total > 0; i++ {
+		p := pictureInput()
+		p.SHA256, p.Token = fmt.Sprintf("%064x", i), fmt.Sprintf("fill%d", i)
+		p.BuildingId, p.SizeBytes, p.Status = building, min(total, 16<<20), "READY"
+		p.ObjectRef = &p.Token
+		require.NoError(t, db.Create(&p).Error)
+		total -= p.SizeBytes
+	}
+}
+
+func seedPicture(t *testing.T, dst *PictureTarget, size int32, status string) BuildingPicture {
+	t.Helper()
+	p := pictureInput()
+	if size > 16<<20 {
+		fillPictures(t, dst.db, dst.building.ID, size-(16<<20))
+		size = 16 << 20
+	}
+	p.Token, p.BuildingId, p.SizeBytes = "old", dst.building.ID, size
+	name := dst.ref(p).String()
+	p.ObjectRef, p.Status = &name, status
+	p.CreatedAt = time.Now().Add(-25 * time.Hour)
+	if status == "PENDING" {
+		p.LeaseUntil = &p.CreatedAt
+	}
+	require.NoError(t, dst.db.Create(&p).Error)
+	return p
+}
+
+func nextPicture() BuildingPicture {
+	p := pictureInput()
+	p.SHA256 = strings.Repeat("c", 64)
+	return p
+}
+
+func TestPictureQuotaConcurrentBuildings(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	fillPictures(t, db, dst.building.ID, testPictureLimit-4)
+	other := Building{Token: "west", Draft: dst.building.Draft}
+	require.NoError(t, db.Create(&other).Error)
+	peer := *dst
+	peer.building = &other
+	// If the count runs outside the transaction, let the other building
+	// spend the last three bytes between the read and the insert. Otherwise
+	// let it compete as soon as the reservation commits, during Put.
+	store.onPut = func() {
+		store.onPut = nil
+		_, err := peer.Save(nextPicture(), []byte("png"))
+		require.ErrorContains(t, err, "256 MiB")
+	}
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:usage", func(tx *gorm.DB) {
+		if _, locked := tx.Statement.ConnPool.(gorm.TxCommitter); !locked && store.onPut != nil &&
+			strings.Contains(strings.ToLower(tx.Statement.SQL.String()), "sum(size_bytes)") {
+			store.onPut = nil
+			_, err := peer.Save(nextPicture(), []byte("png"))
+			require.NoError(t, err)
+		}
+	}))
+	p, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.ErrorContains(t, err, "256 MiB")
+	retry, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, p.Token, retry.Token)
+	require.Len(t, store.writes, 1)
+}
+
+func TestPictureQuotaPending(t *testing.T) {
+	dst, store, _ := pictureFixture(t)
+	p := seedPicture(t, dst, testPictureLimit-1, "PENDING")
+	require.NoError(t, dst.db.Model(&p).Updates(map[string]any{"created_at": time.Now(), "lease_until": time.Now().Add(time.Hour)}).Error)
+	_, err := dst.Save(nextPicture(), []byte("x"))
+	require.ErrorContains(t, err, "256 MiB")
+	require.Empty(t, store.writes)
+}
+
+func TestPictureQuotaTenantIsolation(t *testing.T) {
+	dst, _, db := pictureFixture(t)
+	other := *dst
+	other.db = db.WithContext(core.WithTenant(db.Statement.Context, "other"))
+	b := Building{Token: "west", Draft: dst.building.Draft}
+	require.NoError(t, other.db.Create(&b).Error)
+	fillPictures(t, other.db, b.ID, testPictureLimit)
+	_, err := dst.Save(nextPicture(), []byte("x"))
+	require.NoError(t, err)
+}
+
+func TestPictureQuotaOlderVersion(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	b := dst.building
+	p := seedPicture(t, dst, testPictureLimit-1, "READY")
+	for i, token := range []string{p.Token, "pic"} {
+		v := BuildingVersion{BuildingId: b.ID, Version: int32(i + 1), PublishedBy: "editor"}
+		v.Document = []byte(strings.Replace(string(b.Draft), `"pic"`, `"`+token+`"`, 1))
+		require.NoError(t, db.Create(&v).Error)
+	}
+	_, err := dst.Save(nextPicture(), []byte("x"))
+	require.Empty(t, store.deletes)
+	require.ErrorContains(t, err, "256 MiB")
+}
+
+func TestPictureQuotaReclaim(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	p := seedPicture(t, dst, testPictureLimit-1, "READY")
+	require.NoError(t, db.Model(&p).Update("created_at", time.Now()).Error)
+	_, err := dst.Save(nextPicture(), []byte("x"))
+	require.ErrorContains(t, err, "256 MiB")
+	require.Empty(t, store.deletes)
+	require.NoError(t, db.Model(&p).Update("created_at", time.Now().Add(-25*time.Hour)).Error)
+	original := string(dst.building.Draft)
+	require.NoError(t, db.Model(dst.building).Update("draft", strings.Replace(original, `"pic"`, `"old"`, 1)).Error)
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.ErrorContains(t, err, "256 MiB")
+	require.Empty(t, store.deletes)
+	require.NoError(t, db.Model(dst.building).Update("draft", original).Error)
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.NoError(t, err)
+	require.Equal(t, []blob.Ref{dst.ref(p)}, store.deletes)
+}
+
+func TestPictureInterruptedTakeover(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "PENDING")
+	store.onDelete = func() error { return errors.New("storage offline") }
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	var retained BuildingPicture
+	require.NoError(t, db.Where("object_ref = ?", *old.ObjectRef).Take(&retained).Error)
+	require.Error(t, err)
+	require.Empty(t, store.writes)
+	store.onDelete = nil
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, []blob.Ref{dst.ref(old), dst.ref(old)}, store.deletes)
+}
+
+func TestPictureMissingObject(t *testing.T) {
+	dst, store, _ := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "PENDING")
+	store.onDelete = func() error { return blob.ErrNotFound }
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.deletes)
 }
