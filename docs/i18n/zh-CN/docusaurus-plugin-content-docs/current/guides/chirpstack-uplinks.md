@@ -67,7 +67,7 @@ mutation { publishDeviceProfile(token: "room-sensor", label: "metrics") { versio
 在控制台中打开 **Connect → Integrations**（集成），选择 **New integration**（新建集成）：
 
 - **Sender type**（发送方类型）：**ChirpStack v4**。创建后不能更改。
-- **Token**（令牌）：集成在 URL 中的名称，例如 `chirpstack-eu868`。创建后不能更改。
+- **ID**：集成在 URL 中的名称，例如 `chirpstack-eu868`。创建后不能更改。
 - **Device types**（设备类型）：`Room sensor`。
 - **Device identifier**（设备标识符）：**DevEUI**。
 - **Store link metrics**（存储链路指标）：如果希望在每条上行的读数旁存储信号强度、信噪比和网关数量（`lorawan.rssi`、`lorawan.snr` 和 `lorawan.gateways`），请开启。

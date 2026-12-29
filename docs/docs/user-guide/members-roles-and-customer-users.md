@@ -86,11 +86,11 @@ one.
 
 ### Two-factor authentication {#member-two-factor}
 
-The **Two-factor** column of the Members list shows whether each person has turned on two-factor authentication. The tenant can require it of everyone who signs in with a password; see [Sign-in Security](#sign-in-security). Resetting a person who has lost their phone is an operator's job, because the account is shared by every tenant. See [Two-factor authentication](/guides/two-factor-authentication#require).
+The **Two-factor** column of the Members list shows whether each person has turned on two-factor authentication. The tenant can require it of everyone who signs in with a password; see [Sign-in security](#sign-in-security). Resetting a person who has lost their phone is an operator's job, because the account is shared by every tenant. See [Two-factor authentication](/guides/two-factor-authentication#require).
 
-### Sign-in Security {#sign-in-security}
+### Sign-in security {#sign-in-security}
 
-**Access → Sign-in Security** holds the sign-in requirements for your tenant's people. Its **Two-factor
+**Access → Sign-in security** holds the sign-in requirements for your tenant's people. Its **Two-factor
 authentication** panel has one setting, **Require two-factor authentication**: members who sign in with
 a password must use a code from an authenticator app, and anyone without one is asked to set it up the
 next time they enter the tenant.
@@ -110,9 +110,10 @@ end at their next refresh. To stop requiring it, use the same control.
 
 ### Changing a member's access {#changing-access}
 
-From a row's menu:
+Select a member to open their page. It has an address of its own, so you can send another administrator a link to
+it. There, or from the menu of a row in the list:
 
-- **Edit access** changes the member's **Roles** and what they **Can see**. When you change both
+- **Edit access**, on the page the **Access** panel, changes the member's **Roles** and what they **Can see**. When you change both
   in one save, they are saved together: if either is refused, neither changes.
 - **Disable** keeps the member out of this tenant without removing them, and **Enable** lets them
   back in.
@@ -152,7 +153,7 @@ from:
 
 {/* TODO(screenshot): roles-list, the Roles page with platform and tenant roles. */}
 
-Choose **New role** to define one. Give it a token (it cannot change later), a name and a
+Choose **New role** to define one. Give it an ID (it cannot change later), a name and a
 description, then choose its **Authorities** from the checklist. The checklist groups authorities by
 the area they act on, so `device:read` and `device:write` sit together under `device`. `*` grants
 every tenant authority, including ones added in later releases.
@@ -193,8 +194,8 @@ a filter, such as every device in one region.
 
 ### What a customer user sees {#what-a-customer-user-sees}
 
-A customer user's sidebar holds only **Home**, **Dashboards**, **Alarms**, **Event history** and
-**Devices**, and in those:
+A customer user's sidebar holds only **Home**, **Dashboards**, **Alarms**, **Event history**,
+**Devices** and **Alarm maintenance**, and in those:
 
 - **Devices** lists the devices assigned to their customers now, and the devices in their groups
   now. A device moved to another customer, or out of the group, leaves their list at once, without
@@ -219,7 +220,7 @@ see a device's assignment, facets or stored configuration.
 
 The tenant chip at the top right shows what they are limited to and their role, for example
 **Acme · viewer** or **Acme, North wing · viewer** (the names of their customers and groups, then
-the token of the role).
+the ID of the role).
 
 To let a customer user send commands, give them a role that includes `command:write`. They can
 then send a command to the devices they can see and are refused for any other.
@@ -229,7 +230,7 @@ then send a command to the devices they can see and are refused for any other.
 A customer's page in the console has two tabs for this:
 
 - **Devices** lists the devices assigned to the customer: the ones its users see. Assign a device
-  from the device's own **Assignment** tab.
+  from the device's own **Assignment** section.
 - **Users** lists the members limited to this customer. **Invite user** opens the invitation
   with **Can see** already set to this customer. The tab is shown only to administrators who can
   read members.
@@ -244,7 +245,7 @@ has to be an **access scope** first, which you set on the group itself:
 1. The group must be a **dynamic** group of devices: one whose members are chosen by a filter on
    their attributes. Save one from the **Browse** screen, as described in
    [Groups, facets and Browse](/user-guide/groups-facets-browse).
-2. Open the group under **Device Groups** and choose its **Access scope** tab.
+2. Open the group under **Device groups** and choose its **Access scope** tab.
 3. A dynamic group that has never been published shows **Publish filter**. Choose it to publish
    the group's filter as its first version. An access scope follows the group's published version,
    so the filter has to be published before the group can be one. If someone else publishes the

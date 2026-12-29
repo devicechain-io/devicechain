@@ -67,7 +67,7 @@ A decoded key with no metric is still stored, without a unit.
 In the console, open **Connect → Integrations** and choose **New integration**:
 
 - **Sender type**: **ChirpStack v4**. It cannot be changed later.
-- **Token**: the integration's name in the URL, such as `chirpstack-eu868`. It cannot be changed later.
+- **ID**: the integration's name in the URL, such as `chirpstack-eu868`. It cannot be changed later.
 - **Device types**: `Room sensor`.
 - **Device identifier**: **DevEUI**.
 - **Store link metrics**: on, if you want the signal strength, signal-to-noise ratio and gateway count of each uplink stored beside its readings, as `lorawan.rssi`, `lorawan.snr` and `lorawan.gateways`.

@@ -19,17 +19,17 @@ principio a fin, consulta [actualizaciones por aire](../concepts/over-the-air-up
 crear claves y firmar artefactos, consulta [firma de actualizaciones](../guides/signing-updates.md).
 
 El servicio de actualizaciones es opcional y no todas las instalaciones lo ejecutan. Si la tuya no lo
-hace, la barra lateral no tiene el grupo **Actualizaciones** y los dispositivos no tienen la pestaña
+hace, la barra lateral no tiene el grupo **Actualizaciones** y los dispositivos no tienen la sección
 Actualizaciones. Consulta [cómo activarlo](../concepts/over-the-air-updates.md#enabling).
 
-En la barra lateral, **Dispositivos → Actualizaciones** tiene tres pantallas: **Artefactos**, **Despliegues** y **Firmantes**.
+En la barra lateral, **Operar → Actualizaciones** tiene tres pantallas: **Artefactos**, **Despliegues** y **Firmantes**.
 Actualizar un grupo de dispositivos completo se hace en [Despliegues](#rollouts). La
 asignación de una actualización a un dispositivo se hace en la página del propio dispositivo, en su
-[pestaña Actualizaciones](#assigning-an-update-to-a-device).
+[sección Actualizaciones](#assigning-an-update-to-a-device).
 
 Algunos textos de esta área aparecen en inglés en la consola, aunque uses el español: por ejemplo, el
 título **Updates** de la cabecera, los estados de una actualización como **QUEUED** o el de un firmante
-como **ACTIVE** en la pestaña del dispositivo, y los nombres de los datos de procedencia de un
+como **ACTIVE** en esa sección del dispositivo, y los nombres de los datos de procedencia de un
 artefacto. Esta guía los cita tal como aparecen.
 
 ## Artefactos
@@ -50,14 +50,14 @@ Cada fila muestra el nombre, la versión, el componente, la **Confianza** (Firma
 
 Los selectores **Cualquier confianza** y **Cualquier estado** filtran todo el catálogo. El cuadro
 **Filtrar esta página…** es distinto: solo acota la página ya cargada, por nombre, versión,
-componente, token o huella. Para buscar más allá, usa **Siguiente**.
+componente, ID o huella. Para buscar más allá, usa **Siguiente**.
 
 ### Añadir un artefacto
 
 Haz clic en **Nuevo artefacto**. Empiezas por el archivo y la consola hace el resto de una vez:
 calcula el tamaño y el SHA-256 del archivo en tu navegador, declara el artefacto y sube el contenido.
 
-<GuideShot id="updates-artifact-new" alt="El panel Nuevo artefacto. Un botón Elegir archivo con la nota Máximo aceptado: 512 MiB, y después los campos Tipo, Nombre, Versión, Componente, Token, Perfiles de dispositivo compatibles y Tipo de medio." />
+<GuideShot id="updates-artifact-new" alt="El panel Nuevo artefacto. Un botón Elegir archivo con la nota Máximo aceptado: 512 MiB, y después los campos Tipo, Nombre, Versión, Componente, ID, Perfiles de dispositivo compatibles y Tipo de medio." />
 
 1. Haz clic en **Elegir archivo**. Bajo el botón se muestra el archivo más grande que acepta tu
    instancia; uno mayor se rechaza antes de enviar nada.
@@ -65,7 +65,7 @@ calcula el tamaño y el SHA-256 del archivo en tu navegador, declara el artefact
 3. Escribe el **Nombre**, la **Versión** y el **Componente**. La versión es una etiqueta que la
    plataforma no interpreta. El componente es la parte del dispositivo que actualiza, como `firmware`
    o `app/agent`. Nombre, componente y versión deben ser únicos en conjunto.
-4. El **Token** se rellena a partir del nombre y la versión. Puedes cambiarlo.
+4. El **ID** se rellena a partir del nombre y la versión. Puedes cambiarlo.
 5. Elige los **Perfiles de dispositivo compatibles**. El artefacto solo se puede asignar a
    dispositivos con esos perfiles, así que elige al menos uno.
 6. Si quieres, indica el **Tipo de medio** (vacío, es `application/octet-stream`), un **Origen** y
@@ -81,7 +81,7 @@ Haz clic en **Reintentar la subida**, o en **Abrir artefacto** y sube el archivo
 
 ### La página del artefacto
 
-Abre un artefacto para ver su página. La cabecera muestra su nombre y versión, su token e insignias
+Abre un artefacto para ver su página. La cabecera muestra su nombre y versión, su ID e insignias
 con su confianza, su estado y su tipo. **Retirar** deja el artefacto fuera de uso para nuevas
 asignaciones, tras confirmarlo. Retirarlo no se puede deshacer.
 
@@ -138,7 +138,7 @@ consola no pudo leer ese ajuste, el aviso te dice que supongas que el artefacto 
 
 Un **firmante** es una clave pública en la que tu inquilino confía para avalar artefactos. Solo se
 guarda la clave pública; la clave privada la conserva quien firma. Abre
-**Dispositivos → Actualizaciones → Firmantes**.
+**Operar → Actualizaciones → Firmantes**.
 
 <GuideShot id="updates-signers-list" alt="La lista Firmantes con dos firmantes: Acme release signing key, ED25519, Activo, con 2 artefactos con firma única y un botón Revocar; y Contract manufacturer key (2025), ECDSA_P256, Revocado, con su fecha de revocación y 0 artefactos con firma única." />
 
@@ -179,13 +179,13 @@ conserva la firma con la que se asignó, de modo que se sigue entregando tal com
 ## Asignar una actualización a un dispositivo {#assigning-an-update-to-a-device}
 
 Las actualizaciones se asignan de dispositivo en dispositivo, desde la página del dispositivo. Abre el
-dispositivo y elige la pestaña **Actualizaciones**. La pestaña solo aparece si tu instancia ejecuta el
+dispositivo y elige la sección **Actualizaciones** de la pestaña **Comandos**. Solo aparece si tu instancia ejecuta el
 servicio de actualizaciones y tienes permiso para leer actualizaciones.
 
-<GuideShot id="updates-device-tab" alt="La pestaña Actualizaciones del dispositivo Lobby thermostat. En Actualización actual, Thermostat firmware 2.4.0 está Firmado y QUEUED, con su componente, el ID del intento, el progreso No informado, la hora del último informe, quién la asignó, Requiere reinicio Sí y el firmante fijado Acme release signing key, ACTIVE. Le sigue el botón Cancelar actualización. Debajo, la sección Asignar una actualización tiene un selector de artefacto, una nota de que el dispositivo ya tiene una actualización en curso y el botón Asignar desactivado." />
+<GuideShot id="updates-device-tab" alt="La sección Actualizaciones del dispositivo Lobby thermostat. En Actualización actual, Thermostat firmware 2.4.0 está Firmado y QUEUED, con su componente, el ID del intento, el progreso No informado, la hora del último informe, quién la asignó, Requiere reinicio Sí y el firmante fijado Acme release signing key, ACTIVE. Le sigue el botón Cancelar actualización. Debajo, la sección Asignar una actualización tiene un selector de artefacto, una nota de que el dispositivo ya tiene una actualización en curso y el botón Asignar desactivado." />
 
 Los enlaces de arriba llevan a la guía de firma y a cómo funcionan los firmantes. **Actualizar** vuelve
-a cargar la pestaña.
+a cargar la sección.
 
 ### Actualización actual
 
@@ -244,9 +244,9 @@ artefacto, el estado, el fallo si lo hubo, cuándo se asignó cada una y quién 
 
 ### Un dispositivo deshabilitado
 
-Cuando un dispositivo está deshabilitado, la pestaña indica que no recibe actualizaciones. No se puede
+Cuando un dispositivo está deshabilitado, la sección indica que no recibe actualizaciones. No se puede
 asignar ninguna actualización nueva hasta que se vuelva a habilitar, y **Asignar** está desactivado.
-Deshabilitar el dispositivo no revoca una actualización ya en curso; cancélala en esta pestaña si no
+Deshabilitar el dispositivo no revoca una actualización ya en curso; cancélala en esta sección si no
 debe continuar. Una actualización en cola se cancela de inmediato. Una que el dispositivo ya ha
 recogido queda en **Cancelación pendiente** mientras el dispositivo esté deshabilitado, porque se
 rechazan sus informes: la cancelación se completa cuando el dispositivo se vuelve a habilitar y la
@@ -257,7 +257,7 @@ confirma, o la actualización termina por tiempo agotado al vencer el plazo de s
 **Despliegues** actualiza un grupo de dispositivos completo, unos pocos dispositivos a la vez. Úsalo
 cuando un dispositivo cada vez sea demasiado lento y todos a la vez sea demasiado arriesgado.
 
-**Nuevo despliegue** pide un token, un nombre opcional, un **Artefacto** (solo se ofrecen los
+**Nuevo despliegue** pide un ID, un nombre opcional, un **Artefacto** (solo se ofrecen los
 disponibles), un **Grupo de dispositivos**, **Dispositivos actualizándose a la vez** y un **Umbral de
 fallos** opcional. El despliegue se crea como borrador y todavía no se envía nada a ningún dispositivo.
 
@@ -310,7 +310,7 @@ En la página del despliegue:
   continúan, y **Reanudar** sigue desde donde se detuvo.
 - **Abortar** cancela los dispositivos que aún no recibieron la orden y termina el despliegue. Los que
   ya se están actualizando terminan; puedes cancelar cualquiera de ellos desde su propia
-  [pestaña Actualizaciones](#assigning-an-update-to-a-device).
+  [sección Actualizaciones](#assigning-an-update-to-a-device).
 
 El resumen muestra cuántos dispositivos están pendientes, en curso, correctos, fallidos,
 desconocidos, cancelados y omitidos, y la tabla **Dispositivos** muestra cada uno con su resultado,

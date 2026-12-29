@@ -92,7 +92,7 @@ DeviceChain 绝不会因为邮箱地址看起来相似，就把外部账号链�
 
 ## 为租户要求单点登录 {#require-sso}
 
-超级用户可以为租户设置 **Require SSO**（**Admin → Tenants → 该租户**，或 `setTenantSsoEnforced`）。此后：
+超级用户可以为租户设置 **Require SSO**（**Admin → Tenants → 该租户 → 安全**，或 `setTenantSsoEnforced`）。此后：
 
 - 密码会话无法进入该租户。控制台会说明原因，并引导用户使用 **Sign in with SSO**；MCP 授权页面上的密码同样会被拒绝。
 - 已在该租户内的密码会话在下次刷新时结束。
