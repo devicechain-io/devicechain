@@ -114,6 +114,7 @@ const BUILDING_DRAFT = graphql(`
       document
       updatedAt
       severalFloors
+      equipmentWrites
     }
   }
 `);
@@ -192,7 +193,7 @@ export type BuildingRefusal = 'upgrading' | 'off';
 const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
   .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)))
   // A release that knows only one floor.
-  .concat(unservedField('BuildingPlan', 'floors'), unservedField('BuildingDraft', 'severalFloors'));
+  .concat(unservedField('BuildingPlan', 'floors'), unservedField('BuildingDraft', 'severalFloors'), unservedField('BuildingDraft', 'equipmentWrites'));
 
 /** The server's code when the buildings preview is off, given to a caller who has the rights. */
 const switchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';
@@ -231,13 +232,13 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
  * says that both are of one building at one moment, and not of one that was deleted and made anew
  * under its ID in between. Otherwise both are read again.
  */
-export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string; severalFloors: boolean } | null | BuildingRefusal> {
+export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string; severalFloors: boolean; equipmentWrites: boolean } | null | BuildingRefusal> {
   return answered(async () => {
     for (let turn = 0; turn < TRIES; turn++) {
       const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
       const draft = building && (await gql('device-management', BUILDING_DRAFT, { token }, session)).buildingDraft;
       if (!draft) return null;
-      if (draft.updatedAt === building.updatedAt) return { building, draft: draft.document, severalFloors: draft.severalFloors };
+      if (draft.updatedAt === building.updatedAt) return { building, draft: draft.document, severalFloors: draft.severalFloors, equipmentWrites: draft.equipmentWrites };
     }
     throw new Error('the building kept changing while it was read');
   });

@@ -46,6 +46,19 @@ export function Room({ room, corners, name, over, chosen, alarm, onChoose }: { r
   );
 }
 
+/** Something seen from above. The arrow before its front keeps its size, so that it is seen at any zoom. */
+export function Outline({ ring, middle, front, chosen }: { ring: Point[]; middle: Point; front: Point; chosen: boolean }) {
+  const far = Math.hypot(front[0] - middle[0], front[1] - middle[1]) || 1;
+  const [x, y] = [(front[0] - middle[0]) / far, (front[1] - middle[1]) / far];
+  const arrow: Point[] = [[front[0] - y * 6, front[1] + x * 6], [front[0] + x * 10, front[1] + y * 10], [front[0] + y * 6, front[1] - x * 6]];
+  return (
+    <>
+      <polygon data-outline points={ring.map((corner) => corner.join(',')).join(' ')} className={cn('stroke-primary', chosen ? 'fill-primary/50 stroke-3' : 'fill-primary/25 stroke-2')} />
+      <polygon data-front points={arrow.map((corner) => corner.join(',')).join(' ')} className="fill-primary stroke-card" />
+    </>
+  );
+}
+
 export function ScaleBar({ left, top, pixelsPerMetre, room }: { left: number; top: number; pixelsPerMetre: number; room: number }) {
   const bar = scaleBar(pixelsPerMetre, room);
   const line = `M.5 -6v6h${bar.width}v-6`;

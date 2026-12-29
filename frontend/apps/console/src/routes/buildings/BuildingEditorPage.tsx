@@ -29,8 +29,10 @@ import { mayEditBuildings } from './BuildingsPage';
 import { FloorButtons, FloorFields } from './FloorFields';
 import { FloorPicker } from './FloorPicker';
 import { byElevation, groundOf } from './floor-selection';
+import { withEquipment, wrongEquipment } from './equipment';
 import { PictureImport } from './PictureImport';
 import { PlaceDevices } from './PlaceDevices';
+import { PlaceEquipment } from './PlaceEquipment';
 import { PlanVersions } from './PlanVersions';
 import { isBlank } from './rings';
 import { RoomTracer, type RefusedRoom } from './RoomTracer';
@@ -61,8 +63,8 @@ function Loader({ token }: { token: string }) {
   const { data } = query;
   if (before) return <Editor session={session} start={before} />;
   if (data && typeof data === 'object') {
-    const plan = parsePlan(data.draft, data.severalFloors);
-    if (plan) return <Editor session={session} start={{ building: data.building, plan, saved: plan, severalFloors: data.severalFloors }} />;
+    const plan = parsePlan(data.draft, data);
+    if (plan) return <Editor session={session} start={{ building: data.building, plan, saved: plan, severalFloors: data.severalFloors, equipmentWrites: data.equipmentWrites }} />;
   }
   return (
     <PageShell title={token}>
@@ -78,6 +80,7 @@ interface Conflict {
   building: Building;
   plan: PlanDocument;
   severalFloors: boolean;
+  equipmentWrites: boolean;
 }
 
 const ROOM_REASONS: Record<string, RefusedRoom['problem']> = { CORNERS: 'corners', OUTSIDE: 'outside', CROSSES: 'crosses', OVERLAPS: 'overlaps' };
@@ -134,10 +137,11 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const under = beside && { name: beside.name, rings: beside.rooms.map((room) => room.polygon).filter((ring) => !ring.some(isBlank)) };
   const wrong = plan.floors.flatMap((of) => { const room = wrongRoom(of); return room ? [{ of, room }] : []; })[0];
   const wrongFloor = floorProblem(plan.floors);
+  const wrongBody = wrongEquipment(plan);
   const bare = plan.floors.find((of) => !hasPicture(of));
   const roomName = (room: string, of: Floor) => (several ? `${room}, ${of.name}` : room);
   const notSavable = wrong ? t('blockedRoom', { name: roomName(wrong.room.name || t('roomName'), wrong.of) })
-    : !wrongFloor ? null
+    : !wrongFloor ? wrongBody && t('blockedRoom', { name: roomName(wrongBody.body.label.trim() || t(`kind_${wrongBody.body.kind}`), wrongBody.of) })
       : wrongFloor.over ? t('floorOverlaps', { name: wrongFloor.floor.name, below: wrongFloor.over.name })
         : several || !wrongFloor.floor.short.trim() ? t('blockedFloorNamed', { name: wrongFloor.floor.name || wrongFloor.floor.short || t('floorName') }) : t('blockedFloor');
   const notPublishable = !mayLook ? t('publishNoRight') : notSavable ?? (
@@ -147,8 +151,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
 
   function showFloor(next: Floor) {
     setOnFloor(next.key);
-    // Rooms are drawn on a picture.
-    if (tab === 'rooms' && !hasPicture(next)) setTab('picture');
+    // Rooms and equipment are drawn on a picture.
+    if ((tab === 'rooms' || tab === 'equipment') && !hasPicture(next)) setTab('picture');
   }
   function addFloor(above: boolean) {
     const { plan: next, added } = withNewFloor(plan, above, (order) => (order > 0 ? t('floorNumber', { number: order }) : t('basementNumber', { number: -order })));
@@ -157,8 +161,10 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setNote(t('floorAdded', { name: added.name }));
   }
   async function removeFloor() {
-    if (!await ask({ title: t('removeFloorTitle'), description: t('removeFloorText', { name: floor.name, count: floor.rooms.length }), confirmLabel: t('removeFloor') })) return;
-    setWork((now) => ({ ...now, plan: withoutFloor(now.plan, floor.key) }));
+    const bodies = plan.equipment?.filter(({ floorKey }) => floorKey === floor.key).length;
+    const description = <>{t('removeFloorText', { name: floor.name, count: floor.rooms.length })}{!!bodies && <span className="mt-3 block">{t('removeFloorEquipment', { count: bodies })}</span>}</>;
+    if (!await ask({ title: t('removeFloorTitle'), description, confirmLabel: t('removeFloor') })) return;
+    setWork((now) => withEquipment({ ...now, plan: withoutFloor(now.plan, floor.key) }, (all) => all.filter(({ floorKey }) => floorKey !== floor.key)));
     setNote(t('floorRemoved', { name: floor.name }));
   }
 
@@ -173,7 +179,11 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     return got ?? undefined;
   }
   function explain(problem: WriteProblem) {
-    if (problem.is === 'invalid') return setFailed(t('write_invalid', { reason: problem.reason }));
+    if (problem.is === 'invalid') {
+      // The server names equipment by its key, which nobody here has seen.
+      const names = new Map([...plan.equipment ?? [], ...plan.pipes ?? []].map(({ key, label }) => [key, label]));
+      return setFailed(t('write_invalid', { reason: problem.reason.replace(/\b(equipment|pipe|for) ([^\s:]+)/g, (all, of, key) => (names.has(key) ? `${of} “${names.get(key)}”` : all)) }));
+    }
     if (problem.is !== 'room') return setFailed(t(`write_${problem.is}`));
     const of = plan.floors.find(({ rooms }) => rooms.some((r) => r.key === problem.room));
     const room = of?.rooms.find((r) => r.key === problem.room);
@@ -194,11 +204,11 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       setFailed(t('write_unknown'));
       return null;
     }
-    const { building: there, draft, severalFloors } = now;
-    const theirs = parsePlan(draft, severalFloors);
-    if (theirs) return { building: there, plan: theirs, severalFloors };
+    const { building: there, draft, severalFloors, equipmentWrites } = now;
+    const theirs = parsePlan(draft, now);
+    if (theirs) return { building: there, plan: theirs, severalFloors, equipmentWrites };
     if (replaced) {
-      setWork(({ building: before, saved, severalFloors: could }) => ({ building: before, plan: saved, saved, severalFloors: could }));
+      setWork(({ begun: _, saved, ...before }) => ({ ...before, plan: saved, saved }));
       setNewer(true);
     } else setFailed(t('newerPlan'));
     return null;
@@ -303,7 +313,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   };
   const keepMine = () => {
     if (!conflict) return;
-    setWork((now) => ({ ...now, building: conflict.building, saved: conflict.plan, severalFloors: conflict.severalFloors }));
+    setWork((now) => ({ ...now, building: conflict.building, saved: conflict.plan, severalFloors: conflict.severalFloors, equipmentWrites: conflict.equipmentWrites }));
     setConflict(null);
     setNote(t('mineKept'));
   };
@@ -340,10 +350,11 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         {!mayLook && <Notice>{t('pictureHidden')}</Notice>}
         {shown === 'failed' && stored && <Notice role="status">{t('pictureFailed')}</Notice>}
       </div>
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList>
+      <Tabs value={tab === 'equipment' && !work.equipmentWrites ? 'rooms' : tab} onValueChange={setTab}>
+        <TabsList className="flex-wrap">
           <TabsTrigger className="px-2 sm:px-4" value="picture" disabled={replacing}>{t('tabPicture')}</TabsTrigger>
           <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={replacing || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
+          {work.equipmentWrites && <TabsTrigger className="px-2 sm:px-4" value="equipment" disabled={replacing || !hasPicture(floor)}>{t('tabEquipment')}</TabsTrigger>}
           <TabsTrigger className="px-2 sm:px-4" value="devices" disabled={replacing}>{t('tabDevices')}</TabsTrigger>
           <TabsTrigger className="px-2 sm:px-4" value="versions">{t('tabVersions')}</TabsTrigger>
         </TabsList>
@@ -367,6 +378,13 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
           <RoomTracer key={floor.key} {...paper} under={under} rooms={floor.rooms} refused={refused} outline={outline} onOutline={(outline) => begin({ outline })} onChange={(rooms) => change({ rooms })} />
         </TabsContent>
+        {work.equipmentWrites && (
+          <TabsContent value="equipment">
+            {picker}
+            {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
+            <PlaceEquipment key={floor.key} {...paper} plan={plan} floor={floor} ask={ask} onChange={(next) => setWork((now) => withEquipment(now, next))} />
+          </TabsContent>
+        )}
         <TabsContent value="devices">
           {!mayLook ? <EmptyState description={t('placeNoRight')} />
             : building.publishedVersion === null ? <EmptyState description={t('publishFirst')} />
