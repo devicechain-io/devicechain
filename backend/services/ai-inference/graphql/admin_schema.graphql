@@ -94,7 +94,7 @@ type AiProvider {
     # The provider API base URL, or null for the kind's built-in default.
     endpoint: String
     """The model identifier sent to the provider, such as a model name the provider recognizes."""
-    # The provider model id (e.g. "claude-opus-4-8").
+    # The provider model id (e.g. "claude-opus-5-6").
     model: String!
     """
     Free-form settings for the kind, as a JSON object serialized to a string, or null if none.

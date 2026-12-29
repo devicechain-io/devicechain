@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/aiwire"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/governance"
 )
@@ -28,8 +29,8 @@ const (
 	// cost of a single call and keeps a caller from shipping an oversized payload.
 	DefaultMaxPromptBytes = 128 << 10
 	// DefaultMaxOutputTokens caps the provider's generated output for a single call —
-	// a rule candidate is small, so a tight ceiling bounds cost and latency.
-	DefaultMaxOutputTokens = 2_048
+	// a draft is small, but a model that thinks first spends the same allowance on it.
+	DefaultMaxOutputTokens = aiwire.SolutionOutputTokens
 
 	// MaxInferenceTimeoutMs caps the configurable per-call timeout at startup so an
 	// operator cannot set an unbounded wait. It is the shared ceiling event-processing
