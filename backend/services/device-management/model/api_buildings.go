@@ -41,7 +41,8 @@ func (api *Api) CreateBuilding(ctx context.Context, token, name, document string
 		return nil, core.ErrNoTenant
 	}
 	b := &Building{Token: token, Name: name}
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := lockTenantCreates(tx, tenant, "building"); err != nil {
 			return err
 		}
@@ -75,7 +76,7 @@ func (api *Api) CreateBuilding(ctx context.Context, token, name, document string
 			return err
 		}
 		return tx.First(b, b.ID).Error
-	})
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}

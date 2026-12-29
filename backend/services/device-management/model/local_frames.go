@@ -188,7 +188,8 @@ func (api *Api) UpdateLocalFrame(ctx context.Context, token string, request *Loc
 // the placement it was saved with.
 func (api *Api) DeleteLocalFrame(ctx context.Context, token string) (bool, error) {
 	deleted := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		var frame LocalFrame
 		found := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).Limit(1).Find(&frame)
 		if found.Error != nil || found.RowsAffected == 0 {
@@ -208,7 +209,7 @@ func (api *Api) DeleteLocalFrame(ctx context.Context, token string) (bool, error
 		}
 		deleted = true
 		return tx.Unscoped().Delete(&frame).Error
-	})
+	}, readCommittedTx(db)...)
 	return deleted && err == nil, err
 }
 

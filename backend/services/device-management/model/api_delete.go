@@ -339,6 +339,13 @@ func deleteEdgeEntity[T any](api *Api, ctx context.Context, etype entity.Type, m
 		return err
 	}
 	run := func() error { return api.runAttributeEntityTx(ctx, string(etype), "delete", deleteTx) }
+	if etype == entity.TypeArea {
+		// refuseBuildingAreaUse must see the drafts committed while this delete waited for the row.
+		run = func() error {
+			db := api.RDB.DB(ctx)
+			return db.Transaction(deleteTx, readCommittedTx(db)...)
+		}
+	}
 	switch etype {
 	case entity.TypeDevice, entity.TypeArea, entity.TypeCustomer, entity.TypeGroup, entity.TypeAsset:
 		// Retry below token resolution, keeping the original entity ID.
