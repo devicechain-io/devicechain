@@ -471,7 +471,7 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 		// state, not the mutable draft.
 		evictions, changed, err = api.syncProfileScopeRefsAndEnroll(ctx, tx, profile.ID, scopedRulesInSnapshot(newSnap))
 		return err
-	}, attributeActivationTx(db, attributeClaimsEnabled)...)
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}
@@ -725,7 +725,7 @@ func (api *Api) RollbackDeviceProfileWithReason(ctx context.Context, token strin
 		// the same transaction as the pointer flip.
 		evictions, changed, err = api.syncProfileScopeRefsAndEnroll(ctx, tx, profile.ID, scopedRulesInSnapshot(targetSnap))
 		return err
-	}, attributeActivationTx(db, attributeClaimsEnabled)...)
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}

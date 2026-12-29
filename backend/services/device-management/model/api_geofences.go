@@ -190,7 +190,8 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 		MetadataEntity: rdb.MetadataEntity{Metadata: metadataJSON},
 	}
 	var minted *GeoFenceSetVersion
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := write.confirm(tx, api.Zones3D, request.Token, nil); err != nil {
 			return err
 		}
@@ -235,7 +236,7 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 		var err error
 		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
 		return write.finish(tx, err)
-	})
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +339,8 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 	}
 
 	var minted *GeoFenceSetVersion
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err = db.Transaction(func(tx *gorm.DB) error {
 		// 🔴 THE GRANDFATHERING BASELINE IS RE-READ HERE, UNDER A ROW LOCK, AND READING IT
 		// OUTSIDE THE TRANSACTION WAS A REAL HOLE. The rule is "an edit may not INCREASE a
 		// fence's position count past the tenant's ceiling", which is a comparison against
@@ -454,7 +456,7 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		var err error
 		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
 		return write.finish(tx, err)
-	})
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
