@@ -34,5 +34,5 @@
   "title": "AI packaging",
   "truncatedNotice": "Showing the first {{count}} of {{total}} providers. The panels below are not complete — a tier may grant a provider that is not listed here.",
   "unknownTierBadge": "unknown tier",
-  "unknownTierExplanation": "No tier with this token exists, so nothing resolves through these grants — no tenant can report a tier the catalog does not have. It is shown because this is the only screen that can reveal it: ai-inference cannot check a tier token when a grant is written, since the catalog lives on a plane its credential cannot reach. Untick every model below to clear it."
+  "unknownTierExplanation": "No tier with this ID exists, so nothing resolves through these grants — no tenant can report a tier the catalog does not have. It is shown because this is the only screen that can reveal it: ai-inference cannot check a tier ID when a grant is written, since the catalog lives on a plane its credential cannot reach. Untick every model below to clear it."
 }
