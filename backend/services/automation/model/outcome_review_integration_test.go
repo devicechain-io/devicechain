@@ -81,7 +81,11 @@ func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
 	require.Equal(t, "outcome:"+a.Digest, page.Rows[0].Approval.Digest)
 	_, err = api.OutcomeApprovalUsable(ctx, a.Digest)
 	wantCode(t, err, "OUTCOME_FLOOR_UNMET")
+	waiting := outcomeInbox(t, api, "voter").Reviews
+	require.Len(t, waiting, 1)
+	require.Equal(t, page.Rows[0].ReviewedEvidence, waiting[0].ReviewedEvidence)
 	require.NoError(t, api.ApproveOutcomeReview(reviewContext(tenantA, "voter", f.now), a.Digest, 1))
+	require.Empty(t, outcomeInbox(t, api, "another").Reviews)
 	for range 2 {
 		_, err = api.OutcomeApprovalUsable(ctx, a.Digest)
 		require.NoError(t, err)

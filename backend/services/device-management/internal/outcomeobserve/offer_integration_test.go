@@ -73,6 +73,7 @@ func TestOutcomeOfferWaitsForClosurePostgres(t *testing.T) {
 	terms, err := Offer(ctx, api, first)
 	require.NoError(t, err)
 	require.NoError(t, Start(ctx, api, first.ReviewDigest, terms))
+	requireOutcomeReads(t, ctx, api, first.ReviewDigest, model.IntentExecutionUnconfirmed, 1)
 	review.Report.Last.At = now
 	next := freeze()
 
@@ -87,6 +88,20 @@ func TestOutcomeOfferWaitsForClosurePostgres(t *testing.T) {
 	waitForOfferLock(t, db)
 	require.NoError(t, tx.Commit().Error)
 	require.EqualError(t, <-done, model.IntentExecutionNeedsReview)
+	requireOutcomeReads(t, ctx, api, first.ReviewDigest, "CLOSED", 0)
+}
+
+// The history joins posts, lines and operations; its state is judged on the store's clock.
+func requireOutcomeReads(t *testing.T, ctx context.Context, api *model.Api, digest, state string, open int) {
+	t.Helper()
+	rows, _, err := api.OutcomeExecutions(ctx, nil, &digest, rdb.KeysetPage{PageSize: 1})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, state, rows[0].State)
+	require.False(t, rows[0].PendingDelivery)
+	targets, _, err := api.OutcomeStopTargets(ctx, rdb.KeysetPage{PageSize: 1})
+	require.NoError(t, err)
+	require.Len(t, targets, open)
 }
 
 // Two offers for one publication, the second started while the first holds its uncommitted row.
