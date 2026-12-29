@@ -44,9 +44,9 @@ const (
 	// KindVoxel3D is RESERVED (a set of cuboids) and has no evaluator yet.
 	KindVoxel3D = "VOXEL_3D"
 	// KindPrism3D is a local polygon with a height range, reserved on write.
-	KindPrism3D = "PRISM_3D"
-	// The corridor discriminator is internal pending the stored document contract.
-	kindCorridor3D = "CORRIDOR_3D"
+	KindPrism3D = geo.KindPrism3D
+	// Corridors also remain reserved on write.
+	kindCorridor3D = geo.KindCorridor3D
 )
 
 // ErrUnknownFence is returned when a rule names a fence the frozen snapshot does not hold —
@@ -124,7 +124,7 @@ type geometryEnvelope struct {
 	Geometry json.RawMessage  `json:"geometry"`
 	Altitude *altitudeBand    `json:"altitude"`
 	Box      *geo.BoxDocument `json:"box"`
-	Zone     *zoneInput       `json:"zone"`
+	document []byte
 }
 
 // geometry is one compiled, evaluable fence shape. Every kind implements it; the compiler that

@@ -66,8 +66,18 @@ type BoxSizeDocument struct {
 
 // Placement reads the frozen numbers shared by local geofence shapes.
 func (d BoxFrameDocument) Placement() (Frame, error) {
-	if d.Latitude == nil || d.Longitude == nil || d.ElevationMeters == nil || d.YawDegrees == nil {
-		return Frame{}, errors.New("a local frame needs latitude, longitude, elevation and yaw")
+	for _, field := range []struct {
+		name string
+		from *Decimal
+	}{
+		{"frame.latitude", d.Latitude},
+		{"frame.longitude", d.Longitude},
+		{"frame.elevationMeters", d.ElevationMeters},
+		{"frame.yawDegrees", d.YawDegrees},
+	} {
+		if field.from == nil {
+			return Frame{}, fmt.Errorf("the box needs %s", field.name)
+		}
 	}
 	frame := Frame{
 		OriginLat:       float64(*d.Latitude),

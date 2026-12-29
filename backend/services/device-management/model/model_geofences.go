@@ -90,9 +90,10 @@ const (
 	// parallel to its parts, each {"minMeters", "maxMeters"}. Same additive story.
 	GeoFenceKindVoxel3D = "VOXEL_3D"
 
-	// GeoFenceKindPrism3D is RESERVED, not implemented: a polygon drawn in a local frame, with a
-	// lowest and a highest z.
-	GeoFenceKindPrism3D = "PRISM_3D"
+	// GeoFenceKindPrism3D describes a local ring between two heights, reserved on write.
+	GeoFenceKindPrism3D = geo.KindPrism3D
+	// GeoFenceKindCorridor3D has a stored form but remains unsupported on write.
+	GeoFenceKindCorridor3D = geo.KindCorridor3D
 )
 
 // GeoFenceGeometry is the stored geometry document — a self-describing envelope
@@ -121,6 +122,8 @@ type GeoFenceGeometry struct {
 	Altitude *GeoFenceAltitude `json:"altitude,omitempty"`
 	// Box is the box of a BOX_3D fence, whose Geometry is then the box's outline on the map.
 	Box *geo.BoxDocument `json:"box,omitempty"`
+	// Zone carries the local coordinates that determine containment and cost.
+	Zone json.RawMessage `json:"zone,omitempty"`
 }
 
 // Bounds enforced at AUTHORING time — the ones that are PLATFORM properties, the same for
@@ -665,6 +668,13 @@ func validateGeoFenceGeometry(raw string) (string, int, error) {
 	if err := json.Unmarshal([]byte(raw), &probe); err != nil || probe == nil {
 		return "", 0, fmt.Errorf("geofence geometry must be a JSON object")
 	}
+	// Name the reserved kind even on a complete zone request. Keep "zone"
+	// outside the accepted envelope until the write gate lands.
+	var kind string
+	if probe["zone"] != nil && json.Unmarshal(probe["kind"], &kind) == nil &&
+		(kind == GeoFenceKindPrism3D || kind == GeoFenceKindCorridor3D) {
+		return "", 0, reservedGeoFenceKind(kind)
+	}
 	if err := rejectUnknownKeys(probe, geoFenceEnvelopeKeys, "geofence geometry"); err != nil {
 		return "", 0, err
 	}
@@ -708,12 +718,8 @@ func validateGeoFenceGeometry(raw string) (string, int, error) {
 		}
 	case "":
 		return "", 0, fmt.Errorf("geofence geometry must declare a kind (%q)", GeoFenceKindPolygon2D)
-	case GeoFenceKindVoxel3D, GeoFenceKindPrism3D:
-		// Named, reserved, and NOT accepted. Storing one would mean a rule could name a
-		// fence whose containment nothing can evaluate — worse than refusing it, because
-		// the rule would silently never fire.
-		return "", 0, fmt.Errorf("geofence geometry kind %q is reserved but not yet supported; use %q",
-			geom.Kind, GeoFenceKindPolygon2D)
+	case GeoFenceKindVoxel3D, GeoFenceKindPrism3D, GeoFenceKindCorridor3D:
+		return "", 0, reservedGeoFenceKind(geom.Kind)
 	default:
 		return "", 0, fmt.Errorf("unsupported geofence geometry kind %q (supported: %q, %q, %q)",
 			geom.Kind, GeoFenceKindPolygon2D, GeoFenceKindPolygon25D, GeoFenceKindBox3D)
@@ -723,6 +729,15 @@ func validateGeoFenceGeometry(raw string) (string, int, error) {
 	if err != nil {
 		return "", 0, fmt.Errorf("unable to canonicalize geofence geometry: %w", err)
 	}
+	return boundedGeoFenceGeometry(canonical, positions)
+}
+
+func reservedGeoFenceKind(kind string) error {
+	return fmt.Errorf("geofence geometry kind %q is reserved but not yet supported; use %q",
+		kind, GeoFenceKindPolygon2D)
+}
+
+func boundedGeoFenceGeometry(canonical []byte, positions int) (string, int, error) {
 	// The real bound, applied to the STORED size of the CANONICAL document.
 	if stored := jsonbRenderedLen(canonical); stored > MaxGeoFenceGeometryBytes {
 		return "", 0, fmt.Errorf("geofence geometry stores as %d bytes; the limit is %d (a fence set "+
@@ -774,10 +789,16 @@ func geoFencePositionsIn(document []byte) (int, error) {
 	if err := json.Unmarshal(document, &geom); err != nil {
 		return 0, fmt.Errorf("unable to parse a stored geofence geometry document: %w", err)
 	}
-	// Every kind that can be stored carries a Polygon, and its positions are the count. A kind this function
-	// does not know is an error rather than a zero, because a zero would read as "this
-	// fence costs nothing" and silently exempt a whole geometry family from the budget the
-	// day one is accepted.
+	// Reprice the local positions, including ring closure, even if the map
+	// overlay has been simplified or lost.
+	if geom.Kind == GeoFenceKindPrism3D || geom.Kind == GeoFenceKindCorridor3D {
+		doc, err := geo.DecodeZone(document, nil)
+		if err != nil {
+			return 0, err
+		}
+		return doc.Positions(), nil
+	}
+	// All remaining supported kinds charge the GeoJSON polygon.
 	if geom.Kind != GeoFenceKindPolygon2D && geom.Kind != GeoFenceKindPolygon25D && geom.Kind != GeoFenceKindBox3D {
 		return 0, fmt.Errorf("stored geofence geometry has kind %q, which has no position count", geom.Kind)
 	}

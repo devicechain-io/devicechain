@@ -86,3 +86,17 @@ func TestZoneReplayUsesFrozenFrameRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestZoneRejectsUnknownFields(t *testing.T) {
+	for _, doc := range []string{
+		strings.Replace(prismDocument, `"zone"`, `"extra":1,"zone"`, 1),
+		strings.Replace(prismDocument, `"minZ"`, `"radius":null,"minZ"`, 1),
+		strings.Replace(corridorDocument, `"token"`, `"extra":0,"token"`, 1),
+		strings.Replace(corridorDocument, `"radius"`, `"radius":3,"radius"`, 1),
+		strings.Replace(corridorDocument, `"radius"`, `"Radius"`, 1),
+	} {
+		if _, err := CompileGeometry([]byte(doc)); err == nil {
+			t.Errorf("compiled an ambiguous zone: %s", doc)
+		}
+	}
+}
