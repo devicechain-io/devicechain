@@ -165,6 +165,8 @@ Un prisma lleva `points` de dos números, con `minZ` y `maxZ` en lugar del radio
 
 Guardar uno está desactivado hasta que un operador define `zones3dPreview.enabled: true` en los valores de la instancia, cuando todos los pods ejecutan la nueva versión. Al desactivarlo de nuevo, las zonas guardadas siguen en vigor y se pueden eliminar, pero no editar.
 
+Mientras está activado, la página de una geocerca tiene también un **Mapa de calor**: cuánto tiempo estuvieron hasta ocho dispositivos en cada cuadro del marco.
+
 ## Contención esférica {#the-maths-is-spherical}
 
 La contención se calcula sobre una esfera, no sobre un mapa plano, y eso no es un refinamiento. Tratar la longitud y la latitud como `x` e `y` da respuestas equivocadas en dos lugares donde se sitúan geocercas reales:
