@@ -35,6 +35,7 @@ type PublishedBuildingPlan struct {
 	Version    BuildingVersion
 	Rooms      []BuildingSpace
 	Placements []Placement
+	Devices    []*Device
 }
 
 func (api *Api) PublishedBuilding(ctx context.Context, token string) (*PublishedBuildingPlan, error) {
@@ -59,7 +60,18 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 			return err
 		}
 		current := tx.Model(&Device{}).Select("1").Where("devices.tenant_id = placements.tenant_id AND devices.id = placements.device_id AND devices.token = placements.device_token")
-		return tx.Where("building_id = ? AND EXISTS (?)", b.ID, current).Order("device_id").Find(&live.Placements).Error
+		if err := tx.Where("building_id = ? AND EXISTS (?)", b.ID, current).Order("device_id").Find(&live.Placements).Error; err != nil {
+			return err
+		}
+		ids := make([]uint, 0, len(live.Placements))
+		for _, p := range live.Placements {
+			ids = append(ids, p.DeviceId)
+		}
+		var err error
+		live.Devices, err = rdb.LoadByKeyBatches(ids, func(batch []uint) ([]*Device, error) {
+			return rdb.FindByIds[Device](tx.Select("id", "token", "name"), batch)
+		})
+		return err
 	})
 	if err != nil {
 		return nil, err

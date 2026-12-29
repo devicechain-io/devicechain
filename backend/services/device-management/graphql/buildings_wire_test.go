@@ -1,0 +1,172 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-device-management/schema"
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/core"
+	gql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/stretchr/testify/require"
+)
+
+const buildingDoc = `{"schemaVersion":1,"frame":{"token":"site","id":"1","revision":1,"latitude":0,"longitude":0,"elevationMeters":0,"yawDegrees":0},
+"floors":[{"key":"g","name":"Ground","short":"G","order":0,"z":0,"height":3,"backdrop":{"pictureToken":"pic","widthPx":100,"heightPx":100,"origin":[0,100],"metresPerPixel":0.1,"turnDegrees":0},
+"rooms":[{"key":"a","name":"Lab","kind":"ROOM","polygon":[[0,0],[4,0],[4,4],[0,4]]}]}]}`
+const buildingPin = `mutation { placeDevice(request:{building:"hq",version:1,expectedEpoch:"0",deviceToken:"meter",roomKey:"a",point:{x:2.731,y:2,z:1}}) }`
+const buildingQuery = `{ view:publishedBuilding(token:"hq"){positionWithheld floor{rooms{name devices{token name}}} placements{deviceToken roomKey p:point{x y z}}} }`
+
+func buildingWire(t *testing.T) (context.Context, *model.Api) {
+	t.Helper()
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
+	ctx := auth.WithClaims(newPartialUpdateWireCtx(t), &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "editor", Tenant: "acme", Authorities: []string{"*"}})
+	api := (&SchemaResolver{}).GetApi(ctx)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, schema.NewBuildingsSchema().Migrate(db))
+	_, err := api.CreateLocalFrame(ctx, &model.LocalFrameCreateRequest{Token: "site"})
+	require.NoError(t, err)
+	b, err := api.CreateBuilding(ctx, "hq", "Headquarters", buildingDoc)
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.BuildingPicture{BuildingId: b.ID, Token: "pic", WidthPx: 100, HeightPx: 100, Status: "READY",
+		ObjectRef: new("file"), SHA256: strings.Repeat("a", 64), SizeBytes: 1, CreatedBy: "editor"}).Error)
+	_, err = api.PublishBuilding(ctx, "hq", *gql.FormatTime(b.UpdatedAt), 0, "editor")
+	require.NoError(t, err)
+	d := &model.Device{}
+	d.Token, d.Name.String, d.Name.Valid = "meter", "Meter", true
+	require.NoError(t, db.Create(d).Error)
+	return ctx, api
+}
+
+func TestBuildingRoomOnly(t *testing.T) {
+	ctx, api := buildingWire(t)
+	_, err := api.PlaceDevice(ctx, model.PlacementEdit{Target: model.PlacementRevision{BuildingId: 1, Version: 1}, DeviceId: 1, DeviceToken: "meter", UpdatedBy: "editor"},
+		model.PlacementPoint{FloorKey: "g", SpaceKey: "a", XMm: 2731, YMm: 2000, ZMm: 1000})
+	require.NoError(t, err)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	room := withAuthorities(ctx, auth.DeviceRead)
+	resp := s.Exec(room, buildingQuery, "", nil)
+	require.Empty(t, resp.Errors)
+	require.JSONEq(t, `{"view":{"positionWithheld":true,"floor":{"rooms":[{"name":"Lab","devices":[{"token":"meter","name":"Meter"}]}]},"placements":[{"deviceToken":"meter","roomKey":"a","p":null}]}}`, string(resp.Data))
+	for _, right := range []auth.Authority{auth.LocationRead, auth.LocationInstalledRead} {
+		full := s.Exec(withAuthorities(ctx, auth.DeviceRead, right), buildingQuery, "", nil)
+		require.Empty(t, full.Errors)
+		require.Contains(t, string(full.Data), "2.731")
+		require.Contains(t, string(full.Data), `"positionWithheld":false`)
+	}
+	const bodies = `buildingDraft(token:"hq") buildingVersion(token:"hq",version:1)`
+	denied := s.Exec(room, "{"+bodies+"}", "", nil)
+	require.Len(t, denied.Errors, 2)
+	for _, refusal := range denied.Errors {
+		require.Equal(t, "FORBIDDEN", refusal.Extensions["code"])
+	}
+	history := s.Exec(withAuthorities(ctx, auth.DeviceWrite, auth.DeviceRead), "{"+bodies+` buildingVersions(token:"hq",criteria:{limit:1}){version publishedBy}}`, "", nil)
+	require.Empty(t, history.Errors)
+	require.Contains(t, string(history.Data), "editor")
+	require.NotContains(t, string(history.Data), "2.731")
+}
+
+func TestBuildingScopeBeforeLookup(t *testing.T) {
+	ctx, _ := buildingWire(t)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	for _, anchor := range []string{"customer:west", "group:north"} {
+		c := &auth.Claims{TokenType: auth.TokenTypeAccess, Authorities: []string{"*"}, ScopeAnchors: []string{anchor}}
+		for _, base := range []context.Context{ctx, t.Context()} { // No API at all on the second pass.
+			for _, q := range []string{buildingQuery, strings.Replace(buildingQuery, "hq", "missing", 1), buildingPin} {
+				res := s.Exec(auth.WithClaims(base, c), q, "", nil)
+				require.Len(t, res.Errors, 1)
+				require.Equal(t, "FORBIDDEN", res.Errors[0].Extensions["code"])
+				require.Equal(t, "SCOPE_UNSUPPORTED", res.Errors[0].Extensions["reason"])
+			}
+		}
+	}
+}
+
+func TestBuildingTenantAlias(t *testing.T) {
+	ctx, _ := buildingWire(t)
+	other := withAuthorities(core.WithTenant(ctx, "other"), auth.DeviceRead)
+	got := serve(t, other, buildingQuery, nil)
+	require.Len(t, got.errs, 1)
+	require.Equal(t, "NOT_FOUND", got.errs[0].Extensions["code"])
+	list := serve(t, other, `{a:buildingsByToken(tokens:["hq"]){name} b:buildings(criteria:{pageNumber:1,pageSize:1}){pagination{totalRecords}}}`, nil)
+	requireServed(t, list, "aliases")
+	require.Empty(t, list.data["a"])
+	require.Zero(t, list.data["b"].(map[string]any)["pagination"].(map[string]any)["totalRecords"])
+}
+
+func TestBuildingPinReply(t *testing.T) {
+	ctx, api := buildingWire(t)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		api.EnableSnapshotScalePreview("self", func(context.Context) ([]model.SnapshotScalePod, error) { return pods, nil })
+		for range 8 {
+			require.NoError(t, api.RunSnapshotScaleCensus(ctx))
+			time.Sleep(model.SnapshotScaleCensusPeriod)
+		}
+		for _, c := range []*auth.Claims{
+			{TokenType: auth.TokenTypeAccess, Authorities: []string{"device:write"}},
+			{TokenType: auth.TokenTypeService, Authorities: []string{"*"}},
+			{TokenType: auth.TokenTypeAccess, ClientId: "agent", Authorities: []string{"*"}},
+		} {
+			c.Username = "editor"
+			res := s.Exec(auth.WithClaims(ctx, c), buildingPin, "", nil)
+			wire, err := json.Marshal(res)
+			require.NoError(t, err)
+			require.NotContains(t, string(wire), "2.731")
+			require.Len(t, res.Errors, 1)
+			require.Equal(t, "FORBIDDEN", res.Errors[0].Extensions["code"])
+		}
+		res := s.Exec(ctx, buildingPin, "", nil)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, `{"placeDevice":"1"}`, string(res.Data))
+		unpin := `mutation {unplaceDevice(request:{building:"hq",version:1,expectedEpoch:"1",deviceToken:"meter"})}`
+		res = s.Exec(ctx, unpin, "", nil)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, `{"unplaceDevice":"2"}`, string(res.Data))
+		create := `mutation($doc:String!){createBuilding(request:{token:"annex",name:"Annex",document:$doc}){token updatedAt}}`
+		vars := map[string]any{"doc": buildingDoc}
+		res = s.Exec(ctx, create, "", vars)
+		require.Empty(t, res.Errors)
+		list := s.Exec(ctx, `{buildingsByToken(tokens:["hq"]){updatedAt placementEpoch} buildings(criteria:{pageNumber:1,pageSize:1}){pagination{totalRecords} results{token}}}`, "", nil)
+		require.Empty(t, list.Errors)
+		require.Contains(t, string(list.Data), `"totalRecords":2`)
+		b, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		for _, mutation := range []string{
+			`mutation($ts:String!, $doc:String!){saveBuildingDraft(token:"hq",expectedUpdatedAt:$ts,document:$doc){updatedAt}}`,
+			`mutation($ts:String!){rollbackBuilding(token:"hq",version:1,expectedUpdatedAt:$ts){updatedAt}}`,
+			`mutation($ts:String!){publishBuilding(token:"hq",expectedUpdatedAt:$ts,expectedEpoch:"2"){version publishedBy}}`,
+		} {
+			vars["ts"] = *gql.FormatTime(b.UpdatedAt)
+			res = s.Exec(ctx, mutation, "", vars)
+			require.Empty(t, res.Errors)
+			b, err = api.BuildingByToken(ctx, "hq")
+			require.NoError(t, err)
+		}
+		require.JSONEq(t, `{"publishBuilding":{"version":2,"publishedBy":"editor"}}`, string(res.Data))
+		pods = append(pods, model.SnapshotScalePod{UID: "old"})
+		blocked := s.Exec(ctx, strings.Replace(create, "annex", "garage", 1), "", vars)
+		require.Len(t, blocked.Errors, 1)
+		require.Contains(t, blocked.Errors[0].Message, "inventory")
+	})
+}
+
+func TestBuildingPreview(t *testing.T) {
+	ctx, _ := buildingWire(t)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	require.NotEmpty(t, s.Exec(ctx, buildingPin, "", nil).Errors)
+	require.Empty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
+	for _, value := range []string{"", "false", "invalid"} {
+		t.Setenv("DC_BUILDINGS_PREVIEW", value)
+		require.NotEmpty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
+	}
+}

@@ -1,0 +1,86 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"context"
+	"math"
+	"os"
+
+	"github.com/devicechain-io/dc-microservice/geo"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+)
+
+// BuildingsPreview is independent of the writer census. Earlier pods never
+// need to parse a new setting in the shared configuration.
+func BuildingsPreview() bool {
+	on, _ := fleetPreviewEnabled(os.Getenv, "DC_BUILDINGS_PREVIEW")
+	return on
+}
+
+// ConfirmBuildingWrite requires both a settled lease and a fresh inventory.
+func (api *Api) ConfirmBuildingWrite(ctx context.Context) bool {
+	return api.snapshotScale.confirm(ctx)
+}
+
+func (Building) DefaultOrder() string { return "buildings.created_at DESC, buildings.token ASC" }
+
+func (api *Api) Buildings(ctx context.Context, page rdb.Pagination) ([]Building, rdb.SearchResultsPagination, error) {
+	var rows []Building
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, rdb.SearchResultsPagination{}, err
+	}
+	pag, err := api.RDB.FindPage(ctx, &Building{}, func(db *gorm.DB) *gorm.DB {
+		return db.Omit("draft")
+	}, page, &rows)
+	return rows, pag, err
+}
+
+func (api *Api) BuildingsByToken(ctx context.Context, tokens []string) ([]Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	var rows []Building
+	err := rdb.FindByKeys(api.RDB.DB(ctx).Omit("draft"), &rows, "token", tokens)
+	return rows, err
+}
+
+func (live *PublishedBuildingPlan) Floor() (*planFloor, error) {
+	plan, _, err := decodeBuildingPlan(live.Version.Document, true)
+	if err != nil {
+		return nil, err
+	}
+	return &plan.Floors[0], nil
+}
+
+// Resolve identifiers in this tenant. editPlacement rechecks both rows
+// under lock, including the version that selected the room and floor.
+func (api *Api) BuildingPlacement(ctx context.Context, token string, edit PlacementEdit, key string, point *geo.Local) (int64, error) {
+	b, err := api.BuildingByToken(ctx, token)
+	if err != nil {
+		return 0, err
+	}
+	edit.Target.BuildingId = b.ID
+	if edit.DeviceId, err = api.deviceIdByToken(ctx, edit.DeviceToken); err != nil {
+		return 0, err
+	}
+	if point == nil {
+		return api.UnplaceDevice(ctx, edit)
+	}
+	// Bound before narrowing to int32. The model checks the rounded point against the room.
+	if !(math.Hypot(point.X, point.Y) <= geo.MaxBoxDistanceM && point.Z >= 0 && point.Z <= geo.MaxBoxSideM) {
+		return 0, &InvalidArgumentError{Msg: "invalid local point"}
+	}
+	if b.PublishedVersion == nil || *b.PublishedVersion != edit.Target.Version {
+		return 0, ErrBuildingConflict
+	}
+	var room BuildingSpace
+	if err := api.RDB.DB(ctx).Where("building_id = ? AND version = ? AND space_key = ?", b.ID, edit.Target.Version, key).First(&room).Error; err != nil {
+		return 0, err
+	}
+	xy := planPoint{point.X, point.Y}.mm()
+	return api.PlaceDevice(ctx, edit, PlacementPoint{FloorKey: room.FloorKey, SpaceKey: key,
+		XMm: int32(xy.x), YMm: int32(xy.y), ZMm: int32(math.Round(point.Z * 1000))})
+}
