@@ -5,7 +5,6 @@ package outcomeobserve
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -29,14 +28,8 @@ func Observe(ctx context.Context, api *model.Api, broker *messaging.NatsManager,
 	}
 	rules := make([]outcome.Spec, len(b.Targets))
 	for i, t := range b.Targets {
-		// Publication approval belongs to automation. Validate the declared
-		// shape here, then match it against the published profile in SQL.
-		var p outcome.Profile
-		if intent.ValidateToken("token", t.Token) != nil || t.Version < 1 || json.Unmarshal([]byte(t.Spec), &p) != nil {
-			return fail
-		}
-		s, err := outcome.Parse([]byte(t.Spec), p)
-		if err != nil {
+		s, err := outcome.ParseCandidate([]byte(t.Spec))
+		if err != nil || intent.ValidateToken("token", t.Token) != nil || t.Version < 1 {
 			return fail
 		}
 		rules[i] = s

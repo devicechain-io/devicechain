@@ -22,6 +22,18 @@ type Batch struct {
 
 const MaxTargets = 4
 
+// Inspection is the automation-only reply. A rejected trial has no digest.
+type Inspection struct {
+	Epoch           time.Time
+	Profile         Profile
+	Incarnation     uint64
+	Generation      uint64
+	TargetDigest    string
+	TrialAllowed    bool
+	ActingAvailable bool
+	Reasons         []string
+}
+
 type Target struct {
 	// Start skips events through a later publication head on the common stream.
 	Start                   uint64

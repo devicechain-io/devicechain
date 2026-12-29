@@ -108,45 +108,89 @@ func (rt *outcomeRuntime) store(tx *gorm.DB, s *trialState) error {
 	return nil
 }
 
-// PublishOutcome accepts the next version and an independently reviewed profile.
-// Pin a fresh empty window without advancing the existing targets' cursor.
-func (api *Api) PublishOutcome(ctx context.Context, t o.Target, approved o.Profile, actor string) error {
+type OutcomeCheck struct {
+	o.Inspection
+	CanonicalSpec, SpecDigest string
+	NextVersion               int32
+}
+
+func nextOutcomeVersion(tx *gorm.DB, tenant, token string) (int32, error) {
+	var last OutcomeVersion
+	err := tx.Select("version").Where("tenant_id = ? AND token = ?", tenant, token).
+		Order("version DESC").Limit(1).Find(&last).Error
+	if last.Version == math.MaxInt32 {
+		return 0, refuse(CodeConflict, "outcome versions exhausted")
+	}
+	return last.Version + 1, err
+}
+
+func (api *Api) CheckOutcome(ctx context.Context, token, raw string) (x OutcomeCheck, err error) {
+	seam, ok := api.Seam.(interface {
+		InspectOutcomeTarget(context.Context, string) (o.Inspection, error)
+	})
+	if !api.OutcomePreview || core.IsSystemContext(ctx) || !ok {
+		return x, ErrSeamUnserved
+	}
 	tenant, err := tenantOf(ctx)
 	if err != nil {
-		return err
+		return x, err
 	}
-	if !api.OutcomePreview || core.IsSystemContext(ctx) {
-		return ErrSeamUnserved
-	}
-	spec, err := o.Parse([]byte(t.Spec), approved)
-	if err != nil || checkActor(actor) != nil || intent.ValidateToken("token", t.Token) != nil || t.Version < 1 || t.Version > math.MaxInt32 || t.Incarnation == 0 {
-		return refuse(CodeInvalidSpec, "invalid outcome publication")
+	spec, err := o.ParseCandidate([]byte(raw))
+	if err != nil || intent.ValidateToken("token", token) != nil {
+		return x, refuse(CodeInvalidSpec, "invalid outcome publication")
 	}
 	doc, err := ledger.Canonical(spec.Parameters())
 	if err != nil {
-		return err
+		return x, err
 	}
-	t.Spec, t.Window, t.Start = string(doc), o.Window{}, 0
+	x.CanonicalSpec, x.SpecDigest = string(doc), spec.Digest()
 	c, inc := rdb.ObserveFreshTenantIncarnation(ctx)
 	if err := rdb.CheckTenantFence(c, api.RDB.DB(c), tenant); err != nil {
-		return err
+		return x, err
 	}
-	a := api.observeTrial(ctx, o.Batch{Epoch: inc.Epoch.UTC(), Targets: []o.Target{t}})
+	x.Inspection, err = seam.InspectOutcomeTarget(ctx, x.CanonicalSpec)
+	if err != nil {
+		return x, err
+	}
+	if !inc.Known || !x.Epoch.Equal(inc.Epoch) || x.TrialAllowed && (x.Profile != spec.Parameters().Profile || x.Incarnation == 0 || x.TargetDigest == "") {
+		return x, refuse(CodeTargetRejected, "outcome target changed")
+	}
+	x.NextVersion, err = nextOutcomeVersion(api.RDB.DB(ctx), tenant, token)
+	return x, err
+}
+
+// PublishOutcome inspects again before pinning a fresh window. The version
+// comparison runs under the tenant lock, after all remote reads.
+func (api *Api) PublishOutcome(ctx context.Context, token, raw string, expected int32, digest, actor string) (*OutcomeVersion, error) {
+	x, err := api.CheckOutcome(ctx, token, raw)
+	if err != nil {
+		return nil, err
+	}
+	if !x.TrialAllowed || digest != x.TargetDigest {
+		return nil, refuse(CodeTargetRejected, "outcome target changed")
+	}
+	if checkActor(actor) != nil || expected < 1 {
+		return nil, refuse(CodeInvalidSpec, "invalid outcome publication")
+	}
+	tenant, _ := tenantOf(ctx)
+	t := o.Target{Token: token, Version: int64(expected), Spec: x.CanonicalSpec, Incarnation: x.Incarnation, Generation: x.Generation}
+	a := api.observeTrial(ctx, o.Batch{Epoch: x.Epoch, Targets: []o.Target{t}})
 	if !a.Complete {
-		return refuse(CodeDependencyUnavailable, "cannot pin outcome head: %s", a.Reason)
+		return nil, refuse(CodeDependencyUnavailable, "cannot pin outcome head: %s", a.Reason)
 	}
-	if a.Rows[0].Reason != "" {
-		return refuse(CodeTargetRejected, "outcome target changed")
+	if len(a.Rows) != 1 || a.Rows[0].Reason != "" {
+		return nil, refuse(CodeTargetRejected, "outcome target changed")
 	}
 	t.Window, t.Start = a.Rows[0].Window, a.Position.Sequence
 	if t.Version > 1 {
 		defer api.stopStaleOutcomes(ctx)
 	}
-	return api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
+	var v OutcomeVersion
+	err = api.writeTrial(ctx, func(tx *gorm.DB, rt *outcomeRuntime, s *trialState, now time.Time) error {
 		if len(s.Targets) == 0 {
 			s.After, s.Reset, rt.DueAt = a.Position, false, now
 		}
-		if !s.Epoch.Equal(inc.Epoch) || s.After.Subject != a.Position.Subject || !s.After.Generation.Equal(a.Position.Generation) || s.After.Sequence > t.Start {
+		if !s.Epoch.Equal(x.Epoch) || s.After.Subject != a.Position.Subject || !s.After.Generation.Equal(a.Position.Generation) || s.After.Sequence > t.Start {
 			return refuse(CodeConflict, "outcome stream moved")
 		}
 		i := slices.IndexFunc(s.Targets, func(x o.Target) bool { return x.Token == t.Token })
@@ -157,22 +201,22 @@ func (api *Api) PublishOutcome(ctx context.Context, t o.Target, approved o.Profi
 			i = len(s.Targets)
 			s.Targets = append(s.Targets, o.Target{})
 		}
-		var last OutcomeVersion
-		if err := tx.Select("version").Where("tenant_id = ? AND token = ?", tenant, t.Token).
-			Order("version DESC").Limit(1).Find(&last).Error; err != nil {
+		next, err := nextOutcomeVersion(tx, tenant, token)
+		if err != nil {
 			return err
 		}
-		if t.Version != int64(last.Version)+1 {
+		if expected != next {
 			return refuse(CodeConflict, "expected the next outcome version")
 		}
 		s.Targets[i], s.Published[t.Token] = t, publication{Owner: actor, Baseline: a.Rows[0].Facts, Head: a.Position, Since: now}
-		v := OutcomeVersion{Token: t.Token, Version: int32(t.Version), Spec: t.Spec, SpecDigest: spec.Digest(), CompilerBuild: intent.CompilerBuild, PublishedBy: actor, PublishedAt: now}
+		v = OutcomeVersion{Token: t.Token, Version: int32(t.Version), Spec: t.Spec, SpecDigest: x.SpecDigest, CompilerBuild: intent.CompilerBuild, PublishedBy: actor, PublishedAt: now}
 		if err := tx.Create(&v).Error; err != nil {
 			return err
 		}
 		rt.ClaimUntil = time.Time{}
 		return rt.store(tx, s)
 	})
+	return &v, err
 }
 
 func (s *trialState) index(token string, version int32) int {
@@ -267,11 +311,7 @@ func (api *Api) tickOutcomes(ctx context.Context) error {
 }
 
 func trialSpec(t o.Target) (o.Spec, error) {
-	var profile o.Profile
-	if err := json.Unmarshal([]byte(t.Spec), &profile); err != nil {
-		return o.Spec{}, err
-	}
-	return o.Parse([]byte(t.Spec), profile)
+	return o.ParseCandidate([]byte(t.Spec))
 }
 
 type trialEvidence struct {

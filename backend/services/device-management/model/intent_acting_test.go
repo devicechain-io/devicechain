@@ -1093,6 +1093,7 @@ func TestOutcomeSharesWaveQuota(t *testing.T) {
 }
 
 type outcomeRun struct {
+	raw string
 	*actingEnv
 	db     *gorm.DB
 	offer  OutcomeOffer
@@ -1126,7 +1127,11 @@ func outcomeSetup(t *testing.T, env *actingEnv) *outcomeRun {
 	g := EntityGroup{TokenReference: rdb.TokenReference{Token: "g"}, MemberType: "device", MembershipMode: "dynamic"}
 	require.NoError(t, db.Create(&g).Error)
 	require.NoError(t, db.Create(&EntityGroupVersion{EntityGroupId: g.ID, Version: 1, MemberType: "device", Selector: `!("excluded" in attr)`}).Error)
-	snapshot := []byte(`{"configuration":[{"key":"k","valueType":"LONG"}],"metrics":[
+	snapshot := []byte(`{"outcome":{"profileVersion":"prof@1","measurement":"temp","unit":"C","scale":1,"plausibleMin":-40,"plausibleMax":60,
+	"settingMeasurement":{"name":"actual","unit":"C","scale":1},"minProgress":1,"responseDeadlineSeconds":900,
+	"configKey":"k","settingUnit":"C","settingType":"LONG","direction":"DIRECT","minSetting":15,"maxSetting":25,
+	"step":2,"maxAgeSeconds":60,"minIntervalSeconds":1800,"settleSeconds":60,"maxPosts":4,"maxMovement":8},
+	"configuration":[{"key":"k","valueType":"LONG"}],"metrics":[
 	{"ID":11,"MetricKey":"temp","DataType":"DOUBLE","Unit":{"Valid":true,"String":"C"}},
 	{"ID":12,"MetricKey":"actual","DataType":"INT","Unit":{"Valid":true,"String":"C"}}]}`)
 	require.NoError(t, db.Model(&DeviceProfileVersion{}).Where("version = 1").Update("snapshot", datatypes.JSON(snapshot)).Error)
@@ -1142,6 +1147,7 @@ func outcomeSetup(t *testing.T, env *actingEnv) *outcomeRun {
 	"configKey":"k","settingUnit":"C","settingType":"LONG","direction":"DIRECT","low":20,"high":22,
 	"minSetting":15,"maxSetting":25,"step":2,"maxAgeSeconds":60,"minIntervalSeconds":1800,
 	"settleSeconds":60,"maxPosts":4,"maxMovement":8}`)
+	e.raw = string(raw)
 	var p outcome.Profile
 	require.NoError(t, json.Unmarshal(raw, &p))
 	spec, err := outcome.Parse(raw, p)
@@ -1789,4 +1795,41 @@ func TestOutcomeRestoreExpired(t *testing.T) {
 	require.NoError(t, confirm())
 	require.Equal(t, new(IntentExecutionExpired), read().StopCode)
 	require.Error(t, confirm())
+}
+
+func TestInspectSingleMember(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	require.NoError(t, e.db.Create(&Device{TokenReference: rdb.TokenReference{Token: "other"}, DeviceTypeId: e.devs[0].DeviceTypeId}).Error)
+	x, err := e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	require.False(t, x.TrialAllowed)
+	require.Contains(t, x.Reasons, "TARGET_CHANGED")
+}
+
+func TestInspectUnapprovedProfile(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	e.api.OutcomeProfiles = nil
+	x, err := e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	require.True(t, x.TrialAllowed)
+	require.False(t, x.ActingAvailable)
+	require.Contains(t, x.Reasons, "PROFILE_NOT_APPROVED")
+	e.api.OutcomeProfiles = []string{"prof@1"}
+	x, err = e.api.InspectOutcomeTarget(e.ctx, e.raw)
+	require.NoError(t, err)
+	require.True(t, x.ActingAvailable)
+	require.EqualValues(t, e.devs[0].ID, x.Incarnation)
+	require.NotEmpty(t, x.TargetDigest)
+}
+
+func TestOutcomeForgedDirection(t *testing.T) {
+	e := outcomeSetup(t, actingFixture(t, 1))
+	for bad, replacement := range map[string]string{
+		"DIRECT": "INVERSE", "temp": "other", "actual": "other", `"scale":1,`: `"scale":2,`, `"scale":1}`: `"scale":2}`,
+		`"maxSetting":25`: `"maxSetting":26`, `"plausibleMax":60`: `"plausibleMax":70`,
+	} {
+		y, err := e.api.InspectOutcomeTarget(e.ctx, strings.Replace(e.raw, bad, replacement, 1))
+		require.NoError(t, err, bad)
+		require.False(t, y.TrialAllowed, bad)
+	}
 }

@@ -76,12 +76,31 @@ func (s Spec) Digest() string { return s.digest }
 // Parse pins the single reviewed device and the caller's independently approved
 // profile. The publisher must verify group membership and the live declarations.
 func Parse(doc []byte, approved Profile) (Spec, error) {
+	s, err := ParseCandidate(doc)
+	if err == nil && s.doc.Profile != approved {
+		return Spec{}, errors.New("unsupported profile")
+	}
+	return s, err
+}
+
+var equipmentFields = []string{"profileVersion", "measurement", "unit", "scale", "plausibleMin", "plausibleMax",
+	"configKey", "settingUnit", "settingType", "direction", "minSetting", "maxSetting", "step",
+	"maxAgeSeconds", "minIntervalSeconds", "settleSeconds", "maxPosts", "maxMovement",
+	"settingMeasurement", "minProgress", "responseDeadlineSeconds"}
+
+// MatchesEquipment requires the frozen declaration to independently specify
+// every field except the selector, device and requested comfort band.
+func (s Spec) MatchesEquipment(raw []byte) bool {
+	p := s.doc
+	d := document{GroupToken: p.GroupToken, GroupVersion: p.GroupVersion, DeviceToken: p.DeviceToken, Low: p.Low, High: p.High}
+	return intent.DecodeFields(raw, &d, equipmentFields...) == nil && d == p
+}
+
+// ParseCandidate checks syntax and rule bounds only. Qualification requires
+// MatchesEquipment against the active profile snapshot.
+func ParseCandidate(doc []byte) (Spec, error) {
 	var d document
-	err := intent.DecodeFields(doc, &d, "groupToken", "groupVersion", "deviceToken", "profileVersion",
-		"measurement", "unit", "scale", "plausibleMin", "plausibleMax", "configKey", "settingUnit",
-		"settingType", "direction", "low", "high", "minSetting", "maxSetting", "step",
-		"maxAgeSeconds", "minIntervalSeconds", "settleSeconds", "maxPosts", "maxMovement",
-		"settingMeasurement", "minProgress", "responseDeadlineSeconds")
+	err := intent.DecodeFields(doc, &d, append([]string{"groupToken", "groupVersion", "deviceToken", "low", "high"}, equipmentFields...)...)
 	if err != nil {
 		return Spec{}, err
 	}
@@ -112,7 +131,7 @@ func Parse(doc []byte, approved Profile) (Spec, error) {
 		return Spec{}, errors.New("invalid setting measurement")
 	case d.MinSetting < math.MinInt64/m.Scale || d.MaxSetting > math.MaxInt64/m.Scale:
 		return Spec{}, errors.New("setting exceeds scaled range")
-	case d.Profile != approved || d.SettingType != intent.ValueTypeLong || d.Scale < 1 ||
+	case d.SettingType != intent.ValueTypeLong || d.Scale < 1 ||
 		d.Direction != "DIRECT" && d.Direction != "INVERSE":
 		return Spec{}, errors.New("unsupported profile")
 	case d.Low < d.PlausibleMin || d.Low > d.High || d.High > d.PlausibleMax:

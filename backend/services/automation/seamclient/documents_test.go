@@ -62,6 +62,7 @@ var seamQueries = map[string]string{
 	"bulkChangeGranteeStanding":   OpStanding,
 	"intentBulkChangeReadiness":   OpReadiness,
 	"configurationKeyStateCounts": OpCounts,
+	"inspectOutcomeTarget":        OpOutcomes,
 	"observeOutcomes":             OpOutcomes,
 	"intentPermits":               OpPermits,
 	"outcomePermits":              OpPermits,
@@ -94,7 +95,7 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Len(t, docs, 19, "eight seam queries, the eight execution documents, plus the bounded digest, the oversize digest and the legacy intersection")
+	require.Len(t, docs, 20, "nine seam queries, the eight execution documents, plus the bounded digest, the oversize digest and the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
 	require.Equal(t, seamQueries, registered)
 	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpOutcomes, OpPermits, OpOffer, OpWave, OpWithdraw},

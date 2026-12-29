@@ -24,6 +24,8 @@ type trialFeed struct {
 	during   func()
 	after    uint64
 	head     uint64
+	spec     string
+	swapped  bool
 	reason   o.Reason
 	change   o.Reason
 }
@@ -71,6 +73,34 @@ func (f *trialFeed) ObserveOutcomes(_ context.Context, b o.Batch) (o.Answer, err
 	return a, nil
 }
 
+func (f *trialFeed) InspectOutcomeTarget(_ context.Context, raw string) (o.Inspection, error) {
+	x := o.Inspection{TrialAllowed: true, TargetDigest: "checked", Incarnation: 7}
+	if f.swapped {
+		x.Generation, x.TargetDigest = 1, "replacement"
+	}
+	return x, json.Unmarshal([]byte(raw), &x.Profile)
+}
+
+func TestOutcomeReplacementBeforePublish(t *testing.T) {
+	api, f, _ := trial(t, sqliteStorage(t))
+	ctx := tenantCtx(tenantA)
+	x, err := api.CheckOutcome(ctx, "a", f.spec)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, x.NextVersion)
+	f.swapped = true
+	_, err = api.PublishOutcome(ctx, "a", x.CanonicalSpec, x.NextVersion, x.TargetDigest, person)
+	require.ErrorContains(t, err, "target changed")
+}
+
+func TestOutcomeStaleExpectedVersion(t *testing.T) {
+	api, _, pub := trial(t, sqliteStorage(t))
+	require.ErrorContains(t, pub("a", 1), "next outcome version")
+	require.ErrorContains(t, pub("a", 3), "next outcome version")
+	api.OutcomePreview = false
+	require.ErrorIs(t, pub("b", 1), ErrSeamUnserved)
+	require.NoError(t, api.RetireOutcome(tenantCtx(tenantA), "a", 1))
+}
+
 func trial(t *testing.T, st storage) (*Api, *trialFeed, func(string, int64) error) {
 	f := &trialFeed{storeSeam: newStoreSeam(), now: time.Now().UTC()}
 	f.applied = f.now.Add(-time.Hour)
@@ -83,10 +113,10 @@ func trial(t *testing.T, st storage) (*Api, *trialFeed, func(string, int64) erro
 	"configKey":"heat","settingUnit":"C","settingType":"LONG","direction":"DIRECT","low":200,"high":220,
 	"minSetting":15,"maxSetting":25,"step":2,"maxAgeSeconds":300,"minIntervalSeconds":1800,
 	"settleSeconds":60,"maxPosts":4,"maxMovement":8}`
-	var p o.Profile
-	require.NoError(t, json.Unmarshal([]byte(spec), &p))
+	f.spec = spec
 	pub := func(token string, v int64) error {
-		return api.PublishOutcome(tenantCtx(tenantA), o.Target{Token: token, Version: v, Spec: spec, Incarnation: 7}, p, person)
+		_, err := api.PublishOutcome(tenantCtx(tenantA), token, spec, int32(v), "checked", person)
+		return err
 	}
 	require.NoError(t, pub("a", 1))
 	return api, f, pub

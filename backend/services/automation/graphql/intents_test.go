@@ -19,6 +19,8 @@ import (
 // mutationDocs is one document per served mutation. TestEveryMutationHasADocument holds it equal to
 // the SDL's mutation set, so a mutation added to the schema cannot escape the caller tests below.
 var mutationDocs = map[string]string{
+	"publishOutcomeIntent":     `mutation { publishOutcomeIntent(token: "t", spec: "{}", expectedVersion: 1, targetDigest: "d") { version } }`,
+	"retireOutcomeIntent":      `mutation { retireOutcomeIntent(token: "t", version: 1) }`,
 	"createIntent":             `mutation { createIntent(request: {token: "t", name: "n", spec: "{}"}) { token } }`,
 	"replaceIntentDraft":       `mutation { replaceIntentDraft(token: "t", spec: "{}", expectedDraftDigest: "d") { token } }`,
 	"publishIntent":            `mutation { publishIntent(token: "t", draftDigest: "d") { token } }`,
@@ -80,7 +82,7 @@ func TestEveryMutationHasADocument(t *testing.T) {
 	all := append(keys(mutationDocs), agentMutation)
 	sort.Strings(all)
 	require.Equal(t, served(t, "mutation"), all)
-	require.Len(t, mutationDocs, 14)
+	require.Len(t, mutationDocs, 16)
 	require.NotContains(t, served(t, "mutation"), "activateIntent")
 	require.Contains(t, served(t, "query"), "previewIntentActivation")
 	q := served(t, "query")
@@ -105,7 +107,7 @@ func person(tenant string, authorities ...auth.Authority) context.Context {
 		grants[i] = string(a)
 	}
 	return auth.WithClaims(core.WithTenant(context.Background(), tenant),
-		&auth.Claims{Tenant: tenant, Username: "jane", TokenType: auth.TokenTypeAccess, Authorities: grants})
+		&auth.Claims{Tenant: tenant, Username: "jane", SessionID: "session", TokenType: auth.TokenTypeAccess, Authorities: grants})
 }
 
 var everything = []auth.Authority{auth.IntentWrite, auth.IntentRead, auth.DeviceRead, auth.AlarmWrite,
@@ -153,6 +155,8 @@ func TestEveryMutationRefusesAgentsAndServiceTokens(t *testing.T) {
 func TestEachMutationNeedsItsAuthorities(t *testing.T) {
 	r := &SchemaResolver{Lifecycle: activeLifecycle(), BoundaryHeld: held}
 	needs := map[string][][]auth.Authority{
+		"publishOutcomeIntent":     {{auth.IntentWrite, auth.DeviceRead}},
+		"retireOutcomeIntent":      {{auth.IntentWrite}},
 		"createIntent":             {{auth.IntentWrite}},
 		"replaceIntentDraft":       {{auth.IntentWrite}},
 		"publishIntent":            {{auth.IntentWrite, auth.DeviceRead}},
@@ -223,7 +227,7 @@ func notHeld() bool { return false }
 // stoppingMutations are the mutations that can only stop an intent. They are the ONLY ones served
 // while the broker boundary is not held: a person must be able to stop an intent exactly then.
 var stoppingMutations = map[string]bool{"suspendIntent": true, "retireIntent": true, "revokeIntentApproval": true,
-	"rejectAgentProposal": true}
+	"rejectAgentProposal": true, "retireOutcomeIntent": true}
 
 // While the broker boundary is not held, every mutation that could lead an intent to act is
 // refused BOUNDARY_NOT_HELD before the lifecycle gate is asked, and the two that only stop an

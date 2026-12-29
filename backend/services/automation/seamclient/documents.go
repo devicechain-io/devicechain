@@ -169,6 +169,6 @@ var (
 //
 // The outcome mutations open no permit.
 func Documents() []Document {
-	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument, outcomesDocument,
+	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument, outcomesDocument, inspectDocument,
 		permitsDocument, offerDocument, waveDocument, withdrawDocument, offerOutcomeDocument, revokeOutcomeDocument, outcomePermitsDocument, confirmOutcomeDocument}
 }

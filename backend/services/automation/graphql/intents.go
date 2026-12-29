@@ -471,3 +471,63 @@ type IntentPreviewDeclarationResolver struct {
 
 func (r *IntentPreviewDeclarationResolver) DeclaredValueType() *string { return r.declaredValueType }
 func (r *IntentPreviewDeclarationResolver) Count() int32               { return r.count }
+
+func (r *SchemaResolver) outcomeCaller(ctx context.Context, rule boundaryRule) (*model.Api, string, error) {
+	also := publishAlsoNeeds
+	if rule == stopsOnly {
+		also = nil
+	}
+	api, actor, err := r.intentWriter(ctx, rule, writeAuthorities, also...)
+	tenant, _ := core.TenantFromContext(ctx)
+	if c, _ := auth.ClaimsFromContext(ctx); err == nil && (c.TokenType != auth.TokenTypeAccess || c.SessionID == "" || c.ActingAsSuperuser || c.Tenant != tenant) {
+		return nil, "", &RefusalError{Code: CodeAgentNotPermitted, Msg: "outcomes require a personal session"}
+	}
+	return api, actor, err
+}
+
+type OutcomeCheckResolver struct{ x model.OutcomeCheck }
+
+func (r *OutcomeCheckResolver) CanonicalSpec() string  { return r.x.CanonicalSpec }
+func (r *OutcomeCheckResolver) SpecDigest() string     { return r.x.SpecDigest }
+func (r *OutcomeCheckResolver) NextVersion() int32     { return r.x.NextVersion }
+func (r *OutcomeCheckResolver) TargetDigest() string   { return r.x.TargetDigest }
+func (r *OutcomeCheckResolver) ProfileVersion() string { return r.x.Profile.ProfileVersion }
+func (r *OutcomeCheckResolver) TrialAllowed() bool     { return r.x.TrialAllowed }
+func (r *OutcomeCheckResolver) ActingAvailable() bool  { return r.x.ActingAvailable }
+func (r *OutcomeCheckResolver) Reasons() []string      { return r.x.Reasons }
+
+func (r *SchemaResolver) CheckOutcomeIntent(ctx context.Context, args struct{ Token, Spec string }) (*OutcomeCheckResolver, error) {
+	api, _, err := r.outcomeCaller(ctx, readsOnly)
+	if err != nil {
+		return nil, err
+	}
+	x, err := api.CheckOutcome(ctx, args.Token, args.Spec)
+	return &OutcomeCheckResolver{x}, err
+}
+
+func (r *SchemaResolver) PublishOutcomeIntent(ctx context.Context, args struct {
+	Token, Spec, TargetDigest string
+	ExpectedVersion           int32
+}) (*IntentVersionResolver, error) {
+	api, actor, err := r.outcomeCaller(ctx, boundaryRequired)
+	if err != nil {
+		return nil, err
+	}
+	v, err := api.PublishOutcome(ctx, args.Token, args.Spec, args.ExpectedVersion, args.TargetDigest, actor)
+	if err != nil {
+		return nil, err
+	}
+	return &IntentVersionResolver{&model.IntentVersion{Version: v.Version, Spec: v.Spec, SpecDigest: v.SpecDigest,
+		CompilerBuild: v.CompilerBuild, PublishedBy: v.PublishedBy, CreatedAt: v.PublishedAt}}, nil
+}
+
+func (r *SchemaResolver) RetireOutcomeIntent(ctx context.Context, args struct {
+	Token   string
+	Version int32
+}) (bool, error) {
+	api, _, err := r.outcomeCaller(ctx, stopsOnly)
+	if err == nil {
+		err = api.RetireOutcome(ctx, args.Token, args.Version)
+	}
+	return err == nil, err
+}

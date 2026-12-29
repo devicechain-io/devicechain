@@ -8389,6 +8389,11 @@ type Query {
         """Maximum devices to observe. A larger group is refused rather than counted in part."""
         observationBound: Int!
     ): ConfigurationKeyStateCountAnswer!
+    """For the automation service only. Verify one outcome target and return its identity, profile and eligibility as JSON."""
+    inspectOutcomeTarget(
+        """The proposed outcome document, including the frozen group version."""
+        spec: String!
+    ): String!
     """For the automation service only. Read one bounded batch of outcome evidence as JSON."""
     observeOutcomes(
         """Tenant epoch, prior stream position and up to four published targets encoded as JSON."""

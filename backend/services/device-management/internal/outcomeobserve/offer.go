@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
@@ -55,7 +54,7 @@ func offerOrStart(ctx context.Context, api *model.Api, o outcome.Offer, starter 
 		r.Version < 1 || r.CompilerBuild != intent.CompilerBuild || r.RequiredApprovals != int32(floor) || len(o.Reviewers) != floor {
 		return "", Refusal("INVALID_REVIEW")
 	}
-	if starter != nil && !slices.Contains(api.OutcomeProfiles, r.Spec.ProfileVersion) {
+	if starter != nil && !api.OutcomeApproved(r.Spec.ProfileVersion) {
 		return "", Refusal("PROFILE_NOT_APPROVED")
 	}
 	if !api.OutcomeStanding(ctx, r.Publisher, o.Reviewers) {

@@ -12,6 +12,23 @@ import (
 	"github.com/devicechain-io/dc-microservice/outcome"
 )
 
+const inspectQuery = `query InspectOutcomeTarget($spec: String!) {
+  inspectOutcomeTarget(spec: $spec)
+}`
+
+var inspectDocument = Document{Op: OpOutcomes, Field: "inspectOutcomeTarget", Text: inspectQuery}
+
+func (c *Client) InspectOutcomeTarget(ctx context.Context, spec string) (x outcome.Inspection, err error) {
+	var wire string
+	err = c.query(ctx, inspectDocument, map[string]any{"spec": spec}, &wire, func(present bool) (bool, error) {
+		if !present || !outcome.Decode(wire, &x) || x.ActingAvailable != (len(x.Reasons) == 0) || x.ActingAvailable && !x.TrialAllowed {
+			return false, malformed(inspectDocument, "invalid outcome inspection")
+		}
+		return !x.TrialAllowed, nil
+	})
+	return x, err
+}
+
 const outcomesQuery = `query IntentSeamOutcomes($request: String!) {
   observeOutcomes(request: $request)
 }`

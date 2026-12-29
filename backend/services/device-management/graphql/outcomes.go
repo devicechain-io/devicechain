@@ -126,3 +126,15 @@ func (r *SchemaResolver) ConfirmOutcomePermit(ctx context.Context, args struct{ 
 	err = r.GetApi(ctx).ConfirmOutcomePermit(ctx, id, args.ReviewDigest, args.TermsDigest, args.Reason)
 	return err == nil, err
 }
+
+func (r *SchemaResolver) InspectOutcomeTarget(ctx context.Context, args struct{ Spec string }) (string, error) {
+	if err := intentSeamCaller(ctx); err != nil {
+		return "", err
+	}
+	x, err := r.GetApi(ctx).InspectOutcomeTarget(ctx, args.Spec)
+	if err != nil {
+		return "", err
+	}
+	wire, err := json.Marshal(x)
+	return string(wire), err
+}

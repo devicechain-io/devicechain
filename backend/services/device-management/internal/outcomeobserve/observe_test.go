@@ -53,6 +53,10 @@ func door(t *testing.T) (*fixture, *model.Api, outcome.Batch) {
 		&model.EntityGroupVersion{EntityGroupId: 1, Version: 1, MemberType: "device", Selector: `!("excluded" in attr)`},
 		&model.DeviceProfile{TokenReference: rdb.TokenReference{Token: "room"}, ActiveVersion: sql.NullInt32{Int32: 1, Valid: true}},
 		&model.DeviceProfileVersion{DeviceProfileId: 1, Version: 1, Snapshot: []byte(`{"configuration":[{"key":"heat","valueType":"LONG"}],
+		"outcome":{"profileVersion":"room@1","measurement":"temp","unit":"C","scale":10,"plausibleMin":-400,"plausibleMax":600,
+		"settingMeasurement":{"name":"setting","unit":"C","scale":1},"minProgress":2,"responseDeadlineSeconds":900,
+		"configKey":"heat","settingUnit":"C","settingType":"LONG","direction":"DIRECT","minSetting":15,"maxSetting":25,
+		"step":2,"maxAgeSeconds":300,"minIntervalSeconds":1800,"settleSeconds":60,"maxPosts":4,"maxMovement":8},
 		"metrics":[{"ID":11,"MetricKey":"temp","DataType":"DOUBLE","Unit":{"Valid":true,"String":"C"}},
 		{"ID":12,"MetricKey":"setting","DataType":"INT","Unit":{"Valid":true,"String":"C"}}]}`)},
 		&model.DeviceType{TokenReference: rdb.TokenReference{Token: "thermostats"}, ProfileId: new(uint(1))},
@@ -122,10 +126,15 @@ func TestObserveInterveningDisagreement(t *testing.T) {
 
 func TestObserveReplacement(t *testing.T) {
 	f, api, b := door(t)
+	before, err := api.InspectOutcomeTarget(f.ctx, b.Targets[0].Spec)
+	require.NoError(t, err)
 	released := sample().OccurredTime.Add(-2 * time.Hour)
 	seed(t, api.RDB.DB(f.ctx), &model.DeviceReplacement{DeviceId: 7, RetiredCredentialTokens: []byte("[]")},
 		&model.UnitReplacement{DeviceID: 7, Generation: new(uint(1)), CommandsReleased: &released, UpdatesReleased: &released})
 	require.Equal(t, outcome.TargetChanged, Observe(f.ctx, api, f.manager, b).Rows[0].Reason)
+	after, err := api.InspectOutcomeTarget(f.ctx, b.Targets[0].Spec)
+	require.NoError(t, err)
+	require.NotEqual(t, before.TargetDigest, after.TargetDigest)
 	b.Targets[0].Generation = 1
 	require.Empty(t, Observe(f.ctx, api, f.manager, b).Rows[0].Reason)
 	require.NoError(t, api.RDB.DB(f.ctx).Model(&model.UnitReplacement{}).Where("device_id = ?", 7).Update("commands_released", nil).Error)

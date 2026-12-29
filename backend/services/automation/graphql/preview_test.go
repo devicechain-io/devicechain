@@ -289,3 +289,29 @@ func TestThePreviewDescriptionScopesAdmissionToEachPod(t *testing.T) {
 	require.Contains(t, query, "a second in the same pod is refused CONFLICT")
 	require.NotContains(t, query, "per tenant at a time")
 }
+
+const checkOutcome = `{ checkOutcomeIntent(token: "t", spec: "{}") { canonicalSpec specDigest nextVersion targetDigest profileVersion trialAllowed actingAvailable reasons } }`
+
+func TestOutcomeScopeBeforeLookup(t *testing.T) {
+	r, _ := previewPlane(t)
+	r.IntentStore.OutcomePreview = true
+	r.Lifecycle.Strict = func(string) bool { t.Error("looked up tenant"); return false }
+	ctx := person("acme", auth.IntentWrite, auth.DeviceRead)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ScopeAnchors = []string{"customer:one"}
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"], mutationDocs["retireOutcomeIntent"]} {
+		errs := exec(t, r, auth.WithClaims(ctx, c), doc)
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], auth.ErrScopeUnsupported)
+	}
+}
+
+func TestOutcomePreviewOff(t *testing.T) {
+	r, _ := previewPlane(t)
+	ctx := person("acme", auth.IntentWrite, auth.DeviceRead)
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"]} {
+		errs := exec(t, r, ctx, doc)
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], model.ErrSeamUnserved)
+	}
+}

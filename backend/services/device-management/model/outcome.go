@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/ledger"
 	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/unitswap"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -62,6 +63,9 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 	snap, err := ParseProfileSnapshot(v.Snapshot)
 	if err != nil {
 		return f, err
+	}
+	if !s.MatchesEquipment(snap.Outcome) {
+		return f, gorm.ErrRecordNotFound
 	}
 	for _, m := range snap.Metrics {
 		if m == nil || m.Expression.Valid || !m.Unit.Valid || m.DataType != string(MetricInt) && m.DataType != string(MetricDouble) {
@@ -437,7 +441,7 @@ func (api *Api) driveOutcome(ctx context.Context, id int64, act bool) error {
 		return res.Error
 	}
 	r, err := outcome.ParseReview([]byte(s.Review), s.ReviewDigest)
-	if err != nil || r.Tenant != s.TenantId || !slices.Contains(api.OutcomeProfiles, r.Spec.ProfileVersion) || s.StartedBy == nil || s.StartedSession == nil {
+	if err != nil || r.Tenant != s.TenantId || !api.OutcomeApproved(r.Spec.ProfileVersion) || s.StartedBy == nil || s.StartedSession == nil {
 		return errFleetClaimLost
 	}
 	r.Baseline.ReportedAt = r.Baseline.ReportedAt.UTC()
@@ -825,4 +829,58 @@ func (s *outcomeStep) charge(tx *gorm.DB, line uint, rev *DeviceConfigurationRev
 		return fleetCheckPostLease(lease, tx)
 	}
 	return nil
+}
+
+func (api *Api) OutcomeApproved(profile string) bool {
+	return slices.Contains(api.OutcomeProfiles, profile)
+}
+
+// InspectOutcomeTarget shares the observation budget and repeatable-read snapshot.
+// The digest commits to the canonical rule as well as the verified tenant and device.
+func (api *Api) InspectOutcomeTarget(ctx context.Context, raw string) (x outcome.Inspection, err error) {
+	tenant, ok := core.TenantFromContext(ctx)
+	s, err := outcome.ParseCandidate([]byte(raw))
+	if !ok || core.IsSystemContext(ctx) || err != nil {
+		return x, errors.New("invalid outcome request")
+	}
+	err = api.IntentSeam.Run(ctx, api.RDB.DB(ctx), intentseam.OpCounts, func(tx *gorm.DB) (bool, error) {
+		c, inc := rdb.ObserveFreshTenantIncarnation(tx.Statement.Context)
+		if err := rdb.CheckTenantFence(c, tx, tenant); err != nil {
+			return false, err
+		}
+		if !inc.Known {
+			return true, gorm.ErrRecordNotFound
+		}
+		x.Epoch = inc.Epoch.UTC()
+		f, err := OutcomeFacts(tx, s)
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, unitswap.ErrBlocked):
+			x.Reasons = []string{string(outcome.TargetChanged)}
+		case errors.Is(err, ErrOutcomeBaseline):
+			x.Reasons = []string{string(outcome.BaselineChanged)}
+		case err != nil:
+			return false, err
+		default:
+			x.TrialAllowed, x.Incarnation, x.Generation, x.Profile = true, f.Incarnation, f.Generation, s.Parameters().Profile
+			switch {
+			case !api.OutcomeApproved(f.Profile):
+				x.Reasons = []string{"PROFILE_NOT_APPROVED"}
+			case !api.IntentActing:
+				x.Reasons = []string{IntentExecutionUnavailable}
+			default:
+				policy, err := readIntentExecutionPolicy(tx, tenant, false)
+				if err != nil {
+					return false, err
+				}
+				if !policy.Enabled {
+					x.Reasons = []string{IntentExecutionTenantOff}
+				}
+			}
+			x.ActingAvailable = len(x.Reasons) == 0
+			x.TargetDigest, err = ledger.Digest([]any{tenant, x.Epoch, s.Digest(), f, x.Reasons})
+			return false, err
+		}
+		return true, nil
+	})
+	return x, err
 }
