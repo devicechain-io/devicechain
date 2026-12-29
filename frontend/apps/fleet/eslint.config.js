@@ -17,7 +17,7 @@ export default [
       'i18next/no-literal-string': ['error', {
         mode: 'jsx-only',
         'jsx-attributes': {
-          exclude: [...defaults['jsx-attributes'].exclude, 'type', 'role', 'to', 'name', 'method', 'variant', 'dateTime'],
+          exclude: [...defaults['jsx-attributes'].exclude, 'type', 'role', 'to', 'relative', 'name', 'method', 'variant', 'dateTime'],
         },
         words: { exclude: [...defaults.words.exclude, '^DeviceChain$'] },
       }],
