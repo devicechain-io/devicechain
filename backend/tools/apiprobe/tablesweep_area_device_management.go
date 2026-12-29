@@ -3,7 +3,13 @@
 
 package main
 
-const buildingStorageOnly = "Building storage has no API writer yet. Piece 12 replaces this exemption with the create, publish, placement and picture probe."
+const (
+	buildingsPreviewOff = "every building door answers FORBIDDEN until an operator sets DC_BUILDINGS_PREVIEW, and the probe's " +
+		"instance does not. The GraphQL wire tests read all six with the switch on. The building probe replaces this exemption."
+	buildingStorageOnly = "written only while the buildings Preview is on, which it is not on the probe's instance, and a plan cannot " +
+		"be published before its picture is uploaded, which no door does yet. Piece 12 replaces this exemption with the create, " +
+		"publish, placement and picture probe."
+)
 
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{

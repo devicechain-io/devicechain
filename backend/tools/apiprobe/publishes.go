@@ -218,6 +218,7 @@ var publishes = []publishOp{
 // group can be published`. The table now seeds both, so that exclusion was deleted
 // rather than left to look maintained.
 var publishesNotCovered = map[string]string{
+	"publishBuilding": buildingsPreviewOff,
 	"publishAgentPolicy": "not in this table because it takes no token and no label, the two arguments " +
 		"every row here is rendered with; it IS exercised, by the agent-policy entity's After step " +
 		"(entities.go), and the version it writes is read back and compared through agentPolicy. " +

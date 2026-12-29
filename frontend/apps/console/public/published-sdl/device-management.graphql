@@ -7892,6 +7892,19 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """Preview. Page building summaries. Requires tenant-wide device:read."""
+    buildings("""Page to return.""" criteria: PaginationInput!): BuildingSearchResults!
+    """Preview. Find building summaries, omitting unknown tokens. Requires tenant-wide device:read."""
+    buildingsByToken("""Building tokens.""" tokens: [String!]!): [Building!]!
+    """Preview. Read the live plan. Requires tenant-wide device:read and location:installed:read for points."""
+    publishedBuilding("""Building token.""" token: String!): BuildingPlan
+    """Preview. Current draft JSON without placements. Requires tenant-wide device:write."""
+    buildingDraft("""Building token.""" token: String!): String
+    """Preview. Publication history, newest first. Requires tenant-wide device:read."""
+    buildingVersions("""Building token.""" token: String!, """Page bounds.""" criteria: BuildingVersionCriteria): [BuildingVersion!]!
+    """Preview. One published document as JSON without placements. Requires tenant-wide device:write."""
+    buildingVersion("""Building token.""" token: String!, """Publication number.""" version: Int!): String
+
     """
     Resolves a complete current roster of visible devices in one snapshot. Requires device:read.
     A scoped caller can name only a group or customer in its scope. For scoped callers, customer
@@ -9680,6 +9693,31 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """Preview. Create a draft. Requires a person with tenant-wide device:write."""
+    createBuilding("""Building and initial plan.""" request: BuildingCreateRequest!): Building!
+    """Preview. Save a draft without publishing. Requires a person with tenant-wide device:write."""
+    saveBuildingDraft(
+        """Building token.""" token: String!
+        """Last observed draft revision.""" expectedUpdatedAt: String!
+        """Complete plan JSON.""" document: String!
+    ): Building!
+    """Preview. Publish the draft and reconcile placements. Requires a person with tenant-wide device:write."""
+    publishBuilding(
+        """Building token.""" token: String!
+        """Last observed draft revision.""" expectedUpdatedAt: String!
+        """Current placement revision.""" expectedEpoch: ID!
+    ): BuildingVersion!
+    """Preview. Copy a publication into the draft. Requires a person with tenant-wide device:write."""
+    rollbackBuilding(
+        """Building token.""" token: String!
+        """Version to copy.""" version: Int!
+        """Last observed draft revision.""" expectedUpdatedAt: String!
+    ): Building!
+    """Preview. Place a device and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read."""
+    placeDevice("""Placement and revisions.""" request: PlaceDeviceRequest!): ID!
+    """Preview. Remove a placement and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read."""
+    unplaceDevice("""Placement and revisions.""" request: UnplaceDeviceRequest!): ID!
+
     """
     (Preview: may change in a minor release.) Creates the device side of a solution setup as drafts,
     all of it or none: a device profile with its metrics and detection rules, and a device type that
@@ -12653,4 +12691,106 @@ type AgentBulkChangeProposalOutcome {
     targetCount: Int!
     """(Preview: may change in a minor release.) The plan the platform computed. Null for a repeated request and for a refusal that is not the plan's own: a policy that refuses is asked before anything is planned."""
     plan: BulkChangePlan
+}
+
+"""Preview. A building in this tenant."""
+type Building {
+    """Stable building token.""" token: String!
+    """Display name.""" name: String!
+    """Draft revision to echo on edits.""" updatedAt: String!
+    """Live version, null before first publication.""" publishedVersion: Int
+    """Revision of the current device placements.""" placementEpoch: ID!
+}
+
+"""Preview. A page of buildings, newest first."""
+type BuildingSearchResults {
+    """Summaries without documents.""" results: [Building!]!
+    """Page bounds and total.""" pagination: SearchResultsPagination!
+}
+
+"""Preview. Publication metadata without the document or device positions."""
+type BuildingVersion {
+    """Version number within this building.""" version: Int!
+    """Publication time.""" publishedAt: String!
+    """Sign-in name of the publisher.""" publishedBy: String!
+}
+
+"""Preview. One published floor and its current device placements at the same instant."""
+type BuildingPlan {
+    """Building and revisions.""" building: Building!
+    """Published ground floor.""" floor: BuildingFloor!
+    """Includes devices still needing a place.""" placements: [Placement!]!
+    """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
+}
+
+"""Preview. Ground floor of a building."""
+type BuildingFloor {
+    """Stable floor key.""" key: String!
+    """Floor label.""" name: String!
+    """Rooms in document order.""" rooms: [BuildingRoom!]!
+}
+
+"""Preview. One published room."""
+type BuildingRoom {
+    """Stable room key.""" key: String!
+    """Room label.""" name: String!
+    """Current occupants, without positions.""" devices: [BuildingDevice!]!
+}
+
+"""Preview. A device on the floor."""
+type BuildingDevice {
+    """Current token.""" token: String!
+    """Device label, when set.""" name: String
+}
+
+"""Preview. Current placement on a published floor."""
+type Placement {
+    """Current device token.""" deviceToken: String!
+    """Null when this device needs a place.""" roomKey: String
+    """Null if withheld or the device needs a place.""" point: LocalPoint
+}
+
+"""Preview. Metres in the building's fixed frame."""
+type LocalPoint {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
+    """Up.""" z: Float!
+}
+
+"""Preview. Page through publication history."""
+input BuildingVersionCriteria {
+    """Maximum entries, capped at 1000.""" limit: Int
+    """Entries to skip, newest first.""" offset: Int
+}
+
+"""Preview. A new building with a complete draft."""
+input BuildingCreateRequest {
+    """Unique building token.""" token: String!
+    """Display name.""" name: String!
+    """Plan JSON including the selected frame ID, token and revision.""" document: String!
+}
+
+"""Preview. Point in local metres, rounded to millimetres."""
+input LocalPointInput {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
+    """Up.""" z: Float!
+}
+
+"""Preview. Place a device on the live floor."""
+input PlaceDeviceRequest {
+    """Building token.""" building: String!
+    """Published version seen by the editor.""" version: Int!
+    """Current placement revision.""" expectedEpoch: ID!
+    """Device to place.""" deviceToken: String!
+    """Published room containing the point.""" roomKey: String!
+    """Position in local metres.""" point: LocalPointInput!
+}
+
+"""Preview. Remove a current placement."""
+input UnplaceDeviceRequest {
+    """Building token.""" building: String!
+    """Published version seen by the editor.""" version: Int!
+    """Current placement revision.""" expectedEpoch: ID!
+    """Device to remove.""" deviceToken: String!
 }
