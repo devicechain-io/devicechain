@@ -82,6 +82,28 @@ func TestPackageNoSourceToken(t *testing.T) {
 	require.JSONEq(t, packageFile, text)
 }
 
+// The rule's own name travels with it, so an alarm named "Too warm" does not arrive as "warm".
+// A name the importer would refuse is left out and the key stands in; the file stays importable.
+func TestPackageRuleName(t *testing.T) {
+	r, m := packageSource()
+	r.Name = "Too warm"
+	text, err := exportSelection(2, []SourceRule{r}, []SourceMetric{m})
+	require.Empty(t, err)
+	require.Contains(t, text, `"key":"warm","name":"Too warm"`)
+	c, err := CompilePackage(text)
+	require.Empty(t, err)
+	require.Equal(t, "Too warm", c.Bundle.Rules[0].Name)
+	require.Equal(t, "Too warm", c.rules[0].Name)
+	for _, name := range []string{"", "  ", "warm", "see http://example.test", "two\nlines", strings.Repeat("x", 81)} {
+		r.Name = name
+		text, err := exportSelection(2, []SourceRule{r}, []SourceMetric{m})
+		require.Empty(t, err, name)
+		require.JSONEq(t, packageFile, text, name)
+	}
+	_, err = CompilePackage(strings.Replace(packageFile, `"metric":"temp"`, `"name":"a<b","metric":"temp"`, 1))
+	require.EqualValues(t, "INVALID_FILE", err)
+}
+
 func TestPackageUnknownField(t *testing.T) {
 	_, err := CompilePackage(strings.Replace(packageFile, `"severity"`, `"script":"x","severity"`, 1))
 	require.NotEmpty(t, err)

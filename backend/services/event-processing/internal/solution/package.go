@@ -4,6 +4,7 @@
 package solution
 
 import (
+	"cmp"
 	"encoding/json"
 	"math"
 	"reflect"
@@ -35,6 +36,7 @@ type packageMetric struct {
 
 type packageAlarm struct {
 	Key        string   `json:"key"`
+	Name       string   `json:"name,omitempty"` // Absent means the key is the name.
 	Metric     string   `json:"metric"`
 	Op         string   `json:"op"`
 	Threshold  *float64 `json:"threshold"`
@@ -82,7 +84,7 @@ func CompilePackage(text string) (*CompiledPackage, solutionwire.Refusal) {
 		if a.ForSeconds == nil {
 			return nil, "INVALID_FILE"
 		}
-		r.Alarms = append(r.Alarms, Alarm{Key: a.Key, Name: a.Key, Metric: a.Metric, Op: a.Op,
+		r.Alarms = append(r.Alarms, Alarm{Key: a.Key, Name: cmp.Or(a.Name, a.Key), Metric: a.Metric, Op: a.Op,
 			Threshold: a.Threshold, ForSeconds: *a.ForSeconds, Severity: a.Severity})
 		used[a.Metric] = true
 	}
@@ -136,6 +138,17 @@ func ExportPackage(in solutionwire.ExportRequest) (out solutionwire.ExportAnswer
 	return
 }
 
+// portableName is the name to write for a rule: empty when the key says the same, or when a
+// file carrying it would be refused.
+func portableName(name, key string) string {
+	c := &checker{}
+	c.text("name", name, maxNameRunes, true)
+	if len(c.diags) != 0 || name == key {
+		return ""
+	}
+	return name
+}
+
 func portableAlarm(source solutionwire.SourceRule, metrics []solutionwire.SourceMetric) (packageAlarm, packageMetric, solutionwire.ExportReason) {
 	if !source.Enabled {
 		return packageAlarm{}, packageMetric{}, "DISABLED"
@@ -158,10 +171,12 @@ func portableAlarm(source solutionwire.SourceRule, metrics []solutionwire.Source
 	if key == "" || r.Actions[0].Guard != "" || r.Actions[0].RaiseAlarm.AlarmKeyTemplate != "" {
 		return packageAlarm{}, packageMetric{}, "ALARM_KEY_NOT_FIXED"
 	}
-	// Discard runtime identity and authoring prose. Only the local key supplies a name.
-	r.ID, r.Name, r.Description = "", key, ""
+	// Discard runtime identity and authoring prose. Only the rule's name travels, where the
+	// importer would accept it; otherwise the local key stands in for it.
+	name := portableName(source.Name, key)
+	r.ID, r.Name, r.Description = "", cmp.Or(name, key), ""
 	seconds := int(r.Hold.D() / time.Second)
-	a := packageAlarm{Key: key, Metric: r.When.Metric, Op: string(r.When.Op),
+	a := packageAlarm{Key: key, Name: name, Metric: r.When.Metric, Op: string(r.When.Op),
 		Threshold: r.When.Threshold, ForSeconds: &seconds, Severity: string(r.Severity)}
 	var found *solutionwire.SourceMetric
 	for i := range metrics {

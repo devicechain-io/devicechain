@@ -68,7 +68,7 @@ func (r *SchemaResolver) ExportAutomationPackage(ctx context.Context, args struc
 	for batch := range slices.Chunk(src.Rules, w.MaxRules) {
 		in.Rules = nil
 		for _, rule := range batch {
-			in.Rules = append(in.Rules, w.SourceRule{Definition: rule.Definition, Enabled: rule.Enabled, GroupScoped: rule.GroupScoped()})
+			in.Rules = append(in.Rules, w.SourceRule{Name: rule.Name.String, Definition: rule.Definition, Enabled: rule.Enabled, GroupScoped: rule.GroupScoped()})
 		}
 		res := api.PackageClient.Export(ctx, in)
 		if res.Refusal != "" && len(res.Reasons) == 0 {

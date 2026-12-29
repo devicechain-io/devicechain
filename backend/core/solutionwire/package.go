@@ -50,6 +50,7 @@ type PlanAnswer struct {
 
 // SourceRule is one selected rule of a published profile version.
 type SourceRule struct {
+	Name        string // the rule's own name; empty when it has none
 	Definition  []byte
 	Enabled     bool
 	GroupScoped bool // limited to an entity group
