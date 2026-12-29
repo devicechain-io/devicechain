@@ -34,9 +34,9 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 			PinnedHTTPS   *string   `gorm:"column:pinned_https;type:text"`
 			PinnedMQTT    *string   `gorm:"type:text"`
 			ConfirmedAt   *time.Time
-			ConfirmedBy   *string `gorm:"type:jsonb"`
-			RetiredAt     *time.Time
-			RetiredBy     *string `gorm:"type:jsonb"`
+			ConfirmedBy   *string    `gorm:"type:jsonb"`
+			RetiredAt     *time.Time `gorm:"check:placement_retirement_v1,(retired_at IS NULL) = (retired_by IS NULL)"`
+			RetiredBy     *string    `gorm:"type:jsonb"`
 		}
 		return db.Transaction(func(tx *gorm.DB) error {
 			if !tx.Migrator().HasTable(&providerPlacement{}) {

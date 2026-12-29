@@ -17,7 +17,9 @@ import (
 type directoryFixture struct {
 	oneInstanceStore
 	placements
-	readOnly bool
+	readOnly       bool
+	beforeRegister func()
+	lookups        int
 }
 
 func (s *directoryFixture) Placements() PlacementStore { return s }
@@ -28,6 +30,7 @@ func (s *directoryFixture) Authorized(_ context.Context, project string, _ Actor
 }
 
 func (s *directoryFixture) placement(_ context.Context, project, id string) (Placement, error) {
+	s.lookups++
 	d := s.placements
 	d.project = project
 	return d.get(id)
@@ -41,6 +44,9 @@ func (s *directoryFixture) listPlacements(_ context.Context, project, after stri
 
 func (s *directoryFixture) registerPlacement(_ context.Context, project string, actor Actor, instance string, p Placement, age time.Duration) error {
 	d := placements{s.tx, project, actor}
+	if s.beforeRegister != nil {
+		s.beforeRegister()
+	}
 	if instance != s.record.ID {
 		return ErrNotFound
 	}
@@ -50,7 +56,7 @@ func (s *directoryFixture) registerPlacement(_ context.Context, project string, 
 	return d.save(p)
 }
 
-func (s *directoryFixture) retirePlacement(_ context.Context, project string, actor Actor, id string, pending bool) error {
+func (s *directoryFixture) retirePlacement(_ context.Context, project string, actor Actor, id string, pending bool) (Placement, error) {
 	return (placements{s.tx, project, actor}).retire(id, pending)
 }
 
@@ -58,7 +64,7 @@ func placementAPI(t *testing.T) (http.Handler, *directoryFixture, Placement) {
 	t.Helper()
 	d, p := placementFixture(t)
 	r, _ := readyCell(time.Now())
-	s := &directoryFixture{oneInstanceStore{r}, d, false}
+	s := &directoryFixture{oneInstanceStore: oneInstanceStore{r}, placements: d}
 	h, err := NewHandler(s, previewActor, BuildCatalog("v1.14.0"), time.Minute)
 	require.NoError(t, err)
 	return h, s, p
@@ -96,12 +102,34 @@ func TestPlacementHTTPReplay(t *testing.T) {
 	s.record.Connected = false
 	require.JSONEq(t, string(first), string(previewRequest(t, h, "POST", "/placements", body, 200)))
 	require.JSONEq(t, string(first), string(previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)))
+	body["id"] = "missing"
+	stale := previewRequest(t, h, "POST", "/placements", body, 409)
+	require.Contains(t, string(stale), "StaleBinding")
 	s.record.Connected = true
 	body["id"] = "global-b"
 	previewRequest(t, h, "POST", "/placements", body, 409)
 	body["id"] = p.ID
 	body["token"] = strings.Repeat("x", 8192)
 	previewRequest(t, h, "POST", "/placements", body, 400)
+}
+
+func TestPlacementConcurrentRegistration(t *testing.T) {
+	for _, failure := range []string{"stale", "gone"} {
+		t.Run(failure, func(t *testing.T) {
+			h, s, p := placementAPI(t)
+			require.NoError(t, s.tx.Exec("DELETE FROM provider_placements").Error)
+			// The other request commits between lookup and inventory validation.
+			s.beforeRegister = func() {
+				require.NoError(t, s.insert(p))
+				s.record.Connected = false
+				if failure == "gone" {
+					s.record.ID = "replacement"
+				}
+			}
+			got := previewRequest(t, h, "POST", "/placements", placementBody(p), 200)
+			require.JSONEq(t, string(previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)), string(got))
+		})
+	}
 }
 
 func TestPlacementHTTPChangedBinding(t *testing.T) {
@@ -115,6 +143,10 @@ func TestPlacementHTTPRetired(t *testing.T) {
 	h, s, p := placementAPI(t)
 	path := "/placements/" + p.ID
 	retired := previewRequest(t, h, "POST", path+"/retire", nil, 200)
+	require.JSONEq(t, string(retired), string(previewRequest(t, h, "POST", path+"/retire", nil, 200)))
+	previewRequest(t, h, "POST", "/placements/unknown/retire", nil, 404)
+	previewRequest(t, h, "POST", path+"/abandon", nil, 404)
+	require.Zero(t, s.lookups, "retirement must return the result of the write transaction")
 	got := previewRequest(t, h, "GET", path, nil, 200)
 	require.JSONEq(t, string(retired), string(got))
 	require.Contains(t, string(got), `"retiredAt":"`)
@@ -219,6 +251,7 @@ func TestReservationAbandon(t *testing.T) {
 	previewRequest(t, h, "POST", "/placements/"+p.ID+"/retire", nil, 404)
 	raw := previewRequest(t, h, "POST", "/placements/"+p.ID+"/abandon", nil, 200)
 	require.Contains(t, string(raw), "retiredAt")
+	require.JSONEq(t, string(raw), string(previewRequest(t, h, "POST", "/placements/"+p.ID+"/abandon", nil, 200)))
 	s.record.Connected = false
 	require.Contains(t, string(previewRequest(t, h, "POST", "/placements/confirm", body, 409)), "PlacementConflict")
 	// A confirmation that already passed admission must also lose at the write.

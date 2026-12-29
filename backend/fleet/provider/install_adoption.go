@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,25 +64,43 @@ func (r *DatabaseReport) checkPolicies(ctx context.Context, q rowQuerier) []stri
 	return disabled
 }
 
-// checkPolicy reports whether table has row security on. The table must hold one policy, for every
-// role and command, with this predicate.
+// Pin the restrictive UPDATE policy as well as the project predicate. Both
+// confirmation and retirement are legal transitions from an unretired row.
+const placementUpdate = `(retired_at IS NULL) WITH CHECK
+ (((retired_at IS NOT NULL) AND (retired_by IS NOT NULL)) OR
+ ((NOT pending) AND (retired_at IS NULL) AND (confirmed_at IS NOT NULL) AND (confirmed_by IS NOT NULL)
+ AND (https = pinned_https) AND (mqtt = pinned_mqtt)))`
+
+// checkPolicy requires exactly the expected public policies, in name order.
+// An unexpected command, role or policy shape contributes an empty entry.
 func (r *DatabaseReport) checkPolicy(ctx context.Context, q rowQuerier, table, want string) bool {
-	var enabled, shape, owned bool
-	var predicate string
+	var enabled, owned bool
+	var predicates []string
 	err := q.QueryRow(ctx, `SELECT c.relrowsecurity,
-   count(p.oid)=1 AND coalesce(bool_and(p.polname='adoption_project' AND p.polcmd='*'
-    AND p.polpermissive AND p.polroles='{0}'::oid[] AND p.polwithcheck IS NULL),false),
-   coalesce(min(pg_get_expr(p.polqual,p.polrelid)),''), pg_get_userbyid(c.relowner)=session_user
+   array_agg(coalesce(CASE
+    WHEN p.polroles <> '{0}'::oid[] THEN ''
+    WHEN p.polname='adoption_project' AND p.polcmd='*' AND p.polpermissive AND p.polwithcheck IS NULL
+     THEN pg_get_expr(p.polqual,p.polrelid)
+    WHEN p.polname='retire_once' AND p.polcmd='w' AND NOT p.polpermissive
+     THEN pg_get_expr(p.polqual,p.polrelid) || ' WITH CHECK ' || pg_get_expr(p.polwithcheck,p.polrelid)
+   END,'') ORDER BY p.polname), pg_get_userbyid(c.relowner)=session_user
    FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid=c.oid
    WHERE c.relnamespace='fleet'::regnamespace AND c.relname=$1 AND c.relkind='r'
-   GROUP BY c.oid`, table).Scan(&enabled, &shape, &predicate, &owned)
+   GROUP BY c.oid`, table).Scan(&enabled, &predicates, &owned)
 	r.check(err == nil && owned, table+" wrong owner")
-	r.isolation(err, shape && strings.Join(strings.Fields(predicate), " ") == strings.Join(strings.Fields(want), " "), table+" missing or unexpected policy")
+	expected := []string{want}
+	if table == "provider_placements" {
+		expected = append(expected, placementUpdate)
+	}
+	match := slices.EqualFunc(predicates, expected, func(got, want string) bool {
+		return slices.Equal(strings.Fields(got), strings.Fields(want))
+	})
+	r.isolation(err, match, table+" missing or unexpected policy")
 	r.IsolationBroken = r.IsolationBroken || err == nil && !enabled
 	return enabled
 }
 
-// checkScopes pins the policies migration 20270601000103 enabled on what follows an adoption.
+// checkScopes pins the project policies on tables that follow an adoption.
 func (r *DatabaseReport) checkScopes(ctx context.Context, q rowQuerier) {
 	const operation = "operation_id"
 	key := strings.TrimSuffix(strings.TrimPrefix(adoptionPredicate, "(project_id = "), ")")
@@ -89,6 +108,7 @@ func (r *DatabaseReport) checkScopes(ctx context.Context, q rowQuerier) {
 		return "(" + column + " IN ( SELECT " + id + " FROM fleet." + table + " WHERE (" + id[:2] + "project_id = " + key + ")))"
 	}
 	for _, t := range []struct{ table, predicate string }{
+		{"provider_placements", adoptionPredicate},
 		{"provider_management_approvals", adoptionPredicate},
 		{"provider_management_authorizations", in("plan_digest", "a.plan_digest", "provider_adoptions a")},
 		{"provider_instance_operations", adoptionPredicate},
@@ -126,7 +146,9 @@ func (a adoptionCheck) run(ctx context.Context, owner, runtime *pgx.Conn, r *Dat
 		}
 	}
 	disabled := r.checkPolicies(ctx, tx)
-	if a.grants == nil { // the source of an upgrade does not have them yet
+	// The v2.0 upgrade source predates these scopes. Verify them also when
+	// the upgrade ledger already identifies the target manifest.
+	if a.grants == nil || slices.ContainsFunc(a.grants, func(g rdb.Grant) bool { return g.Table == "provider_placements" }) {
 		r.checkScopes(ctx, tx)
 	}
 	switch len(disabled) {

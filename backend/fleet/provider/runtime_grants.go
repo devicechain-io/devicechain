@@ -20,7 +20,11 @@ func RuntimeGrants() []rdb.Grant {
 		{Table: "audit_events", Privs: []rdb.Priv{s, i}, Sequences: true},
 		{Table: "provider_project_grants", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adoption_lock"}}},
 		{Table: "provider_browser_states", Privs: []rdb.Priv{s, i, u, d}},
-		{Table: "provider_placements", Privs: []rdb.Priv{s, i}, Columns: map[rdb.Priv][]string{u: {"retired_at", "retired_by", "pending", "https", "mqtt", "confirmed_at", "confirmed_by"}}},
+		{Table: "provider_placements", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{
+			i: {"project_id", "id", "token", "pending", "request_id", "instance_id", "name", "tier", "pinned_https", "pinned_mqtt",
+				"cluster_id", "enrollment_uid", "instance_name", "instance_uid", "https", "mqtt", "registered_at", "registered_by"},
+			u: {"retired_at", "retired_by", "pending", "https", "mqtt", "confirmed_at", "confirmed_by"},
+		}},
 		{Table: "provider_clusters", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adoption_lock"}}},
 		{Table: "provider_instances", Privs: []rdb.Priv{s}, Columns: map[rdb.Priv][]string{u: {"adopted"}}},
 		{Table: "provider_adoption_keys", Privs: []rdb.Priv{s}},

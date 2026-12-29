@@ -45,6 +45,9 @@ func TestFleetPGPlacementLocksAndRole(t *testing.T) {
 	page, err := store.listPlacements(ctx, "project-a", "", 1)
 	require.NoError(t, err)
 	require.Equal(t, []Placement{p}, page)
+	for _, column := range []string{"tenant_id", "retired_at", "retired_by", "confirmed_at", "confirmed_by"} {
+		require.Equal(t, "42501", rdb.SQLState(db.Exec("INSERT INTO provider_placements ("+column+") VALUES (NULL)").Error), column)
+	}
 	require.Equal(t, "42501", rdb.SQLState(db.Exec("DELETE FROM provider_placements").Error))
 	require.Equal(t, "42501", rdb.SQLState(db.Exec("UPDATE provider_placements SET token='x'").Error))
 	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
@@ -53,10 +56,12 @@ func TestFleetPGPlacementLocksAndRole(t *testing.T) {
 		require.Zero(t, n)
 		return nil
 	}))
-	require.NoError(t, store.retirePlacement(ctx, "project-a", f.actor, p.ID, false))
+	retired, err := store.retirePlacement(ctx, "project-a", f.actor, p.ID, false)
+	require.NoError(t, err)
 	got, err := store.placement(ctx, "project-a", p.ID)
 	require.NoError(t, err)
 	require.NotNil(t, got.RetiredAt)
+	require.Equal(t, retired, got)
 }
 
 func TestFleetPGReservationSingleWinner(t *testing.T) {
@@ -107,5 +112,6 @@ func TestFleetPGReservationSingleWinner(t *testing.T) {
 	require.True(t, winner.Pending)
 	winner.Pending, winner.HTTPS, winner.MQTT = false, p.HTTPS, p.MQTT
 	require.NoError(t, store.registerPlacement(ctx, "project-a", f.actor, winner.InstanceID, winner, time.Minute))
-	require.ErrorIs(t, store.retirePlacement(ctx, "project-a", f.actor, winner.ID, true), ErrNotFound)
+	_, err = store.retirePlacement(ctx, "project-a", f.actor, winner.ID, true)
+	require.ErrorIs(t, err, ErrNotFound)
 }

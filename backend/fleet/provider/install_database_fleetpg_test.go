@@ -371,6 +371,29 @@ func TestFleetPGPendingRefusesAnyContent(t *testing.T) {
 	}
 }
 
+func TestFleetPGPlacementPolicies(t *testing.T) {
+	for _, ddl := range []string{
+		"ALTER POLICY retire_once ON fleet.provider_placements WITH CHECK (true)",
+		"DROP POLICY retire_once ON fleet.provider_placements",
+		"DROP POLICY adoption_project ON fleet.provider_placements",
+	} {
+		t.Run(ddl, func(t *testing.T) {
+			f := newInstallFixture(t)
+			f.prepare(t)
+			ctx := t.Context()
+			require.Empty(t, f.ActivateAdoption(ctx, "a", installKey, alwaysOffline).Problems)
+			require.NoError(t, f.fleet.Gorm.Exec(ddl).Error)
+			for _, r := range []DatabaseReport{
+				f.VerifyAdoption(ctx, "a", installKey),
+				f.VerifyUpgradeAdoption(ctx, "a", installKey, RuntimeGrants()),
+			} {
+				require.True(t, r.IsolationBroken)
+				require.Contains(t, r.Problems, "provider_placements missing or unexpected policy")
+			}
+		})
+	}
+}
+
 // A query that could not run says nothing about the content, so it must not be reported as content.
 func TestFleetPGPendingEmptinessNotDetermined(t *testing.T) {
 	f := newInstallFixture(t)

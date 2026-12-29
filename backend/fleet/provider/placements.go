@@ -127,14 +127,23 @@ func (d placements) save(p Placement) error {
 	return q.Error
 }
 
-func (d placements) retire(id string, pending bool) error {
+func (d placements) retire(id string, pending bool) (Placement, error) {
 	q := d.rows().Where("id = ? AND pending = ? AND retired_at IS NULL", id, pending).Updates(map[string]any{
 		"retired_at": rdb.WallNowExpr(d.tx, time.Now), "retired_by": datatypes.NewJSONType(d.actor.session()),
 	})
-	if q.Error == nil && q.RowsAffected != 1 {
-		return ErrNotFound
+	if q.Error != nil {
+		return Placement{}, q.Error
 	}
-	return q.Error
+	// A concurrent retirement may have won. Read its immutable result under
+	// the same project key and grant lock, without replacing the first actor.
+	p, err := d.get(id)
+	if err != nil {
+		return Placement{}, err
+	}
+	if p.Pending != pending || p.RetiredAt == nil {
+		return Placement{}, ErrNotFound
+	}
+	return p, nil
 }
 
 // Read callers check inventory:read at admission, as for the inventory itself.
@@ -187,6 +196,10 @@ func (s *PostgresStore) registerPlacement(ctx context.Context, project string, a
 	})
 }
 
-func (s *PostgresStore) retirePlacement(ctx context.Context, project string, actor Actor, id string, pending bool) error {
-	return s.changePlacement(ctx, project, actor, func(d placements) error { return d.retire(id, pending) })
+func (s *PostgresStore) retirePlacement(ctx context.Context, project string, actor Actor, id string, pending bool) (p Placement, err error) {
+	err = s.changePlacement(ctx, project, actor, func(d placements) error {
+		p, err = d.retire(id, pending)
+		return err
+	})
+	return p, err
 }

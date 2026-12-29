@@ -65,7 +65,8 @@ func TestPlacementProjectRead(t *testing.T) {
 	page, err := d.list("", 1)
 	require.NoError(t, err)
 	require.Empty(t, page)
-	require.ErrorIs(t, d.retire(p.ID, false), ErrNotFound)
+	_, err = d.retire(p.ID, false)
+	require.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestPlacementSingleHome(t *testing.T) {
@@ -80,10 +81,19 @@ func TestPlacementSingleHome(t *testing.T) {
 	require.Equal(t, []Placement{p}, page)
 }
 
+func TestPlacementRetirementPair(t *testing.T) {
+	d, p := placementFixture(t)
+	require.Error(t, d.rows().Where("id = ?", p.ID).Update("retired_at", time.Now()).Error)
+	require.Error(t, d.rows().Where("id = ?", p.ID).Update("retired_by", "{}").Error)
+}
+
 func TestPlacementRetirementPermanent(t *testing.T) {
 	d, p := placementFixture(t)
-	require.NoError(t, d.retire(p.ID, false))
-	require.ErrorIs(t, d.retire(p.ID, false), ErrNotFound)
+	first, err := d.retire(p.ID, false)
+	require.NoError(t, err)
+	replay, err := d.retire(p.ID, false)
+	require.NoError(t, err)
+	require.Equal(t, first, replay)
 	p.Binding.InstanceUID = "other"
 	require.ErrorIs(t, d.insert(p), ErrPlacementConflict)
 	got, err := d.get(p.ID)

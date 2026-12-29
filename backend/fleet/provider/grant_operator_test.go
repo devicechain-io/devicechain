@@ -153,6 +153,21 @@ func TestRestoreExternalReview(t *testing.T) {
 	check(PermissionRead, false)
 }
 
+func TestPlacementInsertGrants(t *testing.T) {
+	for _, g := range RuntimeGrants() {
+		if g.Table == "provider_placements" {
+			require.Equal(t, []rdb.Priv{rdb.PrivSelect}, g.Privs)
+			require.ElementsMatch(t, []string{
+				"project_id", "id", "token", "pending", "request_id", "instance_id", "name", "tier",
+				"pinned_https", "pinned_mqtt", "cluster_id", "enrollment_uid", "instance_name", "instance_uid",
+				"https", "mqtt", "registered_at", "registered_by",
+			}, g.Columns[rdb.PrivInsert])
+			return
+		}
+	}
+	t.Fatal("missing placement grants")
+}
+
 func TestProviderRuntimeCannotGrant(t *testing.T) {
 	grants := RuntimeGrants()
 	require.NoError(t, rdb.ValidateManifest("fleet", grants))

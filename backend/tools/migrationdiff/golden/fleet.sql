@@ -745,7 +745,8 @@ CREATE TABLE fleet.provider_placements (
  confirmed_by jsonb,
  retired_at timestamp with time zone,
  retired_by jsonb,
- CONSTRAINT placement_instance_v1 CHECK ((tenant_id IS NULL))
+ CONSTRAINT placement_instance_v1 CHECK ((tenant_id IS NULL)),
+ CONSTRAINT placement_retirement_v1 CHECK (((retired_at IS NULL) = (retired_by IS NULL)))
 );
 CREATE TABLE fleet.provider_project_grants (
  project_id text NOT NULL,

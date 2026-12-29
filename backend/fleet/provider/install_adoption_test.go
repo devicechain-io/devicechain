@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,4 +33,27 @@ func TestIssuerPinPortRange(t *testing.T) {
 		require.ErrorContains(t, err, "discovery")
 		require.NotContains(t, err.Error(), origin)
 	}
+}
+
+// The catalog still has the project policy, but retire_once was dropped.
+type projectPolicyOnly struct{ table string }
+
+func (projectPolicyOnly) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
+	return projectPolicyOnly{args[0].(string)}
+}
+
+func (q projectPolicyOnly) Scan(dest ...any) error {
+	if q.table != "provider_placements" {
+		return pgx.ErrNoRows
+	}
+	*dest[0].(*bool) = true
+	*dest[1].(*[]string) = []string{adoptionPredicate}
+	*dest[2].(*bool) = true
+	return nil
+}
+
+func TestPlacementMissingRetirePolicy(t *testing.T) {
+	var r DatabaseReport
+	r.checkScopes(t.Context(), projectPolicyOnly{})
+	require.Contains(t, r.Problems, "provider_placements missing or unexpected policy")
 }

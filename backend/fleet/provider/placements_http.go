@@ -17,7 +17,7 @@ type PlacementStore interface {
 	placement(context.Context, string, string) (Placement, error)
 	listPlacements(context.Context, string, string, int) ([]Placement, error)
 	registerPlacement(context.Context, string, Actor, string, Placement, time.Duration) error
-	retirePlacement(context.Context, string, Actor, string, bool) error
+	retirePlacement(context.Context, string, Actor, string, bool) (Placement, error)
 }
 
 func (s *PostgresStore) Placements() PlacementStore { return s }
@@ -81,6 +81,19 @@ func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, proj
 	// Reconcile before consulting live inventory. A lost reply can outlive
 	// the observation, the Instance and even the active placement.
 	ctx, directory := r.Context(), h.store.Placements()
+	// A winner may commit before we check the cell, even if the cell has
+	// since changed or disappeared. Only the stored identity can settle that race.
+	reconcile := func(cause error) (Placement, error) {
+		if cause != nil && !errors.Is(cause, ErrPlacementConflict) && !errors.Is(cause, ErrStaleBinding) && !errors.Is(cause, ErrNotFound) {
+			return Placement{}, cause
+		}
+		saved, err := directory.placement(ctx, project, p.ID)
+		if errors.Is(err, ErrNotFound) && cause != nil {
+			// A different project or unique key can win without a visible row.
+			return Placement{}, cause
+		}
+		return saved, err
+	}
 	saved, err := directory.placement(ctx, project, p.ID)
 	if errors.Is(err, ErrNotFound) && !confirm {
 		p.Pending = reserve
@@ -92,14 +105,13 @@ func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, proj
 			writeJSON(w, http.StatusOK, p)
 			return
 		}
-		if !errors.Is(err, ErrPlacementConflict) {
-			storeError(w, err)
-			return
-		}
-		// A concurrent insert may have won any unique key, in any project.
-		saved, err = directory.placement(ctx, project, p.ID)
+		saved, err = reconcile(err)
 	}
-	if err != nil && (confirm || !errors.Is(err, ErrNotFound)) {
+	if errors.Is(err, ErrPlacementConflict) {
+		fail(w, http.StatusConflict, "PlacementConflict")
+		return
+	}
+	if err != nil {
 		storeError(w, err)
 		return
 	}
@@ -116,11 +128,7 @@ func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, proj
 	}
 	if confirm && saved.Pending {
 		err = directory.registerPlacement(ctx, project, actor, instance, p, h.maxAge)
-		if err != nil && !errors.Is(err, ErrPlacementConflict) {
-			storeError(w, err)
-			return
-		}
-		saved, err = directory.placement(ctx, project, p.ID)
+		saved, err = reconcile(err)
 		if err != nil {
 			storeError(w, err)
 			return
@@ -135,9 +143,10 @@ func (h *handler) registerPlacement(w http.ResponseWriter, r *http.Request, proj
 
 func (h *handler) retirePlacement(w http.ResponseWriter, r *http.Request, project string, actor Actor) {
 	abandon := strings.HasSuffix(r.Pattern, "/abandon")
-	if err := h.store.Placements().retirePlacement(r.Context(), project, actor, r.PathValue("id"), abandon); err != nil {
+	p, err := h.store.Placements().retirePlacement(r.Context(), project, actor, r.PathValue("id"), abandon)
+	if err != nil {
 		storeError(w, err)
 		return
 	}
-	h.getPlacement(w, r, project, actor)
+	writeJSON(w, http.StatusOK, p)
 }
