@@ -101,6 +101,14 @@ describe('the zone editors', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('wrap their shapes, whose names are wider than the panel they are chosen in', async () => {
+    render(<GeoFenceForm onDone={vi.fn()} />);
+    await screen.findByText(CORRIDOR);
+    const shapes = screen.getByRole('radiogroup', { name: 'How to describe the fence' });
+    expect(shapes.className.split(' ')).toContain('flex-wrap');
+    expect(shapes.className.split(' ')).toContain('max-w-full');
+  });
+
   it('keep a zone they cannot write back read-only', async () => {
     render(<GeoFenceForm entity={fence(stored.replace('"radius"', '"width":2,"radius"'))} onDone={vi.fn()} />);
     expect(await screen.findByText(/a shape this editor cannot draw/)).toBeTruthy();

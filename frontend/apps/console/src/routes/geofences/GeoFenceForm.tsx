@@ -278,6 +278,8 @@ export function GeoFenceForm({
           value={shape}
           onValueChange={setShape}
           disabled={busy}
+          // The names are long, and four of them are wider than the panel.
+          className="max-w-full flex-wrap"
           options={[
             { value: DRAWN, label: t('entities:geofenceShapeDrawn') },
             ...(boxOffered ? [{ value: BOX, label: t('entities:geofenceShapeBox') } as const] : []),
