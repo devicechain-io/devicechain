@@ -133,7 +133,7 @@ describe('token masks editor', () => {
       target: { value: 'device' },
     });
 
-    expect(await screen.findByText(/identical token/i)).toBeTruthy();
+    expect(await screen.findByText(/identical ID/i)).toBeTruthy();
     expect(saveButton().disabled).toBe(true);
   });
 
