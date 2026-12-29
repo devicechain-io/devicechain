@@ -195,7 +195,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
       <ScheduleEditor schedule={schedule} onChange={setSchedule} onStartInvalid={setStartInvalid} />
       <section aria-labelledby="rollout-stages" className="space-y-3 border-t pt-4">
         <h3 id="rollout-stages" className="text-sm font-semibold">{t('rolloutStagesTitle')}</h3>
-        <CheckboxField label={t('rolloutStagedToggle')} checked={staged} onChange={toggleStaged} />
+        <CheckboxField data-shot="rollout-staged" label={t('rolloutStagedToggle')} checked={staged} onChange={toggleStaged} />
         <HintText size="md">{t('rolloutStagedHelp')}</HintText>
         {staged && <CohortEditor cohorts={cohorts} groupOptions={groupOptions} onChange={setCohorts} />}
       </section>

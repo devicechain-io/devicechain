@@ -80,11 +80,11 @@ export function CohortEditor({
         </li>
       </ol>
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={full} onClick={addGroup}>
+        <Button variant="outline" size="sm" disabled={full} onClick={addGroup} data-shot="cohort-add-group">
           <Plus className="size-4" />
           {t('cohortAddGroup')}
         </Button>
-        <Button variant="outline" size="sm" disabled={full} onClick={addPercentage}>
+        <Button variant="outline" size="sm" disabled={full} onClick={addPercentage} data-shot="cohort-add-percentage">
           <Plus className="size-4" />
           {t('cohortAddPercentage')}
         </Button>

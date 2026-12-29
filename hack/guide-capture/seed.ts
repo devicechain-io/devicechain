@@ -21,9 +21,7 @@
 
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { readSimHandshake, signIn } from './session.ts';
+import { readSimHandshake, signIn, simHandshakePath } from './session.ts';
 
 const BASE = process.env.GUIDE_BASE_URL ?? 'http://localhost';
 const SIM = process.env.GUIDE_SIM ?? 'acme';
@@ -56,6 +54,8 @@ const CD = 'command-delivery';
 const EP = 'event-processing';
 const OC = 'outbound-connectors';
 const UM = 'user-management';
+const DB = 'dashboard-management';
+const NM = 'notification-management';
 
 const created: string[] = [];
 const kept: string[] = [];
@@ -465,6 +465,134 @@ async function seedGeofence() {
       }),
   );
   assertThat('the geofence exists', async () => (await gql(DM, `query($t:[String!]!){geoFencesByToken(tokens:$t){token}}`, { t: ['acme-campus'] })).geoFencesByToken.length === 1);
+}
+
+// A frame for the loading dock, turned to the building after a first survey: two revisions.
+async function seedLocalFrame() {
+  const frame = async () =>
+    (await gql(DM, `query($t:[String!]!){localFramesByToken(tokens:$t){revision}}`, { t: ['loading-dock'] })).localFramesByToken[0] as { revision: number } | undefined;
+  await ensure('local frame loading-dock', async () => !!(await frame()), () =>
+    gql(DM, `mutation($r:LocalFrameCreateRequest!){createLocalFrame(request:$r){token}}`, {
+      r: {
+        token: 'loading-dock',
+        name: 'Loading dock',
+        description: 'Metres from the south-west corner of the dock, along the building.',
+        latitude: 41.8772, longitude: -87.6325, elevationMeters: 181, yawDegrees: 0,
+      },
+    }),
+  );
+  await ensure('local frame loading-dock second revision', async () => ((await frame())?.revision ?? 0) >= 2, () =>
+    gql(DM, `mutation($t:String!,$r:LocalFrameUpdateRequest!){updateLocalFrame(token:$t,request:$r){token}}`, { t: 'loading-dock', r: { yawDegrees: 12 } }),
+  );
+  assertThat('the local frame has two revisions', async () => ((await frame())?.revision ?? 0) >= 2);
+}
+
+// A bulk change that is planned and not started, so the approvals page has something waiting.
+async function seedWaitingBulkChange() {
+  const change = async () => (await gql(DM, `query($t:String!){bulkChange(token:$t){dispatch}}`, { t: 'winter-setpoints' })).bulkChange as { dispatch: string } | null;
+  await ensure('bulk change winter-setpoints', async () => !!(await change()), () =>
+    gql(DM, `mutation($r:BulkChangeCreateRequest!){createBulkChange(request:$r){token}}`, {
+      r: {
+        token: 'winter-setpoints',
+        name: 'Winter setpoints, offices',
+        kind: 'config.set',
+        configSet: { key: 'setpoint', value: '20.5', valueType: 'DOUBLE' },
+        deviceTokens: ['bp-therm-004', 'bp-therm-006', 'bp-therm-007'],
+        safety: { failureThreshold: 1 },
+      },
+    }),
+  );
+  assertThat('the bulk change waits to be started', async () => (await change())?.dispatch === 'READY');
+}
+
+// The hero tenant's own board: one thermostat, its chart marking notes. The report is about it.
+const BOARD = 'lobby-climate';
+async function seedBoardAndNotes() {
+  const board = async (token: string) =>
+    (await gql(DB, `query($t:String!){dashboard(token:$t){definition publishedVersion}}`, { t: token })).dashboard as { definition: string; publishedVersion: number | null } | null;
+  await ensure(`dashboard ${BOARD}`, async () => !!(await board(BOARD)), async () => {
+    // The simulator's board gives the canvas and the placement shape; only the widgets differ.
+    const sim = JSON.parse((await board('bp-dashboard'))!.definition);
+    const widget = (id: string) => sim.widgets.find((w: any) => w.id === id);
+    const slot = 'thermostat';
+    const place = (w: any, title: string, layout: object, options: object) => ({
+      ...w, layout: { base: { ...w.layout.base, ...layout } }, datasource: { ...w.datasource, slot }, options: { ...w.options, title, ...options },
+    });
+    const definition = {
+      schemaVersion: sim.schemaVersion,
+      title: 'Lobby climate',
+      canvas: sim.canvas,
+      slots: { [slot]: { type: 'device', label: 'Thermostat', defaultBinding: { kind: 'device', deviceToken: DEVICE_A } } },
+      widgets: [
+        place(widget('w-chart'), 'Temperature', { row: 0 }, { markNotes: true }),
+        place(widget('w-table'), 'Latest values', { row: 0 }, {}),
+      ],
+    };
+    await gql(DB, `mutation($r:DashboardCreateRequest!){createDashboard(request:$r){token}}`, {
+      r: { token: BOARD, name: 'Lobby climate', description: 'The entrance hall, for the front desk.', definition: JSON.stringify(definition) },
+    });
+  });
+  await ensure(`dashboard ${BOARD} published`, async () => (await board(BOARD))?.publishedVersion != null, () =>
+    gql(DB, `mutation($t:String!){publishDashboard(token:$t){dashboard{token}}}`, { t: BOARD }),
+  );
+  // Two notes inside the board's one-hour range. They age out of it, so a seed run more than half
+  // an hour after the last one writes new ones.
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const recent = async () =>
+    (await gql(DB, `query($c:DashboardNoteSearchCriteria!){dashboardNotes(criteria:$c){results{text}}}`, {
+      c: { dashboardToken: BOARD, from: at(35), to: at(0), pageNumber: 1, pageSize: 10 },
+    })).dashboardNotes.results.length as number;
+  const note = (request: object) => gql(DB, `mutation($r:DashboardNoteCreateRequest!){createDashboardNote(request:$r){id}}`, { r: { dashboardToken: BOARD, ...request } });
+  await ensure('two recent notes', async () => (await recent()) >= 2, async () => {
+    await note({ startsAt: at(12), endsAt: at(6), text: 'Front doors held open for a delivery' });
+    await note({ startsAt: at(3), deviceToken: DEVICE_A, text: 'Air filter replaced' });
+  });
+  assertThat('the lobby board is published and carries recent notes', async () => (await board(BOARD))?.publishedVersion != null && (await recent()) >= 2);
+}
+
+// The report's mail goes nowhere: the example host does not exist, and a weekly report is not due
+// while the guide is captured. Needs functionalAreas.notification-management.boardReports.tenants.
+async function seedBoardReport() {
+  const channels = async () => (await gql(NM, `query($t:[String!]!){notificationChannelsByToken(tokens:$t){token}}`, { t: ['facilities-mail'] })).notificationChannelsByToken.length;
+  await ensure('mail channel facilities-mail', async () => (await channels()) > 0, () =>
+    gql(NM, `mutation($r:NotificationChannelCreateRequest!){createNotificationChannel(request:$r){token}}`, {
+      r: {
+        token: 'facilities-mail',
+        name: 'Facilities mail',
+        channelType: 'smtp',
+        enabled: true,
+        config: JSON.stringify({ host: 'smtp.acme-properties.example', port: 587, from: 'reports@acme-properties.example', security: 'starttls' }),
+      },
+    }),
+  );
+  const report = async () => (await gql(NM, `query($t:String!){boardReport(token:$t){token}}`, { t: 'lobby-climate-weekly' })).boardReport;
+  await ensure('board report lobby-climate-weekly', async () => !!(await report()), () =>
+    gql(NM, `mutation($r:BoardReportSaveRequest!){saveBoardReport(request:$r){token}}`, {
+      r: {
+        token: 'lobby-climate-weekly',
+        name: 'Lobby climate, weekly',
+        dashboardToken: BOARD,
+        channelToken: 'facilities-mail',
+        recipients: [readSimHandshake(SIM).email, 'maria.chen@acme-properties.example'],
+        cron: '0 7 * * 1',
+        timeZone: 'America/Chicago',
+        windowDays: 7,
+      },
+    }),
+  );
+  assertThat('the board report exists', async () => !!(await report()));
+}
+
+async function seedFavourites() {
+  const device = (await gql(DM, `query($t:[String!]!){devicesByToken(tokens:$t){id}}`, { t: [DEVICE_A] })).devicesByToken[0].id;
+  const board = (await gql(DB, `query($t:String!){dashboard(token:$t){id}}`, { t: BOARD })).dashboard.id;
+  const pins = async () => (await gql(UM, `{myFavourites{kind key}}`)).myFavourites as { kind: string; key: string }[];
+  for (const target of [{ kind: 'PAGE', key: 'alarms' }, { kind: 'DEVICE', key: device }, { kind: 'DASHBOARD', key: board }]) {
+    await ensure(`favourite ${target.kind}`, async () => (await pins()).some((p) => p.kind === target.kind && p.key === target.key), () =>
+      gql(UM, `mutation($t:FavouriteTarget!){setFavourite(target:$t,pinned:true){kind}}`, { t: target }),
+    );
+  }
+  assertThat('three favourites are pinned', async () => (await pins()).length >= 3);
 }
 
 async function seedConnector() {
@@ -1152,12 +1280,12 @@ async function seedAdmin() {
   }
 }
 
-// The widgetlab tenant (dashboards chapter) is authored by its simulator; the only thing the
-// guide adds is a human name on its operator, so the sidebar footer is not an e-mail address.
+// The widgetlab tenant (dashboards chapter) is authored by its simulator. The guide adds a human
+// name on its operator, so the sidebar footer is not an e-mail address, and a second version of
+// the gallery.
 async function seedWidgetsOperator() {
   const name = process.env.GUIDE_WIDGETS_SIM ?? 'widgets';
-  const file = join(homedir(), '.devicechain', 'sims', `${name}.json`);
-  if (!existsSync(file)) {
+  if (!existsSync(simHandshakePath(name))) {
     kept.push(`widgets operator name (no ${name} sim, skipped)`);
     return;
   }
@@ -1168,6 +1296,11 @@ async function seedWidgetsOperator() {
   try {
     await gql(UM, `mutation($r:ProfileUpdateRequest!){updateProfile(request:$r){email}}`, { r: { firstName: 'Sam', lastName: 'Rivera' } });
     created.push('widgets operator display name (idempotent set)');
+    // The simulator publishes its gallery once. Version history needs an earlier version to offer.
+    const versions = async () => (await gql(DB, `query($t:String!){dashboardVersions(token:$t){version}}`, { t: 'wl-gallery' })).dashboardVersions.length as number;
+    await ensure('a second version of the widget gallery', async () => (await versions()) >= 2, () =>
+      gql(DB, `mutation($t:String!){publishDashboard(token:$t){dashboard{token}}}`, { t: 'wl-gallery' }),
+    );
   } finally {
     accessToken = prev;
   }
@@ -1190,6 +1323,10 @@ async function main() {
     ['commands', seedCommands],
     ['rule', seedRule],
     ['geofence', seedGeofence],
+    ['local frame', seedLocalFrame],
+    ['bulk change', seedWaitingBulkChange],
+    ['board and notes', seedBoardAndNotes],
+    ['favourites', seedFavourites],
     ['connector', seedConnector],
     ['trust anchor and integration', seedConnectAreas],
     ['alarm acknowledgement', seedAlarmAck],
@@ -1203,6 +1340,7 @@ async function main() {
     ['widgets operator', seedWidgetsOperator],
     ['device type nameplate', seedDeviceTypeNameplate],
     ['instance administration (superuser)', seedAdmin],
+    ['board report', seedBoardReport], // after the people it is sent to
   ];
   for (const [name, fn] of steps) {
     try {

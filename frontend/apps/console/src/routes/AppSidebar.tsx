@@ -507,13 +507,13 @@ function FavouritesEntry({ nav }: { nav: NavNode[] }) {
     <SidebarMenuItem>
       <Popover open={openedAt === key} onOpenChange={(open) => setOpenedAt(open ? key : undefined)}>
         <PopoverTrigger asChild>
-          <SidebarMenuButton type="button" tooltip={t('favourites')} className="text-[0.9375rem] font-medium">
+          <SidebarMenuButton type="button" data-shot="favourites" tooltip={t('favourites')} className="text-[0.9375rem] font-medium">
             <Star />
             <span>{t('favourites')}</span>
             <Badge variant="secondary" className="ml-auto text-[0.625rem]">{t('approvals:preview')}</Badge>
           </SidebarMenuButton>
         </PopoverTrigger>
-        <PopoverContent side={isMobile ? 'bottom' : 'right'} aria-label={t('favourites')} className="w-80 max-w-[calc(100vw-2rem)]">
+        <PopoverContent data-shot="favourites-list" side={isMobile ? 'bottom' : 'right'} aria-label={t('favourites')} className="w-80 max-w-[calc(100vw-2rem)]">
           <ErrorBoundary>
             <Suspense fallback={<LoadingState className="h-16" />}><Favourites pages={navLeaves(nav)} /></Suspense>
           </ErrorBoundary>
