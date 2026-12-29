@@ -148,6 +148,9 @@ type Agent struct {
 	// in prod, so forwards go to the real uplink.
 	publishOverride func(topic string, payload []byte) error
 
+	// deliveryOverride substitutes the spool delivery in virtual-time tests.
+	deliveryOverride func(*nats.Msg) spoolDelivery
+
 	// metrics is the E3 observability surface (loopback Prometheus /metrics + /healthz).
 	// nil until Run starts it, and nil for the whole life of an agent whose configured
 	// metricsPort is 0 (disabled).
@@ -838,6 +841,14 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 			a.log.Warn("forward failed — leaving event buffered for redelivery", "subject", msg.Subject, "err", err)
 			return
 		}
+		// Return a paced delivery before registering it as sent. The durable owns
+		// the wait, so neither a sibling nor shutdown waits for this child.
+		if a.retireOnAccept() {
+			if delay := a.pending.delay(ev.child); delay > 0 {
+				a.retryLater(msg, delay)
+				continue
+			}
+		}
 		// Held BEFORE the publish: a notice can arrive before this goroutine is scheduled
 		// again, and a refusal that finds nothing held is a refusal whose payload was lost.
 		a.sent.put(ev)
@@ -898,7 +909,7 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 // direction the drop metric must never take). AckSync ties the count to a confirmed
 // removal; its round-trip is negligible on the in-process pipe against the SyncAlways fsync.
 func (a *Agent) ackAndCount(msg *nats.Msg) {
-	if err := msg.AckSync(); err != nil {
+	if err := a.delivery(msg).AckSync(); err != nil {
 		a.log.Warn("ack not confirmed; event will be redelivered", "err", err)
 		return
 	}
