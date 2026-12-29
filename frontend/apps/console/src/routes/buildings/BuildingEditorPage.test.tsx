@@ -20,7 +20,7 @@ import { CreateBuilding } from './CreateBuilding';
 import { PictureImport } from './PictureImport';
 import type { BuildingPlan } from '@/lib/api/buildings';
 import type { WorkerAnswer } from './picture.worker';
-import { draft, plan } from './fixtures.testutil';
+import { draft, plan, towerPlan } from './fixtures.testutil';
 import { keepWork, keptWork, type PlanDocument } from './plan-document';
 
 type Answer = (variables: Record<string, any>) => unknown;
@@ -38,7 +38,7 @@ beforeEach(() => {
   put = async () => Response.json(stored);
   on = {
     BuildingByToken: () => ({ buildingsByToken: [plan().building] }),
-    BuildingDraft: () => ({ buildingDraft: { document: JSON.stringify(draft()), updatedAt: plan().building.updatedAt } }),
+    BuildingDraft: () => ({ buildingDraft: { document: JSON.stringify(draft()), updatedAt: plan().building.updatedAt, severalFloors: false } }),
   };
   setAuthTokenGetter(async () => 'ann');
   vi.stubGlobal('Worker', class {
@@ -147,6 +147,7 @@ it('without the right to read positions the picture is not asked for, and corner
 const refusal = (extensions: object, message = 'building change failed') => ({ errors: [{ message, extensions }] });
 let server: { text: string; stamp: number; version: number | null; epoch: string };
 let placements: BuildingPlan['placements'];
+let severalFloors: boolean;
 const building = () => ({ ...plan().building, updatedAt: `2026-12-20T10:00:0${server.stamp}Z`, publishedVersion: server.version, placementEpoch: server.epoch });
 /** The store keeps a document's fields in its own order: the shorter name first, then by letter. */
 const asStored = (text: string) => JSON.stringify(JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
@@ -160,9 +161,10 @@ const someoneElse = (name: string) => {
 beforeEach(() => {
   server = { text: JSON.stringify(draft()), stamp: 0, version: 3, epoch: '4' };
   placements = plan().placements;
+  severalFloors = false;
   const current = (v: Record<string, any>) => v.expectedUpdatedAt === building().updatedAt;
   on.BuildingByToken = () => ({ buildingsByToken: [building()] });
-  on.BuildingDraft = () => ({ buildingDraft: { document: asStored(server.text), updatedAt: building().updatedAt } });
+  on.BuildingDraft = () => ({ buildingDraft: { document: asStored(server.text), updatedAt: building().updatedAt, severalFloors } });
   on.SaveBuildingDraft = (v) => {
     if (!current(v)) return refusal({ code: 'STALE_WRITE' });
     server = { ...server, text: v.document, stamp: server.stamp + 1 };
@@ -844,4 +846,242 @@ it('reading the plan again takes back what was said before it', async () => {
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   expect(screen.queryByText('Pump 1 is no longer on the plan.')).toBeNull();
   expect(screen.getByRole('button', { name: /^Pump 1/ }).textContent).toContain('Plant room');
+});
+
+// ---- Several floors.
+
+/** The ground floor with one upstairs. Its picture lies differently, its room is right above the plant room. */
+const twoFloors = (): PlanDocument => {
+  const one = draft();
+  return { ...one, schemaVersion: 2, floors: [
+    { ...one.floors[0], key: 'up', name: 'First floor', short: '1', order: 1, z: 3,
+      backdrop: { pictureToken: 'pic-up', widthPx: 800, heightPx: 600, origin: [100, 500], metresPerPixel: 0.05, turnDegrees: 0 },
+      rooms: [{ key: 'office', name: 'Office', kind: 'ROOM', polygon: [[0, 0], [10, 0], [10, 8], [0, 8]] }] },
+    one.floors[0],
+  ] };
+};
+const startWith = (document: PlanDocument) => { severalFloors = true; server.text = JSON.stringify(document); };
+const toFloor = (name: string | RegExp) => fireEvent.click(screen.getByRole('radio', { name }));
+const text = (name: string) => screen.getByRole<HTMLInputElement>('textbox', { name });
+const write = (name: string, value: string) => fireEvent.change(text(name), { target: { value } });
+const keyed = (document: PlanDocument, key: string) => document.floors.find((floor) => floor.key === key)!;
+
+it('offers no other floor while the server takes only one, and does not open a plan it would not take back', async () => {
+  const { unmount } = show();
+  await tab('Picture and scale');
+  expect(screen.queryByRole('button', { name: /^Add floor/ })).toBeNull();
+  expect(screen.queryByRole('spinbutton', { name: 'Elevation (m)' })).toBeNull();
+  unmount();
+  server.text = JSON.stringify(twoFloors());
+  show();
+  expect(await screen.findByText(/made with a newer version/)).toBeTruthy();
+});
+
+it('a server from before several floors reads as an upgrade in progress', async () => {
+  on.BuildingDraft = () => ({ errors: [{ message: 'Cannot query field "severalFloors" on type "BuildingDraft".' }] });
+  show();
+  expect(await screen.findByText(/still being upgraded/)).toBeTruthy();
+});
+
+it('a floor added above and one below start where the others end, and the ground floor stays as it is', async () => {
+  startWith(draft());
+  show();
+  await tab('Picture and scale');
+  click('Add floor above');
+  expect(text('Name of the floor').value).toBe('Floor 1');
+  expect(field('Elevation (m)').value).toBe('3');
+  toFloor(/Ground floor/);
+  expect(field('Elevation (m)').disabled).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Remove floor' })).toBeNull();
+  click('Add floor below');
+  expect(text('Name of the floor').value).toBe('Basement 1');
+  expect(screen.getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['-1', 'G', '1']);
+  click('Save');
+  await saved();
+  const sent = theDraft();
+  expect(sent.schemaVersion).toBe(2);
+  expect(sent.floors.map(({ order, z, height }) => [order, z, height])).toEqual([[0, 0, 3], [1, 3, 3], [-1, -3, 3]]);
+  expect(sent.floors[0]).toEqual(draft().floors[0]);
+  expect(screen.getByText('“Floor 1” needs a floor picture with its scale before you publish.')).toBeTruthy();
+});
+
+it('saving a change to one floor keeps its siblings exactly as they were', async () => {
+  startWith(twoFloors());
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  toFloor(/First floor/);
+  fireEvent.click(screen.getByRole('button', { name: /^Office/ }));
+  type('Name of the room', 'Studio');
+  await tab('Picture and scale');
+  write('Name of the floor', ' Upper floor ');
+  click('Save');
+  await saved();
+  const sent = theDraft();
+  expect(sent.floors.map(({ key }) => key)).toEqual(['up', 'g']);
+  expect(keyed(sent, 'g')).toEqual(keyed(twoFloors(), 'g'));
+  expect(keyed(sent, 'up')).toEqual({ ...keyed(twoFloors(), 'up'), name: 'Upper floor', rooms: [{ ...keyed(twoFloors(), 'up').rooms[0], name: 'Studio' }] });
+});
+
+it('a landmark has the same metres on every floor, each picture lying in its own way', async () => {
+  startWith(twoFloors());
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  const centre = async () => {
+    click('Draw a room');
+    fireEvent.keyDown(screen.getByTestId('canvas'), { key: 'Enter' });
+    return [field('Corner 1, metres to the right').value, field('Corner 1, metres ahead').value];
+  };
+  toFloor(/First floor/);
+  // The middle of the picture upstairs, by its own zero point and scale.
+  expect(await centre()).toEqual(['15', '10']);
+  // The plant room below is dashed exactly under the office, which has the same corners.
+  const outline = (selector: string) => document.querySelector(selector)!.getAttribute('points')!.split(' ').map((point) => point.split(',').map((n) => Math.round(Number(n))));
+  expect(outline('[data-under]')).toEqual(outline('polygon[data-room="Office"]'));
+  toFloor(/Ground floor/);
+  expect(await centre()).toEqual(['9.2', '5.8']);
+});
+
+it('a room and a picture that were begun belong to their floor', async () => {
+  startWith(twoFloors());
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Draw a room');
+  fireEvent.keyDown(screen.getByTestId('canvas'), { key: 'Enter' });
+  toFloor(/First floor/);
+  expect(screen.getByRole('button', { name: 'Draw a room' })).toBeTruthy();
+  expect(screen.getByText(/You are still drawing a room/)).toBeTruthy();
+  await tab('Picture and scale');
+  pick();
+  await answer({ picture: cleaned });
+  expect(await screen.findByText(/The new picture is not part of the plan yet/)).toBeTruthy();
+  toFloor(/Ground floor/);
+  expect(screen.queryByText(/The new picture is not part of the plan yet/)).toBeNull();
+  await tab('Rooms');
+  expect(field('Corner 1, metres to the right')).toBeTruthy();
+});
+
+it('a picture that is still being prepared does not land on the floor shown next', async () => {
+  startWith(twoFloors());
+  show();
+  await tab('Picture and scale');
+  pick();
+  toFloor(/First floor/);
+  await answer({ picture: cleaned });
+  await act(async () => { await new Promise((later) => setTimeout(later, 20)); });
+  expect(screen.queryByText(/The new picture is not part of the plan yet/)).toBeNull();
+  expect(screen.getByText('All changes are saved.')).toBeTruthy();
+});
+
+it.each(['', '3x'])('an elevation of “%s” is not saved as the old one', async (typed) => {
+  startWith(twoFloors());
+  show();
+  await tab('Picture and scale');
+  toFloor(/First floor/);
+  type('Elevation (m)', typed);
+  expect(screen.getByText(/“First floor” needs a name, a short name, an elevation/)).toBeTruthy();
+  expect(button('Save').disabled).toBe(true);
+  await tab('Rooms');
+  await tab('Picture and scale');
+  expect(field('Elevation (m)').value).toBe('');
+  type('Elevation (m)', '4.5');
+  click('Save');
+  await saved();
+  expect(keyed(theDraft(), 'up').z).toBe(4.5);
+});
+
+it('floors may leave a gap but not run into each other, and one moved below the ground floor is counted from there', async () => {
+  startWith(twoFloors());
+  show();
+  await tab('Picture and scale');
+  toFloor(/First floor/);
+  type('Elevation (m)', '2.9');
+  expect(screen.getByText(/“First floor” starts below the ceiling of “Ground floor”/)).toBeTruthy();
+  expect(button('Save').disabled).toBe(true);
+  type('Elevation (m)', '-4');
+  click('Save');
+  await saved();
+  expect(theDraft().floors.map(({ key, order, z }) => [key, order, z])).toEqual([['up', -1, -4], ['g', 0, 0]]);
+});
+
+it('without its second floor the plan is one of a single floor again, after a question', async () => {
+  startWith(twoFloors());
+  show();
+  await tab('Picture and scale');
+  toFloor(/First floor/);
+  click('Remove floor');
+  expect((await screen.findByRole('dialog')).textContent).toContain('“First floor” and its 1 room');
+  await inDialog('Remove floor');
+  await waitFor(() => expect(screen.queryByRole('radiogroup')).toBeNull());
+  expect(text('Name of the floor').value).toBe('Ground floor');
+  click('Save');
+  await saved();
+  expect(theDraft()).toEqual(draft());
+});
+
+it('two floors go live together, and an earlier version with one floor comes back into the draft', async () => {
+  const versions: Record<number, string> = { 3: server.text };
+  const publish = on.PublishBuilding;
+  on.PublishBuilding = (v) => { const answer = publish(v); versions[server.version!] = server.text; return answer; };
+  on.RollbackBuilding = (v) => { server = { ...server, text: versions[v.version], stamp: server.stamp + 1 }; return { rollbackBuilding: building() }; };
+  on.BuildingVersions = () => ({ buildingVersions: Object.keys(versions).map(Number).reverse().map((version) => ({ version, publishedAt: '2026-12-20T10:00:00Z', publishedBy: 'ann' })) });
+  startWith(twoFloors());
+  // It stands upstairs while the ground floor is shown, and loses its place only with its floor.
+  placements = [...placements, { deviceToken: 'fan-9', floorKey: 'up', roomKey: 'office', point: { x: 1, y: 1, z: 1 } }];
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  expect((await screen.findByRole('dialog')).textContent).not.toContain('place:');
+  await inDialog('Publish');
+  expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
+  expect((JSON.parse(versions[4]) as PlanDocument).floors).toHaveLength(2);
+  toFloor(/First floor/);
+  await tab('Versions');
+  press((await screen.findAllByRole('button', { name: 'Copy to draft' }))[1]);
+  await inDialog('Copy to draft');
+  expect(await screen.findByText(/Version 3 is in the draft now/)).toBeTruthy();
+  expect(screen.queryByRole('radiogroup')).toBeNull();
+  expect(await screen.findByRole('button', { name: /^Cold store/ })).toBeTruthy();
+  click('Publish');
+  expect((await screen.findByRole('dialog')).textContent).toContain('1 device loses its place:fan-9');
+});
+
+it('a room the server refuses is shown on its floor', async () => {
+  startWith(twoFloors());
+  on.PublishBuilding = () => refusal({ code: 'INVALID_ARGUMENT', floor: 'up', room: 'office', reason: 'OVERLAPS' });
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  await inDialog('Publish');
+  expect(await screen.findByText(/“Office, First floor” needs work/)).toBeTruthy();
+  expect(text('Name of the room').value).toBe('Office');
+});
+
+it('a device is placed in the room of the floor that is shown, not in the one below it', async () => {
+  startWith(twoFloors());
+  const live = towerPlan();
+  const [up, ground] = live.floors;
+  placements = plan().placements;
+  on.PublishedBuilding = () => ({ publishedBuilding: { ...live, floors: [ground, up], building: building(), placements } });
+  on.PlaceDevice = (v) => {
+    placements = placements.map((p) => (p.deviceToken === 'pump-1' ? { ...p, floorKey: 'up', roomKey: v.request.roomKey, point: v.request.point } : p));
+    return { placeDevice: '5' };
+  };
+  show();
+  await tab('Devices');
+  fireEvent.click(await screen.findByRole('button', { name: /^Pump 1/ }));
+  expect(field('Pump 1, metres to the right').value).toBe('2');
+  toFloor(/First floor/);
+  // Its place below is not taken over.
+  expect(field('Pump 1, metres to the right').value).toBe('');
+  expect(button('Move here').disabled).toBe(true);
+  expect(document.querySelectorAll('[data-mark]')).toHaveLength(0);
+  type('Pump 1, metres to the right', '2');
+  type('Pump 1, metres ahead', '5');
+  expect(screen.getByText('In Office')).toBeTruthy();
+  click('Move here');
+  expect(await screen.findByText('Pump 1 is in Office now.')).toBeTruthy();
+  expect(calls('PlaceDevice')[0].variables.request).toMatchObject({ roomKey: 'office', point: { x: 2, y: 5, z: 1 } });
+  expect(screen.getByRole('button', { name: /^Pump 1/ }).textContent).toContain('Office, First floor');
+  fireEvent.click(screen.getByRole('button', { name: /^Cold store temperature/ }));
+  expect(screen.getByRole('radio', { name: /Ground floor/ }).getAttribute('aria-checked')).toBe('true');
 });
