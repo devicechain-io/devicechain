@@ -129,6 +129,29 @@ const (
 		`publishedDashboard(token:$token){version definition}}`
 )
 
+// qProfilesBeforeOutcome is qProfiles for an instance that does not serve outcome limits yet.
+var qProfilesBeforeOutcome = strings.ReplaceAll(qProfiles, " outcome ", " ")
+
+// outcomeUnserved reports that the instance refused a profile read only because it does not
+// know the outcome field.
+func outcomeUnserved(err error) bool {
+	var messages []string
+	var unsupported *userclient.UnsupportedFeatureError
+	var refused *userclient.GraphQLError
+	switch {
+	case errors.As(err, &unsupported):
+		messages = unsupported.Messages
+	case errors.As(err, &refused):
+		messages = refused.Messages
+	}
+	for _, m := range messages {
+		if !strings.HasPrefix(m, `Cannot query field "outcome" on type "DeviceProfile`) {
+			return false
+		}
+	}
+	return len(messages) > 0
+}
+
 // ---- the live snapshot -------------------------------------------------------------------
 
 // PublishedView is the part of a profile the active published version freezes and the API
@@ -196,6 +219,8 @@ type Live struct {
 	Dashboards   map[string]*LiveDashboard
 	// DashboardTokens is every dashboard in the tenant, whether or not its definition was read.
 	DashboardTokens []string
+	// OutcomeUnserved is set when the instance serves no outcome limits on its profiles.
+	OutcomeUnserved bool
 	// Skipped lists kinds left out because the instance does not serve their area.
 	Skipped []string
 }
@@ -380,6 +405,7 @@ type apiProfile struct {
 }
 
 func (l *Live) loadProfiles(ctx context.Context, c Client, ep Endpoints) error {
+	document := qProfiles
 	return paged(func(page int) (int, *int, error) {
 		var out struct {
 			R struct {
@@ -388,7 +414,12 @@ func (l *Live) loadProfiles(ctx context.Context, c Client, ep Endpoints) error {
 			} `json:"deviceProfiles"`
 		}
 		vars := map[string]any{"criteria": map[string]any{"pageNumber": page, "pageSize": pageSize}}
-		if err := c.Query(ctx, ep.DeviceManagement, qProfiles, vars, &out); err != nil {
+		err := c.Query(ctx, ep.DeviceManagement, document, vars, &out)
+		if !l.OutcomeUnserved && outcomeUnserved(err) {
+			l.OutcomeUnserved, document = true, qProfilesBeforeOutcome
+			err = c.Query(ctx, ep.DeviceManagement, document, vars, &out)
+		}
+		if err != nil {
 			return 0, nil, areaErr("profiles", err)
 		}
 		for _, a := range out.R.Results {
