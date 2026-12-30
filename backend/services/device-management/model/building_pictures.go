@@ -110,6 +110,10 @@ func (d *PictureTarget) locked(ctx context.Context, reserve bool, fn func(*gorm.
 		if b.Token != d.building.Token {
 			return ErrBuildingConflict
 		}
+		// The body takes minutes to arrive: the draft may have gained places since the first check.
+		if err := checkStoredPlanAccess(ctx, b.Draft); err != nil {
+			return err
+		}
 		return fn(tx)
 	}, readCommittedTx(d.db)...)
 }

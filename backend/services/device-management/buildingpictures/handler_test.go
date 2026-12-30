@@ -31,12 +31,16 @@ import (
 
 type captureStore struct {
 	blob.Store
-	data []byte
+	data   []byte
+	during func() // runs in the middle of a Put
 }
 
 func (s *captureStore) Put(_ context.Context, key blob.Key, r io.Reader, opts blob.PutOptions) (blob.Ref, error) {
 	var err error
 	s.data, err = io.ReadAll(r)
+	if s.during != nil {
+		s.during()
+	}
 	return blob.Ref{Backend: "filesystem", Key: "inst/" + key.Tenant + "/" + key.Purpose + "/" + key.ID}, err
 }
 
@@ -47,6 +51,11 @@ func (s *captureStore) Stat(_ context.Context, ref blob.Ref) (blob.Info, error) 
 	return blob.Info{Key: ref.Key, Size: int64(len(s.data))}, nil
 }
 
+func (s *captureStore) Delete(context.Context, blob.Ref) error {
+	s.data = nil
+	return nil
+}
+
 func uploadFixture(t *testing.T, scoped bool) (*Handler, *http.Request, *captureStore) {
 	t.Helper()
 	return tenantUpload(t, "acme", scoped)
@@ -54,7 +63,7 @@ func uploadFixture(t *testing.T, scoped bool) (*Handler, *http.Request, *capture
 
 func tenantUpload(t *testing.T, tenant string, scoped bool) (*Handler, *http.Request, *captureStore) {
 	t.Helper()
-	db := putest.NewSQLiteDB(t, &model.Building{}, &model.BuildingPicture{})
+	db := putest.NewSQLiteDB(t, &model.Building{}, &model.BuildingVersion{}, &model.BuildingPicture{})
 	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db.WithContext(core.WithSystemContext(t.Context()))))
 	ctx := core.WithTenant(t.Context(), tenant)
 	require.NoError(t, db.WithContext(ctx).Create(&model.Building{Token: "hq", Draft: datatypes.JSON("{}")}).Error)
@@ -136,6 +145,46 @@ func TestPictureNeedsPlacesOfDraft(t *testing.T) {
 		pictureLogin(t, h, r, "acme", false, string(auth.DeviceWrite), string(auth.LocationInstalledRead))
 		w := putPicture(h, r)
 		require.Equal(t, 200, w.Code, w.Body.String())
+	}
+}
+
+// callReader runs a step when the first byte is asked for.
+type callReader struct {
+	io.Reader
+	step func()
+}
+
+func (r *callReader) Read(p []byte) (int, error) {
+	if r.step != nil {
+		r.step()
+		r.step = nil
+	}
+	return r.Reader.Read(p)
+}
+
+func TestPictureDraftGainsPlaces(t *testing.T) {
+	for _, during := range []string{"body", "put"} {
+		t.Run(during, func(t *testing.T) {
+			h, r, store := uploadFixture(t, false)
+			db := h.api.RDB.DB(core.WithTenant(t.Context(), "acme"))
+			saved := false
+			save := func() {
+				saved = true
+				draft := datatypes.JSON(`{"schemaVersion":3,"equipment":[{"key":"p1"}]}`)
+				require.NoError(t, db.Model(&model.Building{}).Where("token = ?", "hq").Update("draft", draft).Error)
+			}
+			if during == "body" {
+				r.Body = io.NopCloser(&callReader{r.Body, save})
+			} else {
+				store.during = save
+			}
+			require.Equal(t, 403, putPicture(h, r).Code)
+			require.True(t, saved)
+			require.Empty(t, store.data)
+			var rows int64
+			require.NoError(t, db.Model(&model.BuildingPicture{}).Count(&rows).Error)
+			require.Zero(t, rows)
+		})
 	}
 }
 
