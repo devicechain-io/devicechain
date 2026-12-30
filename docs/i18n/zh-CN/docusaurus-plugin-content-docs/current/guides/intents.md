@@ -263,6 +263,8 @@ mutation Publish($token: String!, $digest: String!) {
 
 可执行意图是预览功能，默认关闭。执行中的意图通过普通的[批量变更](./bulk-changes.md)，每次在少量设备上更改与其不一致的配置键。
 
+只有 `class` 为 `OPTIMIZATION`、并且设置某个配置值（而不是清除该值）的意图才能执行。审核也会接受其他意图，但随后 `prepareIntentExecution` 会拒绝它们。请在发布前检查类别：要更改类别，必须编辑草稿并发布新版本，而且 `SHADOW` 中的 24 小时会重新开始计算。
+
 **限制：仅适用于未[强制执行控制保持和声明](./enforcing-control-holds.md)的租户。** 租户强制执行期间，其期望配置对意图关闭。启动意图会被拒绝并返回 `DESIRED_CONFIGURATION_CLOSED`，已启动的意图不再创建批量变更，未完成的批量变更中剩余的行会以同一代码跳过。
 
 ### 开启 {#acting-intents-on}
