@@ -46,6 +46,16 @@ type PictureTarget struct {
 
 // PictureTarget pins the tenant and building before the first body read.
 func (api *Api) PictureTarget(ctx context.Context, token string, s PictureStorage) (*PictureTarget, error) {
+	return api.pictureTarget(ctx, token, s, false)
+}
+
+// PictureUploadTarget is PictureTarget for a write. Like every other write to a
+// building, it refuses a caller who may not see the places its draft holds.
+func (api *Api) PictureUploadTarget(ctx context.Context, token string, s PictureStorage) (*PictureTarget, error) {
+	return api.pictureTarget(ctx, token, s, true)
+}
+
+func (api *Api) pictureTarget(ctx context.Context, token string, s PictureStorage, upload bool) (*PictureTarget, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
 		return nil, core.ErrNoTenant
@@ -60,8 +70,8 @@ func (api *Api) PictureTarget(ctx context.Context, token string, s PictureStorag
 	if err := rdb.CheckTenantFence(observe, api.RDB.DB(observe), tenant); err != nil {
 		return nil, err
 	}
-	// BuildingByToken refuses scoped writes before querying.
-	b, err := api.buildingByToken(ctx, token, false)
+	// buildingByToken refuses scoped writes before querying, and checks a draft it loads.
+	b, err := api.buildingByToken(ctx, token, upload)
 	if err != nil {
 		return nil, err
 	}

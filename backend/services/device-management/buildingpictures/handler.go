@@ -116,7 +116,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid building token or SHA-256", 400)
 		return
 	}
-	dst, err := h.api.PictureTarget(ctx, token, h.storage)
+	dst, err := h.api.PictureUploadTarget(ctx, token, h.storage)
 	if err != nil {
 		fail(w, err)
 		return
@@ -216,6 +216,8 @@ func fail(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		http.Error(w, "building not found", 404)
+	case errors.Is(err, auth.ErrForbidden):
+		http.Error(w, "forbidden", 403)
 	case errors.Is(err, rdb.ErrTenantPurged):
 		http.Error(w, "tenant unavailable", 403)
 	case errors.Is(err, model.ErrPictureQuota):

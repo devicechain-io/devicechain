@@ -118,6 +118,33 @@ func TestPictureScopeBeforeBody(t *testing.T) {
 	require.Equal(t, int(r.ContentLength), body.Len())
 }
 
+func TestPictureNeedsPlacesOfDraft(t *testing.T) {
+	for _, field := range []string{"equipment", "pipes"} {
+		h, r, store := uploadFixture(t, false)
+		db := h.api.RDB.DB(core.WithTenant(t.Context(), "acme"))
+		draft := datatypes.JSON(`{"schemaVersion":3,"` + field + `":[{"key":"p1"}]}`)
+		require.NoError(t, db.Model(&model.Building{}).Where("token = ?", "hq").Update("draft", draft).Error)
+		body := bytes.NewReader(samplePNG(t))
+		r.Body = io.NopCloser(body)
+		require.Equal(t, 403, putPicture(h, r).Code)
+		require.Equal(t, int(r.ContentLength), body.Len())
+		require.Empty(t, store.data)
+		var rows int64
+		require.NoError(t, db.Model(&model.BuildingPicture{}).Count(&rows).Error)
+		require.Zero(t, rows)
+
+		pictureLogin(t, h, r, "acme", false, string(auth.DeviceWrite), string(auth.LocationInstalledRead))
+		w := putPicture(h, r)
+		require.Equal(t, 200, w.Code, w.Body.String())
+	}
+}
+
+func TestPictureForbiddenResponse(t *testing.T) {
+	w := httptest.NewRecorder()
+	fail(w, auth.ErrForbidden)
+	require.Equal(t, 403, w.Code)
+}
+
 func TestPictureStreamLimit(t *testing.T) {
 	h, r, _ := uploadFixture(t, false)
 	body := strings.NewReader(strings.Repeat("x", MaxBytes+50))
