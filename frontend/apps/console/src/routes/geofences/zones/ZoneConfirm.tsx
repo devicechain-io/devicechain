@@ -92,7 +92,8 @@ export function ZoneConfirm({ write, saved, moved, onClose, onDone }: {
   );
 }
 
-function Contents({ write, review }: { write: ZoneWrite; review: Reviewed }) {
+/** The zone under review. A fence that has no ID yet is shown by its name alone. */
+export function Contents({ write, review }: { write: Pick<ZoneWrite, 'token' | 'name'>; review: Reviewed }) {
   const { t } = useTranslation(['zones', 'common']);
   const { draft, placement: p } = review.zone;
   const prism = draft.kind === PRISM_3D;
@@ -103,7 +104,7 @@ function Contents({ write, review }: { write: ZoneWrite; review: Reviewed }) {
       <div className="min-w-0 space-y-4">
         <DetailList>
           <Detail label={t('fence')} className="wrap-anywhere">{recordName({ token: write.token, name })}</Detail>
-          {name && <Detail label={t('common:colToken')} className="font-mono wrap-anywhere">{write.token}</Detail>}
+          {name && write.token && <Detail label={t('common:colToken')} className="font-mono wrap-anywhere">{write.token}</Detail>}
           <Detail label={t('shape')}>{t(prism ? 'prism' : 'corridor')}</Detail>
           <Detail label={t('frame')} className="wrap-anywhere">{t('frameValue', { frame: review.frameToken, revision: review.frameRevision })}</Detail>
           <Detail label={t('placement')}>
@@ -117,27 +118,36 @@ function Contents({ write, review }: { write: ZoneWrite; review: Reviewed }) {
       </div>
       <div className="min-w-0 space-y-4">
         <ZonePlan draft={draft} />
-        <table className="w-full text-sm tabular-nums" data-testid="zone-confirm-points">
-          <thead className="text-xs text-muted-foreground">
-            <tr className="border-b text-right">
-              <th scope="col" className="py-1 text-left">{t('number')}</th>
-              <th scope="col">{t('axis_x')}</th>
-              <th scope="col">{t('axis_y')}</th>
-              {!prism && <th scope="col">{t('axis_z')}</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {draft.points.map((point, index) => (
-              <tr key={point.id} className="border-b text-right last:border-0">
-                <th scope="row" className="py-1 text-left font-normal text-muted-foreground">{index + 1}</th>
-                <td>{formatExactNumber(Number(point.x))}</td>
-                <td>{formatExactNumber(Number(point.y))}</td>
-                {!prism && <td>{formatExactNumber(Number(point.z))}</td>}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ZonePoints draft={draft} />
       </div>
     </div>
+  );
+}
+
+/** The corners or points of a zone as numbers: what a person who cannot see the plan agrees to. */
+export function ZonePoints({ draft, label }: { draft: ZoneDraft; label?: string }) {
+  const { t } = useTranslation('zones');
+  const prism = draft.kind === PRISM_3D;
+  return (
+    <table aria-label={label} className="w-full text-sm tabular-nums" data-testid="zone-confirm-points">
+      <thead className="text-xs text-muted-foreground">
+        <tr className="border-b text-right">
+          <th scope="col" className="py-1 text-left">{t('number')}</th>
+          <th scope="col">{t('axis_x')}</th>
+          <th scope="col">{t('axis_y')}</th>
+          {!prism && <th scope="col">{t('axis_z')}</th>}
+        </tr>
+      </thead>
+      <tbody>
+        {draft.points.map((point, index) => (
+          <tr key={point.id} className="border-b text-right last:border-0">
+            <th scope="row" className="py-1 text-left font-normal text-muted-foreground">{index + 1}</th>
+            <td>{formatExactNumber(Number(point.x))}</td>
+            <td>{formatExactNumber(Number(point.y))}</td>
+            {!prism && <td>{formatExactNumber(Number(point.z))}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
