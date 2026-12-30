@@ -11,43 +11,41 @@ import type { ConfirmOptions } from '@/components/ui/confirm-dialog';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { Notice } from '@/components/ui/notice';
-import { NumberField } from '@/components/ui/number-field';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
+import { BindingFields } from './BindingFields';
 import {
   KINDS, MAX_EQUIPMENT, SIDES, equipmentAt, equipmentProblem, footprint, isDrawable, isPlaced, newEquipment, pipesOf, roomOf, type Equipment, type Kind, type Metres3,
 } from './equipment';
 import { metresText } from './plan-device';
 import type { Floor, PlanDocument } from './plan-document';
 import { PlanCanvas } from './PlanCanvas';
+import { Field } from './PointFields';
 import type { Paper } from './RoomTracer';
 import type { Point } from './transform';
 
-const ANY_STEP = 'any';
 const PLACE = ['right', 'ahead', 'aboveFloor'] as const;
 const SIZE = ['width', 'depth', 'floorHeight'] as const;
 const FIELDS = 'grid grid-cols-3 items-end gap-2';
 
-/** A cleared number stays so, as not a number: the plan is not saved with it. */
-function Field({ id, label, value, min, max, onChange }: { id: string; label: string; value: number; min?: number; max?: number; onChange: (value: number) => void }) {
-  return (
-    <FormField label={label} htmlFor={id}>
-      <NumberField id={id} value={Number.isNaN(value) ? '' : String(value)} min={min} max={max} step={ANY_STEP} emptyOnInvalid onValueChange={(text) => onChange(text === '' ? NaN : Number(text))} />
-    </FormField>
-  );
-}
-
 const replaced = (all: Metres3, at: number, value: number) => all.map((old, i) => (i === at ? value : old)) as unknown as Metres3;
 
-export function PlaceEquipment({ picture, lie, plan, floor, ask, onChange }: Paper & {
+export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask, onChange }: Paper & {
   plan: PlanDocument;
   floor: Floor;
+  /** The one whose device the server did not find. */
+  refused?: Equipment | null;
   ask: (options: ConfirmOptions) => Promise<boolean>;
   onChange: (change: (equipment: Equipment[]) => Equipment[]) => void;
 }) {
   const { t } = useTranslation('buildings');
-  const [chosen, setChosen] = useState<string>();
+  const [chosen, setChosen] = useState(refused?.key);
+  const [seen, see] = useState(refused);
+  if (refused !== seen) {
+    see(refused);
+    if (refused) setChosen(refused.key);
+  }
   const [moving, setMoving] = useState(false);
   const [said, say] = useState('');
   const all = plan.equipment ?? [];
@@ -122,9 +120,8 @@ export function PlaceEquipment({ picture, lie, plan, floor, ask, onChange }: Pap
             <div className={FIELDS}>
               {SIZE.map((name, i) => <Field key={name} id={`equipment-${name}`} label={t(name)} value={body.size[i]} min={SIDES[0]} max={SIDES[1]} onChange={(value) => change({ size: replaced(body.size, i, value) })} />)}
             </div>
-            <FormField label={t('turned')} htmlFor="equipment-turned" description={t('turnedHelp')}>
-              <NumberField id="equipment-turned" value={Number.isNaN(body.yawDegrees) ? '' : String(body.yawDegrees)} min={0} max={359.999} step={ANY_STEP} emptyOnInvalid onValueChange={(text) => change({ yawDegrees: text === '' ? NaN : Number(text) })} />
-            </FormField>
+            <Field id="equipment-turned" label={t('turned')} description={t('turnedHelp')} value={body.yawDegrees} min={0} max={359.999} onChange={(yawDegrees) => change({ yawDegrees })} />
+            <BindingFields key={body.key} kind={body.kind} binding={body.binding} refused={body === refused} onChange={(binding) => change({ binding })} />
             <div className="flex flex-wrap gap-2">
               {isPlaced(body) && <Button size="sm" variant={moving ? 'default' : 'outline'} aria-pressed={moving} onClick={() => { setMoving(!moving); say(moving ? '' : t('equipment_place')); }}><Move />{t('moveEquipment')}</Button>}
               <Button size="sm" variant="outline" onClick={() => void remove()}><Trash2 />{t('removeEquipment')}</Button>

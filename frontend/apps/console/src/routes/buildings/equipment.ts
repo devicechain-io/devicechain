@@ -3,6 +3,7 @@
 
 // The equipment on a plan: where it stands, how it is turned and how large it is. The rules are the
 // server's own, so that what it would refuse is said before the plan is saved.
+import type { SeverityLevel } from '@devicechain/widget-sdk/thresholds';
 import type { Floor, PlanDocument, PlanWork } from './plan-document';
 import { holds, isBlank } from './rings';
 import { mm, type Point } from './transform';
@@ -24,8 +25,27 @@ export interface Equipment {
   yawDegrees: number;
   /** Width, depth and height before it is turned. */
   size: Metres3;
-  /** The device and metric it shows. Kept as it is. */
-  binding: Record<string, unknown>;
+  /** The device and metric it shows. */
+  binding: Binding;
+}
+
+/** From this value on, up to the next one, the reading is at this level. */
+export interface Limit {
+  value: number;
+  level: SeverityLevel;
+}
+
+export interface Binding {
+  /** By number and ID: a new device with an old ID is another device. */
+  device?: { id: string; token: string };
+  /** Empty until someone chose one. It is never chosen for them. */
+  metricKey: string;
+  onAt?: number;
+  thresholds: Limit[];
+  staleAfterSeconds: number;
+  /** The scale of a tank, and of nothing else. */
+  min?: number;
+  max?: number;
 }
 
 /** A pipe between two of them. Kept as it is, and gone when one of its ends is. */
@@ -42,11 +62,39 @@ export const MAX_EQUIPMENT = 200;
 export const SIDES = [0.1, 10] as const;
 const SIZES: Record<Kind, Metres3> = { pump: [0.6, 1, 0.6], fan: [1, 1, 1], valve: [0.3, 0.3, 0.4], tank: [1.5, 1.5, 2] };
 
-/** Without a place yet and without a device. What it reads is written out as the server would fill it in. */
+/** Without a device, written out as the server would fill it in. */
+const NO_BINDING: Binding = { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 };
+export const MAX_LIMITS = 8;
+export const NEW_LIMIT: Limit = { value: NaN, level: 'warning' };
+/** Seconds after which a reading no longer speaks for now. */
+export const STALE = [60, 86_400] as const;
+
+export type BindingProblem = 'metric' | 'scale' | 'onAt' | 'stale' | 'limits';
+export function bindingProblem(kind: Kind, { device, metricKey, onAt, thresholds, staleAfterSeconds: stale, min, max }: Binding): BindingProblem | null {
+  if (device && !metricKey.trim()) return 'metric';
+  if (kind === 'tank' && (device || min !== undefined || max !== undefined) && !(min! < max!)) return 'scale';
+  if (onAt !== undefined && !Number.isFinite(onAt)) return 'onAt';
+  if (!(Number.isInteger(stale) && stale >= STALE[0] && stale <= STALE[1])) return 'stale';
+  return thresholds.every(({ value }, i) => Number.isFinite(value) && thresholds.findIndex((other) => other.value === value) === i) ? null : 'limits';
+}
+
+/** Another device has other metrics: which one counts is asked again. */
+export const linkedTo = (binding: Binding, device: NonNullable<Binding['device']>): Binding => (binding.device?.id === device.id ? binding : { ...binding, device, metricKey: '' });
+
+/** Without its device. The settings stay for the next one, unless the server would refuse them as they are. */
+export function unlinked(kind: Kind, { device: _, ...binding }: Binding): Binding {
+  const left = { ...binding, metricKey: '' };
+  return bindingProblem(kind, left) ? NO_BINDING : left;
+}
+
+/** As the server wants it: its limits in rising order. */
+const settledBinding = (binding: Binding): Binding => ({ ...binding, thresholds: [...binding.thresholds].sort((a, b) => a.value - b.value) });
+
+/** Without a place yet and without a device. */
 export const newEquipment = (kind: Kind, label: string, { key, height }: Floor): Equipment => ({
   key: `equipment-${crypto.randomUUID().slice(0, 8)}`, label, kind, floorKey: key, roomKey: '', base: [NaN, NaN, 0], yawDegrees: 0,
   size: [SIZES[kind][0], SIZES[kind][1], height >= SIDES[0] ? Math.min(SIZES[kind][2], height) : SIZES[kind][2]],
-  binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 },
+  binding: NO_BINDING,
 });
 
 const placeOf = ({ base: [x, y] }: Equipment): Point => [x, y];
@@ -61,10 +109,10 @@ export function roomOf(body: Equipment, { rooms }: Floor) {
 const mm3 = ([a, b, c]: Metres3): Metres3 => [mm(a), mm(b), mm(c)];
 /** As the server stores it: whole millimetres, and the room that follows from the place. */
 export const settledBody = (body: Equipment, floor: Floor): Equipment => ({
-  ...body, label: body.label.trim(), base: mm3(body.base), size: mm3(body.size), roomKey: roomOf(body, floor)?.key ?? body.roomKey,
+  ...body, label: body.label.trim(), base: mm3(body.base), size: mm3(body.size), roomKey: roomOf(body, floor)?.key ?? body.roomKey, binding: settledBinding(body.binding),
 });
 
-export type EquipmentProblem = 'place' | 'label' | 'size' | 'direction' | 'up' | 'high' | 'room';
+export type EquipmentProblem = 'place' | 'label' | 'size' | 'direction' | 'up' | 'high' | 'room' | BindingProblem;
 export function equipmentProblem(body: Equipment, floor: Floor): EquipmentProblem | null {
   const [up, high] = [mm(body.base[2]), mm(body.size[2])];
   if (!isPlaced(body)) return 'place';
@@ -73,7 +121,7 @@ export function equipmentProblem(body: Equipment, floor: Floor): EquipmentProble
   if (!(body.yawDegrees >= 0 && body.yawDegrees < 360)) return 'direction';
   if (!(up >= 0)) return 'up';
   if (mm(up + high) > mm(floor.height)) return 'high';
-  return roomOf(body, floor) ? null : 'room';
+  return roomOf(body, floor) ? bindingProblem(body.kind, body.binding) : 'room';
 }
 
 export function wrongEquipment({ floors, equipment = [] }: PlanDocument): { of: Floor; body: Equipment } | undefined {

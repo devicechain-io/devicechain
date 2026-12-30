@@ -107,6 +107,18 @@ const equipped = () => {
     pipes: [{ key: 'pipe-1', label: 'Supply pipe', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'tank-1', port: 'out' }, to: { equipmentKey: 'pump-1', port: 'in' }, bends: [], binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 } }],
   }) } };
 };
+/** The same with a tank and a fan linked to a device; the metric of the fan is still to be chosen. */
+const linked = () => {
+  const { buildingDraft } = equipped();
+  const document = JSON.parse(buildingDraft.document);
+  document.equipment[0].binding = { device: { id: '1', token: 'tank-1' }, metricKey: 'level', onAt: 1, min: 0, max: 100, thresholds: [{ value: 0, level: 'critical' }, { value: 15, level: 'normal' }], staleAfterSeconds: 180 };
+  document.equipment[2].binding = { ...document.equipment[2].binding, device: { id: '2', token: 'pump-1' } };
+  return { buildingDraft: { ...buildingDraft, document: JSON.stringify(document) } };
+};
+const motors: typeof answers = {
+  DevicesByTokenRows: ({ tokens }) => ({ devicesByToken: [{ id: '1', token: 'tank-1', name: 'Buffer tank' }, { id: '2', token: 'pump-1', name: 'Pump 1' }].filter(({ token }) => (tokens as string[]).includes(token)) }),
+  DeviceMetricVocabulary: () => ({ deviceMetricVocabulary: { metrics: [['level', '%'], ['speed', 'rpm'], ['temperature', '°C']].map(([metricKey, unit]) => ({ metricKey, dataType: 'DOUBLE', unit, minValue: null, maxValue: null, allowedValues: null, calculated: false })) } }),
+};
 /** A building as it is right after it was created. */
 const empty = { ...draft, floors: [{ ...draft.floors[0], rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 } }] };
 
@@ -297,6 +309,9 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   }, says: /In Store/ },
   { name: 'equipment', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); }, says: /The arrow on the drawing/ },
   { name: 'equipment-new', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: 'Valve', exact: true }).click(); }, says: /Click on the drawing where/ },
+  { name: 'equipment-device', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); await expect(page.getByRole('button', { name: /^Metric level/ })).toBeEnabled(); }, says: /Out of date after/ },
+  { name: 'equipment-metric', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); await page.getByRole('button', { name: 'Metric Choose a metric' }).click(); }, says: /Last reading 1,450 rpm/ },
+  { name: 'equipment-device-gone', over: { BuildingDraft: linked, ...motors, DevicesByTokenRows: () => ({ devicesByToken: [] }) }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); }, says: /The linked device tank-1 was deleted/ },
   { name: 'equipment-pipes', over: { BuildingDraft: equipped }, go: async (page) => {
     await edit(page, 'Equipment');
     await page.getByRole('button', { name: /^Buffer tank/ }).click();
@@ -505,7 +520,7 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
 });
 
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`equipment in ${language}, ${width}`, async ({ page, baseURL }) => {
-  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: equipped });
+  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: linked, ...motors });
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab').nth(2).click();
   await page.getByRole('button', { name: /^Air handler/ }).click();

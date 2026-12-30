@@ -14,12 +14,12 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { username: 'a
 import { stopTenantWork } from '@/auth/tenantSession';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import BuildingEditorPage from './BuildingEditorPage';
-import { equipmentAt, equipmentProblem, footprint, newEquipment, type Equipment } from './equipment';
+import { bindingProblem, equipmentAt, equipmentProblem, footprint, newEquipment, unlinked, type Binding, type Equipment, type Kind } from './equipment';
 import { draft, plan } from './fixtures.testutil';
 import type { PlanDocument } from './plan-document';
 import { toPixels } from './transform';
 
-const bound = { device: { id: '42', token: 'motor' }, metricKey: 'rpm.avg', onAt: 1, thresholds: [{ value: 3, level: 'warning' }], staleAfterSeconds: 60 };
+const bound: Binding = { device: { id: '42', token: 'motor' }, metricKey: 'rpm.avg', onAt: 1, thresholds: [{ value: 3, level: 'warning' }], staleAfterSeconds: 60 };
 const body = (over: Partial<Equipment> = {}): Equipment => ({ key: 'p1', label: 'Feed pump', kind: 'pump', floorKey: 'g', roomKey: 'plant', base: [2, 3, 0.5], yawDegrees: 90, size: [1, 2, 1], binding: bound, ...over });
 const pipe = { key: 'pipe-1', label: 'Supply pipe', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'p1', port: 'out' }, to: { equipmentKey: 't1', port: 'in' }, bends: [[4, 3, 1]], binding: bound };
 /** Two floors, the upper one first and its picture turned; two bodies joined by a pipe downstairs and one upstairs. */
@@ -35,11 +35,14 @@ const forbidden = { errors: [{ message: 'forbidden', extensions: { code: 'FORBID
 let server: { document: PlanDocument; stamp: number };
 let equipmentWrites: boolean;
 let saves: PlanDocument[];
+/** The devices there are: their numbers, and what they last sent. */
+let devices: Record<string, { id: string; sent: Record<string, number | string> }>;
 let answerSave: (() => object | null) | undefined;
 const building = () => ({ ...plan().building, updatedAt: `2026-12-20T10:00:0${server.stamp}Z` });
 beforeEach(() => {
   server = { document: equipped(), stamp: 0 };
   h.authorities = ['*'];
+  devices = { motor: { id: '42', sent: { 'rpm.avg': 1450 } }, spare: { id: '43', sent: { flow: 3, mode: 'eco', amps: 7 } } };
   equipmentWrites = true; saves = []; answerSave = undefined;
   setAuthTokenGetter(async () => 'ann');
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
@@ -51,6 +54,11 @@ beforeEach(() => {
       if (answerSave && !answerSave()) throw new TypeError('no answer');
       return Response.json(answerSave?.() ?? { data: { saveBuildingDraft: building() } });
     }
+    const row = ([token, { id }]: [string, { id: string }]) => ({ id, token, name: token === 'spare' ? 'Spare motor' : null });
+    if (query.includes('devicesByToken(')) return Response.json({ data: { devicesByToken: Object.entries(devices).filter(([token]) => variables.tokens.includes(token)).map(row) } });
+    if (query.includes('devices(')) return Response.json({ data: { devices: { results: Object.entries(devices).map(row), pagination: { totalRecords: 2 } } } });
+    if (query.includes('latestMeasurements(')) return Response.json({ data: { latestMeasurements: Object.entries(devices[variables.deviceToken]?.sent ?? {}).map(([name, value]) => ({ name, value: typeof value === 'number' ? value : null, textValue: typeof value === 'string' ? value : null, occurredTime: '2026-12-20T10:00:00Z' })) } });
+    if (query.includes('deviceMetricVocabulary(')) return Response.json({ data: { deviceMetricVocabulary: { metrics: [['amps', 'DOUBLE', 'A'], ['mode', 'STRING', null], ['volts', 'DOUBLE', 'V']].map(([metricKey, dataType, unit]) => ({ metricKey, dataType, unit, calculated: false })) } } });
     if (query.includes('buildingDraft(') && server.document.equipment && !h.authorities.some((right) => right === '*' || right.startsWith('location:'))) return Response.json(forbidden);
     return Response.json({ data: query.includes('buildingDraft(')
       ? { buildingDraft: { document: JSON.stringify(server.document), updatedAt: building().updatedAt, severalFloors: true, equipmentWrites } } : { buildingsByToken: [building()] } });
@@ -237,6 +245,82 @@ it('the reason of the server names the equipment as the person does, and a lost 
   expect(await screen.findByText(/It says: equipment “Buffer tank”: tank requires/)).toBeTruthy();
   answerSave = () => null;
   expect((await save()).equipment![1].base[2]).toBe(0.25);
+});
+
+const choose = async (field: RegExp, option: RegExp) => {
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: field }).disabled).toBe(false));
+  click(field);
+  const list = within(await screen.findByRole('dialog'));
+  fireEvent.click(await list.findByRole('button', { name: option }));
+};
+const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+
+it('a linked device has no metric until someone chooses one, and the page says that it is missing', async () => {
+  server.document.equipment![0].binding = newEquipment('pump', '', draft().floors[0]).binding;
+  await open();
+  click(/^Feed pump/);
+  await choose(/^Device/, /Spare motor/);
+  expect(await screen.findByRole('button', { name: 'Metric Choose a metric' })).toBeTruthy();
+  expect(screen.getByText(/^“Feed pump, Ground floor” needs work.*Choose which metric of its device it shows/)).toBeTruthy();
+  expect(saveButton().disabled).toBe(true);
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: /^Metric/ }).disabled).toBe(false));
+  click(/^Metric/);
+  const offered = within(await screen.findByRole('dialog')).getAllByRole('button').map((option) => option.textContent);
+  // Declared or sent, but never one that is text.
+  expect(offered).toEqual(['ampsLast reading 7 A', 'flowLast reading 3', 'voltsV']);
+  expect(saveButton().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: /^flow/ }));
+  expect((await save()).equipment![0].binding).toEqual({ device: { id: '43', token: 'spare' }, metricKey: 'flow', onAt: 1, thresholds: [], staleAfterSeconds: 180 });
+});
+
+it('another device asks for its metric again and keeps the limits; the settings are saved in rising order', async () => {
+  await open();
+  click(/^Buffer tank/);
+  await choose(/^Device/, /Spare motor/);
+  expect(await screen.findByRole('button', { name: 'Metric Choose a metric' })).toBeTruthy();
+  await choose(/^Metric/, /^amps/);
+  type('Full at', '12.5'); type('Out of date after (s)', '600');
+  click('Add limit');
+  expect(saveButton().disabled).toBe(true);
+  type('Limit 2, from', '3');
+  expect(saveButton().disabled).toBe(true);
+  type('Limit 2, from', '-1');
+  expect((await save()).equipment![1].binding).toEqual({ device: { id: '43', token: 'spare' }, metricKey: 'amps', onAt: 1, thresholds: [{ value: -1, level: 'warning' }, { value: 3, level: 'warning' }], staleAfterSeconds: 600, min: 0, max: 12.5 });
+});
+
+it('a device that was deleted or replaced under the same ID can be unlinked', async () => {
+  devices.motor.id = '77';
+  await open();
+  click(/^Feed pump/);
+  expect(await screen.findByText(/^The linked device motor was deleted or replaced/)).toBeTruthy();
+  click('Remove link');
+  expect((await save()).equipment![0].binding).toEqual({ metricKey: '', onAt: 1, thresholds: bound.thresholds, staleAfterSeconds: 60 });
+});
+
+it('when the server no longer finds a device, its equipment is opened on its floor with the way to unlink it', async () => {
+  await open();
+  click(/^Feed pump/);
+  type('Turned to the right (°)', '180');
+  answerSave = () => ({ errors: [{ message: 'unknown device for f1', extensions: { code: 'INVALID_VALUE' } }] });
+  click('Save');
+  expect(await screen.findByText(/the device linked to “Roof fan” was deleted or replaced/)).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('textbox').value).toBe('Roof fan');
+  answerSave = undefined;
+  click('Remove link');
+  expect((await save()).equipment![2].binding.device).toBeUndefined();
+});
+
+it.each<[string, Kind, Partial<Binding>, string | null]>([
+  ['as it is', 'pump', {}, null], ['no metric', 'pump', { metricKey: ' ' }, 'metric'], ['no device', 'tank', { device: undefined, metricKey: '' }, null],
+  ['a tank without a scale', 'tank', {}, 'scale'], ['an upside-down scale', 'tank', { min: 5, max: 5 }, 'scale'], ['a scale', 'tank', { min: -1, max: 5 }, null],
+  ['no value to be on from', 'fan', { onAt: NaN }, 'onAt'], ['too short', 'fan', { staleAfterSeconds: 59 }, 'stale'], ['half a second', 'fan', { staleAfterSeconds: 60.5 }, 'stale'], ['too long', 'fan', { staleAfterSeconds: 86401 }, 'stale'],
+  ['one limit twice', 'pump', { thresholds: [{ value: 1, level: 'minor' }, { value: 1, level: 'major' }] }, 'limits'], ['an empty limit', 'pump', { thresholds: [{ value: NaN, level: 'minor' }] }, 'limits'],
+])('says before saving what the server would refuse about the device: %s', (_, kind, over, want) => {
+  expect(bindingProblem(kind, { ...bound, ...over })).toBe(want);
+});
+
+it('unlinking keeps no half of a scale', () => {
+  expect(unlinked('tank', { ...bound, min: 0 })).toEqual({ metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 });
 });
 
 it('no more than 200 can be placed', async () => {
