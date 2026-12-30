@@ -161,6 +161,8 @@ Todo el flujo queda **previsto para v2.1, después de que las aprobaciones pasen
 (`schemaVersion` de 1 a 3); las direcciones que guardan y leen las imágenes de planta; y las páginas
 [Edificios](../user-guide/buildings.md) de la consola. Promoción: la regla predeterminada de dos versiones menores.
 
+La vista previa de geocercas de sala incluye `roomFences` en `publishedBuilding`, `bindRoomFence`, `retireRoomFence`, `previewBuildingPublication` y el argumento opcional `roomConfirmations` de `publishBuilding`.
+
 El widget de edificio para paneles también está en vista previa: el ID de widget `building` con sus opciones; en
 `@devicechain/dashboards`, los tipos `BuildingRead`, `BuildingRoomView` y `BuildingView`, y el método `readBuilding` de
 `WidgetDataSource` y `DashboardHub`; y el control de ajustes `building-token`. Promoción: la regla predeterminada de dos

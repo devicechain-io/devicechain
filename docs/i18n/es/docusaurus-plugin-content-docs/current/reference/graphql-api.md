@@ -81,6 +81,8 @@ El **reconocimiento delegado de alarmas (Preview)** en `device-management` permi
 
 Con la vista previa de edificios activa, `buildingView` devuelve solo las salas y los dispositivos visibles para quien consulta. Los contornos se expresan en metros con respecto a cada sala. Sin permiso para leer posiciones de instalación, cada posición es nula y `positionWithheld` es verdadero. `buildingReportedPositions` recibe hasta 100 tokens de dispositivo y sitúa en una sala la última posición que ha enviado cada uno. Requiere `location:read` además de `device:read`. Solo indica la sala cuando la posición es segura: para saber la planta hace falta un valor de `elevation` con un `verticalAccuracy` que quepa dentro de esa planta. Sin él, la planta queda sin determinar.
 
+Con la vista previa de geocercas de sala activa, los lectores con acceso a todo el inquilino pueden consultar `roomFences` en `publishedBuilding`. Use `bindRoomFence` para obtener un token estable para una regla de alarma y `retireRoomFence` tras eliminar las referencias. Ambas operaciones requieren la misma aprobación que crear una zona 3D. Antes de publicar cambios de forma, revise `previewBuildingPublication` y envíe las aprobaciones en orden como `roomConfirmations` a `publishBuilding`.
+
 Otros seis endpoints residen en un **plano de token de identidad separado**, no en el plano de
 inquilino. Están autorizados para el superusuario o el operador:
 

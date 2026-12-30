@@ -77,6 +77,8 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 
 With buildings Preview enabled, `buildingView` returns only rooms and devices visible to the caller. Room outlines use metres relative to each room. Without installed-position access, each device position is null and `positionWithheld` is true. `buildingReportedPositions` takes up to 100 device tokens and places the latest reported position of each device in a room. It requires `location:read` in addition to `device:read`. A room is named only when the position is certain: a floor needs a reported `elevation` with a `verticalAccuracy` that fits inside that floor. Without it the floor stays unknown.
 
+With the room fence Preview enabled, tenant-wide readers can list `roomFences` on `publishedBuilding`. Use `bindRoomFence` to get a stable token for an alarm rule and `retireRoomFence` after removing references. Both require the same approval as creating a 3D zone. Before publishing changed shapes, review `previewBuildingPublication` and send its approvals in order as `roomConfirmations` to `publishBuilding`.
+
 Six more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
 are authorized for the superuser or operator:
 

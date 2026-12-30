@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -85,6 +86,7 @@ type buildingPlan struct {
 	pins      []*placement
 	equipment []*buildingEquipment
 	pipes     []*buildingPipe
+	fences    []*roomFence
 	withheld  bool
 }
 
@@ -161,6 +163,16 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 			rooms[room.Key] = entry
 			level.rooms = append(level.rooms, entry)
 		}
+	}
+	if live.RoomFences != nil {
+		out.fences = make([]*roomFence, 0, len(live.RoomFences))
+	}
+	for _, owner := range live.RoomFences {
+		room := rooms[owner.SpaceKey]
+		if room == nil {
+			return nil, model.ErrBuildingConflict
+		}
+		out.fences = append(out.fences, &roomFence{room.key, room.name, owner.Token})
 	}
 	devices := make(map[uint]*DeviceResolver)
 	for _, d := range live.Devices {
@@ -272,6 +284,9 @@ type buildingFailure struct{ cause error }
 func (buildingFailure) Error() string   { return "building change failed" }
 func (e buildingFailure) Unwrap() error { return e.cause }
 func buildingError(err error) error {
+	if errors.Is(err, model.ErrFeatureOff) || actiongate.IsCode(err, actiongate.CodeMfaRequired) || actiongate.IsCode(err, actiongate.CodeStepUpRequired) {
+		return err
+	}
 	if errors.Is(err, auth.ErrForbidden) {
 		return auth.ErrForbidden
 	}
@@ -338,6 +353,7 @@ func buildingEpoch(id gql.ID) (int64, error) {
 func (r *SchemaResolver) PublishBuilding(ctx context.Context, a struct {
 	Token, ExpectedUpdatedAt string
 	ExpectedEpoch            gql.ID
+	RoomConfirmations        *[]model.ZoneConfirmation
 }) (*buildingVersion, error) {
 	actor, err := r.buildingWriter(ctx, true)
 	if err != nil {
@@ -347,7 +363,14 @@ func (r *SchemaResolver) PublishBuilding(ctx context.Context, a struct {
 	if err != nil {
 		return nil, err
 	}
-	v, err := r.GetApi(ctx).PublishBuilding(ctx, a.Token, a.ExpectedUpdatedAt, epoch, actor)
+	var approvals []model.ZoneConfirmation
+	if a.RoomConfirmations != nil {
+		if err := requireFenceAuthoring(ctx); err != nil {
+			return nil, err
+		}
+		approvals = *a.RoomConfirmations
+	}
+	v, err := r.GetApi(ctx).PublishBuilding(ctx, a.Token, a.ExpectedUpdatedAt, epoch, actor, approvals...)
 	return &buildingVersion{v}, buildingError(err)
 }
 

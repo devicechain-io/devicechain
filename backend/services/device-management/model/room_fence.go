@@ -39,9 +39,26 @@ type roomTarget struct {
 	key      string
 }
 
+type RoomFenceRequest struct {
+	Building, RoomKey string
+	Version           int32
+	ZoneConfirmation  ZoneConfirmation
+}
+
+func (api *Api) BindRoomFence(ctx context.Context, q RoomFenceRequest) (*GeoFence, error) {
+	return api.bindRoomFence(WithZoneConfirmation(ctx, &q.ZoneConfirmation), roomTarget{q.Building, q.Version, q.RoomKey})
+}
+
+func (api *Api) RetireRoomFence(ctx context.Context, q RoomFenceRequest) error {
+	return api.retireRoomFence(WithZoneConfirmation(ctx, &q.ZoneConfirmation), roomTarget{q.Building, q.Version, q.RoomKey}, q.ZoneConfirmation.FenceToken)
+}
+
 func (api *Api) roomWriter(ctx context.Context) error {
 	if err := refuseScopedWrite(ctx); err != nil {
 		return err
+	}
+	if !api.RoomFencesPreview() {
+		return ErrFeatureOff
 	}
 	person, err := zoneWriter(ctx, api.Zones3D)
 	if err != nil {
@@ -69,6 +86,29 @@ func (r roomTarget) lock(tx *gorm.DB) (*Building, error) {
 }
 
 const roomPrefix = "room-"
+
+// Under active_rules, a retired reservation cannot change between this read
+// and activation. Only explicit tokens name a reservation, never the wildcard.
+func checkRetiredRoomFences(tx *gorm.DB, rules map[string]string) error {
+	var tokens []string
+	for token := range rules {
+		if strings.HasPrefix(token, roomPrefix) {
+			tokens = append(tokens, token)
+		}
+	}
+	return rdb.ForEachKeyBatch(tokens, func(batch []string) error {
+		var retired []roomFence
+		q := tx.Select("token").Where("fence_id IS NULL").Limit(1)
+		if err := rdb.FindByKeys(q, &retired, "token", batch); err != nil {
+			return err
+		}
+		if len(retired) != 0 {
+			token := retired[0].Token
+			return fmt.Errorf("rule %q names retired room fence %q", rules[token], token)
+		}
+		return nil
+	})
+}
 
 func (api *Api) bindRoomFence(ctx context.Context, r roomTarget) (*GeoFence, error) {
 	if err := api.roomWriter(ctx); err != nil {

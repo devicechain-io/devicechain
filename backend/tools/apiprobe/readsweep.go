@@ -763,6 +763,8 @@ var sweepExemptions = map[string]string{
 		"proposal authority (which only an act:* OAuth grant or an agent service account's mint derives), " +
 		"and refuses a tenant administrator's console token by design; the policy rows it reads are swept " +
 		"through agentPolicy and seeded by the agent-policy entity",
+	"device-management.previewBuildingPublication": "requires the room fence Preview and a draft revision. The probe enables neither building nor zone writes.",
+
 	"device-management.buildings":         buildingsPreviewOff,
 	"device-management.buildingsByToken":  buildingsPreviewOff,
 	"device-management.publishedBuilding": buildingsPreviewOff,
