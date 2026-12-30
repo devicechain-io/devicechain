@@ -34,7 +34,7 @@ func serveInventory(ctx context.Context, runtime serverRuntime) error {
 		return errors.New("opening fleet observer database failed")
 	}
 	defer closeDB()
-	if runtime.verifyObserver(db) != nil {
+	if runtime.verifyObserver(ctx, db) != nil {
 		return errors.New("fleet observer database unverified")
 	}
 	dir := os.Getenv("DC_PROVIDER_READER_DIR")

@@ -38,7 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-var cell = readerBinding{Project: "project", ID: "east", UID: "original", Generation: 1, Intent: "request-one"}
+var cell = readerBinding{Project: "project", ID: "east", UID: "original", Generation: "first", Intent: "request-one"}
 
 func readerAdmin(t *testing.T, token string, expiry time.Time) client.WithWatch {
 	scheme := runtime.NewScheme()
@@ -263,32 +263,32 @@ func TestReaderIncompleteBinding(t *testing.T) {
 		func(b *readerBinding) { b.Project = "" },
 		func(b *readerBinding) { b.UID = "" },
 		func(b *readerBinding) { b.Intent = "" },
-		func(b *readerBinding) { b.Generation = 0 },
+		func(b *readerBinding) { b.Generation = "" },
 	} {
 		b := cell
 		change(&b)
 		entry.readerBinding = b
-		require.ErrorIs(t, s.writeReader(t.Context(), b, obj.UID, obj.ResourceVersion, entry), errCustody)
+		require.ErrorIs(t, s.writeReader(t.Context(), b, "", obj.UID, obj.ResourceVersion, entry), errCustody)
 	}
 	s.request = ""
 	obj.Annotations = s.annotations()
 	require.NoError(t, k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), obj, obj.Namespace))
 	entry.readerBinding = cell
-	require.ErrorIs(t, s.writeReader(t.Context(), cell, obj.UID, obj.ResourceVersion, entry), errCustody)
+	require.ErrorIs(t, s.writeReader(t.Context(), cell, "", obj.UID, obj.ResourceVersion, entry), errCustody)
 }
 
 func TestReaderStaleSecret(t *testing.T) {
 	ctx := t.Context()
 	k, s, obj, entry, token := readerSecretFixture(t)
-	require.ErrorIs(t, s.writeReader(ctx, cell, "replacement", "7", entry), errCustody)
-	require.NoError(t, s.writeReader(ctx, cell, obj.UID, "7", entry))
+	require.ErrorIs(t, s.writeReader(ctx, cell, "", "replacement", "7", entry), errCustody)
+	require.NoError(t, s.writeReader(ctx, cell, "", obj.UID, "7", entry))
 	current, err := s.api.Get(ctx, readerSecret, meta.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "other", string(current.Data["west"]))
 	var saved readerEntry
 	require.NoError(t, json.Unmarshal(current.Data[cell.ID], &saved))
 	require.True(t, saved.readerBinding == cell && bytes.Equal(saved.Kubeconfig, entry.Kubeconfig))
-	require.ErrorIs(t, s.writeReader(ctx, cell, obj.UID, "6", entry), errCustody)
+	require.ErrorIs(t, s.writeReader(ctx, cell, "", obj.UID, "6", entry), errCustody)
 	conflicted := false
 	k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
 		if conflicted {
@@ -298,10 +298,20 @@ func TestReaderStaleSecret(t *testing.T) {
 		conflicted = true
 		return true, nil, apierrors.NewConflict(v1.Resource("secrets"), readerSecret, errors.New(token))
 	})
-	err = s.writeReader(ctx, cell, obj.UID, current.ResourceVersion, entry)
+	err = s.writeReader(ctx, cell, "", obj.UID, current.ResourceVersion, entry)
 	require.True(t, conflicted, "expected an update-time conflict")
 	require.True(t, err == errCustody && !strings.Contains(err.Error(), token), "update error must be redacted")
-	require.NoError(t, s.writeReader(ctx, cell, obj.UID, current.ResourceVersion, nil))
+	renewed := *entry
+	renewed.Generation, renewed.Intent = "second", "request-two"
+	for _, previous := range []string{"", "older"} {
+		require.ErrorIs(t, s.writeReader(ctx, renewed.readerBinding, previous, obj.UID, current.ResourceVersion, &renewed), errCustody)
+	}
+	require.NoError(t, s.writeReader(ctx, renewed.readerBinding, "first", obj.UID, current.ResourceVersion, &renewed))
+	// A late retry of the replaced registration cannot bring its credential back.
+	current, err = s.api.Get(ctx, readerSecret, meta.GetOptions{})
+	require.NoError(t, err)
+	require.ErrorIs(t, s.writeReader(ctx, cell, "", obj.UID, current.ResourceVersion, entry), errCustody)
+	require.NoError(t, s.writeReader(ctx, renewed.readerBinding, "", obj.UID, current.ResourceVersion, nil))
 	current, err = s.api.Get(ctx, readerSecret, meta.GetOptions{})
 	require.NoError(t, err)
 	require.Len(t, current.Data, 1)

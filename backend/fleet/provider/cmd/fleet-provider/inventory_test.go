@@ -35,7 +35,7 @@ func TestInventoryDispatch(t *testing.T) {
 		return db, func() {}, nil
 	}}
 	require.ErrorContains(t, serve(r), "observer verifier required")
-	r.verifyObserver = func(pool *gorm.DB) error {
+	r.verifyObserver = func(_ context.Context, pool *gorm.DB) error {
 		require.Same(t, db, pool)
 		return errors.New("wrong login")
 	}

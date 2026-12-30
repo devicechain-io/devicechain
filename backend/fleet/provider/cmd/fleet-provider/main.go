@@ -50,13 +50,18 @@ func main() {
 		open: openDatabase, listen: (*http.Server).ListenAndServeTLS,
 		assets: os.DirFS("/srv/fleet"), trust: os.DirFS("/etc/fleet-provider/trust"),
 		standingURL: "https://devicechain-fleet-identity:9443",
+		verifyObserver: func(ctx context.Context, db *gorm.DB) error {
+			ctx, cancel := context.WithTimeout(ctx, pollInterval)
+			defer cancel()
+			return provider.VerifyObserverDatabase(ctx, db)
+		},
 	}); err != nil {
 		log.Fatal(err)
 	}
 }
 
 type serverRuntime struct {
-	verifyObserver func(*gorm.DB) error
+	verifyObserver func(context.Context, *gorm.DB) error
 	open           func(string) (*gorm.DB, func(), error)
 	listen         func(*http.Server, string, string) error
 	assets, trust  fs.FS

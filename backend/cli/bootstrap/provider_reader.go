@@ -37,8 +37,7 @@ var errReaderCleanup = errors.New("remote reader revocation unconfirmed, retry c
 // Intent is a unique creation nonce retained for retries of this generation.
 // Removal uses the original binding, even after the database disables it.
 type readerBinding struct {
-	Project, ID, UID, Intent string
-	Generation               int64
+	Project, ID, UID, Intent, Generation string
 }
 
 type readerEntry struct {
@@ -48,7 +47,7 @@ type readerEntry struct {
 }
 
 func (b readerBinding) complete() bool {
-	return b.Project != "" && b.ID != "" && b.UID != "" && b.Intent != "" && b.Generation >= 1
+	return b.Project != "" && b.ID != "" && b.UID != "" && b.Intent != "" && b.Generation != ""
 }
 
 // Revoke the binding first. A retry after a partial delete skips absence.
@@ -168,7 +167,9 @@ func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest
 
 // Pin UID and resourceVersion before remote work. Empty pins authorize
 // create only. A lost reply requires a fresh inspection under the same intent.
-func (s providerSecrets) writeReader(ctx context.Context, b readerBinding, uid types.UID, rv string, entry *readerEntry) error {
+// Generations have no order. An entry gives way only to its own retry or to the
+// registration that named it as the predecessor.
+func (s providerSecrets) writeReader(ctx context.Context, b readerBinding, previous string, uid types.UID, rv string, entry *readerEntry) error {
 	if !b.complete() || !fleetNamespaceRE.MatchString(b.ID) || s.install == nil || len(s.seed) == 0 || s.beforeWrite(ctx) != nil {
 		return errCustody
 	}
@@ -190,7 +191,7 @@ func (s providerSecrets) writeReader(ctx context.Context, b readerBinding, uid t
 	}
 	var old readerEntry
 	data, found := obj.Data[b.ID]
-	if found && (json.Unmarshal(data, &old) != nil || old.Project != b.Project || old.ID != b.ID || old.UID != b.UID || old.Generation > b.Generation) {
+	if found && (json.Unmarshal(data, &old) != nil || old.Project != b.Project || old.ID != b.ID || old.UID != b.UID || old.Generation != b.Generation && old.Generation != previous) {
 		return errCustody
 	}
 	if entry == nil {
