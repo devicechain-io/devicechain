@@ -79,9 +79,10 @@ async function namesOf(tokens: Iterable<string>, read: (batch: string[]) => Prom
   return new Map(rows.flat().map(({ token, name }) => [token, name?.trim() || token]));
 }
 
-export async function readBuilding(token: string): Promise<BuildingRead> {
+/** `signal` ends the requests of a read whose answer is no longer wanted. It then rejects, or answers without names. */
+export async function readBuilding(token: string, { signal }: { signal?: AbortSignal } = {}): Promise<BuildingRead> {
   const generation = getAuthSessionGeneration();
-  const session = { ownsSession: () => getAuthSessionGeneration() === generation };
+  const session = { ownsSession: () => getAuthSessionGeneration() === generation, signal };
   let view: BuildingView | null;
   try {
     view = (await gql('device-management', VIEW, { token }, session)).buildingView;

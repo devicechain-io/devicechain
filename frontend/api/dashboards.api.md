@@ -1123,7 +1123,9 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private readonly fleetReader;
     fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
     readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
-    readBuilding(token: string): Promise<BuildingRead>;
+    readBuilding(token: string, options?: {
+        signal?: AbortSignal;
+    }): Promise<BuildingRead>;
     latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
     rawMeasurementValues(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
         values: number[];
@@ -3427,7 +3429,9 @@ export interface WidgetDataSource {
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     readMapEntityLocations?(): Promise<MapEntityLocations>;
     readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
-    readBuilding?(token: string): Promise<BuildingRead>;
+    readBuilding?(token: string, options?: {
+        signal?: AbortSignal;
+    }): Promise<BuildingRead>;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
     loadedDeviceName?(deviceToken: string): string | undefined;
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;

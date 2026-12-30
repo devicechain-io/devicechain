@@ -22,7 +22,6 @@ import { Button } from '../controls/base';
 import { Tooltip } from '../controls/tooltip';
 import { placeLabel, type LabelRect } from '../image-layout';
 import { LevelEmpty } from '../level-readout';
-import { sharedStrings } from '../shared-strings';
 import { WidgetDataSourceContext } from '../widget-data-source';
 import { severityColor } from './severity';
 
@@ -43,7 +42,7 @@ export function Building({ widget }: WidgetProps<null>) {
 type Ready = Extract<ReturnType<typeof useBuilding>, { status: 'ready' }>;
 
 function LiveBuilding({ hub, token, title }: { hub: WidgetDataSource; token: string; title: string }) {
-  const state = useBuilding(hub, token);
+  const state = useBuilding(hub, token, useWidgetTimeRange()?.paused === true);
   return (
     <WidgetFrame title={title} subtitle={state.status === 'ready' ? state.view.name : undefined}>
       {({ size, scale }) => (state.status === 'ready'
@@ -67,7 +66,8 @@ function Notice({ children }: { children: ReactNode }) {
 
 function Floors({ hub, building: { view, areaNames, deviceNames }, wide }: { hub: WidgetDataSource; building: Ready; wide: boolean }) {
   const words = buildingStrings();
-  const now = useWidgetTimeRange()?.absolute !== undefined;
+  const window = useWidgetTimeRange()?.absolute !== undefined;
+  const zone = useWidgetTimeZone();
   const floors = useMemo(() => floorsOf(view, areaNames, words), [view, areaNames, words]);
   const placements = useMemo(() => placementsOf(view), [view]);
   const spots = useMemo(() => placements.map(({ deviceToken, floorKey, roomKey }) => ({ token: deviceToken, floor: floorKey, room: roomKey })), [placements]);
@@ -80,7 +80,7 @@ function Floors({ hub, building: { view, areaNames, deviceNames }, wide }: { hub
   return (
     <div role="region" aria-label={view.name} tabIndex={0} data-building-state="ready" style={{ height: '100%', overflow: 'auto', color: css('foreground') }}>
       <div style={{ display: 'grid', gap: spaceVar(3), paddingBottom: spaceVar(1) }}>
-        {now && <Notice>{sharedStrings().currentState}</Notice>}
+        {window && <Notice>{words.held(live.heldSince === null ? undefined : formatDateTime(new Date(live.heldSince).toISOString(), zone))}</Notice>}
         {view.positionWithheld && <Notice>{words.withheld}</Notice>}
         {!live.mayRead && <Notice>{words.noReadingRight}</Notice>}
         {live.alarms === 'forbidden' ? <Notice>{words.noAlarmRight}</Notice>
@@ -148,7 +148,9 @@ const readingText = ({ value, textValue }: { value: number | null; textValue?: s
 
 function stateText({ state, readings, unread }: RoomDevice): string {
   const words = buildingStrings();
-  return state === 'silent' && unread && !readings ? words.notRead : words.state[state];
+  if (state !== 'silent' || Array.isArray(readings)) return words.state[state];
+  // Without an answer nothing is said about the device.
+  return readings || unread ? words.notRead : words.loading;
 }
 
 /** The state by shape and sign as well as by colour: square "!" alarm, round "!" warning, full dot reporting, dashed "?" silent. */

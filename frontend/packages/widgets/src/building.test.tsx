@@ -14,7 +14,6 @@ import { builtinWidgetCatalog as catalog } from './builtin-descriptors';
 import { DashboardRenderer } from './dashboard-renderer';
 import { defaultWidgetRegistry } from './default-registry';
 import { preloadWidgets } from './preload';
-import { sharedStrings } from './shared-strings';
 
 /** What dashboard-management stores and hands to every viewer, letter for letter. */
 const stored = (options: object = { buildingToken: 'b-7f3a', title: 'Building' }) => JSON.stringify({
@@ -168,11 +167,12 @@ describe('what it shows', () => {
     expect(sent.filter(({ op }) => op === 'DashboardLatestMeasurements').length).toBeLessThanOrEqual(2);
   });
 
-  it('says that a fixed time window does not apply to it', async () => {
-    const range = { spanSeconds: 3600, paused: false, absolute: { fromMs: 1_700_000_000_000, toMs: 1_700_003_600_000 } };
+  it('says that a fixed time window holds it, and since when', async () => {
+    const range = { spanSeconds: 3600, paused: true, pausedAt: 1_700_003_600_000, absolute: { fromMs: 1_700_000_000_000, toMs: 1_700_003_600_000 } };
     render(board(live(), undefined, range));
     await list();
-    expect(screen.getByText(sharedStrings().currentState)).toBeTruthy();
+    expect(await screen.findByText(/^Held since .*not those of that window/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/current state/);
   });
 });
 
@@ -216,5 +216,152 @@ describe('when there is nothing to show', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(await screen.findByText(says)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(WEST);
+  });
+});
+
+describe('a board that is paused or out of view', () => {
+  const PAUSED: TimeRangeState = { spanSeconds: 3600, paused: true, pausedAt: 1_800_000_000_000 };
+  let hidden = false;
+  let latest: Map<string, ((value: object) => void)[]>;
+  const reading = (deviceToken: string, value: number) => ({ latestMeasurements: [{ id: '1', deviceToken, name: 'speed', value, textValue: null, occurredTime: '2026-12-29T08:05:00Z', classifier: null }] });
+  /** Readings are answered by hand, one device at a time. */
+  const byHand = () => { on.DashboardLatestMeasurements = ({ deviceToken }) => new Promise((resolve) => { latest.set(deviceToken, [...(latest.get(deviceToken) ?? []), resolve]); }); };
+  const answer = (device: string, value: number) => act(async () => { latest.get(device)!.slice(-1)[0](reading(device, value)); });
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const hide = async (to: boolean) => { hidden = to; await act(async () => { document.dispatchEvent(new Event('visibilitychange')); }); };
+  const count = (op: string) => sent.filter((request) => request.op === op).length;
+
+  beforeEach(() => {
+    hidden = false;
+    latest = new Map();
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    on.DashboardAlarms = () => ({ alarms: { pagination: { totalRecords: 0 }, results: [] } });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('opened paused, it holds the first whole round, and a device without an answer is not called silent', async () => {
+    byHand();
+    render(board(live(), undefined, PAUSED));
+    const rows = await list();
+    await waitFor(() => expect(latest.size).toBe(2));
+    await answer('pump-1', 11);
+    expect(await rows.findByRole('button', { name: /^Pump 1.*11/ })).toBeTruthy();
+    expect(rows.getByRole('button', { name: /^Fan 9/ }).textContent).toMatch(/Loading/);
+    expect(document.body.textContent).not.toContain('No reading');
+    await answer('fan-9', 22);
+    expect(await rows.findByRole('button', { name: /^Fan 9.*22/ })).toBeTruthy();
+    const before = sent.length;
+    await tick(200_000);
+    expect(sent.slice(before)).toEqual([]);
+  });
+
+  it('paused with a whole round, it keeps that round whatever comes later', async () => {
+    const hub = live();
+    const shown = render(board(hub));
+    await (await list()).findByRole('button', { name: /^Fan 9.*72/ });
+    shown.rerender(board(hub, undefined, PAUSED));
+    on.DashboardLatestMeasurements = ({ deviceToken }) => reading(deviceToken, 99);
+    const before = sent.length;
+    await tick(200_000);
+    expect(sent.slice(before)).toEqual([]);
+    shown.rerender(board(hub));
+    expect(await (await list()).findByRole('button', { name: /^Fan 9.*99/ })).toBeTruthy();
+    expect(sent.slice(before).map(({ op }) => op).filter((op) => !/Names/.test(op)).sort()).toEqual(['DashboardAlarms', 'DashboardBuildingView', 'DashboardLatestMeasurements', 'DashboardLatestMeasurements']);
+  });
+
+  it('another floor chosen while paused is read once, and the first floor keeps what it held', async () => {
+    const many = (floor: number) => ({ number: floor, rooms: [room(`k-${floor}`, null, Array.from({ length: 101 }, (_, i) => `d${floor}-${i}`))] });
+    on.DashboardBuildingView = () => view([many(1), many(2)]);
+    on.DashboardLatestMeasurements = ({ deviceToken }) => reading(deviceToken, 1);
+    render(board(live(), undefined, PAUSED));
+    const rows = await list();
+    await waitFor(() => expect(count('DashboardLatestMeasurements')).toBe(101));
+    await rows.findByRole('button', { name: /^d1-100.*Reporting/ });
+    byHand();
+    fireEvent.click(screen.getByRole('button', { name: 'Floor 2' }));
+    expect(rows.getByRole('button', { name: /^d2-7(?!\d)/ }).textContent).toMatch(/Loading/);
+    expect(document.body.textContent).not.toContain('No reading');
+    on.DashboardLatestMeasurements = ({ deviceToken }) => reading(deviceToken, 2);
+    for (const [device] of [...latest]) await answer(device, 2);
+    await waitFor(() => expect(count('DashboardLatestMeasurements')).toBe(202));
+    await rows.findByRole('button', { name: /^d2-100.*Reporting/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Floor 1' }));
+    await tick(200_000);
+    expect(rows.getByRole('button', { name: /^d1-100.*Reporting/ })).toBeTruthy();
+    expect(count('DashboardLatestMeasurements')).toBe(202);
+  });
+
+  it('a refusal of the alarms takes the held ones away at once', async () => {
+    on.DashboardAlarms = () => ({ alarms: { pagination: { totalRecords: 1 }, results: [{ token: 'al', originatorType: 'device', originatorToken: 'pump-1', alarmKey: 'too-fast', alarmName: null, metricKey: 'speed', severity: 'CRITICAL', state: 'ACTIVE', acknowledged: false, raisedTime: '2026-12-29T08:00:00Z' }] } });
+    const hub = live();
+    const shown = render(board(hub, undefined, PAUSED));
+    await screen.findByRole('button', { name: 'Floor 1, 1 device with an alarm' });
+    on.DashboardAlarms = () => refused('FORBIDDEN');
+    shown.rerender(board(hub));
+    expect(await screen.findByText(/cannot see alarms/)).toBeTruthy();
+    shown.rerender(board(hub, undefined, PAUSED));
+    expect(document.querySelectorAll('[data-floor-alarm]')).toHaveLength(0);
+  });
+
+  it('out of view it reads nothing, not even what was queued, and reads once on return', async () => {
+    const devices = Array.from({ length: 20 }, (_, i) => `d-${i}`);
+    on.DashboardBuildingView = () => view([{ number: 1, rooms: [room('k', null, devices)] }]);
+    byHand();
+    open();
+    await list();
+    await waitFor(() => expect(latest.size).toBe(6));
+    await hide(true);
+    const before = sent.length;
+    for (const [device] of [...latest]) await answer(device, 1);
+    await tick(200_000);
+    expect(sent.slice(before)).toEqual([]);
+    on.DashboardLatestMeasurements = ({ deviceToken }) => reading(deviceToken, 3);
+    await hide(false);
+    await waitFor(() => expect(sent.slice(before).filter(({ op }) => op === 'DashboardLatestMeasurements')).toHaveLength(20));
+    await tick(5_000);
+    expect(sent.slice(before).filter(({ op }) => op === 'DashboardLatestMeasurements')).toHaveLength(20);
+    expect(sent.slice(before).filter(({ op }) => op === 'DashboardBuildingView')).toHaveLength(1);
+    expect(sent.slice(before).filter(({ op }) => op === 'DashboardAlarms')).toHaveLength(1);
+  });
+
+  it('opened out of view, it reads when it is first seen', async () => {
+    hidden = true;
+    open();
+    await tick(100_000);
+    expect(sent).toEqual([]);
+    await hide(false);
+    await list();
+  });
+
+  it('slow answers do not overlap: the next read is a minute after the last one ended, and a refresh by hand joins', async () => {
+    const west = on.DashboardBuildingView({}, 'west');
+    let finish!: () => void;
+    on.DashboardBuildingView = () => new Promise<object>((resolve) => { finish = async () => resolve(await west); });
+    const hub = new DashboardHub({ resolver: { devicesForAnchor: async () => [], deviceExists: async () => true } });
+    const refresh = hub.enableBoardRefresh();
+    open(hub);
+    await waitFor(() => expect(count('DashboardBuildingView')).toBe(1));
+    await tick(25_000);
+    act(() => refresh.refresh());
+    expect(count('DashboardBuildingView')).toBe(1);
+    await act(async () => { finish(); });
+    await list();
+    await tick(55_000);
+    expect(count('DashboardBuildingView')).toBe(1);
+    await tick(6_000);
+    expect(count('DashboardBuildingView')).toBe(2);
+  });
+
+  it('a read that never ends has failed after its deadline, is ended, and is asked again', async () => {
+    const signals: AbortSignal[] = [];
+    const hub = live();
+    hub.readBuilding = (_token, options) => { signals.push(options!.signal!); return new Promise(() => {}); };
+    open(hub);
+    await tick(31_000);
+    expect(screen.getByText(/could not be read/)).toBeTruthy();
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+    await tick(60_000);
+    expect(signals).toHaveLength(2);
   });
 });

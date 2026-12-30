@@ -189,7 +189,7 @@ the building in it.
 **Which moment it shows.** The current state. It cannot show the past: with a
 [custom range](./viewing-dashboards-in-dash.md#custom-range) it does not show the readings of that time, and says
 so. **Pause** and a custom range both hold the readings and alarms that the widget shows at that moment, until you
-return to the live dashboard. Rooms and the places of the devices are still read again every minute. The rule for
+return to the live dashboard. Rooms and the places of the devices are not read again either in that time. The rule for
 more than 200 devices is the same as on the building page.
 
 **Rights.** The viewer needs `device:read`, `state:read` for readings, `alarm:read` for alarms, and

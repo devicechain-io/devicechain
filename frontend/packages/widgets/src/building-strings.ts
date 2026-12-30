@@ -11,6 +11,8 @@ interface BuildingStrings {
   choose: string;
   offline: string;
   loading: string;
+  /** The board shows a fixed time window. */
+  held: (since?: string) => string;
   off: string;
   forbidden: string;
   unsupported: string;
@@ -42,6 +44,7 @@ const STRINGS: ByLanguage<BuildingStrings> = {
     choose: 'Choose a building in the widget’s settings.',
     offline: 'A building is shown on the live dashboard only. This view reads no live data.',
     loading: 'Loading…',
+    held: (since) => `Held${since ? ` since ${since}` : ''}: the readings and alarms do not change while a fixed time window is set. They are not those of that window.`,
     off: 'Buildings are not switched on for this installation.',
     forbidden: 'You cannot see buildings. This needs the right to read devices.',
     unsupported: 'This server is still being upgraded. Buildings are shown when the upgrade is finished.',
@@ -71,6 +74,7 @@ const STRINGS: ByLanguage<BuildingStrings> = {
     choose: 'Elige un edificio en los ajustes del widget.',
     offline: 'El edificio solo se muestra en el panel en vivo. Esta vista no lee datos en vivo.',
     loading: 'Cargando…',
+    held: (since) => `Datos retenidos${since ? ` desde ${since}` : ''}: las lecturas y las alarmas no cambian mientras haya una ventana de tiempo fija. No son las de esa ventana.`,
     off: 'Los edificios no están activados en esta instalación.',
     forbidden: 'No puedes ver edificios. Necesitas permiso para leer los dispositivos.',
     unsupported: 'Este servidor aún se está actualizando. Los edificios se mostrarán cuando termine la actualización.',
@@ -100,6 +104,7 @@ const STRINGS: ByLanguage<BuildingStrings> = {
     choose: 'Wählen Sie in den Einstellungen des Widgets ein Gebäude.',
     offline: 'Ein Gebäude wird nur auf dem Live-Dashboard gezeigt. Diese Ansicht liest keine Live-Daten.',
     loading: 'Wird geladen…',
+    held: (since) => `Angehalten${since ? ` seit ${since}` : ''}: Messwerte und Alarme ändern sich nicht, solange ein fester Zeitraum eingestellt ist. Sie stammen nicht aus diesem Zeitraum.`,
     off: 'Gebäude sind in dieser Installation nicht eingeschaltet.',
     forbidden: 'Sie können keine Gebäude sehen. Dafür brauchen Sie das Recht, Geräte zu lesen.',
     unsupported: 'Dieser Server wird noch aktualisiert. Gebäude werden gezeigt, sobald die Aktualisierung fertig ist.',
@@ -129,6 +134,7 @@ const STRINGS: ByLanguage<BuildingStrings> = {
     choose: '请在组件设置中选择一栋建筑。',
     offline: '建筑仅在实时仪表板中显示。此视图不读取实时数据。',
     loading: '正在加载…',
+    held: (since) => `${since ? `自 ${since} 起` : ''}已保持不变：设置固定时间窗口期间，读数和告警不会更新，它们也不是该时间窗口内的数据。`,
     off: '此安装未启用建筑功能。',
     forbidden: '你无法查看建筑。这需要读取设备的权限。',
     unsupported: '此服务器仍在升级。升级完成后即可显示建筑。',

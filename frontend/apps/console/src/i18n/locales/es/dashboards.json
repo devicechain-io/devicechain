@@ -902,6 +902,7 @@
   "pickerSearchBuildings": "Buscar edificios…",
   "pickerEmptyBuildings": "No se encontraron edificios.",
   "pickerFailedBuildings": "No se pudieron cargar los edificios.",
+  "pickerBuildingInPreview": "Sal de la vista previa para elegir un edificio.",
   "pickerBuildingsOff": "Los edificios no están activados en esta instalación.",
   "pickerBuildingsUpgrading": "Este servidor aún se está actualizando. Los edificios estarán disponibles cuando termine la actualización.",
   "widgetFleetNotice": "Un total de flota muestra la última lectura de todos los dispositivos del destino que el espectador puede ver, e indica cuántos abarca. No tiene tendencia, comparación de periodos ni enlace a un dispositivo, y no se puede publicar como enlace público. Un espectador con una versión anterior lo muestra como un widget no compatible.",

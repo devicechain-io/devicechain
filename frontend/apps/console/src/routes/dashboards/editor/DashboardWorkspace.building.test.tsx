@@ -105,6 +105,27 @@ describe('the building widget in the dashboard editor', () => {
     expect(net.ops.slice(before)).toEqual([]);
   });
 
+  it('the settings of a building in the preview load no list, and show the stored ID', { timeout: 30_000 }, async () => {
+    const field = await addBuilding();
+    await waitFor(() => expect(field.getByRole<HTMLButtonElement>('button', { name: /^Building/ }).disabled).toBe(false));
+    fireEvent.click(field.getByRole('button', { name: /^Building/ }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByText('Juniper House'));
+    await flush();
+    const before = net.ops.length;
+    fireEvent.click(screen.getByRole('button', { name: /^preview$/i }));
+    await flush();
+    const shown = within(screen.getByTestId('widget-option-field-buildingToken'));
+    expect(shown.getByText('b-7f3a')).toBeTruthy();
+    expect(shown.queryByRole('button', { name: /^Building/ })).toBeNull();
+    expect(document.body.textContent).not.toContain('Juniper House');
+    // Chosen again in the preview, it still asks for nothing.
+    fireEvent.click(screen.getByRole('button', { name: /close/i }));
+    fireEvent.pointerDown(screen.getByRole('group', { name: /^Building, / }));
+    expect(await screen.findByTestId('widget-option-field-buildingToken')).toBeTruthy();
+    await flush();
+    expect(net.ops.slice(before)).toEqual([]);
+  });
+
   it('says why there is no list when buildings are switched off, and still takes a typed ID', async () => {
     net.buildings = () => { throw new GraphQLRequestError('off', 200, [{ message: 'off', extensions: { code: 'FEATURE_SWITCHED_OFF' } }] as never); };
     const field = await addBuilding();
