@@ -43,7 +43,7 @@ function checked(said: unknown): FileAnswer {
   }
   const nullOr = (value: unknown, right: (value: unknown) => boolean) => value === null || right(value);
   const id = (value: unknown) => typeof value === 'string' && /^[0-9A-Za-z_$]{22}$/.test(value);
-  const name = (value: unknown) => typeof value === 'string' && value.length <= 256;
+  const name = (value: unknown) => typeof value === 'string' && value.length <= 256 && [...value].length <= 128;
   const number = (value: unknown) => Number.isFinite(value);
   const corner = (value: unknown) => Array.isArray(value) && value.length === 2 && value.every(number);
   const data = JSON.parse(said as string) as FileAnswer;

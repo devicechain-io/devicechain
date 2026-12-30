@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { groundOf } from './floor-selection';
 import { heightsFrom, isEmpty, paper, plainLandmarks, previewOf, type Landmark, type Preview, type Refused } from './ifc/preview';
+import { overlapping } from './ifc/overlapping';
 import { readFile, type FileAnswer, type FileProblem } from './ifc/read-file';
 import { metresText } from './plan-device';
 import { hasPicture, lieOf, type FileWork, type OpenLandmark, type PlanDocument } from './plan-document';
@@ -95,6 +96,7 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
   const upwards = storeys.map((_, i) => i).sort((a, b) => (storeys[a].elevation ?? Infinity) - (storeys[b].elevation ?? Infinity) || a - b);
   const counts = useMemo(() => storeys.map((_, i) => spaces.filter((space) => space.storey === i).length), [storeys, spaces]);
   const drawn = useMemo(() => spaces.flatMap(({ outline, ...space }, i) => (outline && space.storey === storey ? [{ key: String(i), outline }] : [])), [spaces, storey]);
+  const over = useMemo(() => overlapping(drawn.map(({ outline }) => outline)), [drawn]);
   const plain = useMemo(() => plainLandmarks(drawn.map(({ outline }) => outline)), [drawn]);
 
   // A plan with something in it has its own zero point. Without an outline there is nothing to lay on it.
@@ -112,6 +114,9 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
   const floor = groundOf(plan.floors);
   const there = floor.rooms.filter(({ polygon }) => !polygon.some(isBlank));
   const coming = preview?.rooms ?? [];
+  // A room over an earlier one has the same place for its name. The one that comes in is on top and gets it.
+  const isUnder = (i: number) => over.has(i) && !coming.some(({ space }) => String(space) === drawn[i].key);
+  const inFile = drawn.map(({ key, outline }, i) => ({ key, name: isUnder(i) ? '' : nameOf(Number(key)), polygon: outline })).sort((a, b) => Number(!!a.name) - Number(!!b.name));
   const sheet = hasPicture(floor) ? floor.backdrop : preview?.backdrop ?? paper([...there.map(({ polygon }) => polygon), ...under?.rings ?? []].flat());
   const fileSheet = useMemo(() => paper(drawn.flatMap(({ outline }) => outline), drawn[0]?.outline[0]), [drawn]);
   const pins = (side: typeof SIDES[number]) => marks.flatMap(({ [side]: place }, i) => (isPlace(place) ? [{ key: String(i), label: t('landmark', { number: i + 1 }), point: place as Point, chosen: file.turn === i }] : []));
@@ -164,7 +169,7 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
               {marking && (
                 <div className="space-y-2">
                   <h3 className="font-medium">{t('landmark_file')}</h3>
-                  <PlanCanvas key={storey} label={t('landmark_file')} picture={{ url: null, ...fileSheet }} lie={lieOf({ backdrop: fileSheet })} rooms={drawn.map(({ key, outline }) => ({ key, name: nameOf(Number(key)), polygon: outline }))}
+                  <PlanCanvas key={storey} label={t('landmark_file')} picture={{ url: null, ...fileSheet }} lie={lieOf({ backdrop: fileSheet })} rooms={inFile}
                     marks={pins(IN_FILE)} onPoint={(point) => mark(file.turn, IN_FILE, point, true)} />
                 </div>
               )}

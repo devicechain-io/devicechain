@@ -601,6 +601,9 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
   await canvas('file').click();
   await canvas('plan').click();
   await expect(page.getByRole('button', { name: words.landmark.replace('{{number}}', '2') })).toHaveAttribute('aria-pressed', 'true');
+  // Two rooms lie in the same place. The one that can come in has its name there.
+  await expect(canvas('file').getByText('Hall', { exact: true })).toBeVisible();
+  await expect(canvas('file').getByText('Hall gallery')).toHaveCount(0);
   await shot('landmarks');
   const fields = page.getByRole('spinbutton');
   for (const [i, metres] of ['10', '5', '1', '1', '15.196', '8', '7.05', '1'].entries()) await fields.nth(i).fill(metres);

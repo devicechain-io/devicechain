@@ -498,7 +498,7 @@
   "ifcCurves": "It has curved walls.",
   "ifcTilted": "It does not stand upright.",
   "ifcCorners": "It has more than 64 corners, or fewer than three.",
-  "ifcUnnamed": "It has no name, or one longer than 128 characters.",
+  "ifcUnnamed": "It has no name.",
   "ifcOutside": "It reaches beyond the floor picture, or lies more than 10 km from the zero point.",
   "ifcCrosses": "Its walls cross or run over each other.",
   "ifcOverlaps": "It lies partly over another room.",

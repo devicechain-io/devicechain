@@ -6,9 +6,10 @@
 // Outlines are never repaired: a room that cannot stay as the file has it is left out.
 import { groundOf } from '../floor-selection';
 import { NO_PICTURE_YET, hasPicture, lieOf, withFloor, type Floor, type PlanDocument } from '../plan-document';
-import { isBlank, ringProblem, type Ring } from '../rings';
+import { isBlank, ringProblem } from '../rings';
 import { mm, reachesOutside, type Point } from '../transform';
 import type { TracedRoom } from '../RoomTracer';
+import { overlapping } from './overlapping';
 import type { FileAnswer, Storey, Unread } from './read-file';
 
 /** A place in the file and the same place in the building's frame, both in metres. */
@@ -31,9 +32,11 @@ export interface Preview {
 const MOST_ROOMS = 2000;
 const FURTHEST = 10_000; // metres from the origin
 const MOST_PIXELS = 39_000_000; // below the server's 40 million, to have room to round up
-/** Of the whole plan as UTF-8. The server takes 1 MiB, and may write a few characters longer. */
-const MOST_TEXT = 1_000_000;
-const MOST_NAME = 128;
+const HIGHEST = 10_000; // metres, a floor on the ground
+/** The server writes a plan of 1 MiB at most. What else changes with the rooms, the backdrop above all, takes less than the rest. */
+const MOST_TEXT = 1_048_576 - 4096;
+/** The bytes of this as the server writes it, which spells these five characters in six. */
+const written = (what: unknown) => new TextEncoder().encode(JSON.stringify(what).replace(/[<>&\u2028\u2029]/g, '\\u0000')).length;
 
 const DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$';
 /** An ID of the file, in the digits a room key may have. It can be turned back into the ID. */
@@ -96,11 +99,6 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
   const to = laid(marks);
   if (!to || !storeys[ground]) return null;
   const floor = groundOf(plan.floors);
-  const size = (what: unknown) => new TextEncoder().encode(JSON.stringify(what)).length;
-  const boxOf = (ring: Ring) => {
-    const [across, up] = [ring.map(([x]) => x), ring.map(([, y]) => y)];
-    return [Math.min(...across), Math.max(...across), Math.min(...up), Math.max(...up)];
-  };
   const keys = spaces.map(({ id, storey }) => {
     const building = storey === null ? null : storeys[storey].building;
     return id && building && `ifc-${hex(building)}-${hex(id)}`;
@@ -108,41 +106,44 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
   const times = new Map<string | null, number>();
   for (const key of keys) times.set(key, (times.get(key) ?? 0) + 1);
   const known = new Set(plan.floors.flatMap((of) => of.rooms.map(({ key }) => key)));
-  const rooms: Preview['rooms'] = [];
-  /** The rooms that are there, then those that come in. */
-  const taken = floor.rooms.map(({ polygon }) => ({ polygon, box: boxOf(polygon) }));
+  const fit: (Preview['rooms'][number] & { height: number })[] = [];
   const rejected: Preview['rejected'] = [];
-  let height = 0;
-  let text = size(plan);
   spaces.forEach((space, index) => {
     const refuse = (reason: Refused) => rejected.push({ space: index, reason });
     if (space.storey === null) return refuse('storey');
     if (space.storey !== ground) return;
     if (!space.outline) return refuse(space.problem!);
     const name = (space.name?.trim() || space.number?.trim() || '').split('\0').join('');
-    if (!name || [...name].length > MOST_NAME) return refuse('unnamed');
+    if (!name) return refuse('unnamed');
     const key = keys[index];
     if (!key || times.get(key)! > 1) return refuse('unidentified');
     if (known.has(key)) return refuse('known');
     const polygon = space.outline.map(to.place);
-    if (polygon.some((point) => !(Math.hypot(...point) <= FURTHEST))) return refuse('outside');
-    const box = boxOf(polygon);
-    // Only rooms whose bounds cross this one's can overlap it.
-    const near = taken.filter(({ box: other }) => other[0] < box[1] && box[0] < other[1] && other[2] < box[3] && box[2] < other[3]);
-    const problem = ringProblem(polygon, near.map((room) => room.polygon));
+    if (polygon.some((point) => !(Math.hypot(...point) <= FURTHEST)) || mm(space.height!) > HIGHEST) return refuse('outside');
+    const problem = ringProblem(polygon, []);
     if (problem) return refuse(problem);
     if (hasPicture(floor) && reachesOutside(polygon, lieOf(floor), floor.backdrop)) return refuse('outside');
-    const more = size(asRoom({ key, name, polygon })) + 1;
-    if (known.size + rooms.length >= MOST_ROOMS || text + more > MOST_TEXT) return refuse('budget');
-    text += more;
-    height = Math.max(height, space.height!);
-    rooms.push({ space: index, key, name, polygon });
-    taken.push({ polygon, box });
+    fit.push({ space: index, key, name, polygon, height: space.height! });
   });
+  // Looked at together, once, when it is clear which rooms could be there at all. Those that are there come first: they stay.
+  const there = floor.rooms.map(({ polygon }) => polygon).filter((ring) => ring.length > 2 && !ring.some(isBlank));
+  const crossed = overlapping([...there, ...fit.map(({ polygon }) => polygon)]);
+  const rooms: Preview['rooms'] = [];
+  let height = 0;
+  let text = written(plan);
+  fit.forEach(({ height: high, ...room }, i) => {
+    const size = written(asRoom(room)) + 1;
+    const reason = crossed.has(there.length + i) ? 'overlaps' : known.size + rooms.length >= MOST_ROOMS || text + size > MOST_TEXT ? 'budget' : null;
+    if (reason) return void rejected.push({ space: room.space, reason });
+    text += size;
+    height = Math.max(height, high);
+    rooms.push(room);
+  });
+  rejected.sort((a, b) => a.space - b.space);
   return {
     rooms,
     rejected,
-    backdrop: hasPicture(floor) ? floor.backdrop : paper(taken.flatMap(({ polygon }) => polygon.filter((corner) => !isBlank(corner)))),
+    backdrop: hasPicture(floor) ? floor.backdrop : paper([...there, ...rooms.map(({ polygon }) => polygon)].flat()),
     // The server takes a floor from 0.1 metres high.
     height: plan.floors.length > 1 || !isEmpty(plan) ? null : height >= 0.1 ? mm(height) : 3,
     misfit: to.misfit,

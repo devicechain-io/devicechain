@@ -498,7 +498,7 @@
   "ifcCurves": "Tiene paredes curvas.",
   "ifcTilted": "No está en vertical.",
   "ifcCorners": "Tiene más de 64 esquinas o menos de tres.",
-  "ifcUnnamed": "No tiene nombre o tiene uno de más de 128 caracteres.",
+  "ifcUnnamed": "No tiene nombre.",
   "ifcOutside": "Sale de la imagen de la planta o está a más de 10 km del punto cero.",
   "ifcCrosses": "Sus paredes se cruzan o se superponen.",
   "ifcOverlaps": "Se superpone en parte a otra sala.",

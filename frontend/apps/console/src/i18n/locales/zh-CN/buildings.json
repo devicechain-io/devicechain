@@ -498,7 +498,7 @@
   "ifcCurves": "它有弧形墙壁。",
   "ifcTilted": "它不是竖直的。",
   "ifcCorners": "它的角点多于 64 个或少于三个。",
-  "ifcUnnamed": "它没有名称，或名称超过 128 个字符。",
+  "ifcUnnamed": "它没有名称。",
   "ifcOutside": "它超出了楼层图片，或距零点超过 10 公里。",
   "ifcCrosses": "它的墙相互交叉或重叠。",
   "ifcOverlaps": "它与另一个房间部分重叠。",

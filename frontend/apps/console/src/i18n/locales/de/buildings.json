@@ -498,7 +498,7 @@
   "ifcCurves": "Er hat gebogene Wände.",
   "ifcTilted": "Er steht nicht senkrecht.",
   "ifcCorners": "Er hat mehr als 64 Ecken oder weniger als drei.",
-  "ifcUnnamed": "Er hat keinen Namen oder einen mit mehr als 128 Zeichen.",
+  "ifcUnnamed": "Er hat keinen Namen.",
   "ifcOutside": "Er reicht über das Bild des Stockwerks hinaus oder liegt mehr als 10 km vom Nullpunkt entfernt.",
   "ifcCrosses": "Seine Wände kreuzen sich oder liegen übereinander.",
   "ifcOverlaps": "Er liegt teilweise über einem anderen Raum.",
