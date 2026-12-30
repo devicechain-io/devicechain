@@ -159,16 +159,87 @@ entered for the device itself is never changed.
 
 ## Equipment {#equipment}
 
-Pumps, fans, valves, tanks and the pipes between them are not available yet. The editor and the plan format
-are being prepared for them, but this release has no setting that switches them on. So you do not see an
-**Equipment** tab, a plan with equipment is refused, and no view shows equipment. Place the devices that
-measure your equipment on the plan instead.
+A published plan can also have pumps, fans, valves and tanks, and the pipes between them. Each can be linked
+to one metric of a device, and shows what the last reading of that metric means:
+
+- a pump or a fan is running or stopped, and a valve is open or closed;
+- a tank shows how full it is, if the plan has the readings for empty and full;
+- a pipe shows whether something flows and in which direction;
+- a reading in a major or critical range marks any of them as faulty, and an active alarm of the linked device adds
+  the same mark as on a device.
+
+You see them in the flat plan, the stacked view and the 3D view, and in the list beside the drawing. Choose
+one there or on the drawing to see its reading and a link to its device. If its state is not known, it is
+grey and the text says why: no device is linked, the linked device was deleted, there is no number to read,
+or the last reading is too old. A new device with the ID of a deleted one is not linked by itself.
+
+**What you need.** `device:read` shows the equipment and pipes in the list, with their room. Where
+they stand, and so everything on the drawing, needs `location:installed:read` or `location:read`. The state
+needs `state:read`, and alarms need `alarm:read`. [Members limited to some customers](#customers) and the
+[dashboard widget](#dashboard) do not get equipment.
+
+**Drawing it.** The **Equipment** tab of the editor places equipment, joins it with pipes and links it to
+devices. Plans with equipment have their own switch for that, separate from the one for several floors and
+off by default. While it is off, a plan with equipment cannot be saved or published; one that is live
+already stays visible. To see or change such a draft you also need `location:installed:read` or
+`location:read`.
+
+## A building on a dashboard {#dashboard}
+
+The **Building** widget (in Preview too) shows a building on a [dashboard](./dashboards.md):
+
+1. Open the dashboard, choose **Edit**, then **Add widget**, and choose **Building** in the group **Location**.
+2. Under **Building** in its settings, choose the building. If the list cannot be read, you can type the
+   building's ID.
+3. Save and publish the dashboard. Members limited to some customers see it only when it is also
+   [shared with them](./dashboards.md#sharing-with-customers).
+
+The dashboard stores the title you give the widget and the building's ID, nothing else of the building. Its
+name, rooms and devices are read for each person who opens the dashboard, with that person's rights. So two
+people can see different rooms on the same dashboard. An exported dashboard keeps the ID. In another tenant,
+choose the building again.
+
+**What it shows.** Each room is drawn by itself, from above, with its devices, and beside or below the
+drawings there is a list of rooms and devices. The marks are those of the [building page](#view), and
+readings have no units. A building with several floors has a button per floor. For everyone, also for those
+who see the whole building, a room is called after its area, or *Room 1*, *Room 2* and so on without one, and
+floors are numbered from 1. The widget has no floor picture and no stacked or 3D view, and you cannot change
+the building in it.
+
+**Which moment it shows.** The current state. It cannot show the past: with a
+[custom range](./viewing-dashboards-in-dash.md#custom-range) it does not show the readings of that time, and says
+so. **Pause** and a custom range both hold the readings and alarms that the widget shows at that moment, until you
+return to the live dashboard. Rooms and the places of the devices are not read again either in that time. The rule for
+more than 200 devices is the same as on the building page.
+
+**Rights.** The viewer needs `device:read`, `state:read` for readings, `alarm:read` for alarms, and
+`location:installed:read` or `location:read` for the marks on the drawing. If one of the last three is missing,
+the widget says what is not shown. Without `device:read` it says that you cannot see buildings.
+
+If the widget shows no building, it says why:
+
+| Text | What it means |
+|---|---|
+| Choose a building in the widget's settings. | No building is chosen yet. |
+| This building is not available. | The building is gone, is not published, or has no room this person may see. |
+| Buildings are not switched on for this installation. | See [Switching it on](#enable). |
+| This server is still being upgraded. | The building appears when the upgrade is finished. |
+| The building could not be read. | The read failed. The widget tries again every minute. |
+
+A member limited to some customers gets *This building is not available* also when buildings are switched off.
+The widget does not tell them which reason it is.
+
+**Where it is not shown.** The preview with synthetic data and the playback of a recording show a short text
+instead of the building. A dashboard with this widget gets no
+[public link](./dashboards.md#public-dashboard-share-links), also when the widget is only in a detail view that
+can be opened from the dashboard.
 
 ## What a member limited to some customers sees {#customers}
 
 A member who is [limited to customers or groups of devices](./members-roles-and-customer-users.md#customer-users)
 has no **Buildings** entry in the sidebar. Send them the address of the building, which ends in
-`/buildings/` and the building's ID. They can look, but not change anything.
+`/buildings/` and the building's ID, or share a [dashboard that shows it](#dashboard). They can look, but not
+change anything.
 
 They see:
 
@@ -193,10 +264,10 @@ the plan is published, the room is linked to an area, and one of their devices i
 | To do this | You need |
 |---|---|
 | See buildings, rooms and which room a device is in | `device:read`. A member limited to some customers sees only [their part](#customers). |
-| See the floor picture and where devices stand | `location:installed:read` or `location:read` as well |
+| See the floor picture and where devices and equipment stand | `location:installed:read` or `location:read` as well |
 | See readings and alarms | `state:read` for readings, `alarm:read` for alarms |
 | Create and draw buildings, save drafts, copy a version to the draft, and delete a building that was never published | `device:read` and `device:write`, for the whole tenant |
-| Publish, and place devices | the same, and `location:installed:read` or `location:read` |
+| Publish, place devices, and open or change a draft with equipment | the same, and `location:installed:read` or `location:read` |
 
 Without the right to read positions you still see which room each device is in, but neither the picture
 nor the marks on the drawing. In the editor you can then enter corners as numbers and save, but not publish.
@@ -212,6 +283,7 @@ Only a person who is signed in can change a building. Service accounts cannot.
 | Rooms in a building, all floors together | 2,000 |
 | Corners of a room | 3 to 64 |
 | Devices in a building, with those that need a place | 2,000 |
+| Equipment in a building | 200, and 100 pipes with 1,000 straight pieces in all |
 | Height of a floor | 0.1 to 10,000 metres |
 | Picture file | PNG or JPEG, 20 MB, 20 million pixels, longest side 16,384 pixels |
 | Stored pictures of all buildings of a tenant | 256 MiB |
@@ -274,6 +346,7 @@ see [Tuning an instance](../deployment/tuning-an-instance.md).
 ## Related
 
 - [Local frames](../concepts/geofencing.md#local-frames)
+- [Dashboards](./dashboards.md)
 - [Devices](./devices.md)
 - [Assets, customers and areas](./assets-customers-areas.md)
 - [Members, roles and customer users](./members-roles-and-customer-users.md)

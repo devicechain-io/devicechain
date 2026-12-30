@@ -429,9 +429,9 @@ export interface WidgetDataSource {
   readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
   /**
    * Preview: may change in a minor release. One building as the signed-in viewer may see it, read under
-   * their own authorization each time. A source without live data omits it.
+   * their own authorization each time. `signal` ends its requests. A source without live data omits it.
    */
-  readBuilding?(token: string): Promise<BuildingRead>;
+  readBuilding?(token: string, options?: { signal?: AbortSignal }): Promise<BuildingRead>;
   // Whether a widget's bound entity still exists. Optimistic + async: a widget renders
   // from its stream immediately, and this resolves separately — only a device selector
   // (or a slot bound to a device) whose token no longer resolves reports false, so the
@@ -820,8 +820,8 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
   }
 
   /** Preview: may change in a minor release. */
-  readBuilding(token: string): Promise<BuildingRead> {
-    return readBuilding(token);
+  readBuilding(token: string, options?: { signal?: AbortSignal }): Promise<BuildingRead> {
+    return readBuilding(token, options);
   }
 
   latestMeasurements(

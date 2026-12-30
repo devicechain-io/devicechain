@@ -902,6 +902,7 @@
   "pickerSearchBuildings": "Search buildings…",
   "pickerEmptyBuildings": "No buildings found.",
   "pickerFailedBuildings": "Failed to load buildings.",
+  "pickerBuildingInPreview": "Turn the preview off to choose a building.",
   "pickerBuildingsOff": "Buildings are not switched on for this installation.",
   "pickerBuildingsUpgrading": "This server is still being upgraded. Buildings are available when the upgrade is finished.",
   "widgetFleetNotice": "A fleet total shows the latest reading of every device in the target that the viewer may see, and says how many of them it covers. It has no trend, period comparison or link to one device, and it cannot be published as a public link. A viewer on an older release shows it as an unsupported widget.",
