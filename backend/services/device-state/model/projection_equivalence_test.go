@@ -110,7 +110,7 @@ func referenceMergeLatestLocations(api *Api, ctx context.Context, token string, 
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				if err := tx.Create(&LatestLocation{DeviceToken: token, Latitude: in.Latitude, Longitude: in.Longitude,
 					Elevation: in.Elevation, Accuracy: in.Accuracy, Speed: in.Speed, Heading: in.Heading,
-					VerticalAccuracy: in.VerticalAccuracy, VerticalAccuracyAt: sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid},
+					VerticalAccuracy: storedVerticalAccuracy(in.VerticalAccuracy, in.Elevation), VerticalAccuracyAt: sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid},
 					OccurredTime: at}).Error; err != nil {
 					return err
 				}
@@ -122,7 +122,7 @@ func referenceMergeLatestLocations(api *Api, ctx context.Context, token string, 
 			if at.After(found.OccurredTime) {
 				found.Latitude, found.Longitude, found.Elevation = in.Latitude, in.Longitude, in.Elevation
 				found.Accuracy, found.Speed, found.Heading, found.OccurredTime = in.Accuracy, in.Speed, in.Heading, at
-				found.VerticalAccuracy, found.VerticalAccuracyAt = in.VerticalAccuracy, sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid}
+				found.VerticalAccuracy, found.VerticalAccuracyAt = storedVerticalAccuracy(in.VerticalAccuracy, in.Elevation), sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid}
 				if err := tx.Save(found).Error; err != nil {
 					return err
 				}

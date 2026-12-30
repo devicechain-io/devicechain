@@ -306,3 +306,22 @@ func TestLatestLocationsByDeviceTokenOmitsNeverLocated(t *testing.T) {
 		t.Fatalf("expected only the located device, got %d rows: %+v", len(found), found)
 	}
 }
+
+// The stored range of heights covers the reported one after both columns round to four decimals.
+func TestStoredVerticalAccuracyNeverShrinks(t *testing.T) {
+	for _, tc := range []struct{ elevation, vertical, want float64 }{
+		{0.1, 0.10004, 0.1001}, {0.1, 0.1, 0.1}, {3, 0.35, 0.35}, {3, 0, 0}, {3, 0.0007, 0.0007},
+		{0.10004, 0.1, 0.1001}, {0.09996, 0.1, 0.1001}, {-0.10004, 0.1, 0.1001}, {0.10004, 0, 0.0001},
+		{0.10005, 0.10005, 0.1001}, {0.10005, 0.10006, 0.1002}, {-99999999, 99999999, 99999999},
+	} {
+		if got := storedVerticalAccuracy(nf(tc.vertical), nf(tc.elevation)); got != nf(tc.want) {
+			t.Errorf("elevation %v, error %v: stored %v, want %v", tc.elevation, tc.vertical, got, tc.want)
+		}
+	}
+	if got := storedVerticalAccuracy(nf(0.10004), sql.NullFloat64{}); got != nf(0.1001) {
+		t.Errorf("no elevation: %v", got)
+	}
+	if got := storedVerticalAccuracy(sql.NullFloat64{}, nf(0.10004)); got.Valid {
+		t.Errorf("no error reported: %v", got)
+	}
+}

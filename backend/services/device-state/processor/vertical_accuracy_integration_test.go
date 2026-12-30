@@ -41,11 +41,12 @@ func TestVerticalAccuracyReachesTheReadPostgres(t *testing.T) {
 		require.Empty(t, res.Errors)
 		require.JSONEq(t, fmt.Sprintf(`{"latestLocations":[{"elevation":3,"accuracy":0.5,"verticalAccuracy":%s}]}`, vertical), string(res.Data))
 	}
+	elevation := "3"
 	report := func(vertical *string) {
 		t.Helper()
 		at = at.Add(time.Second)
 		msg := locationMessage(t, "cart", at, []resolvedevent.ResolvedLocationEntry{{Latitude: str("47"), Longitude: str("8"),
-			Elevation: str("3"), Accuracy: str("0.5"), VerticalAccuracy: vertical}})
+			Elevation: &elevation, Accuracy: str("0.5"), VerticalAccuracy: vertical}})
 		msg.Subject = scopeEventsSubj
 		sp.mergeOne(context.Background(), msg)
 	}
@@ -56,6 +57,12 @@ func TestVerticalAccuracyReachesTheReadPostgres(t *testing.T) {
 	reads("null")
 	report(str("0"))
 	reads("0")
+	report(str("0.10004"))
+	reads("0.1001")
+	elevation = "3.00004"
+	report(str("0.1"))
+	reads("0.1001")
+	elevation = "3"
 
 	at = at.Add(time.Second)
 	res := api.RDB.Database.WithContext(core.WithSystemContext(ctx)).Exec(previousLocationUpsert, scopeTenant, at)

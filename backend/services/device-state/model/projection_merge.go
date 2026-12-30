@@ -8,8 +8,10 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -240,7 +242,7 @@ func coalesceLocations(deviceToken string, inputs []LatestLocationInput) *Latest
 			Speed:              in.Speed,
 			Heading:            in.Heading,
 			OccurredTime:       at,
-			VerticalAccuracy:   in.VerticalAccuracy,
+			VerticalAccuracy:   storedVerticalAccuracy(in.VerticalAccuracy, in.Elevation),
 			VerticalAccuracyAt: sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid},
 		}
 	}
@@ -809,4 +811,38 @@ func foldSkipped(tdb *gorm.DB, tokens []string, devices map[string][]int, update
 		return nil, err
 	}
 	return writeLockedStates(tdb, skipped, devices, updates, fresh)
+}
+
+// storedVerticalAccuracy is the vertical error a row states. The columns keep four decimals:
+// the error is rounded up to them and first takes in how far rounding moves the elevation, so
+// the stored range always covers the reported one.
+func storedVerticalAccuracy(vertical, elevation sql.NullFloat64) sql.NullFloat64 {
+	if !vertical.Valid {
+		return vertical
+	}
+	units := func(v float64) *big.Rat { // Exact from the decimal spelling, as numeric reads it.
+		r, ok := new(big.Rat).SetString(strconv.FormatFloat(v, 'f', -1, 64))
+		if !ok {
+			return new(big.Rat) // Not reached: the decoder refuses what is not finite.
+		}
+		return r.Mul(r, big.NewRat(10_000, 1))
+	}
+	floor := func(r *big.Rat) *big.Rat { return new(big.Rat).SetInt(new(big.Int).Div(r.Num(), r.Denom())) }
+
+	total := units(vertical.Float64)
+	if elevation.Valid {
+		// The distance to the nearest unit; which way a half goes does not matter.
+		e := units(elevation.Float64)
+		moved := e.Sub(e, floor(e))
+		if other := new(big.Rat).Sub(big.NewRat(1, 1), moved); other.Cmp(moved) < 0 {
+			moved = other
+		}
+		total.Add(total, moved)
+	}
+	up := floor(total)
+	if up.Cmp(total) < 0 {
+		up.Add(up, big.NewRat(1, 1))
+	}
+	stored, _ := up.Quo(up, big.NewRat(10_000, 1)).Float64()
+	return sql.NullFloat64{Float64: stored, Valid: true}
 }
