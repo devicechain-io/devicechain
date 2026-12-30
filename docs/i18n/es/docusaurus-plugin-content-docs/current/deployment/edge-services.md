@@ -1076,7 +1076,7 @@ caída más larga.
 | `update.enabled` | `false` | Permite que la plataforma [actualice este agente](#agent-upgrade). |
 | `update.trustedKeysFile` | ninguno | Archivo PEM con las claves públicas cuyas firmas acepta el agente. Obligatorio con `update.enabled`. |
 | `update.downloadOrigin` | ninguno | El origen `https` de la plataforma, el único del que descarga el agente. Obligatorio con `update.enabled`. |
-| `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. |
+| `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. También cuenta el tiempo que necesita para abrir los eventos guardados en el equipo: en un equipo con disco lento, deja el valor predeterminado o uno mayor. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
 
