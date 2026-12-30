@@ -6,7 +6,7 @@
 // also save a picture of every case.
 
 import { createHash } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { faults, fullPageShot } from './page-checks';
 import { expectPainted, watchPainted } from './painted';
 import { prepareReview, sessionToken } from './review-fixtures';
@@ -571,9 +571,20 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a 
   await page.getByRole('button', { name: 'Pipe', exact: true }).press('Enter');
   const canvas = page.getByTestId('canvas');
   await canvas.focus();
-  // The cursor starts in the middle of the picture; a port of the air handler is the nearest.
+  // The cursor starts in the middle of the picture, where no port is within reach.
   await canvas.press('Enter');
-  await expect(page.getByText(/^The pipe starts here: \w+ of Air handler/)).toBeVisible();
+  await expect(page.locator('p[role=status]').last()).toHaveText(/^Click the inlet or outlet where the pipe starts/);
+  const middle = async (part: Locator) => { const { x, y, width, height } = (await part.boundingBox())!; return [x + width / 2, y + height / 2]; };
+  const port = await middle(page.locator('[data-mark="fan-1 in"] circle'));
+  for (const [axis, back, on] of [[0, 'ArrowLeft', 'ArrowRight'], [1, 'ArrowUp', 'ArrowDown']] as const) {
+    for (let left = 200; left > 0; left--) {
+      const off = port[axis] - (await middle(page.getByTestId('cursor')))[axis];
+      if (Math.abs(off) < 8) break;
+      await canvas.press(off < 0 ? back : on);
+    }
+  }
+  await canvas.press('Enter');
+  await expect(page.getByText(/^The pipe starts here: Inlet of Air handler/)).toBeVisible();
   await fullPageShot(page, shots, `pipe-ports-${width}-${theme}`);
   await page.getByRole('combobox', { name: /^To/ }).press('Enter');
   await page.getByRole('option', { name: 'Inlet of Circulation pump of the heating circuit' }).press('Enter');

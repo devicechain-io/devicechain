@@ -43,7 +43,8 @@ export interface PlanCanvasProps {
   /** Pipes from above, as wide as they are, with an arrow the way they go. */
   pipes?: { key: string; way: Ring; metres: number; chosen: boolean }[];
   /** With it a click or Enter sets a point; without it they choose a room. */
-  onPoint?: (point: Point) => void;
+  /** `reach`: how far from a mark still means the mark, in metres. */
+  onPoint?: (point: Point, reach: number) => void;
   /** Instead of choosing a room: what was pointed at, and how many metres beside it still count. */
   onLook?: (point: Point, reach: number) => void;
   lookKeys?: string;
@@ -87,7 +88,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
     return [event.clientX - edge.left, event.clientY - edge.top];
   };
   const act = (point: Point, reach?: number) => {
-    if (onPoint) onPoint(meant(point, undefined, reach));
+    if (onPoint) onPoint(meant(point, undefined, reach), (DOT + REACH) / perMetre);
     else if (onLook) onLook(point, REACH / perMetre);
     else onChoose?.(rooms.find((room) => holds(room.polygon, point))?.key);
   };

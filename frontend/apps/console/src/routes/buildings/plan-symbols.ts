@@ -25,6 +25,10 @@ const AROUND: Point[] = [[1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, -1], [1
 /** Further away, for what matters most. */
 const FURTHER = [2, 3].flatMap((times) => AROUND.map(([right, down]): Point => [right * times, down * times]));
 
+const SQUARE = 48;
+/** No symbol reaches further from its place than this. */
+const FARTHEST = 3 * (SIGN / 2 + ASIDE) + SIGN / 2;
+
 export type PlacedEquipment = LiveEquipment & { base: Metres3 };
 export const hasPlace = (body: LiveEquipment): body is PlacedEquipment => body.base !== null;
 
@@ -56,28 +60,51 @@ export function boundsOf(ring: readonly Point[]): LabelRect {
 }
 
 const apart = (a: LabelRect, b: LabelRect) => a.left + a.width <= b.left || b.left + b.width <= a.left || a.top + a.height <= b.top || b.top + b.height <= a.top;
+export const covers = (spot: Spot | undefined, x: number, y: number) => !!spot && Math.max(Math.abs(x - spot.left), Math.abs(y - spot.top)) <= spot.size / 2;
 const rectOf = ({ left, top, size }: Spot): LabelRect => ({ left: left - size / 2, top: top - size / 2, width: size, height: size });
+
+/** Rectangles by the squares they touch: whether a place is free is asked of those close by and not of all. */
+function gridOf(rects: readonly LabelRect[]) {
+  const squares = new Map<number, LabelRect[]>();
+  const touched = ({ left, top, width, height }: LabelRect) => {
+    const [first, last, from, to] = [left, left + width, top, top + height].map((at) => Math.floor(at / SQUARE));
+    const keys: number[] = [];
+    for (let x = first; x <= last; x++) for (let y = from; y <= to; y++) keys.push(x * 1e6 + y);
+    return keys;
+  };
+  const add = (rect: LabelRect) => touched(rect).forEach((key) => { const there = squares.get(key); if (there) there.push(rect); else squares.set(key, [rect]); });
+  rects.forEach(add);
+  return { add, isFree: (rect: LabelRect) => touched(rect).every((key) => (squares.get(key) ?? []).every((other) => apart(rect, other))) };
+}
 
 /** By key. Adds what it places to `taken`. */
 export function placeSymbols(drawn: readonly DrawnEquipment[], pins: readonly LabelRect[], taken: LabelRect[], box: Size, chosen: string | undefined): ReadonlyMap<string, Spot> {
   const spots = new Map<string, Spot>();
+  const [markers, obstacles] = [gridOf(pins), gridOf(taken)];
+  const bounds = drawn.map(({ body, ring, middle: [left, top] }) => ({ body, rect: boundsOf(ring), sign: rectOf({ left, top, size: TINY }) }));
   const within = ({ left, top, width, height }: LabelRect) => left >= 0 && top >= 0 && left + width <= box.width && top + height <= box.height;
   for (const { body, room, middle: [x, y], side } of [...drawn].sort((a, b) => weight(a.body, chosen) - weight(b.body, chosen))) {
     const urgent = weight(body, chosen) < 2;
-    const others = drawn.filter((other) => other.body !== body);
+    // Whatever is further away is not in the way.
+    const around = rectOf({ left: x, top: y, size: 2 * FARTHEST });
+    const others = bounds.filter((other) => other.body !== body && !(apart(around, other.rect) && apart(around, other.sign)));
     const at = (size: number, [right, down]: Point = [0, 0]): Spot => ({ left: x + right * (size / 2 + ASIDE), top: y + down * (size / 2 + ASIDE), size });
-    const free = (spot: Spot, of: readonly LabelRect[]) => within(rectOf(spot)) && [...taken, ...of].every((other) => apart(rectOf(spot), other));
+    const free = (spot: Spot, of: readonly LabelRect[]) => {
+      const rect = rectOf(spot);
+      return within(rect) && obstacles.isFree(rect) && of.every((other) => apart(rect, other));
+    };
     // It leaves its neighbours the room for a sign, unless it matters more.
-    const signs = urgent ? [] : others.map(({ middle: [left, top] }) => rectOf({ left, top, size: TINY }));
+    const signs = urgent ? [] : others.map(({ sign }) => sign);
     const on = (size: number) => (free(at(size), signs) ? at(size) : undefined);
     // Beside its place only to stay clear of a marker or because it matters: never over a neighbour or in another room.
-    const moves = urgent || pins.some((pin) => !apart(pin, rectOf(at(SIGN))));
-    const outlines = moves ? others.map(({ ring }) => boundsOf(ring)) : [];
+    const moves = urgent || !markers.isFree(rectOf(at(SIGN)));
+    const outlines = moves ? others.map(({ rect }) => rect) : [];
     const by = (size: number, ways = AROUND) => (moves ? ways.map((way) => at(size, way)).find((spot) => holds(room, [spot.left, spot.top]) && free(spot, outlines)) : undefined);
     const spot = on(Math.max(ART, Math.min(MOST, side * 0.85))) ?? on(ART) ?? by(ART) ?? on(SIGN) ?? by(SIGN) ?? on(TINY) ?? (urgent ? by(SIGN, FURTHER) ?? at(SIGN) : undefined);
     if (!spot) continue;
     spots.set(body.key, spot);
     taken.push(rectOf(spot));
+    obstacles.add(rectOf(spot));
   }
   return spots;
 }

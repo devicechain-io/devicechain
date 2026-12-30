@@ -16,7 +16,7 @@ import { equipmentAt, footprint, isDrawable, pipeAt } from './equipment';
 import type { FloorSelection } from './floor-selection';
 import { pipeBetween, pipePath, spokenEquipment, type LiveEquipment, type LivePiece, type LivePipe } from './live-equipment';
 import { EquipmentSymbol, Footprint, PipeRun } from './PlanEquipment';
-import { boundsOf, hasPlace, labelWidth, placeSigns, placeSymbols, tagTexts, weight } from './plan-symbols';
+import { boundsOf, covers, hasPlace, labelWidth, placeSigns, placeSymbols, tagTexts, weight } from './plan-symbols';
 import { Picture, Room, RoomName, ScaleBar, nameRect } from './PlanParts';
 import { readingText, shownReading, spokenDevice, type PlanDevice } from './plan-device';
 import { NO_PICTURE, areaOf, fitted, fromScreen, toMetres, toPixels, toScreen, type Backdrop, type Point } from './transform';
@@ -120,10 +120,13 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pip
 
   function onPress(event: MouseEvent<SVGElement>, room?: string) {
     const edge = event.currentTarget.ownerSVGElement?.getBoundingClientRect();
-    const point = toMetres(lie, fromScreen(view, [event.clientX - (edge?.left ?? 0), event.clientY - (edge?.top ?? 0)]));
+    const [x, y] = [event.clientX - (edge?.left ?? 0), event.clientY - (edge?.top ?? 0)];
+    const point = toMetres(lie, fromScreen(view, [x, y]));
     const all = bodies.map(({ body }) => body);
+    // A small sign lets the click through to here. What it stands for goes before what is under it.
+    const signed = all.find(({ key }) => covers(symbols.get(key), x, y)) ?? runs.find(({ pipe: { key } }) => covers(signs.get(key), x, y))?.pipe;
     const pipeBy = (reach: number) => pipeAt(runs.map(({ pipe }) => pipe), all, point, reach / pixelsPerMetre);
-    const piece = onEquipment && (equipmentAt(all, point, 0) ?? pipeBy(ON_PIPE) ?? equipmentAt(all, point, REACH / pixelsPerMetre) ?? pipeBy(REACH));
+    const piece = onEquipment && (signed ?? equipmentAt(all, point, 0) ?? pipeBy(ON_PIPE) ?? equipmentAt(all, point, REACH / pixelsPerMetre) ?? pipeBy(REACH));
     if (piece) onEquipment(piece);
     else if (room) onRoom(room);
   }
