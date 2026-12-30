@@ -98,9 +98,9 @@ A fence can carry a lowest and a highest height, so a rule can tell a drone insi
 
 ### Turning it on {#height-range-turn-on}
 
-Saving such a fence is off until an operator allows it. First upgrade the instance and let every pod reach v2.1 or later, because an earlier detection engine skips these fences. Then, in an upgrade of its own, pass this [values overlay](../deployment/tuning-an-instance.md) with `--values`:
+Saving such a fence is off until an operator allows it. First upgrade the instance and let every pod reach v2.1 or later, because an earlier detection engine skips these fences. Then add this setting to the instance's [values overlay](../deployment/tuning-an-instance.md) and pass the whole overlay with `--values`, in an upgrade of its own. The file you pass replaces the recorded one, so a setting you leave out of it is lost:
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```

@@ -510,7 +510,7 @@ El proveedor puede recopilar el uso diario cerrado de cada instancia inscrita y 
 
 El endpoint de ese kubeconfig tiene que llegar siempre al mismo clúster. No pongas ahí un balanceador de carga ni un nombre DNS que apunte a varios clústeres. El proveedor detecta que el endpoint ha pasado a otro clúster, pero no puede detectar un endpoint que envía cada petición a uno distinto, y entonces podría guardar el uso de una instancia con el mismo nombre en el clúster equivocado.
 
-Leer el uso requiere el permiso de proyecto `usage:read`. Un proveedor nuevo se lo concede a su primer administrador. Una actualización no se lo concede a nadie, ni siquiera a los administradores que el proveedor ya tiene. Para concederlo, ejecuta `dcctl fleet-manager provider resolve --subject <account>`, que muestra la encarnación actual de la cuenta. Después ejecuta [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) con `--permission usage:read`, el emisor, la cuenta y esa encarnación. Para un usuario de un proveedor de identidad externo, omite `--incarnation`. Ambos comandos necesitan además las opciones de plan, solicitud y depósito (escrow) que figuran en la referencia.
+Leer el uso requiere el permiso de proyecto `usage:read`. Un proveedor nuevo se lo concede a su primer administrador. Una actualización no se lo concede a nadie, ni siquiera a los administradores que el proveedor ya tiene. Para concederlo a una cuenta integrada, ejecuta `dcctl fleet-manager provider resolve --subject <correo>`, que muestra la encarnación actual de la cuenta. Después ejecuta [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant) con `--permission usage:read`, `--issuer`, `--subject` y esa `--incarnation`. Para un usuario de un proveedor de identidad externo, ejecuta solo `grant`, sin `--incarnation`. Ambos comandos necesitan además `--kube-context`, `--plan`, `--escrow`, `--passphrase-file` y un ID en `--request`, uno nuevo para cada comando.
 
 En la [consola del proveedor](./fleet-manager.md#provider-console), abre tu proyecto y elige **Ver el uso**. La página muestra los totales del mes, un gráfico por día y una tabla de instancias. Selecciona una instancia para ver sus inquilinos, y un inquilino para ver sus días y correcciones. Un día que falta aparece rayado en el gráfico, y un día que alguna instancia aún no ha cerrado se dibuja más claro. Dos botones descargan el mes en CSV.
 
@@ -519,8 +519,8 @@ La consola usa la misma API que pueden usar tus propias herramientas:
 | Solicitud bajo `/provider/v1/projects/{project}` | Devuelve |
 |---|---|
 | `GET /usage?month=2027-05` | El mes por instancia y por día |
-| `GET /usage/tenants?month=2027-05&cluster=…&instance=…` | El mes de una instancia por inquilino |
-| `GET /usage/tenant?month=2027-05&cluster=…&instance=…&tenant=…` | Los días de un inquilino, con sus correcciones |
+| `GET /usage/tenants?month=2027-05&cluster=…&instance=…` | El mes de una instancia por inquilino, 50 inquilinos por página (`limit` admite hasta 100). Mientras la respuesta incluya `nextAfter`, envíalo como `after` para obtener la página siguiente |
+| `GET /usage/tenant?month=2027-05&cluster=…&instance=…&tenant=…` | Los días de un inquilino, con sus correcciones. Si la fila del inquilino en la lista anterior tiene un `epoch` no vacío, añade `&epoch=…`: su ID lo usó antes un inquilino eliminado, y sin `epoch` obtienes las cifras de aquel o HTTP 404 |
 | `GET /usage/export?month=2027-05&rows=month` | CSV, una línea por inquilino. Con `rows=day`, una línea por inquilino y día |
 
 Cómo leer las cifras:
