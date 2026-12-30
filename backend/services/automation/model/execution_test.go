@@ -28,6 +28,18 @@ type executorFake struct {
 	withdrawn [][]string
 	lost      error  // the acknowledgment of a withdrawal
 	listed    func() // runs once the permits were read
+	// The owner's standing now: qualified, unless lost, unknown or unreachable.
+	ownerLost, ownerUnknown bool
+	ownerErr                error
+	owners                  []string // whom each call asked about
+}
+
+func (f *executorFake) Standing(_ context.Context, principal string) (StandingAnswer, error) {
+	f.owners = append(f.owners, principal)
+	if f.ownerUnknown || f.ownerErr != nil {
+		return StandingAnswer{}, f.ownerErr
+	}
+	return StandingAnswer{Qualifies: ptr(!f.ownerLost)}, nil
 }
 
 type wave struct{ permit, stop string }
@@ -157,6 +169,20 @@ func TestAnApprovalThatStandsIsConfirmed(t *testing.T) {
 	require.Equal(t, []wave{{"4", ""}}, r.confirm())
 }
 
+// Every pass asks about each permit's owner once, whatever the last evaluation stored.
+func TestTheOwnersStandingIsAskedAtEveryConfirmation(t *testing.T) {
+	for _, stored := range []string{"true", "false", "NULL"} {
+		r := approvedRig(t)
+		r.approve()
+		require.NoError(t, r.st.raw("UPDATE intent_runtime SET owner_qualifies = "+stored+" WHERE intent_id = ?", r.id))
+		require.Equal(t, []wave{{"4", ""}}, r.confirm())
+		require.Equal(t, []string{r.in.Owner}, r.exec.owners)
+		r.exec.ownerLost = true
+		require.Equal(t, []wave{{"4", permitWithdrawn}}, r.confirm())
+		require.Equal(t, []string{r.in.Owner, r.in.Owner}, r.exec.owners)
+	}
+}
+
 func TestAnApprovalThatNoLongerStandsIsReported(t *testing.T) {
 	set := func(sql string) func(*testing.T, *executionRig) {
 		return func(t *testing.T, r *executionRig) { require.NoError(t, r.st.raw(sql, r.id)) }
@@ -186,7 +212,7 @@ func TestAnApprovalThatNoLongerStandsIsReported(t *testing.T) {
 		"suspended":       set("UPDATE intents SET lifecycle = 'SUSPENDED' WHERE id = ?"),
 		"retired":         set("UPDATE intents SET lifecycle = 'RETIRED' WHERE id = ?"),
 		"another plan":    set("UPDATE intent_runtime SET last_plan_id = last_plan_id + 1 WHERE intent_id = ?"),
-		"owner lost":      set("UPDATE intent_runtime SET owner_qualifies = false WHERE intent_id = ?"),
+		"owner lost":      func(_ *testing.T, r *executionRig) { r.exec.ownerLost = true }, // the last evaluation said yes
 		"another round":   func(_ *testing.T, r *executionRig) { r.exec.permits[0].ApprovalRound = 2 },
 		"another digest": func(_ *testing.T, r *executionRig) {
 			r.exec.permits[0].ApprovalDigest = promotionDigest([]byte("another"))
@@ -291,9 +317,12 @@ func TestAnUnknownStandingConfirmsAndStopsNothing(t *testing.T) {
 	})
 	r := approvedRig(t)
 	r.approve()
-	require.NoError(t, r.st.raw("UPDATE intent_runtime SET owner_qualifies = NULL WHERE intent_id = ?", r.id))
+	r.exec.ownerUnknown = true
 	require.Error(t, r.api.ConfirmPermits(context.Background()))
-	require.Empty(t, r.exec.waves)
+	r.exec.ownerUnknown, r.exec.ownerErr = false, errors.New("unreachable")
+	require.Error(t, r.api.ConfirmPermits(context.Background()))
+	require.Empty(t, r.exec.waves, "the last evaluation's yes is not an answer")
+	r.exec.ownerErr = nil
 
 	r.exec.err = errors.New("unreachable")
 	require.Error(t, r.api.ConfirmPermits(context.Background()))

@@ -83,20 +83,25 @@ func (api *Api) BulkChangeGranteeStanding(ctx context.Context, principal string)
 	if strings.TrimSpace(principal) == "" {
 		return nil, ErrStandingPrincipalRequired
 	}
+	return api.principalHolds(ctx, principal, fleetStandingAuthorities), nil
+}
+
+// principalHolds asks whether principal holds every one of the authorities now. Nil is no answer, as
+// BulkChangeGranteeStanding describes it.
+func (api *Api) principalHolds(ctx context.Context, principal string, authorities []string) *bool {
 	if api.PrincipalStanding == nil {
-		return nil, nil
+		return nil
 	}
-	askCtx, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+	ctx, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
 	defer cancel()
-	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{principal}, fleetStandingAuthorities)
-	if err != nil || answer == nil {
-		return nil, nil
+	answer, err := api.PrincipalStanding.PrincipalStanding(ctx, []string{principal}, authorities)
+	if err != nil {
+		return nil
 	}
-	qualifies, present := answer[principal]
-	if !present {
-		return nil, nil
+	if qualifies, present := answer[principal]; present {
+		return &qualifies
 	}
-	return &qualifies, nil
+	return nil
 }
 
 // intentReadinessEnforcementStates and intentReadinessProtocolDefaults read the enforcing
