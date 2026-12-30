@@ -306,15 +306,21 @@ func TestProviderUpgradeQualifiedForward(t *testing.T) {
 }
 
 func testQualifiedForward(t *testing.T, h *installHarness, to string) {
-	f := installedUpgrade(t, h)
+	f := newRolloutFixture(t, h)
+	target := f.r.img
+	f.r.img.reader = false
+	require.NoError(t, f.r.render(f.r.chart))
+	f.judge("")
+	f.writes = nil
 	src := f.r.img
-	target := src
+	require.NotContains(t, f.r.last.Manifest, "fleet-readers")
 	target.operator.Tag = to
 	pairs := providerPairs{{"v2.0.0", to}: {images: src}}
 	require.NoError(t, f.upgrade("minor", target, pairs, f.upgradeDB))
 	require.True(t, f.https)
 	require.Equal(t, target.operator.Tag, f.r.fence.lifecycle.state.Version)
 	require.Contains(t, f.r.last.Manifest, src.operator.ref())
+	require.Contains(t, f.r.last.Manifest, "fleet-readers")
 	require.NotContains(t, f.writes, "update devicechain-fleet-manager")
 	var updates []string
 	for _, s := range f.writes {
@@ -679,6 +685,12 @@ func TestQualifiedProviderPairsArePinned(t *testing.T) {
 	pair, err := qualifiedProviderPairs.source("v2.0.0", providerImages{operator: fleetImage{Tag: "v2.1.0"}})
 	require.NoError(t, err)
 	img := pair.images
+	files, err := renderProviderInstallPhase(testFleetChart(t, img.operator.Tag), providerInstallTestPlan(), img, providerPublishPhase)
+	require.NoError(t, err)
+	for _, manifest := range files {
+		require.NotContains(t, manifest, "name: reader")
+		require.NotContains(t, manifest, "fleet-readers")
+	}
 	require.Equal(t, "ghcr.io/devicechain-io", img.operator.Registry)
 	require.Equal(t, providerSchemasFromV20, pair.schemas)
 	for _, digest := range []string{img.operator.Digest, img.provider, img.identity, img.broker, img.ui} {

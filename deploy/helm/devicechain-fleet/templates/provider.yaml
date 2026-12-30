@@ -150,6 +150,32 @@ spec:
             limits:
               cpu: 200m
               memory: 128Mi
+      {{- with $provider.reader }}
+        - name: reader
+          image: {{ printf "%s/fleet-provider:%s@%s" $.Values.image.registry $.Values.image.tag $provider.imageDigest | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          env:
+            - {name: DC_PROVIDER_MODE, value: inventory}
+            - {name: DC_PROVIDER_DB_DSN_FILE, value: /etc/fleet-reader/db/dsn}
+            - {name: PGSSLROOTCERT, value: /etc/fleet-reader/db/ca.crt}
+            - {name: DC_PROVIDER_READER_DIR, value: /etc/fleet-reader/clusters}
+            - {name: GOMEMLIMIT, value: 96MiB}
+          volumeMounts:
+            - {name: reader-db, mountPath: /etc/fleet-reader/db, readOnly: true}
+            - {name: readers, mountPath: /etc/fleet-reader/clusters, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      {{- end }}
       volumes:
         {{- with $provider.console }}
         - name: console
@@ -185,6 +211,12 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+        {{- with $provider.reader }}
+        - name: reader-db
+          secret: {secretName: {{ .databaseSecretName | quote }}, optional: true}
+        - name: readers
+          secret: {secretName: {{ .credentialsSecretName | quote }}, optional: true}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

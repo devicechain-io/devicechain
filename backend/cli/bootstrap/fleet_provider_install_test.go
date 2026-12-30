@@ -465,6 +465,9 @@ func TestProviderInstallPhaseSchemaAndPublication(t *testing.T) {
 			require.Equal(t, phase >= providerIdentityPhase, strings.Contains(rendered, "@"+img.identity))
 			require.Equal(t, phase >= providerIdentityPhase, strings.Contains(rendered, "@"+img.broker))
 			require.Equal(t, phase >= providerPrivatePhase, strings.Contains(rendered, "@"+img.provider))
+			for _, secret := range []string{"fleet-observer-db", "fleet-readers"} {
+				require.Equal(t, phase >= providerPrivatePhase, strings.Contains(rendered, secret))
+			}
 			require.Equal(t, phase >= providerPrivatePhase, strings.Contains(rendered, "@"+img.ui))
 			require.Equal(t, phase >= providerPrivatePhase, strings.Contains(rendered, p.ExternalIssuer))
 			require.Equal(t, phase == providerPublishPhase, strings.Contains(rendered, "kind: TLSRoute"))

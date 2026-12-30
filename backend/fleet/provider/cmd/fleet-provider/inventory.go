@@ -22,26 +22,7 @@ func serveInventory(ctx context.Context, runtime serverRuntime) error {
 	if runtime.verifyObserver == nil {
 		return errors.New("fleet observer verifier required")
 	}
-	raw, err := os.ReadFile(os.Getenv("DC_PROVIDER_DB_DSN_FILE"))
-	dsn := strings.TrimSpace(string(raw))
-	if err != nil || dsn == "" {
-		return errors.New("fleet observer database file unavailable")
-	}
-	db, closeDB, err := runtime.open(dsn)
-	if err != nil {
-		return errors.New("opening fleet observer database failed")
-	}
-	defer closeDB()
-	if runtime.verifyObserver(ctx, db) != nil {
-		return errors.New("fleet observer database unverified")
-	}
-	dir := os.Getenv("DC_PROVIDER_READER_DIR")
-	if dir == "" {
-		return errBundle
-	}
-	return watchInventory(ctx, os.DirFS(dir), func(ctx context.Context, e credential) {
-		pollInventory(ctx, db, e)
-	})
+	return watchInventory(ctx, os.DirFS(os.Getenv("DC_PROVIDER_READER_DIR")), runtime, pollInventory)
 }
 
 type credential = provider.ReaderCredential
@@ -73,41 +54,74 @@ func inventorySnapshot(root fs.FS, revision string) ([]credential, error) {
 
 // Kubelet atomically replaces ..data. Never resolve individual key symlinks
 // through it, even when a revision disappears halfway through validation.
-func watchInventory(ctx context.Context, root fs.FS, run func(context.Context, credential)) error {
-	revision, err := fs.ReadLink(root, "..data")
-	for err == nil {
-		entries, loadErr := inventorySnapshot(root, revision)
-		latest, readErr := fs.ReadLink(root, "..data")
-		if readErr != nil {
-			return errBundle
-		}
-		if latest != revision {
-			revision = latest
-			continue
-		}
-		if loadErr != nil {
-			return loadErr
-		}
-		workers, stop := context.WithCancel(ctx)
-		var group sync.WaitGroup
-		for _, entry := range entries {
-			group.Go(func() { run(workers, entry) })
-		}
-		for latest == revision && err == nil && ctx.Err() == nil {
+func watchInventory(ctx context.Context, root fs.FS, runtime serverRuntime, run func(context.Context, *gorm.DB, credential)) error {
+	for ctx.Err() == nil {
+		if err := inventoryRevision(ctx, root, runtime, run); err != nil && ctx.Err() == nil {
+			log.Print(err)
 			select {
 			case <-ctx.Done():
 			case <-time.After(pollInterval):
-				latest, err = fs.ReadLink(root, "..data")
 			}
 		}
-		stop()
-		group.Wait()
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		revision = latest
 	}
-	return errBundle
+	return ctx.Err()
+}
+
+// Own the verified pool for exactly one projection. Join its readers before
+// closing it so a new revision can pick up a renewed database password.
+func inventoryRevision(ctx context.Context, root fs.FS, runtime serverRuntime, run func(context.Context, *gorm.DB, credential)) error {
+	raw, err := os.ReadFile(os.Getenv("DC_PROVIDER_DB_DSN_FILE"))
+	dsn := strings.TrimSpace(string(raw))
+	if err != nil || dsn == "" {
+		return errors.New("fleet observer database file unavailable")
+	}
+	db, closeDB, err := runtime.open(dsn)
+	if err != nil {
+		return errors.New("opening fleet observer database failed")
+	}
+	defer closeDB()
+	if runtime.verifyObserver(ctx, db) != nil {
+		return errors.New("fleet observer database unverified")
+	}
+	revision, err := fs.ReadLink(root, "..data")
+	if err != nil {
+		return errBundle
+	}
+	entries, err := inventorySnapshot(root, revision)
+	if err != nil {
+		return errBundle
+	}
+	latest, err := fs.ReadLink(root, "..data")
+	if err != nil {
+		return errBundle
+	}
+	if latest != revision {
+		return nil
+	}
+	workers, stop := context.WithCancel(ctx)
+	var group sync.WaitGroup
+	defer group.Wait()
+	defer stop()
+	for _, entry := range entries {
+		group.Go(func() { run(workers, db, entry) })
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pollInterval):
+		}
+		latest, err := fs.ReadLink(root, "..data")
+		if err != nil {
+			return errBundle
+		}
+		if latest != revision {
+			return nil
+		}
+		if runtime.verifyObserver(ctx, db) != nil {
+			return errors.New("fleet observer database connection unverified")
+		}
+	}
 }
 
 func pollInventory(ctx context.Context, db *gorm.DB, e credential) {

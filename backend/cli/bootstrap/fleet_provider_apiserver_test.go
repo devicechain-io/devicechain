@@ -57,7 +57,12 @@ func TestProviderInstallPhaseAPIServer(t *testing.T) {
 						require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &dep))
 						_, err := r.verifiedTemplate(&dep)
 						require.NoError(t, err, "API defaulted template")
-						dep.Spec.Template.Spec.Containers[0].Command = []string{"unverified"}
+						containers := dep.Spec.Template.Spec.Containers
+						if dep.Name == providerService {
+							require.Len(t, containers, 2)
+							require.Equal(t, "reader", containers[1].Name)
+						}
+						containers[len(containers)-1].Command = []string{"unverified"}
 						_, err = r.verifiedTemplate(&dep)
 						require.Error(t, err)
 					}

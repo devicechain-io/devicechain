@@ -226,6 +226,11 @@ func (f *rolloutFixture) installTemplate(o *unstructured.Unstructured) {
 		node := pod.Spec.NodeName
 		pod.Labels, pod.Annotations, pod.Spec = template.Labels, template.Annotations, template.Spec
 		pod.Spec.NodeName = node
+		if len(pod.Spec.Containers) == 2 && len(pod.Status.ContainerStatuses) == 1 {
+			reader := pod.Status.ContainerStatuses[0]
+			reader.Name, reader.ContainerID = "reader", pod.Name+"-reader"
+			pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, reader)
+		}
 		_, e = pods.Update(ctx, &pod, metav1.UpdateOptions{})
 		require.NoError(t, e)
 	}
@@ -646,6 +651,52 @@ func TestProviderForbiddenNodeRead(t *testing.T) {
 	require.True(t, apierrors.IsForbidden(err))
 	require.NotContains(t, err.Error(), providerDryRunCanary)
 	require.NoError(t, f.r.exposure(t.Context(), 2))
+}
+
+func TestProviderReaderPod(t *testing.T) {
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := newRolloutFixture(t, h)
+	f.r.phase = providerPrivatePhase
+	obj := f.r.phases[providerPrivatePhase].objects["Deployment/"+providerService].DeepCopy()
+	f.r.pinTemplate(obj)
+	f.installTemplate(obj)
+	check := func() error {
+		_, err := f.r.rollout(t.Context(), providerService)
+		return err
+	}
+	require.NoError(t, check())
+	original, err := f.k.CoreV1().Pods("fleet").Get(t.Context(), "provider-1", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Len(t, original.Spec.Containers, 2)
+	for _, tc := range []struct {
+		name   string
+		change func(*v1.Pod)
+	}{
+		{"missing", func(p *v1.Pod) { p.Spec.Containers = p.Spec.Containers[:1] }},
+		{"extra", func(p *v1.Pod) { p.Spec.Containers = append(p.Spec.Containers, v1.Container{Name: "extra"}) }},
+		{"foreign", func(p *v1.Pod) { p.Spec.Containers[1].Image = "foreign" }},
+		{"other digest", func(p *v1.Pod) { p.Status.ContainerStatuses[1].ImageID = "sha256:other" }},
+		{"missing status", func(p *v1.Pod) { p.Status.ContainerStatuses = p.Status.ContainerStatuses[:1] }},
+		{"duplicate", func(p *v1.Pod) { p.Status.ContainerStatuses[1].Name = "provider" }},
+		{"unready", func(p *v1.Pod) { p.Status.ContainerStatuses[1].Ready = false }},
+	} {
+		f.editPod("provider-1", func(p *v1.Pod) {
+			*p = *original.DeepCopy()
+			tc.change(p)
+		})
+		err := check()
+		require.Error(t, err, tc.name)
+		if tc.name != "unready" {
+			require.True(t, contradicted(err), tc.name)
+		}
+	}
+	f.editPod("provider-1", func(p *v1.Pod) {
+		*p = *original.DeepCopy()
+		s := p.Status.ContainerStatuses
+		s[0], s[1] = s[1], s[0]
+	})
+	require.NoError(t, check())
 }
 
 func TestProviderRolloutImagePlatform(t *testing.T) {

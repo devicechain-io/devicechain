@@ -44,6 +44,9 @@ provider:
   tlsSecretName: "" # tls.crt and tls.key
 
   # Stage console first. Publish the TLSRoute only after all endpoints serve /auth/session.
+  # reader:
+  #   databaseSecretName: fleet-observer-db
+  #   credentialsSecretName: fleet-readers
   # console:
   #   replicasReady: false
   #   origin: https://fleet.example.org

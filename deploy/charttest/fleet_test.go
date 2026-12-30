@@ -339,8 +339,7 @@ func TestFleetChartProvider(t *testing.T) {
 	}
 }
 
-func TestFleetBrowserConsole(t *testing.T) {
-	const settings = identityValues + `
+const consoleSettings = identityValues + `
   login:
     clientId: console
     callback: https://provider.example/auth/callback/builtin
@@ -356,6 +355,60 @@ provider:
     origin: https://provider.example
     clientId: console
     frontendDigest: ` + fleetDigest
+
+func TestFleetReaderIsolation(t *testing.T) {
+	const reader = `
+  reader:
+    databaseSecretName: observer-db
+    credentialsSecretName: readers`
+	for _, bad := range []string{
+		strings.Split(consoleSettings, "  console:")[0] + reader,
+		consoleSettings + reader + `
+    args: []`,
+		consoleSettings + strings.Split(reader, "    credentials")[0],
+		consoleSettings + strings.Replace(reader, "observer-db", "''", 1),
+	} {
+		if _, err := renderFleet(t, bad); err == nil {
+			t.Fatal("invalid reader settings accepted")
+		}
+	}
+	render := func(values string) corev1.PodSpec {
+		files, err := renderFleet(t, values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return convert[appsv1.Deployment](t, fleetObjects(t, files)["Deployment/devicechain-fleet-provider"]).Spec.Template.Spec
+	}
+	before, pod := render(consoleSettings), render(consoleSettings+reader)
+	if len(before.Containers) != 1 || len(pod.Containers) != 2 || !reflect.DeepEqual(before.Containers[0], pod.Containers[0]) {
+		t.Fatal("reader changed console container or its mounts")
+	}
+	c, r := pod.Containers[0], pod.Containers[1]
+	if r.Name != "reader" || r.Image != c.Image || !reflect.DeepEqual(r.SecurityContext, c.SecurityContext) ||
+		len(r.Ports)+len(r.EnvFrom) != 0 || r.ReadinessProbe != nil || r.StartupProbe != nil || r.LivenessProbe != nil ||
+		r.Resources.Requests.Memory().IsZero() || r.Resources.Limits.Memory().Value() <= 96<<20 {
+		t.Fatalf("unexpected reader configuration: %+v", r)
+	}
+	if !reflect.DeepEqual(r.Env, []corev1.EnvVar{
+		{Name: "DC_PROVIDER_MODE", Value: "inventory"},
+		{Name: "DC_PROVIDER_DB_DSN_FILE", Value: "/etc/fleet-reader/db/dsn"},
+		{Name: "PGSSLROOTCERT", Value: "/etc/fleet-reader/db/ca.crt"},
+		{Name: "DC_PROVIDER_READER_DIR", Value: "/etc/fleet-reader/clusters"},
+		{Name: "GOMEMLIMIT", Value: "96MiB"},
+	}) || len(r.VolumeMounts) != 2 {
+		t.Fatal("unexpected reader inputs")
+	}
+	for i, secret := range []string{"observer-db", "readers"} {
+		m, v := r.VolumeMounts[i], pod.Volumes[len(before.Volumes)+i]
+		if !m.ReadOnly || m.SubPath != "" || m.Name != v.Name || m.MountPath != "/etc/fleet-reader/"+[]string{"db", "clusters"}[i] ||
+			v.Secret == nil || v.Secret.SecretName != secret || v.Secret.Optional == nil || !*v.Secret.Optional {
+			t.Fatalf("incorrect projection for %s", secret)
+		}
+	}
+}
+
+func TestFleetBrowserConsole(t *testing.T) {
+	const settings = consoleSettings
 	files, err := renderFleet(t, settings)
 	if err != nil {
 		t.Fatal(err)
