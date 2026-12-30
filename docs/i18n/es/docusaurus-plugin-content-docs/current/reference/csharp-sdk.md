@@ -90,7 +90,8 @@ acepta un `IReadOnlyDictionary<string, double>`.
 `Heading`. Ambos métodos devuelven `Task`; el instante del evento y el token de cancelación son opcionales.
 Las coordenadas son grados WGS84, la elevación se expresa en metros sobre el elipsoide, ambas precisiones en metros,
 la velocidad en metros por segundo y el rumbo en grados en sentido horario desde el norte verdadero. Usa
-`LocationFix.CanonicalHeading(degrees)` para normalizar un rumbo; deja los campos desconocidos en null.
+`LocationFix.CanonicalHeading(degrees)` para normalizar un rumbo; deja los campos desconocidos en null,
+incluido `VerticalAccuracy` cuando el receptor informa de un valor negativo.
 
 Para MQTT, construye `new DeviceEventPublisher(new MqttDeviceEventCarrier(session, deviceToken))`.
 La sesión ya debe estar iniciada y el token debe corresponder a su dispositivo. Los métodos de emisión

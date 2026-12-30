@@ -462,17 +462,27 @@ func TestTheLargestAlertLevelAGraphQLIntHoldsStillDecodes(t *testing.T) {
 	}
 }
 
-// The error of the elevation follows the rules of accuracy: a string, from zero to the metre bound.
-func TestVerticalAccuracyRange(t *testing.T) {
+// A verticalAccuracy that is no error in metres is not reported, and never costs the device its
+// fix: releases before the field ignored the member whatever it held.
+func TestInvalidVerticalAccuracyKeepsTheFix(t *testing.T) {
 	for value, want := range map[string]string{
-		`"0"`: "", `"99999999"`: "", `null`: "",
-		`"-0.1"`: `field "verticalAccuracy" is out of range`, `"100000000"`: `field "verticalAccuracy" is out of range`,
-		`"NaN"`: `field "verticalAccuracy"`, `"about a metre"`: `field "verticalAccuracy"`, `0.5`: "cannot unmarshal number",
+		`"0"`: "0", `"99999999"`: "99999999",
+		`null`: "", `"-1"`: "", `-1`: "", `0.5`: "", `"100000000"`: "", `1e30`: "", `"1e999"`: "",
+		`"NaN"`: "", `"Infinity"`: "", `"about a metre"`: "", `""`: "", `true`: "", `{"m":1}`: "", `["1"]`: "",
 	} {
-		_, err := decodeLocation(t, `{"device":"d1","eventType":"Location","payload":{"entries":[
-			{"latitude":"1.5","longitude":"2.5","verticalAccuracy":`+value+`}]}}`)
-		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
-			t.Errorf("verticalAccuracy %s: got %v, want %q", value, err, want)
+		payload, err := decodeLocation(t, `{"device":"d1","eventType":"Location","payload":{"entries":[
+			{"latitude":"1.5","longitude":"2.5","elevation":"3","verticalAccuracy":`+value+`}]}}`)
+		if err != nil {
+			t.Errorf("verticalAccuracy %s refused the fix: %v", value, err)
+			continue
+		}
+		entry := payload.Entries[0]
+		str(t, "latitude", entry.Latitude, "1.5")
+		str(t, "elevation", entry.Elevation, "3")
+		if want != "" {
+			str(t, "verticalAccuracy", entry.VerticalAccuracy, want)
+		} else if entry.VerticalAccuracy != nil {
+			t.Errorf("verticalAccuracy %s: got %q, want not reported", value, *entry.VerticalAccuracy)
 		}
 	}
 }
