@@ -231,7 +231,10 @@ export function StackView({ floors: given, devices, equipment, pipes = NONE, kin
   function release(event: PointerEvent<HTMLDivElement>) {
     if (!fingers.current.delete(event.pointerId) || fingers.current.size > 0) return;
     const { x, y, moved } = press.current!;
-    const hit = !moved && event.type === 'pointerup' ? stage.current?.pick(x, y) : null;
+    if (moved || event.type !== 'pointerup') return;
+    // Without the browser's mouse events a finger does not give the view the keyboard, see onTouchEnd.
+    if (event.pointerType !== 'mouse') event.currentTarget.focus({ preventScroll: true });
+    const hit = stage.current?.pick(x, y);
     if (!hit) return;
     const device = devices.find(({ token }) => token === hit.device);
     const body = [...equipment, ...pipes].find(({ key: of }) => of === hit.equipment);
@@ -277,6 +280,9 @@ export function StackView({ floors: given, devices, equipment, pipes = NONE, kin
           onPointerMove={drag}
           onPointerUp={release}
           onPointerCancel={release}
+          // A finger's click comes after its pointerup, on whatever lies there by then: the choice moves the
+          // picture, and a marker or a floor name that arrived under the finger would be chosen instead.
+          onTouchEnd={(event) => event.preventDefault()}
           onKeyDown={key}
           className="absolute inset-0 cursor-grab touch-none select-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >

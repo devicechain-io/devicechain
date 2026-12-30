@@ -239,11 +239,24 @@ test('everything works with the keyboard alone', async ({ page }) => {
 
 test.describe('on a touch screen', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 400, height: 860 } });
-  test('a tap chooses a room and a marker', async ({ page }) => {
+  // The browser sends a finger's click some time after the finger has left, and the choice it made may have
+  // moved the picture by then. On a busy machine that happens now and then; `early` makes it happen always.
+  for (const early of [false, true]) test(`a tap chooses a room and a marker${early ? ', also when the picture moves before the click' : ''}`, async ({ page }) => {
     await open(page);
     const cold = await under(page, 'cold-1');
+    if (early) await page.evaluate(({ x, y }) => {
+      // The frame that the choice asks for, the next one asked for, is drawn at once: before the click.
+      addEventListener('pointerup', () => {
+        const real = window.requestAnimationFrame;
+        window.requestAnimationFrame = (draw) => { window.requestAnimationFrame = real; queueMicrotask(() => draw(performance.now())); return 0; };
+      }, { capture: true, once: true });
+      addEventListener('touchend', () => Object.assign(window, { underFinger: document.elementFromPoint(x, y)?.closest('[data-pin]')?.getAttribute('data-pin') }), { once: true });
+    }, cold);
     await page.touchscreen.tap(cold.x, cold.y);
+    // The marker had come down to where the finger was, so the click had something to land on.
+    if (early) await expect.poll(() => page.evaluate(() => (window as unknown as { underFinger?: string }).underFinger)).toBe('cold-1');
     expect(await chosen(page)).toBe('2/cold/');
+    await expect(page.getByRole('application')).toBeFocused();
     await page.locator('[data-pin="cold-1"]').tap();
     expect(await chosen(page)).toBe('2/cold/cold-1');
   });
