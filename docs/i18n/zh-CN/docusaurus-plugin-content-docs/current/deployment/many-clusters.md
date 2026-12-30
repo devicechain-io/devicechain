@@ -54,9 +54,9 @@ title: 多个集群中的租户（预览）
 
 ## 为人员授权 {#access}
 
-读取列表需要 `inventory:read`。修改列表需要 `placements:write`。第一位提供方管理员拥有 `inventory:read`，但**没有** `placements:write`。先将 `PGSSLROOTCERT` 指向一个本地文件，其内容须与运维 Secret 中的 `db-ca.crt` 逐字节相同，否则下面两条命令都会拒绝运行。
+读取列表需要 `inventory:read`。修改列表需要 `placements:write`。第一位提供方管理员拥有 `inventory:read`，但**没有** `placements:write`。先将 `PGSSLROOTCERT` 指向一个本地文件，其内容须与运维 Secret 中的 `db-ca.crt` 逐字节相同，否则下面的命令都会拒绝运行。
 
-对于提供方自有登录的账户，先读取其身份值，再用该值授权：
+对于提供方自有登录的账户，先读取其身份值，再用该值授权。每次授权只授予一项权限，并且需要各自的请求 ID。没有 `inventory:read` 时，控制台无法打开列表和预留页面。如果此人已有该权限，请跳过那次授权：
 
 ```bash
 export PGSSLROOTCERT=<database-ca-file>
@@ -66,12 +66,17 @@ dcctl fleet-manager provider resolve --kube-context <management-context> \
   --passphrase-file <passphrase-file> --subject <account>
 
 dcctl fleet-manager provider grant --kube-context <management-context> \
+  --plan provider.json --request read-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --issuer <issuer> --subject <account> \
+  --incarnation <value-from-resolve> --permission inventory:read
+
+dcctl fleet-manager provider grant --kube-context <management-context> \
   --plan provider.json --request place-1 --escrow <escrow-file> \
   --passphrase-file <passphrase-file> --issuer <issuer> --subject <account> \
   --incarnation <value-from-resolve> --permission placements:write
 ```
 
-对于外部身份提供方的用户，跳过 `resolve`，它只能找到提供方自有的账户。只运行 `grant`，填写外部签发者和准确的 subject，并省略 `--incarnation`。
+对于外部身份提供方的用户，跳过 `resolve`，它只能找到提供方自有的账户。只运行两条 `grant` 命令，填写外部签发者和准确的 subject，并省略 `--incarnation`。
 
 控制台向所有能读取列表的人显示这些按钮。没有 `placements:write` 时，使用按钮会得到没有权限的回答。
 

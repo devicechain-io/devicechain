@@ -329,8 +329,9 @@ function Reserve() {
       return saved;
     }, code => {
       setProblem(code);
-      // A repeat refused for the instance's sake settles nothing: the first request may still arrive once it recovers.
-      if (code && (first || code === 'PlacementConflict')) keep(undefined);
+      // A refused repeat settles nothing: the first request may still arrive once the instance recovers or another
+      // entry releases the tenant ID. The provider does not say which conflicts are permanent.
+      if (code && first) keep(undefined);
     });
   };
 

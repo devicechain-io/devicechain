@@ -167,8 +167,8 @@
       "translationSha256": "1eb57bb836e8e8aff1d00cad072a216d725ff1215450c64e485ec21b5712e9a9"
     },
     "deployment/many-clusters.md": {
-      "sourceSha256": "22c5b7b054cac13c0e645deda9ccfa2c409e8228d0d636a730d9c1dee6956d4c",
-      "translationSha256": "fbc2b13d7326d4fa3387fa9518e91ab15ff3173ed93b6ad03081d831d0fafc79"
+      "sourceSha256": "20b0bf7d47a980ad42a590d9e102d05cc24d78b4333cdac7b50ca8f45c7ecb84",
+      "translationSha256": "d5178e3700009ae53a33f527b4e7e5c9f0cef597c7dd606a6ef02d9c679d0ac0"
     },
     "deployment/metrics-reference.md": {
       "sourceSha256": "ae8ad87b900d8a401e1f089cca1af3fa6eb1cf3dc03ccc9821d1049044188349",

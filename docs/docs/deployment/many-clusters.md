@@ -54,9 +54,9 @@ Do these steps once for each cluster.
 
 ## Give a person access {#access}
 
-Reading the list needs `inventory:read`. Changing it needs `placements:write`. The first provider administrator has `inventory:read` but **not** `placements:write`. Set `PGSSLROOTCERT` to a local file that is byte for byte the `db-ca.crt` in the operator Secret, or both commands below refuse to run.
+Reading the list needs `inventory:read`. Changing it needs `placements:write`. The first provider administrator has `inventory:read` but **not** `placements:write`. Set `PGSSLROOTCERT` to a local file that is byte for byte the `db-ca.crt` in the operator Secret, or the commands below refuse to run.
 
-For an account of the provider's own sign-in, first read its identity value, then grant with it:
+For an account of the provider's own sign-in, first read its identity value, then grant with it. Each grant gives one permission and needs its own request ID. Without `inventory:read` the console cannot open the list or the reservation page. Skip that grant for someone who already has it:
 
 ```bash
 export PGSSLROOTCERT=<database-ca-file>
@@ -66,12 +66,17 @@ dcctl fleet-manager provider resolve --kube-context <management-context> \
   --passphrase-file <passphrase-file> --subject <account>
 
 dcctl fleet-manager provider grant --kube-context <management-context> \
+  --plan provider.json --request read-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --issuer <issuer> --subject <account> \
+  --incarnation <value-from-resolve> --permission inventory:read
+
+dcctl fleet-manager provider grant --kube-context <management-context> \
   --plan provider.json --request place-1 --escrow <escrow-file> \
   --passphrase-file <passphrase-file> --issuer <issuer> --subject <account> \
   --incarnation <value-from-resolve> --permission placements:write
 ```
 
-For a user of an external identity provider, skip `resolve`, which finds only the provider's own accounts. Run only `grant`, with the external issuer and the exact subject, and leave out `--incarnation`.
+For a user of an external identity provider, skip `resolve`, which finds only the provider's own accounts. Run only the two `grant` commands, with the external issuer and the exact subject, and leave out `--incarnation`.
 
 The console shows the buttons to everyone who can read the list. Without `placements:write`, using one answers that you don't have permission.
 

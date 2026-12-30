@@ -212,21 +212,18 @@ it('treats another tenant’s answer as unknown, and a first refusal as final', 
   answer = pending;
   await reserve();
   expect(screen.getByRole('alert').textContent).toBe(text.lost);
-  answer = refused('PlacementConflict');
-  await click(text.sendAgain);
-  expect(screen.getByRole('alert').textContent).toBe(text.refused.PlacementConflict);
-  expect(button(text.reserveSend)).toBeTruthy();
 });
 
-// The lost original may still arrive when the instance is ready again, beside a second reservation elsewhere.
-it('keeps an unresolved request when repeating it is refused because of the instance', async () => {
+// The lost original may still arrive when the instance is ready again, or when another entry releases the tenant
+// ID, beside a second reservation elsewhere.
+it.each(['StaleBinding', 'PlacementConflict'] as const)('keeps an unresolved request when repeating it is refused with %s', async code => {
   let answer: Placement | Response = lost();
   const served: Served = { post: () => answer };
   const { posts, router } = await open('reserve', served);
   await reserve();
-  answer = refused('StaleBinding');
+  answer = refused(code);
   await click(text.sendAgain);
-  expect(screen.getAllByRole('alert').map(alert => alert.textContent)).toEqual([text.lost, text.refused.StaleBinding]);
+  expect(screen.getAllByRole('alert').map(alert => alert.textContent)).toEqual([text.lost, text.refused[code]]);
   expect(screen.queryByRole('button', { name: text.reserveSend })).toBeNull();
   expect(sessionStorage.length).toBe(1);
   served.placement = { ...posts[0].body!, pending: true, https: '', mqtt: '' };

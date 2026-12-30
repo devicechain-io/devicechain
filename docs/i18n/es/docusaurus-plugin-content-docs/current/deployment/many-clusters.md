@@ -54,9 +54,9 @@ Haz estos pasos una vez por clúster.
 
 ## Da acceso a una persona {#access}
 
-Para leer la lista hace falta `inventory:read`. Para cambiarla hace falta `placements:write`. El primer administrador del proveedor tiene `inventory:read` pero **no** `placements:write`. Configura `PGSSLROOTCERT` con la ruta a un archivo local idéntico, byte a byte, a `db-ca.crt` en el Secret del operador. Sin él, los dos comandos siguientes se niegan a ejecutarse.
+Para leer la lista hace falta `inventory:read`. Para cambiarla hace falta `placements:write`. El primer administrador del proveedor tiene `inventory:read` pero **no** `placements:write`. Configura `PGSSLROOTCERT` con la ruta a un archivo local idéntico, byte a byte, a `db-ca.crt` en el Secret del operador. Sin él, los comandos siguientes se niegan a ejecutarse.
 
-Para una cuenta del inicio de sesión propio del proveedor, lee primero su valor de identidad y luego concede el permiso con él:
+Para una cuenta del inicio de sesión propio del proveedor, lee primero su valor de identidad y luego concede los permisos con él. Cada concesión da un solo permiso y necesita su propio ID de solicitud. Sin `inventory:read`, la consola no puede abrir la lista ni la página de reserva. Omite esa concesión si la persona ya lo tiene:
 
 ```bash
 export PGSSLROOTCERT=<database-ca-file>
@@ -66,12 +66,17 @@ dcctl fleet-manager provider resolve --kube-context <management-context> \
   --passphrase-file <passphrase-file> --subject <account>
 
 dcctl fleet-manager provider grant --kube-context <management-context> \
+  --plan provider.json --request read-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --issuer <issuer> --subject <account> \
+  --incarnation <value-from-resolve> --permission inventory:read
+
+dcctl fleet-manager provider grant --kube-context <management-context> \
   --plan provider.json --request place-1 --escrow <escrow-file> \
   --passphrase-file <passphrase-file> --issuer <issuer> --subject <account> \
   --incarnation <value-from-resolve> --permission placements:write
 ```
 
-Para un usuario de un proveedor de identidad externo, sáltate `resolve`, que solo encuentra las cuentas propias del proveedor. Ejecuta únicamente `grant`, con el emisor externo y el sujeto exacto, y omite `--incarnation`.
+Para un usuario de un proveedor de identidad externo, sáltate `resolve`, que solo encuentra las cuentas propias del proveedor. Ejecuta únicamente los dos comandos `grant`, con el emisor externo y el sujeto exacto, y omite `--incarnation`.
 
 La consola muestra los botones a todo el que puede leer la lista. Sin `placements:write`, usar uno responde que no tienes permiso.
 
