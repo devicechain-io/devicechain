@@ -151,7 +151,7 @@ s8_promotion_review() {
   # shellcheck disable=SC2034
   local review_python tenant_a FLEET_N=101 FLEET_SYNC=100 fleet_prefix='' fleet_group='' zone_key=''
   local first second first_pw second_pw first_id second_id first_token second_token
-  local base_ops base_lines base_cmds original_heads channels state bulk commands current_heads delta effects0 effects host_t0
+  local base_ops base_lines base_cmds original_heads channels restarted state bulk commands current_heads delta effects0 effects host_t0
   review_python="$(command -v python3 || command -v python)" || fail 'S8 needs Python for the reviewer authenticators'
   resolve_dbs
   rid="${mode:0:1}$(date -u +%m%d%H%M%S)$RANDOM"
@@ -268,6 +268,11 @@ s8_promotion_review() {
   ((DC_RC == 0)) || fail "S8 could not disable automation ($DC_RC)"
   wait_for 300 'the old automation installation to drain' automation_drained
   ensure_enabled
+  # The re-enable replaces every service's pods. What is stored is still judged against the first baseline.
+  wait_for 300 'the replaced device-management pods to settle' dm_settled
+  restarted="$(channel_snapshot)" || fail 'could not read the actuation channels after the re-enable'
+  channels="$(channel_restart "$channels" "$restarted")" || fail 'could not carry the channel baseline across the re-enable'
+  review_zero_effects 'the re-enable changed nothing on a device'
   new_mint="$(secret_digest "$mint_secret" "$mint_key")"
   green 're-enable uses a new installation credential' j_differs 'mint credential digest' "$old_mint" "$new_mint"
   enter_owner "$tenant_a"
@@ -293,7 +298,12 @@ s8_promotion_review() {
   review_vote "$tok" "$new_digest" 1 "$first_token" >/dev/null || fail 'the first vote on the new installation was refused'
   receipt="$(review_vote "$tok" "$new_digest" 1 "$second_token")" || fail 'quorum on the new installation was refused'
   review_assert_approved "$receipt" "$new_digest" 1 "$first" "$second"
+  s8_revoke_and_retire
+  stage_end S8
+}
 
+# The end of S8, from an approved receipt on the new installation. It uses s8_promotion_review's variables.
+s8_revoke_and_retire() {
   review_zero_effects 'the new receipt is still SHADOW with zero device effects'
 
   # N26 write: a person's real configuration write after quorum. Afterwards only the desired-head and
@@ -321,5 +331,4 @@ s8_promotion_review() {
   # Approve checks revocation before current subject, even if the control's write moved the plan.
   review_refused INTENT_REVIEW_CLOSED review_vote "$tok" "$new_digest" 1 "$first_token"
   green 'retire the reviewed intent' j_same 'final lifecycle' RETIRED "$(lifecycle_op retireIntent "$tok")"
-  stage_end S8
 }
