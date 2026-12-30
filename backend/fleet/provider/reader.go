@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -124,6 +125,10 @@ func InventoryReader(data []byte) (client.Reader, error) {
 		return nil, errCredential
 	}
 	cfg.WarningHandler = ignoreWarnings{}
+	// The credential goes to the pinned server alone: not to a proxy named in the
+	// environment, and not to an address the server redirects to.
+	cfg.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper { return pinnedTransport{next} })
 	scheme := runtime.NewScheme()
 	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{dcv1beta1.GroupVersion})
 	for _, kind := range []string{"ExecutorEnrollment", "Instance"} {
@@ -137,6 +142,29 @@ func InventoryReader(data []byte) (client.Reader, error) {
 		return nil, errCredential
 	}
 	return reader, nil
+}
+
+// maxReaderResponse bounds one answer, so a cluster cannot exhaust the memory
+// that the reader shares between all of them.
+const maxReaderResponse = 16 << 20
+
+var errRedirect = errors.New("the cluster answered with a redirect")
+
+// pinnedTransport fails a redirect here, below client-go's bearer wrapper, which
+// would add the token to the next request whatever its address.
+type pinnedTransport struct{ next http.RoundTripper }
+
+func (t pinnedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		resp.Body.Close()
+		return nil, errRedirect
+	}
+	resp.Body = http.MaxBytesReader(nil, resp.Body, maxReaderResponse)
+	return resp, nil
 }
 
 // ReaderCredential is one published bundle entry. Generation is the
