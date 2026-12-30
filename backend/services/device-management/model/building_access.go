@@ -3,7 +3,13 @@
 
 package model
 
-import "os"
+import (
+	"context"
+	"os"
+
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"gorm.io/gorm"
+)
 
 // BuildingsPreviewEnabled reads the opt-in. A value it does not know refuses to start.
 func BuildingsPreviewEnabled(getenv func(string) string) (bool, error) {
@@ -45,4 +51,36 @@ func BuildingV3Writes() bool {
 func BuildingsPreview() bool {
 	on, _ := BuildingsPreviewEnabled(os.Getenv)
 	return on
+}
+
+func (Building) DefaultOrder() string { return "buildings.created_at DESC, buildings.token ASC" }
+
+func (api *Api) Buildings(ctx context.Context, page rdb.Pagination) ([]Building, rdb.SearchResultsPagination, error) {
+	var rows []Building
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, rdb.SearchResultsPagination{}, err
+	}
+	pag, err := api.RDB.FindPage(ctx, &Building{}, func(db *gorm.DB) *gorm.DB {
+		return db.Omit("draft")
+	}, page, &rows)
+	return rows, pag, err
+}
+
+func (api *Api) BuildingsByToken(ctx context.Context, tokens []string) ([]Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	var rows []Building
+	err := rdb.FindByKeys(api.RDB.DB(ctx).Omit("draft"), &rows, "token", tokens)
+	return rows, err
+}
+
+// Validated plans have exactly one floor at order zero, in any array slot.
+func (plan *buildingPlan) ground() *planFloor {
+	for i := range plan.Floors {
+		if plan.Floors[i].Order == 0 {
+			return &plan.Floors[i]
+		}
+	}
+	return nil
 }

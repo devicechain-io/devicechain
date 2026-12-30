@@ -213,3 +213,61 @@ func TestBuildingFloorRefusal(t *testing.T) {
 	require.Equal(t, "b", room.Room)
 	require.Equal(t, RoomCorners, room.Reason)
 }
+
+func TestBuildingV2WriteRefused(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "true")
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "")
+	api, ctx, doc := buildingFixture(t)
+	b := seedReadyBuilding(t, api, ctx, doc)
+	raw := planBytes(t, twoFloors(t, doc))
+	const refusal = "writing building plan v2 is disabled"
+	_, err := api.CreateBuilding(ctx, "annex", "Annex", string(raw))
+	require.EqualError(t, err, refusal)
+	_, err = api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(raw))
+	require.EqualError(t, err, refusal)
+	_, err = buildingDraft(api.RDB.DB(ctx), new(twoFloors(t, doc)))
+	require.EqualError(t, err, refusal)
+	read, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	require.JSONEq(t, string(b.Draft), string(read.Draft))
+}
+
+func TestBuildingV2NeedsPreview(t *testing.T) {
+	t.Setenv("DC_BUILDINGS_PREVIEW", "false")
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "true")
+	api, ctx, doc := buildingFixture(t)
+	_, err := api.CreateBuilding(ctx, "hq", "HQ", string(planBytes(t, twoFloors(t, doc))))
+	require.EqualError(t, err, "writing building plan v2 is disabled")
+}
+
+func TestBuildingGroundKeyOnUpgrade(t *testing.T) {
+	enableBuildingV2(t)
+	api, ctx, b := readyBuilding(t)
+	p := twoFloors(t, string(b.Draft))
+	p.Floors[0].Key = "replacement"
+	p.Floors[1].Key = "g"
+	_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(planBytes(t, p)))
+	require.ErrorContains(t, err, "ground floor key")
+	p.Floors[0].Key, p.Floors[1].Key = "g", "upper"
+	p.Floors[0], p.Floors[1] = p.Floors[1], p.Floors[0]
+	_, err = api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(planBytes(t, p)))
+	require.NoError(t, err)
+}
+
+func TestBuildingWriteOrderBounds(t *testing.T) {
+	enableBuildingV2(t)
+	api, ctx, doc := buildingFixture(t)
+	p := twoFloors(t, doc)
+	for _, order := range []int64{2147483647, -2147483648, 2147483648, -2147483649} {
+		p.Floors[1].Order, p.Floors[1].Z = int(order), 3
+		if order < 0 {
+			p.Floors[1].Z = -4
+		}
+		_, err := api.CreateBuilding(ctx, fmt.Sprintf("site%d", order), "HQ", string(planBytes(t, p)))
+		if order == int64(int32(order)) {
+			require.NoError(t, err)
+		} else {
+			require.ErrorContains(t, err, "floor order")
+		}
+	}
+}

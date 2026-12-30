@@ -15,7 +15,7 @@ import (
 func TestLocalFrameWireSurface(t *testing.T) {
 	ctx := newPartialUpdateWireCtx(t)
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
-	if err := (&SchemaResolver{}).GetApi(ctx).RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&model.LocalFrame{}, &model.LocalFrameRevision{}); err != nil {
+	if err := (&SchemaResolver{}).GetApi(ctx).RDB.DB(core.WithSystemContext(ctx)).AutoMigrate(&model.LocalFrame{}, &model.LocalFrameRevision{}, &model.Building{}); err != nil {
 		t.Fatal(err)
 	}
 	exec := func(query string) string {
