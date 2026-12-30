@@ -226,3 +226,57 @@ func TestBuildingDevicesMisses(t *testing.T) {
 	_, err := f.api.BuildingDevices(f.member, "hq", []string{"cart"})
 	require.ErrorIs(t, err, ErrReportedPositionsUnavailable)
 }
+
+// What a limited member is told is the same whatever stands around the room they see.
+func TestBuildingDevicesHideTheirSurroundings(t *testing.T) {
+	f := seedOverlay(t, newViewFixture(t))
+	live, err := f.api.PublishedBuilding(f.db.Statement.Context, "hq")
+	require.NoError(t, err)
+	// The member sees room "b", 4 by 4 metres from (1, 2), on the floor from 3 to 6 metres.
+	alone := func(p *buildingPlan) { p.Floors[0].Height = 2.5 }
+	surroundings := map[string]func(*buildingPlan){
+		"floor below": func(p *buildingPlan) { p.Floors[0].Height = 3 },
+		"floor above": func(p *buildingPlan) {
+			alone(p)
+			top := p.Floors[1]
+			top.Key, top.Order, top.Z = "top", 10, 6
+			top.Rooms = []buildingRoom{{Key: "t", Name: "T", Kind: "ROOM", Polygon: top.Rooms[0].Polygon}}
+			p.Floors = append(p.Floors, top)
+		},
+		"room next door": func(p *buildingPlan) {
+			alone(p)
+			p.Floors[1].Rooms = append([]buildingRoom{{Key: "n", Name: "N", Kind: "ROOM",
+				Polygon: []planPoint{{5, 2}, {7, 2}, {7, 6}, {5, 6}}}}, p.Floors[1].Rooms...)
+		},
+	}
+	answers := func(change func(*buildingPlan)) (out []BuildingDevice) {
+		t.Helper()
+		plan, _, err := readBuildingDocument(live.Version.Document, true)
+		require.NoError(t, err)
+		change(plan)
+		_, _, err = readBuildingDocument(planBytes(t, *plan), true)
+		require.NoError(t, err)
+		require.NoError(t, f.db.Model(&BuildingVersion{}).Where("building_id = ? AND version = ?", f.b.ID, live.Version.Version).
+			Update("document", planBytes(t, *plan)).Error)
+		for _, z := range []float64{2.8, 2.95, 3, 3.05, 3.1, 3.101, 3.2, 4.5, 5.899, 5.9, 5.95, 6, 6.1} {
+			for _, x := range []float64{3, 4.7, 4.799, 4.8, 4.9, 5, 5.1, 6} {
+				f.at("cart", x, 4, z)
+				got := f.cart(t, f.member)
+				got.FixedAt = nil
+				out = append(out, got)
+			}
+		}
+		return out
+	}
+	want := answers(alone)
+	placed := 0
+	for _, a := range want {
+		if a.Status == BuildingDevicePlaced {
+			placed++
+		}
+	}
+	require.Equal(t, 4*3, placed, "3.101 to 5.899 metres up, and clear of the wall at x = 5")
+	for name, change := range surroundings {
+		require.Equal(t, want, answers(change), name)
+	}
+}

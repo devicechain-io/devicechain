@@ -138,6 +138,7 @@ func (api *Api) BuildingDevices(ctx context.Context, building string, tokens []s
 	}
 	matcher := plan.prepareMatcher()
 	_, limited := auth.ScopeFromContext(ctx)
+	matcher.openEdges = limited
 
 	out := make([]BuildingDevice, len(devices))
 	for i, d := range devices {
