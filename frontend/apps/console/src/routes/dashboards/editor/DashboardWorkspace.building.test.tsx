@@ -143,9 +143,9 @@ describe('the building widget in the dashboard editor', () => {
     open([stored]);
     await flush();
     menu(screen.getByRole('button', { name: /add widget/i }));
-    await screen.findByTestId('add-widget-gauge');
+    await screen.findByTestId('add-widget-label');
     expect(screen.queryByTestId('add-widget-building')).toBeNull();
-    fireEvent.click(screen.getByTestId('add-widget-gauge'));
+    fireEvent.click(screen.getByTestId('add-widget-label'));
 
     fireEvent.pointerDown(screen.getByRole('group', { name: /^Our house, / }));
     const field = within(await screen.findByTestId('widget-option-field-buildingToken'));
@@ -155,7 +155,7 @@ describe('the building widget in the dashboard editor', () => {
     fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
     await waitFor(() => expect(ops('UpdateDashboard')).toHaveLength(1));
     const { widgets } = JSON.parse(ops('UpdateDashboard')[0].variables.request.definition);
-    expect(widgets.map(({ type }: { type: string }) => type)).toEqual(['building', 'gauge']);
+    expect(widgets.map(({ type }: { type: string }) => type)).toEqual(['building', 'label']);
     expect(widgets[0]).toMatchObject({ id: 'house', options: stored.options });
   });
 
