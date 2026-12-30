@@ -260,6 +260,7 @@ var ao4ConfigurationEntries = map[string]ao4Entry{
 	"model/api.go:Api.evictFenceSetVersion":                                        {excluded: "Writes the tenant-server geofence cache version."},
 	"model/api_geofences.go:Api.announceMintedGeoFenceSet":                         {excluded: "Publishes a geofence set version and updates tenant cache metadata."},
 	"model/api_geofences.go:Api.CreateGeoFence":                                    {excluded: "Creates tenant geofence data."},
+	"model/building_versions.go:Api.PublishBuilding":                               {excluded: "Publishes a building plan without room confirmations."},
 	"model/api_geofences.go:Api.DeleteGeoFence":                                    {excluded: "Removes tenant geofence data."},
 	"model/api_geofences.go:Api.UpdateGeoFence":                                    {excluded: "Updates tenant geofence data."},
 	"graphql/mutations_delete.go:SchemaResolver.DeleteGeoFence":                    {excluded: "GraphQL adapter to tenant geofence deletion."},

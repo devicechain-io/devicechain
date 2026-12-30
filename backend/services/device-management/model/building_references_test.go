@@ -4,10 +4,13 @@
 package model
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func TestBuildingUpstairsArea(t *testing.T) {
@@ -50,4 +53,51 @@ func TestBuildingUpstairsAreaIdentity(t *testing.T) {
 	require.Equal(t, refused, lockBuildingAreas(db, &plan))
 	upper.Area = &planReference{ID: "4711", Token: "west"}
 	require.Equal(t, refused, lockBuildingAreas(db, &plan), "an ID that is gone, though its token is in use again")
+}
+
+func TestBuildingUpstairsPicture(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	db := api.RDB.DB(ctx)
+	plan := twoFloors(t, string(b.Draft))
+	upper := &plan.Floors[1].Backdrop
+	upper.PictureToken = "pending"
+	p := pictureInput()
+	until := time.Now().Add(time.Hour)
+	p.BuildingId, p.Token, p.Status, p.LeaseUntil = b.ID, upper.PictureToken, "PENDING", &until
+	p.WidthPx, p.HeightPx, p.SizeBytes = 100, 100, 1
+	require.NoError(t, db.Create(&p).Error)
+	require.ErrorIs(t, lockBuildingPictures(db, b.ID, &plan), ErrBuildingPictureUnavailable)
+	upper.PictureToken = "pic"
+	upper.WidthPx++
+	require.ErrorIs(t, lockBuildingPictures(db, b.ID, &plan), ErrBuildingPictureUnavailable)
+}
+
+func TestBuildingReferenceQueries(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	db := api.RDB.DB(ctx)
+	plan := twoFloors(t, string(b.Draft))
+	plan.Floors[1].Backdrop.PictureToken = "second"
+	p := pictureInput()
+	p.BuildingId, p.Token, p.Status, p.ObjectRef = b.ID, "second", "READY", new("ref")
+	p.WidthPx, p.HeightPx, p.SizeBytes = 100, 100, 1
+	require.NoError(t, db.Create(&p).Error)
+	for i := 2; i < 60; i++ {
+		f := plan.Floors[0]
+		f.Key, f.Order, f.Z = fmt.Sprint("level", i), i, float64(i*3)
+		f.Rooms = []buildingRoom{}
+		plan.Floors = append(plan.Floors, f)
+	}
+	counter := countQueries(t, api)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		_, err := checkBuildingVersion(tx, b, b.Draft)
+		return err
+	}))
+	require.Len(t, counter.taken(), 3, "v1 frame, areas and pictures")
+
+	read, _, err := readBuildingDocument(planBytes(t, plan), true)
+	require.NoError(t, err)
+	counter.reset()
+	require.NoError(t, lockBuildingAreas(db, read))
+	require.NoError(t, lockBuildingPictures(db, b.ID, read))
+	require.Len(t, counter.taken(), 2, "areas and pictures for 60 floors")
 }
