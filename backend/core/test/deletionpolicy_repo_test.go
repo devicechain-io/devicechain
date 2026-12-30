@@ -41,6 +41,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionPurge, "DeleteEntityGroup calls purgeGroupScopingRows in its transaction, removing facet references with the deleted group's ID."},
 	"backend/services/device-management/model/model_group_scoping.go:EntityGroupMembership": {
 		deletionPurge, "DeleteEntityGroup calls purgeGroupScopingRows in its transaction, removing membership rows with the deleted group's ID."},
+	"backend/services/device-management/model/outcome.go:OutcomePost": {
+		deletionHistory, "Movement charges survive device deletion by incarnation and setting. Tenant purge erases the history."},
 	"backend/services/device-management/model/model_profile_decoder.go:ProfileDecoderSample": {
 		deletionHistory, "Failing uplink input is frozen with CreatedAt and profile/version for decoder replay, not used as current device state. StoreDecoderSample keeps only 20 samples per profile; profile deletion cascades them."},
 	"backend/services/device-state/model/dropped_measurements.go:DroppedMeasurement": {

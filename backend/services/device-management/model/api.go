@@ -148,6 +148,9 @@ type Api struct {
 	// IntentActing is this process's opt-in to acting intents. Off, none is offered, started or driven,
 	// and no line of an earlier wave is applied.
 	IntentActing bool
+
+	// OutcomeProfiles lists the profile versions qualified to act on an outcome. Empty: none.
+	OutcomeProfiles []string
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool
 
