@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -90,4 +92,49 @@ func TestReportedPositionsRefuseAnUnreadableAnswer(t *testing.T) {
 	api := &model.Api{}
 	wireReportedPositions(api, config.DeviceStateConfiguration{}.Endpoint())
 	require.Nil(t, api.ReportedPositions)
+}
+
+// During an upgrade a device-state pod of the previous release refuses the new field, and only
+// that refusal is asked again without it.
+func TestReportedPositionsFromThePreviousRelease(t *testing.T) {
+	sdl, err := os.ReadFile("../../core/graphql/testdata/previous-release/device-state/schema.graphql")
+	require.NoError(t, err)
+	previous := graphql.MustParseSchema(string(sdl), nil)
+	ctx := auth.WithBearer(auth.WithClaims(t.Context(), &auth.Claims{TokenType: auth.TokenTypeAccess}), "t")
+	var queries []string
+	refuse := "" // An error to answer instead of what the previous schema says.
+	api := positionsApi(t, func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Query     string
+			Variables map[string]any
+		}
+		if json.NewDecoder(req.Body).Decode(&body) != nil || req.Header.Get("Authorization") != "Bearer t" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		queries = append(queries, body.Query)
+		if refuse != "" {
+			fmt.Fprintf(w, `{"errors":[%s]}`, refuse)
+		} else if errs := previous.ValidateWithVariables(body.Query, body.Variables); len(errs) > 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": errs})
+		} else {
+			fmt.Fprint(w, `{"data":{"latestLocations":[{"deviceToken":"cart","latitude":47,"longitude":8,"elevation":3,"accuracy":0.5,"occurredTime":"2026-12-29T10:00:00Z"}]}}`)
+		}
+	})
+	got, err := api.ReportedPositions.ReportedPositions(ctx, []string{"cart"})
+	require.NoError(t, err)
+	require.Len(t, queries, 2)
+	require.Equal(t, new(3.0), got["cart"].Elevation)
+	require.Nil(t, got["cart"].VerticalAccuracy)
+
+	const missing = `{"message":"Cannot query field \"verticalAccuracy\" on type \"LatestLocation\"."}`
+	for errs, asked := range map[string]int{
+		`{"message":"boom"}`: 1, missing + `,{"message":"boom"}`: 1,
+		`{"message":"Cannot query field \"accuracy\" on type \"LatestLocation\"."}`: 1, missing: 2,
+	} {
+		queries, refuse = nil, errs
+		_, err := api.ReportedPositions.ReportedPositions(ctx, []string{"cart"})
+		require.Equal(t, model.ErrReportedPositionsUnavailable, err)
+		require.Len(t, queries, asked, errs)
+	}
 }
