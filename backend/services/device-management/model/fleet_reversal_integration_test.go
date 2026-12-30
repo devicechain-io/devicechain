@@ -173,7 +173,7 @@ func TestAnUncommittedSyncRevisionIsSeenByChangedSince(t *testing.T) {
 	defer sync.Rollback()
 	require.NoError(t, lockDeviceConfiguration(f.ctx, sync, d.ID))
 	for i, doc := range []string{`{}`, `{"k":"v1"}`} {
-		_, minted, err := mintConfigurationRevision(sync, d.ID, &ConfigurationDocument{Canonical: []byte(doc), Digest: fmt.Sprintf("sha256:sync-%d", i)}, nil, "sync")
+		_, minted, err := f.api.mintConfigurationRevision(sync, d.ID, &ConfigurationDocument{Canonical: []byte(doc), Digest: fmt.Sprintf("sha256:sync-%d", i)}, nil, "sync")
 		require.NoError(t, err)
 		require.True(t, minted)
 	}

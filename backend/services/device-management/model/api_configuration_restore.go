@@ -271,7 +271,7 @@ func (api *Api) applyConfigurationDocument(ctx context.Context, deviceToken stri
 				}
 			}
 		}
-		rev, isNew, err := mintConfigurationRevision(tx, deviceId, doc, versionId, configurationActor(ctx))
+		rev, isNew, err := api.mintConfigurationRevision(tx, deviceId, doc, versionId, configurationActor(ctx))
 		if err != nil {
 			return err
 		}

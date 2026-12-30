@@ -540,6 +540,10 @@ func (api *Api) PostFleetLine(ctx context.Context, opID, lineID uint, lease Flee
 		if err != nil {
 			return err
 		}
+		if step != nil {
+			state := tx.Statement.Context.Value(attributeTxContextKey{}).(*attributeTxState)
+			state.outcomeSource = &OutcomeSource{LineId: int64(lineID), ConfigKey: step.review.Spec.ConfigKey, KeyGeneration: receipt.Changes[0].Generation}
+		}
 		change, minted, err = api.reconcileAttributePatchOnTx(postCtx, tx, "device", devID, string(AttributeScopeShared), effectKeys, declared, control.Effect{Stamp: stamp, Kind: control.KindBulk})
 		if errors.As(err, &refusal) {
 			decided = &fleetDecision{FleetPostingRefused, refusal.Code, refusal.Message}
