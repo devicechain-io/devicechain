@@ -249,6 +249,7 @@ type rig struct {
 	ev    *Evaluator
 	in    *Intent
 	id    int64
+	now   time.Time
 }
 
 // newRig publishes the spec s as intent token over fl and returns the rig. The readiness cache
@@ -312,8 +313,18 @@ func (r *rig) claim() *Claim {
 // run is one whole evaluation: due, claim, evaluate. It must complete.
 func (r *rig) run() Evaluation {
 	r.t.Helper()
+	// SQLite lifecycle writes use wall time, so catch up after a publish or resume.
+	if r.api.Now == nil && !isPostgres(r.api.RDB.Database) {
+		r.api.Now = func() time.Time { return r.now }
+	}
+	if wall := time.Now().UTC(); wall.After(r.now) {
+		r.now = wall
+	}
 	ev, err := r.ev.Evaluate(context.Background(), r.claim())
 	require.NoError(r.t, err)
+	// Reports exclude their end. Even on a coarse clock, a promotion preview
+	// needs the full microsecond after the last observation.
+	r.now = r.now.Add(time.Microsecond)
 	return ev
 }
 
