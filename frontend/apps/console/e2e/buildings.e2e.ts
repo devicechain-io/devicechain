@@ -107,7 +107,8 @@ const ruled: typeof answers = {
   RoomRules: () => ({ buildingDraft: { roomRules: true } }),
   ReviewZone: ({ geometry }) => ({ reviewZone: { ...approval, geometry: prism(geometry ? JSON.parse(geometry as string).zone.points : box(0, 12, 15, 20)), frameId: geometry ? '7' : null } }),
   PreviewBuildingPublication: () => ({ previewBuildingPublication: inRules.map(([roomKey, , fenceToken]) => ({ roomKey, fenceToken, ...approval, geometry: prism(reshaped.floors[0].rooms.find(({ key }) => key === roomKey)!.polygon) })) }),
-  PublishBuildingRooms: () => refused('STALE_WRITE'),
+  // Another geofence changed: a reason the server keeps to itself.
+  PublishBuildingRooms: () => ({ errors: [{ message: 'building change failed' }] }),
   GeoFenceKinds: () => ({ geoFenceKinds: ['POLYGON_2D', 'PRISM_3D'] }),
   GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token: inRules[0][2], name: null, description: null, metadata: null, createdAt: building.updatedAt, kind: 'PRISM_3D', geometry: prism(box(0, 12, 15, 20)) }] }),
 };
