@@ -218,7 +218,8 @@ and `setIdentityTokenGetter(null)` as well as disposing the sockets.
 `isScopeUnsupportedError(err)` distinguishes an operation unavailable to scoped
 members from an ordinary missing permission. `isScoped(claims)` and
 `scopeAnchorRefs(claims)` read `DecodedClaims.scopeAnchors`; permissions are in
-`authorities`, not a `scopes` field. `hasAuthority` takes decoded claims and a
+`authorities`, not a `scopes` field. `viewerKey(claims)` identifies the tenant, the
+person and their rights: drop what you cached when it changes. `hasAuthority` takes decoded claims and a
 required authority; `isExpired` takes a token and optional skew in seconds (30 by default).
 
 `resolveBasemap(override, tenant)` returns the effective `Basemap`;
