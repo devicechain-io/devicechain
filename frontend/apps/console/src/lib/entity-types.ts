@@ -53,6 +53,7 @@ export const ENTITY_TYPES = [
   'metric-definition',
   'notification-channel',
   'notification-policy',
+  'outcome-intent',
   'provisioning-profile',
   'role',
   'service-account',
