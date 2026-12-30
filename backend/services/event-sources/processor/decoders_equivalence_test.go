@@ -158,7 +158,8 @@ func equivCases() []equivCase {
 		{"measurement 2000 readings is over the limit", envelope(m, bigObject(2000)), false},
 		{"measurement deep unknown nesting", envelope(m, `{"deep":`+strings.Repeat(`[`, 200)+strings.Repeat(`]`, 200)+`,"entries":[{"measurements":{"a":"1"}}]}`), true},
 
-		{"location full", envelope("Location", `{"entries":[{"latitude":"33.749","longitude":"-84.388","elevation":"10","accuracy":"3.5","speed":"0","heading":"359.9999","occurredTime":"2026-10-01T11:00:00Z"}]}`), true},
+		{"location bad vertical accuracy", envelope("Location", `{"entries":[{"latitude":"1","longitude":"2","verticalAccuracy":-1},{"latitude":"1","longitude":"2","verticalAccuracy":"-1"}]}`), true},
+		{"location full", envelope("Location", `{"entries":[{"latitude":"33.749","longitude":"-84.388","elevation":"10","accuracy":"3.5","verticalAccuracy":"0.5","speed":"0","heading":"359.9999","occurredTime":"2026-10-01T11:00:00Z"}]}`), true},
 		{"location minimal", envelope("Location", `{"entries":[{"latitude":"0","longitude":"0"}]}`), true},
 		{"location bare number", envelope("Location", `{"entries":[{"latitude":33.749,"longitude":"-84.388"}]}`), false},
 		{"location missing longitude", envelope("Location", `{"entries":[{"latitude":"1"}]}`), false},

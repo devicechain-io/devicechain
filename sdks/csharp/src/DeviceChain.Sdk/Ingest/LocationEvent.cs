@@ -18,7 +18,7 @@ namespace DeviceChain.Sdk.Ingest;
 /// </para>
 /// <para>
 /// <see cref="Latitude"/> and <see cref="Longitude"/> are non-nullable because the platform
-/// REQUIRES them: an entry without them is refused, not stored blank. The other four are nullable
+/// REQUIRES them: an entry without them is refused, not stored blank. The others are nullable
 /// because "not reported" and "reported as zero" are different facts about a device, and only
 /// null can carry the difference — a machine with no compass has not reported due north. The
 /// serializer context ignores nulls when writing, so an unreported optional is ABSENT from the
@@ -31,6 +31,7 @@ internal sealed class LocationEntry
     public string Longitude { get; set; } = "";
     public string? Elevation { get; set; }
     public string? Accuracy { get; set; }
+    public string? VerticalAccuracy { get; set; }
     public string? Speed { get; set; }
     public string? Heading { get; set; }
     public string? OccurredTime { get; set; }

@@ -133,6 +133,8 @@ message PUnresolvedLocationEntry {
     // this count cannot hold and for a message written before the numeric form existed.
     // Neither present: the device timed only the message.
     optional sfixed64 occurred = 8;
+    // Stated error of elevation, metres. Absent when not reported.
+    optional string vertical_accuracy = 9;
 }
 
 /**

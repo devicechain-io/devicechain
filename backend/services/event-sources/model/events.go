@@ -216,6 +216,8 @@ type UnresolvedLocationEntry struct {
 	Speed        *string    `json:"speed,omitempty"`
 	Heading      *string    `json:"heading,omitempty"`
 	OccurredTime *time.Time `json:"occurredTime,omitempty"`
+	// VerticalAccuracy is the stated error of Elevation in metres.
+	VerticalAccuracy *string `json:"verticalAccuracy,omitempty"`
 }
 
 // Payload creating new locations.

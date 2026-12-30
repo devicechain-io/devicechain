@@ -463,13 +463,14 @@ func (rez *EventResolver) ResolveLocationsEventPayload(ctx context.Context, devi
 		rlentries := make([]resolvedevent.ResolvedLocationEntry, 0)
 		for _, ulentry := range lpayload.Entries {
 			rlentry := resolvedevent.ResolvedLocationEntry{
-				Latitude:     ulentry.Latitude,
-				Longitude:    ulentry.Longitude,
-				Elevation:    ulentry.Elevation,
-				Accuracy:     ulentry.Accuracy,
-				Speed:        ulentry.Speed,
-				Heading:      ulentry.Heading,
-				OccurredTime: rez.eventTime.boundEntry(ulentry.OccurredTime, event.OccurredTime, event.ProcessedTime),
+				Latitude:         ulentry.Latitude,
+				Longitude:        ulentry.Longitude,
+				Elevation:        ulentry.Elevation,
+				Accuracy:         ulentry.Accuracy,
+				VerticalAccuracy: ulentry.VerticalAccuracy,
+				Speed:            ulentry.Speed,
+				Heading:          ulentry.Heading,
+				OccurredTime:     rez.eventTime.boundEntry(ulentry.OccurredTime, event.OccurredTime, event.ProcessedTime),
 			}
 			rlentries = append(rlentries, rlentry)
 		}
