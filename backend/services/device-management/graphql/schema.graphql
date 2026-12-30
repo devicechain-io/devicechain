@@ -11924,6 +11924,68 @@ type BuildingPlan {
     """(Preview: may change in a minor release.) All published floors in document order. The floor with order zero is ground.""" floors: [BuildingFloor!]!
     """Includes devices still needing a place.""" placements: [Placement!]!
     """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
+    """(Preview: may change in a minor release.) Up to 200 bodies in document order. Empty before plan v3.""" equipment: [BuildingEquipment!]!
+    """(Preview: may change in a minor release.) Up to 100 pipes in document order. Empty before plan v3.""" pipes: [BuildingPipe!]!
+}
+
+"""Preview. Equipment on a published floor."""
+type BuildingEquipment {
+    """Stable equipment key.""" key: String!
+    """Equipment label.""" label: String!
+    """Shape and port layout.""" kind: String!
+    """Containing floor.""" floorKey: String!
+    """Room containing the base centre.""" roomKey: String!
+    """Bottom centre in metres above this floor. Null when positions are withheld.""" base: LocalPoint
+    """Clockwise rotation from positive y in degrees.""" yawDegrees: Float!
+    """Dimensions before rotation.""" size: BuildingEquipmentSize!
+    """Reading that drives this body.""" binding: BuildingBinding!
+}
+
+"""Preview. Equipment dimensions in metres."""
+type BuildingEquipmentSize {
+    """Span along x.""" width: Float!
+    """Span along y.""" depth: Float!
+    """Vertical extent.""" height: Float!
+}
+
+"""Preview. Pipe with positive flow from the first port to the second."""
+type BuildingPipe {
+    """Stable pipe key.""" key: String!
+    """Pipe label.""" label: String!
+    """Floor shared by both ends.""" floorKey: String!
+    """Diameter in metres.""" diameter: Float!
+    """Start port.""" from: BuildingPipeEnd!
+    """Destination port.""" to: BuildingPipeEnd!
+    """Intermediate points in floor-local metres. Null when positions are withheld.""" bends: [LocalPoint!]
+    """Reading that drives this pipe.""" binding: BuildingBinding!
+}
+
+"""Preview. One port on a piece of equipment."""
+type BuildingPipeEnd {
+    """Key of the connected equipment.""" equipmentKey: String!
+    """Port on that equipment.""" port: String!
+}
+
+"""Preview. Reading configuration for equipment or a pipe."""
+type BuildingBinding {
+    """Null when unbound or the original device is unavailable.""" device: BuildingBindingDevice
+    """Exact metric name.""" metricKey: String!
+    """Value at which the equipment turns on. Defaults to one.""" onAt: Float
+    """Up to eight bands in ascending value order.""" thresholds: [BuildingThreshold!]!
+    """Seconds until a reading is stale.""" staleAfterSeconds: Int!
+    """Lower end of the tank scale, when set.""" min: Float
+    """Upper end of the tank scale, when set.""" max: Float
+}
+
+"""Preview. Live device reference for a published binding."""
+type BuildingBindingDevice {
+    """Current device token.""" token: String!
+}
+
+"""Preview. One reading threshold."""
+type BuildingThreshold {
+    """Start of this band.""" value: Float!
+    """Severity at this threshold.""" level: String!
 }
 
 """(Preview: may change in a minor release.) One floor of a published building."""
