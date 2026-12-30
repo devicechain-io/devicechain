@@ -3,6 +3,7 @@
 
 import '@/i18n/lazy/outcomeIntents';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
@@ -37,7 +38,7 @@ export default function OutcomeIntentsPage() {
 
   return <PageShell title={t('title')} description={t('description')} banner="devices">
     <div className="space-y-4">
-      {access.stop && <StopPanel runs={runs?.lastRead} version={tick} linked={false} onStopped={reload} />}
+      {access.stop && <StopPanel runs={runs?.lastRead} version={tick} linked={access.read} onStopped={reload} />}
       {!access.read ? <p className="text-sm text-muted-foreground">{t('stopOnly')}</p> : <>
         {list.error && <ErrorState description={list.data ? t('staleRead', { reason: list.error }) : list.error} onRetry={list.refetch} />}
         {runs?.failure && <ErrorState description={t('runsFailed', { reason: runs.failure })} onRetry={refetch} />}
@@ -49,7 +50,7 @@ export default function OutcomeIntentsPage() {
             const own = runs?.rows.filter(run => run.token === row.token && run.version === row.version);
             return <DataTableRow key={`${row.token}@${row.version}`}>
               <DataTableCell>
-                <span className="font-medium">{row.token}</span>
+                <Link className="font-medium text-primary hover:underline" to={`${encodeURIComponent(row.token)}?version=${row.version}`}>{row.token}</Link>
                 <div className="text-xs text-muted-foreground">{t('version', { version: row.version })}</div>
               </DataTableCell>
               <DataTableCell className="whitespace-nowrap">{own && <StageBadge stage={stageOf(row, own, complete)} />}</DataTableCell>

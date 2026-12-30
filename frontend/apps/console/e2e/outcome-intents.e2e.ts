@@ -7,7 +7,7 @@
 // OUTCOME_SHOTS names a directory to also save a picture of every case.
 
 import { expect, test, type Page } from '@playwright/test';
-import { active, approved, DECLARATION, DIGEST, publication, trial } from '../src/routes/outcome-intents/fixtures';
+import { active, approved, DECLARATION, DIGEST, minutes, publication, trial } from '../src/routes/outcome-intents/fixtures';
 import { faults, fullPageShot } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
@@ -31,12 +31,17 @@ const shown = (row: object, more: Answers = {}): Answers => ({ OutcomeIntents: {
 const running = (change: object = {}): Answers => shown(reviewed, { OutcomeExecutions: { outcomeExecutions: rows(active(change)) }, OutcomeStopTargets: { outcomeStopTargets: rows(target) } });
 
 interface Case { name: string; path?: string; answers?: Answers; authorities?: string[]; claims?: object; expected: RegExp; act?: (page: Page) => Promise<void> }
+const one = `/outcome-intents/${token}`;
 const cases: Case[] = [
   { name: 'list', expected: /May change the setting/, answers: { ...running(), OutcomeIntents: { outcomeIntents: rows(publication(reviewed),
     publication({ token: 'lab-humidity', version: 1, evidenceDigest: `outcome:${DIGEST}` }), publication({ token: 'lobby-comfort', version: 2, trial: trial({ coveredMinutes: 410, longestGapMinutes: 12, counts: false }) }),
     publication({ token: 'lobby-comfort', version: 1, retired: true, trial: null })) } } },
   { name: 'list-empty', answers: { OutcomeIntents: { outcomeIntents: rows() } }, expected: /No outcome intent has been published yet/ },
   { name: 'list-not-known', answers: { OutcomeExecutions: null, OutcomeStopTargets: null }, expected: /something may be running/ },
+  { name: 'trial-running', path: one, answers: shown({ trial: trial({ since: minutes(-600), firstAt: minutes(-590), coveredMinutes: 580, longestGapMinutes: 860, counts: false }) }), expected: /A trial changes nothing on the device/ },
+  { name: 'active', path: one, answers: running(), expected: /The last change is confirmed as applied/ },
+  { name: 'stopped', path: one, answers: shown(reviewed, { OutcomeExecutions: { outcomeExecutions: rows(active({ state: 'CLOSED', stoppedAt: minutes(-6), stopCode: 'PROGRESS', deliveryStatus: 'HANDED' })) } }), expected: /did not improve enough/ },
+  { name: 'stop-asks', path: one, answers: running(), expected: /This cannot be undone/, act: page => page.getByRole('button', { name: `Stop ${token}, version 3` }).click() },
   { name: 'profile-limits', path: '/device-profiles/air-handler?tab=outcome-limits', expected: /Same as version 3/ },
   { name: 'profile-limits-problems', path: '/device-profiles/air-handler?tab=outcome-limits', expected: /Correct the marked fields/, act: async page => {
     await page.getByLabel('Changes in 24 hours, at most').fill('9'); await page.getByLabel('One change').fill('0.5');
@@ -80,7 +85,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) for (con
 }
 
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) for (const [name, path, expected] of [
-  ['list', '/outcome-intents', new RegExp(token)], ['profile-limits', '/device-profiles/air-handler?tab=outcome-limits', /°C/],
+  ['active', one, new RegExp(token)], ['profile-limits', '/device-profiles/air-handler?tab=outcome-limits', /°C/],
 ] as const) test(`${name} fits in ${language}, ${width}`, async ({ page, baseURL }) => {
   await visit(page, baseURL!, { name, path, answers: running(), expected }, 'light', width, language);
   await fullPageShot(page, process.env.OUTCOME_SHOTS, `${name}-${width}-${language}`);
@@ -99,7 +104,7 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) test(`the navigation entry s
 });
 
 test('Stop is reached and confirmed with the keyboard alone', async ({ page, baseURL }) => {
-  await visit(page, baseURL!, { name: 'keyboard', answers: running(), expected: /Started and not stopped/ }, 'light', 1440);
+  await visit(page, baseURL!, { name: 'keyboard', path: one, answers: running(), expected: /Started and not stopped/ }, 'light', 1440);
   const stop = page.getByRole('button', { name: `Stop ${token}, version 3` });
   for (let i = 0; i < 80 && !await stop.evaluate(button => button === document.activeElement); i++) await page.keyboard.press('Tab');
   await expect(stop).toBeFocused();
