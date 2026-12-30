@@ -120,6 +120,14 @@ What it does and does not do:
 
 Preserve the client address (`externalTrafficPolicy: Local` or proxy protocol), or all your users share one rate-limit allowance. See [the concept page](../concepts/single-sign-on.md#load-balancer).
 
+### SAML connections (Preview) {#saml-preview}
+
+SAML connections are a Preview and off by default. They can be prepared through the administration API, but nobody can sign in through one yet. Setting the environment variable `DC_SAML_PREVIEW` to `true` on user-management switches them on.
+
+:::caution Finish the upgrade first
+Switch SAML connections on only after **every** user-management pod runs a release that has them. A pod of an earlier release cannot sign anybody in through a SAML connection, but it lists it as a disabled OpenID Connect connection and lets an administrator change or delete it. Changing its tenants there removes its confirmed certificates.
+:::
+
 ### Alerts {#alerts}
 
 | Alert | Severity | Meaning | What to do |

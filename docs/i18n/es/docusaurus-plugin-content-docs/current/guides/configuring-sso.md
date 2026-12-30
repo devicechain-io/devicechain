@@ -120,6 +120,14 @@ Qué hace y qué no:
 
 Conserva la dirección del cliente (`externalTrafficPolicy: Local` o protocolo proxy), o todos tus usuarios compartirán una única cuota de límite de frecuencia. Consulta [la página de conceptos](../concepts/single-sign-on.md#load-balancer).
 
+### Conexiones SAML (Preview) {#saml-preview}
+
+Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se pueden preparar mediante la API de administración, pero todavía nadie puede iniciar sesión a través de una. Se activan al asignar `true` a la variable de entorno `DC_SAML_PREVIEW` en user-management.
+
+:::caution Termina antes la actualización
+Activa las conexiones SAML solo cuando **todos** los pods de user-management ejecuten una versión que las incluya. Un pod de una versión anterior no puede iniciar la sesión de nadie a través de una conexión SAML, pero la muestra como una conexión OpenID Connect deshabilitada y permite que un administrador la cambie o la elimine. Cambiar allí sus inquilinos elimina sus certificados confirmados.
+:::
+
 ### Alertas {#alerts}
 
 | Alerta | Gravedad | Significado | Qué hacer |

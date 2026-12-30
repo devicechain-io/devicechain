@@ -120,6 +120,14 @@ user-management 的 `auth.issuerUrl` 必须是其 API 可从外部访问的地�
 
 请保留客户端地址（`externalTrafficPolicy: Local` 或代理协议），否则所有用户会共享同一份限流配额。参见[概念页面](../concepts/single-sign-on.md#load-balancer)。
 
+### SAML 连接（Preview） {#saml-preview}
+
+SAML 连接是 Preview 功能，默认关闭。目前可以通过管理 API 准备 SAML 连接，但还没有人能通过它登录。在 user-management 上将环境变量 `DC_SAML_PREVIEW` 设为 `true` 即可开启。
+
+:::caution 请先完成升级
+只有在**所有** user-management Pod 都运行包含 SAML 连接的版本之后，才能开启它。旧版本的 Pod 无法让任何人通过 SAML 连接登录，但会把它显示为已禁用的 OpenID Connect 连接，并允许管理员更改或删除它。在旧版本 Pod 上更改其租户会删除已确认的证书。
+:::
+
 ### 告警 {#alerts}
 
 | 告警 | 严重级别 | 含义 | 处理办法 |

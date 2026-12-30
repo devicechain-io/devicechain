@@ -687,6 +687,9 @@ func validateIssuerUrl(raw string) error {
 // SamlPreviewEnv is this process's opt-in to SAML connections. It is an environment variable
 // and not a key of the service document, because a pod of an earlier release refuses to start
 // on a key it does not know.
+//
+// 🔴 Set it only once every pod runs a release that has it: an earlier pod cannot sign anybody in
+// through a SAML connection, but it can still change or delete one.
 const SamlPreviewEnv = "DC_SAML_PREVIEW"
 
 // SamlPreviewEnabled reads the opt-in. A value it does not know is an error.
