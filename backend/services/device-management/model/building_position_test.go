@@ -4,8 +4,11 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/geo"
@@ -43,6 +46,23 @@ func TestPlacementFrozenPosition(t *testing.T) {
 	require.Empty(t, storedInstallation(t, api, ctx, edit.DeviceId))
 }
 
+func TestRefreshBuildingFrameProjection(t *testing.T) {
+	api, ctx, edit, point := placementFixture(t)
+	epoch, err := api.PlaceDevice(ctx, edit, point)
+	require.NoError(t, err)
+	before := storedInstallation(t, api, ctx, edit.DeviceId)
+	_, err = api.UpdateLocalFrame(ctx, "site", &LocalFrameUpdateRequest{Latitude: setTo(48)})
+	require.NoError(t, err)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	b, err = api.RefreshBuildingFrame(ctx, "hq", buildingStamp(b))
+	require.NoError(t, err)
+	require.Equal(t, before, storedInstallation(t, api, ctx, edit.DeviceId))
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(b), epoch, "editor")
+	require.NoError(t, err)
+	require.NotEqual(t, before.InstalledLat, storedInstallation(t, api, ctx, edit.DeviceId).InstalledLat)
+}
+
 func TestPlacementPreservesSurvey(t *testing.T) {
 	for _, source := range []string{InstalledSourceSurvey, InstalledSourceManual, InstalledSourceImport, InstalledSourceInferred} {
 		t.Run(source, func(t *testing.T) {
@@ -56,6 +76,57 @@ func TestPlacementPreservesSurvey(t *testing.T) {
 			live, err := api.PublishedBuilding(ctx, "hq")
 			require.NoError(t, err)
 			require.Nil(t, live.Placements[0].InferredAt)
+		})
+	}
+}
+
+func draftWithoutRoom(t *testing.T, b *Building) string {
+	t.Helper()
+	var doc bytes.Buffer // PostgreSQL spaces its JSON
+	require.NoError(t, json.Compact(&doc, b.Draft))
+	out := strings.Replace(doc.String(), `"key":"a"`, `"key":"c"`, 1)
+	require.NotEqual(t, doc.String(), out)
+	return out
+}
+
+func publishWithoutRoom(t *testing.T, api *Api, ctx context.Context, epoch int64) {
+	t.Helper()
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), draftWithoutRoom(t, b))
+	require.NoError(t, err)
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), epoch, "editor")
+	require.NoError(t, err)
+}
+
+func TestPlacementPreservesLaterWriter(t *testing.T) {
+	for _, action := range []string{"unplace", "publish", "move"} {
+		t.Run(action, func(t *testing.T) {
+			api, ctx, edit, point := placementFixture(t)
+			epoch, err := api.PlaceDevice(ctx, edit, point)
+			require.NoError(t, err)
+			edit.Target.Epoch = epoch
+			// A different tool also infers positions. Source alone cannot identify our write.
+			source := InstalledSourceInferred
+			other, err := api.SetInstalledPosition(ctx, PositionFamilyDevice, edit.DeviceToken,
+				InstalledPositionInput{Latitude: 33, Longitude: 22, Source: &source})
+			require.NoError(t, err)
+			switch action {
+			case "unplace":
+				_, err = api.UnplaceDevice(ctx, edit)
+			case "publish":
+				publishWithoutRoom(t, api, ctx, epoch)
+			case "move":
+				point.ZMm++
+				_, err = api.PlaceDevice(ctx, edit, point)
+			}
+			require.NoError(t, err)
+			require.Equal(t, *other, storedInstallation(t, api, ctx, edit.DeviceId))
+			live, err := api.PublishedBuilding(ctx, "hq")
+			require.NoError(t, err)
+			for _, p := range live.Placements {
+				require.Nil(t, p.InferredAt)
+			}
 		})
 	}
 }
@@ -74,6 +145,25 @@ func (e *placementEvictor) EvictDeviceCredentials(ctx context.Context, tenant st
 func (e *placementEvictor) EvictDeviceByToken(ctx context.Context, token string) {
 	require.Zero(e.t, e.db.Stats().InUse, "token evicted before commit")
 	e.captureEvictor.EvictDeviceByToken(ctx, token)
+}
+
+func TestPlacementEvictsAfterCommit(t *testing.T) {
+	api, ctx, edit, point := placementFixture(t)
+	db, err := api.RDB.Database.DB()
+	require.NoError(t, err)
+	evictions := &placementEvictor{t: t, db: db}
+	api.CacheEvictor = evictions
+	epoch, err := api.PlaceDevice(ctx, edit, point)
+	require.NoError(t, err)
+	require.Equal(t, []string{"meter"}, evictions.deviceTokenEvicts)
+	require.Equal(t, []credentialEvict{{"acme", []uint{edit.DeviceId}}}, evictions.credentialEvicts)
+	publishWithoutRoom(t, api, ctx, epoch)
+	require.Empty(t, storedInstallation(t, api, ctx, edit.DeviceId))
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	require.Nil(t, live.Placements[0].InferredAt)
+	require.Equal(t, []string{"meter", "meter"}, evictions.deviceTokenEvicts)
+	require.Len(t, evictions.credentialEvicts, 2)
 }
 
 func TestPlacementPositionRollback(t *testing.T) {

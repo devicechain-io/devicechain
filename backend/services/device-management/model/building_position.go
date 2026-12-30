@@ -88,3 +88,36 @@ func (changes *positionChanges) clear(tx *gorm.DB, d *Device, p Placement, plan 
 	}
 	return changes.write(tx, d, clearedInstalledColumns())
 }
+
+// The building lock protects the pins. Lock the affected devices in ID
+// order before checking ownership. An old deleting pod can leave an orphan.
+func (changes *positionChanges) reconcilePositions(tx *gorm.DB, affected map[uint]Placement, old, plan *buildingPlan) error {
+	devices, err := plan.bindingDevices(tx, requireLive, affected)
+	if err != nil {
+		return err
+	}
+	for _, d := range devices {
+		p, ok := affected[d.ID]
+		if !ok || d.Token != p.DeviceToken {
+			continue
+		}
+		if !p.fits(plan) {
+			if err := changes.clear(tx, d, p, old); err != nil {
+				return err
+			}
+			continue
+		}
+		// Only the old projection can prove the stamp is still ours.
+		if p.ownsPosition(d, old) {
+			if err := changes.infer(tx, d, &p, plan, true); err != nil {
+				return err
+			}
+		} else {
+			p.InferredAt = nil
+		}
+		if err := tx.Model(&p).Update("inferred_at", p.InferredAt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}

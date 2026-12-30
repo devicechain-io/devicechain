@@ -212,6 +212,14 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 	return api.editBuildingDraft(ctx, token, expectedUpdatedAt, plan)
 }
 
+// RefreshBuildingFrame takes only the live placement of the draft's original frame.
+func (api *Api) RefreshBuildingFrame(ctx context.Context, token, expectedUpdatedAt string) (*Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	return api.editBuildingDraft(ctx, token, expectedUpdatedAt, nil)
+}
+
 func (api *Api) editBuildingDraft(ctx context.Context, token, expectedUpdatedAt string, plan *buildingPlan) (*Building, error) {
 	var saved Building
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
