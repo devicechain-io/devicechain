@@ -10,7 +10,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/geo"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // Keep only cache keys until the outer transaction commits.
@@ -93,43 +92,32 @@ func (changes *positionChanges) clear(tx *gorm.DB, d *Device, p Placement, plan 
 // The building lock protects the pins. Lock the affected devices in ID
 // order before checking ownership. An old deleting pod can leave an orphan.
 func (changes *positionChanges) reconcilePositions(tx *gorm.DB, affected map[uint]Placement, old, plan *buildingPlan) error {
-	if len(affected) == 0 {
-		return nil
+	devices, err := plan.bindingDevices(tx, requireLive, affected)
+	if err != nil {
+		return err
 	}
-	ids := make([]uint, 0, len(affected))
-	for id := range affected {
-		ids = append(ids, id)
-	}
-	return rdb.ForEachKeyBatch(ids, func(batch []uint) error {
-		var devices []Device
-		lock := clause.Locking{Strength: unitLockStrength, Options: "NOWAIT"}
-		if err := tx.Clauses(lock).Where("id IN ?", batch).Order("id").Find(&devices).Error; err != nil {
-			return err
+	for _, d := range devices {
+		p, ok := affected[d.ID]
+		if !ok || d.Token != p.DeviceToken {
+			continue
 		}
-		for i := range devices {
-			d := &devices[i]
-			p := affected[d.ID]
-			if d.Token != p.DeviceToken {
-				continue
-			}
-			if !p.fits(plan) {
-				if err := changes.clear(tx, d, p, old); err != nil {
-					return err
-				}
-				continue
-			}
-			// Only the old projection can prove the stamp is still ours.
-			if p.ownsPosition(d, old) {
-				if err := changes.infer(tx, d, &p, plan, true); err != nil {
-					return err
-				}
-			} else {
-				p.InferredAt = nil
-			}
-			if err := tx.Model(&p).Update("inferred_at", p.InferredAt).Error; err != nil {
+		if !p.fits(plan) {
+			if err := changes.clear(tx, d, p, old); err != nil {
 				return err
 			}
+			continue
 		}
-		return nil
-	})
+		// Only the old projection can prove the stamp is still ours.
+		if p.ownsPosition(d, old) {
+			if err := changes.infer(tx, d, &p, plan, true); err != nil {
+				return err
+			}
+		} else {
+			p.InferredAt = nil
+		}
+		if err := tx.Model(&p).Update("inferred_at", p.InferredAt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }

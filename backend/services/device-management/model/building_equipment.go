@@ -27,7 +27,7 @@ type planEquipment struct {
 }
 
 type equipmentBinding struct {
-	Device            planReference        `json:"device"`
+	Device            *planReference       `json:"device,omitempty"`
 	MetricKey         string               `json:"metricKey"`
 	OnAt              *float64             `json:"onAt,omitempty"`
 	Thresholds        []equipmentThreshold `json:"thresholds"`
@@ -89,9 +89,10 @@ func (e *planEquipment) validate(floor *planFloor) error {
 
 // JSON decoding into float64 rejects non-finite numbers. Preserve metric
 // spelling for exact lookup. Identity and numeric type need the device store.
+// Equipment placed before its device is chosen has no metric key or tank scale yet.
 func (b *equipmentBinding) validate(kind string) error {
-	if !validPlanID(b.Device.ID) || core.ValidateToken(b.Device.Token) != nil ||
-		strings.TrimSpace(b.MetricKey) == "" || strings.ContainsRune(b.MetricKey, 0) || utf8.RuneCountInString(b.MetricKey) > 128 {
+	if b.Device != nil && (!validPlanID(b.Device.ID) || core.ValidateToken(b.Device.Token) != nil) ||
+		b.Device != nil && strings.TrimSpace(b.MetricKey) == "" || strings.ContainsRune(b.MetricKey, 0) || utf8.RuneCountInString(b.MetricKey) > 128 {
 		return errors.New("invalid device or metric key")
 	}
 	if b.StaleAfterSeconds < 60 || b.StaleAfterSeconds > 86400 {
@@ -101,7 +102,8 @@ func (b *equipmentBinding) validate(kind string) error {
 		b.OnAt = new(1.0)
 	}
 	if kind == "tank" {
-		if b.Min == nil || b.Max == nil || *b.Min >= *b.Max {
+		unscaled := b.Device == nil && b.Min == nil && b.Max == nil
+		if !unscaled && (b.Min == nil || b.Max == nil || *b.Min >= *b.Max) {
 			return errors.New("tank requires min < max")
 		}
 	} else if b.Min != nil || b.Max != nil {

@@ -65,6 +65,14 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 		if err := buildingVersion(tx, b.ID, *b.PublishedVersion, &live.Version); err != nil {
 			return err
 		}
+		plan, _, err := readBuildingDocument(live.Version.Document, true)
+		if err != nil {
+			return err
+		}
+		live.Version.Document, err = plan.unbindMissing(tx, live.Version.Document, readPublished)
+		if err != nil {
+			return err
+		}
 		if err := tx.Select("id", "created_at", "tenant_id", "building_id", "version", "floor_key", "space_key", "area_id").
 			Where("building_id = ? AND version = ?", b.ID, live.Version.Version).
 			Order("space_key").Find(&live.Rooms).Error; err != nil {
@@ -78,7 +86,6 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 		for _, p := range live.Placements {
 			ids = append(ids, p.DeviceId)
 		}
-		var err error
 		live.Devices, err = rdb.LoadByKeyBatches(ids, func(batch []uint) ([]*Device, error) {
 			return rdb.FindByIds[Device](tx.Select("id", "token", "name"), batch)
 		})
