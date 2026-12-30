@@ -242,7 +242,18 @@ func TestChildStatusReplayedAfterLease(t *testing.T) {
 	r.send(r.local, "test/tenant1/device-reports/dev1", []byte(applied))
 	waitUntil(t, testMQTTConnect, func() bool { return b.refused.Load() > 0 })
 	require.True(t, time.Now().Before(until), "the status must be published inside the lease")
-	time.Sleep(time.Until(until))
+	// While the report waits, a renewal that is due must not start.
+	b.mu.Lock()
+	c = b.children["dev1"]
+	c.expires, c.next = time.Time{}, time.Time{}
+	b.children["dev1"] = c
+	b.mu.Unlock()
+	b.retry()
+	b.mu.Lock()
+	opening := b.children["dev1"].opening
+	b.mu.Unlock()
+	require.Empty(t, opening.route.SessionID, "a renewal overtook a waiting report")
+	time.Sleep(time.Until(until)) // sleep-ok: the lease has to end, nothing signals it
 	r.reboot()
 	want, err := ota.EncodeGatewayReport(original, []byte(applied))
 	require.NoError(t, err)
