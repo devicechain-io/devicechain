@@ -322,13 +322,14 @@ func (p providerPlan) validManagedInventory() bool {
 }
 
 type providerImages struct {
+	reader                         bool
 	session                        int
 	operator, observer             fleetImage
 	provider, identity, broker, ui string
 }
 
 func providerInstallImages(m releasemanifest.Manifest, manifestErr error) (providerImages, []error) {
-	images := providerImages{operator: fleetImage{Registry: m.Registry, Tag: m.Release}}
+	images := providerImages{reader: true, operator: fleetImage{Registry: m.Registry, Tag: m.Release}}
 	var problems []error
 	if manifestErr != nil {
 		problems = append(problems, errors.New("stamped release: use a released dcctl carrying its matching release manifest"))
@@ -379,10 +380,14 @@ func providerInstallValues(p providerPlan, img providerImages, phase providerIns
 		if p.ExternalIssuer != "" {
 			console["external"] = map[string]interface{}{"issuer": p.ExternalIssuer, "clientId": p.ExternalClient}
 		}
-		values["provider"] = map[string]interface{}{
+		provider := map[string]interface{}{
 			"enabled": true, "imageDigest": img.provider, "issuer": p.Issuer, "console": console,
 			"databaseSecretName": "fleet-db", "authSecretName": "fleet-auth", "tlsSecretName": "fleet-tls",
 		}
+		if img.reader {
+			provider["reader"] = map[string]any{"databaseSecretName": "fleet-observer-db", "credentialsSecretName": readerSecret}
+		}
+		values["provider"] = provider
 	}
 	return values
 }

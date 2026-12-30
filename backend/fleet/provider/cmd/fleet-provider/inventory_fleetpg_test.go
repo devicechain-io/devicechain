@@ -52,7 +52,7 @@ func TestFleetPGInventoryStartChecksTheServingPool(t *testing.T) {
 	t.Setenv("DC_PROVIDER_READER_DIR", t.TempDir())
 	start := func(dsn string) error {
 		require.NoError(t, os.WriteFile(file, []byte(dsn), 0600))
-		return serve(installedRuntime())
+		return inventoryRevision(t.Context(), os.DirFS(os.Getenv("DC_PROVIDER_READER_DIR")), installedRuntime(), pollInventory)
 	}
 	const refused = "fleet observer database unverified"
 	require.ErrorIs(t, start(login(role, pass)), errBundle, "the observer passes and meets the missing bundle")

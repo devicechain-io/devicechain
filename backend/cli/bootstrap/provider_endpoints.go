@@ -76,13 +76,13 @@ func nodeReadFailed(err error) bool {
 	return errors.As(err, &read)
 }
 
-// verify returns whether the single expected status is verified and whether
+// verify returns whether every reported status is verified and whether
 // any reported image contradicts the release. Only a known child needs the node platform.
 func (images providerRunningImages) verify(statuses []v1.ContainerStatus, nodePlatform func() (string, error)) (verified, foreign bool, err error) {
 	if images.pin == "" {
 		return false, false, nil
 	}
-	verified = len(statuses) == 1
+	verified = len(statuses) > 0
 	for _, status := range statuses {
 		if status.ImageID == "" {
 			verified = false
@@ -233,11 +233,28 @@ func (r *providerRollout) checkPod(pod *v1.Pod, want providerPodCheck, platformO
 		return ep, "", contradicts(fail)
 	}
 	hash := want.sets[owner.UID]
-	if pod.Spec.HostNetwork || len(pod.Spec.Containers) != 1 {
+	expected := want.template.Spec.Containers
+	if pod.Spec.HostNetwork || len(expected) == 0 || len(pod.Spec.Containers) != len(expected) || len(pod.Status.ContainerStatuses) != len(expected) {
 		return ep, "", contradicts(fail)
 	}
+	ready := true
+	for i, c := range pod.Spec.Containers {
+		if c.Name != expected[i].Name || c.Image != image(want.repo, want.digest) {
+			return ep, "", contradicts(fail)
+		}
+		found := false
+		for _, status := range pod.Status.ContainerStatuses {
+			if status.Name == c.Name {
+				found = true
+				ready = ready && status.Ready && status.State.Running != nil && status.ContainerID != ""
+			}
+		}
+		if !found {
+			return ep, "", contradicts(fail)
+		}
+	}
 	spec := pod.Spec.Containers[0]
-	if spec.Name != want.container || spec.Image != image(want.repo, want.digest) || !slices.ContainsFunc(spec.Ports, func(p v1.ContainerPort) bool { return p.Name == "https" && p.ContainerPort == 9443 && p.HostPort == 0 }) {
+	if spec.Name != want.container || !slices.ContainsFunc(spec.Ports, func(p v1.ContainerPort) bool { return p.Name == "https" && p.ContainerPort == 9443 && p.HostPort == 0 }) {
 		return ep, "", contradicts(fail)
 	}
 	for _, port := range spec.Ports {
@@ -274,12 +291,11 @@ func (r *providerRollout) checkPod(pod *v1.Pod, want providerPodCheck, platformO
 	if r.retiredPods[pod.UID] || pod.UID == "" || pod.Status.PodIP == "" || !obs.runningReady() || !running || obs.Incarnation == "" {
 		return ep, "", fail
 	}
-	app := pod.Status.ContainerStatuses[0]
-	if app.Name != want.container || !app.Ready {
+	if !ready {
 		return ep, "", fail
 	}
 	if name == providerService {
-		if !front {
+		if !front || len(pod.Status.InitContainerStatuses) != 1 {
 			return ep, "", fail
 		}
 		init := pod.Status.InitContainerStatuses[0]

@@ -39,7 +39,9 @@ func upgradedForRemoval(t *testing.T, forward bool) *rolloutFixture {
 		// Simulate the kubelet reporting the newly submitted image.
 		prependFakeReactor(&f.k.Fake, "update", "pods", func(a kt.Action) (bool, runtime.Object, error) {
 			p := a.(kt.UpdateAction).GetObject().(*v1.Pod)
-			_, p.Status.ContainerStatuses[0].ImageID, _ = strings.Cut(p.Spec.Containers[0].Image, "@")
+			for i, c := range p.Spec.Containers {
+				_, p.Status.ContainerStatuses[i].ImageID, _ = strings.Cut(c.Image, "@")
+			}
 			if len(p.Spec.InitContainers) != 0 {
 				_, p.Status.InitContainerStatuses[0].ImageID, _ = strings.Cut(p.Spec.InitContainers[0].Image, "@")
 			}

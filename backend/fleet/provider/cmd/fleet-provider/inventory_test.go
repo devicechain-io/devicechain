@@ -39,7 +39,7 @@ func TestInventoryDispatch(t *testing.T) {
 		require.Same(t, db, pool)
 		return errors.New("wrong login")
 	}
-	require.ErrorContains(t, serve(r), "observer database unverified")
+	require.ErrorContains(t, inventoryRevision(t.Context(), os.DirFS(t.TempDir()), r, pollInventory), "observer database unverified")
 }
 
 func TestInventoryNoUsage(t *testing.T) {
@@ -85,7 +85,62 @@ func credentialFor(t *testing.T, s *httptest.Server) credential {
 	return credential{Project: "first", ID: "east", UID: "uid", Intent: "request", Generation: "old", Expires: time.Now().Add(time.Hour), Kubeconfig: data}
 }
 
+func observerRuntime(t *testing.T) serverRuntime {
+	t.Helper()
+	file := t.TempDir() + "/dsn"
+	t.Setenv("DC_PROVIDER_DB_DSN_FILE", file)
+	require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+	return serverRuntime{
+		open:           func(string) (*gorm.DB, func(), error) { return new(gorm.DB), func() {}, nil },
+		verifyObserver: func(context.Context, *gorm.DB) error { return nil },
+	}
+}
+
+func TestInventoryRetriesMalformedBundle(t *testing.T) {
+	r := observerRuntime(t)
+	synctest.Test(t, func(t *testing.T) {
+		files := fstest.MapFS{"..data": {Mode: fs.ModeSymlink, Data: []byte("bad")}, "bad/east": {Data: []byte("broken")}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- watchInventory(ctx, files, r, func(context.Context, *gorm.DB, credential) { panic("unvalidated reader") })
+		}()
+		time.Sleep(2 * pollInterval)
+		synctest.Wait()
+		require.Empty(t, done, "malformed bundle ended the process")
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
+func TestInventoryReconnects(t *testing.T) {
+	r := observerRuntime(t)
+	synctest.Test(t, func(t *testing.T) {
+		files := fstest.MapFS{"..data": {Mode: fs.ModeSymlink, Data: []byte("ok")}, "ok": {Mode: fs.ModeDir}}
+		checks, closed := 0, 0
+		r.open = func(string) (*gorm.DB, func(), error) {
+			return new(gorm.DB), func() { closed++ }, nil
+		}
+		r.verifyObserver = func(context.Context, *gorm.DB) error {
+			checks++
+			if checks == 2 {
+				return errors.New("connection lost")
+			}
+			return nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go watchInventory(ctx, files, r, pollInventory)
+		time.Sleep(2 * pollInterval)
+		synctest.Wait()
+		require.Equal(t, 3, checks)
+		require.Equal(t, 1, closed)
+	})
+}
+
 func TestInventoryParallelReplacement(t *testing.T) {
+	r := observerRuntime(t)
 	server := httptest.NewTLSServer(http.NotFoundHandler())
 	defer server.Close()
 	synctest.Test(t, func(t *testing.T) {
@@ -105,17 +160,30 @@ func TestInventoryParallelReplacement(t *testing.T) {
 		defer cancel()
 		started := make(chan string, 4)
 		stopped := make(chan string, 4)
-		go watchInventory(ctx, files, func(ctx context.Context, e credential) {
+		var opened, closed, verified []string
+		r.open = func(dsn string) (*gorm.DB, func(), error) {
+			opened = append(opened, dsn)
+			return new(gorm.DB), func() { closed = append(closed, dsn) }, nil
+		}
+		r.verifyObserver = func(context.Context, *gorm.DB) error {
+			verified = append(verified, opened[len(opened)-1])
+			return nil
+		}
+		go watchInventory(ctx, files, r, func(ctx context.Context, db *gorm.DB, e credential) {
 			started <- e.ID + e.Generation
 			<-ctx.Done()
 			stopped <- e.ID
 		})
 		synctest.Wait()
 		require.Len(t, started, 2, "blocked reader stalled its peer")
+		require.NoError(t, os.WriteFile(os.Getenv("DC_PROVIDER_DB_DSN_FILE"), []byte("renewed"), 0600))
 		files["..data"].Data = []byte("two")
 		time.Sleep(pollInterval)
 		synctest.Wait()
 		require.Len(t, stopped, 2)
+		require.Equal(t, []string{"first", "renewed"}, opened)
+		require.Equal(t, opened, verified)
+		require.Equal(t, []string{"first"}, closed)
 		require.Len(t, started, 3)
 		require.ElementsMatch(t, []string{"eastold", "westold", "eastnext"}, []string{<-started, <-started, <-started})
 		files["..data"].Data = []byte("empty")

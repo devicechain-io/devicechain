@@ -107,7 +107,9 @@ func TestProviderSameReleaseUpgradeAcceptsStampedPlatformDigest(t *testing.T) {
 				case strings.HasPrefix(p.Name, "user-management-"):
 					p.Status.ContainerStatuses[0].ImageID = digest("user-management")
 				case strings.HasPrefix(p.Name, "provider-"):
-					p.Status.ContainerStatuses[0].ImageID = digest("fleet-provider")
+					for i := range p.Status.ContainerStatuses {
+						p.Status.ContainerStatuses[i].ImageID = digest("fleet-provider")
+					}
 					p.Status.InitContainerStatuses[0].ImageID = digest("frontend")
 				default:
 					continue

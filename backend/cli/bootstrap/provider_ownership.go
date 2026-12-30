@@ -305,7 +305,8 @@ func (r *providerRollout) start(ctx context.Context) error {
 
 func removeServingPin(live *unstructured.Unstructured) bool {
 	containers, _, _ := unstructured.NestedSlice(live.Object, "spec", "template", "spec", "containers")
-	if len(containers) != 1 {
+	// containsDesired checks the exact ordered list against the release chart.
+	if len(containers) == 0 {
 		return false
 	}
 	container, _ := containers[0].(map[string]any)

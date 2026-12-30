@@ -73,6 +73,15 @@
         "databaseSecretName": { "$ref": "#/definitions/optionalSecretName" },
         "authSecretName": { "$ref": "#/definitions/optionalSecretName" },
         "tlsSecretName": { "$ref": "#/definitions/optionalSecretName" },
+        "reader": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["databaseSecretName", "credentialsSecretName"],
+          "properties": {
+            "databaseSecretName": { "allOf": [{ "$ref": "#/definitions/optionalSecretName" }, { "minLength": 1 }] },
+            "credentialsSecretName": { "allOf": [{ "$ref": "#/definitions/optionalSecretName" }, { "minLength": 1 }] }
+          }
+        },
         "console": {
           "type": "object",
           "additionalProperties": false,
@@ -98,6 +107,7 @@
           }
         }
       },
+      "dependencies": { "reader": ["console"] },
       "if": { "properties": { "enabled": { "const": true } } },
       "then": {
         "required": ["imageDigest", "issuer", "databaseSecretName", "authSecretName", "tlsSecretName"],
