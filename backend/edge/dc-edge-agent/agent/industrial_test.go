@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 
 	"github.com/devicechain-io/dc-edge-agent/industrial"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/ota"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
 
@@ -92,4 +96,77 @@ func TestCaptureGivesUp(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, a2.captureReadings(context.Background(), []industrial.Reading{{Child: "motor", Metric: "t", At: time.Now()}}),
 		context.DeadlineExceeded)
+}
+
+// The agent as it ships reads equipment when the site's file and the platform's plan both say so,
+// and does not even connect when one of them is missing.
+func TestEquipmentNeedsTheSiteAndThePlatform(t *testing.T) {
+	for _, c := range []struct{ site, plan bool }{{true, true}, {true, false}, {false, true}} {
+		t.Run(fmt.Sprintf("site=%t,plan=%t", c.site, c.plan), func(t *testing.T) {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			defer l.Close()
+			var connections atomic.Int32
+			go func() {
+				for {
+					conn, err := l.Accept()
+					if err != nil {
+						return
+					}
+					connections.Add(1)
+					go func() {
+						defer conn.Close()
+						request := make([]byte, 12)
+						for {
+							if _, err := io.ReadFull(conn, request); err != nil {
+								return
+							}
+							_, _ = conn.Write(append(append([]byte{}, request[:4]...), 0, 5, request[6], request[7], 2, 0, 25))
+						}
+					}()
+				}
+			}()
+
+			addr := fmt.Sprintf("127.0.0.1:%d", startCloudBroker(t))
+			r := &configRig{T: t, cloud: mqttConnect(t, addr, "platform"), reports: make(chan mqtt.Message, 32), got: make(chan mqtt.Message, 32)}
+			cfg := cmdConfigNoListener(addr, dctest.JetStreamStoreDir(t))
+			cfg.Commands.Enabled, cfg.Status.Disabled = false, true
+			if c.site {
+				require.NoError(t, json.Unmarshal([]byte(`{"industrialReads":{"enabled":true,"endpoints":[{"name":"press7","driver":"modbus-tcp",
+					"address":"`+l.Addr().String()+`","children":["press7-motor"],"registers":[{"unit":1,"table":"input","first":12,"last":12}]}]}}`), &cfg))
+			}
+			a := newAgent(t, cfg, nil)
+			topic, err := a.uplink.EventTopic("press7-motor")
+			require.NoError(t, err)
+			for topic, to := range map[string]chan mqtt.Message{a.uplink.reportsTopic(): r.reports, topic: r.got} {
+				require.NoError(t, messaging.SubscribeMqttConfirmed(r.cloud, topic, 1, func(_ mqtt.Client, m mqtt.Message) { to <- m }, testMQTTConnect))
+			}
+			defer runReady(t, a)()
+			if c.site {
+				r.next(r.reports) // the agent asks for its configuration
+			}
+			if c.plan {
+				r.send(r.cloud, a.uplink.desiredTopic(), gatewayRevision(t, 3, `{"industrialReadsV1":{"enabled":true,"sources":[{"endpoint":"press7","driver":"modbus-tcp",
+					"intervalSeconds":1,"points":[{"child":"press7-motor","metric":"t","unit":1,"table":"input","address":12,"type":"uint16","scale":0.5}]}]}}`))
+			}
+			if !c.site || !c.plan {
+				time.Sleep(250 * time.Millisecond)
+				require.Zero(t, connections.Load())
+				require.Empty(t, r.got)
+				return
+			}
+			for {
+				report, err := ota.DecodeDeviceReport(r.next(r.reports).Payload())
+				require.NoError(t, err)
+				if report.ConfigStatus != nil && report.ConfigStatus.Status != ota.ConfigReceived {
+					require.Equal(t, ota.ConfigApplied, report.ConfigStatus.Status, report.ConfigStatus.Errors)
+					break
+				}
+			}
+			var event readingEvent
+			require.NoError(t, json.Unmarshal(r.next(r.got).Payload(), &event))
+			require.Equal(t, "press7-motor", event.Device)
+			require.Equal(t, map[string]string{"t": "12.5"}, event.Payload.Entries[0].Measurements)
+		})
+	}
 }

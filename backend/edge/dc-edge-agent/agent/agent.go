@@ -248,8 +248,7 @@ type Agent struct {
 	shedMu     sync.Mutex
 	shedCursor [numClasses]uint64
 
-	// reads is nil unless the site allows equipment to be read. No driver is built in yet, so
-	// every reading plan is refused.
+	// reads is nil unless the site allows equipment to be read.
 	industrialDrivers map[string]industrial.Driver
 	reads             *industrial.Supervisor
 }
@@ -288,6 +287,7 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 		cfg: cfg, log: log, uplink: up, Version: "dev", startedAt: time.Now().UTC(), localPassword: localPassword, ready: make(chan struct{}),
 		sent: newRecentSent(), dead: newDeadLetters(cfg.Local.StoreDir),
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
+		industrialDrivers: map[string]industrial.Driver{industrial.ModbusTCP: industrial.NewModbus()},
 	}
 	up.onNotice = a.handleNotice
 	if cfg.ChildConfiguration {

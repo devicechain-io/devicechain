@@ -328,10 +328,10 @@ to a gateway that has reported them enabled, so the agent refuses to start with 
 
 ## Reading equipment (Preview)
 
-Off by default, and not finished: this build has no equipment driver yet, so it refuses every
-reading plan. What is in place is who decides what. The platform sends a plan (`industrialReadsV1` in
-the gateway device's own configuration) that names endpoints by name. The site's file says what those
-names are and what may be read there, and a plan that asks for anything else is refused as a whole:
+Off by default. The agent reads registers of Modbus TCP equipment (function codes 3 and 4, nothing
+else). The platform sends a plan (`industrialReadsV1` in the gateway device's own configuration) that
+names endpoints by name. The site's file says what those names are and what may be read there, and a
+plan that asks for anything else is refused as a whole:
 
 ```json
 "industrialReads": {
@@ -354,6 +354,10 @@ names are and what may be read there, and a plan that asks for anything else is 
 - `registers` are the only registers that are asked for, counted from zero with both ends included.
 - The agent only reads. A request that is not a read of listed registers is not sent; the connection
   is closed instead.
+- One request is out at a time per endpoint, at most 20 a second for the agent, 100 registers each.
+  Only registers that a point names are asked for. An answer that takes over 3 seconds is a failed read,
+  and that unit is left alone until the next round; a round that runs late skips ticks. With an interval
+  over 10 seconds the connection is closed between rounds.
 - **To stop all reading at once**, create the file `industrial-reads.stop` in `local.storeDir`. It takes
   effect within a second, the platform cannot undo it, and deleting the file starts reading again.
 - Without the platform the site keeps reading its last accepted plan for 24 hours, restarts included.

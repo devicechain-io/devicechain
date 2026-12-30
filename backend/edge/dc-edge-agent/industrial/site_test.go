@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/devicechain-io/dc-edge-agent/config"
 )
 
 // The plan is well formed and the driver is there; only the site's own list says no.
@@ -159,4 +161,26 @@ func TestStopFile(t *testing.T) {
 		require.NotNil(t, s.running)
 	})
 	require.True(t, Site{StopFile: "a\x00b"}.stopped(), "a stop file that cannot be looked for")
+}
+
+// A request past the last register must not come out at the front, even if both ends are listed.
+func TestCoveredDoesNotWrap(t *testing.T) {
+	unit, zero, last := uint8(1), uint16(0), uint16(65535)
+	e := &config.IndustrialEndpoint{Registers: []config.RegisterRange{{Unit: &unit, Table: "input", First: &zero, Last: &last}}}
+	require.True(t, covered(e, 1, "input", 65535, 1))
+	require.False(t, covered(e, 1, "input", 65535, 2))
+}
+
+// The check does not rely on the library to stop using a connection that took part of a frame.
+func TestPartOfAFrameEndsTheConnection(t *testing.T) {
+	client, server := net.Pipe()
+	got := make(chan []byte, 1)
+	go func() { b, _ := io.ReadAll(server); got <- b }()
+	c := &readOnlyConn{Conn: short{client}, endpoint: &site(t, "").Endpoints[0], unlink: func() bool { return true }}
+	frame := []byte{0, 1, 0, 0, 0, 6, 1, 4, 0, 10, 0, 1}
+	_, err := c.Write(frame)
+	require.ErrorIs(t, err, io.ErrShortWrite)
+	_, err = c.Write(frame)
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.Equal(t, frame[:5], <-got)
 }

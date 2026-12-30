@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/netip"
@@ -73,8 +74,17 @@ func (s Site) allows(p *Plan) error {
 	return nil
 }
 
+// covered looks at each register, so that one request may span ranges that touch.
 func covered(e *config.IndustrialEndpoint, unit uint8, table string, first uint16, count int) bool {
-	return slices.ContainsFunc(e.Registers, func(r config.RegisterRange) bool { return r.Covers(unit, table, first, count) })
+	if count < 1 || int(first)+count > 1<<16 {
+		return false
+	}
+	for i := range count {
+		if !slices.ContainsFunc(e.Registers, func(r config.RegisterRange) bool { return r.Covers(unit, table, first+uint16(i), 1) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // dialer is the only way to equipment. Every connect and reconnect of a worker goes through it.
@@ -126,7 +136,14 @@ func (c *readOnlyConn) Write(b []byte) (int, error) {
 		_ = c.Close()
 		return 0, ErrNotAllowed
 	}
-	return c.Conn.Write(b)
+	n, err := c.Conn.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		_ = c.Close() // what follows part of a frame would be read as the rest of it
+	}
+	return n, err
 }
 
 // allowedRequest reads the frame as the equipment will: transaction, protocol 0, length 6, unit,

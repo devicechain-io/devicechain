@@ -111,6 +111,7 @@ func Parse(raw []byte, gateway string, drivers map[string]Driver) (*Plan, error)
 	}
 	type destination struct{ child, metric string }
 	endpoints, destinations := map[string]bool{}, map[destination]bool{}
+	perSecond := 0.0
 	for i := range p.Sources {
 		src := &p.Sources[i]
 		fail := func(format string, args ...any) (*Plan, error) {
@@ -140,9 +141,13 @@ func Parse(raw []byte, gateway string, drivers map[string]Driver) (*Plan, error)
 			}
 			destinations[to] = true
 		}
+		perSecond += float64(len(registerReads(src.Points))) / float64(src.IntervalSeconds)
 	}
 	if len(destinations) > MaxPoints {
 		return nil, fmt.Errorf("a plan has at most %d points", MaxPoints)
+	}
+	if perSecond > maxRequestsPerSecond {
+		return nil, fmt.Errorf("the plan needs more than %d requests a second: read less often, or registers that are next to each other", maxRequestsPerSecond)
 	}
 	return &p, nil
 }
