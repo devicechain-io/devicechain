@@ -660,3 +660,16 @@ func TestRollbackEnforcesTheCalculatedMetricsCeiling(t *testing.T) {
 		assert.EqualValues(t, 1, active(f))
 	})
 }
+
+func TestWindowPublishBlocked(t *testing.T) {
+	f := newCalcFixture(t)
+	f.metric("temp", "DOUBLE", "")
+	res, err := f.api.TestMetricFormula(f.ctx, &MetricFormulaTestRequest{ProfileToken: "meter",
+		Expression: `window.avg(temp, "15m")`, DataType: "DOUBLE", Sample: []MetricValueInput{{Key: "temp", Value: "20"}}})
+	require.NoError(t, err)
+	require.NotNil(t, res.CompileError, "nothing evaluates a window yet, so the author must not be told it compiles")
+	require.Contains(t, *res.CompileError, "not available yet")
+	f.metric("mean", "DOUBLE", `window.avg(temp, "15m")`)
+	require.EqualError(t, f.publish(), "cannot publish device profile: 1 calculated metric problem(s): window averages are not available")
+	require.Zero(t, f.versions())
+}

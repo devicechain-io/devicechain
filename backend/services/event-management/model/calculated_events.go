@@ -183,6 +183,9 @@ func compileDraftFormula(req CalculatedEventsRequest) (*calcfield.Formula, *calc
 		}
 		return nil, nil, nil, invalid("%s", err.Error())
 	}
+	if _, ok := f.Window(); ok {
+		return nil, nil, nil, invalid("window averages are not available yet")
+	}
 	// Only the inputs the formula reads are fetched and returned: an input it declares but
 	// never reads costs rows and response size and changes no value.
 	read := make(map[string]calcfield.Type, len(types))

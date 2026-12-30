@@ -27,8 +27,8 @@
 // compiles; they do not mix in == != or in the two branches of a ternary, where `80.0` or
 // `0.0` is needed. Everything else is refused at [Env.Compile] — first by the checker, since
 // the environment declares only a subset of the CEL standard library, then by an allowlist
-// over the checked expression: no time, durations, randomness, strings (except as a constant
-// key of `m`), lists, maps, macros other than has, comprehensions, regex, or any function
+// over the checked expression: no clock, randomness, strings (except for map
+// keys and window lengths), lists, maps, macros other than has, comprehensions, regex, or any function
 // reaching outside the sample.
 //
 // # Per-device constants
@@ -96,9 +96,9 @@
 // in base 10, and a bool as "1"/"0" (as the resolver stores booleans). The environment has no
 // clock, no randomness and no state, so a formula is a pure function of the sample.
 //
-// # No state — a red line
+// # Caller-owned windows
 //
-// Nothing in this package keeps a value between samples. A formula that needs a previous
-// reading, a window or another message is not a calculated metric; it belongs in a windowed
-// derivation stage, never in a cache here.
+// The compiler describes window.avg(temp, "15m") through [Formula.Window].
+// The caller maintains one [AverageWindow] per series and length. Single-sample
+// evaluation refuses these formulas even when a branch could skip the window read.
 package calcfield
