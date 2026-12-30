@@ -1025,7 +1025,7 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `update.enabled` | `false` | Lets the platform [upgrade this agent](#agent-upgrade). |
 | `update.trustedKeysFile` | none | PEM file of the public keys whose signatures the agent accepts. Required with `update.enabled`. |
 | `update.downloadOrigin` | none | The platform's `https` origin, the only one the agent downloads from. Required with `update.enabled`. |
-| `update.confirmSeconds` | `600` | How long a new version has to connect before the previous one starts again, from 60 to 86400. |
+| `update.confirmSeconds` | `600` | How long a new version has to connect before the previous one starts again, from 60 to 86400. The time it needs to open the events stored on the box counts too: leave the default, or more, on a box with a slow disk. |
 | `local.priority.rules` | none | Priority classes by device token glob: `safety`, `standard`, `bulk`. See [shedding by priority class](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | The spool fill at which shedding starts, and the fill it stops at. |
 
