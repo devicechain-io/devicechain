@@ -56,6 +56,9 @@ The other public subpaths are:
   `plainTooltipText`. These are also root exports. Call `configureStrictCsp(true)`
   before mounting under a strict style policy; use `plainTooltipText(text)` to
   escape braces for canvas tooltips.
+- `@devicechain/widget-sdk/thresholds` (Preview: may change in a minor release): the threshold band rules
+  (`parseThresholds`, `bandAt`, `thresholdBands`) and the severity levels, with no React. These are also
+  root exports.
 
 ## Declare a widget
 

@@ -25,13 +25,10 @@
 import { useMemo, useSyncExternalStore } from 'react';
 
 import { useWidgetThemeRoot } from './context';
+import { SEVERITY_LEVELS, isSeverityLevel, type SeverityLevel } from './thresholds';
 
-export const SEVERITY_LEVELS = ['normal', 'warning', 'minor', 'major', 'critical'] as const;
-export type SeverityLevel = (typeof SEVERITY_LEVELS)[number];
-
-export function isSeverityLevel(value: unknown): value is SeverityLevel {
-  return typeof value === 'string' && (SEVERITY_LEVELS as readonly string[]).includes(value);
-}
+// The level vocabulary itself lives in thresholds.ts, which stays free of React.
+export { SEVERITY_LEVELS, isSeverityLevel, type SeverityLevel };
 
 // The levels that carry a colour: every level but `normal`.
 export const ALARM_LEVELS = ['warning', 'minor', 'major', 'critical'] as const;

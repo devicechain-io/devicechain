@@ -11,8 +11,17 @@
 //   - "overheat above 105"      -> [{ value: 105, level: 'critical' }]
 //   - "low fuel below 15"       -> [{ value: 0, level: 'critical' }, { value: 15, level: 'normal' }]
 // A value ON a threshold belongs to the band that threshold starts (>=), never the one below.
+//
+// This module imports nothing, and is also the `@devicechain/widget-sdk/thresholds` entry: code
+// that needs the band rule without React (a 3D scene, say) imports it from there.
+// That entry is Preview: it may change in a minor release.
 
-import { isSeverityLevel, type SeverityLevel } from './severity';
+export const SEVERITY_LEVELS = ['normal', 'warning', 'minor', 'major', 'critical'] as const;
+export type SeverityLevel = (typeof SEVERITY_LEVELS)[number];
+
+export function isSeverityLevel(value: unknown): value is SeverityLevel {
+  return typeof value === 'string' && (SEVERITY_LEVELS as readonly string[]).includes(value);
+}
 
 export interface Threshold {
   value: number;
