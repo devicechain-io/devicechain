@@ -22,6 +22,11 @@ const (
     pagination { totalRecords }
   }
 }`
+	// AlarmHolds reads whether maintenance holds up to 200 alarms now, from device-management,
+	// into AlarmHoldsData. An alarm the caller cannot see is left out, so its hold is unknown.
+	AlarmHolds = `query AlarmSuppressionStatus($tokens: [String!]!) {
+ alarmSuppressionStatus(tokens: $tokens) { alarmToken suppression { windowToken until } }
+}`
 )
 
 // Measurement is the last value of one metric. A device chose its name and text and an operator
@@ -56,6 +61,14 @@ type Alarm struct {
 	AcknowledgedTime string   `json:"acknowledgedTime"`
 	AcknowledgedBy   string   `json:"acknowledgedBy"`
 	LastValue        *float64 `json:"lastValue"`
+}
+
+// AlarmHoldsData is the data of AlarmHolds. S holds the window and its end.
+type AlarmHoldsData[S any] struct {
+	Status []struct {
+		AlarmToken  string `json:"alarmToken"`
+		Suppression *S     `json:"suppression"`
+	} `json:"alarmSuppressionStatus"`
 }
 
 // AlarmListData is the data of AlarmList.

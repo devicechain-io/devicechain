@@ -6,6 +6,7 @@ package consoleread
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,6 +55,40 @@ func TestDeniedPartsOfADeviceStatusAreUnknown(t *testing.T) {
 		_, err = r.DeviceStatus(caller(t, world, name), token)
 		require.ErrorIs(t, err, ErrNotFound, name)
 	}
+}
+
+// An alarm held by maintenance says until when. A hold that could not be read is unknown, never
+// "not held", and does not hide the alarm.
+func TestAlarmHoldsAreShownOrUnknown(t *testing.T) {
+	world := callerreadtest.New(t)
+	alarms, err := NewAt(world.URL).AlarmSection(caller(t, world, "a-all"), "")
+	require.NoError(t, err)
+	require.Len(t, alarms.Rows, 2)
+	require.True(t, alarms.Rows[0].HoldKnown && alarms.Rows[1].HoldKnown)
+	require.Equal(t, callerreadtest.HeldUntil, alarms.Rows[0].HeldUntil)
+	require.Empty(t, alarms.Rows[1].HeldUntil)
+
+	const two = `"alarms":{"results":[{"token":"x"},{"token":"y"}],"pagination":{"totalRecords":2}}`
+	for name, fields := range map[string]string{"left out": two + `,"alarmSuppressionStatus":[{"alarmToken":"y"}]`, "not served": two} {
+		alarms, err = NewAt(serve(t, fields)).AlarmSection(auth.WithBearer(t.Context(), "caller"), "")
+		require.NoError(t, err, name)
+		require.Len(t, alarms.Rows, 2, name)
+		require.False(t, alarms.Rows[0].HoldKnown, name)
+		require.Equal(t, name == "left out", alarms.Rows[1].HoldKnown, name)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "alarmSuppressionStatus") {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{` + two + `}}`))
+	}))
+	defer srv.Close()
+	alarms, err = NewAt(func(string) string { return srv.URL }).AlarmSection(auth.WithBearer(t.Context(), "caller"), "")
+	require.NoError(t, err)
+	require.Len(t, alarms.Rows, 2)
+	require.False(t, alarms.Rows[0].HoldKnown || alarms.Rows[1].HoldKnown)
 }
 
 // Known and empty is a different answer from unknown.

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-ai-inference/assistantplan"
 	"github.com/devicechain-io/dc-ai-inference/consoleread"
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
@@ -39,6 +40,7 @@ type assistantRig struct {
 	sent   map[string]any // the last provider request
 	fail   error          // what the provider call ends in, after it was sent
 	claims *auth.Claims
+	reply  string // the model's text
 }
 
 func member(authorities ...string) *auth.Claims {
@@ -60,7 +62,7 @@ func newAssistantRig(t *testing.T) *assistantRig {
 	}
 	kek, err := secrets.NewInstanceKeyProvider([]byte(strings.Repeat("k", 32)))
 	require.NoError(t, err)
-	rig := &assistantRig{facts: &wireFacts{consent: true}, claims: member(string(auth.AIAssistant))}
+	rig := &assistantRig{facts: &wireFacts{consent: true}, claims: member(string(auth.AIAssistant)), reply: `{"steps":[]}`}
 	rig.api = model.NewApi(&rdb.RdbManager{Database: db}, secrets.NewStore(db, kek))
 	endpoint, credential := "https://provider.internal:8443", "fake"
 	_, err = rig.api.CreateAIProvider(t.Context(), &model.AIProviderCreateRequest{Token: "p", Model: "m", Enabled: true,
@@ -74,7 +76,7 @@ func newAssistantRig(t *testing.T) *assistantRig {
 		return nil, io.EOF
 	})}
 	drafts := inference.NewResolver(rig.api, rig.facts, wireRate(true), inference.Bounds{
-		MaxPromptBytes: 1000, MaxOutputTokens: 8192, Timeout: time.Second}, unused)
+		MaxPromptBytes: 128 << 10, MaxOutputTokens: 8192, Timeout: time.Second}, unused)
 	assistant, err := drafts.WithAssistantClient(&http.Client{Transport: wireTransport(func(req *http.Request) (*http.Response, error) {
 		rig.calls++
 		require.NoError(t, json.NewDecoder(req.Body).Decode(&rig.sent))
@@ -82,8 +84,10 @@ func newAssistantRig(t *testing.T) *assistantRig {
 		if rig.fail != nil {
 			return nil, rig.fail
 		}
+		text, err := json.Marshal(rig.reply)
+		require.NoError(t, err)
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(
-			`{"model":"m","content":[{"type":"text","text":"{}"}]}`))}, nil
+			`{"model":"m","content":[{"type":"text","text":` + string(text) + `}]}`))}, nil
 	})})
 	require.NoError(t, err)
 	rig.root = &SchemaResolver{Inference: drafts, Assistant: assistant}
@@ -213,7 +217,7 @@ func TestAssistantSendsOnlyTheQuestion(t *testing.T) {
 
 	_, err = rig.root.askAssistantModel(ctx, assistantQuestion{" which pumps are offline? ", "xx"})
 	require.NoError(t, err)
-	require.Equal(t, map[string]any{"model": "m", "max_tokens": float64(assistantOutputTokens), "messages": []any{
+	require.Equal(t, map[string]any{"model": "m", "max_tokens": float64(assistantOutputTokens), "system": assistantplan.Instructions, "messages": []any{
 		map[string]any{"role": "user", "content": `{"locale":"en","question":"which pumps are offline?"}`}}}, rig.sent)
 
 	for _, text := range []string{"", "  ", strings.Repeat("x", maxQuestionBytes+1), "\xff"} {

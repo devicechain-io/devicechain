@@ -35,7 +35,7 @@ func TestConsoleReadsAnswerAsADirectReadDoes(t *testing.T) {
 			return r.Devices(as(t, c), tokens)
 		},
 		ListDevices: func(c callerreadtest.Caller) ([]callerread.Device, int, error) {
-			page, err := r.ListDevices(as(t, c), 1, "")
+			page, err := r.ListDevices(as(t, c), 1, DeviceFilter{})
 			return page.Devices, page.Total, err
 		},
 		DeviceStates: func(c callerreadtest.Caller, tokens []string) ([]callerread.DeviceState, error) {
@@ -67,7 +67,7 @@ func TestConsoleReadsRefuseBeforeSending(t *testing.T) {
 	} {
 		_, err := r.Devices(ctx, []string{"pump-1"})
 		require.ErrorIs(t, err, auth.ErrUnauthenticated, name)
-		_, err = r.ListDevices(ctx, 1, "")
+		_, err = r.ListDevices(ctx, 1, DeviceFilter{})
 		require.ErrorIs(t, err, auth.ErrUnauthenticated, name)
 		_, err = r.DeviceStates(ctx, []string{"pump-1"})
 		require.ErrorIs(t, err, auth.ErrUnauthenticated, name)
@@ -104,11 +104,11 @@ func TestConsoleListsAreOneBoundedPage(t *testing.T) {
 	ctx := auth.WithBearer(t.Context(), "caller")
 	r := NewAt(func(string) string { return srv.URL })
 
-	page, err := r.ListDevices(ctx, 3, "pump")
+	page, err := r.ListDevices(ctx, 3, DeviceFilter{NameContains: "north", DeviceType: "pump"})
 	require.NoError(t, err)
 	require.Equal(t, 60, page.Total)
-	require.Equal(t, map[string]any{"pageNumber": 3.0, "pageSize": 25.0, "deviceType": "pump"}, body.Variables.Criteria)
-	_, err = r.ListDevices(ctx, -1, "")
+	require.Equal(t, map[string]any{"pageNumber": 3.0, "pageSize": 25.0, "deviceType": "pump", "nameContains": "north"}, body.Variables.Criteria)
+	_, err = r.ListDevices(ctx, -1, DeviceFilter{})
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"pageNumber": 1.0, "pageSize": 25.0}, body.Variables.Criteria)
 
@@ -139,7 +139,7 @@ func TestConsoleReadsSendTheTokenOnlyToTheOwningArea(t *testing.T) {
 
 	_, err := r.Devices(ctx, []string{"pump-1"})
 	require.ErrorContains(t, err, "HTTP 307")
-	_, err = r.ListDevices(ctx, 1, "")
+	_, err = r.ListDevices(ctx, 1, DeviceFilter{})
 	require.ErrorContains(t, err, "HTTP 307")
 	_, err = r.DeviceStates(ctx, []string{"pump-1"})
 	require.ErrorContains(t, err, "HTTP 307")

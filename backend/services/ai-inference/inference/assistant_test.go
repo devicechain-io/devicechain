@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-ai-inference/model"
 	"github.com/devicechain-io/dc-microservice/egress"
@@ -192,5 +193,15 @@ func TestAssistantRefusesNilClient(t *testing.T) {
 		r, err := drafts.WithAssistantClient(client)
 		require.Error(t, err)
 		require.Nil(t, r)
+	}
+}
+
+// A provider timeout configured for drafting cannot use up the assistant's whole turn, and a
+// shorter one is kept.
+func TestAssistantCallLeavesTimeToRead(t *testing.T) {
+	for configured, want := range map[time.Duration]time.Duration{2 * time.Minute: 20 * time.Second, 5 * time.Second: 5 * time.Second} {
+		drafts := NewResolver(nil, nil, nil, Bounds{Timeout: configured}, nil)
+		require.Equal(t, want, assistantResolver(t, drafts).InferenceTimeout())
+		require.Equal(t, configured, drafts.InferenceTimeout())
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/devicechain-io/dc-microservice/egress"
+	"time"
 )
 
 // NewAssistantClient builds the provider client once per assistant guard.
@@ -36,13 +37,18 @@ func (t *assistantTransport) CloseIdleConnections() {
 	t.plain.CloseIdleConnections()
 }
 
+// assistantCallTimeout bounds the assistant's provider call, so that a slow model leaves time in the
+// turn's 30 seconds to read the answer.
+const assistantCallTimeout = 20 * time.Second
+
 // WithAssistantClient shares the drafting resolver's tenant budget, facts, store
-// and bounds. Both nil client and nil transport would select the default transport.
+// and bounds, with a call timeout of at most assistantCallTimeout. Both nil client and nil transport would select the default transport.
 func (r *Resolver) WithAssistantClient(client *http.Client) (*Resolver, error) {
 	if client == nil || client.Transport == nil {
 		return nil, errors.New("assistant inference requires a guarded HTTP client")
 	}
 	assistant := *r
 	assistant.client = client
+	assistant.bounds.Timeout = min(assistant.bounds.Timeout, assistantCallTimeout)
 	return &assistant, nil
 }

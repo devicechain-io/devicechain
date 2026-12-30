@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"github.com/devicechain-io/dc-microservice/usagereceipt"
 
+	"github.com/devicechain-io/dc-ai-inference/consoleread"
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -32,6 +33,8 @@ type SchemaResolver struct {
 	// Assistant is Inference over the Console assistant's own guarded connection. Nil when the
 	// instance has not opted in to the Preview, and then no assistant question reaches a provider.
 	Assistant *inference.Resolver
+	// Reads makes the assistant's reads as the person asking.
+	Reads *consoleread.Reader
 	// Metrics counts inference outcomes and token spend. Nil-safe: a resolver built
 	// without a Microservice (unit tests) runs unmeasured.
 	Metrics *Metrics

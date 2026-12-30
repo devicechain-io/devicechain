@@ -6,6 +6,8 @@ package consoleread
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -82,7 +84,11 @@ type AlarmCard struct {
 	Token, Device, State, Severity, RaisedTime string
 	Acknowledged                               bool
 	Key, Metric                                Text
-	LastValue                                  *float64
+	// HeldUntil is when the maintenance that holds the alarm ends, empty when none does. It
+	// means something only when HoldKnown.
+	HoldKnown bool
+	HeldUntil string
+	LastValue *float64
 }
 
 // DeviceStatus is what a person asks first about one device. State has no row when the device
@@ -107,6 +113,15 @@ func DeviceCards(devices []callerread.Device) []DeviceCard {
 	return cards
 }
 
+// DeviceSection reads the first page of the devices the filter keeps.
+func (r *Reader) DeviceSection(ctx context.Context, filter DeviceFilter) (Section[DeviceCard], error) {
+	page, err := r.ListDevices(ctx, 1, filter)
+	if err != nil {
+		return Section[DeviceCard]{}, err
+	}
+	return known(DeviceCards(page.Devices), page.Total), nil
+}
+
 // AlarmCards turns alarms into cards.
 func AlarmCards(alarms []callerread.Alarm) []AlarmCard {
 	cards := make([]AlarmCard, 0, len(alarms))
@@ -116,6 +131,44 @@ func AlarmCards(alarms []callerread.Alarm) []AlarmCard {
 			Key: textFrom(SourceOperator, a.AlarmKey), Metric: textFrom(SourceOperator, a.MetricKey)})
 	}
 	return cards
+}
+
+// AlarmSection reads the first page of active alarms with their maintenance holds, of one device
+// when device is not empty. A hold that cannot be read is unknown; the alarms are still shown.
+func (r *Reader) AlarmSection(ctx context.Context, device string) (Section[AlarmCard], error) {
+	page, err := r.ActiveAlarms(ctx, 1, device)
+	if err != nil {
+		return Section[AlarmCard]{}, err
+	}
+	section := known(AlarmCards(page.Alarms), page.Total)
+	if len(section.Rows) == 0 {
+		return section, nil
+	}
+	rows := make(map[string]*AlarmCard, len(section.Rows))
+	for i := range section.Rows {
+		rows[section.Rows[i].Token] = &section.Rows[i]
+	}
+	var data callerread.AlarmHoldsData[struct {
+		Until string `json:"until"`
+	}]
+	if err := r.post(ctx, "device-management", callerread.AlarmHolds, map[string]any{"tokens": slices.Collect(maps.Keys(rows))}, &data); err != nil {
+		unknown("alarm holds", err)
+		return section, nil
+	}
+	for _, status := range data.Status {
+		if row := rows[status.AlarmToken]; row != nil {
+			row.HoldKnown = true
+			if status.Suppression != nil {
+				row.HeldUntil = status.Suppression.Until
+			}
+		}
+	}
+	return section, nil
+}
+
+// unknown records that a part could not be read, and why, without what was read.
+func unknown(part string, err error) {
+	log.Info().Err(err).Str("part", part).Msg("Part of an assistant answer is unknown")
 }
 
 func readingCards(readings []callerread.Measurement) []ReadingCard {
@@ -143,9 +196,6 @@ func (r *Reader) DeviceStatus(ctx context.Context, token string) (DeviceStatus, 
 		return DeviceStatus{}, ErrNotFound
 	}
 	out := DeviceStatus{Device: DeviceCards(devices)[0]}
-	unknown := func(part string, err error) {
-		log.Info().Err(err).Str("part", part).Msg("Part of an assistant answer is unknown")
-	}
 
 	if states, err := r.DeviceStates(ctx, []string{token}); err != nil {
 		unknown("state", err)
@@ -157,10 +207,8 @@ func (r *Reader) DeviceStatus(ctx context.Context, token string) (DeviceStatus, 
 	} else {
 		out.Readings = known(readingCards(readings), len(readings))
 	}
-	if page, err := r.ActiveAlarms(ctx, 1, token); err != nil {
+	if out.Alarms, err = r.AlarmSection(ctx, token); err != nil {
 		unknown("alarms", err)
-	} else {
-		out.Alarms = known(AlarmCards(page.Alarms), page.Total)
 	}
 	// A turn that was cancelled or ran out of time has no answer, rather than an unknown one.
 	return out, ctx.Err()

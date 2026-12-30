@@ -69,11 +69,20 @@ type DevicePage struct {
 	Total   int
 }
 
-// ListDevices reads one page of MaxRows devices, of one device type when deviceType is not empty.
-func (r *Reader) ListDevices(ctx context.Context, page int, deviceType string) (DevicePage, error) {
+// DeviceFilter narrows a device list. An empty field does not filter.
+type DeviceFilter struct {
+	NameContains string // part of a name or token, ignoring case
+	DeviceType   string // a device type's token
+}
+
+// ListDevices reads one page of MaxRows devices.
+func (r *Reader) ListDevices(ctx context.Context, page int, filter DeviceFilter) (DevicePage, error) {
 	criteria := map[string]any{"pageNumber": max(page, 1), "pageSize": MaxRows}
-	if deviceType != "" {
-		criteria["deviceType"] = deviceType
+	if filter.DeviceType != "" {
+		criteria["deviceType"] = filter.DeviceType
+	}
+	if filter.NameContains != "" {
+		criteria["nameContains"] = filter.NameContains
 	}
 	var data callerread.DeviceListData[callerread.Device]
 	err := r.post(ctx, "device-management", callerread.DeviceList, map[string]any{"criteria": criteria}, &data)

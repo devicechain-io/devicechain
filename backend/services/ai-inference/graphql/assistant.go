@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-ai-inference/assistantplan"
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
 	"github.com/devicechain-io/dc-microservice/aiwire"
@@ -102,8 +103,8 @@ var errAssistantQuestion = errors.New("ask a question of at most 4096 bytes")
 // assistantLocales are the Console's languages.
 var assistantLocales = []string{"en", "es", "de", "zh-CN"}
 
-// assistantQuestion is everything of a turn that may go to a provider: what the person typed and
-// the language of their Console. It has no field for what the tenant's data answered, and
+// assistantQuestion is everything of a turn that may go to a provider besides the fixed
+// instructions: what the person typed and the language of their Console. It has no field for what the tenant's data answered, and
 // askAssistantModel takes nothing else.
 type assistantQuestion struct{ text, locale string }
 
@@ -121,7 +122,8 @@ func (q assistantQuestion) request() (InferenceRequestInput, error) {
 		Locale   string `json:"locale"`
 		Question string `json:"question"`
 	}{locale, text})
-	return InferenceRequestInput{Prompt: string(prompt)}, err
+	instructions := assistantplan.Instructions
+	return InferenceRequestInput{System: &instructions, Prompt: string(prompt)}, err
 }
 
 // askAssistantModel is the assistant's only way to a provider: one person's question, after every
