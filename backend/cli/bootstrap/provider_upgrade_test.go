@@ -300,11 +300,17 @@ func (f *rolloutFixture) changePublishedDigest() {
 func TestProviderUpgradeQualifiedForward(t *testing.T) {
 	h := newInstallHarness(t)
 	require.NoError(t, h.run(t))
+	for _, to := range []string{"v2.1.0", "v3.0.0"} {
+		t.Run(to, func(t *testing.T) { testQualifiedForward(t, h, to) })
+	}
+}
+
+func testQualifiedForward(t *testing.T, h *installHarness, to string) {
 	f := installedUpgrade(t, h)
 	src := f.r.img
 	target := src
-	target.operator.Tag = "v2.1.0"
-	pairs := providerPairs{{"v2.0.0", "v2.1.0"}: {images: src}}
+	target.operator.Tag = to
+	pairs := providerPairs{{"v2.0.0", to}: {images: src}}
 	require.NoError(t, f.upgrade("minor", target, pairs, f.upgradeDB))
 	require.True(t, f.https)
 	require.Equal(t, target.operator.Tag, f.r.fence.lifecycle.state.Version)
@@ -637,17 +643,26 @@ func TestProviderUpgradePairRules(t *testing.T) {
 	}
 	target := func(to string) providerImages { return providerImages{operator: fleetImage{Tag: to}} }
 	pairs := providerPairs{
-		{"v2.1.0", "v2.0.0"}: pair("v2.1.0"),
-		{"v2.0.0", "v2.2.0"}: pair("v2.0.0"),
-		{"v2.0.0", "v2.0.1"}: pair("v2.0.2"),
-		{"v2.0.0", "v2.1.0"}: pair("v2.0.0"),
-		{"v2.1.0", "v2.1.1"}: pair("v2.1.0"),
+		{"v2.1.0", "v2.0.0"}:      pair("v2.1.0"),
+		{"v2.0.0", "v2.2.0"}:      pair("v2.0.0"),
+		{"v2.0.0", "v2.0.1"}:      pair("v2.0.2"),
+		{"v2.0.0", "v2.1.0"}:      pair("v2.0.0"),
+		{"v2.1.0", "v2.1.1"}:      pair("v2.1.0"),
+		{"v2.3.1", "v3.0.0"}:      pair("v2.3.1"),
+		{"v2.3.1", "v3.1.0"}:      pair("v2.3.1"),
+		{"v3.0.0", "v2.3.1"}:      pair("v3.0.0"),
+		{"v1.19.0", "v2.0.0"}:     pair("v1.19.0"),
+		{"v3.0.0", "v4.0.0"}:      pair("v3.0.0"),
+		{"v2.3.1", "v3.0.0-rc.1"}: pair("v2.3.1"),
 	}
-	for _, c := range []struct{ from, to string }{{"v2.1.0", "v2.0.0"}, {"v2.0.0", "v2.2.0"}, {"v2.0.0", "v2.0.1"}} {
+	for _, c := range []struct{ from, to string }{{"v2.1.0", "v2.0.0"}, {"v2.0.0", "v2.2.0"}, {"v2.0.0", "v2.0.1"},
+		// The table opens a major step for its own source alone.
+		{"v2.2.0", "v3.0.0"}, {"v2.3.1", "v3.0.1"},
+		{"v2.3.1", "v3.1.0"}, {"v3.0.0", "v2.3.1"}, {"v1.19.0", "v2.0.0"}, {"v3.0.0", "v4.0.0"}, {"v2.3.1", "v3.0.0-rc.1"}} {
 		_, err := pairs.source(c.from, target(c.to))
 		require.ErrorIs(t, err, errUpgradePair, "%s to %s", c.from, c.to)
 	}
-	for _, c := range []struct{ from, to string }{{"v2.0.0", "v2.1.0"}, {"v2.1.0", "v2.1.1"}} {
+	for _, c := range []struct{ from, to string }{{"v2.0.0", "v2.1.0"}, {"v2.1.0", "v2.1.1"}, {"v2.3.1", "v3.0.0"}, {"v3.0.0", "v3.0.0"}} {
 		got, err := pairs.source(c.from, target(c.to))
 		require.NoError(t, err, "%s to %s", c.from, c.to)
 		require.Equal(t, c.from, got.images.operator.Tag)
@@ -657,6 +672,10 @@ func TestProviderUpgradePairRules(t *testing.T) {
 // The shipped table itself: every pin is a digest, and each image a live pod is judged by
 // lists what its node may report. A missing repository would refuse a healthy source.
 func TestQualifiedProviderPairsArePinned(t *testing.T) {
+	// The step into v3.0 stays closed until its source is released and pinned.
+	for key := range qualifiedProviderPairs {
+		require.NotContains(t, key[1], "v3.")
+	}
 	pair, err := qualifiedProviderPairs.source("v2.0.0", providerImages{operator: fleetImage{Tag: "v2.1.0"}})
 	require.NoError(t, err)
 	img := pair.images

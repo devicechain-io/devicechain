@@ -198,14 +198,24 @@ var providerRunningV20 = map[string][]string{
 	},
 }
 
+// Within a major a source is at most one minor behind. Into the next major
+// only its first minor is reachable, and only the pair table knows which minor
+// was the last one before it.
+func providerStep(from, to releaseVersion) bool {
+	if from.core[0] == to.core[0] {
+		return to.core[1]-from.core[1] <= 1
+	}
+	return to.core[0] == from.core[0]+1 && to.core[1] == 0
+}
+
 func (pairs providerPairs) source(from string, target providerImages) (providerPair, error) {
 	to := target.operator.Tag
 	a, ok := parseRelease(from)
 	b, valid := parseRelease(to)
-	if !ok || !valid || a.core[0] != 2 || b.core[0] != 2 || len(a.pre)+len(b.pre) != 0 ||
+	if !ok || !valid || a.core[0] < 2 || b.core[0] > 3 || len(a.pre)+len(b.pre) != 0 ||
 		from != fmt.Sprintf("v%d.%d.%d", a.core[0], a.core[1], a.core[2]) ||
 		to != fmt.Sprintf("v%d.%d.%d", b.core[0], b.core[1], b.core[2]) ||
-		a.compare(b) > 0 || b.core[1]-a.core[1] > 1 {
+		a.compare(b) > 0 || !providerStep(a, b) {
 		return providerPair{}, errUpgradePair
 	}
 	if from == to {
