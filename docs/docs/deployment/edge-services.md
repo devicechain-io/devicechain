@@ -844,6 +844,8 @@ Run one agent per gateway identity. An agent older than v2.1 is never sent comma
 
 Before you use a device's token again for another device, make sure that the old device's session with the agent has ended, and that the old device cannot connect again. The agent delivers to whoever listens on that token's command topic.
 
+Configuration through a gateway (Preview) has the same limit, and more: if you remove a device and use its token again for another device behind the same gateway, the agent keeps the old device's delivery history. A late result from the old device can then be recorded for the new one, and a request the old device left waiting can fetch the new device's configuration. Use a new token for a new device.
+
 **When the outcome is `UNKNOWN`.** The device may have acted. Check the device before you send the command again.
 
 **Control claims.** A command that goes through an agent is not covered by control claims, because the agent delivers it later. A tenant that enforces claims cannot send commands this way: they stay undelivered until they expire. A tenant that has sent commands through an agent cannot turn enforcement on.
