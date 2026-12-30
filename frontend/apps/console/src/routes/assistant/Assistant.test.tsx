@@ -205,7 +205,11 @@ describe('the memory', () => {
     expect(screen.queryByText(secret)).toBeNull();
     fireEvent.click(await button());
     expect(await screen.findByText(secret)).toBeTruthy();
-    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, history.state])).not.toContain('question');
+    const held = (store: Storage) => Array.from({ length: store.length }, (_, i) => store.getItem(store.key(i)!));
+    localStorage.setItem('control', 'read back');
+    expect(held(localStorage)).toContain('read back');
+    localStorage.removeItem('control');
+    expect(JSON.stringify([held(localStorage), held(sessionStorage), location.href, history.state])).not.toContain('question');
   });
 
   it('is dropped by a new sign-in or tenant, with the open question', async () => {
