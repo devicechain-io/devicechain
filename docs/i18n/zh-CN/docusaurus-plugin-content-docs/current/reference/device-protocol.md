@@ -158,7 +158,7 @@ Schema 表达不了的内容：
 
 #### Location {#location-payload}
 
-每个位置字段都是 JSON **字符串**，包括数值字段。每个值都必须能解析为其范围内的有限数值。
+每个位置字段都是 JSON **字符串**，包括数值字段。除 `verticalAccuracy` 外，每个值都必须能解析为其范围内的有限数值；`verticalAccuracy` 不满足时会被忽略。
 
 | 字段 | 类型 | 必填 | 含义 | 范围 |
 | --- | --- | --- | --- | --- |
@@ -167,6 +167,7 @@ Schema 表达不了的内容：
 | `entries[].longitude` | string | 是 | WGS84 十进制度 | −180 到 180 |
 | `entries[].elevation` | string | 否 | 高于 WGS84 **椭球面**的米数，而非高于平均海平面 | 绝对值 ≤ 99999999 |
 | `entries[].accuracy` | string | 否 | 水平精度，米 | 0 到 99999999 |
+| `entries[].verticalAccuracy` | string | 否 | `elevation` 的误差，米。只随最后已知位置保存，不进入位置历史 | 0 到 99999999；其他任何值视为未上报，定位点仍会保留 |
 | `entries[].speed` | string | 否 | 米每秒 | 0 到 99999999 |
 | `entries[].heading` | string | 否 | 自真北起顺时针的度数 | 0 到 360（不含 360）；359.99995 及以上会被拒绝 |
 | `entries[].occurredTime` | string，RFC 3339 | 否 | 该定位点的时刻 | |

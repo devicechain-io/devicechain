@@ -40,6 +40,11 @@ const projectionNoiseMM = 0.001
 type buildingMatcher struct {
 	frame  geo.Frame
 	floors []matchFloor
+	// openEdges is for a caller who may not learn that a hidden floor adjoins: a height range
+	// that touches a floor's edge is then on no floor, whether or not another floor starts
+	// there. Walls need no such rule. Rooms never overlap, so a circle clear of a room's own
+	// walls reaches no neighbour.
+	openEdges bool
 }
 
 type matchFloor struct {
@@ -121,7 +126,8 @@ func (m *buildingMatcher) match(f buildingFix, at time.Time, maxAge time.Duratio
 		if high < level.bottom || low > level.top {
 			continue
 		}
-		if floor != nil || low < level.bottom || high > level.top {
+		if floor != nil || low < level.bottom || high > level.top ||
+			m.openEdges && (low == level.bottom || high == level.top) {
 			return out
 		}
 		floor = level

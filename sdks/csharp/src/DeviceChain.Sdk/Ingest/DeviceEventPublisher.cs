@@ -173,6 +173,7 @@ public sealed class DeviceEventPublisher
                         // serializer, whose context ignores nulls when writing.
                         Elevation = Checked(fix.Elevation, -MaxAbsMetres, MaxAbsMetres, false, "elevation"),
                         Accuracy = Checked(fix.Accuracy, 0, MaxAbsMetres, false, "accuracy"),
+                        VerticalAccuracy = Checked(fix.VerticalAccuracy, 0, MaxAbsMetres, false, "verticalAccuracy"),
                         Speed = Checked(fix.Speed, 0, MaxAbsMetres, false, "speed"),
                         Heading = Checked(fix.Heading, 0, MaxHeadingExclusive, true, "heading"),
                         OccurredTime = stamp,

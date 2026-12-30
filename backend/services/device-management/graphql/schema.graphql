@@ -11903,8 +11903,8 @@ enum BuildingReportedPositionStatus {
     """Preview. Not in a room the caller can see, or not certain enough to say."""
     UNKNOWN
     """
-    Preview. The floor is not certain. A floor needs a reported height with a stated error, and
-    position reports do not carry that error yet.
+    Preview. The floor is not certain. A floor needs a reported elevation with a
+    verticalAccuracy that fits inside one floor.
     """
     FLOOR_UNKNOWN
     """Preview. The floor is certain and the room is not, for example next to a wall."""

@@ -43,6 +43,16 @@ Las lecturas y las alarmas se vuelven a leer cada minuto. En un edificio con má
 ves las lecturas de la planta que se muestra. Si esa planta también tiene más de 200 dispositivos, o es la
 única, elige una sala para ver sus lecturas.
 
+Los dispositivos que se mueven también pueden aparecer donde comunican que están, y no solo donde los colocaste. En
+el plano en 2D, un **rombo discontinuo** con un número marca esa **posición comunicada**, con su antigüedad al lado
+si hay sitio; la lista **Posiciones comunicadas** tiene el mismo número con la sala, la antigüedad y la precisión.
+Una posición de hace más de 5 minutos ya no indica dónde está el dispositivo: si llega a esa antigüedad mientras
+miras, el rombo pasa a ser de puntos y su etiqueta dice *antigua*, y con la siguiente lectura el dispositivo sale
+del plano y figura en **Posición demasiado antigua**. Solo se indica una planta cuando el dispositivo comunica su
+altura y una precisión vertical que quepa dentro de una sola planta. Si no, el dispositivo no se dibuja y la lista
+dice por qué. La página consulta como máximo 500 dispositivos, primero los del plano, y avisa cuando otros quedan
+fuera. Para ver las posiciones comunicadas necesitas `location:read`.
+
 ## Vista en 2D, apilada y en 3D {#stacked}
 
 Los botones sobre el dibujo cambian la vista. La planta, la sala y el dispositivo que elegiste se mantienen.

@@ -30,8 +30,8 @@ var ErrReportedPositionsUnavailable = errors.New("reported positions are unavail
 // ReportedPosition is a device's latest fix as its owner, device-state, stores it.
 type ReportedPosition struct {
 	Latitude, Longitude, Elevation, Accuracy *float64
-	// VerticalAccuracy is the stated error of Elevation in metres. No position report
-	// carries one yet, so it is nil outside tests and the matcher names no floor.
+	// VerticalAccuracy is the stated error of Elevation in metres. Without it the matcher
+	// names no floor.
 	VerticalAccuracy *float64
 	OccurredAt       time.Time
 }
@@ -138,6 +138,7 @@ func (api *Api) BuildingDevices(ctx context.Context, building string, tokens []s
 	}
 	matcher := plan.prepareMatcher()
 	_, limited := auth.ScopeFromContext(ctx)
+	matcher.openEdges = limited
 
 	out := make([]BuildingDevice, len(devices))
 	for i, d := range devices {

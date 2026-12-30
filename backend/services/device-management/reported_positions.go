@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -39,8 +40,17 @@ func wireReportedPositions(api *model.Api, target config.ServiceEndpoint) {
 }
 
 const reportedPositionsQuery = `query BuildingReportedPositions($tokens: [String!]!) {
-	latestLocations(deviceTokens: $tokens) { deviceToken latitude longitude elevation accuracy occurredTime }
+	latestLocations(deviceTokens: $tokens) { deviceToken latitude longitude elevation accuracy verticalAccuracy occurredTime }
 }`
+
+// previousReportedPositionsQuery is for a device-state pod that an upgrade has not replaced
+// yet. It does not know the error of an elevation, so no position gets a floor.
+var previousReportedPositionsQuery = strings.Replace(reportedPositionsQuery, " verticalAccuracy", "", 1)
+
+// noVerticalAccuracy is how such a pod refuses the current query.
+const noVerticalAccuracy = `Cannot query field "verticalAccuracy" on type "LatestLocation".`
+
+var errNoVerticalAccuracy = errors.New("device-state does not know verticalAccuracy")
 
 func (r *reportedPositionReader) ReportedPositions(ctx context.Context, tokens []string) (map[string]model.ReportedPosition, error) {
 	claims, ok := auth.ClaimsFromContext(ctx)
@@ -48,7 +58,18 @@ func (r *reportedPositionReader) ReportedPositions(ctx context.Context, tokens [
 	if !ok || claims.TokenType == auth.TokenTypeService || !hasBearer || strings.TrimSpace(bearer) == "" {
 		return nil, auth.ErrForbidden
 	}
-	body, err := json.Marshal(map[string]any{"query": reportedPositionsQuery, "variables": map[string]any{"tokens": tokens}})
+	found, err := r.ask(ctx, bearer, reportedPositionsQuery, tokens)
+	if errors.Is(err, errNoVerticalAccuracy) {
+		found, err = r.ask(ctx, bearer, previousReportedPositionsQuery, tokens)
+	}
+	if errors.Is(err, errNoVerticalAccuracy) {
+		return nil, model.ErrReportedPositionsUnavailable
+	}
+	return found, err
+}
+
+func (r *reportedPositionReader) ask(ctx context.Context, bearer, query string, tokens []string) (map[string]model.ReportedPosition, error) {
+	body, err := json.Marshal(map[string]any{"query": query, "variables": map[string]any{"tokens": tokens}})
 	if err != nil {
 		return nil, model.ErrReportedPositionsUnavailable
 	}
@@ -73,10 +94,14 @@ func (r *reportedPositionReader) ReportedPositions(ctx context.Context, tokens [
 			Rows []*struct {
 				DeviceToken                              string
 				Latitude, Longitude, Elevation, Accuracy *float64
+				VerticalAccuracy                         *float64
 				OccurredTime                             time.Time
 			} `json:"latestLocations"`
 		}
-		Errors []struct{ Extensions struct{ Code string } }
+		Errors []struct {
+			Message    string
+			Extensions struct{ Code string }
+		}
 	}
 	if json.Unmarshal(raw, &answer) != nil {
 		return nil, model.ErrReportedPositionsUnavailable
@@ -85,6 +110,9 @@ func (r *reportedPositionReader) ReportedPositions(ctx context.Context, tokens [
 		if e.Extensions.Code == "FORBIDDEN" {
 			return nil, auth.ErrForbidden
 		}
+	}
+	if len(answer.Errors) == 1 && strings.HasPrefix(answer.Errors[0].Message, noVerticalAccuracy) {
+		return nil, errNoVerticalAccuracy
 	}
 	if len(answer.Errors) != 0 || answer.Data.Rows == nil {
 		return nil, model.ErrReportedPositionsUnavailable
@@ -98,7 +126,7 @@ func (r *reportedPositionReader) ReportedPositions(ctx context.Context, tokens [
 			return nil, model.ErrReportedPositionsUnavailable
 		}
 		found[row.DeviceToken] = model.ReportedPosition{Latitude: row.Latitude, Longitude: row.Longitude,
-			Elevation: row.Elevation, Accuracy: row.Accuracy, OccurredAt: row.OccurredTime}
+			Elevation: row.Elevation, Accuracy: row.Accuracy, VerticalAccuracy: row.VerticalAccuracy, OccurredAt: row.OccurredTime}
 	}
 	return found, nil
 }
