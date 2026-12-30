@@ -54,6 +54,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
+	"github.com/devicechain-io/dc-edge-agent/industrial"
 )
 
 const (
@@ -246,6 +247,11 @@ type Agent struct {
 	// scan resumes at (see shedOnce).
 	shedMu     sync.Mutex
 	shedCursor [numClasses]uint64
+
+	// What reads equipment, and where readings go. No driver is built in yet, so every reading
+	// plan is refused.
+	industrialDrivers map[string]industrial.Driver
+	industrialSink    industrial.Sink
 }
 
 // New builds an Agent from validated config (the uplink credential is resolved

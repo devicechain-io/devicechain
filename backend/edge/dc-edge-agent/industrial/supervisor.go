@@ -1,0 +1,252 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package industrial
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Why an accepted plan is not being read. The agent reports these to the platform.
+const (
+	HaltedExpired  = "the platform has not refreshed this plan in time"
+	HaltedStopping = "a worker of the previous plan has not stopped yet"
+)
+
+// ErrStopped tells a worker that its plan was replaced, removed or stopped.
+var ErrStopped = errors.New("the plan of this worker has ended")
+
+// Reading is one good value of one metric of one child device.
+type Reading struct {
+	Child, Metric string
+	Value         float64
+	At            time.Time
+}
+
+// Sample is what a driver read for one point of its source. A read that failed carries Err, and
+// then Value is never looked at.
+type Sample struct {
+	Point int
+	Value float64
+	Err   error
+}
+
+// Emit takes the samples of one read that completed at a time.
+type Emit func(at time.Time, samples []Sample) error
+
+// Driver reads one source until ctx ends or the connection fails. The supervisor runs it again
+// after an error, with a growing delay, so a driver has no retry loop of its own.
+type Driver func(ctx context.Context, src Source, emit Emit) error
+
+// Sink keeps readings. It must return within a bounded time: ending a plan waits for it.
+type Sink func(ctx context.Context, readings []Reading) error
+
+// Supervisor runs at most one plan at a time.
+type Supervisor struct {
+	gateway  string
+	drivers  map[string]Driver
+	sink     Sink
+	log      *slog.Logger
+	joinWait time.Duration
+	changed  chan struct{}
+	faults   atomic.Int64
+
+	// control admits one start or stop of workers at a time.
+	control  sync.Mutex
+	plan     *Plan // what the platform wants
+	deadline time.Time
+	running  *Plan // what workers were started for
+	cancel   context.CancelFunc
+	workers  chan struct{} // closed when every worker that was ever started has returned
+	halted   string
+
+	// fence is held for reading while a value leaves, and for writing while generation moves. So
+	// when a plan has ended, no value of it is on its way and none can follow.
+	fence      sync.RWMutex
+	generation uint64
+}
+
+// New builds a supervisor for the children of one gateway. It has no plan yet.
+func New(gateway string, drivers map[string]Driver, sink Sink, log *slog.Logger) *Supervisor {
+	none := make(chan struct{})
+	close(none)
+	return &Supervisor{gateway: gateway, drivers: drivers, sink: sink, log: log,
+		joinWait: 5 * time.Second, changed: make(chan struct{}, 1), workers: none}
+}
+
+// Judge says whether this agent can run a plan, without running it.
+func (s *Supervisor) Judge(raw []byte) (*Plan, error) { return Parse(raw, s.gateway, s.drivers) }
+
+// Set replaces the plan and may run it for lease. A nil plan reads nothing. When it returns, no
+// value of the previous plan can be emitted any more.
+func (s *Supervisor) Set(plan *Plan, lease time.Duration) {
+	s.control.Lock()
+	defer s.control.Unlock()
+	s.plan, s.deadline = plan, time.Now().Add(lease)
+	s.reconcile()
+}
+
+// Renew lets the current plan run for lease from now.
+func (s *Supervisor) Renew(lease time.Duration) {
+	s.control.Lock()
+	defer s.control.Unlock()
+	s.deadline = time.Now().Add(lease)
+	s.reconcile()
+}
+
+// Halted says why the plan is not running, or "" when it runs or asks for nothing.
+func (s *Supervisor) Halted() string {
+	s.control.Lock()
+	defer s.control.Unlock()
+	return s.halted
+}
+
+// Reads reports whether there is a plan that asks for readings.
+func (s *Supervisor) Reads() bool {
+	s.control.Lock()
+	defer s.control.Unlock()
+	return s.plan.reads()
+}
+
+// Changed has a value after Halted changed by itself.
+func (s *Supervisor) Changed() <-chan struct{} { return s.changed }
+
+// Watch ends a plan when its time is up, until ctx ends. Then it stops everything.
+func (s *Supervisor) Watch(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.Set(nil, 0)
+			return
+		case <-tick.C:
+			s.control.Lock()
+			before := s.halted
+			s.reconcile()
+			if s.halted != before {
+				select {
+				case s.changed <- struct{}{}:
+				default:
+				}
+			}
+			s.control.Unlock()
+		}
+	}
+}
+
+// reconcile makes what runs match what may run. The caller holds control.
+func (s *Supervisor) reconcile() {
+	why := ""
+	if s.plan.reads() && !time.Now().Before(s.deadline) {
+		why = HaltedExpired
+	}
+	if s.running != nil && (s.running != s.plan || why != "") {
+		s.stop()
+	}
+	if s.plan.reads() && s.running == nil && why == "" {
+		select {
+		case <-s.workers:
+			s.start()
+		default:
+			// Two workers must never talk to one controller. The next tick looks again.
+			why = HaltedStopping
+		}
+	}
+	if why != s.halted {
+		s.log.Info("industrial reads", "halted", why)
+	}
+	s.halted = why
+}
+
+func (s *Supervisor) start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.running, s.cancel, s.workers = s.plan, cancel, make(chan struct{})
+	var group sync.WaitGroup
+	for _, src := range s.plan.Sources {
+		emit := s.emitter(ctx, s.generation, src)
+		group.Go(func() { s.work(ctx, src, emit) })
+	}
+	go func(done chan struct{}) {
+		group.Wait()
+		close(done)
+	}(s.workers)
+}
+
+func (s *Supervisor) stop() {
+	s.cancel()
+	s.fence.Lock()
+	s.generation++
+	s.fence.Unlock()
+	s.running = nil
+	select {
+	case <-s.workers:
+	case <-time.After(s.joinWait):
+		s.log.Error("a worker for industrial reads does not stop; nothing it reads is used")
+	}
+}
+
+func (s *Supervisor) work(ctx context.Context, src Source, emit Emit) {
+	const first, longest = time.Second, time.Minute
+	for wait := first; ctx.Err() == nil; wait = min(2*wait, longest) {
+		began := time.Now()
+		err := s.drive(ctx, src, emit)
+		if ctx.Err() != nil {
+			return
+		}
+		s.faults.Add(1)
+		if time.Since(began) > longest {
+			wait = first
+		}
+		s.log.Warn("industrial source failed; trying again", "endpoint", src.Endpoint, "err", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait/2 + rand.N(wait/2)):
+		}
+	}
+}
+
+// drive keeps a fault in one driver from ending the agent, which also carries everyone else's data.
+func (s *Supervisor) drive(ctx context.Context, src Source, emit Emit) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("driver panic: %v", r)
+		}
+	}()
+	return s.drivers[src.Driver](ctx, src, emit)
+}
+
+func (s *Supervisor) emitter(ctx context.Context, generation uint64, src Source) Emit {
+	return func(at time.Time, samples []Sample) error {
+		readings := make([]Reading, 0, len(samples))
+		for _, sample := range samples {
+			if sample.Err != nil || sample.Point < 0 || sample.Point >= len(src.Points) {
+				s.faults.Add(1)
+				continue
+			}
+			point := src.Points[sample.Point]
+			value, ok := point.convert(sample.Value)
+			if !ok {
+				s.faults.Add(1)
+				continue
+			}
+			readings = append(readings, Reading{point.Child, point.Metric, value, at})
+		}
+		s.fence.RLock()
+		defer s.fence.RUnlock()
+		if s.generation != generation {
+			return ErrStopped
+		}
+		if len(readings) == 0 {
+			return nil
+		}
+		return s.sink(ctx, readings)
+	}
+}

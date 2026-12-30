@@ -5,6 +5,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
@@ -14,17 +15,35 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"devicechain.io/examples/ota-device/slotupdate"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-edge-agent/industrial"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/ota"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
+
+func newGateway(dir, owner string, drivers map[string]industrial.Driver) *gatewayConfig {
+	return &gatewayConfig{dir: dir, owner: owner, log: testLogger(), send: func([]byte) error { return nil },
+		reads: industrial.New("gw", drivers, func(context.Context, []industrial.Reading) error { return nil }, testLogger())}
+}
+
+// openGateway is what a start of the agent does with its store.
+func openGateway(t *testing.T, dir, owner string, drivers map[string]industrial.Driver) *gatewayConfig {
+	t.Helper()
+	c := newGateway(dir, owner, drivers)
+	require.NoError(t, c.load())
+	c.resume()
+	t.Cleanup(func() { c.reads.Set(nil, 0) })
+	return c
+}
 
 func gatewayRevision(t *testing.T, n int64, doc string) []byte {
 	t.Helper()
@@ -101,12 +120,11 @@ func TestGatewayReconnect(t *testing.T) {
 // Re-open the file at the first publication, before any PUBACK could arrive.
 func TestGatewayCommitBeforeReport(t *testing.T) {
 	dir := t.TempDir()
-	c := gatewayConfig{dir: dir, owner: "test/tenant/gw"}
+	c := openGateway(t, dir, "test/tenant/gw", nil)
 	called := false
 	c.send = func(body []byte) error {
 		called = true
-		recovered := gatewayConfig{dir: dir, owner: c.owner}
-		require.NoError(t, recovered.load())
+		recovered := openGateway(t, dir, c.owner, nil)
 		require.Equal(t, int64(3), recovered.state.Last.Revision)
 		require.Equal(t, "{}", recovered.state.Accepted.Document)
 		require.Equal(t, ota.ConfigApplied, recovered.state.Last.Status)
@@ -114,8 +132,7 @@ func TestGatewayCommitBeforeReport(t *testing.T) {
 	}
 	c.receive(gatewayRevision(t, 3, "{}"))
 	require.True(t, called)
-	restart := gatewayConfig{dir: dir, owner: c.owner}
-	require.NoError(t, restart.load())
+	restart := openGateway(t, dir, c.owner, nil)
 	var reports [][]byte
 	restart.send = func(body []byte) error {
 		reports = append(reports, body)
@@ -132,13 +149,13 @@ func TestGatewayHighWater(t *testing.T) {
 	dir := t.TempDir()
 	var reports []ota.ConfigStatusReport
 	open := func(owner string) *gatewayConfig {
-		c := &gatewayConfig{dir: dir, owner: owner, send: func(body []byte) error {
+		c := openGateway(t, dir, owner, nil)
+		c.send = func(body []byte) error {
 			r, err := ota.DecodeDeviceReport(body)
 			require.NoError(t, err)
 			reports = append(reports, *r.ConfigStatus)
 			return nil
-		}}
-		require.NoError(t, c.load())
+		}
 		return c
 	}
 	c := open("gw")
@@ -165,14 +182,14 @@ func TestGatewayHighWater(t *testing.T) {
 	check(empty, ota.ConfigRejected)
 	check(gatewayRevision(t, 5, `{"industrialReadsV1":{"x":1},"industrialReadsV1":{}}`), ota.ConfigRejected)
 	check(gatewayRevision(t, 6, `{"industrialReadsV1":{}}`), ota.ConfigApplied)
-	for i, value := range []string{"null", "[]", "1", `{"x":"` + strings.Repeat("x", 16384) + `"}`} {
+	for i, value := range []string{"null", "[]", "1", `{"x":"` + strings.Repeat("x", industrial.MaxPlanBytes) + `"}`} {
 		check(gatewayRevision(t, int64(7+i), `{"industrialReadsV1":`+value+`}`), ota.ConfigRejected)
 	}
 }
 
 func TestGatewayDigest(t *testing.T) {
 	dir := t.TempDir()
-	c := gatewayConfig{dir: dir, owner: "gw"}
+	c := openGateway(t, dir, "gw", nil)
 	called := false
 	c.send = func(body []byte) error {
 		called = true
@@ -190,7 +207,7 @@ func TestGatewayDigest(t *testing.T) {
 
 func TestGatewayForeignOrDamaged(t *testing.T) {
 	dir := t.TempDir()
-	c := gatewayConfig{dir: dir, owner: "gw", send: func([]byte) error { return nil }}
+	c := openGateway(t, dir, "gw", nil)
 	c.receive(gatewayRevision(t, 1, "{}"))
 	path := filepath.Join(dir, gatewayFile)
 	before, err := os.ReadFile(path)
@@ -200,12 +217,132 @@ func TestGatewayForeignOrDamaged(t *testing.T) {
 			before = bytes.ReplaceAll(before, []byte("APPLIED"), []byte("RECEIVED"))
 			require.NoError(t, os.WriteFile(path, before, 0o600))
 		}
-		restart := gatewayConfig{dir: dir, owner: owner, send: c.send}
+		restart := newGateway(dir, owner, nil)
 		require.Error(t, restart.load())
 		restart.receive(gatewayRevision(t, 2, "{}"))
 		got, err := os.ReadFile(path)
 		require.NoError(t, err)
 		require.Equal(t, before, got)
+	}
+}
+
+const readingPlan = `{"industrialReadsV1":{"enabled":true,"sources":[{"endpoint":"press7","driver":"modbus-tcp","intervalSeconds":1,"points":[
+	{"child":"press7-motor","metric":"t","unit":1,"table":"input","address":0,"type":"int16"}]}]}}`
+
+// fieldRig follows a gateway configuration through restarts, with a driver that says when it runs.
+type fieldRig struct {
+	*testing.T
+	dir     string
+	running atomic.Int32
+	reports []string
+	c       *gatewayConfig
+}
+
+func (r *fieldRig) start(drivers bool) {
+	r.Helper()
+	if r.c != nil {
+		r.c.reads.Set(nil, 0)
+	}
+	var known map[string]industrial.Driver
+	if drivers {
+		known = map[string]industrial.Driver{industrial.ModbusTCP: func(ctx context.Context, _ industrial.Source, _ industrial.Emit) error {
+			r.running.Add(1)
+			defer r.running.Add(-1)
+			<-ctx.Done()
+			return nil
+		}}
+	}
+	r.c = openGateway(r.T, r.dir, "gw", known)
+	r.c.send = func(body []byte) error {
+		report, err := ota.DecodeDeviceReport(body)
+		require.NoError(r, err)
+		status := report.ConfigStatus.Status
+		if status == ota.ConfigApplied {
+			synctest.Wait()
+			require.Equal(r, int32(1), r.running.Load(), "APPLIED while nothing runs")
+		}
+		r.reports = append(r.reports, status)
+		return nil
+	}
+}
+
+func (r *fieldRig) expect(running int32, reports ...string) {
+	r.Helper()
+	synctest.Wait()
+	require.Equal(r, running, r.running.Load())
+	require.Equal(r, reports, r.reports)
+	r.reports = nil
+}
+
+// A plan the installed agent refused runs after an upgrade, from the same revision. After a
+// return to the older agent it is no longer said to be applied, and it runs again after the next.
+func TestGatewayPlanAcrossUpgrades(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := &fieldRig{T: t, dir: t.TempDir()}
+		plan := gatewayRevision(t, 4, readingPlan)
+		r.start(false)
+		r.c.receive(plan)
+		r.c.receive(plan)
+		r.expect(0, ota.ConfigRejected, ota.ConfigRejected)
+		r.start(true)
+		r.c.receive(plan)
+		r.expect(1, ota.ConfigApplied)
+		r.start(true)
+		r.c.replay()
+		r.expect(1, ota.ConfigApplied)
+		r.start(false)
+		r.c.replay()
+		r.c.receive(plan)
+		r.expect(0, ota.ConfigRejected, ota.ConfigRejected)
+		r.start(true)
+		r.c.replay()
+		r.expect(1, ota.ConfigApplied)
+
+		// A bad revision leaves the accepted plan running and is reported as what it is.
+		r.c.receive(gatewayRevision(t, 5, `{"industrialReadsV1":{"enabled":1}}`))
+		r.expect(1, ota.ConfigRejected)
+		r.c.receive(gatewayRevision(t, 6, readingPlan+" "))
+		r.expect(1, ota.ConfigReceived, ota.ConfigApplied)
+		r.c.send = func([]byte) error { return nil }
+		r.c.receive(gatewayRevision(t, 7, `{}`))
+		r.expect(0, []string(nil)...)
+	})
+}
+
+// Offline, a plan has 24 hours in all, however often the box restarts and whatever its clock says.
+func TestGatewayPlanOfflineLease(t *testing.T) {
+	for _, clock := range []string{"right", "behind"} {
+		t.Run(clock, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &fieldRig{T: t, dir: t.TempDir()}
+				r.start(true)
+				plan := gatewayRevision(t, 4, readingPlan)
+				r.c.receive(plan)
+				r.expect(1, ota.ConfigReceived, ota.ConfigApplied)
+				for hour := range 24 {
+					if clock == "behind" {
+						r.c.state.Renewed = time.Now().Add(1000 * time.Hour)
+						r.c.save()
+					}
+					r.start(true)
+					if hour < 20 {
+						require.Empty(t, r.c.reads.Halted(), "hour %d", hour)
+					}
+					for range 6 {
+						time.Sleep(leaseCharge)
+						r.c.charge()
+					}
+				}
+				r.start(true)
+				r.c.replay()
+				r.expect(0, ota.ConfigRejected)
+				// The platform sends the same revision again: the site reads for another day.
+				r.c.receive(plan)
+				r.expect(1, ota.ConfigApplied)
+				r.start(true)
+				r.expect(1, []string(nil)...)
+			})
+		})
 	}
 }
 
@@ -234,4 +371,23 @@ func TestDesiredIsolation(t *testing.T) {
 	}
 	require.Len(t, up.config.inbox, 1)
 	require.Equal(t, config, <-up.config.inbox)
+}
+
+// Everything the updater acts on still reaches it now that kinds are listed.
+func TestDesiredKindsOfTheUpdater(t *testing.T) {
+	up := testUplink(t)
+	up.desired = make(chan []byte, 3)
+	for _, kind := range []string{ota.KindUpdateAssignment, ota.KindDownloadGrant, ota.KindUpdateCancel} {
+		body := []byte(`{"v":1,"kind":"` + kind + `"}`)
+		up.handleDesired(nil, desiredMessage{body: body})
+		require.Len(t, up.desired, 1, kind)
+		require.Equal(t, body, <-up.desired)
+	}
+}
+
+// A sync without its config part does not decode, so it is passed on as it is.
+func TestSyncWithoutConfigDoesNotPanic(t *testing.T) {
+	up := testUplink(t)
+	up.config = &gatewayConfig{}
+	require.ErrorContains(t, reportSender{up}.Send([]byte(`{"v":1,"kind":"sync"}`)), "not connected")
 }
