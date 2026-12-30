@@ -7,7 +7,7 @@
 // authoring in the console gets real pickers). Selection stores the entity TOKEN
 // — the value dashboard datasources reference.
 
-import { isForbiddenError } from '@devicechain/client';
+import { GraphQLRequestError, isForbiddenError } from '@devicechain/client';
 import { listAll } from '@/lib/api/list-all';
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,11 +18,12 @@ import { listDeviceGroupTargets, listDevices, listDeviceTypes } from '@/lib/api/
 import { listCustomers } from '@/lib/api/customers';
 import { listAreas } from '@/lib/api/areas';
 import { listAssets } from '@/lib/api/assets';
+import type { BuildingRefusal } from '@/lib/api/buildings';
 import '@/i18n/lazy/dashboards';
 
 // The entity kinds a dashboard datasource can point at: a device directly, or one
-// of the anchor target types.
-export type EntityKind = 'device' | 'customer' | 'area' | 'asset' | 'deviceType' | 'group';
+// of the anchor target types. `buildingPlan` is what a building widget shows.
+export type EntityKind = 'device' | 'customer' | 'area' | 'asset' | 'deviceType' | 'group' | 'buildingPlan';
 
 // Per-kind i18n keys (dashboards namespace) for the picker's placeholder/search/empty
 // copy — a lookup rather than string interpolation of the raw `kind` value, since the
@@ -71,6 +72,12 @@ const KIND_KEYS: Record<
     failed: 'pickerFailedDeviceTypes',
     unknown: 'pickerUnknownDeviceType',
   },
+  buildingPlan: {
+    select: 'pickerSelectBuilding',
+    search: 'pickerSearchBuildings',
+    empty: 'pickerEmptyBuildings',
+    failed: 'pickerFailedBuildings',
+  },
 };
 
 type Named = { token: string; name?: string | null };
@@ -99,6 +106,22 @@ async function loadEntities(kind: EntityKind): Promise<Loaded> {
       const found = await listAll(page => listDeviceTypes(page));
       return whole(found.results);
     }
+    case 'buildingPlan': {
+      const { listBuildings, thisSession } = await import('@/lib/api/buildings');
+      const session = thisSession();
+      return whole((await listAll(async (page) => {
+        const found = await listBuildings(page, session);
+        if (typeof found === 'string') throw new BuildingsRefused(found);
+        return found;
+      })).results);
+    }
+  }
+}
+
+/** The server has no buildings to list, and said why. */
+class BuildingsRefused extends Error {
+  constructor(readonly why: BuildingRefusal) {
+    super(why);
   }
 }
 
@@ -146,9 +169,11 @@ export function EntityPicker(props: PickerProps) {
 }
 
 function FetchingPicker(props: PickerProps) {
+  const { t } = useTranslation('dashboards');
   const { current, error, loading } = useQuery(
     () => loadEntities(props.kind).catch((err: unknown) => {
       if (isForbiddenError(err)) return null;
+      if (err instanceof BuildingsRefused) throw new GraphQLRequestError(t(err.why === 'off' ? 'pickerBuildingsOff' : 'pickerBuildingsUpgrading'), 0);
       throw err;
     }),
     [props.kind],

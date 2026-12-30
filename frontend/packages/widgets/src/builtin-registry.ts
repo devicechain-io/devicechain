@@ -14,6 +14,7 @@ import { createWidgetRegistry, type WidgetRegistry } from '@devicechain/widget-s
 
 import { barChartWidget, fleetCountWidget, fleetTableWidget, fleetTotalWidget, pieChartWidget, statCardWidget, statusGridWidget } from './widgets/aggregate-lazy';
 import { alarmCountWidget, alarmSeverityWidget, alarmTableWidget } from './widgets/alarm-lazy';
+import { buildingWidget } from './widgets/building-lazy';
 import { commandButtonWidget, commandSliderWidget, commandToggleWidget } from './widgets/control-lazy';
 import { historyTableWidget, stateTimelineWidget } from './widgets/history-lazy';
 import { deviceStatusWidget, onlineDoughnutWidget } from './widgets/presence-lazy';
@@ -70,6 +71,7 @@ export const builtinWidgetDefinitions = [
   scadaSymbolWidget,
   statusGridWidget,
   stateTimelineWidget,
+  buildingWidget,
 ] as const;
 
 // A fresh, sealed registry holding exactly the built-ins. Every call returns an independent

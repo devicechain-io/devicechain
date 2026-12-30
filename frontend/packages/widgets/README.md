@@ -93,6 +93,7 @@ undeclared option keys. Supply your registry's catalog for extension widgets.
 | measurement | `timeseries-chart`, `latest-card`, `gauge`, `linear-gauge`, `level-gauge`, `battery`, `status-light`, `signal-bars`, `compass`, `progress-ring`, `table`, `bar-chart`, `pie-chart`, `fleet-table`, `fleet-count`, `device-status`, `online-doughnut`, `history-table`, `status-grid`, `state-timeline`, `scada-symbol` |
 | aggregate | `stat-card`, `fleet-total` |
 | none (static) | `label`, `image` |
+| none (reads for its viewer) | `building` (Preview: may change in a minor release) |
 | alarm | `alarm-table`, `alarm-count`, `alarm-severity` |
 | control | `command-button`, `command-slider`, `command-toggle` |
 | selection | `entity-selector` |
