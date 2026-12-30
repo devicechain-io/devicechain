@@ -59,9 +59,9 @@ func slowDials(t *testing.T) (delay *atomic.Int64, released *atomic.Pointer[time
 }
 
 // The evidence read has 250 ms. Connecting takes longer than that here, and is not part of it:
-// the first read after a start, with no connection open yet, reaches the database with the whole
-// 250 ms still ahead of it. What the read then answers depends on how busy the machine is, so
-// only the deadline it was given is judged.
+// the first read after a start, with no connection open yet, reaches the database, on a deadline
+// no earlier than 250 ms after its connection was let through. What the read then answers
+// depends on how busy the machine is, so it is not judged.
 func TestFirstCommandEvidenceReadSurvivesASlowConnect(t *testing.T) {
 	delay, released := slowDials(t)
 	base, ctx, _ := controlPG(t)
