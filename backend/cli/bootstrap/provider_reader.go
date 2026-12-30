@@ -10,6 +10,7 @@ import (
 	"errors"
 	"maps"
 	"net/url"
+	"os"
 	"slices"
 	"time"
 
@@ -53,10 +54,14 @@ type readerEntry struct {
 	Kubeconfig []byte
 }
 
+func (b readerBinding) complete() bool {
+	return b.Project != "" && b.ID != "" && b.UID != "" && b.Intent != "" && b.Generation >= 1
+}
+
 // Revoke the binding first. A retry after a partial delete skips absence.
 // The caller holds the management fence and has checked the remote enrollment.
 func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remove bool) error {
-	if b.Project == "" || b.ID == "" || b.UID == "" || b.Intent == "" || b.Generation < 1 {
+	if !b.complete() {
 		return errCustody
 	}
 	pin := providerHash(b)
@@ -88,7 +93,7 @@ func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remov
 		}
 		uid, rv := live.GetUID(), live.GetResourceVersion()
 		if err != nil || uid == "" || rv == "" || live.GetDeletionTimestamp() != nil ||
-			!maps.Equal(live.GetAnnotations(), want.GetAnnotations()) || len(live.GetOwnerReferences()) != 0 {
+			!maps.Equal(live.GetAnnotations(), want.GetAnnotations()) || len(live.GetOwnerReferences()) != 0 || len(live.GetFinalizers()) != 0 {
 			return errCustody
 		}
 		if remove {
@@ -106,9 +111,27 @@ func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remov
 	return nil
 }
 
-func readerConfig(admin *rest.Config, token string) api.Config {
+// Build a fresh cluster from the HTTPS authority and certificates alone.
+// The admin config may also contain credentials and local file references.
+func readerCluster(server string, data []byte) (*api.Cluster, error) {
+	host, err := url.Parse(server)
+	if err != nil || host.Hostname() == "" || server != "https://"+host.Host {
+		return nil, errCustody
+	}
+	certs, err := certutil.ParseCertsPEM(data)
+	if err != nil {
+		return nil, errCustody
+	}
+	ca, err := certutil.EncodeCertificates(certs...)
+	if err != nil {
+		return nil, errCustody
+	}
+	return &api.Cluster{Server: server, CertificateAuthorityData: ca}, nil
+}
+
+func readerConfig(cluster *api.Cluster, token string) api.Config {
 	return api.Config{
-		Clusters:       map[string]*api.Cluster{"remote": {Server: admin.Host, CertificateAuthorityData: admin.CAData}},
+		Clusters:       map[string]*api.Cluster{"remote": cluster},
 		AuthInfos:      map[string]*api.AuthInfo{"reader": {Token: token}},
 		Contexts:       map[string]*api.Context{"reader": {Cluster: "remote", AuthInfo: "reader"}},
 		CurrentContext: "reader",
@@ -123,19 +146,11 @@ func readerREST(data []byte) (*rest.Config, error) {
 		return nil, errCustody
 	}
 	c, token := raw.Clusters["remote"], raw.AuthInfos["reader"].Token
-	host, err := url.Parse(c.Server)
-	if err != nil || host.Hostname() == "" || c.Server != "https://"+host.Host || token == "" {
+	cluster, err := readerCluster(c.Server, c.CertificateAuthorityData)
+	if err != nil || token == "" {
 		return nil, errCustody
 	}
-	certs, err := certutil.ParseCertsPEM(c.CertificateAuthorityData)
-	if err != nil {
-		return nil, errCustody
-	}
-	ca, err := certutil.EncodeCertificates(certs...)
-	if err != nil {
-		return nil, errCustody
-	}
-	expected, err := clientcmd.Write(readerConfig(&rest.Config{Host: c.Server, TLSClientConfig: rest.TLSClientConfig{CAData: ca}}, token))
+	expected, err := clientcmd.Write(readerConfig(cluster, token))
 	if err != nil || !bytes.Equal(data, expected) {
 		return nil, errCustody
 	}
@@ -161,7 +176,19 @@ func (b readerBinding) revoke(ctx context.Context, admin client.Client) error {
 }
 
 func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest.Config) (*readerEntry, error) {
-	if cfg.Insecure || cfg.ServerName != "" || !b.enrolled(ctx, admin) || b.reconcile(ctx, admin, false) != nil {
+	if cfg == nil || cfg.Insecure || cfg.ServerName != "" {
+		return nil, errCustody
+	}
+	ca := cfg.CAData
+	if len(ca) == 0 && cfg.CAFile != "" {
+		var err error
+		ca, err = os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, errCustody
+		}
+	}
+	cluster, err := readerCluster(cfg.Host, ca)
+	if err != nil || !b.enrolled(ctx, admin) || b.reconcile(ctx, admin, false) != nil {
 		return nil, errCustody
 	}
 	sa := &v1.ServiceAccount{}
@@ -175,10 +202,12 @@ func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest
 		return nil, errCustody
 	}
 	expiry := req.Status.ExpirationTimestamp.Time
-	if expiry.After(time.Now().Add(readerLifetime)) || !expiry.After(time.Now()) {
+	// The API server stamps expiry on its own clock.
+	now := time.Now()
+	if expiry.After(now.Add(readerLifetime+time.Minute)) || !expiry.After(now) {
 		return nil, errCustody
 	}
-	data, err := clientcmd.Write(readerConfig(cfg, req.Status.Token))
+	data, err := clientcmd.Write(readerConfig(cluster, req.Status.Token))
 	if err != nil {
 		return nil, errCustody
 	}
@@ -210,17 +239,23 @@ func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest
 // Pin UID and resourceVersion before remote work. Empty pins authorize
 // create only. A lost reply requires a fresh inspection under the same intent.
 func (s providerSecrets) writeReader(ctx context.Context, b readerBinding, uid types.UID, rv string, entry *readerEntry) error {
-	if s.install == nil || len(s.seed) == 0 || s.beforeWrite(ctx) != nil || !fleetNamespaceRE.MatchString(b.ID) {
+	if !b.complete() || !fleetNamespaceRE.MatchString(b.ID) || s.install == nil || len(s.seed) == 0 || s.beforeWrite(ctx) != nil {
 		return errCustody
+	}
+	annotations := s.annotations()
+	for _, value := range annotations {
+		if value == "" {
+			return errCustody
+		}
 	}
 	api := revisionSecrets{SecretInterface: s.api, work: ctx, claim: s.install.claim}
 	obj, err := api.Get(ctx, readerSecret, metav1.GetOptions{})
 	create := apierrors.IsNotFound(err) && uid == "" && rv == ""
 	if create {
-		obj = &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: readerSecret, Labels: s.labels(), Annotations: s.annotations()}, Type: v1.SecretTypeOpaque}
+		obj = &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: readerSecret, Labels: s.labels(), Annotations: annotations}, Type: v1.SecretTypeOpaque}
 	} else if err != nil || uid == "" || obj.UID != uid || rv == "" || obj.ResourceVersion != rv ||
 		obj.DeletionTimestamp != nil || len(obj.OwnerReferences) != 0 || obj.Type != v1.SecretTypeOpaque ||
-		!maps.Equal(obj.Labels, s.labels()) || !maps.Equal(obj.Annotations, s.annotations()) {
+		!maps.Equal(obj.Labels, s.labels()) || !maps.Equal(obj.Annotations, annotations) {
 		return errCustody
 	}
 	var old readerEntry
