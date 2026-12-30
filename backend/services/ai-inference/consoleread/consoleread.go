@@ -19,8 +19,8 @@ import (
 // MaxRows bounds one read: the devices named in it, and the rows of a page.
 const MaxRows = 25
 
-// ErrTokens refuses a read that names no device, a blank one, or more than MaxRows.
-var ErrTokens = errors.New("name between 1 and 25 devices")
+// ErrTokens refuses a read that names nothing, a blank token, or more than MaxRows.
+var ErrTokens = errors.New("name between 1 and 25 tokens")
 
 // Reader makes the assistant's reads. It holds no token and keeps no answer: each call takes the
 // caller's token from its own request context, so nothing outlives the request.

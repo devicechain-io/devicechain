@@ -35,10 +35,12 @@ const maxTextRunes = 1024
 
 // textFrom keeps text on one line and in reading order: control and direction characters, which
 // can make a value look like something else, become spaces.
-func textFrom(source Source, value string) Text {
+func textFrom(source Source, value string) Text { return boundedText(source, value, maxTextRunes) }
+
+func boundedText(source Source, value string, limit int) Text {
 	runes := []rune(value)
-	if len(runes) > maxTextRunes {
-		runes = append(runes[:maxTextRunes:maxTextRunes], '…')
+	if len(runes) > limit {
+		runes = append(runes[:limit:limit], '…')
 	}
 	return Text{Source: source, Value: strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {

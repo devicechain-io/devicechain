@@ -36,11 +36,20 @@ type Query {
   devicesByToken(tokens: [String!]!): [Device!]!
   devices(criteria: DeviceSearchCriteria!): DeviceSearchResults!
   deviceStatesByDeviceToken(deviceTokens: [String!]!): [DeviceState!]!
+  detectionRulesByToken(tokens: [String!]!): [DetectionRule!]!
+  detectionRules(criteria: DetectionRuleSearchCriteria!): DetectionRuleSearchResults!
   latestMeasurements(deviceToken: String!): [LatestMeasurement!]!
   alarms(criteria: AlarmSearchCriteria!): AlarmSearchResults!
   alarmSuppressionStatus(tokens: [String!]!): [AlarmSuppressionStatus!]!
 }
 input AlarmSearchCriteria { pageNumber: Int! pageSize: Int! originatorType: String originatorToken: String state: String }
+input DetectionRuleSearchCriteria { pageNumber: Int! pageSize: Int! deviceProfile: String }
+type DetectionRuleSearchResults { results: [DetectionRule!]! pagination: Pagination! }
+type DeviceProfile { token: String! activeVersion: Int }
+type DetectionRule {
+  token: String! name: String description: String definition: String! enabled: Boolean! updatedAt: String
+  entityGroupToken: String entityGroupVersion: Int deviceProfile: DeviceProfile!
+}
 type AlarmSearchResults { results: [Alarm!]! pagination: Pagination! }
 type Alarm {
   token: String! originatorToken: String originatorId: String alarmKey: String! metricKey: String state: String!
@@ -425,6 +434,75 @@ func (r *reading) TextValue() *string   { return r.text }
 func (r *reading) Unit() *string        { u := "l/s"; return &u }
 func (r *reading) DataType() *string    { return nil }
 func (r *reading) OccurredTime() string { return "2026-11-01T00:00:00Z" }
+
+// rule is a detection rule of this World, as device-management serves it: with device:read, and
+// not to a member limited to part of the tenant.
+type rule struct {
+	tenant, token, profile, name, definition string
+	enabled                                  bool
+	version                                  *int32
+}
+
+var published = int32(3)
+
+var rules = []*rule{
+	{"tenant-a", "hot", "pump", "A hot pump", `{"type":"threshold","when":"temp > 80"}`, true, &published},
+	{"tenant-a", "idle", "valve", HostileTexts[0], `{"type":"absence"}`, true, nil},
+	{"tenant-b", "hot", "pump", "B hot pump", `{"type":"threshold","when":"temp > 10"}`, false, &published},
+}
+
+func rulesOf(ctx context.Context, keep func(*rule) bool) ([]*rule, error) {
+	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	tenant, _ := core.TenantFromContext(ctx)
+	out := []*rule{}
+	for _, r := range rules {
+		if r.tenant == tenant && keep(r) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (*resolver) DetectionRulesByToken(ctx context.Context, args struct{ Tokens []string }) ([]*rule, error) {
+	return rulesOf(ctx, func(r *rule) bool { return slices.Contains(args.Tokens, r.token) })
+}
+
+func (*resolver) DetectionRules(ctx context.Context, args struct {
+	Criteria struct {
+		PageNumber, PageSize int32
+		DeviceProfile        *string
+	}
+}) (*rulePage, error) {
+	found, err := rulesOf(ctx, func(r *rule) bool {
+		return args.Criteria.DeviceProfile == nil || *args.Criteria.DeviceProfile == r.profile
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &rulePage{found}, nil
+}
+
+type rulePage struct{ rules []*rule }
+
+func (p *rulePage) Results() []*rule    { return p.rules }
+func (p *rulePage) Pagination() *paging { return &paging{int32(len(p.rules))} }
+
+type profile struct{ *rule }
+
+func (p profile) Token() string         { return p.profile }
+func (p profile) ActiveVersion() *int32 { return p.version }
+
+func (r *rule) Token() string              { return r.token }
+func (r *rule) Name() *string              { return &r.name }
+func (r *rule) Description() *string       { return nil }
+func (r *rule) Definition() string         { return r.definition }
+func (r *rule) Enabled() bool              { return r.enabled }
+func (r *rule) UpdatedAt() *string         { at := "2026-11-01T00:00:00Z"; return &at }
+func (r *rule) EntityGroupToken() *string  { return nil }
+func (r *rule) EntityGroupVersion() *int32 { return nil }
+func (r *rule) DeviceProfile() profile     { return profile{r} }
 
 func devicesOf(found []row) []*device {
 	out := []*device{}
