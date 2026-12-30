@@ -8,10 +8,13 @@ import { useTranslation } from 'react-i18next';
 import { useElementSize } from '@devicechain/widget-sdk';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import type { BuildingRoom, FloorPicture } from '@/lib/api/buildings';
+import { recordName } from '@/lib/record-name';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { DeviceMark } from './DeviceMark';
+import type { SeenDevice } from './reported';
+import { ReportedMark } from './ReportedMark';
 import { equipmentAt, footprint, isDrawable, pipeAt } from './equipment';
 import type { FloorSelection } from './floor-selection';
 import { pipeBetween, pipePath, spokenEquipment, type LiveEquipment, type LivePiece, type LivePipe } from './live-equipment';
@@ -35,6 +38,8 @@ interface PlanViewProps {
   label?: string;
   /** Those of this floor. */
   devices: PlanDevice[];
+  /** Those that report a position on this floor. */
+  reported?: readonly SeenDevice[];
   /** That of this floor. What has no place is not drawn. */
   equipment?: readonly LiveEquipment[];
   pipes?: readonly LivePipe[];
@@ -49,7 +54,7 @@ interface PlanViewProps {
   onEquipment?: (piece: LivePiece) => void;
 }
 
-export function PlanView({ rooms, label: heading, devices, equipment = NONE, pipes = NONE, picture, backdrop, chosen, onRoom, onDevice, onEquipment }: PlanViewProps) {
+export function PlanView({ rooms, label: heading, devices, reported = NONE, equipment = NONE, pipes = NONE, picture, backdrop, chosen, onRoom, onDevice, onEquipment }: PlanViewProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -70,7 +75,11 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pip
     const [left, top] = toScreen(view, toPixels(lie, [device.point.x, device.point.y]));
     return [{ device, left, top }];
   }).sort((a, b) => order.get(a.device.room!)! - order.get(b.device.room!)!);
-  const marks = pins.map(({ left, top }) => ({ left: left - MARK, top: top - MARK, width: 2 * MARK, height: 2 * MARK }));
+  const seen = reported.map((device) => {
+    const [left, top] = toScreen(view, toPixels(lie, [device.point.x, device.point.y]));
+    return { device, left, top };
+  });
+  const marks = [...pins, ...seen].map(({ left, top }) => ({ left: left - MARK, top: top - MARK, width: 2 * MARK, height: 2 * MARK }));
   const taken: LabelRect[] = [
     ...marks,
     ...drawn.flatMap(({ name }) => name ?? []),
@@ -91,8 +100,9 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pip
   const signs = placeSigns(runs, outlinesOf.map(({ rect }) => rect), taken, drawing, chosen.equipment);
 
   // One text each where there is room, what matters first.
-  const labels = new Map<string, { text: string; rect: LabelRect }>();
-  const wanted = [
+  const labels = new Map<string, { text: string; kept: string; rect: LabelRect }>();
+  // `kept`: the end of the text that stays readable when the rest is cut.
+  const wanted: { of: string; texts: string[]; kept?: string; left: number; top: number; radius: number; weight: number }[] = [
     ...pins.flatMap(({ device, left, top }) => {
       const reading = shownReading(device);
       // The value first: a long name is what gets cut.
@@ -106,14 +116,18 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pip
       const spot = signs.get(pipe.key);
       return spot ? [{ of: `pipe ${pipe.key}`, texts: tagTexts(pipe), left: spot.left, top: spot.top, radius: spot.size / 2, weight: weight(pipe, chosen.equipment) }] : [];
     }),
+    ...seen.map(({ device, left, top }) => {
+      const age = device.old ? t('reportedOldShort', { age: device.age }) : device.age;
+      return { of: `seen ${device.token}`, texts: [`${recordName(device)} · ${age}`, age], kept: ` · ${age}`, left, top, radius: MARK, weight: 1 };
+    }),
   ].sort((a, b) => a.weight - b.weight);
-  for (const { of, texts, left, top, radius } of wanted) {
+  for (const { of, texts, kept, left, top, radius } of wanted) {
     const others = [...taken, ...outlinesOf.flatMap(({ key, rect }) => (key === of ? [] : rect))];
     for (const text of texts) {
       const rect = placeLabel(left, top, drawing, others, radius, 1, { width: labelWidth(text) });
       if (!rect) continue;
       taken.push(rect);
-      labels.set(of, { text, rect });
+      labels.set(of, { text, kept: kept && text.endsWith(kept) ? kept : '', rect });
       break;
     }
   }
@@ -146,9 +160,12 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pip
         <ScaleBar left={view.left + 4} top={box.height - 10} pixelsPerMetre={pixelsPerMetre} room={box.width * 0.3} />
       </svg>
       <div aria-hidden>
-        {[...labels].map(([of, { text, rect }]) => (
+        {[...labels].map(([of, { text, kept, rect }]) => (
           <span key={of} data-label={of} className="pointer-events-none absolute flex items-center justify-center" style={rect}>
-            <span className={cn('max-w-full truncate border border-input bg-card px-2 py-0.5 text-xs font-medium tabular-nums text-foreground', of.startsWith('pin') ? 'rounded-full' : 'rounded-[3px]')}>{text}</span>
+            <span className={cn('flex max-w-full whitespace-pre border border-input bg-card px-2 py-0.5 text-xs font-medium tabular-nums text-foreground', of.startsWith('pin') ? 'rounded-full' : 'rounded-[3px]', of.startsWith('seen') && 'border-dashed border-primary')}>
+              <span className="min-w-0 truncate">{text.slice(0, text.length - kept.length)}</span>
+              {kept && <span data-kept className="shrink-0">{kept}</span>}
+            </span>
           </span>
         ))}
       </div>
@@ -165,6 +182,16 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pip
           {runs.map(({ pipe, way }) => (
             <EquipmentSymbol key={pipe.key} body={pipe} spot={signs.get(pipe.key)} middle={way[0]} chosen={pipe.key === chosen.equipment}
               label={spokenEquipment(pipe, pipeBetween(pipe, equipment, t), t)} onChoose={() => onEquipment?.(pipe)} />
+          ))}
+        </div>
+      )}
+      {seen.length > 0 && (
+        <div role="group" aria-label={t('reportedPins')}>
+          {seen.map(({ device, left, top }) => (
+            <span key={device.token} role="img" data-reported={device.token} className="pointer-events-none absolute flex -translate-x-1/2 -translate-y-1/2" style={{ left, top }}
+              aria-label={t(device.old ? 'reportedSpokenOld' : 'reportedSpoken', { number: device.number, name: recordName(device), room: names.get(device.room), age: device.age })}>
+              <ReportedMark number={device.number} old={device.old} />
+            </span>
           ))}
         </div>
       )}

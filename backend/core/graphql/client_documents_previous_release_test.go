@@ -115,6 +115,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    "Sent only from the building editor, for a room RuleRooms was served for. An older pod refuses the missing field before anything runs, and the dialog says that this is available after the upgrade.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingReportedPositions": {
+		Probe:  "frontend/apps/console/src/lib/api/reported-positions.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about reported positions, and the building pages work without it.",
+	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#RollbackBuilding": {
 		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
 		Symbol: "refusedAsUnserved",

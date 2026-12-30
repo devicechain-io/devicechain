@@ -86,6 +86,8 @@ const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildin
 answers.BuildingDraft = () => drafted(draft);
 answers.Areas = () => ({ areas: pages([['11', 'north-hall', 'North hall'], ['12', 'river-terrace', null]].map(([id, token, name]) => ({ id, token, name, description: null, metadata: null, createdAt: null, updatedAt: null, areaType: null }))) });
 answers.RuleRooms = () => refused('FEATURE_SWITCHED_OFF');
+answers.DevicesToLocate = () => ({ devices: pages([]) });
+answers.BuildingReportedPositions = () => ({ buildingReportedPositions: null });
 /** The store and the plant room are used in rules, and the draft moves a wall of each. */
 const reshaped = { ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'store' ? { ...room, polygon: box(0, 12, 13, 20) } : room.key === 'plant' ? { ...room, polygon: box(0, 0, 21, 11) } : room)) }] };
 const { id: _, ...placement } = draft.frame;
@@ -756,8 +758,9 @@ const customerView = (withheld = false) => ({ buildingView: { name: building.nam
     devices: things.filter((d) => d[1] === key).map(([token, , , at]) => ({ token, position: withheld ? null : { x: at![0] - corners[0][0], y: at![1] - corners[0][1], z: 1 } })),
   })),
 })) } });
-async function asCustomer(page: Page, baseURL: string, theme: string, width: number, language: string, answer: unknown) {
+async function asCustomer(page: Page, baseURL: string, theme: string, width: number, language: string, answer: unknown, more: typeof answers = {}) {
   await serve(page, baseURL, theme, width, language, {
+    ...more,
     BuildingView: () => answer,
     AreaByToken: ({ tokens }) => ({ areasByToken: (tokens as string[]).map((token) => ({ token, name: shapes.find(([key]) => key === token)![1] })) }),
     DeviceNames: ({ tokens }) => ({ devicesByToken: (tokens as string[]).map((token) => ({ token, name: things.find((d) => d[0] === token)![2] })) }),
@@ -792,6 +795,45 @@ for (const language of ['de', 'es', 'zh-CN']) test(`customer-withheld in ${langu
   await fullPageShot(page, shots, `customer-withheld-${language}-390`);
   expect(await faults(page)).toEqual([]);
 });
+
+/** Trucks and tags by the position they report: in a room, too old by now, on another floor, and one for every reason to name no room. */
+const NOW = '2026-12-29T08:06:00Z';
+const moving = (rooms: [string, string, number, number, number, number][], limited = false): typeof answers => {
+  const at = (seconds: number) => new Date(Date.parse(NOW) - seconds * 1000).toISOString();
+  const rows = [
+    ...rooms.map(([token, room, x, y, seconds, accuracy]) => ({ token, status: 'PLACED', room, position: { x, y }, accuracy, fixTime: at(seconds) })),
+    ...(limited ? ['STALE', 'UNKNOWN', 'NO_FIX'] : ['STALE', 'FLOOR_UNKNOWN', 'ROOM_UNKNOWN', 'OUTSIDE', 'INVALID_FIX', 'NO_FIX']).map((status, i) => ({ token: `tag-2${i}`, status, room: null, position: null, accuracy: null, fixTime: status === 'NO_FIX' ? null : at(status === 'STALE' ? 7300 : status === 'INVALID_FIX' ? -900 : 95) })),
+  ];
+  const names: Record<string, string> = { 'truck-1': 'Forklift 1', 'truck-2': 'Pallet truck of the night shift', 'cart-7': 'Cart 7', 'cart-8': 'Cart 8' };
+  return {
+    DevicesToLocate: () => ({ devices: { results: rows.map(({ token }) => ({ token, name: names[token] ?? null })), pagination: { pageStart: 1, pageEnd: 500, totalRecords: limited ? rows.length : 1240 } } }),
+    BuildingReportedPositions: ({ deviceTokens }) => ({ buildingReportedPositions: rows.filter(({ token }) => (deviceTokens as string[]).includes(token)) }),
+  };
+};
+for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 390]) for (const theme of ['light', 'dark']) {
+  const mine = `${language}-${width}-${theme}`;
+  test(`reported positions ${mine}`, async ({ page, baseURL }) => {
+    if (theme === 'dark') test.skip(!shots, 'its layout is the light one');
+    await page.clock.setFixedTime(NOW);
+    await serve(page, baseURL!, theme, width, language, { PublishedBuilding: () => tower(), ...moving([['truck-1', 'plant', 11, 9, 20, 0.4], ['truck-2', 'battery', 3, 3, 130, 1.5], ['cart-7', 'store', 12, 2, 420, 0.8], ['cart-8', 'f1-store', 4, 4, 45, 0.5]]) });
+    await page.goto(PLAN);
+    await expect(page.locator('[data-reported]')).toHaveCount(3);
+    await expect(page.locator('[data-reported-mark=old]')).toHaveCount(2); // On the plan and in the list.
+    await expect(page.locator('main image')).toBeVisible();
+    // However long the name is, its age is inside the label.
+    expect(await page.locator('[data-kept]').evaluateAll((all) => all.filter((kept) => kept.getBoundingClientRect().right > kept.closest('[data-label]')!.getBoundingClientRect().right).length)).toBe(0);
+    await fullPageShot(page, shots, `reported-${mine}`);
+    expect(await faults(page)).toEqual([]);
+  });
+  test(`reported positions for a customer ${mine}`, async ({ page, baseURL }) => {
+    if (theme === 'dark') test.skip(!shots, 'its layout is the light one');
+    await page.clock.setFixedTime(NOW);
+    await asCustomer(page, baseURL!, theme, width, language, customerView(), moving([['truck-1', 'plant', 11, 9, 20, 0.4], ['cart-7', 'store', 12, 2, 420, 0.8]], true));
+    await expect(page.locator('[data-reported]')).toHaveCount(2);
+    await fullPageShot(page, shots, `reported-customer-${mine}`);
+    expect(await faults(page)).toEqual([]);
+  });
+}
 
 test('a customer picks a floor, a room and a device with the keyboard at 390 px', async ({ page, baseURL }) => {
   await asCustomer(page, baseURL!, 'light', 390, 'en', customerView());

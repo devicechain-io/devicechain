@@ -43,6 +43,8 @@ beforeEach(() => {
     Buildings: () => ({ buildings: pages([plan().building, { ...plan().building, token: 'annex', name: 'Annex', publishedVersion: null }]) }),
     LatestMeasurements: ({ deviceToken }) => ({ latestMeasurements: deviceToken === 'temp-1' ? [reading('temperature', 9.6)] : deviceToken === 'pump-1' ? [reading('flow', 3), reading('speed', 1450)] : [] }),
     DeviceMetricVocabulary: () => ({ deviceMetricVocabulary: { metrics: [{ metricKey: 'speed', dataType: 'DOUBLE', unit: 'rpm', minValue: null, maxValue: null, allowedValues: null, calculated: false }] } }),
+    DevicesToLocate: () => ({ devices: pages([]) }),
+    BuildingReportedPositions: () => ({ buildingReportedPositions: null }),
     Alarms: () => ({ alarms: pages([alarm('temp-1', 'WARNING'), alarm('temp-1', 'CRITICAL')]) }),
   };
   on.DeviceNames = ({ tokens }) => ({ devicesByToken: tokens.map((token: string) => ({ token, name: 'Visitor tag' })) });
