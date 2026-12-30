@@ -66,6 +66,38 @@ describe('previewOf', () => {
     expect(rejected).toEqual([{ space: 2, reason: 'overlaps' }, { space: 4, reason: 'overlaps' }]);
   });
 
+  // Each wall crosses the other room's at one of its corners, and no corner or middle of a wall is inside.
+  it('refuses rooms that cross only at their corners', () => {
+    const one: Point[] = [[-6, -1], [2, -1], [8, -1], [8, 1], [4, 1], [-6, 1]];
+    const two: Point[] = [[2, -4], [4, -4], [4, -1], [4, 4], [2, 4], [2, 1]];
+    expect(preview([room(one), room(two)]).rejected).toEqual([{ space: 1, reason: 'overlaps' }]);
+  });
+
+  it('counts the room text in the bytes the server would write', () => {
+    const corners = (i: number): Point[] => Array.from({ length: 16 }, (_, k) =>
+      [(i % 50) * 10 + 4 * Math.cos((2 * Math.PI * k) / 16), Math.floor(i / 50) * 10 + 4 * Math.sin((2 * Math.PI * k) / 16)]);
+    for (const [name, bytes] of [['界'.repeat(128), 3], ['<'.repeat(128), 6]] as const) {
+      const { rooms, rejected } = preview(Array.from({ length: 2000 }, (_, i) => room(corners(i), { number: name })));
+      const written = rooms.reduce((all, { polygon }) => all + 128 * bytes + JSON.stringify(polygon).length, 0);
+      expect(written).toBeLessThan(1_048_576);
+      expect(written).toBeGreaterThan(750_000);
+      expect(new Set(rejected.map(({ reason }) => reason))).toEqual(new Set(['budget']));
+    }
+  });
+
+  it('proposes no room higher than a floor may be', () => {
+    const { rooms, rejected, height } = preview([room(square(0, 0)), room(square(10, 0), { height: 12_000 })]);
+    expect(rooms.map(({ space }) => space)).toEqual([0]);
+    expect(rejected).toEqual([{ space: 1, reason: 'outside' }]);
+    expect(height).toBe(2.7);
+  });
+
+  it('keeps a room that overlaps only one that is left out', () => {
+    const { rooms, rejected } = preview([room(square(0, 0)), room(square(3, 0)), room(square(6, 0)), room(square(9, 0))]);
+    expect(rooms.map(({ space }) => space)).toEqual([0, 2]);
+    expect(rejected).toEqual([{ space: 1, reason: 'overlaps' }, { space: 3, reason: 'overlaps' }]);
+  });
+
   it('keeps a room that fills the notch of another', () => {
     const ell: Point[] = [[0, 0], [6, 0], [6, 2], [2, 2], [2, 6], [0, 6]];
     expect(preview([room(ell), room(square(2, 2))]).rejected).toEqual([]);

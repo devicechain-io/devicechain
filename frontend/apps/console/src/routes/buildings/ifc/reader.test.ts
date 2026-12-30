@@ -105,6 +105,19 @@ describe('the vendored reader', () => {
     expect(await worker().ask(file)).toBeNull();
   });
 
+  const MEASURE = 'IFCLENGTHMEASURE(0.3048)';
+  it.each([
+    ['its conversion given as an area', feet([MEASURE, 'IFCAREAMEASURE(2.)'])],
+    ['a second length unit of its own making', feet([UNIT, `${UNIT}\n#99=IFCCONTEXTDEPENDENTUNIT(#3,.LENGTHUNIT.,'PACE');`], ['IFCUNITASSIGNMENT((#4))', 'IFCUNITASSIGNMENT((#4,#99))'])],
+    ['a conversion from a unit of area', feet(['.LENGTHUNIT.,$,.METRE.', '.AREAUNIT.,$,.METRE.'])],
+  ])('rescales nothing for a file with %s', async (_, file) => {
+    expect(await worker().ask(file)).toBeNull();
+  });
+
+  it('takes a conversion given as a ratio', async () => {
+    expect(counts(await worker().ask(feet([MEASURE, 'IFCRATIOMEASURE(0.3048)'])))).toEqual(READ);
+  });
+
   // #64 places the Store within Level 2 (#59).
   const STORE = '#65=IFCLOCALPLACEMENT(#59,#64);';
   it.each([
@@ -115,11 +128,61 @@ describe('the vendored reader', () => {
     ['is infinitely far', feet(['(5.000000,5.000000,0.000000)', '(1.E999,5.,0.)'])],
     ['is placed on a grid', feet([STORE, '#65=IFCGRIDPLACEMENT($,$);'])],
     ['is not placed', feet(["$,$,#65,#80", '$,$,$,#80'])],
+    ['lacks a coordinate', feet(['(5.000000,5.000000,0.000000)', '(5.,$,0.)'])],
+    ['has two coordinates in space', feet(['(5.000000,5.000000,0.000000)', '(5.,5.)'])],
+    ['lacks a ratio of its direction', feet(['#63=IFCDIRECTION((1.000000000,0.000000000,0.000000000))', '#63=IFCDIRECTION((1.,0.))'])],
+    ['overflows when it is put in metres', feet([MEASURE, 'IFCLENGTHMEASURE(2.)'], ['(5.000000,5.000000,0.000000)', '(1.E308,5.,0.)'])],
     ['is placed through 64 others', feet(
-      [STORE, `${Array.from({ length: 64 }, (_, i) => `#${900 + i}=IFCLOCALPLACEMENT(#${i ? 899 + i : 59},#73);`).join('\n')}\n#65=IFCLOCALPLACEMENT(#963,#64);`])],
+      [STORE, `${Array.from({ length: 64 }, (_, i) => `#${900 + i}=IFCLOCALPLACEMENT(#${i ? 899 + i : 59},#9);`).join('\n')}\n#65=IFCLOCALPLACEMENT(#963,#64);`])],
   ])('reports a room that %s, and reads the others', async (_, file) => {
     const found = await worker().ask(file);
     expect(found.spaces.map((s: { place: unknown }) => s.place !== null)).toEqual([true, false]);
+  });
+
+  it('takes a direction however short it is written', async () => {
+    const found = await worker().ask(feet(['#63=IFCDIRECTION((1.000000000,0.000000000,0.000000000))', '#63=IFCDIRECTION((1.E-7,0.,0.))']));
+    expect(rounded(found.spaces[1].place)).toEqual(rounded({ x: 28.956, y: 1.524, z: 3.6576, turn: Math.PI / 2 }));
+  });
+
+  // The Store's own placement, three around it (#59, #23, #17) and these between.
+  it.each([[60, true], [61, false]])('counts %d placements put between one and its storey, although the storey was placed first', async (between, placed) => {
+    const chain = Array.from({ length: between }, (_, i) => `#${900 + i}=IFCLOCALPLACEMENT(#${i ? 899 + i : 59},#9);`).join('\n');
+    const found = await worker().ask(feet([STORE, `${chain}\n#65=IFCLOCALPLACEMENT(#${899 + between},#64);`]));
+    expect(found.spaces[1].place !== null).toBe(placed);
+  });
+
+  it.each([
+    ['part of a room on a storey', feet(['$,$,$,#60,(#81)', '$,$,$,#53,(#81)']), [0, 0]],
+    ['rooms that are parts of each other', feet(['$,$,$,#60,(#81)', '$,$,$,#53,(#81)'], ['$,$,$,#32,(#53)', '$,$,$,#81,(#53)']), [null, null]],
+    ['part of a room and of another storey', feet(['$,$,$,#60,(#81)', '$,$,$,#53,(#81)'], ['#83=', "#99=IFCRELAGGREGATES('3aaaaaaaaaaaaaaaaaaaa9',$,$,$,#60,(#81));\n#83="]), [0, null]],
+  ])('follows a room to its storey: %s', async (_, file, storeys) => {
+    const found = await worker().ask(file);
+    expect(found.spaces.map((s: { storey: unknown }) => s.storey)).toEqual(storeys);
+  });
+
+  /** A worker that counts which entities web-ifc hands over, and how many ids are copied out of its lists. */
+  async function watched(file: Uint8Array) {
+    const { context, ask } = worker();
+    const lines = new Map<number, number>();
+    let copied = 0;
+    const api = context.WebIFC.IfcAPI.prototype;
+    const { GetLine, GetLineIDsWithType } = api;
+    api.GetLine = function (model: number, id: number, ...rest: unknown[]) {
+      lines.set(id, (lines.get(id) ?? 0) + 1);
+      return GetLine.call(this, model, id, ...rest);
+    };
+    api.GetLineIDsWithType = function (model: number, type: number) {
+      const list = GetLineIDsWithType.call(this, model, type);
+      return { size: () => list.size(), get: (i: number) => { copied++; return list.get(i); } };
+    };
+    return { found: await ask(file), lines, copied };
+  }
+
+  it('looks at how many storeys there are before it copies them', async () => {
+    const storeys = Array.from({ length: 199 }, (_, i) => `#${900 + i}=IFCBUILDINGSTOREY('1aaaaaaaaaaaaaaaaaaaa0',$,'x',$,$,$,$,$,.ELEMENT.,0.);`);
+    const { found, copied } = await watched(feet(['#83=', `${storeys.join('\n')}\n#83=`]));
+    expect(found).toBeNull();
+    expect(copied).toBe(1); // the project's
   });
 
   it.each([
@@ -179,11 +242,29 @@ describe('the vendored reader', () => {
     ['64 corners', [round(64)], 64],
     ['an extrusion downwards', [[ALONG, '#77=IFCDIRECTION((0.,0.,-1.))']], 4],
     ['a line of point numbers', [[LINE, `${EIGHT}\n#71=IFCINDEXEDPOLYCURVE(#98,(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3,4,1))),$);`], FOUR], 4],
-    ['a line of all its points', [[LINE, `${EIGHT}\n#71=IFCINDEXEDPOLYCURVE(#98,$,$);`], FOUR], 4],
+    ['a line of all its points', [[LINE, `${EIGHT.replace('(0.,8.)', '(0.,8.),(0.,0.)')}\n#71=IFCINDEXEDPOLYCURVE(#98,$,$);`], FOUR], 4],
   ] as [string, [string, string][], number][])('reads %s', async (_, changes, corners) => {
     const found = await store(...changes);
     expect(found.problem).toBeNull();
     expect(found.outline).toHaveLength(corners);
+  });
+
+  const POINT = '#68=IFCCARTESIANPOINT((8.000000,8.000000));';
+  const SPLIT = `${EIGHT}\n#71=IFCINDEXEDPOLYCURVE(#98,(IFCLINEINDEX((1,2)),IFCLINEINDEX((3,4,1))),$);`;
+  it.each([
+    ['a line that does not come back', [[LINE, '#71=IFCPOLYLINE((#66,#67,#68));']]],
+    ['pieces that do not meet', [[LINE, SPLIT], FOUR]],
+    ['points that do not come back', [[LINE, `${EIGHT}\n#71=IFCINDEXEDPOLYCURVE(#98,$,$);`], FOUR]],
+    ['a corner off the plane', [[POINT, '#68=IFCCARTESIANPOINT((8.,8.,12.));']]],
+  ] as [string, [string, string][]][])('draws no wall that is not in the file: %s', async (_, changes) => {
+    expect(await store(...changes)).toMatchObject({ outline: null, problem: 'shape' });
+  });
+
+  it('looks at a body listed many times only once', async () => {
+    const rooms = "#99=IFCSPACE('2aaaaaaaaaaaaaaaaaaa00',$,'x',$,$,#65,#80,$,.ELEMENT.,.INTERNAL.,$);\n#82=";
+    const { found, lines } = await watched(feet(['(#79));', `(${Array(1000).fill('#79').join(',')}));`], ['#82=', rooms]));
+    expect(found.spaces.map((s: { problem: unknown }) => s.problem)).toEqual([null, 'parts', 'parts']);
+    expect([lines.get(79), lines.get(80)]).toEqual([1, 1]);
   });
 
   it('reads a rectangle about where its profile puts it', async () => {

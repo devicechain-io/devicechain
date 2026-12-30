@@ -7,6 +7,7 @@
 import { NO_PICTURE_YET, type Floor } from '../plan-document';
 import { ringProblem } from '../rings';
 import { mm, reachesOutside, type Point } from '../transform';
+import { overlapping } from './overlapping';
 import type { FileAnswer, Unread } from './read-file';
 
 /** A place in the file and the same place in the building's frame, both in metres. */
@@ -31,8 +32,15 @@ export interface Preview {
 const MOST_ROOMS = 2000;
 const FURTHEST = 10_000; // metres from the origin
 const MOST_PIXELS = 39_000_000; // below the server's 40 million, to have room to round up
-/** Of the rooms as text: the plan may be 1 MiB with everything else in it. */
-const MOST_TEXT = 1_000_000;
+const HIGHEST = 10_000; // metres, a floor on the ground
+/** The server writes a plan of 1 MiB at most. This much is for the rooms; the rest of a new plan takes less. */
+const MOST_TEXT = 1_048_576 - 4096;
+const LONGEST_KEY = 128; // a room's key is given when it is saved
+
+/** The bytes of a room in the plan as the server writes it, which spells these five characters in six. */
+const written = (name: string, polygon: Point[]) => new TextEncoder().encode(
+  JSON.stringify({ key: 'k'.repeat(LONGEST_KEY), name, kind: 'ROOM', polygon }).replace(/[<>&\u2028\u2029]/g, '\\u0000'),
+).length + 1;
 
 /** Turns and moves the file's metres so that the first landmark lands on its place and the second in its direction. */
 function laid([one, two]: readonly [Landmark, Landmark]) {
@@ -73,11 +81,9 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
   const to = laid(marks);
   if (!to || !storeys[ground]) return null;
   const base = storeys[ground].elevation;
-  const rooms: Preview['rooms'] = [];
-  const boxes: number[][] = [];
+  const fit: (Preview['rooms'][number] & { height: number })[] = [];
   const rejected: Preview['rejected'] = [];
-  let height = 0;
-  let text = 0;
+  const lie = drawn && { originX: drawn.origin[0], originY: drawn.origin[1], metresPerPixel: drawn.metresPerPixel, turnDegrees: drawn.turnDegrees };
   spaces.forEach((space, index) => {
     const refuse = (reason: Refused) => rejected.push({ space: index, reason });
     if (space.storey === null) return refuse('storey');
@@ -86,23 +92,26 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
     const name = (space.name?.trim() || space.number?.trim() || '').split('\0').join('');
     if (!name) return refuse('unnamed');
     const polygon = space.outline.map(to.place);
-    if (polygon.some((point) => !(Math.hypot(...point) <= FURTHEST))) return refuse('outside');
-    const across = polygon.map(([x]) => x);
-    const up = polygon.map(([, y]) => y);
-    const box = [Math.min(...across), Math.max(...across), Math.min(...up), Math.max(...up)];
-    // Only rooms whose bounds cross this one's can overlap it.
-    const near = rooms.filter((_, i) => boxes[i][0] < box[1] && box[0] < boxes[i][1] && boxes[i][2] < box[3] && box[2] < boxes[i][3]);
-    const problem = ringProblem(polygon, near.map((room) => room.polygon));
+    if (polygon.some((point) => !(Math.hypot(...point) <= FURTHEST)) || mm(space.height!) > HIGHEST) return refuse('outside');
+    const problem = ringProblem(polygon, []);
     if (problem) return refuse(problem);
-    const lie = drawn && { originX: drawn.origin[0], originY: drawn.origin[1], metresPerPixel: drawn.metresPerPixel, turnDegrees: drawn.turnDegrees };
     if (lie && reachesOutside(polygon, lie, drawn)) return refuse('outside');
-    const size = JSON.stringify([name, polygon]).length;
-    if (rooms.length >= MOST_ROOMS || text + size > MOST_TEXT) return refuse('budget');
-    text += size;
-    height = Math.max(height, space.height!);
-    rooms.push({ space: index, name, polygon });
-    boxes.push(box);
+    fit.push({ space: index, name, polygon, height: space.height! });
   });
+  // Looked at together, once, when it is clear which rooms could be there at all.
+  const crossed = overlapping(fit.map((room) => room.polygon));
+  const rooms: Preview['rooms'] = [];
+  let height = 0;
+  let text = 0;
+  fit.forEach(({ height: high, ...room }, i) => {
+    const size = written(room.name, room.polygon);
+    const reason = crossed.has(i) ? 'overlaps' : rooms.length >= MOST_ROOMS || text + size > MOST_TEXT ? 'budget' : null;
+    if (reason) return void rejected.push({ space: room.space, reason });
+    text += size;
+    height = Math.max(height, high);
+    rooms.push(room);
+  });
+  rejected.sort((a, b) => a.space - b.space);
   return {
     storeys: storeys.map(({ elevation }) => (elevation === null || base === null ? null : mm(elevation - base))),
     rooms,

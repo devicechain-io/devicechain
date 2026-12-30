@@ -164,6 +164,7 @@ describe('readFile', () => {
     ['of an id that is not one', space({ id: '<b>' })],
     ['of a name that is not text', space({ name: 1 })],
     ['of a name that is too long', space({ number: 'x'.repeat(257) })],
+    ['of a name of 129 characters', space({ number: 'x'.repeat(129) })],
     ['of a room on a storey that is not there', space({ storey: 1 })],
     ['of a room on half a storey', space({ storey: 0.5 })],
     ['of a place that is not all numbers', space({ place: { ...PLACE, turn: null } })],

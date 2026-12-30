@@ -31,7 +31,8 @@ const HEADER_BYTES = 65_536;
 const LONGEST_READ = 131_072;
 const LONGEST_LINE = 1_048_576;
 const LINES = ['IFCPOLYLINE', 'IFCINDEXEDPOLYCURVE', 'IFCCARTESIANPOINTLIST2D'];
-const READ = ['IFCPROJECT', 'IFCUNITASSIGNMENT', 'IFCSIUNIT', 'IFCCONVERSIONBASEDUNIT', 'IFCMEASUREWITHUNIT',
+const READ = ['IFCPROJECT', 'IFCUNITASSIGNMENT', 'IFCSIUNIT', 'IFCCONVERSIONBASEDUNIT',
+  'IFCCONVERSIONBASEDUNITWITHOFFSET', 'IFCCONTEXTDEPENDENTUNIT', 'IFCMEASUREWITHUNIT',
   'IFCBUILDINGSTOREY', 'IFCSPACE', 'IFCRELAGGREGATES', 'IFCLOCALPLACEMENT', 'IFCAXIS2PLACEMENT3D',
   'IFCAXIS2PLACEMENT2D', 'IFCCARTESIANPOINT', 'IFCDIRECTION', 'IFCBUILDING', 'IFCPRODUCTDEFINITIONSHAPE',
   'IFCSHAPEREPRESENTATION', 'IFCEXTRUDEDAREASOLID', 'IFCARBITRARYCLOSEDPROFILEDEF', 'IFCRECTANGLEPROFILEDEF'];
@@ -123,9 +124,14 @@ class Unread extends Error {}
 
 const PREFIXES = new Map([[null, 1], ['DECI', 0.1], ['CENTI', 0.01], ['MILLI', 0.001]]);
 
+// Every kind of unit that can be the project's length, and the kinds of number that say what one is.
+const NAMED_UNITS = ['IFCSIUNIT', 'IFCCONVERSIONBASEDUNIT', 'IFCCONVERSIONBASEDUNITWITHOFFSET', 'IFCCONTEXTDEPENDENTUNIT'];
+const FACTORS = ['IFCLENGTHMEASURE', 'IFCPOSITIVELENGTHMEASURE', 'IFCRATIOMEASURE', 'IFCPOSITIVERATIOMEASURE', 'IFCREAL'];
+
 function extract(api, model) {
-  const ids = (type) => {
+  const ids = (type, most) => {
     const found = api.GetLineIDsWithType(model, type);
+    if (found.size() > most) throw new Error('too much'); // before any of them is copied
     return Array.from({ length: found.size() }, (_, i) => found.get(i));
   };
   const is = (ref, type) => api.GetLineType(model, ref.value) === type;
@@ -137,20 +143,21 @@ function extract(api, model) {
 
   const metres = (ref) => {
     const unit = line(ref, WebIFC.IFCSIUNIT);
-    if (unit.Name?.value !== 'METRE' || !PREFIXES.has(unit.Prefix?.value ?? null)) throw new Error('unknown unit');
+    if (unit.UnitType?.value !== 'LENGTHUNIT' || unit.Name?.value !== 'METRE' || !PREFIXES.has(unit.Prefix?.value ?? null)) throw new Error('unknown unit');
     return PREFIXES.get(unit.Prefix?.value ?? null);
   };
   /** Metres in one of the project's length units. */
   function unitOfLength() {
-    const projects = ids(WebIFC.IFCPROJECT);
+    const projects = ids(WebIFC.IFCPROJECT, 1);
     if (projects.length !== 1) throw new Error('not one project');
     const project = api.GetLine(model, projects[0]);
     const lengths = line(project.UnitsInContext, WebIFC.IFCUNITASSIGNMENT).Units.filter((ref) =>
-      [WebIFC.IFCSIUNIT, WebIFC.IFCCONVERSIONBASEDUNIT].some((type) => is(ref, type)) &&
+      NAMED_UNITS.some((name) => is(ref, WebIFC[name])) &&
       api.GetLine(model, ref.value).UnitType?.value === 'LENGTHUNIT');
     if (lengths.length !== 1) throw new Error('not one length unit');
     if (is(lengths[0], WebIFC.IFCSIUNIT)) return metres(lengths[0]);
     const measure = line(line(lengths[0], WebIFC.IFCCONVERSIONBASEDUNIT).ConversionFactor, WebIFC.IFCMEASUREWITHUNIT);
+    if (!FACTORS.includes(measure.ValueComponent?.name)) throw new Error('unknown unit');
     const factor = measure.ValueComponent.value * metres(measure.UnitComponent);
     if (!(factor > 0 && Number.isFinite(factor))) throw new Error('unknown unit');
     return factor;
@@ -161,19 +168,27 @@ function extract(api, model) {
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const unit = (v) => {
     const length = Math.hypot(...v);
-    if (!(length > 1e-6 && Number.isFinite(length))) throw new Error('no direction');
+    if (!(length > 0 && Number.isFinite(length))) throw new Error('no direction');
     return v.map((n) => n / length);
   };
   // web-ifc hands over a length as an object with a value, and a direction's ratio as a plain number.
-  const triple = (values) => [0, 1, 2].map((i) => Number(values[i]?.value ?? values[i] ?? 0));
-  const direction = (ref, otherwise) => (ref ? triple(line(ref, WebIFC.IFCDIRECTION).DirectionRatios) : otherwise);
+  /** The `size` numbers of a point or a direction, with no height for two of them. Nothing is filled in. */
+  function numbers(values, size) {
+    const found = values?.length === size ? values.map((v) => v?.value ?? v) : [];
+    if (found.length !== size || !found.every((n) => typeof n === 'number')) throw new Error('not all there');
+    return size === 2 ? [...found, 0] : found;
+  }
+  const direction = (ref, size, otherwise) => (ref ? numbers(line(ref, WebIFC.IFCDIRECTION).DirectionRatios, size) : otherwise);
   function axes(ref) {
+    const size = is(ref, WebIFC.IFCAXIS2PLACEMENT2D) ? 2 : 3;
     const place = line(ref, WebIFC.IFCAXIS2PLACEMENT3D, WebIFC.IFCAXIS2PLACEMENT2D);
-    const z = unit(direction(place.Axis, [0, 0, 1]));
-    const towards = direction(place.RefDirection, [1, 0, 0]);
-    const x = unit(towards.map((n, i) => n - dot(towards, z) * z[i]));
+    const z = unit(direction(place.Axis, 3, [0, 0, 1]));
+    const towards = unit(direction(place.RefDirection, size, [1, 0, 0]));
+    const across = towards.map((n, i) => n - dot(towards, z) * z[i]);
+    if (!(Math.hypot(...across) > 1e-6)) throw new Error('no direction');
+    const x = unit(across);
     const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
-    return { x, y, z, at: triple(line(place.Location, WebIFC.IFCCARTESIANPOINT).Coordinates) };
+    return { x, y, z, at: numbers(line(place.Location, WebIFC.IFCCARTESIANPOINT).Coordinates, size) };
   }
   /** A direction said in a frame, as the frame around it says it. */
   const turned = (around, v) => [0, 1, 2].map((i) => around.x[i] * v[0] + around.y[i] * v[1] + around.z[i] * v[2]);
@@ -184,19 +199,26 @@ function extract(api, model) {
   function placed(ref, depth = 1) {
     if (depth > MOST_PLACEMENTS) throw new Error('placed too deep');
     let frame = known.get(ref.value);
-    if (frame) return frame;
-    const placement = line(ref, WebIFC.IFCLOCALPLACEMENT);
-    frame = axes(placement.RelativePlacement);
-    if (placement.PlacementRelTo) frame = within(placed(placement.PlacementRelTo, depth + 1), frame);
-    known.set(ref.value, frame);
+    if (!frame) {
+      const placement = line(ref, WebIFC.IFCLOCALPLACEMENT);
+      frame = { ...axes(placement.RelativePlacement), length: 1 };
+      if (placement.PlacementRelTo) {
+        const around = placed(placement.PlacementRelTo, depth + 1);
+        frame = { ...within(around, frame), length: around.length + 1 };
+      }
+      known.set(ref.value, frame);
+    }
+    // The whole chain counts, also the part that was followed before.
+    if (depth - 1 + frame.length > MOST_PLACEMENTS) throw new Error('placed too deep');
     return frame;
   }
   /** Where an object stands, or null when that cannot be told or it does not stand upright. */
   function where(ref) {
     try {
       const { x, z, at } = placed(ref);
-      if (!at.every(Number.isFinite) || Math.hypot(z[0], z[1]) > 1e-6 || z[2] < 0) return null;
-      return { x: at[0] * scale, y: at[1] * scale, z: at[2] * scale, turn: Math.atan2(x[1], x[0]) };
+      const [east, north, up] = at.map((n) => n * scale);
+      if (![east, north, up].every(Number.isFinite) || Math.hypot(z[0], z[1]) > 1e-6 || z[2] < 0) return null;
+      return { x: east, y: north, z: up, turn: Math.atan2(x[1], x[0]) };
     } catch {
       return null;
     }
@@ -210,7 +232,7 @@ function extract(api, model) {
     if (!ok) throw new Unread(why);
   };
   const many = (points) => must(points.length <= MOST_CORNERS + 1, 'corners');
-  const pair = (values) => triple(values).slice(0, 2);
+  const pair = (values) => numbers(values, 2).slice(0, 2);
 
   /** The points of a line made of straight pieces, in the profile's own x and y. */
   function along(ref) {
@@ -227,15 +249,16 @@ function extract(api, model) {
       return CoordList.map(pair);
     }
     must(curve.Segments.every((segment) => segment.constructor.name === 'IfcLineIndex'), 'curves');
-    const numbers = [];
+    const passed = [];
     for (const segment of curve.Segments) {
-      for (const at of segment.value) {
-        const number = Number(at?.value ?? at);
-        if (number !== numbers.at(-1)) numbers.push(number);
-        many(numbers);
+      const piece = segment.value.map((at) => Number(at?.value ?? at));
+      must(passed.length === 0 || piece[0] === passed.at(-1), 'shape'); // no wall across a gap
+      for (const number of piece) {
+        if (number !== passed.at(-1)) passed.push(number);
+        many(passed);
       }
     }
-    return numbers.map((number) => {
+    return passed.map((number) => {
       must(CoordList[number - 1], 'shape');
       return pair(CoordList[number - 1]);
     });
@@ -247,26 +270,52 @@ function extract(api, model) {
       const depth = rectangle.YDim?.value / 2;
       must(width > 0 && depth > 0, 'shape');
       const { x, y, at } = rectangle.Position ? axes(rectangle.Position) : { x: [1, 0], y: [0, 1], at: [0, 0] };
-      return [[-width, -depth], [width, -depth], [width, depth], [-width, depth]]
+      return [[-width, -depth], [width, -depth], [width, depth], [-width, depth], [-width, -depth]]
         .map(([a, b]) => [at[0] + x[0] * a + y[0] * b, at[1] + x[1] * a + y[1] * b]);
     }
     must(!is(ref, WebIFC.IFCARBITRARYPROFILEDEFWITHVOIDS), 'holes');
     must(is(ref, WebIFC.IFCARBITRARYCLOSEDPROFILEDEF), ROUND.some((type) => is(ref, type)) ? 'curves' : 'shape');
     return along(line(ref, WebIFC.IFCARBITRARYCLOSEDPROFILEDEF).OuterCurve);
   }
+  // Rooms may share a shape, and a shape may list one representation any number of times: each is looked at
+  // once, and only what is needed of it is kept.
+  const bodies = new Map();
+  const solids = new Map();
+  /** The first item of a representation that is a body, and how many it has; else null. */
+  function bodyOf(ref) {
+    if (!is(ref, WebIFC.IFCSHAPEREPRESENTATION)) return null;
+    const shape = api.GetLine(model, ref.value);
+    if (shape.RepresentationIdentifier?.value !== 'Body') return null;
+    return { count: shape.Items?.length ?? 0, first: shape.Items?.[0] };
+  }
+  function theSolid(representation) {
+    let body = null;
+    for (const ref of line(representation, WebIFC.IFCPRODUCTDEFINITIONSHAPE).Representations) {
+      if (!bodies.has(ref.value)) bodies.set(ref.value, bodyOf(ref));
+      const found = bodies.get(ref.value);
+      if (!found) continue;
+      must(!body, 'parts');
+      body = found;
+    }
+    must(body?.count, 'missing');
+    must(body.count === 1, 'parts');
+    must(is(body.first, WebIFC.IFCEXTRUDEDAREASOLID), 'shape');
+    return body.first;
+  }
   /** The one solid of a room's body: what stands upright on its outline. */
   function solidOf(representation) {
     must(representation, 'missing');
-    const bodies = line(representation, WebIFC.IFCPRODUCTDEFINITIONSHAPE).Representations
-      .filter((ref) => is(ref, WebIFC.IFCSHAPEREPRESENTATION))
-      .map((ref) => api.GetLine(model, ref.value))
-      .filter((shape) => shape.RepresentationIdentifier?.value === 'Body');
-    must(bodies.length < 2, 'parts');
-    const items = bodies[0]?.Items ?? [];
-    must(items.length > 0, 'missing');
-    must(items.length === 1, 'parts');
-    must(is(items[0], WebIFC.IFCEXTRUDEDAREASOLID), 'shape');
-    return line(items[0], WebIFC.IFCEXTRUDEDAREASOLID);
+    let found = solids.get(representation.value);
+    if (found === undefined) {
+      try {
+        found = theSolid(representation);
+      } catch (error) {
+        found = error;
+      }
+      solids.set(representation.value, found);
+    }
+    if (found instanceof Error) throw found;
+    return line(found, WebIFC.IFCEXTRUDEDAREASOLID);
   }
   let points = 0;
   /** A room's outline and height in metres, or why it has none. */
@@ -276,7 +325,7 @@ function extract(api, model) {
       const solid = solidOf(space.Representation);
       let frame = placed(space.ObjectPlacement);
       if (solid.Position) frame = within(frame, axes(solid.Position));
-      const up = turned(frame, unit(direction(solid.ExtrudedDirection, [0, 0, 0])));
+      const up = turned(frame, unit(direction(solid.ExtrudedDirection, 3, [0, 0, 0])));
       const level = (v) => Math.hypot(v[0], v[1]) <= 1e-6;
       must(level(up) && level(frame.z), 'tilted');
       const height = solid.Depth?.value * scale;
@@ -285,7 +334,8 @@ function extract(api, model) {
       must(outline.every((point) => point.every(Number.isFinite)), 'shape');
       // A closed line says its first corner twice.
       const [first, last] = [outline[0], outline.at(-1)];
-      if (outline.length > 1 && Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6) outline.pop();
+      must(outline.length > 1 && Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6, 'shape');
+      outline.pop();
       must(outline.length >= 3 && outline.length <= MOST_CORNERS, 'corners');
       points += outline.length;
       return { outline, height, problem: null };
@@ -297,33 +347,53 @@ function extract(api, model) {
   const text = (value) => (typeof value?.value === 'string' ? [...value.value.slice(0, 2 * MOST_CHARACTERS)].slice(0, MOST_CHARACTERS).join('') : null);
   const global = (value) => (/^[0-9A-Za-z_$]{22}$/.test(value?.value) ? value.value : null);
 
-  const storeyIds = ids(WebIFC.IFCBUILDINGSTOREY);
-  const spaceIds = ids(WebIFC.IFCSPACE);
-  const relations = ids(WebIFC.IFCRELAGGREGATES);
-  if (storeyIds.length > MOST_STOREYS || spaceIds.length > MOST_SPACES || relations.length > MOST_RELATIONS) {
-    throw new Error('too much');
-  }
+  const storeyIds = ids(WebIFC.IFCBUILDINGSTOREY, MOST_STOREYS);
+  const spaceIds = ids(WebIFC.IFCSPACE, MOST_SPACES);
+  const relations = ids(WebIFC.IFCRELAGGREGATES, MOST_RELATIONS);
   const storeys = storeyIds.map((id) => {
     const storey = api.GetLine(model, id);
     // The height is where the storey is placed. Its Elevation says the same from another datum.
     return { id: global(storey.GlobalId), name: text(storey.Name), elevation: where(storey.ObjectPlacement)?.z ?? null, building: null };
   });
-  const above = new Map(spaceIds.map((id) => [id, new Set()]));
+  const storeyAt = new Map(storeyIds.map((id, i) => [id, i]));
+  /** By room: the storeys and rooms it is said to be a part of. */
+  const wholes = new Map(spaceIds.map((id) => [id, new Set()]));
   for (const id of relations) {
     const { RelatingObject: whole, RelatedObjects: parts } = api.GetLine(model, id);
-    const storey = storeyIds.indexOf(whole?.value);
-    if (storey >= 0) for (const part of parts) above.get(part.value)?.add(storey);
-    else if (whole && is(whole, WebIFC.IFCBUILDING)) {
+    if (storeyAt.has(whole?.value) || wholes.has(whole?.value)) {
+      for (const part of parts) wholes.get(part.value)?.add(whole.value);
+    } else if (whole && is(whole, WebIFC.IFCBUILDING)) {
       const building = global(api.GetLine(model, whole.value).GlobalId);
       for (const part of parts) {
-        const under = storeys[storeyIds.indexOf(part.value)];
+        const under = storeys[storeyAt.get(part.value)];
         if (under) under.building = building;
       }
     }
   }
+  const followed = new Map();
+  /** The storeys over a room, through the rooms it is part of; null for a circle or a chain without end. */
+  function over(id, depth = 1) {
+    if (depth > MOST_PLACEMENTS) return null;
+    let found = followed.get(id);
+    if (found !== undefined) return found && depth - 1 + found.length <= MOST_PLACEMENTS ? found : null;
+    followed.set(id, null); // met again before it is done: a circle
+    found = { storeys: new Set(), length: 1 };
+    for (const whole of wholes.get(id)) {
+      if (storeyAt.has(whole)) {
+        found.storeys.add(storeyAt.get(whole));
+        continue;
+      }
+      const above = over(whole, depth + 1);
+      if (!above) return null;
+      above.storeys.forEach((storey) => found.storeys.add(storey));
+      found.length = Math.max(found.length, above.length + 1);
+    }
+    followed.set(id, found);
+    return found;
+  }
   const spaces = spaceIds.map((id) => {
     const space = api.GetLine(model, id);
-    const [storey = null, another] = above.get(id);
+    const [storey = null, another] = over(id)?.storeys ?? [];
     return {
       id: global(space.GlobalId),
       number: text(space.Name),
