@@ -1363,9 +1363,10 @@ func stepReport(ctx context.Context, st *State) error {
 	}
 	out(ctx).printf("  %s %s\n", color.WhiteString("Images:"), color.GreenString(st.Values["imageSource"]))
 	out(ctx).printf("  %s %s\n", color.WhiteString("Kube context:"), color.GreenString(st.KubeContext))
+	lines, consoleURL := addressReportLines(st)
 	if host := st.Values["ingressHost"]; host != "" {
 		scheme := st.Values["scheme"]
-		for _, line := range addressReportLines(st) {
+		for _, line := range lines {
 			if label, rest, ok := strings.Cut(line, ":  "); ok {
 				out(ctx).printf("  %s %s\n", color.WhiteString(label+":"), color.GreenString("%s", rest))
 			} else {
@@ -1488,7 +1489,12 @@ func stepReport(ctx context.Context, st *State) error {
 	if !st.DryRun {
 		host := st.Values["ingressHost"]
 		scheme := st.Values["scheme"]
-		out(ctx).println(color.HiGreenString("\nDeviceChain is up. Open the web console at %s://%s/ and sign in.", scheme, host))
+		if consoleURL != "" {
+			out(ctx).println(color.HiGreenString("\nDeviceChain is up. Open the web console at %s and sign in.", consoleURL))
+		} else {
+			// No address answers directly; the lines above say how to reach it.
+			out(ctx).println(color.HiGreenString("\nDeviceChain is up."))
+		}
 		// A non-loopback host on a local cluster won't resolve, so a non-dev needs
 		// the one-time hosts mapping spelled out. localhost/127.0.0.1 need nothing.
 		if looksLocal(st.KubeContext) && !isLoopbackHost(host) {

@@ -1806,10 +1806,11 @@ func ClusterChartControllers(classes []networkingv1.IngressClass, ownNginx, remo
 // caller colours them), or, while the Gateway is answered only on Traefik's NodePort, the one
 // way in that works: a port-forward to Traefik. The kind cluster does not publish that port and
 // ingress-nginx holds 80/443, so the usual addresses would reach the wrong controller.
-func addressReportLines(st *State) []string {
+// Return the same console URL for the sign-in prompt, or "" when there is no direct route.
+func addressReportLines(st *State) (lines []string, consoleURL string) {
 	host := st.Values["ingressHost"]
 	if host == "" {
-		return nil
+		return nil, ""
 	}
 	scheme := st.Values["scheme"]
 	if st.GatewayNodePortOnly {
@@ -1821,10 +1822,11 @@ func addressReportLines(st *State) []string {
 			"Console:  not served on this cluster's ports yet: an ingress-nginx still holds 80/443 (DeviceChain's own is handed to Traefik by `dcctl install --remove-legacy-ingress`; one you installed is yours to move)",
 			fmt.Sprintf("Until then: kubectl --context %s -n %s port-forward svc/traefik %s:%s, then open %s://%s:%s/ with %s resolving to 127.0.0.1",
 				st.KubeContext, traefikNamespace, port, target, scheme, host, port, host),
-		}
+		}, ""
 	}
+	consoleURL = ConsoleURL(st.KubeContext, scheme, host)
 	return []string{
-		"Console:  " + ConsoleURL(st.KubeContext, scheme, host),
-		"GraphQL:  " + IngressBase(st.KubeContext, scheme, host) + "/api/<area>/graphql",
-	}
+		"Console:  " + consoleURL,
+		"GraphQL:  " + consoleURL + "api/<area>/graphql",
+	}, consoleURL
 }
