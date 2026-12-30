@@ -1,0 +1,207 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Rooms from an IFC file: it is read in this browser, looked at, and only then taken into the draft. The
+// file is never sent anywhere, and nothing here writes to the server: that is what Save does.
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { FileBox } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { FilePicker } from '@/components/ui/file-picker';
+import { Notice } from '@/components/ui/notice';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { SectionPanel } from '@/components/ui/section-panel';
+import { Spinner } from '@/components/ui/spinner';
+import { ToggleButton } from '@/components/ui/toggle-button';
+import { cn } from '@/lib/utils';
+import '@/i18n/lazy/buildings';
+import { groundOf } from './floor-selection';
+import { heightsFrom, isEmpty, paper, plainLandmarks, previewOf, type Landmark, type Preview, type Refused } from './ifc/preview';
+import { readFile, type FileAnswer, type FileProblem } from './ifc/read-file';
+import { metresText } from './plan-device';
+import { hasPicture, lieOf, type FileWork, type OpenLandmark, type PlanDocument } from './plan-document';
+import type { ShownFloorPicture } from './PlanParts';
+import { PlanCanvas } from './PlanCanvas';
+import { PlaceFields, isPlace, type OpenPlace } from './PointFields';
+import type { Under } from './RoomTracer';
+import { isBlank } from './rings';
+import type { Point } from './transform';
+
+const PROBLEMS = { large: 'ifcLarge', slow: 'ifcSlow', unavailable: 'ifcUnavailable', failed: 'ifcFailed' } as const;
+
+/** What a person can do about it is in the drawing program, so some reasons are told as one. */
+const REASONS = {
+  storey: 'ifcNoStorey', place: 'ifcNoPlace', missing: 'ifcNoOutline', parts: 'ifcParts', shape: 'ifcShape', holes: 'ifcHoles', curves: 'ifcCurves',
+  tilted: 'ifcTilted', corners: 'ifcCorners', few: 'ifcCorners', many: 'ifcCorners', unnamed: 'ifcUnnamed', outside: 'ifcOutside', crosses: 'ifcCrosses',
+  blank: 'ifcCrosses', overlaps: 'ifcOverlaps', budget: 'ifcBudget', unidentified: 'ifcUnidentified', known: 'ifcKnown',
+} as const satisfies Record<Refused, string>;
+
+const NOWHERE: OpenLandmark = { file: ['', ''], plan: ['', ''] };
+const [IN_FILE, ON_PLAN] = ['file', 'plan'] as const;
+const SIDES = [IN_FILE, ON_PLAN] as const;
+const isSet = (mark: OpenLandmark): mark is Landmark => isPlace(mark.file) && isPlace(mark.plan);
+
+export function ChooseFile({ onRead }: { onRead: (work: FileWork) => void }) {
+  const { t } = useTranslation('buildings');
+  const [phase, setPhase] = useState<'idle' | 'reading' | Exclude<FileProblem, 'cancelled'>>('idle');
+  const stop = useRef<AbortController>(undefined);
+  useEffect(() => () => stop.current?.abort(), []);
+
+  function cancel() {
+    stop.current?.abort();
+    setPhase('idle');
+  }
+  async function read(file: File) {
+    const mine = new AbortController();
+    stop.current = mine;
+    setPhase('reading');
+    const answer: FileAnswer | FileProblem = await readFile(file, mine.signal);
+    if (mine.signal.aborted) return;
+    if (typeof answer === 'string') return setPhase(answer === 'cancelled' ? 'idle' : answer);
+    onRead({ name: file.name, answer, storey: answer.storeys.length === 1 ? 0 : null, turn: 0 });
+  }
+
+  return (
+    <SectionPanel title={t('ifcTitle')} description={t('ifcHelp')}>
+      <div className="space-y-3">
+        <FilePicker accept=".ifc" disabled={phase === 'reading'} onPick={(file) => void read(file)}><FileBox size={16} />{t('ifcChoose')}</FilePicker>
+        <div role="status">
+          {phase === 'reading' ? (
+            <div className="flex items-center gap-3 text-sm"><Spinner />{t('ifcReading')}
+              <Button size="sm" variant="outline" onClick={cancel}>{t('common:cancel')}</Button></div>
+          ) : phase !== 'idle' && <Notice>{t(PROBLEMS[phase])}</Notice>}
+        </div>
+      </div>
+    </SectionPanel>
+  );
+}
+
+export function ReviewFile({ plan, picture, under, file, disabled, onChange, onStop, onApply }: {
+  plan: PlanDocument;
+  /** The picture of the ground floor. */
+  picture: ShownFloorPicture;
+  under?: Under;
+  file: FileWork;
+  disabled: boolean;
+  onChange: (file: FileWork) => void;
+  onStop: () => void;
+  onApply: (preview: Preview) => void;
+}) {
+  const { t } = useTranslation('buildings');
+  const question = useId();
+  const { answer: { storeys, spaces }, answer, storey } = file;
+  const nameOf = (space: number) => spaces[space].name?.trim() || spaces[space].number?.trim() || t('ifcNameless');
+  const heights = storey === null ? storeys.map(({ elevation }) => elevation) : heightsFrom(storeys, storey);
+  const upwards = storeys.map((_, i) => i).sort((a, b) => (storeys[a].elevation ?? Infinity) - (storeys[b].elevation ?? Infinity) || a - b);
+  const counts = useMemo(() => storeys.map((_, i) => spaces.filter((space) => space.storey === i).length), [storeys, spaces]);
+  const drawn = useMemo(() => spaces.flatMap(({ outline, ...space }, i) => (outline && space.storey === storey ? [{ key: String(i), outline }] : [])), [spaces, storey]);
+  const plain = useMemo(() => plainLandmarks(drawn.map(({ outline }) => outline)), [drawn]);
+
+  // A plan with something in it has its own zero point. Without an outline there is nothing to lay on it.
+  const own = !isEmpty(plan) && drawn.length > 0;
+  const marks = file.marks ?? (own ? [NOWHERE, NOWHERE] as const : plain);
+  const preview = useMemo(() => {
+    const [one, two] = marks;
+    return storey !== null && isSet(one) && isSet(two) ? previewOf(answer, storey, [one, two], plan) : null;
+  }, [answer, storey, marks, plan]);
+  function mark(which: 0 | 1, side: typeof SIDES[number], place: OpenPlace, clicked = false) {
+    const next = { ...marks[which], [side]: place };
+    onChange({ ...file, marks: which === 0 ? [next, marks[1]] : [marks[0], next], turn: clicked && isSet(next) ? 1 : which });
+  }
+
+  const floor = groundOf(plan.floors);
+  const there = floor.rooms.filter(({ polygon }) => !polygon.some(isBlank));
+  const coming = preview?.rooms ?? [];
+  const sheet = hasPicture(floor) ? floor.backdrop : preview?.backdrop ?? paper([...there.map(({ polygon }) => polygon), ...under?.rings ?? []].flat());
+  const fileSheet = useMemo(() => paper(drawn.flatMap(({ outline }) => outline), drawn[0]?.outline[0]), [drawn]);
+  const pins = (side: typeof SIDES[number]) => marks.flatMap(({ [side]: place }, i) => (isPlace(place) ? [{ key: String(i), label: t('landmark', { number: i + 1 }), point: place as Point, chosen: file.turn === i }] : []));
+  const marking = own || !!file.marks;
+  const row = 'grid grid-cols-[5rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2';
+  const size = 'grid grid-cols-[minmax(0,1fr)] items-start gap-4';
+  return (
+    <SectionPanel title={t('ifcTitle')} description={t('ifcNothingYet', { name: file.name })} action={<Button size="sm" variant="outline" onClick={onStop}>{t('ifcStop')}</Button>}>
+      <div className="space-y-6 text-sm">
+        {storeys.length === 0 ? <Notice>{t('ifcNoStoreys')}</Notice> : (
+          <div className="space-y-2">
+            <h3 id={question} className="font-medium">{t('ifcStorey')}</h3>
+            <RadioGroup aria-labelledby={question} className="max-h-72 overflow-y-auto" value={storey === null ? '' : String(storey)} onValueChange={(value) => onChange({ ...file, storey: Number(value) })}>
+              {upwards.map((i) => (
+                <label key={i} className="flex items-center gap-2">
+                  <RadioGroupItem value={String(i)} className="shrink-0" />
+                  <span className="min-w-0 wrap-anywhere">{storeys[i].name?.trim() || t('ifcStoreyNumber', { number: i + 1 })}
+                    <span className="block text-xs text-muted-foreground">{t('ifcRooms', { count: counts[i] })} · {i === storey ? t('groundFloor') : heights[i] === null ? t('ifcNoHeight')
+                      : t(storey === null ? 'ifcHeightInFile' : 'ifcHeightFrom', { height: metresText(heights[i]) })}</span></span>
+                </label>
+              ))}
+            </RadioGroup>
+          </div>
+        )}
+        {storey !== null && (
+          <>
+            {marking ? <p className="text-muted-foreground">{t('landmarksHelp')}</p> : drawn.length > 0 && (
+              <div className="flex flex-wrap items-center gap-3"><p className="min-w-0 grow basis-60 text-muted-foreground">{t('landmarksPlain')}</p>
+                <Button size="sm" variant="outline" onClick={() => onChange({ ...file, marks: plain })}>{t('landmarksSet')}</Button></div>
+            )}
+            {marking && (
+              <div className={cn(size, 'sm:grid-cols-2')}>
+                {([0, 1] as const).map((which) => (
+                  <div key={which} role="group" aria-label={t('landmark', { number: which + 1 })} className="space-y-1.5">
+                    <ToggleButton pressed={file.turn === which} onClick={() => onChange({ ...file, turn: which })} className={cn('w-full rounded-md border border-border px-2 py-1.5 text-start font-medium max-sm:justify-start', file.turn === which && 'border-primary bg-primary/10')}>
+                      {t('landmark', { number: which + 1 })}
+                    </ToggleButton>
+                    <div className={cn(row, 'text-xs text-muted-foreground')} aria-hidden><span /><span>{t('right')}</span><span>{t('ahead')}</span></div>
+                    {SIDES.map((side) => (
+                      <div key={side} className={row}>
+                        <span className="text-xs text-muted-foreground">{t(`landmark_${side}`)}</span>
+                        <PlaceFields name={`${t('landmark', { number: which + 1 })}, ${t(`landmark_${side}`)}`} point={marks[which][side]} onChange={(place) => mark(which, side, place)} />
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className={cn(size, marking && 'lg:grid-cols-2')}>
+              {marking && (
+                <div className="space-y-2">
+                  <h3 className="font-medium">{t('landmark_file')}</h3>
+                  <PlanCanvas key={storey} label={t('landmark_file')} picture={{ url: null, ...fileSheet }} lie={lieOf({ backdrop: fileSheet })} rooms={drawn.map(({ key, outline }) => ({ key, name: nameOf(Number(key)), polygon: outline }))}
+                    marks={pins(IN_FILE)} onPoint={(point) => mark(file.turn, IN_FILE, point, true)} />
+                </div>
+              )}
+              {(marking || coming.length > 0) && (
+                <div className="space-y-2">
+                  <h3 className="font-medium">{t('landmark_plan')}</h3>
+                  {/* What is there already is what a landmark is set on. In a plan without rooms the new ones are drawn in full. */}
+                  <PlanCanvas key={`${sheet.widthPx} ${sheet.heightPx}`} label={t('landmark_plan')} picture={{ ...sheet, url: picture.url }} lie={lieOf({ backdrop: sheet })} rooms={there.length > 0 ? there : coming} snap={there.length > 0}
+                    under={there.length > 0 ? coming.map(({ polygon }) => polygon) : under?.rings} marks={marking ? pins(ON_PLAN) : []} onPoint={own ? (point) => mark(file.turn, ON_PLAN, point, true) : undefined} lookKeys={t('ifcKeys')} />
+                  {there.length > 0 ? coming.length > 0 && <p className="text-xs text-muted-foreground">{t('ifcDashed')}</p> : under && <p className="text-xs text-muted-foreground">{t('underlay', { name: under.name })}</p>}
+                </div>
+              )}
+            </div>
+            {!preview ? <Notice role="status">{t(marks.every(isSet) ? 'landmarksClose' : 'landmarksMissing')}</Notice> : (
+              <>
+                {preview.misfit >= 0.01 && <Notice role="status">{t('landmarksMisfit', { distance: metresText(preview.misfit) })}</Notice>}
+                <div className={cn(size, 'lg:grid-cols-2')}>
+                  <div className="space-y-2">
+                    <h3 role="status" className="font-medium">{coming.length > 0 ? t('ifcComing', { count: coming.length }) : t('ifcNone')}</h3>
+                    {coming.length > 0 && <ul aria-label={t('ifcComing', { count: coming.length })} className="max-h-72 space-y-1 overflow-y-auto">{coming.map(({ key, name }) => <li key={key} className="wrap-anywhere">{name}</li>)}</ul>}
+                  </div>
+                  {preview.rejected.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="font-medium">{t('ifcLeft', { count: preview.rejected.length })}</h3>
+                      <ul aria-label={t('ifcLeft', { count: preview.rejected.length })} className="max-h-72 space-y-2 overflow-y-auto">
+                        {preview.rejected.map(({ space, reason }) => <li key={space} className="wrap-anywhere">{nameOf(space)}<span className="block text-xs text-muted-foreground">{t(REASONS[reason])}</span></li>)}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+                {coming.length > 0 && preview.height !== null && <p className="text-muted-foreground">{t('ifcHeight', { height: metresText(preview.height) })}</p>}
+                <Button disabled={disabled || coming.length === 0} onClick={() => onApply(preview)}>{t('ifcAdd', { count: coming.length })}</Button>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </SectionPanel>
+  );
+}

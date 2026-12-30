@@ -1,0 +1,15 @@
+---
+section: whats-new
+---
+
+## en
+
+- **Rooms from an IFC file (Preview).** In the editor of a building, under **Picture and scale**, you can choose an IFC file (IFC2x3 or IFC4, up to 25 MB) and take the rooms of its ground floor into the draft. You see first which rooms come in and why others stay out. The file is read in the browser and is never uploaded. Rooms with holes or curved walls are left out, and publishing still needs a floor picture.
+
+## es
+
+- **Salas de un archivo IFC (vista previa).** En el editor de un edificio, en **Imagen y escala**, puedes elegir un archivo IFC (IFC2x3 o IFC4, hasta 25 MB) y llevar las salas de su planta baja al borrador. Antes ves qué salas entran y por qué otras quedan fuera. El archivo se lee en el navegador y nunca se sube. Las salas con huecos o paredes curvas quedan fuera, y para publicar sigue haciendo falta una imagen de la planta.
+
+## zh-CN
+
+- **从 IFC 文件导入房间（预览）。** 在建筑编辑器的**图片和比例**中，你可以选择 IFC 文件（IFC2x3 或 IFC4，最大 25 MB），将其一楼的房间加入草稿。加入之前，你会看到哪些房间将导入，以及其他房间不导入的原因。文件在浏览器中读取，不会上传。带有空洞或弧形墙壁的房间不会导入，发布时仍需要楼层图片。

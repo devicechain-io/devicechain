@@ -7,30 +7,35 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { FileAnswer, Space } from './read-file';
-import { previewOf, type Landmark } from './preview';
+import { heightsFrom, plainLandmarks, previewOf, withRooms, type Landmark } from './preview';
+import { draft } from '../fixtures.testutil';
+import { newPlan, type PlanDocument } from '../plan-document';
 import type { Point } from '../transform';
 
 const STOREYS = [
-  { id: null, name: 'Basement', elevation: 96.5, building: null },
-  { id: null, name: 'Ground', elevation: 100, building: null },
-  { id: null, name: 'First', elevation: 103.2, building: null },
+  { id: null, name: 'Basement', elevation: 96.5, building: '3cUkl32yn9qRSPvBJVyWw5' },
+  { id: null, name: 'Ground', elevation: 100, building: '3cUkl32yn9qRSPvBJVyWw5' },
+  { id: null, name: 'First', elevation: 103.2, building: '3cUkl32yn9qRSPvBJVyWw5' },
   { id: null, name: 'Roof', elevation: null, building: null },
 ];
 const room = (outline: Point[], change: Partial<Space> = {}): Space => ({
   id: null, number: '101', name: null, storey: 1, place: null, outline, height: 2.7, problem: null, ...change,
 });
 const square = (x: number, y: number, side = 4): Point[] => [[x, y], [x + side, y], [x + side, y + side], [x, y + side]];
-const found = (...spaces: Space[]): FileAnswer => ({ schema: 'IFC4', storeys: STOREYS, spaces });
+/** Each room has an ID of its own, unless the test says one. */
+const found = (...spaces: Space[]): FileAnswer => ({ schema: 'IFC4', storeys: STOREYS, spaces: spaces.map((space, i) => ({ ...space, id: space.id ?? String(i).padStart(22, '0') })) });
+const BUILDING = 'ifc-e67aebc30bcc49d1b719e4b4dff20e85';
+const EMPTY = newPlan({ id: '91', token: 'site', revision: 2, latitude: 51.1, longitude: -1, elevationMeters: 45.25, yawDegrees: 20 } as Parameters<typeof newPlan>[0], 'Ground');
 /** The file's metres are the plan's. */
 const SAME: [Landmark, Landmark] = [{ file: [0, 0], plan: [0, 0] }, { file: [10, 0], plan: [10, 0] }];
-const preview = (spaces: Space[], marks = SAME) => previewOf(found(...spaces), 1, marks)!;
+const preview = (spaces: Space[], marks = SAME) => previewOf(found(...spaces), 1, marks, EMPTY)!;
 
 describe('previewOf', () => {
   it('turns and moves the file onto the two landmarks, and rounds once to millimetres', () => {
     // The file's point (10, 20) is at (1, 2), and its x runs along the plan's y.
     const marks: [Landmark, Landmark] = [{ file: [10, 20], plan: [1, 2] }, { file: [14, 20], plan: [1, 6.25] }];
     const { rooms, misfit } = preview([room([[10, 20], [12.0004, 20], [12.0004, 21.0006]])], marks);
-    expect(rooms).toEqual([{ space: 0, name: '101', polygon: [[1, 2], [1, 4], [-0.001, 4]] }]);
+    expect(rooms).toEqual([{ space: 0, key: `${BUILDING}-${'0'.repeat(32)}`, name: '101', polygon: [[1, 2], [1, 4], [-0.001, 4]] }]);
     expect(misfit).toBeCloseTo(0.25, 9);
   });
 
@@ -39,12 +44,12 @@ describe('previewOf', () => {
     ['the same place in the plan', [{ file: [0, 0], plan: [1, 1] }, { file: [5, 0], plan: [1, 1] }]],
     ['no number', [{ file: [0, 0], plan: [0, 0] }, { file: [Number.NaN, 0], plan: [5, 0] }]],
   ] as [string, [Landmark, Landmark]][])('is null for landmarks of %s', (_, marks) => {
-    expect(previewOf(found(), 1, marks)).toBeNull();
+    expect(previewOf(found(), 1, marks, EMPTY)).toBeNull();
   });
 
   it('counts each storey from the chosen ground, once', () => {
-    expect(preview([]).storeys).toEqual([-3.5, 0, 3.2, null]);
-    expect(previewOf(found(), 4, SAME)).toBeNull();
+    expect(heightsFrom(STOREYS, 1)).toEqual([-3.5, 0, 3.2, null]);
+    expect(previewOf(found(), 4, SAME, EMPTY)).toBeNull();
   });
 
   it('proposes the rooms of the ground storey alone, and says which have none it can tell', () => {
@@ -107,7 +112,8 @@ describe('previewOf', () => {
 
   it('keeps the picture a floor already has, and refuses what lies beside it', () => {
     const drawn = { pictureToken: 'pic', widthPx: 100, heightPx: 100, origin: [0, 100] as Point, metresPerPixel: 0.1, turnDegrees: 0 };
-    const { backdrop, rooms, rejected } = previewOf(found(room(square(0, 0)), room(square(8, 0))), 1, SAME, drawn)!;
+    const withDrawn = { ...EMPTY, floors: [{ ...EMPTY.floors[0], backdrop: drawn }] };
+    const { backdrop, rooms, rejected } = previewOf(found(room(square(0, 0)), room(square(8, 0))), 1, SAME, withDrawn)!;
     expect(backdrop).toBe(drawn);
     expect(rooms.map(({ space }) => space)).toEqual([0]);
     expect(rejected).toEqual([{ space: 1, reason: 'outside' }]);
@@ -115,21 +121,46 @@ describe('previewOf', () => {
 
   // The server's model tests decode this very document.
   it('gives a plan the server accepts', () => {
-    const { rooms, backdrop, height } = preview([
+    const proposed = preview([
       room(square(0, 0), { number: 'Hall' }),
       room([[4, 0], [9, 0], [9, 2], [6, 2], [6, 4], [4, 4]], { number: 'Ell' }),
       room([[6, 2], [9, 2], [9, 4], [6, 4]], { number: 'Store' }),
     ], [{ file: [0, 0], plan: [2, 1] }, { file: [10, 0], plan: [10.660254, 6] }]);
-    expect(rooms).toHaveLength(3);
-    const plan = {
-      schemaVersion: 1,
-      frame: { token: 'site', id: '91', revision: 2, latitude: 51.1, longitude: -1, elevationMeters: 45.25, yawDegrees: 20 },
-      floors: [{
-        key: 'g', name: 'Ground', short: 'G', order: 0, z: 0, height, backdrop,
-        rooms: rooms.map(({ space, name, polygon }) => ({ key: `r${space}`, name, kind: 'ROOM', polygon })),
-      }],
-    };
+    expect(proposed.rooms).toHaveLength(3);
     const fixture = path.resolve(import.meta.dirname, '../../../../../../../backend/services/device-management/model/testdata/ifc-plan.json');
-    expect(plan).toEqual(JSON.parse(readFileSync(fixture, 'utf8')));
+    expect(withRooms(EMPTY, proposed)).toEqual(JSON.parse(readFileSync(fixture, 'utf8')));
+  });
+
+  it('refuses a room without an ID of its own, and one that came in before', () => {
+    const twice = '2aaaaaaaaaaaaaaaaaaa00';
+    const before = withRooms(EMPTY, preview([room(square(0, 0))]));
+    const nowhere = { ...found(room(square(30, 0))), storeys: STOREYS.map((storey) => ({ ...storey, building: null })) };
+    const { rooms, rejected } = previewOf(found(room(square(0, 0)), room(square(10, 0), { id: twice }), room(square(20, 0), { id: twice, storey: 0 }), room(square(40, 0), { name: 'x'.repeat(129) })), 1, SAME, before)!;
+    expect(rooms).toEqual([]);
+    expect(rejected).toEqual([{ space: 0, reason: 'known' }, { space: 1, reason: 'unidentified' }, { space: 3, reason: 'unnamed' }]);
+    expect(previewOf(nowhere, 1, SAME, EMPTY)!.rejected).toEqual([{ space: 0, reason: 'unidentified' }]);
+  });
+
+  it('leaves the rooms that are there as they are, and refuses what lies over them', () => {
+    const plan = draft();
+    const [plant, cold] = plan.floors[0].rooms;
+    const proposed = previewOf(found(room(square(1, 1)), room(square(0, 8))), 1, SAME, plan)!;
+    expect(proposed.rejected).toEqual([{ space: 0, reason: 'overlaps' }]);
+    const { floors: [floor] } = withRooms(plan, proposed);
+    expect(floor).toEqual({ ...plan.floors[0], rooms: [plant, cold, { key: proposed.rooms[0].key, name: '101', kind: 'ROOM', polygon: square(0, 8) }] });
+  });
+
+  it('counts the rooms and the text of the whole plan, in bytes', () => {
+    const many = (name: string, count: number): PlanDocument => ({ ...EMPTY, floors: [EMPTY.floors[0], { ...EMPTY.floors[0], key: 'up', order: 1, rooms: Array.from({ length: count }, (_, i) => ({ key: `r${i}`, name, kind: 'ROOM' as const, polygon: square(i * 5, 0) })) }] });
+    const into = (plan: PlanDocument) => previewOf(found(room(square(0, 0)), room(square(5, 0))), 1, SAME, plan)!.rejected;
+    expect(into(many('Büro', 1999))).toEqual([{ space: 1, reason: 'budget' }]);
+    expect(into(many('𠮷'.repeat(128), 1900))).toHaveLength(2);
+    expect(into(many('x'.repeat(128), 1900))).toEqual([]);
+  });
+
+  it('puts the lower left corner of the rooms on the zero point of a plan that has none', () => {
+    const [one, two] = plainLandmarks([square(500_010, 200), square(500_020, 190)]);
+    expect([one, two]).toEqual([{ file: [500_010, 190], plan: [0, 0] }, { file: [500_024, 190], plan: [14, 0] }]);
+    expect(previewOf(found(), 1, plainLandmarks([]), EMPTY)).not.toBeNull();
   });
 });

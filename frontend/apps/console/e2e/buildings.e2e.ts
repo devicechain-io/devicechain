@@ -234,7 +234,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-picture', go: async (page) => { await edit(page, 'Picture and scale'); }, says: /up to 20 MB/ },
   { name: 'edit-picture-refused', go: async (page) => {
     await edit(page, 'Picture and scale');
-    await page.locator('input[type=file]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
+    await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') });
   }, says: /not a PNG or JPEG/ },
   { name: 'edit-rooms', go: (page) => edit(page, 'Rooms'), says: /4 corners/ },
   { name: 'edit-room', go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: /^Stairs/ }).click(); }, says: /Name of the room/ },
@@ -317,7 +317,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-picture-full', go: async (page) => {
     await page.route('**/buildings/*/pictures/*', (route) => (route.request().method() === 'PUT' ? route.fulfill({ status: 507 }) : route.fallback()));
     await edit(page, 'Picture and scale');
-    await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+    await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
   }, says: /no space left for floor pictures/ },
   { name: 'edit-devices-moved', over: { PlaceDevice: () => refused('STALE_WRITE') }, go: async (page) => {
     await edit(page, 'Devices');
@@ -574,6 +574,48 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
 });
 
 const wordsOf = (language: string) => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/buildings.json`, import.meta.url), 'utf8')) as Record<string, string>;
+/** The invented building of the reader's own tests, with rooms beside it that cannot come in: without an outline, over the hall, and on no storey. */
+const buildingFile = () => readFileSync(new URL('./import-frame/samples/mm-rotated.ifc', import.meta.url), 'utf8')
+  .replace('(#50,#73)', '(#50,#73,#201,#202)')
+  .replace('ENDSEC;\nEND-ISO', ["#201=IFCSPACE('2aaaaaaaaaaaaaaaaaaa02',$,'Lift shaft',$,$,#34,$,$,.ELEMENT.,.SPACE.,$);", "#202=IFCSPACE('2aaaaaaaaaaaaaaaaaaa03',$,'Hall gallery',$,$,#34,#49,$,.ELEMENT.,.SPACE.,$);",
+    "#203=IFCSPACE('2aaaaaaaaaaaaaaaaaaa04',$,'Roof garden',$,$,#34,#49,$,.ELEMENT.,.SPACE.,$);", 'ENDSEC;\nEND-ISO'].join('\n'));
+for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 390]) for (const theme of language === 'en' ? ['light', 'dark'] : ['light']) test(`rooms from a building file in ${language}, ${width}, ${theme}`, async ({ page, baseURL }) => {
+  const words = wordsOf(language);
+  const shot = async (name: string) => { await fullPageShot(page, shots, `ifc-${name}-${language}-${width}-${theme}`); expect(await faults(page)).toEqual([]); };
+  const choose = async (text: string) => {
+    await page.goto(`${PLAN}/edit`);
+    await page.getByRole('tab').first().click();
+    await page.locator('input[accept=".ifc"]').setInputFiles({ name: 'juniper-house.ifc', mimeType: 'application/x-step', buffer: Buffer.from(text) });
+  };
+  let of: object = { ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.slice(0, 3) }] };
+  await serve(page, baseURL!, theme, width, language, { BuildingDraft: () => drafted(of) });
+  await choose('not a building');
+  await expect(page.getByText(words.ifcFailed)).toBeVisible();
+  await shot('refused');
+  await choose(buildingFile());
+  await expect(page.getByRole('radio', { name: /^Ground/ })).toBeVisible();
+  await shot('storeys');
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  // The first landmark by clicking in both drawings, the rest typed: a corner of the hall on the corner of the building.
+  const canvas = (side: string) => page.getByRole('application', { name: words[`landmark_${side}`] });
+  await canvas('file').click();
+  await canvas('plan').click();
+  await expect(page.getByRole('button', { name: words.landmark.replace('{{number}}', '2') })).toHaveAttribute('aria-pressed', 'true');
+  await shot('landmarks');
+  const fields = page.getByRole('spinbutton');
+  for (const [i, metres] of ['10', '5', '1', '1', '15.196', '8', '7.05', '1'].entries()) await fields.nth(i).fill(metres);
+  await expect(page.getByRole('list', { name: words.ifcComing_other.replace('{{count}}', '2') })).toBeVisible();
+  await shot('preview');
+  await page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '2') }).click();
+  await expect(page.getByRole('button', { name: /^Hall/ })).toBeVisible();
+  await shot('added');
+  of = empty;
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  await expect(page.getByText(words.landmarksPlain)).toBeVisible();
+  await shot('empty-preview');
+});
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`rooms in rules in ${language}, ${width}`, async ({ page, baseURL }) => {
   const words = wordsOf(language);
   let off = false;
@@ -774,7 +816,7 @@ test('a photo is turned upright, drawn afresh as PNG and stored by its content',
   });
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab', { name: 'Picture and scale' }).click();
-  await page.locator('input[type=file]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
+  await page.locator('input[accept^="image"]').setInputFiles({ name: 'floor.jpg', mimeType: 'image/jpeg', buffer: await sidewaysPhoto(page) });
   await expect(page.getByText('You have changes that are not saved.')).toBeVisible();
   const png = body!;
   expect(createHash('sha256').update(png).digest('hex')).toBe(address.split('/').pop());

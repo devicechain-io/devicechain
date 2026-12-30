@@ -9,6 +9,7 @@
 import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
 import { roomProblem, type TracedRoom } from './RoomTracer';
+import type { FileAnswer } from './ifc/read-file';
 import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
 import { settledBody, settledPipe, type Equipment, type Pipe } from './equipment';
@@ -44,6 +45,8 @@ export const NO_PICTURE_YET = 'no-picture';
 
 const noPicture = (): Floor['backdrop'] => ({ pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 });
 export const hasPicture = ({ backdrop }: Floor) => backdrop.pictureToken !== NO_PICTURE_YET;
+/** Rooms can be drawn: over a picture, or on the empty paper that rooms from a building file brought along. */
+export const hasPaper = (floor: Floor) => hasPicture(floor) || floor.backdrop.widthPx > 1;
 
 /** What a new building starts with: one floor in the frame someone chose, without rooms. */
 export function newPlan({ id, token, revision, latitude, longitude, elevationMeters, yawDegrees }: LocalFrame, floor: string): PlanDocument {
@@ -87,7 +90,7 @@ export function parsePlan(text: string): PlanDocument | null {
   return (plan.schemaVersion === 1 && plan.floors.length === 1) || plan.schemaVersion === 2 || plan.schemaVersion === 3 ? plan : null;
 }
 
-export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Floor): Backdrop {
+export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Pick<Floor, 'backdrop'>): Backdrop {
   return { originX: origin[0], originY: origin[1], metresPerPixel, turnDegrees };
 }
 
@@ -188,7 +191,22 @@ export interface Begun {
   outline?: Point[];
   /** What was marked and typed for the scale of the picture. It becomes the scale only when someone says so. */
   scale?: ScaleWork;
+  /** A building file that is being looked at. Its rooms join the plan only when someone says so. */
+  file?: FileWork;
 }
+
+export interface FileWork {
+  name: string;
+  answer: FileAnswer;
+  /** The storey that is the ground floor. */
+  storey: number | null;
+  /** What was marked and typed. Without it the file's own zero point and directions are used where that is possible. */
+  marks?: readonly [OpenLandmark, OpenLandmark];
+  /** The landmark the next click sets. */
+  turn: 0 | 1;
+}
+
+export type OpenLandmark = { file: OpenPlace; plan: OpenPlace };
 
 export interface ScaleWork {
   points: readonly [OpenPlace, OpenPlace];
