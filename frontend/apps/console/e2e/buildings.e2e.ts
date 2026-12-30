@@ -637,7 +637,10 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a 
   await serve(page, baseURL!, theme, width, 'en', { BuildingDraft: linked, ...motors, SaveBuildingDraft: ({ document }) => { sent = document as string; return { saveBuildingDraft: building }; } });
   await edit(page, 'Equipment');
   await page.getByRole('button', { name: /^Air handler/ }).press('Enter');
-  await page.getByRole('button', { name: 'Metric Choose a metric' }).press('Enter');
+  // It can be chosen once the metrics of the device are read. Until then it takes no focus, and a key goes to the button before it.
+  const metric = page.getByRole('button', { name: 'Metric Choose a metric' });
+  await expect(metric).toBeEnabled();
+  await metric.press('Enter');
   for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
   await expect(page.getByRole('button', { name: /^Metric speed/ })).toBeVisible();
   await page.getByRole('button', { name: 'Pipe', exact: true }).press('Enter');
