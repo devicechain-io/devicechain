@@ -145,9 +145,9 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
       }
       action={<>
         {resource.renderHeaderAction?.(item)}
-        <Button variant="destructive" size="sm" onClick={remove}>
+        {resource.removable?.(item) !== false && <Button variant="destructive" size="sm" onClick={remove}>
           <Trash2 size={14} /> {t('common:delete')}
-        </Button>
+        </Button>}
       </>}
     >
       {/* The form always lives under a "Basic" tab; any labelled extras (a group's

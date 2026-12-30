@@ -9,7 +9,7 @@ import type { BuildingCreateRequest, BuildingsQuery, BuildingViewQuery, PlaceDev
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import { serverErrorCode } from '@/i18n/signInError';
 import type { Binding, PublishedEquipment, PublishedPipe } from '@/routes/buildings/live-equipment';
-import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
+import { refusedAsUnserved, servedAfterUpgrade, unservedArgument, unservedField } from './rolling-upgrade';
 
 export type Building = BuildingsQuery['buildings']['results'][number];
 type PlanAnswer = NonNullable<PublishedBuildingQuery['publishedBuilding']>;
@@ -288,6 +288,8 @@ export type BuildingRefusal = 'upgrading' | 'off';
 
 const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
   .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)))
+  // A release that keeps no geofences for rooms.
+  .concat(unservedField('Query', 'previewBuildingPublication'), unservedArgument('Mutation', 'publishBuilding', 'roomConfirmations'))
   // A release that knows only one floor, or no equipment.
   .concat(unservedField('BuildingPlan', 'floors'), unservedField('BuildingPlan', 'equipment'), unservedField('BuildingPlan', 'pipes'), unservedField('BuildingDraft', 'severalFloors'), unservedField('BuildingDraft', 'equipmentWrites'));
 
@@ -434,7 +436,7 @@ export async function listVersions(token: string, session: Session) {
  */
 export type WriteProblem = { is: 'conflict' | 'upgrading' | 'off' | 'forbidden' | 'picture' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string } | { is: 'invalid'; reason: string };
 
-function writeProblem(err: unknown): WriteProblem {
+export function writeProblem(err: unknown): WriteProblem {
   if (isStaleWrite(err)) return { is: 'conflict' };
   if (refusedAsUnserved(err, UNSERVED)) return { is: 'upgrading' };
   if (switchedOff(err)) return { is: 'off' };

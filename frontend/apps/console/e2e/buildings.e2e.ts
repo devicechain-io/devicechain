@@ -84,6 +84,27 @@ const draft = {
 const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt, severalFloors: false, equipmentWrites: false } });
 answers.BuildingDraft = () => drafted(draft);
 answers.Areas = () => ({ areas: pages([['11', 'north-hall', 'North hall'], ['12', 'river-terrace', null]].map(([id, token, name]) => ({ id, token, name, description: null, metadata: null, createdAt: null, updatedAt: null, areaType: null }))) });
+answers.RuleRooms = () => refused('FEATURE_SWITCHED_OFF');
+/** The store and the plant room are used in rules, and the draft moves a wall of each. */
+const reshaped = { ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'store' ? { ...room, polygon: box(0, 12, 13, 20) } : room.key === 'plant' ? { ...room, polygon: box(0, 0, 21, 11) } : room)) }] };
+const { id: _, ...placement } = draft.frame;
+const prism = (polygon: unknown) => JSON.stringify({ kind: 'PRISM_3D', geometry: { type: 'Polygon', coordinates: [] }, zone: { frame: placement, points: polygon, minZ: 0, maxZ: 3 } });
+const digest = createHash('sha256').update('room').digest('hex');
+const approval = { geometryDigest: digest, frameToken: 'site', frameId: '7', frameRevision: 2, fenceSetVersion: 14 };
+const inRules = [['store', 'Store', 'room-00000000000000aa'], ['plant', 'Plant room', 'room-00000000000000bb']];
+const ruled: typeof answers = {
+  Buildings: () => ({ buildings: pages([building]) }),
+  RuleRooms: () => ({ publishedBuilding: {
+    building, roomFences: inRules.map(([roomKey, roomName, fenceToken]) => ({ roomKey, roomName, fenceToken })),
+    floors: plan().publishedBuilding.floors,
+  } }),
+  ReviewZone: ({ geometry }) => ({ reviewZone: { ...approval, geometry: prism(geometry ? JSON.parse(geometry as string).zone.points : box(0, 12, 15, 20)), frameId: geometry ? '7' : null } }),
+  PreviewBuildingPublication: () => ({ previewBuildingPublication: inRules.map(([roomKey, , fenceToken]) => ({ roomKey, fenceToken, ...approval, geometry: prism(reshaped.floors[0].rooms.find(({ key }) => key === roomKey)!.polygon) })) }),
+  PublishBuildingRooms: () => refused('STALE_WRITE'),
+  // Without the heat map, whose tab makes the strip of tabs scroll on a phone.
+  GeoFenceKinds: () => ({ geoFenceKinds: ['POLYGON_2D'] }),
+  GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token: inRules[0][2], name: null, description: null, metadata: null, createdAt: building.updatedAt, kind: 'PRISM_3D', geometry: prism(box(0, 12, 15, 20)) }] }),
+};
 const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
 answers.BuildingVersions = () => ({ buildingVersions: [3, 2, 1].map((version) => ({ version, publishedAt: `2026-12-${10 + version * 3}T09:30:00Z`, publishedBy: version === 2 ? 'lee@example.com' : 'sam@example.com' })) });
 answers.LocalFrames = () => ({ localFrames: pages([{ name: 'Campus north', description: null, metadata: null, createdAt: building.updatedAt, updatedAt: building.updatedAt, ...draft.frame }]) });
@@ -261,6 +282,15 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Publish' }).click();
   }, says: /6 devices lose their place/ },
+  { name: 'rules-rooms', over: ruled, go: (page) => edit(page, 'Rooms'), says: /Usable in rules/ },
+  { name: 'rules-use', over: ruled, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Use Battery room in rules' }).click(); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /in alarm rules\?/ },
+  { name: 'rules-publish', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => { await reviewed(page); await page.getByRole('checkbox', { name: /Store/ }).click(); }, says: /2 rooms used in alarm rules/ },
+  { name: 'rules-stale', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => {
+    await reviewed(page);
+    for (const room of [/Store/, /Plant room/]) await page.getByRole('checkbox', { name: room }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Publish' }).click();
+  }, says: /may have changed since you looked/ },
+  { name: 'rules-geofence', over: ruled, go: async (page) => { await page.goto(`/geofences/${inRules[0][2]}`); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /This geofence belongs to/ },
   { name: 'edit-half-drawn', go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Draw a room' }).click();
@@ -333,6 +363,11 @@ async function rename(page: Page) {
   await edit(page, 'Rooms');
   await page.getByRole('button', { name: /^Stairs/ }).click();
   await page.getByRole('textbox', { name: 'Name of the room' }).fill('Stairwell');
+}
+async function reviewed(page: Page) {
+  await edit(page, 'Rooms');
+  await page.getByRole('button', { name: 'Publish' }).click();
+  await expect(page.getByRole('dialog').getByRole('checkbox')).toHaveCount(2);
 }
 async function edit(page: Page, tab: string) {
   await page.goto(`${PLAN}/edit`);

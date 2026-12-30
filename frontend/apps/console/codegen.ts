@@ -67,7 +67,7 @@ const config: CodegenConfig = {
     },
     './src/gql/buildings/': {
       schema: '../../../backend/services/device-management/graphql/schema.graphql',
-      documents: ['src/lib/api/buildings.ts'],
+      documents: ['src/lib/api/buildings.ts', 'src/lib/api/room-fences.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string', onlyOperationTypes: true },

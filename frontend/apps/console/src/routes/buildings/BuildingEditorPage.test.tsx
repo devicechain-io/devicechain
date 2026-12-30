@@ -39,6 +39,7 @@ beforeEach(() => {
   on = {
     BuildingByToken: () => ({ buildingsByToken: [plan().building] }),
     BuildingDraft: () => ({ buildingDraft: { document: JSON.stringify(draft()), updatedAt: plan().building.updatedAt, severalFloors: false } }),
+    RuleRooms: () => ({ errors: [{ message: 'feature off', extensions: { code: 'FEATURE_SWITCHED_OFF' } }] }),
   };
   setAuthTokenGetter(async () => 'ann');
   vi.stubGlobal('Worker', class {
