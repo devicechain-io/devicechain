@@ -13150,3 +13150,97 @@ type AutomationPackageApplied {
     """(Preview: may change in a minor release.) An earlier request already committed.""" replayed: Boolean!
     """(Preview: may change in a minor release.) Target has changed since staging.""" drifted: Boolean!
 }
+
+# Outcome execution history and Stop discovery
+extend type Query {
+    """(Preview: may change in a minor release.) Offers and runs ordered by review digest. Requires tenant-wide device:read in a personal session."""
+    outcomeExecutions(
+        """Match this intent token exactly."""
+        token: String
+        """Match this frozen review exactly."""
+        reviewDigest: String
+        """Continue with nextCursor from the same filters."""
+        after: String
+        """Maximum rows to return, capped at 100."""
+        first: Int! = 25
+    ): OutcomeExecutionPage!
+    """(Preview: may change in a minor release.) Open permits, even after lease expiry. Requires tenant-wide device:write in a personal session."""
+    outcomeStopTargets(
+        """Continue with the previous page's nextCursor."""
+        after: String
+        """Maximum rows to return, capped at 100."""
+        first: Int! = 25
+    ): OutcomeStopTargetPage!
+}
+
+"""(Preview: may change in a minor release.) A page of outcome history."""
+type OutcomeExecutionPage {
+    """Offers and runs, including closed runs."""
+    rows: [OutcomeExecution!]!
+    """Null at the end of the history."""
+    nextCursor: String
+}
+
+"""(Preview: may change in a minor release.) One reviewed offer and its execution, if started."""
+type OutcomeExecution {
+    """Published intent token."""
+    token: String!
+    """Published version."""
+    version: Int!
+    """Frozen review digest for Start and Stop."""
+    reviewDigest: String!
+    """Terms digest for Start."""
+    termsDigest: String!
+    """Canonical JSON of the reviewed rule."""
+    spec: String!
+    """OFFERED, AWAITING_CONFIRMATION, ACTIVE, CLOSED or EXPIRED, by database time."""
+    state: String!
+    """Approval expiry."""
+    expiresAt: String!
+    """Person who started the permit."""
+    startedBy: String
+    """Start time."""
+    startedAt: String
+    """End of the latest confirmation lease."""
+    confirmedUntil: String
+    """Time the permit closed."""
+    stoppedAt: String
+    """First closure reason code."""
+    stopCode: String
+    """Token of the latest posted bulk change while retained."""
+    lastBulkChange: String
+    """True if delivery of the latest post is still unresolved. A setting already sent may apply after Stop."""
+    pendingDelivery: Boolean!
+    """Preview: may change in a minor release. Delivery evidence for the latest post. Null before the first post."""
+    deliveryStatus: OutcomeDeliveryStatus
+}
+
+"""Preview: may change in a minor release. Strongest stored evidence for the posted setting, including later revisions that carry it."""
+enum OutcomeDeliveryStatus {
+    """Preview: may change in a minor release. Delivery is uncertain, even after Stop or a lost broker reply."""
+    UNKNOWN
+    """Preview: may change in a minor release. The broker accepted the change. It may still arrive after Stop."""
+    HANDED
+    """Preview: may change in a minor release. The device reported the revision as received or rejected."""
+    REPORTED
+    """Preview: may change in a minor release. The device reported application or the bulk change confirmed the setting."""
+    APPLIED
+}
+
+"""(Preview: may change in a minor release.) A page of open permits."""
+type OutcomeStopTargetPage {
+    """Permits a writer can stop."""
+    rows: [OutcomeStopTarget!]!
+    """Null at the end of the list."""
+    nextCursor: String
+}
+
+"""(Preview: may change in a minor release.) Identifies a permit for Stop."""
+type OutcomeStopTarget {
+    """Published intent token."""
+    token: String!
+    """Published version."""
+    version: Int!
+    """Pass this digest to stopOutcomeExecution."""
+    reviewDigest: String!
+}

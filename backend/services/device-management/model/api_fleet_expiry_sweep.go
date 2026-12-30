@@ -126,7 +126,7 @@ func (api *Api) SweepExpiredFleetOperations(ctx context.Context) error {
 	err := api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)
 	// Release the singleton session before reading the broker. Concurrent
 	// readers serialize on the same permit and cursor as a confirmation.
-	if !api.OutcomePreview || len(api.OutcomeProfiles) == 0 || api.OutcomeObserver == nil {
+	if len(api.OutcomeProfiles) == 0 || api.OutcomePreview && api.OutcomeObserver == nil {
 		return err
 	}
 	tenants, discover := api.RDB.TenantsWithMatching(ctx, &OutcomeOffer{}, openOutcomes)
@@ -134,6 +134,10 @@ func (api *Api) SweepExpiredFleetOperations(ctx context.Context) error {
 		return errors.Join(err, discover)
 	}
 	_, sweep := core.ForEachTenant(ctx, tenants, func(ctx context.Context, _ string) error {
+		if !api.OutcomePreview { // retire every permit now: the switch can come back on soon
+			_, err := api.ExpireFleetOperations(ctx)
+			return err
+		}
 		return api.sweepOutcomeResponses(ctx)
 	})
 	return errors.Join(err, sweep)

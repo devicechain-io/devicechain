@@ -56,19 +56,9 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 		return f, err
 	}
 	profile := d.DeviceType.Profile
-	var v DeviceProfileVersion
-	if !profile.ActiveVersion.Valid || fmt.Sprintf("%s@%d", profile.Token, profile.ActiveVersion.Int32) != p.ProfileVersion {
-		return f, gorm.ErrRecordNotFound
-	}
-	if err := tx.Where("device_profile_id = ? AND version = ?", profile.ID, profile.ActiveVersion.Int32).Take(&v).Error; err != nil {
-		return f, err
-	}
-	snap, err := ParseProfileSnapshot(v.Snapshot)
+	snap, version, err := activeOutcomeProfile(tx, profile, s)
 	if err != nil {
 		return f, err
-	}
-	if !s.MatchesEquipment(snap.Outcome) {
-		return f, gorm.ErrRecordNotFound
 	}
 	f.Measurement, f.Setting = outcomeMeasurements(snap.Metrics, p.Profile)
 	rev, err := latestConfigurationRevision(tx, d.ID)
@@ -91,7 +81,7 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 			return f, gorm.ErrRecordNotFound
 		}
 	}
-	doc, _, err := computeDeclaredConfiguration(tx, d.ID, snap.Configuration, &v.ID)
+	doc, _, err := computeDeclaredConfiguration(tx, d.ID, snap.Configuration, &version)
 	if err != nil {
 		return f, err
 	}
@@ -125,23 +115,47 @@ func OutcomeFacts(tx *gorm.DB, s outcome.Spec) (outcome.Facts, error) {
 		f.KeyGeneration = 0
 		return f, ErrOutcomeBaseline
 	}
-	latest, found, err := latestProfileVersion(tx, profile.ID)
+	// The same configuration bytes can survive a rollback. Qualify both sides
+	// of the APPLIED comparison with the activation frozen into the review.
+	activation, err := profileActivation(tx, profile)
 	if err != nil {
 		return f, err
 	}
-	if !found {
-		return f, gorm.ErrRecordNotFound
-	}
-	since := resolveActiveSince(profile.ActiveSince, profile.ActiveVersion, latest)
-	// The same configuration bytes can survive a rollback. Qualify both sides
-	// of the APPLIED comparison with the activation frozen into the review.
-	activation := fmt.Sprintf("%d/%s", profile.ID, since.UTC().Format(time.RFC3339Nano))
 	f.Digest = activation + "#" + rev.Digest
 	f.ReportStatus, f.ReportRevision, f.ReportDigest, f.ReportedAt = r.ReportedStatus.String, r.ReportedRevision.Int64, r.ReportedDigest.String, r.ReportedAt.Time
 	if f.ReportDigest != "" {
 		f.ReportDigest = activation + "#" + f.ReportDigest
 	}
 	return f, nil
+}
+
+// activeOutcomeProfile reads the version the profile runs now. It is not found when that is another
+// version than the rule names, or when it no longer declares the rule's equipment limits.
+func activeOutcomeProfile(tx *gorm.DB, profile *DeviceProfile, s outcome.Spec) (*ProfileSnapshot, uint, error) {
+	if !profile.ActiveVersion.Valid || fmt.Sprintf("%s@%d", profile.Token, profile.ActiveVersion.Int32) != s.Parameters().ProfileVersion {
+		return nil, 0, gorm.ErrRecordNotFound
+	}
+	var v DeviceProfileVersion
+	if err := tx.Where("device_profile_id = ? AND version = ?", profile.ID, profile.ActiveVersion.Int32).Take(&v).Error; err != nil {
+		return nil, 0, err
+	}
+	snap, err := ParseProfileSnapshot(v.Snapshot)
+	if err == nil && !s.MatchesEquipment(snap.Outcome) {
+		err = gorm.ErrRecordNotFound
+	}
+	return snap, v.ID, err
+}
+
+func profileActivation(tx *gorm.DB, profile *DeviceProfile) (string, error) {
+	latest, found, err := latestProfileVersion(tx, profile.ID)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", gorm.ErrRecordNotFound
+	}
+	since := resolveActiveSince(profile.ActiveSince, profile.ActiveVersion, latest)
+	return fmt.Sprintf("%d/%s", profile.ID, since.UTC().Format(time.RFC3339Nano)), nil
 }
 
 // OutcomeActivation distinguishes successive uses of the same profile version.
