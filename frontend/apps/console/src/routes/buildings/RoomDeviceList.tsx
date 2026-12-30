@@ -16,25 +16,31 @@ import { cn } from '@/lib/utils';
 import { AlarmSeverityBadge } from '@/routes/alarms/badges';
 import '@/i18n/lazy/buildings';
 import { DeviceMark } from './DeviceMark';
-import { toDevice, toFloor, toRoom, type FloorSelection } from './floor-selection';
+import { ChosenEquipment, EquipmentRow } from './EquipmentRows';
+import { toDevice, toEquipment, toFloor, toRoom, type FloorSelection } from './floor-selection';
 import { rank } from './live';
+import type { LiveEquipment } from './live-equipment';
 import { readingText, shownReading, stateText, type PlanDevice } from './plan-device';
 
 interface ListProps {
   /** In the order they are shown. */
   floors: BuildingFloor[];
   devices: PlanDevice[];
+  equipment?: readonly LiveEquipment[];
+  /** What the devices linked to equipment are called. */
+  names?: ReadonlyMap<string, string | null>;
   chosen: FloorSelection;
   onChoose: (selection: FloorSelection) => void;
 }
 
 const ROW = 'flex w-full items-center rounded-md px-2 text-start text-sm hover:bg-accent focus-visible:ring-2 max-sm:justify-start';
 
-export function RoomDeviceList({ floors, devices, chosen, onChoose }: ListProps) {
+export function RoomDeviceList({ floors, devices, equipment = [], names, chosen, onChoose }: ListProps) {
   const { t } = useTranslation('buildings');
   const list = useRef<HTMLDivElement>(null);
   const several = floors.length > 1;
   const device = devices.find((d) => d.token === chosen.device);
+  const body = equipment.find(({ key }) => key === chosen.equipment);
   const homeless = devices.filter((d) => d.room === null);
   const inRoom = useMemo(() => {
     const rooms = new Map<string | null, PlanDevice[]>();
@@ -56,21 +62,28 @@ export function RoomDeviceList({ floors, devices, chosen, onChoose }: ListProps)
   const row = (d: PlanDevice) => <li key={d.token}><DeviceRow device={d} chosen={d === device} onChoose={() => onChoose(toDevice(chosen, d))} /></li>;
   const rooms = (floor: BuildingFloor) => floor.rooms.map((room) => {
     const inside = inRoom.get(room.key) ?? [];
+    const standing = equipment.filter(({ roomKey }) => roomKey === room.key);
     const isChosen = chosen.room === room.key;
     return (
       <section key={room.key} aria-label={room.name}>
-        <ToggleButton pressed={isChosen && !device} onClick={() => onChoose(toRoom(chosen, floor.key, room.key))}
+        <ToggleButton pressed={isChosen && !device && !body} onClick={() => onChoose(toRoom(chosen, floor.key, room.key))}
           className={cn(ROW, 'justify-between gap-2 py-1.5 font-medium text-foreground max-sm:justify-between', isChosen && 'bg-primary/10')}>
           <span className="min-w-0 wrap-anywhere">{room.name}</span>
           <span className="shrink-0 text-xs font-normal text-muted-foreground">{t('devices', { count: inside.length })}</span>
         </ToggleButton>
         {inside.length > 0 && <ul>{inside.map(row)}</ul>}
+        {standing.length > 0 && (
+          <ul aria-label={t('equipmentIn', { name: room.name })}>
+            {standing.map((e) => <li key={e.key}><EquipmentRow body={e} chosen={e === body} onChoose={() => onChoose(toEquipment(chosen, e))} className={ROW} /></li>)}
+          </ul>
+        )}
       </section>
     );
   });
   return (
     <SectionPanel title={t('list')} className="lg:max-h-[calc(100vh-13rem)] lg:overflow-y-auto">
       <div ref={list}>
+        {body && <ChosenEquipment body={body} place={places.get(body.roomKey)} device={names?.get(body.binding.device?.token ?? '') ?? undefined} />}
         {device && <Chosen device={device} place={placeOf(device)} />}
         <div className="space-y-3">
           {urgent.length > 0 && (

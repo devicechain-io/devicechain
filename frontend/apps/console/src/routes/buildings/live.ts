@@ -67,7 +67,7 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
  * What the devices of the plan are called. The plan names only those in a room, so the others are asked
  * for, and `chosen` with them: a device about to be placed. Without an answer they keep their ID.
  */
-export function useDeviceNames({ floors, placements }: BuildingPlan, chosen?: string): ReadonlyMap<string, string | null> {
+export function useDeviceNames({ floors, placements }: { floors: BuildingPlan['floors']; placements: readonly { deviceToken: string }[] }, chosen?: string): ReadonlyMap<string, string | null> {
   const known = useMemo(() => new Map(floors.flatMap(({ rooms }) => rooms).flatMap((room) => room.devices.map((d) => [d.token, d.name ?? null] as const))), [floors]);
   const wanted = [...new Set([...placements.map((p) => p.deviceToken), ...(chosen ? [chosen] : [])])].filter((token) => !known.has(token)).sort();
   const key = wanted.join('\n');
