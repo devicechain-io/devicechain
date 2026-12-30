@@ -41,7 +41,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 该决定与在事项独立页面上执行的是同一操作，检查也相同。选择**打开其独立页面**可查看全部信息。作出决定后，事项会保持展开，直到您将其关闭，以便您查看结果。
 
-<GuideShot id="approvals-review" alt="Approvals 页面，其中一项已打开以供审核，即批量更改 Winter setpoints, offices。页面显示提议者、到期时间和 3 个目标，随后是执行契约：共享设置键 setpoint、新值 20.5 和安全限制。下方是确认已审核契约及其目标的复选框，以及勾选前不可用的 Start change 按钮。该项右上角是 Open its own page 和 Close。" />
+<GuideShot id="approvals-review" alt="Approvals 页面，其中一项已打开以供审核，即批量变更 Winter setpoints, offices。页面显示提议者、到期时间和 3 个目标，随后是执行契约：共享设置键 setpoint、新值 20.5 和安全限制。下方是确认已审核契约及其目标的复选框，以及勾选前不可用的 Start change 按钮。该项右上角是 Open its own page 和 Close。" />
 
 ## 列表不完整时 {#incomplete}
 
