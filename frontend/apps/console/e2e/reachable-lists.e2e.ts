@@ -55,12 +55,12 @@ test('the pie legend scrolls to an entry that has no slice', async ({ page }) =>
 const LONG = 'tenant-harbor-operations-site-north-pier-zone-cold-storage-rack-four-unit-0001';
 
 // The console route, with one field of the services' answers replaced by a long value.
-async function longValues(page: Page, baseURL: string, route: string, field: string) {
+async function longValues(page: Page, baseURL: string, route: string, field: string, long = LONG) {
   await prepareReview(page, route, 'populated', 'en', 'light', baseURL);
   await page.route('**/api/**/graphql', async (intercept) => {
     const area = /\/api\/(.+)\/graphql$/.exec(new URL(intercept.request().url()).pathname)![1]!;
     const result = await reviewResponse(area, intercept.request().postDataJSON(), 'populated', route);
-    const body = JSON.stringify(result, (key, value) => (key === field ? LONG : value));
+    const body = JSON.stringify(result, (key, value) => (key === field ? long : value));
     await intercept.fulfill({ contentType: 'application/json', body });
   });
   await page.goto(route);
@@ -83,4 +83,16 @@ test('a long command result is shown in full', async ({ page, baseURL }) => {
   const cell = page.locator('td').filter({ hasText: LONG }).first();
   await expect(cell).toBeVisible();
   expect(await clipped(cell.locator('xpath=descendant-or-self::*'))).toBe(0);
+  await expect(cell.locator('> div')).not.toHaveAttribute('tabindex');
+});
+
+test('a very long command result scrolls within its row, by keyboard too', async ({ page, baseURL }) => {
+  await page.setViewportSize(DESKTOP);
+  await longValues(page, baseURL!, '/command-batches/north-harbor', 'error', 'x'.repeat(8000));
+  const box = page.locator('td').filter({ hasText: 'x'.repeat(100) }).first().locator('> div');
+  await expect(box).toHaveAttribute('tabindex', '0');
+  expect((await box.boundingBox())!.height).toBeLessThanOrEqual(160);
+  await box.focus();
+  await page.keyboard.press('End');
+  await expect.poll(() => box.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(2);
 });

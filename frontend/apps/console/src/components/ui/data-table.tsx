@@ -6,23 +6,44 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 
-export function DataTable({ children, className }: { children: React.ReactNode; className?: string }) {
-  const { t } = useTranslation('common');
+// Whether a scroll box has more than it shows, so it is a tab stop only when there is something to scroll.
+function useOverflows(axis: 'Width' | 'Height') {
   const frame = useRef<HTMLDivElement>(null);
-  const table = useRef<HTMLTableElement>(null);
-  const [scrollable, setScrollable] = useState(false);
+  const content = useRef<HTMLElement>(null);
+  const [overflows, setOverflows] = useState(false);
 
   useEffect(() => {
     const container = frame.current;
-    const content = table.current;
-    if (!container || !content || typeof ResizeObserver === 'undefined') return;
-    const update = () => setScrollable(container.scrollWidth > container.clientWidth);
+    const inner = content.current;
+    if (!container || !inner || typeof ResizeObserver === 'undefined') return;
+    const update = () => setOverflows(container[`scroll${axis}`] > container[`client${axis}`]);
     const observer = new ResizeObserver(update);
     observer.observe(container);
-    observer.observe(content);
+    observer.observe(inner);
     update();
     return () => observer.disconnect();
-  }, []);
+  }, [axis]);
+
+  return { frame, content, overflows };
+}
+
+function LongValue({ children }: { children: React.ReactNode }) {
+  const { frame, content, overflows } = useOverflows('Height');
+  return (
+    <div
+      ref={frame}
+      // On a block inside the cell, because a size cap on the cell itself does not hold in a table.
+      className="max-h-40 w-max max-w-xs overflow-y-auto wrap-anywhere focus-visible:outline-2 focus-visible:outline-ring"
+      tabIndex={overflows ? 0 : undefined}
+    >
+      <div ref={content as React.Ref<HTMLDivElement>}>{children}</div>
+    </div>
+  );
+}
+
+export function DataTable({ children, className }: { children: React.ReactNode; className?: string }) {
+  const { t } = useTranslation('common');
+  const { frame, content, overflows: scrollable } = useOverflows('Width');
 
   return (
     <div
@@ -32,7 +53,7 @@ export function DataTable({ children, className }: { children: React.ReactNode; 
       role={scrollable ? 'region' : undefined}
       aria-label={scrollable ? t('scrollableTable') : undefined}
     >
-      <table ref={table} className="w-full">
+      <table ref={content as React.Ref<HTMLTableElement>} className="w-full">
         {children}
       </table>
     </div>
@@ -104,15 +125,14 @@ export function DataTableCell({
   long,
   ...rest
 }: { children: React.ReactNode; className?: string } & Pick<React.TdHTMLAttributes<HTMLTableCellElement>, 'colSpan'> & {
-    /** A value of any length (an error, a selector): it wraps in full instead of being cut off. */
+    /** A value of any length (an error, a selector): it wraps, and past 10rem of height it scrolls. */
     long?: boolean;
     /** User-guide capture: paint over this cell's (moving) content. See CONVENTIONS.md. */
     'data-shot-mask'?: boolean;
   }) {
   return (
     <td className={cn('px-3 py-2.5 text-sm sm:px-4', className)} {...rest}>
-      {/* On a block inside the cell, because a width cap on the cell itself does not hold in a table. */}
-      {long ? <div className="w-max max-w-xs wrap-anywhere">{children}</div> : children}
+      {long ? <LongValue>{children}</LongValue> : children}
     </td>
   );
 }

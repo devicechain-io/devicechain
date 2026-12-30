@@ -98,7 +98,7 @@ function Pie({
         }}
       >
         {items.map((item, i) => (
-          <Tooltip key={item.label} text={`${item.label}: ${item.value === null ? '—' : fmt(item.value)}`}><li style={{ wordBreak: 'break-all' }}>
+          <Tooltip key={item.label} text={`${item.label}: ${item.value === null ? '—' : fmt(item.value)}`}><li style={{ overflowWrap: 'anywhere' }}>
             <span
               aria-hidden="true"
               style={{
