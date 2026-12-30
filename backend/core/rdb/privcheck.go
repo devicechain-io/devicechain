@@ -136,9 +136,43 @@ func VerifyRuntimePrivileges(ctx context.Context, db *gorm.DB, area string, mani
 	return verifyPrivileges(ctx, db, area, manifest, true)
 }
 
+// Keep the check numbers without suggesting the main login's provisioning SQL.
+type auxiliaryRefusals struct{ *PrivilegeRefusals }
+
+func (e *auxiliaryRefusals) Unwrap() error { return e.PrivilegeRefusals }
+
+func (e *auxiliaryRefusals) Error() string {
+	lines := []string{fmt.Sprintf("%s: refusing auxiliary login %q", e.Area, e.Role)}
+	for _, r := range e.Refusals {
+		lines = append(lines, "  - "+r.Error())
+	}
+	return strings.Join(lines, "\n")
+}
+
+// VerifyAuxiliaryPrivileges checks the actual serving pool against an exact
+// manifest. Pass the expected login from provisioning and pin search_path to
+// area. VerifyMigrationChain can share the same ReadSnapshotDB context.
+func VerifyAuxiliaryPrivileges(ctx context.Context, db *gorm.DB, area, role string, manifest []Grant) error {
+	if role == "" {
+		return fmt.Errorf("%s: an auxiliary login is required", area)
+	}
+	if err := validateRoleManifest(area, manifest, auxiliaryLogin); err != nil {
+		return err
+	}
+	return ReadSnapshotDB(ctx, db, SnapshotOptions{}, func(tx *gorm.DB) error {
+		_, err := verifyRolePrivileges(tx.Statement.Context, tx, area, manifest, true, role)
+		return err
+	})
+}
+
 // verifyPrivileges runs checks 1-7 and 9-14 and, in every case, the always-refused half of check 8;
 // withDML adds check 8's comparison with the manifest, which needs the chain applied.
 func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []Grant, withDML bool) (*PrivilegeReport, error) {
+	return verifyRolePrivileges(ctx, db, area, manifest, withDML, "")
+}
+
+// Only the runtime login (empty auxiliaryRole) participates in stamp overlap.
+func verifyRolePrivileges(ctx context.Context, db *gorm.DB, area string, manifest []Grant, withDML bool, auxiliaryRole string) (*PrivilegeReport, error) {
 	db = db.WithContext(ctx)
 	var who struct {
 		SessionUser string
@@ -167,6 +201,19 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 	if who.SessionUser != who.CurrentUser {
 		refuse(1, "the session runs as %q but acts as %q", who.SessionUser, who.CurrentUser)
 	}
+	if auxiliaryRole != "" {
+		if who.CurrentUser != auxiliaryRole {
+			refuse(1, "expected auxiliary login %q, got %q", auxiliaryRole, who.CurrentUser)
+		}
+		var pinned bool
+		if err := db.Raw(`SELECT pg_catalog.current_schemas(false) = ARRAY[?]::name[]`, area).Row().Scan(&pinned); err != nil {
+			return nil, fmt.Errorf("%s: checking the auxiliary search path: %w", area, err)
+		}
+		if !pinned {
+			refuse(1, "expected only schema %q on the search path", area)
+		}
+	}
+
 	var flags []string
 	for _, f := range []struct {
 		on   bool
@@ -247,16 +294,21 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		refuse(6, "the login has USAGE on another area's schema: %s", joinLimited(foreign, 5))
 	}
 
-	// 7.
+	// 7. Runtime logins may read outside the area. For a limited login even
+	// SELECT on a single column of an outside view can expose other data.
+	read := ""
+	if auxiliaryRole != "" {
+		read = "'SELECT',"
+	}
 	var outside []string
 	if err := db.Raw(`SELECT DISTINCT format('%I.%I %s', n.nspname, c.relname, p.priv)
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		CROSS JOIN unnest(ARRAY['INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p(priv)
+		CROSS JOIN unnest(ARRAY[`+read+`'INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) AS p(priv)
 		WHERE n.nspname <> ? AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 		  AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp\_%'
 		  AND c.relkind IN ('r','p','v','m','f')
 		  AND (has_table_privilege(?::oid, c.oid, p.priv)
-		       OR (p.priv IN ('INSERT','UPDATE','REFERENCES')
+		       OR (p.priv IN (`+read+`'INSERT','UPDATE','REFERENCES')
 		           AND has_any_column_privilege(?::oid, c.oid, p.priv)))
 		ORDER BY 1`, area, who.Oid, who.Oid).Scan(&outside).Error; err != nil {
 		return nil, fmt.Errorf("%s: check 7: %w", area, err)
@@ -279,12 +331,12 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 	}
 	// Sequences too. setval needs UPDATE and nextval USAGE on the sequence alone: given its OID,
 	// which pg_class shows anyone, neither looks the schema up, so the schema USAGE check 6
-	// withholds does not stand between the role and another area's keys. SELECT (currval,
-	// last_value) writes nothing and is left alone, like SELECT on a table above.
+	// withholds does not stand between the role and another area's keys. SELECT follows the same rule
+	// as on tables above.
 	var seqs []string
 	if err := db.Raw(`SELECT format('%I.%I %s', n.nspname, c.relname, p.priv)
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		CROSS JOIN unnest(ARRAY['USAGE','UPDATE']) AS p(priv)
+		CROSS JOIN unnest(ARRAY[`+read+`'USAGE','UPDATE']) AS p(priv)
 		WHERE n.nspname <> ? AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 		  AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp\_%'
 		  AND c.relkind = 'S' AND has_sequence_privilege(?::oid, c.oid, p.priv)
@@ -293,7 +345,11 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 	}
 	outside = append(outside, seqs...)
 	if len(outside) > 0 {
-		refuse(7, "the login can write or attach to relations outside its schema: %s", joinLimited(outside, 5))
+		if auxiliaryRole != "" {
+			refuse(7, "unexpected privileges outside the schema: %s", joinLimited(outside, 5))
+		} else {
+			refuse(7, "the login can write or attach to relations outside its schema: %s", joinLimited(outside, 5))
+		}
 	}
 
 	// 8.
@@ -315,7 +371,22 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		who.Oid, area).Scan(&ownUsage).Error; err != nil {
 		return nil, fmt.Errorf("%s: check 8: %w", area, err)
 	}
-	if len(ownUsage) == 1 && !ownUsage[0] && (withDML || grantsApplied(cat.Stamp)) {
+	if auxiliaryRole != "" {
+		if err := checkManifestTables(area, manifest, cat); err != nil {
+			return nil, err
+		}
+		var executable bool
+		if err := db.Raw(`SELECT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+			WHERE n.nspname = ? AND has_function_privilege(?::oid, p.oid, 'EXECUTE'))`, area, who.Oid).
+			Row().Scan(&executable); err != nil {
+			return nil, fmt.Errorf("%s: checking routine access: %w", area, err)
+		}
+		if executable {
+			refuse(8, "the auxiliary login can execute routines in %q", area)
+		}
+	}
+	missingUsage := len(ownUsage) == 1 && !ownUsage[0] && (withDML || grantsApplied(cat.Stamp))
+	if missingUsage || (auxiliaryRole != "" && len(ownUsage) != 1) {
 		refuse(8, "the login has no USAGE on its own schema %q", area)
 	}
 	var dangerous []string
@@ -328,8 +399,12 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 		refuse(8, "the login holds privileges no runtime role may hold in %q: %s", area, joinLimited(dangerous, 5))
 	}
 	if withDML {
-		report.ExactStamp = cat.Stamp == grantStamp(manifest)
-		report.StampMatched = !foreignGrantStamp(cat.Stamp, manifest)
+		if auxiliaryRole == "" {
+			report.ExactStamp = cat.Stamp == grantStamp(manifest)
+			report.StampMatched = !foreignGrantStamp(cat.Stamp, manifest)
+		} else {
+			report.StampMatched = true
+		}
 		d := diffPrivileges(expectedKeys(manifest, cat.Sequences), cat.Have)
 		var extraRow []string
 		for _, k := range d.Extra {
@@ -411,7 +486,7 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 	}
 
 	// 12.
-	defaults, err := dangerousDefaultPrivileges(db, area, who.Oid, grantsApplied(cat.Stamp))
+	defaults, err := dangerousDefaultPrivileges(db, area, who.Oid, auxiliaryRole != "" || grantsApplied(cat.Stamp))
 	if err != nil {
 		return nil, fmt.Errorf("%s: check 12: %w", area, err)
 	}
@@ -442,6 +517,9 @@ func verifyPrivileges(ctx context.Context, db *gorm.DB, area string, manifest []
 
 	if len(refused.Refusals) > 0 {
 		sort.SliceStable(refused.Refusals, func(i, j int) bool { return refused.Refusals[i].Check < refused.Refusals[j].Check })
+		if auxiliaryRole != "" {
+			return nil, &auxiliaryRefusals{refused}
+		}
 		return nil, refused
 	}
 	return report, nil

@@ -881,3 +881,65 @@ func TestVerifyOnlyWaitsThroughAFirstMigration(t *testing.T) {
 		require.NoError(t, <-job)
 	})
 }
+
+// TestAuxiliaryPrivilegesPostgres checks effective rights on a second login
+// while the ordinary runtime manifest owns the schema comment.
+func TestAuxiliaryPrivilegesPostgres(t *testing.T) {
+	f := newGrantFixture(t)
+	require.NoError(t, f.migrate(1, fxManifest()))
+	ctx := context.Background()
+	role := f.role + "_reader"
+	q := rdb.QuoteIdentifier(role)
+	owner := f.asInstance()
+	fxExec(t, f.super,
+		fmt.Sprintf("CREATE ROLE %s LOGIN PASSWORD '%s'", q, fxRuntimePw),
+		"GRANT CONNECT ON DATABASE "+rdb.QuoteIdentifier(f.instance)+" TO "+q)
+	t.Cleanup(func() {
+		fxExec(t, f.super, "DROP OWNED BY "+q, "DROP ROLE "+q)
+	})
+	grants := []rdb.Grant{
+		{Table: rdb.MigrationTableName(fxArea), Privs: []rdb.Priv{rdb.PrivSelect}},
+		{Table: "fx_widgets", Columns: map[rdb.Priv][]string{
+			rdb.PrivSelect: {"id", "name"}, rdb.PrivInsert: {"id", "name", "tenant_id"}, rdb.PrivUpdate: {"name"},
+		}},
+	}
+	apply := func() error { return rdb.ApplyAuxiliaryGrants(ctx, owner, fxArea, role, grants) }
+	require.Error(t, rdb.ApplyAuxiliaryGrants(ctx, owner, fxArea, f.role, grants))
+	require.NoError(t, apply())
+	open := func() *gorm.DB { return fxOpen(t, f.host, f.port, role, fxRuntimePw, f.instance) }
+	verify := func(db *gorm.DB) error {
+		return rdb.VerifyAuxiliaryPrivileges(ctx, db, fxArea, role, grants)
+	}
+	require.Error(t, verify(open()), "wrong search path")
+	fxExec(t, f.super, "ALTER ROLE "+q+" SET search_path = "+rdb.QuoteIdentifier(fxArea))
+	reader := open()
+	require.NoError(t, verify(reader))
+	require.Error(t, rdb.VerifyAuxiliaryPrivileges(ctx, reader, fxArea, f.role, grants))
+	require.Error(t, rdb.VerifyAuxiliaryPrivileges(ctx, reader, "other", role, grants))
+	require.NoError(t, rdb.VerifyMigrationChain(ctx, reader, fxArea, fxChain(1), false))
+	report, err := rdb.VerifyRuntimePrivileges(ctx, f.asRole(), fxArea, fxManifest())
+	require.NoError(t, err)
+	require.True(t, report.ExactStamp)
+	fxExec(t, reader, "INSERT INTO fx_widgets (id, name, tenant_id) VALUES (101, 'a', 'one')",
+		"UPDATE fx_widgets SET name = 'b' WHERE id = 101")
+	require.Equal(t, "42501", sqlState(reader.Exec("UPDATE fx_widgets SET secret = 'b'").Error))
+
+	fxExec(t, owner, `GRANT UPDATE (secret) ON "fx-area".fx_widgets TO `+q)
+	require.Contains(t, refusedChecks(t, verify(reader)), 8)
+	require.NoError(t, apply())
+	require.NoError(t, verify(reader))
+	fxExec(t, owner, `REVOKE INSERT (name) ON "fx-area".fx_widgets FROM `+q)
+	require.Contains(t, refusedChecks(t, verify(reader)), 8)
+	require.NoError(t, apply())
+
+	fxExec(t, f.super, "CREATE TABLE public.spare_data (id int)", "GRANT SELECT (id) ON public.spare_data TO "+q)
+	require.Contains(t, refusedChecks(t, verify(reader)), 7)
+	fxExec(t, f.super, "DROP TABLE public.spare_data", "GRANT "+rdb.QuoteIdentifier(f.role)+" TO "+q)
+	checks := refusedChecks(t, verify(reader))
+	require.Contains(t, checks, 2)
+	require.Contains(t, checks, 8, "inherited table rights must also reach the effective comparison")
+	fxExec(t, f.super, "REVOKE "+rdb.QuoteIdentifier(f.role)+" FROM "+q, "ALTER ROLE "+q+" CREATEDB")
+	require.Contains(t, refusedChecks(t, verify(reader)), 1)
+	fxExec(t, f.super, "ALTER ROLE "+q+" NOCREATEDB", "CREATE SCHEMA spare AUTHORIZATION "+q)
+	require.Contains(t, refusedChecks(t, verify(reader)), 4)
+}
