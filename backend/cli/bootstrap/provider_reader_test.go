@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-fleet/provider"
 	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/stretchr/testify/require"
 	auth "k8s.io/api/authentication/v1"
@@ -168,7 +169,9 @@ func TestReaderAdminCA(t *testing.T) {
 			}
 			entry, err := cell.issue(t.Context(), readerAdmin(t, token, time.Now().Add(24*time.Hour)), cfg)
 			require.NoError(t, err)
-			restricted, err := readerREST(entry.Kubeconfig)
+			_, err = provider.InventoryReader(entry.Kubeconfig)
+			require.NoError(t, err)
+			restricted, err := clientcmd.RESTConfigFromKubeConfig(entry.Kubeconfig)
 			require.NoError(t, err)
 			require.True(t, bytes.Equal(restricted.CAData, ca))
 			require.True(t, restricted.BearerToken == token && restricted.CAFile == "" && len(restricted.KeyData) == 0)
@@ -205,13 +208,15 @@ func TestReaderPreflight(t *testing.T) {
 func TestReaderRejectExec(t *testing.T) {
 	token := providerHash(providerEntropy())
 	cfg := readerServer(t, token, cell.UID)
-	cluster, err := readerCluster(cfg.Host, cfg.CAData)
-	require.NoError(t, err)
-	raw := readerConfig(cluster, token)
-	raw.AuthInfos["reader"].Exec = &api.ExecConfig{Command: "plugin", APIVersion: "client.authentication.k8s.io/v1beta1"}
+	raw := provider.ReaderConfig(cfg.Host, cfg.CAData, token)
 	data, err := clientcmd.Write(raw)
 	require.NoError(t, err)
-	_, err = readerREST(data)
+	_, err = provider.InventoryReader(data)
+	require.NoError(t, err)
+	raw.AuthInfos["reader"].Exec = &api.ExecConfig{Command: "plugin", APIVersion: "client.authentication.k8s.io/v1beta1"}
+	data, err = clientcmd.Write(raw)
+	require.NoError(t, err)
+	_, err = provider.InventoryReader(data)
 	require.Error(t, err)
 }
 

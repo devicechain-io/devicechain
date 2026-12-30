@@ -4,12 +4,10 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"maps"
-	"net/url"
 	"os"
 	"slices"
 	"time"
@@ -20,15 +18,10 @@ import (
 	v1 "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
-	api "k8s.io/client-go/tools/clientcmd/api"
-	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -111,57 +104,6 @@ func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remov
 	return nil
 }
 
-// Build a fresh cluster from the HTTPS authority and certificates alone.
-// The admin config may also contain credentials and local file references.
-func readerCluster(server string, data []byte) (*api.Cluster, error) {
-	host, err := url.Parse(server)
-	if err != nil || host.Hostname() == "" || server != "https://"+host.Host {
-		return nil, errCustody
-	}
-	certs, err := certutil.ParseCertsPEM(data)
-	if err != nil {
-		return nil, errCustody
-	}
-	ca, err := certutil.EncodeCertificates(certs...)
-	if err != nil {
-		return nil, errCustody
-	}
-	return &api.Cluster{Server: server, CertificateAuthorityData: ca}, nil
-}
-
-func readerConfig(cluster *api.Cluster, token string) api.Config {
-	return api.Config{
-		Clusters:       map[string]*api.Cluster{"remote": cluster},
-		AuthInfos:      map[string]*api.AuthInfo{"reader": {Token: token}},
-		Contexts:       map[string]*api.Context{"reader": {Cluster: "remote", AuthInfo: "reader"}},
-		CurrentContext: "reader",
-	}
-}
-
-// Only accept the canonical generated document, before client-go can resolve
-// files or plugins. Re-encode certificates alone, never trailing key material.
-func readerREST(data []byte) (*rest.Config, error) {
-	raw, err := clientcmd.Load(data)
-	if err != nil || raw.AuthInfos["reader"] == nil || raw.Clusters["remote"] == nil {
-		return nil, errCustody
-	}
-	c, token := raw.Clusters["remote"], raw.AuthInfos["reader"].Token
-	cluster, err := readerCluster(c.Server, c.CertificateAuthorityData)
-	if err != nil || token == "" {
-		return nil, errCustody
-	}
-	expected, err := clientcmd.Write(readerConfig(cluster, token))
-	if err != nil || !bytes.Equal(data, expected) {
-		return nil, errCustody
-	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(data)
-	if err != nil {
-		return nil, errCustody
-	}
-	cfg.WarningHandler = rest.NoWarnings{}
-	return cfg, nil
-}
-
 func (b readerBinding) enrolled(ctx context.Context, admin client.Client) bool {
 	e := &dc.ExecutorEnrollment{}
 	return admin.Get(ctx, client.ObjectKey{Name: "cluster"}, e) == nil && b.UID != "" && string(e.UID) == b.UID && e.DeletionTimestamp == nil
@@ -187,7 +129,7 @@ func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest
 			return nil, errCustody
 		}
 	}
-	cluster, err := readerCluster(cfg.Host, ca)
+	ca, err := provider.ReaderAuthority(cfg.Host, ca)
 	if err != nil || !b.enrolled(ctx, admin) || b.reconcile(ctx, admin, false) != nil {
 		return nil, errCustody
 	}
@@ -207,23 +149,11 @@ func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest
 	if expiry.After(now.Add(readerLifetime+time.Minute)) || !expiry.After(now) {
 		return nil, errCustody
 	}
-	data, err := clientcmd.Write(readerConfig(cluster, req.Status.Token))
+	data, err := clientcmd.Write(provider.ReaderConfig(cfg.Host, ca, req.Status.Token))
 	if err != nil {
 		return nil, errCustody
 	}
-	restricted, err := readerREST(data)
-	if err != nil {
-		return nil, errCustody
-	}
-	scheme := runtime.NewScheme()
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{dc.GroupVersion})
-	for _, kind := range []string{"ExecutorEnrollment", "Instance"} {
-		mapper.Add(dc.GroupVersion.WithKind(kind), meta.RESTScopeRoot)
-	}
-	if dc.AddToScheme(scheme) != nil {
-		return nil, errCustody
-	}
-	reader, err := client.New(restricted, client.Options{Scheme: scheme, Mapper: mapper})
+	reader, err := provider.InventoryReader(data)
 	if err != nil {
 		return nil, errCustody
 	}
@@ -276,7 +206,7 @@ func (s providerSecrets) writeReader(ctx context.Context, b readerBinding, uid t
 			found && old.Generation == b.Generation && old.Intent != b.Intent {
 			return errCustody
 		}
-		if _, err := readerREST(entry.Kubeconfig); err != nil {
+		if _, err := provider.InventoryReader(entry.Kubeconfig); err != nil {
 			return errCustody
 		}
 		if obj.Data == nil {

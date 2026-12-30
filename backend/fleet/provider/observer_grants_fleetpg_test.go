@@ -71,7 +71,7 @@ func TestFleetPGObserverInventory(t *testing.T) {
 	now := time.Now()
 	poll := func(list *api.InstanceList) {
 		now = now.Add(time.Second)
-		require.NoError(t, store.observe(t.Context(), "a", "east", "gen", now, verifiedEnrollment("uid"), list))
+		require.NoError(t, store.ObserveInventory(t.Context(), "a", "east", "gen", "uid", now, verifiedEnrollment("uid"), list))
 	}
 	list := &api.InstanceList{Items: []api.Instance{{
 		ObjectMeta: metav1.ObjectMeta{Name: "one", UID: "one-uid", Generation: 2},

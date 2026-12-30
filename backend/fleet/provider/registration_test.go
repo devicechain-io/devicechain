@@ -145,7 +145,7 @@ func TestRegistrationLateObservation(t *testing.T) {
 	now := time.Now().UTC()
 	poll := func(generation string) {
 		now = now.Add(time.Second)
-		require.NoError(t, s.observe(ctx, g.Project, q.ClusterID, generation, now, nil, &dcv1beta1.InstanceList{}))
+		require.NoError(t, s.ObserveInventory(ctx, g.Project, q.ClusterID, generation, "uid", now, nil, &dcv1beta1.InstanceList{}))
 	}
 	check := func(want bool) {
 		var connected bool
@@ -170,9 +170,29 @@ func TestRegistrationLateObservation(t *testing.T) {
 	next, err := g.RegisterCluster(ctx, q)
 	require.NoError(t, err)
 	require.NoError(t, g.ActivateCluster(ctx, q, next.Generation))
-	poll("")
+	require.NoError(t, s.Observe(ctx, g.Project, q.ClusterID, now, nil, &dcv1beta1.InstanceList{}))
 	poll(r.Generation)
 	check(false)
 	poll(next.Generation)
 	check(true)
+}
+
+func TestInventoryFencesLateWorker(t *testing.T) {
+	g, q := registrationFixture(t)
+	ctx := t.Context()
+	require.NoError(t, g.Finalize(ctx, "admin", "inc1.original"))
+	old, err := g.RegisterCluster(ctx, q)
+	require.NoError(t, err)
+	require.NoError(t, g.ActivateCluster(ctx, q, old.Generation))
+	q.Request, q.Operation, q.ExpectedGeneration = "renew-01", "renew", old.Generation
+	next, err := g.RegisterCluster(ctx, q)
+	require.NoError(t, err)
+	require.NoError(t, g.ActivateCluster(ctx, q, next.Generation))
+	s := NewPostgresStore(g.DB)
+	now := time.Now()
+	require.NoError(t, s.ObserveInventory(ctx, g.Project, q.ClusterID, next.Generation, "uid", now, nil, &dcv1beta1.InstanceList{}))
+	require.NoError(t, s.ObserveInventory(ctx, g.Project, q.ClusterID, old.Generation, "uid", now.Add(time.Hour), nil, nil))
+	var connected bool
+	require.NoError(t, g.DB.Raw("SELECT connected FROM provider_clusters").Scan(&connected).Error)
+	require.True(t, connected)
 }

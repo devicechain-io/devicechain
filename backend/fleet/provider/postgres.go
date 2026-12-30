@@ -162,12 +162,24 @@ func (r inventoryRow) record() (InventoryRecord, error) {
 // The enrollment and Instances are read through their beta endpoints in this slice.
 func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, startedAt time.Time,
 	enrollment *dcv1beta1.ExecutorEnrollment, instances *dcv1beta1.InstanceList) error {
-	return s.observe(ctx, project, cluster, "", startedAt, enrollment, instances)
+	return s.observe(ctx, project, cluster, "", "", startedAt, enrollment, instances)
+}
+
+// ObserveInventory requires the binding captured with the credential.
+func (s *PostgresStore) ObserveInventory(ctx context.Context, project, cluster, generation, pinned string, startedAt time.Time,
+	enrollment *dcv1beta1.ExecutorEnrollment, instances *dcv1beta1.InstanceList) error {
+	if generation == "" || pinned == "" {
+		return ErrRegistration
+	}
+	if enrollment != nil && string(enrollment.UID) != pinned {
+		enrollment, instances = nil, nil
+	}
+	return s.observe(ctx, project, cluster, generation, pinned, startedAt, enrollment, instances)
 }
 
 // Empty generation belongs only to legacy readers. The update holds the
 // cluster lock through the inventory write, including the deletion sweep.
-func (s *PostgresStore) observe(ctx context.Context, project, cluster, generation string, startedAt time.Time,
+func (s *PostgresStore) observe(ctx context.Context, project, cluster, generation, pinned string, startedAt time.Time,
 	enrollment *dcv1beta1.ExecutorEnrollment, instances *dcv1beta1.InstanceList) error {
 	state := ""
 	if generation != "" {
@@ -186,8 +198,9 @@ func (s *PostgresStore) observe(ctx context.Context, project, cluster, generatio
 			SET current_enrollment_uid = ?, enrollment_verified = ?, connected = ?, checked_at = ?,
 				executor = CAST(? AS jsonb)
 			WHERE project_id = ? AND id = ? AND (checked_at IS NULL OR checked_at < ?)
-				AND registration_generation = ? AND registration_state = ?`,
-			uid, verified, instances != nil, startedAt, executor, project, cluster, startedAt, generation, state)
+				AND registration_generation = ? AND registration_state = ?
+				AND (? = '' OR registered_enrollment_uid = ?)`,
+			uid, verified, instances != nil, startedAt, executor, project, cluster, startedAt, generation, state, pinned, pinned)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -211,6 +224,9 @@ func (s *PostgresStore) observe(ctx context.Context, project, cluster, generatio
 			if err := storeObservation(tx, project, cluster, uid, startedAt, instance); err != nil {
 				return err
 			}
+		}
+		if generation != "" {
+			return nil
 		}
 		return s.storeManagedInstances(tx, project, cluster, uid, enrollment.Spec.ManagedInstances)
 	})
