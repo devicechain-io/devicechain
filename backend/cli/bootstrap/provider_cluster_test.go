@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -438,4 +439,121 @@ func TestClusterRemoveForeignEntry(t *testing.T) {
 	before := x.writes
 	require.ErrorIs(t, x.attempt(), errCustody)
 	require.Equal(t, before, x.writes)
+}
+
+func TestClusterDeletingEnrollment(t *testing.T) {
+	x := newClusterFixture(t)
+	e := &dc.ExecutorEnrollment{}
+	require.NoError(t, x.admin.Get(t.Context(), client.ObjectKey{Name: "cluster"}, e))
+	e.Finalizers = []string{"test/hold"}
+	require.NoError(t, x.admin.Update(t.Context(), e))
+	require.NoError(t, x.admin.Delete(t.Context(), e))
+	require.ErrorContains(t, x.attempt(), "dcctl executor enroll")
+	var count int
+	require.NoError(t, x.db.Raw("SELECT count(*) FROM provider_clusters").Scan(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestClusterObserverSecret(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	obj, err := x.k.CoreV1().Secrets("fleet").Get(t.Context(), observerSecret, meta.GetOptions{})
+	require.NoError(t, err)
+	ca, err := os.ReadFile(os.Getenv("PGSSLROOTCERT"))
+	require.NoError(t, err)
+	require.NotEmpty(t, ca)
+	require.Equal(t, map[string][]byte{"dsn": []byte("private-dsn"), "ca.crt": ca}, obj.Data)
+}
+
+func TestClusterReplayForeignEntry(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	api := x.k.CoreV1().Secrets("fleet")
+	bundle, err := api.Get(t.Context(), readerSecret, meta.GetOptions{})
+	require.NoError(t, err)
+	e := x.entry()
+	raw := strings.ReplaceAll(string(bundle.Data[cell.ID]), e.Generation, "foreign")
+	require.NotEqual(t, raw, string(bundle.Data[cell.ID]))
+	bundle.Data[cell.ID] = []byte(raw)
+	_, err = api.Update(t.Context(), bundle, meta.UpdateOptions{})
+	require.NoError(t, err)
+	require.ErrorIs(t, x.attempt(), provider.ErrRegistration)
+	require.Empty(t, x.out.String())
+}
+
+func TestClusterIncompleteReceipt(t *testing.T) {
+	x := newClusterFixture(t)
+	api := x.k.CoreV1().ConfigMaps("fleet")
+	cm, err := api.Get(t.Context(), lifecycleName, meta.GetOptions{})
+	require.NoError(t, err)
+	var state providerReceipt
+	require.NoError(t, json.Unmarshal([]byte(cm.Data[lifecycleKey]), &state))
+	require.Equal(t, completedPhase, state.Operation.Phase)
+	state.Operation.Phase = "publishing"
+	raw, err := json.Marshal(state)
+	require.NoError(t, err)
+	cm.Data[lifecycleKey] = string(raw)
+	_, err = api.Update(t.Context(), cm, meta.UpdateOptions{})
+	require.NoError(t, err)
+	require.ErrorIs(t, x.attempt(), errReceipt)
+	require.Zero(t, x.writes)
+}
+
+func TestClusterRemoveLegacy(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.db.Exec("INSERT INTO provider_clusters(id,project_id,registered_enrollment_uid) VALUES (?,?,?)", cell.ID, cell.Project, cell.UID).Error)
+	x.o.Operation = "remove"
+	require.ErrorContains(t, x.attempt(), "claim it first")
+}
+
+func TestClusterRemoveFenceBeforeCommit(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	x.remove()
+	x.owner = func(ctx context.Context, run *providerRun) error {
+		run.fleet.db = x.db
+		return x.k.CoreV1().ConfigMaps("fleet").Delete(ctx, lifecycleName, meta.DeleteOptions{})
+	}
+	require.Error(t, x.attempt())
+	var state string
+	require.NoError(t, x.db.Raw("SELECT registration_state FROM provider_clusters").Scan(&state).Error)
+	require.Equal(t, "active", state)
+}
+
+func TestClusterRemoveQuotesContext(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	x.remove()
+	x.o.RemoteContext = "it's remote; true"
+	x.admin = interceptor.NewClient(x.admin.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New(x.leak)
+		},
+	})
+	require.Error(t, x.attempt())
+	require.Contains(t, x.out.String(), `kubectl --context 'it'"'"'s remote; true' -n `)
+}
+
+// Accounts of another cluster or enrollment are never named for revocation.
+func TestClusterRegistrationScope(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	want := x.entry().Generation
+	for i, change := range []string{"cluster_id = 'other'", "enrollment_uid = 'other'"} {
+		for _, sql := range []string{
+			"CREATE TABLE copied AS SELECT * FROM provider_registrations WHERE request = 'register-one'",
+			fmt.Sprintf("UPDATE copied SET request = 'copy-%d', generation = 'foreign-%d', %s", i, i, change),
+			"INSERT INTO provider_registrations SELECT * FROM copied",
+			"DROP TABLE copied",
+		} {
+			require.NoError(t, x.db.Exec(sql).Error)
+		}
+	}
+	g := provider.GrantOperator{DB: x.db, Project: cell.Project}
+	_, _, generations, err := g.ClusterRegistration(t.Context(), cell.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{want}, generations)
+	g.Project = "other"
+	_, _, _, err = g.ClusterRegistration(t.Context(), cell.ID)
+	require.ErrorIs(t, err, provider.ErrRegistration)
 }
