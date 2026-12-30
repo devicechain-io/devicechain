@@ -165,6 +165,7 @@ fleetSnapshotScalePreview:
 buildingsPreview:
   enabled: true
   v2Writes: true
+  v3Writes: true
 zones3dPreview:
   enabled: true
 usageReports:
@@ -213,6 +214,9 @@ functionalAreas:
 	}
 	if optIn := envOf(*dm, "DC_BUILDINGS_V2_WRITES"); optIn == nil || optIn.Value != "true" {
 		t.Errorf("building v2 writes after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_BUILDINGS_V3_WRITES"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("building v3 writes after upgrade = %v, want true", optIn)
 	}
 	if optIn := envOf(*dm, "DC_ZONES_3D_PREVIEW"); optIn == nil || optIn.Value != "true" {
 		t.Errorf("DC_ZONES_3D_PREVIEW after upgrade = %v, want true", optIn)

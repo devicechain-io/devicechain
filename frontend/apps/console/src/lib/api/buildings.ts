@@ -434,13 +434,14 @@ export async function listVersions(token: string, session: Session) {
  * `room`: the server refused one room of the plan and says which and why. `invalid`: it says in its own
  * words what it does not accept.
  */
-export type WriteProblem = { is: 'conflict' | 'upgrading' | 'off' | 'forbidden' | 'picture' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string } | { is: 'invalid'; reason: string };
+export type WriteProblem = { is: 'conflict' | 'upgrading' | 'off' | 'forbidden' | 'picture' | 'elsewhere' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string } | { is: 'invalid'; reason: string };
 
 export function writeProblem(err: unknown): WriteProblem {
   if (isStaleWrite(err)) return { is: 'conflict' };
   if (refusedAsUnserved(err, UNSERVED)) return { is: 'upgrading' };
   if (switchedOff(err)) return { is: 'off' };
   if (isForbiddenError(err)) return { is: 'forbidden' };
+  if (serverErrorCode(err) === 'DEVICE_PLACED_ELSEWHERE') return { is: 'elsewhere' };
   if (!(err instanceof GraphQLRequestError) || !err.errors?.length) return { is: 'unknown' };
   const [{ message, extensions }] = err.errors;
   if (typeof extensions?.room === 'string') return { is: 'room', room: extensions.room, reason: String(extensions.reason) };

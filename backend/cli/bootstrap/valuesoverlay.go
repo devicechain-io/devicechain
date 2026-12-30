@@ -153,6 +153,7 @@ var tunableValues = []string{
 	// the instance object store, and the chart refuses it without fleetSnapshotScalePreview.
 	"buildingsPreview.enabled",
 	"buildingsPreview.v2Writes",
+	"buildingsPreview.v3Writes",
 	// Preview: approved intents may change devices, in tenants that also allow it. Off by default.
 	"intentExecutionPreview.enabled",
 	// Preview: bulk changes of device group membership may run. Off by default.

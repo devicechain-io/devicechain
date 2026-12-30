@@ -312,13 +312,14 @@ mientras una versión publicada la siga mostrando.
 
 ## Activar la función {#enable}
 
-Esta parte es para operadores. Los planos de edificios tienen dos interruptores, ambos desactivados por
+Esta parte es para operadores. Los planos de edificios tienen tres interruptores, todos desactivados por
 defecto:
 
 | Ajuste | Qué hace |
 |---|---|
 | `buildingsPreview.enabled` | Ofrece planos de edificios con una planta y sus imágenes. También necesita `fleetSnapshotScalePreview.enabled`; sin él, la actualización se rechaza. |
 | `buildingsPreview.v2Writes` | Permite además guardar y publicar planos con varias plantas. Necesita `buildingsPreview.enabled`. |
+| `buildingsPreview.v3Writes` | Permite además guardar y publicar planos con equipos. Necesita `buildingsPreview.v2Writes`. |
 
 Antes de empezar:
 
@@ -328,7 +329,7 @@ Antes de empezar:
   [almacén de objetos de la instancia](../deployment/bootstrap.md#object-store). Sin él no se puede guardar
   ninguna imagen, y un plano sin imagen no se puede publicar. Un almacén en un volumen `ReadWriteOnce`
   necesita en un solo nodo todos los pods que lo usan, y device-management pasa a ser uno de ellos.
-- **Ten en cuenta qué hace el otro interruptor.** `fleetSnapshotScalePreview.enabled` abre también una vista
+- **Ten en cuenta qué hace el interruptor de los cambios masivos.** `fleetSnapshotScalePreview.enabled` abre también una vista
   previa de los [cambios masivos](../guides/bulk-changes.md). Los edificios lo necesitan porque comprueba que
   todos los pods de device-management ejecutan la misma imagen.
 

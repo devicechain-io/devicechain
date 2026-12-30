@@ -305,12 +305,13 @@ version still shows it.
 
 ## Switching it on {#enable}
 
-This part is for operators. Building plans have two switches, both off by default:
+This part is for operators. Building plans have three switches, all off by default:
 
 | Setting | What it does |
 |---|---|
 | `buildingsPreview.enabled` | Serves building plans with one floor, and their pictures. It needs `fleetSnapshotScalePreview.enabled` as well; without it, the upgrade is refused. |
 | `buildingsPreview.v2Writes` | Also allows plans with several floors to be saved and published. It needs `buildingsPreview.enabled`. |
+| `buildingsPreview.v3Writes` | Also allows plans with equipment to be saved and published. It needs `buildingsPreview.v2Writes`. |
 
 Before you start:
 
@@ -320,7 +321,7 @@ Before you start:
   [instance object store](../deployment/bootstrap.md#object-store). Without one, no picture can be stored,
   and a plan without a picture cannot be published. A store on a `ReadWriteOnce` volume needs all pods
   that use it on one node, and device-management becomes one of them.
-- **Know what the second switch does.** `fleetSnapshotScalePreview.enabled` also opens a preview of
+- **Know what the switch for bulk changes does.** `fleetSnapshotScalePreview.enabled` also opens a preview of
   [bulk changes](../guides/bulk-changes.md). Buildings need it because it checks that all device-management
   pods run the same image.
 
