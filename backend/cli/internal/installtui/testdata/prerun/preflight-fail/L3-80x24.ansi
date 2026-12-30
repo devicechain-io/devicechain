@@ -3,7 +3,7 @@
 │                                                                              │
 │ … 7 lines above                                                              │
 │ › \x1b[7mFAIL\x1b[m        engine memory: 6.0Gi                                           │
-│               fix: give Docker >= 4 CPUs and >= 8Gi, or re-run install with  │
+│               fix: give Docker >= 7 CPUs and >= 8Gi, or re-run install with  │
 │                    --compact                                                 │
 │   \x1b[38;5;221mWARN\x1b[m        storage driver: vfs                                            │
 │ \x1b[1mPorts & registry\x1b[m                                                             │

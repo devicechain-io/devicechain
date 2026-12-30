@@ -223,9 +223,9 @@ export function Combobox({
                 >
                   <Check size={14} className={cn('mt-0.5 shrink-0', isSelected ? 'opacity-100' : 'opacity-0')} />
                   <span className="min-w-0">
-                    <span className={cn('block', o.wrap ? 'break-all' : 'truncate')}>{optionLabel(o)}</span>
+                    <span className={cn('block', o.wrap ? 'break-all' : 'wrap-anywhere')}>{optionLabel(o)}</span>
                     {o.description && (
-                      <span className="block truncate text-xs text-muted-foreground">{o.description}</span>
+                      <span className="block wrap-anywhere text-xs text-muted-foreground">{o.description}</span>
                     )}
                   </span>
                 </button>

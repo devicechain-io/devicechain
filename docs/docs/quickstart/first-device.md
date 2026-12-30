@@ -32,7 +32,8 @@ tools is missing. A gap costs you the first ten seconds rather than ten minutes.
 - **OpenTofu 1.10 or later.** The preflight checks that `tofu` (or `terraform`) is there and
   refuses a version older than 1.10, so an old binary stops the run before anything is created.
   `tofu version` prints yours.
-- **Room for the cluster.** The preflight warns when Docker has fewer than 4 CPUs or less than
+- **Room for the cluster.** Docker needs at least 7 CPUs for the full-size install; fewer than 4
+  is refused. With `--compact` the preflight warns below 2. It also warns when Docker has less than
   8 GiB of memory, and needs 40 GiB of free disk for images and database volumes. On Docker
   Desktop, set these under **Settings → Resources**. Step 1 installs with `--compact`, which
   lowers what every pod asks for so that the instance fits a laptop.

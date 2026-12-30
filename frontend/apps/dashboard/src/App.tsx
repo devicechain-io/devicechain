@@ -1548,7 +1548,8 @@ function Centered({ children, 'data-shot': shot }: { children: React.ReactNode; 
     <div
       data-shot={shot}
       style={{
-        height: '100%',
+        // Not `height`: a card taller than the screen would be centred with its top above the scroll.
+        minHeight: '100%',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
