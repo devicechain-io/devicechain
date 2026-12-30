@@ -188,7 +188,7 @@ const towered = async (page: Page) => {
 };
 const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: (page: Page) => Promise<void>; says: RegExp; scene?: boolean }[] = [
   { name: 'list', go: async (page) => { await page.goto('/buildings'); }, says: /Warehouse by the river/ },
-  { name: 'list-off', over: { Buildings: () => refused('FEATURE_SWITCHED_OFF') }, go: async (page) => { await page.goto('/buildings'); }, says: /not switched on/ },
+  { name: 'list-off', over: { Buildings: () => refused('FEATURE_SWITCHED_OFF'), BuildingsOn: () => refused('FEATURE_SWITCHED_OFF') }, go: async (page) => { await page.goto('/buildings'); }, says: /not switched on/ },
   { name: 'plan', go: drawn, says: /Needs a place/ },
   { name: 'plan-device', go: async (page) => { await drawn(page); await page.locator('[data-pin="cold-1"]').click(); await expect(page.getByTestId('chosen-device')).toBeVisible(); }, says: /too-warm/ },
   { name: 'plan-room', go: async (page) => { await drawn(page); await page.getByRole('button', { name: /^Floor picture/ }).click(); await page.getByRole('button', { name: /^Plant room/ }).click(); }, says: /Plant room/ },
@@ -809,4 +809,11 @@ test('a customer picks a floor, a room and a device with the keyboard at 390 px'
   await expect(page.getByRole('radio', { name: /^Floor 1/ })).toBeChecked();
   await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('[data-room-drawing]').filter({ has: page.locator('[data-pin="cold-1"]') })).toBeInViewport();
+});
+
+for (const on of [true, false]) test(`the sidebar ${on ? 'has' : 'has no'} entry for buildings when they are switched ${on ? 'on' : 'off'}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', 1440, 'en', on ? {} : { BuildingsOn: () => refused('FEATURE_SWITCHED_OFF') });
+  await page.goto('/geofences');
+  await expect(page.locator('a[href="/local-frames"]')).toBeVisible();
+  await expect(page.locator('a[href="/buildings"]')).toHaveCount(on ? 1 : 0);
 });
