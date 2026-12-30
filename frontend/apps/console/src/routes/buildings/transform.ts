@@ -27,6 +27,16 @@ export function toPixels({ originX, originY, metresPerPixel, turnDegrees }: Back
   return [originX + right / metresPerPixel, originY - ahead / metresPerPixel];
 }
 
+const MM = 0.001;
+/** Whether one of the points lies beside the picture, by more than rounding. */
+export function reachesOutside(points: readonly Point[], lie: Backdrop, { widthPx, heightPx }: { widthPx: number; heightPx: number }): boolean {
+  const slack = MM / lie.metresPerPixel;
+  return points.some((point) => {
+    const [x, y] = toPixels(lie, point);
+    return x < -slack || y < -slack || x > widthPx + slack || y > heightPx + slack;
+  });
+}
+
 /** The part of the picture that is shown, and where: screen = left + (pixel - x) * scale. */
 export interface View {
   x: number;

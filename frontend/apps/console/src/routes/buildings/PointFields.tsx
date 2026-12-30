@@ -6,12 +6,22 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { FormField } from '@/components/ui/form-field';
 import { IconButton } from '@/components/ui/icon-button';
 import { NumberField } from '@/components/ui/number-field';
 import '@/i18n/lazy/buildings';
 import { mm, type Point } from './transform';
 
 const ANY_STEP = 'any';
+
+/** A number under its name. A cleared one stays so, as not a number: the plan is not saved with it. */
+export function Field({ id, label, description, value, min, max, onChange }: { id: string; label: string; description?: string; value: number; min?: number; max?: number; onChange: (value: number) => void }) {
+  return (
+    <FormField label={label} htmlFor={id} description={description}>
+      <NumberField id={id} value={Number.isNaN(value) ? '' : String(value)} min={min} max={max} step={ANY_STEP} emptyOnInvalid onValueChange={(text) => onChange(text === '' ? NaN : Number(text))} />
+    </FormField>
+  );
+}
 
 export type OpenPlace = readonly [number | '', number | ''];
 
