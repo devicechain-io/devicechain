@@ -189,9 +189,10 @@ para quien ve el edificio entero, una sala lleva el nombre de su área o, si no 
 y las plantas se numeran desde 1. El widget no tiene la imagen de la planta ni las vistas apilada y en 3D, y en
 él no puedes cambiar el edificio.
 
-**Qué momento muestra.** Siempre el estado actual. Un
-[intervalo personalizado](./viewing-dashboards-in-dash.md#custom-range) no se aplica, y el widget lo dice.
-**Pausar** retiene las lecturas y las alarmas. Las salas y el lugar de los dispositivos se siguen leyendo cada
+**Qué momento muestra.** El estado actual. No puede mostrar el pasado: con un
+[intervalo personalizado](./viewing-dashboards-in-dash.md#custom-range) no muestra las lecturas de ese tiempo, y
+lo dice. Tanto **Pausar** como un intervalo personalizado retienen las lecturas y las alarmas que el widget muestra
+en ese momento, hasta que vuelves al panel en vivo. Las salas y el lugar de los dispositivos se siguen leyendo cada
 minuto. La regla para más de 200 dispositivos es la misma que en la página del edificio.
 
 **Permisos.** Quien mira el panel necesita `device:read`, `state:read` para las lecturas, `alarm:read` para las

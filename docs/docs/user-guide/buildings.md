@@ -186,9 +186,11 @@ who see the whole building, a room is called after its area, or *Room 1*, *Room 
 floors are numbered from 1. The widget has no floor picture and no stacked or 3D view, and you cannot change
 the building in it.
 
-**Which moment it shows.** Always the current state. A [custom range](./viewing-dashboards-in-dash.md#custom-range)
-does not apply, and the widget says so. **Pause** holds the readings and alarms. Rooms and the places of the
-devices are still read again every minute. The rule for more than 200 devices is the same as on the building page.
+**Which moment it shows.** The current state. It cannot show the past: with a
+[custom range](./viewing-dashboards-in-dash.md#custom-range) it does not show the readings of that time, and says
+so. **Pause** and a custom range both hold the readings and alarms that the widget shows at that moment, until you
+return to the live dashboard. Rooms and the places of the devices are still read again every minute. The rule for
+more than 200 devices is the same as on the building page.
 
 **Rights.** The viewer needs `device:read`, `state:read` for readings, `alarm:read` for alarms, and
 `location:installed:read` or `location:read` for the marks on the drawing. If one of the last three is missing,
