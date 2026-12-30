@@ -24,15 +24,23 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/stretchr/testify/require"
 
+	"github.com/devicechain-io/dc-edge-agent/config"
 	"github.com/devicechain-io/dc-edge-agent/industrial"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/ota"
 	dctest "github.com/devicechain-io/dc-microservice/test"
 )
 
+func testSite(dir string) industrial.Site {
+	var c config.IndustrialReadsConfiguration
+	_ = json.Unmarshal([]byte(`{"endpoints":[{"name":"press7","driver":"modbus-tcp","address":"127.0.0.1:1","children":["press7-motor"],
+		"registers":[{"unit":1,"table":"input","first":0,"last":9}]}]}`), &c)
+	return industrial.Site{StopFile: filepath.Join(dir, industrialStopFile), Endpoints: c.Endpoints}
+}
+
 func newGateway(dir, owner string, drivers map[string]industrial.Driver) *gatewayConfig {
 	return &gatewayConfig{dir: dir, owner: owner, log: testLogger(), send: func([]byte) error { return nil },
-		reads: industrial.New("gw", drivers, func(context.Context, []industrial.Reading) error { return nil }, testLogger())}
+		reads: industrial.New("gw", testSite(dir), drivers, func(context.Context, []industrial.Reading) error { return nil }, testLogger())}
 }
 
 // openGateway is what a start of the agent does with its store.
@@ -59,7 +67,7 @@ func TestGatewayReconnect(t *testing.T) {
 			r := &configRig{T: t, cloud: mqttConnect(t, addr, "platform"), reports: make(chan mqtt.Message, 32)}
 			cfg := cmdConfigNoListener(addr, dctest.JetStreamStoreDir(t))
 			cfg.Commands.Enabled, cfg.Status.Disabled = false, true
-			require.NoError(t, json.Unmarshal([]byte(`{"industrialReads":true}`), &cfg))
+			require.NoError(t, json.Unmarshal([]byte(`{"industrialReads":{"enabled":true}}`), &cfg))
 			if upgrade {
 				pub, _, err := ed25519.GenerateKey(nil)
 				require.NoError(t, err)
@@ -245,7 +253,7 @@ func (r *fieldRig) start(drivers bool) {
 	}
 	var known map[string]industrial.Driver
 	if drivers {
-		known = map[string]industrial.Driver{industrial.ModbusTCP: func(ctx context.Context, _ industrial.Source, _ industrial.Emit) error {
+		known = map[string]industrial.Driver{industrial.ModbusTCP: func(ctx context.Context, _ industrial.Source, _ industrial.Dial, _ industrial.Emit) error {
 			r.running.Add(1)
 			defer r.running.Add(-1)
 			<-ctx.Done()
@@ -296,6 +304,15 @@ func TestGatewayPlanAcrossUpgrades(t *testing.T) {
 		r.expect(0, ota.ConfigRejected, ota.ConfigRejected)
 		r.start(true)
 		r.c.replay()
+		r.expect(1, ota.ConfigApplied)
+
+		// The site's own stop is not reported as applied, and is not undone by the platform.
+		stop := filepath.Join(r.dir, industrialStopFile)
+		require.NoError(t, os.WriteFile(stop, nil, 0o600))
+		r.c.receive(plan)
+		r.expect(0, ota.ConfigRejected)
+		require.NoError(t, os.Remove(stop))
+		r.c.receive(plan)
 		r.expect(1, ota.ConfigApplied)
 
 		// A bad revision leaves the accepted plan running and is reported as what it is.

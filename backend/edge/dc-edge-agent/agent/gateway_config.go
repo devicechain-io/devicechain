@@ -25,6 +25,8 @@ import (
 
 const (
 	gatewayFile = "gateway-config"
+	// While this file exists in the store directory, no equipment is read.
+	industrialStopFile = "industrial-reads.stop"
 
 	// A site keeps reading its last accepted plan this long after the platform last sent it.
 	planLease = 24 * time.Hour
@@ -243,8 +245,11 @@ func (a *Agent) startGatewayConfig(ctx context.Context) func() {
 	c := &gatewayConfig{
 		dir: a.cfg.Local.StoreDir, owner: up.desiredTopic(),
 		inbox: make(chan []byte, 8), connected: make(chan struct{}, 1),
-		send:  reportSender{up}.Send,
-		reads: industrial.New(up.gateway, a.industrialDrivers, a.industrialSink, a.log), log: a.log,
+		send: reportSender{up}.Send,
+		reads: industrial.New(up.gateway, industrial.Site{
+			StopFile:  filepath.Join(a.cfg.Local.StoreDir, industrialStopFile),
+			Endpoints: a.cfg.IndustrialReads.Endpoints,
+		}, a.industrialDrivers, a.industrialSink, a.log), log: a.log,
 	}
 	up.config = c
 	if err := c.load(); err != nil {

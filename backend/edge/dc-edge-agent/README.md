@@ -326,6 +326,40 @@ receives nothing. It also needs the status report (`status.disabled` off): the p
 to a gateway that has reported them enabled, so the agent refuses to start with both settings. Switching it off later leaves the streams and ledger on disk untouched; delete
 `edge-command-*` from the store deliberately if you want them gone.
 
+## Reading equipment (Preview)
+
+Off by default, and not finished: this build has no equipment driver yet, so it refuses every
+reading plan. What is in place is who decides what. The platform sends a plan (`industrialReadsV1` in
+the gateway device's own configuration) that names endpoints by name. The site's file says what those
+names are and what may be read there, and a plan that asks for anything else is refused as a whole:
+
+```json
+"industrialReads": {
+  "enabled": true,
+  "endpoints": [
+    {
+      "name": "press7",
+      "driver": "modbus-tcp",
+      "address": "10.20.0.17:502",
+      "children": ["press7-motor"],
+      "registers": [{ "unit": 1, "table": "input", "first": 0, "last": 99 }]
+    }
+  ]
+}
+```
+
+- `address` is an exact private IP address and port, never a host name. `children` are the devices
+  behind this gateway that may be given values from this endpoint; the gateway itself is refused.
+- `registers` are the only registers that are asked for, counted from zero with both ends included.
+- The agent only reads. A request that is not a read of listed registers is not sent; the connection
+  is closed instead.
+- **To stop all reading at once**, create the file `industrial-reads.stop` in `local.storeDir`. It takes
+  effect within a second, the platform cannot undo it, and deleting the file starts reading again.
+- Without the platform the site keeps reading its last accepted plan for 24 hours, restarts included.
+  Then it stops until the platform sends the plan again.
+- Changes to this block need a restart of the agent. Add the block only after the agent runs a version
+  that knows it: an older one refuses to start with it.
+
 ## Configuration
 
 Typed and fail-closed: unknown/invalid keys are rejected at startup. JSON:

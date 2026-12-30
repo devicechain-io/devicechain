@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/devicechain-io/dc-edge-agent/config"
 )
 
 const press = `{"enabled":true,"sources":[{"endpoint":"press7","driver":"modbus-tcp","intervalSeconds":5,"points":[
@@ -33,9 +36,18 @@ func (s sink) take(_ context.Context, readings []Reading) error {
 func supervise(t *testing.T, d Driver) (*Supervisor, sink) {
 	t.Helper()
 	out := sink{make(chan Reading, 64)}
-	s := New("gw1", map[string]Driver{ModbusTCP: d}, out.take, slog.New(slog.DiscardHandler))
+	s := New("gw1", site(t, "127.0.0.1:1"), map[string]Driver{ModbusTCP: d}, out.take, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { s.Set(nil, 0) })
 	return s, out
+}
+
+func site(t *testing.T, address string) Site {
+	t.Helper()
+	unit, first, last := uint8(1), uint16(10), uint16(19)
+	return Site{StopFile: filepath.Join(t.TempDir(), "stop"), Endpoints: []config.IndustrialEndpoint{{
+		Name: "press7", Driver: ModbusTCP, Address: address, Children: []string{"press7-motor", "press7-pump"},
+		Registers: []config.RegisterRange{{Unit: &unit, Table: "input", First: &first, Last: &last}},
+	}}}
 }
 
 func judged(t *testing.T, s *Supervisor, raw string) *Plan {
@@ -53,7 +65,7 @@ func TestOldWorkerEmitsNothing(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				release, late := make(chan struct{}), make(chan error, 1)
 				workers := 0
-				s, out := supervise(t, func(ctx context.Context, src Source, emit Emit) error {
+				s, out := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
 					workers++
 					if workers == 1 {
 						<-release
@@ -93,7 +105,7 @@ func TestOldWorkerEmitsNothing(t *testing.T) {
 // Ending a plan waits for the value that is on its way out. (Real time: a goroutine that waits for
 // a lock does not let a synctest clock advance.)
 func TestEndingWaitsForTheSink(t *testing.T) {
-	s, _ := supervise(t, func(ctx context.Context, _ Source, emit Emit) error {
+	s, _ := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
 		_ = emit(time.Now(), []Sample{{Value: 1}})
 		<-ctx.Done()
 		return nil
@@ -115,7 +127,7 @@ func TestEndingWaitsForTheSink(t *testing.T) {
 
 func TestPlanEndsWithItsLease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s, out := supervise(t, func(ctx context.Context, _ Source, emit Emit) error {
+		s, out := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
 			for ctx.Err() == nil {
 				_ = emit(time.Now(), []Sample{{Value: 1}})
 				select {
@@ -143,7 +155,7 @@ func TestPlanEndsWithItsLease(t *testing.T) {
 
 func TestFailedReadIsNotAValue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s, out := supervise(t, func(ctx context.Context, _ Source, emit Emit) error {
+		s, out := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
 			_ = emit(time.Now(), []Sample{
 				{Point: 0, Value: 7, Err: errors.New("timeout")}, {Point: 0, Value: math.NaN()},
 				{Point: 0, Value: math.Inf(1)}, {Point: 0, Value: math.MaxFloat64 * 1, Err: context.Canceled},
@@ -163,7 +175,7 @@ func TestFailedReadIsNotAValue(t *testing.T) {
 func TestFailingDriverRunsAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		runs := 0
-		s, _ := supervise(t, func(context.Context, Source, Emit) error {
+		s, _ := supervise(t, func(context.Context, Source, Dial, Emit) error {
 			if runs++; runs%2 == 0 {
 				panic("bad frame")
 			}
@@ -171,13 +183,14 @@ func TestFailingDriverRunsAgain(t *testing.T) {
 		})
 		s.Set(judged(t, s, press), 2*time.Hour)
 		time.Sleep(time.Hour)
+		synctest.Wait()
 		require.Greater(t, runs, 50)
 		require.Less(t, runs, 130)
 	})
 }
 
 func TestParse(t *testing.T) {
-	drivers := map[string]Driver{ModbusTCP: func(context.Context, Source, Emit) error { return nil }}
+	drivers := map[string]Driver{ModbusTCP: func(context.Context, Source, Dial, Emit) error { return nil }}
 	parse := func(raw string) (*Plan, error) { return Parse([]byte(raw), "gw1", drivers) }
 	p, err := parse(press)
 	require.NoError(t, err)

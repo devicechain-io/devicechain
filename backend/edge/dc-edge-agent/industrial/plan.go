@@ -14,20 +14,21 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-edge-agent/config"
 	"github.com/devicechain-io/dc-microservice/core"
 )
 
 // Limits of one plan.
 const (
 	MaxPlanBytes       = 48 * 1024 // the whole document has 64 KiB; 256 full points take about 40
-	MaxSources         = 8
+	MaxSources         = config.MaxIndustrialEndpoints
 	MaxPoints          = 256
 	MaxIntervalSeconds = 86400
 	maxMetricBytes     = 128
 )
 
 // ModbusTCP names the Modbus TCP driver in a plan.
-const ModbusTCP = "modbus-tcp"
+const ModbusTCP = config.DriverModbusTCP
 
 // ErrUnsupported is the answer to a plan this build has no driver for.
 var ErrUnsupported = errors.New("this agent cannot run industrial reads")

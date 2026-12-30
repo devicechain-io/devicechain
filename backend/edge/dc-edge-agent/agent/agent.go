@@ -417,7 +417,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 
-	if a.cfg.IndustrialReads {
+	if a.cfg.IndustrialReads.Enabled {
 		join := a.startGatewayConfig(ctx)
 		defer join()
 		defer stop()

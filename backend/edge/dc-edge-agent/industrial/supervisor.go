@@ -17,6 +17,7 @@ import (
 // Why an accepted plan is not being read. The agent reports these to the platform.
 const (
 	HaltedExpired  = "the platform has not refreshed this plan in time"
+	HaltedAtSite   = "reading is stopped at the site"
 	HaltedStopping = "a worker of the previous plan has not stopped yet"
 )
 
@@ -43,7 +44,7 @@ type Emit func(at time.Time, samples []Sample) error
 
 // Driver reads one source until ctx ends or the connection fails. The supervisor runs it again
 // after an error, with a growing delay, so a driver has no retry loop of its own.
-type Driver func(ctx context.Context, src Source, emit Emit) error
+type Driver func(ctx context.Context, src Source, dial Dial, emit Emit) error
 
 // Sink keeps readings. It must return within a bounded time: ending a plan waits for it.
 type Sink func(ctx context.Context, readings []Reading) error
@@ -51,6 +52,7 @@ type Sink func(ctx context.Context, readings []Reading) error
 // Supervisor runs at most one plan at a time.
 type Supervisor struct {
 	gateway  string
+	site     Site
 	drivers  map[string]Driver
 	sink     Sink
 	log      *slog.Logger
@@ -74,15 +76,24 @@ type Supervisor struct {
 }
 
 // New builds a supervisor for the children of one gateway. It has no plan yet.
-func New(gateway string, drivers map[string]Driver, sink Sink, log *slog.Logger) *Supervisor {
+func New(gateway string, site Site, drivers map[string]Driver, sink Sink, log *slog.Logger) *Supervisor {
 	none := make(chan struct{})
 	close(none)
-	return &Supervisor{gateway: gateway, drivers: drivers, sink: sink, log: log,
+	return &Supervisor{gateway: gateway, site: site, drivers: drivers, sink: sink, log: log,
 		joinWait: 5 * time.Second, changed: make(chan struct{}, 1), workers: none}
 }
 
-// Judge says whether this agent can run a plan, without running it.
-func (s *Supervisor) Judge(raw []byte) (*Plan, error) { return Parse(raw, s.gateway, s.drivers) }
+// Judge says whether this agent can and may run a plan, without running it.
+func (s *Supervisor) Judge(raw []byte) (*Plan, error) {
+	p, err := Parse(raw, s.gateway, s.drivers)
+	if err != nil || p == nil {
+		return nil, err
+	}
+	if err := s.site.allows(p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
 
 // Set replaces the plan and may run it for lease. A nil plan reads nothing. When it returns, no
 // value of the previous plan can be emitted any more.
@@ -118,7 +129,7 @@ func (s *Supervisor) Reads() bool {
 // Changed has a value after Halted changed by itself.
 func (s *Supervisor) Changed() <-chan struct{} { return s.changed }
 
-// Watch ends a plan when its time is up, until ctx ends. Then it stops everything.
+// Watch ends a plan when its time is up or the site stops it, until ctx ends. Then it stops everything.
 func (s *Supervisor) Watch(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -145,7 +156,11 @@ func (s *Supervisor) Watch(ctx context.Context) {
 // reconcile makes what runs match what may run. The caller holds control.
 func (s *Supervisor) reconcile() {
 	why := ""
-	if s.plan.reads() && !time.Now().Before(s.deadline) {
+	switch {
+	case !s.plan.reads():
+	case s.site.stopped():
+		why = HaltedAtSite
+	case !time.Now().Before(s.deadline):
 		why = HaltedExpired
 	}
 	if s.running != nil && (s.running != s.plan || why != "") {
@@ -172,7 +187,8 @@ func (s *Supervisor) start() {
 	var group sync.WaitGroup
 	for _, src := range s.plan.Sources {
 		emit := s.emitter(ctx, s.generation, src)
-		group.Go(func() { s.work(ctx, src, emit) })
+		dial := s.dialer(ctx, src.Endpoint)
+		group.Go(func() { s.work(ctx, src, dial, emit) })
 	}
 	go func(done chan struct{}) {
 		group.Wait()
@@ -193,11 +209,11 @@ func (s *Supervisor) stop() {
 	}
 }
 
-func (s *Supervisor) work(ctx context.Context, src Source, emit Emit) {
+func (s *Supervisor) work(ctx context.Context, src Source, dial Dial, emit Emit) {
 	const first, longest = time.Second, time.Minute
 	for wait := first; ctx.Err() == nil; wait = min(2*wait, longest) {
 		began := time.Now()
-		err := s.drive(ctx, src, emit)
+		err := s.drive(ctx, src, dial, emit)
 		if ctx.Err() != nil {
 			return
 		}
@@ -214,13 +230,13 @@ func (s *Supervisor) work(ctx context.Context, src Source, emit Emit) {
 }
 
 // drive keeps a fault in one driver from ending the agent, which also carries everyone else's data.
-func (s *Supervisor) drive(ctx context.Context, src Source, emit Emit) (err error) {
+func (s *Supervisor) drive(ctx context.Context, src Source, dial Dial, emit Emit) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("driver panic: %v", r)
 		}
 	}()
-	return s.drivers[src.Driver](ctx, src, emit)
+	return s.drivers[src.Driver](ctx, src, dial, emit)
 }
 
 func (s *Supervisor) emitter(ctx context.Context, generation uint64, src Source) Emit {
