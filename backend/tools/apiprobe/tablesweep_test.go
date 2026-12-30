@@ -379,12 +379,12 @@ func TestBuildingsPreviewOffTableExemptions(t *testing.T) {
 			continue
 		}
 		table := strings.TrimPrefix(name, `{"device-management.`)
-		if strings.HasPrefix(table, "building") || table == "placements" {
+		if strings.HasPrefix(table, "building") || table == "placements" || table == "room_fences" {
 			assertTableExemptionBothDirections(t, "device-management", table)
 			found++
 		}
 	}
-	if found < 6 {
+	if found < 7 {
 		t.Fatalf("found only %d building tables in the purge drill", found)
 	}
 }

@@ -37,3 +37,9 @@ func TestBuildingsPostgresTenantKeysAndReplay(t *testing.T) {
 	require.NoError(t, m.Migrate(db))
 	require.NoError(t, m.Rollback(db))
 }
+
+func TestRoomIndexPostgresReplay(t *testing.T) {
+	db := fleetExecutionV2Postgres(t)
+	require.NoError(t, buildingsMigration(t).Migrate(db))
+	checkRoomIndexResume(t, db)
+}
