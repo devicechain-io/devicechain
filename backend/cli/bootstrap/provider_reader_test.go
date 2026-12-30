@@ -11,6 +11,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	auth "k8s.io/api/authentication/v1"
 	v1 "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -121,7 +124,7 @@ func readerServer(t *testing.T, token, uid string) *rest.Config {
 func TestReaderOnlyMintedCredential(t *testing.T) {
 	token := providerHash(providerEntropy())
 	cfg := readerServer(t, token, cell.UID)
-	expiry := time.Now().Add(time.Hour)
+	expiry := time.Now().Add(24 * time.Hour)
 	entry, err := cell.issue(t.Context(), readerAdmin(t, token, expiry), cfg)
 	require.NoError(t, err)
 	require.True(t, expiry.Equal(entry.Expires))
@@ -140,9 +143,71 @@ func TestReaderOnlyMintedCredential(t *testing.T) {
 	}
 }
 
+func TestReaderClockSkew(t *testing.T) {
+	token := providerHash(providerEntropy())
+	cfg := readerServer(t, token, cell.UID)
+	expiry := time.Now().Add(24*time.Hour + 45*time.Second)
+	entry, err := cell.issue(t.Context(), readerAdmin(t, token, expiry), cfg)
+	require.NoError(t, err)
+	require.True(t, expiry.Equal(entry.Expires))
+}
+
+func TestReaderAdminCA(t *testing.T) {
+	for _, source := range []string{"file", "inline"} {
+		t.Run(source, func(t *testing.T) {
+			token := providerHash(providerEntropy())
+			cfg := readerServer(t, token, cell.UID)
+			ca := cfg.CAData
+			bundle := []byte("# remote issuer\r\n\r\n" + strings.ReplaceAll(string(ca), "\n", "\r\n") + "\r\n")
+			bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: cfg.KeyData})...)
+			cfg.CAData = bundle
+			if source == "file" {
+				cfg.CAFile = filepath.Join(t.TempDir(), "ca.pem")
+				require.NoError(t, os.WriteFile(cfg.CAFile, bundle, 0600))
+				cfg.CAData = nil
+			}
+			entry, err := cell.issue(t.Context(), readerAdmin(t, token, time.Now().Add(24*time.Hour)), cfg)
+			require.NoError(t, err)
+			restricted, err := readerREST(entry.Kubeconfig)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(restricted.CAData, ca))
+			require.True(t, restricted.BearerToken == token && restricted.CAFile == "" && len(restricted.KeyData) == 0)
+		})
+	}
+}
+
+func TestReaderPreflight(t *testing.T) {
+	token := providerHash(providerEntropy())
+	for _, invalid := range []string{"host", "ca", "missing file"} {
+		t.Run(invalid, func(t *testing.T) {
+			cfg := readerServer(t, token, cell.UID)
+			switch invalid {
+			case "host":
+				cfg.Host += "/path"
+			case "ca":
+				cfg.CAData = []byte("invalid")
+			case "missing file":
+				cfg.CAData = nil
+				cfg.CAFile = filepath.Join(t.TempDir(), "missing.pem")
+			}
+			admin := interceptor.NewClient(readerAdmin(t, token, time.Now().Add(24*time.Hour)), interceptor.Funcs{
+				Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+					t.Fatal("created a reader object before validating the endpoint and CA")
+					return nil
+				},
+			})
+			_, err := cell.issue(t.Context(), admin, cfg)
+			require.True(t, err == errCustody)
+		})
+	}
+}
+
 func TestReaderRejectExec(t *testing.T) {
 	token := providerHash(providerEntropy())
-	raw := readerConfig(readerServer(t, token, cell.UID), token)
+	cfg := readerServer(t, token, cell.UID)
+	cluster, err := readerCluster(cfg.Host, cfg.CAData)
+	require.NoError(t, err)
+	raw := readerConfig(cluster, token)
 	raw.AuthInfos["reader"].Exec = &api.ExecConfig{Command: "plugin", APIVersion: "client.authentication.k8s.io/v1beta1"}
 	data, err := clientcmd.Write(raw)
 	require.NoError(t, err)
@@ -159,7 +224,7 @@ func TestReaderEnrollmentChanged(t *testing.T) {
 func TestReaderExpiryAndRedaction(t *testing.T) {
 	token := providerHash(providerEntropy())
 	cfg := readerServer(t, token, cell.UID)
-	for _, expiry := range []time.Time{time.Now(), time.Now().Add(48 * time.Hour)} {
+	for _, expiry := range []time.Time{time.Now(), time.Now().Add(24*time.Hour + 2*time.Minute)} {
 		_, err := cell.issue(t.Context(), readerAdmin(t, token, expiry), cfg)
 		require.Error(t, err)
 	}
@@ -172,7 +237,8 @@ func TestReaderExpiryAndRedaction(t *testing.T) {
 	require.True(t, err == errCustody && !strings.Contains(err.Error(), token))
 }
 
-func TestReaderStaleSecret(t *testing.T) {
+func readerSecretFixture(t *testing.T) (*fake.Clientset, providerSecrets, *v1.Secret, *readerEntry, string) {
+	t.Helper()
 	ctx := t.Context()
 	k := fake.NewClientset(heldLease(testClaimNS, "ours", "prod", time.Now(), "1"),
 		&v1.Namespace{ObjectMeta: meta.ObjectMeta{Name: identityNamespace, UID: "management"}})
@@ -183,6 +249,32 @@ func TestReaderStaleSecret(t *testing.T) {
 	token := providerHash(providerEntropy())
 	entry, err := cell.issue(ctx, readerAdmin(t, token, time.Now().Add(time.Hour)), readerServer(t, token, cell.UID))
 	require.NoError(t, err)
+	return k, s, obj, entry, token
+}
+
+func TestReaderIncompleteBinding(t *testing.T) {
+	k, s, obj, entry, _ := readerSecretFixture(t)
+	for _, change := range []func(*readerBinding){
+		func(b *readerBinding) { b.Project = "" },
+		func(b *readerBinding) { b.UID = "" },
+		func(b *readerBinding) { b.Intent = "" },
+		func(b *readerBinding) { b.Generation = 0 },
+	} {
+		b := cell
+		change(&b)
+		entry.readerBinding = b
+		require.ErrorIs(t, s.writeReader(t.Context(), b, obj.UID, obj.ResourceVersion, entry), errCustody)
+	}
+	s.request = ""
+	obj.Annotations = s.annotations()
+	require.NoError(t, k.Tracker().Update(v1.SchemeGroupVersion.WithResource("secrets"), obj, obj.Namespace))
+	entry.readerBinding = cell
+	require.ErrorIs(t, s.writeReader(t.Context(), cell, obj.UID, obj.ResourceVersion, entry), errCustody)
+}
+
+func TestReaderStaleSecret(t *testing.T) {
+	ctx := t.Context()
+	k, s, obj, entry, token := readerSecretFixture(t)
 	require.ErrorIs(t, s.writeReader(ctx, cell, "replacement", "7", entry), errCustody)
 	require.NoError(t, s.writeReader(ctx, cell, obj.UID, "7", entry))
 	current, err := s.api.Get(ctx, readerSecret, meta.GetOptions{})
@@ -191,17 +283,38 @@ func TestReaderStaleSecret(t *testing.T) {
 	var saved readerEntry
 	require.NoError(t, json.Unmarshal(current.Data[cell.ID], &saved))
 	require.True(t, saved.readerBinding == cell && bytes.Equal(saved.Kubeconfig, entry.Kubeconfig))
-	k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
-		if a.(kt.UpdateAction).GetObject().(*v1.Secret).ResourceVersion != current.ResourceVersion {
-			return true, nil, errors.New(token)
-		}
-		return false, nil, nil
-	})
 	require.ErrorIs(t, s.writeReader(ctx, cell, obj.UID, "6", entry), errCustody)
+	conflicted := false
+	k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		if conflicted {
+			return false, nil, nil
+		}
+		require.Equal(t, current.ResourceVersion, a.(kt.UpdateAction).GetObject().(*v1.Secret).ResourceVersion)
+		conflicted = true
+		return true, nil, apierrors.NewConflict(v1.Resource("secrets"), readerSecret, errors.New(token))
+	})
+	err = s.writeReader(ctx, cell, obj.UID, current.ResourceVersion, entry)
+	require.True(t, conflicted, "expected an update-time conflict")
+	require.True(t, err == errCustody && !strings.Contains(err.Error(), token), "update error must be redacted")
 	require.NoError(t, s.writeReader(ctx, cell, obj.UID, current.ResourceVersion, nil))
 	current, err = s.api.Get(ctx, readerSecret, meta.GetOptions{})
 	require.NoError(t, err)
 	require.Len(t, current.Data, 1)
+}
+
+func TestReaderFinalizer(t *testing.T) {
+	ctx := t.Context()
+	c := readerAdmin(t, "", time.Time{})
+	require.NoError(t, cell.reconcile(ctx, c, false))
+	bindings := &rbac.ClusterRoleBindingList{}
+	require.NoError(t, c.List(ctx, bindings))
+	require.Len(t, bindings.Items, 1)
+	binding := &bindings.Items[0]
+	binding.Finalizers = []string{"example.org/hold"}
+	require.NoError(t, c.Update(ctx, binding))
+	require.ErrorIs(t, cell.revoke(ctx, c), errReaderCleanup)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(binding), binding))
+	require.Nil(t, binding.DeletionTimestamp)
 }
 
 func TestReaderRemoteCleanup(t *testing.T) {
