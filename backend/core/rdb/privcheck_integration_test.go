@@ -885,8 +885,8 @@ func TestVerifyOnlyWaitsThroughAFirstMigration(t *testing.T) {
 // TestAuxiliaryPrivilegesPostgres checks effective rights on a second login
 // while the ordinary runtime manifest owns the schema comment.
 func TestAuxiliaryPrivilegesPostgres(t *testing.T) {
-	f := newGrantFixture(t)
-	require.NoError(t, f.migrate(1, fxManifest()))
+	f, install := fenceFixture(t)
+	install()
 	ctx := context.Background()
 	role := f.role + "_reader"
 	q := rdb.QuoteIdentifier(role)
@@ -920,6 +920,29 @@ func TestAuxiliaryPrivilegesPostgres(t *testing.T) {
 	report, err := rdb.VerifyRuntimePrivileges(ctx, f.asRole(), fxArea, fxManifest())
 	require.NoError(t, err)
 	require.True(t, report.ExactStamp)
+	fxExec(t, f.super, "GRANT EXECUTE ON FUNCTION dc_rollout_fence.read_floors(text) TO "+q)
+	require.Equal(t, []int{8}, refusedChecks(t, verify(reader)))
+	fxExec(t, f.super, "REVOKE EXECUTE ON FUNCTION dc_rollout_fence.read_floors(text) FROM "+q)
+
+	for _, scope := range []string{"IN SCHEMA public ", ""} {
+		prefix := "ALTER DEFAULT PRIVILEGES " + scope
+		fxExec(t, f.super, prefix+"GRANT SELECT ON TABLES TO PUBLIC")
+		require.NoError(t, verify(reader))
+		fxExec(t, f.super, prefix+"GRANT SELECT ON TABLES TO "+q)
+		require.Equal(t, []int{12}, refusedChecks(t, verify(reader)))
+		fxExec(t, f.super, prefix+"REVOKE SELECT ON TABLES FROM PUBLIC, "+q)
+	}
+
+	var oid uint32
+	require.NoError(t, owner.Raw("SELECT lo_from_bytea(0, 'sentinel')").Scan(&oid).Error)
+	for _, grantee := range []string{q, "PUBLIC"} {
+		fxExec(t, owner, fmt.Sprintf("GRANT SELECT ON LARGE OBJECT %d TO %s", oid, grantee))
+		require.Equal(t, []int{13}, refusedChecks(t, verify(reader)))
+		_, err := rdb.VerifyRuntimePrivileges(ctx, f.asRole(), fxArea, fxManifest())
+		require.NoError(t, err)
+		fxExec(t, owner, fmt.Sprintf("REVOKE SELECT ON LARGE OBJECT %d FROM %s", oid, grantee))
+	}
+	require.NoError(t, verify(reader))
 	fxExec(t, reader, "INSERT INTO fx_widgets (id, name, tenant_id) VALUES (101, 'a', 'one')",
 		"UPDATE fx_widgets SET name = 'b' WHERE id = 101")
 	require.Equal(t, "42501", sqlState(reader.Exec("UPDATE fx_widgets SET secret = 'b'").Error))

@@ -11,7 +11,7 @@ import (
 
 var _ = MigrationChain.Register(&gormigrate.Migration{
 	ID: "20270701000002",
-	Migrate: func(db *gorm.DB) error {
+	Migrate: func(db *gorm.DB) (err error) {
 		type providerRegistration struct {
 			Request            string  `gorm:"type:text;primaryKey"`
 			TenantID           *string `gorm:"type:varchar;check:registration_instance_v1,tenant_id IS NULL"`
@@ -55,9 +55,19 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 		_, fenced := db.Statement.ConnPool.(gorm.TxCommitter)
 		if fenced || db.Dialector.Name() == "sqlite" {
 			if fenced && db.Dialector.Name() == "postgres" {
+				var previous string
+				if err := db.Raw("SELECT current_setting('lock_timeout')").Row().Scan(&previous); err != nil {
+					return err
+				}
 				if err := db.Exec("SET LOCAL lock_timeout = '1s'").Error; err != nil {
 					return err
 				}
+				defer func() {
+					restore := db.Exec("SELECT set_config('lock_timeout', ?, true)", previous).Error
+					if err == nil {
+						err = restore
+					}
+				}()
 			}
 			if err := expand(db); err != nil {
 				return err
