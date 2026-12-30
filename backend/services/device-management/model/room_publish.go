@@ -24,7 +24,7 @@ type roomChange struct {
 
 // ReviewRoomFences returns only replacements, ordered by the stable fence ID.
 func (api *Api) ReviewRoomFences(ctx context.Context, token, stamp string) ([]roomChange, error) {
-	if err := api.roomWriter(ctx); err != nil {
+	if err := api.roomWriter(ctx, token); err != nil {
 		return nil, err
 	}
 	var changes []roomChange
@@ -120,6 +120,9 @@ func (api *Api) publishRooms(tx *gorm.DB, b *Building, plan *buildingPlan, appro
 	if err != nil {
 		return write, nil, err
 	}
+	if len(changes) > 0 && !api.RoomFencesPreview() {
+		return write, nil, ErrFeatureOff
+	}
 	if len(approvals) != len(changes) {
 		return write, nil, errors.New("confirm all changed room fences")
 	}
@@ -127,7 +130,7 @@ func (api *Api) publishRooms(tx *gorm.DB, b *Building, plan *buildingPlan, appro
 		return write, nil, nil
 	}
 	ctx := tx.Statement.Context
-	if err := api.roomWriter(ctx); err != nil {
+	if err := api.roomWriter(ctx, ""); err != nil {
 		return write, nil, err
 	}
 	for i, change := range changes {

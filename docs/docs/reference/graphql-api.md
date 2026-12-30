@@ -81,6 +81,8 @@ After a local frame moves, use `refreshBuildingFrame` with the building token an
 
 With the room fence Preview enabled, tenant-wide readers can list `roomFences` on `publishedBuilding`. Use `bindRoomFence` to get a stable token for an alarm rule and `retireRoomFence` after removing references. Both require the same approval as creating a 3D zone. Before publishing changed shapes, review `previewBuildingPublication` and send its approvals in order as `roomConfirmations` to `publishBuilding`.
 
+Tenant-wide building readers can ask for `GeoFence` field `roomOwner` to see the building, published room and floor. With room or 3D zone authoring off, they can still list existing bindings. Authors can preview changes and retire bindings. Retirement requires a fresh second factor.
+
 Six more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
 are authorized for the superuser or operator:
 

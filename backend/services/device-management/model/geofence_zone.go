@@ -117,10 +117,12 @@ func (api *Api) prepareFence(ctx context.Context, raw string) (fenceWrite, error
 	return w, err
 }
 
+var errZonesOff = errors.New("prism and corridor writes require the v2.2 zones Preview")
+
 // zoneWriter returns the person a zone write acts for, or the refusal every such write gets.
 func zoneWriter(ctx context.Context, enabled bool) (actiongate.Approver, error) {
 	if !enabled {
-		return actiongate.Approver{}, errors.New("prism and corridor writes require the v2.2 zones Preview")
+		return actiongate.Approver{}, errZonesOff
 	}
 	person, err := policyPerson(ctx)
 	if err != nil {
@@ -154,7 +156,7 @@ type ZoneReview struct {
 // geometry reviews the zone stored under the token. It writes and locks nothing: the
 // write checks every value again under its own locks.
 func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *string) (*ZoneReview, error) {
-	if _, err := zoneWriter(ctx, api.Zones3D); err != nil {
+	if _, err := zoneWriter(ctx, api.Zones3D || geometry == nil && BuildingsPreview() && generatedRoomToken.MatchString(fenceToken)); err != nil {
 		return nil, err
 	}
 	if geometry != nil && len(*geometry) > maxGeoFenceRequestBytes {
@@ -165,6 +167,16 @@ func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *str
 		var raw string
 		var placement *geo.BoxFrameDocument
 		if geometry == nil {
+			if !api.Zones3D {
+				var owner roomFence
+				err := tx.Where("token = ? AND fence_id IS NOT NULL", fenceToken).Take(&owner).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return errZonesOff
+				}
+				if err != nil {
+					return err
+				}
+			}
 			var stored GeoFence
 			if err := tx.Where("token = ?", fenceToken).First(&stored).Error; err != nil {
 				return err

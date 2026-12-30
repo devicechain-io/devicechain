@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,6 +17,7 @@ import (
 	gql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 const roomList = `{publishedBuilding(token:"hq"){roomFences{roomKey roomName fenceToken}}}`
@@ -86,6 +88,87 @@ func TestRoomFenceListScope(t *testing.T) {
 		requireServed(t, retire, "retire")
 		require.Equal(t, true, retire.data["retireRoomFence"])
 		require.Empty(t, serve(t, ctx, roomList, nil).data["publishedBuilding"].(map[string]any)["roomFences"])
+	})
+}
+
+func TestRoomRetireOff(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		res := serve(t, ctx, bindRoom, roomRequest(t, ctx, "a", ""))
+		requireServed(t, res, "bind")
+		token := res.data["bindRoomFence"].(map[string]any)["token"].(string)
+		t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
+		api.Zones3D = false
+		view := serve(t, ctx, roomList, nil)
+		requireServed(t, view, "list")
+		require.Contains(t, fmt.Sprint(view.data), token)
+		requireServed(t, serve(t, ctx, retireRoom, roomRequest(t, ctx, "a", token)), "retire")
+		after := serve(t, ctx, ownerPage, nil)
+		requireServed(t, after, "retired")
+		require.Empty(t, after.data["geoFences"].(map[string]any)["results"])
+		require.Equal(t, "FEATURE_SWITCHED_OFF", onlyError(t, execServed(t, ctx, roomList, nil)).Extensions["code"])
+	})
+}
+
+const ownerPage = `{geoFences(criteria:{pageNumber:1,pageSize:10}){results{
+	token roomOwner{buildingToken buildingName roomKey roomName floorName}}}}`
+
+func TestRoomOwnerScoped(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		res := serve(t, ctx, bindRoom, roomRequest(t, ctx, "a", ""))
+		requireServed(t, res, "bind")
+		token := res.data["bindRoomFence"].(map[string]any)["token"].(string)
+		reader := withAuthorities(ctx, auth.DeviceRead)
+		rows, err := (&SchemaResolver{}).GeoFencesByToken(reader, struct{ Tokens []string }{[]string{token}})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		// Reach the field even though the root query also refuses scoped claims.
+		scoped := withAuthorities(ctx, auth.DeviceRead)
+		c, _ := auth.ClaimsFromContext(scoped)
+		c.ScopeAnchors = []string{"customer:west"}
+		owner, err := rows[0].RoomOwner(scoped)
+		require.NoError(t, err)
+		require.Nil(t, owner)
+		owner, err = rows[0].RoomOwner(reader)
+		require.NoError(t, err)
+		require.NotNil(t, owner)
+		t.Setenv("DC_BUILDINGS_PREVIEW", "false")
+		owner, err = rows[0].RoomOwner(reader)
+		require.NoError(t, err)
+		require.Nil(t, owner)
+	})
+}
+
+func TestRoomOwnerBatch(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		var queries atomic.Int32
+		q := api.RDB.DB(ctx).Callback().Query()
+		require.NoError(t, q.Before("gorm:query").Register("test:owners", func(db *gorm.DB) {
+			if db.Statement.Table == "room_fences" {
+				queries.Add(1)
+			}
+		}))
+		t.Cleanup(func() { _ = q.Remove("test:owners") })
+		for _, key := range []string{"a", "b"} {
+			requireServed(t, serve(t, ctx, bindRoom, roomRequest(t, ctx, key, "")), "bind")
+		}
+		t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
+		api.Zones3D = false
+		queries.Store(0)
+		requireServed(t, serve(t, ctx, `{geoFences(criteria:{pageNumber:1,pageSize:10}){results{token}}}`, nil), "tokens")
+		require.Zero(t, queries.Load())
+		res := serve(t, withAuthorities(ctx, auth.DeviceRead), ownerPage, nil)
+		requireServed(t, res, "owners")
+		require.EqualValues(t, 1, queries.Load())
+		rows := res.data["geoFences"].(map[string]any)["results"].([]any)
+		require.Len(t, rows, 2)
+		var owners []any
+		for _, row := range rows {
+			owners = append(owners, row.(map[string]any)["roomOwner"])
+		}
+		require.ElementsMatch(t, []any{
+			map[string]any{"buildingToken": "hq", "buildingName": "Headquarters", "roomKey": "a", "roomName": "Lab", "floorName": "Ground"},
+			map[string]any{"buildingToken": "hq", "buildingName": "Headquarters", "roomKey": "b", "roomName": "Study", "floorName": "Office"},
+		}, owners)
 	})
 }
 

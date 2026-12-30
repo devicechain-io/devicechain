@@ -85,6 +85,8 @@ Si se mueve el marco local, use `refreshBuildingFrame` con el token del edificio
 
 Con la vista previa de geocercas de sala activa, los lectores con acceso a todo el inquilino pueden consultar `roomFences` en `publishedBuilding`. Use `bindRoomFence` para obtener un token estable para una regla de alarma y `retireRoomFence` tras eliminar las referencias. Ambas operaciones requieren la misma aprobación que crear una zona 3D. Antes de publicar cambios de forma, revise `previewBuildingPublication` y envíe las aprobaciones en orden como `roomConfirmations` a `publishBuilding`.
 
+Los lectores de edificios de todo el inquilino pueden consultar `roomOwner` en `GeoFence` para ver el edificio, la sala publicada y la planta. Aunque se desactive la creación de geocercas de sala o de zonas 3D, pueden listar los vínculos existentes. Los autores pueden revisar los cambios y retirar vínculos. La retirada requiere un segundo factor reciente.
+
 Otros seis endpoints residen en un **plano de token de identidad separado**, no en el plano de
 inquilino. Están autorizados para el superusuario o el operador:
 
