@@ -54,6 +54,14 @@ describe('readBuilding', () => {
     expect(owns.map((own) => own())).toEqual(owns.map(() => false));
   });
 
+  it('the live hub asks for the sign-in it was called in, also when that ends while the reader loads', async () => {
+    const hub = new DashboardHub({ resolver: { devicesForAnchor: async () => [], deviceExists: async () => true } });
+    const read = hub.readBuilding('hq');
+    invalidateAuthSession();
+    expect((await read).status).toBe('ready');
+    expect(asked.mock.calls[0][3]!.ownsSession!()).toBe(false);
+  });
+
   it.each([
     ['unavailable', { DashboardBuildingView: () => ({ buildingView: null }) }],
     ['unavailable', { DashboardBuildingView: () => ({ buildingView: null }), DashboardBuildingsOn: refusal('forbidden', 'FORBIDDEN') }],

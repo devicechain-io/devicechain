@@ -8,6 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WIDGET_TYPES } from '@devicechain/dashboards';
 import { createBuiltinWidgetRegistry } from '@devicechain/widgets';
 
+// What is offered where buildings are off is in lib/buildings-here.test.tsx.
+vi.mock('@/lib/buildings-here', () => ({ useBuildingsHere: () => 'on' }));
+
 import { AddWidgetMenu } from './AddWidgetMenu';
 import { TANK_ID, registryWithTank } from './testExtension';
 

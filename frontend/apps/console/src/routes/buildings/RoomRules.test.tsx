@@ -54,6 +54,7 @@ beforeEach(() => {
   let { building } = plan();
   on = {
     Buildings: () => ({ buildings: { results: [{ ...building, token: 'annex', publishedVersion: null }, building], pagination: { pageStart: 1, pageEnd: 2, totalRecords: 2 } } }),
+    BuildingsOn: () => ({ buildingsByToken: [] }),
     BuildingByToken: () => ({ buildingsByToken: [building] }),
     BuildingDraft: () => ({ buildingDraft: { document: JSON.stringify(draftNow), updatedAt: building.updatedAt, severalFloors: false, equipmentWrites: true } }),
     PublishedBuilding: () => ({ publishedBuilding: { ...plan(), building } }),
@@ -376,7 +377,7 @@ it('the geofence of a room names its building and offers no change', async () =>
 });
 
 it.each([['room-00000000000000cc', 'an ID someone gave by hand'], [COLD, 'the switch being off']])('%s stays editable with %s', async (token) => {
-  if (token === COLD) on.RuleRooms = off;
+  if (token === COLD) on.BuildingsOn = off;
   show(`/geofences/${token}`);
   expect(await button('Delete')).toBeTruthy();
   expect(await screen.findByRole('textbox', { name: 'Name' })).toBeTruthy();

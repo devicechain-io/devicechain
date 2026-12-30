@@ -39,7 +39,7 @@ import { readLatestMeasurements, readRawMeasurementValues } from './internal/lat
 import { readLocationHistory, type LocationHistory } from './internal/location-history';
 import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
 import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
-import { readBuilding, type BuildingRead } from './building';
+import type { BuildingRead } from './building';
 import { fetchMapEntityLocations, fetchMapGeofences, type MapEntityLocations, type MapGeofence } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -821,7 +821,9 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   /** Preview: may change in a minor release. */
   readBuilding(token: string, options?: { signal?: AbortSignal }): Promise<BuildingRead> {
-    return readBuilding(token, options);
+    // The reader loads with the first building. The answer still belongs to the sign-in that asks now.
+    const generation = getAuthSessionGeneration();
+    return import('./building').then((reader) => reader.readBuilding(token, { ...options, generation }));
   }
 
   latestMeasurements(

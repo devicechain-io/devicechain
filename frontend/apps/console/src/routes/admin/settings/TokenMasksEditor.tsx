@@ -30,6 +30,7 @@ import { IconButton } from '@/components/ui/icon-button';
 import { Combobox, type ComboboxOption } from '@/components/ui/combobox';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ENTITY_TYPES, DEFAULT_MASK_KEY } from '@/lib/entity-types';
+import { useBuildingsHere } from '@/lib/buildings-here';
 import { defineSetting, parseJson, type SettingIssue, type SettingEditorProps } from './registry';
 
 // The mask key that applies to every entity type without one of its own, plus the
@@ -106,6 +107,7 @@ function validate(json: string): SettingIssue | null {
 
 function TokenMasksEditor({ value, onChange }: SettingEditorProps<MasksForm>) {
   const { t } = useTranslation('adminSettings');
+  const buildings = useBuildingsHere();
 
   const setRow = (index: number, next: Partial<MaskRow>) =>
     onChange({ rows: value.rows.map((r, i) => (i === index ? { ...r, ...next } : r)) });
@@ -114,7 +116,8 @@ function TokenMasksEditor({ value, onChange }: SettingEditorProps<MasksForm>) {
   // A new row starts on the first unused key so it is immediately valid to edit;
   // when every known key is taken there is nothing left to add, and the button is
   // disabled rather than adding an empty row that cannot be filled.
-  const unusedKeys = MASK_KEYS.filter((k) => !value.rows.some((r) => r.key === k));
+  // Buildings are a new choice only where they are switched on; a stored row stays.
+  const unusedKeys = MASK_KEYS.filter((k) => (k !== 'building' || buildings === 'on') && !value.rows.some((r) => r.key === k));
   const addRow = () =>
     onChange({ rows: [...value.rows, { key: unusedKeys[0], mask: '{slug}' }] });
 

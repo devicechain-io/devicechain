@@ -18,6 +18,7 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`bu
   await page.route('**/api/*/graphql', async (request) => {
     const { query, variables } = request.request().postDataJSON();
     if (/query Dashboard\b/.test(query)) return request.fulfill({ json: { data: { dashboard: { token: 'cold-chain-overview', name: 'Building overview', definition: BUILDING_BOARD, updatedAt: '2026-12-29T08:00:00Z' } } } });
+    if (/query BuildingsOn\b/.test(query)) return request.fulfill({ json: { data: { buildingsByToken: [] } } });
     if (/query Buildings\b/.test(query)) return request.fulfill({ json: { data: { buildings: { results: [{ token: 'juniper-house', name: 'Juniper House', publishedVersion: 3, updatedAt: '2026-12-29T08:00:00Z' }], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } } } } });
     const data = buildingAnswer(query, variables, 'harbor');
     return data ? request.fulfill({ json: { data } }) : request.fallback();

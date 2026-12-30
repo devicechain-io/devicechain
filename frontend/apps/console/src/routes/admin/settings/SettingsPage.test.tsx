@@ -33,6 +33,7 @@ vi.mock('@/lib/api/settings', () => ({
   clearSetting: (...a: unknown[]) => clearSettingMock(...a),
 }));
 
+vi.mock('@/lib/buildings-here', () => ({ useBuildingsHere: () => 'on' }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: toastMock }) }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => confirmMock }));
 

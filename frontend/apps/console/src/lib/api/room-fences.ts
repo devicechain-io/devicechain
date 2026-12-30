@@ -120,9 +120,6 @@ const confirmationOf = ({ roomKey: _, geometry: __, ...confirmation }: RoomChang
 export const publishRooms = async ({ token, updatedAt }: Building, placementEpoch: string, changes: RoomChange[], session: Session) =>
   (await gql('device-management', PUBLISH_ROOMS, { token, expectedUpdatedAt: updatedAt, expectedEpoch: placementEpoch, roomConfirmations: changes.map(confirmationOf) }, session)).publishBuilding.version;
 
-/** What the server names the geofence of a room. A person can give one such an ID too, so the owner is always looked up. */
-const ROOM_TOKEN = /^room-[0-9a-f]{16}$/;
-
 export interface RoomOwner {
   building: Pick<Building, 'token' | 'name'>;
   room: string;
@@ -130,7 +127,6 @@ export interface RoomOwner {
 
 /** The building room that owns a geofence, or null. The geofence itself does not say, so the buildings are asked. */
 export async function roomOwnerOf(fence: string): Promise<RoomOwner | null> {
-  if (!ROOM_TOKEN.test(fence)) return null;
   const session = thisSession();
   for (let pageNumber = 1, seen = 0; ; pageNumber++) {
     const page = await listBuildings({ pageNumber, pageSize: 100 }, session).catch((err: unknown) => {

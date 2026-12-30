@@ -290,7 +290,7 @@ const CLEARABLE_ENUMS: readonly string[] = ['compareTo', 'energySymbol'];
 
 const DEVICE_TYPE_CONTROL = 'device-type';
 const DEVICE_TYPE_KIND: EntityKind = 'deviceType';
-const BUILDING_CONTROL = 'building-token';
+export const BUILDING_CONTROL = 'building-token';
 const BUILDING_KIND: EntityKind = 'buildingPlan';
 
 function BuildingInPreview({ token }: { token: string }) {
