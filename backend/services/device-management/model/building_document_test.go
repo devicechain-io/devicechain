@@ -23,7 +23,7 @@ func secondRoom(poly string) string {
 
 func checkPlan(t *testing.T, raw string, wantOK bool) {
 	t.Helper()
-	_, _, err := decodeBuildingPlan([]byte(raw), false)
+	_, _, err := decodeBuildingPlan(t.Context(), []byte(raw), false)
 	if (err == nil) != wantOK {
 		t.Fatalf("want valid=%t, got %v for %.480s", wantOK, err, raw)
 	}
@@ -110,14 +110,14 @@ func TestBuildingStrict(t *testing.T) {
 		rooms = append(rooms, room)
 	}
 	checkPlan(t, strings.Replace(planWith(rooms...), "0.1", "20", 1), false)
-	if _, _, err := decodeBuildingPlan([]byte(planDraft), true); err == nil {
+	if _, _, err := decodeBuildingPlan(t.Context(), []byte(planDraft), true); err == nil {
 		t.Fatal("published an empty draft")
 	}
 }
 
 func TestBuildingCanonical(t *testing.T) {
 	raw := strings.Replace(planWith(squareRoom), "[4,0]", "[4.0005,-0.0001]", 1)
-	_, doc, err := decodeBuildingPlan([]byte(raw), true)
+	_, doc, err := decodeBuildingPlan(t.Context(), []byte(raw), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestBuildingCanonical(t *testing.T) {
 			t.Fatalf("lost %s in %s", field, doc)
 		}
 	}
-	if _, again, err := decodeBuildingPlan(doc, true); err != nil || !bytes.Equal(doc, again) {
+	if _, again, err := decodeBuildingPlan(t.Context(), doc, true); err != nil || !bytes.Equal(doc, again) {
 		t.Fatal("unstable document", err)
 	}
 }

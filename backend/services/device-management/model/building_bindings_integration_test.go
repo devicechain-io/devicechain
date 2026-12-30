@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -21,6 +22,7 @@ func bindingPostgres(t *testing.T) (*pgFixture, *Building) {
 	t.Cleanup(func() { unitWaitLimit = was })
 	unitWaitLimit = "20s"
 	f := newPgFixture(t)
+	f.ctx = auth.WithClaims(f.ctx, &auth.Claims{Authorities: []string{string(auth.LocationInstalledRead)}})
 	f.api.SessionKicker = nil
 	create := func(token string) string {
 		d, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "dt-a"})

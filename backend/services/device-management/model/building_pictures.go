@@ -61,7 +61,7 @@ func (api *Api) PictureTarget(ctx context.Context, token string, s PictureStorag
 		return nil, err
 	}
 	// BuildingByToken refuses scoped writes before querying.
-	b, err := api.BuildingByToken(ctx, token)
+	b, err := api.buildingByToken(ctx, token, false)
 	if err != nil {
 		return nil, err
 	}

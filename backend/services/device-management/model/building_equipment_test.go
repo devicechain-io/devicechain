@@ -146,6 +146,35 @@ func TestEquipmentVersionShape(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestBuildingGroundKeyV1ToV3(t *testing.T) {
+	enableBuildingV3(t)
+	for _, published := range []bool{false, true} {
+		api, ctx, b := readyBuilding(t)
+		if published {
+			_, err := api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "author")
+			require.NoError(t, err)
+			b, err = api.BuildingByToken(ctx, "hq")
+			require.NoError(t, err)
+		}
+		doc := equipmentDoc(string(b.Draft))
+		_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), strings.Replace(doc, `"key":"g"`, `"key":"replacement"`, 1))
+		require.ErrorContains(t, err, "ground floor key")
+		_, err = api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), doc)
+		require.NoError(t, err)
+	}
+}
+
+func TestBuildingV3DisabledDowngrade(t *testing.T) {
+	enableBuildingV3(t)
+	api, ctx, doc := buildingFixture(t)
+	b := seedReadyBuilding(t, api, ctx, bindingDoc(doc, bindingDevice(t, api, ctx, "motor"), bindingDevice(t, api, ctx, "meter")))
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "false")
+	for _, lower := range []string{doc, string(planBytes(t, twoFloors(t, doc)))} {
+		_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), lower)
+		require.ErrorIs(t, err, ErrBuildingConflict)
+	}
+}
+
 func TestBuildingV3WriteRefused(t *testing.T) {
 	enableBuildingV2(t)
 	t.Setenv("DC_BUILDINGS_V3_WRITES", "")

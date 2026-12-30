@@ -267,6 +267,9 @@ type buildingFailure struct{ cause error }
 func (buildingFailure) Error() string   { return "building change failed" }
 func (e buildingFailure) Unwrap() error { return e.cause }
 func buildingError(err error) error {
+	if errors.Is(err, auth.ErrForbidden) {
+		return auth.ErrForbidden
+	}
 	if room, ok := errors.AsType[*model.RoomRefusal](err); ok {
 		return room
 	}

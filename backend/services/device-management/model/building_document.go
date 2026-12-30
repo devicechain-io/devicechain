@@ -7,6 +7,7 @@ package model
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/geo"
 	gql "github.com/devicechain-io/dc-microservice/graphql"
@@ -83,12 +85,15 @@ const maxPlanBytes = 1 << 20
 
 // Only authoring accepts a caller-supplied document. Publication and
 // rollback validate snapshots already stored by the server.
-func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error) {
+func decodeBuildingPlan(ctx context.Context, raw []byte, publish bool) (*buildingPlan, []byte, error) {
 	if len(raw) > maxPlanBytes {
 		return nil, nil, &InvalidArgumentError{Msg: "plan exceeds 1 MiB"}
 	}
 	p, doc, err := readBuildingDocument(raw, publish)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := p.checkPositions(ctx); err != nil {
 		return nil, nil, err
 	}
 	if err := p.checkWrite(); err != nil {
@@ -97,12 +102,18 @@ func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error)
 	return p, doc, nil
 }
 
+func (p *buildingPlan) writesEnabled() bool {
+	return p.SchemaVersion == 1 ||
+		p.SchemaVersion == 2 && BuildingV2Writes() ||
+		p.SchemaVersion == 3 && BuildingV3Writes()
+}
+
 // Apply the same write policy to caller input and stored snapshots.
 func (p *buildingPlan) checkWrite() error {
 	if p.SchemaVersion == 1 {
 		return nil
 	}
-	if !(p.SchemaVersion == 2 && BuildingV2Writes() || p.SchemaVersion == 3 && BuildingV3Writes()) {
+	if !p.writesEnabled() {
 		return &InvalidArgumentError{Msg: fmt.Sprintf("writing building plan v%d is disabled", p.SchemaVersion)}
 	}
 	for _, f := range p.Floors {
@@ -111,6 +122,25 @@ func (p *buildingPlan) checkWrite() error {
 		}
 	}
 	return nil
+}
+
+func (p *buildingPlan) checkPositions(ctx context.Context) error {
+	if (len(p.Equipment) > 0 || len(p.Pipes) > 0) && !auth.CanReadInstalledPosition(ctx) {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+
+// Stored drafts and versions remain readable independently of the write switches.
+func checkStoredPlanAccess(ctx context.Context, raw []byte) error {
+	if auth.CanReadInstalledPosition(ctx) {
+		return nil
+	}
+	var p buildingPlan
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	return p.checkPositions(ctx)
 }
 
 // readBuildingDocument validates both drafts and published snapshots.

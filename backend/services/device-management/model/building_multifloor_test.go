@@ -43,7 +43,7 @@ func TestBuildingV1RoundTrip(t *testing.T) {
 	_, doc, err := readBuildingDocument([]byte(raw), true)
 	require.NoError(t, err)
 	require.Equal(t, want, string(doc))
-	_, saved, err := decodeBuildingPlan(doc, false)
+	_, saved, err := decodeBuildingPlan(t.Context(), doc, false)
 	require.NoError(t, err)
 	require.Equal(t, doc, saved)
 	p := twoFloors(t, raw)
@@ -121,9 +121,9 @@ func TestBuildingFloorLimit(t *testing.T) {
 func TestBuildingInputBudget(t *testing.T) {
 	raw := []byte(planWith(squareRoom))
 	raw = append(raw, strings.Repeat(" ", 1<<20-len(raw))...)
-	_, _, err := decodeBuildingPlan(raw, false)
+	_, _, err := decodeBuildingPlan(t.Context(), raw, false)
 	require.NoError(t, err)
-	_, _, err = decodeBuildingPlan(append(raw, ' '), false)
+	_, _, err = decodeBuildingPlan(t.Context(), append(raw, ' '), false)
 	require.Error(t, err)
 }
 
@@ -152,7 +152,7 @@ func TestBuildingStoredSpacing(t *testing.T) {
 	api, ctx, b := readyBuilding(t)
 	original := string(b.Draft)
 	raw := largeBuildingDraft(t, original)
-	_, compact, err := decodeBuildingPlan(raw, false)
+	_, compact, err := decodeBuildingPlan(t.Context(), raw, false)
 	require.NoError(t, err)
 	spaced := strings.NewReplacer(",", ", ", ":", ": ").Replace(string(compact))
 	require.Greater(t, len(spaced), 1<<20)
@@ -206,11 +206,11 @@ func TestBuildingElevationBounds(t *testing.T) {
 
 func TestBuildingV1GroundBeforeRoom(t *testing.T) {
 	raw := planWith(secondRoom("[[0,0],[1,1]]"))
-	_, _, err := decodeBuildingPlan([]byte(raw), false)
+	_, _, err := decodeBuildingPlan(t.Context(), []byte(raw), false)
 	var room *RoomRefusal
 	require.ErrorAs(t, err, &room)
 	invalid := strings.Replace(raw, `"order":0`, `"order":1`, 1)
-	_, _, err = decodeBuildingPlan([]byte(invalid), false)
+	_, _, err = decodeBuildingPlan(t.Context(), []byte(invalid), false)
 	require.ErrorContains(t, err, "one floor at order 0 and elevation 0")
 	require.NotErrorAs(t, err, &room)
 }
