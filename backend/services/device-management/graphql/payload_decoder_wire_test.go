@@ -473,6 +473,10 @@ func TestOutcomeNeedsProfileWrite(t *testing.T) {
 			require.ErrorIs(t, errs[0].ResolverError, auth.ErrForbidden)
 		}
 	}
+	_, errs := w.run(w.admin("acme"), `mutation { clearDeviceProfileOutcome(token:"meter") { token } }`, nil)
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0].ResolverError, model.ErrFeatureOff)
+	w.api.OutcomePreview = true
 	data := w.mustRun(w.admin("acme"), `mutation { clearDeviceProfileOutcome(token:"meter") { outcome } }`, nil)
 	require.Contains(t, string(data), `"outcome":null`)
 }

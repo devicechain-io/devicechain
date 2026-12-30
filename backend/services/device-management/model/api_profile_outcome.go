@@ -58,7 +58,12 @@ func (api *Api) ClearDeviceProfileOutcome(ctx context.Context, token string) (*D
 	return api.writeOutcome(ctx, token, nil)
 }
 
+// A pod of the release before outcome limits publishes a draft without them, so the draft holds
+// none until the Preview is switched on, which is after every pod is upgraded.
 func (api *Api) writeOutcome(ctx context.Context, token string, draft *datatypes.JSON) (*DeviceProfile, error) {
+	if !api.OutcomePreview {
+		return nil, ErrFeatureOff
+	}
 	var profile DeviceProfile
 	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
 		if err := tx.Where("token = ?", token).First(&profile).Error; err != nil {

@@ -42,7 +42,13 @@ var OutcomePermitsSchema = MigrationChain.Register(&gormigrate.Migration{
 	ID: "20270615000006",
 	Migrate: func(db *gorm.DB) error {
 		for _, row := range []interface{ TableName() string }{outcomePermitColumns{}, reservationColumn{}} {
-			add := func(tx *gorm.DB) error { return tx.AutoMigrate(row) }
+			add := func(tx *gorm.DB) error {
+				if err := tx.AutoMigrate(row); err != nil || row != (reservationColumn{}) {
+					return err
+				}
+				// Old pods write this table, so its index is built under the same bounded lock.
+				return tx.Exec("CREATE UNIQUE INDEX IF NOT EXISTS uix_intent_reservation ON intent_permit_devices (tenant_id, incarnation, config_key)").Error
+			}
 			if db.Dialector.Name() == "postgres" {
 				if err := rdb.AlterBusyTables(db.Statement.Context, db, rdb.AccessExclusive, []string{writerSchema + row.TableName()}, add); err != nil {
 					return err
@@ -52,9 +58,6 @@ var OutcomePermitsSchema = MigrationChain.Register(&gormigrate.Migration{
 			}
 		}
 		if err := db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS uix_outcome_permit_open ON outcome_offers (tenant_id, token) WHERE permit_id IS NOT NULL AND closed_at IS NULL").Error; err != nil {
-			return err
-		}
-		if err := db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS uix_intent_reservation ON intent_permit_devices (tenant_id, incarnation, config_key)").Error; err != nil {
 			return err
 		}
 		// A conflict, missing permit or unreadable spec leaves NULL, as do old

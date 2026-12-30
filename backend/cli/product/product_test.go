@@ -829,6 +829,39 @@ func TestAnInstanceWithoutOutcomeLimitsIsStillRead(t *testing.T) {
 	}
 }
 
+// outcomeOff is an instance with the outcome Preview switched off.
+type outcomeOff struct{ *fakeTenant }
+
+func (o outcomeOff) Query(ctx context.Context, endpoint, query string, vars map[string]any, out any) error {
+	if query == mSetOutcome || query == mClearOutcome {
+		return &userclient.GraphQLError{Messages: []string{"off"}, Codes: []string{"FEATURE_SWITCHED_OFF"}}
+	}
+	return o.fakeTenant.Query(ctx, endpoint, query, vars, out)
+}
+
+// With the Preview off a bundle that changes the limits stops before the profile is published, and
+// names them. No section, or null with nothing stored, asks for nothing and applies.
+func TestABundleThatChangesOutcomeLimitsNeedsThePreview(t *testing.T) {
+	f, dir := seeded(t)
+	try := func(limits Doc) error {
+		editBundle(t, dir, func(b *Bundle) { b.Profiles[1].Outcome, b.Profiles[1].Name = limits, "n"+string(limits) })
+		return planWith(t, outcomeOff{f}, dir, env(defaultEnv)).Apply(context.Background(), &bytes.Buffer{})
+	}
+	for _, none := range []Doc{nil, clearDoc} {
+		if err := try(none); err != nil {
+			t.Fatalf("limits %q: %v", none, err)
+		}
+	}
+	f.log = nil
+	err := try(Doc(`{"measurement":"temp"}`))
+	if err == nil || !strings.Contains(err.Error(), "outcome declaration of profile") || !strings.Contains(err.Error(), "switched off") {
+		t.Fatalf("the refusal must name the limits and the switch, got %v", err)
+	}
+	if log := strings.Join(f.log, "\n"); strings.Contains(log, "ProductPublishProfile") {
+		t.Fatalf("the profile was published without its limits:\n%s", log)
+	}
+}
+
 // A bundle made before outcome limits, or exported from a pod that does not serve them, has no
 // outcome section. It must not remove what the tenant stores. Only an explicit null does.
 func TestABundleWithoutOutcomeLimitsKeepsTheStoredOnes(t *testing.T) {
