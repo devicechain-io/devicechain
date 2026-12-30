@@ -8,6 +8,7 @@ package messaging
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -258,9 +259,12 @@ func drainWatchPass(t *testing.T, mgr *NatsManager, m *MqttFailClosedMetrics) mq
 	defer cancel()
 	for {
 		rep, err := mgr.checkMqttFailClosed(ctx, m)
-		require.NoError(t, err)
-		if rep.standing != mqttStandingSkipped {
-			return rep
+		// No answer from the broker is not a look at the store either. The watch asks again.
+		if !errors.Is(err, nats.ErrNoStreamResponse) {
+			require.NoError(t, err)
+			if rep.standing != mqttStandingSkipped {
+				return rep
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -705,8 +709,7 @@ func TestAFinishWaitsForEveryReplicaOfTheStore(t *testing.T) {
 		return err == nil && unsettledGroup(si.Cluster, 3, true) != ""
 	}, 60*time.Second, 250*time.Millisecond, "premise: the store reports the replica gone")
 	for i := 0; i < 3; i++ {
-		rep, err = off.checkMqttFailClosed(context.Background(), nil)
-		require.NoError(t, err)
+		rep = drainWatchPass(t, off, nil)
 		require.Falsef(t, rep.finished, "pass %d finished the release with a replica of the store down", i)
 	}
 
@@ -714,8 +717,7 @@ func TestAFinishWaitsForEveryReplicaOfTheStore(t *testing.T) {
 	require.NoError(t, err)
 	for i := 0; i < 120 && !rep.finished; i++ {
 		time.Sleep(500 * time.Millisecond)
-		rep, err = off.checkMqttFailClosed(context.Background(), nil)
-		require.NoError(t, err)
+		rep = drainWatchPass(t, off, nil)
 	}
 	require.True(t, rep.finished, "control: with every replica back, the drained store finishes")
 }
