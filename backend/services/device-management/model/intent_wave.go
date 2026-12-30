@@ -82,7 +82,7 @@ func (api *Api) RunIntentWave(ctx context.Context, permitID uint, stopCode strin
 		return stop, api.closeIntentPermitID(ctx, permit.ID, stop)
 	}
 	if !api.IntentActing {
-		return IntentExecutionUnavailable, nil
+		return IntentExecutionUnavailable, api.noteIntentWaveCode(ctx, permit, IntentExecutionUnavailable)
 	}
 	renewed := db.Model(&intentPermitRuntime{}).Where("id = ? AND closed_at IS NULL", permit.ID).
 		Update("lease_until", fleetTimestampAfter(db, intentPermitLease, time.Time{}))
@@ -96,11 +96,15 @@ func (api *Api) RunIntentWave(ctx context.Context, permitID uint, stopCode strin
 	if code == intentNotReviewed || code == intentseam.CodeTargetTooLarge {
 		return code, api.closeIntentPermitID(ctx, permit.ID, code)
 	}
-	if code != permit.LastCode {
-		uerr := db.Model(&intentPermitRuntime{}).Where("id = ?", permit.ID).Update("last_code", code).Error
-		err = errors.Join(err, uerr)
+	return code, errors.Join(err, api.noteIntentWaveCode(ctx, permit, code))
+}
+
+// noteIntentWaveCode stores why the latest request made no wave, or empty when it made one.
+func (api *Api) noteIntentWaveCode(ctx context.Context, permit *IntentPermit, code string) error {
+	if code == permit.LastCode {
+		return nil
 	}
-	return code, err
+	return api.RDB.DB(ctx).Model(&intentPermitRuntime{}).Where("id = ?", permit.ID).Update("last_code", code).Error
 }
 
 func (api *Api) closeIntentPermitID(ctx context.Context, id uint, code string) error {
