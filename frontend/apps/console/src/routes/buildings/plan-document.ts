@@ -9,6 +9,7 @@
 import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
 import { roomProblem, type TracedRoom } from './RoomTracer';
+import type { Taken } from './ifc/compare';
 import type { FileAnswer } from './ifc/read-file';
 import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
@@ -84,7 +85,7 @@ const byKey = (_: string, value: unknown) => (value && typeof value === 'object'
   ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value);
 
 /** Compares what the plans say. The server gives a stored plan back with its fields in another order. */
-export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a, byKey) === JSON.stringify(b, byKey);
+export const samePlan = <T extends PlanDocument | TracedRoom>(a: T, b: T) => JSON.stringify(a, byKey) === JSON.stringify(b, byKey);
 
 /** Null for a plan this console does not know how to edit. */
 export function parsePlan(text: string): PlanDocument | null {
@@ -206,6 +207,8 @@ export interface FileWork {
   marks?: readonly [OpenLandmark, OpenLandmark];
   /** The landmark the next click sets. */
   turn: 0 | 1;
+  /** What was accepted for the rooms that are in the plan already. */
+  taken?: Taken;
 }
 
 export type OpenLandmark = { file: OpenPlace; plan: OpenPlace };

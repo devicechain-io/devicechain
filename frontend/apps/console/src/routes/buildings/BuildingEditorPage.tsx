@@ -467,13 +467,15 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
 
   function addRooms(preview: Preview) {
     setWork((now) => withBegun({ ...now, plan: withRooms(plan, preview) }, floor.key, { file: undefined }));
-    setNote(t('ifcAdded', { count: preview.rooms.length }));
+    const only = preview.changed.every(({ took }) => !took.name && !took.outline) && preview.missing.every(({ took }) => !took);
+    setNote(only ? t('ifcAdded', { count: preview.rooms.length }) : t('ifcApplied'));
     setTab('rooms');
   }
 
   const loadTheirs = async () => {
     if (!conflict || !await ask({ title: t('theirsTitle'), description: t('theirsText'), confirmLabel: t('theirs') })) return;
-    setWork({ ...conflict, saved: conflict.plan });
+    // A building file is not a change of the plan: it is compared again, with theirs.
+    setWork(({ begun = {} }) => ({ ...conflict, saved: conflict.plan, begun: Object.fromEntries(Object.entries(begun).map(([of, { file }]) => [of, { file }])) }));
     setConflict(null);
   };
   const keepMine = () => {

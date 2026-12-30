@@ -588,7 +588,8 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
     await page.locator('input[accept=".ifc"]').setInputFiles({ name: 'juniper-house.ifc', mimeType: 'application/x-step', buffer: Buffer.from(text) });
   };
   let of: object = { ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.slice(0, 3) }] };
-  await serve(page, baseURL!, theme, width, language, { BuildingDraft: () => drafted(of) });
+  let stored = '';
+  await serve(page, baseURL!, theme, width, language, { BuildingDraft: () => drafted(of), SaveBuildingDraft: ({ document }) => { stored = document as string; return { saveBuildingDraft: building }; } });
   await choose('not a building');
   await expect(page.getByText(words.ifcFailed)).toBeVisible();
   await shot('refused');
@@ -618,6 +619,24 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
   await page.getByRole('radio', { name: /^Ground/ }).click();
   await expect(page.getByText(words.landmarksPlain)).toBeVisible();
   await shot('empty-preview');
+  // Saved, and then the file comes again: one room was renamed and one redrawn here, one is gone, and one has no outline now.
+  const add = page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '2') });
+  await add.click();
+  await page.getByRole('button', { name: /^(Save|Speichern|Guardar|保存)$/ }).first().click();
+  await expect.poll(() => stored).not.toBe('');
+  const now = JSON.parse(stored) as typeof draft;
+  const [hall, ell] = now.floors[0].rooms;
+  const beside = (key: string, name: string, at: number) => ({ ...hall, key: `${hall.key.slice(0, -2)}${key}`, name, polygon: [[at, -6], [at + 3, -6], [at + 3, -3], [at, -3]] });
+  now.floors[0].rooms = [{ ...hall, name: 'Foyer' }, { ...ell, polygon: ell.polygon.map(([x, y]) => [x, y + 0.2]) }, beside('02', 'Lift', 0), beside('ff', 'Old store', 4)] as typeof now.floors[0]['rooms'];
+  now.floors[0].backdrop.heightPx += 700; // the lower two are on the paper too
+  of = now;
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  for (const [i, metres] of ['10', '5', ...hall.polygon[0].map(String), '15.196', '8', ...hall.polygon[1].map(String)].entries()) await page.getByRole('spinbutton').nth(i).fill(metres);
+  await expect(page.getByRole('checkbox')).toHaveCount(3);
+  await page.getByRole('checkbox').nth(1).click();
+  await shot('again');
 });
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`rooms in rules in ${language}, ${width}`, async ({ page, baseURL }) => {
   const words = wordsOf(language);

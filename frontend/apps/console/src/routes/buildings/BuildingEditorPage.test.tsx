@@ -1607,3 +1607,73 @@ it.each([['large', /larger than 25 MB/], ['slow', /took too long/], ['unavailabl
   fireEvent.change(document.querySelector('input[accept=".ifc"]')!, { target: { files: [new File(['x'], 'house.ifc')] } });
   expect(await screen.findByText(says)).toBeTruthy();
 });
+
+/** The draft after a first import, with an Area on the archive, and the same file once more: another name, a room less and a room more. */
+function importedBefore() {
+  const before = draft();
+  const area = { id: '3', token: 'plant-area' };
+  before.floors[0].rooms.push({ key: keyOf(0), name: 'Archive', kind: 'ROOM', polygon: outline(0, 8) as [number, number][], area }, { key: keyOf(1), name: 'Server room', kind: 'ROOM', polygon: outline(4, 8) as [number, number][] });
+  server.text = JSON.stringify(before);
+  Object.assign(ifc.answer as object, { spaces: [space(5, 'Studio', { outline: outline(108, 8), height: 2.7 }), space(0, 'Records', { outline: outline(100, 8), height: 2.7 })] });
+  return before;
+}
+
+it('a file that comes again changes and removes only what someone ticks, and the third time nothing is left to do', async () => {
+  const want = importedBefore();
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByRole('list', { name: '1 room comes in' }).textContent).toBe('Studio');
+  click('Add 1 room to the draft');
+  click('Save');
+  await saved();
+  want.floors[0].rooms.push({ key: keyOf(5), name: 'Studio', kind: 'ROOM', polygon: outline(8, 8) as [number, number][] });
+  expect(theDraft()).toEqual(want);
+  cleanup();
+
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByText('No new rooms')).toBeTruthy();
+  expect(button('Add 0 rooms to the draft').disabled).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Take the name “Records”' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Remove “Server room” from the plan' }));
+  click('Take the changes into the draft');
+  expect(await screen.findByText(/^The changes from the file are in the draft/)).toBeTruthy();
+  click('Save');
+  await waitFor(() => expect(theDraft().floors[0].rooms.map(({ name }) => name)).toEqual(['Plant room', 'Cold store', 'Records', 'Studio']));
+  expect(theDraft().floors[0].rooms[2]).toEqual({ ...want.floors[0].rooms[2], name: 'Records' });
+  cleanup();
+
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByText(/^2 rooms are the same in the file/)).toBeTruthy();
+  expect(screen.queryAllByRole('checkbox')).toEqual([]);
+});
+
+it('what was ticked is forgotten with other landmarks', async () => {
+  importedBefore();
+  await chooseFile();
+  setLandmarks();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Take the name “Records”' }));
+  type('Landmark 2, On the plan, metres to the right', '18.5');
+  expect(screen.getByRole('checkbox', { name: 'Take the name “Records”' }).getAttribute('aria-checked')).toBe('false');
+});
+
+it('after a conflict the file is compared with the plan of the other person', async () => {
+  const theirs = importedBefore();
+  show();
+  await tab('Rooms');
+  click(/^Archive/);
+  type('Name of the room', 'Mine');
+  cleanup();
+  await chooseFile();
+  setLandmarks();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Take the name “Records”' }));
+  theirs.floors[0].rooms[2].name = 'Records';
+  server = { ...server, text: JSON.stringify(theirs), stamp: server.stamp + 1 };
+  click('Save');
+  await screen.findByText('Someone else changed this plan');
+  click('Load their plan');
+  await inDialog('Load their plan');
+  expect(await screen.findByText(/^1 room is the same in the file/)).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /^Take the name/ })).toBeNull();
+});

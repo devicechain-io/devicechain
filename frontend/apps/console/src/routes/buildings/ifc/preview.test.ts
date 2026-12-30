@@ -7,7 +7,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { FileAnswer, Space } from './read-file';
-import { heightsFrom, plainLandmarks, previewOf, withRooms, type Landmark } from './preview';
+import type { Taken } from './compare';
+import { heightsFrom, plainLandmarks, previewOf, withRooms, type Landmark, type Preview } from './preview';
 import { draft } from '../fixtures.testutil';
 import { newPlan, type PlanDocument } from '../plan-document';
 import type { Point } from '../transform';
@@ -181,13 +182,15 @@ describe('previewOf', () => {
     expect(rejected.some(({ reason }) => reason === 'unchecked')).toBe(true);
   }, 20_000);
 
-  it('refuses a room without an ID of its own, and one that came in before', () => {
+  it('refuses a room without an ID of its own, and one that is on another floor', () => {
     const twice = '2aaaaaaaaaaaaaaaaaaa00';
     const before = withRooms(EMPTY, preview([room(square(0, 0))]));
     const nowhere = { ...found(room(square(30, 0))), storeys: STOREYS.map((storey) => ({ ...storey, building: null })) };
     const { rooms, rejected } = previewOf(found(room(square(0, 0)), room(square(10, 0), { id: twice }), room(square(20, 0), { id: twice, storey: 0 })), 1, SAME, before)!;
     expect(rooms).toEqual([]);
-    expect(rejected).toEqual([{ space: 0, reason: 'known' }, { space: 1, reason: 'unidentified' }]);
+    expect(rejected).toEqual([{ space: 1, reason: 'unidentified' }]);
+    const above = { ...EMPTY, floors: [EMPTY.floors[0], { ...before.floors[0], key: 'up', order: 1 }] };
+    expect(previewOf(found(room(square(0, 0))), 1, SAME, above)!.rejected).toEqual([{ space: 0, reason: 'known' }]);
     expect(previewOf(nowhere, 1, SAME, EMPTY)!.rejected).toEqual([{ space: 0, reason: 'unidentified' }]);
   });
 
@@ -214,5 +217,73 @@ describe('previewOf', () => {
     const [one, two] = plainLandmarks([square(500_010, 200), square(500_020, 190)]);
     expect([one, two]).toEqual([{ file: [500_010, 190], plan: [0, 0] }, { file: [500_024, 190], plan: [14, 0] }]);
     expect(previewOf(found(), 1, plainLandmarks([]), EMPTY)).not.toBeNull();
+  });
+});
+
+describe('a file that comes again', () => {
+  const [A, B, C, D] = ['a', 'b', 'c', 'd'].map((digit) => `2${digit.repeat(21)}`);
+  const first = [room(square(0, 0), { id: A, name: 'Hall' }), room(square(4, 0), { id: B, name: 'Office' }), room(square(8, 0), { id: C, name: 'Office' })];
+  /** As the server gives it back, with an Area someone linked. */
+  const plan: PlanDocument = JSON.parse(JSON.stringify(withRooms(EMPTY, preview(first))));
+  const area = { id: '7', token: 'hall-area' };
+  const [hall, office, last] = plan.floors[0].rooms;
+  hall.area = area;
+  const again = (spaces: Space[], taken: Taken = {}, of = plan) => previewOf(found(...spaces), 1, SAME, of, taken)!;
+  const roomsOf = (proposed: Preview, of = plan) => withRooms(of, proposed).floors[0].rooms;
+
+  it('changes nothing when it says the same, in whatever order, and wherever the outlines start', () => {
+    const turned = first.map((space, i) => ({ ...space, outline: i === 0 ? [...space.outline!.slice(2), ...space.outline!.slice(0, 2)] : [...space.outline!].reverse() })).reverse();
+    for (const spaces of [first, turned]) {
+      const proposed = again(spaces);
+      expect(proposed).toMatchObject({ rooms: [], rejected: [], changed: [], missing: [], unresolved: [], unchanged: 3, foreign: 0, shifted: false });
+      expect(withRooms(plan, proposed)).toEqual(plan);
+    }
+  });
+
+  it('knows a room by its ID, not by its name or its place', () => {
+    const { rooms, changed, missing } = again([{ ...first[0], name: 'Lobby' }, first[1], room(square(12, 0), { id: D, name: 'Office' })]);
+    expect(rooms.map(({ name, polygon }) => [name, polygon[0]])).toEqual([['Office', [12, 0]]]);
+    expect(changed).toEqual([{ room: hall, name: 'Lobby', polygon: undefined, took: { name: false, outline: false } }]);
+    expect(missing).toEqual([{ room: last, took: false }]);
+  });
+
+  it('keeps what the plan has until someone takes the name or the outline, and the Area even then', () => {
+    const spaces = [{ ...first[0], name: 'Lobby', outline: square(0, 0, 3.5) }, first[1], first[2]];
+    expect(roomsOf(again(spaces))).toEqual([hall, office, last]);
+    expect(roomsOf(again(spaces, { [hall.key]: { was: hall, name: true } }))).toEqual([{ ...hall, name: 'Lobby' }, office, last]);
+    expect(roomsOf(again(spaces, { [hall.key]: { was: hall, outline: true } }))).toEqual([{ ...hall, polygon: square(0, 0, 3.5) }, office, last]);
+    // Taken for the room as it was: someone renamed it since.
+    expect(roomsOf(again(spaces, { [hall.key]: { was: { ...hall, name: 'Hal' }, name: true } }))).toEqual([hall, office, last]);
+  });
+
+  it('removes a room only when someone says so, and only one the file does not have', () => {
+    const gone = { [office.key]: { was: office, gone: true } };
+    expect(roomsOf(again([first[0], first[2]]))).toEqual([hall, office, last]);
+    expect(roomsOf(again([first[0], first[2]], gone))).toEqual([hall, last]);
+    for (const [reason, change] of [['holes', { outline: null, height: null, problem: 'holes' }], ['storey', { storey: null }], ['elsewhere', { storey: 2 }], ['outside', { outline: square(10_000, 0) }]] as [string, Partial<Space>][]) {
+      const proposed = again([first[0], { ...first[1], ...change }, first[2]], gone);
+      expect(proposed).toMatchObject({ rejected: [], missing: [], unresolved: [{ room: office, reason }] });
+      expect(roomsOf(proposed)).toEqual([hall, office, last]);
+    }
+    const twice = again([...first, room(square(20, 0), { id: B })], gone);
+    expect(twice).toMatchObject({ rooms: [], rejected: [], missing: [], unresolved: [{ room: office, reason: 'unidentified' }] });
+  });
+
+  it('says when a new outline does not fit the rooms as they would be, and gives new rooms the space of removed ones', () => {
+    const wider = [first[0], { ...first[1], outline: [[4, 0], [9, 0], [9, 4], [4, 4]] as Point[] }, { ...first[2], outline: [[9, 0], [12, 0], [12, 4], [9, 4]] as Point[] }];
+    const one = { [office.key]: { was: office, outline: true } };
+    expect(again(wider, one).changed.map(({ problem }) => problem)).toEqual(['overlaps', undefined]);
+    expect(again(wider, { ...one, [last.key]: { was: last, outline: true } }).changed.map(({ problem }) => problem)).toEqual([undefined, undefined]);
+    const instead = [first[0], first[1], room(square(8, 0), { id: D, name: 'Studio' })];
+    expect(again(instead).rejected).toEqual([{ space: 2, reason: 'overlaps' }]);
+    expect(roomsOf(again(instead, { [last.key]: { was: last, gone: true } })).map(({ name }) => name)).toEqual(['Hall', 'Office', 'Studio']);
+  });
+
+  it('tells another building and other landmarks from changed rooms', () => {
+    const other = { ...found(...first), storeys: STOREYS.map((storey) => ({ ...storey, building: '0ccccccccccccccccccccc' })) };
+    expect(previewOf(other, 1, SAME, plan)).toMatchObject({ foreign: 3, changed: [], missing: [], unresolved: [], rooms: [] });
+    const off = (by: number): [Landmark, Landmark] => [{ file: [0, 0], plan: [by, 0] }, { file: [10, 0], plan: [10 + by, 0] }];
+    expect(previewOf(found(...first), 1, off(0.5), plan)).toMatchObject({ shifted: true, unchanged: 0 });
+    expect(previewOf(found(...first), 1, off(0.009), plan)).toMatchObject({ shifted: false, unchanged: 3 });
   });
 });

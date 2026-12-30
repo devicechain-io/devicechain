@@ -7,6 +7,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileBox } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { CheckboxField } from '@/components/ui/checkbox-field';
 import { FilePicker } from '@/components/ui/file-picker';
 import { Notice } from '@/components/ui/notice';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
@@ -16,6 +17,7 @@ import { ToggleButton } from '@/components/ui/toggle-button';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { groundOf } from './floor-selection';
+import type { Taken } from './ifc/compare';
 import { heightsFrom, isEmpty, paper, plainLandmarks, previewOf, type Landmark, type Preview, type Refused } from './ifc/preview';
 import { overlapping } from './ifc/overlapping';
 import { readFile, type FileAnswer, type FileProblem } from './ifc/read-file';
@@ -34,9 +36,10 @@ const PROBLEMS = { large: 'ifcLarge', slow: 'ifcSlow', unavailable: 'ifcUnavaila
 const REASONS = {
   storey: 'ifcNoStorey', place: 'ifcNoPlace', missing: 'ifcNoOutline', parts: 'ifcParts', shape: 'ifcShape', holes: 'ifcHoles', curves: 'ifcCurves',
   tilted: 'ifcTilted', corners: 'ifcCorners', few: 'ifcCorners', many: 'ifcCorners', unnamed: 'ifcUnnamed', outside: 'ifcOutside', crosses: 'ifcCrosses',
-  blank: 'ifcCrosses', overlaps: 'ifcOverlaps', budget: 'ifcBudget', unchecked: 'ifcUnchecked', unidentified: 'ifcUnidentified', known: 'ifcKnown',
+  blank: 'ifcCrosses', overlaps: 'ifcOverlaps', budget: 'ifcBudget', unchecked: 'ifcUnchecked', unidentified: 'ifcUnidentified', known: 'ifcKnown', elsewhere: 'ifcElsewhere',
 } as const satisfies Record<Refused, string>;
 
+const LIST = 'max-h-72 space-y-2 overflow-y-auto';
 const NOWHERE: OpenLandmark = { file: ['', ''], plan: ['', ''] };
 const [IN_FILE, ON_PLAN] = ['file', 'plan'] as const;
 const SIDES = [IN_FILE, ON_PLAN] as const;
@@ -106,21 +109,26 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
   const marks = file.marks ?? (own ? [NOWHERE, NOWHERE] as const : plain);
   const preview = useMemo(() => {
     const [one, two] = marks;
-    return storey !== null && isSet(one) && isSet(two) ? previewOf(answer, storey, [one, two], plan) : null;
-  }, [answer, storey, marks, plan]);
+    return storey !== null && isSet(one) && isSet(two) ? previewOf(answer, storey, [one, two], plan, file.taken) : null;
+  }, [answer, storey, marks, plan, file.taken]);
   function mark(which: 0 | 1, side: typeof SIDES[number], place: OpenPlace, clicked = false) {
     const next = { ...marks[which], [side]: place };
-    onChange({ ...file, marks: which === 0 ? [next, marks[1]] : [marks[0], next], turn: clicked && isSet(next) ? 1 : which });
+    onChange({ ...file, marks: which === 0 ? [next, marks[1]] : [marks[0], next], turn: clicked && isSet(next) ? 1 : which, taken: undefined });
   }
+  const take = (was: Taken[string]['was'], took: Omit<Taken[string], 'was'>) => onChange({ ...file, taken: { ...file.taken, [was.key]: { ...took, was } } });
 
   const floor = groundOf(plan.floors);
   const there = floor.rooms.filter(({ polygon }) => !polygon.some(isBlank));
   const coming = preview?.rooms ?? [];
+  const changed = preview?.changed ?? [];
+  const dashed = [...coming.map(({ polygon }) => polygon), ...changed.flatMap(({ polygon }) => (polygon ? [polygon] : []))];
+  const known = !!preview && preview.unchanged + changed.length + preview.missing.length + preview.unresolved.length > 0;
+  const takes = changed.filter(({ took }) => took.name || took.outline).length + (preview?.missing.filter(({ took }) => took).length ?? 0);
   // A room over an earlier one has the same place for its name. The one that comes in is on top and gets it.
   const isUnder = (i: number) => over.has(i) && !coming.some(({ space }) => String(space) === drawn[i].key);
   const inFile = drawn.map(({ key, outline }, i) => ({ key, name: isUnder(i) ? '' : nameOf(Number(key)), polygon: outline })).sort((a, b) => Number(!!a.name) - Number(!!b.name));
   const beside = there.length > 0 ? undefined : under;
-  const sheet = hasPicture(floor) ? floor.backdrop : paper([...[...there, ...coming].map(({ polygon }) => polygon), ...beside?.rings ?? []].flat());
+  const sheet = hasPicture(floor) ? floor.backdrop : paper([...there.map(({ polygon }) => polygon), ...dashed, ...beside?.rings ?? []].flat());
   const fileSheet = useMemo(() => paper(drawn.flatMap(({ outline }) => outline), drawn[0]?.outline[0]), [drawn]);
   const pins = (side: typeof SIDES[number]) => marks.flatMap(({ [side]: place }, i) => (isPlace(place) ? [{ key: String(i), label: t('landmark', { number: i + 1 }), point: place as Point, chosen: file.turn === i }] : []));
   const marking = own || !!file.marks;
@@ -132,7 +140,7 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
         {storeys.length === 0 ? <Notice>{t('ifcNoStoreys')}</Notice> : (
           <div className="space-y-2">
             <h3 id={question} className="font-medium">{t('ifcStorey')}</h3>
-            <RadioGroup aria-labelledby={question} className="max-h-72 overflow-y-auto" value={storey === null ? '' : String(storey)} onValueChange={(value) => onChange({ ...file, storey: Number(value), marks: undefined, turn: 0 })}>
+            <RadioGroup aria-labelledby={question} className="max-h-72 overflow-y-auto" value={storey === null ? '' : String(storey)} onValueChange={(value) => onChange({ ...file, storey: Number(value), marks: undefined, turn: 0, taken: undefined })}>
               {upwards.map((i) => (
                 <label key={i} className="flex items-center gap-2">
                   <RadioGroupItem value={String(i)} className="shrink-0" />
@@ -148,7 +156,7 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
           <>
             {marking ? <p className="text-muted-foreground">{t('landmarksHelp')}</p> : drawn.length > 0 && (
               <div className="flex flex-wrap items-center gap-3"><p className="min-w-0 grow basis-60 text-muted-foreground">{t('landmarksPlain')}</p>
-                <Button size="sm" variant="outline" onClick={() => onChange({ ...file, marks: plain })}>{t('landmarksSet')}</Button></div>
+                <Button size="sm" variant="outline" onClick={() => onChange({ ...file, marks: plain, taken: undefined })}>{t('landmarksSet')}</Button></div>
             )}
             {marking && (
               <div className={cn(size, 'sm:grid-cols-2')}>
@@ -181,30 +189,65 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
                   <h3 className="font-medium">{t('landmark_plan')}</h3>
                   {/* What is there already is what a landmark is set on. In a plan without rooms the new ones are drawn in full. */}
                   <PlanCanvas key={`${sheet.widthPx} ${sheet.heightPx}`} label={t('landmark_plan')} picture={{ ...sheet, url: picture.url }} lie={lieOf({ backdrop: sheet })} rooms={there.length > 0 ? there : coming} snap={there.length > 0}
-                    under={there.length > 0 ? coming.map(({ polygon }) => polygon) : beside?.rings} marks={marking ? pins(ON_PLAN) : []} onPoint={own ? (point) => mark(file.turn, ON_PLAN, point, true) : undefined} lookKeys={t('ifcKeys')} />
-                  {there.length > 0 ? coming.length > 0 && <p className="text-xs text-muted-foreground">{t('ifcDashed')}</p> : beside && <p className="text-xs text-muted-foreground">{t('underlay', { name: beside.name })}</p>}
+                    under={there.length > 0 ? dashed : beside?.rings} marks={marking ? pins(ON_PLAN) : []} onPoint={own ? (point) => mark(file.turn, ON_PLAN, point, true) : undefined} lookKeys={t('ifcKeys')} />
+                  {there.length > 0 ? dashed.length > 0 && <p className="text-xs text-muted-foreground">{t('ifcDashed')}</p> : beside && <p className="text-xs text-muted-foreground">{t('underlay', { name: beside.name })}</p>}
                 </div>
               )}
             </div>
             {!preview ? <Notice role="status">{t(marks.every(isSet) ? 'landmarksClose' : 'landmarksMissing')}</Notice> : (
               <>
                 {preview.misfit >= 0.01 && <Notice role="status">{t('landmarksMisfit', { distance: metresText(preview.misfit) })}</Notice>}
+                {preview.foreign > 0 && <Notice role="status">{t('ifcForeign', { count: preview.foreign })}</Notice>}
+                {preview.shifted && <Notice role="status">{t('ifcShifted')}</Notice>}
                 <div className={cn(size, 'lg:grid-cols-2')}>
                   <div className="space-y-2">
-                    <h3 role="status" className="font-medium">{coming.length > 0 ? t('ifcComing', { count: coming.length }) : t('ifcNone')}</h3>
+                    <h3 role="status" className="font-medium">{coming.length > 0 ? t('ifcComing', { count: coming.length }) : t(known ? 'ifcNoNew' : 'ifcNone')}</h3>
                     {coming.length > 0 && <ul aria-label={t('ifcComing', { count: coming.length })} className="max-h-72 space-y-1 overflow-y-auto">{coming.map(({ key, name }) => <li key={key} className="wrap-anywhere">{name}</li>)}</ul>}
                   </div>
                   {preview.rejected.length > 0 && (
                     <div className="space-y-2">
                       <h3 className="font-medium">{t('ifcLeft', { count: preview.rejected.length })}</h3>
-                      <ul aria-label={t('ifcLeft', { count: preview.rejected.length })} className="max-h-72 space-y-2 overflow-y-auto">
+                      <ul aria-label={t('ifcLeft', { count: preview.rejected.length })} className={LIST}>
                         {preview.rejected.map(({ space, reason }) => <li key={space} className="wrap-anywhere">{nameOf(space)}<span className="block text-xs text-muted-foreground">{t(REASONS[reason])}</span></li>)}
                       </ul>
                     </div>
                   )}
+                  {changed.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="font-medium">{t('ifcChanged', { count: changed.length })}</h3>
+                      <p className="text-xs text-muted-foreground">{t('ifcChangedHelp')}</p>
+                      <ul aria-label={t('ifcChanged', { count: changed.length })} className={LIST}>
+                        {changed.map(({ room, name, polygon, took, problem }) => (
+                          <li key={room.key}><div role="group" aria-label={room.name} className="space-y-1 wrap-anywhere">{room.name}
+                            {name !== undefined && <CheckboxField label={t('ifcTakeName', { name })} checked={!!took.name} onChange={(on) => take(room, { ...took, name: on })} />}
+                            {polygon && <CheckboxField label={t('ifcTakeOutline')} checked={!!took.outline} onChange={(on) => take(room, { ...took, outline: on })} />}
+                            {problem && <span role="alert" className="block text-xs text-destructive">{t(REASONS[problem])}</span>}
+                          </div></li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {preview.missing.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="font-medium">{t('ifcMissing', { count: preview.missing.length })}</h3>
+                      <p className="text-xs text-muted-foreground">{t('ifcMissingHelp')}</p>
+                      <ul aria-label={t('ifcMissing', { count: preview.missing.length })} className={LIST}>
+                        {preview.missing.map(({ room, took }) => <li key={room.key}><CheckboxField label={t('ifcRemove', { name: room.name })} checked={took} onChange={(on) => take(room, { gone: on })} /></li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {preview.unresolved.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="font-medium">{t('ifcUnresolved', { count: preview.unresolved.length })}</h3>
+                      <ul aria-label={t('ifcUnresolved', { count: preview.unresolved.length })} className={LIST}>
+                        {preview.unresolved.map(({ room, reason }) => <li key={room.key} className="wrap-anywhere">{room.name}<span className="block text-xs text-muted-foreground">{t(REASONS[reason])}</span></li>)}
+                      </ul>
+                    </div>
+                  )}
                 </div>
+                {preview.unchanged > 0 && <p className="text-muted-foreground">{t('ifcUnchanged', { count: preview.unchanged })}</p>}
                 {coming.length > 0 && preview.height !== null && <p className="text-muted-foreground">{t('ifcHeight', { height: metresText(preview.height) })}</p>}
-                <Button disabled={disabled || coming.length === 0} onClick={() => onApply(preview)}>{t('ifcAdd', { count: coming.length })}</Button>
+                <Button disabled={disabled || coming.length + takes === 0 || changed.some(({ problem }) => problem)} onClick={() => onApply(preview)}>{takes > 0 ? t('ifcApply') : t('ifcAdd', { count: coming.length })}</Button>
               </>
             )}
           </>
