@@ -58,6 +58,7 @@ export interface DecodedClaims {
     iat?: number;
     scopeAnchors?: string[];
     agentOrigin?: boolean;
+    actingAsSuperuser?: boolean;
 }
 ```
 
