@@ -1,0 +1,258 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-fleet/provider"
+	"github.com/devicechain-io/dc-fleet/schema"
+	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	v1 "k8s.io/api/core/v1"
+	rbac "k8s.io/api/rbac/v1"
+	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	kt "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+)
+
+type clusterFixture struct {
+	*rolloutFixture
+	providerClusterRun
+	db     *gorm.DB
+	out    bytes.Buffer
+	stop   string
+	leak   string
+	writes int
+}
+
+func newClusterFixture(t *testing.T) *clusterFixture {
+	t.Helper()
+	h := newInstallHarness(t)
+	require.NoError(t, h.run(t))
+	f := installedUpgrade(t, h)
+	token := providerHash(providerEntropy())
+	x := &clusterFixture{rolloutFixture: f, db: sqlitetest.OpenMemory(t, nil), leak: token}
+	x.o = ProviderClusterOptions{ProviderOptions: h.o.ProviderOptions, ClusterID: cell.ID, RemoteContext: "remote"}
+	x.o.Operation, x.o.Request = "add", "register-one"
+	x.admin = readerAdmin(t, token, time.Now().Add(time.Hour))
+	x.cfg = readerServer(t, token, cell.UID)
+	x.provision = func(ctx context.Context, run *providerRun) (string, error) {
+		run.fleet.db = x.db
+		return "private-dsn", nil
+	}
+	for _, sql := range []string{
+		"CREATE TABLE provider_projects(id text PRIMARY KEY)",
+		"CREATE TABLE provider_adoption_keys(project_id text,key_hash blob PRIMARY KEY)",
+		"CREATE TABLE provider_project_grants(project_id text,issuer text,subject text,incarnation text,permission text,PRIMARY KEY(project_id,issuer,subject,incarnation,permission))",
+		"CREATE TABLE provider_clusters(id text PRIMARY KEY,project_id text,registered_enrollment_uid text,connected bool,enrollment_verified bool,current_enrollment_uid text,checked_at datetime,executor text)",
+	} {
+		require.NoError(t, x.db.Exec(sql).Error)
+	}
+	for _, m := range schema.Migrations {
+		if m.ID == "20270406000001" || m.ID == "20270701000002" {
+			require.NoError(t, m.Migrate(x.db))
+		}
+	}
+	g := provider.GrantOperator{DB: x.db, Project: h.p.Project, Operator: "operator", Binding: h.p.binding(), Issuer: h.p.Issuer}
+	require.NoError(t, g.Prepare(t.Context(), make([]byte, 32), false))
+	require.NoError(t, g.Finalize(t.Context(), "admin", "inc1.original"))
+	for _, verb := range []string{"create", "update"} {
+		f.k.PrependReactor(verb, "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+			obj := a.(interface{ GetObject() runtime.Object }).GetObject().(*v1.Secret)
+			x.writes++
+			require.Equal(t, h.o.Request, obj.Annotations["devicechain.io/request"])
+			obj.Namespace = h.p.Namespace
+			if verb == "create" {
+				obj.UID = types.UID(obj.Name)
+			}
+			obj.ResourceVersion = fmt.Sprint(x.writes)
+			var err error
+			if verb == "create" {
+				err = f.k.Tracker().Create(a.GetResource(), obj, obj.Namespace)
+			} else {
+				err = f.k.Tracker().Update(a.GetResource(), obj, obj.Namespace)
+			}
+			require.NoError(t, err)
+			if x.stop == obj.Name {
+				x.stop = ""
+				return true, nil, errors.New(token + " private-dsn")
+			}
+			return true, obj, nil
+		})
+	}
+	return x
+}
+
+func (x *clusterFixture) attempt() error {
+	x.out.Reset()
+	err := x.held(x.t.Context(), x.r, &x.out)
+	if err != nil {
+		require.False(x.t, strings.Contains(err.Error(), x.leak) || strings.Contains(err.Error(), "private-dsn"))
+	}
+	require.False(x.t, strings.Contains(x.out.String(), x.leak) || strings.Contains(x.out.String(), "private-dsn"))
+	return err
+}
+
+func (x *clusterFixture) entry() provider.ReaderCredential {
+	obj, err := x.k.CoreV1().Secrets("fleet").Get(x.t.Context(), readerSecret, meta.GetOptions{})
+	require.NoError(x.t, err)
+	e, err := provider.DecodeReader(cell.ID, obj.Data[cell.ID])
+	require.NoError(x.t, err)
+	require.Equal(x.t, e.Generation, e.Intent)
+	return e
+}
+
+func TestClusterLostActivationReply(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt()) // discard the reply after commit
+	x.out.Reset()
+	e := x.entry()
+	before := x.writes
+	require.NoError(t, x.attempt())
+	require.Equal(t, before, x.writes)
+	require.Equal(t, e.Generation, x.entry().Generation)
+	for _, text := range []string{cell.ID, "active", e.Generation, e.Expires.UTC().Format(time.RFC3339), "observation"} {
+		require.Contains(t, x.out.String(), text)
+	}
+}
+
+func TestClusterInterruptedWrites(t *testing.T) {
+	x := newClusterFixture(t)
+	admin := x.admin.(client.WithWatch)
+	count := 0
+	x.admin = interceptor.NewClient(admin, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if count < 3 {
+				require.NoError(t, c.Create(ctx, obj, opts...))
+				count++
+				return errors.New(x.leak)
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	for i := 1; i <= 3; i++ {
+		require.Error(t, x.attempt())
+		require.Equal(t, i, count)
+	}
+	for _, name := range []string{observerSecret, readerSecret} {
+		x.stop = name
+		require.Error(t, x.attempt())
+		require.Empty(t, x.stop)
+	}
+	e := x.entry()
+	require.NoError(t, x.attempt())
+	require.Equal(t, e.Generation, x.entry().Generation)
+	var state string
+	require.NoError(t, x.db.Raw("SELECT registration_state FROM provider_clusters").Scan(&state).Error)
+	require.Equal(t, "active", state)
+}
+
+func TestClusterRenewCleanupAndReplay(t *testing.T) {
+	x := newClusterFixture(t)
+	add := x.o
+	require.NoError(t, x.attempt())
+	old := x.entry()
+	x.o.Operation, x.o.Request, x.o.ExpectedGeneration = "renew", "renew-one", old.Generation
+	admin := x.admin.(client.WithWatch)
+	x.admin = interceptor.NewClient(admin, interceptor.Funcs{
+		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+			return errors.New(x.leak)
+		},
+	})
+	err := x.attempt()
+	require.ErrorContains(t, err, "same request")
+	require.ErrorContains(t, err, "outstanding")
+	require.Contains(t, x.out.String(), "active")
+	current := x.entry()
+	require.NotEqual(t, old.Generation, current.Generation)
+	x.admin = admin
+	require.NoError(t, x.attempt())
+	list := &rbac.ClusterRoleBindingList{}
+	require.NoError(t, admin.List(t.Context(), list))
+	require.Len(t, list.Items, 1)
+	require.Equal(t, providerHash(readerBinding{old.Project, old.ID, old.UID, current.Generation, current.Generation}), list.Items[0].Annotations[readerIntent])
+	x.o = add
+	before := x.writes
+	require.Error(t, x.attempt())
+	require.Equal(t, before, x.writes)
+	require.Equal(t, current.Generation, x.entry().Generation)
+}
+
+func TestClusterEnrollmentChanged(t *testing.T) {
+	x := newClusterFixture(t)
+	x.k.PrependReactor("create", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		if a.(kt.CreateAction).GetObject().(*v1.Secret).Name == readerSecret {
+			require.NoError(t, x.admin.Delete(t.Context(), &dc.ExecutorEnrollment{ObjectMeta: meta.ObjectMeta{Name: "cluster"}}))
+		}
+		return false, nil, nil
+	})
+	require.Error(t, x.attempt())
+	var state string
+	require.NoError(t, x.db.Raw("SELECT registration_state FROM provider_clusters").Scan(&state).Error)
+	require.Equal(t, "preparing", state)
+	require.ErrorContains(t, x.attempt(), "dcctl executor enroll")
+}
+
+func TestClusterRedaction(t *testing.T) {
+	x := newClusterFixture(t)
+	x.provision = func(context.Context, *providerRun) (string, error) {
+		return "", errors.New(x.leak + " private-dsn")
+	}
+	require.Error(t, x.attempt())
+}
+
+func TestClusterSecretCustody(t *testing.T) {
+	k, s, bundle, _, _ := readerSecretFixture(t)
+	for _, name := range []string{readerSecret, observerSecret} {
+		obj := bundle.DeepCopy()
+		obj.Name = name
+		api := k.CoreV1().Secrets("fleet")
+		if name == observerSecret {
+			_, err := api.Create(t.Context(), obj, meta.CreateOptions{})
+			require.NoError(t, err)
+		}
+		_, err := s.pinClusterSecret(t.Context(), name)
+		require.NoError(t, err)
+		obj.Annotations["foreign"] = "true"
+		_, err = api.Update(t.Context(), obj, meta.UpdateOptions{})
+		require.NoError(t, err)
+		_, err = s.pinClusterSecret(t.Context(), name)
+		require.Error(t, err)
+	}
+}
+
+func TestClusterClaim(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.db.Exec("INSERT INTO provider_clusters(id,project_id,registered_enrollment_uid) VALUES (?,?,?)", cell.ID, cell.Project, cell.UID).Error)
+	require.Error(t, x.attempt())
+	x.o.Operation = "claim"
+	require.NoError(t, x.attempt())
+	require.Equal(t, cell.UID, x.entry().UID)
+}
+
+func TestClusterFenceBeforeCommit(t *testing.T) {
+	x := newClusterFixture(t)
+	ctx := t.Context()
+	x.provision = func(_ context.Context, run *providerRun) (string, error) {
+		run.fleet.db = x.db
+		require.NoError(t, x.k.CoreV1().ConfigMaps("fleet").Delete(ctx, lifecycleName, meta.DeleteOptions{}))
+		return "private-dsn", nil
+	}
+	require.Error(t, x.attempt())
+	var count int
+	require.NoError(t, x.db.Raw("SELECT count(*) FROM provider_clusters").Scan(&count).Error)
+	require.Zero(t, count)
+}
