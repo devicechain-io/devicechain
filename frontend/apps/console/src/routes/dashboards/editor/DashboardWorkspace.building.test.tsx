@@ -11,7 +11,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const net = vi.hoisted(() => ({ ops: [] as { op: string; variables: any }[], buildings: (() => ({})) as () => unknown }));
+const net = vi.hoisted(() => ({ ops: [] as { op: string; variables: any }[], buildings: (() => ({})) as () => unknown, on: (() => ({})) as () => unknown }));
 
 vi.mock('@devicechain/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('@devicechain/client')>(),
@@ -22,6 +22,7 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
     const updatedAt = '2026-12-29T10:00:00Z';
     switch (op) {
       case 'Buildings': return net.buildings();
+      case 'BuildingsOn': return net.on();
       case 'DashboardBuildingView': return { buildingView: { name: 'Juniper House', positionWithheld: false, floors: [{ number: 1, rooms: [{ key: 'room-key', areaToken: 'lab', outline: [{ x: 0, y: 0 }, { x: 4, y: 0 }, { x: 4, y: 3 }], devices: [{ token: 'pump-1', position: { x: 1, y: 1, z: 1 } }] }] }] } };
       case 'DashboardAreaNames': return { areasByToken: [{ token: 'lab', name: 'Laboratory' }] };
       case 'DashboardDeviceNames': return { devicesByToken: [{ token: 'pump-1', name: 'Pump 1' }] };
@@ -33,11 +34,12 @@ vi.mock('@devicechain/client', async (importOriginal) => ({
     }
   },
 }));
-vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { authorities: ['dashboard:read', 'dashboard:write'] } }) }));
+vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ isAuthenticated: true, claims: { authorities: ['device:read', 'dashboard:read', 'dashboard:write'] } }) }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 import { GraphQLRequestError } from '@devicechain/client';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
+import { invalidateTenantSession } from '@/auth/tenantSession';
 import { DashboardWorkspace } from './DashboardWorkspace';
 
 const resolver: DeviceResolver = { devicesForAnchor: async () => [], deviceExists: async () => true };
@@ -50,20 +52,27 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollIntoView ??= () => {};
   net.ops.length = 0;
+  net.on = () => ({ buildingsByToken: [] });
+  invalidateTenantSession();
   net.buildings = () => ({ buildings: { results: [{ token: 'b-7f3a', name: 'Juniper House', publishedVersion: 1 }], pagination: { pageStart: 1, pageEnd: 1, totalRecords: 1 } } });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-async function addBuilding() {
+function open(widgets: unknown[] = []) {
   render(
     <MemoryRouter>
       <ConfirmProvider>
         <DashboardWorkspace token="plant" name="Plant" updatedAt="2026-12-29T09:00:00Z" resolver={resolver} registry={registry}
-          loaded={parseDashboardDefinition({ title: 'Plant', widgets: [] }, { catalog: registry.catalog })} />
+          loaded={parseDashboardDefinition({ title: 'Plant', widgets }, { catalog: registry.catalog })} />
       </ConfirmProvider>
     </MemoryRouter>,
   );
   fireEvent.click(screen.getByRole('button', { name: /^edit$/i }));
+}
+
+async function addBuilding() {
+  open();
+  await flush();
   menu(screen.getByRole('button', { name: /add widget/i }));
   fireEvent.click(await screen.findByTestId('add-widget-building'));
   return within(await screen.findByTestId('widget-option-field-buildingToken'));
@@ -124,6 +133,30 @@ describe('the building widget in the dashboard editor', () => {
     expect(await screen.findByTestId('widget-option-field-buildingToken')).toBeTruthy();
     await flush();
     expect(net.ops.slice(before)).toEqual([]);
+  });
+
+  it('one already on a board stays when buildings are switched off: it opens, says why, and is saved as it was', { timeout: 30_000 }, async () => {
+    const off = () => { throw new GraphQLRequestError('off', 200, [{ message: 'off', extensions: { code: 'FEATURE_SWITCHED_OFF' } }] as never); };
+    net.buildings = off;
+    net.on = off;
+    const stored = { id: 'house', type: 'building', widget: { version: '1.0.0', optionsVersion: 1, sdkApiVersion: 1 }, layout: { base: { col: 1, row: 1, colSpan: 8, rowSpan: 5 } }, options: { title: 'Our house', buildingToken: 'b-7f3a' } };
+    open([stored]);
+    await flush();
+    menu(screen.getByRole('button', { name: /add widget/i }));
+    await screen.findByTestId('add-widget-gauge');
+    expect(screen.queryByTestId('add-widget-building')).toBeNull();
+    fireEvent.click(screen.getByTestId('add-widget-gauge'));
+
+    fireEvent.pointerDown(screen.getByRole('group', { name: /^Our house, / }));
+    const field = within(await screen.findByTestId('widget-option-field-buildingToken'));
+    expect((await field.findByRole('alert')).textContent).toBe('Buildings are not switched on for this installation.');
+    expect(field.getByRole<HTMLInputElement>('textbox', { name: 'Building' }).value).toBe('b-7f3a');
+
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(ops('UpdateDashboard')).toHaveLength(1));
+    const { widgets } = JSON.parse(ops('UpdateDashboard')[0].variables.request.definition);
+    expect(widgets.map(({ type }: { type: string }) => type)).toEqual(['building', 'gauge']);
+    expect(widgets[0]).toMatchObject({ id: 'house', options: stored.options });
   });
 
   it('says why there is no list when buildings are switched off, and still takes a typed ID', async () => {

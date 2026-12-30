@@ -63,6 +63,7 @@ const tower = (withheld = false, more = 0) => {
 
 const answers: Record<string, (variables: Json) => unknown> = {
   Buildings: () => ({ buildings: pages([building, { ...building, token: 'annex', name: 'Annex', publishedVersion: null }, { ...building, token: 'warehouse-by-the-river', name: 'Warehouse by the river', publishedVersion: 12 }]) }),
+  BuildingsOn: () => ({ buildingsByToken: [] }),
   BuildingByToken: () => ({ buildingsByToken: [building] }),
   PublishedBuilding: () => plan(),
   LatestMeasurements: ({ deviceToken }) => ({ latestMeasurements: things.find((d) => d[0] === deviceToken)![4].map(([name, value]) => ({

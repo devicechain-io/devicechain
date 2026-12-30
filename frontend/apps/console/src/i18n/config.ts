@@ -18,7 +18,7 @@ import { initReactI18next } from 'react-i18next';
 import type { BackendModule } from 'i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 
-import { LOADERS } from './catalogLoaders';
+import { DEFERRED, LOADERS } from './catalogLoaders';
 
 import enCommon from './locales/en/common.json';
 import enLogin from './locales/en/login.json';
@@ -211,7 +211,8 @@ const lazyCatalogs: BackendModule = {
   type: 'backend',
   init() {},
   read(language, namespace, callback) {
-    const load = LOADERS[language];
+    const own = DEFERRED[namespace]?.[language];
+    const load = own ? () => own().then((m) => m && { default: { [namespace]: m.default } }) : LOADERS[language];
     if (!load) {
       callback(new Error(`no catalog for locale "${language}"`), null);
       return;
@@ -265,7 +266,7 @@ export const i18nReady = i18n
     // Fall a region variant back onto its base language ("es-MX" -> "es") rather
     // than straight to `en`, so a future regional catalog is reachable.
     nonExplicitSupportedLngs: true,
-    ns: NAMESPACES,
+    ns: NAMESPACES.filter((ns) => !(ns in DEFERRED)),
     defaultNS: 'common',
     // Keys are flat semantic identifiers, never a dotted tree — so `.` is a
     // literal key character, not a path separator. This MUST match

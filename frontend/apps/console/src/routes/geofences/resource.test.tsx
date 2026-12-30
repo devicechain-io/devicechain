@@ -2,8 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/config';
+import { GraphQLRequestError } from '@devicechain/client';
 import { cleanup, render } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({ answers: {} as Record<string, () => unknown>, asked: [] as string[] }));
+vi.mock('@devicechain/client', async (original) => ({
+  ...(await original<typeof import('@devicechain/client')>()),
+  gql: async (_area: string, doc: unknown) => {
+    const operation = /(?:query|mutation) (\w+)/.exec(String(doc))![1];
+    h.asked.push(operation);
+    return h.answers[operation]();
+  },
+}));
+
+import { invalidateTenantSession } from '@/auth/tenantSession';
 import type { GeoFence } from '@/lib/api/geofences';
 import { geofenceResource } from './resource';
 
@@ -32,5 +45,51 @@ describe('the geofence list', () => {
 
   it('leaves a shape it cannot read as a dash', () => {
     expect(cells(fence('PRISM_3D', { frame }))).toEqual(['—', '—']);
+  });
+});
+
+describe('the owner of a geofence', () => {
+  const token = 'room-0123456789abcdef';
+  const refuse = (message: string, code?: string) => () => { throw new GraphQLRequestError(message, 200, [{ message, extensions: code ? { code } : undefined }] as never); };
+  const load = (of: string) => geofenceResource.load(of);
+  beforeEach(() => {
+    invalidateTenantSession();
+    h.asked = [];
+    h.answers = {
+      GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token }] }),
+      BuildingsOn: () => ({ buildingsByToken: [] }),
+      Buildings: () => ({ buildings: { results: [{ token: 'hq', name: 'HQ', publishedVersion: 1 }], pagination: { totalRecords: 1 } } }),
+      RuleRooms: () => ({ publishedBuilding: { building: { publishedVersion: 1 }, floors: [], roomFences: [{ fenceToken: token, roomName: 'Store' }] } }),
+    };
+  });
+
+  it('is the room of a building where there are buildings', async () => {
+    expect(await load(token)).toMatchObject({ id: '1', owner: { room: 'Store', building: { token: 'hq' } } });
+  });
+
+  it.each([
+    ['switched off', refuse('off', 'FEATURE_SWITCHED_OFF')],
+    ['unknown to an older server', refuse('Cannot query field "buildingsByToken" on type "Query".')],
+    ['not answered for', () => { throw new GraphQLRequestError('unreachable', 0); }],
+  ])('is not looked up when buildings are %s', async (_why, answer) => {
+    h.answers.BuildingsOn = answer;
+    expect(await load(token)).toMatchObject({ id: '1', owner: null });
+    expect(h.asked.sort()).toEqual(['BuildingsOn', 'GeoFenceByToken']);
+  });
+
+  it.each(['room-yard', 'room-0123456789abcdef0', 'room-0123456789ABCDEF', 'yard-0123456789abcdef'])('is not asked for %s, which a person named', async (named) => {
+    expect(await load(named)).toMatchObject({ id: '1', owner: null });
+    expect(h.asked).toEqual(['GeoFenceByToken']);
+  });
+
+  it.each(['Buildings', 'RuleRooms'])('leaves the geofence on its page when %s fails', async (operation) => {
+    h.answers[operation] = refuse('internal');
+    expect(await load(token)).toMatchObject({ id: '1', owner: null });
+    expect(h.asked).toContain(operation);
+  });
+
+  it('does not hide that the geofence itself could not be read', async () => {
+    h.answers.GeoFenceByToken = refuse('internal');
+    await expect(load(token)).rejects.toThrow('internal');
   });
 });

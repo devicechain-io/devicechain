@@ -18,7 +18,7 @@ import { listDeviceGroupTargets, listDevices, listDeviceTypes } from '@/lib/api/
 import { listCustomers } from '@/lib/api/customers';
 import { listAreas } from '@/lib/api/areas';
 import { listAssets } from '@/lib/api/assets';
-import { listBuildings, thisSession, type BuildingRefusal } from '@/lib/api/buildings';
+import type { BuildingRefusal } from '@/lib/api/buildings';
 import '@/i18n/lazy/dashboards';
 
 // The entity kinds a dashboard datasource can point at: a device directly, or one
@@ -107,6 +107,7 @@ async function loadEntities(kind: EntityKind): Promise<Loaded> {
       return whole(found.results);
     }
     case 'buildingPlan': {
+      const { listBuildings, thisSession } = await import('@/lib/api/buildings');
       const session = thisSession();
       return whole((await listAll(async (page) => {
         const found = await listBuildings(page, session);

@@ -2822,6 +2822,11 @@ export type GroupMembersQueryVariables = Exact<{
 
 export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, memberType: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
 
+export type BuildingsOnQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type BuildingsOnQuery = { buildingsByToken: Array<{ token: string }> };
+
 export type BulkChangeProposalQueryVariables = Exact<{
   token: string;
 }>;
@@ -5159,6 +5164,13 @@ export const GroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GroupMembersQuery, GroupMembersQueryVariables>;
+export const BuildingsOnDocument = new TypedDocumentString(`
+    query BuildingsOn {
+  buildingsByToken(tokens: []) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<BuildingsOnQuery, BuildingsOnQueryVariables>;
 export const BulkChangeProposalDocument = new TypedDocumentString(`
     query BulkChangeProposal($token: String!) {
   agentProposal(token: $token) {

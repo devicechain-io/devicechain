@@ -36,7 +36,6 @@ import identityProviders from './identityProviders.json';
 import explorer from './explorer.json';
 import ingestFailures from './ingestFailures.json';
 import boardReports from './boardReports.json';
-import buildings from './buildings.json';
 import edgeAgents from './edgeAgents.json';
 import integrations from './integrations.json';
 import locale from './locale.json';
@@ -90,7 +89,6 @@ export default {
   explorer,
   ingestFailures,
   boardReports,
-  buildings,
   edgeAgents,
   integrations,
   locale,
