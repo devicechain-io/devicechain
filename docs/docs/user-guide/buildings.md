@@ -42,6 +42,15 @@ Readings and alarms are read again every minute. In a building with more than 20
 readings of the floor shown. If that floor has more than 200 devices too, or is the only one, choose a room
 to see its readings.
 
+Devices that move can also appear where they report they are, and not only where you placed them. On the flat
+plan a **dashed diamond** with a number marks such a **reported position**, with its age beside it where there is
+room; the **Reported positions** list has the same number with the room, the age and the accuracy. A position older
+than 5 minutes no longer says where the device is: if it gets that old while you look, the diamond turns dotted and
+its label says *old*, and with the next reading the device leaves the plan and is listed under **Position too old**.
+A floor is only named when the device reports its height and a vertical accuracy that fits inside one floor.
+Otherwise the device is not drawn, and the list says why. The page looks up at most 500 devices, those of the plan
+first, and says when others are left out. You need `location:read` to see reported positions.
+
 ## Flat, stacked and 3D views {#stacked}
 
 The buttons above the drawing change the view. Your choice of floor, room and device stays.
