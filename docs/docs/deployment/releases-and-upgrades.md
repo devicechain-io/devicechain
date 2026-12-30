@@ -882,6 +882,7 @@ The three most recent release lines are documented in full, newest first. Within
 - **The campus demo follows its water.** The `campuspulse` demo has a new dashboard, "Alderbank Campus water". It shows how much water each of the eight buildings is using, on the campus drawing, and opens a building on its own page beside the day before. A demo you already have gets it the next time you start the newer simulator on it; you do not need to create it again.
 - **The campus demo has a new drawing.** The `campuspulse` energy dashboard shows the campus from above, with every building named and its status beside its roof. The library alarm is now called "Extra demand above agreed limit", because the value it shows is the amount above the limit. A demo you already have changes the next time you start the newer simulator on it.
 - **A wall screen for the campus demo.** "Night desk" goes round the `campuspulse` campus by itself, from the drawing to the pool and the library, and turns to a building when an alarm is raised. A demo you already have gets it the next time you start the newer simulator on it.
+- **The edge agent starts with a full store on a slow disk.** It used to give up when its stored events took more than 15 seconds to open, and then started over without end. It now waits up to 10 minutes and says in its log that it is still opening them.
 
 ### v2.0.0 — firmware in bulk changes, safer hardware replacement, and dashboards you can share {#v200-upgrade}
 
