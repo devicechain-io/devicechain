@@ -67,7 +67,7 @@ class Alert:
 
 @dataclass(frozen=True)
 class Location:
-    """WGS84 degrees, ellipsoid elevation and accuracy in m, speed in m/s."""
+    """WGS84 degrees, ellipsoid elevation and both accuracies in m, speed in m/s."""
 
     latitude: float
     longitude: float
@@ -75,6 +75,7 @@ class Location:
     accuracy: float | None = None
     speed: float | None = None
     heading: float | None = None
+    vertical_accuracy: float | None = None
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,7 @@ def _entry(event: Measurements | Alert | Location) -> tuple[str, dict[str, objec
         ("longitude", event.longitude, -180, 180),
         ("elevation", event.elevation, -99_999_999, 99_999_999),
         ("accuracy", event.accuracy, 0, 99_999_999),
+        ("verticalAccuracy", event.vertical_accuracy, 0, 99_999_999),
         ("speed", event.speed, 0, 99_999_999),
         ("heading", event.heading, 0, 360),
     ):

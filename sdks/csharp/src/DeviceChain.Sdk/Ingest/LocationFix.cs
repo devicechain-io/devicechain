@@ -14,7 +14,7 @@ namespace DeviceChain.Sdk.Ingest;
 /// <remarks>
 /// <para>
 /// <see cref="Latitude"/> and <see cref="Longitude"/> are constructor arguments because the
-/// platform requires them. The other four are nullable and default to <c>null</c> — <b>send what
+/// platform requires them. The others are nullable and default to <c>null</c> — <b>send what
 /// the receiver actually knows rather than a placeholder</b>. A zero written where nothing was
 /// measured is stored, drawn by widgets, and can never be unpicked afterwards, because a stored
 /// zero is indistinguishable from a measured one.
@@ -36,6 +36,7 @@ public readonly struct LocationFix : IEquatable<LocationFix>
         Longitude = longitude;
         Elevation = null;
         Accuracy = null;
+        VerticalAccuracy = null;
         Speed = null;
         Heading = null;
     }
@@ -51,6 +52,9 @@ public readonly struct LocationFix : IEquatable<LocationFix>
 
     /// <summary>Horizontal accuracy in metres (0 or greater). Null when unreported.</summary>
     public double? Accuracy { get; init; }
+
+    /// <summary>Error of <see cref="Elevation"/> in metres (0 or greater). Null when unreported.</summary>
+    public double? VerticalAccuracy { get; init; }
 
     /// <summary>Ground speed in metres per second (0 or greater). Null when unreported.</summary>
     public double? Speed { get; init; }
@@ -91,6 +95,7 @@ public readonly struct LocationFix : IEquatable<LocationFix>
     public bool Equals(LocationFix other) =>
         Latitude.Equals(other.Latitude) && Longitude.Equals(other.Longitude) &&
         Nullable.Equals(Elevation, other.Elevation) && Nullable.Equals(Accuracy, other.Accuracy) &&
+        Nullable.Equals(VerticalAccuracy, other.VerticalAccuracy) &&
         Nullable.Equals(Speed, other.Speed) && Nullable.Equals(Heading, other.Heading);
 
     /// <inheritdoc/>
@@ -105,6 +110,7 @@ public readonly struct LocationFix : IEquatable<LocationFix>
             hash = (hash * 397) ^ Longitude.GetHashCode();
             hash = (hash * 397) ^ Elevation.GetHashCode();
             hash = (hash * 397) ^ Accuracy.GetHashCode();
+            hash = (hash * 397) ^ VerticalAccuracy.GetHashCode();
             hash = (hash * 397) ^ Speed.GetHashCode();
             hash = (hash * 397) ^ Heading.GetHashCode();
             return hash;

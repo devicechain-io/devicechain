@@ -34,13 +34,14 @@ func TestLocationPayloadRoundTripsWithItsValues(t *testing.T) {
 	original := &model.UnresolvedLocationsPayload{
 		Entries: []model.UnresolvedLocationEntry{
 			{
-				Latitude:     s("33.74900000"),
-				Longitude:    s("-84.38800000"),
-				Elevation:    s("320.5"),
-				Accuracy:     s("4.2"),
-				Speed:        s("1.75"),
-				Heading:      s("271.5"),
-				OccurredTime: ts("2026-08-09T12:00:00.1234567Z"),
+				Latitude:         s("33.74900000"),
+				Longitude:        s("-84.38800000"),
+				Elevation:        s("320.5"),
+				Accuracy:         s("4.2"),
+				VerticalAccuracy: s("0.35"),
+				Speed:            s("1.75"),
+				Heading:          s("271.5"),
+				OccurredTime:     ts("2026-08-09T12:00:00.1234567Z"),
 			},
 			// A second entry with its own values: a loop that reuses one entry
 			// variable satisfies a single-entry assertion and fails this one.
@@ -82,6 +83,7 @@ func TestLocationPayloadRoundTripsWithItsValues(t *testing.T) {
 		same("longitude", got.Longitude, want.Longitude)
 		same("elevation", got.Elevation, want.Elevation)
 		same("accuracy", got.Accuracy, want.Accuracy)
+		same("verticalAccuracy", got.VerticalAccuracy, want.VerticalAccuracy)
 		same("speed", got.Speed, want.Speed)
 		same("heading", got.Heading, want.Heading)
 		switch {

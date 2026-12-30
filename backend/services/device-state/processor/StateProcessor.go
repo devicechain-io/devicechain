@@ -946,13 +946,14 @@ func locationInputs(event *resolvedevent.ResolvedEvent) []model.LatestLocationIn
 	inputs := make([]model.LatestLocationInput, 0, len(payload.Entries))
 	for _, entry := range payload.Entries {
 		in := model.LatestLocationInput{
-			Latitude:     nullableFloat(entry.Latitude),
-			Longitude:    nullableFloat(entry.Longitude),
-			Elevation:    nullableFloat(entry.Elevation),
-			Accuracy:     nullableFloat(entry.Accuracy),
-			Speed:        nullableFloat(entry.Speed),
-			Heading:      nullableFloat(entry.Heading),
-			OccurredTime: entry.OccurredTime,
+			Latitude:         nullableFloat(entry.Latitude),
+			Longitude:        nullableFloat(entry.Longitude),
+			Elevation:        nullableFloat(entry.Elevation),
+			Accuracy:         nullableFloat(entry.Accuracy),
+			Speed:            nullableFloat(entry.Speed),
+			Heading:          nullableFloat(entry.Heading),
+			OccurredTime:     entry.OccurredTime,
+			VerticalAccuracy: nullableFloat(entry.VerticalAccuracy),
 		}
 		if !in.Latitude.Valid && !in.Longitude.Valid {
 			continue

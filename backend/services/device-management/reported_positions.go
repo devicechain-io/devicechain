@@ -39,7 +39,7 @@ func wireReportedPositions(api *model.Api, target config.ServiceEndpoint) {
 }
 
 const reportedPositionsQuery = `query BuildingReportedPositions($tokens: [String!]!) {
-	latestLocations(deviceTokens: $tokens) { deviceToken latitude longitude elevation accuracy occurredTime }
+	latestLocations(deviceTokens: $tokens) { deviceToken latitude longitude elevation accuracy verticalAccuracy occurredTime }
 }`
 
 func (r *reportedPositionReader) ReportedPositions(ctx context.Context, tokens []string) (map[string]model.ReportedPosition, error) {
@@ -73,6 +73,7 @@ func (r *reportedPositionReader) ReportedPositions(ctx context.Context, tokens [
 			Rows []*struct {
 				DeviceToken                              string
 				Latitude, Longitude, Elevation, Accuracy *float64
+				VerticalAccuracy                         *float64
 				OccurredTime                             time.Time
 			} `json:"latestLocations"`
 		}
@@ -98,7 +99,7 @@ func (r *reportedPositionReader) ReportedPositions(ctx context.Context, tokens [
 			return nil, model.ErrReportedPositionsUnavailable
 		}
 		found[row.DeviceToken] = model.ReportedPosition{Latitude: row.Latitude, Longitude: row.Longitude,
-			Elevation: row.Elevation, Accuracy: row.Accuracy, OccurredAt: row.OccurredTime}
+			Elevation: row.Elevation, Accuracy: row.Accuracy, VerticalAccuracy: row.VerticalAccuracy, OccurredAt: row.OccurredTime}
 	}
 	return found, nil
 }

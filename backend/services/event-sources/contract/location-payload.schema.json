@@ -34,6 +34,10 @@
           "type": "string",
           "description": "Horizontal accuracy in metres, from 0 to 99999999."
         },
+        "verticalAccuracy": {
+          "type": "string",
+          "description": "Error of elevation in metres, from 0 to 99999999. Kept with the last known position only, not in the location history."
+        },
         "speed": {
           "type": "string",
           "description": "Metres per second, from 0 to 99999999."

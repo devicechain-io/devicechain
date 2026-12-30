@@ -70,6 +70,7 @@ func TestTheCanonicalLocationBodyDecodesToEveryField(t *testing.T) {
 					"longitude": "-84.38800000",
 					"elevation": "320.5",
 					"accuracy":  "4.2",
+					"verticalAccuracy": "0.35",
 					"speed":     "1.75",
 					"heading":   "271.5",
 					"occurredTime": "2026-08-09T12:00:00.1234567Z"
@@ -90,6 +91,7 @@ func TestTheCanonicalLocationBodyDecodesToEveryField(t *testing.T) {
 	str(t, "longitude", entry.Longitude, "-84.38800000")
 	str(t, "elevation", entry.Elevation, "320.5")
 	str(t, "accuracy", entry.Accuracy, "4.2")
+	str(t, "verticalAccuracy", entry.VerticalAccuracy, "0.35")
 	str(t, "speed", entry.Speed, "1.75")
 	str(t, "heading", entry.Heading, "271.5")
 	// The sample's own time arrives PARSED, at full nanosecond precision. It is the one
@@ -124,6 +126,7 @@ func TestAMinimalLocationDecodesAndLeavesOptionalsNil(t *testing.T) {
 	}{
 		{"elevation", entry.Elevation},
 		{"accuracy", entry.Accuracy},
+		{"verticalAccuracy", entry.VerticalAccuracy},
 		{"speed", entry.Speed},
 		{"heading", entry.Heading},
 	} {
@@ -456,5 +459,20 @@ func TestTheLargestAlertLevelAGraphQLIntHoldsStillDecodes(t *testing.T) {
 	}
 	if len(alerts.Entries) != 2 || alerts.Entries[0].Level != 1 || alerts.Entries[1].Level != 2147483647 {
 		t.Fatalf("decoded entries = %+v, want levels 1 and 2147483647", alerts.Entries)
+	}
+}
+
+// The error of the elevation follows the rules of accuracy: a string, from zero to the metre bound.
+func TestVerticalAccuracyRange(t *testing.T) {
+	for value, want := range map[string]string{
+		`"0"`: "", `"99999999"`: "", `null`: "",
+		`"-0.1"`: `field "verticalAccuracy" is out of range`, `"100000000"`: `field "verticalAccuracy" is out of range`,
+		`"NaN"`: `field "verticalAccuracy"`, `"about a metre"`: `field "verticalAccuracy"`, `0.5`: "cannot unmarshal number",
+	} {
+		_, err := decodeLocation(t, `{"device":"d1","eventType":"Location","payload":{"entries":[
+			{"latitude":"1.5","longitude":"2.5","verticalAccuracy":`+value+`}]}}`)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("verticalAccuracy %s: got %v, want %q", value, err, want)
+		}
 	}
 }

@@ -154,6 +154,7 @@ func validateLocationEntry(index int, entry *model.UnresolvedLocationEntry) erro
 		{name: "longitude", value: entry.Longitude, required: true, min: -maxAbsLongitude, max: maxAbsLongitude},
 		{name: "elevation", value: entry.Elevation, min: -maxAbsMetres, max: maxAbsMetres},
 		{name: "accuracy", value: entry.Accuracy, min: 0, max: maxAbsMetres},
+		{name: "verticalAccuracy", value: entry.VerticalAccuracy, min: 0, max: maxAbsMetres},
 		{name: "speed", value: entry.Speed, min: 0, max: maxAbsMetres},
 		{name: "heading", value: entry.Heading, min: 0, max: maxHeadingExclusive, maxExclusive: true},
 	} {

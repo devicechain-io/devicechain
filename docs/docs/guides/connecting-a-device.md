@@ -149,6 +149,7 @@ See the [metrics reference](../deployment/metrics-reference.md#device-management
       "longitude": "-84.38800000",
       "elevation": "320.5",
       "accuracy":  "4.2",
+      "verticalAccuracy": "1.5",
       "speed":     "0.0",
       "heading":   "271.5"
     }
@@ -163,8 +164,11 @@ See the [metrics reference](../deployment/metrics-reference.md#device-management
 | `latitude` / `longitude` | WGS84 (EPSG:4326) decimal degrees | ±90 / ±180 |
 | `elevation` | metres above the WGS84 **ellipsoid** — not above mean sea level | — |
 | `accuracy` | horizontal accuracy, metres | 0 or greater |
+| `verticalAccuracy` | error of `elevation`, metres | 0 or greater |
 | `speed` | metres per second | 0 or greater |
 | `heading` | degrees clockwise from true north | 0 up to but not including 360 |
+
+`verticalAccuracy` is kept with the device's last known position, not in its location history. A building plan needs it, together with `elevation` and `accuracy`, to show a device on a floor.
 
 :::caution Elevation is above the ellipsoid, not sea level
 A receiver that reports height above mean sea level must convert before sending. The two differ by tens of metres in real terrain, enough to place a machine on the wrong side of a geofence. Both values look equally plausible, so getting it wrong produces a confidently wrong position rather than a visible error.

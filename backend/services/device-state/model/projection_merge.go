@@ -48,7 +48,7 @@ import (
 
 // upsertChunk is the most rows one dropped_measurements insert carries (the column-array
 // upserts bind arrays and need no chunking). 500 rows of the widest row
-// (latest_locations, twelve columns) is 6000 parameters, far below either database's limit.
+// (latest_locations, fourteen columns) is 7000 parameters, far below either database's limit.
 const upsertChunk = 500
 
 // deviceStateKey is device_states' conflict key: the columns every one of the batch's
@@ -232,14 +232,16 @@ func coalesceLocations(deviceToken string, inputs []LatestLocationInput) *Latest
 			continue
 		}
 		row = &LatestLocation{
-			DeviceToken:  deviceToken,
-			Latitude:     in.Latitude,
-			Longitude:    in.Longitude,
-			Elevation:    in.Elevation,
-			Accuracy:     in.Accuracy,
-			Speed:        in.Speed,
-			Heading:      in.Heading,
-			OccurredTime: at,
+			DeviceToken:        deviceToken,
+			Latitude:           in.Latitude,
+			Longitude:          in.Longitude,
+			Elevation:          in.Elevation,
+			Accuracy:           in.Accuracy,
+			Speed:              in.Speed,
+			Heading:            in.Heading,
+			OccurredTime:       at,
+			VerticalAccuracy:   in.VerticalAccuracy,
+			VerticalAccuracyAt: sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid},
 		}
 	}
 	return row

@@ -46,12 +46,12 @@ func TestReportedPositionsForwardTheCallerBearer(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		fmt.Fprint(w, `{"data":{"latestLocations":[{"deviceToken":"cart","latitude":47,"longitude":8,"elevation":null,"accuracy":0.5,"occurredTime":"2026-12-29T10:00:00Z"}]}}`)
+		fmt.Fprint(w, `{"data":{"latestLocations":[{"deviceToken":"cart","latitude":47,"longitude":8,"elevation":null,"accuracy":0.5,"verticalAccuracy":0.25,"occurredTime":"2026-12-29T10:00:00Z"}]}}`)
 	})
 	person := auth.WithClaims(t.Context(), &auth.Claims{TokenType: auth.TokenTypeAccess})
 	got, err := api.ReportedPositions.ReportedPositions(auth.WithBearer(person, "caller-token"), []string{"cart"})
 	require.NoError(t, err)
-	require.Equal(t, map[string]model.ReportedPosition{"cart": {Latitude: new(47.0), Longitude: new(8.0), Accuracy: new(0.5),
+	require.Equal(t, map[string]model.ReportedPosition{"cart": {Latitude: new(47.0), Longitude: new(8.0), Accuracy: new(0.5), VerticalAccuracy: new(0.25),
 		OccurredAt: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}}, got)
 
 	service := auth.WithClaims(t.Context(), &auth.Claims{TokenType: auth.TokenTypeService})

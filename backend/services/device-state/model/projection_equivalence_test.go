@@ -110,6 +110,7 @@ func referenceMergeLatestLocations(api *Api, ctx context.Context, token string, 
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				if err := tx.Create(&LatestLocation{DeviceToken: token, Latitude: in.Latitude, Longitude: in.Longitude,
 					Elevation: in.Elevation, Accuracy: in.Accuracy, Speed: in.Speed, Heading: in.Heading,
+					VerticalAccuracy: in.VerticalAccuracy, VerticalAccuracyAt: sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid},
 					OccurredTime: at}).Error; err != nil {
 					return err
 				}
@@ -121,6 +122,7 @@ func referenceMergeLatestLocations(api *Api, ctx context.Context, token string, 
 			if at.After(found.OccurredTime) {
 				found.Latitude, found.Longitude, found.Elevation = in.Latitude, in.Longitude, in.Elevation
 				found.Accuracy, found.Speed, found.Heading, found.OccurredTime = in.Accuracy, in.Speed, in.Heading, at
+				found.VerticalAccuracy, found.VerticalAccuracyAt = in.VerticalAccuracy, sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid}
 				if err := tx.Save(found).Error; err != nil {
 					return err
 				}
@@ -211,8 +213,8 @@ func projectionRows(t *testing.T, api *Api) []string {
 			r.OccurredTime.UTC().Format(time.RFC3339Nano)))
 	}
 	for _, f := range fixes {
-		out = append(out, fmt.Sprintf("fix %s/%s lat=%s lon=%s el=%s acc=%s spd=%s hdg=%s at=%s",
-			f.TenantId, f.DeviceToken, nf(f.Latitude), nf(f.Longitude), nf(f.Elevation), nf(f.Accuracy), nf(f.Speed),
+		out = append(out, fmt.Sprintf("fix %s/%s lat=%s lon=%s el=%s acc=%s vacc=%s/%s spd=%s hdg=%s at=%s",
+			f.TenantId, f.DeviceToken, nf(f.Latitude), nf(f.Longitude), nf(f.Elevation), nf(f.Accuracy), nf(f.VerticalAccuracy), nt(f.VerticalAccuracyAt), nf(f.Speed),
 			nf(f.Heading), f.OccurredTime.UTC().Format(time.RFC3339Nano)))
 	}
 	sort.Strings(out)

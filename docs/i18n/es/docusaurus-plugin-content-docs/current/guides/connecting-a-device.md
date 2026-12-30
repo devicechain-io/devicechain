@@ -149,6 +149,7 @@ Consulta la [referencia de métricas](../deployment/metrics-reference.md#device-
       "longitude": "-84.38800000",
       "elevation": "320.5",
       "accuracy":  "4.2",
+      "verticalAccuracy": "1.5",
       "speed":     "0.0",
       "heading":   "271.5"
     }
@@ -163,8 +164,11 @@ Consulta la [referencia de métricas](../deployment/metrics-reference.md#device-
 | `latitude` / `longitude` | grados decimales WGS84 (EPSG:4326) | ±90 / ±180 |
 | `elevation` | metros sobre el **elipsoide** WGS84 — no sobre el nivel medio del mar | — |
 | `accuracy` | precisión horizontal, metros | 0 o mayor |
+| `verticalAccuracy` | margen de error de `elevation`, metros | 0 o mayor |
 | `speed` | metros por segundo | 0 o mayor |
 | `heading` | grados en sentido horario desde el norte verdadero | de 0 hasta 360 sin incluirlo |
+
+`verticalAccuracy` se guarda con la última posición conocida del dispositivo, no en su historial de ubicaciones. Un plano de edificio lo necesita, junto con `elevation` y `accuracy`, para mostrar un dispositivo en una planta.
 
 :::caution La elevación es sobre el elipsoide, no sobre el nivel del mar
 Un receptor que reporta altura sobre el nivel medio del mar debe convertirla antes de enviarla. Las dos difieren en decenas de metros en terreno real, suficiente para situar una máquina al lado equivocado de una geocerca. Ambos valores parecen igual de plausibles, así que equivocarse produce una posición incorrecta que parece fiable en lugar de un error visible.

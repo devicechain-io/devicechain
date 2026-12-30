@@ -86,9 +86,9 @@ El origen de entrada de dispositivos es distinto del origen GraphQL de la plataf
 `EmitMeasurementsAsync(deviceToken, credentialId, metrics, occurredTime, cancellationToken)`
 acepta un `IReadOnlyDictionary<string, double>`.
 `EmitLocationAsync(deviceToken, credentialId, fix, occurredTime, cancellationToken)` acepta
-`new LocationFix(latitude, longitude)` con los campos opcionales `Elevation`, `Accuracy`, `Speed` y
+`new LocationFix(latitude, longitude)` con los campos opcionales `Elevation`, `Accuracy`, `VerticalAccuracy`, `Speed` y
 `Heading`. Ambos métodos devuelven `Task`; el instante del evento y el token de cancelación son opcionales.
-Las coordenadas son grados WGS84, la elevación se expresa en metros sobre el elipsoide, la precisión en metros,
+Las coordenadas son grados WGS84, la elevación se expresa en metros sobre el elipsoide, ambas precisiones en metros,
 la velocidad en metros por segundo y el rumbo en grados en sentido horario desde el norte verdadero. Usa
 `LocationFix.CanonicalHeading(degrees)` para normalizar un rumbo; deja los campos desconocidos en null.
 

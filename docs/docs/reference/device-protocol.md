@@ -169,6 +169,7 @@ Every location field is a JSON **string**, including the numeric ones. Each must
 | `entries[].longitude` | string | yes | WGS84 decimal degrees | −180 to 180 |
 | `entries[].elevation` | string | no | Metres above the WGS84 **ellipsoid**, not above mean sea level | magnitude ≤ 99999999 |
 | `entries[].accuracy` | string | no | Horizontal accuracy, metres | 0 to 99999999 |
+| `entries[].verticalAccuracy` | string | no | Error of `elevation`, metres. Kept with the last known position only, not in the location history | 0 to 99999999 |
 | `entries[].speed` | string | no | Metres per second | 0 to 99999999 |
 | `entries[].heading` | string | no | Degrees clockwise from true north | 0 up to but not including 360; 359.99995 and above is refused |
 | `entries[].occurredTime` | string, RFC 3339 | no | This fix's instant | |

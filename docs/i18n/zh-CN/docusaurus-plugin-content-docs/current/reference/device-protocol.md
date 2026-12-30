@@ -167,6 +167,7 @@ Schema 表达不了的内容：
 | `entries[].longitude` | string | 是 | WGS84 十进制度 | −180 到 180 |
 | `entries[].elevation` | string | 否 | 高于 WGS84 **椭球面**的米数，而非高于平均海平面 | 绝对值 ≤ 99999999 |
 | `entries[].accuracy` | string | 否 | 水平精度，米 | 0 到 99999999 |
+| `entries[].verticalAccuracy` | string | 否 | `elevation` 的误差，米。只随最后已知位置保存，不进入位置历史 | 0 到 99999999 |
 | `entries[].speed` | string | 否 | 米每秒 | 0 到 99999999 |
 | `entries[].heading` | string | 否 | 自真北起顺时针的度数 | 0 到 360（不含 360）；359.99995 及以上会被拒绝 |
 | `entries[].occurredTime` | string，RFC 3339 | 否 | 该定位点的时刻 | |

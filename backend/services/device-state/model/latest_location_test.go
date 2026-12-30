@@ -61,13 +61,14 @@ func TestLatestLocationRoundTripsEveryField(t *testing.T) {
 	t0 := time.Date(2026, 8, 9, 14, 32, 17, 0, time.UTC)
 
 	if err := api.MergeLatestLocations(ctx, "dozer-01", []LatestLocationInput{{
-		Latitude:     nf(41.87231954),
-		Longitude:    nf(-87.62819473),
-		Elevation:    nf(179.6231),
-		Accuracy:     nf(3.8417),
-		Speed:        nf(12.9053),
-		Heading:      nf(217.6384),
-		OccurredTime: t0,
+		Latitude:         nf(41.87231954),
+		Longitude:        nf(-87.62819473),
+		Elevation:        nf(179.6231),
+		Accuracy:         nf(3.8417),
+		VerticalAccuracy: nf(0.3562),
+		Speed:            nf(12.9053),
+		Heading:          nf(217.6384),
+		OccurredTime:     t0,
 	}}); err != nil {
 		t.Fatalf("merge: %v", err)
 	}
@@ -82,6 +83,7 @@ func TestLatestLocationRoundTripsEveryField(t *testing.T) {
 		{"longitude", got.Longitude, -87.62819473},
 		{"elevation", got.Elevation, 179.6231},
 		{"accuracy", got.Accuracy, 3.8417},
+		{"vertical accuracy", got.ReportedVerticalAccuracy(), 0.3562},
 		{"speed", got.Speed, 12.9053},
 		{"heading", got.Heading, 217.6384},
 	} {
@@ -212,6 +214,7 @@ func TestLatestLocationNullOptionalsStayNull(t *testing.T) {
 	}{
 		{"elevation", got.Elevation},
 		{"accuracy", got.Accuracy},
+		{"vertical accuracy", got.VerticalAccuracy},
 		{"speed", got.Speed},
 		{"heading", got.Heading},
 	} {

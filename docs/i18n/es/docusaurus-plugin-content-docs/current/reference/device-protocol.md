@@ -169,6 +169,7 @@ Cada campo de ubicación es un **string** JSON, incluidos los numéricos. Cada u
 | `entries[].longitude` | string | sí | Grados decimales WGS84 | −180 a 180 |
 | `entries[].elevation` | string | no | Metros sobre el **elipsoide** WGS84, no sobre el nivel medio del mar | magnitud ≤ 99999999 |
 | `entries[].accuracy` | string | no | Precisión horizontal, metros | 0 a 99999999 |
+| `entries[].verticalAccuracy` | string | no | Margen de error de `elevation`, metros. Se guarda solo con la última posición conocida, no en el historial de ubicaciones | 0 a 99999999 |
 | `entries[].speed` | string | no | Metros por segundo | 0 a 99999999 |
 | `entries[].heading` | string | no | Grados en sentido horario desde el norte verdadero | desde 0 hasta 360 sin incluirlo; 359.99995 o más se rechaza |
 | `entries[].occurredTime` | string, RFC 3339 | no | El instante de esta posición | |
