@@ -163,8 +163,8 @@ alguien introdujo para el propio dispositivo no se cambia nunca.
 ## Equipos {#equipment}
 
 Las bombas, los ventiladores, las válvulas, los tanques y las tuberías entre ellos todavía no están
-disponibles. El editor y el formato del plano se están preparando para ellos, pero esta versión no tiene
-ningún ajuste que los active. Por eso no ves la pestaña **Equipos**, un plano con equipos se rechaza y
+disponibles. El editor y el formato del plano se están preparando para ellos, pero el plano
+publicado todavía no contiene equipos. Su ajuste está desactivado; por eso no ves la pestaña **Equipos**, un plano con equipos se rechaza y
 ninguna vista los muestra. Mientras tanto, coloca en el plano los dispositivos que miden tus equipos.
 
 ## Qué ve un miembro limitado a algunos clientes {#customers}
@@ -228,13 +228,14 @@ mientras una versión publicada la siga mostrando.
 
 ## Activar la función {#enable}
 
-Esta parte es para operadores. Los planos de edificios tienen dos interruptores, ambos desactivados por
+Esta parte es para operadores. Los planos de edificios tienen tres interruptores, todos desactivados por
 defecto:
 
 | Ajuste | Qué hace |
 |---|---|
 | `buildingsPreview.enabled` | Ofrece planos de edificios con una planta y sus imágenes. También necesita `fleetSnapshotScalePreview.enabled`; sin él, la actualización se rechaza. |
 | `buildingsPreview.v2Writes` | Permite además guardar y publicar planos con varias plantas. Necesita `buildingsPreview.enabled`. |
+| `buildingsPreview.v3Writes` | Permite además guardar y publicar planos con equipos. Necesita `buildingsPreview.v2Writes`. Déjalo desactivado por ahora: los [equipos](#equipment) todavía no están disponibles. |
 
 Antes de empezar:
 
@@ -244,7 +245,7 @@ Antes de empezar:
   [almacén de objetos de la instancia](../deployment/bootstrap.md#object-store). Sin él no se puede guardar
   ninguna imagen, y un plano sin imagen no se puede publicar. Un almacén en un volumen `ReadWriteOnce`
   necesita en un solo nodo todos los pods que lo usan, y device-management pasa a ser uno de ellos.
-- **Ten en cuenta qué hace el otro interruptor.** `fleetSnapshotScalePreview.enabled` abre también una vista
+- **Ten en cuenta qué hace el interruptor de los cambios masivos.** `fleetSnapshotScalePreview.enabled` abre también una vista
   previa de los [cambios masivos](../guides/bulk-changes.md). Los edificios lo necesitan porque comprueba que
   todos los pods de device-management ejecutan la misma imagen.
 

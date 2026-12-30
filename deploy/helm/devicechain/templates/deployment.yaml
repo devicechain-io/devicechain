@@ -390,6 +390,10 @@ spec:
             - name: DC_BUILDINGS_V2_WRITES
               value: "true"
             {{- end }}
+            {{- if $root.Values.buildingsPreview.v3Writes }}
+            - name: DC_BUILDINGS_V3_WRITES
+              value: "true"
+            {{- end }}
             {{- end }}
             {{- if $usageReports }}
             - name: DC_USAGE_REPORTS

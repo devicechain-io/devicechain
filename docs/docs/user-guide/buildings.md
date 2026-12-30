@@ -160,9 +160,9 @@ entered for the device itself is never changed.
 ## Equipment {#equipment}
 
 Pumps, fans, valves, tanks and the pipes between them are not available yet. The editor and the plan format
-are being prepared for them, but this release has no setting that switches them on. So you do not see an
-**Equipment** tab, a plan with equipment is refused, and no view shows equipment. Place the devices that
-measure your equipment on the plan instead.
+are being prepared for them, but the published plan does not contain equipment yet. The setting for it is
+off, so you do not see an **Equipment** tab, a plan with equipment is refused, and no view shows equipment.
+Place the devices that measure your equipment on the plan instead.
 
 ## What a member limited to some customers sees {#customers}
 
@@ -224,12 +224,13 @@ version still shows it.
 
 ## Switching it on {#enable}
 
-This part is for operators. Building plans have two switches, both off by default:
+This part is for operators. Building plans have three switches, all off by default:
 
 | Setting | What it does |
 |---|---|
 | `buildingsPreview.enabled` | Serves building plans with one floor, and their pictures. It needs `fleetSnapshotScalePreview.enabled` as well; without it, the upgrade is refused. |
 | `buildingsPreview.v2Writes` | Also allows plans with several floors to be saved and published. It needs `buildingsPreview.enabled`. |
+| `buildingsPreview.v3Writes` | Also allows plans with equipment to be saved and published. It needs `buildingsPreview.v2Writes`. Leave it off for now: [equipment](#equipment) is not available yet. |
 
 Before you start:
 
@@ -239,7 +240,7 @@ Before you start:
   [instance object store](../deployment/bootstrap.md#object-store). Without one, no picture can be stored,
   and a plan without a picture cannot be published. A store on a `ReadWriteOnce` volume needs all pods
   that use it on one node, and device-management becomes one of them.
-- **Know what the second switch does.** `fleetSnapshotScalePreview.enabled` also opens a preview of
+- **Know what the switch for bulk changes does.** `fleetSnapshotScalePreview.enabled` also opens a preview of
   [bulk changes](../guides/bulk-changes.md). Buildings need it because it checks that all device-management
   pods run the same image.
 

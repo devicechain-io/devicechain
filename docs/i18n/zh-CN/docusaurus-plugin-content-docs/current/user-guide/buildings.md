@@ -101,7 +101,7 @@ sidebar_position: 10.5
 
 ## 机械设备 {#equipment}
 
-泵、风机、阀门、储罐以及它们之间的管道尚不可用。编辑器和平面图格式正在为此做准备，但此版本没有可以启用它们的设置。因此，你看不到**机械设备**选项卡，包含机械设备的平面图会被拒绝，也没有任何视图会显示它们。请改为在平面图上放置用于测量这些机械设备的设备。
+泵、风机、阀门、储罐以及它们之间的管道尚不可用。编辑器和平面图格式正在为此做准备，但已发布的平面图目前还不包含机械设备。相应的设置处于关闭状态，因此，你看不到**机械设备**选项卡，包含机械设备的平面图会被拒绝，也没有任何视图会显示它们。请改为在平面图上放置用于测量这些机械设备的设备。
 
 ## 仅限部分客户的成员能看到什么 {#customers}
 
@@ -154,18 +154,19 @@ sidebar_position: 10.5
 
 ## 启用此功能 {#enable}
 
-本节面向运维人员。建筑平面图有两个开关，默认都关闭：
+本节面向运维人员。建筑平面图有三个开关，默认都关闭：
 
 | 设置 | 作用 |
 |---|---|
 | `buildingsPreview.enabled` | 提供单楼层的建筑平面图及其图片。还需要 `fleetSnapshotScalePreview.enabled`，否则升级会被拒绝。 |
 | `buildingsPreview.v2Writes` | 另外允许保存和发布多楼层的平面图。需要 `buildingsPreview.enabled`。 |
+| `buildingsPreview.v3Writes` | 另外允许保存和发布包含机械设备的平面图。需要 `buildingsPreview.v2Writes`。目前请保持关闭：[机械设备](#equipment)尚不可用。 |
 
 开始之前：
 
 - **先完成版本升级。** 所有 Pod 都必须运行包含建筑平面图的版本。请勿在引入该版本的同一次升级中启用此功能。
 - **准备对象存储。** 楼层图片保存在[实例的对象存储](../deployment/bootstrap.md#object-store)中。没有对象存储就无法存储图片，而没有图片的平面图无法发布。如果对象存储位于 `ReadWriteOnce` 卷上，使用它的所有 Pod 必须位于同一节点，device-management 也会成为其中之一。
-- **了解另一个开关的作用。** `fleetSnapshotScalePreview.enabled` 还会开启[批量变更](../guides/bulk-changes.md)的一项预览功能。建筑功能需要它，因为它会检查所有 device-management Pod 是否运行相同的镜像。
+- **了解批量变更开关的作用。** `fleetSnapshotScalePreview.enabled` 还会开启[批量变更](../guides/bulk-changes.md)的一项预览功能。建筑功能需要它，因为它会检查所有 device-management Pod 是否运行相同的镜像。
 
 然后：
 

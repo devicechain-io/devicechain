@@ -19,7 +19,7 @@ func TestBuildingsPreview(t *testing.T) {
 		"blobStorage:\n  persistence:\n    enabled: true\n    accessModes: [ReadWriteMany]\n"
 	const s3 = base + "      blob:\n        backend: s3\n        bucket: pictures\nblobStorage:\n  s3:\n    credentialsSecret: store-keys\n"
 	const census, on = "fleetSnapshotScalePreview:\n  enabled: true\n", "buildingsPreview:\n  enabled: true\n"
-	const writes = "  v2Writes: true\n"
+	const writes, equipment = "  v2Writes: true\n", "  v3Writes: true\n"
 	const once = "    accessModes: [ReadWriteOnce]\n"
 
 	env := func(p corev1.PodSpec, name string) string {
@@ -40,8 +40,9 @@ func TestBuildingsPreview(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, input string
-		on, v2      bool
-	}{{"off", census, false, false}, {"on", census + on, true, false}, {"v2", census + on + writes, true, true}} {
+		on, v2, v3  bool
+	}{{"off", census, false, false, false}, {"on", census + on, true, false, false}, {"v2", census + on + writes, true, true, false},
+		{"v3", census + on + writes + equipment, true, true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, disk := censusRender(t, files+tc.input)
 			_, bucket := censusRender(t, s3+tc.input)
@@ -52,6 +53,9 @@ func TestBuildingsPreview(t *testing.T) {
 				}
 				if got := env(disk[area], "DC_BUILDINGS_V2_WRITES"); (got == "true") != (want && tc.v2) || !(want && tc.v2) && got != "" {
 					t.Errorf("%s has DC_BUILDINGS_V2_WRITES=%q", area, got)
+				}
+				if got := env(disk[area], "DC_BUILDINGS_V3_WRITES"); (got == "true") != (want && tc.v3) || !(want && tc.v3) && got != "" {
+					t.Errorf("%s has DC_BUILDINGS_V3_WRITES=%q", area, got)
 				}
 				uses := want || area == "user-management" || area == "update-management"
 				if mounted(disk[area]) != uses {
@@ -67,10 +71,11 @@ func TestBuildingsPreview(t *testing.T) {
 		})
 	}
 	for name, tc := range map[string]struct{ input, want string }{
-		"no buildings":     {files + census + "buildingsPreview:\n" + writes, "buildingsPreview.enabled"},
-		"no census":        {files + on, "buildingsPreview.enabled needs fleetSnapshotScalePreview.enabled"},
-		"unshared volume":  {strings.Replace(files, "    accessModes: [ReadWriteMany]\n", once, 1) + census + on, "device-management x"},
-		"unknown property": {files + census + on + "  other: true\n", "buildingsPreview"},
+		"no buildings":           {files + census + "buildingsPreview:\n" + writes, "buildingsPreview.enabled"},
+		"equipment on one floor": {files + census + on + equipment, "buildingsPreview.v3Writes needs buildingsPreview.v2Writes"},
+		"no census":              {files + on, "buildingsPreview.enabled needs fleetSnapshotScalePreview.enabled"},
+		"unshared volume":        {strings.Replace(files, "    accessModes: [ReadWriteMany]\n", once, 1) + census + on, "device-management x"},
+		"unknown property":       {files + census + on + "  other: true\n", "buildingsPreview"},
 	} {
 		if _, err := renderWithRootKeyLookup(t, tc.input, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v", name, err)

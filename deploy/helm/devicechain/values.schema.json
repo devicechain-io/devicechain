@@ -679,6 +679,10 @@
         "v2Writes": {
           "type": "boolean",
           "description": "Allow multi-floor plan writes. Requires buildingsPreview.enabled. Enable in a separate upgrade after every reader and recovery tool supports v2."
+        },
+        "v3Writes": {
+          "type": "boolean",
+          "description": "Allow writes of plans with equipment. Requires buildingsPreview.v2Writes. Enable in a separate upgrade after every reader and recovery tool supports v3."
         }
       }
     },

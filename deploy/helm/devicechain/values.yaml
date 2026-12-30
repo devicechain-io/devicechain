@@ -1338,6 +1338,9 @@ buildingsPreview:
   enabled: false
   # Enable separately after every reader and recovery tool supports stacked floors.
   v2Writes: false
+  # Plans with equipment. Enable separately, after v2Writes and after every reader and recovery tool
+  # supports equipment.
+  v3Writes: false
 
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also
 # allows it for the tenant. Turn it on in an upgrade of its own, after every device-management
