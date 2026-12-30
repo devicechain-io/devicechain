@@ -91,10 +91,10 @@ dcctl upgrade <provider> <instance> --failed-event-replay
 在终端中，请先预览，然后使用预览输出的失败 ID 重放您选定的事件，每个事件使用一个 `--id`：
 
 ```bash
-dcctl events failed replay --tenant <租户> --email <邮箱> --password <密码> \
+dcctl events failed replay --tenant <tenant> --email <email> --password <password> \
   --reason INVALID --since 24h --dry-run
-dcctl events failed replay --tenant <租户> --email <邮箱> --password <密码> \
-  --id <失败-ID> --id <失败-ID>
+dcctl events failed replay --tenant <tenant> --email <email> --password <password> \
+  --id <failure-id> --id <failure-id>
 ```
 
 请勿去掉 `--dry-run` 重复第一条命令：它会重新搜索，可能重放您没有预览过的事件。
