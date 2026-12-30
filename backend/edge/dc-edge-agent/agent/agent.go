@@ -411,6 +411,12 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}
 
+	if a.cfg.IndustrialReads {
+		join := a.startGatewayConfig(ctx)
+		defer join()
+		defer stop()
+	}
+
 	// The uplink runs its own bounded-backoff reconnect loop for the life of ctx.
 	go a.uplink.Run(ctx)
 

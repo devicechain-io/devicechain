@@ -86,10 +86,11 @@ type Uplink struct {
 	// connected has a value after a connect that the status report has not answered yet.
 	connected chan struct{}
 
-	// desired, when set (remote upgrade is on), receives each message the platform sends the
-	// gateway device itself; listening has a value after a connect that can hear them.
-	desired   chan []byte
-	listening chan struct{}
+	// Separate bounded consumers share the gateway's confirmed subscription.
+	desired    chan []byte
+	listening  chan struct{}
+	config     *gatewayConfig
+	subscribed bool // protected by mu, for periodic sync
 
 	mu     sync.RWMutex
 	client mqtt.Client
@@ -335,20 +336,23 @@ func (up *Uplink) connectOnce(ctx context.Context) error {
 		}
 	}
 	listening := false
-	if up.desired != nil {
+	if up.desired != nil || up.config != nil {
 		// Telemetry comes first: an agent that cannot hear its upgrades keeps forwarding.
 		if err := messaging.SubscribeMqttConfirmed(client, up.desiredTopic(), 1, up.handleDesired, uplinkSubscribeTimeout); err != nil {
-			up.log.Error("cannot listen for upgrades of this agent; it stays on its version", "err", err)
+			up.log.Error("cannot listen for gateway desired messages", "err", err)
 		} else {
 			listening = true
 		}
 	}
 	up.mu.Lock()
-	up.client = client
+	up.client, up.subscribed = client, listening
 	up.mu.Unlock()
 	signalOne(up.connected)
 	if listening {
 		signalOne(up.listening)
+		if up.config != nil {
+			signalOne(up.config.connected)
+		}
 	}
 	return nil
 }
