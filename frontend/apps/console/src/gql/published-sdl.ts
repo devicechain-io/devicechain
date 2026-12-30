@@ -18,6 +18,10 @@ export interface PublishedSchema {
 }
 
 export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
+  'ai-inference': {
+    path: 'published-sdl/ai-inference.graphql?v=46747391591f',
+    plane: 'tenant',
+  },
   'ai-inference/admin': {
     path: 'published-sdl/ai-inference-admin.graphql?v=8c986c55aacf',
     plane: 'identity',

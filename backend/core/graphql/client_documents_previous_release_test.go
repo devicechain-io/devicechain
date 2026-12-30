@@ -390,6 +390,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            commandsSendSkew,
 		OnlyInputField: "BulkChangeCreateRequest.commandsSend",
 	},
+	"frontend/apps/console/src/gql/assistant/graphql.ts#AskAssistant": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
+	"frontend/apps/console/src/gql/assistant-status/graphql.ts#AssistantStatus": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-status.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
+	"frontend/apps/console/src/gql/assistant-status/graphql.ts#SetAssistantEnabled": {
+		Probe:  "frontend/apps/console/src/lib/api/assistant-status.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    assistantSkew,
+	},
 	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeIntents": {
 		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
 		Symbol: "servedAfterUpgrade",
@@ -473,6 +488,9 @@ func undefinedInputFields(fields string) []string {
 
 // outcomeSkew is why every operation of an outcome intent may meet an older pod.
 const outcomeSkew = "Outcome intents are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says that it is available after the upgrade; nothing ran on the older pod."
+
+// assistantSkew is why every operation of the Console assistant may meet an older pod.
+const assistantSkew = "The Console assistant is new in this release and an older pod serves none of its operations. servedAfterUpgrade recognises that refusal: the button stays hidden, and a question or a switch that meets such a pod says that it is available after the upgrade. Nothing ran on the older pod."
 
 const commandsSendSkew = "The console names commandsSend only for a commands.send change, which it offers only when the server reports that kind available on protocol 5. An older pod that still receives one refuses the request before it runs anything."
 

@@ -166,6 +166,15 @@ describe('the Settings group', () => {
 
   // Whether the tenant requires a second factor changes who can get in, so it is gated on
   // the member grant and not on a cosmetic one.
+  it('shows Sign-in security to whoever may switch the assistant, unless limited to a customer', () => {
+    renderWith(['ai:assistant-policy'], '/tenant-security');
+    expect(entry('Sign-in security')).toBeTruthy();
+    cleanup();
+    scope.value = ['customer:acme'];
+    renderWith(['ai:assistant-policy', 'member:read'], '/members');
+    expect(entry('Sign-in security')).toBeNull();
+  });
+
   it('shows Sign-in security to a holder of member:write, and not to the cosmetic grants', () => {
     renderWith(['member:write'], '/tenant-security');
     expect(entry('Sign-in security')).toBeTruthy();
