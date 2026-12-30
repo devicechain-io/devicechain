@@ -52,6 +52,9 @@ func pictureFixture(t *testing.T) (*PictureTarget, *pictureStore, *gorm.DB) {
 	store := &pictureStore{}
 	dst, err := api.PictureTarget(ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
 	require.NoError(t, err)
+	// The target leaves the draft out. The tests below start from it.
+	dst.building, err = api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
 	return dst, store, db
 }
 
