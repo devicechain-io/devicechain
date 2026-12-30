@@ -64,6 +64,18 @@ GRANT CONNECT ON DATABASE inventory TO inventory_fleet;
 
 Antes de instalar, los roles de ejecución solo reciben `CONNECT`. No les des propiedad de objetos, permisos para crear en esquemas ni permisos manuales de aplicación. El instalador aplica los permisos de ejecución de la versión. No concedas a ninguno de los cuatro roles pertenencia a otros roles, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ni `REPLICATION`. Limita cada rol a su propia base en las reglas de conexión del servidor. Reserva las credenciales de propietario para los operadores que trabajan sin cargas activas.
 
+### El rol para leer clústeres {#cluster-reader}
+
+Solo necesitas este rol para [leer varios clústeres](./many-clusters.md). Puedes crearlo más tarde, antes de añadir el primer clúster. Se llama `<base de Fleet>_fleet_observer`:
+
+```sql
+CREATE ROLE inventory_fleet_observer LOGIN CONNECTION LIMIT 25;
+\password inventory_fleet_observer
+GRANT CONNECT ON DATABASE inventory TO inventory_fleet_observer;
+```
+
+Elige una contraseña de al menos 16 bytes, distinta de las otras cuatro, y guárdala con la clave `fleet-observer` en el Secret `fleet-provider-operator`. No le concedas nada más. `dcctl fleet-manager provider cluster add` le da permiso para registrar lo que informan los clústeres. Las reglas anteriores para los demás roles también se aplican a este.
+
 ### Definir los comentarios de estado pendiente {#markers}
 
 Sustituye la URL de ejemplo por el valor exacto de `Issuer` y `REPLACE_WITH_REALM_DIGEST` por el valor de `Realm` que muestra el comando. Marca solo bases de datos recién creadas y vacías. Deja ambas bases sin esquemas de usuario, extensiones, objetos en el esquema público ni objetos grandes.

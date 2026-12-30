@@ -18,6 +18,7 @@ Put instances that must not fail together on **separate clusters**. Two instance
 - Each instance has TLS on, a host name, and [MQTT exposed](./connecting-from-outside.md) with its own host name (`--mqtt-exposure gateway` or `loadbalancer`). Fleet accepts only `https://<host>` and `mqtts://<mqtt host>:8883`.
 - Each instance runs a release that the provider can [plan adoption for](./kubernetes-operator.md#provider-inventory).
 - Choose those host names before you place any tenant. See [Limits](#limits).
+- The provider console runs v3.0 or later. Its database has the [login for reading clusters](./fleet-provider-databases.md#cluster-reader).
 
 ## Connect the clusters {#set-up}
 
@@ -27,30 +28,66 @@ Do these steps once for each cluster.
 
    ```bash
    dcctl executor enroll --kube-context <cluster-context> --owner <name> --image "$EXECUTOR_IMAGE"
-   kubectl --context <cluster-context> get executorenrollments.core.devicechain.io cluster -o jsonpath='{.metadata.uid}'
    ```
 
-2. Make a read-only kubeconfig for Fleet. Its identity needs `get` on the `ExecutorEnrollment` named `cluster` and `list` on `Instance`, and nothing more.
+2. Add the cluster. You choose the cluster ID. `PGSSLROOTCERT` is a local file that is byte for byte the `db-ca.crt` in the operator Secret.
 
-3. Register the cluster in the fleet database. There is no command for this. Run it as the database owner, with the UID from step 1. You choose the cluster ID.
+   ```bash
+   export PGSSLROOTCERT=<database-ca-file>
 
-   ```sql
-   INSERT INTO fleet.provider_clusters (id, project_id, registered_enrollment_uid)
-       VALUES ('west', '<project-id>', '<enrollment-uid>');
+   dcctl fleet-manager provider cluster add --kube-context <management-context> \
+     --plan provider.json --request add-west-1 --escrow <escrow-file> \
+     --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west
    ```
 
-4. Run a process that reads the clusters. **The installed provider console does not read them by itself**, and there is no command or chart setting that does it. You run another `fleet-provider` process with `DC_PROVIDER_CLUSTER_READERS` set to a file like this:
+   The command prints a **generation** and the date on which the access ends. Keep the generation. You need it to renew or remove the cluster. If the command stops, run it again with the same `--request`.
 
-   ```json
-   [
-     {"project": "<project-id>", "clusterId": "west", "kubeconfig": "/etc/fleet/west.kubeconfig"},
-     {"project": "<project-id>", "clusterId": "east", "kubeconfig": "/etc/fleet/east.kubeconfig"}
-   ]
-   ```
+   The address of the cluster in your kubeconfig must start with `https://`, have its CA in the kubeconfig, and be reachable from the management cluster. On the added cluster, the command creates an account that can read the enrollment and list the instances, and nothing else.
 
-   The [provider setup notes](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider) list its other settings. Give it a database login that can write the inventory. The notes do not list every privilege that login needs. The file is read at startup, so restart the process after you change it.
+3. Wait about two minutes. The instances of the cluster then appear in the console.
 
-5. In the console, open the instance, choose **Review adoption plan**, then **Accept for observation only**. Fleet places tenants only on adopted instances that are ready.
+4. In the console, open the instance, choose **Review adoption plan**, then **Accept for observation only**. Fleet places tenants only on adopted instances that are ready.
+
+If you registered a cluster in the database by hand before, stop the process that reads it. Then run the same command with `--claim`.
+
+### Renew the access {#renew}
+
+The access to a cluster ends after **90 days**. After that its instances show **Disconnected**, and customers and devices are not affected. Renew it before that date with a new request ID:
+
+```bash
+dcctl fleet-manager provider cluster add --kube-context <management-context> \
+  --plan provider.json --request renew-west-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west \
+  --renew --generation <generation>
+```
+
+The command prints a new generation and deletes the old account on the cluster. If it says that the old account is outstanding, run it again with the same `--request`. After you restore the provider on a new management cluster, renew every cluster.
+
+If you no longer have the generation, run `cluster remove` without `--generation`. It changes nothing and prints the current one.
+
+### Remove a cluster {#remove-cluster}
+
+Retire its entries first. Then:
+
+```bash
+dcctl fleet-manager provider cluster remove --kube-context <management-context> \
+  --plan provider.json --request remove-west-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west \
+  --generation <generation>
+```
+
+Fleet stops reading the cluster at once. The inventory, the adoptions and the placement history stay. To read it again, add it with the same cluster ID.
+
+**If the cluster cannot be reached**, it is still removed from Fleet, and the command ends with an error. The read-only token then stays valid on that cluster until its account is deleted there. Run the same command again when the cluster is back, or run the command that it prints:
+
+```bash
+kubectl --context <cluster-context> -n dc-executor-system \
+  delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found <names>
+```
+
+### The process that reads clusters {#reader}
+
+It runs as the container `reader` in the pod of the provider console. It reads up to 8 clusters at the same time and may use 256 MiB of memory. If it uses more, Kubernetes restarts it. The console is then not reachable for a moment, because both containers are in one pod. Customers and devices are not affected.
 
 ## Give a person access {#access}
 
@@ -151,7 +188,7 @@ Customers sign in and devices send data as usual. You cannot read or change the 
 Fleet does not clean up.
 
 - A destroyed instance stays in the inventory as a stale observation. Its active entries stay **Active**, and their page says that the instance was removed and shows no link. Retire them one at a time.
-- To remove a cluster, retire its entries, take it out of the readers file and restart the reading process. No command removes it from the database.
+- To remove a cluster, retire its entries and [remove it](#remove-cluster).
 - An instance rebuilt under the same name is a different instance. Fleet does not move entries to it. The old entries show no link, and their page says that the instance was rebuilt. **A link you gave to a customer before still opens the new instance** if it has the same host name. The tenant is not there. Retire the old entries.
 
 ## Limits {#limits}
@@ -161,5 +198,5 @@ Fleet does not clean up.
 - No routing and no shared address. Customers and devices use their instance's addresses.
 - Fleet does not choose an instance for you, create tenants or check that they exist.
 - **Changing an instance's host name or MQTT host name breaks its entries.** A waiting reservation can no longer be confirmed. An active entry shows no link if either one changed. Abandon a waiting reservation or retire the active entry. After verifying the tenant on the instance, register it through the API with the same tenant ID, a new directory ID and the current addresses.
-- If you enroll a cluster again, its active entries show no link. Abandon its waiting reservations. Retire old active entries. Verify each tenant on the newly enrolled instance and register it through the API with the current binding and a new directory ID.
-- There is no command to register a cluster, or to start the process that reads clusters.
+- If you enroll a cluster again, Fleet refuses to read it under its old ID. Remove it, then add it with a new cluster ID. Its active entries show no link. Abandon its waiting reservations. Retire old active entries. Verify each tenant on the newly enrolled instance and register it through the API with the current binding and a new directory ID.
+- Fleet does not renew the access to a cluster by itself.

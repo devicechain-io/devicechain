@@ -64,6 +64,18 @@ GRANT CONNECT ON DATABASE inventory TO inventory_fleet;
 
 Before install, the runtime logins get only `CONNECT`. Give them no object ownership, schema creation rights or manual application grants. The installer applies the release's runtime grants. For all four logins, grant no role memberships, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`. Restrict each login to its database in the server's connection rules. Keep the owner credentials with the offline operators.
 
+### The login for reading clusters {#cluster-reader}
+
+You need this login only to [read several clusters](./many-clusters.md). You can create it later, before you add the first cluster. Its name is `<fleet database>_fleet_observer`:
+
+```sql
+CREATE ROLE inventory_fleet_observer LOGIN CONNECTION LIMIT 25;
+\password inventory_fleet_observer
+GRANT CONNECT ON DATABASE inventory TO inventory_fleet_observer;
+```
+
+Choose a password of at least 16 bytes that differs from the other four, and store it under the key `fleet-observer` in the `fleet-provider-operator` Secret. Give the login nothing else. `dcctl fleet-manager provider cluster add` grants it the right to record what the clusters report. The rules above for the other logins apply to it too.
+
 ### Set the pending comments {#markers}
 
 Replace the example URL with the exact `Issuer` and `REPLACE_WITH_REALM_DIGEST` with the printed `Realm` value. Mark only newly created, empty databases. Leave user schemas, extensions, public objects and large objects out of both targets.

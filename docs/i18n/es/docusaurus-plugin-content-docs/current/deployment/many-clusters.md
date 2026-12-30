@@ -18,6 +18,7 @@ Coloca en **clústeres distintos** las instancias que no deban fallar a la vez. 
 - Cada instancia tiene TLS activado, un nombre de host y [MQTT expuesto](./connecting-from-outside.md) con su propio nombre de host (`--mqtt-exposure gateway` o `loadbalancer`). Fleet solo acepta `https://<host>` y `mqtts://<host de mqtt>:8883`.
 - Cada instancia ejecuta una versión para la que el proveedor puede [planificar la adopción](./kubernetes-operator.md#provider-inventory).
 - Elige esos nombres de host antes de colocar ningún inquilino. Consulta [Límites](#limits).
+- La consola del proveedor ejecuta la v3.0 o posterior. Su base de datos tiene el [rol para leer clústeres](./fleet-provider-databases.md#cluster-reader).
 
 ## Conecta los clústeres {#set-up}
 
@@ -27,30 +28,66 @@ Haz estos pasos una vez por clúster.
 
    ```bash
    dcctl executor enroll --kube-context <cluster-context> --owner <name> --image "$EXECUTOR_IMAGE"
-   kubectl --context <cluster-context> get executorenrollments.core.devicechain.io cluster -o jsonpath='{.metadata.uid}'
    ```
 
-2. Crea un kubeconfig de solo lectura para Fleet. Su identidad necesita `get` sobre el `ExecutorEnrollment` llamado `cluster` y `list` sobre `Instance`, y nada más.
+2. Añade el clúster. El ID del clúster lo eliges tú. `PGSSLROOTCERT` es un archivo local idéntico, byte a byte, al `db-ca.crt` del Secret del operador.
 
-3. Registra el clúster en la base de datos de la flota. No hay ningún comando para esto. Hazlo como propietario de la base de datos, con el UID del paso 1. El ID del clúster lo eliges tú.
+   ```bash
+   export PGSSLROOTCERT=<database-ca-file>
 
-   ```sql
-   INSERT INTO fleet.provider_clusters (id, project_id, registered_enrollment_uid)
-       VALUES ('west', '<project-id>', '<enrollment-uid>');
+   dcctl fleet-manager provider cluster add --kube-context <management-context> \
+     --plan provider.json --request add-west-1 --escrow <escrow-file> \
+     --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west
    ```
 
-4. Ejecuta un proceso que lea los clústeres. **La consola del proveedor instalada no los lee por sí sola**, y no hay comando ni opción del chart que lo haga. Ejecuta otro proceso `fleet-provider` con `DC_PROVIDER_CLUSTER_READERS` apuntando a un archivo como este:
+   El comando muestra una **generación** y la fecha en que termina el acceso. Guarda la generación. La necesitas para renovar o quitar el clúster. Si el comando se interrumpe, ejecútalo de nuevo con el mismo `--request`.
 
-   ```json
-   [
-     {"project": "<project-id>", "clusterId": "west", "kubeconfig": "/etc/fleet/west.kubeconfig"},
-     {"project": "<project-id>", "clusterId": "east", "kubeconfig": "/etc/fleet/east.kubeconfig"}
-   ]
-   ```
+   La dirección del clúster en tu kubeconfig debe empezar por `https://`, tener su CA en el kubeconfig y ser accesible desde el clúster de gestión. En el clúster añadido, el comando crea una cuenta que puede leer la inscripción y listar las instancias, y nada más.
 
-   Las [notas de configuración del proveedor](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider) enumeran sus demás ajustes. Dale un usuario de base de datos que pueda escribir el inventario. Las notas no enumeran todos los privilegios que necesita ese usuario. El archivo se lee al arrancar, así que reinicia el proceso cuando lo cambies.
+3. Espera unos dos minutos. Las instancias del clúster aparecen entonces en la consola.
 
-5. En la consola, abre la instancia, elige **Revisar el plan de adopción** y luego **Aceptar solo para observación**. Fleet solo coloca inquilinos en instancias adoptadas y listas.
+4. En la consola, abre la instancia, elige **Revisar el plan de adopción** y luego **Aceptar solo para observación**. Fleet solo coloca inquilinos en instancias adoptadas y listas.
+
+Si antes registraste un clúster a mano en la base de datos, detén el proceso que lo lee. Después ejecuta el mismo comando con `--claim`.
+
+### Renueva el acceso {#renew}
+
+El acceso a un clúster termina a los **90 días**. A partir de entonces sus instancias muestran **Desconectada**, sin efecto para los clientes ni los dispositivos. Renuévalo antes de esa fecha con un ID de solicitud nuevo:
+
+```bash
+dcctl fleet-manager provider cluster add --kube-context <management-context> \
+  --plan provider.json --request renew-west-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west \
+  --renew --generation <generation>
+```
+
+El comando muestra una generación nueva y elimina la cuenta anterior en el clúster. Si indica que la cuenta anterior sigue pendiente, ejecútalo de nuevo con el mismo `--request`. Después de restaurar el proveedor en un clúster de gestión nuevo, renueva todos los clústeres.
+
+Si ya no tienes la generación, ejecuta `cluster remove` sin `--generation`. No cambia nada y muestra la actual.
+
+### Quita un clúster {#remove-cluster}
+
+Retira primero sus entradas. Después:
+
+```bash
+dcctl fleet-manager provider cluster remove --kube-context <management-context> \
+  --plan provider.json --request remove-west-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west \
+  --generation <generation>
+```
+
+Fleet deja de leer el clúster de inmediato. Se conservan el inventario, las adopciones y el historial de ubicaciones. Para volver a leerlo, añádelo con el mismo ID de clúster.
+
+**Si no se puede acceder al clúster**, se quita igualmente de Fleet y el comando termina con un error. El token de solo lectura sigue siendo válido en ese clúster hasta que se elimine allí su cuenta. Repite el mismo comando cuando el clúster vuelva, o ejecuta el comando que se muestra:
+
+```bash
+kubectl --context <cluster-context> -n dc-executor-system \
+  delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found <names>
+```
+
+### El proceso que lee los clústeres {#reader}
+
+Se ejecuta como el contenedor `reader` en el pod de la consola del proveedor. Lee hasta 8 clústeres a la vez y puede usar 256 MiB de memoria. Si usa más, Kubernetes lo reinicia. La consola deja entonces de estar accesible un momento, porque ambos contenedores están en el mismo pod. Los clientes y los dispositivos no se ven afectados.
 
 ## Da acceso a una persona {#access}
 
@@ -151,7 +188,7 @@ Los clientes inician sesión y los dispositivos envían datos como siempre. No p
 Fleet no limpia nada.
 
 - Una instancia destruida sigue en el inventario como observación desactualizada. Sus entradas activas siguen como **Activo**, y su página indica que la instancia se eliminó y no muestra ningún enlace. Retíralas una a una.
-- Para quitar un clúster, retira sus entradas, sácalo del archivo de lectores y reinicia el proceso de lectura. Ningún comando lo borra de la base de datos.
+- Para quitar un clúster, retira sus entradas y [quítalo](#remove-cluster).
 - Una instancia reconstruida con el mismo nombre es otra instancia. Fleet no le traslada las entradas. Las entradas antiguas no muestran ningún enlace, y su página indica que la instancia se reconstruyó. **Un enlace que ya le hayas dado a un cliente sigue abriendo la instancia nueva** si tiene el mismo nombre de host. El inquilino no está allí. Retira las entradas antiguas.
 
 ## Límites {#limits}
@@ -161,5 +198,5 @@ Fleet no limpia nada.
 - No hay enrutamiento ni dirección compartida. Clientes y dispositivos usan las direcciones de su instancia.
 - Fleet no elige instancia por ti, no crea inquilinos ni comprueba que existan.
 - **Cambiar el nombre de host de una instancia o el de MQTT rompe sus entradas.** Una reserva pendiente ya no se puede confirmar. Una entrada activa no muestra enlace si cambió cualquiera de los dos. Abandona la reserva pendiente o retira la entrada activa. Tras verificar el inquilino en la instancia, regístralo mediante la API con el mismo ID de inquilino, un ID de directorio nuevo y las direcciones actuales.
-- Si vuelves a inscribir un clúster, sus entradas activas no muestran enlace. Abandona sus reservas pendientes y retira las entradas activas anteriores. Verifica cada inquilino en la instancia tras la inscripción y regístralo mediante la API con el `binding` actual y un ID de directorio nuevo.
-- No hay ningún comando para registrar un clúster ni para arrancar el proceso que lee los clústeres.
+- Si vuelves a inscribir un clúster, Fleet se niega a leerlo con su ID anterior. Quítalo y añádelo con un ID de clúster nuevo. Sus entradas activas no muestran enlace. Abandona sus reservas pendientes y retira las entradas activas anteriores. Verifica cada inquilino en la instancia tras la inscripción y regístralo mediante la API con el `binding` actual y un ID de directorio nuevo.
+- Fleet no renueva por sí solo el acceso a un clúster.

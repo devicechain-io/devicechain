@@ -64,6 +64,18 @@ GRANT CONNECT ON DATABASE inventory TO inventory_fleet;
 
 安装前，运行时角色只获得 `CONNECT` 权限。不要让它们拥有对象、获得在架构中创建对象的权限，或手动获得应用权限。安装程序会配置当前发行版所需的运行时权限。四个登录角色都不得成为其他角色的成员，也不得获得 `SUPERUSER`、`BYPASSRLS`、`CREATEROLE`、`CREATEDB` 或 `REPLICATION`。通过服务器的连接规则，将每个角色限制在对应的数据库内。所有者凭据只交给负责离线操作的运维人员。
 
+### 用于读取集群的登录角色 {#cluster-reader}
+
+只有在[读取多个集群](./many-clusters.md)时才需要此角色。可以稍后创建，但须在添加第一个集群之前完成。其名称为 `<舰队数据库>_fleet_observer`：
+
+```sql
+CREATE ROLE inventory_fleet_observer LOGIN CONNECTION LIMIT 25;
+\password inventory_fleet_observer
+GRANT CONNECT ON DATABASE inventory TO inventory_fleet_observer;
+```
+
+选择一个至少 16 字节且与其他四个不同的密码，并以键 `fleet-observer` 存入 `fleet-provider-operator` Secret。不要授予其他权限。`dcctl fleet-manager provider cluster add` 会授予它记录集群上报内容所需的权限。上文针对其他登录角色的规则同样适用于它。
+
 ### 设置待处理注释 {#markers}
 
 将示例 URL 替换为准确的 `Issuer`，将 `REPLACE_WITH_REALM_DIGEST` 替换为命令输出的 `Realm` 值。只给新建的空数据库设置待处理标记。两个数据库都应没有用户架构、扩展、public 架构中的对象或大对象。

@@ -18,6 +18,7 @@ title: 多个集群中的租户（预览）
 - 每个实例都启用了 TLS、有主机名，并用单独的主机名[对外暴露 MQTT](./connecting-from-outside.md)（`--mqtt-exposure gateway` 或 `loadbalancer`）。Fleet 只接受 `https://<主机>` 和 `mqtts://<MQTT 主机>:8883`。
 - 每个实例运行的版本，是提供方能够[为其规划纳管](./kubernetes-operator.md#provider-inventory)的版本。
 - 在放置任何租户之前就确定好这些主机名。参见[限制](#limits)。
+- 提供方控制台运行 v3.0 或更高版本，其数据库中有[用于读取集群的登录角色](./fleet-provider-databases.md#cluster-reader)。
 
 ## 接入集群 {#set-up}
 
@@ -27,30 +28,66 @@ title: 多个集群中的租户（预览）
 
    ```bash
    dcctl executor enroll --kube-context <cluster-context> --owner <name> --image "$EXECUTOR_IMAGE"
-   kubectl --context <cluster-context> get executorenrollments.core.devicechain.io cluster -o jsonpath='{.metadata.uid}'
    ```
 
-2. 为 Fleet 制作一个只读 kubeconfig。其身份只需要对名为 `cluster` 的 `ExecutorEnrollment` 有 `get` 权限，对 `Instance` 有 `list` 权限，不需要更多权限。
+2. 添加集群。集群 ID 由你决定。`PGSSLROOTCERT` 指向一个本地文件，其内容须与运维 Secret 中的 `db-ca.crt` 逐字节相同。
 
-3. 在舰队数据库中登记集群。没有对应的命令。请以数据库所有者身份执行，并使用第 1 步得到的 UID。集群 ID 由你决定。
+   ```bash
+   export PGSSLROOTCERT=<database-ca-file>
 
-   ```sql
-   INSERT INTO fleet.provider_clusters (id, project_id, registered_enrollment_uid)
-       VALUES ('west', '<project-id>', '<enrollment-uid>');
+   dcctl fleet-manager provider cluster add --kube-context <management-context> \
+     --plan provider.json --request add-west-1 --escrow <escrow-file> \
+     --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west
    ```
 
-4. 运行一个读取集群的进程。**已安装的提供方控制台本身不读取集群**，也没有命令或 Chart 设置可以让它读取。你需要另外运行一个 `fleet-provider` 进程，并把 `DC_PROVIDER_CLUSTER_READERS` 设置为如下内容的文件：
+   命令会输出一个**代次**（generation）和访问权限的截止日期。请保存代次，续订或移除集群时需要它。如果命令中断，请使用相同的 `--request` 再次运行。
 
-   ```json
-   [
-     {"project": "<project-id>", "clusterId": "west", "kubeconfig": "/etc/fleet/west.kubeconfig"},
-     {"project": "<project-id>", "clusterId": "east", "kubeconfig": "/etc/fleet/east.kubeconfig"}
-   ]
-   ```
+   kubeconfig 中该集群的地址必须以 `https://` 开头，kubeconfig 中必须包含其 CA，并且从管理集群可以访问该地址。命令会在所添加的集群上创建一个账号，它只能读取注册信息和列出实例，没有其他权限。
 
-   它的其他设置见[提供方配置说明](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider)。为它提供一个能够写入清单的数据库登录。说明中没有列出该登录需要的全部权限。该文件在启动时读取，修改后请重启进程。
+3. 等待大约两分钟，该集群的实例就会出现在控制台中。
 
-5. 在控制台中打开实例，选择**查看纳管计划**，然后选择**接受并仅观测**。Fleet 只把租户放在已纳管且就绪的实例上。
+4. 在控制台中打开实例，选择**查看纳管计划**，然后选择**接受并仅观测**。Fleet 只把租户放在已纳管且就绪的实例上。
+
+如果你之前在数据库中手动登记过集群，请先停止读取它的进程，然后在同一命令中加上 `--claim` 运行。
+
+### 续订访问权限 {#renew}
+
+对集群的访问权限在 **90 天**后结束。此后其实例显示**已断开连接**，客户和设备不受影响。请在该日期之前使用新的请求 ID 续订：
+
+```bash
+dcctl fleet-manager provider cluster add --kube-context <management-context> \
+  --plan provider.json --request renew-west-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west \
+  --renew --generation <generation>
+```
+
+命令会输出新的代次，并删除该集群上的旧账号。如果提示旧账号尚未清理，请使用相同的 `--request` 再次运行。在新的管理集群上恢复提供方之后，请为每个集群续订。
+
+如果代次已丢失，请运行 `cluster remove` 且不带 `--generation`。它不做任何更改，只输出当前代次。
+
+### 移除集群 {#remove-cluster}
+
+请先停用它的条目，然后运行：
+
+```bash
+dcctl fleet-manager provider cluster remove --kube-context <management-context> \
+  --plan provider.json --request remove-west-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west \
+  --generation <generation>
+```
+
+Fleet 会立即停止读取该集群。清单、纳管记录和放置历史都会保留。要再次读取它，请用相同的集群 ID 重新添加。
+
+**如果无法访问该集群**，它仍会从 Fleet 中移除，但命令以错误结束。在该集群上删除对应账号之前，只读令牌在那里仍然有效。请在集群恢复后再次运行同一命令，或运行它输出的命令：
+
+```bash
+kubectl --context <cluster-context> -n dc-executor-system \
+  delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found <names>
+```
+
+### 读取集群的进程 {#reader}
+
+它以 `reader` 容器的形式运行在提供方控制台的 Pod 中，最多同时读取 8 个集群，内存上限为 256 MiB。如果超出上限，Kubernetes 会重启它。由于两个容器在同一个 Pod 中，控制台此时会短暂无法访问。客户和设备不受影响。
 
 ## 为人员授权 {#access}
 
@@ -151,7 +188,7 @@ Fleet 每 15 秒读取一次每个集群，各集群互不影响。大约一分�
 Fleet 不会自动清理。
 
 - 已销毁的实例仍以过期观测的形式留在清单中。它上面使用中的条目仍显示**使用中**，其页面会说明实例已被移除，并且不显示链接。请逐个停用。
-- 要移除一个集群，请停用它的条目，从读取文件中删除它，然后重启读取进程。没有命令能把它从数据库中删除。
+- 要移除一个集群，请停用它的条目，然后[移除它](#remove-cluster)。
 - 以同一名称重建的实例是另一个实例。Fleet 不会把条目迁移过去。旧条目不显示链接，其页面会说明实例已重建。如果新实例使用相同的主机名，**你之前交给客户的链接仍会打开新实例**，而那里并没有这个租户。请停用旧条目。
 
 ## 限制 {#limits}
@@ -161,5 +198,5 @@ Fleet 不会自动清理。
 - 没有路由，也没有共享地址。客户和设备使用其实例的地址。
 - Fleet 不会替你选择实例，不创建租户，也不检查租户是否存在。
 - **更改实例的主机名或 MQTT 主机名会使其条目失效。** 等待中的预留无法再确认。只要其中任何一个发生变化，使用中的条目就不再显示链接。请放弃等待中的预留或停用原来的使用中条目。在实例上核实租户后，通过 API 用相同的租户 ID、新的目录 ID 和当前地址重新登记。
-- 如果重新注册集群，其使用中的条目不再显示链接。请放弃其等待中的预留并停用原有的使用中条目。在重新注册的实例上逐一核实租户后，通过 API 用当前的 `binding` 和新的目录 ID 重新登记。
-- 没有命令用于登记集群，或启动读取集群的进程。
+- 如果重新注册集群，Fleet 会拒绝用原来的 ID 读取它。请移除它，再用新的集群 ID 添加。其使用中的条目不再显示链接。请放弃其等待中的预留并停用原有的使用中条目。在重新注册的实例上逐一核实租户后，通过 API 用当前的 `binding` 和新的目录 ID 重新登记。
+- Fleet 不会自动续订对集群的访问权限。
