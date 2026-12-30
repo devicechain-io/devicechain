@@ -54,9 +54,13 @@ Haz estos pasos una vez por clúster.
 
 ## Da acceso a una persona {#access}
 
-Para leer la lista hace falta `inventory:read`. Para cambiarla hace falta `placements:write`. El primer administrador del proveedor tiene `inventory:read` pero **no** `placements:write`. Concédelo:
+Para leer la lista hace falta `inventory:read`. Para cambiarla hace falta `placements:write`. El primer administrador del proveedor tiene `inventory:read` pero **no** `placements:write`. Configura `PGSSLROOTCERT` con la ruta a un archivo local idéntico, byte a byte, a `db-ca.crt` en el Secret del operador. Sin él, los dos comandos siguientes se niegan a ejecutarse.
+
+Para una cuenta del inicio de sesión propio del proveedor, lee primero su valor de identidad y luego concede el permiso con él:
 
 ```bash
+export PGSSLROOTCERT=<database-ca-file>
+
 dcctl fleet-manager provider resolve --kube-context <management-context> \
   --plan provider.json --request resolve-1 --escrow <escrow-file> \
   --passphrase-file <passphrase-file> --subject <account>
@@ -67,7 +71,7 @@ dcctl fleet-manager provider grant --kube-context <management-context> \
   --incarnation <value-from-resolve> --permission placements:write
 ```
 
-Para un usuario de un proveedor de identidad externo, omite `--incarnation`.
+Para un usuario de un proveedor de identidad externo, sáltate `resolve`, que solo encuentra las cuentas propias del proveedor. Ejecuta únicamente `grant`, con el emisor externo y el sujeto exacto, y omite `--incarnation`.
 
 La consola muestra los botones a todo el que puede leer la lista. Sin `placements:write`, usar uno responde que no tienes permiso.
 
@@ -108,7 +112,7 @@ La consola no tiene formulario para esto. Usa `POST /provider/v1/projects/{proje
 | Descartar una reserva sin confirmar | En la página del inquilino, **Abandonar esta reserva** y luego **Abandonar de forma permanente** | La entrada sigue en la lista como **Abandonado** |
 | Quitar un inquilino confirmado | **Retirar este inquilino** y luego **Retirar de forma permanente** | El enlace del cliente desaparece. La entrada queda como **Retirado** |
 
-No puedes deshacer ninguna de las dos acciones. Una vez que retires la entrada o abandones la reserva, puedes volver a usar el mismo ID de inquilino en esa instancia. Usa un ID de directorio nuevo para cada entrada y un ID de solicitud nuevo para cada reserva. Si repites la solicitud original, recibes la entrada histórica.
+No puedes deshacer ninguna de las dos acciones. Ambas liberan el ID del inquilino solo en la lista de Fleet. Si el inquilino sigue existiendo en la instancia, puedes [registrarlo de nuevo](#existing). Si abandonaste la reserva antes de crear el inquilino, puedes reservar otra vez el mismo ID. **El ID de un inquilino borrado no se puede volver a crear nunca en esa instancia**, ni siquiera con otras mayúsculas y minúsculas, aunque Fleet acepte la reserva. Elige un ID nuevo. Usa un ID de directorio nuevo para cada entrada y un ID de solicitud nuevo para cada reserva. Si repites la solicitud original, recibes la entrada histórica.
 
 Ninguna borra el inquilino ni detiene su servicio. Si el inquilino ya estaba creado, [bórralo en la instancia](./tenant-deletion.md). Borrar un inquilino en una instancia no retira su entrada. Retírala tú.
 

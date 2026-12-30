@@ -29,7 +29,7 @@ const active: Placement = {
   pending: false, instanceId: 'one', name: "O'Hara Mills", tier: 'silver', requestId: 'request-1',
   home: { link: 'available', instance: west },
 };
-const pending: Placement = { ...active, pending: true, https: '', mqtt: '', home: { link: 'inactive', instance: west } };
+const pending: Placement = { ...active, pending: true, https: '', mqtt: '', home: { link: 'inactive', confirmable: true, instance: west } };
 
 type Post = { path: string; body?: PlacementReservation };
 type Served = { placement?: Placement; instances?: Instance[]; post?: (post: Post) => Placement | Response };
@@ -49,7 +49,7 @@ async function open(path: string, served: Served) {
     const instance = (served.instances ?? [west, east]).find(({ id }) => target === '/instances/' + id);
     if (instance) return Response.json(instance);
     // Only a read says how the instance is. A write's answer does not.
-    const read = served.placement && { home: { link: 'inactive', instance: west }, ...served.placement };
+    const read = served.placement && { home: pending.home, ...served.placement };
     if (target.startsWith('/placements?')) return Response.json({ items: read ? [read] : [] });
     if (read && target.startsWith('/placements/')) return Response.json(read);
     return Response.json({ code: 'NotFound' }, { status: 404 });
@@ -204,15 +204,36 @@ it('after a lost reply offers only to look again or repeat the same request, eve
   expect(posts).toHaveLength(1);
 });
 
-it('treats another tenant’s answer as unknown, and a refusal as final', async () => {
-  let answer: Placement | Response = pending;
+it('treats another tenant’s answer as unknown, and a first refusal as final', async () => {
+  let answer: Placement | Response = refused('StaleBinding');
   await open('reserve', { post: () => answer });
   await reserve();
+  expect(screen.getByRole('alert').textContent).toBe(text.refused.StaleBinding);
+  answer = pending;
+  await reserve();
   expect(screen.getByRole('alert').textContent).toBe(text.lost);
+  answer = refused('PlacementConflict');
+  await click(text.sendAgain);
+  expect(screen.getByRole('alert').textContent).toBe(text.refused.PlacementConflict);
+  expect(button(text.reserveSend)).toBeTruthy();
+});
+
+// The lost original may still arrive when the instance is ready again, beside a second reservation elsewhere.
+it('keeps an unresolved request when repeating it is refused because of the instance', async () => {
+  let answer: Placement | Response = lost();
+  const served: Served = { post: () => answer };
+  const { posts, router } = await open('reserve', served);
+  await reserve();
   answer = refused('StaleBinding');
   await click(text.sendAgain);
-  expect(screen.getByRole('alert').textContent).toBe(text.refused.StaleBinding);
-  expect(button(text.reserveSend)).toBeTruthy();
+  expect(screen.getAllByRole('alert').map(alert => alert.textContent)).toEqual([text.lost, text.refused.StaleBinding]);
+  expect(screen.queryByRole('button', { name: text.reserveSend })).toBeNull();
+  expect(sessionStorage.length).toBe(1);
+  served.placement = { ...posts[0].body!, pending: true, https: '', mqtt: '' };
+  await click(text.lookAgain);
+  expect(router.state.location.pathname).toBe('/projects/alpha/tenants/' + posts[0].body!.id);
+  expect(posts[1]).toEqual(posts[0]);
+  expect(sessionStorage.length).toBe(0);
 });
 
 it('never shows a confirmation with the wrong tier as a success', async () => {
@@ -256,6 +277,12 @@ it('offers no creation or confirmation on an instance that is not ready', async 
   expect(screen.getByText(text.notEligible)).toBeTruthy();
   expect(screen.queryByText(text.confirm)).toBeNull();
   cleanup();
+  // It looks healthy, but its addresses are no longer the reserved ones, which only the provider knows.
+  await open('tenants/p1', { placement: { ...pending, home: { link: 'inactive', instance: west } } });
+  expect(screen.getByText(text.notEligible)).toBeTruthy();
+  expect(document.body.textContent).not.toContain('dcctl');
+  expect(screen.queryByText(text.confirm)).toBeNull();
+  cleanup();
   await open('reserve', { instances: [{ ...west, mode: 'discovered' }] });
   expect(screen.getByText(text.noInstances)).toBeTruthy();
 });
@@ -269,6 +296,19 @@ it.each([['abandon', pending], ['retire', active]] as const)('will %s only when 
   expect(posts).toEqual([{ path: `/placements/p1/${kind}`, body: undefined }]);
   expect(screen.getByText(text.states[kind === 'abandon' ? 'abandoned' : 'retired'])).toBeTruthy();
   expect(screen.queryByRole('button', { name: text[kind].title })).toBeNull();
+});
+
+it('asks again when a reservation becomes active while its abandonment is being confirmed', async () => {
+  const served: Served = { placement: pending, post: () => refused('NotFound', 404) };
+  const { posts, router } = await open('tenants/p1', served);
+  await click(text.abandon.title);
+  expect(button(text.abandon.send)).toBeTruthy();
+  served.placement = active;
+  await act(async () => { await router.revalidate(); });
+  expect(screen.getByText(text.states.active)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: text.retire.send })).toBeNull();
+  expect(button(text.retire.title)).toBeTruthy();
+  expect(posts).toEqual([]);
 });
 
 it('lists where each tenant lives, and leads to the other sections', async () => {

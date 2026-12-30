@@ -873,6 +873,11 @@ components:
         link:
           type: string
           enum: [available, inactive, unknown, rebuilt, removed, reenrolled, disconnected, stale, notAdopted, notReady, addressChanged]
+        confirmable:
+          type: boolean
+          description: >-
+            Present and true only for a pending entry that could be confirmed now. The Instance is current, adopted
+            and ready, and still reports both addresses saved with the reservation. Create the local tenant only then.
         instance: {$ref: '#/components/schemas/Instance'}
     Binding:
       type: object

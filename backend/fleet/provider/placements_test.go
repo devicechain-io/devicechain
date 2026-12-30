@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/schema"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,6 +42,7 @@ func TestPlacementApprovedAddresses(t *testing.T) {
 
 func placementFixture(t *testing.T) (placements, Placement) {
 	db := grantFixture(t).DB
+	require.NoError(t, db.AutoMigrate(&rdb.AuditEvent{}))
 	for _, m := range schema.Migrations {
 		if m.ID == "20270701000001" {
 			require.NoError(t, m.Migrate(db))

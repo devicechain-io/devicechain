@@ -134,3 +134,34 @@ func TestPlacementLinkIsPerEntry(t *testing.T) {
 		require.Equal(t, list.Items[i], one)
 	}
 }
+
+// The saved addresses stay hidden until confirmation, so only the provider can say that they no longer match.
+func TestReservationConfirmableAtItsSavedAddresses(t *testing.T) {
+	h, s, p := placementAPI(t)
+	p.ID, p.Token = "new-id", "new-token"
+	previewRequest(t, h, "POST", "/placements/reserve", reservationBody(p), 200)
+	confirmable := func() bool {
+		t.Helper()
+		raw := previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)
+		require.NotContains(t, string(raw), "example.org")
+		var view placementView
+		require.NoError(t, json.Unmarshal(raw, &view))
+		require.Equal(t, linkInactive, view.Home.Link)
+		return view.Home.Confirmable
+	}
+	require.True(t, confirmable())
+	ready := s.record
+	for name, change := range map[string]func(*InventoryRecord){
+		"console address": func(r *InventoryRecord) { r.Spec.Host = "moved.example.org" },
+		"device address":  func(r *InventoryRecord) { r.Spec.MQTTHost = "moved.example.org" },
+		"disconnected":    func(r *InventoryRecord) { r.Connected = false },
+		"rebuilt":         func(r *InventoryRecord) { r.Binding.InstanceUID = "uid-new" },
+	} {
+		s.record = ready
+		change(&s.record)
+		require.False(t, confirmable(), name)
+	}
+	s.record = ready
+	previewRequest(t, h, "POST", "/placements/"+p.ID+"/abandon", nil, 200)
+	require.False(t, confirmable(), "an abandoned entry can never be confirmed")
+}

@@ -15,21 +15,18 @@ import (
 
 type PlacementStore interface {
 	placement(context.Context, string, string) (Placement, error)
-	listPlacements(context.Context, string, string, int) ([]Placement, error)
+	readPlacements(context.Context, string, func(placements) ([]Placement, error)) ([]Placement, []InventoryRecord, error)
 	registerPlacement(context.Context, string, Actor, string, Placement, time.Duration) error
 	retirePlacement(context.Context, string, Actor, string, bool) (Placement, error)
-	placementRecords(context.Context, string, []Placement) ([]InventoryRecord, error)
 }
 
 func (s *PostgresStore) Placements() PlacementStore { return s }
 
 func (h *handler) getPlacement(w http.ResponseWriter, r *http.Request, project string, _ Actor) {
-	p, err := h.store.Placements().placement(r.Context(), project, r.PathValue("id"))
-	if err != nil {
-		storeError(w, err)
-		return
-	}
-	views, err := h.placementViews(r.Context(), project, []Placement{p})
+	views, err := h.placementViews(r.Context(), project, func(d placements) ([]Placement, error) {
+		p, err := d.get(r.PathValue("id"))
+		return []Placement{p}, err
+	})
 	if err != nil {
 		storeError(w, err)
 		return
@@ -43,7 +40,9 @@ func (h *handler) listPlacements(w http.ResponseWriter, r *http.Request, project
 	if !ok {
 		return
 	}
-	items, err := h.store.Placements().listPlacements(r.Context(), project, query.Get("after"), limit+1)
+	items, err := h.placementViews(r.Context(), project, func(d placements) ([]Placement, error) {
+		return d.list(query.Get("after"), limit+1)
+	})
 	if err != nil {
 		storeError(w, err)
 		return
@@ -55,10 +54,7 @@ func (h *handler) listPlacements(w http.ResponseWriter, r *http.Request, project
 	if len(items) > limit {
 		items, page.NextAfter = items[:limit], items[limit-1].ID
 	}
-	if page.Items, err = h.placementViews(r.Context(), project, items); err != nil {
-		storeError(w, err)
-		return
-	}
+	page.Items = items
 	writeJSON(w, http.StatusOK, page)
 }
 

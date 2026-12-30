@@ -54,9 +54,13 @@ Do these steps once for each cluster.
 
 ## Give a person access {#access}
 
-Reading the list needs `inventory:read`. Changing it needs `placements:write`. The first provider administrator has `inventory:read` but **not** `placements:write`. Grant it:
+Reading the list needs `inventory:read`. Changing it needs `placements:write`. The first provider administrator has `inventory:read` but **not** `placements:write`. Set `PGSSLROOTCERT` to a local file that is byte for byte the `db-ca.crt` in the operator Secret, or both commands below refuse to run.
+
+For an account of the provider's own sign-in, first read its identity value, then grant with it:
 
 ```bash
+export PGSSLROOTCERT=<database-ca-file>
+
 dcctl fleet-manager provider resolve --kube-context <management-context> \
   --plan provider.json --request resolve-1 --escrow <escrow-file> \
   --passphrase-file <passphrase-file> --subject <account>
@@ -67,7 +71,7 @@ dcctl fleet-manager provider grant --kube-context <management-context> \
   --incarnation <value-from-resolve> --permission placements:write
 ```
 
-For a user of an external identity provider, leave out `--incarnation`.
+For a user of an external identity provider, skip `resolve`, which finds only the provider's own accounts. Run only `grant`, with the external issuer and the exact subject, and leave out `--incarnation`.
 
 The console shows the buttons to everyone who can read the list. Without `placements:write`, using one answers that you don't have permission.
 
@@ -108,7 +112,7 @@ The console has no form for this. Use `POST /provider/v1/projects/{project}/plac
 | Drop a reservation that is not confirmed | On the tenant's page, **Abandon this reservation**, then **Abandon permanently** | The entry stays in the list as **Abandoned** |
 | Remove a confirmed tenant | **Retire this tenant**, then **Retire permanently** | The customer link is removed. The entry stays as **Retired** |
 
-Retirement and abandonment are permanent. Once either succeeds, you can use the same tenant ID on that instance again. Use a new directory ID for each entry and a new request ID for each reservation. Retrying the original request returns the historical entry.
+Retirement and abandonment are permanent. Either one releases the tenant ID in Fleet's list only. If the tenant still exists on the instance, you can [register it again](#existing). If you abandoned the reservation before the tenant was created, you can reserve the same ID again. **The ID of a deleted tenant can never be created again on that instance**, not even with other capitalization, although Fleet accepts the reservation. Choose a new ID. Use a new directory ID for each entry and a new request ID for each reservation. Retrying the original request returns the historical entry.
 
 Neither one deletes the tenant or stops its service. If the tenant was already created, [delete it on the instance](./tenant-deletion.md). Deleting a tenant on an instance does not retire its entry. Retire it yourself.
 

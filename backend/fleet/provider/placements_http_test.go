@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,10 +38,11 @@ func (s *directoryFixture) placement(_ context.Context, project, id string) (Pla
 	return d.get(id)
 }
 
-func (s *directoryFixture) listPlacements(_ context.Context, project, after string, limit int) ([]Placement, error) {
+func (s *directoryFixture) readPlacements(_ context.Context, project string, find func(placements) ([]Placement, error)) ([]Placement, []InventoryRecord, error) {
 	d := s.placements
 	d.project = project
-	return d.list(after, limit)
+	page, err := find(d)
+	return page, append([]InventoryRecord{s.record}, s.others...), err
 }
 
 func (s *directoryFixture) registerPlacement(_ context.Context, project string, actor Actor, instance string, p Placement, age time.Duration) error {
@@ -55,10 +57,6 @@ func (s *directoryFixture) registerPlacement(_ context.Context, project string, 
 		return err
 	}
 	return d.save(p)
-}
-
-func (s *directoryFixture) placementRecords(context.Context, string, []Placement) ([]InventoryRecord, error) {
-	return append([]InventoryRecord{s.record}, s.others...), nil
 }
 
 // savedPlacement is a read without its home, which only reads answer.
@@ -352,4 +350,53 @@ func TestReservationLosesToItsOwnConfirmation(t *testing.T) {
 	s.beforeRegister = func() { require.NoError(t, s.insert(won)) }
 	got := previewRequest(t, h, "POST", "/placements/reserve", body, 200)
 	require.Contains(t, string(got), `"pending":false`)
+}
+
+// An abandonment that was asked for while the entry was pending must not end it once it is active.
+func TestAbandonNeverEndsAnActiveEntry(t *testing.T) {
+	h, _, p := placementAPI(t)
+	p.ID, p.Token = "new-id", "new-token"
+	body := reservationBody(p)
+	previewRequest(t, h, "POST", "/placements/reserve", body, 200)
+	active := previewRequest(t, h, "POST", "/placements/confirm", body, 200)
+	previewRequest(t, h, "POST", "/placements/"+p.ID+"/abandon", nil, 404)
+	require.JSONEq(t, string(active), savedPlacement(t, previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)))
+}
+
+func TestPlacementAuditPerTransition(t *testing.T) {
+	h, s, p := placementAPI(t)
+	require.NoError(t, s.tx.Exec("DELETE FROM audit_events").Error)
+	first, second := p, p
+	first.ID, first.Token, second.ID, second.Token = "first-id", "new-token", "second-id", "other-token"
+	for _, step := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/placements/reserve", reservationBody(first)},
+		{"/placements/confirm", reservationBody(first)},
+		{"/placements/first-id/retire", nil},
+		{"/placements", placementBody(second)},
+	} {
+		for range 2 { // The second is a replay.
+			previewRequest(t, h, "POST", step.path, step.body, 200)
+		}
+	}
+	third := reservationBody(p)
+	third["id"], third["token"], third["requestId"] = "third-id", "third-token", "request-3"
+	previewRequest(t, h, "POST", "/placements/reserve", third, 200)
+	previewRequest(t, h, "POST", "/placements/third-id/retire", nil, 404)
+	for range 2 {
+		previewRequest(t, h, "POST", "/placements/third-id/abandon", nil, 200)
+	}
+	var got []rdb.AuditEvent
+	require.NoError(t, s.tx.Order("id").Find(&got).Error)
+	var actions []string
+	for _, e := range got {
+		actions = append(actions, e.Operation+" "+e.EntityPK)
+		require.Equal(t, "project-a", e.EntityLabel)
+		require.Equal(t, "provider_placements", e.TableName)
+		require.NotEmpty(t, e.Actor)
+	}
+	require.Equal(t, []string{"placement.reserved first-id", "placement.confirmed first-id", "placement.retired first-id",
+		"placement.registered second-id", "placement.reserved third-id", "placement.abandoned third-id"}, actions)
 }

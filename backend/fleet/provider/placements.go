@@ -109,7 +109,22 @@ func (d placements) insert(p Placement) error {
 	if q.Error == nil && q.RowsAffected != 1 {
 		return ErrPlacementConflict
 	}
-	return q.Error
+	if q.Error != nil {
+		return q.Error
+	}
+	if p.Pending {
+		return d.audit(p.ID, "placement.reserved")
+	}
+	return d.audit(p.ID, "placement.registered")
+}
+
+// audit journals one transition in its own transaction. A replay changes no row and records nothing.
+func (d placements) audit(id, action string) error {
+	return d.tx.Create(&rdb.AuditEvent{
+		OccurredTime: time.Now().UTC(), Category: rdb.AuditCategoryMutation, Operation: action,
+		TableName: Placement{}.TableName(), EntityPK: id, EntityLabel: d.project, RowsAffected: 1,
+		Actor: d.actor.Subject, SessionId: &d.actor.Sid,
+	}).Error
 }
 
 // Only the winning insert owns these immutable inputs. Confirmation and
@@ -126,7 +141,10 @@ func (d placements) save(p Placement) error {
 	if q.Error == nil && q.RowsAffected != 1 {
 		return ErrPlacementConflict
 	}
-	return q.Error
+	if q.Error != nil {
+		return q.Error
+	}
+	return d.audit(p.ID, "placement.confirmed")
 }
 
 func (d placements) retire(id string, pending bool) (Placement, error) {
@@ -135,6 +153,15 @@ func (d placements) retire(id string, pending bool) (Placement, error) {
 	})
 	if q.Error != nil {
 		return Placement{}, q.Error
+	}
+	if q.RowsAffected == 1 {
+		action := "placement.retired"
+		if pending {
+			action = "placement.abandoned"
+		}
+		if err := d.audit(id, action); err != nil {
+			return Placement{}, err
+		}
 	}
 	// A concurrent retirement may have won. Read its immutable result under
 	// the same project key and grant lock, without replacing the first actor.
@@ -157,12 +184,20 @@ func (s *PostgresStore) placement(ctx context.Context, project, id string) (p Pl
 	return p, err
 }
 
-func (s *PostgresStore) listPlacements(ctx context.Context, project, after string, limit int) (page []Placement, err error) {
-	err = s.inProject(ctx, project, func(tx *gorm.DB) error {
-		page, err = (placements{tx: tx, project: project}).list(after, limit)
+// readPlacements finds placements and the observations their homes need in one snapshot, so that an
+// ended entry is never judged by what its instance reported afterwards.
+func (s *PostgresStore) readPlacements(ctx context.Context, project string, find func(placements) ([]Placement, error)) (page []Placement, seen []InventoryRecord, err error) {
+	err = rdb.ReadSnapshotDB(ctx, s.db, rdb.SnapshotOptions{}, func(tx *gorm.DB) error {
+		if err := s.bindAdoptionProject(tx, project); err != nil {
+			return err
+		}
+		if page, err = find(placements{tx: tx, project: project}); err != nil {
+			return err
+		}
+		seen, err = NewPostgresStore(tx).placementRecords(tx.Statement.Context, project, page)
 		return err
 	})
-	return page, err
+	return page, seen, err
 }
 
 func (s *PostgresStore) changePlacement(ctx context.Context, project string, actor Actor, change func(placements) error) error {
@@ -187,14 +222,20 @@ func (s *PostgresStore) registerPlacement(ctx context.Context, project string, a
 		if err != nil {
 			return err
 		}
-		now, err := rdb.WallNow(d.tx, time.Now)
-		if err != nil {
+		check := func() error {
+			now, err := rdb.WallNow(d.tx, time.Now)
+			if err != nil {
+				return err
+			}
+			return p.check(project, r, now, maxAge)
+		}
+		if err := check(); err != nil {
 			return err
 		}
-		if err := p.check(project, r, now, maxAge); err != nil {
+		if err := d.save(p); err != nil {
 			return err
 		}
-		return d.save(p)
+		return check() // Saving may have waited for another entry with this token to end.
 	})
 }
 

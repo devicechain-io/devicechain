@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/devicechain-io/dc-fleet/schema"
 	cred "github.com/devicechain-io/dc-microservice/credential"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/providerdb"
 	"github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/driver/postgres"
@@ -43,7 +44,7 @@ func main() {
 	// The fleet chain on a standalone database, whose DSN file names the schema.
 	if mode == "migrate" {
 		db, err := gorm.Open(postgres.Open(read("dsn")), &gorm.Config{})
-		if err != nil || gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate() != nil {
+		if err != nil || db.AutoMigrate(&rdb.AuditEvent{}) != nil || gormigrate.New(db, gormigrate.DefaultOptions, schema.Migrations).Migrate() != nil {
 			os.Exit(1)
 		}
 		return

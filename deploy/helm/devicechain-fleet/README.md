@@ -94,9 +94,19 @@ values file; add `ca.crt` to its database Secret first.
    using the [provider setup notes](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider).
    Use a dedicated, non-owner login. After running the migrations, apply these grants
    as the database administrator, replacing `fleet_provider` with the provider login.
+   The provider records every change of a tenant's placement in `audit_events`. dcctl
+   creates that table, so its statements change nothing where it already exists.
 
    ```sql
+   CREATE TABLE IF NOT EXISTS fleet.audit_events (
+       id bigserial PRIMARY KEY, occurred_time timestamptz NOT NULL, tenant_id text,
+       category text NOT NULL, actor text, table_name text, operation text NOT NULL,
+       entity_pk text, entity_label text, rows_affected bigint,
+       client_id text, session_id text, on_behalf_of text, proposal text);
+   CREATE INDEX IF NOT EXISTS idx_audit_tenant_time ON fleet.audit_events (tenant_id, occurred_time DESC);
    GRANT USAGE ON SCHEMA fleet TO fleet_provider;
+   GRANT SELECT, INSERT ON fleet.audit_events TO fleet_provider;
+   GRANT USAGE ON SEQUENCE fleet.audit_events_id_seq TO fleet_provider;
    GRANT SELECT ON fleet.provider_project_grants, fleet.provider_clusters,
        fleet.provider_instances, fleet.provider_adoption_plans, fleet.provider_adoption_keys TO fleet_provider;
    GRANT SELECT ON fleet.provider_usage_sources, fleet.provider_usage_reports,

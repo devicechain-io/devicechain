@@ -174,7 +174,8 @@ function Tenant() {
       )}
       {now === 'pending' && <Confirm />}
       <Panel title={t('tenants.details')}><Fields rows={rows} /></Panel>
-      {!retiredAt && <End kind={ending} />}
+      {/* A question about one ending must not be answered with another. */}
+      {!retiredAt && <End key={ending + placement.id} kind={ending} />}
     </>
   );
 }
@@ -220,7 +221,8 @@ function Confirm() {
   const { busy, problem, setProblem, change, lookAgain } = useChange();
   const [tier, setTier] = useState('');
   const { id, token, binding, instanceId = '', name = '', requestId = '' } = placement;
-  const pinned = home && canHost(home) && sameBinding(home.binding, binding) ? origins(home) : undefined;
+  // Only the provider knows the saved addresses, and so whether these are still the same.
+  const pinned = placement.home?.confirmable && home && canHost(home) && sameBinding(home.binding, binding) ? origins(home) : undefined;
   if (!pinned) return <Panel title={t('tenants.create')}><p className="text-sm text-warning">{t('tenants.notEligible')}</p></Panel>;
   const command = createCommand(placement, home!.spec!.host!);
   return (
@@ -327,8 +329,8 @@ function Reserve() {
       return saved;
     }, code => {
       setProblem(code);
-      // A refused repeat settles the first request only where the provider looked for its entry.
-      if (code && (first || code === 'StaleBinding' || code === 'PlacementConflict')) keep(undefined);
+      // A repeat refused for the instance's sake settles nothing: the first request may still arrive once it recovers.
+      if (code && (first || code === 'PlacementConflict')) keep(undefined);
     });
   };
 

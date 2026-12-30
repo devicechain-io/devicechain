@@ -30,6 +30,8 @@ const (
 // placementHome is the exact instance a placement is bound to, as last observed.
 type placementHome struct {
 	Link linkState `json:"link"`
+	// Confirmable says that a reservation could be confirmed now, at the addresses saved with it.
+	Confirmable bool `json:"confirmable,omitempty"`
 	// Instance omits the specification and status, and is absent if it was never observed.
 	Instance *Instance `json:"instance,omitempty"`
 }
@@ -52,6 +54,11 @@ func (p Placement) home(project string, records []InventoryRecord, now time.Time
 			view.Spec, view.Status = nil, nil
 			exact, out.Instance = r, &view
 		}
+	}
+	if p.Pending {
+		saved := p
+		saved.HTTPS, saved.MQTT = p.PinnedHTTPS, p.PinnedMQTT
+		out.Confirmable = saved.check(project, exact, now, maxAge) == nil
 	}
 	out.Link = p.link(project, exact, records, now, maxAge)
 	return out
@@ -108,8 +115,8 @@ func (s *PostgresStore) placementRecords(ctx context.Context, project string, pa
 }
 
 // placementViews serves both the list and a single placement, so that they cannot disagree.
-func (h *handler) placementViews(ctx context.Context, project string, page []Placement) ([]placementView, error) {
-	records, err := h.store.Placements().placementRecords(ctx, project, page)
+func (h *handler) placementViews(ctx context.Context, project string, find func(placements) ([]Placement, error)) ([]placementView, error) {
+	page, records, err := h.store.Placements().readPlacements(ctx, project, find)
 	if err != nil {
 		return nil, err
 	}
