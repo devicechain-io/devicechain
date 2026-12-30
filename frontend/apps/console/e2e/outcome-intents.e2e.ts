@@ -7,7 +7,7 @@
 // OUTCOME_SHOTS names a directory to also save a picture of every case.
 
 import { expect, test, type Page } from '@playwright/test';
-import { active, approved, DECLARATION, DIGEST, minutes, publication, trial } from '../src/routes/outcome-intents/fixtures';
+import { active, approved, DECLARATION, DIGEST, minutes, publication, SPEC, TERMS, trial } from '../src/routes/outcome-intents/fixtures';
 import { faults, fullPageShot } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
@@ -20,11 +20,17 @@ const { profileVersion: _version, ...draft } = JSON.parse(DECLARATION);
 const metric = (metricKey: string) => ({ id: metricKey, token: metricKey, name: null, description: null, metricKey, dataType: 'DOUBLE', unit: '°C', minValue: null, maxValue: null, enum: null, descriptor: null, metadata: null, expression: null, calculated: false });
 const profile = (change: object = {}) => ({ deviceProfilesByToken: [{ token: 'air-handler', outcome: JSON.stringify(draft), configurationDeclaration: [{ key: 'supply-setpoint', valueType: 'LONG' }],
   activeProfileVersion: { version: 3, outcome: DECLARATION }, ...change }] });
+const device = (outcome: string | null) => ({ devicesByToken: [{ token: 'ahu-201', deviceType: { profile: { token: 'air-handler', name: 'Air handler', activeProfileVersion: { version: 3, outcome } } } }] });
+const members = (...devices: string[]) => ({ entityGroupsByToken: [{ token: 'room-201-unit', members: { results: devices.map(name => ({ token: name })) } }] });
+const checked = (change: object = {}) => ({ checkOutcomeIntent: { canonicalSpec: SPEC, specDigest: DIGEST, nextVersion: 4, targetDigest: TERMS, profileVersion: 'air-handler@3', trialAllowed: true,
+  actingAvailable: false, reasons: ['PROFILE_NOT_APPROVED'], ...change } });
 const REFUSED = (message: string, code?: string) => ({ errors: [{ message, ...code && { extensions: { code } } }] });
 
 const usual: Answers = {
   OutcomeIntents: { outcomeIntents: rows(publication()) }, OutcomeExecutions: { outcomeExecutions: rows() }, OutcomeStopTargets: { outcomeStopTargets: rows() },
-  CheckOutcomeIntent: REFUSED('invalid spec', 'INVALID_SPEC'), ProfileOutcome: profile(), MetricDefinitions: { metricDefinitions: pages([metric('room-temperature'), metric('supply-setpoint-actual')]) },
+  CheckOutcomeIntent: checked(), OutcomeDevice: device(DECLARATION), OutcomeGroupMembers: members('ahu-201'),
+  DeviceGroupTargets: { entityGroups: pages([{ token: 'room-201-unit', name: 'Room 201 unit', membershipMode: 'dynamic', activeVersion: 2 }]) },
+  ProfileOutcome: profile(), MetricDefinitions: { metricDefinitions: pages([metric('room-temperature'), metric('supply-setpoint-actual')]) },
 };
 const reviewed = { approval: approved(), reviewedEvidence: trial() };
 const shown = (row: object, more: Answers = {}): Answers => ({ OutcomeIntents: { outcomeIntents: rows(publication(row)) }, ...more });
@@ -32,16 +38,26 @@ const running = (change: object = {}): Answers => shown(reviewed, { OutcomeExecu
 
 interface Case { name: string; path?: string; answers?: Answers; authorities?: string[]; claims?: object; expected: RegExp; act?: (page: Page) => Promise<void> }
 const one = `/outcome-intents/${token}`;
+const create = `/outcome-intents/new?from=${token}`;
+const check = async (page: Page) => page.getByRole('button', { name: 'Check', exact: true }).click();
 const cases: Case[] = [
   { name: 'list', expected: /May change the setting/, answers: { ...running(), OutcomeIntents: { outcomeIntents: rows(publication(reviewed),
     publication({ token: 'lab-humidity', version: 1, evidenceDigest: `outcome:${DIGEST}` }), publication({ token: 'lobby-comfort', version: 2, trial: trial({ coveredMinutes: 410, longestGapMinutes: 12, counts: false }) }),
     publication({ token: 'lobby-comfort', version: 1, retired: true, trial: null })) } } },
   { name: 'list-empty', answers: { OutcomeIntents: { outcomeIntents: rows() } }, expected: /No outcome intent has been published yet/ },
   { name: 'list-not-known', answers: { OutcomeExecutions: null, OutcomeStopTargets: null }, expected: /something may be running/ },
+  { name: 'list-superuser', claims: { sudo: true }, answers: running(), expected: /acting in this tenant as a superuser/ },
   { name: 'trial-running', path: one, answers: shown({ trial: trial({ since: minutes(-600), firstAt: minutes(-590), coveredMinutes: 580, longestGapMinutes: 860, counts: false }) }), expected: /A trial changes nothing on the device/ },
   { name: 'active', path: one, answers: running(), expected: /The last change is confirmed as applied/ },
   { name: 'stopped', path: one, answers: shown(reviewed, { OutcomeExecutions: { outcomeExecutions: rows(active({ state: 'CLOSED', stoppedAt: minutes(-6), stopCode: 'PROGRESS', deliveryStatus: 'HANDED' })) } }), expected: /did not improve enough/ },
   { name: 'stop-asks', path: one, answers: running(), expected: /This cannot be undone/, act: page => page.getByRole('button', { name: `Stop ${token}, version 3` }).click() },
+  { name: 'create-empty', path: '/outcome-intents/new', expected: /Checking changes nothing/ },
+  { name: 'create-filled', path: create, expected: /It keeps room-temperature/ },
+  { name: 'create-checked', path: create, act: check, expected: /This can be published as version 4/ },
+  { name: 'create-refused', path: create, act: check, answers: { CheckOutcomeIntent: checked({ trialAllowed: false, targetDigest: '', reasons: ['TARGET_CHANGED'] }) }, expected: /This cannot be published/ },
+  { name: 'create-no-limits', path: create, answers: { OutcomeDevice: device(null) }, expected: /declares no limits/ },
+  { name: 'create-no-group', path: create, answers: { OutcomeGroupMembers: members('ahu-201', 'ahu-202') }, expected: /No published device group/ },
+  { name: 'create-preview-unknown', path: create, answers: { CheckOutcomeIntent: REFUSED('the observation seam query is not served') }, expected: /It is not known whether this instance takes outcome intents/ },
   { name: 'profile-limits', path: '/device-profiles/air-handler?tab=outcome-limits', expected: /Same as version 3/ },
   { name: 'profile-limits-problems', path: '/device-profiles/air-handler?tab=outcome-limits', expected: /Correct the marked fields/, act: async page => {
     await page.getByLabel('Changes in 24 hours, at most').fill('9'); await page.getByLabel('One change').fill('0.5');

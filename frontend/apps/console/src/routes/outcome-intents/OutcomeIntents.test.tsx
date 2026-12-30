@@ -135,6 +135,13 @@ describe('the list', () => {
     expect((await screen.findAllByText(/upgrade/)).length).toBeGreaterThan(0);
     expect(screen.queryByText('No outcome intent has been published yet.')).toBeNull();
   });
+  it('explains to a superuser why creating is not offered, and shows the rest', async () => {
+    h.superuser = true;
+    show('/outcome-intents');
+    await screen.findByText(/takes the personal session of a member/);
+    await screen.findByRole('table');
+    expect(screen.queryByRole('link', { name: 'New outcome intent' })).toBeNull();
+  });
 });
 
 describe('one outcome intent', () => {
