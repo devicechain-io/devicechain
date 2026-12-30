@@ -31,6 +31,7 @@ const PackageImportPage = lazy(() => import('@/routes/automation-packages/Packag
 const BulkChangesPage = lazy(() => import('@/routes/bulk-changes/BulkChangesPage'));
 const BulkChangeDetailPage = lazy(() => import('@/routes/bulk-changes/BulkChangeDetailPage'));
 const OutcomeIntentsPage = lazy(() => import('@/routes/outcome-intents/OutcomeIntentsPage'));
+const OutcomeIntentPage = lazy(() => import('@/routes/outcome-intents/OutcomeIntentPage'));
 const ProvisioningProfilesPage = lazy(() => import('@/routes/provisioning/ProvisioningProfilesPage'));
 const ProvisioningProfileDetailPage = lazy(() => import('@/routes/provisioning/ProvisioningProfileDetailPage'));
 const TrustAnchorsPage = lazy(() => import('@/routes/trust-anchors/TrustAnchorsPage'));
@@ -162,6 +163,7 @@ export default function App() {
           </Route>
           <Route element={<OutcomeIntentsGate />}>
             <Route path="outcome-intents" element={<OutcomeIntentsPage />} />
+            <Route path="outcome-intents/:token" element={<OutcomeIntentPage />} />
           </Route>
           <Route path="provisioning-profiles" element={<ProvisioningProfilesPage />} />
           <Route path="provisioning-profiles/:token" element={<ProvisioningProfileDetailPage />} />
