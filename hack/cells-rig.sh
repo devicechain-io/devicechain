@@ -8,10 +8,12 @@
 # their own device and stores a new reading; nothing A's clients send reaches B, and none of A's
 # readings is in B's event store. Both cells hold the SAME tenant and device tokens, so a request that
 # reached the wrong cell would find something there. Fleet sees A as gone within a minute, keeps B
-# current, refuses to place a tenant on A and places one on B. The same journey holds while Fleet is
-# stopped, and its saved placements do not move in either outage. Four planted defects (a customer path
-# that needs Fleet, a client that falls back to the other cell, a Fleet that waits for each cell in
-# turn, and one that ignores how old its observation is) must each turn their own judge red.
+# current, refuses to place a tenant on A and places one on B. It withholds the customer link of A's
+# tenant until A is back, and for good once A's instance is removed or replaced under the same name.
+# The same journey holds while Fleet is stopped, and its saved placements do not move in either outage.
+# Five planted defects (a customer path that needs Fleet, a client that falls back to the other cell, a
+# Fleet that waits for each cell in turn, one that ignores how old its observation is, and one that
+# knows an instance by its name) must each turn their own judge red.
 #
 # Everything observed is judged by one function per property in hack/lib/cells_rig.py. The clean run
 # and the planted runs call the same ones, and `selftest` feeds each of them good evidence and
@@ -150,14 +152,18 @@ fleet() {
   local dir="$rig/fleet" name image id
   name=$(<"$rig/registry")
   go build -C "$root/backend/fleet" -o "$dir/provider" ./provider/cmd/fleet-provider
-  # Two planted Fleets. One reads the clusters one at a time and waits for each to answer; the other
-  # writes a placement however old its observation of the cell is.
+  # Three planted Fleets. One reads the clusters one at a time and waits for each to answer; one
+  # writes a placement however old its observation of the cell is; one takes the newest instance with
+  # the right name for a tenant's home.
   plant "$dir" serial provider/cmd/fleet-provider/main.go \
     '		enrollment, instances := provider.ReadCluster(readCtx, reader)' \
     's/^(\t\tenrollment, instances) := provider\.ReadCluster\(readCtx, reader\)$/\t\tcellsTurn <- struct{}{}\n\1 := provider.ReadCluster(readCtx, reader)\n\t\tfor enrollment == nil {\n\t\t\tenrollment, instances = provider.ReadCluster(ctx, reader)\n\t\t}\n\t\t<-cellsTurn/; $a var cellsTurn = make(chan struct{}, 1)'
   plant "$dir" stale provider/inventory.go \
     '	if requested != record.Binding || !record.current(now, maxAge) || record.PendingLaunch ||' \
     's/ !record\.current\(now, maxAge\) \|\| record\.PendingLaunch/ record.PendingLaunch/'
+  plant "$dir" byname provider/placement_home.go \
+    '		if r.Binding != p.Binding {' \
+    's/^\t\tif r\.Binding != p\.Binding \{$/\t\tif r.Binding.InstanceName == p.Binding.InstanceName \&\& !r.Deleting {\n\t\t\tp.Binding = r.Binding\n\t\t}\n&/'
   go build -C "$root/backend/cli" -o "$dir/helper" ./internal/providerrig
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=fleet.cells.test -addext subjectAltName=DNS:fleet.cells.test \
     -keyout "$dir/tls.key" -out "$dir/tls.crt"

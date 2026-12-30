@@ -92,6 +92,20 @@ def judge_observer(ev):
     return bad
 
 
+# What Fleet may answer about the customer link of cell A's tenant, by what happened to the cell.
+LINKS = dict(up=["available"], down=["disconnected", "stale"], removed=["removed"], rebuilt=["rebuilt"])
+
+
+def judge_links(ev):
+    """Cell A's customer link is offered only while its own instance is up. Cell B's always is."""
+    bad = []
+    if ev["links"].get("a") not in LINKS[ev["a"]]:
+        bad.append(f"cell A is {ev['a']} and its customer link is {ev['links'].get('a')}")
+    if ev["links"].get("b") != "available":
+        bad.append("cell B's customer link was withheld")
+    return bad
+
+
 STALE = dict(status=409, code="StaleBinding")
 
 
@@ -212,6 +226,12 @@ class Fleet:
         saved = self.call("GET", "placements?limit=100")[1]["items"]
         return [{k: v for k, v in p.items() if k != "home"} for p in saved if not p["pending"]]
 
+    def links(self, a):
+        """The verdict on each seeded tenant's customer link, beside what happened to cell A."""
+        saved = self.call("GET", "placements?limit=100")[1]["items"]
+        return dict(a=a, links={p["id"][-1]: p.get("home", {}).get("link") for p in saved
+                                if p["id"].startswith("home-of-handoff-")})
+
     def sample_down(self):
         row = self.call("GET", "instances")[0]
         running = self.process is not None and self.process.poll() is None
@@ -265,6 +285,7 @@ class FleetRig(rig.Rig):
                 ev[name]["observed"].append(view)
             time.sleep(5)
         self.green("directory", "baseline-directory", ev)
+        self.green("links", "baseline-links", self.fleet.links("up"))
         self.tier = self.administer("b", "{tenantTiers{token}}")[0]["tenantTiers"][0]["token"]
 
     def baseline(self):
@@ -343,6 +364,7 @@ class FleetRig(rig.Rig):
         with self.a_paused("outage") as start:
             with self.watch() as seen:
                 rig.until(lambda: self.fleet.views()["a"]["stale"], 60, "Fleet did not notice the paused cell")
+                self.green("links", "outage-links", self.fleet.links("down"))
                 placed, refused = self.placement(held)
                 self.green("placement", "outage-placement", placed)
                 self.green("journey", "outage-journey-b", self.b.journey(self.cells["b"].home))
@@ -352,6 +374,7 @@ class FleetRig(rig.Rig):
         self.green("journey", "recovered-journey-a", self.a.journey(self.cells["a"].home))
         self.green("routing", "outage-routing", self.routing(used, answered=False))
         rig.until(lambda: self.fresh("a", "b"), 90, "Fleet does not see cell A as ready again")
+        self.green("links", "recovered-links", self.fleet.links("up"))
         again = self.ask("reserve", refused)[0]
         self.create_tenant("a", held)
         self.green("recovery", "outage-recovery", dict(
@@ -402,18 +425,42 @@ class FleetRig(rig.Rig):
             rig.until(lambda: self.fresh("b"), 60, "the planted Fleet does not see cell B")
             self.red("placement", "planted-stale-write", self.placement(spoiled)[0],
                      "a new placement on the dead cell was not refused as stale")
+            self.red("links", "planted-stale-link", self.fleet.links("down"), "cell A is down and its customer link is available")
             self.restart("provider")
             rig.until(lambda: self.fresh("b"), 60, "Fleet does not see cell B")
+            self.green("links", "repaired-stale-link", self.fleet.links("down"))
             self.green("placement", "repaired-stale-write", self.placement(held)[0])
             # Planted: a client of cell A that tries cell B when A does not answer.
             falls_back, stays = self.use_a(fall_back=True), self.use_a()
         self.red("routing", "planted-fallback", self.routing(falls_back, answered=False), "cell B received cell A's traffic")
         self.green("routing", "repaired-fallback", self.routing(stays, answered=False))
 
+    def rebuilt(self):
+        """Last, because cell A is not repaired: its instance is replaced under the same name and addresses."""
+        a, kind = self.cells["a"], "instances.core.devicechain.io"
+        old = json.loads(a.kube("get", kind, "cell-a", "-o", "json"))
+        # The finalizer is dcctl's, and dcctl does not take part here.
+        a.kube("patch", kind, "cell-a", "--type=merge", "-p", '{"metadata":{"finalizers":null}}')
+        a.kube("delete", kind, "cell-a", "--timeout=60s")
+        def becomes(state):
+            rig.until(lambda: self.fleet.links(state)["links"]["a"] == state, 60, f"Fleet did not see cell A's instance as {state}")
+            self.green("links", f"{state}-links", self.fleet.links(state))
+        becomes("removed")
+        keep = {k: old["metadata"][k] for k in ("name", "labels", "annotations") if k in old["metadata"]}
+        rig.output(*a.kubectl, "create", "-f", "-", data=json.dumps(dict(
+            apiVersion=old["apiVersion"], kind=old["kind"], metadata=keep, spec=old["spec"])))
+        becomes("rebuilt")
+        # Planted: a Fleet that takes the instance with the same name for the tenant's home.
+        self.restart("provider-byname")
+        self.red("links", "planted-home-by-name", self.fleet.links("rebuilt"), "cell A is rebuilt and its customer link is notAdopted")
+        self.restart("provider")
+        self.green("links", "repaired-home-by-name", self.fleet.links("rebuilt"))
+
     def stages(self):
         super().stages()
         self.fleet_outage()
         self.planted_outage()
+        self.rebuilt()
 
     def run(self):
         try:
@@ -446,6 +493,7 @@ def good_evidence():
         observer=dict(since=100, pausedAt=100, samples=[dict(t=t, a=gone, b=dict(live, observedAt=at(t - 2))) for t in (115, 130, 145)]),
         placement=dict(newOnA=STALE, confirmOnA=STALE, newOnARead=404, heldOnA=dict(status=200, pending=True, retired=False),
                        b=dict(reserve=200, confirm=200, tenant=tenant, requested=tenant, expected=saved[1], read=saved[1])),
+        links=dict(a="down", links=dict(a="disconnected", b="available")),
         recovery=dict(sameNewOnA=200, sameConfirmOnA=200, expected=saved[0], read=saved[0]))
 
 
@@ -477,6 +525,11 @@ DEFECTS = [
     ("placement", "a reservation lost to the outage", put("heldOnA", "retired", True), "the held reservation did not stay held"),
     ("placement", "a tenant nobody created", put("b", "tenant", {}), "the placement on the living cell did not complete"),
     ("placement", "a new placement on the other cell", put("b", "read", dict(id="q", https="https://a")), "the new placement is not on its cell"),
+    ("links", "a link to a dead cell", put("links", "a", "available"), "cell A is down and its customer link is available"),
+    ("links", "a cell without a verdict", put("links", "a", None), "cell A is down and its customer link is None"),
+    ("links", "a rebuilt cell called unreachable", put("a", "rebuilt"), "cell A is rebuilt and its customer link is disconnected"),
+    ("links", "a link still withheld after recovery", put("a", "up"), "cell A is up and its customer link is disconnected"),
+    ("links", "a living cell without its link", put("links", "b", "stale"), "cell B's customer link was withheld"),
     ("recovery", "a request that was never valid", put("sameNewOnA", 400), "the refused placement was not valid in the first place"),
     ("recovery", "a reservation that stayed blocked", put("sameConfirmOnA", 409), "the held reservation could not be completed on its cell"),
     ("bindings", "nothing compared", put("before", []), "no saved placement was compared"),
