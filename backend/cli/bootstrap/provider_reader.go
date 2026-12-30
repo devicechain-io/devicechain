@@ -55,6 +55,9 @@ func (b readerBinding) complete() bool {
 	return b.Project != "" && b.ID != "" && b.UID != "" && b.Intent != "" && b.Generation != ""
 }
 
+// name is shared by the account, its token Secret, its role and its binding.
+func (b readerBinding) name() string { return "dc-reader-" + providerHash(b)[:40] }
+
 // Revoke the binding first. A retry after a partial delete skips absence.
 // The caller holds the management fence and has checked the remote enrollment.
 func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remove bool) error {
@@ -62,7 +65,7 @@ func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remov
 		return errCustody
 	}
 	pin := providerHash(b)
-	name := "dc-reader-" + pin[:40]
+	name := b.name()
 	sa := &v1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: executorNamespace}, AutomountServiceAccountToken: new(false)}
 	role := &rbac.ClusterRole{Rules: []rbac.PolicyRule{
 		{APIGroups: []string{dc.GroupVersion.Group}, Resources: []string{enrollmentGVR.Resource}, ResourceNames: []string{"cluster"}, Verbs: []string{"get"}},
@@ -165,7 +168,7 @@ func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest
 		return nil, errCustody
 	}
 	sa := &v1.ServiceAccount{}
-	key := client.ObjectKey{Namespace: executorNamespace, Name: "dc-reader-" + providerHash(b)[:40]}
+	key := client.ObjectKey{Namespace: executorNamespace, Name: b.name()}
 	if admin.Get(ctx, key, sa) != nil || sa.UID == "" || sa.Annotations[readerIntent] != providerHash(b) {
 		return nil, errCustody
 	}

@@ -83,6 +83,32 @@ type refusingWriter struct{}
 
 func (refusingWriter) Write([]byte) (int, error) { return 0, errors.New("pipe closed") }
 
+func TestProviderClusterGeneration(t *testing.T) {
+	kube, ns := "management", "fleet"
+	for _, tc := range []struct{ args, operation, generation string }{
+		{"add", "add", ""},
+		{"add --claim", "claim", ""},
+		{"add --renew --generation=old", "renew", "old"},
+		{"remove --generation=old", "remove", "old"},
+		{"remove", "remove", ""},
+		{"add --generation=old", "", ""},
+		{"add --renew", "", ""},
+		{"add --renew --claim --generation=old", "", ""},
+	} {
+		var got bootstrap.ProviderClusterOptions
+		group := providerClusterCommand(&kube, &ns, func(_ context.Context, o bootstrap.ProviderClusterOptions, _ io.Writer) error {
+			got = o
+			return nil
+		})
+		args := append(strings.Fields(tc.args), "--cluster-id=east", "--remote-context=west", "--request=request-one")
+		err := runFleetManager(group, args...)
+		if (err != nil) != (tc.operation == "") || got.Operation != tc.operation || got.ExpectedGeneration != tc.generation ||
+			err == nil && (got.ClusterID != "east" || got.RemoteContext != "west" || got.Context != kube || got.Namespace != ns || got.Request != "request-one") {
+			t.Errorf("%s routing failed, got %s generation %s, error %v", tc.args, got.Operation, got.ExpectedGeneration, err)
+		}
+	}
+}
+
 // Scripts wait for this status to enroll the first operator, so nothing else may return it.
 func TestProviderInstallOutcome(t *testing.T) {
 	waiting, lost := bootstrap.ErrAwaitingEnrollment, errors.New("provider cluster lease lost or release unverified")

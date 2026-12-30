@@ -2672,6 +2672,7 @@ Preview. The observer workload is observation-only. These commands write provide
 
 * [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
 * [dcctl fleet-manager provider bootstrap](#dcctl-fleet-manager-provider-bootstrap)	 - Preview. Seed the provider client and a disabled first account
+* [dcctl fleet-manager provider cluster](#dcctl-fleet-manager-provider-cluster)	 - Preview. Manage cluster inventory access
 * [dcctl fleet-manager provider create](#dcctl-fleet-manager-provider-create)	 - Preview. Create a provider account pending enrollment
 * [dcctl fleet-manager provider disable](#dcctl-fleet-manager-provider-disable)	 - Preview. Disable a provider account and invalidate its sessions and grants
 * [dcctl fleet-manager provider enroll](#dcctl-fleet-manager-provider-enroll)	 - Preview. Enroll a provider account with a new password and TOTP
@@ -2721,6 +2722,110 @@ dcctl fleet-manager provider bootstrap [flags]
 ### SEE ALSO
 
 * [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider cluster {#dcctl-fleet-manager-provider-cluster}
+
+Preview. Manage cluster inventory access
+
+### Options
+
+```
+  -h, --help[=true|false]   help for cluster
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+* [dcctl fleet-manager provider cluster add](#dcctl-fleet-manager-provider-cluster-add)	 - Preview. Add a cluster or renew its read-only credential
+* [dcctl fleet-manager provider cluster remove](#dcctl-fleet-manager-provider-cluster-remove)	 - Preview. Disconnect a cluster and revoke reader access
+
+## dcctl fleet-manager provider cluster add {#dcctl-fleet-manager-provider-cluster-add}
+
+Preview. Add a cluster or renew its read-only credential
+
+### Synopsis
+
+Run dcctl executor enroll on the remote cluster first.
+Use --claim for a legacy registration. The credential works for 90 days.
+Renew with add --renew, the current --generation and a fresh --request.
+After an interruption, repeat the same --request.
+
+```
+dcctl fleet-manager provider cluster add [flags]
+```
+
+### Options
+
+```
+      --claim[=true|false]       Preview. Claim a legacy registration
+      --cluster-id string        Preview. Cluster ID in this project
+      --escrow string            Preview. Fleet root-key escrow file
+      --generation string        Preview. Current registration generation
+  -h, --help[=true|false]        help for add
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --remote-context string    Preview. Remote cluster context
+      --renew[=true|false]       Preview. Replace the reader credential
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider cluster](#dcctl-fleet-manager-provider-cluster)	 - Preview. Manage cluster inventory access
+
+## dcctl fleet-manager provider cluster remove {#dcctl-fleet-manager-provider-cluster-remove}
+
+Preview. Disconnect a cluster and revoke reader access
+
+### Synopsis
+
+Omit --generation to see the current generation and state.
+Removal keeps inventory, adoptions and placement history.
+If the remote cluster is unreachable, local access stops. The remote token
+still works until you delete its account. Repeat the same --request after
+an interruption or run the printed command on the enrolled cluster.
+
+```
+dcctl fleet-manager provider cluster remove [flags]
+```
+
+### Options
+
+```
+      --cluster-id string        Preview. Cluster ID in this project
+      --escrow string            Preview. Fleet root-key escrow file
+      --generation string        Preview. Current registration generation
+  -h, --help[=true|false]        help for remove
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --remote-context string    Preview. Remote cluster context
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider cluster](#dcctl-fleet-manager-provider-cluster)	 - Preview. Manage cluster inventory access
 
 ## dcctl fleet-manager provider create {#dcctl-fleet-manager-provider-create}
 

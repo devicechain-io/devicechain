@@ -2674,6 +2674,7 @@ Preview. The observer workload is observation-only. These commands write provide
 
 * [dcctl fleet-manager](#dcctl-fleet-manager)	 - Manage the fleet observer and prepare provider identities
 * [dcctl fleet-manager provider bootstrap](#dcctl-fleet-manager-provider-bootstrap)	 - Preview. Seed the provider client and a disabled first account
+* [dcctl fleet-manager provider cluster](#dcctl-fleet-manager-provider-cluster)	 - 预览。管理集群清单访问权限
 * [dcctl fleet-manager provider create](#dcctl-fleet-manager-provider-create)	 - Preview. Create a provider account pending enrollment
 * [dcctl fleet-manager provider disable](#dcctl-fleet-manager-provider-disable)	 - Preview. Disable a provider account and invalidate its sessions and grants
 * [dcctl fleet-manager provider enroll](#dcctl-fleet-manager-provider-enroll)	 - Preview. Enroll a provider account with a new password and TOTP
@@ -2723,6 +2724,109 @@ dcctl fleet-manager provider bootstrap [flags]
 ### SEE ALSO
 
 * [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+
+## dcctl fleet-manager provider cluster {#dcctl-fleet-manager-provider-cluster}
+
+预览。管理集群清单访问权限
+
+### Options
+
+```
+  -h, --help[=true|false]   help for cluster
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider](#dcctl-fleet-manager-provider)	 - Preview. Manage provider identities and project grants
+* [dcctl fleet-manager provider cluster add](#dcctl-fleet-manager-provider-cluster-add)	 - 预览。添加集群或续订其只读凭据
+* [dcctl fleet-manager provider cluster remove](#dcctl-fleet-manager-provider-cluster-remove)	 - 预览。断开集群连接并撤销读取权限
+
+## dcctl fleet-manager provider cluster add {#dcctl-fleet-manager-provider-cluster-add}
+
+预览。添加集群或续订其只读凭据
+
+### Synopsis
+
+先在远程集群上运行 dcctl executor enroll。
+使用 --claim 接管旧注册。凭据有效期为 90 天。
+续订时使用 add --renew、当前的 --generation 和新的 --request。
+中断后请使用相同的 --request 重试。
+
+```
+dcctl fleet-manager provider cluster add [flags]
+```
+
+### Options
+
+```
+      --claim[=true|false]       Preview. Claim a legacy registration
+      --cluster-id string        Preview. Cluster ID in this project
+      --escrow string            Preview. Fleet root-key escrow file
+      --generation string        Preview. Current registration generation
+  -h, --help[=true|false]        help for add
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --remote-context string    Preview. Remote cluster context
+      --renew[=true|false]       Preview. Replace the reader credential
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider cluster](#dcctl-fleet-manager-provider-cluster)	 - 预览。管理集群清单访问权限
+
+## dcctl fleet-manager provider cluster remove {#dcctl-fleet-manager-provider-cluster-remove}
+
+预览。断开集群连接并撤销读取权限
+
+### Synopsis
+
+省略 --generation 可查看当前代次和状态。
+移除后会保留清单、接管记录和放置历史。
+如果远程集群无法访问，本地会断开连接。远程令牌在删除其账号前仍然有效。
+中断后请使用相同的 --request 重试，或在原登记集群上运行输出的命令。
+
+```
+dcctl fleet-manager provider cluster remove [flags]
+```
+
+### Options
+
+```
+      --cluster-id string        Preview. Cluster ID in this project
+      --escrow string            Preview. Fleet root-key escrow file
+      --generation string        Preview. Current registration generation
+  -h, --help[=true|false]        help for remove
+      --passphrase-file string   Preview. Escrow passphrase file
+      --plan string              Preview. Path to the public provider JSON plan
+      --remote-context string    Preview. Remote cluster context
+      --request string           Preview. Unique operation ID, reused only for a retry
+```
+
+### Options inherited from parent commands
+
+```
+      --kube-context string   kube-context of the management cluster (required)
+      --namespace string      namespace of the fleet manager's release and workload (default "dc-fleet")
+```
+
+### SEE ALSO
+
+* [dcctl fleet-manager provider cluster](#dcctl-fleet-manager-provider-cluster)	 - 预览。管理集群清单访问权限
 
 ## dcctl fleet-manager provider create {#dcctl-fleet-manager-provider-create}
 
