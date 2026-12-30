@@ -48,8 +48,11 @@ provider_up() {
   say "installing prerequisites and both instances with stamped dcctl"
   "$cli" install local --cluster "$cluster" --compact --no-tls=false --yes
   local instance
+  # The cluster stage enrolls this cluster, which needs an escrow of every instance on it.
+  openssl rand -hex 24 >"$rig_tmp/instance-passphrase"
   for instance in rig-managed rig-ordinary; do
-    "$cli" bootstrap local "$instance" --cluster "$cluster" --host "$instance.provider.test" --no-escrow --yes
+    "$cli" bootstrap local "$instance" --cluster "$cluster" --host "$instance.provider.test" \
+      --escrow-passphrase-file "$rig_tmp/instance-passphrase" --yes
   done
   "$cli" fleet-manager install --kube-context "kind-$cluster" --namespace dc-fleet
   k -n dc-fleet rollout status deployment/devicechain-fleet-manager --timeout=300s
@@ -129,7 +132,7 @@ provider_live() {
   [[ $base == /* && $(realpath "$base") == "$base" ]]
   export KUBECONFIG="$rig_tmp/kubeconfig"
   if [[ $1 == down ]]; then provider_down; return; fi
-  [[ $cli == /* && -x $cli && ${DC_RIG_STAMPED_TAG:-} =~ ^v2\.0\.0-rc\.[0-9]+$ ]]
+  [[ $cli == /* && -x $cli && ${DC_RIG_STAMPED_TAG:-} =~ ^v[23]\.[0-9]+\.0-rc\.[0-9]+$ ]]
   provider_stamp
   export GOPATH="${GOPATH:-$HOME/go}" GOCACHE="${GOCACHE:-$HOME/.cache/go-build}"
   if [[ $1 != run ]]; then provider_claim_tmp "$rig_tmp"; else owned_node; fi

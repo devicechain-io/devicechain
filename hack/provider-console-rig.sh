@@ -34,6 +34,7 @@ judge_isolation()    { judge_json isolation "$1"; }
 judge_revocation()   { judge_json revocation "$1"; }
 judge_observer()     { judge_json observer "$1"; }
 judge_databases()    { judge_json databases "$1"; }
+judge_clusters()     { judge_json clusters "$1"; }
 
 selftest_red() {
   local judge="$1" label="$2" file="$3" diagnostic="$4" got
@@ -102,7 +103,7 @@ selftest() (
   local recorded="$hack_dir/testdata/provider-console/good.json" scratch judge label patch
   scratch="$(mktemp -d)"
   trap 'rm -f -- "$scratch/observation.json"; rmdir -- "$scratch"' EXIT
-  for judge in exposure certificates signin isolation revocation observer databases; do
+  for judge in exposure certificates signin isolation revocation observer databases clusters; do
     jq -e --arg judge "$judge" '.[$judge]' "$recorded" >"$scratch/observation.json"
     "judge_$judge" "$scratch/observation.json"
     selftest_red "$judge" "an absent file" "$scratch/missing.json" "missing evidence"
@@ -143,6 +144,16 @@ databases|an unrelated refusal of the contaminated database|.control.pending.pro
 databases|a pending check that could not determine emptiness|.control.pending.problems = ["fleet owner pending database emptiness not determined", "fleet runtime pending database emptiness not determined"]
 databases|an undetermined refusal for one role|.control.pending.problems[1] = "fleet runtime pending database emptiness not determined"
 databases|a missing relational database result|del(.clean.databases[1])
+clusters|a registered cluster nobody reads|.added.checked = .added.checkedBefore
+clusters|a reader under another database login|.renewed.observer = false
+clusters|a renewal that kept its generation|.renewed.generation = .added.generation
+clusters|an old account that survived the renewal|.renewed.accounts += .added.accounts
+clusters|a missing instance|.renewed.instances = ["rig-managed"]
+clusters|a removed cluster that is still written|.removed.checked = 5
+clusters|a credential left in the bundle|.removed.bundle = ["live"]
+clusters|inventory lost with the removal|.removed.instances = []
+clusters|a removal that called an unreachable cluster clean|.offline.refused = false
+clusters|a role left by the printed command|.offline.left.accounts = [.offline.accounts[1]]
 CONTROLS
   selftest_teardown
   local py=python3
@@ -161,7 +172,7 @@ main() {
       fi
       if [[ "$1" == judge && "$#" == 3 ]]; then
         case "$2" in
-          exposure|certificates|signin|isolation|revocation|observer|databases)
+          exposure|certificates|signin|isolation|revocation|observer|databases|clusters)
             "judge_$2" "$3"
             return
             ;;

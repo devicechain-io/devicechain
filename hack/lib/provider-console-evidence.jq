@@ -104,3 +104,23 @@ def databases:
        and (.pending | .exit == 1 and .problems == [
          "fleet owner pending database not empty", "fleet runtime pending database not empty"
        ]));
+
+# One cluster registered through dcctl and read by the reader container.
+def reader_objects:
+  type == "array" and length == 3
+  and (map(split("/")[1]) | unique | length) == 1
+  and (map(split("/")[0] | split(".")[0]) | sort) == ["clusterrole", "clusterrolebinding", "serviceaccount"];
+def cluster_read:
+  .state == "active" and .connected == true and (.generation | text)
+  and (.checkedBefore | type) == "number" and (.checked | type) == "number" and .checked > .checkedBefore
+  and .observer == true and .bundle == ["live"] and .instances == ["rig-managed", "rig-ordinary"]
+  and (.accounts | reader_objects);
+# Removal clears the last observation, so any time at all is a write after it.
+def cluster_gone:
+  .state == "removed" and .connected == false and .checkedBefore == null and .checked == null
+  and .bundle == [] and .accounts == [] and .instances == ["rig-managed", "rig-ordinary"];
+def clusters:
+  (.added | cluster_read) and (.renewed | cluster_read)
+  and .renewed.generation != .added.generation and .renewed.accounts != .added.accounts
+  and (.removed | cluster_gone)
+  and (.offline | .refused == true and (.accounts | reader_objects) and (.left | cluster_gone));

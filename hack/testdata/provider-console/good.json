@@ -125,5 +125,83 @@
       "templateExtensions": ["plpgsql", "timescaledb"], "extensions": ["plpgsql", "timescaledb"],
       "pending": {"exit": 1, "problems": ["fleet owner pending database not empty", "fleet runtime pending database not empty"]}
     }
+  },
+  "clusters": {
+    "added": {
+      "state": "active",
+      "generation": "gen-1",
+      "connected": true,
+      "checked": 140.5,
+      "checkedBefore": 100.25,
+      "observer": true,
+      "instances": [
+        "rig-managed",
+        "rig-ordinary"
+      ],
+      "bundle": [
+        "live"
+      ],
+      "accounts": [
+        "clusterrole.rbac.authorization.k8s.io/dc-reader-one",
+        "clusterrolebinding.rbac.authorization.k8s.io/dc-reader-one",
+        "serviceaccount/dc-reader-one"
+      ]
+    },
+    "renewed": {
+      "state": "active",
+      "generation": "gen-2",
+      "connected": true,
+      "checked": 340.5,
+      "checkedBefore": 300.25,
+      "observer": true,
+      "instances": [
+        "rig-managed",
+        "rig-ordinary"
+      ],
+      "bundle": [
+        "live"
+      ],
+      "accounts": [
+        "clusterrole.rbac.authorization.k8s.io/dc-reader-two",
+        "clusterrolebinding.rbac.authorization.k8s.io/dc-reader-two",
+        "serviceaccount/dc-reader-two"
+      ]
+    },
+    "removed": {
+      "state": "removed",
+      "generation": "gen-3",
+      "connected": false,
+      "checked": null,
+      "checkedBefore": null,
+      "observer": true,
+      "instances": [
+        "rig-managed",
+        "rig-ordinary"
+      ],
+      "bundle": [],
+      "accounts": []
+    },
+    "offline": {
+      "refused": true,
+      "accounts": [
+        "clusterrole.rbac.authorization.k8s.io/dc-reader-three",
+        "clusterrolebinding.rbac.authorization.k8s.io/dc-reader-three",
+        "serviceaccount/dc-reader-three"
+      ],
+      "left": {
+        "state": "removed",
+        "generation": "gen-5",
+        "connected": false,
+        "checked": null,
+        "checkedBefore": null,
+        "observer": true,
+        "instances": [
+          "rig-managed",
+          "rig-ordinary"
+        ],
+        "bundle": [],
+        "accounts": []
+      }
+    }
   }
 }

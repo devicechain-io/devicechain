@@ -332,6 +332,59 @@ export const chromium = { launch: async () => ({ close: async () => {}, newPage:
             self.assertFalse(rig.judge("databases", bad), label)
         self.assertTrue(rig.judge("databases", record))
 
+    def test_clusters(self):
+        good = GOOD["clusters"]
+        one, two = good["added"], good["renewed"]
+        stale = dict(two, checked=two["checkedBefore"])
+        watches = [one, dict(stale, observer=False), dict(stale, bundle=[]), two, good["removed"],
+                   good["offline"]["left"]]
+        calls, commands = [], []
+
+        def dc(op, request, *args, code=0):
+            calls.append((op, request, *args, code))
+            if code:
+                self.assertIn("gone", args)
+                return "Cluster live is disconnected here.\nkubectl --context gone -n ns delete clusterrole,serviceaccount dc-reader-three"
+            made = {"cluster-add": "gen-1", "cluster-renew": "gen-2", "cluster-again": "gen-4"}.get(request)
+            return f"Cluster live active generation {made} expires 2027-01-01T00:00:00Z." if made else "removed"
+
+        def get(kind, name):
+            dsn = b"postgres://reader:secret@db.example:5432/rig-provider-fleet?sslmode=verify-full"
+            meta = dict(name=name, namespace="n", labels={}, annotations={}, uid="u", resourceVersion="7")
+            return dict(metadata=meta, data=dict(dsn=rig.base64.b64encode(dsn).decode()))
+
+        def k(*args, data=None):
+            commands.append((args, data))
+            return "fleet observer database unverified"
+
+        def run_clusters(rows):
+            v = rig.Verdict()
+            with patch.object(rig, "cluster_watch", side_effect=rows), patch.object(rig, "dc", dc), \
+                    patch.object(rig, "get", get), patch.object(rig, "k", k), patch.object(rig, "sql"), \
+                    patch.object(rig, "run"), patch.object(rig, "remote_context"), patch.object(rig, "cluster_settled"), \
+                    patch.object(rig, "restart_provider"), patch("time.sleep"), \
+                    patch.object(rig, "cluster_view", return_value=dict(accounts=good["offline"]["accounts"])), \
+                    patch.object(rig, "plan", dict(Fleet=dict(Database="rig-provider-fleet")), create=True), \
+                    patch.object(rig, "cluster", "c", create=True), \
+                    patch.object(rig, "indexes", dict(operator=(INDEX, CHILD)), create=True), \
+                    patch.object(Path, "read_text", return_value="owner-secret"):
+                rig.clusters(v)
+            return v
+
+        v = run_clusters(watches)
+        self.assertEqual(v.clean["clusters"], good)
+        self.assertEqual(set(v.red), {"owner-login", "missing-bundle"})
+        self.assertIn(("cluster remove", "cluster-remove", *rig.WHERE, "--generation", "gen-2", 0), calls)
+        self.assertIn((("-n", "ns", "delete", "clusterrole,serviceaccount", "dc-reader-three"), None), commands)
+        swapped = json.loads(next(data for args, data in commands if args[0] == "replace"))
+        self.assertEqual(set(swapped["metadata"]), {"name", "namespace", "labels", "annotations"})
+        self.assertEqual(rig.base64.b64decode(swapped["data"]["dsn"]).decode(),
+                         "postgres://rig-provider-fleet:owner-secret@db.example:5432/rig-provider-fleet?sslmode=verify-full")
+        # A planted fault that changed nothing earns no credit.
+        for i in (1, 2):
+            with self.assertRaises(ValueError):
+                run_clusters([two if n == i else row for n, row in enumerate(watches)])
+
     def test_browser_protocol(self):
         grants = {"a": True, "b": False}
         def dc(op, request, *args):

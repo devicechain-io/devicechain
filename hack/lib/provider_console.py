@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import secrets
 import select
+import shlex
 import socket
 import ssl
 import subprocess as sp
@@ -19,6 +20,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 LIB = Path(__file__).resolve().parent
 NS, GW = "dc-fleet", "fleet-login-gateway"
@@ -32,12 +34,14 @@ PATHS = ["/.well-known/openid-configuration", "/oauth/jwks", "/oauth/authorize",
 GATEWAY = "gateway.networking.k8s.io/v1"
 LABEL = "app.kubernetes.io/name"
 CA = "provider-pki/ca.crt"
-JUDGES = {"exposure", "certificates", "signin", "isolation", "revocation", "observer", "databases"}
+JUDGES = {"exposure", "certificates", "signin", "isolation", "revocation", "observer", "databases",
+          "clusters"}
 CONTROLS = {"early-console": "exposure", "early-issuer": "exposure", "wrong-leaf": "certificates",
             "bad-callback": "signin", "extra-grant": "isolation", "surviving-grant": "revocation",
-            "changed-spec": "observer", "skip-empty": "databases"}
+            "changed-spec": "observer", "skip-empty": "databases",
+            "owner-login": "clusters", "missing-bundle": "clusters"}
 REQUIRED = {"networkPolicy", "backendTLS", "ordinary", "interrupt", "retry", "publication"}
-REPOS = {"manager": "operator", "provider": "fleet-provider", "fleet-console": "frontend",
+REPOS = {"manager": "operator", "provider": "fleet-provider", "reader": "fleet-provider", "fleet-console": "frontend",
          "user-management": "user-management", "nats": "dc-nats-server"}
 
 
@@ -579,10 +583,10 @@ def credentials():
     return args
 
 
-def dc(op, request, *args, stop=False):
+def dc(op, request, *args, stop=False, code=0):
     # The command preflights the databases from this host, by their in-cluster name.
     with redial("127.0.0.2", "dc-system", "svc/dc-rdb-rw", 5432):
-        result = sp.run([*private, "./dcctl", *provider, op, "--plan", "clean.json", "--request", request,
+        result = sp.run([*private, "./dcctl", *provider, *op.split(), "--plan", "clean.json", "--request", request,
                          "--escrow", "provider.escrow", "--passphrase-file", "passphrase", *args],
                         stdout=sp.PIPE, stderr=sp.PIPE, text=True)
     # The product logs on stderr and answers on stdout: only stdout is a value.
@@ -598,7 +602,7 @@ def dc(op, request, *args, stop=False):
                   file=sys.stderr, flush=True)
         require(ok)
     else:
-        require(result.returncode == 0)
+        require(result.returncode == code)
     return result.stdout.strip()
 
 
@@ -831,6 +835,127 @@ def enforce():
     k("annotate", "namespace", NS, "devicechain.io/network-policy-enforced=true")
 
 
+OBSERVER_ROLE = "rig-provider-fleet_fleet_observer"
+WHERE = ["--remote-context", "remote", "--cluster-id", "live"]
+
+
+def cluster_view():
+    row = json.loads(sql(f"""SELECT json_build_object('state', registration_state,
+      'generation', registration_generation, 'connected', connected, 'checked', extract(epoch FROM checked_at),
+      'observer', EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND usename = '{OBSERVER_ROLE}'),
+      'instances', (SELECT coalesce(json_agg(instance_name ORDER BY instance_name), '[]') FROM fleet.provider_instances
+        WHERE cluster_id = 'live' AND NOT deleting)) FROM fleet.provider_clusters WHERE id = 'live';"""))
+    names = k("-n", "dc-executor-system", "get", "serviceaccounts,clusterroles,clusterrolebindings", "-o", "name").splitlines()
+    bundle = json.loads(k("-n", NS, "get", "secret", "fleet-readers", "--ignore-not-found", "-o", "json") or "{}")
+    return dict(row, accounts=sorted(n for n in names if n.split("/")[1].startswith("dc-reader-")),
+                bundle=sorted(bundle.get("data") or {}))
+
+
+def cluster_watch():
+    # Two polls of the reader fit between the two views.
+    before = cluster_view()["checked"]
+    time.sleep(40)
+    return dict(cluster_view(), checkedBefore=before)
+
+
+def cluster_settled():
+    # The kubelet projects a changed Secret within about a minute and a half.
+    start = cluster_view()["checked"] or 0
+    def advanced():
+        now = cluster_view()
+        return now["connected"] and (now["checked"] or 0) > start
+    wait_for(advanced, 240)
+
+
+def restart_provider():
+    k("-n", NS, "delete", "pod", "-l", LABEL+"="+PROVIDER)
+    k("-n", NS, "rollout", "status", "deployment/"+PROVIDER, "--timeout=300s")
+
+
+def replace_secret(obj):
+    meta = {key: obj["metadata"][key] for key in ("name", "namespace", "labels", "annotations")}
+    k("replace", "--force", "-f", "-", data=json.dumps(dict(obj, metadata=meta)))
+
+
+def generation(output):
+    return re.search(r" generation (\S+) expires ", output)[1]
+
+
+def remote_context():
+    # kind publishes the API on loopback, where no pod can reach it. The node's own address is in
+    # the server certificate, and both this host and the pods reach it.
+    config = json.loads(k("config", "view", "--raw", "-o", "json"))
+    node, = get("nodes", None, None)
+    address = next(a["address"] for a in node["status"]["addresses"] if a["type"] == "InternalIP")
+    base, = [c["cluster"] for c in config["clusters"] if c["name"] == "kind-"+cluster]
+    config["clusters"].append(dict(name="remote", cluster=dict(base, server=f"https://{address}:6443")))
+    config["contexts"].append(dict(name="remote", context=dict(cluster="remote", user="kind-"+cluster)))
+    Path("kubeconfig").write_text(json.dumps(config))
+
+
+def clusters(v):
+    """Register this cluster through dcctl, renew it and remove it, and watch the reader container."""
+    remote_context()
+    password = secrets.token_hex(32)
+    sql(f"""SET log_statement = 'none';
+    CREATE ROLE "{OBSERVER_ROLE}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 25;
+    GRANT CONNECT ON DATABASE "{plan["Fleet"]["Database"]}" TO "{OBSERVER_ROLE}";""")
+    k("-n", NS, "patch", "secret", "fleet-provider-operator", "--type=merge", "--patch-file=/dev/stdin",
+      data=json.dumps(dict(stringData={"fleet-observer": password})))
+    run("./dcctl", "executor", "enroll", "--kube-context", "kind-"+cluster, "--owner", "provider-rig",
+        "--image", "ghcr.io/devicechain-io/operator@"+indexes["operator"][0])
+    first = generation(dc("cluster add", "cluster-add", *WHERE))
+    cluster_settled()
+    added = cluster_watch()
+    second = generation(dc("cluster add", "cluster-renew", *WHERE, "--renew", "--generation", first))
+    require(added["generation"] == first)
+    cluster_settled()
+
+    # Two planted faults. Each restarts the pod, so that the reader starts on it.
+    planted = {}
+    database, bundle = get("secret", "fleet-observer-db"), get("secret", "fleet-readers")
+    dsn = urlsplit(base64.b64decode(database["data"]["dsn"]).decode())
+    owner = plan["Fleet"]["Database"]
+    login = owner+":"+Path("db-clean/"+owner+".owner").read_text()
+    wrong = dsn._replace(netloc=login+"@"+dsn.netloc.rsplit("@", 1)[1]).geturl()
+    replace_secret(dict(database, data=dict(database["data"], dsn=base64.b64encode(wrong.encode()).decode())))
+    restart_provider()
+    wait_for(lambda: "fleet observer database unverified" in
+             k("-n", NS, "logs", "deployment/"+PROVIDER, "-c", "reader"), 60)
+    planted["owner-login"] = cluster_watch()
+    replace_secret(database)
+    k("-n", NS, "delete", "secret", "fleet-readers")
+    restart_provider()
+    time.sleep(30)
+    planted["missing-bundle"] = cluster_watch()
+    replace_secret(bundle)
+    restart_provider()
+    cluster_settled()
+    renewed = cluster_watch()
+
+    for _ in range(2):  # the repeated request must find nothing left to do
+        dc("cluster remove", "cluster-remove", *WHERE, "--generation", second)
+    removed = cluster_watch()
+    third = generation(dc("cluster add", "cluster-again", *WHERE))
+    gone = ["--remote-context", "gone", *WHERE[2:]]
+    accounts = cluster_view()["accounts"]
+    output = dc("cluster remove", "cluster-offline", *gone, "--generation", third, code=1)
+    command = shlex.split(next(x for x in output.splitlines() if x.startswith("kubectl ")))
+    require(command[:3] == ["kubectl", "--context", "gone"])
+    k(*command[3:])
+    offline = dict(refused=True, accounts=accounts, left=cluster_watch())
+    dc("cluster remove", "cluster-offline", *WHERE, "--generation", third)
+
+    evidence = dict(added=added, renewed=renewed, removed=removed, offline=offline)
+    v.green("clusters", evidence)
+    for label, bad in planted.items():
+        # Repair every observation but one: the faulty one must fail the judge by itself.
+        stale = dict(renewed, checked=bad["checked"], checkedBefore=bad["checkedBefore"])
+        other = "observer" if label == "owner-login" else "bundle"
+        v.control(label, dict(evidence, renewed=bad), evidence,
+                  alone=[dict(evidence, renewed=one) for one in (stale, dict(renewed, **{other: bad[other]}))])
+
+
 def published(v):
     items = resources()
     for kind, name, host, service, section in [
@@ -927,6 +1052,8 @@ def live():
             v.control("changed-spec", current, dict(current, after=dict(current["after"], objects=objects)))
         else:
             v.green("observer", current)
+    print("Checking a registered cluster and its reader", flush=True)
+    clusters(v)
     require(ordinary() == ordinary_before)
     v.checks.add("ordinary")
     return dict(v.results(), images=images, retries=RETRIES)

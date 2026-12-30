@@ -374,9 +374,10 @@ def provider_receipt_controls(tmp):
     refs = {r: f"ghcr.io/devicechain-io/{r}@{index}" for r in repos}
     names = dict(
         checks=["networkPolicy", "backendTLS", "ordinary", "interrupt", "retry", "publication"],
-        judges=["exposure", "certificates", "signin", "isolation", "revocation", "observer", "databases"],
+        judges=["exposure", "certificates", "signin", "isolation", "revocation", "observer", "databases",
+                "clusters"],
         controls=["early-console", "early-issuer", "wrong-leaf", "bad-callback", "extra-grant",
-                  "surviving-grant", "changed-spec", "skip-empty"])
+                  "surviving-grant", "changed-spec", "skip-empty", "owner-login", "missing-bundle"])
     good = dict(session="session", archive="sha256:" + archive, manifest=index, retries=0,
                 checks=dict.fromkeys(names["checks"], "passed"), judges=dict.fromkeys(names["judges"], "passed"),
                 controls=dict.fromkeys(names["controls"], "rejected"),
