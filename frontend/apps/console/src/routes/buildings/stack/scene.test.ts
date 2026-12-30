@@ -159,7 +159,7 @@ describe('equipment', () => {
     const it = body('a', 5, 4, { yawDegrees });
     change({ kind: 'full', chosen: { floor: '2' }, bodies: [it] });
     rest();
-    const [x, y] = footprint({ ...it, label: '', binding: { metricKey: '', thresholds: [], staleAfterSeconds: 180 } }).front;
+    const [x, y] = footprint(it).front;
     const front = drawnAt([0, 0, -0.5]);
     expect([front[0] + centre[0], centre[1] - front[2]]).toEqual([expect.closeTo(x, 4), expect.closeTo(y, 4)]);
   });

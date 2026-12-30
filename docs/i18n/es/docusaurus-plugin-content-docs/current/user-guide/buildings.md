@@ -5,60 +5,79 @@ sidebar_position: 10.5
 
 # Edificios
 
-**Edificios** muestra una planta de un edificio como dibujo, con tus dispositivos donde están, lo último
-que enviaron y sus alarmas activas. Dibujas las salas sobre una imagen de la planta, por ejemplo un
-plano escaneado. La planta se ve desde arriba, o el edificio entero [en 3D](#stacked). Un edificio puede tener [varias plantas](#floors) si un
-operador lo ha permitido. Esta página es una Preview: puede cambiar en una versión menor.
+Un **plano de edificio** es un dibujo a escala de las plantas de un edificio, con tus dispositivos donde
+están. Muestra lo último que envió cada dispositivo y sus alarmas activas. El plano lo haces tú: subes una
+imagen de una planta, por ejemplo un plano escaneado, y trazas las salas sobre ella.
+
+Un plano tiene dos partes que cambian por separado:
+
+- **El dibujo**: plantas, imágenes y salas. Lo cambias en un borrador. Los demás solo lo ven cuando lo
+  [publicas](#publish) como versión nueva.
+- **Los dispositivos** de las salas. Los [colocas](#devices) en el plano publicado, y cada cambio se aplica
+  de inmediato.
+
+:::note Vista previa
+Los planos de edificios están en el [nivel de vista previa](../deployment/versioning-policy.md#preview-interfaces):
+pueden cambiar en una versión menor. Están desactivados hasta que un operador los [activa](#enable).
+:::
 
 Abre **Organización → Áreas → Edificios** en la barra lateral. Si la página dice que los edificios no
-están activados, consulta [Activar la función](#enable).
+están activados, pregunta a tu operador.
 
 ## Ver un edificio {#view}
 
 La lista muestra todos los edificios y qué versión de su plano está en vigor. Abre uno para ver:
 
-- **El dibujo.** Cada dispositivo tiene una marca, con su primera lectura al lado si hay sitio. Un
-  cuadrado con «!» es una alarma crítica o mayor, un «!» redondo es una menos grave y un «?» con borde
-  discontinuo es un dispositivo sin lectura.
-- **La lista de salas y dispositivos.** Dice lo mismo como texto. Elige una sala para ver solo sus
-  dispositivos, o un dispositivo para ver todas sus lecturas y alarmas.
+- **El dibujo.** Cada dispositivo tiene una marca. Si hay sitio, al lado aparece una lectura: aquella a la
+  que se refiere su alarma más grave o, si no tiene alarma, la primera por nombre. Un cuadrado con «!» es
+  una alarma crítica o mayor, un «!» redondo es una menos grave, un punto es un dispositivo que ha enviado
+  lecturas y un «?» con borde discontinuo es un dispositivo sin lectura.
+- **La lista de salas y dispositivos.** Dice lo mismo como texto. Elige una sala para resaltarla en el
+  dibujo, o un dispositivo para ver todas sus lecturas y alarmas.
 - **Los botones de planta.** Un edificio con varias plantas tiene un botón por planta, de la más baja a la
   más alta. Una marca en un botón indica que hay dispositivos con alarma en esa planta. La lista abarca
   siempre todas las plantas, con las alarmas activas primero. Elige en ella un dispositivo o una alarma
   para ir a su planta.
 
-Las lecturas y las alarmas se vuelven a leer cada minuto. En una planta con más de 200 dispositivos,
-elige una sala para ver las lecturas.
+Las lecturas y las alarmas se vuelven a leer cada minuto. En un edificio con más de 200 dispositivos solo
+ves las lecturas de la planta que se muestra. Si esa planta también tiene más de 200 dispositivos, o es la
+única, elige una sala para ver sus lecturas.
 
-## Verlo en 3D {#stacked}
+## Vista en 2D, apilada y en 3D {#stacked}
 
 Los botones sobre el dibujo cambian la vista. La planta, la sala y el dispositivo que elegiste se mantienen.
 
 - **Plano en 2D** muestra una planta desde arriba, sobre su imagen.
 - **Plantas apiladas** muestra todas las plantas a la vez, separadas entre sí. Las alarmas de cada planta
-  tienen un marcador.
-- **3D con paredes** muestra las plantas a su altura real, sin las que están encima de la elegida. Las
-  paredes siguen los contornos de las salas; no se muestran puertas ni ventanas.
+  tienen un marcador. Un edificio con una sola planta no tiene esta vista.
+- **3D con paredes** muestra las plantas a su altura real, sin las que están encima de la elegida, y los
+  dispositivos de la planta elegida. Las paredes siguen los contornos de las salas. No se muestran puertas,
+  ventanas ni el grosor real de las paredes.
 
 Arrastra para girar el edificio y haz clic en una planta, una sala o un dispositivo para elegirlo. Las
 teclas se indican debajo de la imagen. Si un edificio tiene más alarmas que marcadores admite la vista,
-una línea debajo de la imagen dice cuántas faltan; la lista siempre las tiene todas. Si tu navegador no
-puede mostrar 3D, se mantiene el plano en 2D.
+una línea debajo de la imagen dice cuántas faltan; la lista siempre las tiene todas. Las vistas en 3D
+necesitan un navegador con WebGL 2. Sin él, se mantiene el plano en 2D.
 
 ## Crear un edificio {#create}
 
 1. Comprueba que existe un [marco local](../concepts/geofencing.md#local-frames) para el sitio. Indica
    dónde está el edificio en el mapa y hacia dónde es adelante.
-2. Elige **Nuevo edificio**, escribe un nombre y un ID y elige el marco local. El ID no se puede cambiar
-   después.
+2. Elige **Nuevo edificio**, escribe un nombre y un ID y elige el marco local. Ninguno de los tres se puede
+   cambiar después. El edificio conserva el marco local tal como era en ese momento, así que mover el marco
+   más tarde no mueve el edificio.
 3. Se abre el editor. Lo que dibujas va a un borrador. No está en el plano en vigor hasta que lo publicas.
 
-Un edificio solo se puede eliminar mientras no se haya publicado nunca.
+:::warning Un edificio publicado no se puede eliminar
+Solo puedes eliminar un edificio mientras no se haya publicado nunca. Después se queda, y también su marco
+local. Haz primero tus pruebas en un borrador.
+:::
 
 ## Imagen y escala {#picture}
 
 En **Imagen y escala**, elige un PNG o JPEG de la planta, de hasta 20 MB y 20 millones de píxeles. Solo
-se guarda la imagen. El lugar donde se hizo una foto y otros datos del archivo se descartan.
+se guarda la imagen. El lugar donde se hizo una foto y otros datos del archivo se descartan. Una foto con
+mucho detalle puede guardarse a un tamaño menor.
 
 Después indica el tamaño real de la imagen:
 
@@ -80,16 +99,20 @@ las salas vecinas. También puedes usar las flechas e Intro, o escribir las esqu
 Las salas pueden compartir una pared, pero no superponerse, y las paredes de una sala no pueden cruzarse.
 Una sala que hay que corregir queda marcada, y el plano no se puede guardar ni publicar hasta corregirla.
 
-Con el campo **Área** puedes vincular una sala a una de tus [áreas](./assets-customers-areas.md). Los
-clientes ven una sala solo a través de su área, así que una sala sin área queda oculta para ellos. El vínculo
-no añade al área los dispositivos de la sala. Si el área se elimina o cambia de ID, elige otra o quita el
-vínculo.
+### Vincular una sala a un área {#areas}
+
+Con el campo **Área** puedes vincular una sala a una de tus [áreas](./assets-customers-areas.md). Hazlo
+cuando los miembros [limitados a algunos clientes](#customers) deban ver la sala: solo la ven a través de
+su área. El vínculo no asigna al área los dispositivos de la sala. Eso lo haces
+[en cada dispositivo](../guides/managing-assignments.md#assign-a-device-console).
+
+Un área no se puede eliminar mientras el plano en vigor o el borrador vinculen una sala a ella. Si el ID de
+un área ha cambiado, elige el área de nuevo o quita el vínculo.
 
 ## Varias plantas {#floors}
 
 Si la instancia permite varias plantas, **Imagen y escala** tiene los botones **Añadir planta encima** y
-**Añadir planta debajo**. Un edificio puede tener hasta 60 plantas. Si no ves los botones, consulta
-[Activar la función](#enable).
+**Añadir planta debajo**. Si no ves los botones, consulta [Activar la función](#enable).
 
 - **Nombre y elevación.** Cada planta tiene un nombre, un nombre corto para su botón, una altura y una
   elevación, que se mide en metros desde la planta baja y es negativa por debajo de ella. La planta baja
@@ -106,51 +129,158 @@ Si la instancia permite varias plantas, **Imagen y escala** tiene los botones **
 
 Al guardar y publicar se incluye siempre el edificio completo, con todas sus plantas.
 
-## Guardar y publicar {#publish}
+## Guardar, publicar y volver atrás {#publish}
 
 **Guardar** almacena el borrador. **Publicar** lo convierte en una versión nueva que reciben de inmediato
-todas las personas que pueden ver el edificio.
+todas las personas que pueden ver el edificio. Un plano necesita al menos una sala para poder publicarse.
+Antes de publicar, la consola muestra qué dispositivos pierden su lugar.
 
 - **Otra persona guardó mientras tanto.** No se sobrescribe nada. Tu dibujo se conserva y tú eliges:
   **Conservar mi dibujo**, y al guardar de nuevo sustituyes sus cambios, o **Cargar el otro plano**.
 - **Salir con cambios sin guardar.** La consola pregunta antes. Los cambios sin guardar solo están en esta
   pestaña del navegador. Desaparecen al cerrarla, recargar la página o cerrar sesión.
-- **Volver atrás.** En **Versiones**, **Copiar al borrador** pone una versión anterior en el borrador. El
-  plano en vigor solo cambia cuando lo publicas.
+- **Volver atrás.** **Versiones** muestra las 50 versiones más recientes, con la hora y la persona que
+  publicó cada una. **Copiar al borrador** pone una versión anterior en el borrador. El plano en vigor solo
+  cambia cuando publicas el borrador, y eso crea otra versión nueva. No se puede copiar una versión que
+  vincula una sala a un área eliminada o cuyo ID ha cambiado.
 - **Un dispositivo cuya sala ya no existe.** Si una versión nueva elimina una sala, o la cambia de modo que
   un dispositivo queda fuera, el dispositivo sigue en el edificio, pero ya no aparece en el dibujo. Figura en
-  **Necesita un lugar** hasta que alguien lo coloque de nuevo.
+  **Necesita un lugar** hasta que alguien lo coloque de nuevo. Volver a una versión anterior tampoco lo
+  coloca de nuevo.
 
 ## Colocar dispositivos {#devices}
 
-En **Dispositivos** colocas dispositivos en el plano en vigor. Elige un dispositivo, haz clic donde está
-dentro de una sala, escribe su altura sobre el suelo y elige **Colocar aquí**. **Mover aquí** y **Quitar del
-plano** lo cambian después. A diferencia del dibujo, cada uno de estos cambios se aplica de inmediato. Un
-dispositivo que no tiene posición de instalación propia recibe también esta.
+En **Dispositivos** colocas dispositivos en el plano en vigor, así que publica antes el plano. Elige un
+dispositivo, haz clic donde está dentro de una sala, escribe su altura sobre el suelo y elige **Colocar
+aquí**. **Mover aquí** y **Quitar del plano** lo cambian después. Un dispositivo solo puede estar en el
+plano de un edificio. Para pasarlo a otro edificio, quítalo primero de un plano y después colócalo en el
+otro.
+
+Un dispositivo que no tiene posición de instalación propia recibe también esta, y la posición lo sigue
+cuando lo mueves en el plano. Al quitar el dispositivo del plano, esa posición se borra. Una posición que
+alguien introdujo para el propio dispositivo no se cambia nunca.
+
+## Equipos {#equipment}
+
+Las bombas, los ventiladores, las válvulas, los tanques y las tuberías entre ellos todavía no están
+disponibles. El editor y el formato del plano se están preparando para ellos, pero esta versión no tiene
+ningún ajuste que los active. Por eso no ves la pestaña **Equipos**, un plano con equipos se rechaza y
+ninguna vista los muestra. Mientras tanto, coloca en el plano los dispositivos que miden tus equipos.
+
+## Qué ve un miembro limitado a algunos clientes {#customers}
+
+Un miembro [limitado a clientes o a grupos de dispositivos](./members-roles-and-customer-users.md#customer-users)
+no tiene la entrada **Edificios** en la barra lateral. Envíale la dirección del edificio, que termina en
+`/buildings/` y el ID del edificio. Puede mirar, pero no cambiar nada.
+
+Ve:
+
+- **Las salas** del plano en vigor vinculadas a un área a la que está asignado ahora al menos un dispositivo
+  que puede ver.
+- **Los dispositivos** de esas salas, pero solo los suyos, con las lecturas y alarmas que su rol le permite
+  leer.
+- **El nombre del edificio** y los nombres de esas áreas. No pongas datos confidenciales en ellos.
+
+No ve:
+
+- la imagen de la planta, los nombres de las salas y plantas, ni cuántas salas y plantas más hay. Una sala
+  lleva el nombre de su área, y las plantas se numeran desde 1 entre las que puede ver;
+- dónde están las salas en el edificio. Cada sala se dibuja por separado;
+- las vistas apilada y en 3D.
+
+Si no puede ver ninguna sala, la página dice que el edificio no está disponible. Comprueba estas tres cosas:
+que el plano esté publicado, que la sala esté vinculada a un área y que uno de sus dispositivos esté asignado
+a esa área.
 
 ## Quién puede hacer qué {#permissions}
 
 | Para hacer esto | Necesitas |
 |---|---|
-| Ver edificios, salas y en qué sala está un dispositivo | `device:read` para todos los dispositivos del inquilino. Los miembros limitados a algunos clientes no ven los edificios. |
+| Ver edificios, salas y en qué sala está un dispositivo | `device:read`. Un miembro limitado a algunos clientes solo ve [su parte](#customers). |
 | Ver la imagen de la planta y dónde están los dispositivos | además, `location:installed:read` o `location:read` |
 | Ver lecturas y alarmas | `state:read` para las lecturas, `alarm:read` para las alarmas |
-| Crear y dibujar edificios, y guardar borradores | además, `device:write` |
-| Publicar y colocar dispositivos | `device:write`, y `location:installed:read` o `location:read` |
+| Crear y dibujar edificios, guardar borradores, copiar una versión al borrador y eliminar un edificio que nunca se publicó | `device:read` y `device:write`, para todo el inquilino |
+| Publicar y colocar dispositivos | lo mismo, y `location:installed:read` o `location:read` |
 
 Sin el permiso para leer posiciones ves en qué sala está cada dispositivo, pero no la imagen ni las marcas
 del dibujo. En el editor puedes entonces escribir las esquinas como números y guardar, pero no publicar.
 
+Solo una persona que ha iniciado sesión puede cambiar un edificio. Las cuentas de servicio no pueden.
+
+## Límites {#limits}
+
+| Qué | Límite |
+|---|---|
+| Edificios de un inquilino | 10 000 |
+| Plantas de un edificio | 60 |
+| Salas de un edificio, sumando todas las plantas | 2000 |
+| Esquinas de una sala | de 3 a 64 |
+| Dispositivos de un edificio, con los que necesitan un lugar | 2000 |
+| Altura de una planta | de 0,1 a 10 000 metros |
+| Archivo de imagen | PNG o JPEG, 20 MB, 20 millones de píxeles, lado más largo de 16 384 píxeles |
+| Imágenes guardadas de todos los edificios de un inquilino | 256 MiB |
+| Tamaño del dibujo, sin sus imágenes | 1 MiB |
+| Versiones que se conservan de un edificio | 1000; después se borra la más antigua |
+
+Las imágenes se guardan como PNG, así que una foto puede ocupar más que su archivo. Una imagen cuenta
+mientras la use el borrador o una versión conservada. Sustituirla en el borrador no libera su espacio
+mientras una versión publicada la siga mostrando.
+
 ## Activar la función {#enable}
 
-Los edificios están desactivados por defecto. Un operador activa `buildingsPreview.enabled` y
-`fleetSnapshotScalePreview.enabled` en una actualización independiente, cuando todos los pods ejecutan una
-versión que los incluye. Para tener varias plantas, activa también `buildingsPreview.v2Writes` en otra
-actualización posterior. Las imágenes de planta van al almacén de objetos de la instancia. Consulta
-[Ajustar una instancia](../deployment/tuning-an-instance.md).
+Esta parte es para operadores. Los planos de edificios tienen dos interruptores, ambos desactivados por
+defecto:
+
+| Ajuste | Qué hace |
+|---|---|
+| `buildingsPreview.enabled` | Ofrece planos de edificios con una planta y sus imágenes. También necesita `fleetSnapshotScalePreview.enabled`; sin él, la actualización se rechaza. |
+| `buildingsPreview.v2Writes` | Permite además guardar y publicar planos con varias plantas. Necesita `buildingsPreview.enabled`. |
+
+Antes de empezar:
+
+- **Termina primero la actualización de versión.** Todos los pods deben ejecutar una versión que tenga los
+  planos de edificios. No los actives en la misma actualización que trae esa versión.
+- **Ten un almacén de objetos.** Las imágenes de planta se guardan en el
+  [almacén de objetos de la instancia](../deployment/bootstrap.md#object-store). Sin él no se puede guardar
+  ninguna imagen, y un plano sin imagen no se puede publicar. Un almacén en un volumen `ReadWriteOnce`
+  necesita en un solo nodo todos los pods que lo usan, y device-management pasa a ser uno de ellos.
+- **Ten en cuenta qué hace el otro interruptor.** `fleetSnapshotScalePreview.enabled` abre también una vista
+  previa de los [cambios masivos](../guides/bulk-changes.md). Los edificios lo necesitan porque comprueba que
+  todos los pods de device-management ejecutan la misma imagen.
+
+Después:
+
+1. Añade los ajustes a tu archivo de valores, junto a lo que ya contiene, y aplícalo con
+   `dcctl upgrade <provider> <instance> --values tuning.yaml`. El archivo sustituye al que diste antes.
+
+   ```yaml title="tuning.yaml"
+   fleetSnapshotScalePreview:
+     enabled: true
+   buildingsPreview:
+     enabled: true
+   ```
+
+2. Espera a que se sustituyan todos los pods de device-management. Aproximadamente medio minuto después ya
+   se pueden cambiar los planos.
+3. Para tener varias plantas, activa `buildingsPreview.v2Writes: true` en otra actualización independiente.
+   Hazlo solo cuando todos los pods, y todos los `dcctl` con los que restauras copias de seguridad, tengan
+   una versión que conozca los planos con varias plantas.
+
+Durante cada actualización posterior, los planos se pueden ver pero no cambiar hasta que todos los pods de
+device-management vuelvan a ejecutar la misma imagen. La consola dice entonces que el servidor todavía se
+está actualizando.
+
+Desactivar no borra nada. Sin `buildingsPreview.v2Writes`, los planos con varias plantas se pueden seguir
+viendo y se pueden colocar dispositivos en ellos, pero el dibujo no se puede cambiar. Sin
+`buildingsPreview.enabled` no se muestra ningún plano hasta que lo actives de nuevo.
+
+Una copia de seguridad de la base de datos no contiene las imágenes. Haz también una copia del
+[almacén de objetos](../deployment/disaster-recovery.md#object-store-backup). Para saber cómo funciona un
+archivo de valores, consulta [Ajustar una instancia](../deployment/tuning-an-instance.md).
 
 ## Relacionado
 
 - [Marcos locales](../concepts/geofencing.md#local-frames)
 - [Dispositivos](./devices.md)
 - [Activos, clientes y áreas](./assets-customers-areas.md)
+- [Miembros, roles y usuarios de cliente](./members-roles-and-customer-users.md)

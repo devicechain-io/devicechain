@@ -1,0 +1,92 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Where the symbols of equipment go on the flat plan. Each stands on its footprint. Where a device marker
+// or another symbol is in the way it is smaller, or right beside with a line to it; the chosen one and those with a fault or
+// an alarm choose first. One that finds no room is its footprint alone, and the list has it as always.
+import i18n from 'i18next';
+import type { LabelRect, Size } from '../../../../../packages/widgets/src/image-layout';
+import type { Metres3 } from './equipment';
+import type { LiveEquipment } from './live-equipment';
+import { holds } from './rings';
+import type { Point } from './transform';
+
+/** From this size on a symbol can be told from the others. */
+export const ART = 36;
+const MOST = 88;
+/** A sign for the state and nothing else, as in the list. */
+const SIGN = 24;
+/** The same where they stand side by side. Too small to be hit: the drawing takes the click. */
+export const TINY = 16;
+/** Half a device marker and a little air. */
+const ASIDE = 16;
+const AROUND: Point[] = [[1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [-1, -1], [1, 1], [-1, 1]];
+/** Further away, for what matters most. */
+const FURTHER = [2, 3].flatMap((times) => AROUND.map(([right, down]): Point => [right * times, down * times]));
+
+export type PlacedEquipment = LiveEquipment & { base: Metres3 };
+export const hasPlace = (body: LiveEquipment): body is PlacedEquipment => body.base !== null;
+
+/** On the screen. */
+export interface DrawnEquipment {
+  body: PlacedEquipment;
+  ring: Point[];
+  /** The room it stands in. */
+  room: readonly Point[];
+  middle: Point;
+  /** Its shorter side. */
+  side: number;
+}
+
+/** The middle of a symbol and its size. */
+export interface Spot {
+  left: number;
+  top: number;
+  size: number;
+}
+
+/** What matters most is 0: the chosen one, then a fault or an alarm. */
+export const weight = ({ key, state, alarms }: LiveEquipment, chosen: string | undefined) => (key === chosen ? 0 : state === 'fault' || alarms.length > 0 ? 1 : 2);
+
+export function boundsOf(ring: readonly Point[]): LabelRect {
+  const [xs, ys] = [ring.map(([x]) => x), ring.map(([, y]) => y)];
+  const [left, top] = [Math.min(...xs), Math.min(...ys)];
+  return { left, top, width: Math.max(...xs) - left, height: Math.max(...ys) - top };
+}
+
+const apart = (a: LabelRect, b: LabelRect) => a.left + a.width <= b.left || b.left + b.width <= a.left || a.top + a.height <= b.top || b.top + b.height <= a.top;
+const rectOf = ({ left, top, size }: Spot): LabelRect => ({ left: left - size / 2, top: top - size / 2, width: size, height: size });
+
+/** By key. Adds what it places to `taken`. */
+export function placeSymbols(drawn: readonly DrawnEquipment[], pins: readonly LabelRect[], taken: LabelRect[], box: Size, chosen: string | undefined): ReadonlyMap<string, Spot> {
+  const spots = new Map<string, Spot>();
+  const within = ({ left, top, width, height }: LabelRect) => left >= 0 && top >= 0 && left + width <= box.width && top + height <= box.height;
+  for (const { body, room, middle: [x, y], side } of [...drawn].sort((a, b) => weight(a.body, chosen) - weight(b.body, chosen))) {
+    const urgent = weight(body, chosen) < 2;
+    const others = drawn.filter((other) => other.body !== body);
+    const at = (size: number, [right, down]: Point = [0, 0]): Spot => ({ left: x + right * (size / 2 + ASIDE), top: y + down * (size / 2 + ASIDE), size });
+    const free = (spot: Spot, of: readonly LabelRect[]) => within(rectOf(spot)) && [...taken, ...of].every((other) => apart(rectOf(spot), other));
+    // It leaves its neighbours the room for a sign, unless it matters more.
+    const signs = urgent ? [] : others.map(({ middle: [left, top] }) => rectOf({ left, top, size: TINY }));
+    const on = (size: number) => (free(at(size), signs) ? at(size) : undefined);
+    // Beside its place only to stay clear of a marker or because it matters: never over a neighbour or in another room.
+    const moves = urgent || pins.some((pin) => !apart(pin, rectOf(at(SIGN))));
+    const outlines = moves ? others.map(({ ring }) => boundsOf(ring)) : [];
+    const by = (size: number, ways = AROUND) => (moves ? ways.map((way) => at(size, way)).find((spot) => holds(room, [spot.left, spot.top]) && free(spot, outlines)) : undefined);
+    const spot = on(Math.max(ART, Math.min(MOST, side * 0.85))) ?? on(ART) ?? by(ART) ?? on(SIGN) ?? by(SIGN) ?? on(TINY) ?? (urgent ? by(SIGN, FURTHER) ?? at(SIGN) : undefined);
+    if (!spot) continue;
+    spots.set(body.key, spot);
+    taken.push(rectOf(spot));
+  }
+  return spots;
+}
+
+/** How wide a text is about. Chinese characters are as wide as they are high. */
+export const labelWidth = (text: string) => Math.min(168, [...text].reduce((width, sign) => width + (sign > '\u2e7f' ? 12.5 : 7.5), 26));
+
+/** The text beside a symbol, and a shorter one for where that has no room. The level of a tank comes first. */
+export function tagTexts({ label, fill }: LiveEquipment): string[] {
+  if (fill === undefined) return [label];
+  const level = new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', { style: 'percent' }).format(Math.round(fill * 100) / 100);
+  return [`${level} · ${label}`, level];
+}

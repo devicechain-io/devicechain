@@ -25,7 +25,7 @@ import '@/i18n/lazy/buildings';
 import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
 import { CustomerBuilding } from './CustomerBuilding';
 import { FloorPicker } from './FloorPicker';
-import { byElevation, settled, toDevice, toFloor, toRoom, type FloorSelection } from './floor-selection';
+import { byElevation, settled, toDevice, toEquipment, toFloor, toRoom, type FloorSelection } from './floor-selection';
 import { useLiveEquipment, type PublishedEquipment } from './live-equipment';
 import { useDeviceNames, useRefresh } from './live';
 import { LiveNotices, usePlanDevices } from './LiveDevices';
@@ -125,11 +125,13 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
                 <PlanView
                   rooms={floor.rooms}
                   devices={devices.filter((device) => device.floor === floor.key)}
+                  equipment={bodies.filter(({ floorKey }) => floorKey === floor.key)}
                   picture={floor.picture && typeof picture === 'object' && pictureOn ? { ...floor.picture, url: picture.url } : null}
                   backdrop={floor.picture}
                   chosen={chosen}
                   onRoom={(room) => choose(toRoom(chosen, floor.key, room))}
                   onDevice={(device) => choose(toDevice(chosen, device))}
+                  onEquipment={(body) => choose(toEquipment(chosen, body))}
                 />
               )}
             </PlanViews>
