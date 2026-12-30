@@ -82,10 +82,10 @@ func fieldNames(t *testing.T, schema *gql.Schema, root string) []string {
 func TestDataPlaneExposesNothingButTheTenantCall(t *testing.T) {
 	schema := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 
-	assert.Equal(t, []string{"aiInferenceInfo"}, fieldNames(t, schema, "queryType"),
-		"the tenant data plane must expose only the service identity — provider administration belongs on /admin/graphql (ADR-065)")
-	assert.Equal(t, []string{"inferRuleCandidate", "inferSolutionCandidate"}, fieldNames(t, schema, "mutationType"),
-		"the tenant data plane must expose only the inference calls — provider administration belongs on /admin/graphql (ADR-065)")
+	assert.Equal(t, []string{"aiInferenceInfo", "assistantStatus"}, fieldNames(t, schema, "queryType"),
+		"the tenant data plane must expose only the service identity and the tenant's own assistant switch — provider administration belongs on /admin/graphql (ADR-065)")
+	assert.Equal(t, []string{"inferRuleCandidate", "inferSolutionCandidate", "setAssistantEnabled"}, fieldNames(t, schema, "mutationType"),
+		"the tenant data plane must expose only the inference calls and the tenant's own assistant switch — provider administration belongs on /admin/graphql (ADR-065)")
 }
 
 // TestAdminPlaneCarriesTheWholeProviderSurface is the mirror: everything the data

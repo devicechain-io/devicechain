@@ -88,7 +88,8 @@ export const SCHEMAS = [
     area: 'ai-inference',
     plane: 'service',
     note: 'Called by event-processing under its own service token when compiling a '
-      + 'natural-language rule description. Not reachable with a tenant access token.',
+      + 'natural-language rule description. The Console assistant operations (Preview) are the '
+      + 'exception: they take the tenant access token of a signed-in person.',
   },
   { source: 'backend/services/command-delivery/graphql/schema.graphql', area: 'command-delivery' },
   { source: 'backend/services/dashboard-management/graphql/schema.graphql', area: 'dashboard-management' },

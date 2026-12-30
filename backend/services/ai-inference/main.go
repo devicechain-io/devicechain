@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"time"
 
 	"github.com/devicechain-io/dc-ai-inference/config"
@@ -15,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -38,6 +40,7 @@ var (
 	SecretStore       secrets.SecretStore
 	Api               *model.Api
 	InferenceResolver *inference.Resolver
+	AssistantResolver *inference.Resolver // nil unless the Preview is on
 	// Receipts is the process's best-effort usage-receipt batcher and ReceiptStore what it
 	// writes through: the receipt pools, never the live pool (usagereceipt.Pools).
 	Receipts     *usagereceipt.Batcher
@@ -127,6 +130,20 @@ func buildInferenceResolver() *inference.Resolver {
 	return inference.NewResolver(Api, facts, rate, bounds, nil)
 }
 
+// buildAssistantResolver is the drafting resolver over the Console assistant's guarded
+// connection, or nil when the instance has not opted in to the Preview.
+func buildAssistantResolver(drafts *inference.Resolver) (*inference.Resolver, error) {
+	enabled, err := config.AssistantPreview(os.Getenv)
+	if err != nil || !enabled {
+		return nil, err
+	}
+	allow, err := egress.ParsePrefixes(Configuration.AssistantAllowedDestinations)
+	if err != nil {
+		return nil, err
+	}
+	return drafts.WithAssistantClient(inference.NewAssistantClient(egress.NewGuard(allow)))
+}
+
 // buildRateLimiter is the per-tenant inference rate gate. With client nil (no service auth
 // or user-management configured) every tenant is metered at the platform default — the gate
 // is still wired, since the default is itself a limit. Otherwise per-tenant overrides are read
@@ -187,6 +204,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// external-routing consent gate + key resolution + provider construction. It is
 			// the ONE place external routing is authorized (ADR-056). The root resolver holds it.
 			InferenceResolver = buildInferenceResolver()
+			if AssistantResolver, err = buildAssistantResolver(InferenceResolver); err != nil {
+				return err
+			}
 
 			providers = map[gqlcore.ContextKey]interface{}{
 				gqlcore.ContextRdbKey: RdbManager,
@@ -212,6 +232,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return &graphql.SchemaResolver{
 					Area:      string(Microservice.FunctionalArea),
 					Inference: InferenceResolver,
+					Assistant: AssistantResolver,
 					Metrics:   metrics,
 					Receipts:  Receipts,
 				}

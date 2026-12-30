@@ -4,6 +4,8 @@ ALTER SEQUENCE "ai-inference".ai_provider_tier_grants_id_seq OWNED BY "ai-infere
 ALTER SEQUENCE "ai-inference".ai_providers_id_seq OWNED BY "ai-inference".ai_providers.id;
 ALTER SEQUENCE "ai-inference".audit_events_id_seq OWNED BY "ai-inference".audit_events.id;
 ALTER SEQUENCE "ai-inference".secrets_id_seq OWNED BY "ai-inference".secrets.id;
+ALTER TABLE ONLY "ai-inference".ai_assistant_opt_ins
+ ADD CONSTRAINT ai_assistant_opt_ins_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "ai-inference".ai_function_assignments
  ADD CONSTRAINT ai_function_assignments_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "ai-inference".ai_function_assignments
@@ -85,6 +87,12 @@ CREATE SEQUENCE "ai-inference".secrets_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE TABLE "ai-inference".ai_assistant_opt_ins (
+ tenant_id character varying(128) NOT NULL,
+ enabled boolean NOT NULL,
+ changed_at timestamp with time zone NOT NULL,
+ changed_by character varying(320) NOT NULL
+);
 CREATE TABLE "ai-inference".ai_function_assignments (
  id bigint NOT NULL,
  created_at timestamp with time zone,

@@ -29,6 +29,9 @@ type SchemaResolver struct {
 	// mutations dispatch through it. Nil disables the inference mutations (they return
 	// an error), so a partial deployment cannot serve an unwired inference path.
 	Inference *inference.Resolver
+	// Assistant is Inference over the Console assistant's own guarded connection. Nil when the
+	// instance has not opted in to the Preview, and then no assistant question reaches a provider.
+	Assistant *inference.Resolver
 	// Metrics counts inference outcomes and token spend. Nil-safe: a resolver built
 	// without a Microservice (unit tests) runs unmeasured.
 	Metrics *Metrics

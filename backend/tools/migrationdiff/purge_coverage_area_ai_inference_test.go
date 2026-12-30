@@ -8,6 +8,7 @@ var purgeCoverageAiInference = purgeCoverageArea{
 		{"ai-inference.tenant_usage_ai_receipts", `"ai-inference".tenant_usage_ai_receipts`, "tenant_id = ?", 1},
 	},
 	exemptions: map[string]string{
+		"ai-inference.ai_assistant_opt_ins":      representedTenantPredicate,
 		"ai-inference.ai_function_assignments":   representedTenantPredicate,
 		"ai-inference.ai_inference_buckets":      representedTenantPredicate,
 		"ai-inference.ai_inference_migrations":   migrationTable,

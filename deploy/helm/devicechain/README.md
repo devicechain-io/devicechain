@@ -743,6 +743,8 @@ generated from the schema; do not edit it by hand.
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
 | `automationPackagesPreview` | object | - | Preview opt-in for automation packages. |
 | `automationPackagesPreview.enabled` | boolean | `false` | Let people export alarm rules as a file and apply such a file to another profile. Turn it on after every device-management and event-processing pod runs a release that has it. |
+| `consoleAssistantPreview` | object | - | Preview opt-in for the Console assistant. |
+| `consoleAssistantPreview.enabled` | boolean | `false` | Offer the Console assistant to tenants. A tenant administrator also turns it on, and the tenant needs a model and external AI consent. Turn it on in an upgrade of its own, after every ai-inference pod runs v2.3 or later. If ai-inference's extraEnv already sets DC_ASSISTANT_PREVIEW, that entry takes precedence. |
 | `gatewayConfigPreview` | object | - | Preview opt-in for device configuration through a gateway. |
 | `gatewayConfigPreview.enabled` | boolean | `false` | Deliver configuration to a device through its gateway. Keep it off until every device-management pod and every participating edge agent runs a release that has it. Turn it on in an upgrade of its own, before childConfiguration is set on an edge agent. |
 | `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |

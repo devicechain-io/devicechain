@@ -7,9 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -62,6 +65,53 @@ func TestAssistantBlocksDestinations(t *testing.T) {
 	}
 }
 
+// Plain HTTP is decided on the address dialled. A public address is refused without a listing, and
+// a host name earns nothing: the same name works only when what it resolves to is listed.
+func TestAssistantPlainHTTPNeedsAListedAddress(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		fmt.Fprint(w, `{"content":[{"type":"text","text":"ok"}],"choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+	byName := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	drafts, _, _ := newHarness(t, &fakeFacts{enabled: true})
+	other := assistantResolver(t, drafts, netip.MustParsePrefix("10.1.2.3/32"))
+	listed := assistantResolver(t, drafts, netip.MustParsePrefix("127.0.0.1/32"))
+	for _, kind := range assistantKinds {
+		hits.Store(0)
+		for _, endpoint := range []string{"http://203.0.112.7", "http://[2606:4700::1111]", byName, srv.URL} {
+			err := callProvider(t, other, kind, endpoint)
+			require.ErrorIs(t, err, egress.ErrBlocked, endpoint)
+			require.ErrorContains(t, err, "without HTTPS")
+		}
+		require.Zero(t, hits.Load())
+		require.NoError(t, callProvider(t, listed, kind, byName))
+		require.EqualValues(t, 1, hits.Load())
+	}
+}
+
+// HTTPS needs no listing for a public address, and a listed one still has its certificate checked.
+func TestAssistantHTTPS(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	drafts, _, _ := newHarness(t, &fakeFacts{enabled: true})
+	err := callProvider(t, assistantResolver(t, drafts, netip.MustParsePrefix("127.0.0.1/32")), model.AIProviderKindAnthropic, srv.URL)
+	require.ErrorContains(t, err, "certificate")
+	require.Zero(t, hits.Load())
+	require.NoError(t, egress.NewGuard(nil).CheckAddr(netip.MustParseAddr("203.0.112.7")))
+	client := NewAssistantClient(egress.NewGuard(nil))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // stops before any packet; the address itself must not be what refuses it
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://203.0.112.7", nil)
+	require.NoError(t, err)
+	_, err = client.Do(req)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, egress.ErrBlocked)
+}
+
 func TestAssistantAllowAndDraftDefaults(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -112,9 +162,10 @@ func TestAssistantIgnoresEnvironmentProxies(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:8080")
 	client := NewAssistantClient(egress.NewGuard(nil))
 	// Loopback bypasses Go's cached environment proxy even on the default transport.
-	transport, ok := client.Transport.(*http.Transport)
+	transport, ok := client.Transport.(*assistantTransport)
 	require.True(t, ok)
-	require.Nil(t, transport.Proxy)
+	require.Nil(t, transport.https.Proxy)
+	require.Nil(t, transport.plain.Proxy)
 }
 
 func TestAssistantSharesRateBudget(t *testing.T) {

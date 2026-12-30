@@ -59,10 +59,27 @@ type InferenceResult {
     provider: String!
 }
 
+"""
+(Preview: may change in a minor release.) Whether the Console assistant can be used in the
+calling tenant. Both must be true.
+"""
+type AssistantStatus {
+    """(Preview: may change in a minor release.) Whether the operator turned the assistant on for this instance."""
+    instanceEnabled: Boolean!
+    """(Preview: may change in a minor release.) Whether an administrator turned the assistant on for the calling tenant. Off until one does."""
+    tenantEnabled: Boolean!
+}
+
 type Query {
     """Identifies the service answering. Requires no specific authority."""
     # Non-sensitive service identity (the deployed functional area).
     aiInferenceInfo: ServiceInfo!
+    """
+    (Preview: may change in a minor release.) Whether the Console assistant can be used in the
+    calling tenant. Only for a person signed in to the tenant. Requires ai:assistant or
+    ai:assistant-policy.
+    """
+    assistantStatus: AssistantStatus!
 }
 
 type Mutation {
@@ -98,6 +115,18 @@ type Mutation {
         """(Preview: may change in a minor release.) The prompt to send."""
         request: InferenceRequest!
     ): InferenceResult!
+    """
+    (Preview: may change in a minor release.) Turns the Console assistant on or off for the calling
+    tenant. While it is on, the text of a question asked there is sent to the tenant's model
+    provider; the tenant's data is not. Turning it on fails when the instance does not offer the
+    assistant. Turning it off takes effect on the next question. The external AI routing opt-in is
+    separate and is also needed. Only for a person signed in to the tenant. Requires
+    ai:assistant-policy.
+    """
+    setAssistantEnabled(
+        """(Preview: may change in a minor release.) Whether members may use the assistant."""
+        enabled: Boolean!
+    ): AssistantStatus!
 }
 
 schema {

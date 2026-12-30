@@ -13,7 +13,27 @@ import (
 // NewAssistantClient builds the provider client once per assistant guard.
 // The guard checks the resolved address at dial time and ignores environment proxies.
 func NewAssistantClient(guard *egress.Guard) *http.Client {
-	return &http.Client{Transport: guard.Transport(), CheckRedirect: noFollowRedirect}
+	return &http.Client{CheckRedirect: noFollowRedirect, Transport: &assistantTransport{
+		https: guard.Transport(),
+		plain: guard.ListedTransport("a provider without HTTPS must be in assistantAllowedDestinations, and its name"),
+	}}
+}
+
+// assistantTransport requires HTTPS, except to an address the operator listed: a self-hosted
+// model in the cluster often has no certificate. The two schemes use separate transports, so
+// the exception is decided on the address dialled, never on the URL's host name.
+type assistantTransport struct{ https, plain *http.Transport }
+
+func (t *assistantTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme == "https" {
+		return t.https.RoundTrip(req)
+	}
+	return t.plain.RoundTrip(req)
+}
+
+func (t *assistantTransport) CloseIdleConnections() {
+	t.https.CloseIdleConnections()
+	t.plain.CloseIdleConnections()
 }
 
 // WithAssistantClient shares the drafting resolver's tenant budget, facts, store
