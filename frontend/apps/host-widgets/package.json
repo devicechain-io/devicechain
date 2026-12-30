@@ -9,6 +9,11 @@
     "./broadcast": "./src/broadcast-player.tsx",
     "./broadcast.css": "./src/broadcast.css",
     "./scene3d": "./src/scene3d/index.tsx",
+    "./viewport3d": "./src/viewport3d/index.ts",
+    "./viewport3d/viewport.js": {
+      "types": "./src/viewport3d/viewport.d.ts",
+      "default": "./src/viewport3d/viewport.js"
+    },
     "./fixtures/acme-tank": "./fixtures/acme-tank/index.tsx"
   },
   "scripts": {

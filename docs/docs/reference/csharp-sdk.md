@@ -86,11 +86,12 @@ The device ingress origin is separate from the platform GraphQL origin.
 `EmitMeasurementsAsync(deviceToken, credentialId, metrics, occurredTime, cancellationToken)`
 takes an `IReadOnlyDictionary<string, double>`.
 `EmitLocationAsync(deviceToken, credentialId, fix, occurredTime, cancellationToken)` takes
-`new LocationFix(latitude, longitude)` with optional `Elevation`, `Accuracy`, `Speed` and
+`new LocationFix(latitude, longitude)` with optional `Elevation`, `Accuracy`, `VerticalAccuracy`, `Speed` and
 `Heading`. Both methods return `Task`; occurrence time and cancellation token are optional.
-Coordinates are WGS84 degrees, elevation is metres above the ellipsoid, accuracy is metres,
+Coordinates are WGS84 degrees, elevation is metres above the ellipsoid, both accuracies are metres,
 speed is metres per second, and heading is degrees clockwise from true north. Use
-`LocationFix.CanonicalHeading(degrees)` to normalize a bearing; leave unknown fields null.
+`LocationFix.CanonicalHeading(degrees)` to normalize a bearing; leave unknown fields null,
+including `VerticalAccuracy` when the receiver reports a negative one.
 
 For MQTT, construct `new DeviceEventPublisher(new MqttDeviceEventCarrier(session, deviceToken))`.
 The session must already be started and the token must match its device. The emit methods

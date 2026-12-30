@@ -6,6 +6,7 @@ import { ChevronsUpDown, LineChart, Link2, LockKeyhole, LogOut, ShieldCheck, Use
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthProvider';
+import { mayLeave } from '@/lib/leave-guard';
 import { useCurrentUser } from '@/auth/CurrentUserProvider';
 import { useMetricsAvailable } from '@/lib/hooks/use-metrics-available';
 import { ThemeToggle } from '@/components/ThemeToggle';
@@ -148,7 +149,7 @@ export function NavUser() {
             )}
 
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={logout} className="cursor-pointer">
+            <DropdownMenuItem onClick={() => void mayLeave().then((leave) => { if (leave) void logout(); })} className="cursor-pointer">
               <LogOut size={16} />
               {t('signOut')}
             </DropdownMenuItem>

@@ -1,1 +1,3 @@
 #nullable enable
+DeviceChain.Sdk.Ingest.LocationFix.VerticalAccuracy.get -> double?
+DeviceChain.Sdk.Ingest.LocationFix.VerticalAccuracy.init -> void

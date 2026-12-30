@@ -223,7 +223,7 @@ const config: CodegenConfig = {
     // What outcome intents run on devices, and their Stop: device-management answers these on its own.
     './src/gql/outcome-runs/': {
       schema: '../../../backend/services/device-management/graphql/schema.graphql',
-      documents: ['src/lib/api/outcome-equipment.ts'],
+      documents: ['src/lib/api/outcome-runs.ts', 'src/lib/api/outcome-equipment.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string', onlyOperationTypes: true },
