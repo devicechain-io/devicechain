@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/calcfield/windowuse"
 	"github.com/stretchr/testify/require"
 )
 
@@ -129,4 +130,30 @@ func TestWindowProfileLimit(t *testing.T) {
 		require.ErrorContains(t, problems[0], "ninth")
 		require.ErrorContains(t, problems[0], "8")
 	})
+}
+
+// windowuse reads text where the compiler reads a tree. Whatever compiles must get the same
+// answer from both.
+func TestWindowUseAgreesWithTheCompiler(t *testing.T) {
+	inputs := append(planMeasured, Input{Key: `window.avg(x)`, Type: Double})
+	for expr, want := range map[string]bool{
+		`window.avg(voltage, "15m")`:                              true,
+		`.window.avg(voltage, "15m")`:                             true,
+		"has(m.fan) ? window . avg\n (m.voltage, '1h') : 0.0":     true,
+		`voltage * 2.0`:                                           false,
+		`double(m["window.avg(x)"]) + double(m['window.avg(x)'])`: false,
+		"voltage // window.avg(voltage, \"15m\")":                 false,
+	} {
+		p, err := NewPlan(inputs, []Definition{def("k", expr, Double)})
+		require.NoError(t, err)
+		if f := p.Step(0).Formula; f != nil {
+			_, compiled := f.Window()
+			require.Equal(t, want, compiled, expr)
+		} else {
+			require.Fail(t, "the case must compile", "%s: %v", expr, p.Step(0).Err)
+		}
+		require.Equal(t, want, windowuse.In(expr), expr)
+	}
+	require.True(t, windowuse.In(`window.avg(not_declared_yet, "wrong")`), "a draft that does not compile yet")
+	require.False(t, windowuse.In(`window * 2.0 + my_window.avg(x)`))
 }
