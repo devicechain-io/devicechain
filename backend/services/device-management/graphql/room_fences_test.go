@@ -243,6 +243,33 @@ func TestRefreshBuildingFrameWithoutFences(t *testing.T) {
 	})
 }
 
+// A room no rule uses yet: the way from the moved frame to the bound room.
+func TestRoomFenceFrameMoved(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		_, err := api.UpdateLocalFrame(ctx, "site", &model.LocalFrameUpdateRequest{Latitude: gql.OptionalFloat64{Set: true, Value: new(48.0)}})
+		require.NoError(t, err)
+		review := `query($g:String){reviewZone(fenceToken:"",geometry:$g){geometryDigest frameId frameToken frameRevision fenceSetVersion}}`
+		room := func(revision int) map[string]any {
+			return map[string]any{"g": fmt.Sprintf(`{"kind":"PRISM_3D","zone":{"frame":{"token":"site","revision":%d},"points":[[0,0],[4,0],[4,4],[0,4]],"minZ":0,"maxZ":3}}`, revision)}
+		}
+		require.Equal(t, map[string]any{"code": "INVALID_VALUE", "reason": "FRAME_MOVED"}, onlyError(t, execServed(t, ctx, review, room(1))).Extensions)
+		b, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		res := serve(t, ctx, refreshFrame, map[string]any{"ts": *gql.FormatTime(b.UpdatedAt)})
+		requireServed(t, res, "refresh")
+		vars := map[string]any{"ts": res.data["refreshBuildingFrame"].(map[string]any)["updatedAt"], "a": nil}
+		res = serve(t, ctx, review, room(2))
+		requireServed(t, res, "review")
+		a := res.data["reviewZone"].(map[string]any)
+		a["fenceToken"] = ""
+		bind := map[string]any{"building": "hq", "version": 2, "roomKey": "a", "zoneConfirmation": a}
+		require.Equal(t, map[string]any{"code": "INVALID_VALUE", "reason": "FRAME_NOT_PUBLISHED"}, onlyError(t, execServed(t, ctx, bindRoom, map[string]any{"q": bind})).Extensions)
+		requireServed(t, serve(t, ctx, publishRooms, vars), "publish")
+		bind["version"] = 3
+		requireServed(t, serve(t, ctx, bindRoom, map[string]any{"q": bind}), "bind")
+	})
+}
+
 func TestRoomFencePublication(t *testing.T) {
 	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
 		keys := []string{"a", "b"}

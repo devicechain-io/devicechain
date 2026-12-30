@@ -9,6 +9,7 @@ import { Link } from 'react-router-dom';
 import { isStaleWrite } from '@devicechain/client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { CopyToken } from '@/components/ui/copy-token';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { ErrorState } from '@/components/ui/error-state';
@@ -16,7 +17,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { Notice } from '@/components/ui/notice';
 import { SectionPanel } from '@/components/ui/section-panel';
 import type { Session } from '@/lib/api/buildings';
-import { bindRoom, isSwitchedOff, isUnexplained, retireRoom, type RoomFence, type RuleFloor, type RuleRoom, type RuleRooms } from '@/lib/api/room-fences';
+import { bindRoom, isFrameMoved, isFrameUnpublished, isSwitchedOff, isUnexplained, retireRoom, type RoomFence, type RuleFloor, type RuleRoom, type RuleRooms } from '@/lib/api/room-fences';
 import { confirmationOf, reviewZone } from '@/lib/api/zones';
 import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 import { StepUpPrompt } from '@/routes/approvals/shared';
@@ -48,7 +49,7 @@ interface Row {
   fence?: RoomFence;
 }
 
-export function RoomRules({ building, session, plan, floor, rooms, takesRooms, mayUse, onOff, onDone }: {
+export function RoomRules({ building, session, plan, floor, rooms, takesRooms, mayUse, onOff, onTakeFrame, onDone }: {
   building: string;
   session: Session;
   /** The draft. A room it no longer has still keeps its geofence. */
@@ -61,6 +62,8 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
   mayUse: boolean;
   /** The server refused a room because this is switched off. */
   onOff: () => void;
+  /** Moves the draft to where the local frame is now. */
+  onTakeFrame: () => void;
   onDone: (said: string) => void;
 }) {
   const { t } = useTranslation('buildings');
@@ -81,7 +84,7 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
   if (rows.length === 0 && !row) return null;
   /** Back to the button that asked, or, where its row goes, to the next one that stays. */
   const land = (event: Event) => {
-    const buttons = [...list.current?.querySelectorAll('button') ?? []];
+    const buttons = [...list.current?.querySelectorAll<HTMLButtonElement>('button[data-room]') ?? []];
     const own = buttons.find(({ dataset }) => dataset.room === asked?.room);
     if (own && !leaving.current) return;
     event.preventDefault();
@@ -101,6 +104,7 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
               {!drawn.has(room.key) && <span className="text-muted-foreground">{t('ruleGone')}</span>}
             </span>
             <span className="flex flex-wrap items-center gap-2">
+              {fence && <CopyToken value={fence.fenceToken} />}
               {fence && <Link className="text-primary underline" aria-label={t('ruleFenceOf', { name })} to={`/geofences/${encodeURIComponent(fence.fenceToken)}`}>{t('ruleFence')}</Link>}
               <Button
                 size="sm" variant="outline" disabled={!mayUse} aria-describedby={mayUse ? undefined : why}
@@ -118,6 +122,7 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
           onClosed={land}
           onRefresh={rooms.refetch}
           onOff={onOff}
+          onTakeFrame={() => { ask(null); onTakeFrame(); }}
           onDone={() => { leaving.current = !drawn.has(row.room.key) || !takesRooms; ask(null); rooms.refetch(); onDone(t(row.fence ? 'ruleStopped' : 'ruleUsed', { name: row.name })); }}
         />
       )}
@@ -126,7 +131,7 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
 }
 
 /** What the server would keep or give up, in its own answer, and the person's yes to exactly that. */
-function RuleDialog({ fresh, trouble, building, version, session, frame, name, room, floor, fence, onClose, onClosed, onRefresh, onOff, onDone }: Row & {
+function RuleDialog({ fresh, trouble, building, version, session, frame, name, room, floor, fence, onClose, onClosed, onRefresh, onOff, onTakeFrame, onDone }: Row & {
   /** Whether the room is as the server last said. Without that nothing can be confirmed. */
   fresh: boolean;
   trouble: string | null;
@@ -138,6 +143,7 @@ function RuleDialog({ fresh, trouble, building, version, session, frame, name, r
   onClosed: (event: Event) => void;
   onRefresh: () => void;
   onOff: () => void;
+  onTakeFrame: () => void;
   onDone: () => void;
 }) {
   const { t } = useTranslation(['buildings', 'zones', 'common']);
@@ -145,11 +151,17 @@ function RuleDialog({ fresh, trouble, building, version, session, frame, name, r
   const token = fence?.fenceToken ?? '';
   const read = useQuery(async () => {
     const wanted = prismOf(frame.token, floor, room);
-    const review = await reviewZone(token, fence ? undefined : toZoneDocument(wanted, frame.revision));
+    const review = await reviewZone(token, fence ? undefined : toZoneDocument(wanted, frame.revision)).catch((err: unknown) => {
+      if (isFrameMoved(err)) return 'moved' as const;
+      throw err;
+    });
+    if (review === 'moved') return review;
     const zone = zoneOf(review.geometry);
     return zone && (fence || sameZone(zone.draft, wanted)) ? { ...review, zone } : null;
   }, [room, floor, fence]);
-  const review = fresh ? read.current : undefined;
+  const answer = fresh ? read.current : undefined;
+  const moved = answer === 'moved';
+  const review = moved ? undefined : answer;
   const confirm = () => run(async () => {
     if (!review) return;
     const request = { building, version, roomKey: room.key, zoneConfirmation: confirmationOf(token, review) };
@@ -158,6 +170,7 @@ function RuleDialog({ fresh, trouble, building, version, session, frame, name, r
     } catch (err) {
       // Giving up is served all the same, but not for a room that was given up meanwhile.
       if (!fence && isSwitchedOff(err)) { onOff(); throw new Error(t('ruleUseOff')); }
+      if (isFrameUnpublished(err)) throw new Error(t('framePublish'));
       if (isStaleWrite(err) || isUnexplained(err) || isSwitchedOff(err)) throw new Error(t(fence ? 'ruleStopRefused' : 'ruleUseRefused'));
       throw err;
     }
@@ -167,17 +180,18 @@ function RuleDialog({ fresh, trouble, building, version, session, frame, name, r
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <DialogContent className="max-w-3xl" onCloseAutoFocus={onClosed}>
-        <DialogTitle className="pr-6 text-lg font-semibold wrap-anywhere">{t(fence ? 'ruleStopTitle' : 'ruleUseTitle', { name })}</DialogTitle>
-        <DialogDescription className="text-sm text-muted-foreground">{t(fence ? 'ruleStopText' : 'ruleUseText')}</DialogDescription>
+        <DialogTitle className="pr-6 text-lg font-semibold wrap-anywhere">{t(moved ? 'frameTitle' : fence ? 'ruleStopTitle' : 'ruleUseTitle', { name })}</DialogTitle>
+        <DialogDescription className="text-sm text-muted-foreground">{t(moved ? 'frameUseText' : fence ? 'ruleStopText' : 'ruleUseText')}</DialogDescription>
         {review ? <Contents write={{ token, name: fence ? null : name }} review={review} />
-          : read.loading || (!fresh && !trouble) ? <LoadingState description={t('zones:reading')} />
+          : moved ? null : read.loading || (!fresh && !trouble) ? <LoadingState description={t('zones:reading')} />
             : <ErrorState description={trouble ?? read.error ?? t('ruleUseRefused')} onRetry={again} />}
         {failure && <ErrorBanner message={failure} />}
         {stepUp && <StepUpPrompt path={`/buildings/${encodeURIComponent(building)}/edit`} />}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" disabled={busy} onClick={onClose}>{t('common:cancel')}</Button>
           {failure && <Button variant="outline" disabled={busy} onClick={again}>{t('lookAgain')}</Button>}
-          <Button variant={fence ? 'destructive' : 'default'} loading={busy} disabled={busy || !review} onClick={() => void confirm()}>{t(fence ? 'ruleStop' : 'ruleUse')}</Button>
+          {moved ? <Button onClick={onTakeFrame}>{t('frameTake')}</Button>
+            : <Button variant={fence ? 'destructive' : 'default'} loading={busy} disabled={busy || !review} onClick={() => void confirm()}>{t(fence ? 'ruleStop' : 'ruleUse')}</Button>}
         </div>
       </DialogContent>
     </Dialog>

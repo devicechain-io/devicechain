@@ -314,7 +314,10 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   /** Moves the draft to where its local frame is now, once someone agreed. The rooms can be looked at again then. */
   async function takeFrame(building: Building): Promise<PlanWork | undefined> {
     if (!await ask({ title: t('frameTitle'), description: t('frameText'), confirmLabel: t('frameTake'), destructive: false, returnFocusTo: publishButton.current })) return;
-    if (isDirty(latest.current)) return void setFailed(t('publishChanged'));
+    return moveDraft(building, 'publishChanged');
+  }
+  async function moveDraft(building: Building, unsaved: 'publishChanged' | 'frameUnsaved'): Promise<PlanWork | undefined> {
+    if (isDirty(latest.current)) return void setFailed(t(unsaved));
     setReplacing(true);
     const taken = await run(async () => {
       const { done, problem } = { done: undefined, ...await refreshFrame(building, session) };
@@ -333,6 +336,10 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     });
     setReplacing(false);
     return stay.current.signal.aborted ? undefined : taken || undefined;
+  }
+  /** The same for a room that is to be used in rules. It can be only once the plan is live in the new place. */
+  async function takeFrameForRoom() {
+    if (await moveDraft(building, 'frameUnsaved')) setNote(t('framePublish'));
   }
   /** The draft changes a room used in rules, which is switched off here. The list below has the way out. */
   function refuseRooms(): undefined {
@@ -468,7 +475,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setNote(t('mineKept'));
   };
 
-  const roomRules = (floor: Floor | null) => <RoomRules building={token} session={session} plan={plan} floor={floor} rooms={rules} takesRooms={!!rules.data?.takesRooms && !roomsOff} mayUse={mayChangeRules} onOff={() => setRoomsOff(true)} onDone={setNote} />;
+  const roomRules = (floor: Floor | null) => <RoomRules building={token} session={session} plan={plan} floor={floor} rooms={rules} takesRooms={!!rules.data?.takesRooms && !roomsOff} mayUse={mayChangeRules} onOff={() => setRoomsOff(true)} onTakeFrame={() => void takeFrameForRoom()} onDone={setNote} />;
   const picker = several && <FloorPicker floors={byElevation(plan.floors)} value={floor.key} onChange={(key) => showFloor(plan.floors.find((of) => of.key === key)!)} />;
   if (deleted) return <Navigate to="/buildings" replace />;
   if (newer) return <PageShell title={building.name}><EmptyState description={t('newerPlan')} /></PageShell>;

@@ -130,11 +130,15 @@ it('a room is made usable with what the server said it would keep, and then lead
   show();
   fireEvent.click(await button('Use Plant room in rules'));
   await inDialog('Use in rules');
-  expect(await screen.findByText('“Plant room” can be used in alarm rules now.')).toBeTruthy();
+  expect(await screen.findByText(/^“Plant room” can be used in alarm rules now\. Nothing watches the room yet/)).toBeTruthy();
   const [{ variables: { request } }] = calls('BindRoomFence');
   expect(request).toMatchObject({ building: 'hq', version: 3, roomKey: 'plant', zoneConfirmation: { fenceToken: '', frameId: '7', frameRevision: 2, fenceSetVersion: 5 } });
   expect(JSON.parse(calls('ReviewZone')[0].variables.geometry).zone).toEqual({ frame: { token: 'site', revision: 2 }, points: [[0, 0], [10, 0], [10, 8], [0, 8]], minZ: 0, maxZ: 3 });
   expect((await screen.findByRole('link', { name: 'Geofence of Plant room' })).getAttribute('href')).toBe(`/geofences/${PLANT}`);
+  const copied = vi.fn(async () => {});
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: copied } });
+  fireEvent.click(await button(new RegExp(PLANT)));
+  await waitFor(() => expect(copied).toHaveBeenCalledWith(PLANT));
 });
 
 it('a room stops being used with the review of the stored geofence, and a refusal says that a rule may still use it', async () => {
@@ -167,11 +171,44 @@ it('a missing second factor is asked for in the dialog', async () => {
   expect(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Verify code' })).toBeTruthy();
 });
 
-it('a frame that moved is told in the words of the server', async () => {
+it('a frame that moved, without its reason, is told in the words of the server', async () => {
   on.ReviewZone = () => refusal({}, 'the zone names a different frame or revision');
   show();
   fireEvent.click(await button('Use Plant room in rules'));
   expect(await screen.findByText(/the zone names a different frame or revision/)).toBeTruthy();
+});
+
+it.each(['a clean draft', 'unsaved changes'])('a room refused because the frame moved offers the new place, and then the plan has to go live first: %s', async (which) => {
+  const answer = { read: on.BuildingByToken, draft: on.BuildingDraft, review: on.ReviewZone };
+  on.ReviewZone = (v) => (JSON.parse(v.geometry).zone.frame.revision === 2 ? refusal({ code: 'INVALID_VALUE', reason: 'FRAME_MOVED' }) : answer.review(v));
+  on.BindRoomFence = () => refusal({ code: 'INVALID_VALUE', reason: 'FRAME_NOT_PUBLISHED' });
+  on.RefreshBuildingFrame = () => {
+    const updatedAt = '2026-12-30T10:00:00Z';
+    draftNow.frame.revision = 3;
+    on.BuildingByToken = (v) => ({ buildingsByToken: (answer.read(v) as Vars).buildingsByToken.map((b: Vars) => ({ ...b, updatedAt })) });
+    on.BuildingDraft = (v) => ({ buildingDraft: { ...(answer.draft(v) as Vars).buildingDraft, updatedAt } });
+    return { refreshBuildingFrame: { updatedAt } };
+  };
+  show();
+  const use = await button('Use Plant room in rules');
+  if (which !== 'a clean draft') {
+    fireEvent.click(await button(/^Cold store/));
+    fireEvent.change(await screen.findByLabelText('Name of the room'), { target: { value: 'Cold room' } });
+  }
+  fireEvent.click(use);
+  expect(await screen.findByText(/^The local frame of this building was moved after this plan was made/)).toBeTruthy();
+  await inDialog('Take the new place');
+  if (which !== 'a clean draft') {
+    expect(await screen.findByText(/^Nothing was changed\. The plan has unsaved changes/)).toBeTruthy();
+    expect(calls('RefreshBuildingFrame')).toEqual([]);
+    return;
+  }
+  expect(await screen.findByText('The new place is only in the draft so far. Publish the plan, then you can use the room in rules.')).toBeTruthy();
+  expect(calls('RefreshBuildingFrame')).toHaveLength(1);
+  expect(calls('PublishBuilding')).toEqual([]);
+  fireEvent.click(await button('Use Plant room in rules'));
+  await inDialog('Use in rules');
+  expect(within(await screen.findByRole('dialog')).getByText(/^The new place is only in the draft so far/)).toBeTruthy();
 });
 
 it('where it is switched off nothing of it shows, and publishing asks nothing about rooms', async () => {

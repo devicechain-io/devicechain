@@ -184,9 +184,14 @@ func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *str
 			raw = string(stored.Geometry)
 		} else {
 			raw = *geometry
-			// Only the name is read here. The decoder below checks the whole document.
+			// Only the name and revision are read here. The decoder below checks the whole document.
 			var named struct {
-				Zone struct{ Frame struct{ Token string } }
+				Zone struct {
+					Frame struct {
+						Token    string
+						Revision int32
+					}
+				}
 			}
 			if err := json.Unmarshal([]byte(raw), &named); err != nil {
 				return errors.New("invalid zone JSON")
@@ -194,6 +199,9 @@ func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *str
 			var frame LocalFrame
 			if err := tx.Where("token = ?", named.Zone.Frame.Token).First(&frame).Error; err != nil {
 				return err
+			}
+			if r := named.Zone.Frame.Revision; r > 0 && r != frame.Revision {
+				return errZoneFrameMoved
 			}
 			live, id := frame.frozenPlacement(), fmt.Sprint(frame.ID)
 			placement, review.FrameId = &live, &id
@@ -254,6 +262,8 @@ func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFe
 	w.approval, w.person = a, person
 	return nil
 }
+
+var errZoneFrameMoved = &InvalidArgumentError{Msg: "the zone names a different frame or revision", Reason: "FRAME_MOVED"}
 
 var errZoneFrameChanged = errors.New("the confirmed frame has changed")
 

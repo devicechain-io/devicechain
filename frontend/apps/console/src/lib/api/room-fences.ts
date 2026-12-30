@@ -121,7 +121,10 @@ const ROOM_OWNER = graphql(`
 export const isSwitchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';
 
 /** The local frame moved after the draft was made. The draft has to take its new place before its rooms can be confirmed. */
-export const isFrameMoved = (err: unknown) => err instanceof GraphQLRequestError && err.errors?.[0]?.extensions?.reason === 'FRAME_MOVED';
+export const isFrameMoved = (err: unknown) => hasReason(err, 'FRAME_MOVED');
+/** The draft has the frame's new place, and the live plan does not yet. */
+export const isFrameUnpublished = (err: unknown) => hasReason(err, 'FRAME_NOT_PUBLISHED');
+const hasReason = (err: unknown, reason: string) => err instanceof GraphQLRequestError && err.errors?.[0]?.extensions?.reason === reason;
 
 /** A refusal whose reason the server keeps to itself. A geofence that moved on, or a rule that still names it, is one. */
 export const isUnexplained = (err: unknown) => err instanceof GraphQLRequestError && err.errors?.[0]?.message === 'building change failed' && !serverErrorCode(err);

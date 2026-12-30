@@ -606,10 +606,17 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
     BuildingByToken: () => ({ buildingsByToken: [{ ...building, updatedAt: moved ? later : building.updatedAt }] }),
     BuildingDraft: () => (locked ? drafted({ ...draft, schemaVersion: 3, equipment: [], pipes: [] }, later) : drafted(reshaped, moved ? later : undefined)),
     RoomRules: () => ({ buildingDraft: { roomRules: !locked } }),
+    ReviewZone: () => ({ errors: [{ message: 'moved', extensions: { code: 'INVALID_VALUE', reason: 'FRAME_MOVED' } }] }),
     PreviewBuildingPublication: (variables) => (moved ? ruled.PreviewBuildingPublication(variables) : { errors: [{ message: 'the local frame moved', extensions: { code: 'INVALID_VALUE', reason: 'FRAME_MOVED' } }] }),
     RefreshBuildingFrame: () => { moved = true; return { refreshBuildingFrame: { updatedAt: later } }; },
   });
   await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab', { name: words.rooms }).click();
+  await page.locator('button[data-room]').filter({ hasText: words.ruleUse }).first().click();
+  await expect(page.getByText(words.frameUseText)).toBeVisible();
+  await fullPageShot(page, shots, `rules-moved-room-${language}-${width}`);
+  expect(await faults(page)).toEqual([]);
+  await page.keyboard.press('Escape');
   const publish = page.getByRole('button', { name: words.publish, exact: true });
   await expect(publish).toBeEnabled();
   await publish.click();

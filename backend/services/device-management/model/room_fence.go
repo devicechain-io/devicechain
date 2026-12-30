@@ -16,6 +16,10 @@ import (
 	"gorm.io/gorm"
 )
 
+// The draft may have taken a frame's new placement. A room is bound as published.
+var errFrameUnpublished = &InvalidArgumentError{Msg: "the published plan has an earlier placement of the local frame. Publish the building first",
+	Reason: "FRAME_NOT_PUBLISHED"}
+
 var errBuildingFence = errors.New("geofence token belongs to a building")
 
 // Retirement releases both IDs but keeps the tenant's token reservation.
@@ -175,8 +179,11 @@ func (r roomTarget) prism(tx *gorm.DB, owner *roomFence) (fenceWrite, error) {
 	}
 	a, _ := tx.Statement.Context.Value(zoneConfirmationKey{}).(*ZoneConfirmation)
 	if a == nil || a.FrameId != plan.Frame.ID || a.FrameId != fmt.Sprint(b.FrameId) || a.FrameToken != plan.Frame.Token ||
-		a.FrameRevision != plan.Frame.Revision {
+		a.FrameRevision < plan.Frame.Revision {
 		return fenceWrite{}, ErrBuildingConflict
+	}
+	if a.FrameRevision > plan.Frame.Revision {
+		return fenceWrite{}, errFrameUnpublished
 	}
 	owner.BuildingId, owner.SpaceKey = &b.ID, r.key
 	return fenceWrite{geometry: raw, zone: true}, nil

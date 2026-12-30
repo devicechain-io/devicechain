@@ -186,8 +186,8 @@ Si no ves la lista que se describe aquí, publica antes el plano o consulta [Act
 2. Elige **Usar en reglas** junto a la sala. La consola muestra el espacio desde el suelo hasta el techo. Compruébalo
    y elige **Usar en reglas** otra vez. Necesitas un [segundo factor](./signing-in.md#two-factor) que hayas usado
    en los últimos cinco minutos.
-3. La sala queda marcada como **Disponible en reglas**, pero todavía nada la vigila. Elige **Geocerca** junto a ella
-   y copia el ID de la geocerca, que empieza por `room-`.
+3. La sala queda marcada como **Disponible en reglas**, pero todavía nada la vigila. Copia el ID de su geocerca,
+   que empieza por `room-`, con el botón junto a la sala. **Geocerca** abre la página de la geocerca.
 4. En el perfil de los dispositivos, crea una regla de detección con una condición avanzada y la acción de generar
    una alarma, y después publica el perfil:
 
@@ -215,19 +215,16 @@ y se quedarían en silencio. Por eso no se publica un borrador sin la sala. Ante
 ### El marco local se ha movido {#moved-frame}
 
 Mover el [marco local](../concepts/geofencing.md#local-frames) de un sitio no mueve sus edificios. La consola solo
-pregunta por ello cuando publicas un cambio en una sala usada en reglas, porque las reglas comparan la sala con
-posiciones reales en el mapa y necesitan saber dónde está ahora el edificio.
+pregunta por ello cuando publicas un cambio en una sala usada en reglas, o cuando eliges **Usar en reglas** para otra
+sala, porque las reglas comparan la sala con posiciones reales en el mapa y necesitan saber dónde está ahora el
+edificio.
 
 - **Tomar la nueva ubicación**, si el marco se corrigió y el edificio está donde el marco indica ahora. Todo el
-  borrador se mueve con él: cada planta, sala y dispositivo conserva su lugar dentro del edificio. Después la
-  consola muestra las salas otra vez, y para los demás no cambia nada hasta que publicas.
-- **Cancelar**, si el marco está mal. Corrige primero el marco y publica de nuevo. La consola pregunta otra vez,
+  borrador se mueve con él: cada planta, sala y dispositivo conserva su lugar dentro del edificio. Para los
+  demás no cambia nada hasta que publicas. Si estabas publicando, la consola muestra antes las salas otra vez. Si
+  querías usar una sala en reglas, publica el plano y después elige **Usar en reglas** de nuevo.
+- **Cancelar**, si el marco está mal. Corrige primero el marco e inténtalo de nuevo. La consola pregunta otra vez,
   porque el marco ha vuelto a cambiar.
-
-Mientras el plano publicado no tenga la nueva ubicación, **Usar en reglas** se rechaza para otras salas. La consola
-solo ofrece la nueva ubicación cuando cambia una sala usada en reglas. En los demás casos, por ejemplo si todavía no
-se usa ninguna sala en reglas, tómala por la [API](./api-explorer.md) con `refreshBuildingFrame` y después publica
-el plano.
 
 ### Dejar de usar una sala {#room-alarms-stop}
 

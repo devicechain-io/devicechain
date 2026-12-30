@@ -182,8 +182,8 @@ If you do not see the list described here, publish the plan first, or see [Switc
 2. Choose **Use in rules** beside the room. The console shows the space from the floor to the ceiling. Check it
    and choose **Use in rules** again. You need a [second factor](./signing-in.md#two-factor) that you used in the
    last five minutes.
-3. The room is now marked **Usable in rules**, but nothing watches it yet. Choose **Geofence** beside it and copy
-   the ID of the geofence, which starts with `room-`.
+3. The room is now marked **Usable in rules**, but nothing watches it yet. Copy the ID of its geofence, which
+   starts with `room-`, with the button beside the room. **Geofence** opens the page of the geofence.
 4. In the profile of the devices, create a detection rule with an advanced condition and the action **Raise
    alarm**, then publish the profile:
 
@@ -211,18 +211,15 @@ or copy an earlier version that has it to the draft.
 ### The local frame has moved {#moved-frame}
 
 Moving the [local frame](../concepts/geofencing.md#local-frames) of a site does not move its buildings. The console
-asks about it only when you publish a change to a room used in rules, because rules compare the room with real
-positions on the map and so need to know where the building stands now.
+asks about it only when you publish a change to a room used in rules, or choose **Use in rules** for another room,
+because rules compare the room with real positions on the map and so need to know where the building stands now.
 
 - **Take the new place** if the frame was corrected and the building stands where the frame is now. The whole draft
-  moves with it: every floor, room and device keeps its place inside the building. Then the console shows the
-  rooms again, and nothing changes for others until you publish.
-- **Cancel** if the frame is wrong. Correct the frame first, then publish again. The console asks once more,
+  moves with it: every floor, room and device keeps its place inside the building. Nothing
+  changes for others until you publish. If you were publishing, the console first shows the rooms again. If you
+  wanted to use a room in rules, publish the plan, then choose **Use in rules** once more.
+- **Cancel** if the frame is wrong. Correct the frame first, then try again. The console asks once more,
   because the frame has changed again.
-
-Until the published plan has the new place, **Use in rules** is refused for further rooms. The console offers the
-new place only when a room used in rules changes. In any other case, for example when no room is used in rules yet,
-take it over the [API](./api-explorer.md) with `refreshBuildingFrame`, then publish the plan.
 
 ### Stop using a room {#room-alarms-stop}
 
