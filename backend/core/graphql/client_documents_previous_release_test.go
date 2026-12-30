@@ -79,6 +79,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    "The heat map is offered only where geoFenceKinds lists prisms, which an older release never does. While event-management still upgrades, servedAfterUpgrade recognises the older pod's refusal and the tab says it is available after the upgrade; nothing ran on the older pod.",
 	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#CalculatedWindowEvents": {
+		Probe:  "frontend/apps/console/src/lib/api/event-management.ts",
+		Symbol: "calculatedWindowEvents",
+		Why:    "Sent only for a formula with a time window, which an older pod cannot run at all. servedAfterUpgrade recognises its refusal and the panel says it is available after the upgrade. Every other formula sends CalculatedEvents, which the previous release serves.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#MetricDefinitions": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "HISTORY_ONLY_REFUSALS",
+		Why:    "An older pod does not serve historyOnly and refuses the document. listMetricDefinitions recognises exactly that refusal and lists the metrics again without it.",
+	},
 	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#Dashboards": {
 		Probe:          "frontend/apps/console/src/lib/api/dashboard-list.ts",
 		Symbol:         "listDashboards",

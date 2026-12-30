@@ -157,3 +157,11 @@ func TestWindowUseAgreesWithTheCompiler(t *testing.T) {
 	require.True(t, windowuse.In(`window.avg(not_declared_yet, "wrong")`), "a draft that does not compile yet")
 	require.False(t, windowuse.In(`window * 2.0 + my_window.avg(x)`))
 }
+
+// The table in docs/docs/user-guide/calculated-metrics.md, "Averages over a time window".
+func TestTheDocumentedWindowExample(t *testing.T) {
+	w := NewAverageWindow(15 * time.Minute)
+	for _, row := range [][3]float64{{0, 20, 20}, {5, 40, 30}, {10, 30, 30}, {15, 50, 40}} {
+		checkAverage(t, w, int(row[0]), row[1], row[2], true)
+	}
+}

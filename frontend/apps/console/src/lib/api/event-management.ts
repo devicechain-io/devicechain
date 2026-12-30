@@ -9,10 +9,11 @@ import type {
   StateChangeEventsQuery,
   CalculatedEventsQuery,
   CalculatedEventsQueryVariables,
+  CalculatedWindowEventsQuery,
   CalculatedMetricBackfillsQuery,
   StartCalculatedMetricBackfillMutationVariables,
 } from '@/gql/event-management/graphql';
-import { refusedAsUnserved, unservedField, unservedInputField } from '@/lib/api/rolling-upgrade';
+import { refusedAsUnserved, servedAfterUpgrade, unservedField, unservedInputField } from '@/lib/api/rolling-upgrade';
 // Only the retry-window class is taken from the dashboards source: it is shared with the hub's
 // own fallbacks and is deliberately not a public export of @devicechain/dashboards.
 import { SchemaFallback } from '../../../../../packages/dashboards/src/internal/schema-fallback';
@@ -230,6 +231,62 @@ export type CalculatedEventsResult = CalculatedEventsQuery['calculatedEvents'];
 export async function calculatedEvents(vars: CalculatedEventsQueryVariables): Promise<CalculatedEventsResult> {
   const data = await gql('event-management', CALCULATED_EVENTS, vars);
   return data.calculatedEvents;
+}
+
+// A formula that averages over a time window (Preview). windowEstimate says why the values are
+// an estimate; a service that does not define it cannot run such a formula at all.
+const CALCULATED_WINDOW_EVENTS = graphql(`
+  query CalculatedWindowEvents(
+    $deviceToken: String!
+    $expression: String!
+    $dataType: String!
+    $inputs: [CalculatedInput!]!
+    $minValue: Float
+    $maxValue: Float
+    $constants: [CalculatedConstant!]
+    $from: String!
+    $to: String!
+  ) {
+    calculatedEvents(
+      deviceToken: $deviceToken
+      expression: $expression
+      dataType: $dataType
+      inputs: $inputs
+      minValue: $minValue
+      maxValue: $maxValue
+      constants: $constants
+      from: $from
+      to: $to
+    ) {
+      samples {
+        occurredTime
+        eventId
+        inputs {
+          key
+          value
+        }
+        value
+        skippedReason
+      }
+      computed
+      skipped {
+        reason
+        count
+      }
+      inputDecimalPlaces
+      windowEstimate
+    }
+  }
+`);
+
+export type CalculatedWindowEventsResult = CalculatedWindowEventsQuery['calculatedEvents'];
+
+/** calculatedEvents for a formula with a time window; says so when the service is still upgrading. */
+export function calculatedWindowEvents(vars: CalculatedEventsQueryVariables): Promise<CalculatedWindowEventsResult> {
+  return servedAfterUpgrade(
+    unservedField('CalculatedEventsResult', 'windowEstimate'),
+    async () => (await gql('event-management', CALCULATED_WINDOW_EVENTS, vars)).calculatedEvents,
+  );
 }
 
 // Calculated-metric backfill: fills calculated metrics for stored readings that have none.

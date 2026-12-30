@@ -665,11 +665,15 @@ func TestWindowPublishBlocked(t *testing.T) {
 	f := newCalcFixture(t)
 	f.metric("temp", "DOUBLE", "")
 	res, err := f.api.TestMetricFormula(f.ctx, &MetricFormulaTestRequest{ProfileToken: "meter",
-		Expression: `window.avg(temp, "15m")`, DataType: "DOUBLE", Sample: []MetricValueInput{{Key: "temp", Value: "20"}}})
+		Expression: `window.avg(temp, "15m") * 2.0`, DataType: "DOUBLE", Sample: []MetricValueInput{{Key: "temp", Value: "20"}}})
 	require.NoError(t, err)
-	require.NotNil(t, res.CompileError, "nothing evaluates a window yet, so the author must not be told it compiles")
-	require.Contains(t, *res.CompileError, "not available yet")
+	require.Nil(t, res.CompileError)
+	require.Nil(t, res.Value, "the typed reading is not its average")
+	require.Equal(t, "history_only", *res.SkippedReason)
+	require.Equal(t, []string{"temp"}, res.Inputs)
+	require.Contains(t, res.Warnings[0], "cannot be published yet")
 	f.metric("mean", "DOUBLE", `window.avg(temp, "15m")`)
-	require.EqualError(t, f.publish(), "cannot publish device profile: 1 calculated metric problem(s): window averages are not available")
+	require.EqualError(t, f.publish(), "cannot publish device profile: 1 calculated metric problem(s): "+
+		"calculated metric \"mean\" averages over a time window (Preview), which can be tried on stored readings but not published yet")
 	require.Zero(t, f.versions())
 }

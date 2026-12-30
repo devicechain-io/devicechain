@@ -3334,7 +3334,14 @@ export type MetricDefinitionsQueryVariables = Exact<{
 }>;
 
 
-export type MetricDefinitionsQuery = { metricDefinitions: { results: Array<{ id: string, token: string, name: string | null, description: string | null, metricKey: string, dataType: string, unit: string | null, minValue: number | null, maxValue: number | null, enum: string | null, descriptor: string | null, metadata: string | null, expression: string | null, calculated: boolean }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+export type MetricDefinitionsQuery = { metricDefinitions: { results: Array<{ id: string, token: string, name: string | null, description: string | null, metricKey: string, dataType: string, unit: string | null, minValue: number | null, maxValue: number | null, enum: string | null, descriptor: string | null, metadata: string | null, expression: string | null, calculated: boolean, historyOnly: boolean | null }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
+
+export type MetricDefinitionsLegacyQueryVariables = Exact<{
+  criteria: MetricDefinitionSearchCriteria;
+}>;
+
+
+export type MetricDefinitionsLegacyQuery = { metricDefinitions: { results: Array<{ id: string, token: string, name: string | null, description: string | null, metricKey: string, dataType: string, unit: string | null, minValue: number | null, maxValue: number | null, enum: string | null, descriptor: string | null, metadata: string | null, expression: string | null, calculated: boolean }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
 export type CreateMetricDefinitionMutationVariables = Exact<{
   request?: MetricDefinitionCreateRequest | null | undefined;
@@ -6289,6 +6296,7 @@ export const MetricDefinitionsDocument = new TypedDocumentString(`
       metadata
       expression
       calculated
+      historyOnly
     }
     pagination {
       pageStart
@@ -6298,6 +6306,33 @@ export const MetricDefinitionsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<MetricDefinitionsQuery, MetricDefinitionsQueryVariables>;
+export const MetricDefinitionsLegacyDocument = new TypedDocumentString(`
+    query MetricDefinitionsLegacy($criteria: MetricDefinitionSearchCriteria!) {
+  metricDefinitions(criteria: $criteria) {
+    results {
+      id
+      token
+      name
+      description
+      metricKey
+      dataType
+      unit
+      minValue
+      maxValue
+      enum
+      descriptor
+      metadata
+      expression
+      calculated
+    }
+    pagination {
+      pageStart
+      pageEnd
+      totalRecords
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<MetricDefinitionsLegacyQuery, MetricDefinitionsLegacyQueryVariables>;
 export const CreateMetricDefinitionDocument = new TypedDocumentString(`
     mutation CreateMetricDefinition($request: MetricDefinitionCreateRequest) {
   createMetricDefinition(request: $request) {

@@ -825,6 +825,7 @@
   "boardFromProfileSummaryCommands_one": "{{count}} Befehlsschaltfläche",
   "boardFromProfileSummaryCommands_other": "{{count}} Befehlsschaltflächen",
   "boardFromProfileMeasurementsLeftOut": "{{shown}} von {{total}} Messwerten werden angezeigt. Fügen Sie den Rest im Editor hinzu.",
+  "boardFromProfileHistoryOnlyLeftOut": "Ausgelassen, weil sie bisher nur mit gespeicherten Messwerten funktionieren (Vorschau): {{keys}}.",
   "boardFromProfileCommandsLeftOut_one": "{{count}} Befehl wurde ausgelassen, weil das Senden von einem Board aus nicht sicher ist (er ist störend oder seine Auswirkung ist unbekannt).",
   "boardFromProfileCommandsLeftOut_other": "{{count}} Befehle wurden ausgelassen, weil das Senden von einem Board aus nicht sicher ist (sie sind störend oder ihre Auswirkung ist unbekannt).",
   "boardFromProfileNoDevice": "Dieser Typ hat noch keine Geräte, daher beginnt die Auswahl ungebunden.",
