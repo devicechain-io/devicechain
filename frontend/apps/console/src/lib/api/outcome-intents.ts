@@ -19,9 +19,9 @@ const LIST = graphql(`
     outcomeIntents(token: $token, version: $version, reviewDigest: $reviewDigest, after: $after, first: $first) {
       rows {
         token version spec specDigest publisher publishedAt retired evidenceDigest
-        trial { since firstAt lastAt coveredMinutes longestGapMinutes counts fresh ownerQualified actions { code count } reasons { code count } resetReason decisionsDigest baseline requiredApprovals }
+        trial { since firstAt lastAt coveredMinutes longestGapMinutes counts fresh ownerQualified actions { code count } reasons { code count } resetReason refusal decisionsDigest baseline requiredApprovals }
         approval { digest version round state requestedBy requestedAt reviewBy expiresAt revokedAt reviewers }
-        reviewedEvidence { since firstAt lastAt coveredMinutes longestGapMinutes counts fresh ownerQualified actions { code count } reasons { code count } resetReason decisionsDigest baseline requiredApprovals }
+        reviewedEvidence { since firstAt lastAt coveredMinutes longestGapMinutes counts fresh ownerQualified actions { code count } reasons { code count } resetReason refusal decisionsDigest baseline requiredApprovals }
       }
       nextCursor
     }

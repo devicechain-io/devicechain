@@ -39,8 +39,8 @@ const DURATION_UNITS: [Intl.NumberFormatOptions['unit'], number][] = [
   ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1],
 ];
 
-/** A span of whole seconds in plain units (86400 is "1 day"), at most three of them; '' when not a positive whole number. */
-export function formatDuration(seconds: number): string {
+/** A span of whole seconds in plain units (86400 is "1 day"), at most `most` of them; '' when not a positive whole number. For a limit someone approves, ask for all four. */
+export function formatDuration(seconds: number, most = 3): string {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) return '';
   const locale = i18n.resolvedLanguage ?? 'en';
   let rest = seconds;
@@ -48,7 +48,7 @@ export function formatDuration(seconds: number): string {
   for (const [unit, size] of DURATION_UNITS) {
     const count = Math.floor(rest / size);
     rest -= count * size;
-    if (count > 0 && parts.length < 3) {
+    if (count > 0 && parts.length < most) {
       parts.push(new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' }).format(count));
     }
   }
