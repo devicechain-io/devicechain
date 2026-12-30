@@ -1714,6 +1714,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return err
 			}
 			wireBuildingPictures(ctx, Api, Microservice)
+			wireReportedPositions(Api, Microservice.InstanceConfiguration.Infrastructure.DeviceState.Endpoint())
 			Api.GeoFenceCapRefusals = processor.NewGeoFenceCapRefusalCounter(
 				Microservice.NewCounterVec(
 					"geofence_cap_refusals_total",
