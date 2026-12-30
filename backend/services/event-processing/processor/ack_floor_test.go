@@ -625,6 +625,12 @@ func TestAWholeLostBatchIsFilledWithFetchAheadOn(t *testing.T) {
 	nmgr, reader := b.detectManager(t, store)
 
 	b.publishHot(t, 1) // the term's startup replay reaches this head
+	// The broker redelivers a stolen message one AckWait after the thief took it, which the
+	// reader would then hand to the loop. The thief keeps saying it is still working on them
+	// until the floor ack has passed them.
+	held, holding := make(chan struct{}), sync.WaitGroup{}
+	release := sync.OnceFunc(func() { close(held); holding.Wait() })
+	defer release()
 	thief := &thiefReader{MessageReader: reader, steal: func() {
 		for n := uint64(2); n <= total; n++ {
 			b.publishHot(t, n)
@@ -639,12 +645,29 @@ func TestAWholeLostBatchIsFilledWithFetchAheadOn(t *testing.T) {
 		got, err := sub.Fetch(batch, nats.MaxWait(5*time.Second))
 		require.NoError(t, err)
 		require.Len(t, got, batch, "the thief did not take a whole pull")
+		holding.Add(1)
+		go func() {
+			defer holding.Done()
+			tick := time.NewTicker(brokerAckWait / 5)
+			defer tick.Stop()
+			for {
+				select {
+				case <-held:
+					return
+				case <-tick.C:
+					for _, m := range got {
+						_ = m.InProgress()
+					}
+				}
+			}
+		}()
 	}}
 	seen := &handedOut{MessageReader: thief}
 	_, w := b.hotProcessor(t, seen, nmgr, store, 50)
 
 	waitForCheckpoint(t, store, total, 30*time.Second)
 	b.waitForAck(t, total)
+	release() // the floor has passed them: nothing is left for the broker to redeliver
 	want := map[string]int{}
 	for n := 1; n <= total; n++ {
 		want[fmt.Sprintf("dev-%d", n)] = 1

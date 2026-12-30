@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -122,5 +123,37 @@ func (api *Api) SweepExpiredFleetOperations(ctx context.Context) error {
 		}
 		return core.PassResult(len(tenants), failed, lastErr)
 	}
-	return api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)
+	err := api.runSingletonPass(ctx, fleetExpirySweepLockName, pass)
+	// Release the singleton session before reading the broker. Concurrent
+	// readers serialize on the same permit and cursor as a confirmation.
+	if !api.OutcomePreview || len(api.OutcomeProfiles) == 0 || api.OutcomeObserver == nil {
+		return err
+	}
+	tenants, discover := api.RDB.TenantsWithMatching(ctx, &OutcomeOffer{}, openOutcomes)
+	if discover != nil {
+		return errors.Join(err, discover)
+	}
+	_, sweep := core.ForEachTenant(ctx, tenants, func(ctx context.Context, _ string) error {
+		return api.sweepOutcomeResponses(ctx)
+	})
+	return errors.Join(err, sweep)
+}
+
+func (api *Api) sweepOutcomeResponses(ctx context.Context) error {
+	var result error
+	for after := ""; ; {
+		rows, next, err := api.OutcomePermits(ctx, after)
+		if err != nil {
+			return errors.Join(result, err)
+		}
+		for _, row := range rows {
+			if err := api.driveOutcome(ctx, *row.PermitId, false); err != nil && !errors.Is(err, errFleetClaimLost) {
+				result = errors.Join(result, err)
+			}
+		}
+		if next == "" {
+			return result
+		}
+		after = next
+	}
 }

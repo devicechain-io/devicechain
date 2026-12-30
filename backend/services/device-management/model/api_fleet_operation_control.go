@@ -141,7 +141,8 @@ type FleetApprover struct {
 	Authorities string
 	Session     string
 	// permit says the person started the intent, not this one bulk change. Only RunIntentWave sets it.
-	permit *IntentPermit
+	permit  *IntentPermit
+	outcome *OutcomeOffer
 }
 
 // FleetResumeSafety is an optional change to the effective limits at resume. A nil field keeps the
@@ -289,6 +290,13 @@ func (api *Api) fleetControl(ctx context.Context, token, transition string, fn f
 		if event != nil {
 			reason = event.Reason
 		}
+		// An intent cannot resume. Fence further steps with the pause itself,
+		// even if this operation's post already advanced the permit.
+		if enteredDispatch == FleetDispatchPaused && outcomeWave(&op) {
+			if err := op.closeOutcomePermit(tx, reason); err != nil {
+				return err
+			}
+		}
 		changes["execution_epoch"] = op.ExecutionEpoch + 1
 		changes["state_changed_at"] = now
 		if err := tx.Model(&FleetOperation{ID: op.ID}).Updates(changes).Error; err != nil {
@@ -394,7 +402,7 @@ func (api *Api) startFleetOperation(ctx context.Context, token, contractDigest s
 			}
 			by.Authorities = k.startAuthorities()
 		}
-		if fleetIntentStarted(op) && by.permit == nil {
+		if outcomeWave(op) != (by.outcome != nil) || fleetIntentStarted(op) && by.permit == nil && by.outcome == nil {
 			return nil, nil, fleetErr(FleetCodeInvalidRequest, "an intent starts its own bulk changes; stop the intent or abort this one")
 		}
 		if op.Dispatch != FleetDispatchReady {
@@ -414,6 +422,11 @@ func (api *Api) startFleetOperation(ctx context.Context, token, contractDigest s
 		}
 		if err := api.fleetAdmitDispatching(ctx, tx, tenant, op, op.EffPostsPerSecond); err != nil {
 			return nil, nil, err
+		}
+		if by.outcome != nil {
+			if _, err := by.outcome.lockStep(tx, op.IntentPermitId.Int64); err != nil {
+				return nil, nil, err
+			}
 		}
 		if by.permit != nil {
 			if _, err := lockIntentPermit(tx, by.permit.ID, "SHARE"); err != nil {
@@ -656,19 +669,51 @@ func (api *Api) AbortFleetOperation(ctx context.Context, token, actor string) (*
 // make another wave under it. The permit is locked after the operation's fence and row, as a start and a
 // post lock it, and before the lines. Nothing that holds a permit waits for a fence or an operation row.
 func (api *Api) abortFleetOperation(ctx context.Context, token, actor string, byPerson bool) (*FleetOperation, error) {
-	return api.fleetControl(ctx, token, fleetEventAbort, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
+	aborted, err := api.fleetControl(ctx, token, fleetEventAbort, func(tx *gorm.DB, op *FleetOperation, now time.Time) (map[string]any, *FleetOperationEvent, error) {
+		var posted int64
+		if !byPerson && outcomeWave(op) {
+			// A post shares the operation fence until commit. Its header can
+			// still be RUNNING while finishDriven waits for this same fence.
+			if err := tx.Model(&FleetOperationLine{}).Where("operation_id = ? AND "+fleetPostedPredicate, op.ID).Count(&posted).Error; err != nil {
+				return nil, nil, err
+			}
+			if posted != 0 && op.Dispatch != FleetDispatchPaused {
+				return nil, nil, errFleetNotDue
+			}
+		}
 		switch op.Dispatch {
 		case FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused:
 		default:
-			return nil, nil, illegal(op, "aborted")
+			if op.Dispatch != FleetDispatchPlanning || byPerson || !outcomeWave(op) {
+				return nil, nil, illegal(op, "aborted")
+			}
 		}
-		if byPerson && op.IntentPermitId.Valid {
+		if outcomeWave(op) && (byPerson || op.Dispatch == FleetDispatchPaused) {
+			reason := IntentWaveAborted
+			if op.Dispatch == FleetDispatchPaused { // an older writer could pause without closing
+				reason = op.PauseReason
+			}
+			if err := op.closeOutcomePermit(tx, reason); err != nil {
+				return nil, nil, err
+			}
+			// A pause after the last post superseded the driver's epoch.
+			// Finish under this fence, leaving the pause in the event history.
+			if !byPerson && posted > 0 && posted == int64(op.TargetCount) {
+				changes, event := fleetDispatchChanges(op, posted, now)
+				changes["pause_reason"] = ""
+				return changes, event, nil
+			}
+		} else if byPerson && op.IntentPermitId.Valid {
 			if _, err := closeIntentPermits(tx, tx.Where("id = ?", op.IntentPermitId.Int64), IntentWaveAborted, actor); err != nil {
 				return nil, nil, err
 			}
 		}
 		return fleetAbortChanges(tx, op, now, actor, "", fleetEventAbort)
 	})
+	if errors.Is(err, errFleetNotDue) {
+		return nil, nil
+	}
+	return aborted, err
 }
 
 // fleetLockPlannedLines locks the operation's PLANNED lines in the order every line-locking statement

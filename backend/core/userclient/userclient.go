@@ -438,6 +438,7 @@ var graphQLRefusalText = map[string]string{
 	"CURSOR_EXPIRED":            "CURSOR_EXPIRED: the cursor has expired",
 	"DECLARED_TYPE_MISMATCH":    "DECLARED_TYPE_MISMATCH: a declared type does not match",
 	"DEPENDENCY_UNAVAILABLE":    "DEPENDENCY_UNAVAILABLE: a required service is unavailable",
+	"FEATURE_SWITCHED_OFF":      "FEATURE_SWITCHED_OFF: this feature is switched off on this installation",
 	"FORBIDDEN":                 "FORBIDDEN: permission denied",
 	"GROUP_NOT_A_DEVICE_GROUP":  "GROUP_NOT_A_DEVICE_GROUP: the group contains resources other than devices",
 	"GROUP_NOT_FOUND":           "GROUP_NOT_FOUND: the requested group was not found",

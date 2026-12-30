@@ -87,11 +87,15 @@ func testProviderEnrollmentCompares(t *testing.T, confirm bool) {
 	require.NoError(t, p.DB.Model(&providerEnrollment{}).Where("identity_id = ?", expiredId.ID).Update("expires_at", time.Now().Add(-time.Hour)).Error)
 
 	attempts := credentialtest.NewStore()
+	start := time.Now()
 	var hashes []string
 	m.credentials, err = credential.NewChecker(attempts, map[credential.Kind]credential.Policy{
 		credential.KindIdentity: CredentialPolicies[credential.KindIdentity],
 		credential.KindTotp:     CredentialPolicies[credential.KindTotp],
-	}, credential.WithCompareObserver(func(hash []byte) { hashes = append(hashes, string(hash)) }))
+	}, credential.WithCompareObserver(func(hash []byte) { hashes = append(hashes, string(hash)) }),
+		// The throttle's first delay is one second: on a standing clock it cannot run out
+		// between the attempt that starts it and the one that must be refused by it.
+		credential.WithClock(func() time.Time { return start }))
 	require.NoError(t, err)
 	mux := http.NewServeMux()
 	require.NoError(t, m.RegisterProviderEnrollment(mux))

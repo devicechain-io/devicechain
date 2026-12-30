@@ -77,4 +77,12 @@ var rawAllowAutomation = rawAreaAllowList{
 				"tenant's own read-only transaction",
 		},
 	},
+	joins: []siteEntry{
+		{
+			Path: "backend/services/automation/model/outcome_list.go", Func: "Api.OutcomeIntents", Count: 1,
+			Why: "joins a SUBQUERY that selects tenant_id with the review it finds, and the ON clause equates " +
+				"review.tenant_id with outcome_versions.tenant_id; the reader cannot parse a subquery join, so it " +
+				"fails closed here",
+		},
+	},
 }

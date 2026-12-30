@@ -23,6 +23,7 @@ const equipmentDraft = `{"measurement":"temperature","unit":"C","scale":10,"plau
 func outcomeFixture(t *testing.T) *decoderFixture {
 	t.Helper()
 	f := newDecoderFixture(t)
+	f.api.OutcomePreview = true
 	for _, key := range []string{"temperature", "door"} {
 		_, err := f.api.UpdateMetricDefinition(f.ctx, "md-"+key, &MetricDefinitionUpdateRequest{Unit: dcgraphql.OptionalStringOf("C")})
 		require.NoError(t, err)
@@ -50,6 +51,20 @@ func TestOutcomeRejectsInvalidDraft(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.publish()
 	require.ErrorContains(t, err, "heat")
+}
+
+// Off, the draft can be read and published as it is, and neither write changes it.
+func TestOutcomeDraftWritesNeedThePreview(t *testing.T) {
+	f := outcomeFixture(t)
+	f.api.OutcomePreview = false
+	_, err := f.api.SetDeviceProfileOutcome(f.ctx, "meter", strings.Replace(equipmentDraft, "1800", "3600", 1))
+	require.ErrorIs(t, err, ErrFeatureOff)
+	_, err = f.api.ClearDeviceProfileOutcome(f.ctx, "meter")
+	require.ErrorIs(t, err, ErrFeatureOff)
+	require.JSONEq(t, equipmentDraft, string(*f.profile().OutcomeDeclaration))
+	_, err = f.publish()
+	require.NoError(t, err)
+	require.NotEmpty(t, activeSnapshot(t, f.api, f.ctx, f.profile().ID).Outcome)
 }
 
 func TestOutcomePublishRequiresBothMeasurements(t *testing.T) {
