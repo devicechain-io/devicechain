@@ -2,7 +2,7 @@
 
 ## Repository layout
 
-A Go monorepo using **Go Workspaces** (`go.work`, Go 1.27). The workspace modules are:
+A Go monorepo using **Go Workspaces** (`go.work`, Go 1.27). `go.work` is the full module list; the layout is:
 
 ```
 backend/
@@ -26,6 +26,12 @@ backend/
                               data-lifecycle reconciler + measurement_rollups continuous aggregate, ADR-026)
     event-sources/            inbound device transports (MQTT/NATS), decode → pipeline; per-tenant
                               ingest rate limiting w/ platform-default ceiling (ADR-023)
+    sparkplug-ingest/         opt-in Sparkplug B Host Application (ADR-069): connects OUT to per-tenant customer MQTT
+                              brokers; the tenant comes from the configured connection, never from the topic; one leader by
+                              lease (ADR-070). Shipped by `full`
+    lwm2m-ingest/             opt-in LwM2M adapter over CoAP/UDP+DTLS (ADR-075): registration → presence, Observe →
+                              telemetry, and commands down; tenancy bound to the authenticated DTLS identity; ONE serving
+                              replica. Shipped by `full`
     device-state/             live last-known-state projection per device
     command-delivery/         persistent two-way command dispatch (typed command defs on the profile, ADR-043);
                               campaigns: scheduled, tracked fan-outs to a group (cron, calendar, holiday and
@@ -57,14 +63,19 @@ backend/
                               (ADR-065) — server never infers a default, no menu ⇒ no model. Two GraphQL planes:
                               tiny tenant data plane (inferRuleCandidate) + identity-token /admin/graphql
     automation/               opt-in Preview home of the intent layer: Rdb + GraphQL on core/service, no broker.
-                              Serves automationInfo (core/intent's limits + compiler build, activation not
-                              served) to intent:read behind the STRICT tenant lifecycle gate; mints only
+                              Serves automationInfo (core/intent's limits + compiler build) and the intent
+                              resource behind the STRICT tenant lifecycle gate, and runs the reconciler that
+                              evaluates published intents; an intent acts only where device-management's
+                              instance and tenant switches (both off by default) and the intent's own
+                              permission all allow it; mints only
                               through the area-bound endpoint (subject fixed to the literal "automation",
                               tenant:read and device:read on separate clients). Shipped by `full`
-    mcp/                      opt-in OAuth 2.1 Resource Server exposing read-only tools (devices, state,
-                              telemetry, alarms, commands) to AI agents over MCP, fronting per-area GraphQL
+    mcp/                      opt-in OAuth 2.1 Resource Server exposing read tools (devices, state,
+                              telemetry, alarms, commands, intents) and Preview PROPOSAL tools (alarm action,
+                              command, bulk change, intent — a person approves each one in the console, MCP
+                              has no approval tool) to AI agents over MCP, fronting per-area GraphQL
                               under the caller's own token — no service token, confused-deputy red line (ADR-047)
-    update-management/        opt-in OTA area: the immutable per-tenant artifact catalogue (declare / inspect / retire
+    update-management/        OTA area: the immutable per-tenant artifact catalogue (declare / inspect / retire
                               over GraphQL, digest stored as text) with a streaming `PUT /updates/artifacts/{token}/content`
                               that authenticates before reading the body, caps size before and during the stream, and
                               verifies size + SHA-256 (a mismatch deletes the object); signers and pinned signatures;
@@ -72,9 +83,17 @@ backend/
                               desired/reports channels; and a capability-gated, range-resumable download endpoint
                               (`GET /updates/download/{artifact}?cap=`). Shipped by `default` and `full`; opt-in
                               on the reduced profiles (`--enable-area update-management`)
+  fleet/                      the provider console's server side, NOT a tenant area: fleet data model, single-writer
+                              protocol per cluster, and the Provider Preview API (inventory, adoption,
+                              management) over a database of its own
+  edge/dc-edge-agent/         standalone store-and-forward agent for a site (ADR-068): terminates device MQTT
+                              locally, captures durably, forwards to the cloud; no Kubernetes, no rules
+  admin/dc-broker-admin/      hook Job that alone creates and changes JetStream streams and KV buckets
+  broker/dc-nats-server/      the DeviceChain broker image (device certificate login)
+  sims/dc-simulator/          the simulators behind `dcctl sim` and the demo scenarios
   k8s/                        controller-runtime operator (Instance CRD; tenants are control-plane DB rows, ADR-033)
   cli/                        dcctl — install/bootstrap/destroy + admin tooling
-  tools/                      maintainer-only Go tools, in the workspace but not shipped:
+  tools/                      maintainer-only Go tools, in the workspace but not shipped, among them:
     migrationdiff/            golden-schema differ behind `hack/migration-diff.sh` (CI gate)
     drdrill/                  the ADR-028 restore drill's measuring instrument — seeds a secret
                               through the real API, then proves it still decrypts after a
@@ -84,8 +103,16 @@ deploy/                       Helm chart (deploy/helm) + OpenTofu (deploy/opento
 frontend/                     npm workspace (React 19 + Vite + Tailwind + shadcn/ui, client-preset codegen):
                               apps/console (authoring — canvas editor, versioning, synthetic preview, slot
                               authoring, export) + apps/dashboard (the /dash app — a VIEWER-ONLY reference
-                              external embedder with its own login) + packages/{client,dashboards,widgets}
-                              (SDK, dashboard runtime + slot/binding-manifest model, ECharts widgets; ADR-039)
+                              external embedder with its own login) + apps/fleet (the provider console) +
+                              apps/board-replay (plays a recorded board, e.g. embedded in a page) +
+                              apps/host-widgets (the widget set the hosts share: built-ins plus installed
+                              extension packages) + apps/widget-lab (local bench for a custom widget, not
+                              shipped) + packages/{client,dashboards,widgets} (SDK, dashboard runtime +
+                              slot/binding-manifest model, ECharts widgets; ADR-039) + packages/widget-sdk
+                              (the public contract for custom widgets) + packages/brand (brand tokens)
+sdks/                         csharp (.NET client SDK), unity (package over it), python (device SDK, Preview,
+                              not published to a package index)
+examples/                     runnable samples (reference OTA and certificate devices, LoRaWAN, widgets, ...)
 docs/                         Docusaurus site
 hack/                         license headers, dev scripts, and the VALIDATION RIGS — `ha-rig.sh`
                               (ADR-020 messaging HA), `dr-rig.sh` (ADR-028 root-key restore;
