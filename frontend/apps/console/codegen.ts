@@ -43,6 +43,7 @@ const config: CodegenConfig = {
         'src/lib/api/edge-agents.ts',
         'src/lib/api/integrations.ts',
         'src/lib/api/payload-decoder.ts',
+        'src/lib/api/buildings-on.ts',
       ],
       preset: 'client',
       presetConfig: { fragmentMasking: false },

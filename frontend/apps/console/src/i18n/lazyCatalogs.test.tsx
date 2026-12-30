@@ -17,6 +17,8 @@ const LOCALE_KEY = 'dc.locale';
 
 // How many times the es loader was asked — i.e. how many namespace reads went to the chunk.
 let esLoads = 0;
+// And how many times the texts of the buildings were asked for.
+let esBuildingLoads = 0;
 
 /**
  * Stand in for the es chunk at the loader seam (catalogLoaders.ts), never at the locale module:
@@ -46,6 +48,14 @@ function esChunk(shape: 'real' | 'rejects' | 'undefined' | 'empty'): void {
         }
       },
     },
+    DEFERRED: {
+      buildings: {
+        es: () => {
+          esBuildingLoads++;
+          return shape === 'real' ? import('./locales/es/buildings.json') : Promise.reject(new TypeError('Failed to fetch'));
+        },
+      },
+    },
   }));
 }
 
@@ -72,6 +82,7 @@ beforeEach(() => {
   });
   esChunk('real');
   esLoads = 0;
+  esBuildingLoads = 0;
   document.documentElement.lang = 'zz-untouched';
 });
 
@@ -126,13 +137,14 @@ describe('first load', () => {
     expect(i18n.hasLoadedNamespace('common')).toBe(true);
   });
 
-  it('every namespace arrives in Spanish, not just the default one', async () => {
+  it('every namespace of the start arrives in Spanish, not just the default one', async () => {
     localStorage.setItem(LOCALE_KEY, 'es');
     const { i18nReady, default: i18n, NAMESPACES } = await import('./config');
     await i18nReady;
 
     const missing = NAMESPACES.filter((ns) => !i18n.hasResourceBundle('es', ns));
-    expect(missing).toEqual([]);
+    expect(missing).toEqual(['buildings']);
+    expect(esBuildingLoads).toBe(0);
   });
 
   it.each(FAILURES)(
@@ -210,6 +222,41 @@ describe('runtime switch', () => {
       }
     },
   );
+});
+
+describe('the texts of the buildings', () => {
+  const title = async () => {
+    const { withTexts } = await import('./lazyEnglish');
+    const { default: i18n } = await import('./config');
+    const page = await withTexts('buildings', async () => { await import('./lazy/buildings'); return 'page'; });
+    expect(page).toBe('page');
+    return i18n.t('buildings:title');
+  };
+
+  it('come with the first building page, in the language in use, once', async () => {
+    localStorage.setItem(LOCALE_KEY, 'es');
+    await (await import('./config')).i18nReady;
+    expect(await title()).toBe('Edificios');
+    expect(await title()).toBe('Edificios');
+    expect(esBuildingLoads).toBe(1);
+  });
+
+  it('follow a later change of the language', async () => {
+    localStorage.setItem(LOCALE_KEY, 'en');
+    const { i18nReady, default: i18n } = await import('./config');
+    await i18nReady;
+    expect(await title()).toBe('Buildings');
+    expect(esBuildingLoads).toBe(0);
+    await i18n.changeLanguage('es');
+    expect(i18n.t('buildings:title')).toBe('Edificios');
+  });
+
+  it('that cannot be loaded leave the page in English', async () => {
+    esChunk('rejects');
+    localStorage.setItem(LOCALE_KEY, 'es');
+    await (await import('./config')).i18nReady;
+    expect(await title()).toBe('Buildings');
+  });
 });
 
 describe('a component on the lazy path', () => {
