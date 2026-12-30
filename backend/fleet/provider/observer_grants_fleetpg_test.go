@@ -89,6 +89,10 @@ func TestFleetPGObserverInventory(t *testing.T) {
 	poll(nil)
 	require.NoError(t, owner.Raw("SELECT connected FROM provider_clusters").Row().Scan(&connected))
 	require.False(t, connected)
+	poll(&api.InstanceList{})
+	require.NoError(t, store.EndInventory(t.Context(), "a", "east", "gen", "uid", now.Add(-time.Minute)))
+	require.NoError(t, owner.Raw("SELECT connected FROM provider_clusters").Row().Scan(&connected))
+	require.False(t, connected, "the ended credential left the cluster connected")
 	require.Error(t, observer.Exec("UPDATE provider_instances SET adopted = true").Error)
 }
 
