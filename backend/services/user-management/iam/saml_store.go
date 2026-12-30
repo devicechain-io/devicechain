@@ -330,3 +330,28 @@ func (s *Store) SamlConnections(ctx context.Context, token string) ([]SamlDetail
 	})
 	return out, err
 }
+
+// SamlForSignIn reads a SAML connection people may sign in through now: switched on, trusted, and
+// serving the tenant it was made for, which is live and enabled. Any other is
+// gorm.ErrRecordNotFound.
+func (s *Store) SamlForSignIn(ctx context.Context, connectionID uint) (*SamlDetail, error) {
+	var d *SamlDetail
+	err := s.ReadSnapshot(ctx, func(ctx context.Context) error {
+		now, err := rdb.WallNow(s.sys(ctx), time.Now)
+		if err != nil {
+			return err
+		}
+		if d, err = readSamlDetail(s.sys(ctx), connectionID, now); err != nil {
+			return err
+		}
+		if d.Connection.Protocol != IdpProtocolSaml || d.Settings == nil || !d.Settings.Enabled || len(d.Trusted()) == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return s.sys(ctx).Select("id").Where("id = ? AND token = ? AND purge_state = ? AND enabled",
+			d.Settings.TenantIncarnation, d.Settings.TenantId, PurgeActive).First(&Tenant{}).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}

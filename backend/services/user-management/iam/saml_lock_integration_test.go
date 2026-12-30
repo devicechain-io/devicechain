@@ -63,7 +63,7 @@ func (f *samlPg) connection(token string) *IdpConnection {
 }
 
 func (f *samlPg) create(ctx context.Context, c *IdpConnection) error {
-	_, err := f.s.CreateSamlConnection(ctx, c, &SamlConnection{TenantId: "acme"}, samlPgProposal("first"), "op")
+	_, err := f.s.CreateSamlConnection(ctx, f.sec, []byte("key"), c, &SamlConnection{TenantId: "acme"}, samlPgProposal("first"), "op")
 	return err
 }
 

@@ -276,7 +276,7 @@ func (m *Manager) BeginSso(ctx context.Context, in BeginSsoInput, source string)
 		// is, to someone signing in by address, no connection: the same null. The sign-in
 		// screen asks this for every address, and every address without a usable connection
 		// gets one answer. The operator still sees it counted.
-		if err == nil && !usableConnection(conn) {
+		if err == nil && !m.canBegin(ctx, conn) {
 			m.countSso(conn.Token, SsoOutcomeRefusedConnectionUnusable)
 			return nil, nil
 		}
@@ -327,6 +327,9 @@ func usableConnection(conn *iam.IdpConnection) bool {
 // beginWithState writes st (completed with the connection, nonce, verifier and time) and
 // returns the provider's URL and the state's key.
 func (m *Manager) beginWithState(ctx context.Context, conn *iam.IdpConnection, st ssoState) (*SsoBegin, string, error) {
+	if conn.Protocol == iam.IdpProtocolSaml {
+		return m.beginSaml(ctx, conn, st)
+	}
 	if !usableConnection(conn) {
 		m.countSso(conn.Token, SsoOutcomeRefusedConnectionUnusable)
 		return nil, "", ErrSsoUnavailable
@@ -340,9 +343,21 @@ func (m *Manager) beginWithState(ctx context.Context, conn *iam.IdpConnection, s
 		return nil, "", ErrSsoUnavailable
 	}
 	st.ConnectionID, st.Nonce, st.Verifier, st.BeganAt = conn.ID, nonce, oauth2.GenerateVerifier(), time.Now().UTC()
-	b, err := json.Marshal(st)
+	if err := m.putSsoState(conn, key, st); err != nil {
+		return nil, "", err
+	}
+
+	cfg := m.oauthConfig(conn, "")
+	url := cfg.AuthCodeURL(key, oauth2.S256ChallengeOption(st.Verifier), oidc.Nonce(nonce))
+	return &SsoBegin{AuthorizationURL: url}, key, nil
+}
+
+// putSsoState writes the record of a sign-in through conn that has begun. Every failure is
+// ErrSsoUnavailable.
+func (m *Manager) putSsoState(conn *iam.IdpConnection, key string, record any) error {
+	b, err := json.Marshal(record)
 	if err != nil {
-		return nil, "", ErrSsoUnavailable
+		return ErrSsoUnavailable
 	}
 	if _, err := m.ssoStateKV.Create(key, b); err != nil {
 		if jetStreamStoreFull(err) {
@@ -354,12 +369,9 @@ func (m *Manager) beginWithState(ctx context.Context, conn *iam.IdpConnection, s
 		} else {
 			log.Error().Err(err).Msg("beginSso could not write its state record.")
 		}
-		return nil, "", ErrSsoUnavailable
+		return ErrSsoUnavailable
 	}
-
-	cfg := m.oauthConfig(conn, "")
-	url := cfg.AuthCodeURL(key, oauth2.S256ChallengeOption(st.Verifier), oidc.Nonce(nonce))
-	return &SsoBegin{AuthorizationURL: url}, key, nil
+	return nil
 }
 
 // oauthConfig is the OAuth client for a connection, built from its SNAPSHOT.

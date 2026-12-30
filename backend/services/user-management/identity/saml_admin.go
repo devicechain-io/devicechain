@@ -93,8 +93,12 @@ func (m *Manager) CreateSamlConnection(ctx context.Context, in SamlConnectionInp
 	if err != nil {
 		return nil, err
 	}
+	key, err := newSamlSigningKey(in.Token, m.clock())
+	if err != nil {
+		return nil, err
+	}
 	conn := &iam.IdpConnection{Token: in.Token, Name: name, Kind: iam.IdpKindTenant}
-	d, err := m.iam.CreateSamlConnection(ctx, conn, &iam.SamlConnection{TenantId: in.Tenant}, *proposal, actor(ctx))
+	d, err := m.iam.CreateSamlConnection(ctx, m.secrets, key, conn, &iam.SamlConnection{TenantId: in.Tenant}, *proposal, actor(ctx))
 	if err != nil {
 		return nil, err
 	}

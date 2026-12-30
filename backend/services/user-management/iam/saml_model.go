@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -89,12 +90,16 @@ type SamlProposal struct {
 }
 
 // CreateSamlConnection inserts a SAML connection, the tenant it serves, its settings and what
-// its provider's metadata proposes, together. Nothing proposed is trusted yet. The caller has
+// its provider's metadata proposes, together, and seals the connection's own signing key where an
+// OpenID Connect connection has its client secret, so that deleting the connection deletes it. Nothing proposed is trusted yet. The caller has
 // checked that SAML is switched on. The base row stays disabled for good (the database refuses
 // anything else), which is what keeps a pod that does not know the protocol from using it.
-func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, settings *SamlConnection, p SamlProposal, by string) (*SamlDetail, error) {
+func (s *Store) CreateSamlConnection(ctx context.Context, store secrets.SecretStore, key []byte, c *IdpConnection, settings *SamlConnection, p SamlProposal, by string) (*SamlDetail, error) {
 	if c.Kind != IdpKindTenant {
 		return nil, fmt.Errorf("%w: a SAML connection serves a tenant", ErrInvalidIdpConnection)
+	}
+	if store == nil || len(key) == 0 {
+		return nil, errors.New("a SAML connection needs a signing key and the secret store to seal it in")
 	}
 	c.Issuer = p.EntityID
 	c.Protocol, c.EmailClaim, c.SessionMaxAgeSeconds = IdpProtocolSaml, "email", DefaultSessionMaxAgeSeconds
@@ -108,6 +113,13 @@ func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, sett
 			if rdb.IsUniqueViolation(err) {
 				return fmt.Errorf("%w: the token %q is already used by another identity provider connection", ErrInvalidIdpConnection, c.Token)
 			}
+			return err
+		}
+		sealed, err := secrets.BindTx(store, tx)
+		if err != nil {
+			return err
+		}
+		if err := sealed.Put(ctx, IdpConnectionSecretRef(c.ID), key); err != nil {
 			return err
 		}
 		if err := tx.Create(&IdpConnectionTenant{ConnectionID: c.ID, TenantId: settings.TenantId}).Error; err != nil {

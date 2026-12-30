@@ -5,9 +5,12 @@ package iam
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -44,11 +47,20 @@ func earlierUsable(c earlierIdpConnection) bool {
 	return c.Enabled && c.DiscoverySnapshot != nil && c.DiscoveryApprovedAt != nil
 }
 
+// samlSealed is a real secret store over the store's own database.
+func samlSealed(t *testing.T, s *Store) secrets.SecretStore {
+	t.Helper()
+	sealed, err := secrets.NewFromConfig(context.Background(),
+		config.SecretsConfiguration{RootKey: base64.StdEncoding.EncodeToString(make([]byte, 32))}, s.db.Database)
+	require.NoError(t, err)
+	return sealed
+}
+
 func samlConnectionFor(t *testing.T, s *Store, token, tenant string) (*IdpConnection, *SamlConnection) {
 	t.Helper()
 	c := &IdpConnection{Token: token, Name: token, Kind: IdpKindTenant}
 	settings := &SamlConnection{TenantId: tenant}
-	_, err := s.CreateSamlConnection(context.Background(), c, settings,
+	_, err := s.CreateSamlConnection(context.Background(), samlSealed(t, s), []byte("key"), c, settings,
 		SamlProposal{EntityID: "https://" + token + ".idp.example/entity"}, "admin")
 	require.NoError(t, err)
 	return c, settings
@@ -148,12 +160,12 @@ func TestASamlConnectionIsBoundToOneLiveTenant(t *testing.T) {
 			ssoTenant(t, s, bad)
 			require.NoError(t, s.sys(ctx).Model(&Tenant{}).Where("token = ?", bad).Update("purge_state", "purging").Error)
 		}
-		_, err := s.CreateSamlConnection(ctx, &IdpConnection{Token: bad, Name: bad, Kind: IdpKindTenant}, &SamlConnection{TenantId: bad}, SamlProposal{EntityID: "x"}, "admin")
+		_, err := s.CreateSamlConnection(ctx, samlSealed(t, s), []byte("key"), &IdpConnection{Token: bad, Name: bad, Kind: IdpKindTenant}, &SamlConnection{TenantId: bad}, SamlProposal{EntityID: "x"}, "admin")
 		require.ErrorIs(t, err, ErrUnknownTenant, bad)
 		_, err = s.IdpConnectionByToken(ctx, bad)
 		require.ErrorIs(t, err, gorm.ErrRecordNotFound, "the refused connection left a row")
 	}
-	_, err = s.CreateSamlConnection(ctx, &IdpConnection{Token: "i", Name: "i", Kind: IdpKindInstance},
+	_, err = s.CreateSamlConnection(ctx, samlSealed(t, s), []byte("key"), &IdpConnection{Token: "i", Name: "i", Kind: IdpKindInstance},
 		&SamlConnection{TenantId: "acme"}, SamlProposal{EntityID: "x"}, "admin")
 	require.ErrorIs(t, err, ErrInvalidIdpConnection)
 	require.ErrorIs(t, s.CreateIdpConnection(ctx, &IdpConnection{Token: "p", Name: "p", Kind: IdpKindTenant, Protocol: IdpProtocolSaml}), ErrInvalidIdpConnection)

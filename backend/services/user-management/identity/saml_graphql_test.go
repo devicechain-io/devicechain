@@ -100,8 +100,16 @@ func TestSamlConnectionsOverTheWire(t *testing.T) {
 	var oidc []struct{ Token string }
 	post(t, s.admin, `{idpConnections{token}}`, nil, reader, "", "").field(t, "idpConnections", &oidc)
 	require.Equal(t, []struct{ Token string }{{"acme-idp"}}, oidc)
+	const provider = `{samlServiceProvider(token:"acme-saml"){entityId acsUrl metadata}}`
+	require.Equal(t, http.StatusUnauthorized, post(t, s.admin, provider, nil, "", "", "").Status)
+	var sp struct{ EntityId, AcsUrl, Metadata string }
+	post(t, s.admin, provider, nil, reader, "", "").field(t, "samlServiceProvider", &sp)
+	require.Equal(t, sp.EntityId+"/acs", sp.AcsUrl)
+	require.Contains(t, sp.Metadata, sp.AcsUrl)
+	require.NotContains(t, sp.Metadata, "PRIVATE")
 	for field, doc := range map[string]string{
-		"samlConnection": `{samlConnection(token:"acme-idp"){token}}`, "idpConnection": `{idpConnection(token:"acme-saml"){token}}`,
+		"samlServiceProvider": `{samlServiceProvider(token:"acme-idp"){metadata}}`,
+		"samlConnection":      `{samlConnection(token:"acme-idp"){token}}`, "idpConnection": `{idpConnection(token:"acme-saml"){token}}`,
 	} {
 		r := post(t, s.admin, doc, nil, reader, "", "")
 		require.Empty(t, r.Errors)

@@ -124,6 +124,28 @@ func (r *AdminResolver) SamlConnection(ctx context.Context, args struct{ Token s
 	return wrapSaml(d, err)
 }
 
+// SamlServiceProviderResolver resolves the SamlServiceProvider type.
+type SamlServiceProviderResolver struct{ sp *identity.SamlServiceProvider }
+
+func (r *SamlServiceProviderResolver) EntityId() string { return r.sp.EntityID }
+func (r *SamlServiceProviderResolver) AcsUrl() string   { return r.sp.AcsURL }
+func (r *SamlServiceProviderResolver) Metadata() string { return r.sp.Metadata }
+
+// SamlServiceProvider returns what a connection's provider has to know (requires user:read).
+func (r *AdminResolver) SamlServiceProvider(ctx context.Context, args struct{ Token string }) (*SamlServiceProviderResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserRead); err != nil {
+		return nil, err
+	}
+	sp, err := r.sso(ctx).SamlServiceProvider(ctx, args.Token)
+	if errors.Is(err, identity.ErrIdpNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &SamlServiceProviderResolver{sp: sp}, nil
+}
+
 // CreateSamlConnection creates a connection that trusts nothing yet (requires user:write).
 func (r *AdminResolver) CreateSamlConnection(ctx context.Context, args struct {
 	Request struct{ Token, Name, Tenant, Metadata string }

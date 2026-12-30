@@ -1651,6 +1651,19 @@ type SamlCertificate {
     retiredAt: String
 }
 
+"""
+(Preview: may change in a minor release.) This instance as one SAML connection's provider
+has to know it. Each connection has its own.
+"""
+type SamlServiceProvider {
+    """(Preview: may change in a minor release.) The entity ID to enter at the provider. It is also the audience the provider must name."""
+    entityId: String!
+    """(Preview: may change in a minor release.) The address the provider must send its answer to (assertion consumer service, HTTP-POST binding)."""
+    acsUrl: String!
+    """(Preview: may change in a minor release.) A SAML 2.0 metadata document with both of these and the certificate this instance signs its requests with."""
+    metadata: String!
+}
+
 """(Preview: may change in a minor release.) Data to create a SAML connection."""
 input SamlConnectionCreateRequest {
     """(Preview: may change in a minor release.) Short unique token for the connection (letters, digits and hyphens)."""
@@ -1977,6 +1990,15 @@ type Query {
         """(Preview: may change in a minor release.) Token of the connection."""
         token: String!
     ): SamlConnection
+    """
+    (Preview: may change in a minor release.) Returns what to enter at the provider of a
+    SAML connection, or null if there is none with that token. Fails if the instance has no
+    public issuer address. Requires user:read.
+    """
+    samlServiceProvider(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+    ): SamlServiceProvider
     """
     Lists the configured identity provider connections. Client secrets are never included.
     Requires user:read.
