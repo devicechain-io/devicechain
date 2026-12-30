@@ -99,8 +99,11 @@ func lockBuildingPictures(tx *gorm.DB, buildingID uint, plan *buildingPlan) erro
 }
 
 // PublishBuilding consumes the edit timestamp so a replay cannot publish twice.
-func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string) (*BuildingVersion, error) {
-	return api.publishBuilding(ctx, token, expectedUpdatedAt, expectedEpoch, publishedBy, nil)
+func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string, approvals ...ZoneConfirmation) (*BuildingVersion, error) {
+	if approvals != nil && !api.RoomFencesPreview() {
+		return nil, ErrFeatureOff
+	}
+	return api.publishBuilding(ctx, token, expectedUpdatedAt, expectedEpoch, publishedBy, approvals)
 }
 
 func (api *Api) publishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string, approvals []ZoneConfirmation) (*BuildingVersion, error) {

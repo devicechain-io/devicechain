@@ -24,6 +24,7 @@ var officeRoom = roomTarget{"hq", 1, "a"}
 func roomAuthor(t *testing.T, api *Api, tenant string) context.Context {
 	t.Helper()
 	enableBuildingV3(t)
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "true")
 	api.Zones3D = true
 	c, _ := censusRoute(t, api)
 	c.inventory = func(context.Context) ([]SnapshotScalePod, error) { return []SnapshotScalePod{scalePod("self")}, nil }
@@ -69,6 +70,24 @@ func ownedRoom(t *testing.T) (*Api, context.Context, *GeoFence) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, review.FenceSetVersion)
 	return api, WithZoneConfirmation(ctx, confirmed(f.Token, review)), f
+}
+
+func TestRoomFenceStepUp(t *testing.T) {
+	api, ctx := roomFixture(t)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.MfaTime = nil
+	_, err := api.bindRoomFence(ctx, officeRoom)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	version, err := api.CurrentFenceSetVersion(ctx)
+	require.NoError(t, err)
+	require.Zero(t, version)
+}
+
+func TestRoomFenceSwitch(t *testing.T) {
+	api, ctx := roomFixture(t)
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "")
+	_, err := api.bindRoomFence(ctx, officeRoom)
+	require.ErrorIs(t, err, ErrFeatureOff)
 }
 
 func TestRoomFenceUnique(t *testing.T) {

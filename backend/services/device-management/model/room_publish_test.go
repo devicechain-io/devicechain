@@ -39,7 +39,7 @@ func TestRoomPublishUnconfirmed(t *testing.T) {
 
 func reviewRooms(t *testing.T, api *Api, ctx context.Context, stamp string) []ZoneConfirmation {
 	t.Helper()
-	review, err := api.reviewRoomFences(ctx, "hq", stamp)
+	review, err := api.ReviewRoomFences(ctx, "hq", stamp)
 	require.NoError(t, err)
 	var approvals []ZoneConfirmation
 	for _, change := range review {
@@ -47,6 +47,15 @@ func reviewRooms(t *testing.T, api *Api, ctx context.Context, stamp string) []Zo
 		approvals = append(approvals, change.ZoneConfirmation)
 	}
 	return approvals
+}
+
+func TestRoomPublishSwitch(t *testing.T) {
+	api, ctx, _ := ownedRoom(t)
+	stamp := roomDraft(t, api, ctx, "a")
+	a := reviewRooms(t, api, ctx, stamp)
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
+	_, err := api.PublishBuilding(ctx, "hq", stamp, 0, "author", a...)
+	require.ErrorIs(t, err, ErrFeatureOff)
 }
 
 func TestRoomPublishStale(t *testing.T) {

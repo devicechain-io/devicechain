@@ -1,0 +1,152 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package graphql
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
+	gql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/require"
+)
+
+const roomList = `{publishedBuilding(token:"hq"){roomFences{roomKey roomName fenceToken}}}`
+const bindRoom = `mutation($q:RoomFenceRequest!){bindRoomFence(request:$q){token}}`
+const retireRoom = `mutation($q:RoomFenceRequest!){retireRoomFence(request:$q)}`
+const previewRooms = `query($ts:String!){previewBuildingPublication(token:"hq",expectedUpdatedAt:$ts){
+	roomKey geometry fenceToken geometryDigest frameId frameToken frameRevision fenceSetVersion}}`
+const publishRooms = `mutation($ts:String!,$a:[ZoneConfirmation!]){
+	publishBuilding(token:"hq",expectedUpdatedAt:$ts,expectedEpoch:"1",roomConfirmations:$a){version}}`
+
+func roomWire(t *testing.T, run func(*testing.T, context.Context, *model.Api)) {
+	t.Helper()
+	ctx := upstairsWire(t)
+	api := (&SchemaResolver{}).GetApi(ctx)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&model.GeoFenceGeometryBlob{}))
+	api.Zones3D = true
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "true")
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "true")
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		c, _ := auth.ClaimsFromContext(ctx)
+		c.SessionID, c.Amr, c.MfaTime = "session", auth.AmrPasswordOTP(), jwt.NewNumericDate(time.Now())
+		run(t, ctx, api)
+	})
+}
+
+func roomRequest(t *testing.T, ctx context.Context, key, token string) map[string]any {
+	t.Helper()
+	vars := map[string]any{"token": token}
+	if token == "" {
+		height := map[string]string{"a": `"minZ":0,"maxZ":3`, "b": `"minZ":4.5,"maxZ":7.7`}
+		vars["g"] = `{"kind":"PRISM_3D","zone":{"frame":{"token":"site","revision":1},"points":[[0,0],[4,0],[4,4],[0,4]],` + height[key] + `}}`
+	}
+	res := serve(t, ctx, `query($token:String!,$g:String){reviewZone(fenceToken:$token,geometry:$g){
+		geometryDigest frameId frameToken frameRevision fenceSetVersion}}`, vars)
+	requireServed(t, res, "review")
+	a := res.data["reviewZone"].(map[string]any)
+	a["fenceToken"] = token
+	if a["frameId"] == nil {
+		a["frameId"] = ""
+	}
+	return map[string]any{"q": map[string]any{"building": "hq", "version": 2, "roomKey": key, "zoneConfirmation": a}}
+}
+
+func TestRoomFenceListScope(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		req := roomRequest(t, ctx, "a", "")
+		res := serve(t, ctx, bindRoom, req)
+		requireServed(t, res, "bind")
+		token := res.data["bindRoomFence"].(map[string]any)["token"].(string)
+		reader := withAuthorities(ctx, auth.DeviceRead)
+		view := serve(t, reader, roomList, nil)
+		requireServed(t, view, "list")
+		require.Equal(t, []any{map[string]any{"roomKey": "a", "roomName": "Lab", "fenceToken": token}}, view.data["publishedBuilding"].(map[string]any)["roomFences"])
+		c, _ := auth.ClaimsFromContext(reader)
+		plan, err := (&SchemaResolver{}).PublishedBuilding(reader, struct{ Token string }{"hq"})
+		require.NoError(t, err)
+		c.ScopeAnchors = []string{"customer:west"}
+		// Exercise the field itself even though the parent also refuses scoped reads.
+		fences, err := plan.RoomFences(reader)
+		require.ErrorIs(t, err, auth.ErrScopeUnsupported)
+		require.Empty(t, fences)
+		denied := serve(t, reader, roomList, nil)
+		require.Equal(t, "SCOPE_UNSUPPORTED", onlyError(t, denied.errs).Extensions["reason"])
+		require.NotContains(t, fmt.Sprint(denied.data), token)
+		retire := serve(t, ctx, retireRoom, roomRequest(t, ctx, "a", token))
+		requireServed(t, retire, "retire")
+		require.Equal(t, true, retire.data["retireRoomFence"])
+		require.Empty(t, serve(t, ctx, roomList, nil).data["publishedBuilding"].(map[string]any)["roomFences"])
+	})
+}
+
+func TestRoomFenceOff(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		q := roomRequest(t, ctx, "a", "")
+		q["ts"] = "draft"
+		for _, key := range []string{"DC_BUILDINGS_ROOM_FENCES", "DC_BUILDINGS_PREVIEW", "DC_ZONES_3D_PREVIEW"} {
+			t.Setenv(key, "")
+			api.Zones3D = key != "DC_ZONES_3D_PREVIEW"
+			for _, query := range []string{bindRoom, retireRoom, roomList, previewRooms} {
+				e := onlyError(t, execServed(t, ctx, query, q))
+				require.Equal(t, "FEATURE_SWITCHED_OFF", e.Extensions["code"], "%s: %v", key, e)
+			}
+			t.Setenv(key, "true")
+		}
+		version, err := api.CurrentFenceSetVersion(ctx)
+		require.NoError(t, err)
+		require.Zero(t, version)
+	})
+}
+
+func TestRoomFenceStepUpWire(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		q := roomRequest(t, ctx, "a", "")
+		c, _ := auth.ClaimsFromContext(ctx)
+		c.MfaTime = nil
+		require.Equal(t, "STEP_UP_REQUIRED", onlyError(t, execServed(t, ctx, bindRoom, q)).Extensions["code"])
+	})
+}
+
+func TestRoomFencePublication(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		keys := []string{"a", "b"}
+		var tokens []any
+		for _, key := range keys {
+			res := serve(t, ctx, bindRoom, roomRequest(t, ctx, key, ""))
+			requireServed(t, res, "bind")
+			tokens = append(tokens, res.data["bindRoomFence"].(map[string]any)["token"])
+		}
+		b, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		b, err = api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), strings.ReplaceAll(string(b.Draft), "[4,4]", "[3,4]"))
+		require.NoError(t, err)
+		vars := map[string]any{"ts": *gql.FormatTime(b.UpdatedAt)}
+		res := serve(t, ctx, previewRooms, vars)
+		requireServed(t, res, "preview")
+		rows := res.data["previewBuildingPublication"].([]any)
+		require.Len(t, rows, 2)
+		for i, row := range rows {
+			a := row.(map[string]any)
+			require.Equal(t, keys[i], a["roomKey"])
+			require.Equal(t, tokens[i], a["fenceToken"])
+			require.Equal(t, model.GeoFenceGeometryHash([]byte(a["geometry"].(string))), a["geometryDigest"])
+			delete(a, "roomKey")
+			delete(a, "geometry")
+		}
+		vars["a"] = rows
+		t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
+		require.Equal(t, "FEATURE_SWITCHED_OFF", onlyError(t, execServed(t, ctx, publishRooms, vars)).Extensions["code"])
+		t.Setenv("DC_BUILDINGS_ROOM_FENCES", "true")
+		requireServed(t, serve(t, ctx, publishRooms, vars), "publish")
+	})
+}
