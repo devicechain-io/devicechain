@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -346,6 +347,34 @@ func TestBuildingDraftSeveralFloors(t *testing.T) {
 		res := s.Exec(ctx, `{buildingDraft(token:"hq"){severalFloors}}`, "", nil)
 		require.Empty(t, res.Errors)
 		require.JSONEq(t, `{"buildingDraft":{"severalFloors":`+want+`}}`, string(res.Data))
+	}
+}
+
+// The editor offers equipment only where a save would be accepted, here with the document it sends for a new body.
+func TestBuildingDraftEquipmentWrites(t *testing.T) {
+	ctx, api := buildingWire(t)
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	for _, tc := range []struct {
+		v2, v3 string
+		want   bool
+	}{{"", "", false}, {"true", "false", false}, {"false", "true", false}, {"true", "true", true}} {
+		t.Setenv("DC_BUILDINGS_V2_WRITES", tc.v2)
+		t.Setenv("DC_BUILDINGS_V3_WRITES", tc.v3)
+		b, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		doc := strings.TrimSuffix(strings.Replace(string(b.Draft), `"schemaVersion":1`, `"schemaVersion":3`, 1), "}") +
+			`,"equipment":[{"key":"equipment-1","label":"Tank 1","kind":"tank","floorKey":"g","roomKey":"a","base":[1,2,0],"yawDegrees":0,"size":[1.5,1.5,2],` +
+			`"binding":{"metricKey":"","onAt":1,"thresholds":[],"staleAfterSeconds":180}}]}`
+		saved, err := api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), doc)
+		if tc.want {
+			require.NoError(t, err)
+			require.JSONEq(t, doc, string(saved.Draft))
+		} else {
+			require.ErrorContains(t, err, "writing building plan v3 is disabled")
+		}
+		res := s.Exec(ctx, `{buildingDraft(token:"hq"){equipmentWrites}}`, "", nil)
+		require.Empty(t, res.Errors)
+		require.JSONEq(t, fmt.Sprintf(`{"buildingDraft":{"equipmentWrites":%t}}`, tc.want), string(res.Data))
 	}
 }
 

@@ -81,7 +81,7 @@ const draft = {
     rooms: shapes.map(([key, name, polygon]) => ({ key, name, kind: 'ROOM', polygon })),
   }],
 };
-const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt, severalFloors: false } });
+const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt, severalFloors: false, equipmentWrites: false } });
 answers.BuildingDraft = () => drafted(draft);
 answers.Areas = () => ({ areas: pages([['11', 'north-hall', 'North hall'], ['12', 'river-terrace', null]].map(([id, token, name]) => ({ id, token, name, description: null, metadata: null, createdAt: null, updatedAt: null, areaType: null }))) });
 const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
@@ -93,6 +93,20 @@ const floorsDraft = () => ({ buildingDraft: { ...drafted({ ...draft, schemaVersi
   { ...draft.floors[0], key: 'f1', name: 'First floor', short: '1', order: 1, z: 4, backdrop: { ...draft.floors[0].backdrop, origin: [lie.originX + 60, lie.originY - 40] }, rooms: draft.floors[0].rooms.slice(0, 2).map((room) => ({ ...room, key: `f1-${room.key}` })) },
   { ...empty.floors[0], key: 'b1', name: 'Basement', short: 'B1', order: -1, z: -3.5 },
 ] }).buildingDraft, severalFloors: true } });
+/** A draft with equipment on a server that takes it: a pump and a tank joined by a pipe, a turned fan, and something upstairs. */
+const equipped = () => {
+  const body = (key: string, label: string, kind: string, [x, y]: Corner, size: number[], yawDegrees = 0, more: Json = {}) => ({
+    key, label, kind, floorKey: 'g', roomKey: 'plant', base: [x, y, 0], yawDegrees, size, binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 }, ...more,
+  });
+  const { buildingDraft } = floorsDraft();
+  return { buildingDraft: { ...buildingDraft, equipmentWrites: true, document: JSON.stringify({ ...JSON.parse(buildingDraft.document), schemaVersion: 3,
+    equipment: [
+      body('tank-1', 'Buffer tank', 'tank', [3, 6], [2, 2, 2.2]), body('pump-1', 'Circulation pump of the heating circuit', 'pump', [9, 8.6], [0.8, 1.4, 0.8], 270), body('fan-1', 'Air handler', 'fan', [17, 4], [1.5, 3, 1.8], 45),
+      body('valve-9', 'Roof valve', 'valve', [18, 16], [0.3, 0.3, 0.4], 0, { floorKey: 'f1', roomKey: 'f1-stairs' }),
+    ],
+    pipes: [{ key: 'pipe-1', label: 'Supply pipe', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'tank-1', port: 'out' }, to: { equipmentKey: 'pump-1', port: 'in' }, bends: [], binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 } }],
+  }) } };
+};
 /** A building as it is right after it was created. */
 const empty = { ...draft, floors: [{ ...draft.floors[0], rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 } }] };
 
@@ -281,6 +295,13 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: /^Cold store temperature/ }).click();
     await expect(page.getByRole('radio', { name: /First floor/ })).toBeChecked();
   }, says: /In Store/ },
+  { name: 'equipment', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); }, says: /The arrow on the drawing/ },
+  { name: 'equipment-new', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: 'Valve', exact: true }).click(); }, says: /Click on the drawing where/ },
+  { name: 'equipment-pipes', over: { BuildingDraft: equipped }, go: async (page) => {
+    await edit(page, 'Equipment');
+    await page.getByRole('button', { name: /^Buffer tank/ }).click();
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  }, says: /Supply pipe/ },
   { name: 'edit-delete', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Delete' }).click();
@@ -454,6 +475,40 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
   await expect(page.locator('#floor-elevation')).toHaveValue('4');
   await fullPageShot(page, shots, `floors-edit-${language}-${width}`);
   expect(await faults(page)).toEqual([]);
+});
+
+for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`equipment in ${language}, ${width}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: equipped });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab').nth(2).click();
+  await page.getByRole('button', { name: /^Air handler/ }).click();
+  await page.locator('#equipment-floorHeight').fill('12');
+  await fullPageShot(page, shots, `equipment-${language}-${width}`);
+  expect(await faults(page)).toEqual([]);
+});
+
+for (const theme of ['light', 'dark']) test(`equipment is placed, moved and saved with the keyboard at 390 px, ${theme}`, async ({ page, baseURL }) => {
+  let sent = '';
+  await serve(page, baseURL!, theme, 390, 'en', { BuildingDraft: equipped, SaveBuildingDraft: ({ document }) => { sent = document as string; return { saveBuildingDraft: building }; } });
+  await edit(page, 'Equipment');
+  await page.getByRole('button', { name: 'Pump', exact: true }).press('Enter');
+  const canvas = page.getByTestId('canvas');
+  for (const key of ['ArrowDown', 'Enter']) await canvas.press(key);
+  await expect(page.getByText(/^Pump 1 is in /)).toBeVisible();
+  await page.getByRole('button', { name: 'Move on the drawing' }).press('Enter');
+  for (const key of ['Shift+ArrowLeft', 'ArrowUp', 'Enter']) await canvas.press(key);
+  await fullPageShot(page, shots, `equipment-placed-390-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  // Enter on the drawing chooses what is under the cursor, and the list chooses the same.
+  await page.getByRole('button', { name: /^Air handler/ }).press('Enter');
+  await expect(page.locator('#equipment-label')).toHaveValue('Air handler');
+  await canvas.press('Enter');
+  await expect(page.locator('#equipment-label')).toHaveValue('Pump 1');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText(/^The draft is saved/)).toBeVisible();
+  const { floors, equipment, pipes } = JSON.parse(sent);
+  expect([floors.length, equipment.length, pipes.length]).toEqual([3, 5, 1]);
+  expect(equipment[4].roomKey).toBe('plant');
 });
 
 test('a photo is turned upright, drawn afresh as PNG and stored by its content', async ({ page, baseURL }) => {

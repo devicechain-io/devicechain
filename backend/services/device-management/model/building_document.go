@@ -161,7 +161,7 @@ func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, erro
 		return nil, nil, err
 	}
 	if err := p.validateEquipment(); err != nil {
-		return nil, nil, err
+		return nil, nil, &InvalidArgumentError{Msg: err.Error()}
 	}
 	doc, err := json.Marshal(p)
 	if err != nil {

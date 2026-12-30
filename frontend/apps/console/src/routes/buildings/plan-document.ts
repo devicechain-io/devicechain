@@ -11,15 +11,19 @@ import type { LocalFrame } from '@/lib/api/local-frames';
 import { roomProblem, type TracedRoom } from './RoomTracer';
 import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
+import { settledBody, type Equipment, type Pipe } from './equipment';
 import { holds } from './rings';
 import { mm, type Backdrop, type Point } from './transform';
 
 export interface PlanDocument {
-  /** 1 with one floor, 2 with several. */
-  schemaVersion: 1 | 2;
+  /** 1 with one floor, 2 with several, 3 with equipment. */
+  schemaVersion: 1 | 2 | 3;
   frame: { id: string; token: string; revision: number; latitude: number; longitude: number; elevationMeters: number; yawDegrees: number };
   /** In the order they were added. The ground floor has order 0 and is always there. */
   floors: Floor[];
+  /** There in version 3 alone, even when empty. */
+  equipment?: Equipment[];
+  pipes?: Pipe[];
 }
 
 export interface Floor {
@@ -65,7 +69,7 @@ export function trimmed(plan: PlanDocument): PlanDocument {
   return { ...plan, floors: plan.floors.map((floor) => ({
     ...floor, name: floor.name.trim(), short: floor.short.trim(), z: mm(floor.z), height: mm(floor.height), order: inOrder ? floor.order : up.indexOf(floor) - ground,
     rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })),
-  })) };
+  })), ...(plan.equipment && { equipment: plan.equipment.map((body) => settledBody(body, plan.floors.find(({ key }) => key === body.floorKey)!)) }) };
 }
 
 const byKey = (_: string, value: unknown) => (value && typeof value === 'object' && !Array.isArray(value)
@@ -77,7 +81,7 @@ export const samePlan = (a: PlanDocument, b: PlanDocument) => JSON.stringify(a, 
 /** Null for a plan this console does not know how to edit. */
 export function parsePlan(text: string): PlanDocument | null {
   const plan = JSON.parse(text) as PlanDocument;
-  return (plan.schemaVersion === 1 && plan.floors.length === 1) || plan.schemaVersion === 2 ? plan : null;
+  return (plan.schemaVersion === 1 && plan.floors.length === 1) || plan.schemaVersion === 2 || plan.schemaVersion === 3 ? plan : null;
 }
 
 export function lieOf({ backdrop: { origin, metresPerPixel, turnDegrees } }: Floor): Backdrop {
@@ -100,7 +104,7 @@ export const losePlace = (floors: readonly Floor[], placements: BuildingPlan['pl
 export const withFloor = (plan: PlanDocument, key: string, change: Partial<Floor>): PlanDocument =>
   ({ ...plan, floors: plan.floors.map((floor) => (floor.key === key ? { ...floor, ...change } : floor)) });
 
-const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: floors.length === 1 ? 1 : 2, floors });
+const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: plan.schemaVersion === 3 ? 3 : floors.length === 1 ? 1 : 2, floors });
 
 export const MAX_FLOORS = 60;
 
@@ -170,6 +174,8 @@ export interface PlanWork {
   begun?: Record<string, Begun>;
   /** The server takes a plan with several floors. */
   severalFloors?: boolean;
+  /** The server takes a plan with equipment. */
+  equipmentWrites?: boolean;
 }
 
 export interface Begun {

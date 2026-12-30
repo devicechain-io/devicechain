@@ -101,7 +101,7 @@ export type BuildingDraftQueryVariables = Exact<{
 }>;
 
 
-export type BuildingDraftQuery = { buildingDraft: { document: string, updatedAt: string, severalFloors: boolean } | null };
+export type BuildingDraftQuery = { buildingDraft: { document: string, updatedAt: string, severalFloors: boolean, equipmentWrites: boolean } | null };
 
 export type BuildingVersionsQueryVariables = Exact<{
   token: string;
@@ -301,6 +301,7 @@ export const BuildingDraftDocument = new TypedDocumentString(`
     document
     updatedAt
     severalFloors
+    equipmentWrites
   }
 }
     `) as unknown as TypedDocumentString<BuildingDraftQuery, BuildingDraftQueryVariables>;
