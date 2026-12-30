@@ -17,15 +17,18 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/geo"
 	gql "github.com/devicechain-io/dc-microservice/graphql"
 )
 
 type buildingPlan struct {
-	SchemaVersion int         `json:"schemaVersion"`
-	Frame         planFrame   `json:"frame"`
-	Floors        []planFloor `json:"floors"`
+	SchemaVersion int             `json:"schemaVersion"`
+	Frame         planFrame       `json:"frame"`
+	Floors        []planFloor     `json:"floors"`
+	Equipment     []planEquipment `json:"equipment,omitzero"`
+	Pipes         []planPipe      `json:"pipes,omitzero"`
 }
 
 type planReference struct {
@@ -90,6 +93,9 @@ func decodeBuildingPlan(ctx context.Context, raw []byte, publish bool) (*buildin
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := p.checkPositions(ctx); err != nil {
+		return nil, nil, err
+	}
 	if err := p.checkWrite(); err != nil {
 		return nil, nil, err
 	}
@@ -98,7 +104,8 @@ func decodeBuildingPlan(ctx context.Context, raw []byte, publish bool) (*buildin
 
 func (p *buildingPlan) writesEnabled() bool {
 	return p.SchemaVersion == 1 ||
-		p.SchemaVersion == 2 && BuildingV2Writes()
+		p.SchemaVersion == 2 && BuildingV2Writes() ||
+		p.SchemaVersion == 3 && BuildingV3Writes()
 }
 
 // Apply the same write policy to caller input and stored snapshots.
@@ -117,6 +124,25 @@ func (p *buildingPlan) checkWrite() error {
 	return nil
 }
 
+func (p *buildingPlan) checkPositions(ctx context.Context) error {
+	if (len(p.Equipment) > 0 || len(p.Pipes) > 0) && !auth.CanReadInstalledPosition(ctx) {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+
+// Stored drafts and versions remain readable independently of the write switches.
+func checkStoredPlanAccess(ctx context.Context, raw []byte) error {
+	if auth.CanReadInstalledPosition(ctx) {
+		return nil
+	}
+	var p buildingPlan
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	return p.checkPositions(ctx)
+}
+
 // readBuildingDocument validates both drafts and published snapshots.
 // PostgreSQL can expand jsonb spacing and numbers, so only the compact
 // encoding below counts against the budget when reading stored documents.
@@ -133,14 +159,24 @@ func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, erro
 	}
 	f := p.Frame
 	frame := f.geoFrame()
+	if (p.SchemaVersion == 3) != (p.Equipment != nil) {
+		return nil, nil, errors.New("equipment array required exclusively in plan v3")
+	}
+	if p.SchemaVersion != 3 && p.Pipes != nil {
+		return nil, nil, errors.New("pipes require plan v3")
+	}
 	switch p.SchemaVersion {
 	case 1:
 		if len(p.Floors) != 1 || p.Floors[0].Order != 0 {
 			return nil, nil, &InvalidArgumentError{Msg: "plan v1 requires exactly one floor at order 0 and elevation 0"}
 		}
-	case 2:
-		if len(p.Floors) < 2 || len(p.Floors) > 60 {
-			return nil, nil, errors.New("plan v2 requires 2 to 60 floors")
+	case 2, 3:
+		minFloors := 1
+		if p.SchemaVersion == 2 {
+			minFloors = 2
+		}
+		if len(p.Floors) < minFloors || len(p.Floors) > 60 {
+			return nil, nil, fmt.Errorf("plan v%d requires %d to 60 floors", p.SchemaVersion, minFloors)
 		}
 	default:
 		return nil, nil, errors.New("unsupported building plan version")
@@ -153,6 +189,9 @@ func readBuildingDocument(raw []byte, publish bool) (*buildingPlan, []byte, erro
 	}
 	if err := p.validateFloors(publish); err != nil {
 		return nil, nil, err
+	}
+	if err := p.validateEquipment(); err != nil {
+		return nil, nil, &InvalidArgumentError{Msg: err.Error()}
 	}
 	doc, err := json.Marshal(p)
 	if err != nil {
@@ -274,8 +313,9 @@ func planShape(d *json.Decoder, typ reflect.Type) bool {
 			}
 			delete(fields, key.(string))
 		}
-		for _, field := range fields {
-			if field.Kind() != reflect.Pointer {
+		// Version checks govern the two optional document arrays.
+		for key, field := range fields {
+			if field.Kind() != reflect.Pointer && key != "equipment" && key != "pipes" {
 				return false
 			}
 		}

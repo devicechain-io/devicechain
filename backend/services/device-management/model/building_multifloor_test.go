@@ -126,6 +126,27 @@ func TestBuildingInputBudget(t *testing.T) {
 	require.Error(t, err)
 }
 
+// A compact plan just under 1 MiB crosses the limit with jsonb's spaces
+// after commas and colons. Use disjoint rooms within the same backdrop.
+func largeBuildingDraft(t *testing.T, doc string) []byte {
+	t.Helper()
+	var p buildingPlan
+	require.NoError(t, json.Unmarshal([]byte(doc), &p))
+	f := &p.Floors[0]
+	f.Backdrop.MetresPerPixel = 1
+	f.Rooms = nil
+	for i := range 2000 {
+		x, y := float64(i%50)+0.125, float64(i/50)+0.125
+		f.Rooms = append(f.Rooms, buildingRoom{
+			Key: fmt.Sprintf("r%d", i), Name: strings.Repeat("界", 128), Kind: "ROOM",
+			Polygon: []planPoint{{x, y}, {x + 0.5, y}, {x + 0.5, y + 0.5}, {x + 0.25, y + 0.75}, {x, y + 0.5}},
+		})
+	}
+	raw := planBytes(t, p)
+	require.Less(t, len(raw), 1<<20)
+	return raw
+}
+
 func TestBuildingElevationBounds(t *testing.T) {
 	const limit = geo.MaxBoxDistanceM
 	p := twoFloors(t, planDraft)
