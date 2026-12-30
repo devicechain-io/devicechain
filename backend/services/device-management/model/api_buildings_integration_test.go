@@ -249,7 +249,7 @@ func TestPlacementPublishAgainstSurveyPostgres(t *testing.T) {
 		f, edit, publish := setup(t)
 		var refused error
 		duringSurvey(t, f, edit.DeviceId, func() { refused = publish() })
-		require.True(t, rdb.IsLockContention(refused), "%v", refused)
+		require.ErrorIs(t, refused, ErrBuildingConflict)
 		require.NotNil(t, pins(t, f)[0].SpaceKey)
 		want := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
 		require.NoError(t, publish())
@@ -402,7 +402,7 @@ func TestBuildingFloorChangeAgainstSurveyPostgres(t *testing.T) {
 			if first == "survey" {
 				var refused error
 				duringSurvey(t, f, edit.DeviceId, func() { refused = publish(5) })
-				require.True(t, rdb.IsLockContention(refused), "%v", refused)
+				require.ErrorIs(t, refused, ErrBuildingConflict)
 				live, err := f.api.PublishedBuilding(f.ctx, "hq")
 				require.NoError(t, err)
 				require.EqualValues(t, 2, live.Version.Version)
