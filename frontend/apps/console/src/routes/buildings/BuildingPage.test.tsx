@@ -481,3 +481,19 @@ it('equipment is chosen on the plan and in the list alike, and is in the list al
   expect((await list()).getByRole('button', { name: /^Feed pump/ })).toBeTruthy();
   expect(document.querySelector('[data-body], [data-footprint]')).toBeNull();
 });
+
+it('a pipe is read, listed on its floor with its state and value, and chosen in the list and on the plan alike', async () => {
+  const equipment = [...standing, { ...standing[0], key: 'e2', label: 'Tank', kind: 'tank', base: [5, 6, 0] }];
+  const pipes = [{ key: 'p1', label: 'Feed line', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'e1', port: 'out' }, to: { equipmentKey: 'e2', port: 'in' }, bends: [[8, 3, 0.5], [8, 6, 1]], binding: { device: { token: 'flow-1' }, metricKey: 'flow', thresholds: [], staleAfterSeconds: 90 } }];
+  live(plan({ equipment, pipes } as object));
+  on.LatestMeasurements = () => ({ latestMeasurements: [{ ...reading('flow', -4), occurredTime: new Date().toISOString() }] });
+  show();
+  const row = () => screen.getByRole('region', { name: 'Pipes' }).querySelector<HTMLElement>('[data-equipment="p1"]')!;
+  await waitFor(() => expect(row().textContent).toMatch(/Feed line.*Feed pump → Tank · Flowing in reverse.*-4/));
+  fireEvent.click(row());
+  const button = document.querySelector<HTMLElement>('[data-body="p1"]')!;
+  expect(button.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByTestId('chosen-equipment').textContent).toContain('Outlet of Feed pump');
+  fireEvent.click(button);
+  expect(row().getAttribute('aria-pressed')).toBe('false');
+});

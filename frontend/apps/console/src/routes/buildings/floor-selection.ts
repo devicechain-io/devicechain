@@ -18,6 +18,7 @@ export interface FloorSelection {
   floor: string;
   room?: string;
   device?: string;
+  /** Or a pipe, which is in no room. */
   equipment?: string;
 }
 
@@ -28,11 +29,11 @@ export interface DeviceSpot {
   room: string | null;
 }
 
-/** Where a piece of equipment is, by keys. */
+/** Where a piece of equipment or a pipe is, by keys. */
 export interface EquipmentSpot {
   key: string;
   floorKey: string;
-  roomKey: string;
+  roomKey?: string;
 }
 
 /** From the lowest basement up. The server sends the floors in the order they were drawn. */

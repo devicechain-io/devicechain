@@ -12,20 +12,22 @@ import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { DeviceMark } from './DeviceMark';
-import { equipmentAt, footprint, isDrawable } from './equipment';
+import { equipmentAt, footprint, isDrawable, pipeAt } from './equipment';
 import type { FloorSelection } from './floor-selection';
-import { spokenEquipment, type LiveEquipment } from './live-equipment';
-import { EquipmentSymbol, Footprint } from './PlanEquipment';
-import { boundsOf, hasPlace, labelWidth, placeSymbols, tagTexts, weight } from './plan-symbols';
+import { pipeBetween, pipePath, spokenEquipment, type LiveEquipment, type LivePiece, type LivePipe } from './live-equipment';
+import { EquipmentSymbol, Footprint, PipeRun } from './PlanEquipment';
+import { boundsOf, hasPlace, labelWidth, placeSigns, placeSymbols, tagTexts, weight } from './plan-symbols';
 import { Picture, Room, RoomName, ScaleBar, nameRect } from './PlanParts';
 import { readingText, shownReading, spokenDevice, type PlanDevice } from './plan-device';
 import { NO_PICTURE, areaOf, fitted, fromScreen, toMetres, toPixels, toScreen, type Backdrop, type Point } from './transform';
 
 const UNMEASURED = { width: 720, height: 480 };
 const MARK = 15;
-/** How far beside a small piece of equipment a finger still means it, in screen pixels. */
+/** How far beside a pipe or a small piece of equipment a finger still means it, in screen pixels. */
 const REACH = 12;
-const NONE: readonly LiveEquipment[] = [];
+/** This near to a pipe it is the pipe that is meant, not what stands beside it. */
+const ON_PIPE = 2;
+const NONE: readonly never[] = [];
 
 interface PlanViewProps {
   rooms: Pick<BuildingRoom, 'key' | 'name' | 'polygon'>[];
@@ -35,6 +37,7 @@ interface PlanViewProps {
   devices: PlanDevice[];
   /** That of this floor. What has no place is not drawn. */
   equipment?: readonly LiveEquipment[];
+  pipes?: readonly LivePipe[];
   /** The picture to draw, once it is there and wanted. */
   picture: (FloorPicture & { url: string }) | null;
   /** How the picture lies on the plan, also while it is not drawn. */
@@ -42,10 +45,11 @@ interface PlanViewProps {
   chosen: FloorSelection;
   onRoom: (room: string) => void;
   onDevice: (device: PlanDevice) => void;
-  onEquipment?: (body: LiveEquipment) => void;
+  /** A pipe too. */
+  onEquipment?: (piece: LivePiece) => void;
 }
 
-export function PlanView({ rooms, label: heading, devices, equipment = NONE, picture, backdrop, chosen, onRoom, onDevice, onEquipment }: PlanViewProps) {
+export function PlanView({ rooms, label: heading, devices, equipment = NONE, pipes = NONE, picture, backdrop, chosen, onRoom, onDevice, onEquipment }: PlanViewProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -79,6 +83,12 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pic
     return { body, room: drawn.find(({ room }) => room.key === body.roomKey)?.points ?? [], ring: ring.map(onScreen), front: onScreen(front), middle: onScreen([body.base[0], body.base[1]]), side: Math.min(body.size[0], body.size[1]) * pixelsPerMetre };
   });
   const symbols = placeSymbols(bodies, marks, taken, drawing, chosen.equipment);
+  const outlinesOf = bodies.map(({ body, ring }) => ({ key: `body ${body.key}`, rect: boundsOf(ring) }));
+  const runs = pipes.flatMap((pipe) => {
+    const way = pipePath(pipe, equipment);
+    return way ? [{ pipe: { ...pipe, bends: way.slice(1, -1) }, way: way.map(([x, y]) => onScreen([x, y])), width: Math.max(3, pipe.diameter * pixelsPerMetre) }] : [];
+  });
+  const signs = placeSigns(runs, outlinesOf.map(({ rect }) => rect), taken, drawing, chosen.equipment);
 
   // One text each where there is room, what matters first.
   const labels = new Map<string, { text: string; rect: LabelRect }>();
@@ -92,8 +102,11 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pic
       const spot = symbols.get(body.key);
       return spot ? [{ of: `body ${body.key}`, texts: tagTexts(body), left: spot.left, top: spot.top, radius: spot.size / 2, weight: weight(body, chosen.equipment) }] : [];
     }),
+    ...runs.flatMap(({ pipe }) => {
+      const spot = signs.get(pipe.key);
+      return spot ? [{ of: `pipe ${pipe.key}`, texts: tagTexts(pipe), left: spot.left, top: spot.top, radius: spot.size / 2, weight: weight(pipe, chosen.equipment) }] : [];
+    }),
   ].sort((a, b) => a.weight - b.weight);
-  const outlinesOf = bodies.map(({ body, ring }) => ({ key: `body ${body.key}`, rect: boundsOf(ring) }));
   for (const { of, texts, left, top, radius } of wanted) {
     const others = [...taken, ...outlinesOf.flatMap(({ key, rect }) => (key === of ? [] : rect))];
     for (const text of texts) {
@@ -105,12 +118,14 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pic
     }
   }
 
-  function onRoomClick(event: MouseEvent<SVGElement>, room: string) {
+  function onPress(event: MouseEvent<SVGElement>, room?: string) {
     const edge = event.currentTarget.ownerSVGElement?.getBoundingClientRect();
     const point = toMetres(lie, fromScreen(view, [event.clientX - (edge?.left ?? 0), event.clientY - (edge?.top ?? 0)]));
-    const body = onEquipment && equipmentAt(bodies.map((one) => one.body), point, REACH / pixelsPerMetre);
-    if (body) onEquipment(body);
-    else onRoom(room);
+    const all = bodies.map(({ body }) => body);
+    const pipeBy = (reach: number) => pipeAt(runs.map(({ pipe }) => pipe), all, point, reach / pixelsPerMetre);
+    const piece = onEquipment && (equipmentAt(all, point, 0) ?? pipeBy(ON_PIPE) ?? equipmentAt(all, point, REACH / pixelsPerMetre) ?? pipeBy(REACH));
+    if (piece) onEquipment(piece);
+    else if (room) onRoom(room);
   }
 
   return (
@@ -120,8 +135,9 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pic
         {drawn.map(({ room, points }) => (
           <Room key={room.key} room={room.name} corners={points} name={undefined} over={picture !== null}
             chosen={chosen.room === room.key} alarm={devices.some((d) => d.room === room.key && d.state === 'alarm')}
-            onChoose={(event) => onRoomClick(event, room.key)} />
+            onChoose={(event) => onPress(event, room.key)} />
         ))}
+        {runs.map((run) => <PipeRun key={run.pipe.key} {...run} sign={signs.get(run.pipe.key)} chosen={run.pipe.key === chosen.equipment} reach={REACH} onPress={onEquipment && onPress} />)}
         {bodies.map((one) => <Footprint key={one.body.key} {...one} spot={symbols.get(one.body.key)} chosen={one.body.key === chosen.equipment} />)}
         {drawn.map(({ room, name }) => name && <RoomName key={room.key} room={room.name} at={name} />)}
         <ScaleBar left={view.left + 4} top={box.height - 10} pixelsPerMetre={pixelsPerMetre} room={box.width * 0.3} />
@@ -138,6 +154,14 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pic
           {bodies.map(({ body, middle }) => (
             <EquipmentSymbol key={body.key} body={body} spot={symbols.get(body.key)} middle={middle} chosen={body.key === chosen.equipment}
               label={spokenEquipment(body, names.get(body.roomKey), t)} onChoose={() => onEquipment?.(body)} />
+          ))}
+        </div>
+      )}
+      {runs.length > 0 && (
+        <div role="group" aria-label={t('pipes')}>
+          {runs.map(({ pipe, way }) => (
+            <EquipmentSymbol key={pipe.key} body={pipe} spot={signs.get(pipe.key)} middle={way[0]} chosen={pipe.key === chosen.equipment}
+              label={spokenEquipment(pipe, pipeBetween(pipe, equipment, t), t)} onChoose={() => onEquipment?.(pipe)} />
           ))}
         </div>
       )}

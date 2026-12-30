@@ -26,7 +26,7 @@ import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
 import { CustomerBuilding } from './CustomerBuilding';
 import { FloorPicker } from './FloorPicker';
 import { byElevation, settled, toDevice, toEquipment, toFloor, toRoom, type FloorSelection } from './floor-selection';
-import { useLiveEquipment, type PublishedEquipment } from './live-equipment';
+import { useLiveEquipment, useLivePipes, type PublishedEquipment, type PublishedPipe } from './live-equipment';
 import { useDeviceNames, useRefresh } from './live';
 import { LiveNotices, usePlanDevices } from './LiveDevices';
 import { PlanView } from './PlanView';
@@ -69,9 +69,9 @@ function Building({ token }: { token: string }) {
   );
 }
 
-/** The server does not send the equipment of a live plan yet. Until it does there is none, here and in every view. */
-const NONE: readonly PublishedEquipment[] = [];
-const equipmentOf = (plan: BuildingPlan & { equipment?: readonly PublishedEquipment[] }) => plan.equipment ?? NONE;
+/** The server does not send the equipment and the pipes of a live plan yet. Until it does there is none, here and in every view. */
+const NONE: readonly never[] = [];
+const standingIn = ({ equipment = NONE, pipes = NONE }: BuildingPlan & { equipment?: readonly PublishedEquipment[]; pipes?: readonly PublishedPipe[] }) => ({ equipment, pipes });
 
 function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; session: Session }) {
   const { t } = useTranslation('buildings');
@@ -80,8 +80,9 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   const several = floors.length > 1;
   const [wanted, choose] = useState<FloorSelection | null>(null);
   const spots = useMemo(() => placements.map(({ deviceToken, floorKey, roomKey }) => ({ token: deviceToken, floor: floorKey, room: roomKey })), [placements]);
-  const equipment = equipmentOf(plan);
-  const chosen = settled(wanted, floors, spots, equipment);
+  const { equipment, pipes } = standingIn(plan);
+  const pieces = useMemo(() => [...equipment, ...pipes], [equipment, pipes]);
+  const chosen = settled(wanted, floors, spots, pieces);
   const floor = floors.find(({ key }) => key === chosen.floor)!;
   const [pictureOn, setPictureOn] = useState(true);
   const [view, show] = useState<Shown>(FLAT);
@@ -90,11 +91,17 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   const drawing = useRef<HTMLDivElement>(null);
 
   // A device is read once, also when it is on the plan and linked to equipment.
-  const sources = useMemo(() => [...placements, ...equipment.flatMap(({ binding, floorKey, roomKey }) => (binding.device ? [{ deviceToken: binding.device.token, floorKey, roomKey }] : []))], [placements, equipment]);
+  // A pipe counts in the rooms at both its ends, and while no room is chosen: a chosen pipe is in none.
+  const sources = useMemo(() => {
+    const roomOf = new Map(equipment.map(({ key, roomKey }) => [key, roomKey]));
+    const linked = [...equipment.map((body) => ({ ...body, rooms: [body.roomKey] })), ...pipes.map((pipe) => ({ ...pipe, rooms: [roomOf.get(pipe.from.equipmentKey) ?? null, roomOf.get(pipe.to.equipmentKey) ?? null, null] }))];
+    return [...placements, ...linked.flatMap(({ binding, floorKey, rooms }) => (binding.device ? rooms.map((roomKey) => ({ deviceToken: binding.device!.token, floorKey, roomKey })) : []))];
+  }, [placements, equipment, pipes]);
   const names = useDeviceNames({ floors: plan.floors, placements: sources });
   const live = usePlanDevices({ placements, sources, names, chosen, several, session });
   const { devices, alarmsOn } = live;
   const bodies = useLiveEquipment(equipment, live.readings, live.mayReadState, live.alarms.data?.of);
+  const runs = useLivePipes(pipes, live.readings, live.mayReadState, live.alarms.data?.of);
 
   function chooseInList(next: FloorSelection) {
     choose(next);
@@ -119,13 +126,14 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
             )}
           >
             {several && <FloorPicker floors={floors} value={floor.key} onChange={(key) => choose(toFloor(key))} alarms={alarmsOn} />}
-            <PlanViews shown={view} onShow={show} floors={plan.floors} devices={devices} equipment={bodies} chosen={chosen} onSelect={choose}>
+            <PlanViews shown={view} onShow={show} floors={plan.floors} devices={devices} equipment={bodies} pipes={runs} chosen={chosen} onSelect={choose}>
               {floor.picture && picture === 'failed' && <Notice role="status" className="mb-3">{t('pictureFailed')}</Notice>}
               {floor.rooms.length === 0 ? <EmptyState description={t('floorNoRooms')} /> : (
                 <PlanView
                   rooms={floor.rooms}
                   devices={devices.filter((device) => device.floor === floor.key)}
                   equipment={bodies.filter(({ floorKey }) => floorKey === floor.key)}
+                  pipes={runs.filter(({ floorKey }) => floorKey === floor.key)}
                   picture={floor.picture && typeof picture === 'object' && pictureOn ? { ...floor.picture, url: picture.url } : null}
                   backdrop={floor.picture}
                   chosen={chosen}
@@ -137,7 +145,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
             </PlanViews>
           </SectionPanel>
         </div>
-        <RoomDeviceList floors={floors} devices={devices} equipment={bodies} names={names} chosen={chosen} onChoose={chooseInList} />
+        <RoomDeviceList floors={floors} devices={devices} equipment={bodies} pipes={runs} names={names} chosen={chosen} onChoose={chooseInList} />
       </div>
     </div>
   );
