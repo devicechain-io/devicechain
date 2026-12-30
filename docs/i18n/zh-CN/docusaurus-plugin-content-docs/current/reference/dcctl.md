@@ -3341,7 +3341,7 @@ dcctl fleet-manager provider rotate [flags]
 ### Synopsis
 
 使用新的请求 ID 和原来的计划、密钥托管文件及信任文件。
-撤下两条路由，移除所属的提供商工作负载并确认它们均已停止。
+撤下两条路由，移除所属的提供商工作负载，并确认这些工作负载均已删除。
 保留两个数据库、消息代理卷、密钥托管文件、生成的 Secret 和回执。
 中断后使用同一请求重试。彻底移除需手动操作。
 
@@ -6481,7 +6481,7 @@ Work with tenant event usage
 
 每个租户在每个 UTC 日历日导出一行。日期范围包含起止两天，最长为 366 天。`--from` 必须是 `1970-01-01` 或之后的日期。默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。因此，即使 `complete=true`，结果仍可能遗漏这些事件。
 
-使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。
+使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都必须支持 `usage:read`，并返回所请求的每一天的数据。
 
 所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。
 

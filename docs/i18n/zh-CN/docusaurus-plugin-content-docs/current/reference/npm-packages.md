@@ -84,7 +84,7 @@ npm 7 及更高版本会自动安装这些依赖，因此只需运行上面的�
 import { DashboardRenderer } from '@devicechain/widgets';
 import { DashboardHub, parseDashboardDefinition } from '@devicechain/dashboards';
 
-const hub = new DashboardHub({ resolver, authorities: user.scopes });
+const hub = new DashboardHub({ resolver, authorities: user.authorities });
 const definition = parseDashboardDefinition(json);
 
 <DashboardRenderer definition={definition} hub={hub} actions={hub} />;
@@ -96,12 +96,16 @@ const definition = parseDashboardDefinition(json);
 import { HubConnectionBadge, useHubConnectionState } from '@devicechain/widget-sdk';
 import { DashboardRenderer, TimeRangeBar, useBoardTimeRange } from '@devicechain/widgets';
 
-const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
-const connection = useHubConnectionState(hub);
+function BoardWithControls() {
+  const [range, controls] = useBoardTimeRange(definition.timeRange?.defaultSeconds);
+  const connection = useHubConnectionState(hub);
 
+  return (<>
 <TimeRangeBar state={range} controls={controls} />
 <HubConnectionBadge state={connection} labels={{ live: '实时', reconnecting: '正在重连', offline: '离线' }} />
-<DashboardRenderer definition={definition} hub={hub} actions={hub} timeRange={range} />;
+<DashboardRenderer definition={definition} hub={hub} actions={hub} timeRange={range} />
+  </>);
+}
 ```
 
 严格只读的挂载方式可以省略 `actions`；具备操作能力的组件此时不会执行操作：

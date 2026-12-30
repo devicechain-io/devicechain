@@ -41,7 +41,7 @@ func TestDeclaredReconcilePropagatesAttributeReadFailure(t *testing.T) {
 		failing = true
 		defer func() { failing = false }()
 		var err error
-		minted, err = reconcileDeclaredConfiguration(ctx, tx, dev.ID,
+		minted, err = api.reconcileDeclaredConfiguration(ctx, tx, dev.ID,
 			&configurationDeclaration{keys: keys, version: version}, []string{"k"}, true, nil)
 		return err
 	})

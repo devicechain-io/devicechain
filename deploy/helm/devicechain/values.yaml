@@ -1362,6 +1362,10 @@ fleetMembershipPreview:
 delegatedAlarmAckPreview:
   enabled: false
 
+# Requires intentExecutionPreview.enabled. Enable only after both services upgrade.
+outcomeIntentsPreview:
+  enabled: false
+
 # Preview. Export alarm rules of a published profile as a file, and plan and apply such a file to
 # another profile. A person applies one rule at a time, to a draft that still needs approval. Turn it
 # on after every device-management and event-processing pod runs a release that has it.

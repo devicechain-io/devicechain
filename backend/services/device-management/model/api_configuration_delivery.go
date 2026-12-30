@@ -106,14 +106,14 @@ func (api *Api) sendDesiredConfiguration(ctx context.Context, token string, rev 
 	if api.GatewayDesiredInstance != "" && (!attributeClaimsEnabled || !routeExclusionEnabled) {
 		return errControlDeferred
 	}
-	if !attributeClaimsEnabled && !routeExclusionEnabled {
+	if !attributeClaimsEnabled && !routeExclusionEnabled && rev.OutcomeSources == nil {
 		api.DeviceDesiredPublisher.PublishDesiredConfiguration(ctx, token, rev)
 		return nil
 	}
 	txCtx, publishCtx, cancel := desiredHandoffContexts(ctx)
 	defer cancel()
-	if routeExclusionEnabled {
-		if !routeFenced(api.RDB.DB(txCtx)) {
+	if routeExclusionEnabled || rev.OutcomeSources != nil {
+		if routeExclusionEnabled && !routeFenced(api.RDB.DB(txCtx)) {
 			return errControlDeferred
 		}
 		return api.sendObligatedDesired(txCtx, publishCtx, token, rev)
@@ -378,7 +378,7 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 					return err
 				}
 			}
-			rev, _, err := mintConfigurationRevision(tx, deviceId, doc, versionId, SystemActorDeviceSync)
+			rev, _, err := api.mintConfigurationRevision(tx, deviceId, doc, versionId, SystemActorDeviceSync)
 			if err != nil {
 				return err
 			}

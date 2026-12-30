@@ -57,7 +57,7 @@ DeviceChain 的命令是**双向且持久化**的。发出的命令会根据设�
 每条终态命令还带有一个 `outcome`，说明实际发生了什么，因为仅 `FAILED` 就涵盖三种不同的事实：
 
 - **`SUCCEEDED`**：设备报告成功。
-- **`NOT_DELIVERED`**：已证明从未到达设备（`EXPIRED`、`CANCELLED`，以及传输无法承载命令、平台停止发布，或设备的配置文件不再定义某条正在等待窗口的命令的 `FAILED` 情形）。
+- **`NOT_DELIVERED`**：已证明从未到达设备（`EXPIRED`、`CANCELLED`，以及传输无法承载命令、平台停止发布、设备的配置文件不再定义某条正在等待窗口的命令，或通过 [HTTP 拉取通道](#http-command-pull) 交出的命令已达到允许的最大尝试次数却始终未获确认的 `FAILED` 情形）。
 - **`REJECTED`**：设备收到命令并报告失败。
 - **`UNKNOWN`**：可能已执行：`TIMEOUT`，或设备已回答而平台丢失了回答的 `FAILED`。
 

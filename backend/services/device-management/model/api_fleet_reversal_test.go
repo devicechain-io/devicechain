@@ -300,7 +300,7 @@ func TestAReversalOfAReversalIsRefused(t *testing.T) {
 func mintRevisionForTest(t *testing.T, f *reversalEnv, d *Device, doc string) {
 	t.Helper()
 	require.NoError(t, f.api.RDB.DB(f.ctx).Transaction(func(tx *gorm.DB) error {
-		_, minted, err := mintConfigurationRevision(tx, d.ID, &ConfigurationDocument{Canonical: []byte(doc), Digest: "sha256:test-" + doc}, nil, "test")
+		_, minted, err := f.api.mintConfigurationRevision(tx, d.ID, &ConfigurationDocument{Canonical: []byte(doc), Digest: "sha256:test-" + doc}, nil, "test")
 		require.True(t, minted)
 		return err
 	}))
