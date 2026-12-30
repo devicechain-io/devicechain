@@ -67,7 +67,10 @@ class Alert:
 
 @dataclass(frozen=True)
 class Location:
-    """WGS84 degrees, ellipsoid elevation and both accuracies in m, speed in m/s."""
+    """WGS84 degrees, ellipsoid elevation and both accuracies in m, speed in m/s.
+
+    Leave vertical_accuracy out when the receiver reports a negative one (altitude unknown).
+    """
 
     latitude: float
     longitude: float

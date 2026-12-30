@@ -90,7 +90,8 @@ internal partial class AppJson : JsonSerializerContext { }
 `Heading`。这两个方法都返回 `Task`；发生时间和取消令牌都是可选的。
 坐标以 WGS84 度数表示，高程为相对于椭球面的米数，两种精度均以米为单位，
 速度以米每秒为单位，航向为从真北顺时针计算的度数。使用
-`LocationFix.CanonicalHeading(degrees)` 规范化方位角；未知字段保留为 null。
+`LocationFix.CanonicalHeading(degrees)` 规范化方位角；未知字段保留为 null，
+接收器上报负值时，`VerticalAccuracy` 也应保留为 null。
 
 对于 MQTT，构造 `new DeviceEventPublisher(new MqttDeviceEventCarrier(session, deviceToken))`。
 会话必须已经启动，且令牌必须与会话的设备匹配。发送方法

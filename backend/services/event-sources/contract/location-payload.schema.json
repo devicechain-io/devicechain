@@ -36,7 +36,7 @@
         },
         "verticalAccuracy": {
           "type": "string",
-          "description": "Error of elevation in metres, from 0 to 99999999. Kept with the last known position only, not in the location history."
+          "description": "Error of elevation in metres, from 0 to 99999999. Any other value counts as not reported and the position is kept. Kept with the last known position only, not in the location history."
         },
         "speed": {
           "type": "string",

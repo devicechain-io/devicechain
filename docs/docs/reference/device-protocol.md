@@ -160,7 +160,7 @@ One event carries **at most 256 readings**, on both transports. A reading is one
 
 #### Location {#location-payload}
 
-Every location field is a JSON **string**, including the numeric ones. Each must parse as a finite number inside its range.
+Every location field is a JSON **string**, including the numeric ones. Each must parse as a finite number inside its range, except `verticalAccuracy`, which is ignored when it does not.
 
 | Field | Type | Required | Meaning | Range |
 | --- | --- | --- | --- | --- |
@@ -169,7 +169,7 @@ Every location field is a JSON **string**, including the numeric ones. Each must
 | `entries[].longitude` | string | yes | WGS84 decimal degrees | −180 to 180 |
 | `entries[].elevation` | string | no | Metres above the WGS84 **ellipsoid**, not above mean sea level | magnitude ≤ 99999999 |
 | `entries[].accuracy` | string | no | Horizontal accuracy, metres | 0 to 99999999 |
-| `entries[].verticalAccuracy` | string | no | Error of `elevation`, metres. Kept with the last known position only, not in the location history | 0 to 99999999 |
+| `entries[].verticalAccuracy` | string | no | Error of `elevation`, metres. Kept with the last known position only, not in the location history | 0 to 99999999; any other value counts as not reported and the fix is kept |
 | `entries[].speed` | string | no | Metres per second | 0 to 99999999 |
 | `entries[].heading` | string | no | Degrees clockwise from true north | 0 up to but not including 360; 359.99995 and above is refused |
 | `entries[].occurredTime` | string, RFC 3339 | no | This fix's instant | |

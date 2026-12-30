@@ -53,7 +53,8 @@ public readonly struct LocationFix : IEquatable<LocationFix>
     /// <summary>Horizontal accuracy in metres (0 or greater). Null when unreported.</summary>
     public double? Accuracy { get; init; }
 
-    /// <summary>Error of <see cref="Elevation"/> in metres (0 or greater). Null when unreported.</summary>
+    /// <summary>Error of <see cref="Elevation"/> in metres (0 or greater). Null when unreported: a
+    /// receiver that reports a negative one does not know the elevation, so leave it null.</summary>
     public double? VerticalAccuracy { get; init; }
 
     /// <summary>Ground speed in metres per second (0 or greater). Null when unreported.</summary>

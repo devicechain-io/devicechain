@@ -140,7 +140,17 @@ const (
 // without this check it would resolve, persist a row with no position, and be
 // acked to the device as success — the same fail-open the entries wrapper has,
 // one level further in.
+//
+// verticalAccuracy is the exception: a value that is no error in metres is dropped and the fix
+// is kept. Releases before it ignored the member, and receivers report a negative one for an
+// unknown altitude.
 func validateLocationEntry(index int, entry *model.UnresolvedLocationEntry) error {
+	if v := entry.VerticalAccuracy; v != nil {
+		// NaN fails both comparisons.
+		if metres, err := strconv.ParseFloat(*v, 64); err != nil || !(metres >= 0 && metres <= maxAbsMetres) {
+			entry.VerticalAccuracy = nil
+		}
+	}
 	type bound struct {
 		name     string
 		value    *string
@@ -154,7 +164,6 @@ func validateLocationEntry(index int, entry *model.UnresolvedLocationEntry) erro
 		{name: "longitude", value: entry.Longitude, required: true, min: -maxAbsLongitude, max: maxAbsLongitude},
 		{name: "elevation", value: entry.Elevation, min: -maxAbsMetres, max: maxAbsMetres},
 		{name: "accuracy", value: entry.Accuracy, min: 0, max: maxAbsMetres},
-		{name: "verticalAccuracy", value: entry.VerticalAccuracy, min: 0, max: maxAbsMetres},
 		{name: "speed", value: entry.Speed, min: 0, max: maxAbsMetres},
 		{name: "heading", value: entry.Heading, min: 0, max: maxHeadingExclusive, maxExclusive: true},
 	} {
@@ -304,6 +313,13 @@ func (jd *JsonDecoder) BuildLocationsPayload(source *JsonEvent) (*model.Unresolv
 	return jd.buildLocationsPayloadFromBytes(locbytes, true)
 }
 
+// wireLocationEntry is a location entry whose verticalAccuracy may be any JSON value: the
+// shallower field takes the member. One that is not a string reads as not reported.
+type wireLocationEntry struct {
+	model.UnresolvedLocationEntry
+	VerticalAccuracy json.RawMessage `json:"verticalAccuracy"`
+}
+
 // buildLocationsPayloadFromBytes is BuildLocationsPayload from the payload object's JSON bytes.
 func (jd *JsonDecoder) buildLocationsPayloadFromBytes(locbytes []byte, probe bool) (*model.UnresolvedLocationsPayload, error) {
 	if probe {
@@ -311,14 +327,22 @@ func (jd *JsonDecoder) buildLocationsPayloadFromBytes(locbytes []byte, probe boo
 			return nil, err
 		}
 	}
-	payload := &model.UnresolvedLocationsPayload{}
-	if err := json.Unmarshal(locbytes, payload); err != nil {
+	var wire struct {
+		Entries []wireLocationEntry `json:"entries"`
+	}
+	if err := json.Unmarshal(locbytes, &wire); err != nil {
 		return nil, atPointer(payloadErrorPointer(err), err)
 	}
-	if len(payload.Entries) == 0 {
+	if len(wire.Entries) == 0 {
 		return nil, errNoEntries("location", `{"entries":[{"latitude":"...","longitude":"..."}]}`)
 	}
+	payload := &model.UnresolvedLocationsPayload{Entries: make([]model.UnresolvedLocationEntry, len(wire.Entries))}
 	for i := range payload.Entries {
+		payload.Entries[i] = wire.Entries[i].UnresolvedLocationEntry
+		var vertical *string
+		if json.Unmarshal(wire.Entries[i].VerticalAccuracy, &vertical) == nil {
+			payload.Entries[i].VerticalAccuracy = vertical
+		}
 		if err := validateLocationEntry(i, &payload.Entries[i]); err != nil {
 			return nil, err
 		}
