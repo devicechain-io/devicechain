@@ -55,6 +55,8 @@ func seedTenantUserManagement(t *testing.T, db *gorm.DB, tenant string, base int
 	mustExec(t, db, `INSERT INTO "user-management".iam_saml_certificates
 		(connection_id, tenant_id, fingerprint, key_digest, certificate, not_before, not_after, state, staged_at, staged_by)
 		VALUES (?, ?, 'f', 'k', 'pem', now(), now(), 'staged', now(), 'drill')`, base+22, tenant)
+	mustExec(t, db, `INSERT INTO "user-management".iam_saml_assertions (connection_id, tenant_id, assertion_id, expires_at)
+		VALUES (?, ?, 'a', now())`, base+22, tenant)
 	mustExec(t, db, `INSERT INTO "user-management".iam_membership_tenant_roles (membership_id, role_id)
 	             VALUES (?, ?)`, base+5, sharedRoleID)
 }

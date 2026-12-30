@@ -42,6 +42,9 @@ type SamlConnection struct {
 	// Enabled is this connection's own switch. The one on the IdpConnection row stays off for
 	// good, because that is the one an earlier pod reads. Nothing sets this one yet.
 	Enabled bool
+	// AllowedAuthnContexts are the ways of authenticating at the provider that count here. An
+	// empty list allows none. Nothing sets it yet.
+	AllowedAuthnContexts []string `gorm:"serializer:json;not null;default:'[]'"`
 	// TrustRevision moves with every change to what is trusted or proposed.
 	TrustRevision int64
 }
@@ -81,6 +84,17 @@ type SamlCertificate struct {
 }
 
 func (SamlCertificate) TableName() string { return "iam_saml_certificates" }
+
+// SamlAssertion is an assertion somebody signed in with, kept until its provider's own dates
+// refuse it.
+type SamlAssertion struct {
+	ConnectionID uint   `gorm:"primaryKey;autoIncrement:false"`
+	AssertionID  string `gorm:"primaryKey"`
+	TenantId     string
+	ExpiresAt    time.Time
+}
+
+func (SamlAssertion) TableName() string { return "iam_saml_assertions" }
 
 // SamlProposal is what a provider's metadata says. Nothing in it is trusted by being stored.
 type SamlProposal struct {

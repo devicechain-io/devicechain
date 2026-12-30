@@ -154,6 +154,10 @@ ALTER TABLE ONLY "user-management".iam_report_permissions ALTER COLUMN id SET DE
 ALTER TABLE ONLY "user-management".iam_roles
  ADD CONSTRAINT iam_roles_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_roles ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_roles_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_saml_assertions
+ ADD CONSTRAINT fk_iam_saml_connections_assertions FOREIGN KEY (connection_id, tenant_id) REFERENCES "user-management".iam_saml_connections(connection_id, tenant_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_saml_assertions
+ ADD CONSTRAINT iam_saml_assertions_pkey PRIMARY KEY (connection_id, assertion_id);
 ALTER TABLE ONLY "user-management".iam_saml_certificates
  ADD CONSTRAINT fk_iam_saml_connections_certificates FOREIGN KEY (connection_id, tenant_id) REFERENCES "user-management".iam_saml_connections(connection_id, tenant_id) ON DELETE CASCADE;
 ALTER TABLE ONLY "user-management".iam_saml_certificates
@@ -446,6 +450,8 @@ CREATE INDEX idx_iam_oauth_clients_deleted_at ON "user-management".iam_oauth_cli
 CREATE INDEX idx_iam_report_permissions_membership ON "user-management".iam_report_permissions USING btree (membership_id);
 CREATE INDEX idx_iam_report_permissions_tenant ON "user-management".iam_report_permissions USING btree (tenant_id);
 CREATE INDEX idx_iam_roles_deleted_at ON "user-management".iam_roles USING btree (deleted_at);
+CREATE INDEX idx_iam_saml_assertions_expires ON "user-management".iam_saml_assertions USING btree (connection_id, expires_at);
+CREATE INDEX idx_iam_saml_assertions_tenant_id ON "user-management".iam_saml_assertions USING btree (tenant_id);
 CREATE INDEX idx_iam_saml_certificates_tenant_id ON "user-management".iam_saml_certificates USING btree (tenant_id);
 CREATE INDEX idx_iam_service_account_secrets_account ON "user-management".iam_service_account_secrets USING btree (service_account_id);
 CREATE INDEX idx_iam_tenant_purges_completed_at ON "user-management".iam_tenant_purges USING btree (completed_at);
@@ -1097,6 +1103,12 @@ CREATE TABLE "user-management".iam_roles (
  authorities text,
  tenant_id character varying(128)
 );
+CREATE TABLE "user-management".iam_saml_assertions (
+ connection_id bigint NOT NULL,
+ assertion_id character varying(256) NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ expires_at timestamp with time zone NOT NULL
+);
 CREATE TABLE "user-management".iam_saml_certificates (
  id bigint NOT NULL,
  connection_id bigint NOT NULL,
@@ -1127,6 +1139,7 @@ CREATE TABLE "user-management".iam_saml_connections (
  pending_sso_url character varying(2048) DEFAULT ''::character varying NOT NULL,
  enabled boolean DEFAULT false NOT NULL,
  trust_revision bigint DEFAULT 1 NOT NULL,
+ allowed_authn_contexts text DEFAULT '[]'::text NOT NULL,
  CONSTRAINT chk_iam_saml_connections_enabled CHECK (((NOT enabled) OR ((sso_url)::text <> ''::text))),
  CONSTRAINT chk_iam_saml_connections_sso_url CHECK ((((sso_url)::text = ''::text) OR ((sso_url_approved_at IS NOT NULL) AND ((sso_url_approved_by)::text <> ''::text))))
 );

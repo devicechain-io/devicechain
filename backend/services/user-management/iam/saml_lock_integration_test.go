@@ -323,6 +323,43 @@ func TestSamlPgRetireAgainstTheErasure(t *testing.T) {
 	})
 }
 
+// Two pods are handed the same assertion at once: the second waits for the first and is refused.
+// Sign-ins with others wait for nobody, not even over the ended rows both would clear away.
+func TestSamlPgAnAssertionIsUsedOnceAcrossPods(t *testing.T) {
+	f := newSamlPg(t)
+	ctx := context.Background()
+	c := &SamlConnection{ConnectionID: f.conn.ID, TenantId: "acme"}
+	later := time.Now().Add(time.Hour)
+	require.NoError(t, f.s.UseSamlAssertion(ctx, c, "ended", later))
+	require.NoError(t, f.db.Model(&SamlAssertion{}).Where("assertion_id = 'ended'").Update("expires_at", time.Now().Add(-time.Hour)).Error)
+	use := func(id string) <-chan error {
+		return async(func() error { return f.s.UseSamlAssertion(ctx, c, id, later) })
+	}
+
+	held, commit := make(chan struct{}), make(chan struct{})
+	first := async(func() error {
+		return f.s.InTransaction(ctx, func(tx *Store) error {
+			err := tx.UseSamlAssertion(ctx, c, "same", later)
+			close(held)
+			<-commit
+			return err
+		})
+	})
+	<-held
+	second := use("same")
+	requireWaiting(t, second, "the same assertion")
+	require.NoError(t, receive(t, use("other")))
+	close(commit)
+	require.NoError(t, receive(t, first))
+	require.ErrorIs(t, receive(t, second), ErrSamlReplayed)
+
+	var left []string
+	require.NoError(t, f.db.Model(&SamlAssertion{}).Order("assertion_id").Pluck("assertion_id", &left).Error)
+	require.Equal(t, []string{"other", "same"}, left)
+	require.NoError(t, f.remove(ctx))
+	require.Zero(t, count(t, f.s, &SamlAssertion{}))
+}
+
 func TestSamlPgATakenTokenIsRefusedInOurOwnWords(t *testing.T) {
 	f := newSamlPg(t)
 	err := f.create(context.Background(), f.connection("acme-saml"))
@@ -340,6 +377,7 @@ func TestSamlPgTheMigrationDoesNotWaitForReadersOfTheServedTenants(t *testing.T)
 	defer cancel()
 	db := s.sys(ctx)
 	for _, undo := range []string{
+		`DROP TABLE "user-management".iam_saml_assertions`,
 		`DROP TABLE "user-management".iam_saml_certificates`, `DROP TABLE "user-management".iam_saml_connections`,
 		`ALTER TABLE "user-management".iam_idp_connections DROP COLUMN protocol`,
 	} {

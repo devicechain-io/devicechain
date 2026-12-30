@@ -284,7 +284,7 @@ func (s *Store) DeleteIdpConnection(ctx context.Context, store secrets.SecretSto
 		// Children before parents, so the order is right whether or not the database is
 		// enforcing the foreign keys that would also do it.
 		for _, model := range []any{
-			&SamlCertificate{}, &SamlConnection{},
+			&SamlAssertion{}, &SamlCertificate{}, &SamlConnection{},
 			&IdpRoleMapping{}, &IdpConnectionTenant{}, &IdpConnectionDomain{},
 			&IdentityLink{}, &SsoLinkRequest{},
 		} {

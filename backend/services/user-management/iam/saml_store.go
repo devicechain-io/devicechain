@@ -27,6 +27,8 @@ var (
 	ErrSamlNoSuchCertificate = rdb.NewNotFound("the connection has no certificate with this fingerprint")
 	// ErrSamlEndpoint refuses approving an address other than the proposed one.
 	ErrSamlEndpoint = errors.New("this is not the sign-in address waiting to be approved")
+	// ErrSamlReplayed refuses an assertion that was used before, or whose time has passed.
+	ErrSamlReplayed = errors.New("the assertion was used before")
 	// ErrSamlStale refuses a decision made about a state that has changed since.
 	ErrSamlStale = rdb.NewStaleWriteError("SAML connection")
 )
@@ -354,4 +356,39 @@ func (s *Store) SamlForSignIn(ctx context.Context, connectionID uint) (*SamlDeta
 		return nil, err
 	}
 	return d, nil
+}
+
+// samlPruneBatch is how many ended assertions one sign-in clears away at most.
+const samlPruneBatch = 500
+
+// UseSamlAssertion records that an assertion is being signed in with, or refuses with
+// ErrSamlReplayed. It must succeed before anything is written on the assertion's word. until is
+// when the assertion's own dates have it refused.
+//
+// The clock is read AFTER the insert. Ended rows are deleted by this same clock, so a sign-in that
+// was held up since its assertion was checked, long enough for the row it repeats to be gone,
+// finds here that the time has passed.
+func (s *Store) UseSamlAssertion(ctx context.Context, c *SamlConnection, assertionID string, until time.Time) error {
+	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		row := SamlAssertion{ConnectionID: c.ConnectionID, TenantId: c.TenantId, AssertionID: assertionID, ExpiresAt: until}
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrSamlReplayed
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		if !now.Before(until) {
+			return ErrSamlReplayed
+		}
+		// Rows another sign-in is clearing are left to it, so two of them never wait for each other.
+		ended := tx.Model(&SamlAssertion{}).Select("assertion_id").
+			Where("connection_id = ? AND expires_at <= ?", c.ConnectionID, now).Order("assertion_id").Limit(samlPruneBatch).
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+		return tx.Where("connection_id = ? AND assertion_id IN (?)", c.ConnectionID, ended).Delete(&SamlAssertion{}).Error
+	})
 }

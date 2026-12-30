@@ -196,3 +196,29 @@ func TestASamlConnectionIsNoWayInForATenantThatRequiresSso(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, n)
 }
+
+// An assertion is used once on its connection. What has ended is cleared away, and by then its
+// own date refuses it here too, however long ago it was checked.
+func TestASamlAssertionIsUsedOnce(t *testing.T) {
+	s := newSsoStore(t)
+	ctx := context.Background()
+	ssoTenant(t, s, "acme")
+	_, one := samlConnectionFor(t, s, "one", "acme")
+	_, two := samlConnectionFor(t, s, "two", "acme")
+	later := time.Now().Add(time.Hour)
+	ids := func() []string {
+		var out []string
+		require.NoError(t, s.sys(ctx).Model(&SamlAssertion{}).Order("connection_id, assertion_id").Pluck("assertion_id", &out).Error)
+		return out
+	}
+	require.NoError(t, s.UseSamlAssertion(ctx, one, "a", later))
+	require.ErrorIs(t, s.UseSamlAssertion(ctx, one, "a", later), ErrSamlReplayed)
+	require.ErrorIs(t, s.UseSamlAssertion(ctx, one, "a", later.Add(time.Hour)), ErrSamlReplayed)
+	require.NoError(t, s.UseSamlAssertion(ctx, two, "a", later), "another provider's IDs are its own")
+	require.ErrorIs(t, s.UseSamlAssertion(ctx, one, "late", time.Now().Add(-time.Millisecond)), ErrSamlReplayed)
+	require.Equal(t, []string{"a", "a"}, ids())
+
+	require.NoError(t, s.sys(ctx).Model(&SamlAssertion{}).Where("connection_id = ?", one.ConnectionID).Update("expires_at", time.Now().Add(-time.Second)).Error)
+	require.NoError(t, s.UseSamlAssertion(ctx, one, "b", later))
+	require.Equal(t, []string{"b", "a"}, ids(), "only what has ended goes")
+}
