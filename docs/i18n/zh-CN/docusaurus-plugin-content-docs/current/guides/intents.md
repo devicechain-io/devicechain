@@ -276,7 +276,7 @@ mutation Publish($token: String!, $digest: String!) {
 
 ### 执行限制 {#acting-intents-limits}
 
-- 每个意图同一时间只有一个批量变更，彼此至少间隔 15 分钟，最多 50 台设备，每秒一台。
+- 每个意图同一时间只有一个批量变更，最多 50 台设备，每秒一台。两次变更至少间隔 15 分钟；如果已批准规格中的 `reconcile.minIntervalSeconds` 更长，则以它为准。
 - 每台设备的更改次数不超过意图自身的每日限制。一个租户的所有意图合计最多使用其每日批量变更数的一半。
 - 当一个批量变更中十分之一的设备失败，或十分之一的设备在一小时内没有上报时，意图会自动停止。少于 20 台设备的批量变更中，一台即会停止。
 - 只更改已审核的设备。设备组中出现新设备、发布新版本、批准被撤销或过期、所有者失去访问权限，或审核人失去所需权限、其身份被重置或删除时，意图会停止并需要重新审核。
@@ -299,13 +299,14 @@ mutation Publish($token: String!, $digest: String!) {
 
 | `waitingCode` 或 `stopCode` | 含义 |
 | --- | --- |
-| `WAVE_OPEN`、`WAVE_INTERVAL` | 上一个批量变更仍在等待结果，或距今不足 15 分钟。 |
+| `WAVE_OPEN`、`WAVE_INTERVAL` | 上一个批量变更仍在等待结果，或下一个尚未到时间：距今不足 15 分钟，或不足更长的已批准间隔。 |
 | `NOTHING_ELIGIBLE` | 目前没有既需要更改又允许更改的设备。 |
 | `TENANT_WAVE_LIMIT` | 该租户的意图已用完其一半的每日批量变更数。 |
 | `DESIRED_CONFIGURATION_CLOSED` | 该租户强制执行控制保持和声明。 |
 | `AWAITING_CONFIRMATION` | 刚刚启动：批准的首次确认将在一分钟内到来。 |
 | `WAVE_FAILED` | 无法创建或启动批量变更，例如租户正在运行的批量变更过多。系统会重试。 |
-| `UNREVIEWED_MEMBER` | 已停止：设备组中有未经审核的设备。 |
+| `UNREVIEWED_MEMBER`、`TARGET_TOO_LARGE` | 已停止：设备组中有未经审核的设备，或设备数量超过已批准的上限。 |
+| `AUTHORITY_REVOKED` | 已停止：启动该意图的人员失去了启动所需的某项权限。 |
 | `PLAN_CHANGED` | 在首个批量变更之前已停止：已审核的计划不再是最新计划。 |
 | `FAILURE_THRESHOLD`、`AMBIGUITY_THRESHOLD` | 已停止：失败或未响应的设备过多。 |
 | `APPROVAL_WITHDRAWN`、`APPROVAL_EXPIRED`、`REVIEWER_LOST` | 已停止：批准不再涵盖该意图，或某位审核人不再符合条件。 |

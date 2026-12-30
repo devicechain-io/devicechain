@@ -7,10 +7,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/internal/intentseam"
 	"github.com/devicechain-io/dc-microservice/approval"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
@@ -99,11 +101,21 @@ func actingOn(t *testing.T, d *driveEnv) *actingEnv {
 	return e
 }
 
-// reviewersFake is user-management: every reviewer qualifies, unless lost or unreachable.
+// reviewersFake is user-management: every reviewer qualifies, unless lost or unreachable, and the person who
+// started the intent holds every permission a start needs, unless revoked or unanswered.
 type reviewersFake struct {
 	PrincipalStandingChecker
-	lost bool
-	err  error
+	lost       bool
+	err        error
+	revoked    string
+	unanswered error
+}
+
+func (f *reviewersFake) PrincipalStanding(_ context.Context, principals, authorities []string) (map[string]bool, error) {
+	if f.unanswered != nil {
+		return nil, f.unanswered
+	}
+	return map[string]bool{alice.Name: principals[0] == alice.Name && !slices.Contains(authorities, f.revoked)}, nil
 }
 
 func (f *reviewersFake) ApproverIncarnation(context.Context, PrincipalSession, []string) (string, error) {
@@ -419,6 +431,30 @@ func TestWavesAreSpacedAndOneAtATime(t *testing.T) {
 	e.run(t, IntentWaveInterval)
 	e.now = at.Add(intentWaveInterval)
 	require.NotEqual(t, first, e.run(t, "").Permit.LastWaveToken)
+}
+
+// The approved interval holds when it is longer than fifteen minutes, before the plan and under the lock.
+func TestAWaveWaitsForTheApprovedInterval(t *testing.T) {
+	e := actingFixture(t, 1)
+	spec, err := intent.Parse([]byte(e.offer.Spec))
+	require.NoError(t, err)
+	spec.Reconcile.MinIntervalSeconds = 3600
+	doc, err := intent.Canonical(spec)
+	require.NoError(t, err)
+	e.offer.Spec = string(doc)
+	e.offer.SpecDigest, err = intent.SpecDigest(spec)
+	require.NoError(t, err)
+	e.start(t)
+	permit := e.run(t, "").Permit
+	e.finish(t, "", 0)
+	at := e.now
+	for _, after := range []time.Duration{intentWaveInterval, time.Hour - time.Second} {
+		e.now = at.Add(after)
+		require.Equal(t, permit.LastWaveToken, e.run(t, IntentWaveInterval).Permit.LastWaveToken)
+		requireFleetCode(t, e.create("early", permit), IntentWaveInterval)
+	}
+	e.now = at.Add(time.Hour)
+	require.NotEqual(t, permit.LastWaveToken, e.run(t, "").Permit.LastWaveToken)
 }
 
 // create asks for a wave directly, past the unlocked look RunIntentWave takes first.
@@ -850,6 +886,69 @@ func TestAnApprovalThatNoLongerStandsClosesThePermit(t *testing.T) {
 	})
 }
 
+// Each permission a start needs is needed at every confirmation, before the first wave and during one.
+func TestAnIntentStopsWhenItsStarterLosesAPermission(t *testing.T) {
+	for _, authority := range []auth.Authority{auth.IntentActuationPolicy, auth.DeviceWrite, auth.FleetOperate} {
+		for name, acting := range map[string]bool{"before the first wave": false, "during a wave": true} {
+			t.Run(string(authority)+" "+name, func(t *testing.T) {
+				e := actingFixture(t, 1)
+				e.start(t)
+				if acting {
+					e.run(t, "")
+				}
+				e.reviewers().revoked = string(authority)
+				row := e.run(t, FleetPauseAuthorityRevoked)
+				require.Equal(t, []string{IntentExecutionStopped, FleetPauseAuthorityRevoked}, []string{row.State, row.Permit.StopCode})
+				if acting {
+					require.Equal(t, FleetDispatchAborted, e.operation(t).Dispatch)
+				}
+				e.reviewers().revoked = ""
+				e.run(t, IntentExecutionNotActive)
+			})
+		}
+	}
+}
+
+func TestAnUnansweredStarterCheckRenewsAndClosesNothing(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	before := e.run(t, "")
+	e.now = e.now.Add(time.Minute)
+	e.reviewers().unanswered = errors.New("unreachable")
+	_, err := e.api.RunIntentWave(e.ctx, before.Permit.ID, "")
+	require.Error(t, err)
+	after := e.row(t)
+	require.Equal(t, IntentExecutionActive, after.State)
+	require.True(t, before.Permit.LeaseUntil.Equal(*after.Permit.LeaseUntil), "the lease was renewed without an answer")
+	e.reviewers().unanswered = nil
+	require.True(t, e.run(t, IntentWaveOpen).Permit.LeaseUntil.After(*before.Permit.LeaseUntil))
+}
+
+// The driver of an intent's wave asks for the permission to let intents act too.
+func TestAnIntentsWaveIsDispatchedUnderEveryStartPermission(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	e.run(t, "")
+	op := e.operation(t)
+	var contract FleetOperationContract
+	require.NoError(t, e.api.RDB.DB(e.ctx).Where("operation_id = ?", op.ID).First(&contract).Error)
+	require.Equal(t, "intent:actuation-policy device:write fleet:operate", contract.Authorities.String)
+
+	e.reviewers().unanswered = errors.New("unreachable")
+	res, err := e.api.DriveFleetOperation(e.ctx, op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.Equal(t, FleetHoldAuthorityUnavailable, res.Hold)
+	require.Zero(t, res.Posted)
+
+	e.reviewers().unanswered, e.reviewers().revoked = nil, string(auth.IntentActuationPolicy)
+	res, err = e.api.DriveFleetOperation(e.ctx, op.Token, DefaultFleetCaps)
+	require.NoError(t, err)
+	require.Equal(t, FleetPauseAuthorityRevoked, res.Paused)
+	require.Zero(t, res.Posted)
+	e.reviewers().revoked = "" // The pause alone ends the permit.
+	require.Equal(t, IntentExecutionStopped, e.run(t, FleetPauseAuthorityRevoked).State)
+}
+
 // With nobody to confirm the approval, posting stops by itself.
 func TestAPermitPostsOnlyWhileItIsConfirmed(t *testing.T) {
 	e := actingFixture(t, 2)
@@ -935,6 +1034,23 @@ func TestAReusedTokenIsNotTheReviewedDevice(t *testing.T) {
 	e.run(t, "")
 	require.Equal(t, int64(e.devs[1].ID), e.lines(t)[0].TargetId.Int64)
 	require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: intentNotReviewed}, e.post(t))
+}
+
+// The newcomer may leave again: the approval people gave still ended.
+func TestAGroupOverItsApprovedCeilingClosesThePermit(t *testing.T) {
+	e := actingFixture(t, 1)
+	e.start(t)
+	e.run(t, "")
+	e.finish(t, "", 0)
+	e.now = e.now.Add(time.Hour)
+	plan := e.planned
+	e.planned = func(IntentExecutionRequest, map[int64]bool) *IntentExecutionPreview {
+		return &IntentExecutionPreview{Code: intentseam.CodeTargetTooLarge}
+	}
+	row := e.run(t, intentseam.CodeTargetTooLarge)
+	require.Equal(t, []string{IntentExecutionStopped, intentseam.CodeTargetTooLarge}, []string{row.State, row.Permit.StopCode})
+	e.planned = plan
+	e.run(t, IntentExecutionNotActive)
 }
 
 func TestANewDeviceInTheGroupClosesThePermit(t *testing.T) {

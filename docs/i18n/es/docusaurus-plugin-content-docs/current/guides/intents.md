@@ -287,7 +287,7 @@ Las intenciones que actúan son una versión preliminar y están desactivadas de
 
 ### Qué la limita {#acting-intents-limits}
 
-- Un cambio masivo a la vez por intención, con al menos 15 minutos entre ellos, para 50 dispositivos como máximo y a un dispositivo por segundo.
+- Un cambio masivo a la vez por intención, para 50 dispositivos como máximo y a un dispositivo por segundo. Entre ellos pasan al menos 15 minutos, o el `reconcile.minIntervalSeconds` de la especificación aprobada si es más largo.
 - Ningún dispositivo se cambia más veces que el límite diario de la propia intención. Todas las intenciones de un tenant usan juntas como máximo la mitad de sus cambios masivos diarios.
 - Se detiene sola cuando falla uno de cada diez dispositivos de un cambio masivo, o cuando uno de cada diez no informa en una hora. Uno solo basta en un cambio masivo de menos de 20 dispositivos.
 - Solo se cambian los dispositivos revisados. Un dispositivo nuevo en el grupo, una nueva versión publicada, una aprobación revocada o caducada, un propietario que perdió el acceso, o un revisor que perdió un permiso necesario o cuya identidad se restableció o eliminó la detienen y requieren una nueva revisión.
@@ -310,13 +310,14 @@ Detenerla conserva los valores ya enviados. Para restaurarlos, detén primero la
 
 | `waitingCode` o `stopCode` | Significado |
 | --- | --- |
-| `WAVE_OPEN`, `WAVE_INTERVAL` | El último cambio masivo aún recoge respuestas, o se hizo hace menos de 15 minutos. |
+| `WAVE_OPEN`, `WAVE_INTERVAL` | El último cambio masivo aún recoge respuestas, o aún no toca el siguiente: no han pasado 15 minutos, o el intervalo aprobado si es más largo. |
 | `NOTHING_ELIGIBLE` | Ningún dispositivo necesita el cambio y puede recibirlo ahora. |
 | `TENANT_WAVE_LIMIT` | Las intenciones del tenant usaron su mitad de los cambios masivos diarios. |
 | `DESIRED_CONFIGURATION_CLOSED` | El tenant aplica las retenciones de control y las reclamaciones. |
 | `AWAITING_CONFIRMATION` | Recién iniciada: la primera confirmación de la aprobación llegará en menos de un minuto. |
 | `WAVE_FAILED` | No se pudo crear o iniciar un cambio masivo, por ejemplo porque el tenant tiene demasiados en curso. Se vuelve a intentar. |
-| `UNREVIEWED_MEMBER` | Detenida: el grupo contiene un dispositivo que nadie revisó. |
+| `UNREVIEWED_MEMBER`, `TARGET_TOO_LARGE` | Detenida: el grupo contiene un dispositivo que nadie revisó, o más dispositivos que el límite aprobado. |
+| `AUTHORITY_REVOKED` | Detenida: la persona que inició la intención perdió un permiso necesario para iniciarla. |
 | `PLAN_CHANGED` | Detenida antes de su primer cambio masivo: el plan revisado ya no es el más reciente. |
 | `FAILURE_THRESHOLD`, `AMBIGUITY_THRESHOLD` | Detenida: fallaron demasiados dispositivos, o no respondieron. |
 | `APPROVAL_WITHDRAWN`, `APPROVAL_EXPIRED`, `REVIEWER_LOST` | Detenida: la aprobación ya no cubre la intención, o un revisor ya no cumple los requisitos. |
