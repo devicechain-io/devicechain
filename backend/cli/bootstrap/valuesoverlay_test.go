@@ -164,6 +164,8 @@ fleetSnapshotScalePreview:
   enabled: true
 zones3dPreview:
   enabled: true
+gatewayConfigPreview:
+  enabled: true
 usageReports:
   enabled: true
 functionalAreas:
@@ -207,6 +209,9 @@ functionalAreas:
 	}
 	if optIn := envOf(*dm, "DC_ZONES_3D_PREVIEW"); optIn == nil || optIn.Value != "true" {
 		t.Errorf("DC_ZONES_3D_PREVIEW after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_GATEWAY_DESIRED_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("DC_GATEWAY_DESIRED_PREVIEW after upgrade = %v, want true", optIn)
 	}
 	checkShareLinkTenantEnv(t, manifest, "acme,west")
 }

@@ -387,6 +387,10 @@ spec:
             - name: DC_AREAS_3D_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.gatewayConfigPreview | default dict).enabled) }}
+            - name: DC_GATEWAY_DESIRED_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if $usageReports }}
             - name: DC_USAGE_REPORTS
               value: "true"
