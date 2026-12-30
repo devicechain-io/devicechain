@@ -1,0 +1,16 @@
+{
+  "base": "https://localhost",
+  "forward": "NODE_CONTAINER:443",
+  "tenant": "Tenant name as shown",
+  "provider": "claude",
+  "oauthClient": "desktop-assistant",
+  "scopes": "read-only act:alarms act:commands",
+  "superuser": { "email": "", "password": "" },
+  "admin": { "email": "", "password": "", "totp": "" },
+  "member": { "email": "", "password": "" },
+  "approver": { "email": "", "password": "", "totp": "" },
+  "dashboard": { "token": "cold-rooms", "shows": "Temperature" },
+  "alarmName": "Too warm",
+  "status": { "device": "cold-room-3", "name": "Cold room 3", "alarm": "too-warm", "readings": ["battery", "humidity", "temperature"], "unit": "°C" },
+  "command": { "device": "air-1", "name": "set-fan-speed", "payload": { "percent": 60 } }
+}

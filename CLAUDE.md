@@ -188,6 +188,8 @@ hack/                         license headers, dev scripts, and the VALIDATION R
                               `provider-console-rig.sh` checks the stamped private rollout, enrollment,
                               publication, both sign-ins, project isolation, revocation, databases and
                               unchanged observer and ordinary instance on its own kind cluster.
+                              `ui-check.sh` looks at a RUNNING instance's console in a real browser (phone widths,
+                              an assistant's approved command, a drafted solution); run it on every release candidate.
                               All need a real cluster for live runs, and all carry a NEGATIVE
                               CONTROL: a check is worth nothing until it has been shown to fail
 _legacy/                      archived pre-migration SiteWhere code — NOT in the workspace, not built; do not edit
