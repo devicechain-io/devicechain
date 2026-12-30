@@ -5,10 +5,9 @@ package main
 
 const (
 	buildingsPreviewOff = "every building door answers FORBIDDEN until an operator sets DC_BUILDINGS_PREVIEW, and the probe's " +
-		"instance does not. The GraphQL wire tests read all six with the switch on. The building probe replaces this exemption."
-	buildingStorageOnly = "written only while the buildings Preview is on, which it is not on the probe's instance, and a plan cannot " +
-		"be published before its picture is uploaded, which no door does yet. Piece 12 replaces this exemption with the create, " +
-		"publish, placement and picture probe."
+		"instance does not. The GraphQL wire tests use them with the switch on."
+	buildingStorageOnly = "written only while the buildings Preview is on, which it is not on the probe's instance. The buildings " +
+		"tests write it with the switch on."
 )
 const packagesPreviewOff = "The probe leaves DC_AUTOMATION_PACKAGES_PREVIEW off, so export, plan and apply are forbidden and no package receipt is written."
 
