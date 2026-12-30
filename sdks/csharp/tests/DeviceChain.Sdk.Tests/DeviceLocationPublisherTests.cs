@@ -54,6 +54,7 @@ public class DeviceLocationPublisherTests
         {
             Elevation = 320.53,
             Accuracy = 4.27,
+            VerticalAccuracy = 0.35,
             Speed = 1.83,
             Heading = 271.53,
         };
@@ -78,6 +79,7 @@ public class DeviceLocationPublisherTests
                      ("longitude", "-84.38812345"),
                      ("elevation", "320.53"),
                      ("accuracy", "4.27"),
+                     ("verticalAccuracy", "0.35"),
                      ("speed", "1.83"),
                      ("heading", "271.53"),
                      ("occurredTime", OccurredJson),
@@ -116,7 +118,7 @@ public class DeviceLocationPublisherTests
 
         StubHandler.Call call = Assert.Single(handler.Calls);
         JsonElement entry = Entry(call);
-        foreach (string field in new[] { "elevation", "accuracy", "speed", "heading" })
+        foreach (string field in new[] { "elevation", "accuracy", "verticalAccuracy", "speed", "heading" })
         {
             Assert.False(entry.TryGetProperty(field, out _), $"{field} must be absent when unreported");
             Assert.DoesNotContain($"\"{field}\"", call.Body);
@@ -133,11 +135,11 @@ public class DeviceLocationPublisherTests
     public async Task A_measured_zero_optional_is_emitted_rather_than_dropped()
     {
         StubHandler handler = Accepting();
-        var fix = new LocationFix(33.749, -84.388) { Speed = 0, Heading = 0, Accuracy = 0, Elevation = 0 };
+        var fix = new LocationFix(33.749, -84.388) { Speed = 0, Heading = 0, Accuracy = 0, VerticalAccuracy = 0, Elevation = 0 };
         await Publisher(handler).EmitLocationAsync("dev-1", "cred-9", fix, Occurred);
 
         JsonElement entry = Entry(Assert.Single(handler.Calls));
-        foreach (string field in new[] { "elevation", "accuracy", "speed", "heading" })
+        foreach (string field in new[] { "elevation", "accuracy", "verticalAccuracy", "speed", "heading" })
         {
             Assert.Equal("0", entry.GetProperty(field).GetString());
         }
@@ -255,6 +257,8 @@ public class DeviceLocationPublisherTests
     [InlineData("heading", 359.99999)]
     [InlineData("heading", -0.0001)]
     [InlineData("accuracy", -0.5)]
+    [InlineData("verticalAccuracy", -0.5)]
+    [InlineData("verticalAccuracy", 100000000.0)]
     [InlineData("speed", -0.5)]
     [InlineData("elevation", 100000000.0)]
     [InlineData("elevation", -100000000.0)]
@@ -267,6 +271,7 @@ public class DeviceLocationPublisherTests
         {
             Elevation = field == "elevation" ? value : null,
             Accuracy = field == "accuracy" ? value : null,
+            VerticalAccuracy = field == "verticalAccuracy" ? value : null,
             Speed = field == "speed" ? value : null,
             Heading = field == "heading" ? value : null,
         };

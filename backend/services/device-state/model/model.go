@@ -251,11 +251,25 @@ type LatestLocation struct {
 	Accuracy    sql.NullFloat64 `gorm:"type:decimal(12,4)"`
 	Speed       sql.NullFloat64 `gorm:"type:decimal(12,4)"`
 	Heading     sql.NullFloat64 `gorm:"type:decimal(7,4)"`
+	// VerticalAccuracy is the stated error of Elevation in metres. VerticalAccuracyAt is the
+	// OccurredTime of the fix that stated it: a pod of an older release replaces the fix
+	// without touching either column, so read it through ReportedVerticalAccuracy.
+	VerticalAccuracy   sql.NullFloat64 `gorm:"type:decimal(12,4)"`
+	VerticalAccuracyAt sql.NullTime
 	// OccurredTime is the fix's own event time, and it is the projection's ORDERING
 	// KEY, not decoration: the merge only advances a row when the incoming fix is
 	// strictly newer, so a redelivered or out-of-order fix can never move a device
 	// backwards to a position it has already left.
 	OccurredTime time.Time
+}
+
+// ReportedVerticalAccuracy is the vertical error of this fix, NULL when the stored one
+// belongs to an earlier fix.
+func (l *LatestLocation) ReportedVerticalAccuracy() sql.NullFloat64 {
+	if !l.VerticalAccuracyAt.Valid || !l.VerticalAccuracyAt.Time.Equal(l.OccurredTime) {
+		return sql.NullFloat64{}
+	}
+	return l.VerticalAccuracy
 }
 
 // AuditExempt: a high-volume derived position projection, not a control-plane
@@ -278,6 +292,8 @@ type LatestLocationInput struct {
 	Speed        sql.NullFloat64
 	Heading      sql.NullFloat64
 	OccurredTime time.Time
+	// VerticalAccuracy is the stated error of Elevation in metres.
+	VerticalAccuracy sql.NullFloat64
 }
 
 // Search criteria for locating device states. Note: DeviceToken is filterable via

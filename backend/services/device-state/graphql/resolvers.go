@@ -362,8 +362,11 @@ func (r *LatestLocationResolver) Latitude() *float64  { return nullFloat(r.M.Lat
 func (r *LatestLocationResolver) Longitude() *float64 { return nullFloat(r.M.Longitude) }
 func (r *LatestLocationResolver) Elevation() *float64 { return nullFloat(r.M.Elevation) }
 func (r *LatestLocationResolver) Accuracy() *float64  { return nullFloat(r.M.Accuracy) }
-func (r *LatestLocationResolver) Speed() *float64     { return nullFloat(r.M.Speed) }
-func (r *LatestLocationResolver) Heading() *float64   { return nullFloat(r.M.Heading) }
+func (r *LatestLocationResolver) VerticalAccuracy() *float64 {
+	return nullFloat(r.M.ReportedVerticalAccuracy())
+}
+func (r *LatestLocationResolver) Speed() *float64   { return nullFloat(r.M.Speed) }
+func (r *LatestLocationResolver) Heading() *float64 { return nullFloat(r.M.Heading) }
 
 // OccurredTime is the fix's timestamp; it is a required field and always set.
 func (r *LatestLocationResolver) OccurredTime() string {
