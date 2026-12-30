@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // What the plan and its editor draw the same way.
+import type { MouseEvent } from 'react';
 import { cn } from '@/lib/utils';
 import type { LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { metresText } from './plan-device';
@@ -29,7 +30,7 @@ export function nameRect(name: string, corners: Point[]): LabelRect | undefined 
   return { left, top: Math.min(...corners.map(([, y]) => y)) + 6, width, height: 15 };
 }
 
-export function Room({ room, corners, name, over, chosen, alarm, onChoose }: { room: string; corners: Point[]; name: LabelRect | undefined; over: boolean; chosen: boolean; alarm: boolean; onChoose?: () => void }) {
+export function Room({ room, corners, name, over, chosen, alarm, onChoose }: { room: string; corners: Point[]; name: LabelRect | undefined; over: boolean; chosen: boolean; alarm: boolean; onChoose?: (event: MouseEvent<SVGElement>) => void }) {
   return (
     <g>
       <polygon
@@ -39,12 +40,14 @@ export function Room({ room, corners, name, over, chosen, alarm, onChoose }: { r
         className={cn(onChoose && 'cursor-pointer', 'stroke-muted-foreground stroke-2',
           alarm ? 'fill-destructive/15' : chosen ? 'fill-primary/20' : over ? 'fill-primary/5' : 'fill-muted', chosen && 'stroke-primary stroke-3')}
       />
-      {name && (
-        <text x={name.left} y={name.top + 12} className="pointer-events-none fill-foreground stroke-card text-xs font-medium [paint-order:stroke]" strokeWidth={4}>{room}</text>
-      )}
+      {name && <RoomName room={room} at={name} />}
     </g>
   );
 }
+
+export const RoomName = ({ room, at }: { room: string; at: LabelRect }) => (
+  <text x={at.left} y={at.top + 12} className="pointer-events-none fill-foreground stroke-card text-xs font-medium [paint-order:stroke]" strokeWidth={4}>{room}</text>
+);
 
 /** Something seen from above. The arrow before its front keeps its size, so that it is seen at any zoom. */
 export function Outline({ ring, middle, front, chosen }: { ring: Point[]; middle: Point; front: Point; chosen: boolean }) {
@@ -56,6 +59,21 @@ export function Outline({ ring, middle, front, chosen }: { ring: Point[]; middle
       <polygon data-outline points={ring.map((corner) => corner.join(',')).join(' ')} className={cn('stroke-primary', chosen ? 'fill-primary/50 stroke-3' : 'fill-primary/25 stroke-2')} />
       <polygon data-front points={arrow.map((corner) => corner.join(',')).join(' ')} className="fill-primary stroke-card" />
     </>
+  );
+}
+
+/** A pipe seen from above. Its arrow sits on its longest piece and keeps its size. */
+export function PipeLine({ name, way, width, chosen }: { name: string; way: Point[]; width: number; chosen: boolean }) {
+  const pieces = way.slice(1).map(([x, y], i) => ({ x: (x + way[i][0]) / 2, y: (y + way[i][1]) / 2, long: Math.hypot(x - way[i][0], y - way[i][1]), turn: (Math.atan2(y - way[i][1], x - way[i][0]) * 180) / Math.PI }));
+  const longest = [...pieces].sort((a, b) => b.long - a.long)[0];
+  const line = { points: way.map((place) => place.join(',')).join(' '), strokeLinejoin: 'round' as const };
+  return (
+    <g data-pipe={name}>
+      <polyline {...line} strokeWidth={width + 4} className="fill-none stroke-card" />
+      <polyline {...line} strokeWidth={width + (chosen ? 1 : 0)} className={cn('fill-none', chosen ? 'stroke-primary' : 'stroke-muted-foreground')} />
+      {chosen && way.slice(1, -1).map(([x, y], i) => <circle key={i} cx={x} cy={y} r={width / 2 + 3} className="fill-card stroke-primary stroke-2" />)}
+      {longest?.long > 12 && <path d="M-6 -7L8 0L-6 7Z" transform={`translate(${longest.x} ${longest.y}) rotate(${longest.turn})`} className={cn('stroke-card', chosen ? 'fill-primary' : 'fill-foreground')} />}
+    </g>
   );
 }
 

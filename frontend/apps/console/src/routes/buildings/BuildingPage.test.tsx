@@ -61,9 +61,10 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); setAuthTokenGetter(null); vi.unstubAllGlobals(); });
 
-const show = (path = '/buildings/hq') => render(
-  <MemoryRouter initialEntries={[path]}><Routes><Route path="/buildings" element={<BuildingsPage />} /><Route path="/buildings/:token" element={<BuildingPage />} /></Routes></MemoryRouter>,
+const at = (path = '/buildings/hq') => (
+  <MemoryRouter initialEntries={[path]}><Routes><Route path="/buildings" element={<BuildingsPage />} /><Route path="/buildings/:token" element={<BuildingPage />} /></Routes></MemoryRouter>
 );
+const show = (path?: string) => render(at(path));
 const pin = (token: string) => document.querySelector<HTMLElement>(`[data-pin="${token}"]`);
 const list = async () => within((await screen.findByRole('heading', { name: 'Rooms and devices' })).closest('section')!);
 
@@ -192,6 +193,29 @@ it('says what a member without state and alarm rights is missing, and does not a
   expect(await screen.findByText(/You cannot see readings/)).toBeTruthy();
   expect(screen.getByText(/You cannot see alarms/)).toBeTruthy();
   await waitFor(() => expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding', 'DeviceNames']));
+});
+
+it('positions and readings are gone at once when the member loses the right to them', async () => {
+  const { rerender } = render(at());
+  await waitFor(() => expect(document.querySelector('image')).toBeTruthy());
+  on.BuildingByToken = () => new Promise(() => {});
+  h.claims = { ...h.claims, authorities: ['device:read'] };
+  rerender(at());
+  expect(document.querySelectorAll('[data-pin], polygon, image')).toHaveLength(0);
+});
+
+it('reads a chosen device that needs a place on a crowded plan', async () => {
+  const [first] = plan().placements;
+  const crowd = Array.from({ length: 201 }, (_, i) => ({ ...first, deviceToken: `d-${i}` }));
+  const asked: string[] = [];
+  live({ ...plan(), placements: [...crowd, { ...first, deviceToken: 'tag-12', floorKey: null, roomKey: null, point: null }] as BuildingPlan['placements'] });
+  on.LatestMeasurements = ({ deviceToken }) => { asked.push(deviceToken); return { latestMeasurements: [] }; };
+  on.DeviceNames = ({ tokens }) => ({ devicesByToken: tokens.map((token: string) => ({ token, name: token })) });
+  show();
+  const tag = await screen.findByRole('button', { name: /tag-12/ });
+  expect(asked).not.toContain('tag-12');
+  fireEvent.click(tag);
+  await waitFor(() => expect(asked).toContain('tag-12'));
 });
 
 it('gives the picture back on leaving, and at once on sign-out', async () => {
@@ -384,4 +408,76 @@ it('in a building with too many devices the readings of a floor that was left ar
   // Back on its floor the old reading does not return before it was read again.
   fireEvent.click(floors().getByRole('radio', { name: /Ground floor/ }));
   expect(pump()).not.toContain('47.25');
+});
+
+// ---- Equipment on the flat plan
+
+const standing = [
+  { key: 'e1', label: 'Feed pump', kind: 'pump', floorKey: 'g', roomKey: 'plant', base: [5, 2, 0], yawDegrees: 0, size: [2, 2, 1], binding: { device: { token: 'plc-1' }, metricKey: 'running', thresholds: [], staleAfterSeconds: 90 } },
+];
+const withEquipment = (equipment: object[] = standing) => live(plan({ equipment } as object));
+const symbol = () => document.querySelector<HTMLElement>('[data-body="e1"]')!;
+const signOf = () => symbol().querySelector<HTMLElement>('[data-equipment-mark]')!.dataset.equipmentMark;
+
+it('equipment on the plan loses its colour the moment its reading is too old, between two polls', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse('2026-12-29T08:05:50Z') });
+  try {
+    withEquipment();
+    on.LatestMeasurements = () => ({ latestMeasurements: [reading('running', 1)] });
+    show();
+    await waitFor(() => expect(signOf()).toBe('running'));
+    // It speaks for 90 seconds, up to 08:06:30. The next poll comes at 08:06:50.
+    const reads = sent.filter((op) => op === 'LatestMeasurements').length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(36_000); });
+    expect(signOf()).toBe('running');
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+    expect(signOf()).toBe('unknown');
+    expect(sent.filter((op) => op === 'LatestMeasurements')).toHaveLength(reads);
+    expect(symbol().querySelector('svg')!.dataset.state).toBe('unknown');
+    expect(symbol().getAttribute('aria-label')).toContain('Out of date');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('equipment of a member without the right to readings is drawn as withheld, and its device is never asked', async () => {
+  h.claims.authorities = ['device:read', 'location:read', 'alarm:read'];
+  withEquipment();
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    show();
+    await waitFor(() => expect(symbol().getAttribute('aria-label')).toContain('Reading withheld'));
+    await aMinuteLater();
+    expect(signOf()).toBe('unknown');
+    expect(sent).not.toContain('LatestMeasurements');
+    expect(sent.filter((op) => op === 'PublishedBuilding').length).toBeGreaterThan(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('the alarm of equipment stays on the plan beside a normal reading', async () => {
+  withEquipment();
+  on.LatestMeasurements = () => ({ latestMeasurements: [{ ...reading('running', 1), occurredTime: new Date().toISOString() }] });
+  on.Alarms = () => ({ alarms: pages([alarm('plc-1', 'CRITICAL')]) });
+  show();
+  await waitFor(() => expect(signOf()).toBe('running'));
+  await waitFor(() => expect(symbol().querySelector('[data-state-mark="alarm"]')).toBeTruthy());
+});
+
+it('equipment is chosen on the plan and in the list alike, and is in the list alone without the right to its place', async () => {
+  withEquipment();
+  show();
+  const rows = await list();
+  fireEvent.click(await waitFor(symbol));
+  expect(rows.getByRole('button', { name: /^Feed pump/ }).getAttribute('aria-pressed')).toBe('true');
+  fireEvent.click(rows.getByRole('button', { name: /^Feed pump/ }));
+  expect(symbol().getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(rows.getByRole('button', { name: /^Feed pump/ }));
+  expect(symbol().getAttribute('aria-pressed')).toBe('true');
+  cleanup();
+  live({ ...withheldPlan(), equipment: standing.map((e) => ({ ...e, base: null })) } as BuildingPlan);
+  show();
+  expect((await list()).getByRole('button', { name: /^Feed pump/ })).toBeTruthy();
+  expect(document.querySelector('[data-body], [data-footprint]')).toBeNull();
 });

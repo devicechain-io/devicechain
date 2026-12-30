@@ -25,7 +25,7 @@ import '@/i18n/lazy/buildings';
 import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
 import { CustomerBuilding } from './CustomerBuilding';
 import { FloorPicker } from './FloorPicker';
-import { byElevation, settled, toDevice, toFloor, toRoom, type FloorSelection } from './floor-selection';
+import { byElevation, settled, toDevice, toEquipment, toFloor, toRoom, type FloorSelection } from './floor-selection';
 import { useLiveEquipment, type PublishedEquipment } from './live-equipment';
 import { useDeviceNames, useRefresh } from './live';
 import { LiveNotices, usePlanDevices } from './LiveDevices';
@@ -40,9 +40,10 @@ export default function BuildingPage() {
   const { claims } = useAuth();
   const session = useTenantSession();
   // Another scope or other rights are another page: nothing that was read under the old ones stays.
-  if (isScoped(claims) && hasAuthority(claims, 'device:read')) return <CustomerBuilding key={JSON.stringify([session, token, claims?.scopeAnchors, claims?.authorities])} token={token} />;
+  const reader = JSON.stringify([session, token, claims?.scopeAnchors, claims?.authorities]);
+  if (isScoped(claims) && hasAuthority(claims, 'device:read')) return <CustomerBuilding key={reader} token={token} />;
   if (!mayReadBuildings(claims)) return <PageShell title={token}><EmptyState description={t('notAllowed')} /></PageShell>;
-  return <Building key={`${session} ${token}`} token={token} />;
+  return <Building key={reader} token={token} />;
 }
 
 function Building({ token }: { token: string }) {
@@ -124,11 +125,13 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
                 <PlanView
                   rooms={floor.rooms}
                   devices={devices.filter((device) => device.floor === floor.key)}
+                  equipment={bodies.filter(({ floorKey }) => floorKey === floor.key)}
                   picture={floor.picture && typeof picture === 'object' && pictureOn ? { ...floor.picture, url: picture.url } : null}
                   backdrop={floor.picture}
                   chosen={chosen}
                   onRoom={(room) => choose(toRoom(chosen, floor.key, room))}
                   onDevice={(device) => choose(toDevice(chosen, device))}
+                  onEquipment={(body) => choose(toEquipment(chosen, body))}
                 />
               )}
             </PlanViews>

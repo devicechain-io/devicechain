@@ -102,7 +102,9 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 
 **委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程**目标为 v2.1，须待审批采用通用审批模型之后**。
 
-device-management 的 `buildingView` 查询处于预览阶段，可能在次版本中更改。
+**建筑平面图（预览）。** 在 device-management 中：`buildings`、`buildingsByToken`、`publishedBuilding`、`buildingView`、`buildingVersions`、`buildingVersion` 和 `buildingDraft` 查询；`createBuilding`、`saveBuildingDraft`、`publishBuilding`、`rollbackBuilding`、`deleteBuilding`、`placeDevice` 和 `unplaceDevice` 变更；它们传输的平面图文档（`schemaVersion` 1 至 3）；存储和读取楼层图片的地址；以及控制台的[建筑](../user-guide/buildings.md)页面。提升条件：默认的两个次版本规则。
+
+两个 npm 入口点处于预览阶段：`@devicechain/widgets/scada` 把读数转换为工艺符号的状态；`@devicechain/widget-sdk/thresholds` 无需 React 即可确定某个值所在的严重级别区间。提升条件：默认的两个次版本规则。这两个软件包的其他[入口点](../reference/npm-packages.md)仍受兼容性承诺保障。
 
 GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及枚举值，提升条件与所属操作相同。`ServiceAccount.agent` 字段不属于预览：从引入它的版本起即受兼容性承诺保护。普通服务账户的角色仍受保障。
 

@@ -7,6 +7,7 @@
 //   building-stack.html?size=limit       60 floors, 2,000 rooms and 2,000 devices, the most a building can hold
 //   &equipment                           pumps, fans, valves and tanks in every state in the basement
 //   &equipment=200                       as many as a building can hold, 100 of them on the ground floor
+//   &equipment=crowd                     a plant room where it stands close together, with devices on it
 //   &withheld                            the answer for someone who may not see where devices stand
 //   &lang=de                             the language (default en)
 //   &theme=dark                          dark; anything else is light
@@ -18,7 +19,7 @@ import i18n from 'i18next';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
-import { byElevation, settled, toDevice, toFloor, toRoom, type FloorSelection } from '@/routes/buildings/floor-selection';
+import { byElevation, settled, toDevice, toEquipment, toFloor, toRoom, type FloorSelection } from '@/routes/buildings/floor-selection';
 import { FloorPicker } from '@/routes/buildings/FloorPicker';
 import type { Kind } from '@/routes/buildings/equipment';
 import { readEquipment, type Binding, type LiveEquipment } from '@/routes/buildings/live-equipment';
@@ -86,23 +87,30 @@ const devices: PlanDevice[] = [
 ];
 
 /** Kind, name, place, turn, size, value, and what is special about it. */
-type Piece = [kind: Kind, label: string, x: number, y: number, yaw: number, size: [number, number, number], value: number | null, more?: Partial<Binding> & { old?: true }];
+type Piece = [kind: Kind, label: string, x: number, y: number, yaw: number, size: [number, number, number], value: number | null, more?: Partial<Binding> & { old?: true; alarm?: true }];
 const PLANT: Piece[] = [
   ['pump', 'Feed pump', 4, 8.4, 0, [1.4, 2, 1.4], 1], ['pump', 'Return pump', 8, 8.4, 0, [1.4, 2, 1.4], 0], ['pump', 'Booster pump', 12, 8.4, 90, [1.4, 2, 1.4], 98, { thresholds: [{ value: 90, level: 'critical' }] }],
-  ['fan', 'Supply fan', 4, 4.8, 0, [1.8, 1.8, 1.4], 1], ['fan', 'Exhaust fan', 8, 4.8, 30, [1.8, 1.8, 1.4], 1, { old: true }],
+  ['fan', 'Supply fan', 4, 4.8, 0, [1.8, 1.8, 1.4], 1, { alarm: true }], ['fan', 'Exhaust fan', 8, 4.8, 30, [1.8, 1.8, 1.4], 1, { old: true }],
   ['valve', 'Main valve', 12, 4.8, 0, [1, 1.8, 1.3], 1], ['valve', 'Drain valve', 16, 4.8, 45, [1, 1.8, 1.3], 0],
   ['tank', 'Buffer tank', 16.5, 8.4, 0, [2.2, 2.2, 3], 72, { min: 0, max: 100 }], ['tank', 'Fuel tank', 20.5, 8.4, 0, [2.2, 2.2, 3], 40], ['tank', 'Spare tank', 20.5, 4.8, 0, [2.2, 2.2, 3], null, { device: null }],
 ];
 const KINDS_ALL: Kind[] = ['pump', 'fan', 'valve', 'tank'];
 const wanted = query.get('equipment');
-const pieces: [string, string, Piece][] = wanted === null ? [] : wanted === '' ? PLANT.map((piece) => ['b', 'plant', piece])
+// Real sizes, side by side: too close for a symbol and a name each.
+const CROWD: Piece[] = [
+  ...Array.from({ length: 8 }, (_, i): Piece => ['pump', `Pump P-${i + 1}`, 1.2 + i * 1.3, 9, i === 5 ? 90 : 0, [0.6, 1, 0.6], i === 2 ? 98 : i % 3, { thresholds: [{ value: 90, level: 'critical' }], ...(i === 6 && { old: true }) }]),
+  ...Array.from({ length: 14 }, (_, i): Piece => ['valve', `Valve V-${i + 1}`, 1 + i * 0.7, 6.6, 0, [0.3, 0.3, 0.4], i % 2, i === 9 ? { device: null } : {}]),
+  ...Array.from({ length: 5 }, (_, i): Piece => ['tank', `Tank T-${i + 1}`, 13 + i * 2.2, 8.6, 0, [1.8, 1.8, 2.4], i * 25, i === 4 ? {} : { min: 0, max: 100 }]),
+  ['fan', 'Air handler', 15, 3.6, 30, [3, 2, 2], 1], ['fan', 'Extract fan', 20, 3.6, 0, [1.4, 1.4, 1.4], 0],
+];
+const pieces: [string, string, Piece][] = wanted === null ? [] : wanted === '' || wanted === 'crowd' ? (wanted ? CROWD : PLANT).map((piece) => ['b', 'plant', piece])
   : Array.from({ length: Number(wanted) }, (_, i) => [i % 2 ? floors[1].key : 'g', '', [KINDS_ALL[(i >> 1) % 4], `Unit ${i}`, 0.7 + ((i >> 1) % 20) * 1.75, 0.8 + Math.floor((i >> 1) / 20) * 3.9, (i * 37) % 360, [1, 1, 1.4], i % 7, { min: 0, max: 7 }]]);
 const now = Date.parse(time) + 30_000;
-const equipment: LiveEquipment[] = pieces.map(([floorKey, roomKey, [kind, label, x, y, yawDegrees, size, value, { old, ...more } = {}]], i) => readEquipment({
+const equipment: LiveEquipment[] = pieces.map(([floorKey, roomKey, [kind, label, x, y, yawDegrees, size, value, { old, alarm, ...more } = {}]], i) => readEquipment({
   key: `eq-${i}`, label, kind, floorKey, base: withheld ? null : [x, y, 0], yawDegrees, size,
   roomKey: roomKey || floors.find(({ key }) => key === floorKey)!.rooms.find(({ polygon }) => holds(polygon.map((p): [number, number] => [p.x, p.y]), [x, y]))!.key,
   binding: { device: { token: `plc-${i}` }, metricKey: 'state', thresholds: [], staleAfterSeconds: 180, ...more },
-}, { allowed: true, now, readings: value === null ? [] : [{ id: String(i), name: 'state', value, textValue: null, occurredTime: old ? '2026-12-29T07:00:00Z' : time } as never] }));
+}, { allowed: true, now, alarms: alarm && [{ token: `eq-${i}-1`, alarmKey: 'filter-blocked', severity: 'CRITICAL', raisedTime: time } as never], readings: value === null ? [] : [{ id: String(i), name: 'state', value, textValue: null, occurredTime: old ? '2026-12-29T07:00:00Z' : time } as never] }));
 
 const top = floors[floors.length - 1];
 
@@ -124,8 +132,8 @@ function Page() {
         <div className="min-w-0">
           <FloorPicker floors={plan} value={floor.key} onChange={(key) => choose(toFloor(key))} />
           <PlanViews shown={view} onShow={show} floors={plan} devices={devices} equipment={equipment} chosen={chosen} onSelect={choose}>
-            <PlanView rooms={floor.rooms} devices={devices.filter((d) => d.floor === floor.key)} picture={null} backdrop={null} chosen={chosen}
-              onRoom={(room) => choose(toRoom(chosen, floor.key, room))} onDevice={(device) => choose(toDevice(chosen, device))} />
+            <PlanView rooms={floor.rooms} devices={devices.filter((d) => d.floor === floor.key)} equipment={equipment.filter((e) => e.floorKey === floor.key)} picture={null} backdrop={null} chosen={chosen}
+              onRoom={(room) => choose(toRoom(chosen, floor.key, room))} onDevice={(device) => choose(toDevice(chosen, device))} onEquipment={(body) => choose(toEquipment(chosen, body))} />
           </PlanViews>
         </div>
         <RoomDeviceList floors={plan} devices={devices} equipment={equipment} chosen={chosen} onChoose={choose} />

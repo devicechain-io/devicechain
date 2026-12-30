@@ -12,7 +12,7 @@ import { IconButton } from '@/components/ui/icon-button';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
-import { Outline, Picture, Room, ScaleBar, nameRect, type ShownFloorPicture } from './PlanParts';
+import { Outline, Picture, PipeLine, Room, ScaleBar, nameRect, type ShownFloorPicture } from './PlanParts';
 import { placeText } from './plan-device';
 import { holds, isBlank, snapped, type Ring } from './rings';
 import { fromScreen, scaleBar, toMetres, toPixels, toScreen, zoomed, type Backdrop, type Point, type Zoom } from './transform';
@@ -40,6 +40,8 @@ export interface PlanCanvasProps {
   drawing?: Ring;
   /** With an outline a mark is drawn to scale, with an arrow at its front. */
   marks?: { key: string; label: string; point: Point; chosen?: boolean; outline?: { ring: Ring; front: Point } }[];
+  /** Pipes from above, as wide as they are, with an arrow the way they go. */
+  pipes?: { key: string; way: Ring; metres: number; chosen: boolean }[];
   /** With it a click or Enter sets a point; without it they choose a room. */
   onPoint?: (point: Point) => void;
   /** Instead of choosing a room: what was pointed at, and how many metres beside it still count. */
@@ -51,7 +53,7 @@ export interface PlanCanvasProps {
   onMoveCorner?: (index: number, point: Point) => void;
 }
 
-export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, snap = true, under = [], chosen, onChoose, drawing: begun, marks = [], onPoint, onLook, lookKeys, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
+export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, snap = true, under = [], chosen, onChoose, drawing: begun, marks = [], pipes = [], onPoint, onLook, lookKeys, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -178,6 +180,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
           {open.length > 0 && <polyline points={line.map((p) => p.join(',')).join(' ')} className="fill-none stroke-primary stroke-3" />}
           {open.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={i === 0 ? 7 : 5} className="fill-card stroke-primary stroke-2" />)}
           {onMoveCorner && edited?.polygon.map(onScreen).map(([x, y], i) => <circle key={i} data-corner={i} cx={x} cy={y} r={7} className="cursor-move fill-card stroke-primary stroke-2" />)}
+          {pipes.map(({ key, way, metres, chosen: picked }) => <PipeLine key={key} name={key} way={way.map(onScreen)} width={Math.max(3, metres * perMetre)} chosen={picked} />)}
           {named.map(({ mark, x, y, label }) => (
             <g key={mark.key} data-mark={mark.key}>
               {mark.outline ? <Outline ring={mark.outline.ring.map(onScreen)} middle={[x, y]} front={onScreen(mark.outline.front)} chosen={!!mark.chosen} />

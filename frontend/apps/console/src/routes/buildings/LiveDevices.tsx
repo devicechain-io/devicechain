@@ -34,7 +34,8 @@ export function usePlanDevices({ placements, sources = placements, names, chosen
   const crowded = many(sources);
   const here = sources.filter((p) => p.floorKey === chosen.floor);
   const crowdedFloor = crowded && (!several || many(here));
-  const asked = !crowded ? sources : crowdedFloor ? here.filter((p) => p.roomKey === chosen.room) : here;
+  // One that needs a place is on no floor. Chosen, it is read all the same.
+  const asked = !crowded ? sources : [...(crowdedFloor ? here.filter((p) => p.roomKey === chosen.room) : here), ...sources.filter((p) => p.floorKey === null && p.deviceToken === chosen.device)];
   const askedTokens = [...new Set(asked.map((p) => p.deviceToken))].sort();
   const readings = useReadings(askedTokens, mayReadState, session, units);
   const alarms = useActiveAlarms(mayReadAlarms, session);

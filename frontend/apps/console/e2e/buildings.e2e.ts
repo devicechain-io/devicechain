@@ -107,6 +107,18 @@ const equipped = () => {
     pipes: [{ key: 'pipe-1', label: 'Supply pipe', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'tank-1', port: 'out' }, to: { equipmentKey: 'pump-1', port: 'in' }, bends: [], binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 } }],
   }) } };
 };
+/** The same with a tank and a fan linked to a device; the metric of the fan is still to be chosen. */
+const linked = () => {
+  const { buildingDraft } = equipped();
+  const document = JSON.parse(buildingDraft.document);
+  document.equipment[0].binding = { device: { id: '1', token: 'tank-1' }, metricKey: 'level', onAt: 1, min: 0, max: 100, thresholds: [{ value: 0, level: 'critical' }, { value: 15, level: 'normal' }], staleAfterSeconds: 180 };
+  document.equipment[2].binding = { ...document.equipment[2].binding, device: { id: '2', token: 'pump-1' } };
+  return { buildingDraft: { ...buildingDraft, document: JSON.stringify(document) } };
+};
+const motors: typeof answers = {
+  DevicesByTokenRows: ({ tokens }) => ({ devicesByToken: [{ id: '1', token: 'tank-1', name: 'Buffer tank' }, { id: '2', token: 'pump-1', name: 'Pump 1' }].filter(({ token }) => (tokens as string[]).includes(token)) }),
+  DeviceMetricVocabulary: () => ({ deviceMetricVocabulary: { metrics: [['level', '%'], ['speed', 'rpm'], ['temperature', '°C']].map(([metricKey, unit]) => ({ metricKey, dataType: 'DOUBLE', unit, minValue: null, maxValue: null, allowedValues: null, calculated: false })) } }),
+};
 /** A building as it is right after it was created. */
 const empty = { ...draft, floors: [{ ...draft.floors[0], rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 } }] };
 
@@ -297,6 +309,9 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   }, says: /In Store/ },
   { name: 'equipment', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); }, says: /The arrow on the drawing/ },
   { name: 'equipment-new', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: 'Valve', exact: true }).click(); }, says: /Click on the drawing where/ },
+  { name: 'equipment-device', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); await expect(page.getByRole('button', { name: /^Metric level/ })).toBeEnabled(); }, says: /Out of date after/ },
+  { name: 'equipment-metric', over: { BuildingDraft: linked, ...motors }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); await page.getByRole('button', { name: 'Metric Choose a metric' }).click(); }, says: /Last reading 1,450 rpm/ },
+  { name: 'equipment-device-gone', over: { BuildingDraft: linked, ...motors, DevicesByTokenRows: () => ({ devicesByToken: [] }) }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Buffer tank/ }).click(); }, says: /The linked device tank-1 was deleted/ },
   { name: 'equipment-pipes', over: { BuildingDraft: equipped }, go: async (page) => {
     await edit(page, 'Equipment');
     await page.getByRole('button', { name: /^Buffer tank/ }).click();
@@ -505,7 +520,7 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
 });
 
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`equipment in ${language}, ${width}`, async ({ page, baseURL }) => {
-  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: equipped });
+  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: linked, ...motors });
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab').nth(2).click();
   await page.getByRole('button', { name: /^Air handler/ }).click();
@@ -536,6 +551,78 @@ for (const theme of ['light', 'dark']) test(`equipment is placed, moved and save
   const { floors, equipment, pipes } = JSON.parse(sent);
   expect([floors.length, equipment.length, pipes.length]).toEqual([3, 5, 1]);
   expect(equipment[4].roomKey).toBe('plant');
+});
+
+const savedPipes = async (page: Page, sent: () => string) => {
+  await page.getByRole('button', { name: 'Save' }).press('Enter');
+  await expect(page.getByText(/^The draft is saved/)).toBeVisible();
+  const { floors, equipment, pipes } = JSON.parse(sent());
+  expect([floors.length, equipment.length, pipes.length]).toEqual([3, 4, 2]);
+  return pipes[1];
+};
+for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a pipe with bends is made with the keyboard alone, ${width}, ${theme}`, async ({ page, baseURL }) => {
+  let sent = '';
+  await serve(page, baseURL!, theme, width, 'en', { BuildingDraft: linked, ...motors, SaveBuildingDraft: ({ document }) => { sent = document as string; return { saveBuildingDraft: building }; } });
+  await edit(page, 'Equipment');
+  await page.getByRole('button', { name: /^Air handler/ }).press('Enter');
+  await page.getByRole('button', { name: 'Metric Choose a metric' }).press('Enter');
+  for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
+  await expect(page.getByRole('button', { name: /^Metric speed/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Pipe', exact: true }).press('Enter');
+  const canvas = page.getByTestId('canvas');
+  await canvas.focus();
+  // The cursor starts in the middle of the picture; a port of the air handler is the nearest.
+  await canvas.press('Enter');
+  await expect(page.getByText(/^The pipe starts here: \w+ of Air handler/)).toBeVisible();
+  await fullPageShot(page, shots, `pipe-ports-${width}-${theme}`);
+  await page.getByRole('combobox', { name: /^To/ }).press('Enter');
+  await page.getByRole('option', { name: 'Inlet of Circulation pump of the heating circuit' }).press('Enter');
+  for (const [right, ahead] of [['14', '9.5'], ['11', '9.5']]) {
+    await page.getByRole('button', { name: 'Add bend' }).press('Enter');
+    await page.getByRole('spinbutton', { name: /^Bend \d, metres to the right/ }).last().fill(right);
+    await page.getByRole('spinbutton', { name: /^Bend \d, metres ahead/ }).last().fill(ahead);
+  }
+  await fullPageShot(page, shots, `pipe-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  const { from, to, bends } = await savedPipes(page, () => sent);
+  expect([from.equipmentKey, to, bends.map((bend: number[]) => bend.slice(0, 2))]).toEqual(['fan-1', { equipmentKey: 'pump-1', port: 'in' }, [[14, 9.5], [11, 9.5]]]);
+});
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true });
+  test('a pipe with a bend is made with taps at 390 px', async ({ page, baseURL }) => {
+    let sent = '';
+    await serve(page, baseURL!, 'light', 390, 'en', { BuildingDraft: equipped, SaveBuildingDraft: ({ document }) => { sent = document as string; return { saveBuildingDraft: building }; } });
+    await edit(page, 'Equipment');
+    await page.getByRole('button', { name: 'Pipe', exact: true }).tap();
+    const tap = async (port: string) => {
+      const { x, y, width, height } = (await page.locator(`[data-mark="${port}"] circle`).boundingBox())!;
+      await page.touchscreen.tap(x + width / 2, y + height / 2);
+    };
+    await page.getByTestId('canvas').scrollIntoViewIfNeeded();
+    await tap('tank-1 in');
+    await expect(page.getByText(/^The pipe starts here: Inlet of Buffer tank/)).toBeVisible();
+    const inlet = (await page.locator('[data-mark="fan-1 in"] circle').boundingBox())!;
+    await tap('fan-1 in');
+    await expect(page.getByText('The pipe ends here: Inlet of Air handler.')).toBeVisible();
+    await page.getByRole('button', { name: 'Add bend' }).tap();
+    await page.getByTestId('canvas').scrollIntoViewIfNeeded();
+    const now = (await page.getByTestId('canvas').boundingBox())!;
+    await page.touchscreen.tap(inlet.x - 40, now.y + now.height * 0.85);
+    await expect(page.getByText(/^Bend 1 set:/)).toBeVisible();
+    const { from, to, bends } = await savedPipes(page, () => sent);
+    expect([from, to, bends.length]).toEqual([{ equipmentKey: 'tank-1', port: 'in' }, { equipmentKey: 'fan-1', port: 'in' }, 1]);
+  });
+});
+
+for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`a pipe in ${language}, ${width}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: equipped });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab').nth(2).click();
+  await page.getByRole('button', { name: /^Supply pipe/ }).click();
+  await page.locator('#pipe-diameter').fill('2');
+  await fullPageShot(page, shots, `pipe-${language}-${width}`);
+  expect(await faults(page)).toEqual([]);
 });
 
 test('a photo is turned upright, drawn afresh as PNG and stored by its content', async ({ page, baseURL }) => {
