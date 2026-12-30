@@ -10,6 +10,7 @@ import (
 
 	celast "github.com/google/cel-go/common/ast"
 	"github.com/google/cel-go/common/operators"
+	"github.com/google/cel-go/common/types"
 )
 
 // MaxProfileWindows bounds distinct (metric, duration) pairs per profile.
@@ -24,6 +25,51 @@ type WindowAverage struct {
 // Window returns the average this formula needs, if any. The enclosing Step names its reader.
 func (f *Formula) Window() (WindowAverage, bool) {
 	return f.window, f.window.Length != 0
+}
+
+// Replace only the checked, costed call. Its result is a DOUBLE even for an
+// INT metric. Direct reads of the same metric still see the original sample.
+const averageName = "@window.avg"
+
+func bindAverage(tree *celast.AST, call celast.Expr) {
+	call.SetKindCase(celast.NewExprFactory().NewIdent(call.ID(), averageName))
+	tree.SetReference(call.ID(), celast.NewIdentReference(averageName, nil))
+}
+
+type averageInput struct {
+	*Sample
+	mean types.Double
+}
+
+func (a averageInput) ResolveName(name string) (any, bool) {
+	if name == averageName {
+		return a.mean, true
+	}
+	return a.Sample.ResolveName(name)
+}
+
+// EvalWindow adds the sample's measured input once, then evaluates the
+// expression if Add emits. False means omit the point. The caller owns one
+// window per series and duration and groups rows before calling.
+func (f *Formula) EvalWindow(s *Sample, at time.Time, w *AverageWindow) (Result, bool) {
+	avg, ok := f.Window()
+	if !ok || s.env != f.env || w == nil || w.state.Length != avg.Length {
+		return Result{}, false
+	}
+	var value float64
+	switch v := s.vals[f.env.index[avg.Metric]].(type) {
+	case types.Int:
+		value = float64(v)
+	case types.Double:
+		value = float64(v)
+	default:
+		return Result{}, false
+	}
+	mean, emit := w.Add(at, value)
+	if !emit {
+		return Result{}, false
+	}
+	return f.eval(s, averageInput{s, types.Double(mean)}), true
 }
 
 // Only whole minutes or hours, as in window.avg(temp, "15m").
