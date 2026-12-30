@@ -305,6 +305,12 @@ presente. Un mapa vinculado a varios dispositivos indica que la reproducción ne
 posiciones actuales. Un visor de una versión anterior muestra el mapa sin el recorrido, y un enlace público
 no puede mostrar un mapa.
 
+El widget **Edificio** (vista previa) muestra las salas de un [plano de edificio](./buildings.md) con sus
+dispositivos, lecturas y alarmas. Cada persona ve solo las salas y los dispositivos que puede ver. Muestra el
+estado actual, y un panel que lo contiene no puede tener un enlace público. Un visor de una versión anterior lo
+muestra como widget no compatible. En [Un edificio en un panel](./buildings.md#dashboard) encontrarás sus ajustes
+y los permisos que necesita quien lo ve.
+
 ### Estilos y comparaciones de series temporales {#time-series-styles}
 
 Con acceso de edición, configura el **Estilo del gráfico** de la serie temporal como **Barras** o **Área** para mostrar los intervalos almacenados de un dispositivo, agrupados por medición. **Comparar con** superpone la misma estadística por intervalo del **Período anterior**, de **24 horas antes** o de **168 horas antes**. El historial requiere `event:read`. Los intervalos y el CSV usan límites de minuto entero. Los valores anteriores conservan sus marcas de tiempo originales en la ayuda emergente y en el CSV. El gráfico marca los huecos y los intervalos parciales. Si los períodos se solapan o el desplazamiento no es un múltiplo entero del intervalo, solo se muestra el período actual.
@@ -418,7 +424,7 @@ solo cambia el borrador. Los espectadores no ven nada nuevo hasta que publicas u
 | Alarmas | Tabla de alarmas, Contador de alarmas, Severidad de alarmas |
 | Control | Botón de comando, Control deslizante de comando, Interruptor de comando |
 | Navegación | Selector de entidad, que permite al espectador elegir qué dispositivo o entidad muestra el panel |
-| Ubicación | Mapa, que dibuja sobre el mapa del inquilino (consulta [Configuración del inquilino](./tenant-settings.md)) |
+| Ubicación | Mapa, que dibuja sobre el mapa del inquilino (consulta [Configuración del inquilino](./tenant-settings.md)); [Edificio](./buildings.md#dashboard) (vista previa) |
 
 Cada entrada muestra el tamaño, en celdas, con el que se añade el widget, por ejemplo *4×3*. Desplaza
 el menú para ver los grupos que siguen a **Telemetría**. Elige un widget para añadirlo en el primer
@@ -626,7 +632,8 @@ los datos en vivo.
 
 <GuideShot id="dashboard-preview" alt="El panel Widget Lab en modo de vista previa, con el selector de generador en Sine wave y el botón Vista previa resaltado. El gráfico muestra curvas sinusoidales suaves, el recuento de alarmas muestra 1 alarma de severidad mayor, las tarjetas y el indicador muestran valores generados y la tabla muestra un único valor generado." />
 
-Los datos generados se quedan en tu navegador y nunca se guardan.
+Los datos generados se quedan en tu navegador y nunca se guardan. El widget **Edificio** no tiene datos
+generados: dice que solo se muestra en el panel en vivo.
 
 ## Exportar {#exporting}
 

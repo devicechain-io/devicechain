@@ -164,11 +164,62 @@ are being prepared for them, but this release has no setting that switches them 
 **Equipment** tab, a plan with equipment is refused, and no view shows equipment. Place the devices that
 measure your equipment on the plan instead.
 
+## A building on a dashboard {#dashboard}
+
+The **Building** widget (in Preview too) shows a building on a [dashboard](./dashboards.md):
+
+1. Open the dashboard, choose **Edit**, then **Add widget**, and choose **Building** in the group **Location**.
+2. Under **Building** in its settings, choose the building. If the list cannot be read, you can type the
+   building's ID.
+3. Save and publish the dashboard. Members limited to some customers see it only when it is also
+   [shared with them](./dashboards.md#sharing-with-customers).
+
+The dashboard stores the title you give the widget and the building's ID, nothing else of the building. Its
+name, rooms and devices are read for each person who opens the dashboard, with that person's rights. So two
+people can see different rooms on the same dashboard. An exported dashboard keeps the ID. In another tenant,
+choose the building again.
+
+**What it shows.** Each room is drawn by itself, from above, with its devices, and beside or below the
+drawings there is a list of rooms and devices. The marks are those of the [building page](#view), and
+readings have no units. A building with several floors has a button per floor. For everyone, also for those
+who see the whole building, a room is called after its area, or *Room 1*, *Room 2* and so on without one, and
+floors are numbered from 1. The widget has no floor picture and no stacked or 3D view, and you cannot change
+the building in it.
+
+**Which moment it shows.** The current state. It cannot show the past: with a
+[custom range](./viewing-dashboards-in-dash.md#custom-range) it does not show the readings of that time, and says
+so. **Pause** and a custom range both hold the readings and alarms that the widget shows at that moment, until you
+return to the live dashboard. Rooms and the places of the devices are still read again every minute. The rule for
+more than 200 devices is the same as on the building page.
+
+**Rights.** The viewer needs `device:read`, `state:read` for readings, `alarm:read` for alarms, and
+`location:installed:read` or `location:read` for the marks on the drawing. If one of the last three is missing,
+the widget says what is not shown. Without `device:read` it says that you cannot see buildings.
+
+If the widget shows no building, it says why:
+
+| Text | What it means |
+|---|---|
+| Choose a building in the widget's settings. | No building is chosen yet. |
+| This building is not available. | The building is gone, is not published, or has no room this person may see. |
+| Buildings are not switched on for this installation. | See [Switching it on](#enable). |
+| This server is still being upgraded. | The building appears when the upgrade is finished. |
+| The building could not be read. | The read failed. The widget tries again every minute. |
+
+A member limited to some customers gets *This building is not available* also when buildings are switched off.
+The widget does not tell them which reason it is.
+
+**Where it is not shown.** The preview with synthetic data and the playback of a recording show a short text
+instead of the building. A dashboard with this widget gets no
+[public link](./dashboards.md#public-dashboard-share-links), also when the widget is only in a detail view that
+can be opened from the dashboard.
+
 ## What a member limited to some customers sees {#customers}
 
 A member who is [limited to customers or groups of devices](./members-roles-and-customer-users.md#customer-users)
 has no **Buildings** entry in the sidebar. Send them the address of the building, which ends in
-`/buildings/` and the building's ID. They can look, but not change anything.
+`/buildings/` and the building's ID, or share a [dashboard that shows it](#dashboard). They can look, but not
+change anything.
 
 They see:
 
@@ -274,6 +325,7 @@ see [Tuning an instance](../deployment/tuning-an-instance.md).
 ## Related
 
 - [Local frames](../concepts/geofencing.md#local-frames)
+- [Dashboards](./dashboards.md)
 - [Devices](./devices.md)
 - [Assets, customers and areas](./assets-customers-areas.md)
 - [Members, roles and customer users](./members-roles-and-customer-users.md)
