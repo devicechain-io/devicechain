@@ -390,7 +390,7 @@ Typed and fail-closed: unknown/invalid keys are rejected at startup. JSON:
 - `update.enabled` (default `false`) lets the platform replace the agent with a newer signed
   version. It needs `update.trustedKeysFile` (PEM public keys) and `update.downloadOrigin` (the
   platform's `https` origin). `update.confirmSeconds` (default 600) is how long a new version has
-  to connect before the previous one is started again.
+  to connect, opening the spool included, before the previous one is started again.
 - `commands.enabled` turns the [command downlink](#command-downlink) on (default `false`).
   `commands.maxAgeSeconds` (default 3600, max 604800) bounds how long a command may wait for
   local delivery; `commands.inboxMaxBytes` / `commands.responsesMaxBytes` (default 64 MiB each,
