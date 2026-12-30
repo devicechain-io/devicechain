@@ -15,7 +15,7 @@ import { stopTenantWork } from '@/auth/tenantSession';
 import type { BuildingPlan } from '@/lib/api/buildings';
 import BuildingPage from './BuildingPage';
 import BuildingsPage from './BuildingsPage';
-import { plan, withheldPlan } from './fixtures.testutil';
+import { plan, towerPlan, withheldPlan } from './fixtures.testutil';
 
 type Answer = (variables: Record<string, any>) => unknown;
 const refused = (code: string) => ({ errors: [{ message: `refused: ${code}`, extensions: { code } }] });
@@ -75,7 +75,7 @@ it('lists the buildings and says which has no live plan', async () => {
 });
 
 it.each([['switched on', false], ['switched off', true]])('offers a new building only while buildings are %s', async (_name, off) => {
-  if (off) on.Buildings = () => refused('FORBIDDEN');
+  if (off) on.Buildings = () => refused('FEATURE_SWITCHED_OFF');
   show('/buildings');
   await screen.findByText(off ? /not switched on/ : 'Annex');
   expect(screen.queryAllByRole('button', { name: 'New building' })).toHaveLength(off ? 0 : 1);
@@ -115,6 +115,30 @@ it('shows the reading in alarm, with its name and unit, on the plan and in the l
   expect(pin('pump-1')!.getAttribute('aria-label')).toContain('Reporting, battery 88,');
 });
 
+it('a reading gets the unit its profile has now, not the one from when the page was opened', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const inUnit = (unit: string) => () => ({ deviceMetricVocabulary: { metrics: [{ metricKey: 'temperature', dataType: 'DOUBLE', unit, minValue: null, maxValue: null, allowedValues: null, calculated: false }] } });
+    on.DeviceMetricVocabulary = inUnit('°C');
+    show();
+    await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('temperature 9.6 °C'));
+    on.DeviceMetricVocabulary = inUnit('°F');
+    on.LatestMeasurements = () => ({ latestMeasurements: [reading('temperature', 77)] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('temperature 77 °F'));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('the most urgent alarm decides also when there are more alarms than are read', async () => {
+  const page = pages([alarm('temp-1', 'WARNING'), alarm('temp-1', 'CRITICAL'), ...Array.from({ length: 998 }, (_, i) => alarm(`other-${i}`, 'MINOR'))]);
+  on.Alarms = () => ({ alarms: page });
+  show();
+  expect((await screen.findAllByText(/too many active alarms/)).length).toBeGreaterThan(0);
+  await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('Cold store, Alarm'));
+});
+
 it('the drawing and the list share one choice', async () => {
   show();
   const rows = await list();
@@ -138,8 +162,9 @@ it('a device whose position is withheld is in its room in the list and nowhere o
 });
 
 it.each([
-  ['switched off', () => { on.BuildingByToken = () => refused('FORBIDDEN'); }, /not switched on/],
+  ['switched off', () => { on.BuildingByToken = () => refused('FEATURE_SWITCHED_OFF'); }, /not switched on/],
   ['an older server', () => { on.BuildingByToken = () => ({ errors: [{ message: 'Cannot query field "buildingsByToken" on type "Query".' }] }); }, /still being upgraded/],
+  ['a server that knows one floor', () => { on.PublishedBuilding = () => ({ errors: [{ message: 'Cannot query field "floors" on type "BuildingPlan".' }] }); }, /still being upgraded/],
   ['nothing published', () => live({ ...plan(), building: { ...plan().building, publishedVersion: null } }), /no published plan yet/],
   ['no such building', () => { on.BuildingByToken = () => ({ buildingsByToken: [] }); }, /hq.*(not|no longer|exist)/],
   ['a picture that does not load', () => { pictureAnswer = async () => new Response('gone', { status: 503 }); }, /picture could not be loaded/],
@@ -165,7 +190,7 @@ it('says what a member without state and alarm rights is missing, and does not a
   show();
   expect(await screen.findByText(/You cannot see readings/)).toBeTruthy();
   expect(screen.getByText(/You cannot see alarms/)).toBeTruthy();
-  expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding', 'DeviceNames']);
+  await waitFor(() => expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding', 'DeviceNames']));
 });
 
 it('gives the picture back on leaving, and at once on sign-out', async () => {
@@ -194,4 +219,168 @@ it('a plan or picture that arrives after a tenant switch is dropped', async () =
   const stale = late;
   await act(async () => { stale({ buildingsByToken: [plan().building] }); });
   expect(screen.queryByText('Juniper House')).toBeNull();
+});
+
+const floors = () => within(screen.getByRole('radiogroup', { name: 'Floors' }));
+const floorShown = () => floors().getAllByRole('radio').find((radio) => radio.getAttribute('aria-checked') === 'true')?.textContent;
+const pins = () => [...document.querySelectorAll<HTMLElement>('[data-pin]')].map((mark) => mark.dataset.pin);
+const inTower = (more: Partial<BuildingPlan> = {}) => {
+  live({ ...towerPlan(), ...more });
+  on.Alarms = () => ({ alarms: pages([alarm('fan-9', 'MINOR'), alarm('leak-1', 'CRITICAL'), alarm('elsewhere', 'CRITICAL')]) });
+  show();
+  return list();
+};
+
+it('a building with one floor has no picker, no floor headings and no list of alarms', async () => {
+  show();
+  const rows = await list();
+  await waitFor(() => expect(pin('temp-1')!.getAttribute('aria-label')).toContain('Alarm'));
+  expect(screen.queryByRole('radiogroup', { name: 'Floors' })).toBeNull();
+  expect(rows.queryByRole('region', { name: 'Active alarms' })).toBeNull();
+  expect(rows.getAllByRole('region').map((part) => part.getAttribute('aria-label'))).toEqual(['Plant room', 'Cold store', 'Needs a place']);
+});
+
+it('opens on the ground floor, with the floors from the basement up whatever order they were drawn in', async () => {
+  const rows = await inTower();
+  expect(floors().getAllByRole('radio').map((radio) => radio.dataset.shotOption)).toEqual(['b', 'g', 'up']);
+  expect(floorShown()).toBe('G');
+  expect(pins()).toEqual(['pump-1', 'temp-1']);
+  expect(document.querySelectorAll('polygon')).toHaveLength(2);
+  expect(rows.getAllByRole('region').map((part) => part.getAttribute('aria-label')).filter((name) => /floor|Basement/.test(name!))).toEqual(['Basement', 'Ground floor', 'First floor']);
+});
+
+it('fetches only the picture of the floor that is shown', async () => {
+  await inTower();
+  const of = (token: string) => `/api/device-management/buildings/hq/pictures/${token}`;
+  await waitFor(() => expect(document.querySelector('image')).toBeTruthy());
+  expect(pictures).toEqual([of('pic')]);
+  fireEvent.click(floors().getByRole('radio', { name: /Basement/ }));
+  await waitFor(() => expect(pictures).toEqual([of('pic'), of('pic-b')]));
+  await waitFor(() => expect(document.querySelector('image')).toBeTruthy());
+  expect(pictures).toHaveLength(2);
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
+});
+
+it('lists every floor, and a device or a room there brings its floor', async () => {
+  const rows = await inTower();
+  fireEvent.click(within(rows.getByRole('region', { name: 'First floor' })).getByRole('button', { name: /^Fan 9/ }));
+  expect(floorShown()).toMatch(/^1/);
+  expect(pins()).toEqual(['fan-9']);
+  expect(pin('fan-9')!.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByTestId('chosen-device').textContent).toContain('Office, First floor');
+  expect(screen.getByRole('heading', { name: 'First floor' })).toBeTruthy();
+  fireEvent.click(rows.getByRole('button', { name: /^Tank room/ }));
+  expect(floorShown()).toMatch(/^B1/);
+  expect(screen.queryByTestId('chosen-device')).toBeNull();
+});
+
+it('names the alarms of all floors, the most urgent first, marks their floors and goes there', async () => {
+  const rows = await inTower();
+  const alarms = within(await rows.findByRole('region', { name: 'Active alarms' }));
+  expect(alarms.getAllByRole('button').map((button) => button.textContent)).toEqual([expect.stringMatching(/Leak sensorTank room, Basement/), expect.stringMatching(/Fan 9Office, First floor/)]);
+  expect(floors().getByRole('radio', { name: 'B1 Basement, 1 device with an alarm' })).toBeTruthy();
+  expect(floors().getByRole('radio', { name: 'G Ground floor' })).toBeTruthy();
+  expect([...document.querySelectorAll('[role=radio] [data-state-mark]')].map((mark) => mark.getAttribute('data-state-mark'))).toEqual(['alarm', 'warning']);
+  fireEvent.click(alarms.getByRole('button', { name: /^!?Leak sensor/ }));
+  expect(floorShown()).toMatch(/^B1/);
+  expect(pins()).toEqual(['leak-1']);
+  expect(screen.getByTestId('chosen-device').textContent).toContain('too-warm');
+});
+
+it('a device whose position is withheld is listed on its floor and is never drawn, also when its alarm is chosen', async () => {
+  const rows = await inTower(withheldPlan(towerPlan()));
+  fireEvent.click(within(await rows.findByRole('region', { name: 'Active alarms' })).getByRole('button', { name: /Fan 9/ }));
+  expect(floorShown()).toMatch(/^1/);
+  expect(within(rows.getByRole('region', { name: 'First floor' })).getByRole('button', { name: /^!?Fan 9/ }).getAttribute('aria-pressed')).toBe('true');
+  expect(document.querySelectorAll('polygon')).toHaveLength(1);
+  expect(pins()).toEqual([]);
+  expect(pictures).toEqual([]);
+});
+
+it('goes back to the ground floor when a new version drops the floor that was shown', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    await inTower();
+    fireEvent.click(floors().getByRole('radio', { name: /First floor/ }));
+    const { floors: [, ground, basement], ...rest } = towerPlan();
+    live({ ...rest, floors: [basement, ground], placements: rest.placements.map((p) => (p.floorKey === 'up' ? { ...p, floorKey: null, roomKey: null, point: null } : p)) });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await waitFor(() => expect(floorShown()).toMatch(/^G/));
+    expect(within((await list()).getByRole('region', { name: 'Needs a place' })).getAllByRole('button')).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('says that a floor has no rooms', async () => {
+  const [up, ...others] = towerPlan().floors;
+  await inTower({ floors: [{ ...up, rooms: [] }, ...others], placements: plan().placements });
+  fireEvent.click(floors().getByRole('radio', { name: /First floor/ }));
+  expect(screen.getAllByText('No rooms are drawn on this floor.')).toHaveLength(2);
+});
+
+it('in a building with too many devices reads those of the floor shown, and says the others are not read', async () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ deviceToken: `m-${i}`, floorKey: 'up', roomKey: 'office', point: null }));
+  const asked: string[] = [];
+  on.DeviceNames = () => refused('UNAVAILABLE');
+  on.LatestMeasurements = ({ deviceToken }) => { asked.push(deviceToken); return { latestMeasurements: [] }; };
+  const rows = await inTower({ placements: [...towerPlan().placements, ...many] });
+  expect(screen.getByText(/more than 200 devices. You see the readings of the floor shown/)).toBeTruthy();
+  await waitFor(() => expect(asked.sort()).toEqual(['pump-1', 'temp-1']));
+  expect(rows.getByText('m-7').closest('button')!.textContent).toContain('Not read');
+  fireEvent.click(floors().getByRole('radio', { name: /First floor/ }));
+  expect(screen.getByText(/This floor has more than 200 devices. Choose a room/)).toBeTruthy();
+  fireEvent.click(floors().getByRole('radio', { name: /Basement/ }));
+  await waitFor(() => expect(asked).toContain('leak-1'));
+  expect(asked).not.toContain('m-7');
+});
+
+it('a meter right above a room of the ground floor is drawn upstairs only', async () => {
+  const [up, ground] = towerPlan().floors;
+  const meter = { deviceToken: 'fan-9', floorKey: 'up', roomKey: 'office', point: { x: 2, y: 6, z: 1 } };
+  await inTower({ floors: [ground, up], placements: [...plan().placements, meter] });
+  expect(pins()).toEqual(['pump-1', 'temp-1']);
+  fireEvent.click(floors().getByRole('radio', { name: /First floor/ }));
+  expect(pins()).toEqual(['fan-9']);
+});
+
+const aMinuteLater = () => act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+
+it('a device that was chosen by its alarm takes the drawing along when it moves to another floor', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  try {
+    const rows = await inTower();
+    const row = async () => within(await rows.findByRole('region', { name: 'Active alarms' })).getByRole('button', { name: /Fan 9/ });
+    fireEvent.click(await row());
+    expect(floorShown()).toMatch(/^1/);
+    const tower = towerPlan();
+    live({ ...tower, placements: tower.placements.map((p) => (p.deviceToken === 'fan-9' ? { ...p, floorKey: 'g', roomKey: 'cold', point: { x: 12, y: 4, z: 1 } } : p)) });
+    await aMinuteLater();
+    await waitFor(() => expect(floorShown()).toMatch(/^G/));
+    expect(pins()).toContain('fan-9');
+    expect(screen.getByTestId('chosen-device').textContent).toContain('Cold store, Ground floor');
+    // Letting go of it stays where it is now.
+    fireEvent.click(await row());
+    expect(screen.queryByTestId('chosen-device')).toBeNull();
+    expect(floorShown()).toMatch(/^G/);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('in a building with too many devices the readings of a floor that was left are no longer shown as current', async () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ deviceToken: `m-${i}`, floorKey: 'up', roomKey: 'office', point: null }));
+  on.DeviceNames = () => refused('UNAVAILABLE');
+  let holdBack = false;
+  on.LatestMeasurements = () => (holdBack ? new Promise(() => {}) : { latestMeasurements: [{ name: 'flow', value: 47.25, textValue: null, classifier: null, occurredTime: '2026-12-20T10:00:00Z' }] });
+  const rows = await inTower({ placements: [...towerPlan().placements, ...many] });
+  const pump = () => rows.getByRole('button', { name: /^Pump 1/ }).textContent;
+  await waitFor(() => expect(pump()).toContain('47.25'));
+  holdBack = true;
+  fireEvent.click(floors().getByRole('radio', { name: /Basement/ }));
+  expect(pump()).toContain('Not read');
+  expect(pump()).not.toContain('47.25');
+  // Back on its floor the old reading does not return before it was read again.
+  fireEvent.click(floors().getByRole('radio', { name: /Ground floor/ }));
+  expect(pump()).not.toContain('47.25');
 });

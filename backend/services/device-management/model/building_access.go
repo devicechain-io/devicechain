@@ -33,6 +33,21 @@ func BuildingV2Writes() bool {
 	return on
 }
 
+// BuildingV3WritesEnabled requires the v2 writer rollout first.
+func BuildingV3WritesEnabled(getenv func(string) string) (bool, error) {
+	writes, err := fleetPreviewEnabled(getenv, "DC_BUILDINGS_V3_WRITES")
+	if err != nil || !writes {
+		return false, err
+	}
+	return BuildingV2WritesEnabled(getenv)
+}
+
+// BuildingV3Writes reports whether this pod accepts equipment and pipes.
+func BuildingV3Writes() bool {
+	on, _ := BuildingV3WritesEnabled(os.Getenv)
+	return on
+}
+
 // BuildingsPreview is independent of the writer census. Earlier pods never
 // need to parse a new setting in the shared configuration.
 func BuildingsPreview() bool {

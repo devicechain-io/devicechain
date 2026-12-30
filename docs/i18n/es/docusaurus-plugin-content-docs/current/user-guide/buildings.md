@@ -7,8 +7,8 @@ sidebar_position: 10.5
 
 **Edificios** muestra una planta de un edificio como dibujo, con tus dispositivos donde están, lo último
 que enviaron y sus alarmas activas. Dibujas las salas sobre una imagen de la planta, por ejemplo un
-plano escaneado. Esta página es una Preview: puede cambiar en una versión menor. Por ahora un edificio
-tiene una sola planta, vista desde arriba.
+plano escaneado. La planta se ve desde arriba, o el edificio entero [en 3D](#stacked). Un edificio puede tener [varias plantas](#floors) si un
+operador lo ha permitido. Esta página es una Preview: puede cambiar en una versión menor.
 
 Abre **Organización → Áreas → Edificios** en la barra lateral. Si la página dice que los edificios no
 están activados, consulta [Activar la función](#enable).
@@ -22,9 +22,28 @@ La lista muestra todos los edificios y qué versión de su plano está en vigor.
   discontinuo es un dispositivo sin lectura.
 - **La lista de salas y dispositivos.** Dice lo mismo como texto. Elige una sala para ver solo sus
   dispositivos, o un dispositivo para ver todas sus lecturas y alarmas.
+- **Los botones de planta.** Un edificio con varias plantas tiene un botón por planta, de la más baja a la
+  más alta. Una marca en un botón indica que hay dispositivos con alarma en esa planta. La lista abarca
+  siempre todas las plantas, con las alarmas activas primero. Elige en ella un dispositivo o una alarma
+  para ir a su planta.
 
 Las lecturas y las alarmas se vuelven a leer cada minuto. En una planta con más de 200 dispositivos,
 elige una sala para ver las lecturas.
+
+## Verlo en 3D {#stacked}
+
+Los botones sobre el dibujo cambian la vista. La planta, la sala y el dispositivo que elegiste se mantienen.
+
+- **Plano en 2D** muestra una planta desde arriba, sobre su imagen.
+- **Plantas apiladas** muestra todas las plantas a la vez, separadas entre sí. Las alarmas de cada planta
+  tienen un marcador.
+- **3D con paredes** muestra las plantas a su altura real, sin las que están encima de la elegida. Las
+  paredes siguen los contornos de las salas; no se muestran puertas ni ventanas.
+
+Arrastra para girar el edificio y haz clic en una planta, una sala o un dispositivo para elegirlo. Las
+teclas se indican debajo de la imagen. Si un edificio tiene más alarmas que marcadores admite la vista,
+una línea debajo de la imagen dice cuántas faltan; la lista siempre las tiene todas. Si tu navegador no
+puede mostrar 3D, se mantiene el plano en 2D.
 
 ## Crear un edificio {#create}
 
@@ -33,6 +52,8 @@ elige una sala para ver las lecturas.
 2. Elige **Nuevo edificio**, escribe un nombre y un ID y elige el marco local. El ID no se puede cambiar
    después.
 3. Se abre el editor. Lo que dibujas va a un borrador. No está en el plano en vigor hasta que lo publicas.
+
+Un edificio solo se puede eliminar mientras no se haya publicado nunca.
 
 ## Imagen y escala {#picture}
 
@@ -58,6 +79,32 @@ las salas vecinas. También puedes usar las flechas e Intro, o escribir las esqu
 
 Las salas pueden compartir una pared, pero no superponerse, y las paredes de una sala no pueden cruzarse.
 Una sala que hay que corregir queda marcada, y el plano no se puede guardar ni publicar hasta corregirla.
+
+Con el campo **Área** puedes vincular una sala a una de tus [áreas](./assets-customers-areas.md). Los
+clientes ven una sala solo a través de su área, así que una sala sin área queda oculta para ellos. El vínculo
+no añade al área los dispositivos de la sala. Si el área se elimina o cambia de ID, elige otra o quita el
+vínculo.
+
+## Varias plantas {#floors}
+
+Si la instancia permite varias plantas, **Imagen y escala** tiene los botones **Añadir planta encima** y
+**Añadir planta debajo**. Un edificio puede tener hasta 60 plantas. Si no ves los botones, consulta
+[Activar la función](#enable).
+
+- **Nombre y elevación.** Cada planta tiene un nombre, un nombre corto para su botón, una altura y una
+  elevación, que se mide en metros desde la planta baja y es negativa por debajo de ella. La planta baja
+  está siempre a 0 y no se puede quitar. Puede haber un espacio entre dos plantas, pero una planta no puede
+  empezar por debajo del techo de la inferior.
+- **Imagen y escala.** Cada planta tiene su propia imagen y su propia escala. Usa el mismo punto cero y la
+  misma dirección en todas, por ejemplo una esquina o un hueco que las atraviese. Las salas de una planta
+  vecina se ven como líneas discontinuas para que puedas comprobarlo. Todas las plantas necesitan una
+  imagen antes de publicar.
+- **Salas y dispositivos.** Elige la planta con su botón y después dibuja sus salas o coloca sus
+  dispositivos.
+- **Quitar planta.** La planta y sus salas salen del borrador. Al publicar, sus dispositivos figuran en
+  **Necesita un lugar**.
+
+Al guardar y publicar se incluye siempre el edificio completo, con todas sus plantas.
 
 ## Guardar y publicar {#publish}
 
@@ -98,7 +145,8 @@ del dibujo. En el editor puedes entonces escribir las esquinas como números y g
 
 Los edificios están desactivados por defecto. Un operador activa `buildingsPreview.enabled` y
 `fleetSnapshotScalePreview.enabled` en una actualización independiente, cuando todos los pods ejecutan una
-versión que los incluye. Las imágenes de planta van al almacén de objetos de la instancia. Consulta
+versión que los incluye. Para tener varias plantas, activa también `buildingsPreview.v2Writes` en otra
+actualización posterior. Las imágenes de planta van al almacén de objetos de la instancia. Consulta
 [Ajustar una instancia](../deployment/tuning-an-instance.md).
 
 ## Relacionado

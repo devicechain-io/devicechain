@@ -119,7 +119,7 @@ func TestBuildingVersionAfterRefusal(t *testing.T) {
 	current, err = api.BuildingByToken(ctx, "hq")
 	require.NoError(t, err)
 	_, err = api.RollbackBuilding(ctx, "hq", 1, buildingStamp(current))
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.Equal(t, &RoomRefusal{Room: "a", Reason: RoomArea}, err)
 }
 
 func TestBuildingImmutableHistory(t *testing.T) {

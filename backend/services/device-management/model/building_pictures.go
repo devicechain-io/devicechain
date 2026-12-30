@@ -354,7 +354,7 @@ func (d *PictureTarget) forgetPicture(ctx context.Context, p BuildingPicture) (b
 // The caller holds the building lock. Move the charge atomically with
 // the key. Building deletion preserves leases of possibly running Puts.
 func releaseBuildingPictures(tx *gorm.DB, b *Building, id uint) error {
-	pictures := tx.Model(&BuildingPicture{}).Where("building_id = ?", b.ID)
+	pictures := tx.Model(&BuildingPicture{ID: id}).Where("building_id = ?", b.ID)
 	if id != 0 {
 		pictures = pictures.Where("id = ?", id)
 	}

@@ -38,12 +38,11 @@ type BuildingViewDevice struct {
 // ReachedFromDevice filters the pinned row before any geometry is returned.
 // A tenant-wide reader also gets rooms without a live Area.
 func visibleBuildingSpaces(tx *gorm.DB, token string) *gorm.DB {
-	const pinned = "areas.tenant_id = building_spaces.tenant_id AND areas.id = building_spaces.area_id"
 	var q *gorm.DB
 	if _, scoped := auth.ScopeFromContext(tx.Statement.Context); scoped {
-		q = tx.Model(&Area{}).Joins("JOIN building_spaces ON " + pinned)
+		q = tx.Model(&Area{}).Joins("JOIN building_spaces ON areas.tenant_id = building_spaces.tenant_id AND areas.id = building_spaces.area_id")
 	} else {
-		q = tx.Model(&BuildingSpace{}).Joins("LEFT JOIN areas ON " + pinned + " AND areas.deleted_at IS NULL")
+		q = tx.Model(&BuildingSpace{}).Joins("LEFT JOIN areas ON areas.tenant_id = building_spaces.tenant_id AND areas.id = building_spaces.area_id AND areas.deleted_at IS NULL")
 	}
 	return q.Joins(`JOIN buildings b ON b.tenant_id = building_spaces.tenant_id AND b.id = building_spaces.building_id
 		AND b.published_version = building_spaces.version`).

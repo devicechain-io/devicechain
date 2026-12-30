@@ -24,6 +24,7 @@ export function PlaceFields({ name, point, pixels, onChange }: { name: string; p
       aria-label={t(`${pixels ? 'pixels' : 'metres'}_${axis}`, { name })}
       value={String(point[axis])}
       step={ANY_STEP}
+      emptyOnInvalid
       className="h-9 min-w-0"
       onValueChange={(text) => {
         const value = text === '' ? '' : mm(Number(text));
@@ -35,6 +36,10 @@ export function PlaceFields({ name, point, pixels, onChange }: { name: string; p
 
 export const isPlace = (point: OpenPlace): point is Point => point[0] !== '' && point[1] !== '';
 
+const opened = ([x, y]: Point): OpenPlace => [Number.isNaN(x) ? '' : x, Number.isNaN(y) ? '' : y];
+const kept = ([x, y]: OpenPlace): Point => [x === '' ? NaN : x, y === '' ? NaN : y];
+
+/** A corner that is cleared stays so, as not a number: the caller refuses it instead of keeping the old one. */
 export function PointFields({ ring, onChange }: { ring: readonly Point[]; onChange: (ring: Point[]) => void }) {
   const { t } = useTranslation('buildings');
   const [next, setNext] = useState<OpenPlace>(['', '']);
@@ -45,7 +50,7 @@ export function PointFields({ ring, onChange }: { ring: readonly Point[]; onChan
       {ring.map((point, i) => (
         <div key={i} className={row}>
           <span className="tabular-nums text-muted-foreground">{i + 1}</span>
-          <PlaceFields name={t('corner', { number: i + 1 })} point={point} onChange={(to) => { if (isPlace(to)) onChange(ring.map((p, j) => (j === i ? to : p))); }} />
+          <PlaceFields name={t('corner', { number: i + 1 })} point={opened(point)} onChange={(to) => onChange(ring.map((p, j) => (j === i ? kept(to) : p)))} />
           <IconButton size="md" label={t('removeCorner', { number: i + 1 })} onClick={() => onChange(ring.filter((_, j) => j !== i))}><X size={16} /></IconButton>
         </div>
       ))}

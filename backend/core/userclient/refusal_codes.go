@@ -111,6 +111,7 @@ var knownRefusalCodes = map[string]bool{
 	"EXPIRES_AT_INVALID":                               true,
 	"FENCE_CLOSED":                                     true,
 	"FENCE_PENDING":                                    true,
+	"FEATURE_SWITCHED_OFF":                             true,
 	"FENCE_UNAVAILABLE":                                true,
 	"FLASH_ERROR":                                      true,
 	"FLASH_WRITE_ERROR":                                true,

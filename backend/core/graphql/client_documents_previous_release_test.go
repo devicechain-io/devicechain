@@ -90,6 +90,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusedAsUnserved",
 		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#DeleteBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#PlaceDevice": {
 		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
 		Symbol: "refusedAsUnserved",

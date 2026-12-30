@@ -12,11 +12,12 @@ import { Notice } from '@/components/ui/notice';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
+import { AreaLink } from './AreaLink';
 import type { ShownFloorPicture } from './PlanParts';
 import { PlanCanvas } from './PlanCanvas';
 import { PointFields } from './PointFields';
 import { placeText } from './plan-device';
-import { ringProblem, type Ring } from './rings';
+import { isBlank, ringProblem, type Ring } from './rings';
 import { toPixels, type Backdrop, type Point } from './transform';
 
 export interface TracedRoom {
@@ -24,7 +25,7 @@ export interface TracedRoom {
   name: string;
   polygon: Ring;
   kind: 'ROOM';
-  /** The Area it stands for, when someone linked one. Kept as it is. */
+  /** The Area it stands for, when someone linked one. */
   area?: { id: string; token: string };
 }
 
@@ -32,6 +33,12 @@ export interface TracedRoom {
 export interface Paper {
   picture: ShownFloorPicture;
   lie: Backdrop;
+}
+
+/** The floor whose rooms are shown under this one's. */
+export interface Under {
+  name: string;
+  rings: readonly Ring[];
 }
 
 const MM = 0.001;
@@ -52,14 +59,21 @@ export function roomProblem(room: TracedRoom, rooms: readonly TracedRoom[], pape
 /** A room the server refused, as it was then: a changed room is another object, and no longer refused. */
 export interface RefusedRoom {
   room: TracedRoom;
-  problem: 'corners' | 'outside' | 'crosses' | 'overlaps' | 'refused';
+  problem: 'corners' | 'outside' | 'crosses' | 'overlaps' | 'area' | 'refused';
 }
 
 const same = (a: Point, b: Point) => a[0] === b[0] && a[1] === b[1];
 
-export function RoomTracer({ picture, lie, rooms, refused = null, onChange }: Paper & { rooms: readonly TracedRoom[]; refused?: RefusedRoom | null; onChange: (rooms: TracedRoom[]) => void }) {
+export function RoomTracer({ picture, lie, under, rooms, refused = null, outline: ring, onOutline: setRing, onChange }: Paper & {
+  under?: Under;
+  rooms: readonly TracedRoom[];
+  refused?: RefusedRoom | null;
+  /** The room being drawn. The page keeps it, so that it is still there after a look at another tab. */
+  outline?: Point[];
+  onOutline: (outline: Point[] | undefined) => void;
+  onChange: (rooms: TracedRoom[]) => void;
+}) {
   const { t } = useTranslation('buildings');
-  const [ring, setRing] = useState<Point[]>();
   const [chosen, choose] = useState<string>();
   const [said, say] = useState('');
   const room = rooms.find((r) => r.key === chosen);
@@ -121,14 +135,16 @@ export function RoomTracer({ picture, lie, rooms, refused = null, onChange }: Pa
           picture={picture}
           lie={lie}
           rooms={[...rooms]}
+          under={under?.rings}
           chosen={chosen}
           onChoose={choose}
           drawing={ring}
           onPoint={ring && add}
           onUndo={ring && undo}
           onCancel={ring && stop}
-          onMoveCorner={room && ((index, point) => change({ polygon: room.polygon.map((p, i) => (i === index ? point : p)) }))}
+          onMoveCorner={room && !room.polygon.some(isBlank) ? ((index, point) => change({ polygon: room.polygon.map((p, i) => (i === index ? point : p)) })) : undefined}
         />
+        {under && <p className="text-xs text-muted-foreground">{t('underlay', { name: under.name })}</p>}
         <p role="status" className="min-h-5 text-sm">{said}</p>
       </div>
       <div className="space-y-4">
@@ -136,7 +152,8 @@ export function RoomTracer({ picture, lie, rooms, refused = null, onChange }: Pa
           : room ? (
             <>
               <FormField label={t('roomName')} htmlFor="room-name"><Input id="room-name" value={room.name} maxLength={128} onChange={(event) => { change({ name: event.target.value }); say(''); }} /></FormField>
-              {problem && <Notice role="status">{t(`problem_${problem}`)}</Notice>}
+              {problem && problem !== 'area' && <Notice role="status">{t(`problem_${problem}`)}</Notice>}
+              <AreaLink area={room.area} refused={problem === 'area'} onChange={(area) => change({ area })} />
               <PointFields key={room.key} ring={room.polygon} onChange={(polygon) => change({ polygon })} />
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" onClick={() => { choose(undefined); say(''); }}>{t('roomDone')}</Button>

@@ -212,7 +212,8 @@ func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Buil
 		return err
 	}
 	if len(pins) == 0 {
-		return nil
+		_, err := plan.bindingDevices(tx, requireLive, nil)
+		return err
 	}
 	old, _, err := readBuildingDocument(previous, true)
 	if err != nil {
@@ -234,11 +235,11 @@ func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Buil
 			affected[p.DeviceId] = p
 		}
 	}
-	if len(lost) == 0 && len(affected) == 0 {
-		return nil
-	}
 	if err := changes.reconcilePositions(tx, affected, old, plan); err != nil {
 		return err
+	}
+	if len(lost) == 0 && len(affected) == 0 {
+		return nil
 	}
 	ground := plan.ground()
 	err = rdb.ForEachKeyBatch(lost, func(ids []uint) error {

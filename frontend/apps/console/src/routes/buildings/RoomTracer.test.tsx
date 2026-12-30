@@ -14,8 +14,9 @@ const next: TracedRoom = { key: 'cold', name: 'Cold store', kind: 'ROOM', polygo
 let rooms: readonly TracedRoom[];
 function Editor({ start }: { start: TracedRoom[] }) {
   const [now, set] = useState<readonly TracedRoom[]>(start);
+  const [outline, setOutline] = useState<Point[]>();
   rooms = now;
-  return <RoomTracer picture={shown} lie={picture} rooms={now} onChange={set} />;
+  return <RoomTracer picture={shown} lie={picture} rooms={now} outline={outline} onOutline={setOutline} onChange={set} />;
 }
 const show = (...start: TracedRoom[]) => render(<Editor start={start} />);
 afterEach(cleanup);

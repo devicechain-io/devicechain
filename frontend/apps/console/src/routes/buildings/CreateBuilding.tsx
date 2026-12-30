@@ -38,7 +38,7 @@ export function CreateBuilding() {
     if (!session.ownsSession()) return;
     if (!problem) return navigate(`/buildings/${encodeURIComponent(token.trim())}/edit`);
     setBusy(false);
-    setFailed(t(problem.is === 'conflict' ? 'frameMoved' : problem.is === 'refused' ? 'createRefused' : problem.is === 'unknown' ? 'createUnknown' : problem.is === 'upgrading' || problem.is === 'forbidden' ? `write_${problem.is}` : 'write_refused'));
+    setFailed(problem.is === 'invalid' ? t('write_invalid', { reason: problem.reason }) : t(problem.is === 'conflict' ? 'frameMoved' : problem.is === 'refused' ? 'createRefused' : problem.is === 'unknown' ? 'createUnknown' : problem.is === 'upgrading' || problem.is === 'off' || problem.is === 'forbidden' ? `write_${problem.is}` : 'write_refused'));
     if (problem.is === 'conflict') frames.refetch();
   }
 
