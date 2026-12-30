@@ -128,33 +128,38 @@ func (q assistantQuestion) request() (InferenceRequestInput, error) {
 
 // askAssistantModel is the assistant's only way to a provider: one person's question, after every
 // gate, over the assistant's own guarded connection. It takes one of the tenant's turns of the day
-// right before the provider is called, and never gives one back.
+// right before the provider is called, and never gives one back. taken says whether it did.
 //
 // A tier's default model answers which model serves the call. It never answers whether the tenant
 // agreed to the assistant: only the tenant's own switch does.
-func (r *SchemaResolver) askAssistantModel(ctx context.Context, question assistantQuestion) (*InferenceResultResolver, error) {
+func (r *SchemaResolver) askAssistantModel(ctx context.Context, question assistantQuestion) (reply *InferenceResultResolver, taken bool, err error) {
 	if _, err := assistantCaller(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := auth.Authorize(ctx, auth.AIAssistant); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if r.Assistant == nil {
-		return nil, errAssistantOff
+		return nil, false, errAssistantOff
 	}
 	optIn, err := apiFrom(ctx).AssistantOptIn(ctx)
 	if err != nil {
 		log.Warn().Err(err).Msg("The assistant opt-in could not be read; the question is refused.")
-		return nil, inference.ErrUnavailable
+		return nil, false, inference.ErrUnavailable
 	}
 	if !optIn.Enabled {
-		return nil, errAssistantNotEnabled
+		return nil, false, errAssistantNotEnabled
 	}
 	req, err := question.request()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return r.inferWith(ctx, r.Assistant, model.FunctionConsoleAssistant, req, assistantOutputTokens, reserveAssistantTurn)
+	reply, err = r.inferWith(ctx, r.Assistant, model.FunctionConsoleAssistant, req, assistantOutputTokens, func(ctx context.Context) error {
+		err := reserveAssistantTurn(ctx)
+		taken = err == nil
+		return err
+	})
+	return reply, taken, err
 }
 
 // reserveAssistantTurn takes a turn of the tenant's day, or refuses. A count that cannot be kept

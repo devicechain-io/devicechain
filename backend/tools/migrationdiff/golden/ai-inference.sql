@@ -8,6 +8,8 @@ ALTER TABLE ONLY "ai-inference".ai_assistant_daily_turns
  ADD CONSTRAINT ai_assistant_daily_turns_pkey PRIMARY KEY (tenant_id, day);
 ALTER TABLE ONLY "ai-inference".ai_assistant_opt_ins
  ADD CONSTRAINT ai_assistant_opt_ins_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "ai-inference".ai_assistant_turn_records
+ ADD CONSTRAINT ai_assistant_turn_records_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "ai-inference".ai_function_assignments
  ADD CONSTRAINT ai_function_assignments_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "ai-inference".ai_function_assignments
@@ -44,6 +46,7 @@ CREATE INDEX "idx_ai-inference_secrets_deleted_at" ON "ai-inference".secrets USI
 CREATE INDEX "idx_ai-inference_secrets_name" ON "ai-inference".secrets USING btree (name);
 CREATE INDEX "idx_ai-inference_secrets_scope" ON "ai-inference".secrets USING btree (scope);
 CREATE INDEX "idx_ai-inference_secrets_tenant_id" ON "ai-inference".secrets USING btree (tenant_id);
+CREATE INDEX idx_ai_assistant_turn_records_tenant_ended ON "ai-inference".ai_assistant_turn_records USING btree (tenant_id, ended_at);
 CREATE INDEX idx_ai_function_assignments_provider_id ON "ai-inference".ai_function_assignments USING btree (provider_id);
 CREATE INDEX idx_ai_function_assignments_tenant_id ON "ai-inference".ai_function_assignments USING btree (tenant_id);
 CREATE INDEX idx_ai_provider_tenant_grants_provider_id ON "ai-inference".ai_provider_tenant_grants USING btree (provider_id);
@@ -99,6 +102,13 @@ CREATE TABLE "ai-inference".ai_assistant_opt_ins (
  enabled boolean NOT NULL,
  changed_at timestamp with time zone NOT NULL,
  changed_by character varying(320) NOT NULL
+);
+CREATE TABLE "ai-inference".ai_assistant_turn_records (
+ id character varying(26) NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ asked_by character varying(320) NOT NULL,
+ ended_at timestamp with time zone NOT NULL,
+ outcome character varying(32) NOT NULL
 );
 CREATE TABLE "ai-inference".ai_function_assignments (
  id bigint NOT NULL,

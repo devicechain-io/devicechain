@@ -6,6 +6,8 @@ package graphql
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,8 +17,11 @@ import (
 	"github.com/devicechain-io/dc-ai-inference/assistantplan"
 	"github.com/devicechain-io/dc-ai-inference/consoleread"
 	"github.com/devicechain-io/dc-ai-inference/inference"
+	"github.com/devicechain-io/dc-ai-inference/model"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/callerread/callerreadtest"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
@@ -165,4 +170,78 @@ func TestATurnLogsNoContent(t *testing.T) {
 	for _, secret := range append([]string{"canary", "pump", assistantplan.Instructions[:40]}, callerreadtest.HostileTexts...) {
 		require.NotContains(t, strings.ToLower(logged.String()), strings.ToLower(secret))
 	}
+}
+
+func (rig turnRig) records(t *testing.T) []model.AssistantTurnRecord {
+	t.Helper()
+	var rows []model.AssistantTurnRecord
+	require.NoError(t, rig.api.RDB.Database.WithContext(rig.ctx(rig.claims)).Find(&rows).Error)
+	return rows
+}
+
+// Every turn that was taken leaves one record of who asked and what came of it, and nothing of
+// what was asked. A question refused before its turn leaves none.
+func TestATakenTurnIsRecordedWithoutContent(t *testing.T) {
+	const canary = "canary"
+	for outcome, turn := range map[string]func(turnRig, context.Context) error{
+		"ANSWERED": func(r turnRig, ctx context.Context) error {
+			_, err := r.answer(ctx, `{"steps":[{"read":"DEVICES","nameContains":"`+canary+`"}]}`)
+			return err
+		},
+		"CANNOT_ANSWER":  func(r turnRig, ctx context.Context) error { _, err := r.answer(ctx, `{"steps":[]}`); return err },
+		"NOT_UNDERSTOOD": func(r turnRig, ctx context.Context) error { _, err := r.answer(ctx, canary); return err },
+		"FAILED": func(r turnRig, ctx context.Context) error {
+			r.fail = errors.New(canary)
+			_, err := r.answer(ctx, "")
+			require.Error(t, err)
+			return nil
+		},
+		"TIMED_OUT": func(r turnRig, ctx context.Context) error {
+			r.root.Reads = consoleread.NewAt(func(string) string { time.Sleep(1700 * time.Millisecond); return "http://127.0.0.1:1" })
+			r.reply = `{"steps":[{"read":"DEVICES"}]}`
+			_, err := r.root.answerQuestion(ctx, assistantQuestion{canary, "en"}, 1500*time.Millisecond)
+			require.ErrorIs(t, err, inference.ErrTimedOut)
+			return nil
+		},
+		"CANCELLED": func(r turnRig, ctx context.Context) error {
+			left, cancel := context.WithCancel(ctx)
+			defer cancel()
+			r.root.Reads = consoleread.NewAt(func(string) string { cancel(); return "http://127.0.0.1:1" })
+			_, err := r.answer(left, `{"steps":[{"read":"DEVICES"}]}`)
+			require.ErrorIs(t, err, context.Canceled)
+			return nil
+		},
+	} {
+		rig := newTurnRig(t)
+		require.NoError(t, turn(rig, rig.as(t, "a-all")), outcome)
+		rows := rig.records(t)
+		require.Len(t, rows, 1, outcome)
+		require.Equal(t, outcome, rows[0].Outcome)
+		require.Equal(t, rig.claims.Username, rows[0].AskedBy)
+		require.NotContains(t, fmt.Sprintf("%+v", rows), canary)
+	}
+
+	rig := newTurnRig(t)
+	rig.facts.consent = false
+	_, err := rig.answer(rig.as(t, "a-all"), `{"steps":[]}`)
+	require.ErrorIs(t, err, inference.ErrConsentRequired)
+	require.Empty(t, rig.records(t))
+}
+
+// The daily count is the limit, so a record that cannot be written costs only itself.
+func TestALostRecordIsCountedAndTheAnswerServed(t *testing.T) {
+	rig := newTurnRig(t)
+	lost := prometheus.NewCounter(prometheus.CounterOpts{Name: "lost", Help: "lost"})
+	rig.root.Metrics = &Metrics{calls: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "calls", Help: "calls"}, []string{"outcome"}),
+		tokens: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "tokens", Help: "tokens"}, []string{"direction"}), assistantRecordsLost: lost}
+	const plan = `{"steps":[{"read":"DEVICES"}]}`
+	_, err := rig.answer(rig.as(t, "a-all"), plan)
+	require.NoError(t, err)
+	require.Zero(t, testutil.ToFloat64(lost))
+	require.NoError(t, rig.api.RDB.Database.Migrator().DropTable(&model.AssistantTurnRecord{}))
+	answer, err := rig.answer(rig.as(t, "a-all"), plan)
+	require.NoError(t, err)
+	require.Equal(t, 2, answer.parts[0].devices.Total)
+	require.Equal(t, 1.0, testutil.ToFloat64(lost))
+	require.Equal(t, 2, rig.turns(t))
 }

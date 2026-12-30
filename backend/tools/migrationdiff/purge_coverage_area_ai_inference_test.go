@@ -10,6 +10,7 @@ var purgeCoverageAiInference = purgeCoverageArea{
 	exemptions: map[string]string{
 		"ai-inference.ai_assistant_daily_turns":  representedTenantPredicate,
 		"ai-inference.ai_assistant_opt_ins":      representedTenantPredicate,
+		"ai-inference.ai_assistant_turn_records": representedTenantPredicate,
 		"ai-inference.ai_function_assignments":   representedTenantPredicate,
 		"ai-inference.ai_inference_buckets":      representedTenantPredicate,
 		"ai-inference.ai_inference_migrations":   migrationTable,

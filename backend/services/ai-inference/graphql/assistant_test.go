@@ -107,7 +107,7 @@ func (rig *assistantRig) setEnabled(t *testing.T, enabled bool) {
 }
 
 func (rig *assistantRig) ask() error {
-	_, err := rig.root.askAssistantModel(rig.ctx(rig.claims), assistantQuestion{"which pumps are offline?", "es"})
+	_, _, err := rig.root.askAssistantModel(rig.ctx(rig.claims), assistantQuestion{"which pumps are offline?", "es"})
 	return err
 }
 
@@ -215,13 +215,13 @@ func TestAssistantSendsOnlyTheQuestion(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, callerreadtest.HostileTexts[0], status.Readings.Rows[0].Name.Value, "the read saw no hostile text")
 
-	_, err = rig.root.askAssistantModel(ctx, assistantQuestion{" which pumps are offline? ", "xx"})
+	_, _, err = rig.root.askAssistantModel(ctx, assistantQuestion{" which pumps are offline? ", "xx"})
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"model": "m", "max_tokens": float64(assistantOutputTokens), "system": assistantplan.Instructions, "messages": []any{
 		map[string]any{"role": "user", "content": `{"locale":"en","question":"which pumps are offline?"}`}}}, rig.sent)
 
 	for _, text := range []string{"", "  ", strings.Repeat("x", maxQuestionBytes+1), "\xff"} {
-		_, err = rig.root.askAssistantModel(ctx, assistantQuestion{text, "en"})
+		_, _, err = rig.root.askAssistantModel(ctx, assistantQuestion{text, "en"})
 		require.ErrorIs(t, err, errAssistantQuestion)
 	}
 	require.Equal(t, 1, rig.calls)
@@ -230,7 +230,7 @@ func TestAssistantSendsOnlyTheQuestion(t *testing.T) {
 // No tenant in the request is refused even when the token names one.
 func TestAssistantNeedsATenant(t *testing.T) {
 	rig := newAssistantRig(t)
-	_, err := rig.root.askAssistantModel(auth.WithClaims(context.Background(), rig.claims), assistantQuestion{"q", "en"})
+	_, _, err := rig.root.askAssistantModel(auth.WithClaims(context.Background(), rig.claims), assistantQuestion{"q", "en"})
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 	require.Zero(t, rig.calls)
 }

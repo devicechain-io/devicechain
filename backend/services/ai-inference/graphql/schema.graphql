@@ -356,7 +356,7 @@ type Mutation {
     the question and the language go to the tenant's model provider, which picks what to read; what
     is read goes only to the caller. It reads with the caller's own permissions and changes nothing.
     The members of a tenant can together ask 100 questions per UTC day, and a question counts once
-    it is sent to the model, whatever comes back. One question takes at most 30 seconds. It fails
+    it is accepted, also when the model cannot be reached or no answer comes back. One question takes at most 30 seconds. It fails
     when the instance or the tenant has not turned the assistant on, without the external AI
     routing opt-in or a usable model, over the daily or rate limit, and on a timeout. Only for a
     person signed in to the tenant whose access is not limited to some customers. Requires

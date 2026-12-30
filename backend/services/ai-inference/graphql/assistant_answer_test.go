@@ -57,7 +57,7 @@ func TestAskAssistantOverTheWire(t *testing.T) {
 	  "alarms":{"total":1,"rows":[{"token":"alarm-pump-1","device":"pump-1","state":"ACTIVE","severity":"MAJOR","acknowledged":true,"raisedTime":"2026-11-01T00:00:00Z",
 	   "key":`+text(string(hostile[2]), "OPERATOR")+`,"metric":`+text(`"A north pump"`, "OPERATOR")+`,"lastValue":9.5,"holdKnown":true,"heldUntil":"`+callerreadtest.HeldUntil+`"}]}}},
 	 {"device":null,"nameContains":"south","deviceType":"pump","rule":null,"profile":null,"read":"DEVICES","known":true,"absent":false,"status":null,"alarms":null,"rules":null,
-	  "devices":{"total":2,"rows":[`+device("pump-1", "A north pump")+`,`+device("pump-2", "A south pump")+`]}},
+	  "devices":{"total":1,"rows":[`+device("pump-2", "A south pump")+`]}},
 	 {`+strings.Replace(none, `"profile":null`, `"profile":"pump"`, 1)+`"read":"DRAFT_RULES","known":true,"absent":false,"status":null,"devices":null,"alarms":null,
 	  "rules":{"total":1,"rows":[{"token":"hot","profile":"pump","name":`+text(`"A hot pump"`, "OPERATOR")+`,"description":null,
 	   "definition":`+text(`"{\"type\":\"threshold\",\"when\":\"temp > 80\"}"`, "OPERATOR")+`,"enabledInDraft":true,"publication":"PUBLISHED_VERSION_MAY_DIFFER","activeVersion":3,

@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-ai-inference/assistantplan"
 	"github.com/devicechain-io/dc-ai-inference/consoleread"
 	"github.com/devicechain-io/dc-ai-inference/inference"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/rs/zerolog/log"
 )
 
@@ -26,6 +27,11 @@ const (
 	assistantCannotAnswer assistantOutcome = "CANNOT_ANSWER"
 	// assistantNotUnderstood: the model's reply was not a plan, so nothing was read.
 	assistantNotUnderstood assistantOutcome = "NOT_UNDERSTOOD"
+
+	// The caller gets these as an error; only the record of the turn holds them.
+	assistantFailed    assistantOutcome = "FAILED"
+	assistantTimedOut  assistantOutcome = "TIMED_OUT"
+	assistantCancelled assistantOutcome = "CANCELLED"
 )
 
 // assistantPart is the answer of one read. The section of its kind is set; it is unknown when the
@@ -48,10 +54,13 @@ type assistantAnswer struct {
 // answerQuestion is one turn: one provider call, then the reads its plan picked, as the person
 // asking. There is no second call to repair a bad plan or to word the answer, so nothing read here
 // can reach a provider. Neither the question, the reply nor what was read is logged.
-func (r *SchemaResolver) answerQuestion(ctx context.Context, question assistantQuestion, limit time.Duration) (*assistantAnswer, error) {
+func (r *SchemaResolver) answerQuestion(ctx context.Context, question assistantQuestion, limit time.Duration) (answer *assistantAnswer, err error) {
 	turn, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	reply, err := r.askAssistantModel(turn, question)
+	reply, taken, err := r.askAssistantModel(turn, question)
+	if taken {
+		defer func() { r.recordTurn(ctx, answer, err) }()
+	}
 	if err != nil {
 		return nil, turnError(ctx, turn, err)
 	}
@@ -63,7 +72,7 @@ func (r *SchemaResolver) answerQuestion(ctx context.Context, question assistantQ
 	if len(steps) == 0 {
 		return &assistantAnswer{outcome: assistantCannotAnswer}, nil
 	}
-	answer := &assistantAnswer{outcome: assistantAnswered}
+	answer = &assistantAnswer{outcome: assistantAnswered}
 	for _, step := range steps {
 		part, err := r.runStep(turn, step)
 		if turn.Err() != nil {
@@ -75,6 +84,25 @@ func (r *SchemaResolver) answerQuestion(ctx context.Context, question assistantQ
 		answer.parts = append(answer.parts, part)
 	}
 	return answer, nil
+}
+
+// recordTurn keeps who took a turn and what came of it, never what was asked or read. The turn
+// counts and the answer is served even when this cannot be written.
+func (r *SchemaResolver) recordTurn(ctx context.Context, answer *assistantAnswer, err error) {
+	outcome := assistantFailed
+	switch {
+	case answer != nil:
+		outcome = answer.outcome
+	case errors.Is(err, inference.ErrTimedOut):
+		outcome = assistantTimedOut
+	case ctx.Err() != nil:
+		outcome = assistantCancelled
+	}
+	claims, _ := auth.ClaimsFromContext(ctx) // askAssistantModel refuses a turn without them
+	if err := apiFrom(ctx).RecordAssistantTurn(ctx, claims.Username, string(outcome)); err != nil {
+		log.Warn().Err(err).Msg("The record of an assistant question could not be written")
+		r.Metrics.recordAssistantRecordLost()
+	}
 }
 
 // turnError names the turn's own deadline; every other error stays what it is.

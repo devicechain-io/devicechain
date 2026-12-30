@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -347,6 +348,12 @@ func (*resolver) Devices(ctx context.Context, args struct {
 	found, err := visible(ctx, auth.DeviceRead, nil)
 	if err != nil {
 		return nil, err
+	}
+	if part := args.Criteria.NameContains; part != nil {
+		part := strings.ToLower(*part)
+		found = slices.DeleteFunc(found, func(r row) bool {
+			return !strings.Contains(strings.ToLower(r.name), part) && !strings.Contains(r.token, part)
+		})
 	}
 	return &page{found}, nil
 }

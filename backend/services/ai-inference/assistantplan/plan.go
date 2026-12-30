@@ -23,6 +23,7 @@ const MaxSteps = 3
 const (
 	maxReplyBytes = 4 << 10
 	maxNameRunes  = 128
+	maxNameBytes  = 256 // device-management refuses a longer nameContains
 )
 
 // Kind is one read the assistant can make.
@@ -84,6 +85,17 @@ type wireStep struct {
 	Profile      *string `json:"profile"`
 }
 
+// unfence removes one Markdown code fence around a whole reply. Models add one often, and it
+// changes nothing about how strictly the inside is read.
+func unfence(reply string) string {
+	inside, opened := strings.CutPrefix(strings.TrimSpace(reply), "```")
+	inside, closed := strings.CutSuffix(inside, "```")
+	if !opened || !closed {
+		return reply
+	}
+	return strings.TrimPrefix(inside, "json")
+}
+
 // Parse returns the steps of a reply. No step means the model says the reads cannot answer the
 // question. An error is a Refusal and then no step may be run.
 func Parse(reply string) ([]Step, error) {
@@ -95,7 +107,7 @@ func Parse(reply string) ([]Step, error) {
 	}
 	// v2 also refuses duplicate members, members that differ in case, invalid UTF-8 and
 	// anything after the object. Its error quotes the reply, so it is not kept.
-	if json.Unmarshal([]byte(reply), &wire, json.RejectUnknownMembers(true)) != nil || wire.Steps == nil {
+	if json.Unmarshal([]byte(unfence(reply)), &wire, json.RejectUnknownMembers(true)) != nil || wire.Steps == nil {
 		return nil, RefusedShape
 	}
 	if len(wire.Steps) > MaxSteps {
@@ -156,5 +168,5 @@ func (w wireStep) step() (Step, error) {
 func validToken(s string) bool { return core.ValidateToken(s) == nil }
 
 func validName(s string) bool {
-	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxNameRunes && !strings.ContainsFunc(s, unicode.IsControl)
+	return strings.TrimSpace(s) != "" && len(s) <= maxNameBytes && utf8.RuneCountInString(s) <= maxNameRunes && !strings.ContainsFunc(s, unicode.IsControl)
 }

@@ -34,3 +34,10 @@ func TestAssistantResolverFollowsTheInstanceSwitch(t *testing.T) {
 func TestMainWiresTheAssistantsReads(t *testing.T) {
 	require.True(t, callsIn(t, "afterMicroserviceInitialized")["consoleread.New"])
 }
+
+// Without the prune, who asked would be kept for ever.
+func TestMainRunsTheAssistantRecordPrune(t *testing.T) {
+	require.True(t, callsIn(t, "afterMicroserviceInitialized")["AssistantPrune.Initialize"])
+	require.True(t, callsIn(t, "afterMicroserviceStarted")["AssistantPrune.Start"])
+	require.True(t, callsIn(t, "beforeMicroserviceStopped")["AssistantPrune.Stop"])
+}
