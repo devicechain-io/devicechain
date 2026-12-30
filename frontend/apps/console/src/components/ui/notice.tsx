@@ -9,7 +9,7 @@ const TONES = {
   error: { icon: CircleAlert, box: 'border-destructive/40 bg-destructive/10', ink: 'text-destructive' },
 };
 
-interface NoticeProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'title'> {
+interface NoticeProps extends Omit<React.ComponentProps<'div'>, 'title'> {
   tone?: keyof typeof TONES;
   title?: React.ReactNode;
   /** The one thing to do about it, at the end of the row. */

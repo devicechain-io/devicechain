@@ -89,6 +89,8 @@ export interface RegistryResource<T> {
   list: (page: { pageNumber: number; pageSize: number }) => Promise<RegistryListResult<T>>;
   load: (token: string) => Promise<T | null>;
   remove: (token: string) => Promise<unknown>;
+  /** False for a record the server refuses to delete here: its page then offers no Delete. */
+  removable?: (item: T) => boolean;
 
   idOf: (item: T) => string;
   tokenOf: (item: T) => string;
