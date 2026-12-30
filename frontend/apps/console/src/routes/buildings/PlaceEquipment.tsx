@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Places pumps, fans, valves and tanks on a floor of the draft. New equipment is part of the plan from the
+// Places pumps, fans, valves and tanks on a floor of the draft, and the pipes between them. New equipment is part of the plan from the
 // start, without a place: what was entered is still there after a look at another floor or tab.
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,9 +16,11 @@ import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { BindingFields } from './BindingFields';
 import {
-  KINDS, MAX_EQUIPMENT, SIDES, equipmentAt, equipmentProblem, footprint, isDrawable, isPlaced, newEquipment, pipesOf, roomOf, type Equipment, type Kind, type Metres3,
+  KINDS, MAX_EQUIPMENT, MAX_PIECES, MAX_PIPES, PORTS, SIDES, equipmentAt, equipmentProblem, footprint, isDrawable, isPlaced, newEquipment, newPipe, piecesOf, pipeAt, pipeProblem, pipeWay, pipesOf,
+  portAt, portPlace, roomOf, type Equipment, type Kind, type Metres3, type Pipe, type Port,
 } from './equipment';
-import { metresText } from './plan-device';
+import { PipeFields } from './PipeFields';
+import { metresText, placeText } from './plan-device';
 import type { Floor, PlanDocument } from './plan-document';
 import { PlanCanvas } from './PlanCanvas';
 import { Field } from './PointFields';
@@ -29,15 +31,30 @@ const PLACE = ['right', 'ahead', 'aboveFloor'] as const;
 const SIZE = ['width', 'depth', 'floorHeight'] as const;
 const FIELDS = 'grid grid-cols-3 items-end gap-2';
 
+const isOpen = ([x, y]: Metres3) => Number.isNaN(x) || Number.isNaN(y);
+
+function ListRow({ name, about, chosen, wrong, onChoose }: { name: string; about?: string; chosen: boolean; wrong: boolean; onChoose: () => void }) {
+  const { t } = useTranslation('buildings');
+  return (
+    <li>
+      <ToggleButton pressed={chosen} onClick={onChoose} className={cn('flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start hover:bg-accent max-sm:justify-between', chosen && 'bg-accent')}>
+        <span className="min-w-0 wrap-anywhere">{name}</span>
+        <span className={cn('max-w-1/2 shrink-0 text-end text-xs text-muted-foreground', wrong && 'font-medium text-destructive')}>{wrong ? t('needsWork') : about}</span>
+      </ToggleButton>
+    </li>
+  );
+}
+
 const replaced = (all: Metres3, at: number, value: number) => all.map((old, i) => (i === at ? value : old)) as unknown as Metres3;
 
-export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask, onChange }: Paper & {
+export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask, onChange, onPipes }: Paper & {
   plan: PlanDocument;
   floor: Floor;
   /** The one whose device the server did not find. */
-  refused?: Equipment | null;
+  refused?: Equipment | Pipe | null;
   ask: (options: ConfirmOptions) => Promise<boolean>;
   onChange: (change: (equipment: Equipment[]) => Equipment[]) => void;
+  onPipes: (change: (pipes: Pipe[]) => Pipe[]) => void;
 }) {
   const { t } = useTranslation('buildings');
   const [chosen, setChosen] = useState(refused?.key);
@@ -51,9 +68,16 @@ export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask,
   const all = plan.equipment ?? [];
   const here = all.filter(({ floorKey }) => floorKey === floor.key);
   const body = here.find(({ key }) => key === chosen);
-  const nameOf = ({ label, kind }: Equipment) => label.trim() || t(`kind_${kind}`);
+  const pipes = plan.pipes ?? [];
+  const pipesHere = pipes.filter(({ floorKey }) => floorKey === floor.key);
+  const pipe = pipesHere.find(({ key }) => key === chosen);
+  const nameOf = (one: Equipment | Pipe) => one.label.trim() || t(`kind_${'kind' in one ? one.kind : 'pipe'}`);
   const problem = body && equipmentProblem(body, floor);
   const full = all.length >= MAX_EQUIPMENT;
+  const pipesFull = pipes.length >= MAX_PIPES || piecesOf(pipes) >= MAX_PIECES;
+  const joinable = here.filter(isDrawable);
+  /** What the next click on the drawing gives the chosen pipe. */
+  const open = pipe && (!pipe.from.port ? 'from' : !pipe.to.port ? 'to' : pipe.bends.some(isOpen) ? 'bend' : null);
 
   function choose(key: string | undefined) {
     setChosen(key);
@@ -61,10 +85,37 @@ export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask,
     say('');
   }
   const change = (next: Partial<Equipment>) => onChange((now) => now.map((one) => (one.key === chosen ? { ...one, ...next } : one)));
-  function add(kind: Kind) {
+  const changePipe = (next: Partial<Pipe>) => onPipes((now) => now.map((one) => (one.key === chosen ? { ...one, ...next } : one)));
+  function freeName(kind: Kind | 'pipe', used: readonly { label: string }[]) {
     let number = 1;
-    while (all.some(({ label }) => label.trim() === `${t(`kind_${kind}`)} ${number}`)) number++;
-    const added = newEquipment(kind, `${t(`kind_${kind}`)} ${number}`, floor);
+    while (used.some(({ label }) => label.trim() === `${t(`kind_${kind}`)} ${number}`)) number++;
+    return `${t(`kind_${kind}`)} ${number}`;
+  }
+  function addPipe() {
+    const added = newPipe(freeName('pipe', pipes), floor);
+    onPipes((now) => [...now, added]);
+    choose(added.key);
+    say(t('pipe_from'));
+  }
+  function putPipe(point: Point) {
+    if (open === 'bend') {
+      const at = pipe!.bends.findIndex(isOpen);
+      changePipe({ bends: pipe!.bends.map((bend, i) => (i === at ? [point[0], point[1], bend[2]] : bend)) });
+      return say(t('bendSet', { number: at + 1, place: placeText(point, true, t) }));
+    }
+    const end = portAt(joinable.filter(({ key }) => open === 'from' || key !== pipe!.from.equipmentKey), point);
+    if (!end || !open) return;
+    changePipe({ [open]: end });
+    const set = t(open === 'from' ? 'pipeStarts' : 'pipeEnds', { port: t(`port_${end.port as Port}`, { name: nameOf(here.find(({ key }) => key === end.equipmentKey)!) }) });
+    say(open === 'from' && !pipe!.to.port ? `${set} ${t('pipe_to')}` : set);
+  }
+  function removePipe() {
+    onPipes((now) => now.filter(({ key }) => key !== pipe!.key));
+    choose(undefined);
+    say(t('roomRemoved', { name: nameOf(pipe!) }));
+  }
+  function add(kind: Kind) {
+    const added = newEquipment(kind, freeName(kind, all), floor);
     onChange((now) => [...now, added]);
     choose(added.key);
   }
@@ -76,10 +127,10 @@ export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask,
     say(room ? t('equipmentPut', { name: nameOf(body!), room: room.name }) : '');
   }
   async function remove() {
-    const pipes = pipesOf(plan, body!.key);
-    if (pipes.length > 0 && !await ask({
+    const joined = pipesOf(plan, body!.key);
+    if (joined.length > 0 && !await ask({
       title: t('removePipesTitle'),
-      description: <>{t('removePipesText', { name: nameOf(body!), count: pipes.length })}<span className="mt-3 block max-h-40 overflow-y-auto text-foreground">{pipes.map(({ key, label }) => <span key={key} className="block wrap-anywhere">{label}</span>)}</span></>,
+      description: <>{t('removePipesText', { name: nameOf(body!), count: joined.length })}<span className="mt-3 block max-h-40 overflow-y-auto text-foreground">{joined.map((one) => <span key={one.key} className="block wrap-anywhere">{nameOf(one)}</span>)}</span></>,
       confirmLabel: t('removePipes'),
     })) return;
     onChange((now) => now.filter(({ key }) => key !== body!.key));
@@ -93,7 +144,10 @@ export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask,
         <div role="group" aria-label={t('addEquipment')} className="flex flex-wrap items-center gap-2">
           <span aria-hidden className="text-sm text-muted-foreground">{t('addEquipment')}</span>
           {KINDS.map((kind) => <Button key={kind} size="sm" variant="outline" disabled={full} onClick={() => add(kind)}><Plus />{t(`kind_${kind}`)}</Button>)}
+          <Button size="sm" variant="outline" disabled={pipesFull || joinable.length < 2} onClick={addPipe}><Plus />{t('kind_pipe')}</Button>
         </div>
+        {joinable.length === 1 && <p className="text-sm text-muted-foreground">{t('pipeNeedsTwo')}</p>}
+        {pipesFull && <p className="text-sm">{t('pipesFull')}</p>}
         {full && <p className="text-sm">{t('equipmentFull', { count: MAX_EQUIPMENT })}</p>}
         <PlanCanvas
           label={t('drawing')}
@@ -101,10 +155,15 @@ export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask,
           lie={lie}
           rooms={floor.rooms}
           snap={false}
-          marks={here.filter(isDrawable).map((one) => ({ key: one.key, label: nameOf(one), point: [one.base[0], one.base[1]] as const, chosen: one === body, outline: footprint(one) }))}
-          onPoint={body && (moving || !isPlaced(body)) ? put : undefined}
+          marks={[
+            ...joinable.map((one) => ({ key: one.key, label: nameOf(one), point: [one.base[0], one.base[1]] as const, chosen: one === body, outline: footprint(one) })),
+            ...(open === 'from' || open === 'to' ? joinable.filter(({ key }) => open === 'from' || key !== pipe!.from.equipmentKey) : [])
+              .flatMap((one) => PORTS.map((port) => { const [x, y] = portPlace(one, port); return { key: `${one.key} ${port}`, label: t(`portShort_${port}`), point: [x, y] as const }; })),
+          ]}
+          pipes={pipesHere.map((one) => ({ key: one.key, way: pipeWay(one, here).map(([x, y]) => [x, y] as const), metres: one.diameter, chosen: one === pipe }))}
+          onPoint={open ? putPipe : body && (moving || !isPlaced(body)) ? put : undefined}
           onCancel={moving ? () => choose(chosen) : undefined}
-          onLook={(point, reach) => choose(equipmentAt(here, point, reach)?.key)}
+          onLook={(point, reach) => choose((equipmentAt(here, point, reach) ?? pipeAt(pipesHere, here, point, reach))?.key)}
           lookKeys={t('keysEquipment')}
         />
         <p role="status" className="min-h-5 text-sm">{said}</p>
@@ -128,20 +187,25 @@ export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask,
             </div>
           </div>
         )}
+        {pipe && (
+          <PipeFields key={pipe.key} pipe={pipe} name={nameOf(pipe)} problem={pipeProblem(pipe, floor, here)} floor={floor} bodies={joinable} nameOf={nameOf} full={pipesFull} refused={pipe === refused}
+            onChange={(next) => { changePipe(next); say(''); }} onBend={() => say(t('pipe_bend'))} onRemove={removePipe} />
+        )}
         {here.length === 0 ? <p className="text-muted-foreground">{t('noEquipment')}</p> : (
           <ul aria-label={t('tabEquipment')} className="max-h-72 space-y-1 overflow-y-auto">
-            {here.map((one) => {
-              const wrong = equipmentProblem(one, floor);
-              return (
-                <li key={one.key}>
-                  <ToggleButton pressed={one === body} onClick={() => choose(one === body ? undefined : one.key)} className={cn('flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-start hover:bg-accent max-sm:justify-between', one === body && 'bg-accent')}>
-                    <span className="min-w-0 wrap-anywhere">{nameOf(one)}</span>
-                    <span className={cn('shrink-0 text-xs text-muted-foreground', wrong && 'font-medium text-destructive')}>{wrong ? t('needsWork') : roomOf(one, floor)?.name}</span>
-                  </ToggleButton>
-                </li>
-              );
-            })}
+            {here.map((one) => <ListRow key={one.key} name={nameOf(one)} chosen={one === body} wrong={!!equipmentProblem(one, floor)} about={roomOf(one, floor)?.name} onChoose={() => choose(one === body ? undefined : one.key)} />)}
           </ul>
+        )}
+        {pipesHere.length > 0 && (
+          <>
+            <p aria-hidden className="font-medium">{t('pipes')}</p>
+            <ul aria-label={t('pipes')} className="max-h-72 space-y-1 overflow-y-auto">
+              {pipesHere.map((one) => {
+                const [from, to] = [one.from, one.to].map(({ equipmentKey }) => here.find(({ key }) => key === equipmentKey));
+                return <ListRow key={one.key} name={nameOf(one)} chosen={one === pipe} wrong={!!pipeProblem(one, floor, here)} about={from && to && t('pipeBetween', { from: nameOf(from), to: nameOf(to) })} onChoose={() => choose(one === pipe ? undefined : one.key)} />;
+              })}
+            </ul>
+          </>
         )}
       </div>
     </div>

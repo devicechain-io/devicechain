@@ -6,7 +6,7 @@
 import type { SeverityLevel } from '@devicechain/widget-sdk/thresholds';
 import type { Floor, PlanDocument, PlanWork } from './plan-document';
 import { holds, isBlank } from './rings';
-import { mm, type Point } from './transform';
+import { mm, reachesOutside, type Point } from './transform';
 
 export const KINDS = ['pump', 'fan', 'valve', 'tank'] as const;
 export type Kind = (typeof KINDS)[number];
@@ -48,13 +48,25 @@ export interface Binding {
   max?: number;
 }
 
-/** A pipe between two of them. Kept as it is, and gone when one of its ends is. */
+export const PORTS = ['in', 'out'] as const;
+export type Port = (typeof PORTS)[number];
+
+/** Both are empty until someone chose them. */
+export interface PipeEnd {
+  equipmentKey: string;
+  port: Port | '';
+}
+
+/** A pipe between two of them, on one floor. Where it starts and ends follows from them: only its bends have places. */
 export interface Pipe {
   key: string;
   label: string;
   floorKey: string;
-  from: { equipmentKey: string };
-  to: { equipmentKey: string };
+  diameter: number;
+  from: PipeEnd;
+  to: PipeEnd;
+  bends: Metres3[];
+  binding: Binding;
 }
 
 export const MAX_EQUIPMENT = 200;
@@ -70,7 +82,7 @@ export const NEW_LIMIT: Limit = { value: NaN, level: 'warning' };
 export const STALE = [60, 86_400] as const;
 
 export type BindingProblem = 'metric' | 'scale' | 'onAt' | 'stale' | 'limits';
-export function bindingProblem(kind: Kind, { device, metricKey, onAt, thresholds, staleAfterSeconds: stale, min, max }: Binding): BindingProblem | null {
+export function bindingProblem(kind: Kind | 'pipe', { device, metricKey, onAt, thresholds, staleAfterSeconds: stale, min, max }: Binding): BindingProblem | null {
   if (device && !metricKey.trim()) return 'metric';
   if (kind === 'tank' && (device || min !== undefined || max !== undefined) && !(min! < max!)) return 'scale';
   if (onAt !== undefined && !Number.isFinite(onAt)) return 'onAt';
@@ -82,7 +94,7 @@ export function bindingProblem(kind: Kind, { device, metricKey, onAt, thresholds
 export const linkedTo = (binding: Binding, device: NonNullable<Binding['device']>): Binding => (binding.device?.id === device.id ? binding : { ...binding, device, metricKey: '' });
 
 /** Without its device. The settings stay for the next one, unless the server would refuse them as they are. */
-export function unlinked(kind: Kind, { device: _, ...binding }: Binding): Binding {
+export function unlinked(kind: Kind | 'pipe', { device: _, ...binding }: Binding): Binding {
   const left = { ...binding, metricKey: '' };
   return bindingProblem(kind, left) ? NO_BINDING : left;
 }
@@ -124,21 +136,44 @@ export function equipmentProblem(body: Equipment, floor: Floor): EquipmentProble
   return roomOf(body, floor) ? bindingProblem(body.kind, body.binding) : 'room';
 }
 
-export function wrongEquipment({ floors, equipment = [] }: PlanDocument): { of: Floor; body: Equipment } | undefined {
-  return equipment.flatMap((body) => {
-    const of = floors.find(({ key }) => key === body.floorKey);
-    return of && equipmentProblem(body, of) ? [{ of, body }] : [];
-  })[0];
+/** The first thing that cannot be saved as it is: where it is, and what is wrong with it. */
+export function wrongEquipment({ floors, equipment = [], pipes = [] }: PlanDocument) {
+  const floorOf = ({ floorKey }: Equipment | Pipe) => floors.find(({ key }) => key === floorKey);
+  for (const body of equipment) {
+    const of = floorOf(body);
+    const problem = of && equipmentProblem(body, of);
+    if (problem) return { of, label: body.label, kind: body.kind, problem: `equipment_${problem}` as const };
+  }
+  for (const pipe of pipes) {
+    const of = floorOf(pipe);
+    const problem = of && pipeProblem(pipe, of, equipment);
+    if (problem) return { of, label: pipe.label, kind: 'pipe' as const, problem };
+  }
+  return undefined;
 }
 
 /**
  * Its outline and the middle of its front, in the plan's metres. This is the only place that turns it: how
  * the picture lies is added where metres become pixels.
  */
-export function footprint({ base: [x, y], size: [width, depth], yawDegrees }: Equipment): { ring: Point[]; front: Point } {
+export function footprint(body: Equipment): { ring: Point[]; front: Point } {
+  const [w, d] = [body.size[0] / 2, body.size[1] / 2];
+  return { ring: [turned(body, -w, -d), turned(body, w, -d), turned(body, w, d), turned(body, -w, d)], front: turned(body, 0, d) };
+}
+
+function turned({ base: [x, y], yawDegrees }: Equipment, right: number, ahead: number): Point {
   const turn = (yawDegrees * Math.PI) / 180;
-  const at = (right: number, ahead: number): Point => [x + right * Math.cos(turn) + ahead * Math.sin(turn), y - right * Math.sin(turn) + ahead * Math.cos(turn)];
-  return { ring: [at(-width / 2, -depth / 2), at(width / 2, -depth / 2), at(width / 2, depth / 2), at(-width / 2, depth / 2)], front: at(0, depth / 2) };
+  return [x + right * Math.cos(turn) + ahead * Math.sin(turn), y - right * Math.sin(turn) + ahead * Math.cos(turn)];
+}
+
+const THROUGH: Record<Port, Metres3> = { in: [0, -0.5, 0.5], out: [0, 0.5, 0.5] };
+/** Parts of width, depth and height from the middle of the underside. The same table as the server's `equipmentPorts`. */
+const PORT_PLACES: Record<Kind, Record<Port, Metres3>> = { pump: THROUGH, fan: THROUGH, valve: THROUGH, tank: { in: [0, 0, 1], out: THROUGH.out } };
+
+export function portPlace(body: Equipment, port: Port): Metres3 {
+  const [right, ahead, up] = PORT_PLACES[body.kind][port];
+  const [width, depth, height] = body.size;
+  return mm3([...turned(body, right * width, ahead * depth), body.base[2] + up * height]);
 }
 
 /** Whether there is an outline to draw. */
@@ -155,6 +190,68 @@ export function equipmentAt(bodies: readonly Equipment[], point: Point, reach: n
 
 export const pipesOf = ({ pipes = [] }: PlanDocument, key: string) => pipes.filter(({ from, to }) => from.equipmentKey === key || to.equipmentKey === key);
 
+export const MAX_PIPES = 100;
+export const MAX_BENDS = 14;
+/** Straight pieces, over all pipes of the building. */
+export const MAX_PIECES = 1000;
+/** Metres. */
+export const DIAMETER = [0.01, 1] as const;
+export const piecesOf = (pipes: readonly Pipe[]) => pipes.reduce((sum, { bends }) => sum + bends.length + 1, 0);
+
+/** Without ends: where it starts and where it goes is for someone to say. */
+export const newPipe = (label: string, { key }: Floor): Pipe => ({
+  key: `pipe-${crypto.randomUUID().slice(0, 8)}`, label, floorKey: key, diameter: 0.1, from: { equipmentKey: '', port: '' }, to: { equipmentKey: '', port: '' }, bends: [], binding: NO_BINDING,
+});
+
+export const settledPipe = (pipe: Pipe): Pipe => ({ ...pipe, label: pipe.label.trim(), diameter: mm(pipe.diameter), bends: pipe.bends.map(mm3), binding: settledBinding(pipe.binding) });
+
+/** Where an end is. Undefined while none is chosen, or when what it names is not on the floor of the pipe. */
+function endPlace({ equipmentKey, port }: PipeEnd, { floorKey }: Pipe, bodies: readonly Equipment[]): Metres3 | undefined {
+  const body = bodies.find((one) => one.key === equipmentKey && one.floorKey === floorKey);
+  return body && port ? portPlace(body, port) : undefined;
+}
+
+const isPlace3 = (place: Metres3 | undefined): place is Metres3 => !!place?.every(Number.isFinite);
+/** Its whole way, as far as it is known. */
+export const pipeWay = (pipe: Pipe, bodies: readonly Equipment[]): Metres3[] => [endPlace(pipe.from, pipe, bodies), ...pipe.bends, endPlace(pipe.to, pipe, bodies)].filter(isPlace3);
+
+export type PipeProblem = `pipe_${'label' | 'diameter' | 'from' | 'to' | 'same' | 'body' | 'bend' | 'outside' | 'height' | 'twice'}` | `equipment_${BindingProblem}`;
+export function pipeProblem(pipe: Pipe, floor: Floor, bodies: readonly Equipment[]): PipeProblem | null {
+  const [from, to] = [endPlace(pipe.from, pipe, bodies), endPlace(pipe.to, pipe, bodies)];
+  if (!from) return 'pipe_from';
+  if (!to) return 'pipe_to';
+  if (pipe.from.equipmentKey === pipe.to.equipmentKey) return 'pipe_same';
+  if (!pipe.label.trim()) return 'pipe_label';
+  if (!(mm(pipe.diameter) >= DIAMETER[0] && mm(pipe.diameter) <= DIAMETER[1])) return 'pipe_diameter';
+  if (!isPlace3(from) || !isPlace3(to)) return 'pipe_body';
+  if (!pipe.bends.every(isPlace3)) return 'pipe_bend';
+  const way = [from, ...pipe.bends.map(mm3), to];
+  const { origin: [originX, originY], ...picture } = floor.backdrop;
+  if (reachesOutside(way.map(([x, y]) => [x, y]), { originX, originY, ...picture }, picture)) return 'pipe_outside';
+  if (way.some(([, , up]) => up < 0 || up > mm(floor.height))) return 'pipe_height';
+  if (way.some((place, i) => i > 0 && place.every((n, axis) => n === way[i - 1][axis]))) return 'pipe_twice';
+  const problem = bindingProblem('pipe', pipe.binding);
+  return problem && `equipment_${problem}`;
+}
+
+/** The nearest port of these: a point beside all of them still means one. */
+export function portAt(bodies: readonly Equipment[], [x, y]: Point): PipeEnd | undefined {
+  const far = ([px, py]: Metres3) => Math.hypot(px - x, py - y);
+  return bodies.filter(isDrawable).flatMap((body) => PORTS.map((port) => ({ equipmentKey: body.key, port, far: far(portPlace(body, port)) })))
+    .sort((a, b) => a.far - b.far).map(({ equipmentKey, port }) => ({ equipmentKey, port }))[0];
+}
+
+/** The pipe that passes nearest to a point, within reach. */
+export function pipeAt(pipes: readonly Pipe[], bodies: readonly Equipment[], [x, y]: Point, reach: number): Pipe | undefined {
+  const far = (pipe: Pipe) => Math.min(...pipeWay(pipe, bodies).map(([bx, by], i, way) => {
+    const [ax, ay] = way[Math.max(0, i - 1)];
+    const long = (bx - ax) ** 2 + (by - ay) ** 2;
+    const along = long && Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / long));
+    return Math.hypot(ax + along * (bx - ax) - x, ay + along * (by - ay) - y);
+  }));
+  return pipes.map((pipe) => ({ pipe, beside: far(pipe) - pipe.diameter / 2 })).filter(({ beside }) => beside <= reach).sort((a, b) => a.beside - b.beside)[0]?.pipe;
+}
+
 /**
  * Changes what stands in the building and nothing else. A plan with equipment has version 3. When the last of
  * it goes from a plan the server does not have as version 3 yet, the plan is again what it was.
@@ -163,7 +260,15 @@ export function withEquipment(work: PlanWork, change: (equipment: Equipment[]) =
   const { equipment: before = [], pipes, ...rest } = work.plan;
   const equipment = change(before);
   const there = new Set(equipment.map(({ key }) => key));
-  const left = pipes?.filter(({ from, to }) => there.has(from.equipmentKey) && there.has(to.equipmentKey));
+  // An end that is still to be chosen is not one that lost its equipment.
+  const left = pipes?.filter((pipe) => [pipe.from, pipe.to].every(({ equipmentKey: key }) => key === '' || there.has(key)));
   if (equipment.length === 0 && work.saved.schemaVersion !== 3) return { ...work, plan: { ...rest, schemaVersion: rest.floors.length === 1 ? 1 : 2 } };
   return { ...work, plan: { ...rest, schemaVersion: 3, equipment, ...(left && { pipes: left }) } };
+}
+
+/** Changes the pipes and nothing else. When none is left in a plan that came without a list of them, it has none again. */
+export function withPipes(work: PlanWork, change: (pipes: Pipe[]) => Pipe[]): PlanWork {
+  const { pipes: before = [], ...rest } = work.plan;
+  const pipes = change(before);
+  return { ...work, plan: pipes.length === 0 && !work.saved.pipes ? rest : { ...rest, pipes } };
 }

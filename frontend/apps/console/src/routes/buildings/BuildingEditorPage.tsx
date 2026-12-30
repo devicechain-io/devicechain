@@ -29,7 +29,7 @@ import { mayEditBuildings } from './BuildingsPage';
 import { FloorButtons, FloorFields } from './FloorFields';
 import { FloorPicker } from './FloorPicker';
 import { byElevation, groundOf } from './floor-selection';
-import { equipmentProblem, withEquipment, wrongEquipment, type Equipment } from './equipment';
+import { withEquipment, withPipes, wrongEquipment, type Equipment, type Pipe } from './equipment';
 import { PictureImport } from './PictureImport';
 import { PlaceDevices } from './PlaceDevices';
 import { PlaceEquipment } from './PlaceEquipment';
@@ -116,7 +116,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [refused, setRefused] = useState<RefusedRoom | null>(null);
   /** What the server did not find the device of. */
-  const [lost, setLost] = useState<Equipment | null>(null);
+  const [lost, setLost] = useState<Equipment | Pipe | null>(null);
   const latest = useRef(work);
   useEffect(() => { latest.current = work; }, [work]);
   const { building, plan } = work;
@@ -151,7 +151,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const bare = plan.floors.find((of) => !hasPicture(of));
   const roomName = (room: string, of: Floor) => (several ? `${room}, ${of.name}` : room);
   const notSavable = locked ? t(locked) : wrong ? t('blockedRoom', { name: roomName(wrong.room.name || t('roomName'), wrong.of) })
-    : !wrongFloor ? wrongBody && `${t('blockedRoom', { name: roomName(wrongBody.body.label.trim() || t(`kind_${wrongBody.body.kind}`), wrongBody.of) })} ${t(`equipment_${equipmentProblem(wrongBody.body, wrongBody.of)!}`, { height: metresText(wrongBody.of.height) })}`
+    : !wrongFloor ? wrongBody && `${t('blockedRoom', { name: roomName(wrongBody.label.trim() || t(`kind_${wrongBody.kind}`), wrongBody.of) })} ${t(wrongBody.problem, { height: metresText(wrongBody.of.height) })}`
       : wrongFloor.over ? t('floorOverlaps', { name: wrongFloor.floor.name, below: wrongFloor.over.name })
         : several || !wrongFloor.floor.short.trim() ? t('blockedFloorNamed', { name: wrongFloor.floor.name || wrongFloor.floor.short || t('floorName') }) : t('blockedFloor');
   const notPublishable = !mayLook && !locked ? t('publishNoRight') : notSavable ?? (
@@ -191,7 +191,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   }
   function explain(problem: WriteProblem) {
     if (problem.is === 'invalid') {
-      const without = plan.equipment?.find(({ key }) => key === /unknown device for (\S+)/.exec(problem.reason)?.[1]);
+      const without = [...plan.equipment ?? [], ...plan.pipes ?? []].find(({ key }) => key === /unknown device for (\S+)/.exec(problem.reason)?.[1]);
       if (without) {
         setOnFloor(without.floorKey);
         setTab('equipment');
@@ -404,7 +404,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           <TabsContent value="equipment">
             {picker}
             {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
-            <PlaceEquipment key={floor.key} {...paper} plan={plan} floor={floor} refused={lost} ask={ask} onChange={(next) => setWork((now) => withEquipment(now, next))} />
+            <PlaceEquipment key={floor.key} {...paper} plan={plan} floor={floor} refused={lost} ask={ask} onChange={(next) => setWork((now) => withEquipment(now, next))} onPipes={(next) => setWork((now) => withPipes(now, next))} />
           </TabsContent>
         )}
         <TabsContent value="devices">

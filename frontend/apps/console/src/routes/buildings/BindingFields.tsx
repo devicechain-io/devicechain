@@ -46,7 +46,7 @@ async function metricsOf(device: string): Promise<Metric[]> {
 }
 
 /** `refused`: the server did not find the device any more, whatever was read here before. */
-export function BindingFields({ kind, binding, refused, onChange }: { kind: Kind; binding: Binding; refused: boolean; onChange: (binding: Binding) => void }) {
+export function BindingFields({ kind, binding, refused, onChange }: { kind: Kind | 'pipe'; binding: Binding; refused: boolean; onChange: (binding: Binding) => void }) {
   const { t } = useTranslation('buildings');
   const { device, metricKey, thresholds } = binding;
   const token = device?.token;
@@ -86,7 +86,7 @@ export function BindingFields({ kind, binding, refused, onChange }: { kind: Kind
             <div className="grid grid-cols-2 items-end gap-2">
               {SCALE.map((end) => <Field key={end} id={`binding-${end}`} label={t(`scale_${end}`)} value={binding[end] ?? NaN} onChange={(value) => change({ [end]: Number.isNaN(value) ? undefined : value })} />)}
             </div>
-          ) : <Field id="binding-on" label={t('onAt')} description={t('onAtHelp')} value={binding.onAt ?? 1} onChange={(onAt) => change({ onAt })} />}
+          ) : <Field id="binding-on" label={t(kind === 'pipe' ? 'flowsFrom' : 'onAt')} description={t(kind === 'pipe' ? 'onAtHelpPipe' : 'onAtHelp')} value={binding.onAt ?? 1} onChange={(onAt) => change({ onAt })} />}
           <div role="group" aria-label={t('limits')} className="space-y-2">
             <p aria-hidden className="font-medium">{t('limits')}</p>
             {thresholds.map((limit, i) => {

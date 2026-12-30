@@ -11,7 +11,7 @@ import type { LocalFrame } from '@/lib/api/local-frames';
 import { roomProblem, type TracedRoom } from './RoomTracer';
 import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
-import { settledBody, type Equipment, type Pipe } from './equipment';
+import { settledBody, settledPipe, type Equipment, type Pipe } from './equipment';
 import { holds } from './rings';
 import { mm, type Backdrop, type Point } from './transform';
 
@@ -69,7 +69,7 @@ export function trimmed(plan: PlanDocument): PlanDocument {
   return { ...plan, floors: plan.floors.map((floor) => ({
     ...floor, name: floor.name.trim(), short: floor.short.trim(), z: mm(floor.z), height: mm(floor.height), order: inOrder ? floor.order : up.indexOf(floor) - ground,
     rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })),
-  })), ...(plan.equipment && { equipment: plan.equipment.map((body) => settledBody(body, plan.floors.find(({ key }) => key === body.floorKey)!)) }) };
+  })), ...(plan.equipment && { equipment: plan.equipment.map((body) => settledBody(body, plan.floors.find(({ key }) => key === body.floorKey)!)) }), ...(plan.pipes && { pipes: plan.pipes.map(settledPipe) }) };
 }
 
 const byKey = (_: string, value: unknown) => (value && typeof value === 'object' && !Array.isArray(value)

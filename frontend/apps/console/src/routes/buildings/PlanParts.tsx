@@ -59,6 +59,21 @@ export function Outline({ ring, middle, front, chosen }: { ring: Point[]; middle
   );
 }
 
+/** A pipe seen from above. Its arrow sits on its longest piece and keeps its size. */
+export function PipeLine({ name, way, width, chosen }: { name: string; way: Point[]; width: number; chosen: boolean }) {
+  const pieces = way.slice(1).map(([x, y], i) => ({ x: (x + way[i][0]) / 2, y: (y + way[i][1]) / 2, long: Math.hypot(x - way[i][0], y - way[i][1]), turn: (Math.atan2(y - way[i][1], x - way[i][0]) * 180) / Math.PI }));
+  const longest = [...pieces].sort((a, b) => b.long - a.long)[0];
+  const line = { points: way.map((place) => place.join(',')).join(' '), strokeLinejoin: 'round' as const };
+  return (
+    <g data-pipe={name}>
+      <polyline {...line} strokeWidth={width + 4} className="fill-none stroke-card" />
+      <polyline {...line} strokeWidth={width + (chosen ? 1 : 0)} className={cn('fill-none', chosen ? 'stroke-primary' : 'stroke-muted-foreground')} />
+      {chosen && way.slice(1, -1).map(([x, y], i) => <circle key={i} cx={x} cy={y} r={width / 2 + 3} className="fill-card stroke-primary stroke-2" />)}
+      {longest?.long > 12 && <path d="M-6 -7L8 0L-6 7Z" transform={`translate(${longest.x} ${longest.y}) rotate(${longest.turn})`} className={cn('stroke-card', chosen ? 'fill-primary' : 'fill-foreground')} />}
+    </g>
+  );
+}
+
 export function ScaleBar({ left, top, pixelsPerMetre, room }: { left: number; top: number; pixelsPerMetre: number; room: number }) {
   const bar = scaleBar(pixelsPerMetre, room);
   const line = `M.5 -6v6h${bar.width}v-6`;

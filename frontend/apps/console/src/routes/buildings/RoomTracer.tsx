@@ -18,7 +18,7 @@ import { PlanCanvas } from './PlanCanvas';
 import { PointFields } from './PointFields';
 import { placeText } from './plan-device';
 import { isBlank, ringProblem, type Ring } from './rings';
-import { toPixels, type Backdrop, type Point } from './transform';
+import { reachesOutside, type Backdrop, type Point } from './transform';
 
 export interface TracedRoom {
   key: string;
@@ -41,19 +41,10 @@ export interface Under {
   rings: readonly Ring[];
 }
 
-const MM = 0.001;
-function outside(ring: Ring, { picture, lie }: Paper): boolean {
-  const slack = MM / lie.metresPerPixel;
-  return ring.some((corner) => {
-    const [x, y] = toPixels(lie, corner);
-    return x < -slack || y < -slack || x > picture.widthPx + slack || y > picture.heightPx + slack;
-  });
-}
-
 /** What is wrong with a room as it is now. */
 export function roomProblem(room: TracedRoom, rooms: readonly TracedRoom[], paper: Paper) {
   if (!room.name.trim()) return 'unnamed';
-  return ringProblem(room.polygon, rooms.filter((r) => r !== room).map((r) => r.polygon)) ?? (outside(room.polygon, paper) ? 'outside' : null);
+  return ringProblem(room.polygon, rooms.filter((r) => r !== room).map((r) => r.polygon)) ?? (reachesOutside(room.polygon, paper.lie, paper.picture) ? 'outside' : null);
 }
 
 /** A room the server refused, as it was then: a changed room is another object, and no longer refused. */
