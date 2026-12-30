@@ -31,6 +31,7 @@ import {
   createSessionTokens,
   decodeToken,
   isExpired,
+  viewerKey,
   type DecodedClaims,
 } from '@devicechain/client';
 import { acceptInvitation as apiAcceptInvitation } from '@/lib/api/members';
@@ -170,13 +171,18 @@ function writeStored(tokens: StoredTokens | null) {
 function readStoredIdentity(): StoredIdentity | null {
   try {
     const raw = window.localStorage.getItem(IDENTITY_STORAGE_KEY);
-    if (!raw) return null;
-    const id = JSON.parse(raw) as StoredIdentity;
-    // Drop an expired identity session on load (it has no refresh path).
-    return isExpired(id.identityToken) ? null : id;
+    return raw ? (JSON.parse(raw) as StoredIdentity) : null;
   } catch {
     return null;
   }
+}
+
+const viewerOf = (tokens: StoredTokens | null) => viewerKey(tokens && decodeToken(tokens.accessToken));
+
+/** True when both tokens name the same person; a missing or undecodable one names nobody. */
+function samePerson(a: string | undefined, b: string | undefined): boolean {
+  const person = a ? decodeToken(a) : null;
+  return !!person && person.username === (b ? decodeToken(b) : null)?.username;
 }
 
 function writeStoredIdentity(identity: StoredIdentity | null) {
@@ -231,7 +237,11 @@ export function consumeSessionExpired(): SessionEndReason | null {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [tokens, setTokens] = useState<StoredTokens | null>(() => readStored());
-  const [identity, setIdentity] = useState<StoredIdentity | null>(() => readStoredIdentity());
+  const [identity, setIdentity] = useState<StoredIdentity | null>(() => {
+    const stored = readStoredIdentity();
+    // Drop an expired identity session on load (it has no refresh path).
+    return stored && !isExpired(stored.identityToken) ? stored : null;
+  });
   const [isLoading, setIsLoading] = useState(true);
   const { toast } = useToast();
 
@@ -243,18 +253,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // A ref mirror of the identity session, for the (stable) identity-token getter.
   const identityRef = useRef<StoredIdentity | null>(identity);
   identityRef.current = identity;
-
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY && event.key !== null) return;
-      const current = tokensRef.current && decodeToken(tokensRef.current.accessToken);
-      const stored = readStored();
-      const next = stored && decodeToken(stored.accessToken);
-      if (current && (next?.tenant !== current.tenant || next?.username !== current.username)) stopTenantWork();
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
 
   const applyTokens = useCallback((next: StoredTokens | null) => {
     tokensRef.current = next;
@@ -311,7 +309,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () =>
       createSessionTokens({
         read: () => tokensRef.current,
-        apply: (pair) => applyTokens(pair),
+        apply: (pair) => {
+          const previous = tokensRef.current;
+          applyTokens(pair);
+          // A refresh can bring other rights. What was read under the old ones must go.
+          if (viewerOf(previous) !== viewerOf(pair)) invalidateTenantSession();
+        },
         refresh: async (refreshToken) => {
           const pair = await apiRefresh(refreshToken);
           return { accessToken: pair.accessToken, refreshToken: pair.refreshToken };
@@ -335,6 +338,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }),
     [applyTokens, expireTenant],
   );
+
+  // Another tab changed the stored session. 🔴 Storage is the other tab's here: follow it in
+  // memory only, and never write it back.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== STORAGE_KEY && event.key !== IDENTITY_STORAGE_KEY) return;
+      const mine = tokensRef.current;
+      const stored = readStored();
+      if (mine) {
+        const same = samePerson(mine.accessToken, stored?.accessToken);
+        if (same && decodeToken(mine.accessToken)?.tenant !== decodeToken(stored!.accessToken)?.tenant) {
+          // The same person opened another tenant there; this tab stays in its own.
+          stopTenantWork();
+        } else if (!same || viewerOf(mine) !== viewerOf(stored)) {
+          // Signed out or someone else: this tab's session ends. The same person with other
+          // rights: this tab takes the pair that carries them.
+          session.reset();
+          tokensRef.current = same ? stored : null;
+          invalidateTenantSession();
+          setTokens(tokensRef.current);
+        }
+      }
+      const identity = identityRef.current;
+      if (identity && !samePerson(identity.identityToken, readStoredIdentity()?.identityToken)) {
+        announceSessionChange();
+        identityRef.current = null;
+        setIdentity(null);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [session]);
 
   const stepUp = useCallback(async (code: string) => {
     // Step-up SPENDS the refresh token, as a refresh does, and the server honours only one use

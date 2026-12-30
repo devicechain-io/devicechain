@@ -28,7 +28,7 @@
 // Every outcome is a value of FleetLatestOutcome, never a thrown error and never a partial number:
 // a failed read cannot be mistaken for a figure by a caller that forgets to check.
 
-import { decodeToken, errorCode, isForbiddenError, isSchemaSkewError } from '@devicechain/client';
+import { decodeToken, errorCode, isForbiddenError, isSchemaSkewError, viewerKey } from '@devicechain/client';
 
 import type { FleetTarget } from './types';
 
@@ -45,10 +45,7 @@ export const FLEET_DEADLINE_MS = 8_000;
 
 /** Identifies the tenant, principal and access grants that a fleet total belongs to. */
 export function fleetViewerKey(token: string | null): string | null {
-  const claims = token ? decodeToken(token) : null;
-  if (!claims) return null;
-  const sorted = (values: readonly string[] | undefined) => [...(values ?? [])].sort();
-  return JSON.stringify([claims.tenant, claims.username, sorted(claims.roles), sorted(claims.authorities), sorted(claims.scopeAnchors)]);
+  return viewerKey(token ? decodeToken(token) : null);
 }
 
 // What a card asks of the server.

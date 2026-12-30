@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ claims: { tenant: 'acme', username: 'alice', exp: 1 } }));
+const h = vi.hoisted(() => ({ claims: { tenant: 'acme', username: 'alice', scopeAnchors: ['customer:a', 'customer:b'], exp: 1 } }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: h.claims }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -53,7 +53,7 @@ function LayoutRoute() {
 }
 
 beforeEach(() => {
-  h.claims = { tenant: 'acme', username: 'alice', exp: 1 };
+  h.claims = { tenant: 'acme', username: 'alice', scopeAnchors: ['customer:a', 'customer:b'], exp: 1 };
 });
 afterEach(cleanup);
 
@@ -68,7 +68,8 @@ describe('AppLayout session identity', () => {
   it.each([
     { tenant: 'other' },
     { username: 'bob' },
-  ])('remounts providers and the open page when identity changes: %o', (change) => {
+    { scopeAnchors: ['customer:a'] },
+  ])('remounts providers and the open page when identity or rights change: %o', (change) => {
     const view = render(<LayoutRoute />);
     editState();
     h.claims = { ...h.claims, ...change };
