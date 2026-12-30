@@ -770,6 +770,8 @@ var sweepExemptions = map[string]string{
 	"device-management.buildingDraft":     buildingsPreviewOff,
 	"device-management.buildingVersion":   buildingsPreviewOff,
 	"device-management.buildingVersions":  buildingsPreviewOff,
+	"device-management.buildingReportedPositions": "returns null with buildings Preview off. The HTTP tests place " +
+		"reported positions under a customer scope with Preview on.",
 	"device-management.previewDelegatedAlarmAck": "requires alarms visible under a selected customer and the " +
 		"staged alarm:propose-delegated-ack grant. The probe cannot hold that grant and raises no alarms.",
 	"device-management.delegatedAlarmAckReceipt": "reads the caller's own submission by token under the staged " +

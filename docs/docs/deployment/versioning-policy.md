@@ -154,7 +154,7 @@ promotion: **targeted for v2.1, after approvals move to a common approval model*
 `approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow is **targeted for v2.1, after approvals move to a common approval model**.
 
 **Building plans (Preview).** In device-management: the queries `buildings`, `buildingsByToken`, `publishedBuilding`,
-`buildingView`, `buildingVersions`, `buildingVersion` and `buildingDraft`; the mutations `createBuilding`, `saveBuildingDraft`,
+`buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` and `buildingDraft`; the mutations `createBuilding`, `saveBuildingDraft`,
 `publishBuilding`, `rollbackBuilding`, `deleteBuilding`, `placeDevice` and `unplaceDevice`; the plan document they carry
 (`schemaVersion` 1 to 3); the addresses that store and read floor pictures; and the console's
 [Buildings](../user-guide/buildings.md) pages. Promotion: the default two-minor rule.

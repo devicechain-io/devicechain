@@ -7931,6 +7931,17 @@ type Query {
     publishedBuilding("""Building token.""" token: String!): BuildingPlan
     """Preview: may change in a minor release. Published rooms and devices visible with device:read. Null when disabled or no room is visible."""
     buildingView("""Preview. Building token.""" token: String!): BuildingView
+    """
+    Preview: may change in a minor release. Places the latest reported position of each requested
+    device in the published building. Requires device:read and location:read. Devices the caller
+    cannot see now are left out. Null when disabled or no room is visible.
+    """
+    buildingReportedPositions(
+        """Preview. Building token."""
+        token: String!
+        """Preview. Devices to look up. More than 100 is refused with LIMIT_EXCEEDED."""
+        deviceTokens: [String!]!
+    ): [BuildingReportedPosition!]
     """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
     buildingDraft("""Building token.""" token: String!): BuildingDraft
     """Preview. Publication history, newest first. Requires tenant-wide device:read."""
@@ -11852,11 +11863,51 @@ type BuildingViewDevice {
     """Preview. Room-local point in metres. Null without location:installed:read or location:read.""" position: BuildingViewPosition
 }
 
-"""Preview. Installed position in the same frame as the room outline."""
+"""Preview. Position in the same frame as the room outline."""
 type BuildingViewPosition {
     """Preview. Metres to the right.""" x: Float!
     """Preview. Metres ahead.""" y: Float!
     """Preview. Metres above this floor.""" z: Float!
+}
+
+"""
+Preview: may change in a minor release. The latest reported position of one device, placed in a
+building. The floor, room and point are null unless the status is PLACED.
+"""
+type BuildingReportedPosition {
+    """Preview. Current device token.""" token: String!
+    """Preview. Whether the position was placed, or why not.""" status: BuildingReportedPositionStatus!
+    """Preview. Floor number as in buildingView.""" floor: Int
+    """Preview. Room key within the building.""" room: String
+    """Preview. Room-local point in metres.""" position: BuildingViewPosition
+    """Preview. Horizontal error of the position in metres, null when not reported.""" accuracy: Float
+    """Preview. When the position was taken, as an RFC 3339 timestamp. Null without a position.""" fixTime: String
+}
+
+"""
+Preview: may change in a minor release. Whether a reported position was placed in a room. A member
+limited to some customers gets UNKNOWN for every position that is not in a room they can see.
+"""
+enum BuildingReportedPositionStatus {
+    """Preview. Certainly inside one room the caller can see."""
+    PLACED
+    """Preview. Older than five minutes, so it does not say where the device is now."""
+    STALE
+    """Preview. The device has not reported a position."""
+    NO_FIX
+    """Preview. The position cannot be used, for example because its time is in the future."""
+    INVALID_FIX
+    """Preview. Not in a room the caller can see, or not certain enough to say."""
+    UNKNOWN
+    """
+    Preview. The floor is not certain. A floor needs a reported height with a stated error, and
+    position reports do not carry that error yet.
+    """
+    FLOOR_UNKNOWN
+    """Preview. The floor is certain and the room is not, for example next to a wall."""
+    ROOM_UNKNOWN
+    """Preview. In no room of its floor."""
+    OUTSIDE
 }
 
 """(Preview: may change in a minor release.) Published floors and current device placements at the same instant."""
