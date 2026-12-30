@@ -279,7 +279,7 @@ Some assistants can show a small interactive panel in the conversation, through 
 | --- | --- | --- |
 | Telemetry chart | `aggregate_measurements` | One metric at a time as a line, with the band from lowest to highest reading, the unit in use now, the time range and the time zone. Intervals with no numeric reading are left open and counted. The values are also available as a table. |
 | Device status card | `get_device_status` | Whether the device is connected or only reporting, its open alarms and its latest readings. A state worked out from silence is marked as inferred. It says when maintenance holds on the alarms could not be checked. **Refresh** reads it again. |
-| Proposal review card | `propose_alarm_action`, `propose_command`, `propose_bulk_change`, `propose_intent`, `get_proposal` | What the platform checked: the action, every target, the whole value, its impact, how many approvals it needs and the assistant's reason. After a dry run, **Submit for approval** sends exactly what the card shows. Then **Open in console** opens its page and **Check status** reads its state again. |
+| Proposal review card | `propose_alarm_action`, `propose_command`, `propose_bulk_change`, `propose_intent`, `get_proposal` | What the platform checked: the action, every target, the whole value, how many approvals it needs and the assistant's reason. The impact of a command is shown from the dry run on; for every other action it is worked out on submission and shown then. After a dry run, **Submit for approval** sends exactly what the card shows. Then **Open in console** opens its page and **Check status** reads its state again. |
 
 What to expect from them:
 

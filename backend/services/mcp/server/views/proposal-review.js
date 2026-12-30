@@ -188,7 +188,7 @@ start((first) => {
         plan && row('Plan', `${plan.admittedCount} can be changed, ${plan.refusedCount} cannot`,
           plan.refusals.length > 0 && `: ${plan.refusals.map((r) => `${clean(r.token, 128)} ${clean(r.code)}`).join(', ')}`),
         typeof preview.memberCount === 'number' && row('Devices in the group', String(preview.memberCount)),
-        row('Impact', clean((p && p.impact) || preview.impact || '').toLowerCase()),
+        row('Impact', clean((p && p.impact) || preview.impact || '').toLowerCase() || (passed && 'Worked out on submission')),
         row(p ? 'Approvals' : 'Approvals needed', approvals),
         row(p ? 'Decide before' : '', p && p.state === 'PROPOSED' && expires && `${time(expires)} (${timeZone()})`),
         row('Reasons', reasons.map((r) => clean(r)).join(', ')),

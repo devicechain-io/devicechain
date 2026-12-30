@@ -19,6 +19,7 @@ import (
 // scriptedDecider stands in for user-management: it is the only source of verdicts here.
 type scriptedDecider struct {
 	required int
+	hourly   int      // the tenant's actions per hour; 0 leaves the platform's
 	refuse   []string // what the final questions answer, when set
 	askedFor []actiongate.ActuationRequest
 	finals   int
@@ -28,7 +29,7 @@ type scriptedDecider struct {
 func (d *scriptedDecider) Actuation(_ context.Context, q actiongate.ActuationRequest) (actiongate.ActuationDecision, error) {
 	d.askedFor = append(d.askedFor, q)
 	return actiongate.ActuationDecision{Verdict: actiongate.VerdictApprove, RequiredApprovals: d.required, PolicyVersion: 4,
-		Reasons: []string{}, Expiry: time.Hour}, nil
+		Reasons: []string{}, Expiry: time.Hour, ActionsPerHour: d.hourly}, nil
 }
 
 func (d *scriptedDecider) Execution(_ context.Context, q actiongate.ExecutionRequest) (actiongate.ExecutionDecision, error) {
@@ -133,7 +134,17 @@ func agentIntents(t *testing.T, st storage) {
 	require.Error(t, err, "an executed proposal cannot be approved again")
 
 	// A token the tenant has used is refused before anybody is asked.
-	require.Contains(t, propose(ask("p1", "r2")).Reasons, ReasonTokenInUse)
+	refused := propose(ask("p1", "r2"))
+	require.Contains(t, refused.Reasons, ReasonTokenInUse)
+	// The refusal says nothing of the devices, in the answer or in the stored proposal.
+	require.Nil(t, refused.Preview)
+	require.Zero(t, refused.TargetCount)
+	require.Zero(t, refused.Proposal.TargetCount)
+	d.hourly = 1
+	limited := propose(ask("p1l", "r2l"))
+	d.hourly = 0
+	require.Equal(t, []string{actiongate.ReasonClientRateExceeded}, limited.Reasons)
+	require.Zero(t, limited.TargetCount)
 
 	// The devices changed after the proposal: the approval is void and leaves no draft.
 	moved := propose(ask("p2", "r3"))

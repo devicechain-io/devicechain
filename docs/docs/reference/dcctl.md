@@ -2180,6 +2180,13 @@ At least one selector is required, and all selectors must match. Use --dry-run t
 would happen to each event. A submitted job is followed until every event has a result; its
 ID is printed first, so "dcctl events failed replays JOB" can show it again.
 
+To recover a submission whose answer was lost, repeat it with the same --request-id and the
+same selectors. --since and --until must be RFC3339 times in both runs: a duration such as
+6h means another time on every run, and the repeat is refused.
+
+It needs device:write on the tenant, and is refused for a member whose access is limited
+to some customers.
+
 ```
 dcctl events failed replay [flags]
 ```
@@ -2194,7 +2201,7 @@ dcctl events failed replay [flags]
       --limit int              maximum candidates (1–100) (default 100)
   -o, --output string          output format (table or json) (default "table")
       --reason string          filter by failure reason
-      --request-id string      reuse this ID with the same selectors to recover an earlier submission
+      --request-id string      reuse this ID with the same selectors to recover an earlier submission; --since and --until must be RFC3339 times, not durations
       --since string           include failures since an RFC3339 time or relative duration
       --source-area string     filter by the service that recorded the failure
       --until string           include failures until an RFC3339 time or relative duration
@@ -2226,6 +2233,9 @@ List a tenant's recent failed-event replay jobs, newest first. With a job ID, sh
 happened to each event in that job.
 
 Preview. Stored jobs stay readable while the instance does not accept new replays.
+
+It needs device:write on the tenant, and is refused for a member whose access is limited
+to some customers.
 
 ```
 dcctl events failed replays [JOB] [flags]
@@ -6435,7 +6445,7 @@ dcctl upgrade <provider> <instance> [flags]
       --escrow-passphrase-file string             read the escrow passphrase from this file (or $DCCTL_ESCROW_PASSPHRASE). Needed to write a missing escrow or open an existing one; without it, only the cleartext header is checked
       --event-store-checkpoint-timeout string     set the event store's checkpoint_timeout, a Postgres time such as 15min (between 30s and 1d; default 15min). An empty value returns to the default. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
       --event-store-max-wal-mib int               set the event store's max_wal_size, in MiB (at least 64). An upgrade derives it as a fifth of the event store volume, never below 1024, so a store close to full can keep the previous allowance with 1024. 0 returns to the derived value. Applied now and kept by later upgrades when the flag is omitted (recorded beside the instance's infrastructure state on this machine). Reload-only: the event store does not restart
-      --failed-event-replay[=true|false]          let members replay failed events (Preview). Off by default. Switching it on or off stops device-management and event-management together: devices keep sending and their messages wait, but Console calls to these services and new device sign-ins fail for about 1 to 2 minutes. Only events that fail after the switch can be replayed. =false turns it off. Recorded on the instance and kept by upgrade when omitted
+      --failed-event-replay[=true|false]          let members with device:write on the whole tenant replay failed events (Preview). Off by default. Switching it on or off stops device-management and event-management together: devices keep sending and their messages wait, but Console calls to these services and new device sign-ins fail for about 1 to 2 minutes. Only events that fail after the switch can be replayed. =false turns it off. Recorded on the instance and kept by upgrade when omitted
   -h, --help[=true|false]                         help for upgrade
       --ingress-controller string                 which front end serves the instance's host: gateway (a Gateway API Gateway and HTTPRoutes, served by Traefik) or auto, which also selects gateway. nginx was removed in v2.0: this release's chart renders no Ingress objects for ingress-nginx, and the flag refuses it, naming gateway as its replacement
       --kube-context string                       kube-context to target (default: the cluster recorded at bootstrap; a different context is refused)

@@ -97,6 +97,9 @@ func TestEventsFailedReplayHelp(t *testing.T) {
 		!strings.Contains(cmd.Long, "--failed-event-replay") {
 		t.Errorf("replay help must say how it is switched on: %q / %q", cmd.Short, cmd.Long)
 	}
+	if !strings.Contains(cmd.Long, "device:write") || !strings.Contains(cmd.Long, "--since and --until must be RFC3339 times in both runs") {
+		t.Errorf("replay help must say what it needs and how a submission is recovered: %q", cmd.Long)
+	}
 	for _, name := range []string{"id", "reason", "device", "source-area", "since", "until", "limit", "dry-run", "request-id", "output"} {
 		if cmd.Flags().Lookup(name) == nil {
 			t.Errorf("replay flag --%s was removed", name)
