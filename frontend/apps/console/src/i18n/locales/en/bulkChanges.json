@@ -45,6 +45,7 @@
   "targetKind_SNAPSHOT": "Snapshot",
   "targetCount": "Targets",
   "createdAt": "Created",
+  "byIntent": "An intent made this change. The intent starts it, and it cannot be started or resumed by hand. Pausing or aborting it also stops the intent.",
   "initiator": "Created by",
   "executor": "Executor health",
   "executor_IDLE": "Idle",
