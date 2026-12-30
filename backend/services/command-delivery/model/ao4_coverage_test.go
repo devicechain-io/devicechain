@@ -268,6 +268,7 @@ var ao4ConfigurationEntries = map[string]ao4Entry{
 	"model/room_fence.go:Api.BindRoomFence":                                        {excluded: "Creates the geofence a building room owns."},
 	"model/room_fence.go:Api.RetireRoomFence":                                      {excluded: "Removes the geofence a building room owns."},
 	"graphql/buildings.go:SchemaResolver.PublishBuilding":                          {excluded: "GraphQL adapter to publishing a building plan."},
+	"model/building_versions.go:Api.publishBuilding":                               {excluded: "Publishes a building plan and the geofences its rooms own."},
 	"model/api_geofences.go:Api.DeleteGeoFence":                                    {excluded: "Removes tenant geofence data."},
 	"model/api_geofences.go:Api.UpdateGeoFence":                                    {excluded: "Updates tenant geofence data."},
 	"graphql/mutations_delete.go:SchemaResolver.DeleteGeoFence":                    {excluded: "GraphQL adapter to tenant geofence deletion."},
