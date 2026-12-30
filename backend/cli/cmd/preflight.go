@@ -151,9 +151,10 @@ type doctorOpts struct {
 	Target string
 	// Build is --build: images are built from source into a local registry.
 	Build bool
-	// FullSizeInstall is set only by install after resolving its compact preset.
+	// Install and Compact are set together after install resolves its preset.
 	// Other callers retain advisory capacity checks with the zero value.
-	FullSizeInstall bool
+	Install bool
+	Compact bool
 }
 
 // doctorOptsFor is the ONE mapping from a run's flags to what the doctor checks, shared
@@ -288,15 +289,21 @@ func (d *doctor) checkDockerEngine(opts doctorOpts) string {
 		}
 	}
 
-	refuseSmall := opts.FullSizeInstall && opts.hostsKind()
+	refuseSmall := opts.Install && !opts.Compact && opts.hostsKind()
 	capacityIssue := d.warn
 	if refuseSmall {
 		capacityIssue = d.fail
 	}
-	const capacityFix = "give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact for the small-footprint preset"
+	minCPUs := installflow.StandardEngineCPUs
+	advice := ", or re-run install with --compact for the small-footprint preset"
+	if opts.Compact {
+		minCPUs = installflow.CompactEngineCPUs
+		advice = " for --compact"
+	}
+	capacityFix := fmt.Sprintf("give Docker >= %d CPUs and >= 8Gi%s", minCPUs, advice)
 	cpus, timeout := d.run("docker", "info", "--format", "{{.NCPU}}")
 	if n, err := strconv.Atoi(cpus); err == nil && n > 0 {
-		if n >= 4 {
+		if n >= minCPUs {
 			d.pass(fmt.Sprintf("engine CPUs: %d", n))
 		} else {
 			capacityIssue(fmt.Sprintf("engine CPUs: %d", n), capacityFix)

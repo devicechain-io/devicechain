@@ -22,12 +22,14 @@ func TestInstallDockerCapacity(t *testing.T) {
 	}{
 		{"small CPU", "2", "17179869184", nil, 1, 0},
 		{"three CPUs", "3", "17179869184", nil, 1, 0},
+		{"four CPUs", "4", "17179869184", nil, 1, 0},
+		{"six CPUs", "6", "17179869184", nil, 1, 0},
 		{"small memory", "8", "4294967296", nil, 1, 0},
-		{"compact", "2", "17179869184", []string{"--compact"}, 0, 1},
-		{"size compact", "2", "17179869184", []string{"--size=compact"}, 0, 1},
+		{"compact", "1", "17179869184", []string{"--compact"}, 0, 1},
+		{"size compact", "2", "17179869184", []string{"--size=compact"}, 0, 0},
 		{"compact small memory", "8", "4294967296", []string{"--compact"}, 0, 1},
 		{"ample", "8", "17179869184", nil, 0, 0},
-		{"exact thresholds", "4", "8589934592", nil, 0, 0},
+		{"exact thresholds", "7", "8589934592", nil, 0, 0},
 		// Memory refuses below 7.5GiB on the exact byte value and only warns up to 8Gi,
 		// so a Docker Desktop given "8 GB" (about 7.7GiB) is advised, never refused.
 		{"7.4GiB refused", "8", "7945689498", nil, 1, 0},
@@ -116,7 +118,7 @@ func TestUnknownDockerCPUIsVisibleAndAdvisory(t *testing.T) {
 				d := &doctor{observe: func(o installflow.PreflightObservation) {
 					observations = append(observations, o)
 				}}
-				d.checkDocker(doctorOpts{FullSizeInstall: fullSize})
+				d.checkDocker(doctorOpts{Install: fullSize})
 				d.summary()
 				if d.fails != 0 || d.warns != 1 {
 					t.Fatalf("unknown CPU must be advisory, never pass or fail: fails=%d warns=%d", d.fails, d.warns)
@@ -164,10 +166,10 @@ func TestEngineMemoryFloorIsByteExact(t *testing.T) {
 }
 
 func TestPreflightDockerCapacityRemainsAWarning(t *testing.T) {
-	fakeDockerCapacity(t, "2", "17179869184")
+	fakeDockerCapacity(t, "4", "17179869184")
 	d := &doctor{}
 	output := capacityOutput(t, func() { d.checkDocker(doctorOptsFor("", "lab", false)) })
-	if d.fails != 0 || d.warns != 1 || !strings.Contains(output, "--compact") {
+	if d.fails != 0 || d.warns != 1 || !strings.Contains(output, ">= 7 CPUs") || !strings.Contains(output, "--compact") {
 		t.Fatalf("plain preflight must warn with --compact guidance: failures=%d warnings=%d\n%s", d.fails, d.warns, output)
 	}
 }

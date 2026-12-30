@@ -67,7 +67,7 @@ func runnerOf(obs ...installflow.PreflightObservation) *preRunner {
 	return r
 }
 
-const capacityFix = "give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact"
+const capacityFix = "give Docker >= 7 CPUs and >= 8Gi, or re-run install with --compact"
 
 func preFacts() Facts {
 	return Facts{Version: "dcctl v1.12.0", Provider: "local", Providers: []string{"local"},

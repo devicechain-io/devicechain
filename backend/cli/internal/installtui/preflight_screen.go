@@ -36,10 +36,11 @@ const (
 		"smaller volumes, lowered JetStream/KV ceilings and scheduling requests, no monitoring stack unless " +
 		"--no-monitoring=false keeps it, and, unless --no-tls=false, no cert-manager and therefore no database " +
 		"backups. The cluster choices show what this plan keeps."
-	consequencesStandard = "Standard is the full-size footprint. A local kind cluster then needs Docker to " +
-		"have at least 4 CPUs and 8 GiB of memory."
 	consequencesRecheck = "The plan changes to this footprint and every check runs again for it."
 )
+
+var consequencesStandard = fmt.Sprintf("Standard is the full-size footprint. A local kind cluster then needs Docker to "+
+	"have at least %d CPUs and 8 GiB of memory.", installflow.StandardEngineCPUs)
 
 // The preflight screen's actions.
 type pfAction uint8

@@ -8,6 +8,13 @@ import (
 	"fmt"
 )
 
+// Minimum whole CPUs for a single-node kind install. TestPreflightFitsRenderedRequests
+// checks both footprints against the embedded chart and local infrastructure.
+const (
+	StandardEngineCPUs = 7
+	CompactEngineCPUs  = 2
+)
+
 // KindPreflightObservation is one row of a preflight report.
 const KindPreflightObservation Kind = "preflight.observation"
 
