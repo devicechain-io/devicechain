@@ -139,7 +139,6 @@ describe('previewOf', () => {
     expect(height).toBe(3.1);
     const wide = preview([room(square(-7000, -7000)), room(square(6900, 6900))]).backdrop;
     expect(wide.widthPx * wide.heightPx).toBeLessThanOrEqual(40_000_000);
-    expect(preview([]).height).toBe(3);
   });
 
   it('keeps the picture a floor already has, and refuses what lies beside it', () => {
@@ -162,6 +161,25 @@ describe('previewOf', () => {
     const fixture = path.resolve(import.meta.dirname, '../../../../../../../backend/services/device-management/model/testdata/ifc-plan.json');
     expect(withRooms(EMPTY, proposed)).toEqual(JSON.parse(readFileSync(fixture, 'utf8')));
   });
+
+  it('proposes a height only where nobody chose one, and none that a floor cannot have', () => {
+    const height = (high: number, plan = EMPTY) => previewOf(found(room(square(0, 0), { height: high })), 1, SAME, plan)!.height;
+    expect([height(2.7), height(0.05), height(2.7, { ...EMPTY, floors: [{ ...EMPTY.floors[0], height: 4.5 }] })]).toEqual([2.7, null, null]);
+    expect(withRooms(EMPTY, preview([room(square(0, 0), { height: 0.05 })])).floors[0].height).toBe(3);
+  });
+
+  it('gives up on rooms that lie over each other without end, and says so, but not on many that do not', () => {
+    // Long rooms with 64 corners side by side, all aslant, so that every one's bounds cross all others'.
+    const long = (i: number): Point[] => {
+      const side = (at: number) => Array.from({ length: 32 }, (_, k): Point => [i * 2 + at + (k * 2000) / 31 + (k % 2) * 0.3, (k * 2000) / 31]);
+      return [...side(0), ...side(1).reverse()];
+    };
+    const many = (twice: number) => preview(Array.from({ length: 1000 }, (_, i) => room(long(i < 1000 - twice ? i : (i - 1000 + twice) * 9))));
+    expect(many(0).rejected.filter(({ reason }) => reason !== 'budget')).toEqual([]);
+    const { rooms, rejected } = many(100);
+    expect(rooms.length).toBeGreaterThan(0);
+    expect(rejected.some(({ reason }) => reason === 'unchecked')).toBe(true);
+  }, 20_000);
 
   it('refuses a room without an ID of its own, and one that came in before', () => {
     const twice = '2aaaaaaaaaaaaaaaaaaa00';
@@ -188,6 +206,8 @@ describe('previewOf', () => {
     expect(into(many('Büro', 1999))).toEqual([{ space: 1, reason: 'budget' }]);
     expect(into(many('𠮷'.repeat(128), 1900))).toHaveLength(2);
     expect(into(many('x'.repeat(128), 1900))).toEqual([]);
+    // The server writes each of these in six bytes.
+    expect(into(many('&'.repeat(128), 1300))).toHaveLength(2);
   });
 
   it('puts the lower left corner of the rooms on the zero point of a plan that has none', () => {

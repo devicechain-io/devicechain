@@ -82,22 +82,30 @@ const around = (boxes: readonly number[][]) => boxes.reduce((a, b) => [Math.min(
 const boxed = (ring: Ring) => around(ring.map(([x, y]) => [x, x, y, y]));
 const meet = (a: readonly number[], b: readonly number[]) => a[0] < b[1] && b[0] < a[1] && a[2] < b[3] && b[2] < a[3];
 
+/** Walls looked at, over all sweeps: about a second. Rooms that do not overlap take a sweep or two of 64,000 at most. */
+const MOST_WALLS = 2_000_000;
+
 /**
  * The rings, in metres, that overlap an earlier one that stays: without them no two overlap. A whole run of
- * rings is looked at in one sweep, and halved only where that finds something.
+ * rings is looked at in one sweep, and halved only where that finds something. Where that goes on without
+ * end, the rest is left unchecked.
  */
-export function overlapping(rings: readonly Ring[]): Set<number> {
+export function overlapping(rings: readonly Ring[]): Map<number, 'overlaps' | 'unchecked'> {
   const all = rings.map((ring) => ring.map(whole));
   const sides = all.map(walls);
   const boxes = all.map(boxed);
   const kept: number[] = [];
-  const out = new Set<number>();
+  const out = new Map<number, 'overlaps' | 'unchecked'>();
+  let work = 0;
   function decide(from: number, to: number) {
     const box = around(boxes.slice(from, to));
     const run = Array.from({ length: to - from }, (_, i) => from + i);
+    if (work > MOST_WALLS) return run.forEach((i) => out.set(i, 'unchecked'));
     // Those kept are apart from each other; only those near this run can matter.
-    if (disjoint([...kept.filter((i) => meet(boxes[i], box)), ...run].flatMap((i) => sides[i]))) kept.push(...run);
-    else if (run.length === 1) out.add(from);
+    const walls = [...kept.filter((i) => meet(boxes[i], box)), ...run].flatMap((i) => sides[i]);
+    work += walls.length;
+    if (disjoint(walls)) kept.push(...run);
+    else if (run.length === 1) out.set(from, 'overlaps');
     else {
       const half = (from + to) >> 1;
       decide(from, half);

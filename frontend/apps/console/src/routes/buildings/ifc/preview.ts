@@ -5,7 +5,7 @@
 // the rooms of the storey chosen as ground, and those of it that cannot be rooms, each with the reason.
 // Outlines are never repaired: a room that cannot stay as the file has it is left out.
 import { groundOf } from '../floor-selection';
-import { NO_PICTURE_YET, hasPicture, lieOf, withFloor, type Floor, type PlanDocument } from '../plan-document';
+import { NEW_HEIGHT, NO_PICTURE_YET, hasPicture, lieOf, withFloor, type Floor, type PlanDocument } from '../plan-document';
 import { isBlank, ringProblem } from '../rings';
 import { mm, reachesOutside, type Point } from '../transform';
 import type { TracedRoom } from '../RoomTracer';
@@ -14,7 +14,7 @@ import type { FileAnswer, Storey, Unread } from './read-file';
 
 /** A place in the file and the same place in the building's frame, both in metres. */
 export type Landmark = { file: Point; plan: Point };
-export type Refused = Unread | 'storey' | 'unnamed' | 'outside' | 'few' | 'many' | 'crosses' | 'overlaps' | 'blank' | 'budget' | 'unidentified' | 'known';
+export type Refused = Unread | 'storey' | 'unnamed' | 'outside' | 'few' | 'many' | 'crosses' | 'overlaps' | 'blank' | 'budget' | 'unidentified' | 'known' | 'unchecked';
 
 export interface Preview {
   /** `space` indexes the answer's spaces. The key says which room of which building it is in the file. */
@@ -22,7 +22,7 @@ export interface Preview {
   /** The rooms of the ground storey that are left out, and those no one storey can be told for. */
   rejected: { space: number; reason: Refused }[];
   backdrop: Floor['backdrop'];
-  /** The highest of the rooms, for a plan nobody has begun. Null where the floor keeps the height it has. */
+  /** The highest of the rooms, for a plan nobody has begun. Null where the floor keeps the height it has: it was chosen, or theirs is too low for a floor. */
   height: number | null;
   /** By how many metres the two landmarks are further apart in the one than in the other. */
   misfit: number;
@@ -32,7 +32,7 @@ export interface Preview {
 const MOST_ROOMS = 2000;
 const FURTHEST = 10_000; // metres from the origin
 const MOST_PIXELS = 39_000_000; // below the server's 40 million, to have room to round up
-const HIGHEST = 10_000; // metres, a floor on the ground
+const [LOWEST, HIGHEST] = [0.1, 10_000]; // metres, a floor on the ground
 /** The server writes a plan of 1 MiB at most. What else changes with the rooms, the backdrop above all, takes less than the rest. */
 const MOST_TEXT = 1_048_576 - 4096;
 /** The bytes of this as the server writes it, which spells these five characters in six. */
@@ -133,7 +133,7 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
   let text = written(plan);
   fit.forEach(({ height: high, ...room }, i) => {
     const size = written(asRoom(room)) + 1;
-    const reason = crossed.has(there.length + i) ? 'overlaps' : known.size + rooms.length >= MOST_ROOMS || text + size > MOST_TEXT ? 'budget' : null;
+    const reason = crossed.get(there.length + i) ?? (known.size + rooms.length >= MOST_ROOMS || text + size > MOST_TEXT ? 'budget' : null);
     if (reason) return void rejected.push({ space: room.space, reason });
     text += size;
     height = Math.max(height, high);
@@ -144,8 +144,7 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
     rooms,
     rejected,
     backdrop: hasPicture(floor) ? floor.backdrop : paper([...there, ...rooms.map(({ polygon }) => polygon)].flat()),
-    // The server takes a floor from 0.1 metres high.
-    height: plan.floors.length > 1 || !isEmpty(plan) ? null : height >= 0.1 ? mm(height) : 3,
+    height: plan.floors.length === 1 && isEmpty(plan) && floor.height === NEW_HEIGHT && height >= LOWEST ? mm(height) : null,
     misfit: to.misfit,
   };
 }

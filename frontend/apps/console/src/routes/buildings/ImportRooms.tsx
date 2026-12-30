@@ -34,7 +34,7 @@ const PROBLEMS = { large: 'ifcLarge', slow: 'ifcSlow', unavailable: 'ifcUnavaila
 const REASONS = {
   storey: 'ifcNoStorey', place: 'ifcNoPlace', missing: 'ifcNoOutline', parts: 'ifcParts', shape: 'ifcShape', holes: 'ifcHoles', curves: 'ifcCurves',
   tilted: 'ifcTilted', corners: 'ifcCorners', few: 'ifcCorners', many: 'ifcCorners', unnamed: 'ifcUnnamed', outside: 'ifcOutside', crosses: 'ifcCrosses',
-  blank: 'ifcCrosses', overlaps: 'ifcOverlaps', budget: 'ifcBudget', unidentified: 'ifcUnidentified', known: 'ifcKnown',
+  blank: 'ifcCrosses', overlaps: 'ifcOverlaps', budget: 'ifcBudget', unchecked: 'ifcUnchecked', unidentified: 'ifcUnidentified', known: 'ifcKnown',
 } as const satisfies Record<Refused, string>;
 
 const NOWHERE: OpenLandmark = { file: ['', ''], plan: ['', ''] };
@@ -42,7 +42,8 @@ const [IN_FILE, ON_PLAN] = ['file', 'plan'] as const;
 const SIDES = [IN_FILE, ON_PLAN] as const;
 const isSet = (mark: OpenLandmark): mark is Landmark => isPlace(mark.file) && isPlace(mark.plan);
 
-export function ChooseFile({ onRead }: { onRead: (work: FileWork) => void }) {
+/** `waits`: a new picture has no scale yet, so nobody can say where rooms lie on it. */
+export function ChooseFile({ waits, onRead }: { waits: boolean; onRead: (work: FileWork) => void }) {
   const { t } = useTranslation('buildings');
   const [phase, setPhase] = useState<'idle' | 'reading' | Exclude<FileProblem, 'cancelled'>>('idle');
   const stop = useRef<AbortController>(undefined);
@@ -65,7 +66,8 @@ export function ChooseFile({ onRead }: { onRead: (work: FileWork) => void }) {
   return (
     <SectionPanel title={t('ifcTitle')} description={t('ifcHelp')}>
       <div className="space-y-3">
-        <FilePicker accept=".ifc" disabled={phase === 'reading'} onPick={(file) => void read(file)}><FileBox size={16} />{t('ifcChoose')}</FilePicker>
+        <FilePicker accept=".ifc" disabled={waits || phase === 'reading'} onPick={(file) => void read(file)}><FileBox size={16} />{t('ifcChoose')}</FilePicker>
+        {waits && <Notice>{t('scaleNeeded')}</Notice>}
         <div role="status">
           {phase === 'reading' ? (
             <div className="flex items-center gap-3 text-sm"><Spinner />{t('ifcReading')}
@@ -117,7 +119,8 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
   // A room over an earlier one has the same place for its name. The one that comes in is on top and gets it.
   const isUnder = (i: number) => over.has(i) && !coming.some(({ space }) => String(space) === drawn[i].key);
   const inFile = drawn.map(({ key, outline }, i) => ({ key, name: isUnder(i) ? '' : nameOf(Number(key)), polygon: outline })).sort((a, b) => Number(!!a.name) - Number(!!b.name));
-  const sheet = hasPicture(floor) ? floor.backdrop : preview?.backdrop ?? paper([...there.map(({ polygon }) => polygon), ...under?.rings ?? []].flat());
+  const beside = there.length > 0 ? undefined : under;
+  const sheet = hasPicture(floor) ? floor.backdrop : paper([...[...there, ...coming].map(({ polygon }) => polygon), ...beside?.rings ?? []].flat());
   const fileSheet = useMemo(() => paper(drawn.flatMap(({ outline }) => outline), drawn[0]?.outline[0]), [drawn]);
   const pins = (side: typeof SIDES[number]) => marks.flatMap(({ [side]: place }, i) => (isPlace(place) ? [{ key: String(i), label: t('landmark', { number: i + 1 }), point: place as Point, chosen: file.turn === i }] : []));
   const marking = own || !!file.marks;
@@ -129,7 +132,7 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
         {storeys.length === 0 ? <Notice>{t('ifcNoStoreys')}</Notice> : (
           <div className="space-y-2">
             <h3 id={question} className="font-medium">{t('ifcStorey')}</h3>
-            <RadioGroup aria-labelledby={question} className="max-h-72 overflow-y-auto" value={storey === null ? '' : String(storey)} onValueChange={(value) => onChange({ ...file, storey: Number(value) })}>
+            <RadioGroup aria-labelledby={question} className="max-h-72 overflow-y-auto" value={storey === null ? '' : String(storey)} onValueChange={(value) => onChange({ ...file, storey: Number(value), marks: undefined, turn: 0 })}>
               {upwards.map((i) => (
                 <label key={i} className="flex items-center gap-2">
                   <RadioGroupItem value={String(i)} className="shrink-0" />
@@ -178,8 +181,8 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
                   <h3 className="font-medium">{t('landmark_plan')}</h3>
                   {/* What is there already is what a landmark is set on. In a plan without rooms the new ones are drawn in full. */}
                   <PlanCanvas key={`${sheet.widthPx} ${sheet.heightPx}`} label={t('landmark_plan')} picture={{ ...sheet, url: picture.url }} lie={lieOf({ backdrop: sheet })} rooms={there.length > 0 ? there : coming} snap={there.length > 0}
-                    under={there.length > 0 ? coming.map(({ polygon }) => polygon) : under?.rings} marks={marking ? pins(ON_PLAN) : []} onPoint={own ? (point) => mark(file.turn, ON_PLAN, point, true) : undefined} lookKeys={t('ifcKeys')} />
-                  {there.length > 0 ? coming.length > 0 && <p className="text-xs text-muted-foreground">{t('ifcDashed')}</p> : under && <p className="text-xs text-muted-foreground">{t('underlay', { name: under.name })}</p>}
+                    under={there.length > 0 ? coming.map(({ polygon }) => polygon) : beside?.rings} marks={marking ? pins(ON_PLAN) : []} onPoint={own ? (point) => mark(file.turn, ON_PLAN, point, true) : undefined} lookKeys={t('ifcKeys')} />
+                  {there.length > 0 ? coming.length > 0 && <p className="text-xs text-muted-foreground">{t('ifcDashed')}</p> : beside && <p className="text-xs text-muted-foreground">{t('underlay', { name: beside.name })}</p>}
                 </div>
               )}
             </div>

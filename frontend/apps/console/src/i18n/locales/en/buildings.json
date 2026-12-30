@@ -499,11 +499,12 @@
   "ifcTilted": "It does not stand upright.",
   "ifcCorners": "It has more than 64 corners, or fewer than three.",
   "ifcUnnamed": "It has no name.",
-  "ifcOutside": "It reaches beyond the floor picture, or lies more than 10 km from the zero point.",
+  "ifcOutside": "It reaches beyond the floor picture, or more than 10 km from the zero point.",
   "ifcCrosses": "Its walls cross or run over each other.",
   "ifcOverlaps": "It lies partly over another room.",
   "ifcBudget": "The plan is full. A building can have 2,000 rooms, and its plan 1 MB of data.",
   "ifcUnidentified": "The file gives it or its building no ID, or gives another room the same one.",
   "ifcKnown": "It is in the plan already, from an earlier import.",
-  "ifcKeys": "Drag to move the drawing, + and - to zoom."
+  "ifcKeys": "Drag to move the drawing, + and - to zoom.",
+  "ifcUnchecked": "Too many rooms of this file lie over each other, so this one could not be checked."
 }

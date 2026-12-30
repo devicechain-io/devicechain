@@ -42,6 +42,8 @@ export interface Floor {
 
 /** A building is created before it can hold a picture, and its plan has to name one. */
 export const NO_PICTURE_YET = 'no-picture';
+/** Of a floor nobody has given a height. */
+export const NEW_HEIGHT = 3;
 
 const noPicture = (): Floor['backdrop'] => ({ pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 });
 export const hasPicture = ({ backdrop }: Floor) => backdrop.pictureToken !== NO_PICTURE_YET;
@@ -54,7 +56,7 @@ export function newPlan({ id, token, revision, latitude, longitude, elevationMet
     schemaVersion: 1,
     frame: { id, token, revision, latitude, longitude, elevationMeters, yawDegrees },
     floors: [{
-      key: 'ground', name: floor, short: '0', order: 0, z: 0, height: 3,
+      key: 'ground', name: floor, short: '0', order: 0, z: 0, height: NEW_HEIGHT,
       backdrop: noPicture(), rooms: [],
     }],
   };

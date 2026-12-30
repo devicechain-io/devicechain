@@ -540,7 +540,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
               <ScalePicture key={`${floor.key} ${stored.token}`} picture={{ url, widthPx: stored.widthPx, heightPx: stored.heightPx }} now={newPicture ? null : paper.lie} rooms={floor.rooms} under={under} begun={scale} onBegin={(next) => begin({ scale: next })} onScale={(lie) => applyScale(stored, lie)} />
             </SectionPanel>
           )}
-          {floor.order === 0 && <ChooseFile onRead={(next) => begin({ file: next })} />}
+          {floor.order === 0 && <ChooseFile waits={!!newPicture} onRead={(next) => begin({ file: next })} />}
           </>}
         </TabsContent>
         <TabsContent value="rooms">

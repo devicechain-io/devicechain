@@ -413,7 +413,7 @@ it('another picture says what happens to the rooms and joins the plan only with 
   await tab('Picture and scale');
   pick();
   await answer({ picture: cleaned });
-  expect(await screen.findByText(/^The new picture is not part of the plan yet/)).toBeTruthy();
+  expect(await screen.findAllByText(/^The new picture is not part of the plan yet/)).toHaveLength(2);
   expect(screen.getByText(/^The 2 rooms you traced keep their size and place in metres/)).toBeTruthy();
   expect(button('Save').disabled).toBe(true);
   expect(button('Publish').disabled).toBe(true);
@@ -1263,7 +1263,7 @@ it('what was marked on a picture is not kept for the one that replaces it', asyn
   type('True distance between them (m)', '20');
   pick();
   await answer({ picture: cleaned });
-  await screen.findByText(/^The new picture is not part of the plan yet/);
+  await screen.findAllByText(/^The new picture is not part of the plan yet/);
   expect([field('Second point, pixels from the left').value, field('True distance between them (m)').value]).toEqual(['', '']);
 });
 
@@ -1463,10 +1463,11 @@ beforeEach(() => {
   ] };
 });
 /** Chooses the file on the first tab and says which storey is the ground floor. */
-async function chooseFile(level = 'Street level') {
+async function chooseFile(level = 'Street level', before = () => {}) {
   show();
   await tab('Picture and scale');
   await screen.findByRole('button', { name: 'Choose an IFC file' });
+  before();
   const file = new File(['ISO-10303-21;'], 'house.ifc');
   fireEvent.change(document.querySelector('input[accept=".ifc"]')!, { target: { files: [file] } });
   fireEvent.click(await screen.findByRole('radio', { name: new RegExp(`^${level}`) }));
@@ -1539,6 +1540,52 @@ it('an empty plan takes the rooms without landmarks and a picture, and the floor
   expect(rooms[2].polygon[0]).toEqual([12, 0]);
   // Without a picture they can still be looked at and changed.
   expect(await screen.findByRole('button', { name: /^Archive/ })).toBeTruthy();
+});
+
+const bare = { rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0] as [number, number], metresPerPixel: 1, turnDegrees: 0 } };
+
+it('another storey starts with landmarks of its own', async () => {
+  server.text = JSON.stringify({ ...draft(), floors: [{ ...draft().floors[0], ...bare }] });
+  await chooseFile('Street level');
+  click('Set landmarks instead');
+  type('Landmark 1, On the plan, metres to the right', '7');
+  fireEvent.click(screen.getByRole('radio', { name: /^Upstairs/ }));
+  click('Add 1 room to the draft');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].rooms[0].polygon[0]).toEqual([0, 0]);
+});
+
+it('while a new picture has no scale no building file can be chosen', async () => {
+  show();
+  await tab('Picture and scale');
+  pick();
+  await answer({ picture: cleaned });
+  await waitFor(() => expect(button('Choose an IFC file').disabled).toBe(true));
+  expect(screen.getAllByText('The new picture is not part of the plan yet. Set its scale to use it.')).toHaveLength(2);
+});
+
+it('a height that someone gave the empty floor stays', async () => {
+  server.text = JSON.stringify({ ...draft(), floors: [{ ...draft().floors[0], ...bare }] });
+  await chooseFile('Street level', () => type('Height (m)', '4.5'));
+  expect(screen.queryByText(/^The ground floor becomes/)).toBeNull();
+  click('Add 3 rooms to the draft');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].height).toBe(4.5);
+});
+
+it('the rooms of the floor above that show where the new ones go are all in the drawing', async () => {
+  severalFloors = true;
+  const [ground] = draft().floors;
+  server.text = JSON.stringify({ ...draft(), schemaVersion: 2, floors: [{ ...ground, ...bare }, { ...ground, key: 'up', name: 'Up', short: '1', order: 1, z: 4, rooms: [{ key: 'long', name: 'Long', kind: 'ROOM', polygon: [[100, 0], [120, 0], [120, 5], [100, 5]] }], backdrop: { ...ground.backdrop, metresPerPixel: 0.2 } }] });
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByRole('button', { name: 'Add 3 rooms to the draft' })).toBeTruthy();
+  const plan = screen.getByRole('application', { name: 'On the plan' });
+  const across = plan.querySelector('[data-under]')!.getAttribute('points')!.split(' ').map((point) => Number(point.split(',')[0]));
+  expect(Math.min(...across)).toBeGreaterThanOrEqual(0);
+  expect(Math.max(...across)).toBeLessThanOrEqual(720);
 });
 
 it('what was marked for a building file stays through a look at another tab, and stopping leaves the plan as it was', async () => {

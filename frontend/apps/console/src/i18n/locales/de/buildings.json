@@ -499,11 +499,12 @@
   "ifcTilted": "Er steht nicht senkrecht.",
   "ifcCorners": "Er hat mehr als 64 Ecken oder weniger als drei.",
   "ifcUnnamed": "Er hat keinen Namen.",
-  "ifcOutside": "Er reicht über das Bild des Stockwerks hinaus oder liegt mehr als 10 km vom Nullpunkt entfernt.",
+  "ifcOutside": "Er reicht über das Bild des Stockwerks hinaus oder weiter als 10 km vom Nullpunkt.",
   "ifcCrosses": "Seine Wände kreuzen sich oder liegen übereinander.",
   "ifcOverlaps": "Er liegt teilweise über einem anderen Raum.",
   "ifcBudget": "Der Plan ist voll. Ein Gebäude kann 2.000 Räume haben und sein Plan 1 MB Daten.",
   "ifcUnidentified": "Die Datei gibt ihm oder seinem Gebäude keine ID oder einem anderen Raum dieselbe.",
   "ifcKnown": "Er ist durch einen früheren Import schon im Plan.",
-  "ifcKeys": "Ziehen verschiebt die Zeichnung, + und - ändern die Größe."
+  "ifcKeys": "Ziehen verschiebt die Zeichnung, + und - ändern die Größe.",
+  "ifcUnchecked": "In dieser Datei liegen zu viele Räume übereinander; dieser konnte nicht geprüft werden."
 }
