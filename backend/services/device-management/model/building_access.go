@@ -55,6 +55,11 @@ func BuildingsPreview() bool {
 	return on
 }
 
+// ConfirmBuildingWrite requires both a settled lease and a fresh inventory.
+func (api *Api) ConfirmBuildingWrite(ctx context.Context) bool {
+	return api.snapshotScale.confirm(ctx)
+}
+
 func (Building) DefaultOrder() string { return "buildings.created_at DESC, buildings.token ASC" }
 
 func (api *Api) Buildings(ctx context.Context, page rdb.Pagination) ([]Building, rdb.SearchResultsPagination, error) {

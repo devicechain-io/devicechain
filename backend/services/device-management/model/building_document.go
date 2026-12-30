@@ -143,6 +143,13 @@ func checkStoredPlanAccess(ctx context.Context, raw []byte) error {
 	return p.checkPositions(ctx)
 }
 
+// CompactPlan returns a stored plan in the encoding that the size limit counts, so that a
+// client can save back unchanged what it read: jsonb spacing alone can exceed the limit.
+func CompactPlan(raw []byte) (string, error) {
+	_, doc, err := readBuildingDocument(raw, false)
+	return string(doc), err
+}
+
 // readBuildingDocument validates both drafts and published snapshots.
 // PostgreSQL can expand jsonb spacing and numbers, so only the compact
 // encoding below counts against the budget when reading stored documents.
