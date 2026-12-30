@@ -63,7 +63,7 @@ func providerEnrollCommand(kubeContext, namespace *string) *cobra.Command {
 func init() {
 	referenceTranslations = append(referenceTranslations, struct{ english, spanish, chinese string }{
 		english: enrollHelp,
-		spanish: `Vista previa. El registro usa una conexión privada mediante reenvío de puertos a un pod de identidad del proveedor.
+		spanish: `Vista previa. El registro usa una conexión privada mediante reenvío de puertos a un pod de identidad del proveedor que esté listo para recibir tráfico.
 Usa el plan público y la CA del cliente para el emisor. Necesitas permisos para leer
 el UID del clúster, listar pods y reenviar puertos. No necesitas el Secret del operador.
 

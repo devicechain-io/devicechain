@@ -197,11 +197,11 @@ kind delete cluster --name devicechain
 docker rm -f kind-registry   # el registro de imágenes local, si usaste --build
 ```
 
-kind no sabe nada de `~/.devicechain/clusters/`, así que borrar el clúster de este modo deja
-atrás su directorio. El siguiente `dcctl destroy` de una instancia que estaba en ese clúster
-descubre que el clúster ya no existe y elimina el directorio junto con el estado local propio
-de la instancia —consulta [Eliminar una instancia](#destroy). O elimínalo a mano, una vez que
-su `cluster.json` haya confirmado a qué clúster pertenecía.
+kind no sabe nada de `~/.devicechain/clusters/`, así que borrar el clúster de este modo
+deja atrás su directorio. El siguiente `dcctl destroy` de una instancia que estaba en ese
+clúster elimina el directorio junto con el estado local propio de la instancia solo si el
+contexto registrado ya no responde —consulta [Eliminar una instancia](#destroy). O
+elimínalo a mano, una vez que su `cluster.json` haya confirmado a qué clúster pertenecía.
 
 En un clúster que conservas, como un clúster gestionado o cualquier clúster que no haya creado
 `dcctl install`, los requisitos previos permanecen después de eliminar la última instancia. Quitarlos

@@ -2802,7 +2802,7 @@ Preview. Enroll a provider account with a new password and TOTP
 
 ### Synopsis
 
-Vista previa. El registro usa una conexión privada mediante reenvío de puertos a un pod de identidad del proveedor.
+Vista previa. El registro usa una conexión privada mediante reenvío de puertos a un pod de identidad del proveedor que esté listo para recibir tráfico.
 Usa el plan público y la CA del cliente para el emisor. Necesitas permisos para leer
 el UID del clúster, listar pods y reenviar puertos. No necesitas el Secret del operador.
 
@@ -3289,19 +3289,21 @@ Vista previa. Rota una credencial del proveedor con el acceso suspendido
 
 Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
 Elige trust, identity-db, fleet-db, adoption o signing con --credential.
-Proporciona los archivos de CA y de puntos de conexión, cambiando solo lo que vas a rotar.
+Proporciona todos los archivos actuales de CA y de valores fijados (*pins*), incluidos
+los del punto de conexión OIDC externo y la URL de retorno. Sustituye solo el material
+que vas a rotar.
 Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 --candidate-secret. signing genera una clave sellada sin conexión.
-Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
-sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
-de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+Se cierran ambas rutas y se detienen ambas cargas de trabajo. Con --compromised se
+sustituye la configuración de confianza de firma, se cierran todas las sesiones y
+se invalidan los permisos integrados. Revísalos antes de restituirlos. Para
+reintentar, usa la misma solicitud y los mismos datos de entrada. Si Kubernetes creó una ruta o
 un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
 limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
 externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
 API antes de eliminarlo.
 Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
-y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
+y depósito, todos los archivos actuales de CA y de valores fijados (*pins*) y sin candidato
 elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
 con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.

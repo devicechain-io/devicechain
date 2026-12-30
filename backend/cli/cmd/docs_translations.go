@@ -16,19 +16,21 @@ var referenceTranslations = []struct {
 	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},
 	{rotateHelp, `Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
 Elige trust, identity-db, fleet-db, adoption o signing con --credential.
-Proporciona los archivos de CA y de puntos de conexión, cambiando solo lo que vas a rotar.
+Proporciona todos los archivos actuales de CA y de valores fijados (*pins*), incluidos
+los del punto de conexión OIDC externo y la URL de retorno. Sustituye solo el material
+que vas a rotar.
 Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 --candidate-secret. signing genera una clave sellada sin conexión.
-Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
-sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
-de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+Se cierran ambas rutas y se detienen ambas cargas de trabajo. Con --compromised se
+sustituye la configuración de confianza de firma, se cierran todas las sesiones y
+se invalidan los permisos integrados. Revísalos antes de restituirlos. Para
+reintentar, usa la misma solicitud y los mismos datos de entrada. Si Kubernetes creó una ruta o
 un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
 limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
 externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
 API antes de eliminarlo.
 Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
-y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
+y depósito, todos los archivos actuales de CA y de valores fijados (*pins*) y sin candidato
 elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
 con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.
@@ -254,7 +256,7 @@ the registry.`,
 			"默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。" +
 			"一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。" +
 			"因此，即使 `complete=true`，结果仍可能遗漏这些事件。\n\n" +
-			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。\n\n" +
+			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都必须支持 `usage:read`，并返回所请求的每一天的数据。\n\n" +
 			"所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。" +
 			"CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。" +
 			"两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。\n\n" +

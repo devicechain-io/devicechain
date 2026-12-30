@@ -257,7 +257,7 @@ a container in this instance was restarted
 
 控制准入日志记录正在被丢弃
 
-**含义与处理方式.** 证据处理进程丢失了日志条目。按 `stage` 和 `reason` 查看 `control_admission_audit_dropped_total`。`write_failed` 对应数据库写入失败，`queue_full` 对应观察量过高，`shutdown` 对应副本停止期间的丢失。
+**含义与处理方式.** 证据处理进程丢失了日志条目。按 `stage` 和 `reason` 查看 `control_admission_audit_dropped_total`。对于 `write_failed`，请检查数据库错误；对于 `queue_full`，请检查证据数据量是否持续过高；对于 `shutdown`，请检查正在停止的副本。
 
 ### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
 
@@ -1163,7 +1163,7 @@ Events are arriving faster than the event store persists them
 
 租户写入屏障导致事件被保留
 
-**含义与处理方式.** 检查 event-management 日志中的 tenant_token 及日志中提供的 fence_epoch。检查 user-management 能否核实租户状态。如果租户处于活跃状态，确认租户注册库与事件库是否恢复到彼此一致的时间点。参照恢复指南，在确认哪项删除决定有效之前保留写入屏障。避免重启消费者。JetStream 的保留策略和剩余投递次数限制了事件恢复。
+**含义与处理方式.** event-management 正为处于活跃状态或无法核实生命周期的租户保留 ‹value› 条事件。请在冲突日志中查找 tenant_token，以及其中可能提供的 fence_epoch。检查租户注册库是否可用，并确认租户注册库与事件库是否恢复到彼此一致的时间点。参照恢复指南，在确认哪项删除决定有效之前保留写入屏障。避免重启消费者。JetStream 的保留策略和剩余投递次数限制了事件恢复。
 
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 
@@ -1299,7 +1299,7 @@ A consumer's unread backlog is near its stream's ceiling
 
 疑似 MQTT 捕获序列缺口
 
-**含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。滚动升级期间，告警同时使用 v1.12 Pod 的保守计数和 v1.13 Pod 已提交事件的下界。打开 Ingest 查看最新的估算范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
+**含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。滚动升级期间，告警同时使用 v1.12 Pod 的保守计数和 v1.13 Pod 已提交事件的下界。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
 
 ### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
 

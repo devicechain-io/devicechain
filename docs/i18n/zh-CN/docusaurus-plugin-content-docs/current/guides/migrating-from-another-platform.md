@@ -62,7 +62,7 @@ title: 从其他物联网平台迁移到 DeviceChain
 
 ### 设备连接时自行注册 {#self-registration}
 
-对于可以重新烧录或重新配置的设备，[自助注册](./device-self-registration.md)让设备凭借配置文件的密钥和密文以及序列号创建自己，并获得其 token 和 MQTT 客户端 ID。`dcctl device register` 可以在 shell 中扮演设备的角色，适合在设备使用某个配置文件之前先测试它，参见[命令参考](../reference/dcctl.md#dcctl-device-register)。使用证书的设备群可以搭配租户添加的信任锚，使用 [X.509 凭据](./device-x509.md)。
+对于可以重新烧录或重新配置的设备，[自助注册](./device-self-registration.md)让设备凭借预配置文件的预配置密钥、预配置机密和序列号创建自己，并获得其 token 和 MQTT 客户端 ID。`dcctl device register` 可以在 shell 中扮演设备的角色，适合在设备使用某个配置文件之前先测试它，参见[命令参考](../reference/dcctl.md#dcctl-device-register)。使用证书的设备群可以搭配租户添加的信任锚，使用 [X.509 凭据](./device-x509.md)。
 
 ### 重新指向 MQTT 设备 {#connecting-devices}
 
