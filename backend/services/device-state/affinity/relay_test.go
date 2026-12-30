@@ -234,18 +234,96 @@ func relayTestEvent(t *testing.T, device string) []byte {
 
 type relayLostAck struct {
 	nats.JetStreamContext
-	left int
+	ctx  context.Context // bounds the wait between publishes
+	left int             // acknowledged publishes until one ack is lost
 }
 
 var errLostRelayAck = errors.New("lost bucket PubAck")
 
+// A replicated stream can acknowledge an append before it has finished with it, and until then
+// refuses the next publish that expects the same subject's sequence with this code and no
+// number. The same publish is accepted a moment later.
+const relayExpectedSequenceBusy = nats.ErrorCode(server.JSStreamWrongLastSequenceConstantErr)
+
+const relayBusyRetries = 8
+
 func (j *relayLostAck) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
 	ack, err := j.JetStreamContext.PublishMsg(msg, opts...)
-	j.left--
-	if err == nil && j.left == 0 {
+	delay := 5 * time.Millisecond
+	for range relayBusyRetries {
+		var refusal *nats.APIError
+		if !errors.As(err, &refusal) || refusal.ErrorCode != relayExpectedSequenceBusy || j.ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-j.ctx.Done():
+			return ack, err
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, 100*time.Millisecond)
+		ack, err = j.JetStreamContext.PublishMsg(msg, opts...)
+	}
+	if err != nil {
+		return ack, err
+	}
+	if j.left--; j.left == 0 {
 		return nil, errLostRelayAck
 	}
-	return ack, err
+	return ack, nil
+}
+
+// relayScriptedPublish answers each publish with the next scripted error, nil for an ack.
+type relayScriptedPublish struct {
+	nats.JetStreamContext
+	answers []error
+	sent    []*nats.Msg
+}
+
+func (j *relayScriptedPublish) PublishMsg(msg *nats.Msg, _ ...nats.PubOpt) (*nats.PubAck, error) {
+	err := j.answers[len(j.sent)]
+	j.sent = append(j.sent, msg)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.PubAck{Sequence: 1}, nil
+}
+
+func TestRelayLostAckRetriesOnlyABusyExpectedSequence(t *testing.T) {
+	busy := &nats.APIError{ErrorCode: relayExpectedSequenceBusy, Description: "wrong last sequence"}
+	moved := &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
+	stillBusy := make([]error, relayBusyRetries+1)
+	for i := range stillBusy {
+		stillBusy[i] = busy
+	}
+	for _, tc := range []struct {
+		name    string
+		answers []error
+		want    error
+	}{
+		{"busy once, then acknowledged", []error{busy, nil}, errLostRelayAck},
+		{"a moved sequence is not retried", []error{moved}, moved},
+		{"another error is not retried", []error{nats.ErrTimeout}, nats.ErrTimeout},
+		{"busy for every retry", stillBusy, busy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &relayScriptedPublish{answers: tc.answers}
+			wrapper := &relayLostAck{JetStreamContext: broker, ctx: t.Context(), left: 1}
+			msg := nats.NewMsg("subject")
+			ack, err := wrapper.PublishMsg(msg)
+			require.Nil(t, ack)
+			require.Equal(t, tc.want, err)
+			require.Len(t, broker.sent, len(tc.answers))
+			for _, sent := range broker.sent {
+				require.Same(t, msg, sent)
+			}
+			// Only an acknowledged publish counts towards the lost one.
+			want := 1
+			if errors.Is(tc.want, errLostRelayAck) {
+				want = 0
+			}
+			require.Equal(t, want, wrapper.left)
+		})
+	}
 }
 
 func TestRelayReplaysAnOrderedMixedEnvelopeAfterLostPubAck(t *testing.T) {
@@ -304,7 +382,7 @@ func TestRelayReplaysAnOrderedMixedEnvelopeAfterLostPubAck(t *testing.T) {
 			require.NoError(t, err)
 
 			journal := relayTestJournal{}
-			worker, err := openTestRelay(t, topology, &relayLostAck{JetStreamContext: js, left: 2}, placement, journal)
+			worker, err := openTestRelay(t, topology, &relayLostAck{JetStreamContext: js, ctx: t.Context(), left: 2}, placement, journal)
 			require.NoError(t, err)
 			require.ErrorIs(t, worker.Step(t.Context(), group), errLostRelayAck)
 			worker.Close()
@@ -519,7 +597,7 @@ func TestRelayStallsOnExpiredPartiallyPublishedEnvelope(t *testing.T) {
 			_, err = js.PublishMsg(msg)
 			require.NoError(t, err)
 			journal := relayTestJournal{}
-			worker, err := openTestRelay(t, topology, &relayLostAck{JetStreamContext: js, left: 1}, nil, journal)
+			worker, err := openTestRelay(t, topology, &relayLostAck{JetStreamContext: js, ctx: t.Context(), left: 1}, nil, journal)
 			require.NoError(t, err)
 			require.ErrorIs(t, worker.Step(t.Context(), 0), errLostRelayAck)
 			worker.Close()
@@ -583,7 +661,7 @@ func TestRelayDoesNotReappendAfterBucketAckAndLostCheckpoint(t *testing.T) {
 	_, err = js.Publish(relaySubject(source, tenant), relayTestEvent(t, device))
 	require.NoError(t, err)
 	journal := relayTestJournal{}
-	worker, err := openTestRelay(t, topology, &relayLostAck{JetStreamContext: js, left: 1}, nil, journal)
+	worker, err := openTestRelay(t, topology, &relayLostAck{JetStreamContext: js, ctx: t.Context(), left: 1}, nil, journal)
 	require.NoError(t, err)
 	require.ErrorIs(t, worker.Step(t.Context(), 0), errLostRelayAck)
 	worker.Close()
