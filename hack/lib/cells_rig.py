@@ -348,6 +348,30 @@ def until(observe, seconds, complaint):
     raise SystemExit(f"cells-rig: {complaint} within {seconds} seconds")
 
 
+def settled(unready, hold=20, limit=300, clock=time.time, sleep=time.sleep):
+    """Returns once `unready()` has named nothing for `hold` seconds without a break."""
+    start = since = clock()
+    last = []
+    while clock() - start < limit:
+        if now := unready():
+            last, since = now, None
+        elif since is None:
+            since = clock()
+        elif clock() - since >= hold:
+            return
+        sleep(2)
+    raise SystemExit(f"cells-rig: cell A was not ready for {hold} s without a break within {limit} seconds; "
+                     f"last not ready: {', '.join(last)}")
+
+
+def not_ready(nodes, slices):
+    """The nodes and service endpoints Kubernetes does not send traffic to."""
+    bad = [f"node {n['metadata']['name']}" for n in nodes
+           if not any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])]
+    return bad + [f"endpoint {s['metadata']['namespace']}/{e.get('targetRef', {}).get('name', s['metadata']['name'])}"
+                  for s in slices for e in s["endpoints"] or [] if e["conditions"].get("ready") is False]
+
+
 def quantity(text):
     """A Kubernetes quantity as a plain number."""
     for suffix, scale in (("Ki", 2**10), ("Mi", 2**20), ("Gi", 2**30), ("m", 1e-3), ("k", 1e3), ("M", 1e6), ("G", 1e9)):
@@ -408,6 +432,14 @@ class Cell:
     def pause(self, on):
         if self.paused() != on:
             output("docker", "pause" if on else "unpause", self.node)
+
+    def unready(self):
+        try:
+            nodes, slices = [json.loads(self.kube("get", kind, "-A", "-o", "json", "--request-timeout=5s"))["items"]
+                             for kind in ("nodes", "endpointslices")]
+        except sp.CalledProcessError:
+            return ["the Kubernetes API"]
+        return not_ready(nodes, slices)
 
     def capacity(self):
         node, = json.loads(self.kube("get", "nodes", "-o", "json"))["items"]
@@ -536,6 +568,8 @@ class Rig:
     def recover_a(self):
         self.cells["a"].pause(False)
         until(lambda: self.a.login(timeout=6)[1], 300, "cell A did not come back")
+        # Kubernetes may notice the pause only after it ended, and then takes the node's endpoints away for a while.
+        settled(self.cells["a"].unready)
         # Ingest answers 503 (retry later) until the broker connections the pause broke are back.
         until(lambda: self.a.post(reading())["status"] in ACCEPTED, 300, "cell A accepts no readings")
 
@@ -677,6 +711,23 @@ def selftest_recorder():
     check(quantity("250m") == 0.25 and quantity("64Mi") == 2**26 and quantity("2") == 2, "a quantity was misread")
 
 
+def selftest_settled():
+    """The wait for cell A, on a clock of its own."""
+    def wait(broken):
+        now = [0]
+        try:
+            settled(lambda: ["node a"] if broken(now[0]) else [], clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+        except SystemExit as error:
+            return str(error)
+        return now[0]
+    check(wait(lambda t: 12 <= t < 22) == 42, "the wait did not start again after a break")
+    check("last not ready: node a" in str(wait(lambda t: t % 18 == 0)), "an endless flap was accepted or not named")
+    node = dict(metadata=dict(name="a"), status=dict(conditions=[dict(type="Ready", status="Unknown")]))
+    slices = [dict(metadata=dict(namespace="n", name="s"), endpoints=[
+        dict(conditions=dict(ready=ready), targetRef=dict(name=name)) for name, ready in (("up", True), ("down", False))])]
+    check(not_ready([node], slices) == ["node a", "endpoint n/down"], "what is not ready was not named")
+
+
 def selftest(good):
     check(good.keys() == JUDGES.keys() == {d[0] for d in DEFECTS}, "a judge has no good evidence or no defect")
     for judge, evidence in good.items():
@@ -688,6 +739,7 @@ def selftest(good):
         check(finding in found, f"{judge} did not name {label}: {found}")
         print(f"selftest: {judge} rejects {label}")
     selftest_recorder()
+    selftest_settled()
     print(f"selftest: {len(good)} judges, {len(DEFECTS)} defects, the recorder and the probes")
 
 
