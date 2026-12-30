@@ -153,15 +153,23 @@ func (api *Api) refuseGeoFenceCap(cap string, err error) error {
 // it was created, and a version minted without the fence would claim a snapshot the
 // fence is not in.
 func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateRequest) (*GeoFence, error) {
+	return api.createGeoFence(ctx, request, nil)
+}
+
+func (api *Api) createGeoFence(ctx context.Context, request *GeoFenceCreateRequest, room *roomTarget) (*GeoFence, error) {
 	if err := validateGeoFenceToken(request.Token); err != nil {
 		return nil, err
 	}
 	// The CANONICAL document is what gets stored, never request.Geometry. Storing the
 	// authored text would put a document in the column that the size bound was never
 	// applied to — see validateGeoFenceGeometry.
-	write, err := api.prepareFence(ctx, request.Geometry)
-	if err != nil {
-		return nil, err
+	var write fenceWrite
+	if room == nil {
+		var err error
+		write, err = api.prepareFence(ctx, request.Geometry)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Resolved BEFORE the transaction opens; see geoFenceCapsAttempt. A create is the one
@@ -192,6 +200,15 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 	var minted *GeoFenceSetVersion
 	db := api.RDB.DB(ctx)
 	err = db.Transaction(func(tx *gorm.DB) error {
+		owner := roomFence{Token: created.Token}
+		if room != nil {
+			var err error
+			if write, err = room.prism(tx, &owner); err != nil {
+				return err
+			}
+		} else if err := guardRoomFence(tx, request.Token, true); err != nil {
+			return err
+		}
 		if err := write.confirm(tx, api.Zones3D, request.Token, nil); err != nil {
 			return err
 		}
@@ -232,6 +249,12 @@ func (api *Api) CreateGeoFence(ctx context.Context, request *GeoFenceCreateReque
 		}
 		if err := tx.Create(created).Error; err != nil {
 			return err
+		}
+		if room != nil {
+			owner.FenceId = &created.ID
+			if err := tx.Create(&owner).Error; err != nil {
+				return err
+			}
 		}
 		var err error
 		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
@@ -389,6 +412,9 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		if len(locked) == 0 {
 			return gorm.ErrRecordNotFound
 		}
+		if err := guardRoomFence(tx, token, false); err != nil {
+			return err
+		}
 		if err := write.confirm(tx, api.Zones3D, token, &locked[0]); err != nil {
 			return err
 		}
@@ -477,12 +503,24 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 // Returns false with no error when the token names nothing — and mints nothing in that
 // case, since nothing changed.
 func (api *Api) DeleteGeoFence(ctx context.Context, token string) (bool, error) {
+	return api.deleteGeoFence(ctx, token, nil)
+}
+
+func (api *Api) deleteGeoFence(ctx context.Context, token string, room *roomTarget) (bool, error) {
 	deleted := false
 	// No cap is resolved on this path, on purpose and not as an optimization — see
 	// geoFenceCapsNotNeeded.
 	capsAttempt := geoFenceCapsNotNeeded()
 	var minted *GeoFenceSetVersion
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var b *Building
+		if room != nil {
+			var err error
+			if b, err = room.lock(tx); err != nil {
+				return err
+			}
+		}
 		// 🔴 LOCK THE FENCE, THEN ASK WHETHER AN AREA NAMES IT. An area links a fence under the
 		// same row lock (lockGeoFenceOnTx), so either the link commits first and this sees it, or
 		// this delete commits first and the link finds no fence: a link can never be left naming a
@@ -493,6 +531,16 @@ func (api *Api) DeleteGeoFence(ctx context.Context, token string) (bool, error) 
 			Where("token = ?", token).Limit(1).Find(&fence)
 		if found.Error != nil {
 			return found.Error
+		}
+		write := fenceWrite{retiring: room != nil}
+		if room == nil {
+			if err := guardRoomFence(tx, token, false); err != nil {
+				return err
+			}
+		} else if found.RowsAffected == 0 {
+			return ErrBuildingConflict
+		} else if err := room.release(tx, b, &fence, &write, api.Zones3D); err != nil {
+			return err
 		}
 		if found.RowsAffected == 0 {
 			return nil
@@ -513,9 +561,9 @@ func (api *Api) DeleteGeoFence(ctx context.Context, token string) (bool, error) 
 		}
 		deleted = true
 		var err error
-		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, nil)
-		return err
-	})
+		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
+		return write.finish(tx, err)
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return false, err
 	}

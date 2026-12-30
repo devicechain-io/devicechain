@@ -90,6 +90,7 @@ type fenceWrite struct {
 	geometry  string
 	positions int
 	zone      bool
+	retiring  bool
 	approval  *ZoneConfirmation
 	person    actiongate.Approver
 }
@@ -218,7 +219,7 @@ func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFe
 	if a == nil || a.FenceToken != token {
 		return errors.New("confirm the exact fence token")
 	}
-	if err := checkZoneToken(tx, tenant, token); err != nil {
+	if err := checkZoneToken(tx, tenant, token, w.retiring); err != nil {
 		return err
 	}
 	raw, placement, err := w.confirmFrame(tx, a, old)
