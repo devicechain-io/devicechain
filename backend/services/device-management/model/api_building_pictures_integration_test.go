@@ -233,6 +233,7 @@ func TestBuildingPictureReclaimPlanPostgres(t *testing.T) {
 			require.Contains(t, query, f.tenant, "the tenant predicate is part of the plan")
 			var lines []string
 			require.NoError(t, sys.Raw("EXPLAIN (ANALYZE, BUFFERS) "+query).Scan(&lines).Error)
+			require.NotContains(t, strings.Join(lines, "\n"), "SubPlan", "the plans are read once, not once for each picture")
 			t.Logf("mean document %d bytes, the query took %s\n%s\n%s", bytes/200, took, query, strings.Join(lines, "\n"))
 		})
 	}

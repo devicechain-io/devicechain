@@ -145,8 +145,24 @@ func pictureUsage(tx *gorm.DB, held *int64) error {
 	return tx.Model(&BuildingPicture{}).Select(sum+" + (?)", jobs).Find(held).Error
 }
 
-// Filter before LIMIT. Repeat the same test after locking the candidate's
-// building because a save or publication can win between the two reads.
+// unnamedPictures keeps the pictures that no draft and no kept version names. It
+// reads every plan of the tenant once: a test per picture parses all of them again
+// for each one, which took 12 s at the tenant's limit.
+func unnamedPictures(tx *gorm.DB, tenant string) clause.Expr {
+	each, token := "CROSS JOIN jsonb_path_query(%s, '$.floors[*].backdrop.pictureToken') AS floor(value)", "floor.value #>> '{}' AS token"
+	if tx.Dialector.Name() != "postgres" {
+		each, token = "CROSS JOIN json_each(%s, '$.floors') AS floor", "json_extract(floor.value, '$.backdrop.pictureToken') AS token"
+	}
+	draft := tx.Model(&Building{}).Joins(fmt.Sprintf(each, "buildings.draft")).
+		Select("buildings.id AS building_id, "+token).Where("buildings.tenant_id = ?", tenant)
+	history := tx.Model(&BuildingVersion{}).Joins(fmt.Sprintf(each, "building_versions.document")).
+		Select("building_versions.building_id, "+token).Where("building_versions.tenant_id = ?", tenant)
+	return gorm.Expr("NOT EXISTS (SELECT 1 FROM (? UNION ALL ?) AS named"+
+		" WHERE named.building_id = building_pictures.building_id AND named.token = building_pictures.token)", draft, history)
+}
+
+// pictureReferences repeats the test for one picture after locking its building,
+// because a save or publication can win between the two reads.
 func pictureReferences(tx *gorm.DB, building, token any) clause.Expr {
 	uses := func(column string) string {
 		if tx.Dialector.Name() == "postgres" {
@@ -241,7 +257,7 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 			}
 			err = d.db.Where("id > ?", after).
 				Where("(status = 'READY' AND created_at < ?) OR (status = 'PENDING' AND lease_until <= ?)", now.Add(-24*time.Hour), now).
-				Where("NOT (?)", pictureReferences(d.db, gorm.Expr("building_pictures.building_id"), gorm.Expr("building_pictures.token"))).
+				Where(unnamedPictures(d.db, d.building.TenantId)).
 				Order("id").Take(&victim).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, ErrPictureQuota

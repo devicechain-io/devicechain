@@ -337,6 +337,9 @@ func TestBuildingUpstairsReferencesPostgres(t *testing.T) {
 	store := &pictureStore{}
 	dst, err := f.api.PictureTarget(f.ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
 	require.NoError(t, err)
+	// The target leaves the draft out. The checks start from it.
+	dst.building, err = f.api.BuildingByToken(f.ctx, "hq")
+	require.NoError(t, err)
 	checkUpstairsRetention(t, dst, store, db)
 	store.deletes = nil
 	checkPictureHistorySearch(t, dst, store, db)
