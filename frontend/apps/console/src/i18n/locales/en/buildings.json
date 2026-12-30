@@ -410,7 +410,7 @@
   "roomAgree": "Rules may use “{{name}}” in its new shape",
   "roomsMoved": "Nothing was published. A geofence, a device or the local frame may have changed since you looked.",
   "roomsNoRight": "Nothing was published. This plan may change a room used in alarm rules, and confirming that needs the right to read all positions, not only installed ones.",
-  "roomStillUsed": "Nothing was published: “{{name}}” is used in alarm rules and is no longer in the draft. Stop using it in rules below, or draw it again from an earlier version.",
+  "roomStillUsed": "Nothing was published: “{{name}}” is used in alarm rules and is no longer in the draft. Stop using it in rules below, or restore the earlier version that has it.",
   "fenceOwned": "This geofence belongs to “{{room}}” in {{building}}",
   "fenceOwnedText": "It follows the room and is changed only with the building’s plan.",
   "fenceToBuilding": "Open the building"

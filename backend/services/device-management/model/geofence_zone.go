@@ -243,16 +243,17 @@ func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFe
 	return nil
 }
 
+var errZoneFrameChanged = errors.New("the confirmed frame has changed")
+
 // confirmFrame returns the zone document under review and the placement it must use.
 // A new zone needs the live frame, locked. A zone already stored keeps the placement
 // frozen in it (nil), so moving or deleting its frame blocks no other edit: there is
 // then no live row, and the frame id is not compared.
 func (w *fenceWrite) confirmFrame(tx *gorm.DB, a *ZoneConfirmation, old *GeoFence) (string, *geo.BoxFrameDocument, error) {
-	changed := errors.New("the confirmed frame has changed")
 	if !w.zone {
 		stored, err := geo.DecodeZone(old.Geometry, nil)
 		if err == nil && (stored.Zone.Frame.Token != a.FrameToken || stored.Zone.Frame.Revision != a.FrameRevision) {
-			err = changed
+			err = errZoneFrameChanged
 		}
 		return string(old.Geometry), nil, err
 	}
@@ -261,7 +262,7 @@ func (w *fenceWrite) confirmFrame(tx *gorm.DB, a *ZoneConfirmation, old *GeoFenc
 		return "", nil, err
 	}
 	if fmt.Sprint(frame.ID) != a.FrameId || frame.Revision != a.FrameRevision {
-		return "", nil, changed
+		return "", nil, errZoneFrameChanged
 	}
 	placement := frame.frozenPlacement()
 	return w.geometry, &placement, nil

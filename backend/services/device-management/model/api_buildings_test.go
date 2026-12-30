@@ -77,6 +77,9 @@ func TestBuildingPinnedFrame(t *testing.T) {
 	require.NoError(t, json.Unmarshal(read.Draft, &plan))
 	require.Equal(t, original.Frame, plan.Frame)
 	require.Equal(t, "Lab", plan.Floors[0].Rooms[0].Name)
+	plan.Frame.Revision++
+	_, err = api.SaveBuildingDraft(ctx, "hq", buildingStamp(saved), string(planBytes(t, plan)))
+	require.ErrorContains(t, err, "refreshBuildingFrame")
 }
 
 func TestBuildingExpectedUpdatedAt(t *testing.T) {
@@ -190,4 +193,56 @@ func TestBuildingReferenceLocks(t *testing.T) {
 	_, err = api.DeleteArea(ctx, "west")
 	require.ErrorIs(t, err, ErrEntityInUse)
 	require.Contains(t, strings.Join(steps, ","), "areas UPDATE,buildings ")
+}
+
+func TestRefreshBuildingFrameOnlySnapshot(t *testing.T) {
+	api, ctx, doc := buildingFixture(t)
+	b := seedReadyBuilding(t, api, ctx, doc)
+	_, err := api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "editor")
+	require.NoError(t, err)
+	stamp := roomDraft(t, api, ctx, "a")
+	before, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	_, err = api.UpdateLocalFrame(ctx, "site", &LocalFrameUpdateRequest{
+		Latitude: setTo(48), Longitude: setTo(10), ElevationMeters: setTo(234), YawDegrees: setTo(35),
+	})
+	require.NoError(t, err)
+	after, err := api.RefreshBuildingFrame(ctx, "hq", stamp)
+	require.NoError(t, err)
+	require.True(t, after.UpdatedAt.After(before.UpdatedAt))
+	want, _, err := readBuildingDocument(before.Draft, false)
+	require.NoError(t, err)
+	want.Frame = planFrame{ID: want.Frame.ID, Token: "site", Revision: 2, Latitude: 48, Longitude: 10, ElevationMeters: 234, YawDegrees: 35}
+	got, _, err := readBuildingDocument(after.Draft, false)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	before.Draft, before.UpdatedAt = after.Draft, after.UpdatedAt
+	require.Equal(t, before, after)
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	require.JSONEq(t, string(b.Draft), string(live.Version.Document))
+}
+
+func TestRefreshBuildingFrameScopedWriter(t *testing.T) {
+	api, ctx, doc := buildingFixture(t)
+	b, err := api.CreateBuilding(ctx, "hq", "HQ", doc)
+	require.NoError(t, err)
+	scoped := auth.WithClaims(ctx, &auth.Claims{ScopeAnchors: []string{"customer:west"}})
+	_, err = api.RefreshBuildingFrame(scoped, "hq", buildingStamp(b))
+	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
+}
+
+func TestRefreshBuildingFrameReplacement(t *testing.T) {
+	api, ctx, doc := buildingFixture(t)
+	b, err := api.CreateBuilding(ctx, "hq", "HQ", doc)
+	require.NoError(t, err)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Unscoped().Delete(&LocalFrame{}, b.FrameId).Error)
+	_, err = api.RefreshBuildingFrame(ctx, "hq", buildingStamp(b))
+	require.Error(t, err)
+	other, err := api.CreateLocalFrame(ctx, &LocalFrameCreateRequest{Token: "site", Latitude: 48})
+	require.NoError(t, err)
+	require.NotEqual(t, b.FrameId, other.ID)
+	_, err = api.RefreshBuildingFrame(ctx, "hq", buildingStamp(b))
+	require.Error(t, err)
 }

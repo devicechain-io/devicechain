@@ -3,6 +3,7 @@
 
 // Rooms in alarm rules, over a faked service: the editor's list, publishing over a changed room, and
 // the page of a room's geofence.
+import { readFileSync } from 'node:fs';
 import '@/i18n/config';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -18,6 +19,7 @@ import { ConfirmProvider } from '@/components/ui/confirm-dialog';
 import { ToastProvider } from '@/components/ui/toast';
 import { geofenceResource } from '@/routes/geofences/resource';
 import BuildingEditorPage from './BuildingEditorPage';
+import { roomLabel } from './RoomRules';
 import { draft, plan } from './fixtures.testutil';
 
 type Vars = Record<string, any>;
@@ -250,6 +252,119 @@ it('a room in rules that the draft no longer has keeps the plan from going live,
   fireEvent.click(await button('Publish'));
   expect(await screen.findByText(/“Cold store” is used in alarm rules and is no longer in the draft/)).toBeTruthy();
   expect((await button('Stop using Cold store in rules')).disabled).toBe(false);
+});
+
+it('a failed question about rooms does not hold up an ordinary plan, and a refusal then says what is not known', async () => {
+  const answer = on.RuleRooms;
+  const publish = on.PublishBuilding;
+  on.PublishBuilding = () => refusal();
+  show();
+  await screen.findByRole('list', { name: 'Rooms in alarm rules' });
+  on.RuleRooms = () => refusal({}, 'internal error');
+  fireEvent.click(await button('Publish'));
+  await inDialog('Publish');
+  expect(await screen.findByText('The server did not accept this change. Could not find out which rooms are used in rules.')).toBeTruthy();
+  on.PublishBuilding = publish;
+  fireEvent.click(await button('Publish'));
+  await inDialog('Publish');
+  expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
+  on.RuleRooms = answer;
+});
+
+it('a room put to use elsewhere, which publishing finds, is in the list to be given up', async () => {
+  const [cold] = fences;
+  fences = [];
+  draftNow.floors[0].rooms = draftNow.floors[0].rooms.slice(0, 1);
+  show();
+  await button('Use Plant room in rules');
+  expect(screen.queryByRole('button', { name: /Cold store in rules/ })).toBeNull();
+  fences = [cold];
+  fireEvent.click(await button('Publish'));
+  expect(await button('Stop using Cold store in rules')).toBeTruthy();
+  expect(screen.getByText(/is no longer in the draft/)).toBeTruthy();
+  expect(calls('RuleRooms')).toHaveLength(2);
+});
+
+it('a list that could not be read again after a change says so and can be asked for again', async () => {
+  const answer = on.RuleRooms;
+  show();
+  fireEvent.click(await button('Stop using Cold store in rules'));
+  on.RuleRooms = () => refusal({}, 'internal error');
+  await inDialog('Stop using');
+  expect(await screen.findByText('Could not find out which rooms are used in rules.')).toBeTruthy();
+  on.RuleRooms = answer;
+  fireEvent.click(await button('Retry'));
+  expect(await button('Use Cold store in rules')).toBeTruthy();
+  expect(screen.queryByText('Could not find out which rooms are used in rules.')).toBeNull();
+});
+
+it('the corners before and after are there as numbers', async () => {
+  reshape();
+  show();
+  const dialog = await look();
+  const cells = (name: RegExp) => within(within(dialog.getByRole('listitem', { name: 'Plant room' })).getByRole('table', { name })).getAllByRole('row').slice(1).map((row) => row.textContent);
+  expect(cells(/^Now/)).toEqual(['100', '2100', '3108', '408']);
+  expect(cells(/^After publishing/)).toEqual(['100', '290', '398', '408']);
+});
+
+/** A second floor with a room of the same name, live and in the draft. */
+const twoFloors = () => {
+  for (const of of [live, draftNow]) of.floors.push({ ...of.floors[0], key: 'up', name: 'First floor', short: '1', order: 1, z: 4, rooms: [{ ...of.floors[0].rooms[1], key: 'cold-up' }] });
+  draftNow.schemaVersion = 2;
+  const answer = on.BuildingDraft({}) as Vars;
+  on.BuildingDraft = () => ({ buildingDraft: { ...answer.buildingDraft, document: JSON.stringify(draftNow), severalFloors: true } });
+};
+it('rooms of the same name on two floors are told apart by the floor, in the list and in what is agreed to', async () => {
+  twoFloors();
+  fences = [...fences, { roomKey: 'cold-up', roomName: 'Cold store', fenceToken: PLANT }];
+  on.PreviewBuildingPublication = () => ({ previewBuildingPublication: ['cold', 'cold-up'].map((roomKey) => ({ roomKey, geometry: zone(live, 'cold'), ...approval(COLD, '') })) });
+  show();
+  expect(await button('Stop using Cold store, Ground floor in rules')).toBeTruthy();
+  const dialog = await look();
+  expect(dialog.getAllByRole('checkbox', { name: /Cold store/ }).map((box) => box.getAttribute('aria-label') ?? (box as HTMLButtonElement).labels![0].textContent)).toEqual([
+    'Rules may use “Cold store, Ground floor” in its new shape', 'Rules may use “Cold store, First floor” in its new shape',
+  ]);
+});
+it('two rooms of one name on one floor are told apart by their keys', () => {
+  const [floor] = live.floors;
+  const rooms = ['a', 'b'].map((key) => ({ key, name: 'Store', polygon: [] }));
+  const at = (floors: number) => ({ version: 1, fences: [], floors: [{ ...floor, rooms }, { ...floor, key: 'up', name: 'First floor', rooms: [] }].slice(0, floors) });
+  expect(roomLabel(at(1), 'a')).toBe('Store (a)');
+  expect(roomLabel(at(2), 'b')).toBe('Store, Ground floor (b)');
+});
+
+it('a dialog that Look again opened gives the focus to Publish, for the button that opened it is gone', async () => {
+  reshape();
+  show();
+  const dialog = await look();
+  for (const box of dialog.getAllByRole('checkbox')) fireEvent.click(box);
+  setVersion = 6;
+  await inDialog('Publish');
+  const again = await button('Look again');
+  again.focus();
+  fireEvent.click(again);
+  await inDialog('Cancel');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Publish' })));
+});
+
+it.each(['the next room', 'the tab'])('a room given up that the draft no longer has leaves the focus on %s', async (where) => {
+  draftNow.floors[0].rooms = where === 'the tab' ? [{ ...draftNow.floors[0].rooms[0], key: 'new' }] : draftNow.floors[0].rooms.slice(0, 1);
+  show();
+  const stop = await button('Stop using Cold store in rules');
+  stop.focus();
+  fireEvent.click(stop);
+  await inDialog('Stop using');
+  await waitFor(() => expect(screen.queryByText('No longer in the draft')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(where === 'the tab' ? screen.getByRole('tab', { name: 'Rooms' }) : screen.getByRole('button', { name: 'Use Plant room in rules' })));
+});
+
+it('the way out of a missing room is the earlier version, and the source is the published plan, in every language', () => {
+  const [en, de, es, zh] = ['en', 'de', 'es', 'zh-CN'].map((language) => JSON.parse(readFileSync(`src/i18n/locales/${language}/buildings.json`, 'utf8')));
+  expect(en.roomStillUsed).toContain('restore the earlier version');
+  expect(de.roomStillUsed).toContain('stellen Sie die frühere Version wieder her');
+  expect(es.roomStillUsed).toContain('recupera la versión anterior');
+  expect(zh.roomStillUsed).toContain('恢复仍包含该房间的较早版本');
+  for (const key of ['rulesHelp', 'ruleUseText', 'ruleUseRefused']) expect(de[key]).toMatch(/veröffentlicht/);
 });
 
 it('the geofence of a room names its building and offers no change', async () => {

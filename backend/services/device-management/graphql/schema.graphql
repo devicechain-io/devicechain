@@ -9774,6 +9774,11 @@ type Mutation {
         """Last observed draft revision.""" expectedUpdatedAt: String!
         """Complete plan JSON.""" document: String!
     ): Building!
+    """Preview: may change in a minor release. Copy the current local frame placement into the draft. Requires the same rights as saveBuildingDraft. Review changed room fences again before publishing."""
+    refreshBuildingFrame(
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
+    ): Building!
     """Preview: may change in a minor release. Make a published room usable in alarm rules. Requires a person with tenant-wide device:write, location:read and a recent second factor."""
     bindRoomFence("""Preview: may change in a minor release. Room and approval.""" request: RoomFenceRequest!): GeoFence!
     """Preview: may change in a minor release. Retire a room fence after removing rule references. Requires the same rights and second factor as binding."""

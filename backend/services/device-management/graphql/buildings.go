@@ -329,6 +329,14 @@ func (r *SchemaResolver) SaveBuildingDraft(ctx context.Context, a struct{ Token,
 	return &building{b}, buildingError(err)
 }
 
+func (r *SchemaResolver) RefreshBuildingFrame(ctx context.Context, a struct{ Token, ExpectedUpdatedAt string }) (*building, error) {
+	if _, err := r.buildingWriter(ctx, false); err != nil {
+		return nil, err
+	}
+	b, err := r.GetApi(ctx).RefreshBuildingFrame(ctx, a.Token, a.ExpectedUpdatedAt)
+	return &building{b}, buildingError(err)
+}
+
 func (r *SchemaResolver) RollbackBuilding(ctx context.Context, a struct {
 	Token, ExpectedUpdatedAt string
 	Version                  int32

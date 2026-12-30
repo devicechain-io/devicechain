@@ -242,7 +242,10 @@ func TestGrowthPastThePositionCeilingIsRefusedOnUpdate(t *testing.T) {
 		t.Fatalf("growing from 32 to 48 positions under a 64 ceiling was refused: %v", err)
 	}
 
-	_, err := api.UpdateGeoFence(ctx, "small", geoFenceEdit(ringOf(96, 0.01)))
+	// Even a malformed metadata field must leave the growth refusal visible and counted.
+	edit := geoFenceEdit(ringOf(96, 0.01))
+	edit.Metadata = dcgraphql.OptionalStringOf("not JSON")
+	_, err := api.UpdateGeoFence(ctx, "small", edit)
 	if err == nil {
 		t.Fatal("an update from 48 to 96 positions was accepted against a 64-position ceiling")
 	}
