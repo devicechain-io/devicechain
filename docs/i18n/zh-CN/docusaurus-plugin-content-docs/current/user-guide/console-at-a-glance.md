@@ -15,7 +15,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 登录后会进入主页。主页会按姓名问候你，并显示租户中有多少台 **Devices**（设备）和多少个 **Device types**（设备类型）。选择任一数字即可打开对应列表。拥有 `state:read` 权限时，还会显示 **Devices online**（在线设备）和 **Devices offline**（离线设备）；从未上报过数据的设备不计入这两项。拥有 `alarm:read` 权限时，**Active alarms by severity**（按严重程度统计的活动告警）会显示每种严重程度的数量；选择其中一项即可打开按该严重程度和活动状态筛选的告警列表。
 
-<GuideShot id="console-home" alt="控制台主页。左侧是侧边栏。页眉显示 Home，右上角是租户标识“acme (sim)”。页面标题为“Welcome, Dana Okafor”，显示两张卡片：13 Devices 和 1 Device Types。" />
+<GuideShot id="console-home" alt="控制台主页。左侧是侧边栏。页眉显示 Home，右上角是租户标识“acme (sim)”。页面标题为“Welcome, Dana Okafor”，显示两张卡片：13 Devices 和 1 Device types。" />
 
 侧边栏顶部的 **Home**（主页）始终会带你回到这里。它与 **Dashboards** 不同，后者存放团队创建的仪表板。
 
@@ -87,7 +87,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 DeviceChain 由多个服务组成，安装者决定运行哪些服务。其中一些是可选的，例如 AI 服务或出站连接器服务。如果某个页面需要你的安装环境未运行的服务，该页面会显示 **Not deployed**（未部署），而不是通常的内容。
 
-<GuideShot id="console-area-unavailable" alt="管理控制台的 AI Providers 页面，显示标题为“Not deployed”的空状态。文字说明该实例部署时未包含 ai-inference 服务，因此该功能不可用，会话本身没有问题，并说明由管理员选择实例运行哪些服务。" />
+<GuideShot id="console-area-unavailable" alt="管理控制台的 AI providers 页面，显示标题为“Not deployed”的空状态。文字说明该实例部署时未包含 ai-inference 服务，因此该功能不可用，会话本身没有问题，并说明由管理员选择实例运行哪些服务。" />
 
 提示信息会指出缺少的服务。这并不表示你的会话或账户有问题。如果需要该功能，请根据提示中的服务名称联系管理员。
 
