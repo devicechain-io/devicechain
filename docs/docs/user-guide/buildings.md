@@ -423,7 +423,9 @@ Switching off deletes nothing. Without `buildingsPreview.v2Writes`, plans with s
 viewed and devices placed on them, but the drawing cannot be changed. Without `buildingsPreview.roomFences`,
 rooms already used in rules keep raising alarms. You can stop using them, but not add others, and a plan that
 changes such a room cannot be published. Switch it off before, or together with, `buildingsPreview.v3Writes` or
-`zones3dPreview.enabled`. Without `buildingsPreview.enabled`, no plan is shown until you switch it on again.
+`zones3dPreview.enabled`. Without `buildingsPreview.enabled`, no plan is shown until you
+switch it on again. Rooms already used in rules keep raising alarms then too. To end that, take the geofence out of
+the rule and publish the profile.
 
 A backup of the database does not contain the pictures. Back up the
 [object store](../deployment/disaster-recovery.md#object-store-backup) too. For how a values file works,

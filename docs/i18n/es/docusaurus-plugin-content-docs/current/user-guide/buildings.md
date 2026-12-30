@@ -436,7 +436,9 @@ Desactivar no borra nada. Sin `buildingsPreview.v2Writes`, los planos con varias
 viendo y se pueden colocar dispositivos en ellos, pero el dibujo no se puede cambiar. Sin
 `buildingsPreview.roomFences`, las salas que ya se usan en reglas siguen generando alarmas. Puedes dejar de usarlas,
 pero no añadir otras, y no se puede publicar un plano que cambie una sala así. Desactívalo antes que
-`buildingsPreview.v3Writes` o `zones3dPreview.enabled`, o a la vez. Sin `buildingsPreview.enabled` no se muestra ningún plano hasta que lo actives de nuevo.
+`buildingsPreview.v3Writes` o `zones3dPreview.enabled`, o a la vez. Sin
+`buildingsPreview.enabled` no se muestra ningún plano hasta que lo actives de nuevo. Las salas que ya se usan en
+reglas siguen generando alarmas también entonces. Para terminarlo, quita la geocerca de la regla y publica el perfil.
 
 Una copia de seguridad de la base de datos no contiene las imágenes. Haz también una copia del
 [almacén de objetos](../deployment/disaster-recovery.md#object-store-backup). Para saber cómo funciona un
