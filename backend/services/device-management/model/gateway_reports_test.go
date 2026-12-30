@@ -206,16 +206,54 @@ func TestGatewaySessionAndExpiry(t *testing.T) {
 	api, ctx, subject, status := gatewayConfigFixture(t)
 	route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
 	require.NoError(t, err)
+	bound := gatewayFrame(t, route.AssignmentID, childSync)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, bound)
+	require.NoError(t, err)
 	bad := route
 	bad.SessionID = "restarted"
 	wire, err := ota.EncodeGatewayReport(bad, []byte(status))
 	require.NoError(t, err)
 	_, err = api.HandleGatewayReport(ctx, "i", subject, wire)
 	require.ErrorIs(t, err, ErrGatewayBinding)
-	clock.advance(time.Hour)
-	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, status))
+	clock.advance(2 * time.Hour)
+	_, err = api.HandleGatewayReport(ctx, "i", subject, bound)
 	require.ErrorIs(t, err, ErrGatewayBinding)
+	push := gatewayReport{route: route, gatewayID: deviceOf(t, api, ctx, "a").ID, delivery: true}
+	require.ErrorIs(t, push.bind(api.RDB.DB(ctx), deviceOf(t, api, ctx, "dev"), false), ErrGatewayBinding)
 	require.Nil(t, reportedState(t, api, ctx))
+
+	_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, status))
+	require.NoError(t, err)
+	require.Equal(t, string(ConfigurationApplied), reportedState(t, api, ctx).ReportedStatus.String)
+}
+
+func TestGatewayExpiredStatusAfterTakeover(t *testing.T) {
+	for _, change := range []string{"roundtrip", "direct"} {
+		t.Run(change, func(t *testing.T) {
+			clock := fakeSyncClock(t)
+			api, ctx, subject, status := gatewayConfigFixture(t)
+			route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
+			require.NoError(t, err)
+			_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
+			require.NoError(t, err)
+			clock.advance(2 * time.Hour)
+			if change == "direct" {
+				api.GatewayDesiredInstance = "i"
+				_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
+				require.NoError(t, err)
+			} else {
+				for _, token := range []string{"b", "a"} {
+					_, err = api.AssignDeviceGateway(ctx, "dev", token)
+					require.NoError(t, err)
+				}
+			}
+			_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, status))
+			require.ErrorIs(t, err, ErrGatewayBinding)
+			if state := reportedState(t, api, ctx); state != nil {
+				require.False(t, state.ReportedStatus.Valid)
+			}
+		})
+	}
 }
 
 func TestGatewayBoundReports(t *testing.T) {

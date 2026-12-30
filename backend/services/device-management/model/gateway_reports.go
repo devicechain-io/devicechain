@@ -184,8 +184,9 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 		return err
 	}
 	const lease = time.Hour
-	live := b.Generation > 0 && b.Generation == b.BoundGeneration && b.GatewayId == r.gatewayID &&
-		b.AssignmentId != "" && now.Before(b.ExpiresAt)
+	current := b.Generation > 0 && b.Generation == b.BoundGeneration && b.GatewayId == r.gatewayID &&
+		b.AssignmentId != ""
+	live := current && now.Before(b.ExpiresAt)
 	if establish {
 		// The stable part survives lost challenges, lease expiry and restart.
 		// Check under the assignment lock before replay OR replacement.
@@ -223,7 +224,12 @@ func (r *gatewayReport) bind(tx *gorm.DB, child *Device, establish bool) error {
 		b.PreviousSessionId == r.route.SessionID && b.PreviousAssignmentId == r.route.AssignmentID {
 		return nil
 	}
-	if !live || b.SessionId != r.route.SessionID || b.AssignmentId != r.route.AssignmentID {
+	// Expiry stops new work. Only a stored status can still use the exact
+	// confirmed assignment after its lease, without extending it.
+	if !current || b.SessionId != r.route.SessionID || b.AssignmentId != r.route.AssignmentID {
+		return ErrGatewayBinding
+	}
+	if (r.sync || r.delivery) && !live {
 		return ErrGatewayBinding
 	}
 	if r.delivery {

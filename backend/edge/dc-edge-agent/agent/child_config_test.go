@@ -170,6 +170,33 @@ func TestChildStatusAfterUplinkReconnect(t *testing.T) {
 	r.lateStatus(original)
 }
 
+func TestChildReceiptBeforePublish(t *testing.T) {
+	r := bridgeRig(t)
+	b := r.bridge
+	b.mu.Lock()
+	file := b.file
+	b.file = "missing/" + file
+	b.mu.Unlock()
+	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
+	waitUntil(t, testMQTTConnect, func() bool { return b.refused.Load() > 0 })
+	select {
+	case <-r.got:
+		t.Fatal("published without a durable receipt")
+	case <-time.After(time.Second):
+	}
+	b.mu.Lock()
+	b.file = file
+	c := b.children["dev1"]
+	b.mu.Unlock()
+	require.Empty(t, c.Current.Sent)
+	require.Zero(t, c.revision)
+	r.deliver()
+	original := r.route
+	r.reboot()
+	r.bind()
+	r.lateStatus(original)
+}
+
 func TestChildStatusAfterAgentRestart(t *testing.T) {
 	r := bridgeRig(t)
 	r.deliver()

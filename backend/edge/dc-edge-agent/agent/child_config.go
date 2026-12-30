@@ -460,25 +460,24 @@ func (b *configBridge) desired(client mqtt.Client, m mqtt.Message) {
 	if rev.Revision < c.revision || rev.Revision == c.revision && rev.Digest != c.digest {
 		return
 	}
-	// A plain core NATS publish crosses the local MQTT gateway at QoS 0.
-	// No retained flag, persistent session queue or retry of the document.
-	if !b.subscribed(child) || !client.IsConnectionOpen() || !time.Now().Before(c.expires) {
+	if !b.a.nc.IsConnected() || !b.subscribed(child) || !client.IsConnectionOpen() || !time.Now().Before(c.expires) {
 		return
 	}
-	sent := time.Now()
-	if b.a.nc.IsConnected() && b.a.nc.Publish(b.localDesired(child), inner) == nil {
-		if len(c.Current.Sent) != 0 && c.Current.Sent[0].Revision == rev.Revision {
-			return
-		}
+	// Checkpoint before the child can answer. A receipt alone never reports
+	// success or suppresses a repeat publish of this revision.
+	if len(c.Current.Sent) == 0 || c.Current.Sent[0].Revision != rev.Revision {
 		c.revision, c.digest = rev.Revision, rev.Digest
-		c.Current.Sent = append([]delivery{{rev.Revision, rev.Digest, sent}}, c.Current.Sent...)
+		c.Current.Sent = append([]delivery{{rev.Revision, rev.Digest, time.Now()}}, c.Current.Sent...)
 		if len(c.Current.Sent) > maxChildStatuses {
 			c.Current.Sent = c.Current.Sent[:maxChildStatuses]
 		}
 		if !b.save(child, c) {
-			// A later successful spool write can still checkpoint the receipt.
-			b.children[child] = c
+			return
 		}
+	}
+	// Recheck after disk I/O. Plain core NATS crosses local MQTT at QoS 0.
+	if b.subscribed(child) && client.IsConnectionOpen() && time.Now().Before(c.expires) {
+		_ = b.a.nc.Publish(b.localDesired(child), inner)
 	}
 }
 
