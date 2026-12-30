@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -72,12 +73,22 @@ type serverRuntime struct {
 	standingURL    string
 }
 
+// The reader needs one connection for each slot and one to verify its login.
+// Two readers overlap in a rollout, so the login's own limit must exceed twice this.
+func newFleetPool(config pgx.ConnConfig) *sql.DB {
+	pool := stdlib.OpenDB(config)
+	if os.Getenv("DC_PROVIDER_MODE") == "inventory" {
+		pool.SetMaxOpenConns(cap(readSlots) + 1)
+	}
+	return pool
+}
+
 func openDatabase(dsn string) (*gorm.DB, func(), error) {
 	connConfig, err := parseFleetDBConfig(dsn)
 	if err != nil {
 		return nil, nil, err
 	}
-	pool := stdlib.OpenDB(*connConfig)
+	pool := newFleetPool(*connConfig)
 	db, err := gorm.Open(postgres.New(postgres.Config{Conn: pool}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		pool.Close()

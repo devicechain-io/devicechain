@@ -177,6 +177,21 @@ func (s *PostgresStore) ObserveInventory(ctx context.Context, project, cluster, 
 	return s.observe(ctx, project, cluster, generation, pinned, startedAt, enrollment, instances)
 }
 
+// EndInventory shows a cluster disconnected once its credential has ended. It
+// does not require a newer time than the last observation: after a clock step
+// back that would leave the cluster connected for good.
+func (s *PostgresStore) EndInventory(ctx context.Context, project, cluster, generation, pinned string, at time.Time) error {
+	if generation == "" || pinned == "" {
+		return ErrRegistration
+	}
+	return s.db.WithContext(ctx).Exec(`UPDATE provider_clusters
+		SET current_enrollment_uid = '', enrollment_verified = false, connected = false, executor = NULL,
+			checked_at = CASE WHEN checked_at > ? THEN checked_at ELSE ? END
+		WHERE project_id = ? AND id = ? AND registration_generation = ? AND registration_state = 'active'
+			AND registered_enrollment_uid = ?`,
+		at, at, project, cluster, generation, pinned).Error
+}
+
 // Empty generation belongs only to legacy readers. The update holds the
 // cluster lock through the inventory write, including the deletion sweep.
 func (s *PostgresStore) observe(ctx context.Context, project, cluster, generation, pinned string, startedAt time.Time,

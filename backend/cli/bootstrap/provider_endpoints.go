@@ -234,25 +234,26 @@ func (r *providerRollout) checkPod(pod *v1.Pod, want providerPodCheck, platformO
 	}
 	hash := want.sets[owner.UID]
 	expected := want.template.Spec.Containers
-	if pod.Spec.HostNetwork || len(expected) == 0 || len(pod.Spec.Containers) != len(expected) || len(pod.Status.ContainerStatuses) != len(expected) {
+	if pod.Spec.HostNetwork || len(expected) == 0 || len(pod.Spec.Containers) != len(expected) {
 		return ep, "", contradicts(fail)
 	}
-	ready := true
+	unreported := map[string]bool{}
 	for i, c := range pod.Spec.Containers {
 		if c.Name != expected[i].Name || c.Image != image(want.repo, want.digest) {
 			return ep, "", contradicts(fail)
 		}
-		found := false
-		for _, status := range pod.Status.ContainerStatuses {
-			if status.Name == c.Name {
-				found = true
-				ready = ready && status.Ready && status.State.Running != nil && status.ContainerID != ""
-			}
-		}
-		if !found {
+		unreported[c.Name] = true
+	}
+	ready := true
+	for _, status := range pod.Status.ContainerStatuses {
+		if !unreported[status.Name] {
 			return ep, "", contradicts(fail)
 		}
+		delete(unreported, status.Name)
+		ready = ready && status.Ready && status.State.Running != nil && status.ContainerID != ""
 	}
+	// A new pod reports no container until the kubelet has seen it.
+	ready = ready && len(unreported) == 0
 	spec := pod.Spec.Containers[0]
 	if spec.Name != want.container || !slices.ContainsFunc(spec.Ports, func(p v1.ContainerPort) bool { return p.Name == "https" && p.ContainerPort == 9443 && p.HostPort == 0 }) {
 		return ep, "", contradicts(fail)

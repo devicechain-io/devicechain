@@ -324,7 +324,11 @@ func TestReaderStaleSecret(t *testing.T) {
 	err = s.writeReader(ctx, cell, "", obj.UID, current.ResourceVersion, entry)
 	require.True(t, conflicted, "expected an update-time conflict")
 	require.True(t, err == errCustody && !strings.Contains(err.Error(), token), "update error must be redacted")
-	renewed := *entry
+	// The remote token Secret was deleted and a retry made a younger one.
+	younger := *entry
+	younger.Expires = entry.Expires.Add(time.Second)
+	require.ErrorIs(t, s.writeReader(ctx, cell, "", obj.UID, current.ResourceVersion, &younger), errCustody)
+	renewed := younger
 	renewed.Generation, renewed.Intent = "second", "request-two"
 	for _, previous := range []string{"", "older"} {
 		require.ErrorIs(t, s.writeReader(ctx, renewed.readerBinding, previous, obj.UID, current.ResourceVersion, &renewed), errCustody)

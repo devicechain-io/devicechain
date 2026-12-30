@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
@@ -19,9 +21,11 @@ import (
 
 	"github.com/devicechain-io/dc-fleet/provider"
 	"github.com/glebarez/sqlite"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 	"k8s.io/client-go/tools/clientcmd"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -42,17 +46,87 @@ func TestInventoryDispatch(t *testing.T) {
 	require.ErrorContains(t, inventoryRevision(t.Context(), os.DirFS(t.TempDir()), r, pollInventory), "observer database unverified")
 }
 
-func TestInventoryNoUsage(t *testing.T) {
+func inventoryDatabase(t *testing.T) *gorm.DB {
 	db, err := gorm.Open(sqlite.Open(":memory:"))
 	require.NoError(t, err)
 	pool, err := db.DB()
 	require.NoError(t, err)
 	pool.SetMaxOpenConns(1)
-	defer pool.Close()
+	t.Cleanup(func() { pool.Close() })
 	require.NoError(t, db.Exec(`CREATE TABLE provider_clusters(project_id text,id text,registered_enrollment_uid text,
 		registration_state text,registration_generation text,current_enrollment_uid text,enrollment_verified bool,
 		connected bool,checked_at datetime,executor text)`).Error)
 	require.NoError(t, db.Exec("INSERT INTO provider_clusters(project_id,id,registered_enrollment_uid,registration_state,registration_generation,connected) VALUES ('first','east','uid','active','old',true)").Error)
+	return db
+}
+
+// The clock went back after the last observation, so the end of the credential
+// is recorded at an earlier time than that observation.
+func TestInventoryEndAfterClockStep(t *testing.T) {
+	db := inventoryDatabase(t)
+	last := time.Now().Add(time.Minute).UTC()
+	require.NoError(t, db.Exec("UPDATE provider_clusters SET checked_at = ?", last).Error)
+	ended := credential{Project: "first", ID: "east", UID: "uid", Generation: "replaced", Expires: time.Now().Add(-time.Second)}
+	connected := func() (value bool) {
+		pollInventory(t.Context(), db, ended)
+		require.NoError(t, db.Raw("SELECT connected FROM provider_clusters WHERE checked_at = ?", last).Row().Scan(&value))
+		return value
+	}
+	require.True(t, connected(), "a replaced credential disconnected its successor")
+	ended.Generation = "old"
+	require.False(t, connected(), "the cluster stayed connected without a credential")
+}
+
+type blockingReader struct {
+	client.Reader
+	active, peak *atomic.Int32
+	release      chan struct{}
+}
+
+func (r blockingReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	n := r.active.Add(1)
+	defer r.active.Add(-1)
+	for old := r.peak.Load(); n > old && !r.peak.CompareAndSwap(old, n); old = r.peak.Load() {
+	}
+	<-r.release
+	return errors.New("no answer")
+}
+
+func TestInventoryReadsAreBounded(t *testing.T) {
+	db := inventoryDatabase(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var active, peak atomic.Int32
+	release := make(chan struct{})
+	var group sync.WaitGroup
+	for range 3 * cap(readSlots) {
+		group.Go(func() {
+			pollInventory(ctx, db, credential{Project: "first", ID: "none", UID: "uid", Generation: "old",
+				Expires: time.Now().Add(time.Hour), Reader: blockingReader{active: &active, peak: &peak, release: release}})
+		})
+	}
+	require.Eventually(t, func() bool { return int(active.Load()) >= cap(readSlots) }, 5*time.Second, time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // let a reader past the bound show itself
+	require.EqualValues(t, cap(readSlots), peak.Load())
+	cancel()
+	close(release)
+	group.Wait()
+	require.Empty(t, readSlots, "a slot was not given back")
+}
+
+func TestInventoryPoolBound(t *testing.T) {
+	config, err := pgx.ParseConfig("host=127.0.0.1 dbname=fleet user=reader sslmode=disable")
+	require.NoError(t, err)
+	for mode, want := range map[string]int{"inventory": cap(readSlots) + 1, "": 0} {
+		t.Setenv("DC_PROVIDER_MODE", mode)
+		pool := newFleetPool(*config)
+		require.Equal(t, want, pool.Stats().MaxOpenConnections)
+		require.NoError(t, pool.Close())
+	}
+}
+
+func TestInventoryNoUsage(t *testing.T) {
+	db := inventoryDatabase(t)
 	synctest.Test(t, func(t *testing.T) {
 		queries := 0
 		require.NoError(t, db.Callback().Row().Before("gorm:row").Register("usage", func(*gorm.DB) { queries++ }))
@@ -99,7 +173,7 @@ func observerRuntime(t *testing.T) serverRuntime {
 func TestInventoryRetriesMalformedBundle(t *testing.T) {
 	r := observerRuntime(t)
 	synctest.Test(t, func(t *testing.T) {
-		files := fstest.MapFS{"..data": {Mode: fs.ModeSymlink, Data: []byte("bad")}, "bad/east": {Data: []byte("broken")}}
+		files := fstest.MapFS{"..data": {Mode: fs.ModeSymlink, Data: []byte("bad")}, "other": {Mode: fs.ModeDir}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
@@ -111,6 +185,28 @@ func TestInventoryRetriesMalformedBundle(t *testing.T) {
 		require.Empty(t, done, "malformed bundle ended the process")
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
+func TestInventoryBadEntryStopsOneCluster(t *testing.T) {
+	r := observerRuntime(t)
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	good, err := json.Marshal(credentialFor(t, server))
+	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		files := fstest.MapFS{"..data": {Mode: fs.ModeSymlink, Data: []byte("one")}, "one/east": {Data: good},
+			"one/damaged": {Data: []byte("broken")}, "one/west": {Data: good}} // west holds the entry of east
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		started := make(chan string, 3)
+		go watchInventory(ctx, files, r, func(ctx context.Context, _ *gorm.DB, e credential) {
+			started <- e.ID
+			<-ctx.Done()
+		})
+		synctest.Wait()
+		require.Len(t, started, 1)
+		require.Equal(t, "east", <-started)
 	})
 }
 
@@ -192,7 +288,8 @@ func TestInventoryParallelReplacement(t *testing.T) {
 		require.Len(t, stopped, 3)
 		require.Empty(t, started)
 		files["empty/east"] = &fstest.MapFile{Data: append([]byte(`{"Operate":true,`), files["two/east"].Data[1:]...)}
-		_, err := inventorySnapshot(files, "empty")
-		require.Error(t, err)
+		entries, err := inventorySnapshot(files, "empty")
+		require.NoError(t, err)
+		require.Empty(t, entries, "an entry with an unknown field was accepted")
 	})
 }

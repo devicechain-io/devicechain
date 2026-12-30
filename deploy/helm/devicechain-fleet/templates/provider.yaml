@@ -159,7 +159,7 @@ spec:
             - {name: DC_PROVIDER_DB_DSN_FILE, value: /etc/fleet-reader/db/dsn}
             - {name: PGSSLROOTCERT, value: /etc/fleet-reader/db/ca.crt}
             - {name: DC_PROVIDER_READER_DIR, value: /etc/fleet-reader/clusters}
-            - {name: GOMEMLIMIT, value: 96MiB}
+            - {name: GOMEMLIMIT, value: 192MiB}
           volumeMounts:
             - {name: reader-db, mountPath: /etc/fleet-reader/db, readOnly: true}
             - {name: readers, mountPath: /etc/fleet-reader/clusters, readOnly: true}
@@ -174,7 +174,7 @@ spec:
               memory: 32Mi
             limits:
               cpu: 200m
-              memory: 128Mi
+              memory: 256Mi
       {{- end }}
       volumes:
         {{- with $provider.console }}

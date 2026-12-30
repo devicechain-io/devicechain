@@ -678,6 +678,7 @@ func TestProviderReaderPod(t *testing.T) {
 		{"foreign", func(p *v1.Pod) { p.Spec.Containers[1].Image = "foreign" }},
 		{"other digest", func(p *v1.Pod) { p.Status.ContainerStatuses[1].ImageID = "sha256:other" }},
 		{"missing status", func(p *v1.Pod) { p.Status.ContainerStatuses = p.Status.ContainerStatuses[:1] }},
+		{"not yet reported", func(p *v1.Pod) { p.Status.ContainerStatuses = nil }},
 		{"duplicate", func(p *v1.Pod) { p.Status.ContainerStatuses[1].Name = "provider" }},
 		{"unready", func(p *v1.Pod) { p.Status.ContainerStatuses[1].Ready = false }},
 	} {
@@ -687,9 +688,8 @@ func TestProviderReaderPod(t *testing.T) {
 		})
 		err := check()
 		require.Error(t, err, tc.name)
-		if tc.name != "unready" {
-			require.True(t, contradicted(err), tc.name)
-		}
+		waits := tc.name == "unready" || tc.name == "missing status" || tc.name == "not yet reported"
+		require.Equal(t, !waits, contradicted(err), tc.name)
 	}
 	f.editPod("provider-1", func(p *v1.Pod) {
 		*p = *original.DeepCopy()

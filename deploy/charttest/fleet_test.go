@@ -386,7 +386,7 @@ func TestFleetReaderIsolation(t *testing.T) {
 	c, r := pod.Containers[0], pod.Containers[1]
 	if r.Name != "reader" || r.Image != c.Image || !reflect.DeepEqual(r.SecurityContext, c.SecurityContext) ||
 		len(r.Ports)+len(r.EnvFrom) != 0 || r.ReadinessProbe != nil || r.StartupProbe != nil || r.LivenessProbe != nil ||
-		r.Resources.Requests.Memory().IsZero() || r.Resources.Limits.Memory().Value() <= 96<<20 {
+		r.Resources.Requests.Memory().IsZero() || r.Resources.Limits.Memory().Value() < 256<<20 {
 		t.Fatalf("unexpected reader configuration: %+v", r)
 	}
 	if !reflect.DeepEqual(r.Env, []corev1.EnvVar{
@@ -394,7 +394,7 @@ func TestFleetReaderIsolation(t *testing.T) {
 		{Name: "DC_PROVIDER_DB_DSN_FILE", Value: "/etc/fleet-reader/db/dsn"},
 		{Name: "PGSSLROOTCERT", Value: "/etc/fleet-reader/db/ca.crt"},
 		{Name: "DC_PROVIDER_READER_DIR", Value: "/etc/fleet-reader/clusters"},
-		{Name: "GOMEMLIMIT", Value: "96MiB"},
+		{Name: "GOMEMLIMIT", Value: "192MiB"},
 	}) || len(r.VolumeMounts) != 2 {
 		t.Fatal("unexpected reader inputs")
 	}

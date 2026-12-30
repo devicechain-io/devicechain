@@ -236,7 +236,9 @@ func (s providerSecrets) writeReader(ctx context.Context, b readerBinding, previ
 		delete(obj.Data, b.ID)
 	} else {
 		if entry.readerBinding != b || !entry.Expires.After(time.Now()) ||
-			found && old.Generation == b.Generation && old.Intent != b.Intent {
+			found && old.Generation == b.Generation && (old.Intent != b.Intent || entry.Expires.After(old.Expires)) {
+			// A token Secret made again for the same registration is younger, and
+			// its later end date would extend the one already given.
 			return errCustody
 		}
 		if obj.Data == nil {

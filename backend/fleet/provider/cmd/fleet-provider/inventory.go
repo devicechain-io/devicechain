@@ -43,9 +43,11 @@ func inventorySnapshot(root fs.FS, revision string) ([]credential, error) {
 		if err != nil {
 			return nil, errBundle
 		}
+		// One damaged entry stops its own cluster, never the others.
 		e, err := provider.DecodeReader(file.Name(), data)
 		if err != nil {
-			return nil, errBundle
+			log.Printf("skipping the invalid fleet reader entry %q", file.Name())
+			continue
 		}
 		entries = append(entries, e)
 	}
@@ -124,11 +126,20 @@ func inventoryRevision(ctx context.Context, root fs.FS, runtime serverRuntime, r
 	}
 }
 
+// readSlots bounds how many clusters are read and stored at once. The container's
+// memory limit is chosen for this many answers of the largest accepted size.
+var readSlots = make(chan struct{}, 8)
+
 func pollInventory(ctx context.Context, db *gorm.DB, e credential) {
 	store := provider.NewPostgresStore(db)
 	live, cancel := context.WithDeadline(ctx, e.Expires)
 	defer cancel()
 	for ctx.Err() == nil {
+		select {
+		case readSlots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		at := time.Now()
 		var enrollment *dc.ExecutorEnrollment
 		var instances *dc.InstanceList
@@ -138,16 +149,20 @@ func pollInventory(ctx context.Context, db *gorm.DB, e credential) {
 			done()
 		}
 		expired := !time.Now().Before(e.Expires) || live.Err() == context.DeadlineExceeded
-		if expired {
-			at, enrollment, instances = time.Now(), nil, nil
-		}
 		parent := live
 		if expired {
 			parent = ctx
 		}
 		write, done := context.WithTimeout(parent, pollInterval/2)
-		err := store.ObserveInventory(write, e.Project, e.ID, e.Generation, e.UID, at.UTC(), enrollment, instances)
+		var err error
+		if expired {
+			at = time.Now()
+			err = store.EndInventory(write, e.Project, e.ID, e.Generation, e.UID, at.UTC())
+		} else {
+			err = store.ObserveInventory(write, e.Project, e.ID, e.Generation, e.UID, at.UTC(), enrollment, instances)
+		}
 		done()
+		<-readSlots
 		if err != nil {
 			log.Print("recording fleet inventory failed")
 		} else if expired {

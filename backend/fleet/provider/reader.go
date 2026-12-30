@@ -144,9 +144,9 @@ func InventoryReader(data []byte) (client.Reader, error) {
 	return reader, nil
 }
 
-// maxReaderResponse bounds one answer, so a cluster cannot exhaust the memory
-// that the reader shares between all of them.
-const maxReaderResponse = 16 << 20
+// maxReaderResponse bounds one answer, because all clusters share the memory of
+// one reader. It holds several hundred Instances.
+const maxReaderResponse = 2 << 20
 
 var errRedirect = errors.New("the cluster answered with a redirect")
 
