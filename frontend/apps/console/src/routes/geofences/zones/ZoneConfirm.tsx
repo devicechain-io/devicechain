@@ -118,27 +118,36 @@ export function Contents({ write, review }: { write: Pick<ZoneWrite, 'token' | '
       </div>
       <div className="min-w-0 space-y-4">
         <ZonePlan draft={draft} />
-        <table className="w-full text-sm tabular-nums" data-testid="zone-confirm-points">
-          <thead className="text-xs text-muted-foreground">
-            <tr className="border-b text-right">
-              <th scope="col" className="py-1 text-left">{t('number')}</th>
-              <th scope="col">{t('axis_x')}</th>
-              <th scope="col">{t('axis_y')}</th>
-              {!prism && <th scope="col">{t('axis_z')}</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {draft.points.map((point, index) => (
-              <tr key={point.id} className="border-b text-right last:border-0">
-                <th scope="row" className="py-1 text-left font-normal text-muted-foreground">{index + 1}</th>
-                <td>{formatExactNumber(Number(point.x))}</td>
-                <td>{formatExactNumber(Number(point.y))}</td>
-                {!prism && <td>{formatExactNumber(Number(point.z))}</td>}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <ZonePoints draft={draft} />
       </div>
     </div>
+  );
+}
+
+/** The corners or points of a zone as numbers: what a person who cannot see the plan agrees to. */
+export function ZonePoints({ draft, label }: { draft: ZoneDraft; label?: string }) {
+  const { t } = useTranslation('zones');
+  const prism = draft.kind === PRISM_3D;
+  return (
+    <table aria-label={label} className="w-full text-sm tabular-nums" data-testid="zone-confirm-points">
+      <thead className="text-xs text-muted-foreground">
+        <tr className="border-b text-right">
+          <th scope="col" className="py-1 text-left">{t('number')}</th>
+          <th scope="col">{t('axis_x')}</th>
+          <th scope="col">{t('axis_y')}</th>
+          {!prism && <th scope="col">{t('axis_z')}</th>}
+        </tr>
+      </thead>
+      <tbody>
+        {draft.points.map((point, index) => (
+          <tr key={point.id} className="border-b text-right last:border-0">
+            <th scope="row" className="py-1 text-left font-normal text-muted-foreground">{index + 1}</th>
+            <td>{formatExactNumber(Number(point.x))}</td>
+            <td>{formatExactNumber(Number(point.y))}</td>
+            {!prism && <td>{formatExactNumber(Number(point.z))}</td>}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

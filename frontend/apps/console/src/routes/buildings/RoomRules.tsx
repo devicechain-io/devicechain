@@ -3,7 +3,7 @@
 
 // Which rooms of the live plan alarm rules can use, and the way to change that. A rule names the
 // geofence the building keeps for the room, so what is offered is the room as published, not as drawn.
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { isStaleWrite } from '@devicechain/client';
@@ -33,7 +33,15 @@ export const prismOf = (frame: string, { z, height }: RuleFloor, { polygon }: Ru
   kind: PRISM_3D, frame, points: polygon.map(({ x, y }) => newPoint(String(x), String(y), '')), minZ: String(z), maxZ: String(mm(z + height)), radius: '',
 });
 
+/** The name of a live room, with its floor where there are several: two floors may each have a “Room 1”. Two alike on one floor are told apart by their keys. */
+export function roomLabel({ floors }: RuleRooms, key: string): string | undefined {
+  const all = floors.flatMap((floor) => floor.rooms.map((room) => ({ key: room.key, label: floors.length > 1 ? `${room.name}, ${floor.name}` : room.name })));
+  const label = all.find((room) => room.key === key)?.label;
+  return label && all.filter((room) => room.label === label).length > 1 ? `${label} (${key})` : label;
+}
+
 interface Row {
+  name: string;
   room: RuleRoom;
   floor: RuleFloor;
   /** The geofence to give up; none when the room is to get one. */
@@ -51,33 +59,47 @@ export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDon
   onDone: (said: string) => void;
 }) {
   const { t } = useTranslation('buildings');
-  const [asked, ask] = useState<{ room: string; stop: boolean } | null>(null);
+  const [asked, ask] = useState<{ room: string; stop: boolean; at: number } | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  /** The room given up is not in the draft: its row is about to go. */
+  const leaving = useRef(false);
   const why = useId();
   const { data } = rooms;
   if (!data) return rooms.error ? <Notice role="status" className="mt-4" action={<Button size="sm" variant="outline" onClick={rooms.refetch}>{t('common:retry')}</Button>}>{t('rulesUnread')}</Notice> : null;
   const drawn = new Set(plan.floors.flatMap((of) => of.rooms.map(({ key }) => key)));
   const fenceOf = new Map(data.fences.map((fence) => [fence.roomKey, fence]));
-  const rows = data.floors.flatMap((of) => of.rooms.map((room) => ({ room, floor: of, fence: fenceOf.get(room.key) })))
+  const rows = data.floors.flatMap((of) => of.rooms.map((room) => ({ name: roomLabel(data, room.key)!, room, floor: of, fence: fenceOf.get(room.key) })))
     .filter(({ room, floor: of, fence }) => (drawn.has(room.key) ? of.key === floor.key : fence));
   if (rows.length === 0) return null;
   // Looked up in the newest answer. A room that someone else gave a geofence, or took it from, asks nothing any more.
   const row = asked && rows.find(({ room, fence }) => room.key === asked.room && !!fence === asked.stop);
+  /** Back to the button that asked, or, where its row goes, to the next one that stays. */
+  const land = (event: Event) => {
+    const buttons = [...list.current?.querySelectorAll('button') ?? []];
+    const own = buttons.find(({ dataset }) => dataset.room === asked?.room);
+    if (own && !leaving.current) return;
+    event.preventDefault();
+    const others = buttons.filter((button) => button !== own);
+    (others[Math.min(asked!.at, others.length - 1)] ?? document.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus();
+  };
   return (
     <SectionPanel className="mt-4" title={t('rulesTitle')} description={t('rulesHelp')}>
       {!mayUse && <p id={why} className="mb-2 text-sm">{t('rulesNoRight')}</p>}
-      <ul aria-label={t('rulesTitle')} className="divide-y">
-        {rows.map(({ room, fence }) => (
+      {rooms.refreshError && !row && <Notice role="status" action={<Button size="sm" variant="outline" onClick={rooms.refetch}>{t('common:retry')}</Button>}>{t('rulesUnread')}</Notice>}
+      <ul ref={list} aria-label={t('rulesTitle')} className="divide-y">
+        {rows.map(({ name, room, fence }, at) => (
           <li key={room.key} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
             <span className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="wrap-anywhere">{room.name}</span>
+              <span className="wrap-anywhere">{name}</span>
               {fence && <Badge variant="secondary">{t('ruleOn')}</Badge>}
               {!drawn.has(room.key) && <span className="text-muted-foreground">{t('ruleGone')}</span>}
             </span>
             <span className="flex flex-wrap items-center gap-2">
-              {fence && <Link className="text-primary underline" aria-label={t('ruleFenceOf', { name: room.name })} to={`/geofences/${encodeURIComponent(fence.fenceToken)}`}>{t('ruleFence')}</Link>}
+              {fence && <Link className="text-primary underline" aria-label={t('ruleFenceOf', { name })} to={`/geofences/${encodeURIComponent(fence.fenceToken)}`}>{t('ruleFence')}</Link>}
               <Button
                 size="sm" variant="outline" disabled={!mayUse} aria-describedby={mayUse ? undefined : why}
-                aria-label={t(fence ? 'ruleStopOf' : 'ruleUseOf', { name: room.name })} onClick={() => ask({ room: room.key, stop: !!fence })}
+                aria-label={t(fence ? 'ruleStopOf' : 'ruleUseOf', { name })} data-room={room.key}
+                onClick={() => { leaving.current = false; ask({ room: room.key, stop: !!fence, at }); }}
               >{t(fence ? 'ruleStop' : 'ruleUse')}</Button>
             </span>
           </li>
@@ -87,8 +109,9 @@ export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDon
         <RuleDialog
           {...row} fresh={rooms.current !== undefined} trouble={rooms.error} building={building} version={data.version} session={session} frame={plan.frame}
           onClose={() => ask(null)}
+          onClosed={land}
           onRefresh={rooms.refetch}
-          onDone={() => { ask(null); rooms.refetch(); onDone(t(row.fence ? 'ruleStopped' : 'ruleUsed', { name: row.room.name })); }}
+          onDone={() => { leaving.current = !drawn.has(row.room.key); ask(null); rooms.refetch(); onDone(t(row.fence ? 'ruleStopped' : 'ruleUsed', { name: row.name })); }}
         />
       )}
     </SectionPanel>
@@ -96,7 +119,7 @@ export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDon
 }
 
 /** What the server would keep or give up, in its own answer, and the person's yes to exactly that. */
-function RuleDialog({ fresh, trouble, building, version, session, frame, room, floor, fence, onClose, onRefresh, onDone }: Row & {
+function RuleDialog({ fresh, trouble, building, version, session, frame, name, room, floor, fence, onClose, onClosed, onRefresh, onDone }: Row & {
   /** Whether the room is as the server last said. Without that nothing can be confirmed. */
   fresh: boolean;
   trouble: string | null;
@@ -105,6 +128,7 @@ function RuleDialog({ fresh, trouble, building, version, session, frame, room, f
   session: Session;
   frame: PlanDocument['frame'];
   onClose: () => void;
+  onClosed: (event: Event) => void;
   onRefresh: () => void;
   onDone: () => void;
 }) {
@@ -132,10 +156,10 @@ function RuleDialog({ fresh, trouble, building, version, session, frame, room, f
   const again = () => { onRefresh(); void run(async () => read.refetch()); };
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <DialogContent className="max-w-3xl">
-        <DialogTitle className="pr-6 text-lg font-semibold wrap-anywhere">{t(fence ? 'ruleStopTitle' : 'ruleUseTitle', { name: room.name })}</DialogTitle>
+      <DialogContent className="max-w-3xl" onCloseAutoFocus={onClosed}>
+        <DialogTitle className="pr-6 text-lg font-semibold wrap-anywhere">{t(fence ? 'ruleStopTitle' : 'ruleUseTitle', { name })}</DialogTitle>
         <DialogDescription className="text-sm text-muted-foreground">{t(fence ? 'ruleStopText' : 'ruleUseText')}</DialogDescription>
-        {review ? <Contents write={{ token, name: fence ? null : room.name }} review={review} />
+        {review ? <Contents write={{ token, name: fence ? null : name }} review={review} />
           : read.loading || (!fresh && !trouble) ? <LoadingState description={t('zones:reading')} />
             : <ErrorState description={trouble ?? read.error ?? t('ruleUseRefused')} onRetry={again} />}
         {failure && <ErrorBanner message={failure} />}
