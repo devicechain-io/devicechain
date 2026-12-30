@@ -46,6 +46,8 @@ type PublishedBuildingPlan struct {
 	Rooms      []BuildingSpace
 	Placements []Placement
 	Devices    []*Device
+	Equipment  []planEquipment
+	Pipes      []planPipe
 }
 
 func (api *Api) PublishedBuilding(ctx context.Context, token string) (*PublishedBuildingPlan, error) {
@@ -73,6 +75,8 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 		if err != nil {
 			return err
 		}
+		// unbindMissing has cleared stale device references on this snapshot.
+		live.Equipment, live.Pipes = plan.Equipment, plan.Pipes
 		if err := tx.Select("id", "created_at", "tenant_id", "building_id", "version", "floor_key", "space_key", "area_id").
 			Where("building_id = ? AND version = ?", b.ID, live.Version.Version).
 			Order("space_key").Find(&live.Rooms).Error; err != nil {
