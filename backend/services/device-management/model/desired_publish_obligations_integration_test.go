@@ -49,6 +49,7 @@ func recordTestDesiredObligation(db *gorm.DB, row desiredPublishObligation) erro
 
 func TestDesiredPublishObligationStorage(t *testing.T) {
 	db, first := desiredObligationFixture(t)
+	first.GatewaySubject, first.FrameHash = "i.t.gateways.g.devices.unit.desired", first.Digest
 	second, other := first, first
 	second.AttemptID = "second"
 	other.TenantId += "-other"
@@ -57,6 +58,9 @@ func TestDesiredPublishObligationStorage(t *testing.T) {
 	}
 	require.True(t, rdb.IsUniqueViolation(recordTestDesiredObligation(db, first)), "the attempt can only be admitted once")
 
+	for range 2 {
+		require.NoError(t, schema.GatewayDesiredSchema.Migrate(db))
+	}
 	found, err := listPendingDesiredPublishObligations(db, first.TenantId, "", 2)
 	require.NoError(t, err)
 	require.Equal(t, []desiredPublishObligation{first, second}, found)

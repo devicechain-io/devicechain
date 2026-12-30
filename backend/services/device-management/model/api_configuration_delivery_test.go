@@ -310,7 +310,15 @@ func TestReportsAndSyncsAreTenantScoped(t *testing.T) {
 
 type testClock struct{ now time.Time }
 
-func (c *testClock) advance(d time.Duration) { c.now = c.now.Add(d) }
+// testClockMoved, when set, moves stored times back instead: a real server keeps its own clock.
+var testClockMoved func(time.Duration)
+
+func (c *testClock) advance(d time.Duration) {
+	c.now = c.now.Add(d)
+	if testClockMoved != nil {
+		testClockMoved(d)
+	}
+}
 
 func fakeSyncClock(t *testing.T) *testClock {
 	t.Helper()

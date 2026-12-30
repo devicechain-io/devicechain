@@ -1015,8 +1015,19 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	DeviceDesiredWriter = desiredpub
-	Api.DeviceDesiredPublisher = processor.NewDesiredConfigurationWriter(desiredpub,
+	desired := processor.NewDesiredConfigurationWriter(desiredpub,
 		FactPublishFails.WithLabelValues(factDeviceDesired))
+	preview, err := model.GatewayDesiredPreviewEnabled(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if preview {
+		if desired.Gateway, err = nmgr.NewWriter(streams.GatewayDesired); err != nil {
+			return err
+		}
+		Api.GatewayDesiredInstance = nmgr.Microservice.InstanceId
+	}
+	Api.DeviceDesiredPublisher = desired
 
 	// Add the geofence-set writer and inject a publisher into the shared Api (ADR-078): a
 	// change to the fence SET — created, geometry edited, deleted — mints a new fence-set
@@ -1104,6 +1115,21 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 
+	if preview {
+		// One serial callback per subscription. The shared helper bounds each
+		// turn and confirms the queue subscription before startup returns.
+		nc := nmgr.Conn()
+		Api.GatewayReply = func(subject string, body []byte) error {
+			if !nc.IsConnected() {
+				return messaging.ErrDevicePublishUnavailable
+			}
+			return nc.Publish(subject, body)
+		}
+		return messaging.SubscribeGatewayReports(nc, Microservice.InstanceId, Microservice.FunctionalArea,
+			func(ctx context.Context, subject string, body []byte) {
+				_, _ = Api.HandleGatewayReport(ctx, Microservice.InstanceId, subject, body)
+			})
+	}
 	return nil
 }
 
