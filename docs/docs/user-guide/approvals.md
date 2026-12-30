@@ -9,7 +9,7 @@ sidebar_position: 3
 This page may change in a minor release.
 :::
 
-**Monitor → Approvals** lists everything on this tenant that waits for your approval, whichever part of the platform it comes from. You review each item and decide it on the same page.
+**Monitor → Approvals** lists what waits for your approval on this tenant, from every part of the platform. You review each item and decide it on the same page.
 
 ## What it lists {#what-it-lists}
 
@@ -23,11 +23,11 @@ An item appears only when you may decide it now. Something you proposed that ano
 | **Agent's intent** | An agent asks to publish a new [intent](../guides/intents.md), which then only observes. | `intent:read`, `intent:write`, `device:read` and approver standing in the agent policy |
 | **Automation change** | A [change review](../concepts/automation-change-review.md) of a profile's rules needs a person's approval. | `device:read`, `device:write` and `event:read` |
 | **Publish protection change** | Someone proposed to loosen a profile's protection. | `device:read` and `device:write` |
-| **Bulk change** | A [bulk change](../guides/bulk-changes.md) is planned and waits to be started. | `device:read`, `device:write` and `fleet:operate`; for firmware also `artifact:read` and `artifact:write`; for a command also `command:read` and `command:write` |
+| **Bulk change** | A [bulk change](../guides/bulk-changes.md) of configuration, firmware or a command on a list of devices is ready and waits to be started. | `device:read`, `device:write` and `fleet:operate`; for firmware also `artifact:read` and `artifact:write`; for a command also `command:read` and `command:write` |
 | **Update rollout** | A rollout [in stages](./updates.md#rollout-stages) stopped at the end of a stage. | `artifact:read` and `artifact:write` |
 | **Intent review** | A [published intent](../guides/intents.md#intent-promotion-review) needs a reviewer's vote. | `intent:read`, `device:read`, `device:write` and `fleet:operate` |
 
-All of them need a membership for the whole tenant. Sessions of agents see nothing here. Parts of the platform that are not installed are left out.
+All of them need a membership for the whole tenant. Sessions of agents see nothing here. Parts of the platform that are not installed are left out. Other bulk changes, such as one on a snapshot or of group membership, are not listed here.
 
 The item with the soonest deadline comes first. Items without a deadline follow, newest first. The number beside **Approvals** in the sidebar is the number of items on this page. It shows a plus sign when there may be more.
 
@@ -47,4 +47,4 @@ The page also says so when only part of what waits was read.
 
 ## All agent proposals {#all-proposals}
 
-**All agent proposals** opens the list of every proposal by agents, including decided and expired ones, and the switch that turns agent actions off. See [Reviewing proposals in the console](../concepts/mcp.md#approvals-inbox).
+**All agent proposals** opens the list of proposals by agents. It starts with those that are **Pending**; choose another state to see those that were decided or have expired. The button appears only when your role lets you read proposals. The switch that turns agent actions off is on the same page, for members with `agent:admin`. See [Reviewing proposals in the console](../concepts/mcp.md#approvals-inbox).

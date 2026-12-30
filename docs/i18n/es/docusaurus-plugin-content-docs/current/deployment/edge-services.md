@@ -922,7 +922,7 @@ El agente recibe una versión nueva como una [actualización inalámbrica](../co
 
 1. Descarga el archivo de la versión para el equipo, compruébalo y extrae `dc-edge-agent`. La actualización es ese fichero, no el archivo comprimido.
 2. Añádelo como artefacto de firmware. El componente es `edge-agent/linux-arm64` o `edge-agent/linux-amd64`, la versión es la de la publicación sin la `v` inicial (por ejemplo `2.1.1`) y el perfil compatible es el que usan tus dispositivos pasarela. Sube el fichero y [fírmalo](../guides/signing-updates.md).
-3. Abre la pasarela desde **Conectar → Agentes de borde** y asigna el artefacto en su pestaña **Actualizaciones**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
+3. Abre la pasarela desde **Conectar → Agentes de borde** y asigna el artefacto en la sección **Actualizaciones** de su pestaña **Comandos**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
 
 Los dispositivos de la planta se desconectan unos segundos mientras el agente se reinicia. Lo que publicaron antes permanece en el almacén.
 

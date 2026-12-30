@@ -98,9 +98,9 @@ Una geocerca puede llevar una altura mínima y una máxima, de modo que una regl
 
 ### Activarlo {#height-range-turn-on}
 
-Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después, en una actualización propia, pasa esta [superposición de valores](../deployment/tuning-an-instance.md) con `--values`:
+Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después añade este ajuste a la [superposición de valores](../deployment/tuning-an-instance.md) de la instancia y pásala completa con `--values`, en una actualización propia. El archivo que pasas sustituye al registrado, así que se pierde todo ajuste que no incluyas:
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```

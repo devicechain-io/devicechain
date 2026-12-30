@@ -88,7 +88,16 @@ Only events that fail after the switch can be replayed. Switching off and on aga
 3. Choose **Preview**. Each event gets a result, and a reason when it cannot be replayed. Preview does not run the payload decoder or check the values again, so an event that **will be tried again** can still fail. When more than 100 events match, the newest 100 are included.
 4. Choose **Replay** and follow the results. It replays the events you previewed, not later ones that match the same filters. Earlier replays stay listed under **Recent replays**.
 
-The same from a terminal: `dcctl events failed replay --reason INVALID --since 24h --dry-run`, then without `--dry-run`.
+From a terminal, preview first. Then replay the events you chose by the failure IDs that the preview printed, with one `--id` for each:
+
+```bash
+dcctl events failed replay --tenant <tenant> --email <email> --password <password> \
+  --reason INVALID --since 24h --dry-run
+dcctl events failed replay --tenant <tenant> --email <email> --password <password> \
+  --id <failure-id> --id <failure-id>
+```
+
+Do not repeat the first command without `--dry-run`: it would search again, and could replay events you have not previewed.
 
 ### What can be replayed {#replay-limits}
 

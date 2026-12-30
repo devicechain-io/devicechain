@@ -66,7 +66,7 @@ query Lines($token: String!) { bulkChangeLines(token: $token, criteria: {pageNum
 
 `commands.send` 类型的批量变更会向列表中的设备（最多 10,000 台）发送同一条命令及相同参数，并记录每台设备的结果。**已发送的命令无法撤销**，因此该类型不支持撤销变更。
 
-1. 在**设备 → 批量变更**中，选择**发起变更 → 发送命令**。使用覆盖整个租户的个人账户，并具备 `device:read`、`device:write`、`fleet:operate`、`command:read` 和 `command:write`。
+1. 在**运维 → 批量变更**中，选择**发起变更 → 发送命令**。使用覆盖整个租户的个人账户，并具备 `device:read`、`device:write`、`fleet:operate`、`command:read` 和 `command:write`。
 2. 输入设备，选择命令并填写参数。表单以列表中的第一台设备为准。预览会检查每台设备：已禁用的设备，或其已发布配置文件不接受该命令或参数的设备，会被拒绝并给出原因。
 3. 设置下发速率、暂停阈值和响应期限。该期限也是命令等待设备的最长时间。
 4. 创建变更，审核封存的合约，然后启动。
