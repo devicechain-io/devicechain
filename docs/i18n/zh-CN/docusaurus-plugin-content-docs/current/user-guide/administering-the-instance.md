@@ -19,7 +19,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - **Tenants**（租户），包含 **List**（列表）、**Tiers**（层级）和 **Tenant deletions**（租户删除记录）。
 - **Identities**（身份），包含 **List**、**Roles**（角色）和 **Identity providers**（身份提供商）。
-- **AI Providers**（AI 提供商）、**Audit**（审计）和 **Settings**（设置）。
+- **AI providers**（AI 提供商）、**Audit**（审计）和 **Settings**（设置）。
 
 ## 租户 {#tenants}
 
@@ -197,11 +197,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## AI 提供商 {#ai-providers}
 
-**AI Providers** 注册实例可用于用自然语言起草检测规则的 AI 模型。每个提供商有种类、模型、API 密钥，需要时还有端点。密钥是只写的：不会再次显示。提供商的页面有 **Basic**、**Connection**（连接）和 **Test**（测试）选项卡，**Test provider**（测试提供商）会通过它运行一条提示来检查连接。注册提供商并不会把它开放给任何人：你需要在 **Packaging**（套餐）下把它授予某个层级，才会出现在这些租户的菜单中。
+**AI providers** 注册实例可用于用自然语言起草检测规则的 AI 模型。每个提供商有种类、模型、API 密钥，需要时还有端点。密钥是只写的：不会再次显示。提供商的页面有 **Basic**、**Connection**（连接）和 **Test**（测试）选项卡，**Test provider**（测试提供商）会通过它运行一条提示来检查连接。注册提供商并不会把它开放给任何人：你需要在 **Packaging**（套餐）下把它授予某个层级，才会出现在这些租户的菜单中。
 
 AI 提供商界面需要可选的 AI 服务。这些截图中的实例没有运行它，因此页面报告该功能区未部署：
 
-<GuideShot id="console-area-unavailable" alt="管理控制台的 AI Providers 页面，显示标题为“Not deployed”的空状态。文字说明该实例部署时没有 ai-inference 服务，因此该功能不可用，会话本身并无问题，并且由管理员选择实例运行哪些服务。" />
+<GuideShot id="console-area-unavailable" alt="管理控制台的 AI providers 页面，显示标题为“Not deployed”的空状态。文字说明该实例部署时没有 ai-inference 服务，因此该功能不可用，会话本身并无问题，并且由管理员选择实例运行哪些服务。" />
 
 参见 [AI 提供商](/concepts/ai-authoring#ai-providers-are-operator-configuration)。
 

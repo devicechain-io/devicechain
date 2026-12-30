@@ -91,7 +91,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 DeviceChain 由多个服务组成，安装者决定运行哪些服务。其中一些是可选的，例如 AI 服务或出站连接器服务。如果某个页面需要你的安装环境未运行的服务，该页面会显示 **Not deployed**（未部署），而不是通常的内容。
 
-<GuideShot id="console-area-unavailable" alt="管理控制台的 AI Providers 页面，显示标题为“Not deployed”的空状态。文字说明该实例部署时未包含 ai-inference 服务，因此该功能不可用，会话本身没有问题，并说明由管理员选择实例运行哪些服务。" />
+<GuideShot id="console-area-unavailable" alt="管理控制台的 AI providers 页面，显示标题为“Not deployed”的空状态。文字说明该实例部署时未包含 ai-inference 服务，因此该功能不可用，会话本身没有问题，并说明由管理员选择实例运行哪些服务。" />
 
 提示信息会指出缺少的服务。这并不表示你的会话或账户有问题。如果需要该功能，请根据提示中的服务名称联系管理员。
 

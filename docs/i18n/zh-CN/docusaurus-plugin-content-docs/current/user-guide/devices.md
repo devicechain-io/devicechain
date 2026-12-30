@@ -141,9 +141,11 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 代理确认 MQTT 队列已清空后开始计算。响应中显示的重试时间是根据缓存的保留设置估算的，
 拒绝响应可能省略该估计时间。
 
+要立即创建设备，请使用其他 ID。如果你打算提前重用这个 ID，
 拥有 `device:write` 权限的操作员可以查询 `deviceTokenQuarantine`，将其返回的 `deletionGeneration`
-与 `overrideQuarantine: true` 一起传给 `createDevice`，也可以运行
-`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`。操作会记入审计日志，
+与 `overrideQuarantine: true` 一起传给 `createDevice`。使用 dcctl 时，请运行
+`dcctl device recover-token <token> --device-type <type-token> --deletion-generation <id>`，
+并带上实例和租户的登录参数。操作会记入审计日志，
 并且仍需等待会话关闭，若严格 MQTT 交付有要求，还需等待队列清空。对于证书设备，请参阅[证书恢复](../concepts/device-certificates.md#certificate-reset-and-recovery)。
 
 ### 限制 {#deleting-a-device-limits}

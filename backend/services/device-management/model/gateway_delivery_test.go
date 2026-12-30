@@ -33,6 +33,9 @@ func deliveryFixture(t *testing.T) (*Api, context.Context, *DeviceConfigurationR
  placement_group, placement_epoch, erasure_epoch, device_token, revision, digest, gateway_subject, frame_hash, cleared DEFAULT false)`).Error)
 	}
 	forceClaimsWriter(t, "acme")
+	routes := routeExclusionEnabled
+	routeExclusionEnabled = true
+	t.Cleanup(func() { routeExclusionEnabled = routes })
 	api.GatewayDesiredInstance = "desired"
 	api.DeviceDesiredPublisher = &recordingDesired{}
 	return api, ctx, readConfig(t, api, ctx).Desired

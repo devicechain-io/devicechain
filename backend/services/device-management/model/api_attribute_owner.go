@@ -101,7 +101,8 @@ type attributeTxState struct {
 	locked     bool
 	pool       gorm.ConnPool
 
-	outcomeCheck func(*gorm.DB) error
+	outcomeSource *OutcomeSource
+	outcomeCheck  func(*gorm.DB) error
 }
 
 func attributeRowError(err error) error {

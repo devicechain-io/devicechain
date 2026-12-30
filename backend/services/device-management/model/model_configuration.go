@@ -65,6 +65,14 @@ func (e *ConfigurationRefusal) Extensions() map[string]any {
 	return map[string]any{"code": e.Code}
 }
 
+// OutcomeSource identifies an outcome post within the revision's tenant.
+// The generation belongs to the SHARED key, independent of the device digest.
+type OutcomeSource struct {
+	LineId        int64  `json:"lineId"`
+	ConfigKey     string `json:"configKey"`
+	KeyGeneration int64  `json:"keyGeneration"`
+}
+
 // DeviceConfigurationRevision is one immutable revision of a device's device-visible
 // configuration document. Append-only: there is no update or delete entry point for it
 // in the API or the GraphQL schema; rows leave only with their device or their tenant.
@@ -91,6 +99,9 @@ type DeviceConfigurationRevision struct {
 	Digest   string `gorm:"not null;size:71"`
 	// Actor is the authenticated subject whose write caused the revision.
 	Actor string `gorm:"size:256"`
+
+	// Private evidence. Ordinary revisions store SQL NULL.
+	OutcomeSources []OutcomeSource `gorm:"serializer:json;type:jsonb" json:"-"`
 }
 
 // DefaultOrder implements rdb.Sortable: newest revision first, and revision is unique
