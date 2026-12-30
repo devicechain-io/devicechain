@@ -745,6 +745,28 @@
         }
       }
     },
+    "automationPackagesPreview": {
+      "type": "object",
+      "description": "Preview opt-in for automation packages.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Let people export alarm rules as a file and apply such a file to another profile. Turn it on after every device-management and event-processing pod runs a release that has it."
+        }
+      }
+    },
+    "gatewayConfigPreview": {
+      "type": "object",
+      "description": "Preview opt-in for device configuration through a gateway.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Deliver configuration to a device through its gateway. Keep it off until every device-management pod and every participating edge agent runs a release that has it. Turn it on in an upgrade of its own, before childConfiguration is set on an edge agent."
+        }
+      }
+    },
     "usageReports": {
       "type": "object",
       "description": "Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect.",

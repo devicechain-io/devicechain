@@ -304,6 +304,7 @@ func classifyAutomationReview(base, draft *ProfileSnapshot) (*reviewClassificati
 		area string
 		b, d any
 	}{
+		{"OUTCOME", base.Outcome, draft.Outcome},
 		{"DECODER", base.Decoder, draft.Decoder}, {"LOCATION", base.Location, draft.Location},
 		{"CONFIGURATION", base.Configuration, draft.Configuration}, {"SEMANTICS", base.SemanticPackVersions, draft.SemanticPackVersions},
 	} {

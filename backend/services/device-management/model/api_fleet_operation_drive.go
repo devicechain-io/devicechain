@@ -571,6 +571,9 @@ func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease
 	if k, ok := fleetHandoffKinds[op.Kind]; ok {
 		required = strings.Fields(k.startAuthorities())
 	}
+	if fleetIntentStarted(op) {
+		required = strings.Fields(intentStartAuthorities)
+	}
 	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{op.Grantee}, required)
 	if err != nil || answer == nil {
 		return nil, FleetHoldAuthorityUnavailable, nil

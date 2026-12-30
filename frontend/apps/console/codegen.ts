@@ -66,6 +66,13 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string', onlyOperationTypes: true },
     },
+    './src/gql/automation-packages/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/automation-packages.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     './src/gql/buildings/': {
       schema: '../../../backend/services/device-management/graphql/schema.graphql',
       documents: ['src/lib/api/buildings.ts', 'src/lib/api/room-fences.ts', 'src/lib/api/reported-positions.ts'],

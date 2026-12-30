@@ -56,7 +56,8 @@ const DefaultLockTimeout = 5 * time.Second
 // every intent in the tenant, and one lock that every writer takes first cannot deadlock and
 // serialises nothing a per-key lock would not also have to.
 type Api struct {
-	RDB *rdb.RdbManager
+	OutcomePreview bool // Process opt-in shared with device-management.
+	RDB            *rdb.RdbManager
 	// Seam is device-management's observation seam. When it is nil (the pod could not build its
 	// device-management client at startup), every publish and rollback that needs an answer is
 	// refused DEPENDENCY_UNAVAILABLE.

@@ -98,7 +98,7 @@ func (api *Api) UpdateDeviceProfile(ctx context.Context, token string,
 	}
 
 	// Only named columns are written: publish/rollback own the active pointer,
-	// and the configuration and decoder setters own their declarations.
+	// and the configuration, decoder and outcome setters own their declarations.
 	if len(assignments) == 0 {
 		return found, nil
 	}

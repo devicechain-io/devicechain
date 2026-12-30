@@ -27,6 +27,7 @@ const TenantSecurityPage = lazy(() => import('@/routes/TenantSecurityPage'));
 const DevicesPage = lazy(() => import('@/routes/devices/DevicesPage'));
 const DeviceDetailPage = lazy(() => import('@/routes/devices/DeviceDetailPage'));
 const SolutionSetupPage = lazy(() => import('@/routes/solution-setup/SolutionSetupPage'));
+const PackageImportPage = lazy(() => import('@/routes/automation-packages/PackageImportPage'));
 const BuildingsPage = lazy(() => withTexts('buildings', () => import('@/routes/buildings/BuildingsPage')));
 const BuildingPage = lazy(() => withTexts('buildings', () => import('@/routes/buildings/BuildingPage')));
 const BuildingEditorPage = lazy(() => withTexts('buildings', () => import('@/routes/buildings/BuildingEditorPage')));
@@ -151,6 +152,7 @@ export default function App() {
           <Route path="devices" element={<DevicesPage />} />
           <Route path="devices/:token" element={<DeviceDetailPage />} />
           <Route path="solution-setup" element={<SolutionSetupPage />} />
+          <Route path="solution-setup/import" element={<PackageImportPage />} />
           <Route path="buildings" element={<BuildingsPage />} />
           <Route path="buildings/:token" element={<BuildingPage />} />
           <Route path="buildings/:token/edit" element={<BuildingEditorPage />} />

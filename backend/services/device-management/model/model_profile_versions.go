@@ -81,6 +81,10 @@ type DeviceProfileVersion struct {
 // both halves together and it passes unchanged. That was checked by making the change and
 // watching it pass.
 type ProfileSnapshot struct {
+	// Older snapshots have no independently reviewed equipment limits and
+	// cannot qualify for an outcome trial.
+	Outcome json.RawMessage `json:"outcome,omitempty"`
+
 	Metrics  []*MetricDefinition  `json:"metrics"`
 	Commands []*CommandDefinition `json:"commands"`
 	// Rules are the DETECT rules (ADR-051 slice 4b) frozen into the version. Like the

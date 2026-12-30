@@ -372,7 +372,7 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 该 kubeconfig 中的端点必须始终指向同一个集群。请勿在此使用指向多个集群的负载均衡器或 DNS 名称。端点切换到另一个集群时，提供方能够发现；但如果端点将每个请求发送到不同的集群，提供方无法发现，可能会把同名实例的用量保存到错误的集群下。
 
-读取用量需要项目授权 `usage:read`。新安装的提供方会将其授予首位管理员。升级不会向任何人授予该权限，提供方现有的管理员也不例外。要授予该权限，请先运行 `dcctl fleet-manager provider resolve --subject <account>`，输出该账户的当前化身（incarnation）。然后运行 [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant)，并指定 `--permission usage:read`、签发者、该账户和该化身。对于外部身份提供商的用户，请省略 `--incarnation`。这两个命令还需要参考文档中列出的计划、请求和托管（escrow）标志。
+读取用量需要项目授权 `usage:read`。新安装的提供方会将其授予首位管理员。升级不会向任何人授予该权限，提供方现有的管理员也不例外。要将其授予内置账户，请先运行 `dcctl fleet-manager provider resolve --subject <email>`，输出该账户的当前化身（incarnation）。然后运行 [`dcctl fleet-manager provider grant`](../reference/dcctl.md#dcctl-fleet-manager-provider-grant)，并指定 `--permission usage:read`、`--issuer`、`--subject`，以及用 `--incarnation` 指定该化身。对于外部身份提供商的用户，只需运行 `grant`，并省略 `--incarnation`。这两个命令还需要 `--kube-context`、`--plan`、`--escrow`、`--passphrase-file` 和 `--request` ID，每个命令使用一个新的 ID。
 
 在[提供方控制台](./fleet-manager.md#provider-console)中打开您的项目，然后选择**查看用量**。页面显示当月总数、每日图表和实例表格。选择某个实例可查看其租户，选择某个租户可查看其每日用量和更正记录。图表中，缺失的日期以斜线填充，部分实例尚未封存的日期颜色较浅。您可以使用两个按钮将当月数据下载为 CSV。
 
@@ -381,8 +381,8 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 | `/provider/v1/projects/{project}` 下的请求 | 返回内容 |
 |---|---|
 | `GET /usage?month=2027-05` | 按实例和按日汇总的当月用量 |
-| `GET /usage/tenants?month=2027-05&cluster=…&instance=…` | 某个实例按租户汇总的当月用量 |
-| `GET /usage/tenant?month=2027-05&cluster=…&instance=…&tenant=…` | 某个租户的每日用量及更正记录 |
+| `GET /usage/tenants?month=2027-05&cluster=…&instance=…` | 某个实例按租户汇总的当月用量，每页 50 个租户（`limit` 最大为 100）。只要响应中包含 `nextAfter`，就将其作为 `after` 传入以获取下一页 |
+| `GET /usage/tenant?month=2027-05&cluster=…&instance=…&tenant=…` | 某个租户的每日用量及更正记录。如果该租户在上述列表中的 `epoch` 不为空，请添加 `&epoch=…`：其 ID 曾被一个已删除的租户使用，不带 `epoch` 时会得到那个租户的数据或 HTTP 404 |
 | `GET /usage/export?month=2027-05&rows=month` | CSV，每个租户一行。使用 `rows=day` 时，每个租户每天一行 |
 
 如何理解这些数字：

@@ -487,6 +487,10 @@ ALTER TABLE ONLY "device-management".maintenance_windows ALTER COLUMN id SET DEF
 ALTER TABLE ONLY "device-management".metric_definitions
  ADD CONSTRAINT metric_definitions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".metric_definitions ALTER COLUMN id SET DEFAULT nextval('"device-management".metric_definitions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".outcome_offers
+ ADD CONSTRAINT outcome_offers_pkey PRIMARY KEY (tenant_id, review_digest);
+ALTER TABLE ONLY "device-management".outcome_posts
+ ADD CONSTRAINT outcome_posts_pkey PRIMARY KEY (tenant_id, line_id);
 ALTER TABLE ONLY "device-management".package_receipts
  ADD CONSTRAINT package_receipts_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".package_receipts ALTER COLUMN id SET DEFAULT nextval('"device-management".package_receipts_id_seq'::regclass);
@@ -1751,6 +1755,7 @@ CREATE INDEX ix_fleet_operations_commands_open ON "device-management".fleet_oper
 CREATE INDEX ix_fleet_operations_ota_open ON "device-management".fleet_operations USING btree (tenant_id, id) WHERE (((kind)::text = 'ota.assign'::text) AND ((evidence)::text = 'OPEN'::text));
 CREATE INDEX ix_fleet_ota_pending ON "device-management".fleet_operation_lines USING btree (tenant_id, operation_id, next_attempt_at NULLS FIRST, id) WHERE (((posting)::text = 'DISPATCHING'::text) AND (redacted_at IS NULL));
 CREATE INDEX ix_geo_fences_list_order ON "device-management".geo_fences USING btree (tenant_id, created_at DESC, token) WHERE (deleted_at IS NULL);
+CREATE INDEX ix_outcome_budget ON "device-management".outcome_posts USING btree (tenant_id, incarnation, config_key, posted_at);
 CREATE INDEX ix_placements_space ON "device-management".placements USING btree (tenant_id, building_id, floor_key, space_key, device_id);
 CREATE INDEX ix_profile_decoder_healths_profile_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, window_start);
 CREATE INDEX ix_profile_decoder_healths_window_start ON "device-management".profile_decoder_healths USING btree (window_start);
@@ -3140,7 +3145,8 @@ CREATE TABLE "device-management".device_configuration_revisions (
  profile_version_id bigint,
  document text NOT NULL,
  digest character varying(71) NOT NULL,
- actor character varying(256)
+ actor character varying(256),
+ outcome_sources jsonb
 );
 CREATE TABLE "device-management".device_configuration_states (
  id bigint NOT NULL,
@@ -3254,7 +3260,8 @@ CREATE TABLE "device-management".device_profiles (
  active_since timestamp with time zone,
  configuration_declaration jsonb,
  decoder_declaration jsonb,
- capability_binding_draft jsonb
+ capability_binding_draft jsonb,
+ outcome_declaration jsonb
 );
 CREATE TABLE "device-management".device_replacements (
  id bigint NOT NULL,
@@ -3959,7 +3966,8 @@ CREATE TABLE "device-management".intent_permit_devices (
  permit_id bigint NOT NULL,
  device_id bigint NOT NULL,
  incarnation bigint NOT NULL,
- token character varying(128) NOT NULL
+ token character varying(128) NOT NULL,
+ config_key character varying(128)
 );
 CREATE TABLE "device-management".intent_permits (
  id bigint NOT NULL,
@@ -4060,6 +4068,48 @@ CREATE TABLE "device-management".metric_definitions (
  expression text,
  semantic_property text,
  semantic_point_class text
+);
+CREATE TABLE "device-management".outcome_offers (
+ tenant_id character varying(128) NOT NULL,
+ review_digest character varying(71) NOT NULL,
+ token character varying(128) NOT NULL,
+ version integer NOT NULL,
+ terms_digest character varying(71) NOT NULL,
+ review text NOT NULL,
+ reviewers text NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ revoked_at timestamp with time zone,
+ permit_id bigint,
+ started_by character varying(320),
+ started_session character varying(128),
+ started_at timestamp with time zone,
+ lease_until timestamp with time zone,
+ closed_at timestamp with time zone,
+ stop_code character varying(64),
+ observation text,
+ step_number bigint DEFAULT 0 NOT NULL,
+ complete_at timestamp with time zone
+);
+CREATE TABLE "device-management".outcome_posts (
+ tenant_id character varying(128) NOT NULL,
+ line_id bigint NOT NULL,
+ incarnation bigint NOT NULL,
+ config_key character varying(128) NOT NULL,
+ permit_id bigint NOT NULL,
+ step_number bigint DEFAULT 1 NOT NULL,
+ decision_digest character varying(71) NOT NULL,
+ before bigint NOT NULL,
+ after bigint NOT NULL,
+ revision bigint NOT NULL,
+ posted_at timestamp with time zone NOT NULL,
+ digest character varying(71) DEFAULT ''::character varying NOT NULL,
+ key_generation bigint,
+ before_reading bigint,
+ rising boolean,
+ progress boolean,
+ applied_at timestamp with time zone,
+ handed_at timestamp with time zone
 );
 CREATE TABLE "device-management".package_receipts (
  id bigint NOT NULL,
@@ -4445,10 +4495,15 @@ CREATE UNIQUE INDEX uix_integration_unregistered_devices_key ON "device-manageme
 CREATE UNIQUE INDEX uix_integrations_tenant_token ON "device-management".integrations USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_intent_permits_approval ON "device-management".intent_permits USING btree (tenant_id, approval_digest);
 CREATE UNIQUE INDEX uix_intent_permits_open ON "device-management".intent_permits USING btree (tenant_id, intent_token) WHERE (closed_at IS NULL);
+CREATE UNIQUE INDEX uix_intent_reservation ON "device-management".intent_permit_devices USING btree (tenant_id, incarnation, config_key);
 CREATE UNIQUE INDEX uix_local_frame_revisions_frame_revision ON "device-management".local_frame_revisions USING btree (tenant_id, local_frame_id, revision);
 CREATE UNIQUE INDEX uix_local_frames_tenant_token ON "device-management".local_frames USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_maintenance_windows_tenant_token ON "device-management".maintenance_windows USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_metric_definitions_tenant_token ON "device-management".metric_definitions USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_outcome_decision ON "device-management".outcome_posts USING btree (tenant_id, decision_digest);
+CREATE UNIQUE INDEX uix_outcome_offers_open ON "device-management".outcome_offers USING btree (tenant_id, token, version) WHERE (revoked_at IS NULL);
+CREATE UNIQUE INDEX uix_outcome_permit_open ON "device-management".outcome_offers USING btree (tenant_id, token) WHERE ((permit_id IS NOT NULL) AND (closed_at IS NULL));
+CREATE UNIQUE INDEX uix_outcome_step ON "device-management".outcome_posts USING btree (tenant_id, permit_id, step_number);
 CREATE UNIQUE INDEX uix_package_receipts_request ON "device-management".package_receipts USING btree (tenant_id, request_id);
 CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pending_attribute_repairs USING btree (tenant_id, entity_type, entity_id, scope, attr_key);
 CREATE UNIQUE INDEX uix_placements_device ON "device-management".placements USING btree (tenant_id, device_id);

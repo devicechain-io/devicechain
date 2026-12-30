@@ -12,6 +12,42 @@ import (
 	"unicode/utf8"
 )
 
+// parseObject shares v1's byte, Unicode, nesting and duplicate-key checks across schemas.
+func parseObject(doc []byte, fields ...string) (map[string]any, error) {
+	if len(doc) > MaxSpecBytes {
+		return nil, invalid("the document is %d bytes; at most %d are accepted", len(doc), MaxSpecBytes)
+	}
+	if !utf8.Valid(doc) {
+		return nil, invalid("the document is not valid UTF-8")
+	}
+	if err := checkSurrogateEscapes(doc); err != nil {
+		return nil, err
+	}
+	tree, err := decodeStrict(doc)
+	if err != nil {
+		return nil, err
+	}
+	return object(tree, "spec", fields...)
+}
+
+// DecodeFields reads a flat intent document with exactly the required, case-sensitive
+// field names. The destination struct supplies the scalar types and integer widths.
+func DecodeFields(doc []byte, dst any, fields ...string) error {
+	root, err := parseObject(doc, fields...)
+	if err != nil {
+		return err
+	}
+	for _, key := range fields {
+		if _, present := root[key]; !present {
+			return invalid("missing required field %q", key)
+		}
+	}
+	return json.Unmarshal(doc, dst)
+}
+
+// ValidateToken applies the intent grammar to a named field.
+func ValidateToken(field, token string) error { return validateToken(field, token) }
+
 // Parse reads a v1 spec document strictly and returns it normalized and validated.
 //
 // It refuses, rather than repairs: a document over MaxSpecBytes; anything but one JSON object;
@@ -22,20 +58,7 @@ import (
 // field; an unset value that also carries a valueType or value key, even an empty one. The only
 // default applied is reconcile.manualDwellSeconds.
 func Parse(doc []byte) (Spec, error) {
-	if len(doc) > MaxSpecBytes {
-		return Spec{}, invalid("the document is %d bytes; at most %d are accepted", len(doc), MaxSpecBytes)
-	}
-	if !utf8.Valid(doc) {
-		return Spec{}, invalid("the document is not valid UTF-8")
-	}
-	if err := checkSurrogateEscapes(doc); err != nil {
-		return Spec{}, err
-	}
-	tree, err := decodeStrict(doc)
-	if err != nil {
-		return Spec{}, err
-	}
-	root, err := object(tree, "spec", "target", "point", "value", "class", "ceiling", "reconcile")
+	root, err := parseObject(doc, "target", "point", "value", "class", "ceiling", "reconcile")
 	if err != nil {
 		return Spec{}, err
 	}

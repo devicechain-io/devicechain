@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
@@ -23,7 +24,7 @@ import (
 
 // The limits of an acting intent, beside the ones its own spec sets.
 const (
-	// intentWaveInterval keeps one intent at the reviewed four waves an hour.
+	// intentWaveInterval keeps one intent at the reviewed four waves an hour. Its spec may ask for longer.
 	intentWaveInterval = 15 * time.Minute
 	// intentWavesPerTenantDay leaves half of the tenant's daily bulk changes to people.
 	intentWavesPerTenantDay = ledger.TenantCreatesPerDay / 2
@@ -81,7 +82,7 @@ func (api *Api) RunIntentWave(ctx context.Context, permitID uint, stopCode strin
 		return stop, api.closeIntentPermitID(ctx, permit.ID, stop)
 	}
 	if !api.IntentActing {
-		return IntentExecutionUnavailable, nil
+		return IntentExecutionUnavailable, api.noteIntentWaveCode(ctx, permit, IntentExecutionUnavailable)
 	}
 	renewed := db.Model(&intentPermitRuntime{}).Where("id = ? AND closed_at IS NULL", permit.ID).
 		Update("lease_until", fleetTimestampAfter(db, intentPermitLease, time.Time{}))
@@ -92,14 +93,18 @@ func (api *Api) RunIntentWave(ctx context.Context, permitID uint, stopCode strin
 		return IntentExecutionNotActive, nil
 	}
 	code, err := api.nextIntentWave(ctx, permit)
-	if code == intentNotReviewed {
+	if code == intentNotReviewed || code == intentseam.CodeTargetTooLarge {
 		return code, api.closeIntentPermitID(ctx, permit.ID, code)
 	}
-	if code != permit.LastCode {
-		uerr := db.Model(&intentPermitRuntime{}).Where("id = ?", permit.ID).Update("last_code", code).Error
-		err = errors.Join(err, uerr)
+	return code, errors.Join(err, api.noteIntentWaveCode(ctx, permit, code))
+}
+
+// noteIntentWaveCode stores why the latest request made no wave, or empty when it made one.
+func (api *Api) noteIntentWaveCode(ctx context.Context, permit *IntentPermit, code string) error {
+	if code == permit.LastCode {
+		return nil
 	}
-	return code, err
+	return api.RDB.DB(ctx).Model(&intentPermitRuntime{}).Where("id = ?", permit.ID).Update("last_code", code).Error
 }
 
 func (api *Api) closeIntentPermitID(ctx context.Context, id uint, code string) error {
@@ -136,6 +141,12 @@ func (api *Api) intentPermitStop(ctx context.Context, permit *IntentPermit, repo
 			return IntentExecutionReviewerLost, nil
 		}
 		return "", err
+	}
+	switch holds := api.principalHolds(ctx, permit.StartedBy, strings.Fields(intentStartAuthorities)); {
+	case holds == nil:
+		return "", errors.New("the standing of the person who started the intent could not be confirmed")
+	case !*holds:
+		return FleetPauseAuthorityRevoked, nil
 	}
 	return api.lastIntentWaveStop(ctx, permit, now)
 }
@@ -234,7 +245,7 @@ func (api *Api) nextIntentWave(ctx context.Context, permit *IntentPermit) (strin
 		return IntentWaveFailed, err
 	}
 	_, err = api.StartFleetOperation(ctx, op.Token, op.ContractDigest, FleetApprover{Name: permit.StartedBy,
-		Authorities: fleetStartAuthorities, Session: permit.StartedSession, permit: permit})
+		Authorities: intentStartAuthorities, Session: permit.StartedSession, permit: permit})
 	if err != nil {
 		// Left READY it would hold one of the tenant's few places for a change that nobody else can start.
 		api.abortIntentWaves(context.WithoutCancel(ctx), []string{op.Token}, "")
@@ -258,8 +269,13 @@ func intentPermitsOf(db *gorm.DB, token string) *gorm.DB {
 }
 
 // intentWaveDue answers why the intent may not make a wave now: an earlier one is unfinished, the last
-// was less than fifteen minutes ago, or the tenant's intents used their half of the day's changes.
+// was less than fifteen minutes or the approved interval ago, or the tenant's intents used their half of the day's changes.
 func intentWaveDue(db *gorm.DB, permit *IntentPermit) (string, error) {
+	spec, err := intent.Parse([]byte(permit.Spec))
+	if err != nil {
+		return "", err
+	}
+	interval := max(intentWaveInterval, time.Duration(min(spec.Reconcile.MinIntervalSeconds, intent.MaxIntervalSeconds))*time.Second)
 	now, err := fleetDBNow(db)
 	if err != nil {
 		return "", err
@@ -269,8 +285,8 @@ func intentWaveDue(db *gorm.DB, permit *IntentPermit) (string, error) {
 		db.Model(&FleetOperation{}).Where("intent_permit_id IN (?)", intentPermitsOf(db, permit.IntentToken)).
 			Where("dispatch IN ? OR (dispatch = ? AND evidence = ?)", []string{FleetDispatchPlanning, FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused},
 				FleetDispatchDispatched, FleetEvidenceOpen).Count(&open).Error,
-		db.Model(&IntentPermit{}).Where("intent_token = ? AND last_wave_at > ?", permit.IntentToken, now.Add(-intentWaveInterval)).Count(&recent).Error,
-		db.Model(&FleetOperation{}).Where("driver_protocol = ? AND created_at > ?", int32(fleetProtocolIntent), now.Add(-24*time.Hour)).Count(&today).Error)
+		db.Model(&IntentPermit{}).Where("intent_token = ? AND last_wave_at > ?", permit.IntentToken, now.Add(-interval)).Count(&recent).Error,
+		intentWaveCount(db, &today))
 	switch {
 	case err != nil:
 		return "", err
@@ -282,6 +298,12 @@ func intentWaveDue(db *gorm.DB, permit *IntentPermit) (string, error) {
 		return IntentWaveTenantLimit, nil
 	}
 	return "", nil
+}
+
+var intentProtocols = []ledger.DriverProtocol{fleetProtocolIntent, ledger.OutcomeProtocol}
+
+func intentWaveCount(db *gorm.DB, today *int64) error {
+	return db.Model(&FleetOperation{}).Where("driver_protocol IN ? AND created_at > ?", intentProtocols, fleetTimestampAfter(db, -24*time.Hour, time.Time{})).Count(today).Error
 }
 
 // admitIntentWave takes the wave in the transaction that creates it, under the tenant's admission lock:

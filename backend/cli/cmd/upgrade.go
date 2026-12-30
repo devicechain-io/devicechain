@@ -64,7 +64,7 @@ var (
 	upgradeAlertRequest bootstrap.AlertRoutingRequest
 )
 
-const failedReplayUsage = "let members replay failed events (Preview). Off by default. Switching it on or off stops device-management and " +
+const failedReplayUsage = "let members with device:write on the whole tenant replay failed events (Preview). Off by default. Switching it on or off stops device-management and " +
 	"event-management together: devices keep sending and their messages wait, but Console calls to these services and new device sign-ins fail for about 1 to 2 minutes. " +
 	"Only events that fail after the switch can be replayed. =false turns it off. Recorded on the instance and kept by upgrade when omitted"
 

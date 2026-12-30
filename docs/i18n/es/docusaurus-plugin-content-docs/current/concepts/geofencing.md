@@ -98,9 +98,9 @@ Una geocerca puede llevar una altura mínima y una máxima, de modo que una regl
 
 ### Activarlo {#height-range-turn-on}
 
-Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después, en una actualización propia, pasa esta [superposición de valores](../deployment/tuning-an-instance.md) con `--values`:
+Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después añade este ajuste a la [superposición de valores](../deployment/tuning-an-instance.md) de la instancia y pásala completa con `--values`, en una actualización propia. El archivo que pasas sustituye al registrado, así que se pierde todo ajuste que no incluyas:
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```
@@ -163,7 +163,7 @@ A través de GraphQL, los tipos son `PRISM_3D` y `CORRIDOR_3D`:
 
 Un prisma lleva `points` de dos números, con `minZ` y `maxZ` en lugar del radio. Consulta antes `reviewZone`: devuelve el documento tal como se guardaría y los valores que la escritura espera en `zoneConfirmation`. Si entretanto cambian la zona, su marco o el conjunto de geocercas, la escritura se rechaza y hay que revisar de nuevo.
 
-Guardar uno está desactivado hasta que un operador define `zones3dPreview.enabled: true` en los valores de la instancia, cuando todos los pods ejecutan la nueva versión. Al desactivarlo de nuevo, las zonas guardadas siguen en vigor y se pueden eliminar, pero no editar.
+Guardar uno está desactivado hasta que un operador define `zones3dPreview.enabled: true` en la [superposición de valores](../deployment/tuning-an-instance.md) de la instancia, en una actualización propia y cuando todos los pods ejecutan la nueva versión. Pasa la superposición completa con `dcctl upgrade --values`: el archivo que pasas sustituye al registrado, así que se pierde todo ajuste que no incluyas. Al desactivarlo de nuevo, las zonas guardadas siguen en vigor y se pueden eliminar, pero no editar.
 
 Mientras está activado, la página de una geocerca tiene también un **Mapa de calor**: cuánto tiempo estuvieron hasta ocho dispositivos en cada cuadro del marco.
 

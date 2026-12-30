@@ -24,7 +24,7 @@
 #   The judges are also fed recorded bad evidence offline: `selftest` (no cluster).
 #
 # RUNS ON A LINUX HOST WITH DOCKER, kind, kubectl, helm, tofu, go, curl, jq, openssl, python3 and sudo (it
-# edits /etc/hosts). Use a disposable host. All state is under $GH_RIG_DIR. Secrets are never printed:
+# edits /etc/hosts). Use a disposable host. All state of a live run is under $GH_RIG_DIR. Secrets are never printed:
 # every dcctl log is passed through `scrub`.
 #
 #   hack/gateway-handoff-rig.sh selftest
@@ -37,10 +37,18 @@
 # shellcheck disable=SC2016,SC2012,SC1091,SC2015,SC2034,SC2154
 set -euo pipefail
 
-RIG=${GH_RIG_DIR:-/opt/dc/gh-rig}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LIB=$HERE/lib
-[[ -f "$RIG/env.sh" ]] && . "$RIG/env.sh"
+if [[ ${1:-} == selftest ]]; then
+  # Offline: no rig host, no env.sh, and everything it writes goes in a temporary folder it removes.
+  RIG=$(mktemp -d)
+  trap 'rm -rf "$RIG"' EXIT
+  export TMPDIR=$RIG
+  HOME_REAL=$RIG
+else
+  RIG=${GH_RIG_DIR:-/opt/dc/gh-rig}
+  [[ -f "$RIG/env.sh" ]] && . "$RIG/env.sh"
+fi
 
 CLUSTER=${CLUSTER:-gwhandoff}
 CTX=kind-$CLUSTER

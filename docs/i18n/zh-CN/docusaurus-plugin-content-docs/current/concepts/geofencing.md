@@ -98,9 +98,9 @@ title: 地理围栏
 
 ### 开启 {#height-range-turn-on}
 
-在运维人员允许之前，无法保存此类围栏。首先升级实例，并等待所有 Pod 都运行 v2.1 或更高版本，因为更早的检测引擎会跳过这些围栏。然后在一次单独的升级中，通过 `--values` 传入以下[值覆盖文件](../deployment/tuning-an-instance.md)：
+在运维人员允许之前，无法保存此类围栏。首先升级实例，并等待所有 Pod 都运行 v2.1 或更高版本，因为更早的检测引擎会跳过这些围栏。然后将以下设置加入该实例的[值覆盖文件](../deployment/tuning-an-instance.md)，并在一次单独的升级中通过 `--values` 传入完整文件。传入的文件会替换已记录的文件，因此未包含在其中的设置会丢失：
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```
@@ -163,7 +163,7 @@ areas3dPreview:
 
 棱柱的 `points` 每项为两个数字，并用 `minZ` 和 `maxZ` 代替半径。请先查询 `reviewZone`：它返回将被存储的文档，以及写入时 `zoneConfirmation` 所需的值。如果在此期间区域、其坐标系或围栏集合发生变化，写入会被拒绝，需要重新检查。
 
-在运维人员于实例配置值中设置 `zones3dPreview.enabled: true` 之前，无法保存此类区域；请在所有 Pod 都运行新版本后再设置。再次关闭后，已存储的区域仍然生效，可以删除，但不能编辑。
+在运维人员于实例的[值覆盖文件](../deployment/tuning-an-instance.md)中设置 `zones3dPreview.enabled: true` 之前，无法保存此类区域；请在所有 Pod 都运行新版本后，通过一次单独的升级启用。请用 `dcctl upgrade --values` 传入完整文件：传入的文件会替换已记录的文件，因此未包含在其中的设置会丢失。再次关闭后，已存储的区域仍然生效，可以删除，但不能编辑。
 
 开启期间，围栏页面还会提供**热力图**：最多八台设备在坐标系每个方格内停留的时长。
 

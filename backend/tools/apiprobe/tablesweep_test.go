@@ -389,10 +389,11 @@ func TestBuildingsPreviewOffTableExemptions(t *testing.T) {
 	}
 }
 
-// The probe never opts in or publishes a draft. A seed that starts writing
-// either table must retire the corresponding exemption.
+// The probe never opts in or publishes a draft. Retire each exemption as
+// soon as the probe starts writing the corresponding table.
 func TestIntentReviewTableExemptions(t *testing.T) {
-	for _, name := range []string{"intent_actuation_policies", "intent_promotions"} {
+	for _, name := range []string{"intent_actuation_policies", "intent_promotions",
+		"outcome_runtime", "outcome_versions", "outcome_decisions", "outcome_approvals"} {
 		assertTableExemptionBothDirections(t, "automation", name)
 	}
 }

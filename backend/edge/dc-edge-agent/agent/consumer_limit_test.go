@@ -60,7 +60,7 @@ func TestEdgeBrokerGrantsMoreThanAThousandQoS1Subscriptions(t *testing.T) {
 		Uplink:     config.UplinkConfiguration{Tenant: "tenant1", GatewayToken: "gw1", BrokerURL: "tcp://127.0.0.1:1"},
 	}
 	a := newAgent(t, cfg, nil)
-	srv, err := a.newServer(true)
+	srv, err := a.newServer(t.Context(), true)
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}

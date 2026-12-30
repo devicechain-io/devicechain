@@ -254,6 +254,11 @@ func TestReadSweepReachesTheDerivedDoors(t *testing.T) {
 	for _, c := range calls {
 		planned[c.Area+"."+c.Field] = c
 	}
+	for _, field := range []string{"deviceProfilesByToken", "deviceProfileVersions"} {
+		if !strings.Contains(planned["device-management."+field].Doc, " outcome") {
+			t.Errorf("%s sweep must read outcome", field)
+		}
+	}
 	for _, want := range []string{
 		// The three the geofence archive broke. currentGeoFenceSet hydrates EAGERLY in
 		// the top-level resolver, so it errors under #838 on any selection at all.

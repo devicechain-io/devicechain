@@ -35,6 +35,13 @@ var configurationCountLabels = map[string]string{
 
 // Exact schema coordinates only: a new numeric field is denied until labelled or reviewed here.
 var numericLabelExemptions = map[string]string{
+	"OutcomeIntentCheck.nextVersion":                  "Outcome publication version identifier.",
+	"Mutation.publishOutcomeIntent(expectedVersion:)": "Outcome publication version identifier.",
+	"Mutation.retireOutcomeIntent(version:)":          "Outcome publication version identifier.",
+
+	"Mutation.declineOutcomeReview(round:)":   "Expected review round identifier.",
+	"Mutation.declineOutcomeReview(version:)": "Expected published version identifier.",
+
 	"AutomationLimits.maxIntentsPerTenant":          "Platform ceiling, not an observed count.",
 	"AutomationLimits.maxDevicesPerIntent":          "Platform ceiling, not an observed count.",
 	"AutomationLimits.minIntervalSeconds":           "Minimum duration in seconds.",

@@ -98,9 +98,9 @@ A fence can carry a lowest and a highest height, so a rule can tell a drone insi
 
 ### Turning it on {#height-range-turn-on}
 
-Saving such a fence is off until an operator allows it. First upgrade the instance and let every pod reach v2.1 or later, because an earlier detection engine skips these fences. Then, in an upgrade of its own, pass this [values overlay](../deployment/tuning-an-instance.md) with `--values`:
+Saving such a fence is off until an operator allows it. First upgrade the instance and let every pod reach v2.1 or later, because an earlier detection engine skips these fences. Then add this setting to the instance's [values overlay](../deployment/tuning-an-instance.md) and pass the whole overlay with `--values`, in an upgrade of its own. The file you pass replaces the recorded one, so a setting you leave out of it is lost:
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```
@@ -163,7 +163,7 @@ Over GraphQL, the kinds are `PRISM_3D` and `CORRIDOR_3D`:
 
 A prism has `points` of two numbers, with `minZ` and `maxZ` in place of the radius. Ask `reviewZone` first: it returns the document as it would be stored and the values that the write expects in `zoneConfirmation`. If the zone, its frame or the set of fences changes in between, the write is refused and you review again.
 
-Saving one is off until an operator sets `zones3dPreview.enabled: true` in the instance values, after every pod runs the new release. Turned off again, stored zones stay in force and can be deleted, but not edited.
+Saving one is off until an operator sets `zones3dPreview.enabled: true` in the instance's [values overlay](../deployment/tuning-an-instance.md), in an upgrade of its own after every pod runs the new release. Pass the whole overlay with `dcctl upgrade --values`: the file you pass replaces the recorded one, so a setting you leave out of it is lost. Turned off again, stored zones stay in force and can be deleted, but not edited.
 
 While it is on, the page of a geofence also has a **Heat map**: how long up to eight devices were in each square of the frame.
 
