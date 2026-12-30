@@ -896,6 +896,57 @@ The site's devices are disconnected for a few seconds while the agent restarts. 
 
 The program you installed yourself stays in place and starts the version that is in use. To go back by hand, or to move to another version without the platform, install that program and restart the agent: it takes over from any version the platform sent. In a container, that is a new image.
 
+### Read Modbus equipment (Preview) {#read-equipment}
+
+The agent can read registers of Modbus TCP equipment on the site's network and store them as measurements of the devices behind it. It only reads: it never writes to equipment. It is off by default, and it needs two things that agree: a list in the agent's own file, and a plan from the platform.
+
+**1. The site lists what may be read**, in the agent's configuration file. Upgrade the agent before you add this block, because an older agent does not start with it. A change needs a restart of the agent.
+
+```json
+"industrialReads": {
+  "enabled": true,
+  "endpoints": [
+    {
+      "name": "press7",
+      "driver": "modbus-tcp",
+      "address": "10.20.0.17:502",
+      "children": ["press7-motor"],
+      "registers": [{ "unit": 1, "table": "input", "first": 0, "last": 99 }]
+    }
+  ]
+}
+```
+
+`address` is an exact private IP address and port, not a host name; link-local addresses (169.254.x.x) are not supported yet. `children` are the devices that may be given values from this equipment, and each must be assigned to the gateway. `registers` count from zero, both ends included.
+
+**2. The platform says what to read.** Set the attribute `industrialReadsV1` on the gateway device, with scope `SHARED` and type `JSON`, and declare that key as [device configuration](../guides/connecting-a-device.md#reserved-device-topics) on the gateway's profile, then publish the profile.
+
+```json
+{
+  "enabled": true,
+  "sources": [
+    {
+      "endpoint": "press7",
+      "driver": "modbus-tcp",
+      "intervalSeconds": 5,
+      "points": [
+        { "child": "press7-motor", "metric": "temperatureC", "unit": 1, "table": "input",
+          "address": 12, "type": "int16", "scale": 0.1 }
+      ]
+    }
+  ]
+}
+```
+
+- `address` is the register offset from zero, not the 3xxxx or 4xxxx number in many manuals: 30013 is `input` 12.
+- `type` is `int16`, `uint16`, `int32`, `uint32` or `float32`. `byteOrder` and `wordOrder` are `big` unless you set `little`. The stored value is the register value times `scale`, plus `offset`.
+- A plan has at most 8 endpoints and 256 points, and may need at most 20 requests a second in all. Points in neighboring registers share a request.
+- A plan that asks for anything outside the site's list is refused as a whole. The device's configuration status then says `REJECTED` and why.
+
+**What to expect.** Each reading has the time its read completed and goes through the same [spool](#the-spool) as everything else. A failed or skipped read stores nothing. Without the platform, the agent keeps reading the last accepted plan for 24 hours, then stops until the platform sends it again. To stop all reading at the site within about a second, create a file named `industrial-reads.stop` in `local.storeDir`; delete it to start again.
+
+Modbus has no authentication or encryption. Keep the equipment on a network that only the agent and the plant's own systems can reach. Serial Modbus and OPC UA are not supported.
+
 ### The spool {#the-spool}
 
 **The spool is a drop-oldest ring.** The local store is a durable on-disk buffer, `1 GiB` by default.
@@ -1030,6 +1081,8 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `update.confirmSeconds` | `600` | How long a new version has to connect before the previous one starts again, from 60 to 86400. The time it needs to open the events stored on the box counts too: leave the default, or more, on a box with a slow disk. |
 | `local.priority.rules` | none | Priority classes by device token glob: `safety`, `standard`, `bulk`. See [shedding by priority class](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | The spool fill at which shedding starts, and the fill it stops at. |
+| `industrialReads.enabled` | `false` | Lets the agent [read Modbus equipment](#read-equipment) (Preview). |
+| `industrialReads.endpoints` | none | The equipment, registers and devices that may be used, at most 8 entries. |
 
 ## What to watch {#what-to-watch}
 
@@ -1182,6 +1235,8 @@ Prefix: `devicechain_edge_`.
 | `refused_kept_total` / `refused_unmatched_total` | Refused events written to `refused-events.jsonl` / refusals whose event was no longer held on the box (the platform's `failed-events` record has it). |
 | `uplink_inflight` | Publishes waiting for an acknowledgement, at most 64. Staying at 64 while a backlog drains is normal. |
 | `local_auth_enabled` | 0 means the site's MQTT listener requires no credential. |
+| `industrial_active` | Only with `industrialReads.enabled`: 1 while a [reading plan](#read-equipment) is being read, 0 when there is none or it is stopped. |
+| `industrial_readings_total` / `industrial_faults_total` | Only with `industrialReads.enabled`: readings written to the spool / reads, connections and writes to the spool that failed. No value is stored for a failure. |
 
 ## Validation limits {#what-is-not-validated}
 

@@ -939,6 +939,57 @@ Los dispositivos de la planta se desconectan unos segundos mientras el agente se
 
 El programa que instalaste tú permanece en su sitio y arranca la versión en uso. Para volver atrás a mano, o pasar a otra versión sin la plataforma, instala ese programa y reinicia el agente: sustituye a cualquier versión que haya enviado la plataforma. En un contenedor, eso es una imagen nueva.
 
+### Leer equipos Modbus (versión preliminar) {#read-equipment}
+
+El agente puede leer registros de equipos Modbus TCP de la red de la planta y guardarlos como mediciones de los dispositivos que tiene detrás. Solo lee: nunca escribe en los equipos. Está desactivado por defecto y necesita dos cosas que coincidan: una lista en el archivo del propio agente y un plan de la plataforma.
+
+**1. La planta enumera lo que se puede leer**, en el archivo de configuración del agente. Actualiza el agente antes de añadir este bloque, porque un agente anterior no arranca con él. Un cambio requiere reiniciar el agente.
+
+```json
+"industrialReads": {
+  "enabled": true,
+  "endpoints": [
+    {
+      "name": "press7",
+      "driver": "modbus-tcp",
+      "address": "10.20.0.17:502",
+      "children": ["press7-motor"],
+      "registers": [{ "unit": 1, "table": "input", "first": 0, "last": 99 }]
+    }
+  ]
+}
+```
+
+`address` es una dirección IP privada exacta con su puerto, no un nombre de host; las direcciones de enlace local (169.254.x.x) todavía no se admiten. `children` son los dispositivos que pueden recibir valores de este equipo, y cada uno debe estar asignado a la pasarela. `registers` se cuenta desde cero, con ambos extremos incluidos.
+
+**2. La plataforma dice qué leer.** Define el atributo `industrialReadsV1` en el dispositivo pasarela, con ámbito `SHARED` y tipo `JSON`, y declara esa clave como [configuración del dispositivo](../guides/connecting-a-device.md#reserved-device-topics) en el perfil de la pasarela y publica el perfil.
+
+```json
+{
+  "enabled": true,
+  "sources": [
+    {
+      "endpoint": "press7",
+      "driver": "modbus-tcp",
+      "intervalSeconds": 5,
+      "points": [
+        { "child": "press7-motor", "metric": "temperatureC", "unit": 1, "table": "input",
+          "address": 12, "type": "int16", "scale": 0.1 }
+      ]
+    }
+  ]
+}
+```
+
+- `address` es el desplazamiento del registro desde cero, no el número 3xxxx o 4xxxx de muchos manuales: 30013 es `input` 12.
+- `type` es `int16`, `uint16`, `int32`, `uint32` o `float32`. `byteOrder` y `wordOrder` son `big` salvo que indiques `little`. El valor guardado es el del registro multiplicado por `scale`, más `offset`.
+- Un plan tiene como máximo 8 equipos (`sources`) y 256 puntos, y puede necesitar como máximo 20 peticiones por segundo en total. Los puntos en registros contiguos comparten una petición.
+- Un plan que pide algo fuera de la lista de la planta se rechaza entero. El estado de configuración del dispositivo indica entonces `REJECTED` y el motivo.
+
+**Qué esperar.** Cada lectura lleva la hora en que terminó y pasa por el mismo [almacén local](#the-spool) que todo lo demás. Una lectura fallida u omitida no guarda nada. Sin la plataforma, el agente sigue leyendo el último plan aceptado durante 24 horas y después se detiene hasta que la plataforma lo envía de nuevo. Para detener todas las lecturas en la planta en alrededor de un segundo, crea un archivo llamado `industrial-reads.stop` en `local.storeDir`; bórralo para reanudarlas.
+
+Modbus no tiene autenticación ni cifrado. Mantén los equipos en una red a la que solo lleguen el agente y los sistemas de la propia planta. No se admiten Modbus serie ni OPC UA.
+
 ### El almacén local {#the-spool}
 
 **El almacén local es un anillo que descarta lo más antiguo.** Es un búfer durable en disco, de
@@ -1081,6 +1132,8 @@ caída más larga.
 | `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. También cuenta el tiempo que necesita para abrir los eventos guardados en el equipo: en un equipo con disco lento, deja el valor predeterminado o uno mayor. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
+| `industrialReads.enabled` | `false` | Permite que el agente [lea equipos Modbus](#read-equipment) (versión preliminar). |
+| `industrialReads.endpoints` | ninguno | Los equipos, registros y dispositivos que se pueden usar, 8 entradas como máximo. |
 
 ## Qué vigilar {#what-to-watch}
 
@@ -1234,6 +1287,8 @@ Prefijo: `devicechain_edge_`.
 | `refused_kept_total` / `refused_unmatched_total` | Eventos rechazados escritos en `refused-events.jsonl` / rechazos cuyo evento ya no se conservaba en el equipo (el registro `failed-events` de la plataforma lo tiene). |
 | `uplink_inflight` | Publicaciones a la espera de acuse, como máximo 64. Mantenerse en 64 mientras se vacía un atraso es normal. |
 | `local_auth_enabled` | 0 significa que el listener MQTT de la planta no exige credencial. |
+| `industrial_active` | Solo con `industrialReads.enabled`: 1 mientras se lee un [plan de lectura](#read-equipment), 0 si no hay ninguno o está detenido. |
+| `industrial_readings_total` / `industrial_faults_total` | Solo con `industrialReads.enabled`: lecturas escritas en el almacén local / lecturas, conexiones y escrituras en el almacén que fallaron. Un fallo no guarda ningún valor. |
 
 ## Límites de la validación {#what-is-not-validated}
 
