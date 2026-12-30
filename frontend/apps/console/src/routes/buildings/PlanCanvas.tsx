@@ -12,7 +12,7 @@ import { IconButton } from '@/components/ui/icon-button';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { placeLabel, type LabelRect } from '../../../../../packages/widgets/src/image-layout';
-import { Picture, Room, ScaleBar, nameRect, type ShownFloorPicture } from './PlanParts';
+import { Outline, Picture, Room, ScaleBar, nameRect, type ShownFloorPicture } from './PlanParts';
 import { placeText } from './plan-device';
 import { holds, isBlank, snapped, type Ring } from './rings';
 import { fromScreen, scaleBar, toMetres, toPixels, toScreen, zoomed, type Backdrop, type Point, type Zoom } from './transform';
@@ -38,16 +38,20 @@ export interface PlanCanvasProps {
   snap?: boolean;
   /** The corners set so far while a room is drawn. */
   drawing?: Ring;
-  marks?: { key: string; label: string; point: Point; chosen?: boolean }[];
+  /** With an outline a mark is drawn to scale, with an arrow at its front. */
+  marks?: { key: string; label: string; point: Point; chosen?: boolean; outline?: { ring: Ring; front: Point } }[];
   /** With it a click or Enter sets a point; without it they choose a room. */
   onPoint?: (point: Point) => void;
+  /** Instead of choosing a room: what was pointed at, and how many metres beside it still count. */
+  onLook?: (point: Point, reach: number) => void;
+  lookKeys?: string;
   onUndo?: () => void;
   onCancel?: () => void;
   /** With it the corners of the chosen room can be dragged. */
   onMoveCorner?: (index: number, point: Point) => void;
 }
 
-export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, snap = true, under = [], chosen, onChoose, drawing: begun, marks = [], onPoint, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
+export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, snap = true, under = [], chosen, onChoose, drawing: begun, marks = [], onPoint, onLook, lookKeys, onUndo, onCancel, onMoveCorner }: PlanCanvasProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -82,6 +86,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
   };
   const act = (point: Point, reach?: number) => {
     if (onPoint) onPoint(meant(point, undefined, reach));
+    else if (onLook) onLook(point, REACH / perMetre);
     else onChoose?.(rooms.find((room) => holds(room.polygon, point))?.key);
   };
   const zoomBy = (factor: number) => setZoom(({ times, centre }) => ({ times: Math.max(1, Math.min(MOST, times * factor)), centre }));
@@ -136,11 +141,14 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
   const drawn = rooms.map((room) => ({ room, corners: room.polygon.map(onScreen) })).filter(({ corners }) => corners.length > 0)
     .map((r) => ({ ...r, name: nameRect(r.room.name, r.corners) }));
   // A name goes where it covers nothing, or stays away: the page also lists every mark. The chosen one goes first.
-  const dots = [...marks].sort((a, b) => Number(!!b.chosen) - Number(!!a.chosen)).map((mark) => ({ mark, dot: onScreen(mark.point) }));
-  const taken: LabelRect[] = [...drawn.flatMap(({ name }) => name ?? []), ...dots.map(({ dot: [x, y] }) => ({ left: x - DOT, top: y - DOT, width: 2 * DOT, height: 2 * DOT }))];
-  const named = dots.map(({ mark, dot: [x, y] }) => {
+  const dots = [...marks].sort((a, b) => Number(!!b.chosen) - Number(!!a.chosen)).map((mark) => {
+    const dot = onScreen(mark.point);
+    return { mark, dot, size: Math.max(DOT, ...(mark.outline?.ring ?? []).map(onScreen).map(([x, y]) => Math.hypot(x - dot[0], y - dot[1]))) };
+  });
+  const taken: LabelRect[] = [...drawn.flatMap(({ name }) => name ?? []), ...dots.map(({ dot: [x, y], size }) => ({ left: x - size, top: y - size, width: 2 * size, height: 2 * size }))];
+  const named = dots.map(({ mark, dot: [x, y], size }) => {
     const seen = x >= 0 && y >= 0 && x <= box.width && y <= box.height;
-    const label = seen ? placeLabel(x, y, box, taken, DOT, 1, { width: mark.label.length * 7 + 6 }) : undefined;
+    const label = seen ? placeLabel(x, y, box, taken, size, 1, { width: mark.label.length * 7 + 6 }) : undefined;
     if (label) taken.push(label);
     return { mark, x, y, label };
   });
@@ -172,7 +180,8 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
           {onMoveCorner && edited?.polygon.map(onScreen).map(([x, y], i) => <circle key={i} data-corner={i} cx={x} cy={y} r={7} className="cursor-move fill-card stroke-primary stroke-2" />)}
           {named.map(({ mark, x, y, label }) => (
             <g key={mark.key} data-mark={mark.key}>
-              <circle cx={x} cy={y} r={mark.chosen ? 9 : 7} className="fill-primary-fill stroke-card stroke-2" />
+              {mark.outline ? <Outline ring={mark.outline.ring.map(onScreen)} middle={[x, y]} front={onScreen(mark.outline.front)} chosen={!!mark.chosen} />
+                : <circle cx={x} cy={y} r={mark.chosen ? 9 : 7} className="fill-primary-fill stroke-card stroke-2" />}
               {label && <text x={label.left + label.width / 2} y={label.top + 17} textAnchor="middle" className="fill-foreground stroke-card text-xs font-medium [paint-order:stroke]" strokeWidth={4}>{mark.label}</text>}
             </g>
           ))}
@@ -186,7 +195,7 @@ export function PlanCanvas({ label, picture, lie, metric = true, rooms: given, s
         <IconButton label={t('zoomAll')} size="md" onClick={() => setZoom(whole)}><Maximize size={16} /></IconButton>
         <span aria-hidden className="text-xs tabular-nums text-muted-foreground">{cursor && placeText(cursor, metric, t)}</span>
         <span aria-live="polite" className="sr-only">{spoken}</span>
-        <p id="plan-keys" className="basis-full text-xs text-muted-foreground">{t(!onPoint ? 'keysLook' : onUndo ? 'keysDraw' : 'keysPlace')}</p>
+        <p id="plan-keys" className="basis-full text-xs text-muted-foreground">{!onPoint && lookKeys ? lookKeys : t(!onPoint ? 'keysLook' : onUndo ? 'keysDraw' : 'keysPlace')}</p>
       </div>
     </div>
   );

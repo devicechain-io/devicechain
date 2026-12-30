@@ -210,6 +210,8 @@ func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.Updated
 
 func (r *buildingDraft) SeveralFloors() bool { return model.BuildingV2Writes() }
 
+func (r *buildingDraft) EquipmentWrites() bool { return model.BuildingV3Writes() }
+
 func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*buildingDraft, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
 		return nil, err
@@ -267,6 +269,9 @@ type buildingFailure struct{ cause error }
 func (buildingFailure) Error() string   { return "building change failed" }
 func (e buildingFailure) Unwrap() error { return e.cause }
 func buildingError(err error) error {
+	if errors.Is(err, auth.ErrForbidden) {
+		return auth.ErrForbidden
+	}
 	if room, ok := errors.AsType[*model.RoomRefusal](err); ok {
 		return room
 	}

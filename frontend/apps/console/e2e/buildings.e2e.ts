@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { faults, fullPageShot } from './page-checks';
 import { expectPainted, watchPainted } from './painted';
-import { prepareReview } from './review-fixtures';
+import { prepareReview, sessionToken } from './review-fixtures';
 
 type Json = Record<string, unknown>;
 type Corner = [number, number];
@@ -81,7 +81,7 @@ const draft = {
     rooms: shapes.map(([key, name, polygon]) => ({ key, name, kind: 'ROOM', polygon })),
   }],
 };
-const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt, severalFloors: false } });
+const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt, severalFloors: false, equipmentWrites: false } });
 answers.BuildingDraft = () => drafted(draft);
 answers.Areas = () => ({ areas: pages([['11', 'north-hall', 'North hall'], ['12', 'river-terrace', null]].map(([id, token, name]) => ({ id, token, name, description: null, metadata: null, createdAt: null, updatedAt: null, areaType: null }))) });
 const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
@@ -93,6 +93,20 @@ const floorsDraft = () => ({ buildingDraft: { ...drafted({ ...draft, schemaVersi
   { ...draft.floors[0], key: 'f1', name: 'First floor', short: '1', order: 1, z: 4, backdrop: { ...draft.floors[0].backdrop, origin: [lie.originX + 60, lie.originY - 40] }, rooms: draft.floors[0].rooms.slice(0, 2).map((room) => ({ ...room, key: `f1-${room.key}` })) },
   { ...empty.floors[0], key: 'b1', name: 'Basement', short: 'B1', order: -1, z: -3.5 },
 ] }).buildingDraft, severalFloors: true } });
+/** A draft with equipment on a server that takes it: a pump and a tank joined by a pipe, a turned fan, and something upstairs. */
+const equipped = () => {
+  const body = (key: string, label: string, kind: string, [x, y]: Corner, size: number[], yawDegrees = 0, more: Json = {}) => ({
+    key, label, kind, floorKey: 'g', roomKey: 'plant', base: [x, y, 0], yawDegrees, size, binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 }, ...more,
+  });
+  const { buildingDraft } = floorsDraft();
+  return { buildingDraft: { ...buildingDraft, equipmentWrites: true, document: JSON.stringify({ ...JSON.parse(buildingDraft.document), schemaVersion: 3,
+    equipment: [
+      body('tank-1', 'Buffer tank', 'tank', [3, 6], [2, 2, 2.2]), body('pump-1', 'Circulation pump of the heating circuit', 'pump', [9, 8.6], [0.8, 1.4, 0.8], 270), body('fan-1', 'Air handler', 'fan', [17, 4], [1.5, 3, 1.8], 45),
+      body('valve-9', 'Roof valve', 'valve', [18, 16], [0.3, 0.3, 0.4], 0, { floorKey: 'f1', roomKey: 'f1-stairs' }),
+    ],
+    pipes: [{ key: 'pipe-1', label: 'Supply pipe', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'tank-1', port: 'out' }, to: { equipmentKey: 'pump-1', port: 'in' }, bends: [], binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 } }],
+  }) } };
+};
 /** A building as it is right after it was created. */
 const empty = { ...draft, floors: [{ ...draft.floors[0], rooms: [], backdrop: { pictureToken: 'no-picture', widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 } }] };
 
@@ -281,6 +295,13 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('button', { name: /^Cold store temperature/ }).click();
     await expect(page.getByRole('radio', { name: /First floor/ })).toBeChecked();
   }, says: /In Store/ },
+  { name: 'equipment', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: /^Air handler/ }).click(); }, says: /The arrow on the drawing/ },
+  { name: 'equipment-new', over: { BuildingDraft: equipped }, go: async (page) => { await edit(page, 'Equipment'); await page.getByRole('button', { name: 'Valve', exact: true }).click(); }, says: /Click on the drawing where/ },
+  { name: 'equipment-pipes', over: { BuildingDraft: equipped }, go: async (page) => {
+    await edit(page, 'Equipment');
+    await page.getByRole('button', { name: /^Buffer tank/ }).click();
+    await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  }, says: /Supply pipe/ },
   { name: 'edit-delete', over: { BuildingByToken: () => ({ buildingsByToken: [{ ...building, publishedVersion: null }] }) }, go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Delete' }).click();
@@ -364,6 +385,33 @@ test('the flat plan never asks for three.js, a choice stays from view to view, a
   await expect(page.getByRole('radio', { name: /Basement/ })).toBeChecked();
   await expect(page.locator('main svg [data-pin="leak-1"], main [data-pin="leak-1"]').first()).toBeVisible();
   await expect(page.getByTestId('chosen-device')).toContainText('Leak sensor');
+});
+
+test('equipment sent with the plan shows the last reading of its device, in the list and in 3D', async ({ page, baseURL }) => {
+  const piece = (key: string, label: string, kind: string, [x, y]: Corner, token: string | null, metricKey: string, more: Json = {}) => ({
+    key, label, kind, floorKey: 'g', roomKey: 'plant', base: [x, y, 0], yawDegrees: 0, size: [1.5, 1.5, 1.5], binding: { device: token && { token }, metricKey, thresholds: [], staleAfterSeconds: 180, ...more },
+  });
+  const equipment = [
+    piece('p1', 'Circulation pump', 'pump', [6, 3], 'pump-1', 'speed'), piece('p2', 'Standby pump', 'pump', [12, 3], 'pump-2', 'speed'),
+    piece('t1', 'Heating buffer', 'tank', [6, 9], 'tank-1', 'level', { min: 0, max: 100 }), piece('v1', 'Bypass valve', 'valve', [12, 9], null, ''), piece('f1', 'Extract fan', 'fan', [17, 9], 'fan-1', 'power'),
+  ];
+  await page.clock.setFixedTime('2026-12-29T08:06:00Z');
+  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => ({ publishedBuilding: { ...plan().publishedBuilding, equipment } }) });
+  await page.goto('/buildings/juniper-house');
+  const row = (name: string) => page.locator('[data-equipment]').filter({ hasText: name });
+  await expect(row('Circulation pump')).toContainText('Pump · Running');
+  await expect(row('Standby pump')).toContainText('Pump · Stopped');
+  await expect(row('Heating buffer')).toContainText('Tank · 72 % full');
+  await expect(row('Bypass valve')).toContainText('No device linked');
+  await expect(row('Extract fan')).toContainText('No numeric reading');
+  await row('Circulation pump').click();
+  await expect(page.getByTestId('chosen-equipment').getByRole('link', { name: 'Pump 1' })).toHaveAttribute('href', '/devices/pump-1');
+  await page.getByRole('radio', { name: '3D with walls' }).click();
+  await expect(page.locator('[data-tag="p1"]')).toHaveAttribute('aria-pressed', 'true');
+  await row('Heating buffer').click();
+  await expect(page.getByTestId('chosen-equipment')).toContainText('0 – 100');
+  await expect(page.locator('[data-tag="t1"]')).toBeVisible();
+  if (shots) await page.screenshot({ path: `${shots}/equipment-page-1440-light.png` });
 });
 
 for (const view of ['Stacked floors', '3D with walls']) test(`${view}: the view goes along when a chosen device moves to another floor`, async ({ page, baseURL }) => {
@@ -456,6 +504,40 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
   expect(await faults(page)).toEqual([]);
 });
 
+for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`equipment in ${language}, ${width}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', width, language, { BuildingDraft: equipped });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab').nth(2).click();
+  await page.getByRole('button', { name: /^Air handler/ }).click();
+  await page.locator('#equipment-floorHeight').fill('12');
+  await fullPageShot(page, shots, `equipment-${language}-${width}`);
+  expect(await faults(page)).toEqual([]);
+});
+
+for (const theme of ['light', 'dark']) test(`equipment is placed, moved and saved with the keyboard at 390 px, ${theme}`, async ({ page, baseURL }) => {
+  let sent = '';
+  await serve(page, baseURL!, theme, 390, 'en', { BuildingDraft: equipped, SaveBuildingDraft: ({ document }) => { sent = document as string; return { saveBuildingDraft: building }; } });
+  await edit(page, 'Equipment');
+  await page.getByRole('button', { name: 'Pump', exact: true }).press('Enter');
+  const canvas = page.getByTestId('canvas');
+  for (const key of ['ArrowDown', 'Enter']) await canvas.press(key);
+  await expect(page.getByText(/^Pump 1 is in /)).toBeVisible();
+  await page.getByRole('button', { name: 'Move on the drawing' }).press('Enter');
+  for (const key of ['Shift+ArrowLeft', 'ArrowUp', 'Enter']) await canvas.press(key);
+  await fullPageShot(page, shots, `equipment-placed-390-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  // Enter on the drawing chooses what is under the cursor, and the list chooses the same.
+  await page.getByRole('button', { name: /^Air handler/ }).press('Enter');
+  await expect(page.locator('#equipment-label')).toHaveValue('Air handler');
+  await canvas.press('Enter');
+  await expect(page.locator('#equipment-label')).toHaveValue('Pump 1');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText(/^The draft is saved/)).toBeVisible();
+  const { floors, equipment, pipes } = JSON.parse(sent);
+  expect([floors.length, equipment.length, pipes.length]).toEqual([3, 5, 1]);
+  expect(equipment[4].roomKey).toBe('plant');
+});
+
 test('a photo is turned upright, drawn afresh as PNG and stored by its content', async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', 1440, 'en');
   let body: Buffer | null = null;
@@ -496,4 +578,66 @@ test('signing out with unsaved rooms asks once, and leaves only when told to', a
   await expect(page.getByRole('textbox', { name: 'Name of the room' })).toBeHidden();
   await expect(page).not.toHaveURL(/juniper-house/);
   await expect(page.getByRole('dialog', { name: 'Leave without saving?' })).toBeHidden();
+});
+
+/** The rooms of two customers' areas on two floors, as the server gives them to a member limited to them. */
+const customerView = (withheld = false) => ({ buildingView: { name: building.name, positionWithheld: withheld, floors: [['plant', 'corridor', 'store'], ['switch']].map((keys, i) => ({
+  number: i + 1,
+  rooms: shapes.filter(([key]) => keys.includes(key)).map(([key, , corners]) => ({
+    key, areaToken: key === 'corridor' ? null : key, outline: corners.map(([x, y]) => ({ x: x - corners[0][0], y: y - corners[0][1] })),
+    devices: things.filter((d) => d[1] === key).map(([token, , , at]) => ({ token, position: withheld ? null : { x: at![0] - corners[0][0], y: at![1] - corners[0][1], z: 1 } })),
+  })),
+})) } });
+async function asCustomer(page: Page, baseURL: string, theme: string, width: number, language: string, answer: unknown) {
+  await serve(page, baseURL, theme, width, language, {
+    BuildingView: () => answer,
+    AreaByToken: ({ tokens }) => ({ areasByToken: (tokens as string[]).map((token) => ({ token, name: shapes.find(([key]) => key === token)![1] })) }),
+    DeviceNames: ({ tokens }) => ({ devicesByToken: (tokens as string[]).map((token) => ({ token, name: things.find((d) => d[0] === token)![2] })) }),
+  });
+  const [head, claims, tail] = sessionToken().split('.');
+  const token = [head, Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(claims, 'base64url').toString()), scp: ['customer:harbor'] })).toString('base64url'), tail].join('.');
+  await page.addInitScript((accessToken) => localStorage.setItem('dc-auth', JSON.stringify({ accessToken, refreshToken: accessToken })), token);
+  const asked: string[] = [];
+  page.on('request', (request) => { if (request.url().endsWith('/graphql')) asked.push(/(?:query|mutation)\s+(\w+)/.exec(request.postDataJSON().query)![1]); });
+  await page.goto(PLAN);
+  return asked;
+}
+
+for (const width of [1440, 390]) for (const theme of ['light', 'dark']) for (const [name, answer, says] of [
+  ['rooms', customerView(), 'Each room is drawn by itself'], ['withheld', customerView(true), 'not where it stands'], ['none', { buildingView: null }, 'This building is not available.'],
+] as const) test(`customer-${name} ${width} ${theme}`, async ({ page, baseURL }) => {
+  if (theme === 'dark') test.skip(!shots, 'its layout is the light one');
+  const asked = await asCustomer(page, baseURL!, theme, width, 'en', answer);
+  await expect(page.getByText(says).first()).toBeVisible();
+  await expect(page.locator('main polygon')).toHaveCount(name === 'none' ? 0 : 3);
+  await expect(page.locator('[data-pin]')).toHaveCount(name === 'rooms' ? 7 : 0);
+  if (name === 'rooms') await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-label', /9\.6/);
+  await page.evaluate(() => document.fonts.ready);
+  await fullPageShot(page, shots, `customer-${name}-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  expect(asked.filter((op) => /^(Buildings?|BuildingByToken|PublishedBuilding|BuildingDraft|BuildingVersions|DeviceMetricVocabulary)$/.test(op))).toEqual([]);
+});
+
+for (const language of ['de', 'es', 'zh-CN']) test(`customer-withheld in ${language}, 390`, async ({ page, baseURL }) => {
+  await asCustomer(page, baseURL!, 'light', 390, language, customerView(true));
+  await expect(page.locator('main polygon')).toHaveCount(3);
+  await fullPageShot(page, shots, `customer-withheld-${language}-390`);
+  expect(await faults(page)).toEqual([]);
+});
+
+test('a customer picks a floor, a room and a device with the keyboard at 390 px', async ({ page, baseURL }) => {
+  await asCustomer(page, baseURL!, 'light', 390, 'en', customerView());
+  await page.getByRole('radio', { name: 'Floor 1' }).focus();
+  await page.keyboard.press('ArrowRight', { delay: 80 });
+  await expect(page.getByRole('radio', { name: 'Floor 2' })).toBeChecked();
+  await expect(page.locator('[data-pin]')).toHaveCount(1);
+  await page.keyboard.press('Tab');
+  await expect(page.locator('[data-pin="meter-1"]')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('chosen-device')).toContainText('Switch room, Floor 2');
+  await page.getByRole('button', { name: /Cold store temperature/ }).last().focus();
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('radio', { name: /^Floor 1/ })).toBeChecked();
+  await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-room-drawing]').filter({ has: page.locator('[data-pin="cold-1"]') })).toBeInViewport();
 });

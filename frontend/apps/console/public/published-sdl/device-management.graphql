@@ -11793,6 +11793,7 @@ type BuildingDraft {
     """Complete plan JSON without placements.""" document: String!
     """Revision to echo on edits.""" updatedAt: String!
     """Whether a plan with several floors can be saved now.""" severalFloors: Boolean!
+    """Whether a plan with equipment can be saved now.""" equipmentWrites: Boolean!
 }
 
 """Preview. A building in this tenant."""

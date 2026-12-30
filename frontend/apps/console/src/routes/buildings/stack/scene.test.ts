@@ -3,11 +3,13 @@
 
 // The real scene with real three.js shapes and a clock of our own. Only the graphics card is replaced.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DESKTOP, extentOf, type Marked, type StackFloor } from './geometry';
+import { footprint, type Kind } from '../equipment';
+import type { Body } from './bodies';
+import { DESKTOP, PHONE, extentOf, type Marked, type StackFloor } from './geometry';
 import type { Palette } from './palette';
 import { mount, type Frame, type SceneState, type StackStage } from './scene';
 
-const gpu = vi.hoisted(() => ({ lost: vi.fn(), opened: 0 }));
+const gpu = vi.hoisted(() => ({ lost: vi.fn(), opened: 0, world: undefined as unknown as Scene }));
 vi.mock('three', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   WebGLRenderer: class {
@@ -16,7 +18,7 @@ vi.mock('three', async (importOriginal) => ({
     setPixelRatio(ratio: number) { this.ratio = ratio; }
     getPixelRatio() { return this.ratio; }
     setSize() {}
-    render(world: { updateMatrixWorld(): void }) { world.updateMatrixWorld(); }
+    render(world: Scene) { world.updateMatrixWorld(); gpu.world = world; }
     dispose() {}
     forceContextLoss = gpu.lost;
   },
@@ -30,7 +32,10 @@ const floor = (key: string, order: number, z: number, height = 3): StackFloor =>
 const floors = [floor('g', 0, 0), floor('1', 1, 3), floor('2', 2, 6)];
 const device = (token: string, on: string, x: number, y: number, z = 1): Marked & { token: string } =>
   ({ token, floor: on, room: `${on}-${x < 10 ? 'west' : 'east'}`, state: 'reporting', point: { x, y, z } });
-const palette = new Proxy({}, { ownKeys: () => ['card', 'primary', 'room', 'other', 'wall', 'chosen', 'alarm', 'chosenAlarm', 'warning', 'quiet', 'alarmMark', 'warningMark'], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }), get: () => [0.5, 0.5, 0.5] }) as Palette;
+const palette = new Proxy({}, { ownKeys: () => ['card', 'primary', 'room', 'other', 'wall', 'chosen', 'alarm', 'chosenAlarm', 'warning', 'quiet', 'steel', 'chosenSteel', 'ink', 'alarmMark', 'warningMark'], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }), get: () => [0.5, 0.5, 0.5] }) as Palette;
+
+interface Mesh { isInstancedMesh?: boolean; instanceMatrix: { array: Float32Array }; count: number; geometry: { getAttribute(name: string): { count: number } } }
+interface Scene { updateMatrixWorld(): void; children: Mesh[] }
 
 let jobs: Set<FrameRequestCallback>;
 let clock: number;
@@ -56,7 +61,7 @@ beforeEach(() => {
   Object.defineProperties(canvas, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
   stage = mount(canvas, (frame) => { last = frame; });
   resized();
-  state = { floors, extent: extentOf(floors), kind: 'stack', chosen: { floor: 'g' }, rooms: new Map(), dots: [], palette, limits: DESKTOP, motion: true };
+  state = { floors, extent: extentOf(floors), kind: 'stack', chosen: { floor: 'g' }, rooms: new Map(), dots: [], bodies: [], palette, limits: DESKTOP, motion: true };
   stage.update(state);
   rest();
 });
@@ -130,4 +135,85 @@ it('draws with other pixels in the same graphics context', () => {
   rest();
   expect(gpu.opened).toBe(1);
   expect(gpu.lost).not.toHaveBeenCalled();
+});
+
+describe('equipment', () => {
+  const body = (key: string, x: number, y: number, more: Partial<Body> = {}): Body =>
+    ({ key, kind: 'pump', floorKey: '2', roomKey: `2-${x < 10 ? 'west' : 'east'}`, base: [x, y, 0], yawDegrees: 0, size: [1, 2, 1.5], look: 'running', ...more });
+  const instanced = () => gpu.world.children.filter((mesh) => mesh.isInstancedMesh);
+  /** Where a point of the unit box of the first piece is drawn, up being y. */
+  const drawnAt = ([x, y, z]: number[]) => {
+    const m = instanced()[0].instanceMatrix.array;
+    return [0, 1, 2].map((i) => m[i] * x + m[4 + i] * y + m[8 + i] * z + m[12 + i]);
+  };
+  const { centre } = extentOf(floors);
+
+  it('stands as high as its floor and its own height over it, each once', () => {
+    change({ kind: 'full', chosen: { floor: '2' }, bodies: [body('a', 5, 5, { base: [5, 5, 0.7] })] });
+    rest();
+    expect(drawnAt([0, 0, 0])[1]).toBeCloseTo(6.7, 4);
+    expect(drawnAt([0, 1, 0])[1]).toBeCloseTo(8.2, 4);
+  });
+
+  it.each([0, 90, 200, 315])('is turned as the plan turns it: %s degrees', (yawDegrees) => {
+    const it = body('a', 5, 4, { yawDegrees });
+    change({ kind: 'full', chosen: { floor: '2' }, bodies: [it] });
+    rest();
+    const [x, y] = footprint({ ...it, label: '', binding: {} }).front;
+    const front = drawnAt([0, 0, -0.5]);
+    expect([front[0] + centre[0], centre[1] - front[2]]).toEqual([expect.closeTo(x, 4), expect.closeTo(y, 4)]);
+  });
+
+  it('answers with the piece that is pressed and not the one beside it, whichever kind stands between', () => {
+    const kinds: Kind[] = ['pump', 'pump', 'tank', 'pump', 'valve', 'fan'];
+    const row = kinds.map((kind, i) => body(`e${i}`, 2 + i * 1.3, 5, { kind, look: i % 2 ? 'stopped' : 'fault' }));
+    change({ kind: 'full', chosen: { floor: '2' }, bodies: row });
+    rest();
+    for (const { key, base: [x, y] } of row) expect(stage.pick(...seen(x - 0.05, y, 0.7, '2'))).toEqual({ floor: '2', room: '2-west', equipment: key });
+    expect(stage.pick(...seen(15, 2, 0, '2'))).toEqual({ floor: '2', room: '2-east' });
+  });
+
+  it('is not found behind a wall, and in the whole building only on the floor that is looked into', () => {
+    change({ kind: 'full', chosen: { floor: 'g' } });
+    stage.move({ yaw: Math.PI / 2, pitch: -2, held: true });
+    change({ bodies: [body('near', 19, 5, { floorKey: 'g' }), body('far', 9, 5, { floorKey: 'g' }), body('above', 15, 5)] });
+    rest();
+    const hit = [19, 9].map((x) => stage.pick(...seen(x, 5, 0.7, 'g'))?.equipment);
+    expect(hit.filter(Boolean)).toHaveLength(1);
+    expect(last.topOf('near')).not.toBeNull();
+    expect(last.topOf('above')).toBeNull();
+  });
+
+  it('stays below the floor above when the floors are pulled apart, and on a phone is on the chosen floor alone', () => {
+    const tall = body('a', 5, 5, { floorKey: 'g', size: [1, 1, 3] });
+    const many = Array.from({ length: 40 }, (_, i) => floor(`f${i}`, i, i * 3));
+    change({ floors: many, extent: extentOf(many), chosen: { floor: 'f9' }, bodies: [{ ...tall, floorKey: 'f3' }] });
+    rest();
+    expect(drawnAt([0, 1, 0])[1]).toBeLessThan(drawnAt([0, 0, 0])[1] + last.level(4) - last.level(3));
+    change({ limits: PHONE });
+    rest();
+    expect(instanced()).toHaveLength(0);
+  });
+
+  it('shows each state by another form, not by colour alone', () => {
+    const form = (more: Partial<Body>) => { change({ kind: 'full', chosen: { floor: '2' }, bodies: [body('a', 5, 5, more)] }); rest(); return instanced().slice(1).map(({ geometry }) => geometry.getAttribute('position').count).join(); };
+    for (const kind of ['pump', 'fan', 'valve'] as const) {
+      const array = () => Array.from((instanced()[1].geometry.getAttribute('position') as unknown as { array: Float32Array }).array).join();
+      const forms = (['running', 'stopped', 'fault', 'unknown'] as const).map((look) => { form({ kind, look }); return array(); });
+      expect(new Set(forms).size).toBe(4);
+    }
+    form({ kind: 'tank', fill: 0.25 });
+    const low = instanced()[1].instanceMatrix.array[5];
+    form({ kind: 'tank', fill: 0.75 });
+    expect(instanced()[1].instanceMatrix.array[5]).toBeCloseTo(low * 3, 4);
+  });
+
+  it('two hundred of them take few triangles and few drawings', () => {
+    const kinds: Kind[] = ['pump', 'fan', 'valve', 'tank'];
+    const looks = ['running', 'stopped', 'fault', 'unknown'] as const;
+    change({ kind: 'full', chosen: { floor: '2' }, bodies: Array.from({ length: 200 }, (_, i) => body(`e${i}`, 1 + (i % 18), 1 + (i % 7), { kind: kinds[i % 4], look: looks[(i >> 2) % 4], fill: 0.5 })) });
+    rest();
+    expect(instanced().length).toBeLessThanOrEqual(12);
+    expect(instanced().reduce((sum, { geometry, count }) => sum + (geometry.getAttribute('position').count / 3) * count, 0)).toBeLessThan(60_000);
+  });
 });

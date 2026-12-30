@@ -5,15 +5,16 @@
 // generated documents, so the first download does not carry them.
 import { GraphQLRequestError, gql, isForbiddenError, isStaleWrite, resolveAuthToken, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/buildings';
-import type { BuildingCreateRequest, BuildingsQuery, PlaceDeviceRequest, PublishedBuildingQuery, UnplaceDeviceRequest } from '@/gql/buildings/graphql';
+import type { BuildingCreateRequest, BuildingsQuery, BuildingViewQuery, PlaceDeviceRequest, PublishedBuildingQuery, UnplaceDeviceRequest } from '@/gql/buildings/graphql';
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import { serverErrorCode } from '@/i18n/signInError';
-import { refusedAsUnserved, unservedField } from './rolling-upgrade';
+import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
 
 export type Building = BuildingsQuery['buildings']['results'][number];
 export type BuildingPlan = NonNullable<PublishedBuildingQuery['publishedBuilding']>;
 export type BuildingFloor = BuildingPlan['floors'][number];
 export type BuildingRoom = BuildingFloor['rooms'][number];
+export type BuildingView = NonNullable<BuildingViewQuery['buildingView']>;
 export type FloorPicture = NonNullable<BuildingFloor['picture']>;
 
 /** The session this was called in: a request of an earlier one is neither sent nor answered. */
@@ -108,12 +109,41 @@ const PUBLISHED_BUILDING = graphql(`
   }
 `);
 
+const BUILDING_VIEW = graphql(`
+  query BuildingView($token: String!) {
+    buildingView(token: $token) {
+      name
+      positionWithheld
+      floors {
+        number
+        rooms {
+          key
+          areaToken
+          outline {
+            x
+            y
+          }
+          devices {
+            token
+            position {
+              x
+              y
+              z
+            }
+          }
+        }
+      }
+    }
+  }
+`);
+
 const BUILDING_DRAFT = graphql(`
   query BuildingDraft($token: String!) {
     buildingDraft(token: $token) {
       document
       updatedAt
       severalFloors
+      equipmentWrites
     }
   }
 `);
@@ -192,7 +222,7 @@ export type BuildingRefusal = 'upgrading' | 'off';
 const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
   .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)))
   // A release that knows only one floor.
-  .concat(unservedField('BuildingPlan', 'floors'), unservedField('BuildingDraft', 'severalFloors'));
+  .concat(unservedField('BuildingPlan', 'floors'), unservedField('BuildingDraft', 'severalFloors'), unservedField('BuildingDraft', 'equipmentWrites'));
 
 /** The server's code when the buildings preview is off, given to a caller who has the rights. */
 const switchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';
@@ -226,18 +256,28 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
   });
 }
 
+/** The part of the live plan a member limited to some customers may see. Null without saying why. */
+export async function readBuildingView(token: string, session: Session): Promise<BuildingView | null> {
+  return (await servedAfterUpgrade(unservedField('Query', 'buildingView'), () => gql('device-management', BUILDING_VIEW, { token }, session))).buildingView;
+}
+
 /**
  * The plan being worked on, and the building it belongs to. They are two reads: only the same edit time
  * says that both are of one building at one moment, and not of one that was deleted and made anew
  * under its ID in between. Otherwise both are read again.
+ * `forbidden`: the building may be read and its draft may not.
  */
-export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string; severalFloors: boolean } | null | BuildingRefusal> {
+export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string; severalFloors: boolean; equipmentWrites: boolean } | 'forbidden' | null | BuildingRefusal> {
   return answered(async () => {
     for (let turn = 0; turn < TRIES; turn++) {
       const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
-      const draft = building && (await gql('device-management', BUILDING_DRAFT, { token }, session)).buildingDraft;
-      if (!draft) return null;
-      if (draft.updatedAt === building.updatedAt) return { building, draft: draft.document, severalFloors: draft.severalFloors };
+      if (!building) return null;
+      const draft = await gql('device-management', BUILDING_DRAFT, { token }, session).then((data) => data.buildingDraft, (err: unknown) => {
+        if (isForbiddenError(err)) return 'forbidden' as const;
+        throw err;
+      });
+      if (!draft || draft === 'forbidden') return draft;
+      if (draft.updatedAt === building.updatedAt) return { building, draft: draft.document, severalFloors: draft.severalFloors, equipmentWrites: draft.equipmentWrites };
     }
     throw new Error('the building kept changing while it was read');
   });

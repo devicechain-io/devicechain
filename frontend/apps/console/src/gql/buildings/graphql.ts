@@ -89,12 +89,19 @@ export type PublishedBuildingQueryVariables = Exact<{
 
 export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floors: Array<{ key: string, name: string, short: string, order: number, z: number, height: number, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }>, placements: Array<{ deviceToken: string, floorKey: string | null, roomKey: string | null, point: { x: number, y: number, z: number } | null }> } | null };
 
+export type BuildingViewQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type BuildingViewQuery = { buildingView: { name: string, positionWithheld: boolean, floors: Array<{ number: number, rooms: Array<{ key: string, areaToken: string | null, outline: Array<{ x: number, y: number }>, devices: Array<{ token: string, position: { x: number, y: number, z: number } | null }> }> }> } | null };
+
 export type BuildingDraftQueryVariables = Exact<{
   token: string;
 }>;
 
 
-export type BuildingDraftQuery = { buildingDraft: { document: string, updatedAt: string, severalFloors: boolean } | null };
+export type BuildingDraftQuery = { buildingDraft: { document: string, updatedAt: string, severalFloors: boolean, equipmentWrites: boolean } | null };
 
 export type BuildingVersionsQueryVariables = Exact<{
   token: string;
@@ -261,12 +268,40 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<PublishedBuildingQuery, PublishedBuildingQueryVariables>;
+export const BuildingViewDocument = new TypedDocumentString(`
+    query BuildingView($token: String!) {
+  buildingView(token: $token) {
+    name
+    positionWithheld
+    floors {
+      number
+      rooms {
+        key
+        areaToken
+        outline {
+          x
+          y
+        }
+        devices {
+          token
+          position {
+            x
+            y
+            z
+          }
+        }
+      }
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<BuildingViewQuery, BuildingViewQueryVariables>;
 export const BuildingDraftDocument = new TypedDocumentString(`
     query BuildingDraft($token: String!) {
   buildingDraft(token: $token) {
     document
     updatedAt
     severalFloors
+    equipmentWrites
   }
 }
     `) as unknown as TypedDocumentString<BuildingDraftQuery, BuildingDraftQueryVariables>;

@@ -15,7 +15,7 @@ it.each([[0, null], [1, /^1 more device with an alarm has no marker here/], [2, 
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   const floors: StackFloor[] = [{ key: 'g', name: 'Ground floor', short: 'G', order: 0, z: 0, height: 3, rooms: [{ key: 'hall', name: 'Hall', polygon: [{ x: 0, y: 0 }, { x: 9, y: 0 }, { x: 9, y: 9 }] }] }];
   const devices = Array.from({ length: DESKTOP.pins + over }, (_, i): PlanDevice => ({ token: `d${i}`, name: `Sensor ${i}`, floor: 'g', room: 'hall', point: { x: 5, y: 2, z: 1 }, alarms: [], readings: [], unread: false, state: i < DESKTOP.pins ? 'alarm' : 'warning' }));
-  const { container } = render(<StackView floors={floors} devices={devices} kind="full" chosen={{ floor: 'g', room: null, device: null } as never} onSelect={() => {}} onUnavailable={() => {}} />);
+  const { container } = render(<StackView floors={floors} devices={devices} equipment={[]} kind="full" chosen={{ floor: 'g', room: null, device: null } as never} onSelect={() => {}} onUnavailable={() => {}} />);
   expect(container.querySelectorAll('[data-pin]')).toHaveLength(DESKTOP.pins);
   if (said) expect(await screen.findByText(said)).toBeTruthy();
   else expect(screen.queryByText(/no marker here/)).toBeNull();

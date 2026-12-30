@@ -17,13 +17,18 @@ interface Gl { frames: number; calls: number; triangles: number; dots: number }
 const countDrawing = (page: Page) => page.addInitScript(() => {
   const gl: Gl = { frames: 0, calls: 0, triangles: 0, dots: 0 };
   Object.assign(window, { gl });
-  const { drawArrays, clear } = WebGL2RenderingContext.prototype;
+  const { drawArrays, drawArraysInstanced, clear } = WebGL2RenderingContext.prototype;
   WebGL2RenderingContext.prototype.clear = function (mask) { Object.assign(gl, { frames: gl.frames + 1, calls: 0, triangles: 0, dots: 0 }); clear.call(this, mask); };
   WebGL2RenderingContext.prototype.drawArrays = function (mode, first, count) {
     gl.calls += 1;
     if (mode === this.TRIANGLES) gl.triangles += count / 3;
     if (mode === this.POINTS) gl.dots += count;
     drawArrays.call(this, mode, first, count);
+  };
+  WebGL2RenderingContext.prototype.drawArraysInstanced = function (mode, first, count, times) {
+    gl.calls += 1;
+    gl.triangles += (count / 3) * times;
+    drawArraysInstanced.call(this, mode, first, count, times);
   };
 });
 const drawn = (page: Page) => page.evaluate(() => ({ ...(window as unknown as { gl: Gl }).gl }));
@@ -64,6 +69,25 @@ async function under(page: Page, device: string) {
   await settled(page);
   const box = (await page.locator(`[data-pin="${device}"]`).boundingBox())!;
   return { x: box.x + box.width / 2, y: box.y + box.height + 5 };
+}
+
+/** Turns the building by hand for 120 frames and says how long they took. */
+async function turning(page: Page) {
+  const times = await page.evaluate(async () => {
+    const target = document.querySelector('[role=application]')!;
+    const box = target.getBoundingClientRect();
+    const send = (type: string, x: number) => target.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: box.left + x, clientY: box.top + 200, buttons: 1, bubbles: true }));
+    Element.prototype.setPointerCapture = () => {};
+    const all: number[] = [];
+    const next = () => new Promise<number>((resolve) => { requestAnimationFrame(resolve); });
+    send('pointerdown', 100);
+    let last = await next();
+    for (let i = 1; i <= 120; i++) { send('pointermove', 100 + i * 2); const now = await next(); all.push(now - last); last = now; }
+    send('pointerup', 340);
+    return all.sort((a, b) => a - b);
+  });
+  const card = await page.evaluate(() => { const gl = document.createElement('canvas').getContext('webgl2')!; return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')!.UNMASKED_RENDERER_WEBGL); });
+  return { middleMs: times[60], slowestTwentiethMs: times[114], card };
 }
 
 for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'dark']) for (const width of [1440, 400]) {
@@ -240,6 +264,119 @@ test('after the graphics context is lost the flat plan is back with the same cho
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+// ---- Equipment
+
+/** Just under its name, on the body itself. */
+async function onBody(page: Page, name: string) {
+  await settled(page);
+  const box = (await page.locator('[data-tag]:visible').filter({ hasText: name }).boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height + 9 };
+}
+
+for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'dark']) for (const width of [1440, 400]) test(`equipment, ${view}, ${theme}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, `equipment&theme=${theme}`, view);
+  await toFloor(page, 'B1');
+  await expect(page.locator('[data-tag]:visible').filter({ hasText: 'Booster pump' })).toBeVisible();
+  await settled(page);
+  await expectPainted(page, theme);
+  await fullPageShot(page, shots, `equipment-${view}-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  await page.locator('[data-equipment]').filter({ hasText: 'Buffer tank' }).click();
+  await expect(page.getByTestId('chosen-equipment')).toContainText('72 % full');
+  await expect(page.locator('[data-tag]:visible').filter({ hasText: 'Buffer tank' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('application').scrollIntoViewIfNeeded();
+  await settled(page);
+  await fullPageShot(page, shots, `equipment-tank-${view}-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+});
+
+for (const lang of ['de', 'es', 'zh-CN']) test(`equipment in ${lang}`, async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 900 });
+  await page.goto(`/e2e/page/building-stack.html?equipment&lang=${lang}`);
+  await page.locator('[data-equipment="eq-8"]').click();
+  await expect(page.getByTestId('chosen-equipment')).toBeVisible();
+  await page.locator('[data-shot-option="full"]').click();
+  await expect(page.locator('[data-tag="eq-8"]')).toBeVisible();
+  await fullPageShot(page, shots, `equipment-${lang}-400`);
+  expect(await faults(page)).toEqual([]);
+});
+
+test('equipment is chosen on its body, by its name, with the keyboard and in the list, and stays chosen from view to view', async ({ page }) => {
+  await open(page, 'equipment', 'full');
+  await toFloor(page, 'B1');
+  const tank = await onBody(page, 'Buffer tank');
+  await page.mouse.click(tank.x, tank.y);
+  expect(await chosen(page)).toBe('b/plant/eq-7');
+  const pump = await onBody(page, 'Booster pump');
+  await page.mouse.click(pump.x, pump.y);
+  expect(await chosen(page)).toBe('b/plant/eq-2');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('Fault');
+  await expect(page.locator('[data-equipment="eq-2"]')).toHaveAttribute('aria-pressed', 'true');
+  await show(page, 'plan');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('Booster pump');
+  await show(page, 'stack');
+  await expect(page.locator('[data-tag="eq-2"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-tag="eq-2"]').click();
+  expect(await chosen(page)).toBe('b//');
+  await page.locator('[data-tag="eq-2"]').focus();
+  await page.keyboard.press('Enter');
+  expect(await chosen(page)).toBe('b/plant/eq-2');
+  // One without a device says so, and is chosen from another floor too.
+  await toFloor(page, '2');
+  await page.locator('[data-equipment]').filter({ hasText: 'Spare tank' }).focus();
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('No device linked');
+  expect(await chosen(page)).toBe('b/plant/eq-9');
+  await expect(page.locator('[data-tag="eq-9"]')).toBeVisible();
+  await page.getByRole('application').focus();
+  await page.keyboard.press('Escape');
+  expect(await chosen(page)).toBe('b//');
+});
+
+test('the list keeps the equipment and the choice when the graphics go', async ({ page }) => {
+  await open(page, 'equipment');
+  await page.locator('[data-equipment="eq-2"]').click();
+  await lose(page);
+  await expect(page.getByRole('alert')).toContainText('The 3D view stopped');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('Booster pump');
+  await expect(page.locator('[data-equipment]')).toHaveCount(10);
+  await page.locator('[data-equipment="eq-7"]').click();
+  await expect(page.getByTestId('chosen-equipment')).toContainText('72 % full');
+});
+
+test('equipment whose place is withheld is in the list and nowhere in the picture', async ({ page }) => {
+  await open(page, 'withheld');
+  await toFloor(page, 'B1');
+  const bare = await settled(page);
+  await open(page, 'equipment&withheld');
+  await toFloor(page, 'B1');
+  const { triangles, calls } = await settled(page);
+  expect([triangles, calls]).toEqual([bare.triangles, bare.calls]);
+  await expect(page.locator('[data-tag]')).toHaveCount(0);
+  await expect(page.locator('[data-equipment]')).toHaveCount(10);
+});
+
+test('nothing is drawn while equipment that runs just stands there', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await open(page, 'equipment', 'full');
+  await toFloor(page, 'B1');
+  const { frames } = await settled(page);
+  await page.evaluate(() => (window as unknown as { readAgain(): void }).readAgain());
+  await page.waitForTimeout(1500);
+  expect((await drawn(page)).frames).toBe(frames);
+});
+
+for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) test(`two hundred pieces of equipment, ${view}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, 'equipment=200', view);
+  const { calls, triangles } = await settled(page);
+  expect(triangles).toBeGreaterThan(20_000);
+  expect(triangles).toBeLessThanOrEqual(150_000);
+  expect(calls).toBeLessThanOrEqual(150);
+  if (process.env.STACK_MEASURE) console.log(JSON.stringify({ equipment: 200, view, width, calls, triangles, ...await turning(page) }));
+});
+
 test('without WebGL the flat plan stays and says so', async ({ page }) => {
   await page.addInitScript(() => {
     const { getContext } = HTMLCanvasElement.prototype;
@@ -387,19 +524,5 @@ for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) 
   // Not the whole page: the list of 2,000 devices is longer than a picture can be.
   if (shots) await page.screenshot({ path: `${shots}/limit-${view}-${width}.png` });
   if (!process.env.STACK_MEASURE) return;
-  const times = await page.evaluate(async () => {
-    const target = document.querySelector('[role=application]')!;
-    const box = target.getBoundingClientRect();
-    const send = (type: string, x: number) => target.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX: box.left + x, clientY: box.top + 200, buttons: 1, bubbles: true }));
-    Element.prototype.setPointerCapture = () => {};
-    const all: number[] = [];
-    const next = () => new Promise<number>((resolve) => { requestAnimationFrame(resolve); });
-    send('pointerdown', 100);
-    let last = await next();
-    for (let i = 1; i <= 120; i++) { send('pointermove', 100 + i * 2); const now = await next(); all.push(now - last); last = now; }
-    send('pointerup', 340);
-    return all.sort((a, b) => a - b);
-  });
-  const card = await page.evaluate(() => { const gl = document.createElement('canvas').getContext('webgl2')!; return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')!.UNMASKED_RENDERER_WEBGL); });
-  console.log(JSON.stringify({ view, width, calls, triangles, middleMs: times[60], slowestTwentiethMs: times[114], card }));
+  console.log(JSON.stringify({ view, width, calls, triangles, ...await turning(page) }));
 });

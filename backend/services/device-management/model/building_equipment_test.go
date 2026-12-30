@@ -76,6 +76,7 @@ func TestEquipmentCeiling(t *testing.T) {
 	body := strings.Replace(pumpBody, "[1,2,1]", "[1,2,1.0005]", 1)
 	_, _, err := readBuildingDocument([]byte(equipmentDoc(planWith(squareRoom), body)), true)
 	require.ErrorContains(t, err, "height")
+	require.ErrorAs(t, err, new(*InvalidArgumentError), "the editor shows this reason")
 }
 
 func TestEquipmentAnchor(t *testing.T) {
@@ -144,6 +145,35 @@ func TestEquipmentVersionShape(t *testing.T) {
 	require.Contains(t, string(doc), `"equipment":[]`)
 	_, _, err = readBuildingDocument([]byte(strings.TrimSuffix(string(doc), "}")+`,"pipes":[]}`), false)
 	require.NoError(t, err)
+}
+
+func TestBuildingGroundKeyV1ToV3(t *testing.T) {
+	enableBuildingV3(t)
+	for _, published := range []bool{false, true} {
+		api, ctx, b := readyBuilding(t)
+		if published {
+			_, err := api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "author")
+			require.NoError(t, err)
+			b, err = api.BuildingByToken(ctx, "hq")
+			require.NoError(t, err)
+		}
+		doc := equipmentDoc(string(b.Draft))
+		_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), strings.Replace(doc, `"key":"g"`, `"key":"replacement"`, 1))
+		require.ErrorContains(t, err, "ground floor key")
+		_, err = api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), doc)
+		require.NoError(t, err)
+	}
+}
+
+func TestBuildingV3DisabledDowngrade(t *testing.T) {
+	enableBuildingV3(t)
+	api, ctx, doc := buildingFixture(t)
+	b := seedReadyBuilding(t, api, ctx, bindingDoc(doc, bindingDevice(t, api, ctx, "motor"), bindingDevice(t, api, ctx, "meter")))
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "false")
+	for _, lower := range []string{doc, string(planBytes(t, twoFloors(t, doc)))} {
+		_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), lower)
+		require.ErrorIs(t, err, ErrBuildingConflict)
+	}
 }
 
 func TestBuildingV3WriteRefused(t *testing.T) {

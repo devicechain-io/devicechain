@@ -130,6 +130,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusedAsUnserved",
 		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingView": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the building page of a member limited to some customers sends it. servedAfterUpgrade recognises an older pod's refusal and the page says it is available after the upgrade. It is a read, so nothing ran.",
+	},
 	"frontend/apps/console/src/gql/favourites/graphql.ts#MyFavourites": {
 		Probe:  "frontend/apps/console/src/lib/api/favourites.ts",
 		Symbol: "servedAfterUpgrade",

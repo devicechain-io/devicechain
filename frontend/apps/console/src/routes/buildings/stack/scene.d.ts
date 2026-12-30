@@ -1,6 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { Body } from './bodies';
 import type { Extent, Hit, Limits, Marked, StackFloor, StackKind, World } from './geometry';
 import type { Palette } from './palette';
 
@@ -9,10 +10,12 @@ export interface SceneState {
   floors: readonly StackFloor[];
   extent: Extent;
   kind: StackKind;
-  chosen: { floor: string; room?: string };
+  chosen: { floor: string; room?: string; equipment?: string };
   /** Rooms with an active alarm. */
   rooms: ReadonlyMap<string, 'alarm' | 'warning'>;
   dots: readonly Marked[];
+  /** All that may be drawn; which of it is depends on the view. */
+  bodies: readonly Body[];
   palette: Palette;
   limits: Limits;
   /** False: the camera jumps to where it goes. */
@@ -29,6 +32,8 @@ export interface Frame {
   /** Screen position of a place on the plan, `up` metres over the floor with this number. */
   project(plan: readonly [number, number], up: number, floor: number): [number, number];
   towards: World;
+  /** Screen position of the top of a piece of equipment. Null when it is not drawn. */
+  topOf(equipment: string): [number, number] | null;
 }
 
 export interface StackStage {
@@ -37,7 +42,7 @@ export interface StackStage {
   move(by: { yaw?: number; pitch?: number; zoom?: number; right?: number; up?: number; held?: boolean }): void;
   reset(): void;
   /** What someone sees there, also while the view is on its way. */
-  pick(left: number, top: number): (Hit & { device?: string }) | null;
+  pick(left: number, top: number): (Hit & { device?: string; equipment?: string }) | null;
   dispose(): void;
 }
 

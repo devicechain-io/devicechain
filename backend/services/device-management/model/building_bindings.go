@@ -67,6 +67,9 @@ func (plan *buildingPlan) bindingDevices(tx *gorm.DB, policy bindingPolicy, pins
 	devices, err := rdb.LoadByKeyBatches(ids, func(batch []uint) ([]*Device, error) {
 		return rdb.FindByIds[Device](q.Session(&gorm.Session{}), batch)
 	})
+	if rdb.IsLockNotAvailable(err) {
+		return nil, ErrBuildingConflict
+	}
 	if err != nil {
 		return nil, err
 	}

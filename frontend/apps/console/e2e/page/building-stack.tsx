@@ -5,6 +5,8 @@
 //
 //   building-stack.html                  four floors with a basement and an alarm on floor 2
 //   building-stack.html?size=limit       60 floors, 2,000 rooms and 2,000 devices, the most a building can hold
+//   &equipment                           pumps, fans, valves and tanks in every state in the basement
+//   &equipment=200                       as many as a building can hold, 100 of them on the ground floor
 //   &withheld                            the answer for someone who may not see where devices stand
 //   &lang=de                             the language (default en)
 //   &theme=dark                          dark; anything else is light
@@ -18,9 +20,12 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { byElevation, settled, toDevice, toFloor, toRoom, type FloorSelection } from '@/routes/buildings/floor-selection';
 import { FloorPicker } from '@/routes/buildings/FloorPicker';
+import type { Kind } from '@/routes/buildings/equipment';
+import { readEquipment, type Binding, type LiveEquipment } from '@/routes/buildings/live-equipment';
 import type { DeviceState } from '@/routes/buildings/live';
 import type { PlanDevice } from '@/routes/buildings/plan-device';
 import { PlanView } from '@/routes/buildings/PlanView';
+import { holds } from '@/routes/buildings/rings';
 import { RoomDeviceList } from '@/routes/buildings/RoomDeviceList';
 import { FLAT, PlanViews, type Shown } from '@/routes/buildings/stack/PlanViews';
 
@@ -80,6 +85,25 @@ const devices: PlanDevice[] = [
   { token: 'tag-12', name: 'Tool tag 12', room: null, floor: null, point: null, alarms: [], readings: [], unread: false, state: 'silent' },
 ];
 
+/** Kind, name, place, turn, size, value, and what is special about it. */
+type Piece = [kind: Kind, label: string, x: number, y: number, yaw: number, size: [number, number, number], value: number | null, more?: Partial<Binding> & { old?: true }];
+const PLANT: Piece[] = [
+  ['pump', 'Feed pump', 4, 8.4, 0, [1.4, 2, 1.4], 1], ['pump', 'Return pump', 8, 8.4, 0, [1.4, 2, 1.4], 0], ['pump', 'Booster pump', 12, 8.4, 90, [1.4, 2, 1.4], 98, { thresholds: [{ value: 90, level: 'critical' }] }],
+  ['fan', 'Supply fan', 4, 4.8, 0, [1.8, 1.8, 1.4], 1], ['fan', 'Exhaust fan', 8, 4.8, 30, [1.8, 1.8, 1.4], 1, { old: true }],
+  ['valve', 'Main valve', 12, 4.8, 0, [1, 1.8, 1.3], 1], ['valve', 'Drain valve', 16, 4.8, 45, [1, 1.8, 1.3], 0],
+  ['tank', 'Buffer tank', 16.5, 8.4, 0, [2.2, 2.2, 3], 72, { min: 0, max: 100 }], ['tank', 'Fuel tank', 20.5, 8.4, 0, [2.2, 2.2, 3], 40], ['tank', 'Spare tank', 20.5, 4.8, 0, [2.2, 2.2, 3], null, { device: null }],
+];
+const KINDS_ALL: Kind[] = ['pump', 'fan', 'valve', 'tank'];
+const wanted = query.get('equipment');
+const pieces: [string, string, Piece][] = wanted === null ? [] : wanted === '' ? PLANT.map((piece) => ['b', 'plant', piece])
+  : Array.from({ length: Number(wanted) }, (_, i) => [i % 2 ? floors[1].key : 'g', '', [KINDS_ALL[(i >> 1) % 4], `Unit ${i}`, 0.7 + ((i >> 1) % 20) * 1.75, 0.8 + Math.floor((i >> 1) / 20) * 3.9, (i * 37) % 360, [1, 1, 1.4], i % 7, { min: 0, max: 7 }]]);
+const now = Date.parse(time) + 30_000;
+const equipment: LiveEquipment[] = pieces.map(([floorKey, roomKey, [kind, label, x, y, yawDegrees, size, value, { old, ...more } = {}]], i) => readEquipment({
+  key: `eq-${i}`, label, kind, floorKey, base: withheld ? null : [x, y, 0], yawDegrees, size,
+  roomKey: roomKey || floors.find(({ key }) => key === floorKey)!.rooms.find(({ polygon }) => holds(polygon.map((p): [number, number] => [p.x, p.y]), [x, y]))!.key,
+  binding: { device: { token: `plc-${i}` }, metricKey: 'state', thresholds: [], staleAfterSeconds: 180, ...more },
+}, { allowed: true, now, readings: value === null ? [] : [{ id: String(i), name: 'state', value, textValue: null, occurredTime: old ? '2026-12-29T07:00:00Z' : time } as never] }));
+
 const top = floors[floors.length - 1];
 
 function Page() {
@@ -94,17 +118,17 @@ function Page() {
   const floor = plan.find(({ key }) => key === chosen.floor)!;
   const [view, show] = useState<Shown>(FLAT);
   return (
-    <main className="space-y-4 bg-background p-4 text-foreground" data-chosen={[chosen.floor, chosen.room, chosen.device].join('/')}>
+    <main className="space-y-4 bg-background p-4 text-foreground" data-chosen={[chosen.floor, chosen.room, chosen.device ?? chosen.equipment].join('/')}>
       <h1 className="text-lg font-semibold">Juniper House</h1>
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_23rem]">
         <div className="min-w-0">
           <FloorPicker floors={plan} value={floor.key} onChange={(key) => choose(toFloor(key))} />
-          <PlanViews shown={view} onShow={show} floors={plan} devices={devices} chosen={chosen} onSelect={choose}>
+          <PlanViews shown={view} onShow={show} floors={plan} devices={devices} equipment={equipment} chosen={chosen} onSelect={choose}>
             <PlanView rooms={floor.rooms} devices={devices.filter((d) => d.floor === floor.key)} picture={null} backdrop={null} chosen={chosen}
               onRoom={(room) => choose(toRoom(chosen, floor.key, room))} onDevice={(device) => choose(toDevice(chosen, device))} />
           </PlanViews>
         </div>
-        <RoomDeviceList floors={plan} devices={devices} chosen={chosen} onChoose={choose} />
+        <RoomDeviceList floors={plan} devices={devices} equipment={equipment} chosen={chosen} onChoose={choose} />
       </div>
     </main>
   );

@@ -270,12 +270,6 @@ var rawAllowDeviceManagement = rawAreaAllowList{
 	},
 	joins: []siteEntry{
 		{
-			Path: "backend/services/device-management/model/building_view.go", Func: "Api.BuildingView", Count: 1,
-			Why: "joins the visible rooms as a SUBQUERY that visibleBuildingSpaces builds through gorm, so the tenant and " +
-				"scope callbacks filter it as its own statement; the ON clause also equates room.tenant_id with " +
-				"p.tenant_id, which this guard cannot read through the subquery",
-		},
-		{
 			Path: "backend/services/device-management/model/api_delegated_alarm_proposals.go", Func: "visibleDelegatedAlarmChunk", Count: 1,
 			Why: "joins a SUBQUERY over devices that the device scope callbacks have already filtered to the " +
 				"calling tenant and the selected customer, and the ON clause also carries " +

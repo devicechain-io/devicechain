@@ -35,6 +35,9 @@ export function paletteOf(element: Element, dark: boolean) {
     chosenAlarm: mixed(room, alarm, 0.8),
     warning: mixed(room, warning, 0.35),
     quiet: mixed(card, ink, 0.55),
+    steel: mixed(card, ink, dark ? 0.62 : 0.5),
+    chosenSteel: mixed(mixed(card, ink, 0.5), primary, 0.6),
+    ink,
     alarmMark: alarm,
     warningMark: warning,
   };
