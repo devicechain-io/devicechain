@@ -96,6 +96,7 @@ var frozenPackageEdges = []string{
 	"internal/outcomeobserve -> model",
 	"internal/shareaccess -> model",
 	"model -> internal/intentseam",
+	"model -> internal/roomindex",
 	"model -> internal/selector",
 	"model -> model/identity",
 	"model -> packageclient",
