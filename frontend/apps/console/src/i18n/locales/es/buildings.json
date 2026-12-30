@@ -408,7 +408,7 @@
   "roomAgree": "Las reglas pueden usar «{{name}}» con su nueva forma",
   "roomsMoved": "No se publicó nada. Puede que una geocerca, un dispositivo o el marco local hayan cambiado desde que miraste.",
   "roomsNoRight": "No se publicó nada. Puede que este plano cambie una sala usada en reglas de alarma, y para confirmarlo hace falta el permiso para leer todas las posiciones, no solo las de instalación.",
-  "roomStillUsed": "No se publicó nada: «{{name}}» se usa en reglas de alarma y ya no está en el borrador. Deja de usarla en reglas más abajo o recupérala de una versión anterior.",
+  "roomStillUsed": "No se publicó nada: «{{name}}» se usa en reglas de alarma y ya no está en el borrador. Deja de usarla en reglas más abajo o recupera la versión anterior que la tiene.",
   "fenceOwned": "Esta geocerca pertenece a «{{room}}» en {{building}}",
   "fenceOwnedText": "Sigue a la sala y solo cambia con el plano del edificio.",
   "fenceToBuilding": "Abrir el edificio"
