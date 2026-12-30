@@ -238,6 +238,14 @@ it('a save over a plan someone else changed writes nothing and keeps the drawing
   expect(theDraft().floors[0].rooms[1].name).toBe('Freezer');
 });
 
+it('a refused save says that nothing was saved, not that nothing was published', async () => {
+  await rename('Freezer');
+  someoneElse('Their store');
+  click('Save');
+  expect(await screen.findByText(/^Nothing was saved\. Your drawing is still here/)).toBeTruthy();
+  expect(screen.queryByText(/Nothing was published/)).toBeNull();
+});
+
 it('a third change after the decision is a conflict again', async () => {
   await rename('Freezer');
   someoneElse('Their store');
@@ -466,7 +474,21 @@ it('publishing over a draft someone else changed publishes nothing', async () =>
   click('Publish');
   fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
   expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(screen.getByText(/^Nothing was published\. The draft you saved is still here/)).toBeTruthy();
+  expect(screen.queryByText(/Nothing was saved/)).toBeNull();
   expect(server.version).toBe(3);
+});
+
+it('a plan that went live just before someone saved another draft is told as live', async () => {
+  const live = on.PublishBuilding;
+  on.PublishBuilding = (v) => { const done = live(v); someoneElse('Their store'); return done; };
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  click('Publish');
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Publish' }));
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(screen.getByText('Version 4 is live.')).toBeTruthy();
+  expect(screen.queryByText(/Nothing was published/)).toBeNull();
 });
 
 it('without the right to read positions publishing is off and says why, and saving still works', async () => {

@@ -55,7 +55,11 @@ export function RoomDeviceList({ floors, devices, equipment = [], pipes = [], na
   const placeOf = (d: PlanDevice) => (d.room === null ? undefined : places.get(d.room)) ?? t('needsPlace');
 
   // A floor picked elsewhere is brought into view, by moving the list alone. Someone working in the list keeps their place.
+  // The floor the page opens with is not picked: the list starts at its top, where the alarms are.
+  const shownFloor = useRef(chosen.floor);
   useEffect(() => {
+    if (shownFloor.current === chosen.floor) return;
+    shownFloor.current = chosen.floor;
     const panel = list.current?.parentElement;
     const floor = list.current?.querySelector<HTMLElement>('[data-floor-shown]');
     if (!panel || !floor || panel.contains(document.activeElement)) return;

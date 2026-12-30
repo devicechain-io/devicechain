@@ -5,7 +5,7 @@
 import '@/i18n/config';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { setAuthTokenGetter } from '@devicechain/client';
 
 const h = vi.hoisted(() => ({ claims: { username: 'ann', authorities: ['*'] as string[], scopeAnchors: [] as string[] } }));
@@ -301,6 +301,19 @@ it('lists every floor, and a device or a room there brings its floor', async () 
   fireEvent.click(rows.getByRole('button', { name: /^Tank room/ }));
   expect(floorShown()).toMatch(/^B1/);
   expect(screen.queryByTestId('chosen-device')).toBeNull();
+});
+
+it('the list opens at its top, with the alarms in sight, and moves only to a floor that is picked', async () => {
+  const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.hasAttribute('data-floor-shown') ? 500 : 0, 100, 20);
+  });
+  onTestFinished(() => rects.mockRestore());
+  const rows = await inTower();
+  const panel = (await rows.findByRole('region', { name: 'Active alarms' })).parentElement!.parentElement!.parentElement!;
+  expect(panel.querySelector('[data-floor-shown]')).toBeTruthy();
+  expect(panel.scrollTop).toBe(0);
+  fireEvent.click(floors().getByRole('radio', { name: /Basement/ }));
+  await waitFor(() => expect(panel.scrollTop).toBe(484));
 });
 
 it('names the alarms of all floors, the most urgent first, marks their floors and goes there', async () => {

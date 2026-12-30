@@ -160,6 +160,7 @@
   "taken": "Version {{version}} ist jetzt im Entwurf. Veröffentlichen Sie ihn, damit sie sichtbar wird.",
   "conflictTitle": "Jemand anders hat diesen Plan geändert",
   "conflictText": "Es wurde nichts gespeichert. Ihre Zeichnung ist noch da. Behalten Sie sie, dann ersetzt Ihr nächstes Speichern die fremden Änderungen, oder laden Sie den anderen Plan und verlieren Sie Ihre.",
+  "conflictPublish": "Es wurde nichts veröffentlicht. Ihr gespeicherter Entwurf ist auf dieser Seite noch da. Behalten Sie ihn, dann ersetzt Ihr nächstes Speichern die fremden Änderungen, oder laden Sie den anderen Plan und verlieren Sie Ihren.",
   "mine": "Meine Zeichnung behalten",
   "mineKept": "Sie arbeiten mit Ihrer eigenen Zeichnung weiter. „Speichern“ ersetzt die Änderungen der anderen Person.",
   "theirs": "Den anderen Plan laden",

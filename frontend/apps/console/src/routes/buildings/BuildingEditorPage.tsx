@@ -90,6 +90,8 @@ interface Conflict {
   plan: PlanDocument;
   severalFloors: boolean;
   equipmentWrites: boolean;
+  /** It was found while publishing, and nothing was published. */
+  unpublished?: boolean;
 }
 
 const ROOM_REASONS: Record<string, RefusedRoom['problem']> = { CORNERS: 'corners', OUTSIDE: 'outside', CROSSES: 'crosses', OVERLAPS: 'overlaps', AREA: 'area' };
@@ -327,7 +329,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       if (!now) return;
       if (problem && now.building.updatedAt === building.updatedAt) return setFailed(t(problem.is === 'unknown' ? 'write_unknown' : 'write_busy'));
       // Refused, or someone saved over it before it was read back.
-      if (now.building.updatedAt !== done) return setConflict(now);
+      if (now.building.updatedAt !== done) return setConflict({ ...now, unpublished: unsaved === 'publishChanged' });
       const next = { ...now, saved: now.plan };
       // The publishing that goes on compares with it, perhaps before the page was drawn again.
       latest.current = next;
@@ -355,10 +357,14 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     const now = await reread();
     if (!now) return;
     const { building, saved } = latest.current;
-    if (!samePlan(now.plan, saved)) return setConflict(now);
+    const moved = now.building.publishedVersion !== building.publishedVersion;
+    if (!samePlan(now.plan, saved)) {
+      if (done) setNote(t('publishedNow', { version: done }));
+      return setConflict({ ...now, unpublished: !done && !moved });
+    }
     setWork((later) => ({ ...later, building: now.building }));
     if (done) setNote(t('publishedNow', { version: done }));
-    else if (now.building.publishedVersion !== building.publishedVersion) setFailed(t('publishOther'));
+    else if (moved) setFailed(t('publishOther'));
     else if (rooms && problem!.is !== 'unknown') {
       // Of a conflict that left all of this as it was, only a device that was busy is the cause.
       const same = problem!.is === 'conflict' && now.building.placementEpoch === epoch && now.building.updatedAt === building.updatedAt;
@@ -393,7 +399,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       if (isStaleWrite(err)) {
         // Either someone changed the draft, or its frame was replaced by another one.
         const now = await reread();
-        if (now) { if (samePlan(now.plan, saved)) setFailed(t('write_invalid', { reason: errMessage(err) })); else setConflict(now); }
+        if (now) { if (samePlan(now.plan, saved)) setFailed(t('write_invalid', { reason: errMessage(err) })); else setConflict({ ...now, unpublished: true }); }
         return;
       }
       // Not everyone who may publish may look at this. The plan goes live as long as no such room changes.
@@ -465,7 +471,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
 
   const loadTheirs = async () => {
     if (!conflict || !await ask({ title: t('theirsTitle'), description: t('theirsText'), confirmLabel: t('theirs') })) return;
-    setWork({ ...conflict, saved: conflict.plan });
+    const { unpublished: _, ...theirs } = conflict;
+    setWork({ ...theirs, saved: theirs.plan });
     setConflict(null);
   };
   const keepMine = () => {
@@ -502,7 +509,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
               <Button size="sm" variant="outline" onClick={keepMine}>{t('mine')}</Button>
               <Button size="sm" variant="outline" onClick={() => void loadTheirs()}>{t('theirs')}</Button>
             </div>
-          }>{t('conflictText')}</Notice>
+          }>{t(conflict.unpublished ? 'conflictPublish' : 'conflictText')}</Notice>
         )}
         {locked && <Notice>{t(locked)}</Notice>}
         {notPublishable && !locked && !failed && !conflict && <p className="text-sm text-muted-foreground">{notPublishable}</p>}

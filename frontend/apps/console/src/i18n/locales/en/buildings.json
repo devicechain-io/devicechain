@@ -160,6 +160,7 @@
   "taken": "Version {{version}} is in the draft now. Publish it to make it live.",
   "conflictTitle": "Someone else changed this plan",
   "conflictText": "Nothing was saved. Your drawing is still here. Keep it, and your next save replaces their changes, or load their plan and lose yours.",
+  "conflictPublish": "Nothing was published. The draft you saved is still here on this page. Keep it, and your next save replaces their changes, or load their plan and lose yours.",
   "mine": "Keep my drawing",
   "mineKept": "You are working on your own drawing. Save replaces the other person’s changes.",
   "theirs": "Load their plan",

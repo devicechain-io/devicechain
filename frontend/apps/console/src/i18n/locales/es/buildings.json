@@ -160,6 +160,7 @@
   "taken": "La versión {{version}} ya está en el borrador. Publícalo para ponerla en vigor.",
   "conflictTitle": "Otra persona cambió este plano",
   "conflictText": "No se guardó nada. Tu dibujo sigue aquí. Si lo conservas, al guardar de nuevo sustituirás los cambios de la otra persona; si cargas el otro plano, perderás los tuyos.",
+  "conflictPublish": "No se publicó nada. El borrador que guardaste sigue aquí, en esta página. Si lo conservas, al guardar de nuevo sustituirás los cambios de la otra persona; si cargas el otro plano, perderás el tuyo.",
   "mine": "Conservar mi dibujo",
   "mineKept": "Sigues con tu propio dibujo. Al guardar se sustituyen los cambios de la otra persona.",
   "theirs": "Cargar el otro plano",
