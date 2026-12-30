@@ -115,6 +115,8 @@ const floorsDraft = () => ({ buildingDraft: { ...drafted({ ...draft, schemaVersi
   { ...draft.floors[0], key: 'f1', name: 'First floor', short: '1', order: 1, z: 4, backdrop: { ...draft.floors[0].backdrop, origin: [lie.originX + 60, lie.originY - 40] }, rooms: draft.floors[0].rooms.slice(0, 2).map((room) => ({ ...room, key: `f1-${room.key}` })) },
   { ...empty.floors[0], key: 'b1', name: 'Basement', short: 'B1', order: -1, z: -3.5 },
 ] }).buildingDraft, severalFloors: true } });
+/** Several floors live, and a room of the second floor used in rules that the draft no longer has. */
+const missing: typeof answers = { BuildingDraft: () => { const { buildingDraft } = floorsDraft(); const plan = JSON.parse(buildingDraft.document); return { buildingDraft: { ...buildingDraft, document: JSON.stringify({ ...plan, floors: plan.floors.slice(0, 2) }) } }; }, RuleRooms: () => ({ publishedBuilding: { building, floors: tower().publishedBuilding.floors, roomFences: [{ roomKey: 'store', roomName: 'Store', fenceToken: inRules[0][2] }, { roomKey: 'f2-stairs', roomName: 'Stairs', fenceToken: inRules[1][2] }] } }) };
 /** A draft with equipment on a server that takes it: a pump and a tank joined by a pipe, a turned fan, and something upstairs. */
 const equipped = () => {
   const body = (key: string, label: string, kind: string, [x, y]: Corner, size: number[], yawDegrees = 0, more: Json = {}) => ({
@@ -291,6 +293,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     for (const room of [/Store/, /Plant room/]) await page.getByRole('checkbox', { name: room }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Publish' }).click();
   }, says: /may have changed since you looked/ },
+  { name: 'rules-floors', over: { ...ruled, ...missing }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Publish' }).click(); }, says: /or restore the earlier version/ },
   { name: 'rules-geofence', over: ruled, go: async (page) => { await page.goto(`/geofences/${inRules[0][2]}`); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /This geofence belongs to/ },
   { name: 'edit-half-drawn', go: async (page) => {
     await edit(page, 'Rooms');
@@ -558,8 +561,9 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
   expect(await faults(page)).toEqual([]);
 });
 
+const wordsOf = (language: string) => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/buildings.json`, import.meta.url), 'utf8')) as Record<string, string>;
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`rooms in rules in ${language}, ${width}`, async ({ page, baseURL }) => {
-  const words = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/buildings.json`, import.meta.url), 'utf8')) as Record<string, string>;
+  const words = wordsOf(language);
   const shot = async (name: string) => { await fullPageShot(page, shots, `rules-${name}-${language}-${width}`); expect(await faults(page)).toEqual([]); };
   await serve(page, baseURL!, 'light', width, language, { ...ruled, BuildingDraft: () => drafted(reshaped) });
   await page.goto(`${PLAN}/edit`);
@@ -573,6 +577,16 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) t
   await expect(page.getByText(words.fenceOwnedText)).toBeVisible();
   await expect(page.getByTestId('zone-plan')).toBeVisible();
   await shot('geofence');
+});
+for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`a room in rules that is missing in the draft in ${language}, ${width}`, async ({ page, baseURL }) => {
+  await serve(page, baseURL!, 'light', width, language, { ...ruled, ...missing });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab').nth(1).click();
+  await expect(page.getByRole('tabpanel').getByRole('link')).toHaveCount(2);
+  await page.getByRole('button', { name: wordsOf(language).publish, exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Stairs, Second floor, laboratories and offices');
+  await fullPageShot(page, shots, `rules-floors-${language}-${width}`);
+  expect(await faults(page)).toEqual([]);
 });
 
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`equipment in ${language}, ${width}`, async ({ page, baseURL }) => {

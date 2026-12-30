@@ -13,13 +13,14 @@ import type { RoomChange, RuleRooms } from '@/lib/api/room-fences';
 import { formatExactNumber } from '@/lib/format';
 import { StepUpPrompt } from '@/routes/approvals/shared';
 import { useReviewAction } from '@/routes/automation-reviews/PolicyChangeReview';
+import { ZonePoints } from '@/routes/geofences/zones/ZoneConfirm';
 import { ZonePlan, fitOf } from '@/routes/geofences/zones/ZonePlan';
 import { zoneOf, type ZoneDraft } from '@/routes/geofences/zones/zone';
 import '@/i18n/lazy/buildings';
 import '@/i18n/lazy/zones';
-import { prismOf } from './RoomRules';
+import { prismOf, roomLabel } from './RoomRules';
 
-export function PublishRooms({ building, rooms, changes, children, onPublish, onClose }: {
+export function PublishRooms({ building, rooms, changes, children, onPublish, onClose, onClosed }: {
   building: string;
   /** The live plan the changes are held against. */
   rooms: RuleRooms;
@@ -29,6 +30,8 @@ export function PublishRooms({ building, rooms, changes, children, onPublish, on
   /** Rejects when the same yes can still be sent, after a fresh second factor for instance. */
   onPublish: () => Promise<void>;
   onClose: () => void;
+  /** Puts the focus where it can stay: what opened this may be gone. */
+  onClosed: () => void;
 }) {
   const { t } = useTranslation(['buildings', 'zones', 'common']);
   const { run, busy, failure, stepUp } = useReviewAction();
@@ -36,7 +39,7 @@ export function PublishRooms({ building, rooms, changes, children, onPublish, on
   const agree = (key: string, yes: boolean) => setAgreed((now) => new Set(yes ? [...now, key] : [...now].filter((k) => k !== key)));
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-w-3xl" onCloseAutoFocus={(event) => { event.preventDefault(); onClosed(); }}>
         <DialogTitle className="text-lg font-semibold">{t('publishTitle')}</DialogTitle>
         <DialogDescription asChild><div className="text-sm text-muted-foreground">{children}</div></DialogDescription>
         <p className="text-sm font-medium">{t('roomsChange', { count: changes.length })}</p>
@@ -46,15 +49,17 @@ export function PublishRooms({ building, rooms, changes, children, onPublish, on
             const room = floor?.rooms.find(({ key }) => key === roomKey);
             const next = zoneOf(geometry)?.draft;
             const before = floor && room && prismOf('', floor, room);
-            const name = room?.name ?? roomKey;
+            const name = roomLabel(rooms, roomKey) ?? roomKey;
             // Both in one view, so that a wall that moved is seen to move.
             const view = next && fitOf({ ...next, points: [...next.points, ...before?.points ?? []] });
-            const side = (label: (heights: string) => string, draft: ZoneDraft) => (
-              <div className="min-w-0 space-y-1">
-                <p className="text-xs text-muted-foreground">{label(t('zones:heightsValue', { from: t('zones:metres', { value: formatExactNumber(Number(draft.minZ)) }), to: t('zones:metres', { value: formatExactNumber(Number(draft.maxZ)) }) }))}</p>
+            const side = (label: (heights: string) => string, draft: ZoneDraft) => {
+              const said = label(t('zones:heightsValue', { from: t('zones:metres', { value: formatExactNumber(Number(draft.minZ)) }), to: t('zones:metres', { value: formatExactNumber(Number(draft.maxZ)) }) }));
+              return <div className="min-w-0 space-y-1">
+                <p className="text-xs text-muted-foreground">{said}</p>
                 <ZonePlan draft={draft} view={view} />
-              </div>
-            );
+                <ZonePoints draft={draft} label={said} />
+              </div>;
+            };
             return (
               <li key={roomKey} aria-label={name} className="space-y-2 rounded-md border p-3">
                 <p className="text-sm font-medium wrap-anywhere">{name}</p>

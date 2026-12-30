@@ -39,7 +39,7 @@ import { metresText } from './plan-device';
 import { PlanVersions } from './PlanVersions';
 import { PublishRooms } from './PublishRooms';
 import { isBlank } from './rings';
-import { RoomRules } from './RoomRules';
+import { RoomRules, roomLabel } from './RoomRules';
 import { RoomTracer, type RefusedRoom } from './RoomTracer';
 import { ScalePicture } from './ScalePicture';
 import {
@@ -124,12 +124,19 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   /** Nothing was published because the server knew better: what would change can be looked at again. */
   const [outdated, setOutdated] = useState(false);
   /** What is asked before a plan goes live that changes rooms used in rules. */
-  const [reviewing, setReviewing] = useState<{ rooms: RuleRooms; changes: RoomChange[]; epoch: string; text: ReactNode; button: HTMLElement } | null>(null);
+  const [reviewing, setReviewing] = useState<{ rooms: RuleRooms; changes: RoomChange[]; epoch: string; text: ReactNode } | null>(null);
+  const publishButton = useRef<HTMLButtonElement>(null);
+  /** What publishing just read of the rooms in rules, for the list to show without asking again. */
+  const found = useRef<RuleRooms | null>(null);
   const latest = useRef(work);
   useEffect(() => { latest.current = work; }, [work]);
   const { building, plan } = work;
   const { token } = building;
-  const rules = useQuery(async () => (building.publishedVersion === null ? null : readRuleRooms(token, session)), [token, session, building.publishedVersion]);
+  const rules = useQuery(async () => {
+    const known = found.current;
+    found.current = null;
+    return known ?? (building.publishedVersion === null ? null : readRuleRooms(token, session));
+  }, [token, session, building.publishedVersion]);
   const several = plan.floors.length > 1;
   /** The server takes no plan like this one now. Its devices can still be placed: that does not write the plan. */
   const locked = plan.schemaVersion === 3 && !work.equipmentWrites ? 'equipmentOff' : plan.schemaVersion === 2 && !work.severalFloors ? 'floorsOff' : null;
@@ -263,7 +270,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setConflict(now);
   });
 
-  const publish = async (button: HTMLElement) => {
+  const publish = async () => {
     // Devices are moved without the draft noticing. Who publishes sees what that does to them, and only that is agreed to.
     const read = await run(async () => {
       const now = await readBuilding(token, session);
@@ -284,8 +291,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         {lost.map(({ deviceToken }) => <span key={deviceToken} className="block wrap-anywhere">{recordName(names.get(deviceToken) ?? { token: deviceToken })}</span>)}
       </span>
     )}</>;
-    if (read.rooms && read.changes.length > 0) return setReviewing({ rooms: read.rooms, changes: read.changes, epoch: placementEpoch, text: description, button });
-    if (!await ask({ title: t('publishTitle'), description, confirmLabel: t('publish'), destructive: false, returnFocusTo: button })) return;
+    if (read.rooms && read.changes.length > 0) return setReviewing({ rooms: read.rooms, changes: read.changes, epoch: placementEpoch, text: description });
+    if (!await ask({ title: t('publishTitle'), description, confirmLabel: t('publish'), destructive: false, returnFocusTo: publishButton.current })) return;
     await run(async () => {
       const { done, problem } = { done: undefined, ...await publishBuilding(building, placementEpoch, session) };
       if (problem?.is === 'refused' && read.unread && session.ownsSession()) return setFailed(read.unread);
@@ -307,11 +314,19 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   }
   /** The rooms used in rules that the draft changes. Undefined when nothing can be published, and the page says why. */
   async function changedRooms(): Promise<{ rooms: RuleRooms | null; changes: RoomChange[]; unread?: string } | undefined> {
-    const rooms = rules.current === null ? null : await readRuleRooms(token, session);
+    let rooms: RuleRooms | null;
+    try {
+      rooms = rules.current === null ? null : await readRuleRooms(token, session);
+    } catch (err) {
+      // Most plans change no room used in rules, and the server refuses the ones that do.
+      if (!session.ownsSession()) throw err;
+      return { rooms: null, changes: [], unread: `${t('write_refused')} ${t('rulesUnread')}` };
+    }
+    if (rooms) { found.current = rooms; rules.refetch(); }
     if (!rooms?.fences.length) return { rooms, changes: [] };
     const drawn = new Set(plan.floors.flatMap((of) => of.rooms.map(({ key }) => key)));
     const gone = rooms.fences.find(({ roomKey }) => !drawn.has(roomKey));
-    if (gone) { setTab('rooms'); return void setFailed(t('roomStillUsed', { name: gone.roomName })); }
+    if (gone) { setTab('rooms'); return void setFailed(t('roomStillUsed', { name: roomLabel(rooms, gone.roomKey) ?? gone.roomName })); }
     try {
       return { rooms, changes: await previewRooms(building, session) };
     } catch (err) {
@@ -410,13 +425,13 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           {building.publishedVersion === null && <Button variant="outline" disabled={busy || !!conflict} onClick={() => void remove()}><Trash2 />{t('common:delete')}</Button>}
           <Button variant="outline" asChild><Link to={`/buildings/${encodeURIComponent(token)}`}>{t('viewPlan')}</Link></Button>
           <Button variant="outline" disabled={busy || !dirty || !!notSavable || !!conflict || samePlan(plan, work.saved)} onClick={() => void save()}>{t('common:save')}</Button>
-          <Button disabled={busy || !!notPublishable || !!conflict} onClick={(event) => void publish(event.currentTarget)}>{t('publish')}</Button>
+          <Button ref={publishButton} disabled={busy || !!notPublishable || !!conflict} onClick={() => void publish()}>{t('publish')}</Button>
         </div>
       }
     >
       <div className="space-y-3 pb-4">
         <p role="status" className="text-sm empty:hidden">{note}</p>
-        {failed && <Notice role="alert" tone="error" action={outdated && <Button size="sm" variant="outline" disabled={busy || !!notPublishable || !!conflict} onClick={(event) => void publish(event.currentTarget)}>{t('lookAgain')}</Button>}>{failed}</Notice>}
+        {failed && <Notice role="alert" tone="error" action={outdated && <Button size="sm" variant="outline" disabled={busy || !!notPublishable || !!conflict} onClick={() => void publish()}>{t('lookAgain')}</Button>}>{failed}</Notice>}
         {conflict && (
           <Notice role="alert" title={t('conflictTitle')} action={
             <div className="flex flex-wrap gap-2">
@@ -473,7 +488,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         </TabsContent>
         <TabsContent value="versions"><PlanVersions building={building} session={session} busy={busy || !!conflict} onTake={(version) => void takeVersion(version)} /></TabsContent>
       </Tabs>
-      {reviewing && <PublishRooms building={token} rooms={reviewing.rooms} changes={reviewing.changes} onPublish={publishReviewed} onClose={() => { setReviewing(null); reviewing.button.focus(); }}>{reviewing.text}</PublishRooms>}
+      {reviewing && <PublishRooms building={token} rooms={reviewing.rooms} changes={reviewing.changes} onPublish={publishReviewed} onClose={() => setReviewing(null)} onClosed={() => publishButton.current?.focus()}>{reviewing.text}</PublishRooms>}
     </PageShell>
   );
 }
