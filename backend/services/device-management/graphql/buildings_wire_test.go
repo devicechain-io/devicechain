@@ -161,6 +161,27 @@ func TestBuildingDeviceLockConflict(t *testing.T) {
 	})
 }
 
+// Reading the same plan again never helps, so this is not the stale-write refusal. It
+// does not say where the device stands.
+func TestBuildingPlacedElsewhere(t *testing.T) {
+	ctx, api := buildingWire(t)
+	b, err := api.CreateBuilding(ctx, "annex", "Annex", strings.Replace(buildingDoc, `"pic"`, `"annex-pic"`, 1))
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Create(&model.BuildingPicture{BuildingId: b.ID, Token: "annex-pic", WidthPx: 100, HeightPx: 100, Status: "READY",
+		ObjectRef: new("file"), SHA256: strings.Repeat("b", 64), SizeBytes: 1, CreatedBy: "editor"}).Error)
+	_, err = api.PublishBuilding(ctx, "annex", *gql.FormatTime(b.UpdatedAt), 0, "editor")
+	require.NoError(t, err)
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		require.Empty(t, execServed(t, ctx, buildingPin, nil))
+		e := onlyError(t, execServed(t, ctx, strings.Replace(buildingPin, `"hq"`, `"annex"`, 1), nil))
+		require.Equal(t, "DEVICE_PLACED_ELSEWHERE", e.Extensions["code"], e.Message)
+		require.NotContains(t, e.Message, "hq")
+		require.NotContains(t, e.Message, "Headquarters")
+	})
+}
+
 func TestBuildingRoomOnly(t *testing.T) {
 	ctx, api := buildingWire(t)
 	_, err := api.PlaceDevice(ctx, model.PlacementEdit{Target: model.PlacementRevision{BuildingId: 1, Version: 1}, DeviceId: 1, DeviceToken: "meter", UpdatedBy: "editor"},

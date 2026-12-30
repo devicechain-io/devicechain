@@ -197,8 +197,13 @@ func TestPlacementTransfer(t *testing.T) {
 	_, err = api.PlaceDevice(ctx, edit, point)
 	require.NoError(t, err)
 	from := edit.Target
-	edit.From = &from
 	edit.Target.BuildingId = second.ID
+	_, err = api.PlaceDevice(ctx, edit, point)
+	require.ErrorIs(t, err, ErrPlacedElsewhere)
+	require.NotErrorIs(t, err, ErrBuildingConflict)
+	_, err = api.UnplaceDevice(ctx, edit)
+	require.ErrorIs(t, err, ErrBuildingConflict)
+	edit.From = &from
 	_, err = api.PlaceDevice(ctx, edit, point)
 	require.ErrorIs(t, err, ErrBuildingConflict)
 	from.Epoch = 1

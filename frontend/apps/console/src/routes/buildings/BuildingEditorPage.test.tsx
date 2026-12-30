@@ -123,7 +123,7 @@ it('says that there is no space left for a picture, and what helps', async () =>
   await tab('Picture and scale');
   pick();
   await answer({ picture: cleaned });
-  expect(await screen.findByText(/no space left for floor pictures.*256 MB/)).toBeTruthy();
+  expect(await screen.findByText(/no space left for floor pictures.*256 MiB/)).toBeTruthy();
 });
 
 it('without the right to change devices nothing is asked', async () => {
@@ -625,6 +625,15 @@ it('a device someone else moved shows its new place and waits for a new choice',
   click('Move here');
   expect(await screen.findByText('Pump 1 is in Plant room now.')).toBeTruthy();
   expect(calls('PlaceDevice')[1].variables.request.point).toEqual({ x: 4, y: 7, z: 2 });
+});
+
+it('a device on the plan of another building is said to be there, not to have changed a moment ago', async () => {
+  await pickPump();
+  on.PlaceDevice = () => refusal({ code: 'DEVICE_PLACED_ELSEWHERE' });
+  type('Pump 1, metres to the right', '3');
+  click('Move here');
+  expect(await screen.findByText(/on the plan of another building\. Take it off that plan first/)).toBeTruthy();
+  expect(screen.queryByText(/changed a moment ago/)).toBeNull();
 });
 
 it.each([['a change that was made', false], ['a conflict', true]])('after %s a plan that cannot be read again is called old, and nothing is moved on it', async (_, conflict) => {
