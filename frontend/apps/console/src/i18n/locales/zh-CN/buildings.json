@@ -47,6 +47,7 @@
   "zoomIn": "放大",
   "zoomOut": "缩小",
   "zoomAll": "显示整张图片",
+  "view": "视图",
   "place": "右 {{right}} 米，前 {{ahead}} 米",
   "placePixels": "距左侧 {{right}} 像素，距底部 {{ahead}} 像素",
   "corners": "角点",
@@ -124,5 +125,10 @@
   "areaKept": "已关联到区域 {{token}}。你无权读取区域，因此关联保持不变。",
   "areaFailed": "无法读取区域。房间的关联保持不变。",
   "areaUnlink": "移除关联",
-  "problem_area": "关联的区域 {{token}} 已被删除或更改了 ID。请选择其他区域或移除关联。"
+  "problem_area": "关联的区域 {{token}} 已被删除或更改了 ID。请选择其他区域或移除关联。",
+  "viewFloor": "第 {{number}} 层",
+  "roomsApart": "每个房间单独绘制，排列顺序不代表它们在建筑中的位置。",
+  "viewWithheld": "你可以看到设备所在的房间，但看不到其确切位置。这需要读取安装位置的权限。",
+  "notAvailable": "此建筑不可用。",
+  "viewFailed": "无法读取此建筑。请重试。"
 }

@@ -6,7 +6,7 @@ import { mayWrite, scopedRouteAllowed } from './scope';
 
 describe('the routes a scoped member may open', () => {
   it('admits home, devices, alarms and dashboards, list and detail', () => {
-    for (const path of ['/', '/devices', '/devices/pump-7', '/devices/pump-7/', '/alarms', '/dashboards', '/dashboards/fleet']) {
+    for (const path of ['/', '/devices', '/devices/pump-7', '/devices/pump-7/', '/buildings/hq', '/alarms', '/dashboards', '/dashboards/fleet']) {
       expect(scopedRouteAllowed(path), path).toBe(true);
     }
   });
@@ -15,6 +15,8 @@ describe('the routes a scoped member may open', () => {
   // refuses a scoped member; reaching it by a bookmark must send them home.
   it('refuses every configuration and administration route', () => {
     for (const path of [
+      '/buildings',
+      '/buildings/hq/edit',
       '/device-types',
       '/device-profiles/p1',
       '/provisioning-profiles',
