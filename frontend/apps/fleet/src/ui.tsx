@@ -86,9 +86,9 @@ const colors = {
   disconnected: 'text-warning', stale: 'text-warning',
 };
 
-export function Readiness({ instance }: { instance: Instance }) {
+export function Readiness({ instance }: { instance?: Instance }) {
   const { t } = useTranslation();
-  const verdict = readiness(instance);
+  const verdict = instance ? readiness(instance) : 'unknown';
   return (
     <span className={`inline-flex items-center gap-2 font-medium ${colors[verdict]}`}>
       <span className="size-2 rounded-full bg-current" />{t('health.' + verdict)}

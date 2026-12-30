@@ -861,6 +861,19 @@ components:
         tier: {type: string}
         requestId: {type: string}
         retiredAt: {type: string, format: date-time, description: Permanent retirement or abandonment.}
+        home: {$ref: '#/components/schemas/PlacementHome'}
+    PlacementHome:
+      type: object
+      required: [link]
+      description: >-
+        Only in the answers of listPlacements and getPlacement. The exact bound Instance as last observed,
+        without spec and status, or no instance when it was never observed.
+        Give a customer the saved address only when link is available.
+      properties:
+        link:
+          type: string
+          enum: [available, inactive, unknown, rebuilt, removed, reenrolled, disconnected, stale, notAdopted, notReady, addressChanged]
+        instance: {$ref: '#/components/schemas/Instance'}
     Binding:
       type: object
       additionalProperties: false

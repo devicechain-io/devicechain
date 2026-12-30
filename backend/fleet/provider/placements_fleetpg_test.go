@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/internal/pgtest"
+	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -45,6 +46,20 @@ func TestFleetPGPlacementLocksAndRole(t *testing.T) {
 	page, err := store.listPlacements(ctx, "project-a", "", 1)
 	require.NoError(t, err)
 	require.Equal(t, []Placement{p}, page)
+	link := func(maxAge time.Duration) linkState {
+		t.Helper()
+		seen, err := store.placementRecords(ctx, "project-a", page)
+		require.NoError(t, err)
+		return p.home("project-a", seen, time.Now(), maxAge).Link
+	}
+	require.Equal(t, linkAvailable, link(time.Minute))
+	require.Equal(t, linkStale, link(0))
+	require.NoError(t, f.Observe(ctx, "project-a", "cluster-1", time.Now(), verifiedEnrollment("enrollment-1"), &dcv1beta1.InstanceList{}))
+	require.Equal(t, linkRemoved, link(time.Minute))
+	rebuilt := f.list.DeepCopy()
+	rebuilt.Items[0].UID = "uid-rebuilt"
+	require.NoError(t, f.Observe(ctx, "project-a", "cluster-1", time.Now(), verifiedEnrollment("enrollment-1"), rebuilt))
+	require.Equal(t, linkRebuilt, link(time.Minute))
 	for _, column := range []string{"tenant_id", "retired_at", "retired_by", "confirmed_at", "confirmed_by"} {
 		require.Equal(t, "42501", rdb.SQLState(db.Exec("INSERT INTO provider_placements ("+column+") VALUES (NULL)").Error), column)
 	}

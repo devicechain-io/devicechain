@@ -2,13 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ProviderClient, ProviderError, readiness } from './provider';
-import type { Binding, Instance, InstanceSpec, Placement, PlacementReservation } from './contract.generated';
-
-const consoleOrigin = (spec?: InstanceSpec) => spec?.tls && spec.host ? 'https://' + spec.host : undefined;
+import type { Binding, Instance, Placement, PlacementReservation } from './contract.generated';
 
 // The public addresses a reservation pins. The provider checks them against the same observation.
 export function origins({ spec }: Instance) {
-  const https = consoleOrigin(spec);
+  const https = spec?.tls && spec.host ? 'https://' + spec.host : undefined;
   const exposed = spec?.mqttExposure === 'gateway' || spec?.mqttExposure === 'loadbalancer';
   return https && exposed && spec?.mqttHost ? { https, mqtt: `mqtts://${spec.mqttHost}:8883` } : undefined;
 }
@@ -23,10 +21,15 @@ export const sameBinding = (a: Binding, b: Binding) => a.clusterId === b.cluster
 export const answers = (saved: Placement, sent: PlacementReservation) => sameBinding(saved.binding, sent.binding) &&
   (['id', 'token', 'instanceId', 'name', 'tier', 'requestId'] as const).every(key => saved[key] === sent[key]);
 
-/** The customer's link: the address the provider approved, while its instance still reports the same one. */
-export function customerLink({ pending, retiredAt, https }: Placement, home?: Instance) {
-  if (pending || retiredAt || !https || https !== consoleOrigin(home?.spec)) return undefined;
-  return URL.canParse(https) && new URL(https).origin === https ? https : undefined;
+/**
+ * The customer's link, for every place that shows or copies it. Only the provider can judge the exact
+ * instance the tenant was placed on. A verdict that is missing or contradicts itself gives no link.
+ */
+export function customerLink({ pending, retiredAt, https, binding, home }: Placement) {
+  const instance = home?.instance;
+  if (pending || retiredAt || home?.link !== 'available' || !instance || !sameBinding(instance.binding, binding) ||
+      readiness(instance) !== 'ready') return undefined;
+  return https.startsWith('https://') && URL.canParse(https) && new URL(https).origin === https ? https : undefined;
 }
 
 // The values are quoted for a POSIX shell. The token, tier and host grammars need no quotes.
@@ -40,7 +43,7 @@ export function refusal(error: unknown) {
   return ['InvalidRequest', 'StaleBinding', 'PlacementConflict', 'NotFound', 'Unauthorized'].find(known => known === code);
 }
 
-export async function allInstances(client: ProviderClient, query: { ready?: 'True'; cluster?: string }, signal: AbortSignal) {
+export async function allInstances(client: ProviderClient, query: { ready?: 'True' }, signal: AbortSignal) {
   const items: Instance[] = [];
   let after: string | undefined;
   do {

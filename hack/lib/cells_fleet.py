@@ -208,7 +208,9 @@ class Fleet:
                 for i in page.get("items", [])}
 
     def placements(self):
-        return [p for p in self.call("GET", "placements?limit=100")[1]["items"] if not p["pending"]]
+        """What is saved. `home` is the live view of the instance, which an outage is meant to change."""
+        saved = self.call("GET", "placements?limit=100")[1]["items"]
+        return [{k: v for k, v in p.items() if k != "home"} for p in saved if not p["pending"]]
 
     def sample_down(self):
         row = self.call("GET", "instances")[0]

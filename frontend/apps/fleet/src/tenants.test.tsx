@@ -27,8 +27,9 @@ const east: Instance = {
 const active: Placement = {
   id: 'p1', token: 'acme-1', binding: west.binding, https: 'https://west.example.org', mqtt: 'mqtts://mqtt.west.example.org:8883',
   pending: false, instanceId: 'one', name: "O'Hara Mills", tier: 'silver', requestId: 'request-1',
+  home: { link: 'available', instance: west },
 };
-const pending: Placement = { ...active, pending: true, https: '', mqtt: '' };
+const pending: Placement = { ...active, pending: true, https: '', mqtt: '', home: { link: 'inactive', instance: west } };
 
 type Post = { path: string; body?: PlacementReservation };
 type Served = { placement?: Placement; instances?: Instance[]; post?: (post: Post) => Placement | Response };
@@ -45,8 +46,12 @@ async function open(path: string, served: Served) {
       return answer instanceof Response ? answer : Response.json(answer);
     }
     if (target.startsWith('/instances?')) return Response.json({ items: served.instances ?? [west, east] });
-    if (target.startsWith('/placements?')) return Response.json({ items: served.placement ? [served.placement] : [] });
-    if (served.placement && target.startsWith('/placements/')) return Response.json({ ...served.placement });
+    const instance = (served.instances ?? [west, east]).find(({ id }) => target === '/instances/' + id);
+    if (instance) return Response.json(instance);
+    // Only a read says how the instance is. A write's answer does not.
+    const read = served.placement && { home: { link: 'inactive', instance: west }, ...served.placement };
+    if (target.startsWith('/placements?')) return Response.json({ items: read ? [read] : [] });
+    if (read && target.startsWith('/placements/')) return Response.json(read);
     return Response.json({ code: 'NotFound' }, { status: 404 });
   });
   vi.stubGlobal('fetch', send);
@@ -89,21 +94,60 @@ it.each([['pending', pending], ['abandoned', { ...pending, retiredAt: '2026-12-2
   expect(document.body.textContent).not.toContain('https://');
   expect(screen.queryByText(text.link)).toBeNull();
   // Not even where a provider answered with addresses it should have held back.
-  expect(customerLink({ ...placement, https: active.https }, west)).toBeUndefined();
+  expect(customerLink({ ...placement, https: active.https, home: active.home })).toBeUndefined();
 });
 
 it('links only to the https address the provider approved for that instance', async () => {
-  expect(customerLink(active, west)).toBe('https://west.example.org');
-  for (const [https, host] of [
-    ['http://west.example.org', 'west.example.org'], ['https://west.example.org', 'moved.example.org'],
-    ['https://west.example.org/path', 'west.example.org/path'], ['https://a@evil.example', 'a@evil.example'], ['', ''],
-  ]) expect(customerLink({ ...active, https }, { ...west, spec: { ...west.spec!, host } })).toBeUndefined();
-  expect(customerLink(active, { ...west, spec: { ...west.spec!, tls: false } })).toBeUndefined();
-  // A replacement instance with the same name and address is not the tenant's home.
-  await open('tenants/p1', { placement: active, instances: [{ ...west, binding: { ...west.binding, instanceUid: 'new' } }] });
-  expect(screen.getByText(text.noLink)).toBeTruthy();
-  expect(anchors()).toEqual([]);
+  expect(customerLink(active)).toBe('https://west.example.org');
+  for (const https of ['http://west.example.org', 'https://west.example.org/path', 'https://a@evil.example', '']) {
+    expect(customerLink({ ...active, https })).toBeUndefined();
+  }
 });
+
+// What the list says and what the tenant's page shows and copies must never differ.
+const bound = west.binding;
+const time = new Date(west.observedAt!).toLocaleString('en');
+const hidden = { ...west, ready: 'Unknown', stale: true } as const;
+it.each([
+  ['healthy', active.home, 'ready', undefined],
+  ['rebuilt under the same name', { link: 'rebuilt', instance: hidden }, 'stale', 'rebuilt'],
+  ['removed', { link: 'removed', instance: hidden }, 'stale', 'removed'],
+  ['enrolled again', { link: 'reenrolled', instance: hidden }, 'stale', 'reenrolled'],
+  ['stale', { link: 'stale', instance: hidden }, 'stale', 'stale'],
+  ['disconnected', { link: 'disconnected', instance: { ...hidden, connected: false } }, 'disconnected', 'disconnected'],
+  ['not ready', { link: 'notReady', instance: { ...west, ready: 'False' } }, 'notReady', 'notReady'],
+  ['not adopted', { link: 'notAdopted', instance: west }, 'ready', 'notAdopted'],
+  ['at another address', { link: 'addressChanged', instance: west }, 'ready', 'addressChanged'],
+  ['never reported', { link: 'unknown' }, 'unknown', 'unknown'],
+  ['without a verdict', undefined, 'unknown', 'unknown'],
+  ['with a verdict this page does not know', { link: 'later' as 'unknown', instance: west }, 'ready', 'unknown'],
+  // A provider that contradicts itself is not trusted.
+  ['available but stale', { link: 'available', instance: hidden }, 'stale', 'unknown'],
+  ['available but unknown', { link: 'available' }, 'unknown', 'unknown'],
+  ['available on another instance', { link: 'available', instance: { ...west, binding: { ...bound, instanceUid: 'new' } } }, 'ready', 'unknown'],
+  ['available under another enrollment', { link: 'available', instance: { ...west, binding: { ...bound, enrollmentUid: 'e2' } } }, 'ready', 'unknown'],
+] as [string, Placement['home'], keyof typeof en.health, keyof typeof text.noLink | undefined][])(
+  'agrees in the list and on the page about an instance that is %s', async (_, home, health, reason) => {
+    const placement = { ...active, home };
+    await open('tenants', { placement });
+    expect(screen.getByRole('cell', { name: reason ? text.linkHidden : text.linkShown })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: en.health[health] })).toBeTruthy();
+    cleanup();
+    await open('tenants/p1', { placement });
+    expect(screen.getByText(en.health[health])).toBeTruthy();
+    if (reason) {
+      expect(screen.getByText(text.noLink[reason].replace('{{time}}', time))).toBeTruthy();
+      expect(anchors()).toEqual([]);
+      expect(screen.queryByRole('button', { name: text.copyLink })).toBeNull();
+      expect(document.body.textContent).not.toContain('https://');
+    } else {
+      expect(anchors()).toEqual(['https://west.example.org']);
+      expect(button(text.copyLink)).toBeTruthy();
+    }
+    // The entry itself is unchanged and can still be retired.
+    expect(screen.getByText(text.states.active)).toBeTruthy();
+    expect(button(text.retire.title)).toBeTruthy();
+  });
 
 it('opens and copies the plain link, and sends the instance nothing of the provider', async () => {
   const writeText = vi.fn(async () => {});
@@ -188,7 +232,7 @@ it('never shows a confirmation with the wrong tier as a success', async () => {
   }
   served.post = () => served.placement = active;
   await confirm('silver');
-  expect(posts.at(-1)).toEqual({ path: '/placements/confirm', body: { ...active, pending: undefined } });
+  expect(posts.at(-1)).toEqual({ path: '/placements/confirm', body: { ...active, pending: undefined, home: undefined } });
   expect(screen.getByText(text.states.active)).toBeTruthy();
   expect(anchors()).toEqual(['https://west.example.org']);
 });

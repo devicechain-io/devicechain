@@ -19,6 +19,7 @@ type directoryFixture struct {
 	placements
 	readOnly       bool
 	beforeRegister func()
+	others         []InventoryRecord
 	lookups        int
 }
 
@@ -54,6 +55,22 @@ func (s *directoryFixture) registerPlacement(_ context.Context, project string, 
 		return err
 	}
 	return d.save(p)
+}
+
+func (s *directoryFixture) placementRecords(context.Context, string, []Placement) ([]InventoryRecord, error) {
+	return append([]InventoryRecord{s.record}, s.others...), nil
+}
+
+// savedPlacement is a read without its home, which only reads answer.
+func savedPlacement(t *testing.T, raw []byte) string {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	require.Contains(t, fields, "home")
+	delete(fields, "home")
+	raw, err := json.Marshal(fields)
+	require.NoError(t, err)
+	return string(raw)
 }
 
 func (s *directoryFixture) retirePlacement(_ context.Context, project string, actor Actor, id string, pending bool) (Placement, error) {
@@ -101,7 +118,7 @@ func TestPlacementHTTPReplay(t *testing.T) {
 	require.JSONEq(t, string(want), string(first))
 	s.record.Connected = false
 	require.JSONEq(t, string(first), string(previewRequest(t, h, "POST", "/placements", body, 200)))
-	require.JSONEq(t, string(first), string(previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)))
+	require.JSONEq(t, string(first), savedPlacement(t, previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)))
 	body["id"] = "missing"
 	stale := previewRequest(t, h, "POST", "/placements", body, 409)
 	require.Contains(t, string(stale), "StaleBinding")
@@ -127,7 +144,7 @@ func TestPlacementConcurrentRegistration(t *testing.T) {
 				}
 			}
 			got := previewRequest(t, h, "POST", "/placements", placementBody(p), 200)
-			require.JSONEq(t, string(previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)), string(got))
+			require.JSONEq(t, savedPlacement(t, previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)), string(got))
 		})
 	}
 }
@@ -148,9 +165,9 @@ func TestPlacementHTTPRetired(t *testing.T) {
 	previewRequest(t, h, "POST", path+"/abandon", nil, 404)
 	require.Zero(t, s.lookups, "retirement must return the result of the write transaction")
 	got := previewRequest(t, h, "GET", path, nil, 200)
-	require.JSONEq(t, string(retired), string(got))
+	require.JSONEq(t, string(retired), savedPlacement(t, got))
 	require.Contains(t, string(got), `"retiredAt":"`)
-	require.JSONEq(t, string(got), string(previewRequest(t, h, "POST", "/placements", placementBody(p), 200)))
+	require.JSONEq(t, string(retired), string(previewRequest(t, h, "POST", "/placements", placementBody(p), 200)))
 	p.ID, p.Token = "global-b", "other"
 	require.NoError(t, s.insert(p))
 	var page struct {
@@ -159,7 +176,7 @@ func TestPlacementHTTPRetired(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(previewRequest(t, h, "GET", "/placements?limit=1", nil, 200), &page))
 	require.Len(t, page.Items, 1)
-	require.JSONEq(t, string(got), string(page.Items[0]))
+	require.JSONEq(t, string(retired), savedPlacement(t, page.Items[0]))
 	require.Equal(t, "global-a", page.NextAfter)
 	next := previewRequest(t, h, "GET", "/placements?after="+page.NextAfter, nil, 200)
 	require.Contains(t, string(next), "global-b")

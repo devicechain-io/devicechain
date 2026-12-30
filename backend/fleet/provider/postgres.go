@@ -85,8 +85,12 @@ func (s *PostgresStore) List(ctx context.Context, project, cluster, after string
 	if cluster != "" {
 		query = query.Where("provider_instances.cluster_id = ?", cluster)
 	}
+	return records(query.Order("provider_instances.id").Limit(limit))
+}
+
+func records(query *gorm.DB) ([]InventoryRecord, error) {
 	var rows []inventoryRow
-	if err := query.Order("provider_instances.id").Limit(limit).Scan(&rows).Error; err != nil {
+	if err := query.Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]InventoryRecord, 0, len(rows))

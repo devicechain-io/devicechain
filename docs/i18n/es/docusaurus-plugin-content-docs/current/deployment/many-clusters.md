@@ -114,11 +114,13 @@ Ninguna borra el inquilino ni detiene su servicio. Si el inquilino ya estaba cre
 
 ## Lo que ves en la consola {#console}
 
-**Inquilinos** lista cada entrada con su nombre, estado, instancia, clúster, nivel e ID del inquilino. El estado es **Activo**, **Pendiente de confirmación**, **Retirado** o **Abandonado**. La lista muestra 25 entradas por página y no tiene búsqueda.
+**Inquilinos** lista cada entrada con su nombre, estado, instancia, clúster, estado de la instancia, si su enlace del cliente está disponible, nivel e ID del inquilino. El estado es **Activo**, **Pendiente de confirmación**, **Retirado** o **Abandonado**. La lista muestra 25 entradas por página y no tiene búsqueda.
 
 La página de un inquilino muestra los detalles y, si está activo, el enlace del cliente. El enlace es la dirección de la consola de la instancia, así que todos los inquilinos de una instancia tienen el mismo. La dirección MQTT guardada solo está en la API.
 
-**Las páginas de inquilinos no indican si un clúster está en marcha.** Selecciona el nombre de la instancia para verlo: **Lista**, **No está lista**, **Desconocida**, **Observación desactualizada** o **Desconectada**.
+**Estado de la instancia** es **Lista**, **No está lista**, **Desconocida**, **Observación desactualizada** o **Desconectada**. Se refiere a la instancia exacta en la que se ubicó el inquilino, no a otra con el mismo nombre.
+
+**El enlace solo se muestra mientras Fleet puede confirmar esa instancia.** Debe estar adoptada y lista, su clúster debe estar conectado y con un informe reciente, y debe seguir informando de las dos direcciones guardadas. Si no, la página no muestra ningún enlace y explica por qué. La API del proveedor da la misma respuesta en `home.link`. La API sigue devolviendo las direcciones guardadas, así que úsalas solo cuando `home.link` sea `available`.
 
 ## Cuando algo falla {#failures}
 
@@ -127,7 +129,7 @@ La página de un inquilino muestra los detalles y, si está activo, el enlace de
 Fleet lee cada clúster cada 15 segundos, cada uno por separado. En alrededor de un minuto la instancia muestra **Desconectada** u **Observación desactualizada**.
 
 - No puedes reservar en esa instancia ni confirmar allí una reserva. Sí puedes abandonarla.
-- Las entradas activas no cambian. Siguen como **Activo** y el enlace se sigue mostrando, aunque no funcione.
+- Las entradas activas no cambian. Siguen como **Activo**, pero el enlace no se muestra hasta que Fleet vuelva a ver la instancia como lista.
 - Los clientes y dispositivos de ese clúster no pueden usarlo. Los demás clústeres funcionan como antes. Nada se traslada a otro clúster.
 - Cuando el clúster vuelve, Fleet lo ve de nuevo. Confirma entonces las reservas pendientes.
 
@@ -139,9 +141,9 @@ Los clientes inician sesión y los dispositivos envían datos como siempre. No p
 
 Fleet no limpia nada.
 
-- Una instancia destruida sigue en el inventario como observación desactualizada. Sus entradas activas **siguen mostrando el antiguo enlace del cliente**. Retíralas una a una.
+- Una instancia destruida sigue en el inventario como observación desactualizada. Sus entradas activas siguen como **Activo**, y su página indica que la instancia se eliminó y no muestra ningún enlace. Retíralas una a una.
 - Para quitar un clúster, retira sus entradas, sácalo del archivo de lectores y reinicia el proceso de lectura. Ningún comando lo borra de la base de datos.
-- Una instancia reconstruida con el mismo nombre es otra instancia. Fleet no le traslada las entradas. Las entradas antiguas **siguen mostrando el enlace antiguo**, que ahora abre la instancia nueva si tiene el mismo nombre de host. El inquilino no está allí. Retira las entradas antiguas.
+- Una instancia reconstruida con el mismo nombre es otra instancia. Fleet no le traslada las entradas. Las entradas antiguas no muestran ningún enlace, y su página indica que la instancia se reconstruyó. **Un enlace que ya le hayas dado a un cliente sigue abriendo la instancia nueva** si tiene el mismo nombre de host. El inquilino no está allí. Retira las entradas antiguas.
 
 ## Límites {#limits}
 
@@ -149,6 +151,6 @@ Fleet no limpia nada.
 - No hay inicio de sesión único entre clústeres. Cada cliente inicia sesión en su propia instancia.
 - No hay enrutamiento ni dirección compartida. Clientes y dispositivos usan las direcciones de su instancia.
 - Fleet no elige instancia por ti, no crea inquilinos ni comprueba que existan.
-- **Cambiar el nombre de host de una instancia o el de MQTT rompe sus entradas.** Una reserva pendiente ya no se puede confirmar. Una entrada activa no muestra enlace si cambió el nombre de host. No puedes volver a registrar el mismo ID de inquilino en esa instancia, ni siquiera tras retirar la entrada.
-- Si vuelves a inscribir un clúster, sus reservas pendientes ya no se pueden confirmar. Abandónalas. Para registrar de nuevo un inquilino activo, regístralo con un ID de directorio nuevo mediante la API y retira la entrada antigua.
+- **Cambiar el nombre de host de una instancia o el de MQTT rompe sus entradas.** Una reserva pendiente ya no se puede confirmar. Una entrada activa no muestra enlace si cambió cualquiera de los dos. No puedes volver a registrar el mismo ID de inquilino en esa instancia, ni siquiera tras retirar la entrada.
+- Si vuelves a inscribir un clúster, sus entradas activas no muestran enlace y sus reservas pendientes ya no se pueden confirmar. Abandona las reservas. Para registrar de nuevo un inquilino activo, regístralo con un ID de directorio nuevo mediante la API y retira la entrada antigua.
 - No hay ningún comando para registrar un clúster ni para arrancar el proceso que lee los clústeres.

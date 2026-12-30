@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useLoaderData, useNavigate, useParams, useRevalidator, type RouteObject } from 'react-router-dom';
 import { allInstances, answers, canHost, createCommand, customerLink, origins, refusal, sameBinding } from './placement';
 import { ProviderClient, ProviderError, type ProviderSession, segment } from './provider';
-import { Feedback, Fields, Pager, Snapshot } from './ui';
+import { Feedback, Fields, Pager, Readiness, Snapshot } from './ui';
 import { Button } from './components/ui/button';
 import { TextField } from './components/ui/fields';
 import { Select } from './components/ui/select';
@@ -43,10 +43,9 @@ async function loadTenants(client: ProviderClient, url: URL, signal: AbortSignal
 async function loadTenant(client: ProviderClient, _: URL, signal: AbortSignal, id: string) {
   const placement = await client.getPlacement(id, signal);
   if (placement.id !== id) throw new ProviderError('unavailable');
-  // By identity, never by name: a replacement with the same name is not the tenant's home.
-  const { clusterId, instanceUid } = placement.binding;
-  const home = (await allInstances(client, { cluster: clusterId }, signal))
-    .find(({ binding }) => binding.clusterId === clusterId && binding.instanceUid === instanceUid);
+  // Only a confirmation needs the instance's addresses.
+  const instance = placement.home?.instance;
+  const home = instance && state(placement) === 'pending' ? await client.getInstance(instance.id, signal) : undefined;
   return { client, placement, home, asOf: Date.now() };
 }
 
@@ -80,7 +79,7 @@ function Tenants() {
         <table className="w-full text-sm whitespace-nowrap">
           <thead><tr>
             <th>{t('tenants.name')}</th><th>{t('tenants.status')}</th><th>{t('instance')}</th><th>{t('cluster')}</th>
-            <th>{t('tenants.tier')}</th><th>{t('tenants.token')}</th>
+            <th>{t('tenants.health')}</th><th>{t('tenants.link')}</th><th>{t('tenants.tier')}</th><th>{t('tenants.token')}</th>
           </tr></thead>
           <tbody className="divide-y">
             {page.items.map(placement => (
@@ -89,6 +88,8 @@ function Tenants() {
                 <td><State placement={placement} /></td>
                 <td>{placement.binding.instanceName}</td>
                 <td>{placement.binding.clusterId}</td>
+                <td><Readiness instance={placement.home?.instance} /></td>
+                <td>{t(customerLink(placement) ? 'tenants.linkShown' : 'tenants.linkHidden')}</td>
                 <td>{placement.tier || t('health.unknown')}</td>
                 <td>{placement.token}</td>
               </tr>
@@ -125,17 +126,28 @@ function Refused({ code }: { code: string }) {
   return <p role="alert" className="text-sm text-destructive">{t('tenants.refused.' + code)}</p>;
 }
 
+function NoLink({ home }: Placement) {
+  const { t, i18n } = useTranslation();
+  const at = home?.instance?.observedAt;
+  // A verdict this page does not know is explained as unknown.
+  return <p className="text-sm text-warning">{t([`tenants.noLink.${home?.link}`, 'tenants.noLink.unknown'], {
+    time: at ? new Date(at).toLocaleString(i18n.language) : t('health.unknown'),
+  })}</p>;
+}
+
 function Tenant() {
   const { t, i18n } = useTranslation();
-  const { placement, home, asOf } = useTenant();
+  const { placement, asOf } = useTenant();
   const project = useProject();
   const { binding, retiredAt } = placement;
   const now = state(placement);
-  const link = customerLink(placement, home);
+  const instance = placement.home?.instance;
+  const link = customerLink(placement);
   const ending = placement.pending ? 'abandon' : 'retire';
   const rows: [string, ReactNode][] = [
     [t('tenants.status'), <State placement={placement} />],
-    [t('instance'), home ? <Link className="link" to={project + 'instances/' + segment(home.id)}>{binding.instanceName}</Link> : binding.instanceName],
+    [t('instance'), instance ? <Link className="link" to={project + 'instances/' + segment(instance.id)}>{binding.instanceName}</Link> : binding.instanceName],
+    [t('tenants.health'), <Readiness instance={instance} />],
     [t('cluster'), binding.clusterId], [t('instanceUid'), binding.instanceUid],
     [t('tenants.token'), placement.token], [t('tenants.id'), placement.id],
   ];
@@ -157,7 +169,7 @@ function Tenant() {
               </a>
               <CopyButton text={link} label={t('tenants.copyLink')} />
             </>
-          ) : <p className="text-sm text-warning">{t('tenants.noLink')}</p>}
+          ) : <NoLink {...placement} />}
         </Panel>
       )}
       {now === 'pending' && <Confirm />}

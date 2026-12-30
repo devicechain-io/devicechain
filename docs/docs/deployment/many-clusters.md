@@ -114,11 +114,13 @@ Neither one deletes the tenant or stops its service. If the tenant was already c
 
 ## What you see in the console {#console}
 
-**Tenants** lists each entry with its name, status, instance, cluster, tier and tenant ID. The status is **Active**, **Waiting for confirmation**, **Retired** or **Abandoned**. The list shows 25 entries a page and has no search.
+**Tenants** lists each entry with its name, status, instance, cluster, instance health, whether its customer link is available, tier and tenant ID. The status is **Active**, **Waiting for confirmation**, **Retired** or **Abandoned**. The list shows 25 entries a page and has no search.
 
 A tenant's page shows the details and, for an active tenant, the customer link. The link is the address of the instance's console, so all tenants on one instance have the same link. The saved MQTT address is only in the API.
 
-**The tenant pages do not show whether a cluster is up.** Select the instance name to see it: **Ready**, **Not ready**, **Unknown**, **Stale observation** or **Disconnected**.
+**Instance health** is **Ready**, **Not ready**, **Unknown**, **Stale observation** or **Disconnected**. It is about the exact instance the tenant was placed on, not another one with the same name.
+
+**The link is shown only while Fleet can confirm that instance.** It must be adopted and ready, its cluster must be connected with a recent report, and it must still report both saved addresses. Otherwise the page shows no link and says why. The provider API gives the same answer in `home.link`. The API still returns the saved addresses, so use them only when `home.link` is `available`.
 
 ## When something fails {#failures}
 
@@ -127,7 +129,7 @@ A tenant's page shows the details and, for an active tenant, the customer link. 
 Fleet reads each cluster every 15 seconds, one independently of the others. Within about a minute the instance shows **Disconnected** or **Stale observation**.
 
 - You cannot reserve on that instance, or confirm a reservation there. You can abandon one.
-- Active entries do not change. They stay **Active** and the link is still shown, although it does not work.
+- Active entries do not change. They stay **Active**, but the link is not shown until Fleet sees the instance as ready again.
 - Customers and devices of that cluster cannot use it. Other clusters work as before. Nothing moves to another cluster.
 - When the cluster is back, Fleet sees it again. Confirm the waiting reservations then.
 
@@ -139,9 +141,9 @@ Customers sign in and devices send data as usual. You cannot read or change the 
 
 Fleet does not clean up.
 
-- A destroyed instance stays in the inventory as a stale observation. Its active entries **still show the old customer link**. Retire them one at a time.
+- A destroyed instance stays in the inventory as a stale observation. Its active entries stay **Active**, and their page says that the instance was removed and shows no link. Retire them one at a time.
 - To remove a cluster, retire its entries, take it out of the readers file and restart the reading process. No command removes it from the database.
-- An instance rebuilt under the same name is a different instance. Fleet does not move entries to it. The old entries **still show the old link**, which now opens the new instance if it has the same host name. The tenant is not there. Retire the old entries.
+- An instance rebuilt under the same name is a different instance. Fleet does not move entries to it. The old entries show no link, and their page says that the instance was rebuilt. **A link you gave to a customer before still opens the new instance** if it has the same host name. The tenant is not there. Retire the old entries.
 
 ## Limits {#limits}
 
@@ -149,6 +151,6 @@ Fleet does not clean up.
 - No single sign-in across clusters. A customer signs in on their own instance.
 - No routing and no shared address. Customers and devices use their instance's addresses.
 - Fleet does not choose an instance for you, create tenants or check that they exist.
-- **Changing an instance's host name or MQTT host name breaks its entries.** A waiting reservation can no longer be confirmed. An active entry shows no link if the host changed. You cannot register the same tenant ID on that instance again, even after retiring the entry.
-- If you enroll a cluster again, its waiting reservations can no longer be confirmed. Abandon them. To record an active tenant again, register it with a new directory ID through the API and retire the old entry.
+- **Changing an instance's host name or MQTT host name breaks its entries.** A waiting reservation can no longer be confirmed. An active entry shows no link if either one changed. You cannot register the same tenant ID on that instance again, even after retiring the entry.
+- If you enroll a cluster again, its active entries show no link and its waiting reservations can no longer be confirmed. Abandon the reservations. To record an active tenant again, register it with a new directory ID through the API and retire the old entry.
 - There is no command to register a cluster, or to start the process that reads clusters.
