@@ -159,7 +159,7 @@ promotion: **targeted for v2.1, after approvals move to a common approval model*
 (`schemaVersion` 1 to 3); the addresses that store and read floor pictures; and the console's
 [Buildings](../user-guide/buildings.md) pages. Promotion: the default two-minor rule.
 
-The room fence Preview includes `roomFences` on `publishedBuilding`, `roomOwner` on `GeoFence`, `bindRoomFence`, `retireRoomFence`, `previewBuildingPublication` and the optional `roomConfirmations` argument of `publishBuilding`.
+The room fence Preview includes `roomFences` on `publishedBuilding`, `roomOwner` on `GeoFence`, `roomRules` on `buildingDraft`, `bindRoomFence`, `retireRoomFence`, `previewBuildingPublication` and the optional `roomConfirmations` argument of `publishBuilding`.
 
 The building widget for dashboards is in Preview too: the widget ID `building` with its options; in `@devicechain/dashboards`
 the types `BuildingRead`, `BuildingRoomView` and `BuildingView`, and the method `readBuilding` of `WidgetDataSource` and

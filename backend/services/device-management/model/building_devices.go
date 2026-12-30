@@ -61,6 +61,7 @@ const (
 // BuildingDevice is one requested device. Floor, Room and Point are set only when PLACED.
 type BuildingDevice struct {
 	Token    string
+	Version  string // As in BuildingView: the plan it was looked up in.
 	Status   BuildingDeviceStatus
 	Floor    int        // Numbered as in BuildingView.
 	Room     string     // Room key.
@@ -96,24 +97,37 @@ func (api *Api) BuildingDevices(ctx context.Context, building string, tokens []s
 		x, y   int64
 	}
 	shown := map[roomKey]shownRoom{}
+	var version string
 	var document []byte
 	var devices []Device
 	err = api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
 		var rooms []struct {
-			Floor                int
-			FloorKey, SpaceKey   string
+			Version  int32
+			FloorKey string
+			ShownRoomOutline
 			OriginXMm, OriginYMm int64
 		}
-		if err := visibleBuildingSpaces(tx, building).Select(`building_spaces.floor_key, building_spaces.space_key,
+		if err := visibleBuildingSpaces(tx, building).Select(`building_spaces.version, building_spaces.floor_key, building_spaces.space_key,
 			building_spaces.origin_x_mm, building_spaces.origin_y_mm,
-			DENSE_RANK() OVER (ORDER BY building_spaces.floor_order) AS floor`).Find(&rooms).Error; err != nil {
+			building_spaces.outline_mm AS outline,
+			DENSE_RANK() OVER (ORDER BY building_spaces.floor_order) AS floor`).
+			Order("floor, building_spaces.space_key").Find(&rooms).Error; err != nil {
 			return err
 		}
 		if len(rooms) == 0 {
 			return gorm.ErrRecordNotFound
 		}
-		for _, r := range rooms {
+		if len(tokens) == 0 {
+			return nil // No plan is read for a question about no device.
+		}
+		outlines := make([]ShownRoomOutline, len(rooms))
+		for i, r := range rooms {
+			outlines[i] = r.ShownRoomOutline
 			shown[roomKey{r.FloorKey, r.SpaceKey}] = shownRoom{r.Floor, r.OriginXMm, r.OriginYMm}
+		}
+		var err error
+		if version, err = roomsVersion(tx.Statement.Context, rooms[0].Version, outlines); err != nil {
+			return err
 		}
 		// The matcher needs every floor. The document is reached through a visible room
 		// and stays in this function.
@@ -132,6 +146,9 @@ func (api *Api) BuildingDevices(ctx context.Context, building string, tokens []s
 	if err != nil {
 		return nil, err
 	}
+	if document == nil {
+		return nil, nil
+	}
 	plan, _, err := readBuildingDocument(document, true)
 	if err != nil {
 		return nil, fmt.Errorf("published plan: %v", err) // Not wrapped: its cause can name a hidden room.
@@ -143,7 +160,7 @@ func (api *Api) BuildingDevices(ctx context.Context, building string, tokens []s
 	out := make([]BuildingDevice, len(devices))
 	for i, d := range devices {
 		row := &out[i]
-		row.Token, row.Status = d.Token, BuildingDeviceNoFix
+		row.Token, row.Version, row.Status = d.Token, version, BuildingDeviceNoFix
 		fix, ok := fixes[d.Token]
 		if !ok || fix.Latitude == nil || fix.Longitude == nil {
 			continue

@@ -53,9 +53,25 @@ func (api *Api) RetireRoomFence(ctx context.Context, q RoomFenceRequest) error {
 	return api.retireRoomFence(WithZoneConfirmation(ctx, &q.ZoneConfirmation), roomTarget{q.Building, q.Version, q.RoomKey}, q.ZoneConfirmation.FenceToken)
 }
 
+// RoomRules reports whether a room can be bound now. Rights are checked per caller.
+func (api *Api) RoomRules(ctx context.Context) bool {
+	return api.RoomFencesPreview() && BuildingV3Writes() && api.ConfirmBuildingWrite(ctx)
+}
+
 // existing names the building for review or retirement. Binding and
-// changing a prism always require both authoring switches.
+// changing a prism always require every authoring switch.
 func (api *Api) roomWriter(ctx context.Context, existing string) error {
+	if err := api.roomExit(ctx, existing); err != nil {
+		return err
+	}
+	if !BuildingV3Writes() {
+		return auth.ErrForbidden
+	}
+	return nil
+}
+
+// roomExit is all that retirement needs: a room can be given up with v3 writes off.
+func (api *Api) roomExit(ctx context.Context, existing string) error {
 	if err := refuseScopedWrite(ctx); err != nil {
 		return err
 	}
@@ -78,7 +94,7 @@ func (api *Api) roomWriter(ctx context.Context, existing string) error {
 	if err != nil {
 		return err
 	}
-	if !BuildingV3Writes() || !api.ConfirmBuildingWrite(ctx) || !auth.CanReadInstalledPosition(ctx) ||
+	if !api.ConfirmBuildingWrite(ctx) || !auth.CanReadInstalledPosition(ctx) ||
 		control.FromClaims(person.Claims, false) != control.ClassManual {
 		return auth.ErrForbidden
 	}
@@ -190,7 +206,7 @@ func guardRoomFence(tx *gorm.DB, token string, creating bool) error {
 }
 
 func (api *Api) retireRoomFence(ctx context.Context, r roomTarget, token string) error {
-	if err := api.roomWriter(ctx, r.building); err != nil {
+	if err := api.roomExit(ctx, r.building); err != nil {
 		return err
 	}
 	_, err := api.deleteGeoFence(ctx, token, &r)

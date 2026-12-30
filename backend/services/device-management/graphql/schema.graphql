@@ -11810,6 +11810,7 @@ type BuildingDraft {
     """Revision to echo on edits.""" updatedAt: String!
     """Whether a plan with several floors can be saved now.""" severalFloors: Boolean!
     """Whether a plan with equipment can be saved now.""" equipmentWrites: Boolean!
+    """Whether a room can be made usable in alarm rules now. It does not check the rights of the caller.""" roomRules: Boolean!
 }
 
 """Preview. A building in this tenant."""
@@ -11838,6 +11839,7 @@ type BuildingVersion {
 type BuildingView {
     """Preview. Building token.""" token: String!
     """Preview. Building name.""" name: String!
+    """Preview. The published version. A member limited to some customers gets a value that changes only with the rooms they see.""" version: String!
     """Preview. True when the caller lacks installed-position access, even when there are no devices.""" positionWithheld: Boolean!
     """Preview. Visible floors from lowest to highest.""" floors: [BuildingViewFloor!]!
 }
@@ -11881,6 +11883,7 @@ building. The floor, room and point are null unless the status is PLACED.
 """
 type BuildingReportedPosition {
     """Preview. Current device token.""" token: String!
+    """Preview. The plan the position was looked up in. Compare it with version of buildingView before drawing.""" version: String!
     """Preview. Whether the position was placed, or why not.""" status: BuildingReportedPositionStatus!
     """Preview. Floor number as in buildingView.""" floor: Int
     """Preview. Room key within the building.""" room: String

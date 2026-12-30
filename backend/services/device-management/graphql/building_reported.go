@@ -18,6 +18,7 @@ import (
 type reportedPosition struct{ d model.BuildingDevice }
 
 func (r *reportedPosition) Token() string      { return r.d.Token }
+func (r *reportedPosition) Version() string    { return r.d.Version }
 func (r *reportedPosition) Status() string     { return string(r.d.Status) }
 func (r *reportedPosition) Room() *string      { return optional(r.d.Room) }
 func (r *reportedPosition) Accuracy() *float64 { return r.d.Accuracy }

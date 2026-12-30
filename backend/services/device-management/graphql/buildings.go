@@ -218,7 +218,10 @@ func (r *SchemaResolver) BuildingVersions(ctx context.Context, a struct {
 	return out, err
 }
 
-type buildingDraft struct{ b *model.Building }
+type buildingDraft struct {
+	b   *model.Building
+	api *model.Api
+}
 
 func (r *buildingDraft) Document() string  { return string(r.b.Draft) }
 func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.UpdatedAt) }
@@ -226,6 +229,8 @@ func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.Updated
 func (r *buildingDraft) SeveralFloors() bool { return model.BuildingV2Writes() }
 
 func (r *buildingDraft) EquipmentWrites() bool { return model.BuildingV3Writes() }
+
+func (r *buildingDraft) RoomRules(ctx context.Context) bool { return r.api.RoomRules(ctx) }
 
 func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*buildingDraft, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
@@ -235,7 +240,7 @@ func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token stri
 	if err != nil {
 		return nil, err
 	}
-	return &buildingDraft{b}, nil
+	return &buildingDraft{b, r.GetApi(ctx)}, nil
 }
 
 func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {

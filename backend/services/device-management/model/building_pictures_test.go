@@ -26,18 +26,20 @@ type pictureStore struct {
 	onStat   func(blob.Ref) (blob.Info, error)
 	onPut    func()
 	putErr   error
+	putCtx   error // The state of its context once onPut ran.
 	data     []byte
 	onDelete func() error
 	writes   []blob.Ref
 	deletes  []blob.Ref
 }
 
-func (s *pictureStore) Put(_ context.Context, k blob.Key, r io.Reader, _ blob.PutOptions) (blob.Ref, error) {
+func (s *pictureStore) Put(ctx context.Context, k blob.Key, r io.Reader, _ blob.PutOptions) (blob.Ref, error) {
 	ref := blob.Ref{Backend: "filesystem", Key: "inst/" + k.Tenant + "/" + k.Purpose + "/" + k.ID}
 	s.writes = append(s.writes, ref)
 	if s.onPut != nil {
 		s.onPut()
 	}
+	s.putCtx = ctx.Err()
 	if s.putErr != nil {
 		return blob.Ref{}, s.putErr
 	}
@@ -173,6 +175,19 @@ func TestPictureCleanupDuringRepair(t *testing.T) {
 	require.Len(t, store.writes, 1)
 	_, _, err = dst.ReadyPicture(old.Token)
 	require.NoError(t, err)
+}
+
+// A client that leaves during Put neither ends the repair nor frees the picture before Put returned.
+func TestPictureRepairClientLeaves(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "READY")
+	request, leave := context.WithCancel(db.Statement.Context)
+	dst.db = db.WithContext(request)
+	store.onPut = leave
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.NoError(t, store.putCtx, "Put was told to stop")
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.writes)
 }
 
 func TestReadyPictureOtherBuilding(t *testing.T) {

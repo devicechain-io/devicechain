@@ -221,7 +221,10 @@ func (d *PictureTarget) repair(p BuildingPicture, data []byte) error {
 	if err != nil || int64(p.SizeBytes) != int64(len(data)) {
 		return ErrBuildingPictureUnavailable
 	}
-	ctx, cancel := context.WithTimeout(d.db.Statement.Context, pictureCleanup)
+	// A client that leaves must not release the lock while Put still runs. Only the time
+	// limit can: a store that finishes a write after it may leave an object that a cleanup
+	// in between already took for deleted.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(d.db.Statement.Context), pictureCleanup)
 	defer cancel()
 	info, err := d.Stat(ctx, ref)
 	if err == nil {

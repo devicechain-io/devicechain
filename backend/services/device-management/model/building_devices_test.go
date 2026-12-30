@@ -87,7 +87,48 @@ func (f overlayFixture) cart(t *testing.T, ctx context.Context) BuildingDevice {
 	t.Helper()
 	got := f.devices(t, ctx, "cart")
 	require.Len(t, got, 1)
+	require.NotEmpty(t, got[0].Version)
+	got[0].Version = ""
 	return got[0]
+}
+
+// A position names the plan it was looked up in, like the view it is drawn on.
+func TestBuildingDevicesVersion(t *testing.T) {
+	f := seedOverlay(t, newViewFixture(t))
+	tenantWide := f.db.Statement.Context
+	f.at("cart", 2.5, 3, 4)
+	same := func(ctx context.Context) string {
+		t.Helper()
+		version := f.devices(t, ctx, "cart")[0].Version
+		require.Equal(t, f.read(t, ctx).Version, version)
+		return version
+	}
+	live, err := f.api.BuildingByToken(tenantWide, "hq")
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprint(*live.PublishedVersion), same(tenantWide))
+	mine, theirs := same(f.member), same(f.other)
+	require.NotEqual(t, mine, theirs)
+
+	// The next version changes only room "a", which customer one does not see.
+	next := *live.PublishedVersion + 1
+	require.NoError(t, f.db.Exec("UPDATE building_versions SET version = ? WHERE building_id = ?", next, f.b.ID).Error)
+	require.NoError(t, f.db.Exec("UPDATE building_spaces SET version = ? WHERE building_id = ?", next, f.b.ID).Error)
+	require.NoError(t, f.db.Model(&Building{}).Where("id = ?", f.b.ID).Update("published_version", next).Error)
+	require.NoError(t, f.db.Exec(`UPDATE building_spaces SET outline_mm = '[[0,0],[3000,0],[3000,4000]]' WHERE space_key = 'a'`).Error)
+	require.Equal(t, fmt.Sprint(next), same(tenantWide))
+	require.Equal(t, mine, same(f.member), "a limited member is not told of it")
+	require.NotEqual(t, theirs, same(f.other))
+}
+
+// Asking about no device does not read the plan, which could tell of hidden rooms by its size.
+func TestBuildingDevicesNone(t *testing.T) {
+	f := seedOverlay(t, newViewFixture(t))
+	require.NoError(t, f.db.Model(&BuildingVersion{}).Where("building_id = ?", f.b.ID).Update("document", []byte("{}")).Error)
+	require.Empty(t, f.devices(t, f.member))
+	_, err := f.api.BuildingDevices(f.member, "hq", []string{"cart"})
+	require.ErrorContains(t, err, "published plan")
+	_, err = f.api.BuildingDevices(f.member, "missing", nil)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 }
 
 func TestBuildingDevicesTwoCustomers(t *testing.T) {

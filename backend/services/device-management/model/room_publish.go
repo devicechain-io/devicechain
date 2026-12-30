@@ -14,7 +14,8 @@ import (
 	"gorm.io/gorm"
 )
 
-var errDraftFrameMoved = &InvalidArgumentError{Msg: "the local frame moved. Run refreshBuildingFrame and previewBuildingPublication again"}
+var errDraftFrameMoved = &InvalidArgumentError{Msg: "the local frame moved. Run refreshBuildingFrame and previewBuildingPublication again",
+	Reason: "FRAME_MOVED"}
 
 type roomChange struct {
 	ZoneConfirmation

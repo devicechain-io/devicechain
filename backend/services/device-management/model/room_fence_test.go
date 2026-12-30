@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -98,6 +99,40 @@ func TestRoomExitOff(t *testing.T) {
 	require.NoError(t, err)
 	ctx = WithZoneConfirmation(ctx, confirmed(f.Token, review))
 	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+}
+
+func TestRoomRetireWithoutV3(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "false")
+	require.ErrorIs(t, api.roomWriter(ctx, "hq"), auth.ErrForbidden)
+	_, err := api.bindRoomFence(ctx, officeRoom)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	c, _ := auth.ClaimsFromContext(ctx)
+	rights := c.Authorities
+	c.Authorities = []string{string(auth.DeviceWrite)}
+	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), auth.ErrForbidden)
+	c.Authorities = rights
+	pods := api.snapshotScale.inventory
+	api.snapshotScale.inventory = func(context.Context) ([]SnapshotScalePod, error) { return nil, errors.New("no inventory") }
+	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), auth.ErrForbidden)
+	api.snapshotScale.inventory = pods
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+}
+
+func TestRoomRules(t *testing.T) {
+	api, ctx := roomFixture(t)
+	require.True(t, api.RoomRules(ctx))
+	for _, key := range []string{"DC_BUILDINGS_ROOM_FENCES", "DC_BUILDINGS_V3_WRITES", "DC_BUILDINGS_PREVIEW"} {
+		t.Setenv(key, "false")
+		require.False(t, api.RoomRules(ctx), key)
+		t.Setenv(key, "true")
+	}
+	api.Zones3D = false
+	require.False(t, api.RoomRules(ctx), "3D zones")
+	api.Zones3D = true
+	require.True(t, api.RoomRules(ctx))
+	api.snapshotScale.inventory = func(context.Context) ([]SnapshotScalePod, error) { return nil, errors.New("no inventory") }
+	require.False(t, api.RoomRules(ctx), "write census")
 }
 
 func TestRoomRetireStepUpOff(t *testing.T) {

@@ -104,7 +104,7 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 
 **建筑平面图（预览）。** 在 device-management 中：`buildings`、`buildingsByToken`、`publishedBuilding`、`buildingView`、`buildingReportedPositions`、`buildingVersions`、`buildingVersion` 和 `buildingDraft` 查询；`createBuilding`、`saveBuildingDraft`、`refreshBuildingFrame`、`publishBuilding`、`rollbackBuilding`、`deleteBuilding`、`placeDevice` 和 `unplaceDevice` 变更；它们传输的平面图文档（`schemaVersion` 1 至 3）；存储和读取楼层图片的地址；以及控制台的[建筑](../user-guide/buildings.md)页面。提升条件：默认的两个次版本规则。
 
-房间围栏预览包括 `publishedBuilding` 的 `roomFences` 字段、`GeoFence` 的 `roomOwner` 字段、`bindRoomFence`、`retireRoomFence`、`previewBuildingPublication` 和 `publishBuilding` 的可选参数 `roomConfirmations`。
+房间围栏预览包括 `publishedBuilding` 的 `roomFences` 字段、`GeoFence` 的 `roomOwner` 字段、`buildingDraft` 的 `roomRules` 字段、`bindRoomFence`、`retireRoomFence`、`previewBuildingPublication` 和 `publishBuilding` 的可选参数 `roomConfirmations`。
 
 用于仪表板的建筑组件也处于预览阶段：组件 ID `building` 及其选项；`@devicechain/dashboards` 中的 `BuildingRead`、`BuildingRoomView` 和 `BuildingView` 类型，以及 `WidgetDataSource` 和 `DashboardHub` 的 `readBuilding` 方法；还有设置控件 `building-token`。提升条件：默认的两个次版本规则。
 

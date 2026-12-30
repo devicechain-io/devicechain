@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,7 @@ import (
 )
 
 const devicesQuery = `{v:buildingReportedPositions(token:"hq",deviceTokens:["acme-pump","globex-pump"]){
-	token status floor room position{x y z} accuracy fixTime}}`
+	token version status floor room position{x y z} accuracy fixTime}}`
 
 const devicesPlan = `{"schemaVersion":1,"frame":{"id":"1","token":"site","revision":1,"latitude":47,"longitude":8,
 	"elevationMeters":0,"yawDegrees":0},"floors":[{"key":"top","name":"Top","short":"T","order":0,"z":0,"height":3,
@@ -52,7 +53,10 @@ func TestBuildingDevicesWire(t *testing.T) {
 	f, fix := seedDevices(t)
 	post := viewHTTP(t)
 	body := post(f.sweepMember("customer:acme"), strings.Replace(devicesQuery, "position{x y z}", "position{__typename}", 1))
-	require.JSONEq(t, `{"data":{"v":[{"token":"acme-pump","status":"PLACED","floor":1,"room":"lab",
+	view := post(f.sweepMember("customer:acme"), `{buildingView(token:"hq"){version}}`)
+	version := regexp.MustCompile(`"version":"[0-9a-f]{64}"`).FindString(view)
+	require.NotEmpty(t, version, view)
+	require.JSONEq(t, `{"data":{"v":[{"token":"acme-pump",`+version+`,"status":"PLACED","floor":1,"room":"lab",
 		"position":{"__typename":"BuildingViewPosition"},"accuracy":0.25,"fixTime":"`+fix.OccurredAt.Format(time.RFC3339Nano)+`"}]}}`, body)
 	require.JSONEq(t, `{"data":{"v":null}}`, post(f.sweepMember("customer:globex"), devicesQuery))
 	t.Setenv("DC_BUILDINGS_PREVIEW", "false")

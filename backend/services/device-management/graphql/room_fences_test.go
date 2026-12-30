@@ -200,6 +200,20 @@ func TestRoomFenceStepUpWire(t *testing.T) {
 	})
 }
 
+// The editor offers rooms for rules only where binding one is served.
+func TestBuildingDraftRoomRules(t *testing.T) {
+	const query = `{buildingDraft(token:"hq"){roomRules}}`
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		editor := withAuthorities(ctx, auth.DeviceWrite)
+		for _, on := range []bool{true, false} {
+			t.Setenv("DC_BUILDINGS_ROOM_FENCES", fmt.Sprint(on))
+			res := serve(t, editor, query, nil)
+			requireServed(t, res, "draft")
+			require.Equal(t, map[string]any{"roomRules": on}, res.data["buildingDraft"])
+		}
+	})
+}
+
 const refreshFrame = `mutation($ts:String!){refreshBuildingFrame(token:"hq",expectedUpdatedAt:$ts){updatedAt}}`
 
 func TestRefreshBuildingFrameScope(t *testing.T) {
@@ -257,7 +271,9 @@ func TestRoomFencePublication(t *testing.T) {
 		}
 		_, err = api.UpdateLocalFrame(ctx, "site", &model.LocalFrameUpdateRequest{Latitude: gql.OptionalFloat64{Set: true, Value: new(48.0)}})
 		require.NoError(t, err)
-		require.Contains(t, onlyError(t, execServed(t, ctx, previewRooms, vars)).Message, "refreshBuildingFrame")
+		moved := onlyError(t, execServed(t, ctx, previewRooms, vars))
+		require.Contains(t, moved.Message, "refreshBuildingFrame")
+		require.Equal(t, map[string]any{"code": "INVALID_VALUE", "reason": "FRAME_MOVED"}, moved.Extensions)
 		refreshed := serve(t, ctx, refreshFrame, vars)
 		requireServed(t, refreshed, "refresh")
 		vars["ts"] = refreshed.data["refreshBuildingFrame"].(map[string]any)["updatedAt"]

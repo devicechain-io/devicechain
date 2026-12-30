@@ -95,6 +95,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusedAsUnserved",
 		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about rooms in alarm rules, and the building pages work without it.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomRules": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read, sent only by the building editor after RuleRooms was served. On an older pod's refusal, recognised by exactly the missing field, the kinds of zones it serves tell whether a room is offered, as before.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RefreshBuildingFrame": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only after PreviewBuildingPublication said that the frame moved. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomOwner": {
 		Probe:  "frontend/apps/console/src/routes/geofences/resource.tsx",
 		Symbol: "roomOwnerOf",
