@@ -274,6 +274,8 @@ Espera a que automatización y user-management terminen de actualizarse antes de
 
 Las intenciones que actúan son una versión preliminar y están desactivadas de forma predeterminada. Una intención que actúa cambia su clave de configuración en los dispositivos que difieren de ella, mediante [cambios masivos](./bulk-changes.md) ordinarios, unos pocos dispositivos cada vez.
 
+Solo puede actuar una intención cuya `class` sea `OPTIMIZATION` y que establezca un valor de configuración, no una que lo borre. La revisión también acepta otras intenciones, pero después `prepareIntentExecution` las rechaza. Comprueba la clase antes de publicar: para cambiarla tienes que editar el borrador y publicar una versión nueva, y las 24 horas en `SHADOW` vuelven a empezar.
+
 **Límite: solo funciona en un tenant que no [aplica las retenciones de control y las reclamaciones](./enforcing-control-holds.md).** Mientras un tenant las aplica, su configuración deseada está cerrada a las intenciones. Iniciar una se rechaza con `DESIRED_CONFIGURATION_CLOSED`, una ya iniciada no crea más cambios masivos y las líneas pendientes de uno abierto se omiten con el mismo código.
 
 ### Activarlo {#acting-intents-on}
