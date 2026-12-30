@@ -14,18 +14,22 @@ import { metresText, readingText } from './plan-device';
 import { equipmentText, lookOf, type LiveEquipment, type LivePiece, type LivePipe } from './live-equipment';
 
 /** The state by sign as well as by colour. The square corners tell equipment from a device. */
-const LOOK: Record<ScadaState, { sign: string; className: string }> = {
+const LOOK: Record<ScadaState | 'level', { sign: string; className: string }> = {
   running: { sign: '▶', className: 'border-background bg-primary-fill text-primary-foreground' },
   stopped: { sign: '■', className: 'border-muted-foreground bg-card text-foreground' },
   fault: { sign: '✕', className: 'border-background bg-destructive-fill text-destructive-foreground' },
   unknown: { sign: '?', className: 'border-dashed border-muted-foreground bg-card text-foreground' },
+  // A tank is never running or stopped: its level says it. The square stays, without a sign.
+  level: { sign: '', className: 'border-muted-foreground bg-card' },
 };
 
 /** A pipe that flows back points back. On a drawing `turn` says where that is, clockwise from the right. */
-export function EquipmentMark({ of, turn, className }: { of: Pick<LiveEquipment, 'state' | 'gap'> & Partial<Pick<LivePipe, 'flow'>>; turn?: number; className?: string }) {
+export function EquipmentMark({ of, turn, className }: { of: Pick<LiveEquipment, 'state' | 'gap'> & Partial<Pick<LivePipe, 'flow'>> & { kind?: LivePiece['kind'] }; turn?: number; className?: string }) {
   const look = lookOf(of);
   const way = look === 'running' ? turn ?? (of.flow === 'reverse' ? 180 : undefined) : undefined;
-  return <span aria-hidden data-equipment-mark={look} className={cn('inline-flex size-6 shrink-0 items-center justify-center rounded-[3px] border-2 text-[11px] font-bold leading-none', LOOK[look].className, className)}>{way === undefined ? LOOK[look].sign : <span style={{ rotate: `${way}deg` }}>{LOOK[look].sign}</span>}</span>;
+  const shown = of.kind === 'tank' && (look === 'running' || look === 'stopped') ? 'level' : look;
+  const { sign, className: tone } = LOOK[shown];
+  return <span aria-hidden data-equipment-mark={shown} className={cn('inline-flex size-6 shrink-0 items-center justify-center rounded-[3px] border-2 text-[11px] font-bold leading-none', tone, className)}>{way === undefined ? sign : <span style={{ rotate: `${way}deg` }}>{sign}</span>}</span>;
 }
 
 /** `between`: from where to where a pipe leads. */

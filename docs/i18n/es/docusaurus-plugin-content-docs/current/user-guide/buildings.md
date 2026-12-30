@@ -205,8 +205,10 @@ cambiarla ni eliminarla, porque sigue al plano. **Abrir el edificio** te lleva a
 
 Mientras dibujas, las reglas siguen vigilando la sala publicada. Si el borrador cambia el contorno, el nivel del
 suelo o la altura de una sala usada en reglas, **Publicar** muestra cada una de esas salas como es ahora y como
-será. Marca todas las salas que estén bien y después publica. Desde ese momento sus reglas usan la nueva forma, y no
-tienes que cambiarlas. Si no estás de acuerdo, elige **Cancelar**: no se publica nada.
+será, con el lugar donde el marco local la sitúa antes y después. De una sala que conserva su forma y solo se mueve
+con su marco se dice que cambia de lugar. Marca todas las salas que estén bien y después publica. Desde ese momento
+sus reglas usan la nueva forma o el nuevo lugar, y no tienes que cambiarlas. Si no estás de acuerdo, elige
+**Cancelar**: no se publica nada.
 
 Una sala usada en reglas no puede desaparecer del plano. Si desapareciera, sus reglas no tendrían nada que vigilar
 y se quedarían en silencio. Por eso no se publica un borrador sin la sala. Antes,

@@ -4,7 +4,7 @@
 // What the equipment of a published plan does now. The rules that turn a number into a state are those of
 // the dashboard symbols. What they cannot know is said here: how old a reading may be, and why there is none.
 import { useEffect, useMemo, useState } from 'react';
-import type { TFunction } from 'i18next';
+import i18n, { type TFunction } from 'i18next';
 import { readScadaSymbol, type FlowDirection, type ScadaState, type Threshold } from '@devicechain/widgets/scada';
 import type { Alarm } from '@/lib/api/alarms';
 import { formatDateTime } from '@/lib/format';
@@ -123,6 +123,9 @@ export const useLivePipes = (pipes: readonly PublishedPipe[], readings: Readings
 /** What the shape says: a tank without a scale has no level to show. */
 export const lookOf = ({ state, gap }: Pick<LiveEquipment, 'state' | 'gap'>): ScadaState => (gap === 'noScale' && state !== 'fault' ? 'unknown' : state);
 
+/** A tank's level, as the language writes a percentage. */
+export const levelText = (fill: number) => new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', { style: 'percent' }).format(fill);
+
 /** What it does in words, or why that is not known. */
 export function equipmentText(piece: LivePiece, t: TFunction<'buildings'>): string {
   const { kind, state, gap, reading } = piece;
@@ -131,7 +134,7 @@ export function equipmentText(piece: LivePiece, t: TFunction<'buildings'>): stri
   if (gap) return [fault, gap === 'notRead' ? t('notRead') : t(`gap_${gap}`)].filter(Boolean).join(' · ');
   if (kind === 'pipe') return [fault, t(`flow_${piece.flow}`)].filter(Boolean).join(' · ');
   const { fill } = piece;
-  if (fill !== undefined) return [fault, t('does_full', { percent: Math.round(fill * 100) })].filter(Boolean).join(' · ');
+  if (fill !== undefined) return [fault, t('does_full', { level: levelText(fill) })].filter(Boolean).join(' · ');
   return fault ?? t(kind === 'valve' ? (state === 'running' ? 'does_open' : 'does_closed') : state === 'running' ? 'does_running' : 'does_stopped');
 }
 

@@ -292,6 +292,28 @@ describe('a board that is paused or out of view', () => {
     expect(count('DashboardLatestMeasurements')).toBe(202);
   });
 
+  it('a device whose alarms change is read again, once for many at once, and no other one', async () => {
+    const alarm = (token: string, device: string) => ({ token, originatorType: 'device', originatorToken: device, alarmKey: token, alarmName: null, metricKey: 'speed', severity: 'CRITICAL', state: 'ACTIVE', acknowledged: false, raisedTime: '2026-12-29T08:00:00Z' });
+    const raised = (...rows: object[]) => () => ({ alarms: { pagination: { totalRecords: rows.length }, results: rows } });
+    on.DashboardAlarms = raised(alarm('old', 'pump-1'));
+    on.DashboardLatestMeasurements = ({ deviceToken }) => reading(deviceToken, 11);
+    render(board(live()));
+    const rows = await list();
+    await rows.findByRole('button', { name: /^Fan 9.*11/ });
+    on.DashboardLatestMeasurements = ({ deviceToken }) => reading(deviceToken, 99);
+    const asked = () => count('DashboardLatestMeasurements');
+    // The alarms are asked for every half minute: one more for a device, and then two more, each read it once.
+    on.DashboardAlarms = raised(alarm('old', 'pump-1'), alarm('a', 'fan-9'), alarm('b', 'fan-9'));
+    await tick(31_000);
+    await tick(3_000);
+    expect(await rows.findByRole('button', { name: /^Fan 9.*99/ })).toBeTruthy();
+    expect(rows.getByRole('button', { name: /^Pump 1.*11/ })).toBeTruthy();
+    expect(asked()).toBe(3);
+    // The next round of all of them, then nothing more for a set that stays.
+    await tick(30_000);
+    expect(asked()).toBe(5);
+  });
+
   it('a refusal of the alarms takes the held ones away at once', async () => {
     on.DashboardAlarms = () => ({ alarms: { pagination: { totalRecords: 1 }, results: [{ token: 'al', originatorType: 'device', originatorToken: 'pump-1', alarmKey: 'too-fast', alarmName: null, metricKey: 'speed', severity: 'CRITICAL', state: 'ACTIVE', acknowledged: false, raisedTime: '2026-12-29T08:00:00Z' }] } });
     const hub = live();

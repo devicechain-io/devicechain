@@ -146,8 +146,11 @@ export function useRoomDevices(hub: WidgetDataSource, placements: ReturnType<typ
   const generation = hub.fleetSession?.getSnapshot;
   const [started] = useState(() => generation?.());
   const owned = useCallback(() => generation?.() === started, [generation, started]);
-  const readings = useDeviceReadings(tokens, read, owned, paused);
   const alarms = useAlarms(hub, paused);
+  // A reading from before an alarm is read again.
+  const marks = useMemo(() => (alarms !== null && typeof alarms === 'object'
+    ? new Map([...alarms.of].map(([device, rows]) => [device, rows.map((row) => `${row.token} ${row.severity}`).sort().join()])) : undefined), [alarms]);
+  const readings = useDeviceReadings(tokens, read, owned, paused, marks);
 
   // Since when everything shown is held. Not told when some of it was read later than the rest.
   const whole = settledAlarms(alarms) && (!mayRead || tokens.every((device) => Array.isArray(readings.get(device))));

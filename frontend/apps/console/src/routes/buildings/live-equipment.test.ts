@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { portPlace, type Equipment } from './equipment';
 import type { Reading, Readings } from './live';
 import { equipmentText, lookOf, pipePath, readEquipment, readPipe, useLiveEquipment, useLivePipes, type Binding, type PublishedEquipment, type PublishedPipe } from './live-equipment';
+import { tagTexts } from './plan-symbols';
 
 const at = '2026-12-29T08:00:00Z';
 const now = Date.parse(at) + 60_000;
@@ -44,7 +45,9 @@ describe('what equipment does', () => {
 
   it('a tank shows its level, and says so when it has no scale', () => {
     const full = read(body('tank', { min: 100, max: 300 }), [reading('speed', 150)]);
-    expect([full.fill, ...said(full)]).toEqual([0.25, 'running', '25 % full']);
+    expect([full.fill, ...said(full)]).toEqual([0.25, 'running', '25% full']);
+    // The same spacing as beside its symbol, where the language writes the percentage.
+    expect(tagTexts(full)[1]).toBe('25%');
     expect(read(body('tank', { min: 0, max: 10 }), [reading('speed', 50)]).fill).toBe(1);
     const bare = read(body('tank'), [reading('speed', 5)]);
     expect([bare.fill, lookOf(bare), said(bare)[1]]).toEqual([undefined, 'unknown', 'No scale: minimum and maximum are not set']);

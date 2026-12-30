@@ -200,9 +200,10 @@ change or delete it there, because it follows the plan. **Open the building** ta
 ### When you publish a changed room {#room-alarms-publish}
 
 Rules keep watching the published room while you draw. If the draft changes the outline, the floor level or the
-height of a room used in rules, **Publish** shows each such room as it is now and as it will be. Tick every room
-that is right, then publish. Its rules use the new shape from then on, and you do not have to change them. If you
-do not agree, choose **Cancel**: nothing is published.
+height of a room used in rules, **Publish** shows each such room as it is now and as it will be, with where the
+local frame puts it then and now. A room that keeps its shape and only moves with its frame is said to change its
+place. Tick every room that is right, then publish. Its rules use the new shape or place from then on, and you do
+not have to change them. If you do not agree, choose **Cancel**: nothing is published.
 
 A room used in rules cannot disappear from the plan. If it did, its rules would have nothing left to watch and
 would stay silent. So a draft without the room is not published. [Stop using the room](#room-alarms-stop) first,

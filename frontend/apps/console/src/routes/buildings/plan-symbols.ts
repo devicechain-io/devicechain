@@ -4,10 +4,9 @@
 // Where the symbols of equipment go on the flat plan. Each stands on its footprint. Where a device marker
 // or another symbol is in the way it is smaller, or right beside with a line to it; the chosen one and those with a fault or
 // an alarm choose first. One that finds no room is its footprint alone, and the list has it as always.
-import i18n from 'i18next';
 import type { LabelRect, Size } from '../../../../../packages/widgets/src/image-layout';
 import type { Metres3 } from './equipment';
-import type { LiveEquipment, LivePiece, LivePipe } from './live-equipment';
+import { levelText, type LiveEquipment, type LivePiece, type LivePipe } from './live-equipment';
 import { readingText } from './plan-device';
 import { holds } from './rings';
 import type { Point } from './transform';
@@ -154,6 +153,6 @@ export function tagTexts(piece: LivePiece): string[] {
   if (piece.kind === 'pipe') return piece.reading && !piece.gap ? [`${readingText(piece.reading)} · ${label}`, readingText(piece.reading)] : [label];
   const { fill } = piece;
   if (fill === undefined) return [label];
-  const level = new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', { style: 'percent' }).format(Math.round(fill * 100) / 100);
+  const level = levelText(fill);
   return [`${level} · ${label}`, level];
 }

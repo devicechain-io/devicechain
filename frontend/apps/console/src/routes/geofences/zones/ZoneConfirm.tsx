@@ -92,6 +92,16 @@ export function ZoneConfirm({ write, saved, moved, onClose, onDone }: {
   );
 }
 
+/** Where a local frame stands, as one of a zone's facts. */
+export function PlacementDetail({ placement: p }: { placement: SavedZone['placement'] }) {
+  const { t } = useTranslation('zones');
+  return (
+    <Detail label={t('placement')}>
+      {t('placementValue', { latitude: p.latitude, longitude: p.longitude, elevation: formatExactNumber(p.elevationMeters), yaw: formatExactNumber(p.yawDegrees) })}
+    </Detail>
+  );
+}
+
 /** The zone under review. A fence that has no ID yet is shown by its name alone. */
 export function Contents({ write, review }: { write: Pick<ZoneWrite, 'token' | 'name'>; review: Reviewed }) {
   const { t } = useTranslation(['zones', 'common']);
@@ -107,9 +117,7 @@ export function Contents({ write, review }: { write: Pick<ZoneWrite, 'token' | '
           {name && write.token && <Detail label={t('common:colToken')} className="font-mono wrap-anywhere">{write.token}</Detail>}
           <Detail label={t('shape')}>{t(prism ? 'prism' : 'corridor')}</Detail>
           <Detail label={t('frame')} className="wrap-anywhere">{t('frameValue', { frame: review.frameToken, revision: review.frameRevision })}</Detail>
-          <Detail label={t('placement')}>
-            {t('placementValue', { latitude: p.latitude, longitude: p.longitude, elevation: formatExactNumber(p.elevationMeters), yaw: formatExactNumber(p.yawDegrees) })}
-          </Detail>
+          <PlacementDetail placement={p} />
           {prism ? <Detail label={t('heights')}>{t('heightsValue', { from: metres(draft.minZ), to: metres(draft.maxZ) })}</Detail>
             : <Detail label={t('radiusLabel')}>{metres(draft.radius)}</Detail>}
           <Detail label={t('setVersion')} className="tabular-nums">{review.fenceSetVersion}</Detail>

@@ -82,6 +82,11 @@ describe('the symbol', () => {
     expect(level({ value: 25, link: {} })).toEqual([undefined, 't']);
   });
 
+  it('a tank carries no running or stopped mark: its level is what it says', () => {
+    show([piece('t', { kind: 'tank', link: { min: 0, max: 100, thresholds: [] }, value: 63 }), piece('e', { kind: 'tank', link: { min: 0, max: 100, thresholds: [] }, value: 0, base: [2, 2, 0] })]);
+    for (const key of ['t', 'e']) expect([sign(key), symbol(key).querySelector('[data-equipment-mark]')!.textContent]).toEqual(['level', '']);
+  });
+
   it('keeps the mark of an active alarm beside a normal reading, and beside none', () => {
     show([piece('p', { alarms: [alarm] }), piece('q', { alarms: [alarm], allowed: false, base: [2, 2, 0] }), piece('r', { base: [8, 2, 0] })]);
     const marks = ['p', 'q', 'r'].map((key) => symbol(key).querySelector<HTMLElement>('[data-state-mark]')?.dataset.stateMark);

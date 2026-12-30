@@ -36,7 +36,7 @@ const off = () => refusal({ code: 'FEATURE_SWITCHED_OFF' });
 
 /** The zone the server would store for a room of a plan. */
 const zone = (of: typeof live, key: string) => {
-  const [floor] = of.floors;
+  const floor = of.floors.find(({ rooms }) => rooms.some((room) => room.key === key))!;
   const { id: _, ...frame } = of.frame;
   return JSON.stringify({ kind: 'PRISM_3D', geometry: {}, zone: { frame, points: floor.rooms.find((room) => room.key === key)!.polygon, minZ: floor.z, maxZ: floor.z + floor.height } });
 };
@@ -64,7 +64,7 @@ beforeEach(() => {
     } }),
     RoomRules: () => ({ buildingDraft: { roomRules } }),
     ReviewZone: ({ fenceToken, geometry }) => {
-      const stored = zone(live, 'cold');
+      const stored = zone(live, fences.find((fence) => fence.fenceToken === fenceToken)?.roomKey ?? 'cold');
       const canonical = geometry ? JSON.stringify({ geometry: {}, ...JSON.parse(geometry), zone: { ...JSON.parse(geometry).zone, frame: JSON.parse(stored).zone.frame } }) : stored;
       const { fenceToken: _, ...values } = approval(fenceToken, canonical);
       return { reviewZone: { geometry: canonical, ...values, frameId: geometry ? '7' : null } };
@@ -114,6 +114,12 @@ const inDialog = async (name: string) => {
   await waitFor(() => expect(found.disabled).toBe(false));
   fireEvent.click(found);
 };
+/** A room can be agreed to once where its geofence stands now was read. */
+const ticked = async (box: HTMLElement) => {
+  await waitFor(() => expect((box as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(box);
+};
+const tickAll = async (dialog: ReturnType<typeof within>) => { for (const box of dialog.getAllByRole('checkbox')) await ticked(box); };
 /** Moves a wall of both rooms in the draft, both of them used in rules. */
 const reshape = () => {
   fences = [...fences, { roomKey: 'plant', roomName: 'Plant room', fenceToken: PLANT }];
@@ -241,9 +247,9 @@ it('every changed room is confirmed by itself, and all are sent in the order of 
   const dialog = await look();
   const publish = dialog.getByRole<HTMLButtonElement>('button', { name: 'Publish' });
   // The other way round than the server lists them.
-  fireEvent.click(dialog.getByRole('checkbox', { name: /Plant room/ }));
+  await ticked(dialog.getByRole('checkbox', { name: /Plant room/ }));
   expect(publish.disabled).toBe(true);
-  fireEvent.click(dialog.getByRole('checkbox', { name: /Cold store/ }));
+  await ticked(dialog.getByRole('checkbox', { name: /Cold store/ }));
   fireEvent.click(publish);
   expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
   expect(calls('PublishBuildingRooms')[0].variables.roomConfirmations.map((c: Vars) => c.fenceToken)).toEqual([COLD, PLANT]);
@@ -253,7 +259,7 @@ it('a confirmation that is out of date is never sent again: it says so, and look
   reshape();
   show();
   const dialog = await look();
-  for (const box of dialog.getAllByRole('checkbox')) fireEvent.click(box);
+  await tickAll(dialog);
   setVersion = 6; // Someone else changed another geofence.
   await inDialog('Publish');
   expect(await screen.findByText(/^Nothing was published\. A geofence, a device/)).toBeTruthy();
@@ -262,7 +268,7 @@ it('a confirmation that is out of date is never sent again: it says so, and look
   const again = within(await screen.findByRole('dialog'));
   expect(again.getAllByRole('checkbox').map((box) => box.getAttribute('aria-checked'))).toEqual(['false', 'false']);
   expect(calls('PublishBuildingRooms')).toHaveLength(1);
-  for (const box of again.getAllByRole('checkbox')) fireEvent.click(box);
+  await tickAll(again);
   await inDialog('Publish');
   expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
 });
@@ -271,7 +277,7 @@ it.each([['was busy', '4', /was busy for a moment/], ['was moved', '5', /^Nothin
   reshape();
   show();
   const dialog = await look();
-  for (const box of dialog.getAllByRole('checkbox')) fireEvent.click(box);
+  await tickAll(dialog);
   on.PublishBuildingRooms = () => refusal({ code: 'STALE_WRITE' });
   on.BuildingByToken = () => ({ buildingsByToken: [{ ...plan().building, placementEpoch }] });
   await inDialog('Publish');
@@ -305,7 +311,7 @@ it('a draft whose frame moved takes the new place after a yes, and then every ro
   const box = await screen.findByRole('checkbox', { name: /Cold store/ });
   expect(calls('RefreshBuildingFrame').map(({ variables }) => variables)).toEqual([{ token: 'hq', expectedUpdatedAt: '2026-12-20T10:00:00Z' }]);
   expect([...calls('PublishBuilding'), ...calls('PublishBuildingRooms')]).toEqual([]);
-  fireEvent.click(box);
+  await ticked(box);
   await inDialog('Publish');
   await waitFor(() => expect(calls('PublishBuildingRooms')).toHaveLength(1));
   expect(calls('PublishBuildingRooms')[0].variables).toMatchObject({ expectedUpdatedAt: '2026-12-30T10:00:00Z', roomConfirmations: [{ fenceToken }] });
@@ -429,6 +435,33 @@ it('the corners before and after are there as numbers', async () => {
   expect(cells(/^After publishing/)).toEqual(['100', '290', '398', '408']);
 });
 
+it('a room that only moved with its local frame is shown where it stands now and will stand, and is not said to change its shape', async () => {
+  draftNow.frame = { ...draftNow.frame, revision: 3, latitude: 48.2 };
+  show();
+  const dialog = await look();
+  const room = within(dialog.getByRole('listitem', { name: 'Cold store' }));
+  await waitFor(() => expect(room.getAllByText('Frame placement')).toHaveLength(2));
+  expect(room.getByText(/^48\.1, 11\.5, /)).toBeTruthy();
+  expect(room.getByText(/^48\.2, 11\.5, /)).toBeTruthy();
+  expect(dialog.getByText('1 room used in alarm rules changes its place. Look at it and confirm it:')).toBeTruthy();
+  expect(dialog.getByRole('checkbox', { name: 'Rules may use “Cold store” in its new place' })).toBeTruthy();
+});
+
+it('a room whose walls moved is said to change its shape, and one whose place cannot be read cannot be agreed to', async () => {
+  reshape();
+  const read = on.ReviewZone;
+  on.ReviewZone = () => refusal({}, 'internal error');
+  show();
+  const dialog = await look();
+  const box = () => dialog.getByRole<HTMLButtonElement>('checkbox', { name: /Cold store/ });
+  const again = await dialog.findByRole('button', { name: 'Retry' });
+  expect(box().disabled).toBe(true);
+  on.ReviewZone = read;
+  fireEvent.click(again);
+  await waitFor(() => expect(box().disabled).toBe(false));
+  expect(dialog.getByText(/^2 rooms used in alarm rules change their shape/)).toBeTruthy();
+});
+
 /** A second floor with a room of the same name, live and in the draft. */
 const twoFloors = () => {
   for (const of of [live, draftNow]) of.floors.push({ ...of.floors[0], key: 'up', name: 'First floor', short: '1', order: 1, z: 4, rooms: [{ ...of.floors[0].rooms[1], key: 'cold-up' }] });
@@ -459,7 +492,7 @@ it('a dialog that Look again opened gives the focus to Publish, for the button t
   reshape();
   show();
   const dialog = await look();
-  for (const box of dialog.getAllByRole('checkbox')) fireEvent.click(box);
+  await tickAll(dialog);
   setVersion = 6;
   await inDialog('Publish');
   const again = await button('Look again');
@@ -533,7 +566,7 @@ it.each(['3D zones', 'rooms in rules'])('with %s off a plan that changes a room 
     fireEvent.click(await button('Publish'));
   } else {
     const dialog = await look();
-    dialog.getAllByRole('checkbox').forEach((box) => fireEvent.click(box));
+    await tickAll(dialog);
     await inDialog('Publish');
   }
   expect(await screen.findByText(/^Nothing was published\. The draft changes a room used in alarm rules, and that is switched off/)).toBeTruthy();
