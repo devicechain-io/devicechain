@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import scenes from './scenes.json';
 import { mount } from './stage.js';
 
-const { render, release } = vi.hoisted(() => ({ render: vi.fn(), release: vi.fn() }));
+const { render, release, setSize } = vi.hoisted(() => ({ render: vi.fn(), release: vi.fn(), setSize: vi.fn() }));
 
 // Only replace the GPU. Build the actual three.js meshes and drive their clock.
 vi.mock('three', async (importOriginal) => ({
@@ -14,7 +14,7 @@ vi.mock('three', async (importOriginal) => ({
     shadowMap = {};
     render = render;
     forceContextLoss = release;
-    setSize() {}
+    setSize = setSize;
     setPixelRatio() {}
     dispose() {}
   },
@@ -36,6 +36,15 @@ function harness(scene) {
     }
     disconnect() {}
   };
+  // A browser tells the size after the script that asked for it has ended, not while it asks.
+  let resized;
+  const resizeObserver = class {
+    constructor(callback) {
+      resized = callback;
+    }
+    observe() {}
+    disconnect() {}
+  };
   const document = new EventTarget();
   document.createElement = () => ({
     getContext: () => ({ createRadialGradient: () => ({ addColorStop() {} }), fillRect() {} }),
@@ -43,7 +52,7 @@ function harness(scene) {
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', { devicePixelRatio: 2 });
   vi.stubGlobal('IntersectionObserver', observer);
-  vi.stubGlobal('ResizeObserver', observer);
+  vi.stubGlobal('ResizeObserver', resizeObserver);
   vi.stubGlobal('requestAnimationFrame', (job) => {
     jobs.add(job);
     return job;
@@ -58,6 +67,11 @@ function harness(scene) {
     vi.fn(),
     vi.fn(),
   );
+  resized();
+  const resize = (width, height) => {
+    Object.assign(canvas, { clientWidth: width, clientHeight: height });
+    resized();
+  };
   const frame = (time) => {
     const batch = [...jobs];
     jobs.clear();
@@ -70,7 +84,7 @@ function harness(scene) {
       null,
       motion,
     );
-  return { stage, frame, part, set, jobs };
+  return { stage, frame, part, set, jobs, resize };
 }
 
 it('uses elapsed time for rpm, sets level and heat immediately, stops hidden and tears down', () => {
@@ -112,5 +126,25 @@ it('gives a silent room neither the hot nor the cool material', () => {
   frame(100);
   const color = (id) => part(id).children[0].material.color.getHex();
   expect(new Set(['office', 'lab', 'store'].map(color)).size).toBe(3);
+  stage.dispose();
+});
+
+it('draws at once when the canvas gets another size, which empties it, and gives it none while nobody can see it', () => {
+  const { stage, frame, set, resize } = harness(scenes.pump);
+  set({}, false);
+  frame(100);
+  vi.clearAllMocks();
+  resize(640, 480);
+  expect(setSize).toHaveBeenCalledExactlyOnceWith(640, 480, false);
+  expect(render).toHaveBeenCalledOnce();
+  expect(render.mock.invocationCallOrder[0]).toBeGreaterThan(setSize.mock.invocationCallOrder[0]);
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  resize(320, 240);
+  expect(setSize).toHaveBeenCalledOnce();
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(setSize).toHaveBeenLastCalledWith(320, 240, false);
+  expect(render).toHaveBeenCalledTimes(2);
   stage.dispose();
 });

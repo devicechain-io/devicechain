@@ -38,6 +38,7 @@ import (
 var frozenPackages = []string{
 	".",
 	"automationreview",
+	"buildingpictures",
 	"config",
 	"contract",
 	"evidenceexport",
