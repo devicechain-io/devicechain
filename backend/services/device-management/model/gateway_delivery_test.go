@@ -161,8 +161,10 @@ func TestGatewayRenewalAfterDirectSync(t *testing.T) {
 	var bound gatewayBinding
 	require.NoError(t, api.RDB.DB(ctx).Take(&bound).Error)
 	clock.advance(2 * SyncCooldown)
+	api.GatewayDesiredInstance = ""
 	_, err := api.SyncDeviceConfiguration(ctx, "dev", 0)
 	require.NoError(t, err)
+	api.GatewayDesiredInstance = "desired"
 	clock.advance(2 * SyncCooldown)
 	subject := messaging.GatewayReportsSubject("i", "acme", "a", "dev")
 	open := func(assignment string) (ota.GatewayConfigRoute, error) {
@@ -198,11 +200,33 @@ func TestGatewayEnforceReplies(t *testing.T) {
 	require.Empty(t, api.DeviceDesiredPublisher.(*recordingDesired).snapshot())
 }
 
+func TestGatewayPushAfterAssignmentChange(t *testing.T) {
+	for _, change := range []string{"clear", "move"} {
+		t.Run(change, func(t *testing.T) {
+			api, ctx, rev := deliveryFixture(t)
+			var err error
+			if change == "clear" {
+				_, err = api.ClearDeviceGateway(ctx, "dev")
+			} else {
+				_, err = api.AssignDeviceGateway(ctx, "dev", "b")
+			}
+			require.NoError(t, err)
+			var paths []string
+			api.DeviceDesiredPublisher = desiredPublishFunc(func(send context.Context) DesiredPublishOutcome {
+				g, _ := GatewayDesiredMessage(send)
+				paths = append(paths, g)
+				return DesiredSentAndFlushed
+			})
+			require.NoError(t, api.sendObligatedDesired(ctx, ctx, "dev", rev))
+			require.Equal(t, []string{""}, paths)
+		})
+	}
+}
+
 func TestGatewayDesiredStaleBinding(t *testing.T) {
 	for _, change := range []string{
 		"UPDATE gateway_bindings SET confirmed = false",
 		"UPDATE gateway_bindings SET expires_at = CURRENT_TIMESTAMP",
-		"UPDATE gateway_bindings SET generation = generation + 1",
 		"UPDATE devices SET disabled_at = CURRENT_TIMESTAMP WHERE token = 'a'",
 		"UPDATE devices SET disabled_at = CURRENT_TIMESTAMP WHERE token = 'dev'",
 	} {

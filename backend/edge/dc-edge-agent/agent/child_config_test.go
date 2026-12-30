@@ -170,6 +170,109 @@ func TestChildStatusAfterUplinkReconnect(t *testing.T) {
 	r.lateStatus(original)
 }
 
+func TestChildReceiptBeforePublish(t *testing.T) {
+	r := bridgeRig(t)
+	b := r.bridge
+	b.mu.Lock()
+	file := b.file
+	b.file = "missing/" + file
+	b.mu.Unlock()
+	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
+	waitUntil(t, testMQTTConnect, func() bool { return b.refused.Load() > 0 })
+	select {
+	case <-r.got:
+		t.Fatal("published without a durable receipt")
+	case <-time.After(time.Second):
+	}
+	b.mu.Lock()
+	b.file = file
+	c := b.children["dev1"]
+	b.mu.Unlock()
+	require.Empty(t, c.Current.Sent)
+	require.EqualValues(t, 3, c.revision)
+	r.deliver()
+	original := r.route
+	r.reboot()
+	r.bind()
+	r.lateStatus(original)
+}
+
+func TestChildOlderRevisionAfterFailedReceipt(t *testing.T) {
+	r := bridgeRig(t)
+	b := r.bridge
+	b.mu.Lock()
+	file := b.file
+	b.file = "missing/" + file
+	b.mu.Unlock()
+	r.send(r.cloud, childCloud+"dev1/desired", r.desired)
+	waitUntil(t, testMQTTConnect, func() bool { return b.refused.Load() > 0 })
+	b.mu.Lock()
+	b.file = file
+	b.mu.Unlock()
+	older, err := ota.EncodeConfigRevision(2, docHash, `{"sampleIntervalSeconds":30}`)
+	require.NoError(t, err)
+	route := r.route
+	route.AttemptID = "delayed"
+	wire, err := ota.EncodeGatewayDesired(route, older)
+	require.NoError(t, err)
+	r.send(r.cloud, childCloud+"dev1/desired", wire)
+	r.deliver() // the first document the child gets is revision 3
+}
+
+// The agent stops with a status only in JetStream and starts again after the
+// lease. The status must go out on its own route, before any renewal.
+func TestChildStatusReplayedAfterLease(t *testing.T) {
+	r := bridgeRig(t)
+	r.deliver()
+	original := r.route
+	b := r.bridge
+	info, err := b.a.js.ConsumerInfo(childReportStream, childReportStream)
+	require.NoError(t, err)
+	info.Config.AckWait = 2 * time.Second
+	_, err = b.a.js.UpdateConsumer(childReportStream, &info.Config)
+	require.NoError(t, err)
+	until := time.Now().Add(3 * time.Second)
+	b.mu.Lock()
+	c := b.children["dev1"]
+	c.Current.Until = until
+	saved := b.save("dev1", c)
+	b.file = "missing/" + b.file
+	b.mu.Unlock()
+	require.True(t, saved)
+	r.send(r.local, "test/tenant1/device-reports/dev1", []byte(applied))
+	waitUntil(t, testMQTTConnect, func() bool { return b.refused.Load() > 0 })
+	require.True(t, time.Now().Before(until), "the status must be published inside the lease")
+	// While the report waits, a renewal that is due must not start.
+	b.mu.Lock()
+	c = b.children["dev1"]
+	c.expires, c.next = time.Time{}, time.Time{}
+	b.children["dev1"] = c
+	b.mu.Unlock()
+	b.retry()
+	b.mu.Lock()
+	opening := b.children["dev1"].opening
+	b.mu.Unlock()
+	require.Empty(t, opening.route.SessionID, "a renewal overtook a waiting report")
+	time.Sleep(time.Until(until)) // sleep-ok: the lease has to end, nothing signals it
+	r.reboot()
+	want, err := ota.EncodeGatewayReport(original, []byte(applied))
+	require.NoError(t, err)
+	got := r.next(r.reports).Payload()
+	require.Equal(t, string(want), string(got))
+	r.settle(want)
+	r.bind()
+}
+
+// A child that left and came back can report before the agent stops. The
+// replay runs before the child subscribes again.
+func TestChildReturnClearsDetach(t *testing.T) {
+	now := time.Now()
+	c := childState{DetachedAt: now.Add(-time.Minute)}
+	c.opening = configSession{route: ota.GatewayConfigRoute{SessionID: "second", AssignmentID: "two"}, expires: now.Add(configLease)}
+	c.confirm()
+	require.Zero(t, c.DetachedAt)
+}
+
 func TestChildStatusAfterAgentRestart(t *testing.T) {
 	r := bridgeRig(t)
 	r.deliver()

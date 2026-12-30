@@ -327,18 +327,22 @@ func (api *Api) syncDeviceConfiguration(ctx context.Context, deviceToken string,
 				return err
 			}
 		}
-		if via == nil && api.GatewayDesiredInstance != "" {
+		if via == nil {
 			// Serialize even with a first challenge on a pre-upgrade assignment
 			// that has no binding row yet. Preserve the generation and lease.
 			d, err := lockEnabledParent(tx, deviceId, unitLockStrength)
 			if err != nil {
 				return err
 			}
-			if err := tx.Model(&gatewayBinding{}).
-				Where("tenant_id = ? AND device_token = ? AND device_id = ? AND assignment_id <> ''", d.TenantId, d.Token, d.ID).
-				Updates(map[string]any{"assignment_id": "", "confirmed": false,
-					"previous_session_id": nil, "previous_assignment_id": nil, "previous_expires_at": nil}).Error; err != nil {
-				return err
+			// A direct sync wins even with Preview off. The locked parent
+			// already tells us whether a gateway could have a current binding.
+			if d.GatewayId != nil {
+				if err := tx.Model(&gatewayBinding{}).
+					Where("tenant_id = ? AND device_token = ? AND device_id = ? AND assignment_id <> ''", d.TenantId, d.Token, d.ID).
+					Updates(map[string]any{"assignment_id": "", "confirmed": false,
+						"previous_session_id": nil, "previous_assignment_id": nil, "previous_expires_at": nil}).Error; err != nil {
+					return err
+				}
 			}
 		} else if err := via.lockParent(tx, deviceId); err != nil {
 			return err

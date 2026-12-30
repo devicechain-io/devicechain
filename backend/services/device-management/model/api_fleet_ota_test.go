@@ -259,7 +259,7 @@ func TestFleetOTAAdmission(t *testing.T) {
 	require.NoError(t, err)
 	var line FleetOperationLine
 	require.NoError(t, db.Where("operation_id = ?", op.ID).First(&line).Error)
-	lease := FleetLease{op.ExecutionEpoch, op.Grantee, time.Now().Add(FleetLeaseTTL)}
+	lease := FleetLease{Epoch: op.ExecutionEpoch, Grantee: op.Grantee, Deadline: time.Now().Add(FleetLeaseTTL)}
 	for _, tc := range []struct {
 		kind, target string
 		protocol     int32

@@ -62,7 +62,7 @@ func (api *Api) desiredRoute(db *gorm.DB, row desiredPublishObligation, id uint)
 }
 
 func desiredBindings(tx *gorm.DB, row desiredPublishObligation) *gorm.DB {
-	return tx.Model(&gatewayBinding{}).Where("tenant_id = ? AND device_token = ? AND assignment_id <> ''", row.TenantId, row.DeviceToken)
+	return tx.Model(&gatewayBinding{}).Where("tenant_id = ? AND device_token = ? AND assignment_id <> '' AND generation = bound_generation", row.TenantId, row.DeviceToken)
 }
 
 func (path desiredRoute) check(tx *gorm.DB, row desiredPublishObligation, rev *DeviceConfigurationRevision, sending bool) error {

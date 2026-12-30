@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/evidenceexport"
 	"github.com/devicechain-io/dc-device-management/graphql"
+	"github.com/devicechain-io/dc-device-management/internal/outcomeobserve"
 	"github.com/devicechain-io/dc-device-management/internal/usageinventory"
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-device-management/processor"
@@ -667,6 +668,10 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	}
 	if api.AutomationPackages, err = model.AutomationPackagesEnabled(os.Getenv); err != nil {
 		return nil, nil, err
+	}
+	// Held until equipment qualification. No profile can start a permit.
+	api.OutcomeObserver = func(ctx context.Context, b outcome.Batch) outcome.Answer {
+		return outcomeobserve.Observe(ctx, api, nmgr, b)
 	}
 	api.ProfileCapabilitiesEnabled = cfg.ProfileCapabilitiesEnabled
 	api.FleetNatsConfig = &nmgr.Microservice.InstanceConfiguration.Infrastructure.Nats

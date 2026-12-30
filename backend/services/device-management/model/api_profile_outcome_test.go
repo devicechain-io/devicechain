@@ -126,3 +126,10 @@ func TestOutcomePinsContainingVersion(t *testing.T) {
 		require.True(t, spec.MatchesEquipment(snap.Outcome), ref)
 	}
 }
+
+func TestOutcomeDeclarationGrantsNoApproval(t *testing.T) {
+	f := outcomeFixture(t)
+	_, err := f.publish()
+	require.NoError(t, err)
+	require.False(t, f.api.OutcomeApproved("meter@1"))
+}

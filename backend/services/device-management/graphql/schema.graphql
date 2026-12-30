@@ -8439,6 +8439,16 @@ type Query {
         """Maximum devices to observe. A larger group is refused rather than counted in part."""
         observationBound: Int!
     ): ConfigurationKeyStateCountAnswer!
+    """For the automation service only. Verify one outcome target and return its identity, profile and eligibility as JSON."""
+    inspectOutcomeTarget(
+        """The proposed outcome document, including the frozen group version."""
+        spec: String!
+    ): String!
+    """For the automation service only. Read one bounded batch of outcome evidence as JSON."""
+    observeOutcomes(
+        """Tenant epoch, prior stream position and up to four published targets encoded as JSON."""
+        request: String!
+    ): String!
     """
     For platform services only, as configurationKeyStateDigest. One page of the rows
     configurationKeyStateDigest covers, ascending by device id. Pass each page's nextCursor as
@@ -8478,6 +8488,11 @@ type Query {
     service to confirm each approval.
     """
     intentPermits: [IntentPermit!]!
+    """Preview: may change in a minor release. Automation service only. Open outcome permits in this tenant."""
+    outcomePermits(
+        """Empty for the first page, then the preceding page's next cursor."""
+        after: String!
+    ): OutcomePermitPage!
     """
     Preview: may change in a minor release. Whether intents may change devices in this tenant. Off until a
     tenant administrator turns it on. Requires device:read.
@@ -9806,6 +9821,44 @@ type Mutation {
         """The intent's token."""
         intentToken: String!
     ): IntentExecution!
+    """
+    Preview: may change in a minor release. Reserves one setting and returns AWAITING_CONFIRMATION. Sends nothing.
+    Requires a personal whole-tenant sign-in, intent:actuation-policy, device:write,
+    fleet:operate and a second factor within five minutes. An unlisted profile
+    version is refused with PROFILE_NOT_APPROVED.
+    """
+    startOutcomeExecution(
+        """Digest of the frozen review."""
+        reviewDigest: String!
+        """Exact digest returned when the offer was stored."""
+        termsDigest: String!
+    ): String!
+    """Preview: may change in a minor release. Permanently closes this permit and releases its reservation. Requires device:write."""
+    stopOutcomeExecution(
+        """Digest of the started review. Repeating a stop is harmless."""
+        reviewDigest: String!
+    ): Boolean!
+    """Preview: may change in a minor release. Automation service only. Stores a reviewed outcome without granting permission to act."""
+    offerOutcomeExecution(
+        """The exact outcome offer JSON with the frozen review, its digest, expiry and reviewers."""
+        request: String!
+    ): OutcomeOffer!
+    """Preview: may change in a minor release. Automation service only. Renews or closes one permit without posting."""
+    confirmOutcomePermit(
+        """The started permit's identifier."""
+        permitId: String!
+        """Digest of the frozen review."""
+        reviewDigest: String!
+        """Exact terms the person started."""
+        termsDigest: String!
+        """Empty to confirm, APPROVAL_WITHDRAWN to close."""
+        reason: String!
+    ): Boolean!
+    """Preview: may change in a minor release. Automation service only. Withdraws an outcome offer. Repeating it is harmless."""
+    revokeOutcomeOffer(
+        """The digest of the frozen review to withdraw."""
+        reviewDigest: String!
+    ): Boolean!
     """
     Preview. Automation service only. Offers the terms of a finished review, which a person may then
     start. It changes no device and lets nothing act.
@@ -12759,6 +12812,31 @@ type BulkChangeReversalPreview {
   planDigest: String!
   """Digest to present to start the reversal."""
   contractDigest: String!
+}
+
+"""Preview: may change in a minor release. One page of open outcome permits."""
+type OutcomePermitPage {
+    """The permits awaiting an approval check."""
+    rows: [OutcomePermit!]!
+    """Continuation cursor, empty at the end."""
+    next: String!
+}
+"""Preview: may change in a minor release. The identity of a started outcome permit."""
+type OutcomePermit {
+    """The permit identifier."""
+    permitId: String!
+    """Digest of the frozen review."""
+    reviewDigest: String!
+    """Digest of the started terms."""
+    termsDigest: String!
+}
+
+"""Preview: may change in a minor release. A stored outcome offer. It authorizes no device changes."""
+type OutcomeOffer {
+    """OFFERED when device-management confirmed the terms."""
+    state: String!
+    """Digest of the review digest, approval expiry and reviewer identities."""
+    termsDigest: String!
 }
 
 # Intent observation seam (Preview). Read-only questions the automation service asks about

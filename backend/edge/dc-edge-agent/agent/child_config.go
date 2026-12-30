@@ -308,7 +308,8 @@ func (b *configBridge) activate(client mqtt.Client) {
 // never transfers evidence to another assignment, even on a live renewal.
 func (c *childState) reportRoute(s *ota.ConfigStatusReport, published time.Time) ota.GatewayConfigRoute {
 	for _, session := range []*reportSession{&c.Current, &c.Previous} {
-		if !time.Now().Before(session.Until) {
+		// A replay after a crash can come long after the lease that covered it.
+		if !published.Before(session.Until) {
 			continue
 		}
 		for _, d := range session.Sent {
@@ -336,7 +337,29 @@ func (c *childState) confirm() {
 		c.Previous = c.Current
 		// DM keeps a confirmed route for one hour from establishment.
 		c.Current = reportSession{Route: c.route, Until: c.expires.Add(time.Hour - configLease)}
+		c.DetachedAt = time.Time{} // only a returned subscriber gets here
 	}
+}
+
+// syncDue returns the sync to send now, or nil.
+func (c *childState) syncDue(now time.Time, listening bool) []byte {
+	// The old binding is needed even between status retransmissions.
+	if len(c.Statuses) != 0 || !listening || c.SyncAssignment == "" || now.Before(c.next) {
+		return nil
+	}
+	if c.Sync == nil && (c.opening.route.SessionID != "" || c.renewalDue(now)) {
+		return c.LastSync
+	}
+	return c.Sync
+}
+
+// drained says that every report the child published is in the spool or
+// refused. Capture acknowledges, and so removes, a report only after that.
+func (b *configBridge) drained(child string) bool {
+	up := b.a.uplink
+	subject := messaging.DeviceScopedSubject(up.instanceID, up.tenant, messaging.SubjectDeviceReports, child)
+	info, err := b.a.js.StreamInfo(childReportStream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+	return err == nil && info.State.Subjects[subject] == 0
 }
 
 func (b *configBridge) retry() {
@@ -354,6 +377,12 @@ func (b *configBridge) retry() {
 		if err != nil {
 			continue
 		}
+		// A new session replaces the route of an expired one. Ask before
+		// reading the spool, so that no waiting report can be missed.
+		b.mu.Lock()
+		c := b.children[child]
+		b.mu.Unlock()
+		drained := c.syncDue(time.Now(), b.subscribed(child)) != nil && b.drained(child)
 		b.mu.Lock()
 		c, ok := b.children[child]
 		if !ok || client != b.client {
@@ -373,12 +402,7 @@ func (b *configBridge) retry() {
 			wire = c.Statuses[0]
 			c.retryStatus = now.Add(configRetry)
 		}
-		sync := c.Sync
-		if sync == nil && (c.opening.route.SessionID != "" || c.renewalDue(now)) {
-			sync = c.LastSync
-		}
-		// The old binding is needed even between status retransmissions.
-		if len(c.Statuses) == 0 && listening && sync != nil && c.SyncAssignment != "" && !now.Before(c.next) {
+		if sync := c.syncDue(now, listening); sync != nil && drained {
 			// A refused bound sync is silent. After three unanswered sends,
 			// rotate the nonce but keep the same assignment constraint.
 			if c.opening.boundSends >= 3 || c.opening.renewalDue(now) {
@@ -460,25 +484,28 @@ func (b *configBridge) desired(client mqtt.Client, m mqtt.Message) {
 	if rev.Revision < c.revision || rev.Revision == c.revision && rev.Digest != c.digest {
 		return
 	}
-	// A plain core NATS publish crosses the local MQTT gateway at QoS 0.
-	// No retained flag, persistent session queue or retry of the document.
-	if !b.subscribed(child) || !client.IsConnectionOpen() || !time.Now().Before(c.expires) {
+	if !b.a.nc.IsConnected() || !b.subscribed(child) || !client.IsConnectionOpen() || !time.Now().Before(c.expires) {
 		return
 	}
-	sent := time.Now()
-	if b.a.nc.IsConnected() && b.a.nc.Publish(b.localDesired(child), inner) == nil {
-		if len(c.Current.Sent) != 0 && c.Current.Sent[0].Revision == rev.Revision {
-			return
-		}
+	// Checkpoint before the child can answer. A receipt alone never reports
+	// success or suppresses a repeat publish of this revision.
+	if len(c.Current.Sent) == 0 || c.Current.Sent[0].Revision != rev.Revision {
 		c.revision, c.digest = rev.Revision, rev.Digest
-		c.Current.Sent = append([]delivery{{rev.Revision, rev.Digest, sent}}, c.Current.Sent...)
+		sent := c.Current.Sent
+		c.Current.Sent = append([]delivery{{rev.Revision, rev.Digest, time.Now()}}, c.Current.Sent...)
 		if len(c.Current.Sent) > maxChildStatuses {
 			c.Current.Sent = c.Current.Sent[:maxChildStatuses]
 		}
 		if !b.save(child, c) {
-			// A later successful spool write can still checkpoint the receipt.
+			// No receipt, but a delayed older revision must still be refused.
+			c.Current.Sent = sent
 			b.children[child] = c
+			return
 		}
+	}
+	// Recheck after disk I/O. Plain core NATS crosses local MQTT at QoS 0.
+	if b.subscribed(child) && client.IsConnectionOpen() && time.Now().Before(c.expires) {
+		_ = b.a.nc.Publish(b.localDesired(child), inner)
 	}
 }
 
