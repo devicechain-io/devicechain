@@ -162,3 +162,27 @@ func TestMatchInvalid(t *testing.T) {
 	f.Lat, f.Elevation = 0, math.NaN()
 	require.Equal(t, invalidFix, m.match(f, f.At, time.Minute).Reason)
 }
+
+// Rounding to millimetres moves the point away from the wall its circle reaches.
+func TestMatchKeepsItsBoundsWhenRounded(t *testing.T) {
+	p := twoFloors(t, planWith(squareRoom))
+	p.Floors[0].Rooms = []buildingRoom{
+		{Key: "low", Name: "Low", Kind: "ROOM", Polygon: []planPoint{{0, 0}, {6, 0}, {6, 3}}},
+		{Key: "high", Name: "High", Kind: "ROOM", Polygon: []planPoint{{0, 0}, {6, 3}, {0, 3}}},
+	}
+	plan, _, err := readBuildingDocument(planBytes(t, p), true)
+	require.NoError(t, err)
+	m := plan.prepareMatcher()
+	_, f := matchFixture(t, 3.00051, 1.49949, 1)
+	f.Accuracy = new(0.001)
+	require.Equal(t, roomUnknown, m.match(f, f.At, time.Minute).Reason)
+
+	// 0.0996 m above the ground, give or take 0.1 m, reaches below it.
+	_, f = matchFixture(t, 5, 1, 0.0996)
+	got := m.match(f, f.At, time.Minute)
+	require.Equal(t, floorUnknown, got.Reason)
+	require.Empty(t, got.Room)
+	// Exactly on a millimetre nothing is widened.
+	_, f = matchFixture(t, 5, 1, 0.1)
+	require.Equal(t, "low", m.match(f, f.At, time.Minute).Room)
+}

@@ -33,6 +33,10 @@ const (
 	outsideRooms = "outside"
 )
 
+// Projecting a fix leaves less than this in millimetres. Without it a point exactly on a
+// millimetre would be widened by a whole one.
+const projectionNoiseMM = 0.001
+
 type buildingMatcher struct {
 	frame  geo.Frame
 	floors []matchFloor
@@ -107,16 +111,17 @@ func (m *buildingMatcher) match(f buildingFix, at time.Time, maxAge time.Duratio
 		math.Abs(q.Z) > geo.MaxBoxDistanceM+0.001 {
 		return out
 	}
-	z := int64(math.Round(q.Z * 1000))
-	dz := int64(math.Ceil(*f.Vertical * 1000))
+	// Each end of the height range is rounded outwards on its own.
+	low := int64(math.Floor((q.Z-*f.Vertical)*1000 + projectionNoiseMM))
+	high := int64(math.Ceil((q.Z+*f.Vertical)*1000 - projectionNoiseMM))
 	// Even a single point touching two closed slabs is ambiguous.
 	var floor *matchFloor
 	for i := range m.floors {
 		level := &m.floors[i]
-		if z+dz < level.bottom || z-dz > level.top {
+		if high < level.bottom || low > level.top {
 			continue
 		}
-		if floor != nil || z-dz < level.bottom || z+dz > level.top {
+		if floor != nil || low < level.bottom || high > level.top {
 			return out
 		}
 		floor = level
@@ -141,7 +146,9 @@ func (floor *matchFloor) locate(q geo.Local, accuracy *float64) (string, string)
 		return "", roomUnknown
 	}
 	p := planPoint{q.X, q.Y}.mm()
-	r := int64(math.Ceil(*accuracy * 1000))
+	// Rounding moved the point; the circle has to cover where it was, too.
+	moved := math.Hypot(q.X*1000-float64(p.x), q.Y*1000-float64(p.y))
+	r := int64(math.Ceil(*accuracy*1000 + moved - projectionNoiseMM))
 	key := ""
 	for _, room := range floor.rooms {
 		if p.x+r < room.lo.x || p.x-r > room.hi.x || p.y+r < room.lo.y || p.y-r > room.hi.y {
