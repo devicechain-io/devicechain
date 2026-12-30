@@ -29,6 +29,8 @@ type Documents = {
     "\n  mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {\n    deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)\n  }\n": typeof types.DeleteBuildingDocument,
     "\n  mutation PlaceDevice($request: PlaceDeviceRequest!) {\n    placeDevice(request: $request)\n  }\n": typeof types.PlaceDeviceDocument,
     "\n  mutation UnplaceDevice($request: UnplaceDeviceRequest!) {\n    unplaceDevice(request: $request)\n  }\n": typeof types.UnplaceDeviceDocument,
+    "\n  query DevicesToLocate($criteria: DeviceSearchCriteria!) {\n    devices(criteria: $criteria) {\n      results {\n        token\n        name\n      }\n      pagination {\n        totalRecords\n      }\n    }\n  }\n": typeof types.DevicesToLocateDocument,
+    "\n  query BuildingReportedPositions($token: String!, $deviceTokens: [String!]!) {\n    buildingReportedPositions(token: $token, deviceTokens: $deviceTokens) {\n      token\n      version\n      status\n      room\n      position {\n        x\n        y\n      }\n      accuracy\n      fixTime\n    }\n  }\n": typeof types.BuildingReportedPositionsDocument,
 };
 const documents: Documents = {
     "\n  query Buildings($criteria: PaginationInput!) {\n    buildings(criteria: $criteria) {\n      results {\n        token\n        name\n        updatedAt\n        publishedVersion\n        placementEpoch\n      }\n      pagination {\n        pageStart\n        pageEnd\n        totalRecords\n      }\n    }\n  }\n": types.BuildingsDocument,
@@ -45,6 +47,8 @@ const documents: Documents = {
     "\n  mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {\n    deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)\n  }\n": types.DeleteBuildingDocument,
     "\n  mutation PlaceDevice($request: PlaceDeviceRequest!) {\n    placeDevice(request: $request)\n  }\n": types.PlaceDeviceDocument,
     "\n  mutation UnplaceDevice($request: UnplaceDeviceRequest!) {\n    unplaceDevice(request: $request)\n  }\n": types.UnplaceDeviceDocument,
+    "\n  query DevicesToLocate($criteria: DeviceSearchCriteria!) {\n    devices(criteria: $criteria) {\n      results {\n        token\n        name\n      }\n      pagination {\n        totalRecords\n      }\n    }\n  }\n": types.DevicesToLocateDocument,
+    "\n  query BuildingReportedPositions($token: String!, $deviceTokens: [String!]!) {\n    buildingReportedPositions(token: $token, deviceTokens: $deviceTokens) {\n      token\n      version\n      status\n      room\n      position {\n        x\n        y\n      }\n      accuracy\n      fixTime\n    }\n  }\n": types.BuildingReportedPositionsDocument,
 };
 
 /**
@@ -103,6 +107,14 @@ export function graphql(source: "\n  mutation PlaceDevice($request: PlaceDeviceR
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation UnplaceDevice($request: UnplaceDeviceRequest!) {\n    unplaceDevice(request: $request)\n  }\n"): typeof import('./graphql').UnplaceDeviceDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query DevicesToLocate($criteria: DeviceSearchCriteria!) {\n    devices(criteria: $criteria) {\n      results {\n        token\n        name\n      }\n      pagination {\n        totalRecords\n      }\n    }\n  }\n"): typeof import('./graphql').DevicesToLocateDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query BuildingReportedPositions($token: String!, $deviceTokens: [String!]!) {\n    buildingReportedPositions(token: $token, deviceTokens: $deviceTokens) {\n      token\n      version\n      status\n      room\n      position {\n        x\n        y\n      }\n      accuracy\n      fixTime\n    }\n  }\n"): typeof import('./graphql').BuildingReportedPositionsDocument;
 
 
 export function graphql(source: string) {

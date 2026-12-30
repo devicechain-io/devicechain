@@ -214,6 +214,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusedAsUnserved",
 		Why:    "Sent only after PreviewBuildingPublication said that the frame moved. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingReportedPositions": {
+		Probe:  "frontend/apps/console/src/lib/api/reported-positions.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about reported positions, and the building pages work without it.",
+	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#RollbackBuilding": {
 		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
 		Symbol: "refusedAsUnserved",
