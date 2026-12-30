@@ -31,7 +31,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'device-management': {
-    path: 'published-sdl/device-management.graphql?v=7f17b4292b50',
+    path: 'published-sdl/device-management.graphql?v=466467ef2e52',
     plane: 'tenant',
   },
   'device-management/admin': {

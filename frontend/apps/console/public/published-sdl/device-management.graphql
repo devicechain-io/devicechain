@@ -1970,6 +1970,8 @@ event is judged against, so replaying history gives the answer it gave at the ti
 boundary, creating or deleting a fence mints a new version; renaming a fence does not.
 """
 type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
+    """Preview: may change in a minor release. Published room that owns this fence. Null for an unbound fence or without tenant-wide building access."""
+    roomOwner: RoomFenceOwner
     """Server-assigned numeric identifier, as a string. Address a fence by its token instead where you can."""
     id: ID!
     """When the fence was created, as an RFC 3339 timestamp."""
@@ -7942,7 +7944,7 @@ type Query {
         """Preview. Devices to look up. More than 100 is refused with LIMIT_EXCEEDED."""
         deviceTokens: [String!]!
     ): [BuildingReportedPosition!]
-    """Preview: may change in a minor release. Review changed room prisms in confirmation order. Requires the same rights as binding a room."""
+    """Preview: may change in a minor release. Review changed room prisms in confirmation order. Requires the same permissions as binding a room. The preview itself does not require a fresh second factor."""
     previewBuildingPublication(
         """Preview: may change in a minor release. Building token.""" token: String!
         """Preview: may change in a minor release. Current draft revision.""" expectedUpdatedAt: String!
@@ -11936,6 +11938,15 @@ type BuildingPlan {
     """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
     """(Preview: may change in a minor release.) Up to 200 bodies in document order. Empty before plan v3.""" equipment: [BuildingEquipment!]!
     """(Preview: may change in a minor release.) Up to 100 pipes in document order. Empty before plan v3.""" pipes: [BuildingPipe!]!
+}
+
+"""Preview: may change in a minor release. The building and published room that own a geofence."""
+type RoomFenceOwner {
+    """Preview: may change in a minor release. Building token.""" buildingToken: String!
+    """Preview: may change in a minor release. Building name.""" buildingName: String!
+    """Preview: may change in a minor release. Stable room key.""" roomKey: String!
+    """Preview: may change in a minor release. Published room name.""" roomName: String!
+    """Preview: may change in a minor release. Published floor name.""" floorName: String!
 }
 
 """Preview: may change in a minor release. An alarm-only fence owned by a published room."""
