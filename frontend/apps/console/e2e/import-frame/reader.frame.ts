@@ -7,6 +7,8 @@
 
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { createServer as createDevServer } from 'vite';
 import { expect, test, type Page } from '@playwright/test';
 import { prepareReview } from '../review-fixtures';
 import type { Gate } from './page';
@@ -142,9 +144,40 @@ for (const [why, longestMs] of [['cancelled', undefined], ['slow', 1500]] as con
 }
 
 test('a reader that breaks or answers something else is reported', async ({ page }) => {
-  for (const code of ['throw new Error();', 'onmessage = () => postMessage({ semicolons: "<b>1</b>" });']) {
+  const answers = ['{ semicolons: "<b>1</b>" }', '{ semicolons: -1 }', '{ semicolons: 99 }', '{ semicolons: 1, more: "x" }'];
+  for (const code of ['throw new Error();', ...answers.map((answer) => `onmessage = () => postMessage(${answer});`)]) {
     const { answer } = await replaced(page, code);
     expect(await answer).toBe('failed');
     await page.unrouteAll();
+  }
+});
+
+for (const [page_, status, body] of [['is missing', 404, 'Not found'], ['is a login page', 200, '<form>Sign in</form>']] as const) {
+  test(`says so quickly, and not as slow, when the frame page ${page_}`, async ({ page }) => {
+    await page.route('**/building-import/frame.html', (route) => route.fulfill({ status, contentType: 'text/html', body }));
+    await page.goto(GATE);
+    const began = Date.now();
+    expect(await page.evaluate(() => (window as unknown as GateWindow).gate.read('a;'))).toBe('unavailable');
+    expect(Date.now() - began).toBeLessThan(8_000);
+  });
+}
+
+// What nginx sends for the frame page, from the running preview server and from a development one.
+test('every way of asking for the frame page gets nginx\'s headers', async ({ request }) => {
+  const sent = ['content-security-policy', 'x-frame-options', 'x-content-type-options', 'x-dns-prefetch-control'];
+  const app = path.resolve(import.meta.dirname, '../..');
+  const dev = await createDevServer({ root: app, configFile: path.join(app, 'vite.config.ts'), logLevel: 'silent', server: { port: 0, host: '127.0.0.1' } });
+  try {
+    await dev.listen();
+    const development = `http://127.0.0.1:${(dev.httpServer!.address() as AddressInfo).port}`;
+    for (const server of ['', development]) {
+      for (const address of ['/building-import/frame.html', '/building-import/frame.html?x=1', '//building-import//frame.html']) {
+        const headers = (await request.get(`${server || test.info().project.use.baseURL}${address}`)).headers();
+        expect(sent.filter((name) => !headers[name]), `${server || 'preview'} ${address}`).toEqual([]);
+        expect(headers['content-security-policy']).toContain('sandbox allow-scripts');
+      }
+    }
+  } finally {
+    await dev.close();
   }
 });

@@ -87,6 +87,7 @@ describe('the building file reader is cut off from the console and the network',
       'sandbox allow-scripts',
     ]);
     expect(b).toMatch(XFO);
+    expect(b).toMatch(/add_header\s+X-DNS-Prefetch-Control\s+"off"\s+always\s*;/);
     // A missing page is a 404, never the console's index.
     expect(b).toMatch(/try_files \$uri =404;/);
   });

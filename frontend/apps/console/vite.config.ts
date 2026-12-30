@@ -7,6 +7,7 @@ import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 import { transformAsync } from '@babel/core';
 import { babelOptimizerPlugin } from '@graphql-codegen/client-preset';
+import { readerFrameHeaders } from './frame-headers';
 
 // The frontend talks to the DeviceChain services over GraphQL. Each functional
 // area serves its own /graphql endpoint; the cluster ingress (deploy/helm
@@ -26,7 +27,7 @@ export default defineConfig(({ mode }) => {
   return {
     // Codegen's optimizer turns graphql(`...`) into direct document imports, so
     // production can discard the generated lookup maps and duplicate query text.
-    plugins: [react(), tailwindcss(), {
+    plugins: [react(), tailwindcss(), readerFrameHeaders, {
       name: 'graphql-document-imports',
       apply: 'build',
       enforce: 'pre',
