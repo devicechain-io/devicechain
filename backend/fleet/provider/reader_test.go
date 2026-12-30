@@ -5,13 +5,18 @@ package provider
 
 import (
 	"context"
+	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	executor "github.com/devicechain-io/dc-k8s/executor"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -141,4 +146,27 @@ func TestReadClusterBindsInstancesOnlyToAnUnmovedEnrollment(t *testing.T) {
 	if enrollment, instances := ReadCluster(t.Context(), &scriptedReader{}); enrollment != nil || instances != nil {
 		t.Fatal("an unreadable enrollment returned an observation")
 	}
+}
+
+func TestInventoryNoDiscovery(t *testing.T) {
+	var paths []string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/apis/core.devicechain.io/v1beta1/instances" {
+			w.Write([]byte(`{"items":[]}`))
+			return
+		}
+		w.Write([]byte(`{"metadata":{"name":"cluster","uid":"uid","resourceVersion":"1"}}`))
+	}))
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	data, err := clientcmd.Write(ReaderConfig(server.URL, ca, t.Name()))
+	require.NoError(t, err)
+	reader, err := InventoryReader(data)
+	require.NoError(t, err)
+	_, list := ReadCluster(t.Context(), reader)
+	const get = "GET /apis/core.devicechain.io/v1beta1/executorenrollments/cluster"
+	require.Equal(t, []string{get, "GET /apis/core.devicechain.io/v1beta1/instances", get}, paths)
+	require.NotNil(t, list)
 }

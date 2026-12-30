@@ -46,7 +46,7 @@ func TestFleetPGRegistrationRace(t *testing.T) {
 	require.NoError(t, g.ActivateCluster(ctx, r.RegistrationRequest, r.Generation))
 	store := NewPostgresStore(db)
 	poll := func(at time.Time) {
-		require.NoError(t, store.observe(ctx, g.Project, r.ClusterID, r.Generation, at, verifiedEnrollment("uid"), &dcv1beta1.InstanceList{}))
+		require.NoError(t, store.ObserveInventory(ctx, g.Project, r.ClusterID, r.Generation, "uid", at, verifiedEnrollment("uid"), &dcv1beta1.InstanceList{}))
 	}
 	now := time.Now()
 	poll(now)

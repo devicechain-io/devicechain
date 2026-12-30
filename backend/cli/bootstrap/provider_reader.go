@@ -4,12 +4,10 @@
 package bootstrap
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"maps"
-	"net/url"
 	"slices"
 	"time"
 
@@ -19,15 +17,11 @@ import (
 	v1 "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	api "k8s.io/client-go/tools/clientcmd/api"
-	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -107,44 +101,15 @@ func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remov
 }
 
 func readerConfig(admin *rest.Config, token string) api.Config {
-	return api.Config{
-		Clusters:       map[string]*api.Cluster{"remote": {Server: admin.Host, CertificateAuthorityData: admin.CAData}},
-		AuthInfos:      map[string]*api.AuthInfo{"reader": {Token: token}},
-		Contexts:       map[string]*api.Context{"reader": {Cluster: "remote", AuthInfo: "reader"}},
-		CurrentContext: "reader",
-	}
+	return provider.ReaderConfig(admin.Host, admin.CAData, token)
 }
 
-// Only accept the canonical generated document, before client-go can resolve
-// files or plugins. Re-encode certificates alone, never trailing key material.
-func readerREST(data []byte) (*rest.Config, error) {
-	raw, err := clientcmd.Load(data)
-	if err != nil || raw.AuthInfos["reader"] == nil || raw.Clusters["remote"] == nil {
-		return nil, errCustody
-	}
-	c, token := raw.Clusters["remote"], raw.AuthInfos["reader"].Token
-	host, err := url.Parse(c.Server)
-	if err != nil || host.Hostname() == "" || c.Server != "https://"+host.Host || token == "" {
-		return nil, errCustody
-	}
-	certs, err := certutil.ParseCertsPEM(c.CertificateAuthorityData)
+func readerREST(data []byte) (client.Reader, error) {
+	reader, err := provider.InventoryReader(data)
 	if err != nil {
 		return nil, errCustody
 	}
-	ca, err := certutil.EncodeCertificates(certs...)
-	if err != nil {
-		return nil, errCustody
-	}
-	expected, err := clientcmd.Write(readerConfig(&rest.Config{Host: c.Server, TLSClientConfig: rest.TLSClientConfig{CAData: ca}}, token))
-	if err != nil || !bytes.Equal(data, expected) {
-		return nil, errCustody
-	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(data)
-	if err != nil {
-		return nil, errCustody
-	}
-	cfg.WarningHandler = rest.NoWarnings{}
-	return cfg, nil
+	return reader, nil
 }
 
 func (b readerBinding) enrolled(ctx context.Context, admin client.Client) bool {
@@ -182,19 +147,7 @@ func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest
 	if err != nil {
 		return nil, errCustody
 	}
-	restricted, err := readerREST(data)
-	if err != nil {
-		return nil, errCustody
-	}
-	scheme := runtime.NewScheme()
-	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{dc.GroupVersion})
-	for _, kind := range []string{"ExecutorEnrollment", "Instance"} {
-		mapper.Add(dc.GroupVersion.WithKind(kind), meta.RESTScopeRoot)
-	}
-	if dc.AddToScheme(scheme) != nil {
-		return nil, errCustody
-	}
-	reader, err := client.New(restricted, client.Options{Scheme: scheme, Mapper: mapper})
+	reader, err := readerREST(data)
 	if err != nil {
 		return nil, errCustody
 	}

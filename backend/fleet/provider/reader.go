@@ -4,9 +4,18 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"net/url"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/clientcmd"
+	api "k8s.io/client-go/tools/clientcmd/api"
+	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -65,3 +74,63 @@ func ReadCluster(ctx context.Context, reader client.Reader) (*dcv1beta1.Executor
 	}
 	return enrollment, instances
 }
+
+var errCredential = errors.New("invalid inventory credential")
+
+// ReaderConfig is the shared on-disk format issued by bootstrap.
+func ReaderConfig(host string, ca []byte, token string) api.Config {
+	return api.Config{
+		Clusters:       map[string]*api.Cluster{"remote": {Server: host, CertificateAuthorityData: ca}},
+		AuthInfos:      map[string]*api.AuthInfo{"reader": {Token: token}},
+		Contexts:       map[string]*api.Context{"reader": {Cluster: "remote", AuthInfo: "reader"}},
+		CurrentContext: "reader",
+	}
+}
+
+// Only accept the canonical generated document, before client-go can resolve
+// files or plugins. Re-encode certificates alone, never trailing key material.
+func InventoryReader(data []byte) (client.Reader, error) {
+	raw, err := clientcmd.Load(data)
+	if err != nil || raw.AuthInfos["reader"] == nil || raw.Clusters["remote"] == nil {
+		return nil, errCredential
+	}
+	c, token := raw.Clusters["remote"], raw.AuthInfos["reader"].Token
+	host, err := url.Parse(c.Server)
+	if err != nil || host.Hostname() == "" || c.Server != "https://"+host.Host || token == "" {
+		return nil, errCredential
+	}
+	certs, err := certutil.ParseCertsPEM(c.CertificateAuthorityData)
+	if err != nil {
+		return nil, errCredential
+	}
+	ca, err := certutil.EncodeCertificates(certs...)
+	if err != nil {
+		return nil, errCredential
+	}
+	expected, err := clientcmd.Write(ReaderConfig(c.Server, ca, token))
+	if err != nil || !bytes.Equal(data, expected) {
+		return nil, errCredential
+	}
+	cfg, err := clientcmd.RESTConfigFromKubeConfig(data)
+	if err != nil {
+		return nil, errCredential
+	}
+	cfg.WarningHandler = ignoreWarnings{}
+	scheme := runtime.NewScheme()
+	mapper := meta.NewDefaultRESTMapper([]schema.GroupVersion{dcv1beta1.GroupVersion})
+	for _, kind := range []string{"ExecutorEnrollment", "Instance"} {
+		mapper.Add(dcv1beta1.GroupVersion.WithKind(kind), meta.RESTScopeRoot)
+	}
+	if dcv1beta1.AddToScheme(scheme) != nil {
+		return nil, errCredential
+	}
+	reader, err := client.New(cfg, client.Options{Scheme: scheme, Mapper: mapper})
+	if err != nil {
+		return nil, errCredential
+	}
+	return reader, nil
+}
+
+type ignoreWarnings struct{}
+
+func (ignoreWarnings) HandleWarningHeader(int, string, string) {}

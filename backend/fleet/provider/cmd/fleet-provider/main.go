@@ -56,10 +56,11 @@ func main() {
 }
 
 type serverRuntime struct {
-	open          func(string) (*gorm.DB, func(), error)
-	listen        func(*http.Server, string, string) error
-	assets, trust fs.FS
-	standingURL   string
+	verifyObserver func(*gorm.DB) error
+	open           func(string) (*gorm.DB, func(), error)
+	listen         func(*http.Server, string, string) error
+	assets, trust  fs.FS
+	standingURL    string
 }
 
 func openDatabase(dsn string) (*gorm.DB, func(), error) {
@@ -84,6 +85,13 @@ func openDatabase(dsn string) (*gorm.DB, func(), error) {
 }
 
 func serve(runtime serverRuntime) error {
+	switch os.Getenv("DC_PROVIDER_MODE") {
+	case "inventory":
+		return serveInventory(context.Background(), runtime)
+	case "":
+	default:
+		return errors.New("unknown fleet provider mode")
+	}
 	issuer := os.Getenv("DC_PROVIDER_ISSUER")
 	release, dsn := os.Getenv("DC_PROVIDER_RELEASE"), os.Getenv("DC_PROVIDER_DB_DSN")
 	cert, key := os.Getenv("DC_PROVIDER_TLS_CERT"), os.Getenv("DC_PROVIDER_TLS_KEY")
