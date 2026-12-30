@@ -144,7 +144,10 @@ func (s *uaSession) logIn(ctx context.Context, url, policy string, idle time.Dur
 	if err := s.channel.VerifySessionSignature(who.server.Raw, nonce, created.ServerSignature.Signature); err != nil {
 		return err
 	}
-	s.token, s.revised = created.AuthenticationToken, time.Duration(created.RevisedSessionTimeout)*time.Millisecond
+	s.token = created.AuthenticationToken
+	if ms := created.RevisedSessionTimeout; ms > 0 { // not for NaN
+		s.revised = time.Duration(min(ms, float64(time.Hour/time.Millisecond))) * time.Millisecond
+	}
 
 	user, err := s.user(created, policy)
 	if err != nil {

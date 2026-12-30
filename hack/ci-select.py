@@ -494,6 +494,7 @@ IN_MODULE = {
     ("backend/core", "ruletest"): "\"../x\" is a refused-input fixture",
     ("backend/edge/dc-edge-agent", "agent"): "reads ../dashboards inside its own module",
     ("backend/edge/dc-edge-agent", "."): "reads its own dashboards dir",
+    ("backend/edge/dc-edge-agent", "industrial"): "reads the imports of ../agent and ../config inside its own module",
     ("backend/services/event-management", "processor"): "\"../../model\" is inside its own module",
     ("backend/services/event-processing", "internal/nldraft"): "reads inside its own module",
     ("backend/services/event-processing", "internal/nightshift"): "runtime.Caller root is its own module",
