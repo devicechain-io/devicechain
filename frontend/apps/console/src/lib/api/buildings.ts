@@ -8,10 +8,12 @@ import { graphql } from '@/gql/buildings';
 import type { BuildingCreateRequest, BuildingsQuery, BuildingViewQuery, PlaceDeviceRequest, PublishedBuildingQuery, UnplaceDeviceRequest } from '@/gql/buildings/graphql';
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import { serverErrorCode } from '@/i18n/signInError';
+import type { Binding, PublishedEquipment, PublishedPipe } from '@/routes/buildings/live-equipment';
 import { refusedAsUnserved, servedAfterUpgrade, unservedArgument, unservedField } from './rolling-upgrade';
 
 export type Building = BuildingsQuery['buildings']['results'][number];
-export type BuildingPlan = NonNullable<PublishedBuildingQuery['publishedBuilding']>;
+type PlanAnswer = NonNullable<PublishedBuildingQuery['publishedBuilding']>;
+export type BuildingPlan = Omit<PlanAnswer, 'equipment' | 'pipes'> & { equipment: PublishedEquipment[]; pipes: PublishedPipe[] };
 export type BuildingFloor = BuildingPlan['floors'][number];
 export type BuildingRoom = BuildingFloor['rooms'][number];
 export type BuildingView = NonNullable<BuildingViewQuery['buildingView']>;
@@ -318,13 +320,27 @@ export function listBuildings(criteria: { pageNumber: number; pageSize: number }
   return answered(async () => (await gql('device-management', BUILDINGS, { criteria }, session)).buildings);
 }
 
+type Point = NonNullable<PlanAnswer['equipment'][number]['base']>;
+const metres = ({ x, y, z }: Point): [number, number, number] => [x, y, z];
+const linked = ({ onAt, min, max, ...binding }: PlanAnswer['pipes'][number]['binding']): Binding =>
+  ({ ...binding, onAt: onAt ?? undefined, min: min ?? undefined, max: max ?? undefined }) as Binding;
+
+/** Points and sizes as the drafts have them. A place the server withheld stays null: it is not the corner of the plan. */
+const planOf = ({ equipment, pipes, ...plan }: PlanAnswer): BuildingPlan => ({
+  ...plan,
+  equipment: equipment.map(({ base, size: { width, depth, height }, ...body }) =>
+    ({ ...body, base: base && metres(base), size: [width, depth, height], binding: linked(body.binding) }) as PublishedEquipment),
+  pipes: pipes.map(({ bends, ...pipe }) => ({ ...pipe, bends: bends && bends.map(metres), binding: linked(pipe.binding) }) as PublishedPipe),
+});
+
 /** The live plan; the building alone when nothing was published yet; null when there is no such building. */
 export function readBuilding(token: string, session: Session): Promise<BuildingPlan | Building | null | BuildingRefusal> {
   return answered(async () => {
     const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
     if (!building || building.publishedVersion === null) return building ?? null;
     try {
-      return (await gql('device-management', PUBLISHED_BUILDING, { token }, session)).publishedBuilding;
+      const { publishedBuilding } = await gql('device-management', PUBLISHED_BUILDING, { token }, session);
+      return publishedBuilding && planOf(publishedBuilding);
     } catch (err) {
       if (serverErrorCode(err) === 'NOT_FOUND') return null;
       throw err;
