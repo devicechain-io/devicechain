@@ -162,6 +162,17 @@ func (r inventoryRow) record() (InventoryRecord, error) {
 // The enrollment and Instances are read through their beta endpoints in this slice.
 func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, startedAt time.Time,
 	enrollment *dcv1beta1.ExecutorEnrollment, instances *dcv1beta1.InstanceList) error {
+	return s.observe(ctx, project, cluster, "", startedAt, enrollment, instances)
+}
+
+// Empty generation belongs only to legacy readers. The update holds the
+// cluster lock through the inventory write, including the deletion sweep.
+func (s *PostgresStore) observe(ctx context.Context, project, cluster, generation string, startedAt time.Time,
+	enrollment *dcv1beta1.ExecutorEnrollment, instances *dcv1beta1.InstanceList) error {
+	state := ""
+	if generation != "" {
+		state = "active"
+	}
 	if startedAt.IsZero() {
 		return errors.New("observation start time is required")
 	}
@@ -173,9 +184,10 @@ func (s *PostgresStore) Observe(ctx context.Context, project, cluster string, st
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Exec(`UPDATE provider_clusters
 			SET current_enrollment_uid = ?, enrollment_verified = ?, connected = ?, checked_at = ?,
-				executor = ?::jsonb
-			WHERE project_id = ? AND id = ? AND (checked_at IS NULL OR checked_at < ?)`,
-			uid, verified, instances != nil, startedAt, executor, project, cluster, startedAt)
+				executor = CAST(? AS jsonb)
+			WHERE project_id = ? AND id = ? AND (checked_at IS NULL OR checked_at < ?)
+				AND registration_generation = ? AND registration_state = ?`,
+			uid, verified, instances != nil, startedAt, executor, project, cluster, startedAt, generation, state)
 		if result.Error != nil {
 			return result.Error
 		}

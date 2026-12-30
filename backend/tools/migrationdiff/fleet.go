@@ -53,7 +53,7 @@ var coreOwnedTables = []string{"audit_events", "purged_tenants"}
 
 // Earlier purge catalogs need tenant_id even on instance-wide tables.
 // Require a null-only varchar on each of these tables.
-var instanceTables = []string{"provider_browser_states", "provider_placements"}
+var instanceTables = []string{"provider_browser_states", "provider_placements", "provider_registrations"}
 
 // collectedUsageTables name tenants of the instances a provider observes. They are not
 // tenant-scoped: those tenants do not exist on the provider, nobody signs in as one there, and

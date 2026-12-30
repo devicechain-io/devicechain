@@ -103,6 +103,8 @@ ALTER TABLE ONLY fleet.provider_projects
  ADD CONSTRAINT provider_projects_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY fleet.provider_quarantines
  ADD CONSTRAINT provider_quarantines_pkey PRIMARY KEY (project_id, issuer, subject, incarnation, permission);
+ALTER TABLE ONLY fleet.provider_registrations
+ ADD CONSTRAINT provider_registrations_pkey PRIMARY KEY (request);
 ALTER TABLE ONLY fleet.provider_usage_corrections
  ADD CONSTRAINT fk_provider_usage_corrections_source FOREIGN KEY (project_id, cluster_id, instance_name) REFERENCES fleet.provider_usage_sources(project_id, cluster_id, instance_name);
 ALTER TABLE ONLY fleet.provider_usage_corrections
@@ -612,7 +614,9 @@ CREATE TABLE fleet.provider_clusters (
  checked_at timestamp with time zone,
  adoption_lock boolean GENERATED ALWAYS AS (true) STORED,
  executor jsonb,
- delivery_at timestamp with time zone
+ delivery_at timestamp with time zone,
+ registration_state text DEFAULT ''::text NOT NULL,
+ registration_generation text DEFAULT ''::text NOT NULL
 );
 CREATE TABLE fleet.provider_grant_actions (
  request text NOT NULL,
@@ -785,6 +789,20 @@ CREATE TABLE fleet.provider_quarantines (
  incarnation text NOT NULL,
  permission text NOT NULL
 );
+CREATE TABLE fleet.provider_registrations (
+ request text NOT NULL,
+ tenant_id character varying,
+ operator text NOT NULL,
+ binding text NOT NULL,
+ project_id text NOT NULL,
+ cluster_id text NOT NULL,
+ enrollment_uid text NOT NULL,
+ operation text NOT NULL,
+ expected_generation text NOT NULL,
+ generation text NOT NULL,
+ state text NOT NULL,
+ CONSTRAINT registration_instance_v1 CHECK ((tenant_id IS NULL))
+);
 CREATE TABLE fleet.provider_usage_corrections (
  id bigint NOT NULL,
  project_id text NOT NULL,
@@ -952,5 +970,6 @@ CREATE UNIQUE INDEX ux_cloud_operations_cluster_uid_operation_name ON fleet.clou
 CREATE UNIQUE INDEX ux_import_records_imported_address ON fleet.import_records USING btree (cluster_uid, address) WHERE (decision = 'IMPORTED'::text);
 CREATE UNIQUE INDEX ux_placement_local ON fleet.provider_placements USING btree (cluster_id, enrollment_uid, instance_uid, token) WHERE (retired_at IS NULL);
 CREATE UNIQUE INDEX ux_placement_request ON fleet.provider_placements USING btree (project_id, request_id) WHERE (request_id <> ''::text);
+CREATE UNIQUE INDEX ux_registered_enrollment ON fleet.provider_clusters USING btree (registered_enrollment_uid) WHERE (registration_state = ANY (ARRAY['preparing'::text, 'active'::text]));
 CREATE UNIQUE INDEX ux_runs_cluster_uid_epoch ON fleet.runs USING btree (cluster_uid, epoch);
 CREATE UNIQUE INDEX ux_runs_run_uid ON fleet.runs USING btree (run_uid);

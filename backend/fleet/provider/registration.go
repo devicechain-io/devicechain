@@ -1,0 +1,156 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package provider
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var ErrRegistration = errors.New("invalid or superseded cluster registration")
+
+// RegistrationRequest pins the enrollment verified by the operator. Claim is
+// explicit takeover of a legacy row. Renew and remove pin the generation too.
+type RegistrationRequest struct {
+	Request, ClusterID, EnrollmentUID, Operation, ExpectedGeneration string
+}
+
+type Registration struct {
+	Generation, State string
+}
+
+type providerRegistration struct {
+	RegistrationRequest          `gorm:"embedded"`
+	Registration                 `gorm:"embedded"`
+	Operator, Binding, ProjectID string
+}
+
+type providerCluster struct {
+	ID, ProjectID, RegisteredEnrollmentUID, RegistrationGeneration, RegistrationState string
+}
+
+// RegisterCluster commits intent before credential publication, or disables
+// immediately on remove. A finished replay reports history, not authority.
+func (g GrantOperator) RegisterCluster(ctx context.Context, q RegistrationRequest) (Registration, error) {
+	return g.registration(ctx, q, "")
+}
+
+// ActivateCluster commits only after the restricted credential was verified
+// and published. Even an activation retry must still own the live generation.
+func (g GrantOperator) ActivateCluster(ctx context.Context, q RegistrationRequest, generation string) error {
+	if generation == "" {
+		return ErrRegistration
+	}
+	_, err := g.registration(ctx, q, generation)
+	return err
+}
+
+func (g GrantOperator) registration(ctx context.Context, q RegistrationRequest, activate string) (Registration, error) {
+	if !validRequestID(q.Request) || q.ClusterID == "" || q.EnrollmentUID == "" {
+		return Registration{}, ErrRegistration
+	}
+	r := providerRegistration{RegistrationRequest: q, Operator: g.Operator, Binding: g.Binding, ProjectID: g.Project}
+	err := g.locked(ctx, func(tx *gorm.DB) error {
+		if done, err := g.receipt(tx); err != nil || !done {
+			return errGrant
+		}
+		var saved providerRegistration
+		find := tx.Where("request = ?", q.Request).Limit(1).Find(&saved)
+		if find.Error != nil {
+			return find.Error
+		}
+		if find.RowsAffected == 0 {
+			if activate != "" {
+				return ErrRegistration
+			}
+			return r.reserve(tx)
+		}
+		r.Registration = saved.Registration
+		if saved != r {
+			return ErrRegistration
+		}
+		if activate == "" && r.State != "preparing" {
+			return nil
+		}
+		if r.Generation == "" || (activate != "" && activate != r.Generation) {
+			return ErrRegistration
+		}
+		target := tx.Model(&providerCluster{ID: q.ClusterID}).Where("id = ? AND project_id = ? AND registered_enrollment_uid = ? AND registration_generation = ? AND registration_state = ?",
+			q.ClusterID, g.Project, q.EnrollmentUID, r.Generation, r.State)
+		if activate == "" || r.State == "active" {
+			var n int64
+			if err := target.Count(&n).Error; err != nil {
+				return err
+			}
+			if n != 1 {
+				return ErrRegistration
+			}
+			return nil
+		}
+		if r.State != "preparing" {
+			return ErrRegistration
+		}
+		res := target.Update("registration_state", "active")
+		if res.Error != nil || res.RowsAffected != 1 {
+			return ErrRegistration
+		}
+		return tx.Model(&providerRegistration{}).Where("request = ?", q.Request).Update("state", "active").Error
+	})
+	if err != nil {
+		return Registration{}, err
+	}
+	return r.Registration, nil
+}
+
+func (r *providerRegistration) reserve(tx *gorm.DB) error {
+	q := r.RegistrationRequest
+	r.Registration = Registration{rand.Text(), "preparing"}
+	var row providerCluster
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ?", q.ClusterID).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && q.Operation == "add" && q.ExpectedGeneration == "" {
+		if err := tx.Exec(`INSERT INTO provider_clusters
+			(id, project_id, registered_enrollment_uid, registration_generation, registration_state)
+			VALUES (?,?,?,?,?)`, q.ClusterID, r.ProjectID, q.EnrollmentUID, r.Generation, r.State).Error; err != nil {
+			return err
+		}
+		return tx.Create(r).Error
+	}
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrRegistration
+	}
+	if err != nil {
+		return err
+	}
+	if row.ProjectID != r.ProjectID || row.RegisteredEnrollmentUID != q.EnrollmentUID {
+		return ErrRegistration
+	}
+	current := Registration{row.RegistrationGeneration, row.RegistrationState}
+	target := tx.Model(&row).Where("id = ? AND project_id = ? AND registration_generation = ?", q.ClusterID, r.ProjectID, current.Generation)
+	switch {
+	case q.Operation == "add" && q.ExpectedGeneration == "" && current.State == "active":
+		r.Registration = current
+		return tx.Create(r).Error
+	case q.Operation == "claim" && current == (Registration{}) && q.ExpectedGeneration == "":
+	case q.Operation == "add" && current.State == "removed" && q.ExpectedGeneration == "":
+	case q.Operation == "renew" && current.State == "active" && q.ExpectedGeneration == current.Generation:
+	case q.Operation == "remove" && (current.State == "active" || current.State == "preparing") && q.ExpectedGeneration == current.Generation:
+		r.State = "removed"
+	default:
+		return ErrRegistration
+	}
+	res := target.Updates(map[string]any{"registration_generation": r.Generation, "registration_state": r.State,
+		"connected": false, "enrollment_verified": false, "current_enrollment_uid": "", "checked_at": nil, "executor": nil})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrRegistration
+	}
+	return tx.Create(r).Error
+}
