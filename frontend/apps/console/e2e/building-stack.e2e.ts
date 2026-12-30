@@ -245,6 +245,16 @@ test.describe('on a touch screen', () => {
     await page.locator('[data-pin="cold-1"]').tap();
     expect(await chosen(page)).toBe('2/cold/cold-1');
   });
+  test('a tap chooses equipment on the flat plan', async ({ page }) => {
+    await open(page, 'equipment=crowd', 'plan');
+    await toFloor(page, 'B1');
+    await page.locator('[data-body="eq-27"]').tap();
+    expect(await chosen(page)).toBe('b/plant/eq-27');
+    // Five pixels wide here: the nearest one is meant.
+    const valve = (await page.locator('[data-footprint="eq-21"] polygon').first().boundingBox())!;
+    await page.touchscreen.tap(valve.x + valve.width / 2 + 3, valve.y + valve.height + 5);
+    expect(await chosen(page)).toBe('b/plant/eq-21');
+  });
 });
 
 const lose = (page: Page) => page.locator('[data-testid=stack] canvas').evaluate((canvas: HTMLCanvasElement) => canvas.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext());
@@ -334,6 +344,58 @@ test('equipment is chosen on its body, by its name, with the keyboard and in the
   expect(await chosen(page)).toBe('b//');
 });
 
+for (const crowd of [false, true]) for (const theme of ['light', 'dark']) for (const width of [1440, 400]) test(`equipment on the flat plan${crowd ? ', close together' : ''}, ${theme}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, `equipment${crowd ? '=crowd' : ''}&theme=${theme}`, 'plan');
+  await toFloor(page, 'B1');
+  const name = `equipment-plan${crowd ? '-crowd' : ''}-${width}-${theme}`;
+  await page.getByTestId('plan').scrollIntoViewIfNeeded();
+  await fullPageShot(page, shots, name);
+  expect(await faults(page)).toEqual([]);
+  // Nothing that can be read or hit lies on anything else, and what is at fault has its symbol.
+  const over = () => page.getByTestId('plan').evaluate((plan) => {
+    const boxes = [...plan.querySelectorAll('[data-pin], [data-label], [data-body]:not(:empty)')].map((element) => ({ of: element.getAttribute('data-pin') ?? element.getAttribute('data-label') ?? element.getAttribute('data-body'), box: element.getBoundingClientRect() }));
+    return boxes.flatMap(({ of, box: a }, i) => boxes.slice(i + 1).filter(({ box: b }) => a.x + 1 < b.right && b.x + 1 < a.right && a.y + 1 < b.bottom && b.y + 1 < a.bottom).map((other) => `${of} on ${other.of}`));
+  });
+  expect(await over()).toEqual([]);
+  await expect(page.locator('[data-body="eq-2"] [data-equipment-mark="fault"]')).toBeVisible();
+  // One that found no room for its kind gets it once it is chosen.
+  const last = crowd ? 'eq-15' : 'eq-7';
+  await page.locator(`[data-equipment="${last}"]`).click();
+  await expect(page.locator(`[data-body="${last}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator(`[data-body="${last}"] [data-equipment-mark]`)).toBeVisible();
+  expect(await over()).toEqual([]);
+  await page.getByTestId('plan').scrollIntoViewIfNeeded();
+  await fullPageShot(page, shots, `${name}-chosen`);
+});
+
+test('equipment on the flat plan is chosen on its outline, its symbol, with the keyboard and by touch, and stays chosen in 3D', async ({ page }) => {
+  await open(page, 'equipment=crowd', 'plan');
+  await toFloor(page, 'B1');
+  // Valves of 30 cm in a row: the outline decides. The chosen one is large and covers those right beside it.
+  const at = async (key: string) => { const box = (await page.locator(`[data-footprint="${key}"] polygon`).first().boundingBox())!; return [box.x + box.width / 2, box.y + box.height / 2] as const; };
+  for (const key of ['eq-10', 'eq-13']) {
+    await page.mouse.click(...await at(key));
+    expect(await chosen(page)).toBe(`b/plant/${key}`);
+    await expect(page.locator(`[data-equipment="${key}"]`)).toHaveAttribute('aria-pressed', 'true');
+  }
+  await page.locator('[data-body="eq-27"]').click();
+  expect(await chosen(page)).toBe('b/plant/eq-27');
+  await show(page, 'full');
+  await expect(page.locator('[data-tag="eq-27"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-tag="eq-27"]').click();
+  await show(page, 'plan');
+  await expect(page.locator('[data-body][aria-pressed="true"]')).toHaveCount(0);
+  await page.locator('[data-body="eq-12"]').focus();
+  await page.keyboard.press('Enter');
+  expect(await chosen(page)).toBe('b/plant/eq-12');
+  await expect(page.locator('[data-body="eq-12"]')).toBeFocused();
+  // Away from all of it a click still means the room.
+  const box = (await page.locator('[data-room="Plant room"]').boundingBox())!;
+  await page.mouse.click(box.x + box.width - 20, box.y + box.height - 10);
+  expect(await chosen(page)).toBe('b/plant/');
+});
+
 test('the list keeps the equipment and the choice when the graphics go', async ({ page }) => {
   await open(page, 'equipment');
   await page.locator('[data-equipment="eq-2"]').click();
@@ -355,6 +417,9 @@ test('equipment whose place is withheld is in the list and nowhere in the pictur
   expect([triangles, calls]).toEqual([bare.triangles, bare.calls]);
   await expect(page.locator('[data-tag]')).toHaveCount(0);
   await expect(page.locator('[data-equipment]')).toHaveCount(10);
+  await show(page, 'plan');
+  await expect(page.getByTestId('plan')).toBeVisible();
+  await expect(page.locator('[data-footprint], [data-body]')).toHaveCount(0);
 });
 
 test('nothing is drawn while equipment that runs just stands there', async ({ page }) => {

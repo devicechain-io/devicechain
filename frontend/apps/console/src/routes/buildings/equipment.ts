@@ -49,8 +49,10 @@ export const newEquipment = (kind: Kind, label: string, { key, height }: Floor):
   binding: { metricKey: '', onAt: 1, thresholds: [], staleAfterSeconds: 180 },
 });
 
-const placeOf = ({ base: [x, y] }: Equipment): Point => [x, y];
-export const isPlaced = (body: Equipment) => !isBlank(placeOf(body));
+/** What a drawing needs of it. */
+export type Shape = Pick<Equipment, 'base' | 'size' | 'yawDegrees'>;
+const placeOf = ({ base: [x, y] }: Shape): Point => [x, y];
+export const isPlaced = (body: Shape) => !isBlank(placeOf(body));
 
 /** The room it stands in: the one it was in while that still holds it, so that a shared wall changes nothing. */
 export function roomOf(body: Equipment, { rooms }: Floor) {
@@ -87,19 +89,19 @@ export function wrongEquipment({ floors, equipment = [] }: PlanDocument): { of: 
  * Its outline and the middle of its front, in the plan's metres. This is the only place that turns it: how
  * the picture lies is added where metres become pixels.
  */
-export function footprint({ base: [x, y], size: [width, depth], yawDegrees }: Equipment): { ring: Point[]; front: Point } {
+export function footprint({ base: [x, y], size: [width, depth], yawDegrees }: Shape): { ring: Point[]; front: Point } {
   const turn = (yawDegrees * Math.PI) / 180;
   const at = (right: number, ahead: number): Point => [x + right * Math.cos(turn) + ahead * Math.sin(turn), y - right * Math.sin(turn) + ahead * Math.cos(turn)];
   return { ring: [at(-width / 2, -depth / 2), at(width / 2, -depth / 2), at(width / 2, depth / 2), at(-width / 2, depth / 2)], front: at(0, depth / 2) };
 }
 
 /** Whether there is an outline to draw. */
-export const isDrawable = (body: Equipment) => isPlaced(body) && body.size[0] > 0 && body.size[1] > 0 && Number.isFinite(body.yawDegrees);
+export const isDrawable = (body: Shape) => isPlaced(body) && body.size[0] > 0 && body.size[1] > 0 && Number.isFinite(body.yawDegrees);
 
 /** The one meant by a point: the smallest that covers it, else the nearest within reach. */
-export function equipmentAt(bodies: readonly Equipment[], point: Point, reach: number): Equipment | undefined {
-  const area = ({ size: [width, depth] }: Equipment) => width * depth;
-  const far = ({ base: [x, y] }: Equipment) => Math.hypot(x - point[0], y - point[1]);
+export function equipmentAt<S extends Shape>(bodies: readonly S[], point: Point, reach: number): S | undefined {
+  const area = ({ size: [width, depth] }: Shape) => width * depth;
+  const far = ({ base: [x, y] }: Shape) => Math.hypot(x - point[0], y - point[1]);
   const drawn = bodies.filter(isDrawable);
   return drawn.filter((body) => holds(footprint(body).ring, point)).sort((a, b) => area(a) - area(b))[0]
     ?? drawn.filter((body) => far(body) <= reach).sort((a, b) => far(a) - far(b))[0];

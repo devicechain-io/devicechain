@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // What the plan and its editor draw the same way.
+import type { MouseEvent } from 'react';
 import { cn } from '@/lib/utils';
 import type { LabelRect } from '../../../../../packages/widgets/src/image-layout';
 import { metresText } from './plan-device';
@@ -29,7 +30,7 @@ export function nameRect(name: string, corners: Point[]): LabelRect | undefined 
   return { left, top: Math.min(...corners.map(([, y]) => y)) + 6, width, height: 15 };
 }
 
-export function Room({ room, corners, name, over, chosen, alarm, onChoose }: { room: string; corners: Point[]; name: LabelRect | undefined; over: boolean; chosen: boolean; alarm: boolean; onChoose?: () => void }) {
+export function Room({ room, corners, name, over, chosen, alarm, onChoose }: { room: string; corners: Point[]; name: LabelRect | undefined; over: boolean; chosen: boolean; alarm: boolean; onChoose?: (event: MouseEvent<SVGElement>) => void }) {
   return (
     <g>
       <polygon
@@ -39,12 +40,14 @@ export function Room({ room, corners, name, over, chosen, alarm, onChoose }: { r
         className={cn(onChoose && 'cursor-pointer', 'stroke-muted-foreground stroke-2',
           alarm ? 'fill-destructive/15' : chosen ? 'fill-primary/20' : over ? 'fill-primary/5' : 'fill-muted', chosen && 'stroke-primary stroke-3')}
       />
-      {name && (
-        <text x={name.left} y={name.top + 12} className="pointer-events-none fill-foreground stroke-card text-xs font-medium [paint-order:stroke]" strokeWidth={4}>{room}</text>
-      )}
+      {name && <RoomName room={room} at={name} />}
     </g>
   );
 }
+
+export const RoomName = ({ room, at }: { room: string; at: LabelRect }) => (
+  <text x={at.left} y={at.top + 12} className="pointer-events-none fill-foreground stroke-card text-xs font-medium [paint-order:stroke]" strokeWidth={4}>{room}</text>
+);
 
 /** Something seen from above. The arrow before its front keeps its size, so that it is seen at any zoom. */
 export function Outline({ ring, middle, front, chosen }: { ring: Point[]; middle: Point; front: Point; chosen: boolean }) {
