@@ -90,7 +90,7 @@ func NewModbus() Driver {
 		client := modbus.NewClient(handler)
 		reads := registerReads(src.Points)
 
-		tick := time.NewTicker(time.Duration(src.IntervalSeconds) * time.Second)
+		tick := time.NewTicker(time.Duration(min(src.IntervalSeconds, MaxIntervalSeconds)) * time.Second)
 		defer tick.Stop()
 		for {
 			samples, failed := modbusRound(ctx, limit, handler, client, src.Points, reads)

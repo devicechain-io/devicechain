@@ -150,7 +150,7 @@ func TestEquipmentNeedsTheSiteAndThePlatform(t *testing.T) {
 					"intervalSeconds":1,"points":[{"child":"press7-motor","metric":"t","unit":1,"table":"input","address":12,"type":"uint16","scale":0.5}]}]}}`))
 			}
 			if !c.site || !c.plan {
-				time.Sleep(250 * time.Millisecond)
+				time.Sleep(250 * time.Millisecond) // sleep-ok: nothing may connect in this window
 				require.Zero(t, connections.Load())
 				require.Empty(t, r.got)
 				return
