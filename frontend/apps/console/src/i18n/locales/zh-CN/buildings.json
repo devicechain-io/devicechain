@@ -307,5 +307,10 @@
   "gap_future": "读数的时间在未来",
   "gap_stale": "已过期，上次读数 {{time}}",
   "gap_noScale": "没有量程：未设置最小值和最大值",
-  "equipmentNoRight": "此平面图包含机械设备。要查看或更改它，需要读取安装位置的权限。"
+  "equipmentNoRight": "此平面图包含机械设备。要查看或更改它，需要读取安装位置的权限。",
+  "viewFloor": "第 {{number}} 层",
+  "roomsApart": "每个房间单独绘制，排列顺序不代表它们在建筑中的位置。",
+  "viewWithheld": "你可以看到设备所在的房间，但看不到其确切位置。这需要读取安装位置的权限。",
+  "notAvailable": "此建筑不可用。",
+  "viewFailed": "无法读取此建筑。请重试。"
 }

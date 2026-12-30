@@ -307,5 +307,10 @@
   "gap_future": "Messwert liegt in der Zukunft",
   "gap_stale": "Veraltet, letzter Messwert {{time}}",
   "gap_noScale": "Keine Skala: Minimum und Maximum fehlen",
-  "equipmentNoRight": "Dieser Plan enthält Anlagen. Um ihn zu sehen oder zu ändern, brauchen Sie das Recht, Einbaupositionen zu lesen."
+  "equipmentNoRight": "Dieser Plan enthält Anlagen. Um ihn zu sehen oder zu ändern, brauchen Sie das Recht, Einbaupositionen zu lesen.",
+  "viewFloor": "Etage {{number}}",
+  "roomsApart": "Jeder Raum ist für sich gezeichnet. Die Reihenfolge sagt nichts darüber, wo die Räume im Gebäude liegen.",
+  "viewWithheld": "Sie sehen, in welchem Raum ein Gerät ist, aber nicht seine genaue Stelle. Dafür brauchen Sie das Recht, Einbaupositionen zu lesen.",
+  "notAvailable": "Dieses Gebäude ist nicht verfügbar.",
+  "viewFailed": "Das Gebäude konnte nicht gelesen werden. Versuchen Sie es erneut."
 }

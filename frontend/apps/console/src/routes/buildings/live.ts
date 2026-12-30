@@ -28,7 +28,7 @@ async function unitsOf(device: string): Promise<ReadonlyMap<string, string>> {
  * The last readings of the devices, read again every minute while the page is in view. A device that is no
  * longer asked for has none: its last one would stay as it was and look current.
  */
-export function useReadings(devices: readonly string[], allowed: boolean, session: Session): Readings {
+export function useReadings(devices: readonly string[], allowed: boolean, session: Session, units = true): Readings {
   const [readings, setReadings] = useState<Readings>(new Map());
   const key = devices.join('\n');
   const [askedKey, setAskedKey] = useState(key);
@@ -50,7 +50,7 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
           // The unit is asked for each time: a new version of the profile may change it.
           const [answer, unit] = await Promise.all([
             getLatestMeasurements(device).then(({ readings: all }) => all, () => 'failed' as const),
-            unitsOf(device).catch(() => undefined),
+            units ? unitsOf(device).catch(() => undefined) : undefined,
           ]);
           if (live()) setReadings((old) => new Map(old).set(device, answer === 'failed' ? answer : answer.map((r) => ({ ...r, unit: unit?.get(r.name) }))));
         }
@@ -59,7 +59,7 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
     };
     void round();
     return () => { stopped = true; window.clearTimeout(timer); };
-  }, [key, allowed, session]);
+  }, [key, allowed, session, units]);
   return readings;
 }
 

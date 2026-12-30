@@ -176,11 +176,12 @@ it.each([
 });
 
 it.each([
-  ['without the right', { authorities: ['alarm:read'], scopeAnchors: [] }],
-  ['limited to a customer', { authorities: ['*'], scopeAnchors: ['customer:west'] }],
-])('asks the server nothing for a member %s', (_name, over) => {
+  ['without the right', '/buildings/hq', { authorities: ['alarm:read'], scopeAnchors: [] }],
+  ['limited to a customer and without the right', '/buildings/hq', { authorities: ['alarm:read'], scopeAnchors: ['customer:west'] }],
+  ['limited to a customer who opens the list', '/buildings', { authorities: ['*'], scopeAnchors: ['customer:west'] }],
+])('asks the server nothing for a member %s', (_name, path, over) => {
   h.claims = { username: 'ann', ...over };
-  show();
+  show(path);
   expect(screen.getByText(/You cannot see buildings/)).toBeTruthy();
   expect(sent).toEqual([]);
 });

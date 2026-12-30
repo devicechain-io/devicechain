@@ -307,5 +307,10 @@
   "gap_future": "Reading is dated in the future",
   "gap_stale": "Out of date, last reading {{time}}",
   "gap_noScale": "No scale: minimum and maximum are not set",
-  "equipmentNoRight": "This plan contains equipment. To see or change it you need the right to read installed positions."
+  "equipmentNoRight": "This plan contains equipment. To see or change it you need the right to read installed positions.",
+  "viewFloor": "Floor {{number}}",
+  "roomsApart": "Each room is drawn by itself. Their order says nothing about where they are in the building.",
+  "viewWithheld": "You see which room a device is in, but not where it stands. That needs the right to read installed positions.",
+  "notAvailable": "This building is not available.",
+  "viewFailed": "The building could not be read. Try again."
 }

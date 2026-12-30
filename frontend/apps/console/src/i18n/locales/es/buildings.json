@@ -307,5 +307,10 @@
   "gap_future": "La lectura tiene una fecha futura",
   "gap_stale": "Desactualizada, última lectura {{time}}",
   "gap_noScale": "Sin escala: faltan el mínimo y el máximo",
-  "equipmentNoRight": "Este plano contiene equipos. Para verlo o cambiarlo necesitas el permiso para leer posiciones de instalación."
+  "equipmentNoRight": "Este plano contiene equipos. Para verlo o cambiarlo necesitas el permiso para leer posiciones de instalación.",
+  "viewFloor": "Planta {{number}}",
+  "roomsApart": "Cada sala está dibujada por separado. El orden no indica dónde están en el edificio.",
+  "viewWithheld": "Ves en qué sala está cada dispositivo, pero no su lugar exacto. Para eso necesitas permiso para leer las posiciones de instalación.",
+  "notAvailable": "Este edificio no está disponible.",
+  "viewFailed": "No se pudo leer el edificio. Inténtalo de nuevo."
 }
