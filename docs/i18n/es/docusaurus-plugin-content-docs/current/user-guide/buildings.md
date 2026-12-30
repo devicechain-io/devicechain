@@ -167,11 +167,61 @@ disponibles. El editor y el formato del plano se están preparando para ellos, p
 ningún ajuste que los active. Por eso no ves la pestaña **Equipos**, un plano con equipos se rechaza y
 ninguna vista los muestra. Mientras tanto, coloca en el plano los dispositivos que miden tus equipos.
 
+## Un edificio en un panel {#dashboard}
+
+El widget **Edificio** (también en vista previa) muestra un edificio en un [panel](./dashboards.md):
+
+1. Abre el panel, elige **Editar**, después **Añadir widget**, y elige **Edificio** en el grupo **Ubicación**.
+2. En **Edificio**, dentro de sus ajustes, elige el edificio. Si la lista no se puede leer, puedes escribir el
+   ID del edificio.
+3. Guarda y publica el panel. Los miembros limitados a algunos clientes solo lo ven si además lo
+   [compartes con ellos](./dashboards.md#sharing-with-customers).
+
+El panel guarda el título que le das al widget y el ID del edificio, y nada más del edificio. El nombre, las
+salas y los dispositivos se leen para cada persona que abre el panel, con sus propios permisos. Por eso dos
+personas pueden ver salas distintas en el mismo panel. Un panel exportado conserva el ID. En otro inquilino,
+elige de nuevo el edificio.
+
+**Qué muestra.** Cada sala se dibuja por separado, vista desde arriba, con sus dispositivos, y al lado o debajo
+de los dibujos hay una lista de salas y dispositivos. Las marcas son las de la [página del edificio](#view), y
+las lecturas no llevan unidades. Un edificio con varias plantas tiene un botón por planta. Para todos, también
+para quien ve el edificio entero, una sala lleva el nombre de su área o, si no tiene, *Sala 1*, *Sala 2*, etc.,
+y las plantas se numeran desde 1. El widget no tiene la imagen de la planta ni las vistas apilada y en 3D, y en
+él no puedes cambiar el edificio.
+
+**Qué momento muestra.** Siempre el estado actual. Un
+[intervalo personalizado](./viewing-dashboards-in-dash.md#custom-range) no se aplica, y el widget lo dice.
+**Pausar** retiene las lecturas y las alarmas. Las salas y el lugar de los dispositivos se siguen leyendo cada
+minuto. La regla para más de 200 dispositivos es la misma que en la página del edificio.
+
+**Permisos.** Quien mira el panel necesita `device:read`, `state:read` para las lecturas, `alarm:read` para las
+alarmas, y `location:installed:read` o `location:read` para las marcas del dibujo. Si falta uno de los tres
+últimos, el widget dice qué no se muestra. Sin `device:read` dice que no puedes ver edificios.
+
+Si el widget no muestra ningún edificio, dice por qué:
+
+| Texto | Qué significa |
+|---|---|
+| Elige un edificio en los ajustes del widget. | Todavía no hay ningún edificio elegido. |
+| Este edificio no está disponible. | El edificio ya no existe, no está publicado o no tiene ninguna sala que esta persona pueda ver. |
+| Los edificios no están activados en esta instalación. | Consulta [Activar la función](#enable). |
+| Este servidor aún se está actualizando. | El edificio aparece cuando termina la actualización. |
+| No se pudo leer el edificio. | Falló la lectura. El widget lo intenta de nuevo cada minuto. |
+
+Un miembro limitado a algunos clientes ve *Este edificio no está disponible* también cuando los edificios están
+desactivados. El widget no le dice cuál es el motivo.
+
+**Dónde no se muestra.** La vista previa con datos sintéticos y la reproducción de una grabación muestran un
+texto breve en lugar del edificio. Un panel con este widget no puede tener un
+[enlace público](./dashboards.md#public-dashboard-share-links), tampoco cuando el widget está solo en una vista
+de detalle que se puede abrir desde el panel.
+
 ## Qué ve un miembro limitado a algunos clientes {#customers}
 
 Un miembro [limitado a clientes o a grupos de dispositivos](./members-roles-and-customer-users.md#customer-users)
 no tiene la entrada **Edificios** en la barra lateral. Envíale la dirección del edificio, que termina en
-`/buildings/` y el ID del edificio. Puede mirar, pero no cambiar nada.
+`/buildings/` y el ID del edificio, o comparte un [panel que lo muestre](#dashboard). Puede mirar, pero no
+cambiar nada.
 
 Ve:
 
@@ -281,6 +331,7 @@ archivo de valores, consulta [Ajustar una instancia](../deployment/tuning-an-ins
 ## Relacionado
 
 - [Marcos locales](../concepts/geofencing.md#local-frames)
+- [Paneles](./dashboards.md)
 - [Dispositivos](./devices.md)
 - [Activos, clientes y áreas](./assets-customers-areas.md)
 - [Miembros, roles y usuarios de cliente](./members-roles-and-customer-users.md)
