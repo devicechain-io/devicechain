@@ -168,5 +168,6 @@ func (w wireStep) step() (Step, error) {
 func validToken(s string) bool { return core.ValidateToken(s) == nil }
 
 func validName(s string) bool {
-	return strings.TrimSpace(s) != "" && len(s) <= maxNameBytes && utf8.RuneCountInString(s) <= maxNameRunes && !strings.ContainsFunc(s, unicode.IsControl)
+	return strings.TrimSpace(s) != "" && len(s) <= maxNameBytes && utf8.RuneCountInString(s) <= maxNameRunes &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) })
 }

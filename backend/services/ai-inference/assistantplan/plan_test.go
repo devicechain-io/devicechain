@@ -44,6 +44,7 @@ func TestABadReplyIsRefusedWhole(t *testing.T) {
 		"no steps":                 {`{}`, RefusedShape},
 		"null steps":               {`{"steps":null}`, RefusedShape},
 		"an array":                 {`[` + good + `]`, RefusedShape},
+		"reordering name":          {step(`{"read":"DEVICES","nameContains":"pump\u202Egnp"}`), RefusedArgument},
 		"prose before a fence":     {"Here:\n```json\n{\"steps\":[]}\n```", RefusedShape},
 		"prose after a fence":      {"```json\n{\"steps\":[]}\n```\nDone.", RefusedShape},
 		"prose in a fence":         {"```json\nPlan: {\"steps\":[]}\n```", RefusedShape},
