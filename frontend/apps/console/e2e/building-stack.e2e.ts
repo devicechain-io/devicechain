@@ -260,6 +260,16 @@ test.describe('on a touch screen', () => {
     await page.locator('[data-pin="cold-1"]').tap();
     expect(await chosen(page)).toBe('2/cold/cold-1');
   });
+  test('a tap chooses equipment on the flat plan', async ({ page }) => {
+    await open(page, 'equipment=crowd', 'plan');
+    await toFloor(page, 'B1');
+    await page.locator('[data-body="eq-27"]').tap();
+    expect(await chosen(page)).toBe('b/plant/eq-27');
+    // Five pixels wide here: the nearest one is meant.
+    const valve = (await page.locator('[data-footprint="eq-21"] polygon').first().boundingBox())!;
+    await page.touchscreen.tap(valve.x + valve.width / 2 + 3, valve.y + valve.height + 5);
+    expect(await chosen(page)).toBe('b/plant/eq-21');
+  });
 });
 
 const lose = (page: Page) => page.locator('[data-testid=stack] canvas').evaluate((canvas: HTMLCanvasElement) => canvas.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext());
@@ -282,8 +292,268 @@ test('after the graphics context is lost the flat plan is back with the same cho
 // ---- Equipment
 
 /** Just under its name, on the body itself. */
+async function onBody(page: Page, name: string) {
+  await settled(page);
+  const box = (await page.locator('[data-tag]:visible').filter({ hasText: name }).boundingBox())!;
+  return { x: box.x + box.width / 2, y: box.y + box.height + 9 };
+}
+
+for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'dark']) for (const width of [1440, 400]) test(`equipment, ${view}, ${theme}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, `equipment&theme=${theme}`, view);
+  await toFloor(page, 'B1');
+  await expect(page.locator('[data-tag]:visible').filter({ hasText: 'Booster pump' })).toBeVisible();
+  await settled(page);
+  await expectPainted(page, theme);
+  await fullPageShot(page, shots, `equipment-${view}-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  await page.locator('[data-equipment]').filter({ hasText: 'Buffer tank' }).click();
+  await expect(page.getByTestId('chosen-equipment')).toContainText('72% full');
+  await expect(page.locator('[data-tag]:visible').filter({ hasText: 'Buffer tank' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('application').scrollIntoViewIfNeeded();
+  await settled(page);
+  await fullPageShot(page, shots, `equipment-tank-${view}-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+});
+
+for (const lang of ['de', 'es', 'zh-CN']) test(`equipment in ${lang}`, async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 900 });
+  await page.goto(`/e2e/page/building-stack.html?equipment&lang=${lang}`);
+  await page.locator('[data-equipment="eq-8"]').click();
+  await expect(page.getByTestId('chosen-equipment')).toBeVisible();
+  await page.locator('[data-shot-option="full"]').click();
+  await expect(page.locator('[data-tag="eq-8"]')).toBeVisible();
+  await fullPageShot(page, shots, `equipment-${lang}-400`);
+  expect(await faults(page)).toEqual([]);
+});
+
+test('equipment is chosen on its body, by its name, with the keyboard and in the list, and stays chosen from view to view', async ({ page }) => {
+  await open(page, 'equipment', 'full');
+  await toFloor(page, 'B1');
+  const tank = await onBody(page, 'Buffer tank');
+  await page.mouse.click(tank.x, tank.y);
+  expect(await chosen(page)).toBe('b/plant/eq-7');
+  const pump = await onBody(page, 'Booster pump');
+  await page.mouse.click(pump.x, pump.y);
+  expect(await chosen(page)).toBe('b/plant/eq-2');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('Fault');
+  await expect(page.locator('[data-equipment="eq-2"]')).toHaveAttribute('aria-pressed', 'true');
+  await show(page, 'plan');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('Booster pump');
+  await show(page, 'stack');
+  await expect(page.locator('[data-tag="eq-2"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-tag="eq-2"]').click();
+  expect(await chosen(page)).toBe('b//');
+  await page.locator('[data-tag="eq-2"]').focus();
+  await page.keyboard.press('Enter');
+  expect(await chosen(page)).toBe('b/plant/eq-2');
+  // One without a device says so, and is chosen from another floor too.
+  await toFloor(page, '2');
+  await page.locator('[data-equipment]').filter({ hasText: 'Spare tank' }).focus();
+  await page.keyboard.press('Space');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('No device linked');
+  expect(await chosen(page)).toBe('b/plant/eq-9');
+  await expect(page.locator('[data-tag="eq-9"]')).toBeVisible();
+  await page.getByRole('application').focus();
+  await page.keyboard.press('Escape');
+  expect(await chosen(page)).toBe('b//');
+});
+
+for (const crowd of [false, true]) for (const theme of ['light', 'dark']) for (const width of [1440, 400]) test(`equipment on the flat plan${crowd ? ', close together' : ''}, ${theme}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, `equipment${crowd ? '=crowd' : ''}&theme=${theme}`, 'plan');
+  await toFloor(page, 'B1');
+  const name = `equipment-plan${crowd ? '-crowd' : ''}-${width}-${theme}`;
+  await page.getByTestId('plan').scrollIntoViewIfNeeded();
+  await fullPageShot(page, shots, name);
+  expect(await faults(page)).toEqual([]);
+  // Nothing that can be read or hit lies on anything else, and what is at fault has its symbol.
+  const over = () => page.getByTestId('plan').evaluate((plan) => {
+    const boxes = [...plan.querySelectorAll('[data-pin], [data-label], [data-body]:not(:empty)')].map((element) => ({ of: element.getAttribute('data-pin') ?? element.getAttribute('data-label') ?? element.getAttribute('data-body'), box: element.getBoundingClientRect() }));
+    return boxes.flatMap(({ of, box: a }, i) => boxes.slice(i + 1).filter(({ box: b }) => a.x + 1 < b.right && b.x + 1 < a.right && a.y + 1 < b.bottom && b.y + 1 < a.bottom).map((other) => `${of} on ${other.of}`));
+  });
+  expect(await over()).toEqual([]);
+  await expect(page.locator('[data-body="eq-2"] [data-equipment-mark="fault"]')).toBeVisible();
+  // One that found no room for its kind gets it once it is chosen.
+  const last = crowd ? 'eq-15' : 'eq-7';
+  await page.locator(`[data-equipment="${last}"]`).click();
+  await expect(page.locator(`[data-body="${last}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator(`[data-body="${last}"] [data-equipment-mark]`)).toBeVisible();
+  expect(await over()).toEqual([]);
+  await page.getByTestId('plan').scrollIntoViewIfNeeded();
+  await fullPageShot(page, shots, `${name}-chosen`);
+});
+
+test('equipment on the flat plan is chosen on its outline, its symbol, with the keyboard and by touch, and stays chosen in 3D', async ({ page }) => {
+  await open(page, 'equipment=crowd', 'plan');
+  await toFloor(page, 'B1');
+  // Valves of 30 cm in a row: the outline decides. The chosen one is large and covers those right beside it.
+  const at = async (key: string) => { const box = (await page.locator(`[data-footprint="${key}"] polygon`).first().boundingBox())!; return [box.x + box.width / 2, box.y + box.height / 2] as const; };
+  for (const key of ['eq-10', 'eq-13']) {
+    await page.mouse.click(...await at(key));
+    expect(await chosen(page)).toBe(`b/plant/${key}`);
+    await expect(page.locator(`[data-equipment="${key}"]`)).toHaveAttribute('aria-pressed', 'true');
+  }
+  await page.locator('[data-body="eq-27"]').click();
+  expect(await chosen(page)).toBe('b/plant/eq-27');
+  await show(page, 'full');
+  await expect(page.locator('[data-tag="eq-27"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-tag="eq-27"]').click();
+  await show(page, 'plan');
+  await expect(page.locator('[data-body][aria-pressed="true"]')).toHaveCount(0);
+  await page.locator('[data-body="eq-12"]').focus();
+  await page.keyboard.press('Enter');
+  expect(await chosen(page)).toBe('b/plant/eq-12');
+  await expect(page.locator('[data-body="eq-12"]')).toBeFocused();
+  // Away from all of it a click still means the room.
+  const box = (await page.locator('[data-room="Plant room"]').boundingBox())!;
+  await page.mouse.click(box.x + box.width - 20, box.y + box.height - 10);
+  expect(await chosen(page)).toBe('b/plant/');
+});
+
+test('the list keeps the equipment and the choice when the graphics go', async ({ page }) => {
+  await open(page, 'equipment');
+  await page.locator('[data-equipment="eq-2"]').click();
+  await lose(page);
+  await expect(page.getByRole('alert')).toContainText('The 3D view stopped');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('Booster pump');
+  await expect(page.locator('[data-equipment]')).toHaveCount(10);
+  await page.locator('[data-equipment="eq-7"]').click();
+  await expect(page.getByTestId('chosen-equipment')).toContainText('72% full');
+});
+
+test('equipment whose place is withheld is in the list and nowhere in the picture', async ({ page }) => {
+  await open(page, 'withheld');
+  await toFloor(page, 'B1');
+  const bare = await settled(page);
+  await open(page, 'equipment&withheld');
+  await toFloor(page, 'B1');
+  const { triangles, calls } = await settled(page);
+  expect([triangles, calls]).toEqual([bare.triangles, bare.calls]);
+  await expect(page.locator('[data-tag]')).toHaveCount(0);
+  await expect(page.locator('[data-equipment]')).toHaveCount(10);
+  await show(page, 'plan');
+  await expect(page.getByTestId('plan')).toBeVisible();
+  await expect(page.locator('[data-footprint], [data-body]')).toHaveCount(0);
+});
+
+test('nothing is drawn while equipment that runs just stands there', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await open(page, 'equipment', 'full');
+  await toFloor(page, 'B1');
+  const { frames } = await settled(page);
+  await page.evaluate(() => (window as unknown as { readAgain(): void }).readAgain());
+  await page.waitForTimeout(1500);
+  expect((await drawn(page)).frames).toBe(frames);
+});
+
+for (const width of [1440, 400]) for (const view of ['stack', 'full'] as const) test(`two hundred pieces of equipment, ${view}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, 'equipment=200', view);
+  const { calls, triangles } = await settled(page);
+  expect(triangles).toBeGreaterThan(20_000);
+  expect(triangles).toBeLessThanOrEqual(150_000);
+  expect(calls).toBeLessThanOrEqual(150);
+  if (process.env.STACK_MEASURE) console.log(JSON.stringify({ equipment: 200, view, width, calls, triangles, ...await turning(page) }));
+});
 
 // ---- Pipes
+
+for (const view of ['plan', 'stack', 'full'] as const) for (const theme of ['light', 'dark']) for (const width of [1440, 390]) test(`pipes, ${view}, ${theme}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, `equipment&pipes&theme=${theme}`, view);
+  await toFloor(page, 'B1');
+  if (view !== 'plan') await settled(page);
+  await fullPageShot(page, shots, `pipes-${view}-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  await page.locator('[data-equipment="pipe-1"]').click();
+  await expect(page.getByTestId('chosen-equipment')).toContainText('Flowing in reverse');
+  await expect(page.locator(`[data-testid=${view === 'plan' ? 'plan' : 'stack'}] [aria-pressed="true"]`).filter({ has: page.locator('[data-equipment-mark]') })).toBeVisible();
+  await page.getByTestId(view === 'plan' ? 'plan' : 'stack').scrollIntoViewIfNeeded();
+  if (view !== 'plan') await settled(page);
+  await fullPageShot(page, shots, `pipes-chosen-${view}-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  if (view !== 'plan') return;
+  const over = await page.getByTestId('plan').evaluate((plan) => {
+    const boxes = [...plan.querySelectorAll('[data-pin], [data-label], [data-body]:not(:empty)')].map((element) => ({ of: element.getAttribute('data-pin') ?? element.getAttribute('data-label') ?? element.getAttribute('data-body'), box: element.getBoundingClientRect() }));
+    return boxes.flatMap(({ of, box: a }, i) => boxes.slice(i + 1).filter(({ box: b }) => a.x + 1 < b.right && b.x + 1 < a.right && a.y + 1 < b.bottom && b.y + 1 < a.bottom).map((other) => `${of} on ${other.of}`));
+  });
+  expect(over).toEqual([]);
+});
+
+for (const lang of ['de', 'es', 'zh-CN']) test(`pipes in ${lang}`, async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.goto(`/e2e/page/building-stack.html?equipment&pipes&lang=${lang}`);
+  await page.locator('[data-equipment="pipe-1"]').click();
+  await expect(page.getByTestId('chosen-equipment')).toBeVisible();
+  await fullPageShot(page, shots, `pipes-${lang}-390`);
+  expect(await faults(page)).toEqual([]);
+});
+
+test('a pipe is chosen on the plan, in 3D, with the keyboard and in the list, and stays chosen when the graphics go', async ({ page }) => {
+  await open(page, 'equipment&pipes', 'plan');
+  await toFloor(page, 'B1');
+  // On the long flat piece of the feed line, away from its sign and its arrows.
+  const line = (await page.locator('[data-pipe="pipe-0"] polyline').first().boundingBox())!;
+  await page.mouse.click(line.x + line.width * 0.37, line.y + 3);
+  expect(await chosen(page)).toBe('b//pipe-0');
+  await expect(page.locator('[data-equipment="pipe-0"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-body="pipe-4"]').focus();
+  await page.keyboard.press('Enter');
+  expect(await chosen(page)).toBe('b//pipe-4');
+  await show(page, 'full');
+  await settled(page);
+  const tag = page.locator('[data-tag="pipe-4"]');
+  await expect(tag).toHaveAttribute('aria-pressed', 'true');
+  // Just under its name is the pipe itself. The first click lets go of it.
+  const box = (await tag.boundingBox())!;
+  const press = () => page.mouse.click(box.x + box.width / 2, box.y + box.height + 4);
+  await press();
+  expect(await chosen(page)).toBe('b//');
+  await press();
+  expect(await chosen(page)).toBe('b//pipe-4');
+  await lose(page);
+  await expect(page.getByRole('alert')).toContainText('The 3D view stopped');
+  await expect(page.locator('[data-equipment^="pipe-"]')).toHaveCount(5);
+  await expect(page.getByTestId('chosen-equipment')).toContainText('No flow');
+  await expect(page.locator('[data-body="pipe-4"]')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a pipe whose place is withheld is in the list and nowhere in the picture', async ({ page }) => {
+  await open(page, 'withheld');
+  await toFloor(page, 'B1');
+  const bare = await settled(page);
+  await open(page, 'equipment&pipes&withheld');
+  await toFloor(page, 'B1');
+  const { triangles, calls } = await settled(page);
+  expect([triangles, calls]).toEqual([bare.triangles, bare.calls]);
+  await expect(page.locator('[data-tag]')).toHaveCount(0);
+  await expect(page.locator('[data-equipment="pipe-0"]')).toContainText('3.2 l/s');
+  await show(page, 'plan');
+  await expect(page.locator('[data-pipe], [data-body]')).toHaveCount(0);
+});
+
+test('nothing is drawn while pipes flow', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await open(page, 'equipment&pipes', 'full');
+  await toFloor(page, 'B1');
+  const { frames } = await settled(page);
+  await page.evaluate(() => (window as unknown as { readAgain(): void }).readAgain());
+  await page.waitForTimeout(1500);
+  expect((await drawn(page)).frames).toBe(frames);
+});
+
+for (const width of [1440, 390]) for (const view of ['plan', 'stack', 'full'] as const) test(`two hundred pieces of equipment and a thousand pieces of pipe, ${view}, ${width}`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await open(page, 'equipment=200&pipes=100', view);
+  if (view === 'plan') { await expect(page.locator('[data-pipe]')).toHaveCount(100); return; }
+  const { calls, triangles } = await settled(page);
+  expect(triangles).toBeGreaterThan(40_000);
+  expect(triangles).toBeLessThanOrEqual(150_000);
+  expect(calls).toBeLessThanOrEqual(150);
+  if (shots) await page.screenshot({ path: `${shots}/pipes-limit-${view}-${width}.png` });
+  if (process.env.STACK_MEASURE) console.log(JSON.stringify({ equipment: 200, pieces: 1000, view, width, calls, triangles, ...await turning(page) }));
+});
 
 test('without WebGL the flat plan stays and says so', async ({ page }) => {
   await page.addInitScript(() => {
