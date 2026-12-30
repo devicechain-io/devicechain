@@ -15,11 +15,41 @@ const READY_MS = 10_000;
 /** What the page said while loading may still be on its way when the frame reports its load. */
 const AFTER_LOAD_MS = 1_000;
 
-export type FileAnswer = { schema: 'IFC2X3' | 'IFC4'; storeys: number; spaces: number };
+/** Metres in the file's own frame (x, y and up), and the turn about up in radians. */
+export type Place = { x: number; y: number; z: number; turn: number };
+export type Storey = { id: string | null; name: string | null; elevation: number | null };
+/** `storey` indexes `storeys`. It and `place` are null when the file does not say them unambiguously. */
+export type Space = { id: string | null; number: string | null; name: string | null; storey: number | null; place: Place | null };
+export type FileAnswer = { schema: 'IFC2X3' | 'IFC4'; storeys: Storey[]; spaces: Space[] };
 export type FileProblem = 'large' | 'cancelled' | 'slow' | 'unavailable' | 'failed';
 
 /** Cancels the read now going on: there is one at a time. */
 let earlier: (() => void) | undefined;
+
+/** The reader's answer, if it is exactly of the shape and within the bounds it may have. */
+function checked(said: unknown): FileAnswer {
+  const has = (value: unknown, ...keys: string[]) =>
+    typeof value === 'object' && value !== null && Object.keys(value).sort().join() === keys.sort().join();
+  function list<T>(value: unknown, most: number, right: (item: T) => boolean) {
+    return Array.isArray(value) && value.length <= most && (value as T[]).every(right);
+  }
+  const nullOr = (value: unknown, right: (value: unknown) => boolean) => value === null || right(value);
+  const id = (value: unknown) => typeof value === 'string' && /^[0-9A-Za-z_$]{22}$/.test(value);
+  const name = (value: unknown) => typeof value === 'string' && value.length <= 256;
+  const number = (value: unknown) => Number.isFinite(value);
+  const data = JSON.parse(said as string) as FileAnswer;
+  const right =
+    has(data, 'schema', 'storeys', 'spaces') &&
+    ['IFC2X3', 'IFC4'].includes(data.schema) &&
+    list(data.storeys, 200, (storey: Storey) =>
+      has(storey, 'id', 'name', 'elevation') && nullOr(storey.id, id) && nullOr(storey.name, name) && nullOr(storey.elevation, number)) &&
+    list(data.spaces, 10_000, (space: Space) =>
+      has(space, 'id', 'number', 'name', 'storey', 'place') && nullOr(space.id, id) && nullOr(space.number, name) && nullOr(space.name, name) &&
+      nullOr(space.storey, (at) => Number.isInteger(at) && data.storeys[at as number] !== undefined) &&
+      nullOr(space.place, (place) => has(place, 'x', 'y', 'z', 'turn') && Object.values(place as Place).every(number)));
+  if (!right) throw new Error('the reader failed');
+  return data;
+}
 
 /**
  * Reads the file once. Taking the frame away ends its worker, whatever that is doing. Signing out,
@@ -85,19 +115,13 @@ export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONG
     stop.signal.throwIfAborted(); // a cancelled read does not read the file
     const bytes = await file.arrayBuffer();
     stop.signal.throwIfAborted();
-    const size = bytes.byteLength;
     const answer = new Promise<unknown>((resolve, reject) => {
       mine.onmessage = ({ data }) => resolve(data);
       mine.onmessageerror = () => reject(new Error('the answer cannot be read'));
     });
     // A frame without an origin can only be addressed as '*'. The window is the one that said it was ready.
     frame.contentWindow!.postMessage({ code, wasm, file: bytes }, '*', [theirs, code, wasm, bytes]);
-    const data = (await answer) as Partial<FileAnswer> | null;
-    const count = (found: unknown) => Number.isSafeInteger(found) && (found as number) >= 0 && (found as number) <= size;
-    if (!data || Object.keys(data).length !== 3 || !['IFC2X3', 'IFC4'].includes(data.schema!) || !count(data.storeys) || !count(data.spaces)) {
-      throw new Error('the reader failed');
-    }
-    return { schema: data.schema!, storeys: data.storeys!, spaces: data.spaces! };
+    return checked(await answer);
   }
   const stopped = new Promise<never>((_, reject) => stop.signal.addEventListener('abort', () => reject(), { once: true }));
   try {

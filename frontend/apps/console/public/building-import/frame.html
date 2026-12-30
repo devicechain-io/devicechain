@@ -18,7 +18,7 @@
       addEventListener('message', function start({ source, data, ports: [port] }) {
         if (source !== parent || !port) return;
         removeEventListener('message', start);
-        let address, worker, size;
+        let address, worker;
         const done = (answer) => {
           worker?.terminate();
           if (address) URL.revokeObjectURL(address);
@@ -28,16 +28,13 @@
         try {
           const { code, wasm, file } = data;
           if (![code, wasm, file].every((part) => part instanceof ArrayBuffer)) return done(null);
-          size = file.byteLength;
           address = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
           worker = new Worker(address);
-          // One answer, of one shape: nothing else the worker says reaches the console.
+          // One answer, of text no longer than this: the console reads what it says, and nothing else the
+          // worker sends reaches it.
           worker.onmessage = ({ data: said }) => {
             worker.onmessage = null;
-            const count = (found) => Number.isSafeInteger(found) && found >= 0 && found <= size;
-            const right = said && Object.keys(said).length === 3 && ['IFC2X3', 'IFC4'].includes(said.schema)
-              && count(said.storeys) && count(said.spaces);
-            done(right ? { schema: said.schema, storeys: said.storeys, spaces: said.spaces } : null);
+            done(typeof said === 'string' && said.length <= 4_194_304 ? said : null);
           };
           worker.onerror = worker.onmessageerror = () => done(null);
           worker.postMessage({ wasm, file }, [wasm, file]);

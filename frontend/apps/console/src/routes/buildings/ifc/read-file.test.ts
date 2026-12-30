@@ -14,7 +14,11 @@ afterEach(() => {
 
 const never = () => new Promise<Response>(() => {});
 const got = async () => new Response(new ArrayBuffer(8));
-const FINE = { schema: 'IFC4', storeys: 2, spaces: 3 };
+const PLACE = { x: 1, y: 2, z: 3, turn: 0 };
+const STOREY = { id: null, name: 'Ground', elevation: 0 };
+const SPACE = { id: '2aaaaaaaaaaaaaaaaaaa00', number: '101', name: null, storey: 0, place: PLACE };
+const FINE = { schema: 'IFC4', storeys: [STOREY], spaces: [SPACE] };
+const SAID = JSON.stringify(FINE);
 /** A file of `size` bytes, as far as this side looks at one. */
 const file = (size = 10, arrayBuffer = vi.fn(async () => new ArrayBuffer(size))) => ({ size, arrayBuffer }) as unknown as Blob;
 const read = (chosen = file(), cancel = new AbortController().signal, longestMs?: number) => readFile(chosen, cancel, longestMs);
@@ -83,7 +87,7 @@ describe('readFile', () => {
     expect(chosen.arrayBuffer).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
     say({ ready: true });
-    await reply(FINE);
+    await reply(SAID);
     expect(await answer).toEqual(FINE);
     expect(post).toHaveBeenCalledTimes(1);
   });
@@ -112,7 +116,7 @@ describe('readFile', () => {
     await vi.waitFor(() => expect(post).toHaveBeenCalled());
     const cancel = new AbortController();
     const second = read(file(), cancel.signal);
-    (post.mock.calls[0][2] as MessagePort[])[0].postMessage(FINE);
+    (post.mock.calls[0][2] as MessagePort[])[0].postMessage(SAID);
     expect(await first).toBe('cancelled');
     expect(document.querySelectorAll('iframe')).toHaveLength(1);
     cancel.abort();
@@ -142,24 +146,37 @@ describe('readFile', () => {
     say({ ready: true });
     await vi.waitFor(() => expect(post).toHaveBeenCalled());
     invalidateTenantSession();
-    (post.mock.calls[0][2] as MessagePort[])[0].postMessage(FINE);
+    (post.mock.calls[0][2] as MessagePort[])[0].postMessage(SAID);
     expect(await answer).toBe('cancelled');
     expect(document.querySelector('iframe')).toBeNull();
   });
 
+  const storey = (change: object) => ({ ...FINE, storeys: [{ ...STOREY, ...change }] });
+  const space = (change: object) => ({ ...FINE, spaces: [{ ...SPACE, ...change }] });
   it.each([
-    ['less than nothing', { ...FINE, storeys: -1 }],
-    ['more than the file has bytes', { ...FINE, spaces: 11 }],
-    ['not a whole number', { ...FINE, spaces: 1.5 }],
     ['of a schema that is not read', { ...FINE, schema: 'IFC4X3' }],
     ['carrying something else', { ...FINE, more: 'x' }],
+    ['without its rooms', { schema: 'IFC4', storeys: [] }],
+    ['of too many storeys', { ...FINE, storeys: Array(201).fill(STOREY) }],
+    ['of too many rooms', { ...FINE, spaces: Array(10_001).fill(SPACE) }],
+    ['of a storey carrying something else', storey({ more: 1 })],
+    ['of a storey at no height', storey({ elevation: '1' })],
+    ['of an id that is not one', space({ id: '<b>' })],
+    ['of a name that is not text', space({ name: 1 })],
+    ['of a name that is too long', space({ number: 'x'.repeat(257) })],
+    ['of a room on a storey that is not there', space({ storey: 1 })],
+    ['of a room on half a storey', space({ storey: 0.5 })],
+    ['of a place that is not all numbers', space({ place: { ...PLACE, turn: null } })],
+    ['of a place carrying something else', space({ place: { ...PLACE, more: 0 } })],
+    ['an object rather than text', FINE],
+    ['not JSON', 'x'],
     ['no answer', null],
-  ])('fails on an answer that is %s', async (_, data) => {
+  ])('fails on an answer that is %s', async (name, data) => {
     vi.stubGlobal('fetch', got);
     const answer = read();
     const { say, answer: reply } = frameWindow();
     say({ ready: true });
-    await reply(data);
+    await reply(data === null || name.startsWith('an object') || name === 'not JSON' ? data : JSON.stringify(data));
     expect(await answer).toBe('failed');
   });
 

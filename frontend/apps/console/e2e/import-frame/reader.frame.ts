@@ -14,6 +14,7 @@ import { createServer as createDevServer } from 'vite';
 import { expect, test, type Page } from '@playwright/test';
 import { prepareReview } from '../review-fixtures';
 import type { Gate } from './page';
+import type { FileAnswer } from '../../src/routes/buildings/ifc/read-file';
 import PIN from '../../src/routes/buildings/ifc/web-ifc/web-ifc.json' with { type: 'json' };
 
 const GATE = '/e2e/import-frame/index.html';
@@ -52,11 +53,16 @@ test('reads a building with web-ifc, unchanged, and only downloads its parts whe
   expect(paths.filter((path) => PARTS.test(path))).toEqual([]);
 
   const read = (file: string) => page.evaluate((text) => (window as unknown as GateWindow).gate.read(text), local(`samples/${file}.ifc`));
-  expect(await read('mm-rotated')).toEqual({ schema: 'IFC4', storeys: 2, spaces: 3 });
+  // The numbers are reader.test.ts's; here it is enough that they arrive through the frame.
+  const counts = async (file: string) => {
+    const found = (await read(file)) as FileAnswer;
+    return [found.schema, found.storeys.map((storey) => storey.elevation?.toFixed(3)), found.spaces.map((space) => `${space.number} ${space.storey} ${space.place?.x.toFixed(3)}`)];
+  };
+  expect(await counts('mm-rotated')).toEqual(['IFC4', ['0.000', '3.200'], ['Hall 0 10.000', 'Ell 0 16.928', 'Loft 1 10.616']]);
   expect([...new Set(paths.filter((path) => PARTS.test(path)).map((path) => path.replace(/-[\w-]{8}\./, '.')))].sort())
     .toEqual(['/_app/reader.js', '/_app/web-ifc-api-iife.js', '/_app/web-ifc.wasm', '/building-import/frame.html']);
   expect(await Promise.all([...sums.values()])).toEqual([...sums.keys()].map((path) => PIN.files[path.endsWith('.wasm') ? 'web-ifc.wasm' : 'web-ifc-api-iife.js']));
-  expect(await read('feet')).toEqual({ schema: 'IFC2X3', storeys: 2, spaces: 2 });
+  expect(await counts('feet')).toEqual(['IFC2X3', ['0.000', '3.658'], ['Office 0 30.480', 'Store 1 28.956']]);
   expect(await page.evaluate(() => (window as unknown as GateWindow).gate.read('not a building'))).toBe('failed');
   await expect.poll(() => page.workers().length).toBe(0);
   await expect(page.locator('iframe')).toHaveCount(0);
@@ -72,7 +78,8 @@ test('a runaway parse is stopped at 256 MiB of WebAssembly memory', async ({ pag
     await api.Init((name) => name, true);
     let opened = 0;
     try { for (; opened < 12; opened++) api.OpenModel(new Uint8Array(file)); } catch {}
-    self.postMessage({ schema: 'IFC4', storeys: Math.ceil(api.wasmModule.HEAPU8.buffer.byteLength / 1048576), spaces: opened });
+    const said = (elevation) => ({ id: null, name: null, elevation });
+    self.postMessage(JSON.stringify({ schema: 'IFC4', storeys: [said(Math.ceil(api.wasmModule.HEAPU8.buffer.byteLength / 1048576)), said(opened)], spaces: [] }));
   };`;
   await page.route('**/_app/reader-*.js', (route) => route.fulfill({ contentType: 'text/javascript', body: script.replace(job, () => runaway) }));
   await page.goto(GATE);
@@ -83,11 +90,12 @@ test('a runaway parse is stopped at 256 MiB of WebAssembly memory', async ({ pag
       size += points[i - 1].length + 1;
     }
     return (window as unknown as GateWindow).gate.read(`ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n${points.join('\n')}\nENDSEC;\nEND-ISO-10303-21;\n`);
-  }) as { storeys: number; spaces: number };
-  expect(answer.storeys).toBeGreaterThan(100);
-  expect(answer.storeys).toBeLessThanOrEqual(256);
-  expect(answer.spaces).toBeGreaterThan(0);
-  expect(answer.spaces).toBeLessThan(12);
+  }) as FileAnswer;
+  const [mebibytes, opened] = answer.storeys.map((storey) => storey.elevation!);
+  expect(mebibytes).toBeGreaterThan(100);
+  expect(mebibytes).toBeLessThanOrEqual(256);
+  expect(opened).toBeGreaterThan(0);
+  expect(opened).toBeLessThan(12);
 });
 
 test('the building editor downloads nothing of the reader', async ({ page, baseURL }) => {
@@ -187,8 +195,9 @@ for (const [why, longestMs] of [['cancelled', undefined], ['slow', 1500]] as con
 }
 
 test('a reader that breaks or answers something else is reported', async ({ page }) => {
-  const fine = 'schema: "IFC4", storeys: 1';
-  const answers = [`{ ${fine}, spaces: "<b>1</b>" }`, `{ ${fine}, spaces: -1 }`, `{ ${fine}, spaces: 99 }`, `{ ${fine}, spaces: 1, more: "x" }`];
+  const fine = 'schema: "IFC4", storeys: []';
+  // As an object rather than text, as text that is not the answer's shape, and as text that is not JSON.
+  const answers = [`{ ${fine}, spaces: [] }`, `JSON.stringify({ ${fine}, spaces: 1 })`, `JSON.stringify({ ${fine}, spaces: [], more: "x" })`, '"<b>"'];
   for (const code of ['throw new Error();', ...answers.map((answer) => `onmessage = () => postMessage(${answer});`)]) {
     const { answer } = await replaced(page, code);
     expect(await answer).toBe('failed');

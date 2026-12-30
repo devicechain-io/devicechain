@@ -36,22 +36,21 @@ describe('the frame page', () => {
     expect(frame().parent.postMessage.mock.calls).toEqual([[{ ready: true }, '*']]);
   });
 
-  it('passes one answer of the right shape on, then ends the worker and closes the port', () => {
+  it('passes one answer of text on, then ends the worker and closes the port', () => {
     const { send, port, workers, addresses } = frame();
     send(request());
     const answer = workers[0].onmessage!;
-    answer({ data: { schema: 'IFC4', storeys: 0, spaces: 10 } });
-    expect(port.postMessage.mock.calls).toEqual([[{ schema: 'IFC4', storeys: 0, spaces: 10 }]]);
+    const longest = 'x'.repeat(4_194_304);
+    answer({ data: longest });
+    expect(port.postMessage.mock.calls).toEqual([[longest]]);
     expect(workers[0].terminate).toHaveBeenCalled();
     expect(port.close).toHaveBeenCalled();
     expect(addresses.revokeObjectURL).toHaveBeenCalledWith('blob:x');
     expect(workers[0].onmessage).toBeNull();
   });
 
-  const fine = { schema: 'IFC4', storeys: 1, spaces: 1 };
-  it.each([{ ...fine, storeys: -1 }, { ...fine, spaces: 11 }, { ...fine, spaces: '1' }, { ...fine, schema: '<b>' },
-    { ...fine, more: new ArrayBuffer(9) }, null])(
-    'passes nothing of %j on', (data) => {
+  it.each([['text over 4 MiB', 'x'.repeat(4_194_305)], ['an object', { schema: 'IFC4' }], ['bytes', new ArrayBuffer(9)], ['nothing', null]])(
+    'passes %s on as nothing', (_, data) => {
       const { send, port, workers } = frame();
       send(request());
       workers[0].onmessage!({ data });
