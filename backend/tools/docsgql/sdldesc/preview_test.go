@@ -18,6 +18,7 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 		"device-management": {
 			"Query.buildingView", "BuildingView", "BuildingViewFloor", "BuildingViewRoom",
 			"BuildingViewCorner", "BuildingViewDevice", "BuildingViewPosition",
+			"Query.buildingReportedPositions", "BuildingReportedPosition", "BuildingReportedPositionStatus",
 			"Query.previewDelegatedAlarmAck", "Query.delegatedAlarmAckReceipt",
 			"Query.delegatedAlarmAckReceipts", "Query.delegatedAlarmAckForReview",
 			"Mutation.submitDelegatedAlarmAck", "Mutation.approveDelegatedAlarmAck",

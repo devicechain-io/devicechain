@@ -86,6 +86,8 @@ type GeoFenceCapRefusalCounter interface {
 
 type Api struct {
 	BuildingPictureStorage PictureStorage
+	// ReportedPositions reads latest fixes from device-state as the caller. Nil: unavailable.
+	ReportedPositions ReportedPositionReader
 
 	OwnerTransport  *controljournal.OwnerTransport
 	PlacementMirror controljournal.PlacementMirror
