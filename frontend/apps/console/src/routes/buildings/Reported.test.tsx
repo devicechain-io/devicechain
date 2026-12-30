@@ -22,8 +22,8 @@ let lots: string[][];
 let devices: { token: string; name: string | null }[];
 let total: number;
 const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
-const placed = (token: string, room: string, seconds = 60, more: Row = {}): Row => ({ token, status: 'PLACED', room, position: { x: 1, y: 2 }, accuracy: 0.5, fixTime: ago(seconds), ...more });
-const unplaced = (token: string, status: string, fixTime: string | null = ago(60)): Row => ({ token, status, room: null, position: null, accuracy: null, fixTime });
+const placed = (token: string, room: string, seconds = 60, more: Row = {}): Row => ({ token, version: '3', status: 'PLACED', room, position: { x: 1, y: 2 }, accuracy: 0.5, fixTime: ago(seconds), ...more });
+const unplaced = (token: string, status: string, fixTime: string | null = ago(60)): Row => ({ token, version: '3', status, room: null, position: null, accuracy: null, fixTime });
 const broken = { errors: [{ message: 'reported positions are unavailable' }] };
 
 beforeEach(() => {
@@ -42,7 +42,7 @@ beforeEach(() => {
     DeviceNames: ({ tokens }) => ({ devicesByToken: tokens.map((token: string) => ({ token, name: null })) }),
     AreaByToken: ({ tokens }) => ({ areasByToken: tokens.map((token: string) => ({ token, name: 'Laboratory' })) }),
     Alarms: () => ({ alarms: { results: [], pagination: { totalRecords: 0 } } }),
-    BuildingView: () => ({ buildingView: { name: 'Juniper House', positionWithheld: false, floors: [{ number: 1, rooms: [{ key: 'k-1', areaToken: 'lab', outline: [[0, 0], [6, 0], [6, 4], [0, 4]].map(([x, y]) => ({ x, y })), devices: [] }] }] } }),
+    BuildingView: () => ({ buildingView: { name: 'Juniper House', version: 'v-1', positionWithheld: false, floors: [{ number: 1, rooms: [{ key: 'k-1', areaToken: 'lab', outline: [[0, 0], [6, 0], [6, 4], [0, 4]].map(([x, y]) => ({ x, y })), devices: [] }] }] } }),
     DevicesToLocate: () => ({ devices: { results: devices, pagination: { totalRecords: total } } }),
     BuildingReportedPositions: ({ deviceTokens }) => { lots.push(deviceTokens); return { buildingReportedPositions: rows.filter(({ token }) => deviceTokens.includes(token)) }; },
   };
@@ -52,7 +52,7 @@ beforeEach(() => {
     const { query, variables } = JSON.parse(init.body as string);
     const op = /(?:query|mutation) (\w+)/.exec(query)![1];
     sent.push(op);
-    const answer = on[op](variables);
+    const answer = await on[op](variables);
     return Response.json('errors' in answer ? answer : { data: answer });
   }));
 });
@@ -156,6 +156,39 @@ it('a room the plan shown does not have is not made up', async () => {
   expect(document.querySelectorAll('[data-reported]')).toHaveLength(0);
 });
 
+it('a position of another version is on no floor, also when the plan changed under the last answer', async () => {
+  const published = (version: number, up: string, ground: string) => {
+    const tower = towerPlan();
+    tower.building = { ...tower.building, publishedVersion: version };
+    // The same room is upstairs in one version and on the ground floor in the other.
+    tower.floors[0].rooms[0].key = up;
+    tower.floors[1].rooms[1].key = ground;
+    return () => ({ publishedBuilding: tower });
+  };
+  const shown = () => ['Ground floor', 'First floor'].filter((name) => { floor(new RegExp(name)); return mark('cart-1'); });
+  on.PublishedBuilding = published(3, 'cart-room', 'cold');
+  rows = [placed('cart-1', 'cart-room')];
+  show();
+  await panel();
+  await waitFor(() => expect(shown()).toEqual(['First floor']));
+  // The plan is read first, and its positions take their time.
+  on.PublishedBuilding = published(4, 'office', 'cart-room');
+  let release = (_: object) => {};
+  const { BuildingReportedPositions: answer } = on;
+  on.BuildingReportedPositions = () => new Promise<object>((resolve) => { release = resolve; });
+  await wait(60);
+  await screen.findByText('Version 4');
+  expect(shown()).toEqual([]);
+  rows = [placed('cart-1', 'cart-room', 60, { version: '4' })];
+  on.BuildingReportedPositions = answer;
+  await act(async () => release(answer({ deviceTokens: ['cart-1'] })));
+  await waitFor(() => expect(shown()).toEqual(['Ground floor']));
+  // Positions that are ahead of the plan wait for it.
+  rows = [placed('cart-1', 'cart-room', 60, { version: '5' })];
+  await wait(60);
+  await waitFor(() => expect(shown()).toEqual([]));
+});
+
 it('one failed refresh keeps the last picture and says so, and the ages go on', async () => {
   show();
   await waitFor(() => expect(mark('cart-1')).toBeTruthy());
@@ -213,12 +246,16 @@ it('without the right to read positions it is not even asked for', async () => {
 
 it('a member limited to some customers sees what the server returns, without a word on anything hidden', async () => {
   h.claims = { username: 'ann', authorities: ['device:read', 'location:read'], scopeAnchors: ['customer:west'] };
-  rows = [placed('cart-1', 'k-1'), unplaced('cart-2', 'UNKNOWN')];
+  rows = [placed('cart-1', 'k-1', 60, { version: 'v-1' }), unplaced('cart-2', 'UNKNOWN')];
   show();
   const list = await panel();
   expect(mark('cart-1')!.getAttribute('aria-label')).toBe('1: Cart 1, reported position, Laboratory, 1 min. ago');
   expect(within(list).getByRole('region', { name: 'No room named' }).textContent).toMatch(/^No room namedThe position cannot be matched to a room with certainty\.Cart 2/);
   expect(list.textContent).not.toMatch(/hidden|you (can|may|cannot)|other (room|floor)|allowed/i);
+  // Another version of the rooms they see: what was read for the old one is not drawn in it.
+  rows = [placed('cart-1', 'k-1', 60, { version: 'v-2' })];
+  await wait(60);
+  await waitFor(() => expect(mark('cart-1')).toBeNull());
   // Their access may be what changed: nothing read under the old one stays.
   on.BuildingReportedPositions = () => broken;
   await wait(60);

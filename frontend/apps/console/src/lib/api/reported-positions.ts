@@ -40,6 +40,7 @@ const POSITIONS = graphql(`
   query BuildingReportedPositions($token: String!, $deviceTokens: [String!]!) {
     buildingReportedPositions(token: $token, deviceTokens: $deviceTokens) {
       token
+      version
       status
       room
       position {
@@ -65,7 +66,7 @@ export async function readReportedPositions(building: string, first: readonly st
     if (answers.includes(null)) return null;
     return { devices: answers.flatMap((rows) => rows ?? []).map((row) => ({ ...row, name: names.get(row.token) ?? null })), asked: tokens.length, total: Math.max(all.length, pagination.totalRecords ?? 0) };
   } catch (err) {
-    if (isForbiddenError(err) || refusedAsUnserved(err, [unservedField('Query', 'buildingReportedPositions')])) return null;
+    if (isForbiddenError(err) || refusedAsUnserved(err, [unservedField('Query', 'buildingReportedPositions'), unservedField('BuildingReportedPosition', 'version')])) return null;
     throw err;
   }
 }

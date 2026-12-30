@@ -28,6 +28,7 @@ let sent: { op: string; variables: Vars }[];
 let live: ReturnType<typeof draft>;
 let fences: { roomKey: string; roomName: string; fenceToken: string }[];
 let setVersion: number;
+let roomRules: boolean;
 const PLANT = 'room-00000000000000aa';
 const COLD = 'room-00000000000000bb';
 const refusal = (extensions: object = {}, message = 'building change failed') => ({ errors: [{ message, extensions }] });
@@ -49,7 +50,7 @@ let draftNow: typeof live;
 
 beforeEach(() => {
   h.claims = { username: 'ann', tenant: 'acme', authorities: ['*'], scopeAnchors: [] };
-  sent = []; live = draft(); draftNow = draft(); setVersion = 5;
+  sent = []; live = draft(); draftNow = draft(); setVersion = 5; roomRules = true;
   fences = [{ roomKey: 'cold', roomName: 'Cold store', fenceToken: COLD }];
   let { building } = plan();
   on = {
@@ -61,6 +62,7 @@ beforeEach(() => {
       building, roomFences: fences,
       floors: live.floors.map((floor) => ({ ...floor, rooms: floor.rooms.map((room) => ({ ...room, polygon: room.polygon.map(([x, y]) => ({ x, y })) })) })),
     } }),
+    RoomRules: () => ({ buildingDraft: { roomRules } }),
     ReviewZone: ({ fenceToken, geometry }) => {
       const stored = zone(live, 'cold');
       const canonical = geometry ? JSON.stringify({ geometry: {}, ...JSON.parse(geometry), zone: { ...JSON.parse(geometry).zone, frame: JSON.parse(stored).zone.frame } }) : stored;
@@ -228,7 +230,70 @@ it('a confirmation that is out of date is never sent again: it says so, and look
   expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
 });
 
-it('a draft whose frame moved is not published, in the words of the server', async () => {
+it('a draft whose frame moved takes the new place after a yes, and then every room is confirmed anew', async () => {
+  const [{ fenceToken }] = fences;
+  const preview = on.PreviewBuildingPublication;
+  const read = on.BuildingByToken;
+  const readDraft = on.BuildingDraft;
+  on.PreviewBuildingPublication = () => refusal({ code: 'INVALID_VALUE', reason: 'FRAME_MOVED' }, 'the local frame moved. Run refreshBuildingFrame and previewBuildingPublication again');
+  on.RefreshBuildingFrame = () => {
+    const updatedAt = '2026-12-30T10:00:00Z';
+    draftNow.frame.revision = 3;
+    const at = (answer: any) => ({ ...answer, updatedAt });
+    on.BuildingByToken = (v) => ({ buildingsByToken: (read(v) as any).buildingsByToken.map(at) });
+    on.BuildingDraft = (v) => ({ buildingDraft: at((readDraft(v) as any).buildingDraft) });
+    on.PreviewBuildingPublication = preview;
+    return { refreshBuildingFrame: { updatedAt } };
+  };
+  show();
+  const asked = await look();
+  expect(asked.getByText('The local frame has moved')).toBeTruthy();
+  fireEvent.click(asked.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(calls('RefreshBuildingFrame')).toEqual([]);
+  await look();
+  await inDialog('Take the new place');
+  const box = await screen.findByRole('checkbox', { name: /Cold store/ });
+  expect(calls('RefreshBuildingFrame').map(({ variables }) => variables)).toEqual([{ token: 'hq', expectedUpdatedAt: '2026-12-20T10:00:00Z' }]);
+  expect([...calls('PublishBuilding'), ...calls('PublishBuildingRooms')]).toEqual([]);
+  fireEvent.click(box);
+  await inDialog('Publish');
+  await waitFor(() => expect(calls('PublishBuildingRooms')).toHaveLength(1));
+  expect(calls('PublishBuildingRooms')[0].variables).toMatchObject({ expectedUpdatedAt: '2026-12-30T10:00:00Z', roomConfirmations: [{ fenceToken }] });
+  expect(calls('PublishBuilding')).toEqual([]);
+});
+
+it('a draft someone else saved while it took the new place is not published', async () => {
+  on.PreviewBuildingPublication = () => refusal({ code: 'INVALID_VALUE', reason: 'FRAME_MOVED' });
+  on.RefreshBuildingFrame = () => refusal({ code: 'STALE_WRITE' });
+  show();
+  await look();
+  await inDialog('Take the new place');
+  expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
+  expect(calls('PreviewBuildingPublication')).toHaveLength(1);
+  expect([...calls('PublishBuilding'), ...calls('PublishBuildingRooms')]).toEqual([]);
+});
+
+it('no room is offered where the server takes none now, whatever kinds of zones it serves', async () => {
+  roomRules = false;
+  show();
+  expect((await button('Stop using Cold store in rules')).disabled).toBe(false);
+  expect(screen.getByText(/Using more rooms in alarm rules is switched off/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Use Plant room in rules' })).toBeNull();
+  expect(calls('GeoFenceKinds')).toEqual([]);
+});
+
+it('on a plan that cannot be changed now a room can still be given up', async () => {
+  roomRules = false;
+  draftNow = { ...draftNow, schemaVersion: 3, equipment: [], pipes: [] };
+  on.BuildingDraft = () => ({ buildingDraft: { document: JSON.stringify(draftNow), updatedAt: '2026-12-20T10:00:00Z', severalFloors: true, equipmentWrites: false } });
+  show();
+  fireEvent.click(await button('Stop using Cold store in rules'));
+  await inDialog('Stop using');
+  expect(await screen.findByText('“Cold store” is no longer used in alarm rules.')).toBeTruthy();
+});
+
+it('a draft in another frame than the building is not published, in the words of the server', async () => {
   on.PreviewBuildingPublication = () => refusal({ code: 'STALE_WRITE' }, 'building was modified by another writer; reload and try again');
   show();
   await screen.findByRole('list', { name: 'Rooms in alarm rules' });
@@ -370,6 +435,8 @@ it('the way out of a missing room is the earlier version, and the source is the 
 
 /** Buildings are on, and rooms in rules or 3D zones are not. The server lists, reviews and gives up what there is. */
 const switchedOff = (which: string) => {
+  // An older server, of which only the kinds of zones tell.
+  on.RoomRules = () => refusal({}, 'Cannot query field "roomRules" on type "BuildingDraft".');
   if (which === '3D zones') on.GeoFenceKinds = () => ({ geoFenceKinds: ['POLYGON_2D'] });
   on.BindRoomFence = off;
   on.PublishBuildingRooms = off;

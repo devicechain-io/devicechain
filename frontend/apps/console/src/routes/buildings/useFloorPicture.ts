@@ -6,10 +6,10 @@ import { downloadPicture, type Session } from '@/lib/api/buildings';
 
 export type ShownPicture = { url: string } | 'loading' | 'failed';
 
-/** The picture as an address only this page can use. It is given back when another one is shown, on leaving and on sign-out. */
-export function useFloorPicture(building: string, picture: string | undefined, session: Session): ShownPicture {
+/** The picture as an address only this page can use. It is given back when another one is shown, on leaving and on sign-out. Another `turn` asks again for the same one. */
+export function useFloorPicture(building: string, picture: string | undefined, session: Session, turn = 0): ShownPicture {
   const [shown, setShown] = useState<{ of: string; is: ShownPicture }>();
-  const of = JSON.stringify([building, picture]);
+  const of = JSON.stringify([building, picture, turn]);
   useEffect(() => {
     if (!picture) return;
     const stop = new AbortController();

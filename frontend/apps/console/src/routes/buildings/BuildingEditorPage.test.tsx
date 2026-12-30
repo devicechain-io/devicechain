@@ -416,6 +416,22 @@ it('another picture says what happens to the rooms and joins the plan only with 
   expect(button('Publish').disabled).toBe(true);
 });
 
+it('the picture of the floor stored again is loaded again, and its scale and the draft stay', async () => {
+  const get = vi.mocked(fetch).getMockImplementation()!;
+  let broken = true;
+  vi.mocked(fetch).mockImplementation(async (url, init) => (broken && init?.method !== 'PUT' && String(url).includes('/pictures/') ? new Response(null, { status: 404 }) : get(url, init)));
+  put = async () => { broken = false; return Response.json({ ...stored, token: 'pic', widthPx: 1000, heightPx: 700 }); };
+  show();
+  await tab('Picture and scale');
+  expect(await screen.findByText(/The floor picture could not be loaded/)).toBeTruthy();
+  pick();
+  await answer({ picture: cleaned });
+  await waitFor(() => expect(screen.queryByText(/The floor picture could not be loaded/)).toBeNull());
+  await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(/The new picture is not part of the plan yet/)).toBeNull();
+  expect(screen.getByText('All changes are saved.')).toBeTruthy();
+});
+
 it('publishing sends what was read, and says which version is live', async () => {
   show();
   await screen.findByRole('button', { name: /^Cold store/ });

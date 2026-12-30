@@ -41,8 +41,8 @@ export interface UnplacedDevice {
 
 interface Asked {
   building: string;
-  /** Another live version has other rooms. */
-  version?: number;
+  /** The plan that is shown. Another one may have the same room elsewhere. */
+  version: string;
   floors: readonly { key: string; rooms: readonly Pick<BuildingRoom, 'key' | 'polygon'>[] }[];
   /** The devices of the plan. */
   first: readonly { deviceToken: string }[];
@@ -75,17 +75,17 @@ export function useReported({ building, version, floors, first, names, session, 
     const seen: SeenDevice[] = [];
     const unplaced: UnplacedDevice[] = [];
     const called = (answer?.devices ?? []).map((device) => ({ ...device, name: device.name ?? names.get(device.token) ?? null }));
-    for (const { token, name, status, room, position, accuracy, fixTime } of called.sort((a, b) => (a.name ?? a.token).localeCompare(b.name ?? b.token))) {
+    for (const { token, name, version: of, status, room, position, accuracy, fixTime } of called.sort((a, b) => (a.name ?? a.token).localeCompare(b.name ?? b.token))) {
       const place = rooms.get(room ?? '');
       const age = fixTime && formatAge(Math.max(0, Math.floor((now - Date.parse(fixTime)) / 1000)));
       // A time in the future has no age.
       if (status !== 'PLACED') unplaced.push({ token, name, status, fixTime, age: status === 'INVALID_FIX' ? null : age });
-      // The answer may be about a plan that is newer than the one shown.
-      else if (!place || !room || !position || !fixTime || !age) unplaced.push({ token, name, status: 'UNKNOWN', fixTime, age });
+      // The answer may be about a plan that is newer than the one shown, or older: the last one stays while the next is read.
+      else if (of !== version || !place || !room || !position || !fixTime || !age) unplaced.push({ token, name, status: 'UNKNOWN', fixTime, age });
       else seen.push({ token, name, number: seen.length + 1, floor: place.floor, room, point: { x: place.x + position.x, y: place.y + position.y }, accuracy, fixTime, age, old: now - Date.parse(fixTime) > FRESH_MS });
     }
     return { seen, unplaced };
-  }, [answer, floors, names, now]);
+  }, [answer, floors, names, now, version]);
   useEffect(() => {
     const next = Math.min(...seen.filter(({ old }) => !old).map(({ fixTime }) => Date.parse(fixTime) + FRESH_MS));
     if (next === Infinity) return;

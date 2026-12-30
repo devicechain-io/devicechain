@@ -97,7 +97,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   const names = useDeviceNames({ floors: plan.floors, placements: sources });
   const live = usePlanDevices({ placements, sources, names, chosen, several, session });
   const { devices, alarmsOn } = live;
-  const reported = useReported({ building: plan.building.token, version: plan.building.publishedVersion ?? undefined, floors, first: placements, names, session, keep: true });
+  const reported = useReported({ building: plan.building.token, version: String(plan.building.publishedVersion), floors, first: placements, names, session, keep: true });
   const bodies = useLiveEquipment(equipment, live.readings, live.mayReadState, live.alarms.data?.of);
   const runs = useLivePipes(pipes, live.readings, live.mayReadState, live.alarms.data?.of);
 

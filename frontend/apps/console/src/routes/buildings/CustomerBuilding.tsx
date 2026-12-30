@@ -79,7 +79,7 @@ function Floors({ token, view, areas, session }: { token: string; view: Building
   // The units of the readings are only given to someone who may read every device.
   const live = usePlanDevices({ placements, names, chosen, several, session, units: false });
   // What was read stays no longer than the access it was read with is known to last.
-  const reported = useReported({ building: token, floors, first: placements, names, session, keep: false });
+  const reported = useReported({ building: token, version: view.version, floors, first: placements, names, session, keep: false });
   const drawings = useRef<HTMLDivElement>(null);
 
   function chooseInList(next: FloorSelection) {

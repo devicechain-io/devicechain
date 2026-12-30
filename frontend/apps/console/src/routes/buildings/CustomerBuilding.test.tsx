@@ -22,7 +22,7 @@ const room = (key: string, areaToken: string | null, device: string, position: {
   ({ key, areaToken, outline: box(6, 4), devices: [{ token: device, position }] });
 /** Two rooms on the first visible floor, one on the next. */
 const view = (over: Partial<BuildingView> = {}): BuildingView => ({
-  name: 'Juniper House', positionWithheld: false,
+  name: 'Juniper House', version: 'v-1', positionWithheld: false,
   floors: [{ number: 1, rooms: [room('k-1', 'lab', 'pump-1'), room('k-2', 'store', 'temp-1')] }, { number: 2, rooms: [room('k-3', 'office', 'fan-9')] }],
   ...over,
 });

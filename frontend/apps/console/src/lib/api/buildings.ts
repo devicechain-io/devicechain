@@ -180,6 +180,7 @@ const BUILDING_VIEW = graphql(`
   query BuildingView($token: String!) {
     buildingView(token: $token) {
       name
+      version
       positionWithheld
       floors {
         number
@@ -265,6 +266,14 @@ const ROLLBACK_BUILDING = graphql(`
   }
 `);
 
+const REFRESH_FRAME = graphql(`
+  mutation RefreshBuildingFrame($token: String!, $expectedUpdatedAt: String!) {
+    refreshBuildingFrame(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {
+      updatedAt
+    }
+  }
+`);
+
 const DELETE_BUILDING = graphql(`
   mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {
     deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)
@@ -287,7 +296,7 @@ const UNPLACE_DEVICE = graphql(`
 export type BuildingRefusal = 'upgrading' | 'off';
 
 const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
-  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)))
+  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'refreshBuildingFrame', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)))
   // A release that keeps no geofences for rooms.
   .concat(unservedField('Query', 'previewBuildingPublication'), unservedArgument('Mutation', 'publishBuilding', 'roomConfirmations'))
   // A release that knows only one floor, or no equipment.
@@ -341,7 +350,7 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
 
 /** The part of the live plan a member limited to some customers may see. Null without saying why. */
 export async function readBuildingView(token: string, session: Session): Promise<BuildingView | null> {
-  return (await servedAfterUpgrade(unservedField('Query', 'buildingView'), () => gql('device-management', BUILDING_VIEW, { token }, session))).buildingView;
+  return (await servedAfterUpgrade(new RegExp(`${unservedField('Query', 'buildingView').source}|${unservedField('BuildingView', 'version').source}`), () => gql('device-management', BUILDING_VIEW, { token }, session))).buildingView;
 }
 
 /**
@@ -471,6 +480,10 @@ export const publishBuilding = ({ token, updatedAt }: Building, placementEpoch: 
 /** Copies a published version into the draft, and says when. Nothing goes live by it. */
 export const rollbackBuilding = ({ token, updatedAt }: Building, version: number, session: Session) =>
   written(gql('device-management', ROLLBACK_BUILDING, { token, version, expectedUpdatedAt: updatedAt }, session).then((data) => data.rollbackBuilding.updatedAt));
+
+/** Moves the draft to where its local frame is now, and says when. Nothing goes live by it. */
+export const refreshFrame = ({ token, updatedAt }: Building, session: Session) =>
+  written(gql('device-management', REFRESH_FRAME, { token, expectedUpdatedAt: updatedAt }, session).then((data) => data.refreshBuildingFrame.updatedAt));
 
 /** Only a building that was never published can be deleted. One that is gone already is as good as deleted. */
 export const deleteBuilding = ({ token, updatedAt }: Building, session: Session) =>

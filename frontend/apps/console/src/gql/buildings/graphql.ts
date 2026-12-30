@@ -200,7 +200,7 @@ export type BuildingViewQueryVariables = Exact<{
 }>;
 
 
-export type BuildingViewQuery = { buildingView: { name: string, positionWithheld: boolean, floors: Array<{ number: number, rooms: Array<{ key: string, areaToken: string | null, outline: Array<{ x: number, y: number }>, devices: Array<{ token: string, position: { x: number, y: number, z: number } | null }> }> }> } | null };
+export type BuildingViewQuery = { buildingView: { name: string, version: string, positionWithheld: boolean, floors: Array<{ number: number, rooms: Array<{ key: string, areaToken: string | null, outline: Array<{ x: number, y: number }>, devices: Array<{ token: string, position: { x: number, y: number, z: number } | null }> }> }> } | null };
 
 export type BuildingDraftQueryVariables = Exact<{
   token: string;
@@ -251,6 +251,14 @@ export type RollbackBuildingMutationVariables = Exact<{
 
 export type RollbackBuildingMutation = { rollbackBuilding: { updatedAt: string } };
 
+export type RefreshBuildingFrameMutationVariables = Exact<{
+  token: string;
+  expectedUpdatedAt: string;
+}>;
+
+
+export type RefreshBuildingFrameMutation = { refreshBuildingFrame: { updatedAt: string } };
+
 export type DeleteBuildingMutationVariables = Exact<{
   token: string;
   expectedUpdatedAt: string;
@@ -286,7 +294,7 @@ export type BuildingReportedPositionsQueryVariables = Exact<{
 }>;
 
 
-export type BuildingReportedPositionsQuery = { buildingReportedPositions: Array<{ token: string, status: BuildingReportedPositionStatus, room: string | null, accuracy: number | null, fixTime: string | null, position: { x: number, y: number } | null }> | null };
+export type BuildingReportedPositionsQuery = { buildingReportedPositions: Array<{ token: string, version: string, status: BuildingReportedPositionStatus, room: string | null, accuracy: number | null, fixTime: string | null, position: { x: number, y: number } | null }> | null };
 
 export type RuleRoomsQueryVariables = Exact<{
   token: string;
@@ -294,6 +302,13 @@ export type RuleRoomsQueryVariables = Exact<{
 
 
 export type RuleRoomsQuery = { publishedBuilding: { building: { publishedVersion: number | null }, floors: Array<{ key: string, name: string, z: number, height: number, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }> }> }>, roomFences: Array<{ roomKey: string, roomName: string, fenceToken: string }> } | null };
+
+export type RoomRulesQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type RoomRulesQuery = { buildingDraft: { roomRules: boolean } | null };
 
 export type PreviewBuildingPublicationQueryVariables = Exact<{
   token: string;
@@ -504,6 +519,7 @@ export const BuildingViewDocument = new TypedDocumentString(`
     query BuildingView($token: String!) {
   buildingView(token: $token) {
     name
+    version
     positionWithheld
     floors {
       number
@@ -594,6 +610,13 @@ export const RollbackBuildingDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<RollbackBuildingMutation, RollbackBuildingMutationVariables>;
+export const RefreshBuildingFrameDocument = new TypedDocumentString(`
+    mutation RefreshBuildingFrame($token: String!, $expectedUpdatedAt: String!) {
+  refreshBuildingFrame(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {
+    updatedAt
+  }
+}
+    `) as unknown as TypedDocumentString<RefreshBuildingFrameMutation, RefreshBuildingFrameMutationVariables>;
 export const DeleteBuildingDocument = new TypedDocumentString(`
     mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {
   deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)
@@ -626,6 +649,7 @@ export const BuildingReportedPositionsDocument = new TypedDocumentString(`
     query BuildingReportedPositions($token: String!, $deviceTokens: [String!]!) {
   buildingReportedPositions(token: $token, deviceTokens: $deviceTokens) {
     token
+    version
     status
     room
     position {
@@ -665,6 +689,13 @@ export const RuleRoomsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<RuleRoomsQuery, RuleRoomsQueryVariables>;
+export const RoomRulesDocument = new TypedDocumentString(`
+    query RoomRules($token: String!) {
+  buildingDraft(token: $token) {
+    roomRules
+  }
+}
+    `) as unknown as TypedDocumentString<RoomRulesQuery, RoomRulesQueryVariables>;
 export const PreviewBuildingPublicationDocument = new TypedDocumentString(`
     query PreviewBuildingPublication($token: String!, $expectedUpdatedAt: String!) {
   previewBuildingPublication(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {

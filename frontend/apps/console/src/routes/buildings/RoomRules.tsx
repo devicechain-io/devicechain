@@ -53,7 +53,8 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
   session: Session;
   /** The draft. A room it no longer has still keeps its geofence. */
   plan: PlanDocument;
-  floor: Floor;
+  /** The floor shown. Null: the rooms of all floors. */
+  floor: Floor | null;
   rooms: QueryState<RuleRooms | null>;
   /** False: rooms are only given up here. */
   takesRooms: boolean;
@@ -73,7 +74,7 @@ export function RoomRules({ building, session, plan, floor, rooms, takesRooms, m
   const drawn = new Set(plan.floors.flatMap((of) => of.rooms.map(({ key }) => key)));
   const fenceOf = new Map(data.fences.map((fence) => [fence.roomKey, fence]));
   const all = data.floors.flatMap((of) => of.rooms.map((room) => ({ name: roomLabel(data, room.key)!, room, floor: of, fence: fenceOf.get(room.key) })))
-    .filter(({ room, floor: of, fence }) => (drawn.has(room.key) ? of.key === floor.key : fence));
+    .filter(({ room, floor: of, fence }) => (drawn.has(room.key) ? !floor || of.key === floor.key : fence));
   const rows = takesRooms ? all : all.filter(({ fence }) => fence);
   // Looked up in the newest answer. A room that someone else gave a geofence, or took it from, asks nothing any more.
   const row = asked && all.find(({ room, fence }) => room.key === asked.room && !!fence === asked.stop);

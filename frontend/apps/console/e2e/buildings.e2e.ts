@@ -104,6 +104,7 @@ const ruled: typeof answers = {
     building, roomFences: inRules.map(([roomKey, roomName, fenceToken]) => ({ roomKey, roomName, fenceToken })),
     floors: plan().publishedBuilding.floors,
   } }),
+  RoomRules: () => ({ buildingDraft: { roomRules: true } }),
   ReviewZone: ({ geometry }) => ({ reviewZone: { ...approval, geometry: prism(geometry ? JSON.parse(geometry as string).zone.points : box(0, 12, 15, 20)), frameId: geometry ? '7' : null } }),
   PreviewBuildingPublication: () => ({ previewBuildingPublication: inRules.map(([roomKey, , fenceToken]) => ({ roomKey, fenceToken, ...approval, geometry: prism(reshaped.floors[0].rooms.find(({ key }) => key === roomKey)!.polygon) })) }),
   PublishBuildingRooms: () => refused('STALE_WRITE'),
@@ -298,7 +299,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('dialog').getByRole('button', { name: 'Publish' }).click();
   }, says: /may have changed since you looked/ },
   { name: 'rules-floors', over: { ...ruled, ...missing }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Publish' }).click(); }, says: /or restore the earlier version/ },
-  { name: 'rules-off', over: { ...ruled, GeoFenceKinds: flatOnly }, go: async (page) => { await edit(page, 'Rooms'); await expect(page.getByRole('button', { name: /^Stop using .* in rules/ })).toHaveCount(2); await expect(page.getByRole('button', { name: /^Use .* in rules/ })).toHaveCount(0); }, says: /Using more rooms in alarm rules is switched off/ },
+  { name: 'rules-off', over: { ...ruled, RoomRules: () => ({ buildingDraft: { roomRules: false } }) }, go: async (page) => { await edit(page, 'Rooms'); await expect(page.getByRole('button', { name: /^Stop using .* in rules/ })).toHaveCount(2); await expect(page.getByRole('button', { name: /^Use .* in rules/ })).toHaveCount(0); }, says: /Using more rooms in alarm rules is switched off/ },
   { name: 'rules-geofence', over: { ...ruled, GeoFenceKinds: flatOnly }, go: async (page) => { await page.goto(`/geofences/${inRules[0][2]}`); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /This geofence belongs to/ },
   { name: 'edit-half-drawn', go: async (page) => {
     await edit(page, 'Rooms');
@@ -571,7 +572,7 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) t
   const words = wordsOf(language);
   let off = false;
   const shot = async (name: string) => { await fullPageShot(page, shots, `rules-${name}-${language}-${width}`); expect(await faults(page)).toEqual([]); };
-  await serve(page, baseURL!, 'light', width, language, { ...ruled, BuildingDraft: () => drafted(reshaped), GeoFenceKinds: () => (off ? flatOnly() : ruled.GeoFenceKinds({})) });
+  await serve(page, baseURL!, 'light', width, language, { ...ruled, BuildingDraft: () => drafted(reshaped), GeoFenceKinds: () => (off ? flatOnly() : ruled.GeoFenceKinds({})), RoomRules: () => ({ buildingDraft: { roomRules: !off } }) });
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab', { name: words.rooms }).click();
   await expect(page.getByText(words.ruleOn).first()).toBeVisible();
@@ -588,6 +589,34 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) t
   await expect(page.getByText(words.fenceOwnedText)).toBeVisible();
   await expect(page.getByTestId('zone-plan')).toBeVisible();
   await shot('geofence');
+});
+for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`a moved frame and a plan that is switched off in ${language}, ${width}`, async ({ page, baseURL }) => {
+  const words = wordsOf(language);
+  let moved = false;
+  let locked = false;
+  const later = '2026-12-30T10:00:00Z';
+  await serve(page, baseURL!, 'light', width, language, {
+    ...ruled,
+    BuildingByToken: () => ({ buildingsByToken: [{ ...building, updatedAt: moved ? later : building.updatedAt }] }),
+    BuildingDraft: () => (locked ? drafted({ ...draft, schemaVersion: 3, equipment: [], pipes: [] }, later) : drafted(reshaped, moved ? later : undefined)),
+    RoomRules: () => ({ buildingDraft: { roomRules: !locked } }),
+    PreviewBuildingPublication: (variables) => (moved ? ruled.PreviewBuildingPublication(variables) : { errors: [{ message: 'the local frame moved', extensions: { code: 'INVALID_VALUE', reason: 'FRAME_MOVED' } }] }),
+    RefreshBuildingFrame: () => { moved = true; return { refreshBuildingFrame: { updatedAt: later } }; },
+  });
+  await page.goto(`${PLAN}/edit`);
+  const publish = page.getByRole('button', { name: words.publish, exact: true });
+  await expect(publish).toBeEnabled();
+  await publish.click();
+  await expect(page.getByText(words.frameTitle)).toBeVisible();
+  await fullPageShot(page, shots, `rules-moved-${language}-${width}`);
+  expect(await faults(page)).toEqual([]);
+  await page.getByRole('button', { name: words.frameTake }).click();
+  await expect(page.getByRole('dialog').getByRole('checkbox')).toHaveCount(2);
+  locked = true;
+  await page.goto(`${PLAN}/edit`);
+  await expect(page.getByText(words.rulesOff)).toBeVisible();
+  await fullPageShot(page, shots, `rules-locked-${language}-${width}`);
+  expect(await faults(page)).toEqual([]);
 });
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`a room in rules that is missing in the draft in ${language}, ${width}`, async ({ page, baseURL }) => {
   await serve(page, baseURL!, 'light', width, language, { ...ruled, ...missing });
@@ -763,7 +792,7 @@ test('signing out with unsaved rooms asks once, and leaves only when told to', a
 });
 
 /** The rooms of two customers' areas on two floors, as the server gives them to a member limited to them. */
-const customerView = (withheld = false) => ({ buildingView: { name: building.name, positionWithheld: withheld, floors: [['plant', 'corridor', 'store'], ['switch']].map((keys, i) => ({
+const customerView = (withheld = false) => ({ buildingView: { name: building.name, version: 'seen', positionWithheld: withheld, floors: [['plant', 'corridor', 'store'], ['switch']].map((keys, i) => ({
   number: i + 1,
   rooms: shapes.filter(([key]) => keys.includes(key)).map(([key, , corners]) => ({
     key, areaToken: key === 'corridor' ? null : key, outline: corners.map(([x, y]) => ({ x: x - corners[0][0], y: y - corners[0][1] })),
@@ -816,10 +845,11 @@ const moving = (rooms: [string, string, number, number, number, number][], limit
     ...rooms.map(([token, room, x, y, seconds, accuracy]) => ({ token, status: 'PLACED', room, position: { x, y }, accuracy, fixTime: at(seconds) })),
     ...(limited ? ['STALE', 'UNKNOWN', 'NO_FIX'] : ['STALE', 'FLOOR_UNKNOWN', 'ROOM_UNKNOWN', 'OUTSIDE', 'INVALID_FIX', 'NO_FIX']).map((status, i) => ({ token: `tag-2${i}`, status, room: null, position: null, accuracy: null, fixTime: status === 'NO_FIX' ? null : at(status === 'STALE' ? 7300 : status === 'INVALID_FIX' ? -900 : 95) })),
   ];
+  const version = limited ? 'seen' : String(building.publishedVersion);
   const names: Record<string, string> = { 'truck-1': 'Forklift 1', 'truck-2': 'Pallet truck of the night shift', 'cart-7': 'Cart 7', 'cart-8': 'Cart 8' };
   return {
     DevicesToLocate: () => ({ devices: { results: rows.map(({ token }) => ({ token, name: names[token] ?? null })), pagination: { pageStart: 1, pageEnd: 500, totalRecords: limited ? rows.length : 1240 } } }),
-    BuildingReportedPositions: ({ deviceTokens }) => ({ buildingReportedPositions: rows.filter(({ token }) => (deviceTokens as string[]).includes(token)) }),
+    BuildingReportedPositions: ({ deviceTokens }) => ({ buildingReportedPositions: rows.filter(({ token }) => (deviceTokens as string[]).includes(token)).map((row) => ({ ...row, version })) }),
   };
 };
 for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 390]) for (const theme of ['light', 'dark']) {

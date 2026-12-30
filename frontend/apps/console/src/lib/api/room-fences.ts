@@ -56,6 +56,15 @@ const RULE_ROOMS = graphql(`
   }
 `);
 
+// Apart from the plan and the draft: a server from before it refuses the question.
+const ROOM_RULES = graphql(`
+  query RoomRules($token: String!) {
+    buildingDraft(token: $token) {
+      roomRules
+    }
+  }
+`);
+
 const PREVIEW = graphql(`
   query PreviewBuildingPublication($token: String!, $expectedUpdatedAt: String!) {
     previewBuildingPublication(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {
@@ -111,17 +120,28 @@ const ROOM_OWNER = graphql(`
 /** Rooms are not taken into rules here, though buildings are on. */
 export const isSwitchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';
 
+/** The local frame moved after the draft was made. The draft has to take its new place before its rooms can be confirmed. */
+export const isFrameMoved = (err: unknown) => err instanceof GraphQLRequestError && err.errors?.[0]?.extensions?.reason === 'FRAME_MOVED';
+
 /** A refusal whose reason the server keeps to itself. A geofence that moved on, or a rule that still names it, is one. */
 export const isUnexplained = (err: unknown) => err instanceof GraphQLRequestError && err.errors?.[0]?.message === 'building change failed' && !serverErrorCode(err);
+
+async function takesRooms(token: string, fences: readonly RoomFence[], session: Session): Promise<boolean> {
+  try {
+    return (await gql('device-management', ROOM_RULES, { token }, session)).buildingDraft?.roomRules ?? false;
+  } catch (err) {
+    if (!refusedAsUnserved(err, [unservedField('BuildingDraft', 'roomRules')])) throw err;
+    // An older server serves a list without a room only where rooms are taken. With one, only the kinds of zones tell, and only of their own switch.
+    return fences.length === 0 || getGeoFenceKinds().then((kinds) => kinds.includes('PRISM_3D'), () => true);
+  }
+}
 
 /** Null when rooms cannot be used in rules here: switched off, not served yet, not allowed, or nothing published. */
 export async function readRuleRooms(token: string, session: Session): Promise<RuleRooms | null> {
   try {
     const plan = (await gql('device-management', RULE_ROOMS, { token }, session)).publishedBuilding;
     if (!plan) return null;
-    // A list without a room is only served where rooms are taken. With one, only the kinds of zones tell, and only of their own switch.
-    const takesRooms = plan.roomFences.length === 0 || await getGeoFenceKinds().then((kinds) => kinds.includes('PRISM_3D'), () => true);
-    return { version: plan.building.publishedVersion!, floors: plan.floors, fences: plan.roomFences, takesRooms };
+    return { version: plan.building.publishedVersion!, floors: plan.floors, fences: plan.roomFences, takesRooms: await takesRooms(token, plan.roomFences, session) };
   } catch (err) {
     if (['FEATURE_SWITCHED_OFF', 'NOT_FOUND'].includes(serverErrorCode(err) ?? '') || isForbiddenError(err)
       || refusedAsUnserved(err, [unservedField('BuildingPlan', 'roomFences'), unservedField('Query', 'publishedBuilding')])) return null;
