@@ -2670,6 +2670,8 @@ functionalAreas:
     # "unlimited" setting: 0 means UNSET here (as it does for every tunable above) and takes
     # the default, while a negative value fails startup — neither disables metering.
     config: {}
+      # assistantAllowedDestinations: [] # Preview, assistant only. A self-hosted model on a private IPv4 address
+      #                                  # needs its exact /32 here (/128 for IPv6). Webhooks have a separate list.
       # inferenceTimeoutMs: 40000        # per-call ceiling on one outbound provider call (max 120000). The console's
       #                                  # rule-drafting door bounds a WHOLE draft at 50s, inside the 60s request edge,
       #                                  # so values above ~50000 cannot be reached from the console: the draft reports

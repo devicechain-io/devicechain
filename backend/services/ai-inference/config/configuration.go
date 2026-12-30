@@ -9,6 +9,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/aiwire"
 	"github.com/devicechain-io/dc-microservice/config"
+	"github.com/devicechain-io/dc-microservice/egress"
 	"github.com/devicechain-io/dc-microservice/governance"
 )
 
@@ -85,6 +86,10 @@ type AiInferenceConfiguration struct {
 	// value is rejected — there is no "unlimited" setting, by design.
 	InferenceRequestsPerMinute float64
 	InferenceBurst             int
+
+	// AssistantAllowedDestinations lists CIDR exceptions for assistant providers
+	// only. Empty by default and independent of the instance webhook allowance.
+	AssistantAllowedDestinations []string
 }
 
 // NewAiInferenceConfiguration creates the default configuration.
@@ -131,6 +136,9 @@ func (c *AiInferenceConfiguration) Validate() error {
 	}
 	if c.InferenceBurst <= 0 {
 		return fmt.Errorf("inferenceBurst must be positive, got %d", c.InferenceBurst)
+	}
+	if _, err := egress.ParsePrefixes(c.AssistantAllowedDestinations); err != nil {
+		return fmt.Errorf("assistantAllowedDestinations: %w", err)
 	}
 	return nil
 }
