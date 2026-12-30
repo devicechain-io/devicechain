@@ -3839,6 +3839,19 @@ export declare const WIDGET_OPTIONS: {
             readonly helpId: 'widgetHintWindowSeconds';
         };
     }>;
+    readonly building: import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
+        };
+    }>;
 };
 ```
 
@@ -6836,6 +6849,19 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+    }>>,
+    import("@devicechain/widget-sdk").WidgetDefinition<"none", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
+        };
     }>>
 ];
 ```
@@ -9787,6 +9813,19 @@ export declare const builtinWidgetDefinitions: readonly [
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
         };
+    }>>,
+    import("@devicechain/widget-sdk").WidgetDefinition<"none", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
+        };
     }>>
 ];
 ```
@@ -12736,6 +12775,19 @@ export declare const builtinWidgetDescriptors: {
             readonly max: 604800;
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
+        };
+    }>>;
+    readonly building: WidgetDescriptor<"none", import("./builtin-descriptors").DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
         };
     }>>;
 };
@@ -16090,6 +16142,19 @@ export declare const builtinWidgetDescriptors: {
             readonly max: 604800;
             readonly labelId: 'widgetLabelWindowSeconds';
             readonly helpId: 'widgetHintWindowSeconds';
+        };
+    }>>;
+    readonly building: WidgetDescriptor<"none", DocumentedSpecs<{
+        readonly title: {
+            readonly kind: 'string';
+            readonly labelId: 'widgetLabelTitle';
+        };
+        readonly buildingToken: {
+            readonly kind: "string";
+            readonly required: true;
+            readonly control: "building-token";
+            readonly labelId: "widgetLabelBuilding";
+            readonly helpId: "widgetHintBuilding";
         };
     }>>;
 };
