@@ -1,0 +1,23 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package schema
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestScimMigrationResumes(t *testing.T) {
+	db := newFKMigratedDBBefore(t, "20270622000201")
+	m := NewScimMigration()
+	require.Equal(t, "20270622000201", m.ID)
+	require.NoError(t, m.Migrate(db))
+	require.NoError(t, db.Exec("DROP TABLE iam_scim_tokens").Error)
+	for range 2 {
+		require.NoError(t, m.Migrate(db))
+		require.True(t, db.Migrator().HasTable("iam_scim_directories"))
+		require.True(t, db.Migrator().HasTable("iam_scim_tokens"))
+	}
+}

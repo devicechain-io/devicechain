@@ -50,6 +50,11 @@ func seedTenantUserManagement(t *testing.T, db *gorm.DB, tenant string, base int
 	mustExec(t, db, `INSERT INTO "user-management".iam_idp_connections (id, token, name, kind, protocol, issuer, client_id)
 	             VALUES (?, ?, 'SAML', 'tenant', 'saml', 'https://idp.example/entity', '')`, base+22, "saml-"+tenant)
 	mustExec(t, db, `INSERT INTO "user-management".iam_idp_connection_tenants (connection_id, tenant_id) VALUES (?, ?)`, base+22, tenant)
+	mustExec(t, db, `INSERT INTO "user-management".iam_scim_directories (id, connection_id, tenant_id, tenant_incarnation)
+	             VALUES (?, ?, ?, ?)`, base+23, base+22, tenant, base)
+	mustExec(t, db, `INSERT INTO "user-management".iam_scim_tokens
+	             (directory_id, tenant_id, digest, key_id, created_at, expires_at, created_by)
+	             VALUES (?, ?, ?, 'drill', now(), now() + interval '1 hour', 'drill')`, base+23, tenant, "drill-"+tenant)
 	mustExec(t, db, `INSERT INTO "user-management".iam_saml_connections (connection_id, tenant_id, tenant_incarnation)
 	             VALUES (?, ?, ?)`, base+22, tenant, base)
 	mustExec(t, db, `INSERT INTO "user-management".iam_saml_certificates

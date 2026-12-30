@@ -5,6 +5,8 @@ package main
 
 var purgeCoverageUserManagement = purgeCoverageArea{
 	seeds: []seededLocation{
+		{"user-management.iam_scim_directories", `"user-management".iam_scim_directories`, "tenant_id = ?", 1},
+		{"user-management.iam_scim_tokens", `"user-management".iam_scim_tokens`, "tenant_id = ?", 1},
 		{"user-management.iam_agent_policies", `"user-management".iam_agent_policies`, "tenant_id = ?", 1},
 		{"user-management.iam_control_shadow_receipts", `"user-management".iam_control_shadow_receipts`, "tenant_id = ?", 1},
 		{"user-management.iam_control_return_confirmations", `"user-management".iam_control_return_confirmations`, "tenant_id = ?", 1},
