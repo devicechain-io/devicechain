@@ -3,7 +3,8 @@
 
 // Changes the plan of a building: its picture and scale, the rooms over it, then the devices in them.
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Trash2 } from 'lucide-react';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority, type DecodedClaims } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
@@ -17,20 +18,24 @@ import { Notice } from '@/components/ui/notice';
 import { PageShell } from '@/components/ui/page-shell';
 import { NotFoundState, PendingRecord } from '@/components/ui/pending-page';
 import { SectionPanel } from '@/components/ui/section-panel';
+import { useToast } from '@/components/ui/toast';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { readEditor, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
+import { deleteBuilding, publishBuilding, readBuilding, readEditor, rollbackBuilding, saveDraft, thisSession, type Building, type Session, type StoredPicture, type WriteProblem } from '@/lib/api/buildings';
 import { useLeaveGuard } from '@/lib/hooks/use-leave-guard';
 import { useQuery } from '@/lib/hooks/use-query';
+import { quotedRecord, recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
 import { mayEditBuildings } from './BuildingsPage';
 import { FloorFields } from './FloorFields';
 import { groundOf } from './floor-selection';
 import { PictureImport } from './PictureImport';
+import { PlaceDevices } from './PlaceDevices';
+import { PlanVersions } from './PlanVersions';
 import { isBlank } from './rings';
 import { RoomTracer, type RefusedRoom } from './RoomTracer';
 import { ScalePicture } from './ScalePicture';
 import {
-  floorBeside, floorProblem, hasPicture, isDirty, keepWork, keptWork, lieOf, parsePlan, samePlan, trimmed,
+  floorBeside, floorProblem, hasPicture, isDirty, isDrawing, keepWork, keptWork, lieOf, losePlace, parsePlan, samePlan, trimmed,
   withBegun, withFloor, withPicture, wrongRoom, type Begun, type Floor, type PlanDocument, type PlanWork,
 } from './plan-document';
 import type { Backdrop } from './transform';
@@ -73,6 +78,8 @@ interface Conflict {
   plan: PlanDocument;
   severalFloors: boolean;
   equipmentWrites: boolean;
+  /** It was found while publishing, and nothing was published. */
+  unpublished?: boolean;
 }
 
 const ROOM_REASONS: Record<string, RefusedRoom['problem']> = { CORNERS: 'corners', OUTSIDE: 'outside', CROSSES: 'crosses', OVERLAPS: 'overlaps', AREA: 'area' };
@@ -91,16 +98,25 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [work, setWork] = useState(start);
   const [tab, setTab] = useState(hasPicture(groundOf(start.plan.floors)) ? 'rooms' : 'picture');
   const [busy, setBusy] = useState(false);
+  /** The whole draft is about to be replaced: nothing can be typed that would be lost with it. */
+  const [replacing, setReplacing] = useState(false);
+  const [deleted, setDeleted] = useState(false);
+  /** The draft was replaced by one that cannot be edited here. */
+  const [newer, setNewer] = useState(false);
+  const { toast } = useToast();
   const [note, setNote] = useState('');
   const [failed, setFailed] = useState('');
   const [conflict, setConflict] = useState<Conflict | null>(null);
   const [refused, setRefused] = useState<RefusedRoom | null>(null);
+  const publishButton = useRef<HTMLButtonElement>(null);
+  const latest = useRef(work);
+  useEffect(() => { latest.current = work; }, [work]);
   const { building, plan } = work;
   const { token } = building;
   const several = plan.floors.length > 1;
   const floor = groundOf(plan.floors);
   const { picture: newPicture, outline, scale } = work.begun?.[floor.key] ?? {};
-  const dirty = isDirty(work);
+  const dirty = !deleted && isDirty(work);
   const change = (next: Partial<Floor>) => setWork((now) => ({ ...now, plan: withFloor(now.plan, floor.key, next) }));
   const begin = (next: Begun) => setWork((now) => withBegun(now, floor.key, next));
   useEffect(() => keepWork(session, token, dirty ? work : null), [session, token, work, dirty]);
@@ -121,11 +137,16 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const under = beside && { name: beside.name, rings: beside.rooms.map((room) => room.polygon).filter((ring) => !ring.some(isBlank)) };
   const wrong = plan.floors.flatMap((of) => { const room = wrongRoom(of); return room ? [{ of, room }] : []; })[0];
   const wrongFloor = floorProblem(plan.floors);
+  const bare = plan.floors.find((of) => !hasPicture(of));
   const roomName = (room: string, of: Floor) => (several ? `${room}, ${of.name}` : room);
   const notSavable = wrong ? t('blockedRoom', { name: roomName(wrong.room.name || t('roomName'), wrong.of) })
     : !wrongFloor ? null
       : wrongFloor.over ? t('floorOverlaps', { name: wrongFloor.floor.name, below: wrongFloor.over.name })
         : several || !wrongFloor.floor.short.trim() ? t('blockedFloorNamed', { name: wrongFloor.floor.name || wrongFloor.floor.short || t('floorName') }) : t('blockedFloor');
+  const notPublishable = !mayLook ? t('publishNoRight') : notSavable ?? (
+    bare ? (several ? t('publishFloorNoPicture', { name: bare.name }) : t('publishNoPicture'))
+      : plan.floors.every(({ rooms }) => rooms.length === 0) ? t('publishNoRooms')
+        : isDrawing(work) ? t('publishOutline') : dirty ? t('publishUnsaved') : null);
 
   /** Runs one change. Its answer is dropped when the session is over. */
   async function run<T>(act: () => Promise<T>): Promise<T | undefined> {
@@ -149,9 +170,9 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   }
   /**
    * Reads the building again after a change. Null when that fails, the session is over, or the draft there
-   * cannot be edited here.
+   * cannot be edited here. `replaced` is the edit time of a draft that already took the place of this one.
    */
-  async function reread(): Promise<Conflict | null> {
+  async function reread(replaced?: string): Promise<Conflict | null> {
     const now = await readEditor(token, session).catch(() => null);
     if (!session.ownsSession()) return null;
     if (!now || typeof now !== 'object') {
@@ -161,7 +182,10 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     const { building: there, draft, severalFloors, equipmentWrites } = now;
     const theirs = parsePlan(draft);
     if (theirs) return { building: there, plan: theirs, severalFloors, equipmentWrites };
-    setFailed(t('newerPlan'));
+    if (replaced) {
+      setWork(({ begun: _, saved, ...before }) => ({ ...before, plan: saved, saved }));
+      setNewer(true);
+    } else setFailed(t('newerPlan'));
     return null;
   }
 
@@ -185,6 +209,86 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setConflict(now);
   });
 
+  const publish = async () => {
+    // Devices are moved without the draft noticing. Who publishes sees what that does to them, and only that is agreed to.
+    const read = await run(async () => {
+      const now = await readBuilding(token, session);
+      if (!session.ownsSession()) return;
+      if (!now || typeof now !== 'object') return setFailed(t(now ? `write_${now}` : 'write_unknown'));
+      return now;
+    });
+    if (!read || stay.current.signal.aborted) return;
+    // The page could be drawn on meanwhile. What would be asked is no longer what is seen.
+    if (latest.current.plan !== plan || isDirty(latest.current)) return setFailed(t('publishChanged'));
+    const [{ placementEpoch }, lost] = 'building' in read ? [read.building, losePlace(plan.floors, read.placements)] : [read, []];
+    const names = new Map('building' in read ? read.floors.flatMap(({ rooms }) => rooms).flatMap(({ devices }) => devices.map((device) => [device.token, device] as const)) : []);
+    const description = <>{t('publishText')}{lost.length > 0 && (
+      <span className="mt-3 block max-h-40 overflow-y-auto text-foreground">
+        <span className="block font-medium">{t('publishLoses', { count: lost.length })}</span>
+        {lost.map(({ deviceToken }) => <span key={deviceToken} className="block wrap-anywhere">{recordName(names.get(deviceToken) ?? { token: deviceToken })}</span>)}
+      </span>
+    )}</>;
+    if (!await ask({ title: t('publishTitle'), description, confirmLabel: t('publish'), destructive: false, returnFocusTo: publishButton.current })) return;
+    await run(async () => {
+      const { done, problem } = { done: undefined, ...await publishBuilding(building, placementEpoch, session) };
+      await settle(done, problem, placementEpoch);
+    });
+  };
+  /** Says what came of a publishing, from the building as it is afterwards. */
+  async function settle(done: number | undefined, problem: WriteProblem | undefined, epoch: string) {
+    if (!session.ownsSession()) return;
+    if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
+    const now = await reread();
+    if (!now) return;
+    const { building, saved } = latest.current;
+    const moved = now.building.publishedVersion !== building.publishedVersion;
+    if (!samePlan(now.plan, saved)) {
+      if (done) setNote(t('publishedNow', { version: done }));
+      return setConflict({ ...now, unpublished: !done && !moved });
+    }
+    setWork((later) => ({ ...later, building: now.building }));
+    if (done) setNote(t('publishedNow', { version: done }));
+    else if (moved) setFailed(t('publishOther'));
+    else setFailed(t(problem!.is === 'unknown' ? 'write_unknown' : now.building.placementEpoch !== epoch ? 'publishMoved' : 'write_busy'));
+  }
+
+  const takeVersion = async (version: number) => {
+    if (!await ask({ title: t('takeTitle', { version }), description: t(dirty ? 'takeTextUnsaved' : 'takeText'), confirmLabel: t('takeVersion'), destructive: dirty })) return;
+    setReplacing(true);
+    await run(async () => {
+      const { done, problem } = { done: undefined, ...await rollbackBuilding(building, version, session) };
+      if (!session.ownsSession()) return;
+      // The room is one of that version, not of the draft that is shown.
+      if (problem?.is === 'room' && problem.reason === 'AREA') return setFailed(t('versionArea', { version }));
+      if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
+      const now = await reread(done);
+      if (!now) return;
+      if (problem?.is === 'unknown') return setFailed(t('write_unknown'));
+      if (problem && now.building.updatedAt === building.updatedAt) return setFailed(t('write_busy'));
+      // The copy was refused, or someone saved over it before it was read back.
+      if (now.building.updatedAt !== done) return setConflict(now);
+      setWork({ ...now, saved: now.plan });
+      setNote(t('taken', { version }));
+      setTab('rooms');
+    });
+    setReplacing(false);
+  };
+
+  const remove = async () => {
+    if (!await ask({ title: t('deleteTitle'), description: t('deleteText', { name: quotedRecord(building) }) })) return;
+    await run(async () => {
+      const { problem } = await deleteBuilding(building, session);
+      if (!session.ownsSession()) return;
+      if (problem?.is === 'conflict') {
+        const now = await reread();
+        return now ? setConflict(now) : undefined;
+      }
+      if (problem) return explain(problem);
+      toast(t('deleted', { name: recordName(building) }));
+      setDeleted(true);
+    });
+  };
+
   function takePicture(picture: StoredPicture) {
     // The one that is shown, stored again: it is only loaded again. Its scale and the draft stay as they are.
     if (picture.token === stored?.token) return setTurn((now) => now + 1);
@@ -198,7 +302,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
 
   const loadTheirs = async () => {
     if (!conflict || !await ask({ title: t('theirsTitle'), description: t('theirsText'), confirmLabel: t('theirs') })) return;
-    setWork({ ...conflict, saved: conflict.plan });
+    const { unpublished: _, ...theirs } = conflict;
+    setWork({ ...theirs, saved: theirs.plan });
     setConflict(null);
   };
   const keepMine = () => {
@@ -208,6 +313,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setNote(t('mineKept'));
   };
 
+  if (deleted) return <Navigate to="/buildings" replace />;
+  if (newer) return <PageShell title={building.name}><EmptyState description={t('newerPlan')} /></PageShell>;
   return (
     <PageShell
       title={building.name}
@@ -215,8 +322,10 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       description={t(dirty ? 'unsaved' : 'allSaved')}
       action={
         <div className="flex flex-wrap gap-2">
+          {building.publishedVersion === null && <Button variant="outline" disabled={busy || !!conflict} onClick={() => void remove()}><Trash2 />{t('common:delete')}</Button>}
           <Button variant="outline" asChild><Link to={`/buildings/${encodeURIComponent(token)}`}>{t('viewPlan')}</Link></Button>
           <Button variant="outline" disabled={busy || !dirty || !!notSavable || !!conflict || samePlan(plan, work.saved)} onClick={() => void save()}>{t('common:save')}</Button>
+          <Button ref={publishButton} disabled={busy || !!notPublishable || !!conflict} onClick={() => void publish()}>{t('publish')}</Button>
         </div>
       }
     >
@@ -229,16 +338,18 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
               <Button size="sm" variant="outline" onClick={keepMine}>{t('mine')}</Button>
               <Button size="sm" variant="outline" onClick={() => void loadTheirs()}>{t('theirs')}</Button>
             </div>
-          }>{t('conflictText')}</Notice>
+          }>{t(conflict.unpublished ? 'conflictPublish' : 'conflictText')}</Notice>
         )}
-        {notSavable && !failed && !conflict && <p className="text-sm text-muted-foreground">{notSavable}</p>}
+        {notPublishable && !failed && !conflict && <p className="text-sm text-muted-foreground">{notPublishable}</p>}
         {!mayLook && <Notice>{t('pictureHidden')}</Notice>}
         {shown === 'failed' && stored && <Notice role="status">{t('pictureFailed')}</Notice>}
       </div>
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="flex-wrap">
-          <TabsTrigger className="px-2 sm:px-4" value="picture">{t('tabPicture')}</TabsTrigger>
-          <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={!hasPicture(floor)}>{t('rooms')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="picture" disabled={replacing}>{t('tabPicture')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={replacing || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="devices" disabled={replacing}>{t('tabDevices')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="versions">{t('tabVersions')}</TabsTrigger>
         </TabsList>
         <TabsContent value="picture" className="space-y-4">
           <SectionPanel title={t('floor')}>
@@ -257,6 +368,12 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
           <RoomTracer key={floor.key} {...paper} under={under} rooms={floor.rooms} refused={refused} outline={outline} onOutline={(outline) => begin({ outline })} onChange={(rooms) => change({ rooms })} />
         </TabsContent>
+        <TabsContent value="devices">
+          {!mayLook ? <EmptyState description={t('placeNoRight')} />
+            : building.publishedVersion === null ? <EmptyState description={t('publishFirst')} />
+              : <PlaceDevices key={building.publishedVersion} start={floor.key} building={building} session={session} />}
+        </TabsContent>
+        <TabsContent value="versions"><PlanVersions building={building} session={session} busy={busy || !!conflict} onTake={(version) => void takeVersion(version)} /></TabsContent>
       </Tabs>
     </PageShell>
   );
