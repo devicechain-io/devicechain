@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/calcfield/windowuse"
 	"github.com/devicechain-io/dc-microservice/credbinding"
 	"github.com/devicechain-io/dc-microservice/userclient"
 )
@@ -876,6 +877,13 @@ func (pl *planner) profile(d Profile, live *LiveProfile, liveAt map[Kind]map[str
 	// version, so only a draft change made BY this run, or a first publish, republishes them.
 	if pl.o.NoPublish {
 		return nil
+	}
+	// Whether or not this run changed anything: the draft may already hold the formula from a
+	// run whose publish the server refused, and an empty plan would hide that.
+	for _, m := range d.CalculatedMetrics {
+		if windowuse.In(m.Expression) {
+			pl.block("profile %q: calculated metric %q averages over a time window (Preview), and a profile with such a metric cannot be published yet; run apply with --no-publish to save the draft", d.Token, m.Token)
+		}
 	}
 	published := live != nil && live.Published != nil
 	stale := !published
