@@ -311,7 +311,7 @@
       "InvalidRequest": "Geben Sie Name, Stufe und Mandanten-ID ein und wählen Sie eine Instanz. Stufe und ID können Buchstaben, Ziffern, Bindestriche und Unterstriche enthalten.",
       "StaleBinding": "Die Instanz hat sich geändert, ist nicht bereit oder ihre letzte Beobachtung ist zu alt. Es wurde nichts geändert.",
       "PlacementConflict": "Das stimmt nicht mit den gespeicherten Daten des Anbieters überein, oder die Mandanten-ID ist auf dieser Instanz bereits vergeben. Es wurde nichts geändert.",
-      "NotFound": "Sie haben keine Berechtigung für diese Aktion, oder der Eintrag hat sich bereits geändert.",
+      "NotFound": "Sie haben keine Berechtigung für diese Aktion, oder der Eintrag oder seine Instanz hat sich geändert oder ist nicht mehr vorhanden.",
       "Unauthorized": "Ihre Sitzung ist nicht mehr gültig. Melden Sie sich erneut an.",
       "WrongTier": "Das ist nicht die reservierte Stufe. Es wurde nichts bestätigt. Korrigieren Sie zuerst die Stufe auf der Instanz."
     }

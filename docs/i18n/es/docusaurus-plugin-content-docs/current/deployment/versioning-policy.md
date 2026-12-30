@@ -278,6 +278,8 @@ En esta versión el gestor de flota es solo de observación. La cobertura se apl
 
 **Siguen en vista previa en v2.0.** Las cuatro superficies de aprobación anteriores (acciones de agentes con las herramientas de propuesta de MCP, revisión de automatización y confirmación delegada de alarmas) y la ejecución opcional de `config.set` contra una instantánea tienen como objetivo v2.1: las aprobaciones cuando usen el modelo común y la ejecución sobre instantáneas cuando supere su calificación. Hasta entonces ninguna está cubierta. Los demás tipos de cambios masivos y límites de nivel de la tabla anterior, el proveedor de flota, la activación de intenciones, las retenciones de control pendientes y su aplicación, y las escrituras del cerco de despliegue siguen en vista previa y se revisan para su promoción en v2.2. `dcctl usage export --include-admissions` también sigue en vista previa.
 
+En **v3.0** la colocación de inquilinos entra en vista previa: las rutas `/placements` del proveedor de flota, con sus campos de solicitud y respuesta y sus códigos de rechazo, el permiso de proyecto `placements:write` y las páginas de inquilinos de la consola del proveedor. Forma parte del proveedor de flota, no se promueve antes que el propio proveedor y todavía no tiene fecha de promoción. Consulta [Inquilinos en varios clústeres](./many-clusters.md).
+
 ## Rutas de actualización admitidas {#upgrade-paths}
 
 - **Dentro de una versión menor** (`1.4.0` a `1.4.3`) y **a la siguiente versión menor** (`1.4.x` a `1.5.0`) son las rutas admitidas.

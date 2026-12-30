@@ -366,7 +366,7 @@ Instance `v1beta1` 自 v2.0 起弃用，并在整个 v2.x 系列中继续提供�
 
 请求需携带来自提供方所配置签发者的身份令牌，且该身份需要项目授权，例如 `inventory:read` 或 `adoption:plan`。缺少 `sid` 声明的令牌会被拒绝并返回 HTTP 401，自定义验证器的执行者缺少该声明时也一样。授权绑定的是身份的当前化身（incarnation），因此在账户被删除并重建、被禁用后重新启用、在所有位置登出，或其密码或第二因素被设置或重置之后，需要重新授权。变更之前签发的令牌保留其先前的化身，在过期之前仍然有效。
 
-在已接管且就绪的实例上核实本地租户后，使用 `placements:write` 权限向 `/provider/v1/projects/{project}` 下的 `POST /placements` 提交清单中的 `instanceId`、完整的 `binding`、永久平台 `id`、本地 `token` 和观测到的 `https` 与 `mqtt` 地址。如果响应丢失，可凭 `inventory:read` 权限调用 `GET /placements/{id}` 核对，或通过 `GET /placements` 分页查询，将上一页的 `nextAfter` 作为 `after`，用 `limit` 指定页大小。`POST /placements/{id}/retire` 需要 `placements:write` 权限，注销后两个键都永久保留。带有 `retiredAt` 的条目仅供历史查询。
+在已接管且就绪的实例上核实本地租户后，使用 `placements:write` 权限向 `/provider/v1/projects/{project}` 下的 `POST /placements` 提交清单中的 `instanceId`、完整的 `binding`、永久平台 `id`、本地 `token` 和观测到的 `https` 与 `mqtt` 地址。如果响应丢失，可凭 `inventory:read` 权限调用 `GET /placements/{id}` 核对，或通过 `GET /placements` 分页查询，将上一页的 `nextAfter` 作为 `after`，用 `limit` 指定页大小。`POST /placements/{id}/retire` 需要 `placements:write` 权限，注销后两个键都永久保留。带有 `retiredAt` 的条目仅供历史查询。操作步骤和限制参见[多个集群中的租户](./many-clusters.md)。
 
 新建租户时，在上述字段中加上 `name`、`tier` 和唯一的 `requestId`，提交到 `POST /placements/reserve`，再由目标实例的操作员执行 `dcctl tenant create`，将本地 `token` 作为 `--id`，并指定 `--name` 和 `--tier`（响应丢失时用 `--resume`）。核实本地租户已启用后，将完全相同的请求体提交到 `POST /placements/confirm` 以发布地址，或用 `POST /placements/{id}/abandon` 放弃未使用的预留并永久保留两个键。
 

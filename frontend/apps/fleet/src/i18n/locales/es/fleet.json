@@ -311,7 +311,7 @@
       "InvalidRequest": "Escribe un nombre, un nivel y un ID de inquilino, y elige una instancia. El nivel y el ID admiten letras, dígitos, guiones y guiones bajos.",
       "StaleBinding": "La instancia cambió, no está lista o su última observación es demasiado antigua. No se cambió nada.",
       "PlacementConflict": "Esto no coincide con lo que guardó el proveedor, o el ID del inquilino ya está en uso en esta instancia. No se cambió nada.",
-      "NotFound": "No tienes permiso para esta acción o la entrada ya cambió.",
+      "NotFound": "No tienes permiso para esta acción, o la entrada o su instancia cambió o ya no está.",
       "Unauthorized": "Tu sesión ya no es válida. Vuelve a iniciar sesión para continuar.",
       "WrongTier": "Este no es el nivel reservado. No se confirmó nada. Corrige primero el nivel en la instancia."
     }

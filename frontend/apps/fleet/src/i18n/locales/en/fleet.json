@@ -311,7 +311,7 @@
       "InvalidRequest": "Enter a name, a tier and a tenant ID, and choose an instance. The tier and the ID can use letters, digits, hyphens and underscores.",
       "StaleBinding": "The instance changed, is not ready, or its last observation is too old. Nothing was changed.",
       "PlacementConflict": "This does not match what the provider has saved, or the tenant ID is already taken on this instance. Nothing was changed.",
-      "NotFound": "You don’t have permission for this action, or the entry has already changed.",
+      "NotFound": "You don’t have permission for this action, or the entry or its instance has changed or is gone.",
       "Unauthorized": "Your session is no longer valid. Sign in again to continue.",
       "WrongTier": "This is not the reserved tier. Nothing was confirmed. Correct the tier on the instance first."
     }

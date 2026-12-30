@@ -1,0 +1,154 @@
+---
+title: Inquilinos en varios clústeres (vista previa)
+---
+
+# Inquilinos en varios clústeres (vista previa) {#many-clusters}
+
+Puedes ejecutar instancias de DeviceChain en varios clústeres y mantener una sola lista de dónde vive cada inquilino. La lista está en el proveedor de flota. Con ella eliges una instancia para un inquilino nuevo, reservas su lugar, lo confirmas cuando el inquilino ya existe y entregas al cliente un enlace a su instancia.
+
+Esto es una **vista previa** en v3.0. Puede cambiar en una versión menor. Consulta la [política de versionado](./versioning-policy.md#preview-interfaces).
+
+La lista es un directorio, no un sistema compartido. Cada instancia conserva sus propios inquilinos, cuentas, datos y dispositivos. Los clientes y los dispositivos se conectan directamente a su instancia y nunca pasan por el proveedor de flota.
+
+Coloca en **clústeres distintos** las instancias que no deban fallar a la vez. Dos instancias de un mismo clúster caen juntas.
+
+## Antes de empezar {#before}
+
+- Un clúster de gestión con el [gestor de flota](./fleet-manager.md) y la [consola del proveedor](./fleet-manager.md#provider-console). Anota el ID de tu proyecto.
+- Cada instancia tiene TLS activado, un nombre de host y [MQTT expuesto](./connecting-from-outside.md) con su propio nombre de host (`--mqtt-exposure gateway` o `loadbalancer`). Fleet solo acepta `https://<host>` y `mqtts://<host de mqtt>:8883`.
+- Cada instancia ejecuta una versión para la que el proveedor puede [planificar la adopción](./kubernetes-operator.md#provider-inventory).
+- Elige esos nombres de host antes de colocar ningún inquilino. Consulta [Límites](#limits).
+
+## Conecta los clústeres {#set-up}
+
+Haz estos pasos una vez por clúster.
+
+1. Inscribe el clúster. Consulta la [inscripción del ejecutor](./kubernetes-operator.md#in-cluster-executor) para saber qué es `EXECUTOR_IMAGE` y qué necesita la inscripción.
+
+   ```bash
+   dcctl executor enroll --kube-context <cluster-context> --owner <name> --image "$EXECUTOR_IMAGE"
+   kubectl --context <cluster-context> get executorenrollments.core.devicechain.io cluster -o jsonpath='{.metadata.uid}'
+   ```
+
+2. Crea un kubeconfig de solo lectura para Fleet. Su identidad necesita `get` sobre el `ExecutorEnrollment` llamado `cluster` y `list` sobre `Instance`, y nada más.
+
+3. Registra el clúster en la base de datos de la flota. No hay ningún comando para esto. Hazlo como propietario de la base de datos, con el UID del paso 1. El ID del clúster lo eliges tú.
+
+   ```sql
+   INSERT INTO fleet.provider_clusters (id, project_id, registered_enrollment_uid)
+       VALUES ('west', '<project-id>', '<enrollment-uid>');
+   ```
+
+4. Ejecuta un proceso que lea los clústeres. **La consola del proveedor instalada no los lee por sí sola**, y no hay comando ni opción del chart que lo haga. Ejecuta otro proceso `fleet-provider` con `DC_PROVIDER_CLUSTER_READERS` apuntando a un archivo como este:
+
+   ```json
+   [
+     {"project": "<project-id>", "clusterId": "west", "kubeconfig": "/etc/fleet/west.kubeconfig"},
+     {"project": "<project-id>", "clusterId": "east", "kubeconfig": "/etc/fleet/east.kubeconfig"}
+   ]
+   ```
+
+   Las [notas de configuración del proveedor](https://github.com/devicechain-io/devicechain/tree/main/backend/fleet/provider) enumeran sus demás ajustes. Dale un usuario de base de datos que pueda escribir el inventario. Las notas no enumeran todos los privilegios que necesita ese usuario. El archivo se lee al arrancar, así que reinicia el proceso cuando lo cambies.
+
+5. En la consola, abre la instancia, elige **Revisar el plan de adopción** y luego **Aceptar solo para observación**. Fleet solo coloca inquilinos en instancias adoptadas y listas.
+
+## Da acceso a una persona {#access}
+
+Para leer la lista hace falta `inventory:read`. Para cambiarla hace falta `placements:write`. El primer administrador del proveedor tiene `inventory:read` pero **no** `placements:write`. Concédelo:
+
+```bash
+dcctl fleet-manager provider resolve --kube-context <management-context> \
+  --plan provider.json --request resolve-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --subject <account>
+
+dcctl fleet-manager provider grant --kube-context <management-context> \
+  --plan provider.json --request place-1 --escrow <escrow-file> \
+  --passphrase-file <passphrase-file> --issuer <issuer> --subject <account> \
+  --incarnation <value-from-resolve> --permission placements:write
+```
+
+Para un usuario de un proveedor de identidad externo, omite `--incarnation`. La ayuda del comando aún no enumera `placements:write`, pero el comando lo acepta.
+
+La consola muestra los botones a todo el que puede leer la lista. Sin `placements:write`, usar uno responde que no tienes permiso.
+
+## Coloca un inquilino nuevo {#place}
+
+1. En la consola, abre tu proyecto, elige **Ver inquilinos** y luego **Reservar un lugar para un inquilino**.
+2. Escribe el **Nombre del inquilino**, el **Nivel** y el **ID del inquilino en la instancia** (ya viene uno nuevo). Elige la instancia y selecciona **Reservar este lugar**.
+3. Pide a un operador de esa instancia que ejecute el comando que muestra la página. Tiene esta forma, entrecomillada para un shell POSIX:
+
+   ```bash
+   dcctl tenant create --server <host> --tls --id <tenant-id> --name '<name>' --tier <tier> \
+     --email "$OPERATOR_EMAIL" --password "$OPERATOR_PASSWORD"
+   ```
+
+   Si la cuenta usa un segundo factor, el comando pide el código, o lo recibe con `--otp <code>`. Si se pierde la respuesta, ejecuta esto desde la misma máquina:
+
+   ```bash
+   dcctl tenant create --server <host> --tls --resume \
+     --email "$OPERATOR_EMAIL" --password "$OPERATOR_PASSWORD"
+   ```
+
+4. Abre el inquilino en la instancia. Comprueba que está habilitado y que su ID, nombre y nivel coinciden.
+5. De vuelta en la consola, escribe el **Nivel que muestra la instancia** y selecciona **Confirmar este inquilino**.
+6. Copia el **Enlace del cliente** y dáselo al cliente. Añade los usuarios del cliente en la instancia como siempre.
+
+Fleet no crea el inquilino ni lee la instancia para comprobarlo. **Tu confirmación es la única comprobación.** Fleet tampoco comprueba el nivel ni el ID del inquilino cuando reservas. Si la instancia no tiene ese nivel, el comando falla y tienes que abandonar la reserva.
+
+Si la consola pierde la respuesta al reservar, muestra **Resultado desconocido**. Selecciona **Volver a consultar** o **Enviar de nuevo la misma solicitud**. No reserves el mismo inquilino en otra instancia. La página recuerda la solicitud solo en esa pestaña del navegador.
+
+### Registra un inquilino que ya existe {#existing}
+
+La consola no tiene formulario para esto. Usa `POST /provider/v1/projects/{project}/placements`, descrito en [la API del proveedor](./kubernetes-operator.md#provider-inventory). Estas entradas no tienen nombre ni nivel, así que la consola muestra el ID del inquilino y **Desconocida**.
+
+## Deshacer {#undo}
+
+| Quieres | Haz esto | Qué ocurre |
+| --- | --- | --- |
+| Descartar una reserva sin confirmar | En la página del inquilino, **Abandonar esta reserva** y luego **Abandonar de forma permanente** | La entrada sigue en la lista como **Abandonado** |
+| Quitar un inquilino confirmado | **Retirar este inquilino** y luego **Retirar de forma permanente** | El enlace del cliente desaparece. La entrada queda como **Retirado** |
+
+Ninguna de las dos se puede revertir. **El ID del inquilino no se puede volver a colocar en esa instancia**, y el ID del directorio nunca se reutiliza. Usa un ID de inquilino nuevo.
+
+Ninguna borra el inquilino ni detiene su servicio. Si el inquilino ya estaba creado, [bórralo en la instancia](./tenant-deletion.md). Borrar un inquilino en una instancia no retira su entrada. Retírala tú.
+
+## Lo que ves en la consola {#console}
+
+**Inquilinos** lista cada entrada con su nombre, estado, instancia, clúster, nivel e ID del inquilino. El estado es **Activo**, **Pendiente de confirmación**, **Retirado** o **Abandonado**. La lista muestra 25 entradas por página y no tiene búsqueda.
+
+La página de un inquilino muestra los detalles y, si está activo, el enlace del cliente. El enlace es la dirección de la consola de la instancia, así que todos los inquilinos de una instancia tienen el mismo. La dirección MQTT guardada solo está en la API.
+
+**Las páginas de inquilinos no indican si un clúster está en marcha.** Selecciona el nombre de la instancia para verlo: **Lista**, **No está lista**, **Desconocida**, **Observación desactualizada** o **Desconectada**.
+
+## Cuando algo falla {#failures}
+
+### Un clúster está en pausa o no responde {#unreachable}
+
+Fleet lee cada clúster cada 15 segundos, cada uno por separado. En alrededor de un minuto la instancia muestra **Desconectada** u **Observación desactualizada**.
+
+- No puedes reservar en esa instancia ni confirmar allí una reserva. Sí puedes abandonarla.
+- Las entradas activas no cambian. Siguen como **Activo** y el enlace se sigue mostrando, aunque no funcione.
+- Los clientes y dispositivos de ese clúster no pueden usarlo. Los demás clústeres funcionan como antes. Nada se traslada a otro clúster.
+- Cuando el clúster vuelve, Fleet lo ve de nuevo. Confirma entonces las reservas pendientes.
+
+### Fleet está caído {#fleet-down}
+
+Los clientes inician sesión y los dispositivos envían datos como siempre. No puedes leer ni cambiar la lista hasta que Fleet vuelva.
+
+### Se elimina un clúster o una instancia {#removed}
+
+Fleet no limpia nada.
+
+- Una instancia destruida sigue en el inventario como observación desactualizada. Sus entradas activas **siguen mostrando el antiguo enlace del cliente**. Retíralas una a una.
+- Para quitar un clúster, retira sus entradas, sácalo del archivo de lectores y reinicia el proceso de lectura. Ningún comando lo borra de la base de datos.
+- Una instancia reconstruida con el mismo nombre es otra instancia. Fleet no le traslada las entradas y no muestra ningún enlace para ellas.
+
+## Límites {#limits}
+
+- No se trasladan inquilinos entre instancias y no hay conmutación automática por error.
+- No hay inicio de sesión único entre clústeres. Cada cliente inicia sesión en su propia instancia.
+- No hay enrutamiento ni dirección compartida. Clientes y dispositivos usan las direcciones de su instancia.
+- Fleet no elige instancia por ti, no crea inquilinos ni comprueba que existan.
+- **Cambiar el nombre de host de una instancia o el de MQTT rompe sus entradas.** Una reserva pendiente ya no se puede confirmar. Una entrada activa no muestra enlace si cambió el nombre de host. No puedes volver a registrar el mismo ID de inquilino en esa instancia, ni siquiera tras retirar la entrada.
+- Si vuelves a inscribir un clúster, sus reservas pendientes ya no se pueden confirmar. Abandónalas. Para registrar de nuevo un inquilino activo, regístralo con un ID de directorio nuevo mediante la API y retira la entrada antigua.
+- No hay ningún comando para registrar un clúster ni para arrancar el proceso que lee los clústeres.

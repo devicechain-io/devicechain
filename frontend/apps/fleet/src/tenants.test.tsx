@@ -9,7 +9,10 @@ import { routes } from './App';
 import { createCommand, customerLink } from './placement';
 import { MemorySession } from './provider';
 import type { Instance, Placement, PlacementReservation } from './contract.generated';
+import de from './i18n/locales/de/fleet.json';
 import en from './i18n/locales/en/fleet.json';
+import es from './i18n/locales/es/fleet.json';
+import zh from './i18n/locales/zh-CN/fleet.json';
 
 const text = en.tenants;
 const west: Instance = {
@@ -188,6 +191,20 @@ it('never shows a confirmation with the wrong tier as a success', async () => {
   expect(posts.at(-1)).toEqual({ path: '/placements/confirm', body: { ...active, pending: undefined } });
   expect(screen.getByText(text.states.active)).toBeTruthy();
   expect(anchors()).toEqual(['https://west.example.org']);
+});
+
+// The provider answers NotFound for a missing permission and for an entry or instance it no longer finds.
+it('does not blame only the permission when a confirmation is not found', async () => {
+  await open('tenants/p1', { placement: pending, post: () => refused('NotFound', 404) });
+  await confirm('silver');
+  expect(screen.getByRole('alert').textContent).toBe(text.refused.NotFound);
+  expect(screen.queryByText(text.states.active)).toBeNull();
+  for (const [locale, permission, instance] of [
+    [en, 'permission', 'instance'], [es, 'permiso', 'instancia'], [de, 'Berechtigung', 'Instanz'], [zh, '权限', '实例'],
+  ] as const) {
+    expect(locale.tenants.refused.NotFound).toContain(permission);
+    expect(locale.tenants.refused.NotFound).toContain(instance);
+  }
 });
 
 it('offers no creation or confirmation on an instance that is not ready', async () => {

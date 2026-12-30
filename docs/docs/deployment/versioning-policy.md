@@ -270,6 +270,8 @@ In this release the fleet manager is observation-only. Covered from **v2.0**, th
 
 **Still in Preview in v2.0.** The four approval surfaces above (agent actions with the MCP proposal tools, automation review, and delegated alarm acknowledgement) and opt-in `config.set` execution against a snapshot are targeted for v2.1: approvals when they use the common model, snapshot execution once it has passed qualification. Neither is covered before then. The remaining bulk-change kinds and tier limits in the table above, the fleet provider, intent activation, pending control holds and enforcement, and rollout-fence writes stay in Preview and are reviewed for promotion in v2.2. `dcctl usage export --include-admissions` also stays in Preview.
 
+In **v3.0** tenant placement joins the preview tier: the fleet provider's `/placements` routes with their request and response fields and refusal codes, the `placements:write` project grant, and the tenant pages of the provider console. It is part of the fleet provider, is promoted no earlier than the provider itself, and has no promotion date yet. See [Tenants across several clusters](./many-clusters.md).
+
 ## Supported upgrade paths {#upgrade-paths}
 
 - **Within a minor** (`1.4.0` to `1.4.3`) and **to the next minor** (`1.4.x` to `1.5.0`) are the supported paths.
