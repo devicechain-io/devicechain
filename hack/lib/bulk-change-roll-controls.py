@@ -41,8 +41,8 @@ UNIT = {
                              "if !qualifies {", "if !qualifies && !present {"),
     "authority-outage": ("TestAnUnavailableAnswerHoldsAndNeverPassesOrPauses/an_error",
                          "api_fleet_operation_drive.go",
-                         "if err != nil || answer == nil {\n\t\treturn nil, FleetHoldAuthorityUnavailable, nil",
-                         'if err != nil || answer == nil {\n\t\treturn &FleetLease{Epoch: op.ExecutionEpoch, '
+                         "if err != nil {\n\t\t\treturn nil, FleetHoldAuthorityUnavailable, nil",
+                         'if err != nil {\n\t\t\treturn &FleetLease{Epoch: op.ExecutionEpoch, '
                          'Grantee: op.Grantee, Deadline: sent.Add(FleetLeaseTTL)}, "", nil'),
     "multi-key-image": ("TestSnapshotPostKeyedImagesAndPublication", "api_fleet_snapshot_post.go",
                         "posted[ch.Key] = fleetAttributeImage(ch.After, ch.Generation)",
