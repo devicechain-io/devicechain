@@ -1,0 +1,151 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Which rooms of the live plan alarm rules can use, and the way to change that. A rule names the
+// geofence the building keeps for the room, so what is offered is the room as published, not as drawn.
+import { useId, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { isStaleWrite } from '@devicechain/client';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { ErrorBanner } from '@/components/ui/error-banner';
+import { ErrorState } from '@/components/ui/error-state';
+import { LoadingState } from '@/components/ui/loading-state';
+import { Notice } from '@/components/ui/notice';
+import { SectionPanel } from '@/components/ui/section-panel';
+import type { Session } from '@/lib/api/buildings';
+import { bindRoom, isUnexplained, retireRoom, type RoomFence, type RuleFloor, type RuleRoom, type RuleRooms } from '@/lib/api/room-fences';
+import { confirmationOf, reviewZone } from '@/lib/api/zones';
+import { useQuery, type QueryState } from '@/lib/hooks/use-query';
+import { StepUpPrompt } from '@/routes/approvals/shared';
+import { useReviewAction } from '@/routes/automation-reviews/PolicyChangeReview';
+import { Contents } from '@/routes/geofences/zones/ZoneConfirm';
+import { PRISM_3D, newPoint, sameZone, toZoneDocument, zoneOf, type ZoneDraft } from '@/routes/geofences/zones/zone';
+import '@/i18n/lazy/buildings';
+import '@/i18n/lazy/zones';
+import type { Floor, PlanDocument } from './plan-document';
+import { mm } from './transform';
+
+/** The space of a room: its corners, from its floor to its ceiling. */
+export const prismOf = (frame: string, { z, height }: RuleFloor, { polygon }: RuleRoom): ZoneDraft => ({
+  kind: PRISM_3D, frame, points: polygon.map(({ x, y }) => newPoint(String(x), String(y), '')), minZ: String(z), maxZ: String(mm(z + height)), radius: '',
+});
+
+interface Row {
+  room: RuleRoom;
+  floor: RuleFloor;
+  /** The geofence to give up; none when the room is to get one. */
+  fence?: RoomFence;
+}
+
+export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDone }: {
+  building: string;
+  session: Session;
+  /** The draft. A room it no longer has still keeps its geofence. */
+  plan: PlanDocument;
+  floor: Floor;
+  rooms: QueryState<RuleRooms | null>;
+  mayUse: boolean;
+  onDone: (said: string) => void;
+}) {
+  const { t } = useTranslation('buildings');
+  const [asked, ask] = useState<{ room: string; stop: boolean } | null>(null);
+  const why = useId();
+  const { data } = rooms;
+  if (!data) return rooms.error ? <Notice role="status" className="mt-4" action={<Button size="sm" variant="outline" onClick={rooms.refetch}>{t('common:retry')}</Button>}>{t('rulesUnread')}</Notice> : null;
+  const drawn = new Set(plan.floors.flatMap((of) => of.rooms.map(({ key }) => key)));
+  const fenceOf = new Map(data.fences.map((fence) => [fence.roomKey, fence]));
+  const rows = data.floors.flatMap((of) => of.rooms.map((room) => ({ room, floor: of, fence: fenceOf.get(room.key) })))
+    .filter(({ room, floor: of, fence }) => (drawn.has(room.key) ? of.key === floor.key : fence));
+  if (rows.length === 0) return null;
+  // Looked up in the newest answer. A room that someone else gave a geofence, or took it from, asks nothing any more.
+  const row = asked && rows.find(({ room, fence }) => room.key === asked.room && !!fence === asked.stop);
+  return (
+    <SectionPanel className="mt-4" title={t('rulesTitle')} description={t('rulesHelp')}>
+      {!mayUse && <p id={why} className="mb-2 text-sm">{t('rulesNoRight')}</p>}
+      <ul aria-label={t('rulesTitle')} className="divide-y">
+        {rows.map(({ room, fence }) => (
+          <li key={room.key} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+            <span className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="wrap-anywhere">{room.name}</span>
+              {fence && <Badge variant="secondary">{t('ruleOn')}</Badge>}
+              {!drawn.has(room.key) && <span className="text-muted-foreground">{t('ruleGone')}</span>}
+            </span>
+            <span className="flex flex-wrap items-center gap-2">
+              {fence && <Link className="text-primary underline" aria-label={t('ruleFenceOf', { name: room.name })} to={`/geofences/${encodeURIComponent(fence.fenceToken)}`}>{t('ruleFence')}</Link>}
+              <Button
+                size="sm" variant="outline" disabled={!mayUse} aria-describedby={mayUse ? undefined : why}
+                aria-label={t(fence ? 'ruleStopOf' : 'ruleUseOf', { name: room.name })} onClick={() => ask({ room: room.key, stop: !!fence })}
+              >{t(fence ? 'ruleStop' : 'ruleUse')}</Button>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {row && (
+        <RuleDialog
+          {...row} fresh={rooms.current !== undefined} trouble={rooms.error} building={building} version={data.version} session={session} frame={plan.frame}
+          onClose={() => ask(null)}
+          onRefresh={rooms.refetch}
+          onDone={() => { ask(null); rooms.refetch(); onDone(t(row.fence ? 'ruleStopped' : 'ruleUsed', { name: row.room.name })); }}
+        />
+      )}
+    </SectionPanel>
+  );
+}
+
+/** What the server would keep or give up, in its own answer, and the person's yes to exactly that. */
+function RuleDialog({ fresh, trouble, building, version, session, frame, room, floor, fence, onClose, onRefresh, onDone }: Row & {
+  /** Whether the room is as the server last said. Without that nothing can be confirmed. */
+  fresh: boolean;
+  trouble: string | null;
+  building: string;
+  version: number;
+  session: Session;
+  frame: PlanDocument['frame'];
+  onClose: () => void;
+  onRefresh: () => void;
+  onDone: () => void;
+}) {
+  const { t } = useTranslation(['buildings', 'zones', 'common']);
+  const { run, busy, failure, stepUp } = useReviewAction();
+  const token = fence?.fenceToken ?? '';
+  const read = useQuery(async () => {
+    const wanted = prismOf(frame.token, floor, room);
+    const review = await reviewZone(token, fence ? undefined : toZoneDocument(wanted, frame.revision));
+    const zone = zoneOf(review.geometry);
+    return zone && (fence || sameZone(zone.draft, wanted)) ? { ...review, zone } : null;
+  }, [room, floor, fence]);
+  const review = fresh ? read.current : undefined;
+  const confirm = () => run(async () => {
+    if (!review) return;
+    const request = { building, version, roomKey: room.key, zoneConfirmation: confirmationOf(token, review) };
+    try {
+      await (fence ? retireRoom : bindRoom)(request, session);
+    } catch (err) {
+      if (isStaleWrite(err) || isUnexplained(err)) throw new Error(t(fence ? 'ruleStopRefused' : 'ruleUseRefused'));
+      throw err;
+    }
+    onDone();
+  });
+  const again = () => { onRefresh(); void run(async () => read.refetch()); };
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
+      <DialogContent className="max-w-3xl">
+        <DialogTitle className="pr-6 text-lg font-semibold wrap-anywhere">{t(fence ? 'ruleStopTitle' : 'ruleUseTitle', { name: room.name })}</DialogTitle>
+        <DialogDescription className="text-sm text-muted-foreground">{t(fence ? 'ruleStopText' : 'ruleUseText')}</DialogDescription>
+        {review ? <Contents write={{ token, name: fence ? null : room.name }} review={review} />
+          : read.loading || (!fresh && !trouble) ? <LoadingState description={t('zones:reading')} />
+            : <ErrorState description={trouble ?? read.error ?? t('ruleUseRefused')} onRetry={again} />}
+        {failure && <ErrorBanner message={failure} />}
+        {stepUp && <StepUpPrompt path={`/buildings/${encodeURIComponent(building)}/edit`} />}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={busy} onClick={onClose}>{t('common:cancel')}</Button>
+          {failure && <Button variant="outline" disabled={busy} onClick={again}>{t('lookAgain')}</Button>}
+          <Button variant={fence ? 'destructive' : 'default'} loading={busy} disabled={busy || !review} onClick={() => void confirm()}>{t(fence ? 'ruleStop' : 'ruleUse')}</Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
