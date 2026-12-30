@@ -30,11 +30,7 @@ func (r *SchemaResolver) GeoFencesById(ctx context.Context, args struct {
 		return nil, err
 	}
 
-	result := make([]*GeoFenceResolver, 0)
-	for _, gf := range found {
-		result = append(result, &GeoFenceResolver{M: *gf, S: r, C: ctx})
-	}
-	return result, nil
+	return fenceRows(ctx, r, found), nil
 }
 
 // Find geofences by unique token.
@@ -51,11 +47,7 @@ func (r *SchemaResolver) GeoFencesByToken(ctx context.Context, args struct {
 		return nil, err
 	}
 
-	result := make([]*GeoFenceResolver, 0)
-	for _, gf := range found {
-		result = append(result, &GeoFenceResolver{M: *gf, S: r, C: ctx})
-	}
-	return result, nil
+	return fenceRows(ctx, r, found), nil
 }
 
 // GeoFenceKinds lists the geometry kinds this instance accepts on write.

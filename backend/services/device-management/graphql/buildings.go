@@ -86,6 +86,7 @@ type buildingPlan struct {
 	pins      []*placement
 	equipment []*buildingEquipment
 	pipes     []*buildingPipe
+	fences    []*roomFence
 	withheld  bool
 }
 
@@ -163,6 +164,16 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 			level.rooms = append(level.rooms, entry)
 		}
 	}
+	if live.RoomFences != nil {
+		out.fences = make([]*roomFence, 0, len(live.RoomFences))
+	}
+	for _, owner := range live.RoomFences {
+		room := rooms[owner.SpaceKey]
+		if room == nil {
+			return nil, model.ErrBuildingConflict
+		}
+		out.fences = append(out.fences, &roomFence{room.key, room.name, owner.Token})
+	}
 	devices := make(map[uint]*DeviceResolver)
 	for _, d := range live.Devices {
 		devices[d.ID] = &DeviceResolver{M: *d}
@@ -219,6 +230,8 @@ func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.Updated
 func (r *buildingDraft) SeveralFloors() bool { return model.BuildingV2Writes() }
 
 func (r *buildingDraft) EquipmentWrites() bool { return model.BuildingV3Writes() }
+
+func (r *buildingDraft) RoomRules(ctx context.Context) bool { return r.api.RoomRules(ctx) }
 
 func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*buildingDraft, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
@@ -358,6 +371,7 @@ func buildingEpoch(id gql.ID) (int64, error) {
 func (r *SchemaResolver) PublishBuilding(ctx context.Context, a struct {
 	Token, ExpectedUpdatedAt string
 	ExpectedEpoch            gql.ID
+	RoomConfirmations        *[]model.ZoneConfirmation
 }) (*buildingVersion, error) {
 	actor, err := r.buildingWriter(ctx, true)
 	if err != nil {
@@ -367,7 +381,14 @@ func (r *SchemaResolver) PublishBuilding(ctx context.Context, a struct {
 	if err != nil {
 		return nil, err
 	}
-	v, err := r.GetApi(ctx).PublishBuilding(ctx, a.Token, a.ExpectedUpdatedAt, epoch, actor)
+	var approvals []model.ZoneConfirmation
+	if a.RoomConfirmations != nil {
+		if err := requireFenceAuthoring(ctx); err != nil {
+			return nil, err
+		}
+		approvals = *a.RoomConfirmations
+	}
+	v, err := r.GetApi(ctx).PublishBuilding(ctx, a.Token, a.ExpectedUpdatedAt, epoch, actor, approvals...)
 	return &buildingVersion{v}, buildingError(err)
 }
 
