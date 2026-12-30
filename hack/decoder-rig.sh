@@ -599,12 +599,12 @@ selftest_m5_drain() (
 # selftest_mqtt_completeness: the mqtt phase closes green only with M5's planted control run, and M6's
 # planted red counts only when the broker accepted the publish.
 selftest_outage() (
-  k() { printf '%s' "$pods"; return "$answer"; }
-  local pods="" answer=0
+  k() { printf '%s' "$listed"; return "$answer"; }
+  local listed="" answer=0
   no_dm_pod || fail "selftest: an outage was refused"
-  pods="pod/device-management-0"
+  listed="pod/device-management-0"
   if no_dm_pod; then fail "selftest: a running device-management pod was taken for an outage"; fi
-  pods="" answer=1
+  listed="" answer=1
   if no_dm_pod; then fail "selftest: a kubectl that failed was taken for an outage"; fi
   note "selftest: only an answer without a pod is an outage"
 )
