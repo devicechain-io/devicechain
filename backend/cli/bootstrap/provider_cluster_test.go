@@ -6,6 +6,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -49,8 +50,12 @@ func newClusterFixture(t *testing.T) *clusterFixture {
 	x.o.Operation, x.o.Request = "add", "register-one"
 	x.admin = readerAdmin(t, token, time.Now().Add(time.Hour))
 	x.cfg = readerServer(t, token, cell.UID)
-	x.provision = func(ctx context.Context, run *providerRun) (string, error) {
+	x.owner = func(_ context.Context, run *providerRun) error {
 		run.fleet.db = x.db
+		return nil
+	}
+	x.provision = func(ctx context.Context, run *providerRun) (string, error) {
+		require.NoError(t, x.owner(ctx, run))
 		return "private-dsn", nil
 	}
 	for _, sql := range []string{
@@ -191,8 +196,10 @@ func TestClusterRenewCleanupAndReplay(t *testing.T) {
 	bundle, err = bundles.Get(t.Context(), readerSecret, meta.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "another cluster's entry", string(bundle.Data["other-cluster"]))
+	x.o.Request, x.o.ExpectedGeneration = "renew-two", current.Generation
 	x.admin = admin
 	require.NoError(t, x.attempt())
+	current = x.entry()
 	list := &rbac.ClusterRoleBindingList{}
 	require.NoError(t, admin.List(t.Context(), list))
 	require.Len(t, list.Items, 1)
@@ -287,4 +294,139 @@ func TestClusterFenceBeforeCommit(t *testing.T) {
 	var count int
 	require.NoError(t, x.db.Raw("SELECT count(*) FROM provider_clusters").Scan(&count).Error)
 	require.Zero(t, count)
+}
+
+func (x *clusterFixture) remove() {
+	x.o.Operation, x.o.Request, x.o.ExpectedGeneration = "remove", "remove-one", x.entry().Generation
+}
+
+func TestClusterRemoveInterruptedRenew(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	x.o.Operation, x.o.Request, x.o.ExpectedGeneration = "renew", "renew-one", x.entry().Generation
+	x.stop = observerSecret
+	require.Error(t, x.attempt())
+	require.Empty(t, x.stop)
+	x.o.Operation, x.o.Request, x.o.ExpectedGeneration = "remove", "remove-one", ""
+	var generation string
+	require.NoError(t, x.db.Raw("SELECT registration_generation FROM provider_clusters").Scan(&generation).Error)
+	require.NotEqual(t, x.entry().Generation, generation)
+	err := x.attempt()
+	require.ErrorContains(t, err, "preparing")
+	require.ErrorContains(t, err, generation)
+	x.o.ExpectedGeneration = generation
+	require.NoError(t, x.attempt())
+	bundle, err := x.k.CoreV1().Secrets("fleet").Get(t.Context(), readerSecret, meta.GetOptions{})
+	require.NoError(t, err)
+	require.NotContains(t, bundle.Data, cell.ID)
+	accounts := &v1.ServiceAccountList{}
+	require.NoError(t, x.admin.List(t.Context(), accounts))
+	require.Empty(t, accounts.Items)
+}
+
+func TestClusterRemoveReplayAfterAdd(t *testing.T) {
+	x := newClusterFixture(t)
+	add := x.o
+	require.NoError(t, x.attempt())
+	x.remove()
+	remove := x.o
+	require.NoError(t, x.attempt())
+	x.o = add
+	x.o.Request = "register-again"
+	require.NoError(t, x.attempt())
+	current, before := x.entry(), x.writes
+	x.o = remove
+	require.Error(t, x.attempt())
+	require.Equal(t, before, x.writes)
+	require.Equal(t, current.Generation, x.entry().Generation)
+	list := &v1.ServiceAccountList{}
+	require.NoError(t, x.admin.List(t.Context(), list))
+	require.Len(t, list.Items, 1)
+}
+
+func TestClusterRemoveOffline(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	x.remove()
+	x.provision = func(context.Context, *providerRun) (string, error) {
+		return "", errors.New(x.leak)
+	}
+	x.admin = interceptor.NewClient(x.admin.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+			_, bounded := ctx.Deadline()
+			require.True(t, bounded)
+			return errors.New(x.leak)
+		},
+	})
+	require.ErrorContains(t, x.attempt(), "same request")
+	var state string
+	require.NoError(t, x.db.Raw("SELECT registration_state FROM provider_clusters").Scan(&state).Error)
+	require.Equal(t, "removed", state)
+	bundle, err := x.k.CoreV1().Secrets("fleet").Get(t.Context(), readerSecret, meta.GetOptions{})
+	require.NoError(t, err)
+	require.NotContains(t, bundle.Data, cell.ID)
+	for _, part := range []string{"disconnected", "read-only token", "kubectl --context remote -n dc-executor-system delete serviceaccount --ignore-not-found dc-reader-"} {
+		require.Contains(t, x.out.String(), part)
+	}
+}
+
+func TestClusterRemoveInterruptedWrites(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	x.remove()
+	api := x.k.CoreV1().Secrets("fleet")
+	bundle, err := api.Get(t.Context(), readerSecret, meta.GetOptions{})
+	require.NoError(t, err)
+	bundle.Data["west"] = []byte("unchanged")
+	_, err = api.Update(t.Context(), bundle, meta.UpdateOptions{})
+	require.NoError(t, err)
+	block := true
+	x.k.PrependReactor("get", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		if block && a.(kt.GetAction).GetName() == readerSecret {
+			return true, nil, errors.New(x.leak)
+		}
+		return false, nil, nil
+	})
+	require.Error(t, x.attempt())
+	var state string
+	require.NoError(t, x.db.Raw("SELECT registration_state FROM provider_clusters").Scan(&state).Error)
+	require.Equal(t, "removed", state)
+	block, x.stop = false, readerSecret
+	require.Error(t, x.attempt())
+	require.Empty(t, x.stop)
+	deletes := 0
+	x.admin = interceptor.NewClient(x.admin.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			require.NoError(t, c.Delete(ctx, obj, opts...))
+			deletes++
+			return errors.New(x.leak)
+		},
+	})
+	for i := 1; i <= 3; i++ {
+		require.Error(t, x.attempt())
+		require.Equal(t, i, deletes)
+	}
+	require.NoError(t, x.attempt())
+	bundle, err = api.Get(t.Context(), readerSecret, meta.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, map[string][]byte{"west": []byte("unchanged")}, bundle.Data)
+	for _, part := range []string{cell.ID, "removed", "inventory", "adoptions", "placement history"} {
+		require.Contains(t, x.out.String(), part)
+	}
+}
+
+func TestClusterRemoveForeignEntry(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	x.remove()
+	api := x.k.CoreV1().Secrets("fleet")
+	bundle, err := api.Get(t.Context(), readerSecret, meta.GetOptions{})
+	require.NoError(t, err)
+	bundle.Data[cell.ID], err = json.Marshal(readerBinding{cell.Project, cell.ID, cell.UID, "foreign", "foreign"})
+	require.NoError(t, err)
+	_, err = api.Update(t.Context(), bundle, meta.UpdateOptions{})
+	require.NoError(t, err)
+	before := x.writes
+	require.ErrorIs(t, x.attempt(), errCustody)
+	require.Equal(t, before, x.writes)
 }

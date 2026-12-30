@@ -91,22 +91,23 @@ func (d *providerConnection) connect(ctx context.Context) error {
 // Whether a pending target is empty is not asked here: providerRun.connect has
 // the full verification answer it first.
 func (d *providerConnection) preflight(initial, resume bool) error {
-	for _, pair := range []struct {
-		db    *gorm.DB
-		name  string
-		owner bool
-	}{{d.db, d.owner, true}, {d.app, d.runtime, false}} {
-		var marker string
-		var ok bool
-		err := pair.db.Raw(`SELECT COALESCE(shobj_description(d.oid,'pg_database'),''),
+	if err := d.checkRole(d.db, d.owner, true, initial, resume); err != nil {
+		return err
+	}
+	return d.checkRole(d.app, d.runtime, false, initial, resume)
+}
+
+func (d *providerConnection) checkRole(db *gorm.DB, name string, owner, initial, resume bool) error {
+	var marker string
+	var ok bool
+	err := db.Raw(`SELECT COALESCE(shobj_description(d.oid,'pg_database'),''),
 current_database() = ? AND current_user = ? AND current_user = session_user
 AND (d.datdba = r.oid) = ? AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
 AND NOT EXISTS(SELECT 1 FROM pg_roles other WHERE other.oid<>r.oid AND other.rolname<>'pg_database_owner' AND pg_has_role(r.oid,other.oid,'MEMBER'))
 AND (d.datdba=r.oid OR NOT has_database_privilege(d.oid,'CREATE,TEMP'))
-FROM pg_database d JOIN pg_roles r ON r.rolname=current_user WHERE d.datname=current_database()`, d.Database, pair.name, pair.owner).Row().Scan(&marker, &ok)
-		if err != nil || !ok || !d.accepts(marker, initial, resume) {
-			return errProviderDB
-		}
+FROM pg_database d JOIN pg_roles r ON r.rolname=current_user WHERE d.datname=current_database()`, d.Database, name, owner).Row().Scan(&marker, &ok)
+	if err != nil || !ok || !d.accepts(marker, initial, resume) {
+		return errProviderDB
 	}
 	return nil
 }

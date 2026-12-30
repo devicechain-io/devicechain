@@ -12,6 +12,8 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/provider"
@@ -26,7 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// ProviderClusterOptions identifies one add, claim or renew request.
+// ProviderClusterOptions identifies one add, claim, renew or remove request.
 // Renew pins the generation printed by the previous activation.
 type ProviderClusterOptions struct {
 	ProviderOptions
@@ -40,13 +42,22 @@ type providerClusterRun struct {
 	admin     client.Client
 	cfg       *rest.Config
 	provision func(context.Context, *providerRun) (string, error)
+	owner     func(context.Context, *providerRun) error
 }
 
 // RunProviderCluster publishes a verified credential before activating inventory reads.
 func RunProviderCluster(ctx context.Context, o ProviderClusterOptions, out io.Writer) error {
 	p, err := o.load()
-	if err != nil || o.RemoteContext == "" || !fleetNamespaceRE.MatchString(o.ClusterID) ||
-		(o.Operation != "add" && o.Operation != "claim" && o.Operation != "renew") || (o.Operation == "renew") != (o.ExpectedGeneration != "") {
+	if err != nil || strings.TrimSpace(o.RemoteContext) == "" || !fleetNamespaceRE.MatchString(o.ClusterID) {
+		return errTarget
+	}
+	switch o.Operation {
+	case "add", "claim", "renew":
+		if (o.Operation == "renew") != (o.ExpectedGeneration != "") {
+			return errTarget
+		}
+	case "remove": // An omitted generation requests a read-only diagnostic.
+	default:
 		return errTarget
 	}
 	c, err := connectProviderInstall(o.Context)
@@ -71,6 +82,15 @@ func RunProviderCluster(ctx context.Context, o ProviderClusterOptions, out io.Wr
 		return errors.Join(err, errors.New("management lease release unverified, repeat the same request"))
 	}
 	return err
+}
+
+func connectClusterOwner(ctx context.Context, run *providerRun) error {
+	d := run.fleet
+	var err error
+	if d.db, err = d.open(ctx, false); err != nil {
+		return errProviderDB
+	}
+	return d.checkRole(d.db, d.owner, true, false, false)
 }
 
 func provisionClusterDatabase(ctx context.Context, run *providerRun) (string, error) {
@@ -118,12 +138,22 @@ func (x providerClusterRun) held(ctx context.Context, r *providerRollout, out io
 	if err != nil || len(ca) == 0 || !bytes.Equal(ca, run.inputs["db-ca.crt"]) {
 		return errCustody
 	}
+	// Enable only the two mutable Secrets. Neither belongs to the receipt.
+	run.s.inspect = false
+	if out == nil {
+		out = io.Discard
+	}
+	if x.o.Operation == "remove" {
+		if x.owner == nil {
+			defer run.close()
+			x.owner = connectClusterOwner
+		}
+		return x.remove(ctx, run, out)
+	}
 	if x.provision == nil {
 		defer run.close()
 		x.provision = provisionClusterDatabase
 	}
-	// Enable only the two mutable Secrets. Neither belongs to the receipt.
-	run.s.inspect = false
 	return x.register(ctx, run, out)
 }
 
@@ -153,16 +183,8 @@ func (x providerClusterRun) register(ctx context.Context, run *providerRun, out 
 	if err != nil {
 		return errCustody
 	}
-	if x.admin == nil {
-		scheme := runtime.NewScheme()
-		x.cfg, err = RestConfig(o.RemoteContext)
-		if err != nil || dc.AddToScheme(scheme) != nil || v1.AddToScheme(scheme) != nil || rbac.AddToScheme(scheme) != nil {
-			return errTarget
-		}
-		x.admin, err = client.New(x.cfg, client.Options{Scheme: scheme})
-		if err != nil {
-			return errTarget
-		}
+	if x.remote() != nil {
+		return errTarget
 	}
 	e := &dc.ExecutorEnrollment{}
 	if x.admin.Get(ctx, client.ObjectKey{Name: "cluster"}, e) != nil || e.UID == "" || e.DeletionTimestamp != nil {
@@ -218,13 +240,10 @@ func (x providerClusterRun) register(ctx context.Context, run *providerRun, out 
 	if g.ActivateCluster(ctx, q, reg.Generation) != nil {
 		return errors.New("activation unconfirmed, repeat the same request")
 	}
-	if out == nil {
-		out = io.Discard
-	}
 	_, err = fmt.Fprintf(out, "Cluster %s active generation %s expires %s. The reader will report its first observation asynchronously.\n", b.ID, b.Generation, entry.Expires.UTC().Format(time.RFC3339))
 	if q.Operation == "renew" {
-		b.Intent, b.Generation = q.ExpectedGeneration, q.ExpectedGeneration
-		if s.beforeWrite(ctx) != nil || b.revoke(ctx, x.admin) != nil {
+		reg.State = "active"
+		if x.cleanup(ctx, s, g, b, reg, out) != nil {
 			return errors.New("new credential works, old account revocation outstanding, repeat the same request")
 		}
 	}
@@ -232,4 +251,103 @@ func (x providerClusterRun) register(ctx context.Context, run *providerRun, out 
 		return errors.New("could not report cluster activation, repeat the same request")
 	}
 	return nil
+}
+
+func (x *providerClusterRun) remote() error {
+	if x.admin == nil {
+		scheme := runtime.NewScheme()
+		var err error
+		x.cfg, err = RestConfig(x.o.RemoteContext)
+		if err != nil || dc.AddToScheme(scheme) != nil || v1.AddToScheme(scheme) != nil || rbac.AddToScheme(scheme) != nil {
+			return errTarget
+		}
+		x.cfg.Timeout = providerRequestLimit
+		x.admin, err = client.New(x.cfg, client.Options{Scheme: scheme})
+		if err != nil {
+			return errTarget
+		}
+	}
+	return nil
+}
+
+func (x providerClusterRun) remove(ctx context.Context, run *providerRun, out io.Writer) error {
+	if x.owner(ctx, run) != nil {
+		return errProviderDB
+	}
+	o := x.o
+	_, g := run.operators(nil, "")
+	g.BeforeCommit = run.s.install.check
+	uid, current, _, err := g.ClusterRegistration(ctx, o.ClusterID)
+	if err != nil {
+		return provider.ErrRegistration
+	}
+	if current.State == "" {
+		return errors.New("legacy cluster, claim it first with cluster add --claim")
+	}
+	if o.ExpectedGeneration == "" {
+		return fmt.Errorf("cluster %s is %s, repeat with --generation %s to remove it", o.ClusterID, current.State, current.Generation)
+	}
+	q := provider.RegistrationRequest{Request: o.Request, ClusterID: o.ClusterID, EnrollmentUID: uid,
+		Operation: "remove", ExpectedGeneration: o.ExpectedGeneration}
+	reg, err := g.RegisterCluster(ctx, q)
+	if err != nil || reg.State != "removed" {
+		return provider.ErrRegistration
+	}
+	b := readerBinding{g.Project, q.ClusterID, uid, reg.Generation, reg.Generation}
+	if err := x.cleanup(ctx, run.s, g, b, reg, out); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(out, "Cluster %s removed. Kept inventory, adoptions and placement history.\n", b.ID); err != nil {
+		return errors.New("could not report removal, repeat the same request")
+	}
+	return nil
+}
+
+// A replayed receipt can predate a later add. Check the live generation
+// before touching either cluster, then retire every superseded account.
+func (x providerClusterRun) cleanup(ctx context.Context, s providerSecrets, g provider.GrantOperator, b readerBinding, reg provider.Registration, out io.Writer) error {
+	uid, live, generations, err := g.ClusterRegistration(ctx, b.ID)
+	if err != nil || uid != b.UID || live != reg || !slices.Contains(generations, reg.Generation) {
+		return provider.ErrRegistration
+	}
+	if reg.State == "removed" {
+		bundle, err := s.pinClusterSecret(ctx, readerSecret)
+		if err != nil {
+			return errCustody
+		}
+		if data, found := bundle.Data[b.ID]; found {
+			var old readerEntry
+			if json.Unmarshal(data, &old) != nil || !slices.Contains(generations, old.Generation) {
+				return errCustody
+			}
+			b.Intent, b.Generation = old.Generation, old.Generation
+			if s.writeReader(ctx, b, "", bundle.UID, bundle.ResourceVersion, nil) != nil {
+				return errCustody
+			}
+		}
+	}
+	remote, cancel := context.WithTimeout(ctx, readerTokenWait)
+	defer cancel()
+	unavailable := x.remote() != nil
+	var pending []string
+	for _, generation := range generations {
+		if reg.State == "active" && generation == reg.Generation {
+			continue
+		}
+		b.Intent, b.Generation = generation, generation
+		if unavailable || s.beforeWrite(remote) != nil || b.revoke(remote, x.admin) != nil {
+			pending = append(pending, "dc-reader-"+providerHash(b)[:40])
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	if reg.State == "removed" {
+		name := x.o.RemoteContext
+		if !fleetNamespaceRE.MatchString(name) {
+			name = "'" + strings.ReplaceAll(name, "'", "'\"'\"'") + "'"
+		}
+		fmt.Fprintf(out, "Cluster %s is disconnected here. A read-only token stays valid there until its account is deleted. Verify the enrolled cluster and accounts first.\nkubectl --context %s -n %s delete serviceaccount --ignore-not-found %s\n", b.ID, name, executorNamespace, strings.Join(pending, " "))
+	}
+	return errors.New("repeat the same request or run the printed command on the enrolled cluster")
 }

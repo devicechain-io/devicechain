@@ -34,6 +34,28 @@ type providerCluster struct {
 	ID, ProjectID, RegisteredEnrollmentUID, RegistrationGeneration, RegistrationState string
 }
 
+// ClusterRegistration reads the live fence and all distinct reader intents in
+// one statement. An interrupted renewal can leave any earlier account in use.
+func (g GrantOperator) ClusterRegistration(ctx context.Context, id string) (string, Registration, []string, error) {
+	var rows []struct{ UID, Generation, State, Intent string }
+	err := g.DB.WithContext(ctx).Raw(`SELECT DISTINCT c.registered_enrollment_uid AS uid,
+		c.registration_generation AS generation, c.registration_state AS state, COALESCE(r.generation,'') AS intent
+		FROM provider_clusters c LEFT JOIN provider_registrations r
+		ON r.project_id = c.project_id AND r.cluster_id = c.id AND r.enrollment_uid = c.registered_enrollment_uid
+		WHERE c.project_id = ? AND c.id = ? ORDER BY intent`, g.Project, id).Scan(&rows).Error
+	if err != nil || len(rows) == 0 || rows[0].UID == "" {
+		return "", Registration{}, nil, ErrRegistration
+	}
+	var generations []string
+	for _, row := range rows {
+		if row.Intent != "" {
+			generations = append(generations, row.Intent)
+		}
+	}
+	first := rows[0]
+	return first.UID, Registration{first.Generation, first.State}, generations, nil
+}
+
 // RegisterCluster commits intent before credential publication, or disables
 // immediately on remove. A finished replay reports history, not authority.
 func (g GrantOperator) RegisterCluster(ctx context.Context, q RegistrationRequest) (Registration, error) {
