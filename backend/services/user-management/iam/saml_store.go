@@ -13,40 +13,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// SamlCertificateState is where one signing certificate stands. It moves only forward:
-// staged, then active, then retired. A retired row is kept, because it is what stops the same
-// certificate, or a new one around the same key, from coming back.
-type SamlCertificateState string
-
-const (
-	SamlCertificateStaged  SamlCertificateState = "staged"
-	SamlCertificateActive  SamlCertificateState = "active"
-	SamlCertificateRetired SamlCertificateState = "retired"
-)
-
-// SamlCertificate is one signing certificate of a SAML connection's provider.
-type SamlCertificate struct {
-	ID           uint `gorm:"primarykey"`
-	ConnectionID uint
-	TenantId     string
-	// Fingerprint is the hex SHA-256 of the certificate, KeyDigest that of its public key.
-	Fingerprint string
-	KeyDigest   string
-	// Certificate is the PEM block.
-	Certificate string
-	NotBefore   time.Time
-	NotAfter    time.Time
-	State       SamlCertificateState
-	StagedAt    time.Time
-	StagedBy    string
-	ConfirmedAt *time.Time
-	ConfirmedBy string
-	RetiredAt   *time.Time
-	RetiredBy   string
-}
-
-func (SamlCertificate) TableName() string { return "iam_saml_certificates" }
-
 var (
 	// ErrSamlEntityID refuses metadata of another provider.
 	ErrSamlEntityID = errors.New("the metadata names another entity ID than this connection; another provider needs a new connection")
@@ -63,13 +29,6 @@ var (
 	// ErrSamlStale refuses a decision made about a state that has changed since.
 	ErrSamlStale = rdb.NewStaleWriteError("SAML connection")
 )
-
-// SamlProposal is what a provider's metadata says. Nothing in it is trusted by being stored.
-type SamlProposal struct {
-	EntityID     string
-	SsoURL       string
-	Certificates []SamlCertificate
-}
 
 // samlTrust is one connection's SAML state, read under the connection's lock.
 type samlTrust struct {

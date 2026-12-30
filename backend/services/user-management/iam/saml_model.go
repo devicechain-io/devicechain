@@ -47,6 +47,47 @@ type SamlConnection struct {
 
 func (SamlConnection) TableName() string { return "iam_saml_connections" }
 
+// SamlCertificateState is where one signing certificate stands. It moves only forward:
+// staged, then active, then retired. A retired row is kept, because it is what stops the same
+// certificate, or a new one around the same key, from coming back.
+type SamlCertificateState string
+
+const (
+	SamlCertificateStaged  SamlCertificateState = "staged"
+	SamlCertificateActive  SamlCertificateState = "active"
+	SamlCertificateRetired SamlCertificateState = "retired"
+)
+
+// SamlCertificate is one signing certificate of a SAML connection's provider.
+type SamlCertificate struct {
+	ID           uint `gorm:"primarykey"`
+	ConnectionID uint
+	TenantId     string
+	// Fingerprint is the hex SHA-256 of the certificate, KeyDigest that of its public key.
+	Fingerprint string
+	KeyDigest   string
+	// Certificate is the PEM block.
+	Certificate string
+	NotBefore   time.Time
+	NotAfter    time.Time
+	State       SamlCertificateState
+	StagedAt    time.Time
+	StagedBy    string
+	ConfirmedAt *time.Time
+	ConfirmedBy string
+	RetiredAt   *time.Time
+	RetiredBy   string
+}
+
+func (SamlCertificate) TableName() string { return "iam_saml_certificates" }
+
+// SamlProposal is what a provider's metadata says. Nothing in it is trusted by being stored.
+type SamlProposal struct {
+	EntityID     string
+	SsoURL       string
+	Certificates []SamlCertificate
+}
+
 // CreateSamlConnection inserts a SAML connection, the tenant it serves, its settings and what
 // its provider's metadata proposes, together. Nothing proposed is trusted yet. The caller has
 // checked that SAML is switched on. The base row stays disabled for good (the database refuses
