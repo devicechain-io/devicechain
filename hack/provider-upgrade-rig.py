@@ -34,9 +34,9 @@ import provider_console as pc  # noqa: E402
 CLUSTER, REGISTRY_NAME, PORT = "dc-provup", "dc-provup-registry", 5077
 SOURCE, TARGET = "v2.0.0", "v2.1.0"
 REGISTRY, PUBLISHED = f"localhost:{PORT}", "ghcr.io/devicechain-io"
-LAST = "20270701000001"  # the migration the planted pair omits
-ADDED = {"rig-provider-identity": ("user_management_migrations", ["20270601000151"]),
-         "rig-provider-fleet": ("fleet_migrations", ["20270601000101", "20270601000102", "20270601000103", "20270601000111", LAST])}
+LAST = "20270701000002"  # the migration the planted pair omits
+ADDED = {"rig-provider-identity": ("user_management_migrations", ["20270601000151", "20270601000201"]),
+         "rig-provider-fleet": ("fleet_migrations", ["20270601000101", "20270601000102", "20270601000103", "20270601000111", "20270701000001", LAST])}
 MODULES = {"operator": ("backend/k8s", "./", {}), "user-management": ("backend/services/user-management", "./", {}),
            "fleet-provider": ("backend/fleet", "./provider/cmd/fleet-provider", {}),
            "dc-nats-server": ("backend/broker/dc-nats-server", "./", dict(GOWORK="off", GOFLAGS="-buildvcs=false"))}
