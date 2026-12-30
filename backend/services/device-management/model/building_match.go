@@ -157,7 +157,7 @@ func (floor *matchFloor) locate(q geo.Local, accuracy *float64) (string, string)
 		inside := false
 		a := room.ring[len(room.ring)-1]
 		for _, b := range room.ring {
-			s := side(a, b, p)
+			s := geo.PlanarSide([2]int64{a.x, a.y}, [2]int64{b.x, b.y}, [2]int64{p.x, p.y})
 			if touchesWall(a, b, p, r, s) {
 				return "", roomUnknown
 			}

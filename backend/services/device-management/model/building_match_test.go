@@ -141,8 +141,8 @@ func TestMatchConcave(t *testing.T) {
 func TestMatchLongDiagonal(t *testing.T) {
 	a, b := mmPoint{-6000000, -8000000}, mmPoint{6000000, 8000000}
 	p := mmPoint{-800, 600}
-	require.True(t, touchesWall(a, b, p, 1000, side(a, b, p)))
-	require.False(t, touchesWall(a, b, p, 999, side(a, b, p)))
+	require.True(t, touchesWall(a, b, p, 1000, geo.PlanarSide([2]int64{a.x, a.y}, [2]int64{b.x, b.y}, [2]int64{p.x, p.y})))
+	require.False(t, touchesWall(a, b, p, 999, geo.PlanarSide([2]int64{a.x, a.y}, [2]int64{b.x, b.y}, [2]int64{p.x, p.y})))
 }
 
 func TestMatchInvalid(t *testing.T) {
