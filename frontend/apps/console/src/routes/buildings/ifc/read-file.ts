@@ -18,11 +18,15 @@ const AFTER_LOAD_MS = 1_000;
 export type FileAnswer = { schema: 'IFC2X3' | 'IFC4'; storeys: number; spaces: number };
 export type FileProblem = 'large' | 'cancelled' | 'slow' | 'unavailable' | 'failed';
 
+/** Cancels the read now going on: there is one at a time. */
+let earlier: (() => void) | undefined;
+
 /**
- * Reads the file once. Taking the frame away ends its worker, whatever that is doing. Signing out
- * or changing tenant cancels it.
+ * Reads the file once. Taking the frame away ends its worker, whatever that is doing. Signing out,
+ * changing tenant or starting another read cancels it.
  */
 export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONGEST_MS): Promise<FileAnswer | FileProblem> {
+  earlier?.();
   const session = tenantSessionSignal();
   if (cancel.aborted) return 'cancelled';
   if (file.size > LARGEST_BYTES) return 'large';
@@ -33,6 +37,7 @@ export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONG
     stop.abort();
   };
   const cancelled = () => end('cancelled');
+  earlier = cancelled;
   cancel.addEventListener('abort', cancelled);
   session.addEventListener('abort', cancelled);
   const late = setTimeout(end, longestMs, 'slow');
@@ -77,6 +82,7 @@ export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONG
       ready,
     ]);
     const code = await new Blob([ours, '\n;\n', webIfc]).arrayBuffer();
+    stop.signal.throwIfAborted(); // a cancelled read does not read the file
     const bytes = await file.arrayBuffer();
     stop.signal.throwIfAborted();
     const size = bytes.byteLength;
@@ -99,6 +105,7 @@ export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONG
   } catch {
     return problem ?? 'failed';
   } finally {
+    if (earlier === cancelled) earlier = undefined;
     clearTimeout(late);
     clearTimeout(missing);
     cancel.removeEventListener('abort', cancelled);

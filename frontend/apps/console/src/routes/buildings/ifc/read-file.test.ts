@@ -104,6 +104,37 @@ describe('readFile', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it('cancels the read before it when another starts', async () => {
+    vi.stubGlobal('fetch', got);
+    const first = read();
+    const { say, post } = frameWindow();
+    say({ ready: true });
+    await vi.waitFor(() => expect(post).toHaveBeenCalled());
+    const cancel = new AbortController();
+    const second = read(file(), cancel.signal);
+    (post.mock.calls[0][2] as MessagePort[])[0].postMessage(FINE);
+    expect(await first).toBe('cancelled');
+    expect(document.querySelectorAll('iframe')).toHaveLength(1);
+    cancel.abort();
+    expect(await second).toBe('cancelled');
+  });
+
+  it('does not read the file when cancelled while the worker code is put together', async () => {
+    vi.stubGlobal('fetch', got);
+    let finish!: (bytes: ArrayBuffer) => void;
+    const code = vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const chosen = file();
+    const cancel = new AbortController();
+    const answer = read(chosen, cancel.signal);
+    frameWindow().say({ ready: true });
+    await vi.waitFor(() => expect(code).toHaveBeenCalled());
+    cancel.abort();
+    expect(await answer).toBe('cancelled');
+    finish(new ArrayBuffer(8));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(chosen.arrayBuffer).not.toHaveBeenCalled();
+  });
+
   it('is cancelled by signing out, and a late answer goes nowhere', async () => {
     vi.stubGlobal('fetch', got);
     const answer = read();

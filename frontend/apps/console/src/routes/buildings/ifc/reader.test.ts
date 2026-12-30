@@ -55,6 +55,40 @@ describe('the vendored reader', () => {
   it('answers failed to a file that is not IFC', async () => {
     expect(await worker().ask(new TextEncoder().encode('not a building'))).toBeNull();
   });
+
+  /** The feet sample with one piece of its text replaced. */
+  const feet = (from: string | RegExp, to: string) => {
+    const text = new TextDecoder().decode(sample('feet'));
+    expect(text).toMatch(from);
+    return new TextEncoder().encode(text.replace(from, () => to));
+  };
+  const READ = { schema: 'IFC2X3', storeys: 2, spaces: 2 };
+
+  it.each([
+    ['a long list', feet("(('IFC2X3'))", `(('IFC2X3'${',0'.repeat(40_000)}))`)],
+    ['none in the header and a long list later', feet(/FILE_SCHEMA[^;]*;([^]*?DATA;)/, `DATA;\n/*${' '.repeat(70_000)}*/\nFILE_SCHEMA(('IFC2X3'));`)],
+    ['split in two in the header, with a long list later', feet(/FILE_SCHEMA[^;]*;([^]*?DATA;)/, `FILE_SC/**/HEMA(('IFC2X3'));\nDATA;\n/*${' '.repeat(70_000)}*/\nFILE_SCHEMA(('IFC2X3'));`)],
+    ['a list that is not closed', feet("(('IFC2X3'));", "(('IFC2X3';")],
+  ])('does not open a file whose FILE_SCHEMA is %s', async (_, file) => {
+    expect(await worker().ask(file)).toBeNull();
+  });
+
+  it.each([
+    ['is cut off', feet(/#55=[^]*/, '')],
+    ['has its end only in a comment', feet(/ENDSEC;\s*END-ISO-10303-21;\s*$/, '/* ENDSEC; END-ISO-10303-21; */')],
+    ['has its end only in a string', feet(/ENDSEC;\s*END-ISO-10303-21;\s*$/, "#99=IFCLABEL('ENDSEC; END-ISO-10303-21;');")],
+  ])('answers failed to a file that %s', async (_, file) => {
+    expect(await worker().ask(file)).toBeNull();
+  });
+
+  it('is not misled by quotes and semicolons in strings, names and comments', async () => {
+    const file = feet("'Invented'", `'a'';b /*', /* it's; */ 'm\\S\\';n', .T., 1.E-05`);
+    expect(await worker().ask(file)).toEqual(READ);
+  });
+
+  it('reads a schema named in mixed case', async () => {
+    expect(await worker().ask(feet('IFC2X3', 'IFC2x3'))).toEqual(READ);
+  });
 });
 
 describe('what the pinned version reads', () => {
