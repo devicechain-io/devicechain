@@ -146,7 +146,8 @@ var installEngine = bootstrap.Install
 func installRunFor(provider bootstrap.Provider, providerName string, prepared installchoice.Prepared) (*bootstrap.InstallEngine, installflow.PreflightRunner) {
 	effective := prepared.Effective
 	doctorOptions := doctorOptsFor(effective.KubeContext, effective.Cluster, effective.Build)
-	doctorOptions.FullSizeInstall = !effective.Compact
+	doctorOptions.Install = true
+	doctorOptions.Compact = effective.Compact
 	return &bootstrap.InstallEngine{
 		Provider:      provider,
 		Options:       bootstrap.InstallOptions{Options: prepared.BootstrapOptions()},

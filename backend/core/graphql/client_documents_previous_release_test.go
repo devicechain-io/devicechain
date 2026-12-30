@@ -550,6 +550,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "getOutcomeReviewsWaiting",
 		Why:    "An older pod does not serve waiting outcome reviews. getOutcomeReviewsWaiting recognises exactly that refusal and answers that it is served after the upgrade, so the inbox shows its other reviews.",
 	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeExecutions": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeStopTargets": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#StopOutcomeExecution": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
 	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#ProfileOutcome": {
 		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
 		Symbol: "servedAfterUpgrade",

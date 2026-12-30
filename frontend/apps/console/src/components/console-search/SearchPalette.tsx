@@ -218,9 +218,10 @@ export default function SearchPalette({
                     onClick={() => choose(choice)}
                   >
                     <choice.icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{choice.label}</span>
-                      {choice.detail && <span className={cn('block truncate font-mono text-xs', choice.id === active?.id ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground')}>{choice.detail}</span>}
+                    {/* The active row, and every row on touch (no hover, and a tap opens it), shows its text in full. */}
+                    <span className={cn('min-w-0 flex-1 *:block', choice.id === active?.id ? '*:wrap-anywhere' : '*:truncate [@media(hover:none)]:*:whitespace-normal [@media(hover:none)]:*:wrap-anywhere')}>
+                      <span className="font-medium">{choice.label}</span>
+                      {choice.detail && <span className={cn('font-mono text-xs', choice.id === active?.id ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground')}>{choice.detail}</span>}
                     </span>
                     {choice.id === active?.id && <ArrowRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
                   </div>
