@@ -79,6 +79,7 @@ var frozenPackageEdges = []string{
 	". -> ruleverify",
 	". -> schema",
 	"automationreview -> model",
+	"buildingpictures -> model",
 	"evidenceexport -> evidencekeys",
 	"evidenceexport -> model",
 	"gqlclient -> model",
