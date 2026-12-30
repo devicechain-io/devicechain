@@ -7,16 +7,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/devicechain-io/dc-microservice/callerread"
 )
 
 type deviceResult struct {
-	Token       string `json:"token"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	ExternalID  string `json:"externalId"`
-	DeviceType  struct {
-		Token string `json:"token"`
-	} `json:"deviceType"`
+	callerread.Device
 	ESIM *struct {
 		EID                  string `json:"eid"`
 		ICCID                string `json:"iccid"`

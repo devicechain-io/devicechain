@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/devicechain-io/dc-microservice/callerread"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -105,12 +106,7 @@ type ListDevicesOutput struct {
 	ESIMUnavailable bool            `json:"esimUnavailable,omitempty" jsonschema:"true if the answering server could not serve eSIM inventory during a rolling upgrade"`
 }
 
-var listDevicesQuery = newDocument("device-management", `query ListDevices($criteria: DeviceSearchCriteria!) {
-  devices(criteria: $criteria) {
-    results { token name description externalId deviceType { token } }
-    pagination { totalRecords }
-  }
-}`)
+var listDevicesQuery = newDocument("device-management", callerread.DeviceList)
 
 var listDevicesWithESIMQuery = newDocument("device-management", `query ListDevicesWithESIM($criteria: DeviceSearchCriteria!) {
   devices(criteria: $criteria) {
@@ -134,14 +130,7 @@ func (t *Tools) ListDevices(ctx context.Context, req *mcp.CallToolRequest, in Li
 		criteria["deviceType"] = in.DeviceType
 	}
 
-	var resp struct {
-		Devices struct {
-			Results    []deviceResult `json:"results"`
-			Pagination struct {
-				TotalRecords int `json:"totalRecords"`
-			} `json:"pagination"`
-		} `json:"devices"`
-	}
+	var resp callerread.DeviceListData[deviceResult]
 	unavailable, err := t.queryDeviceInventory(ctx, listDevicesWithESIMQuery, listDevicesQuery, token, map[string]any{"criteria": criteria}, &resp)
 	if err != nil {
 		return nil, ListDevicesOutput{}, err

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/devicechain-io/dc-microservice/callerread"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -26,11 +27,7 @@ type GetDeviceOutput struct {
 	ESIMUnavailable bool            `json:"esimUnavailable,omitempty" jsonschema:"true if the answering server could not serve eSIM inventory during a rolling upgrade"`
 }
 
-var getDeviceQuery = newDocument("device-management", `query GetDevice($tokens: [String!]!) {
-  devicesByToken(tokens: $tokens) {
-    token name description externalId deviceType { token }
-  }
-}`)
+var getDeviceQuery = newDocument("device-management", callerread.Devices)
 
 var getDeviceWithESIMQuery = newDocument("device-management", `query GetDeviceWithESIM($tokens: [String!]!) {
   devicesByToken(tokens: $tokens) {
@@ -47,9 +44,7 @@ func (t *Tools) GetDevice(ctx context.Context, req *mcp.CallToolRequest, in GetD
 	if err := requireTokens(in.Tokens); err != nil {
 		return nil, GetDeviceOutput{}, err
 	}
-	var resp struct {
-		DevicesByToken []deviceResult `json:"devicesByToken"`
-	}
+	var resp callerread.DevicesData[deviceResult]
 	unavailable, err := t.queryDeviceInventory(ctx, getDeviceWithESIMQuery, getDeviceQuery, token, map[string]any{"tokens": in.Tokens}, &resp)
 	if err != nil {
 		return nil, GetDeviceOutput{}, err
@@ -87,15 +82,14 @@ type DeviceStateSummary struct {
 	PresenceSource string `json:"presenceSource" prov:"platform"`
 }
 
+// The summary has exactly the fields the shared read serves.
+var _ = DeviceStateSummary(callerread.DeviceState{})
+
 type GetDeviceStateOutput struct {
 	States []DeviceStateSummary `json:"states"`
 }
 
-var getDeviceStateQuery = newDocument("device-state", `query GetDeviceState($deviceTokens: [String!]!) {
-  deviceStatesByDeviceToken(deviceTokens: $deviceTokens) {
-    deviceToken active lastConnectTime lastDisconnectTime lastActivityTime inactivityTimeout presenceSource
-  }
-}`)
+var getDeviceStateQuery = newDocument("device-state", callerread.DeviceStates)
 
 // GetDeviceState reads the live last-known connectivity state per device.
 func (t *Tools) GetDeviceState(ctx context.Context, req *mcp.CallToolRequest, in GetDeviceStateInput) (*mcp.CallToolResult, GetDeviceStateOutput, error) {
@@ -106,9 +100,7 @@ func (t *Tools) GetDeviceState(ctx context.Context, req *mcp.CallToolRequest, in
 	if err := requireTokens(in.DeviceTokens); err != nil {
 		return nil, GetDeviceStateOutput{}, err
 	}
-	var resp struct {
-		DeviceStatesByDeviceToken []DeviceStateSummary `json:"deviceStatesByDeviceToken"`
-	}
+	var resp callerread.DeviceStatesData[DeviceStateSummary]
 	if err := t.gql.Query(ctx, getDeviceStateQuery, token, map[string]any{"deviceTokens": in.DeviceTokens}, &resp); err != nil {
 		return nil, GetDeviceStateOutput{}, err
 	}

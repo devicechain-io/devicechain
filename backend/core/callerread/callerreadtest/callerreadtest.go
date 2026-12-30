@@ -1,0 +1,347 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package callerreadtest holds every reader built on core/callerread to one contract: what a
+// caller gets through it is what the same caller gets by asking the area directly.
+//
+// It serves a small device-management and device-state behind the platform's own GraphQL
+// handler, so the tokens are really verified and the authority and scope checks are the ones
+// the services use. Two tenants hold a device under the SAME token, and one tenant has members
+// limited to a customer, so a reader that mixes callers up gives a visibly different answer.
+//
+// Pattern-exempt: the contract test of core/callerread, not a helper to reuse.
+package callerreadtest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/callerread"
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/graphql"
+)
+
+const sdl = `
+schema { query: Query }
+type Query {
+  devicesByToken(tokens: [String!]!): [Device!]!
+  devices(criteria: DeviceSearchCriteria!): DeviceSearchResults!
+  deviceStatesByDeviceToken(deviceTokens: [String!]!): [DeviceState!]!
+}
+input DeviceSearchCriteria { pageNumber: Int! pageSize: Int! deviceType: String }
+type DeviceSearchResults { results: [Device!]! pagination: Pagination! }
+type Pagination { totalRecords: Int! }
+type DeviceType { token: String! }
+type ESIM { eid: String iccid: String activeProfile: String connectivityProvider: String source: String! observedAt: String! }
+type Device { token: String! name: String description: String externalId: String deviceType: DeviceType! esim: ESIM }
+type DeviceState {
+  deviceToken: String! active: Boolean! lastConnectTime: String lastDisconnectTime: String
+  lastActivityTime: String inactivityTimeout: Int! presenceSource: String!
+}`
+
+type row struct {
+	tenant, customer, token, name string
+	active                        bool
+}
+
+var rows = []row{
+	{"tenant-a", "north", "pump-1", "A north pump", true},
+	{"tenant-a", "south", "pump-2", "A south pump", true},
+	{"tenant-b", "north", "pump-1", "B pump", false},
+	{"tenant-b", "north", "pump-3", "B third pump", true},
+}
+
+// Caller is one person, with the names of the devices they may see.
+type Caller struct {
+	Name, Token string
+	// Claims are what the platform puts in a request's context for Token.
+	Claims *auth.Claims
+	names  []string
+	// noDevices and noState say which read this caller lacks the authority for.
+	noDevices, noState bool
+}
+
+// World is the two fake areas and the callers.
+type World struct {
+	Callers []Caller
+	handler http.Handler
+	server  *httptest.Server
+	mu      sync.Mutex
+	bearers []string
+}
+
+// New starts a World that stops with the test.
+func New(t *testing.T) *World {
+	t.Helper()
+	key, err := auth.GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator := auth.NewValidator(&key.PublicKey)
+	gate := core.NewReadinessGate()
+	gate.MarkReady(validator)
+	w := &World{handler: graphql.NewHttpHandler(graphql.MustParseSchema(sdl, &resolver{}), nil, gate)}
+	w.server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		bearer, _ := auth.BearerToken(r.Header)
+		w.mu.Lock()
+		w.bearers = append(w.bearers, bearer)
+		w.mu.Unlock()
+		w.handler.ServeHTTP(rw, r)
+	}))
+	t.Cleanup(w.server.Close)
+
+	issuer := auth.NewIssuer(key, "callerread-test", time.Hour, time.Hour)
+	device, state := string(auth.DeviceRead), string(auth.StateRead)
+	add := func(name, tenant string, customer string, authorities []string, names ...string) {
+		var token auth.IssuedToken
+		var err error
+		if customer == "" {
+			token, err = issuer.IssueTenantAccess(tenant, name, nil, authorities, false, name)
+		} else {
+			var scope auth.Scope
+			if scope, err = auth.NewScope([]string{"customer:" + customer}); err == nil {
+				token, err = issuer.IssueScopedTenantAccess(tenant, name, nil, authorities, scope, name)
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, err := validator.Validate(token.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Callers = append(w.Callers, Caller{Name: name, Token: token.Token, Claims: claims, names: names,
+			noDevices: !slices.Contains(authorities, device), noState: !slices.Contains(authorities, state)})
+	}
+	both := []string{device, state}
+	add("a-all", "tenant-a", "", both, "A north pump", "A south pump")
+	add("a-south", "tenant-a", "south", both, "A south pump")
+	add("b-all", "tenant-b", "", both, "B pump", "B third pump")
+	add("a-north", "tenant-a", "north", both, "A north pump")
+	add("a-no-state", "tenant-a", "", []string{device}, "A north pump", "A south pump")
+	add("a-no-devices", "tenant-a", "", []string{state}, "A north pump", "A south pump")
+	return w
+}
+
+// URL is where every area of this World answers.
+func (w *World) URL(string) string { return w.server.URL }
+
+// Bearers returns the tokens received since the last call.
+func (w *World) Bearers() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	got := w.bearers
+	w.bearers = nil
+	return got
+}
+
+// Reads is the reader under test, as one caller uses it.
+type Reads struct {
+	Devices      func(Caller, []string) ([]callerread.Device, error)
+	ListDevices  func(Caller) ([]callerread.Device, int, error)
+	DeviceStates func(Caller, []string) ([]callerread.DeviceState, error)
+}
+
+// Check compares every read of every caller with the same read made directly. It goes round the
+// callers twice, so an answer or a token kept from one caller is met by another in both orders.
+func (w *World) Check(t *testing.T, reads Reads) {
+	t.Helper()
+	tokens := []string{"pump-1", "pump-2", "pump-3", "no-such-device"}
+	for round := range 2 {
+		for _, c := range w.Callers {
+			w.Bearers()
+			var devices callerread.DevicesData[callerread.Device]
+			refused := w.direct(t, c, callerread.Devices, map[string]any{"tokens": tokens}, &devices)
+			mustSee(t, c, refused, c.noDevices, names(devices.DevicesByToken))
+			got, err := reads.Devices(c, tokens)
+			same(t, round, c, "devices by token", got, devices.DevicesByToken, err, refused)
+
+			var list callerread.DeviceListData[callerread.Device]
+			refused = w.direct(t, c, callerread.DeviceList, map[string]any{"criteria": map[string]any{"pageNumber": 1, "pageSize": 25}}, &list)
+			mustSee(t, c, refused, c.noDevices, names(list.Devices.Results))
+			got, total, err := reads.ListDevices(c)
+			same(t, round, c, "device list", got, list.Devices.Results, err, refused)
+			if total != list.Devices.Pagination.TotalRecords {
+				t.Errorf("round %d, %s: total %d, want %d", round, c.Name, total, list.Devices.Pagination.TotalRecords)
+			}
+
+			var states callerread.DeviceStatesData[callerread.DeviceState]
+			refused = w.direct(t, c, callerread.DeviceStates, map[string]any{"deviceTokens": tokens}, &states)
+			if refused != c.noState || (!refused && len(states.DeviceStatesByDeviceToken) != len(c.names)) {
+				t.Fatalf("%s: the direct state read gave refused=%v %+v", c.Name, refused, states)
+			}
+			gotStates, err := reads.DeviceStates(c, tokens)
+			same(t, round, c, "device states", gotStates, states.DeviceStatesByDeviceToken, err, refused)
+
+			sent := w.Bearers()
+			if len(sent) == 0 {
+				t.Errorf("round %d, %s: the reader sent nothing", round, c.Name)
+			}
+			for _, bearer := range sent {
+				if bearer != c.Token {
+					t.Errorf("round %d, %s: a read carried a token that is not the caller's", round, c.Name)
+				}
+			}
+		}
+	}
+}
+
+func names(devices []callerread.Device) []string {
+	var out []string
+	for _, d := range devices {
+		out = append(out, d.Name)
+	}
+	return out
+}
+
+// mustSee holds the direct read itself to the answer written down for the caller, so a fake
+// area that stopped filtering could not agree with a reader that stopped forwarding.
+func mustSee(t *testing.T, c Caller, refused, wantRefused bool, got []string) {
+	t.Helper()
+	if refused != wantRefused || (!refused && !slices.Equal(got, c.names)) {
+		t.Fatalf("%s: the direct read gave refused=%v %v, want refused=%v %v", c.Name, refused, got, wantRefused, c.names)
+	}
+}
+
+func same[T comparable](t *testing.T, round int, c Caller, what string, got, want []T, err error, refused bool) {
+	t.Helper()
+	switch {
+	case refused && err == nil:
+		t.Errorf("round %d, %s: %s: the area refuses this caller, the reader answered %+v", round, c.Name, what, got)
+	case !refused && err != nil:
+		t.Errorf("round %d, %s: %s: %v", round, c.Name, what, err)
+	case !refused && !slices.Equal(got, want):
+		t.Errorf("round %d, %s: %s: got %+v, a direct read gives %+v", round, c.Name, what, got, want)
+	}
+}
+
+// direct asks the area without the client under test, and reports whether it refused.
+func (w *World) direct(t *testing.T, c Caller, document string, variables map[string]any, out any) (refused bool) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"query": document, "variables": variables})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/graphql", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	w.handler.ServeHTTP(rec, req)
+	var answer struct {
+		Data   json.RawMessage
+		Errors []struct{ Message string }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("direct read: HTTP %d %s", rec.Code, rec.Body)
+	}
+	if len(answer.Errors) > 0 {
+		return true
+	}
+	if err := json.Unmarshal(answer.Data, out); err != nil {
+		t.Fatal(err)
+	}
+	return false
+}
+
+type resolver struct{}
+
+// visible applies the same three checks as the services: authority, tenant, customer scope.
+func visible(ctx context.Context, required auth.Authority, tokens []string) ([]row, error) {
+	scope, err := auth.AuthorizeScoped(ctx, required)
+	if err != nil {
+		return nil, err
+	}
+	tenant, _ := core.TenantFromContext(ctx)
+	var out []row
+	for _, r := range rows {
+		if r.tenant == tenant && (tokens == nil || slices.Contains(tokens, r.token)) &&
+			(!scope.IsScoped() || slices.Contains(scope.Anchors(), "customer:"+r.customer)) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (*resolver) DevicesByToken(ctx context.Context, args struct{ Tokens []string }) ([]*device, error) {
+	found, err := visible(ctx, auth.DeviceRead, args.Tokens)
+	return devicesOf(found), err
+}
+
+func (*resolver) Devices(ctx context.Context, args struct {
+	Criteria struct {
+		PageNumber, PageSize int32
+		DeviceType           *string
+	}
+}) (*page, error) {
+	found, err := visible(ctx, auth.DeviceRead, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &page{found}, nil
+}
+
+func (*resolver) DeviceStatesByDeviceToken(ctx context.Context, args struct{ DeviceTokens []string }) ([]*state, error) {
+	found, err := visible(ctx, auth.StateRead, args.DeviceTokens)
+	out := []*state{}
+	for _, r := range found {
+		out = append(out, &state{r})
+	}
+	return out, err
+}
+
+func devicesOf(found []row) []*device {
+	out := []*device{}
+	for _, r := range found {
+		out = append(out, &device{r})
+	}
+	return out
+}
+
+type page struct{ rows []row }
+
+func (p *page) Results() []*device  { return devicesOf(p.rows) }
+func (p *page) Pagination() *paging { return &paging{int32(len(p.rows))} }
+
+type paging struct{ total int32 }
+
+func (p *paging) TotalRecords() int32 { return p.total }
+
+type deviceType struct{}
+
+func (deviceType) Token() string { return "pump" }
+
+type esim struct{}
+
+func (*esim) Eid() *string                  { return nil }
+func (*esim) Iccid() *string                { return nil }
+func (*esim) ActiveProfile() *string        { return nil }
+func (*esim) ConnectivityProvider() *string { return nil }
+func (*esim) Source() string                { return "" }
+func (*esim) ObservedAt() string            { return "" }
+
+type device struct{ row }
+
+func (d *device) Token() string          { return d.token }
+func (d *device) Name() *string          { return &d.name }
+func (d *device) Description() *string   { return nil }
+func (d *device) ExternalId() *string    { id := d.tenant + "/" + d.token; return &id }
+func (d *device) DeviceType() deviceType { return deviceType{} }
+func (d *device) Esim() *esim            { return nil }
+
+type state struct{ row }
+
+func (s *state) DeviceToken() string         { return s.token }
+func (s *state) Active() bool                { return s.active }
+func (s *state) LastConnectTime() *string    { at := "2026-11-01T00:00:00Z"; return &at }
+func (s *state) LastDisconnectTime() *string { return nil }
+func (s *state) LastActivityTime() *string   { return nil }
+func (s *state) InactivityTimeout() int32    { return 600 }
+func (s *state) PresenceSource() string      { return "ASSERTED" }
