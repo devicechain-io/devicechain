@@ -603,7 +603,7 @@ Un marcador empieza con la última lectura guardada del dispositivo y cambia cua
 En **Umbrales**, indica la clave de medición, el valor donde empieza la banda y su severidad. Puedes
 darle un nombre, como *Demasiado caliente*. El nombre de la banda activa aparece en la información
 emergente y está disponible para los lectores de pantalla. Las bandas determinan el color del
-marcador para las mediciones numéricas que las tengan. Las mediciones sin bandas siguen usando **Avisar si el valor es igual o superior al umbral**, y las
+marcador para las mediciones numéricas que las tengan. Las mediciones sin bandas siguen usando **Advertir a partir de**, y las
 lecturas de texto siguen admitiendo el **Texto del estado de advertencia**.
 
 - Para cambiar el equipo o la sala que muestran los widgets vinculados, elige una ranura de

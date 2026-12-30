@@ -3289,7 +3289,9 @@ Vista previa. Rota una credencial del proveedor con el acceso suspendido
 
 Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
 Elige trust, identity-db, fleet-db, adoption o signing con --credential.
-Proporciona todos los archivos actuales de CA y de valores fijados (*pins*), incluidos los del punto de conexión OIDC externo y la URL de retorno. Sustituye solo el material que vas a rotar.
+Proporciona todos los archivos actuales de CA y de valores fijados (*pins*), incluidos
+los del punto de conexión OIDC externo y la URL de retorno. Sustituye solo el material
+que vas a rotar.
 Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 --candidate-secret. signing genera una clave sellada sin conexión.
 Se cierran ambas rutas y se detienen ambas cargas de trabajo. Con --compromised se
