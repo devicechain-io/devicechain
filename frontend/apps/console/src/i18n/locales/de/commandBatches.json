@@ -177,7 +177,7 @@
   "unconstrainedHint": "Das Profil dieses Geräts schränkt nicht ein, was gesendet werden darf; dies sind daher Vorschläge, nicht die vollständige Menge.",
   "undecidedNothingCreated": "Über den Stapel konnte nicht entschieden werden, daher wurde nichts angelegt und an kein Gerät etwas gesendet. Die Anfrage kann einfach erneut versucht werden.",
   "unreadableAnswer": "Die Plattform antwortete weder mit einem Stapel noch mit einer Ablehnung.",
-  "unreadableNothingKnown": "Ob der Stapel angelegt wurde, ist nicht bekannt. Prüfen Sie die Stapelliste, bevor Sie erneut auslösen. Eine Wiederholung mit derselben Anfrage verwendet deren Token erneut, um der Flotte keine zweite Kopie zu senden.",
+  "unreadableNothingKnown": "Ob der Stapel angelegt wurde, ist nicht bekannt. Prüfen Sie die Stapelliste, bevor Sie erneut auslösen. Eine Wiederholung mit derselben Anfrage verwendet deren ID erneut, um der Flotte keine zweite Kopie zu senden.",
   "versionOption": "v{{version}}",
   "versionOptionLabelled": "v{{version}} — {{label}}",
   "vocabularyUnavailable": "Die veröffentlichten Befehle dieses Geräts konnten nicht gelesen werden, daher ist der Befehlsschlüssel Freitext. Die Plattform prüft ihn in jedem Fall.",

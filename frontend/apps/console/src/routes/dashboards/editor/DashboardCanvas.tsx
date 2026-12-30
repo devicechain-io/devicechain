@@ -636,7 +636,8 @@ export function DashboardCanvas({
         onSelect(null);
         setPickingFor(null);
       }}
-      style={{ position: 'relative', width: '100%', height: '100%', overflow: 'auto' }}
+      // Isolated: the canvas stacks its own bars above its widgets, never above a menu of the page.
+      style={{ position: 'relative', width: '100%', height: '100%', overflow: 'auto', isolation: 'isolate' }}
     >
       <label
         className="sticky left-0 top-0 z-[400] flex items-center gap-2 bg-background px-3 py-2 text-sm"

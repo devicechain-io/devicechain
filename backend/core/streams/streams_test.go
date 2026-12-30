@@ -23,7 +23,7 @@ func TestAllIsWellFormed(t *testing.T) {
 			t.Errorf("suffix %q is declared twice", s.Suffix)
 		}
 		seen[s.Suffix] = true
-		if s.Shape == ShapeTenantDevice {
+		if s.Shape == ShapeTenantDevice || s.Shape == ShapeGatewayDesired {
 			if s.DeviceReconnect != RefuseOnReconnect && s.DeviceReconnect != BufferOnReconnect {
 				t.Errorf("%q must declare a reconnect policy", s.Suffix)
 			}
@@ -103,11 +103,20 @@ func TestIsPerDevice(t *testing.T) {
 	}
 }
 
+func TestGatewayDesiredStream(t *testing.T) {
+	s := bySuffix[GatewayDesired]
+	if s.Tier != Cold || s.MaxBytesCap != 0 || s.Retention != RetentionLimits || s.DeviceReconnect != RefuseOnReconnect ||
+		len(s.Writers) != 1 || s.Writers[0] != "device-management" || len(s.Readers) != 0 || IsPerDevice(s.Suffix) {
+		t.Fatalf("wrong gateway desired stream contract: %+v", s)
+	}
+}
+
 func TestShapeOf(t *testing.T) {
 	cases := map[string]Shape{
 		InboundEvents:       ShapeTenant,
 		DeviceCommands:      ShapeTenantDevice,
 		DeviceEventsCapture: ShapeDeviceEvents,
+		GatewayDesired:      ShapeGatewayDesired,
 		// An unknown suffix must default to the ordinary tenant shape. The other two
 		// shapes each imply a subject level no publish would ever fill, so guessing
 		// either for an undeclared suffix builds a stream nothing lands in.
@@ -344,7 +353,8 @@ func TestDormantStreamsArePinned(t *testing.T) {
 func TestPlatformAuthoredStreamsArePinned(t *testing.T) {
 	want := map[string]bool{
 		ResolvedEvents: true, DerivedEvents: true, DeviceAttribute: true, DeviceCommands: true,
-		DeviceDesired: true, ConnectorDispatch: true, DetectionRulesPublished: true, DeviceRoster: true,
+		DeviceDesired: true, GatewayDesired: true,
+		ConnectorDispatch: true, DetectionRulesPublished: true, DeviceRoster: true,
 		GeoFenceSetManifest: true, EntityDeleted: true, AlarmEvents: true, RaiseAlarm: true, FailedEvents: true,
 		DeviceOwnership: true, AgentActuationKills: true, ControlClaimHeads: true,
 	}

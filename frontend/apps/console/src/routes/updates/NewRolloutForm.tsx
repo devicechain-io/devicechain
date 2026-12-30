@@ -136,12 +136,12 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
 
   return (
     <div className="space-y-4">
+      <FormField label={t('rolloutFieldName')} htmlFor="rollout-name" description={t('rolloutFieldNameHelp')}>
+        <Input id="rollout-name" value={name} onChange={(e) => setName(e.target.value)} />
+      </FormField>
       <FormField label={t('rolloutFieldToken')} htmlFor="rollout-token">
         <Input id="rollout-token" value={token} onChange={(e) => setToken(e.target.value)} />
         {token && !tokenOk && <p className="mt-1 text-sm text-destructive">{t('tokenInvalid')}</p>}
-      </FormField>
-      <FormField label={t('rolloutFieldName')} htmlFor="rollout-name" description={t('rolloutFieldNameHelp')}>
-        <Input id="rollout-name" value={name} onChange={(e) => setName(e.target.value)} />
       </FormField>
       <FormField label={t('rolloutFieldArtifact')} htmlFor="rollout-artifact" description={t('rolloutFieldArtifactHelp')}>
         <Combobox
@@ -195,7 +195,7 @@ export function NewRolloutForm({ onCreated }: { onCreated: (token: string) => vo
       <ScheduleEditor schedule={schedule} onChange={setSchedule} onStartInvalid={setStartInvalid} />
       <section aria-labelledby="rollout-stages" className="space-y-3 border-t pt-4">
         <h3 id="rollout-stages" className="text-sm font-semibold">{t('rolloutStagesTitle')}</h3>
-        <CheckboxField label={t('rolloutStagedToggle')} checked={staged} onChange={toggleStaged} />
+        <CheckboxField data-shot="rollout-staged" label={t('rolloutStagedToggle')} checked={staged} onChange={toggleStaged} />
         <HintText size="md">{t('rolloutStagedHelp')}</HintText>
         {staged && <CohortEditor cohorts={cohorts} groupOptions={groupOptions} onChange={setCohorts} />}
       </section>

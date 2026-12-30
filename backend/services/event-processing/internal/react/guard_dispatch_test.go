@@ -89,11 +89,16 @@ func TestGuardGatesRaiseButNeverClear(t *testing.T) {
 	d = NewDispatcher(fakeResolver{rule: guardedAlarmRule(`value > 100.0`), found: true}, nil, alarm, nil, nil, newFakeMetrics())
 	resolved := raisedEvt(nil)
 	resolved.Edge = runtime.EdgeResolved
+	resolved.RaisedTime = resolved.OccurredTime.Add(-time.Second)
+	resolved.PreviousClearedTime = resolved.OccurredTime.Add(-2 * time.Second)
 	if out := d.Dispatch(context.Background(), resolved).Outcome; out != Done {
 		t.Fatalf("falling: outcome = %v, want Done", out)
 	}
 	if len(alarm.raised) != 1 || alarm.raised[0].Edge != runtime.EdgeResolved {
 		t.Fatalf("falling: the structural clear must dispatch regardless of the guard, got %+v", alarm.raised)
+	}
+	if clear := alarm.raised[0]; !clear.RaisedTime.IsZero() || clear.PreviousClearedTime != resolved.PreviousClearedTime {
+		t.Fatalf("guarded clear must not reconstruct a refused raise: %+v", clear)
 	}
 }
 

@@ -362,6 +362,7 @@ type Api struct {
 	// Areas3D admits writes of three-dimensional geofences (geofence_height.go). Off by default:
 	// a pod of the previous release cannot evaluate them.
 	Areas3D bool
+	Zones3D bool
 
 	// CalculatedMetricsCeiling, when set, supplies how many calculated metrics one of the
 	// tenant's profiles may publish. NIL MEANS THE PLATFORM DEFAULT, WHICH IS ZERO: with

@@ -16,6 +16,9 @@ const refusalCodes = new Set([
 ]);
 export const reviewErrorKey = (code: string | undefined) => code && refusalCodes.has(code) ? code : undefined;
 
+/** A REVIEW_REFUSED message without the engine's own code in front of it, unless the code is all there is. */
+export const reviewRefusalReason = (message: string) => message.replace(/^[A-Z_]+: (?=\S)/, '');
+
 export function Outcome({ outcome }: { outcome: string }) {
   const { t } = useTranslation('automationReview');
   const variant = outcome === 'PASSED' ? 'success' : outcome === 'FAILED' ? 'destructive'

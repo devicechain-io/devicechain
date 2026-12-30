@@ -3035,6 +3035,7 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     private readonly min;
     private readonly max;
     private readonly periodMs;
+    private readonly onOff;
     private readonly timers;
     constructor(config?: SyntheticDataSourceConfig);
     subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void;
@@ -3068,6 +3069,7 @@ export declare class SyntheticDataSource implements WidgetDataSource, WidgetActi
     readMemberSeeds(deviceTokens: readonly string[], _plan: MemberSeedPlan, onSeed: (deviceToken: string, seed: MemberSeed | null) => void): Promise<void>;
     disposeAll(): void;
     private valueFor;
+    private waveform;
 }
 ```
 
@@ -3081,6 +3083,7 @@ export interface SyntheticDataSourceConfig {
     min?: number;
     max?: number;
     periodMs?: number;
+    onOff?: readonly string[];
 }
 ```
 

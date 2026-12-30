@@ -348,6 +348,9 @@ func TestStreamMaxBytesFor(t *testing.T) {
 	if got := n.StreamMaxBytesFor("inbound-events"); got != DefaultStreamMaxBytes {
 		t.Errorf("hot suffix got %d, want %d", got, DefaultStreamMaxBytes)
 	}
+	if got := n.StreamMaxBytesFor(streams.GatewayDesired); got != DefaultStreamMaxBytesCold {
+		t.Errorf("gateway desired reserves %d, want %d", got, DefaultStreamMaxBytesCold)
+	}
 	if got := n.StreamMaxBytesFor("device-roster"); got != DefaultStreamMaxBytesCold {
 		t.Errorf("cold suffix got %d, want %d", got, DefaultStreamMaxBytesCold)
 	}

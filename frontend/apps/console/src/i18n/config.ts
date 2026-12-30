@@ -77,7 +77,7 @@ export const SUPPORTED_LOCALES: Locale[] = [
   { code: 'en', label: 'English', badge: 'EN' },
   { code: 'es', label: 'Español', badge: 'ES' },
   { code: 'de', label: 'Deutsch', badge: 'DE' },
-  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'approvalsInbox', 'audit', 'automationReview', 'basemap', 'boardReports', 'branding', 'browse', 'buildings', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'deviceSilence', 'devices', 'edgeAgents', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'solutionSetup', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions'] },
+  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'approvalsInbox', 'audit', 'automationReview', 'basemap', 'boardReports', 'branding', 'browse', 'buildings', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'deviceSilence', 'devices', 'edgeAgents', 'entities', 'explorer', 'facets', 'home', 'identities', 'identityProviders', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'provisioning', 'roles', 'security', 'solutionSetup', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions', 'zones'] },
 ];
 
 export const DEFAULT_LOCALE = 'en';
@@ -97,6 +97,7 @@ export const LOCALE_STORAGE_KEY = 'dc.locale';
 // list one namespace per remaining screen.
 export const NAMESPACES = [
   'alarmMaintenance',
+  'zones',
   'bulkChanges',
   'common',
   'home',

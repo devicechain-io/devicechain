@@ -73,24 +73,9 @@ type Recipe struct {
 	Dashboard   string   `json:"dashboard"`
 }
 
-// Metric is one reading of the device.
-type Metric struct {
-	Key      string `json:"key"`
-	Name     string `json:"name"`
-	DataType string `json:"dataType"`
-	Unit     string `json:"unit,omitempty"`
-}
+type Metric = solutionwire.Reading
 
-// Alarm raises while a reading compares true, or once it has for ForSeconds.
-type Alarm struct {
-	Key        string   `json:"key"`
-	Name       string   `json:"name"`
-	Metric     string   `json:"metric"`
-	Op         string   `json:"op"`
-	Threshold  *float64 `json:"threshold"`
-	ForSeconds int      `json:"forSeconds,omitempty"`
-	Severity   string   `json:"severity"`
-}
+type Alarm solutionwire.Alarm
 
 var (
 	dataTypes  = []string{"DOUBLE", "INT", "BOOLEAN"}

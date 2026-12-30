@@ -1321,6 +1321,13 @@ claimReadinessCensus:
 fleetSnapshotScalePreview:
   enabled: false
 
+# Preview. Let prism and corridor zones be saved in a local frame. Independent of areas3dPreview.
+# Turn it on in an upgrade of its own, after every device-management and event-processing pod, and
+# the recovery tools, run a release that has it. Turning it off again refuses new ones and edits;
+# stored zones stay in force and can be deleted.
+zones3dPreview:
+  enabled: false
+
 # Preview. Accept geofences with a height range and boxes in a local frame, and gate crossing rules. Turn it on in an upgrade of its own, after every
 # service runs v2.1 or later: an earlier event-processing pod cannot evaluate such a fence and
 # skips the check. Turning it off again refuses new ones; stored fences keep working, and gate
@@ -2661,7 +2668,7 @@ functionalAreas:
       #                                  # so values above ~50000 cannot be reached from the console: the draft reports
       #                                  # the slow tail as timed out before this deadline would.
       # maxPromptBytes: 131072           # cap on an inbound prompt (+ its schema context); 128 KiB default
-      # maxOutputTokens: 2048            # cap on the provider's generated output for one call (a rule candidate is small)
+      # maxOutputTokens: 8192            # cap on the provider's generated output for one call, its thinking included
       # inferenceRequestsPerMinute: 30   # PLATFORM per-tenant rate ceiling. Declared per minute: drafting is a
       #                                  # human-paced authoring action. One draft costs up to 3 provider calls
       #                                  # (the bounded repair loop), so 30/min is ~10 drafts a minute sustained.

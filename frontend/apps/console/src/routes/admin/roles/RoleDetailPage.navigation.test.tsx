@@ -84,6 +84,9 @@ describe('RoleDetailPage across a direct role-to-role navigation', () => {
   it('the form shows the NEW role, and Save writes the new role’s values', async () => {
     renderAt('/admin/roles/tenant/viewer', ['/admin/roles/tenant/editor']);
     await waitFor(async () => expect(await nameValue()).toBe('Viewer Role'));
+    // The page, and through it the path above it, is called by the role's name; its ID can be copied.
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Viewer Role');
+    expect(screen.getByText('viewer')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'go-/admin/roles/tenant/editor' }));
     await waitFor(async () => expect(await nameValue()).toBe('Editor Role'));

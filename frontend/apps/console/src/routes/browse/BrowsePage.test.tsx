@@ -56,7 +56,7 @@ describe('BrowsePage', () => {
     h.preview.mockResolvedValue({
       valid: true,
       error: null,
-      members: { results: [{ id: 'd-1', token: 'pump-1' }], pagination: { totalRecords: 1 } },
+      members: { results: [{ id: '4711', token: 'pump-1', name: 'North pump' }], pagination: { totalRecords: 1 } },
     });
     h.selector = null;
     h.claims = { authorities: ['device:read', 'device:write'], scopeAnchors: [] };
@@ -123,7 +123,8 @@ describe('BrowsePage', () => {
     h.selector = 'zone == "north"';
     h.claims = { authorities: ['device:read'], scopeAnchors: [] };
     renderListPage(<BrowsePage />);
-    expect(await screen.findByText('pump-1')).toBeTruthy();
+    const row = (await screen.findByText('pump-1')).closest('tr') as HTMLElement;
+    expect(row.textContent).toBe('North pumppump-1');
     expect(screen.queryByRole('button', { name: new RegExp(t('browse:saveAsGroup')) })).toBeNull();
   });
 });

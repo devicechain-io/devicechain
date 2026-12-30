@@ -34,5 +34,5 @@
   "title": "Empaquetado de IA",
   "truncatedNotice": "Mostrando los primeros {{count}} de {{total}} proveedores. Los paneles de abajo no están completos — un nivel puede tener concedido un proveedor que no aparece aquí.",
   "unknownTierBadge": "nivel desconocido",
-  "unknownTierExplanation": "No existe ningún nivel con este token, así que nada resuelve a través de estas concesiones — ningún inquilino puede reportar un nivel que el catálogo no tiene. Se muestra porque esta es la única pantalla que puede revelarlo: ai-inference no puede comprobar un token de nivel cuando se escribe una concesión, ya que el catálogo vive en un plano al que su credencial no puede llegar. Desmarca cada modelo abajo para borrarlo."
+  "unknownTierExplanation": "No existe ningún nivel con este ID, así que nada resuelve a través de estas concesiones — ningún inquilino puede reportar un nivel que el catálogo no tiene. Se muestra porque esta es la única pantalla que puede revelarlo: ai-inference no puede comprobar un ID de nivel cuando se escribe una concesión, ya que el catálogo vive en un plano al que su credencial no puede llegar. Desmarca cada modelo abajo para borrarlo."
 }

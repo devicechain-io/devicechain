@@ -242,6 +242,9 @@ type Detection struct {
 	// for Aggregate. A Resolved is stamped at the event/deadline time the falling edge was
 	// observed.
 	At time.Time
+	// Emitted times, before this edge. RaisedAt is only set on a resolve.
+	PreviousFall time.Time
+	RaisedAt     time.Time
 	// Value is the scalar the detection is ABOUT, when one is meaningful: the crossing sample for
 	// Threshold/Repeating (the event's own gate-metric reading, via emitSample), the computed
 	// delta/rate for DeltaRate, and the window/session aggregate for CountWindow/SlidingAgg/Aggregate/
@@ -1663,11 +1666,12 @@ func (e *Engine) resolveAt(r Rule, key SeriesKey, at time.Time, latched bool) {
 		at = raisedAt
 		memo.at = at
 	}
+	// Stamp before replacing lastFall or deleting the emitted (possibly bumped) raise.
+	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at, Edge: EdgeResolved}))
 	delete(e.raised, key)
 	delete(e.raiseInputs, key)
 	e.fell[key] = memo
 	e.lastFall[key] = at
-	e.out = append(e.out, e.stamp(Detection{RuleID: r.ID, Series: key.Series, Kind: r.Kind, At: at, Edge: EdgeResolved}))
 }
 
 // ClearRaised drops the two-edge latch for a series WITHOUT emitting a Resolved — the escape hatch

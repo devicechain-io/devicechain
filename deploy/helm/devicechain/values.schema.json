@@ -656,6 +656,17 @@
         }
       }
     },
+    "zones3dPreview": {
+      "type": "object",
+      "description": "Preview opt-in for prism and corridor zones.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Accept prism and corridor zones. Turn it on in an upgrade of its own, after every device-management and event-processing pod runs a release that has it."
+        }
+      }
+    },
     "areas3dPreview": {
       "type": "object",
       "description": "Preview opt-in for three-dimensional areas.",

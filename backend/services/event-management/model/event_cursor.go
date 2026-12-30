@@ -108,8 +108,9 @@ func readCursorEventPage(ctx context.Context, manager *rdb.RdbManager,
 	// participate, with a STRICT comparison so the boundary itself cannot repeat.
 	// Apply lookahead as a scope after the queued Paginate scope; a plain Limit
 	// here would be overwritten when GORM executes Paginate during Find.
-	err = db.Where("(?, ?) > (events.occurred_time, events.event_id)", cursor.OccurredTime, cursor.EventID).
-		Scopes(func(db *gorm.DB) *gorm.DB { return db.Limit(int(size) + 1) }).Find(&rows).Error
+	db = db.Where("(?, ?) > (events.occurred_time, events.event_id)", cursor.OccurredTime, cursor.EventID).
+		Scopes(func(db *gorm.DB) *gorm.DB { return db.Limit(int(size) + 1) })
+	err = seekDeviceEvents(db, &Event{}, criteria).Find(&rows).Error
 	if err != nil {
 		return nil, pag, err
 	}

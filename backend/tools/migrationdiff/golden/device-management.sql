@@ -435,6 +435,8 @@ ALTER TABLE ONLY "device-management".fleet_target_snapshot_members
 ALTER TABLE ONLY "device-management".fleet_target_snapshots
  ADD CONSTRAINT fleet_target_snapshots_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_target_snapshots ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_target_snapshots_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".gateway_bindings
+ ADD CONSTRAINT gateway_bindings_pkey PRIMARY KEY (tenant_id, device_token);
 ALTER TABLE ONLY "device-management".geo_fence_geometry_blobs
  ADD CONSTRAINT geo_fence_geometry_blobs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".geo_fence_geometry_blobs ALTER COLUMN id SET DEFAULT nextval('"device-management".geo_fence_geometry_blobs_id_seq'::regclass);
@@ -1439,6 +1441,21 @@ BEGIN
  RETURN NULL;
 END;
 $$;
+CREATE FUNCTION "device-management".rotate_gateway() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ IF TG_OP = 'DELETE' THEN
+ DELETE FROM gateway_bindings WHERE tenant_id = OLD.tenant_id AND device_id = OLD.id AND device_token = OLD.token;
+ ELSIF OLD.gateway_id IS DISTINCT FROM NEW.gateway_id THEN
+ INSERT INTO gateway_bindings (tenant_id, device_token, device_id, generation)
+ VALUES (NEW.tenant_id, NEW.token, NEW.id, 1)
+ ON CONFLICT (tenant_id, device_token) DO UPDATE SET generation = gateway_bindings.generation + 1, device_id = NEW.id,
+ previous_session_id = NULL, previous_assignment_id = NULL, previous_expires_at = NULL;
+ END IF;
+ RETURN NULL;
+ END;
+ $$;
 CREATE FUNCTION "device-management".seed_alarm_cycle(a "device-management".alarms, next_id uuid) RETURNS uuid
  LANGUAGE plpgsql
  AS $$
@@ -2996,6 +3013,8 @@ CREATE TABLE "device-management".desired_publish_obligations (
  revision bigint NOT NULL,
  digest character varying(71) NOT NULL,
  cleared boolean DEFAULT false NOT NULL,
+ gateway_subject text DEFAULT ''::text NOT NULL,
+ frame_hash character varying(71) DEFAULT ''::character varying NOT NULL,
  CONSTRAINT desired_publish_obligations_attempt_id_check CHECK ((length(btrim((attempt_id)::text)) > 0)),
  CONSTRAINT desired_publish_obligations_boot_id_check CHECK ((length(btrim((boot_id)::text)) > 0)),
  CONSTRAINT desired_publish_obligations_device_token_check CHECK ((length(btrim((device_token)::text)) > 0)),
@@ -3808,6 +3827,21 @@ CREATE TABLE "device-management".fleet_target_snapshots (
  expires_at timestamp with time zone NOT NULL,
  created_by character varying(320) DEFAULT ''::character varying NOT NULL
 );
+CREATE TABLE "device-management".gateway_bindings (
+ tenant_id character varying(128) NOT NULL,
+ device_token character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ generation bigint NOT NULL,
+ bound_generation bigint,
+ gateway_id bigint,
+ confirmed boolean,
+ session_id text,
+ assignment_id text,
+ expires_at timestamp with time zone,
+ previous_session_id text,
+ previous_assignment_id text,
+ previous_expires_at timestamp with time zone
+);
 CREATE TABLE "device-management".geo_fence_geometry_blobs (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -4287,6 +4321,7 @@ CREATE TRIGGER record_alarm_cycle AFTER INSERT ON "device-management".alarms FOR
 CREATE TRIGGER record_alarm_transition AFTER UPDATE OF state, acknowledged, severity ON "device-management".alarms FOR EACH ROW WHEN ((((old.state)::text IS DISTINCT FROM (new.state)::text) OR (new.acknowledged AND (NOT old.acknowledged)) OR ((old.severity)::text IS DISTINCT FROM (new.severity)::text))) EXECUTE FUNCTION "device-management".record_alarm_cycle();
 CREATE TRIGGER release_deleted_prior_unit AFTER DELETE ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL))) EXECUTE FUNCTION "device-management".release_prior_unit();
 CREATE TRIGGER release_prior_unit AFTER UPDATE OF enabled, deleted_at, device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL) AND ((NOT new.enabled) OR (new.deleted_at IS NOT NULL) OR (new.device_id IS DISTINCT FROM old.device_id)))) EXECUTE FUNCTION "device-management".release_prior_unit();
+CREATE TRIGGER rotate_gateway AFTER INSERT OR DELETE OR UPDATE OF gateway_id ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".rotate_gateway();
 CREATE TRIGGER withhold_alarm_cycle AFTER UPDATE ON "device-management".alarms FOR EACH ROW WHEN (((new.position_derived IS NOT FALSE) AND (old.position_derived IS DISTINCT FROM new.position_derived))) EXECUTE FUNCTION "device-management".withhold_alarm_cycle();
 CREATE UNIQUE INDEX control_hold_outstanding ON "device-management".control_hold_intents USING btree (tenant_id) WHERE (NOT reopened);
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));

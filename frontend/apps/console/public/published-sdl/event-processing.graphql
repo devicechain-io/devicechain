@@ -197,6 +197,18 @@ type Query {
         input: CompareRuleVersionsInput!
     ): CompareRuleVersionsResult
 
+    """(Preview: may change in a minor release.) Only device-management may request export verdicts and a portable package as JSON."""
+    exportPackageSnapshot(
+        """(Preview: may change in a minor release.) Published rules and measurements as JSON."""
+        requestJson: String!
+    ): String!
+
+    """(Preview: may change in a minor release.) Only device-management may request a tested package plan as JSON. Saves nothing."""
+    planPackageSnapshot(
+        """(Preview: may change in a minor release.) Package, bindings and target snapshot as JSON."""
+        requestJson: String!
+    ): String!
+
     """
     (Preview: may change in a minor release.) Turns a solution recipe into the exact device bundle to approve,
     and tests every alarm in it with values on both sides of its limit. A recipe names what a device
@@ -328,8 +340,16 @@ enum SolutionDraftStatus {
     RATE_LIMITED
     """(Preview: may change in a minor release.) The model did not answer in time."""
     TIMED_OUT
-    """(Preview: may change in a minor release.) AI is not set up on this installation, or the tenant has not opted in to it."""
+    """(Preview: may change in a minor release.) AI is not set up on this installation, the tenant has not opted in to it, or no model is assigned to the tenant."""
     UNAVAILABLE
+    """(Preview: may change in a minor release.) The AI service is busy or could not answer. Try again later."""
+    BUSY
+    """(Preview: may change in a minor release.) The AI service is not set up correctly, for example its key is missing or was refused. An operator must correct it."""
+    MISCONFIGURED
+    """(Preview: may change in a minor release.) The model's answer was longer than allowed and was cut off. Ask for fewer readings or alarms."""
+    CUT_OFF
+    """(Preview: may change in a minor release.) The model declined the description."""
+    REFUSED
 }
 
 """Input to draftDetectionRuleFromText."""

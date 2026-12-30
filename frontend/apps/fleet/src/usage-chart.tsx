@@ -5,10 +5,10 @@ import { useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from './components/ui/button';
 
-export type BarState = 'complete' | 'partial' | 'missing' | 'absent';
+export type BarState = 'complete' | 'partial' | 'missing' | 'absent' | 'empty';
 export interface Bar { day: string; value: number | null; state: BarState }
 
-const fills = { complete: 'bg-primary', partial: 'bg-primary/45', missing: 'usage-gap', absent: '' };
+const fills = { complete: 'bg-primary', partial: 'bg-primary/45', missing: 'usage-gap', absent: '', empty: '' };
 
 export function useDay() {
   const { i18n } = useTranslation();
@@ -23,7 +23,7 @@ export function axisTop(max: number) {
   return [1, 2, 5, 10].map(step => step * power).find(top => top >= max)!;
 }
 
-/** One figure per day. A day without a sealed figure is a hatched gap, never a bar of height zero. */
+/** One figure per day. A day whose figure is missing is a hatched gap, never a bar of height zero. */
 export function UsageChart({ title, bars }: { title: string; bars: Bar[] }) {
   const { t, i18n } = useTranslation();
   const day = useDay();
@@ -32,7 +32,7 @@ export function UsageChart({ title, bars }: { title: string; bars: Bar[] }) {
   const top = axisTop(Math.max(0, ...bars.map(bar => bar.value ?? 0)));
   const full = (value: number | null) => value === null ? t('usage.unknown') : value.toLocaleString(i18n.language);
   const short = (value: number) => value.toLocaleString(i18n.language, { notation: 'compact' });
-  const states = (['complete', 'partial', 'missing', 'absent'] as const).filter(state => bars.some(bar => bar.state === state));
+  const states = (['complete', 'partial', 'missing', 'absent', 'empty'] as const).filter(state => bars.some(bar => bar.state === state));
 
   function onKeyDown(event: KeyboardEvent) {
     const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;

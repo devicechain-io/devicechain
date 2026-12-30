@@ -65,6 +65,8 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	mustExec(t, db, `INSERT INTO "device-management".building_pictures
 		(tenant_id,building_id,created_at,token,status,sha256,size_bytes,width_px,height_px,object_ref,created_by)
 		VALUES (?,?,now(),'plan','READY',repeat('a',64),100,1,1,'drill','drill')`, tenant, base)
+	mustExec(t, db, `INSERT INTO "device-management".gateway_bindings
+		(tenant_id, device_token, device_id, generation) VALUES (?, ?, ?, 1)`, tenant, tenant+"-dev", base+3)
 	// One current raise through the legacy writer, plus a previous cycle
 	// with the same ID in both tenants to exercise the composite cascade.
 	mustExec(t, db, `INSERT INTO "device-management".alarms

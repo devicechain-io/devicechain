@@ -5,12 +5,18 @@ package processor
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	dmcontract "github.com/devicechain-io/dc-device-management/contract"
+	dmmodel "github.com/devicechain-io/dc-device-management/model"
+	dmprocessor "github.com/devicechain-io/dc-device-management/processor"
 	"github.com/devicechain-io/dc-event-processing/internal/react"
+	"github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
+	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/stretchr/testify/require"
 )
 
 // TestWireAlarmEdgeMapping pins the runtime→wire edge translation (ADR-057): the alarmClient must map
@@ -80,4 +86,57 @@ func TestAlarmClientCarriesThePositionDependency(t *testing.T) {
 			t.Fatalf("requiresPosition on the wire = %v, want %v (always sent, never absent)", got.RequiresPosition, want)
 		}
 	}
+}
+
+type alarmEdgeAPI struct {
+	dmmodel.DeviceManagementApi
+	got *dmcontract.RaiseAlarmRequest
+}
+
+func (*alarmEdgeAPI) DevicesByToken(context.Context, []string) ([]*dmmodel.Device, error) {
+	return []*dmmodel.Device{{}}, nil
+}
+
+func (api *alarmEdgeAPI) ApplyRaiseAlarmRequest(_ context.Context, _ uint, req *dmmodel.RaiseAlarmRequest, _ string) error {
+	api.got = req
+	return nil
+}
+
+func TestAlarmEdgeWire(t *testing.T) {
+	ev := sendCmdEvent()
+	ev.Edge = runtime.EdgeResolved
+	rule := sendCmdRule()
+	rule.Severity = rules.SeverityMajor
+	rule.Actions = []rules.Action{{Type: rules.ActionRaiseAlarm, RaiseAlarm: &rules.RaiseAlarmAction{AlarmKey: "hot"}}}
+	send := func() *captureConnectorWriter {
+		w := &captureConnectorWriter{}
+		d := react.NewDispatcher(stubResolver{rule}, nil, NewAlarmClient(w), nil, nil, nopMetrics{})
+		require.Equal(t, react.Done, d.Dispatch(t.Context(), ev).Outcome)
+		require.NotEmpty(t, w.payload)
+		return w
+	}
+	ev.PreviousClearedTime = ev.OccurredTime.Add(-2 * time.Second)
+	ev.RaisedTime = ev.OccurredTime.Add(-time.Second)
+	w := send()
+	require.Contains(t, string(w.payload), "previousClearedTime")
+	require.Contains(t, string(w.payload), "raisedTime")
+
+	// The consumer calls the API before acknowledging the message.
+	api := &alarmEdgeAPI{}
+	var acks atomic.Int64
+	msg := messaging.NewConsumedMessage("dc.acme.raise-alarm", w.payload, 1, nil, countingAck{&acks})
+	rc := &dmprocessor.RaiseAlarmConsumer{Api: api, Reader: &scriptReader{msgs: []messaging.Message{msg}}}
+	require.NoError(t, rc.ExecuteInitialize(t.Context()))
+	require.NoError(t, rc.ExecuteStart(t.Context()))
+	defer rc.ExecuteStop(context.Background())
+	require.Eventually(t, func() bool { return acks.Load() == 1 }, 5*time.Second, time.Millisecond)
+	require.NotNil(t, api.got)
+	require.Equal(t, dmcontract.AlarmEdgeResolved, api.got.Edge)
+	require.True(t, api.got.PreviousClearedTime.Equal(ev.PreviousClearedTime))
+	require.True(t, api.got.RaisedTime.Equal(ev.RaisedTime))
+
+	ev.Edge = runtime.EdgeRaised
+	rise := send()
+	require.NotContains(t, string(rise.payload), "raisedTime")
+	require.Contains(t, string(rise.payload), "previousClearedTime")
 }

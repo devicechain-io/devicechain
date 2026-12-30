@@ -47,6 +47,10 @@ func runInference(ctx context.Context, res *inference.Resolver, metrics *Metrics
 		Prompt:          req.Prompt,
 		MaxOutputTokens: maxOutputTokens,
 	})
+	// Counted for BOTH entrypoints: an operator smoke test spends the same real budget
+	// a tenant draft does, so excluding it would understate what the key actually cost.
+	// Before the error: an answer that was cut off or declined was paid for too.
+	metrics.recordUsage(out.InputTokens, out.OutputTokens)
 	if err != nil {
 		// Classified by which deadline fired, not by the error's shape: only THIS
 		// deadline expiring, with the caller's own context still live, is the provider
@@ -56,16 +60,12 @@ func runInference(ctx context.Context, res *inference.Resolver, metrics *Metrics
 		}
 		return nil, err
 	}
-	// Counted for BOTH entrypoints: an operator smoke test spends the same real budget
-	// a tenant draft does, so excluding it would understate what the key actually cost.
-	metrics.recordUsage(out.InputTokens, out.OutputTokens)
 	return &InferenceResultResolver{candidate: out.Candidate, model: out.Model, provider: resolved.Token}, nil
 }
 
-// tenantSafeError coarsens an inference error for the TENANT-facing path. Two
-// sentinels are surfaced as-is because each is actionable by the caller and neither
-// reveals anything but the caller's own situation: ErrConsentRequired (the tenant opts
-// in) and ErrRateLimited (the caller retries shortly). Everything else collapses to
+// tenantSafeError coarsens an inference error for the TENANT-facing path. A sentinel is
+// surfaced as-is when what the caller should do next depends on it and it reveals nothing
+// about the provider, its endpoint or its key. Everything else collapses to
 // the bare ErrUnavailable sentinel with the detail logged server-side, so an
 // unprivileged caller never learns internal topology (the user-management URL, the
 // provider endpoint) or which specific gate tripped. The operator testAiProvider path
@@ -91,6 +91,12 @@ func tenantSafeError(err error) error {
 		// provider, how long — stays in the server log.
 		log.Info().Err(err).Msg("Tenant inference timed out")
 		return inference.ErrTimedOut
+	}
+	for _, cause := range []error{inference.ErrNoModel, inference.ErrMisconfigured, inference.ErrCutOff, inference.ErrRefused} {
+		if errors.Is(err, cause) {
+			log.Warn().Err(err).Msg("Tenant inference failed")
+			return cause
+		}
 	}
 	log.Warn().Err(err).Msg("Tenant inference failed")
 	return inference.ErrUnavailable

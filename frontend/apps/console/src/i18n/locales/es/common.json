@@ -1,5 +1,6 @@
 {
   "availableAfterUpgrade": "Este servidor todavía no ofrece esta función. Estará disponible cuando termine la actualización.",
+  "dimensionSelfRegistration": "Autorregistro",
   "notifications": "Notificaciones",
   "skipToContent": "Saltar al contenido",
   "add": "Añadir",
@@ -126,6 +127,7 @@
   "tryAgain": "Reintentar",
   "unitCallsPerSec": "llamadas/s",
   "unitReadingsPerSec": "lecturas/s",
+  "unitRegistrationsPerSec": "registros/s",
   "unitRequestsPerMin": "solicitudes/min",
   "commandWaitingForWindow": "Esperando la ventana de mantenimiento hasta {{until}}",
   "commandWaitingWindowTitle": "Ventana de mantenimiento: {{token}}",

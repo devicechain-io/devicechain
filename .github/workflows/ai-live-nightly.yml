@@ -1,0 +1,69 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Asks the real AI provider for drafts every night. Every other test of ai-inference uses recorded
+# answers, so a changed API, a withdrawn model or a prompt that stopped producing valid rules would
+# otherwise be found by hand. What it covers, what it costs and how to run it by hand:
+# backend/services/event-processing/internal/ailive/live_test.go.
+#
+# It is not a gate and must not become a required check: it depends on another company's service.
+# A failed scheduled run is reported by GitHub's own email, as for govulncheck-nightly.
+#
+# THE KEY. It is a secret of the ai-live-tests environment, which only main and release/v* can use.
+# Keep it so: no pull_request, pull_request_target, merge_group or workflow_run trigger, the key in the
+# env of the one step that calls the provider, no build in that step, and no uploaded artifact.
+name: ai-live-nightly
+
+on:
+  schedule:
+    # 07:10 UTC daily: off the hour, and twenty minutes after fuzz-nightly.
+    - cron: '10 7 * * *'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: The Anthropic model to ask
+        type: string
+        default: claude-sonnet-5-6
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-live-nightly
+  cancel-in-progress: false
+
+jobs:
+  live:
+    if: github.repository == 'devicechain-io/devicechain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: ai-live-tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # No cache: another workflow could have written it, and this job holds a key.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - name: go mod download
+        run: hack/go-mod-download.sh backend/services/event-processing
+
+      # The list check keeps a renamed test or a lost build tag from passing as an empty run.
+      - name: Build the test without the key
+        working-directory: backend/services/event-processing
+        run: |
+          go test -c -tags ailive -o "$RUNNER_TEMP/ailive.test" ./internal/ailive
+          test "$("$RUNNER_TEMP/ailive.test" -test.list '^TestLiveProvider$')" = TestLiveProvider
+
+      - name: Prove that the judges can fail
+        run: '"$RUNNER_TEMP/ailive.test" -test.v -test.timeout 5m -test.skip "^TestLiveProvider$"'
+
+      - name: Ask the provider
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_LIVE_MODEL: ${{ inputs.model }}
+        run: '"$RUNNER_TEMP/ailive.test" -test.v -test.timeout 12m -test.run "^TestLiveProvider$"'

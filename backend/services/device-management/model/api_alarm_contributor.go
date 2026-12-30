@@ -29,13 +29,9 @@ import (
 // ack/clear and the same alarm-events→notification flow (ADR-041/017).
 
 // ApplyAlarmContributorEdge applies one rule's edge to the (device, alarmKey) alarm and persists the
-// re-derived state (ADR-057). It is the KEPT device-management boundary the raise-alarm consumer calls
-// for BOTH edges (edge == AlarmEdgeRaised | AlarmEdgeResolved). ruleID is the contributor identity; a
-// raise carries the tier (severity) it raises at and, for a value-bearing rule, the triggering value.
-//
-// It is idempotent and order-independent by construction: the contributor reduction ignores a stale
-// edge and lets a resolve win a raise at an equal event time (RaiseAlarmRequest ordering contract), so
-// an at-least-once, out-of-order REACT stream re-derives one deterministic alarm state. severity is
+// re-derived state. The consumer calls ApplyRaiseAlarmRequest with the full wire request.
+// Stale decisions are ignored and a resolve wins a tie, so final contributor activity
+// is order-independent. Transition history depends on the available predecessors. Severity is
 // re-checked fail-closed even though the consumer validates, so no caller can drive a malformed tier
 // into the row. The consumer resolves the token. Creation checks that same device ID under lock.
 //
@@ -69,64 +65,92 @@ import (
 // here (position_classify.go).
 func (api *Api) ApplyAlarmContributorEdge(ctx context.Context, deviceId uint,
 	alarmKey, metricKey, ruleID, edge, severity string, value *float64, occurredTime time.Time, requiresPosition *bool) error {
-	return api.applyAlarmContributorEdge(ctx, deviceId, alarmKey, metricKey, ruleID, edge, severity, value, occurredTime, requiresPosition, nil)
+	return api.ApplyRaiseAlarmRequest(ctx, deviceId, &contract.RaiseAlarmRequest{
+		AlarmKey: alarmKey, MetricKey: metricKey, RuleID: ruleID, Edge: edge, Value: value,
+		OccurredTime: occurredTime, RequiresPosition: requiresPosition,
+	}, severity)
 }
 
-// ApplyRaiseAlarmRequest folds the same edge with any provenance supplied by REACT.
+// ApplyRaiseAlarmRequest folds the edge and any missing predecessors, oldest first.
 func (api *Api) ApplyRaiseAlarmRequest(ctx context.Context, deviceId uint, req *contract.RaiseAlarmRequest, severity string) error {
-	return api.applyAlarmContributorEdge(ctx, deviceId, req.AlarmKey, req.MetricKey, req.RuleID, req.Edge,
-		severity, req.Value, req.OccurredTime, req.RequiresPosition, req.DisplaySource)
-}
-
-func (api *Api) applyAlarmContributorEdge(ctx context.Context, deviceId uint,
-	alarmKey, metricKey, ruleID, edge, severity string, value *float64, occurredTime time.Time, requiresPosition *bool, source *contract.AlarmDisplaySource) error {
-	if alarmKey == "" || ruleID == "" {
+	if req.AlarmKey == "" || req.RuleID == "" {
 		return fmt.Errorf("alarm-edge requires a non-empty alarm key and rule id")
 	}
 	// Only an explicit resolved token is a falling edge; empty (legacy) or "raised" is a raise — the
 	// same default as the wire contract, so an unstamped edge can never be mis-read as a clear.
-	raised := edge != AlarmEdgeResolved
+	raised := req.Edge != AlarmEdgeResolved
 	if raised && !AlarmSeverity(severity).Valid() {
 		return fmt.Errorf("alarm-edge: invalid raise severity %q", severity)
 	}
-	// Normalize the decision time to UTC so every stored contributor DecisionTs has one canonical zone:
-	// the serialized set is then byte-stable, and .Equal-based ordering is unaffected either way.
-	occurredTime = occurredTime.UTC()
-
 	// Retry the read-modify-write IN PROCESS on a CAS conflict so a lost race does not consume a
 	// delivery attempt: re-reading picks up the winner's version, and the fold is idempotent +
 	// order-independent so it converges. A persistent conflict past this cap still surfaces the
 	// conflict error, which is left unacked to the consumer's redelivery cap as the outer backstop — but under
 	// the realistic "one message per rule edge" volume a single in-process retry almost always wins.
 	const maxCASAttempts = 5
-	var err error
-	for attempt := 0; attempt < maxCASAttempts; attempt++ {
-		if err = api.applyContributorEdgeOnce(ctx, deviceId, alarmKey, metricKey, ruleID, raised, severity, value, occurredTime, requiresPosition, source); !errors.Is(err, errAlarmContributorConflict) {
-			return err // success (nil), an idempotent no-op (nil), or a non-conflict error
+	for attempt := 0; attempt < maxCASAttempts; {
+		more, err := api.applyContributorEdgeOnce(ctx, deviceId, *req, severity)
+		if errors.Is(err, errAlarmContributorConflict) {
+			attempt++
+			continue
+		}
+		if err != nil || !more {
+			return err
 		}
 	}
-	return err // exhausted in-process retries under sustained contention: left unacked for redelivery
+	return errAlarmContributorConflict
 }
 
-// applyContributorEdgeOnce is one read-modify-write attempt of the contributor fold; it returns
-// errAlarmContributorConflict when its optimistic CAS loses to a concurrent write, which the caller
-// retries. Split out so the CAS retry re-reads the row (and its fresh version) each attempt.
-func (api *Api) applyContributorEdgeOnce(ctx context.Context, deviceId uint,
-	alarmKey, metricKey, ruleID string, raised bool, severity string, value *float64, occurredTime time.Time, requiresPosition *bool, source *contract.AlarmDisplaySource) error {
+// applyContributorEdgeOnce commits at most one transition under the CAS on
+// the row used to choose it. more means a predecessor committed.
+func (api *Api) applyContributorEdgeOnce(ctx context.Context, deviceId uint, req contract.RaiseAlarmRequest, severity string) (bool, error) {
+	alarmKey, metricKey, ruleID := req.AlarmKey, req.MetricKey, req.RuleID
+	value, requiresPosition, source := req.Value, req.RequiresPosition, req.DisplaySource
+	raised, occurredTime := req.Edge != AlarmEdgeResolved, req.OccurredTime.UTC()
 	existing, err := api.alarmByOriginatorKey(ctx, string(entity.TypeDevice), deviceId, alarmKey)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	cs := contributorSet{}
 	if existing != nil {
 		if cs, err = decodeContributors(existing.Contributors); err != nil {
-			return err
+			return false, err
 		}
 	}
-	previous := cs[ruleID]
+	previous, exists := cs[ruleID]
+	// Only a resolve can vouch for its own raise. Use the emitted instant,
+	// including a zero-length episode, and ignore impossible chronology.
+	rise, fall := req.RaisedTime.UTC(), req.PreviousClearedTime.UTC()
+	canRaise := !raised && !rise.IsZero() && !rise.After(occurredTime)
+	if !canRaise {
+		rise = occurredTime
+	}
+	missedFall := !fall.IsZero() && fall.Before(rise) && previous.Active && !previous.DecisionTs.After(fall) &&
+		!cs.otherDecidedAfter(ruleID, fall)
+	missedRise := canRaise && AlarmSeverity(severity).Valid() && (!exists || previous.DecisionTs.Before(rise))
+	if missedRise && !exists {
+		// The edge names its device by token only. A raise older than this device may belong to a
+		// deleted one that had the same token, so it is not implied. A device whose readings are
+		// dated before it was created loses only the repair: a late raise is then dropped as stale.
+		created, err := api.deviceCreatedAt(ctx, deviceId)
+		if err != nil {
+			return false, err
+		}
+		missedRise = !rise.Before(created)
+	}
+	more := false
+	switch {
+	case missedFall:
+		raised, occurredTime, more = false, fall, true
+	case missedRise:
+		raised, occurredTime, more = true, rise, true
+	}
+	if more {
+		value, source = nil, nil
+	}
 	if !cs.apply(ruleID, raised, severity, occurredTime) {
-		return nil // stale or duplicate edge: nothing changed, nothing to persist (idempotent)
+		return false, nil // stale or duplicate edge: nothing changed, nothing to persist (idempotent)
 	}
 	// Carry provenance in the same CAS as the contributor and value. A legacy
 	// raise clears the corresponding reference, and resolves retain it.
@@ -161,7 +185,7 @@ func (api *Api) applyContributorEdgeOnce(ctx context.Context, deviceId uint,
 	}
 	encoded, err := cs.encode()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// A raised edge carries the triggering reading; a resolve carries none. A nil value leaves the
@@ -172,15 +196,25 @@ func (api *Api) applyContributorEdgeOnce(ctx context.Context, deviceId uint,
 	}
 
 	if existing == nil {
-		return api.createAlarmFromContributors(ctx, deviceId, alarmKey, metricKey,
+		err = api.createAlarmFromContributors(ctx, deviceId, alarmKey, metricKey,
 			newSeverity, anyActive, lastValue, encoded, occurredTime, requiresPosition)
+	} else {
+		err = api.updateAlarmFromContributors(ctx, existing, newSeverity, anyActive, lastValue, encoded, occurredTime, requiresPosition)
 	}
-	return api.updateAlarmFromContributors(ctx, existing, newSeverity, anyActive, lastValue, encoded, occurredTime, requiresPosition)
+	return more, err
+}
+
+// deviceCreatedAt is when the device row was created, or zero if it is gone (creating the alarm
+// then fails on the same missing row).
+func (api *Api) deviceCreatedAt(ctx context.Context, deviceId uint) (time.Time, error) {
+	var d Device
+	err := api.RDB.DB(ctx).Select("created_at").Where("id = ?", deviceId).Limit(1).Find(&d).Error
+	return d.CreatedAt, err
 }
 
 // createAlarmFromContributors persists a brand-new alarm row for a device that had none. The common
 // case is anyActive (the first raise) → an ACTIVE row + a RAISED event. The rare case is a resolve
-// arriving before its raise (REACT redelivery reordering): the derived state is CLEARED, and the row
+// without a recoverable raise (e.g. a legacy producer): the derived state is CLEARED, and the row
 // is still created — as a tombstone-bearing CLEARED row — so the later, event-time-OLDER raise is
 // rejected as stale rather than wrongly (re)raising the alarm. No event is emitted for that case: the
 // alarm never became visibly active.

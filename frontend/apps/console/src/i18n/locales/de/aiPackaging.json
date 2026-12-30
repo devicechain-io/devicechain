@@ -34,5 +34,5 @@
   "title": "KI-Paketierung",
   "truncatedNotice": "Die ersten {{count}} von {{total}} Anbietern werden angezeigt. Die folgenden Bereiche sind nicht vollständig – eine Stufe kann einen Anbieter freigeben, der hier nicht aufgeführt ist.",
   "unknownTierBadge": "unbekannte Stufe",
-  "unknownTierExplanation": "Es existiert keine Stufe mit diesem Token, daher wird über diese Freigaben nichts aufgelöst – kein Mandant kann eine Stufe melden, die der Katalog nicht kennt. Sie wird angezeigt, weil dies der einzige Bildschirm ist, der sie sichtbar machen kann: ai-inference kann einen Stufen-Token beim Schreiben einer Freigabe nicht prüfen, da der Katalog auf einer Ebene liegt, die seine Zugangsdaten nicht erreichen. Heben Sie die Auswahl aller Modelle unten auf, um sie zu entfernen."
+  "unknownTierExplanation": "Es existiert keine Stufe mit dieser ID, daher wird über diese Freigaben nichts aufgelöst – kein Mandant kann eine Stufe melden, die der Katalog nicht kennt. Sie wird angezeigt, weil dies der einzige Bildschirm ist, der sie sichtbar machen kann: ai-inference kann eine Stufen-ID beim Schreiben einer Freigabe nicht prüfen, da der Katalog auf einer Ebene liegt, die seine Zugangsdaten nicht erreichen. Heben Sie die Auswahl aller Modelle unten auf, um sie zu entfernen."
 }

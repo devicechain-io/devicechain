@@ -30,7 +30,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Pagination } from '@/components/ui/pagination';
 import { buildExpectation, parseDevices, type ExpectationRow, type ExpectationShape } from './expectations';
 import { ProtectionSection } from './ProtectionSection';
-import { Outcome, ReviewTable, reviewErrorKey, reviewPath } from './shared';
+import { Outcome, ReviewTable, reviewErrorKey, reviewPath, reviewRefusalReason } from './shared';
 
 const ROLES = ['INCIDENT', 'NORMAL'] as const;
 const SHAPES: ExpectationShape[] = ['raised', 'neverRaised', 'intent', 'neverIntent'];
@@ -115,7 +115,12 @@ function RunForm({ profileToken }: { profileToken: string }) {
       const result = await runAutomationReview(input);
       if (!result) { setError(t('noResult')); return; }
       navigate(reviewPath(result.token));
-    } catch (err) { const key = reviewErrorKey(serverErrorCode(err)); setError(key ? t(key) : errMessage(err)); }
+    } catch (err) {
+      const key = reviewErrorKey(serverErrorCode(err));
+      // A refused comparison says why (a window that ended too recently, say) only in the server's words.
+      if (key === 'REVIEW_REFUSED') setError(`${t(key)} ${t('serverReason', { reason: reviewRefusalReason(errMessage(err)) })}`);
+      else setError(key ? t(key) : errMessage(err));
+    }
     finally { inFlight.current = false; setBusy(false); }
   };
   return <SectionPanel title={t('run')}><form className="space-y-4" onSubmit={e => { e.preventDefault(); void submit(); }}>

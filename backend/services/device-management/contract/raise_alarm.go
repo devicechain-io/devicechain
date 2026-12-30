@@ -92,6 +92,11 @@ type RaiseAlarmRequest struct {
 	// construction. Legacy note: the retired measurement evaluator was latest-processed-wins with no
 	// equal-ts rule; the contributor-set integrator replaces that with this deterministic order.
 	OccurredTime time.Time `json:"occurredTime"`
+	// PreviousClearedTime is the last emitted resolve before this cycle.
+	// RaisedTime on an unguarded resolve is the emitted raise it closes.
+	// Zero means unknown. Neither timestamp contributes to message identity.
+	PreviousClearedTime time.Time `json:"previousClearedTime,omitzero"`
+	RaisedTime          time.Time `json:"raisedTime,omitzero"`
 }
 
 // AlarmDisplaySource is optional provenance for an accepted raise. TriggeredAt is
