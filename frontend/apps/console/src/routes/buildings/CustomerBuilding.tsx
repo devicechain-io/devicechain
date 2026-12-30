@@ -22,7 +22,7 @@ import { recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
 import { FloorPicker } from './FloorPicker';
 import { settled, toDevice, toFloor, toRoom, type FloorSelection } from './floor-selection';
-import { useDeviceNames, useRefresh } from './live';
+import { inBatches, useDeviceNames, useRefresh } from './live';
 import { LiveNotices, usePlanDevices } from './LiveDevices';
 import { PlanView } from './PlanView';
 import { RoomDeviceList } from './RoomDeviceList';
@@ -54,7 +54,7 @@ type AreaNames = ReadonlyMap<string, string>;
 /** What the areas of the rooms are called. Null until the first answer. Without one the rooms are numbered. */
 function useAreaNames({ floors }: BuildingView, session: Session): AreaNames | null {
   const key = [...new Set(floors.flatMap(({ rooms }) => rooms.flatMap(({ areaToken }) => areaToken ?? [])))].sort().join('\n');
-  const { data } = useQuery(() => (key ? getAreaNames(key.split('\n'), session) : Promise.resolve([])).catch(() => []), [key, session]);
+  const { data } = useQuery(() => inBatches(key ? key.split('\n') : [], (batch) => getAreaNames(batch, session)), [key, session]);
   return useMemo(() => data && new Map(data.map((area) => [area.token, recordName(area)])), [data]);
 }
 

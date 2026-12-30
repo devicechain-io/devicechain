@@ -40,9 +40,10 @@ export default function BuildingPage() {
   const { claims } = useAuth();
   const session = useTenantSession();
   // Another scope or other rights are another page: nothing that was read under the old ones stays.
-  if (isScoped(claims) && hasAuthority(claims, 'device:read')) return <CustomerBuilding key={JSON.stringify([session, token, claims?.scopeAnchors, claims?.authorities])} token={token} />;
+  const reader = JSON.stringify([session, token, claims?.scopeAnchors, claims?.authorities]);
+  if (isScoped(claims) && hasAuthority(claims, 'device:read')) return <CustomerBuilding key={reader} token={token} />;
   if (!mayReadBuildings(claims)) return <PageShell title={token}><EmptyState description={t('notAllowed')} /></PageShell>;
-  return <Building key={`${session} ${token}`} token={token} />;
+  return <Building key={reader} token={token} />;
 }
 
 function Building({ token }: { token: string }) {
