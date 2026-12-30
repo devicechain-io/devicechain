@@ -156,7 +156,7 @@ usa `delegatedAlarmAckForReview`, `approveDelegatedAlarmAck` y `rejectDelegatedA
 Todo el flujo queda **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
 **Planos de edificios (vista previa).** En device-management: las consultas `buildings`, `buildingsByToken`, `publishedBuilding`,
-`buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` y `buildingDraft`; las mutaciones `createBuilding`, `saveBuildingDraft`,
+`buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` y `buildingDraft`; las mutaciones `createBuilding`, `saveBuildingDraft`, `refreshBuildingFrame`,
 `publishBuilding`, `rollbackBuilding`, `deleteBuilding`, `placeDevice` y `unplaceDevice`; el documento del plano que transportan
 (`schemaVersion` de 1 a 3); las direcciones que guardan y leen las imágenes de planta; y las páginas
 [Edificios](../user-guide/buildings.md) de la consola. Promoción: la regla predeterminada de dos versiones menores.

@@ -80,7 +80,26 @@ func TestRoomPublishFrame(t *testing.T) {
 	_, err := api.UpdateLocalFrame(ctx, "site", &LocalFrameUpdateRequest{Latitude: setTo(48)})
 	require.NoError(t, err)
 	_, err = api.publishBuilding(ctx, "hq", stamp, 0, "author", a)
-	require.ErrorContains(t, err, "frame")
+	require.ErrorContains(t, err, "refreshBuildingFrame")
+	_, err = api.ReviewRoomFences(ctx, "hq", stamp)
+	require.ErrorContains(t, err, "refreshBuildingFrame")
+}
+
+func TestRefreshBuildingFrameStaleConfirmation(t *testing.T) {
+	api, ctx, _ := ownedRoom(t)
+	stamp := roomDraft(t, api, ctx, "a")
+	old := reviewRooms(t, api, ctx, stamp)
+	_, err := api.UpdateLocalFrame(ctx, "site", &LocalFrameUpdateRequest{Latitude: setTo(48)})
+	require.NoError(t, err)
+	b, err := api.RefreshBuildingFrame(ctx, "hq", stamp)
+	require.NoError(t, err)
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "editor", old...)
+	require.ErrorIs(t, err, ErrBuildingConflict)
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "editor", old...)
+	require.ErrorContains(t, err, "previewBuildingPublication")
+	fresh := reviewRooms(t, api, ctx, buildingStamp(b))
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "editor", fresh...)
+	require.NoError(t, err)
 }
 
 func TestRoomPublishBudget(t *testing.T) {
