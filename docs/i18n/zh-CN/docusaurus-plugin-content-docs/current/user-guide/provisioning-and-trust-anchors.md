@@ -9,8 +9,8 @@ import GuideShot from '@site/src/components/GuideShot';
 
 本章面向**租户管理员**，介绍如何在不逐台创建、配置设备的前提下，把成批设备接入 DeviceChain。内容涉及侧边栏 **Connect**（连接）下和设备页面上的三项功能：
 
-- **Provisioning Profiles**（预配置文件）：设备群自行注册所用的共享入口。
-- **Trust Anchors**（信任锚）：你的租户信任的、用来为设备证书担保的证书颁发机构。
+- **Provisioning profiles**（预配置文件）：设备群自行注册所用的共享入口。
+- **Trust anchors**（信任锚）：你的租户信任的、用来为设备证书担保的证书颁发机构。
 - **证书凭据**：设备使用客户端证书而不是令牌或密码登录。
 
 这两个页面需要 `device:read` 权限才能打开，需要 `device:write` 权限才能做出任何更改。仅限于租户部分客户或分组的成员看不到它们。
@@ -23,7 +23,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **预配置文件**（provisioning profile）让设备群自行注册。每台设备出厂时带有同一组密钥和机密，第一次通电时自行报到，你无需先创建每一台设备。本章讲控制台一侧。固件如何发出请求、会收到什么应答，参见[设备自注册](/guides/device-self-registration)。
 
-打开 **Connect → Provisioning Profiles**。列表显示每个预配置文件的名称、ID、设备类型和策略，它已注册的设备数（若设有上限则与上限对比），以及状态，其中**已禁用**、**已过期**或标有 **Rotate required**（需要轮换）的预配置文件会带徽标。
+打开 **Connect → Provisioning profiles**。列表显示每个预配置文件的名称、ID、设备类型和策略，它已注册的设备数（若设有上限则与上限对比），以及状态，其中**已禁用**、**已过期**或标有 **Rotate required**（需要轮换）的预配置文件会带徽标。
 
 ### 创建预配置文件 {#creating-a-profile}
 
@@ -58,7 +58,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 信任锚 {#trust-anchors}
 
-**信任锚**（trust anchor）是一份证书颁发机构（CA）证书。只有证书链通向你已登记的某个信任锚时，设备证书才会被接受。打开 **Connect → Trust Anchors**。列表显示每个信任锚的主体、过期时间，以及有多少凭据和预配置文件在使用它，已禁用、已过期或 **Expires in N d**（N 天后过期）的信任锚会带徽标。
+**信任锚**（trust anchor）是一份证书颁发机构（CA）证书。只有证书链通向你已登记的某个信任锚时，设备证书才会被接受。打开 **Connect → Trust anchors**。列表显示每个信任锚的主体、过期时间，以及有多少凭据和预配置文件在使用它，已禁用、已过期或 **Expires in N d**（N 天后过期）的信任锚会带徽标。
 
 <GuideShot id="trust-anchors-list" alt="Trust anchors（信任锚）页面。描述说明这些是本租户信任的、用来为其设备的客户端证书担保的证书颁发机构。右上角有 New trust anchor 按钮。表格只有一行：Acme device CA，ID acme-device-ca，主体 CN=Acme Device CA,O=Acme Properties，一个过期日期，In use 为“Credentials 0 · Profiles 0”，以及绿色的 Enabled 徽标。" />
 
@@ -94,7 +94,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 证书预配置文件 {#certificate-profiles}
 
-**Authenticates by** 为 **Certificate** 的预配置文件指定的是一个信任锚，而不是机密。没有需要签发、显示或轮换的内容。设备的令牌由其证书派生：`pv-`、证书通用名称的可读形式，以及该名称的短哈希。计算方法见[客户端 ID](../guides/device-x509.md#client-id)。通用名称就是设备的外部 id。
+**Authenticates by** 为 **Certificate** 的预配置文件指定的是一个信任锚，而不是机密。没有需要签发、显示或轮换的内容。设备的 ID 由其证书派生：`pv-`、证书通用名称的可读形式，以及该名称的短哈希。计算方法见[客户端 ID](../guides/device-x509.md#client-id)。通用名称就是设备的外部 id。
 
 在你为这种预配置文件预期设备时，这条规则会体现出来。在设备表单中，把 **External id**（外部 id）设为证书的通用名称，并把 ID 设为派生出的值；其他 ID 会被拒绝。通过 API 创建时可以省略 ID。为证书预配置文件预期的设备之后不能更改外部 id。一个租户最多可以有八个证书预配置文件。
 
@@ -111,7 +111,7 @@ import GuideShot from '@site/src/components/GuideShot';
 ## 目前证书方面可用的功能 {#certificates-today}
 
 - **已登记的证书可以连接。**设备通过 TLS 连接 MQTT 代理，并出示其客户端证书。其 MQTT 用户名为 `{tenant}:@x509`，不带密码，客户端 id 是平台分配给该设备的 id。平台查找证书的 pin，在每次连接时按凭据的信任锚检查证书链，并让会话最迟在证书链中最早的过期时间结束。禁用凭据、信任锚或设备，都会让下一次连接被拒绝。
-- **首次连接时注册已可用。**没有任何凭据固定、且链到某个已启用的证书预配置文件（策略为 **Allow new devices**）的信任锚的证书，会创建设备并把证书固定到它上面。设备令牌由其通用名称派生，因此客户端 id 可以根据证书计算出来。如果一张证书链到多个预配置文件的信任锚，信任锚离证书最近的预配置文件胜出，并列则被拒绝。步骤和客户端 id 规则见[使用证书连接设备](/guides/device-x509#registration)。
+- **首次连接时注册已可用。**没有任何凭据固定、且链到某个已启用的证书预配置文件（策略为 **Allow new devices**）的信任锚的证书，会创建设备并把证书固定到它上面。设备 ID 由其通用名称派生，因此客户端 id 可以根据证书计算出来。如果一张证书链到多个预配置文件的信任锚，信任锚离证书最近的预配置文件胜出，并列则被拒绝。步骤和客户端 id 规则见[使用证书连接设备](/guides/device-x509#registration)。
 - **现有设备。** 对于按常规流程预先创建的设备，或已重置预配置的设备，请手动添加证书凭据。符合条件的证书设备可以在[证书重置](../concepts/device-certificates.md#certificate-reset-and-recovery)后，使用原有设备记录重新注册。要接受符合条件的替换证书，请为预配置文件启用[原地续期](../guides/device-x509.md#renewal)。也可以在旧证书到期前手动固定新证书。
 - **需要 DeviceChain 的代理。**默认代理会向每台设备请求客户端证书。回退到上游代理镜像的实例，仍可服务令牌和密码设备，但会拒绝证书设备。参见[版本与升级](/deployment/releases-and-upgrades)。
 - **监控。**`DeviceX509ChainFailuresSustained` 及相关告警在[可观测性](/deployment/observability)中说明。

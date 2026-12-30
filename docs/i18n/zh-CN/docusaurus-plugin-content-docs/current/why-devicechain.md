@@ -28,7 +28,7 @@ DeviceChain 是一个采用 Apache 2.0 许可的物联网平台,运行在 Kubern
 | **多租户与客户访问** | 由你设计,通常做得晚、做得难。 | 通常是账户级隔离;面向客户的视图要你自己构建。 | 通常有,有时只在付费版中。 | 一个实例服务多个[租户](./concepts/multi-tenancy.md),租户可以为自己的客户提供[受限范围的登录](./user-guide/members-roles-and-customer-users.md#customer-users)。 |
 | **闭环命令** | 队列、重试和结果跟踪都要自己构建。 | 通常有命令或任务功能,结果跟踪的程度不一。 | 不一。 | [命令](./concepts/commands.md#command-lifecycle)会被持久化并跟踪到某个[结果](./concepts/commands.md#outcome)。设备离线时,它的命令会被暂存,规则也可以发送命令。 |
 | **规则与告警** | 自行挑选并接入规则引擎。 | 通常是规则服务,往往对每条消息无状态。 | 不一。 | [流式检测规则](./concepts/event-processing.md)在事件重放时给出相同结果,[告警](./concepts/event-processing.md#the-alarm-lifecycle)有生命周期,并有通知到人的途径。 |
-| **空中升级** | 制品库、签名和跟踪都要自己构建。 | 通常作为托管服务提供。 | 不一,有时是企业版功能。 | [已签名的制品、可跟踪的升级尝试和按分组的批量发布](./concepts/over-the-air-updates.md),适用于使用 MQTT 的设备。限制见[下文](#not-yet)。 |
+| **空中升级** | 制品库、签名和跟踪都要自己构建。 | 通常作为托管服务提供。 | 不一,有时是企业版功能。 | [已签名的制品、可跟踪的升级尝试和按分组的分阶段发布](./concepts/over-the-air-updates.md),适用于使用 MQTT 的设备。限制见[下文](#not-yet)。 |
 | **运维方面的证据** | 取决于你自己的测量。 | 有服务级别条款,但你无法检查平台本身。 | 不一。 | 一张说明了工作负载和注意事项的[实测吞吐量](./deployment/bootstrap.md#measured-throughput)表、可以验证的[已签名发布](./deployment/verifying-releases.md),以及带有恢复步骤的[灾难恢复](./deployment/disaster-recovery.md)。仓库的 [`hack/`](https://github.com/devicechain-io/devicechain/tree/main/hack) 目录中有高可用和恢复的验证装置,需要手动针对真实集群运行。 |
 
 ## 什么时候别的方案更合适 {#when-something-else-fits}
@@ -46,7 +46,7 @@ DeviceChain 是一个采用 Apache 2.0 许可的物联网平台,运行在 Kubern
 - **工业现场总线驱动。** 没有 BACnet、Modbus 或 OPC-UA 驱动,项目发布的内容也都不支持这些协议。受支持的做法是使用本地网关与现场总线通信,再通过 MQTT 或 HTTP 转发;协议转换由你自己提供。参见[不可用](./reference/transport-matrix.md#not-available)。
 - **SNMP。** DeviceChain 不从 SNMP 代理采集数据,也不接收 SNMP trap。请使用能通过 MQTT 或 HTTP 转发的采集器。
 - **其他传输方式。** 不支持 WebSocket 设备接入;CoAP 只能通过 LwM2M 到达平台。只有平台自带的 MQTT broker 支持用客户端证书认证设备;HTTP 使用令牌或基本凭据,LwM2M 使用预共享密钥。参见[传输能力矩阵](./reference/transport-matrix.md#not-available)。
-- **证书续期。** 可以在控制台的证书配网配置文件中启用[原地续期](./guides/device-x509.md#renewal)。续期处于预览阶段，需要由你的证书签发方提供替换证书，且设备须通过 MQTT 连接。更换设备密钥或信任锚，或使用已启用 OCSP 的信任锚时，需要手动固定证书。
+- **证书续期。** 可以在控制台的证书预配置文件中启用[原地续期](./guides/device-x509.md#renewal)。续期处于预览阶段，需要由你的证书签发方提供替换证书，且设备须通过 MQTT 连接。更换设备密钥或信任锚，或使用已启用 OCSP 的信任锚时，需要手动固定证书。
 - **向网络服务器背后的设备下发命令。** 必须先启用 [LoRaWAN 下行](./guides/inbound-integrations.md#lorawan-downlink)，并为入站集成配置可用的下行连接器。通用发送方可以使用[可配置的 HTTP webhook](./guides/inbound-integrations.md#lorawan-downlink-webhook)作为连接器。如果未启用下行，平台会接受发给最近一次通过集成上报的设备的命令，但命令随后会失败，不会发出。
 - **移动应用。** DeviceChain 提供网页控制台和能适应手机屏幕的仪表板,也提供 [JavaScript](./reference/npm-packages.md) 客户端库,以及仓库 [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) 目录中的 .NET 和 Unity 库。它没有原生移动应用。
 - **eSIM 配置文件。** DeviceChain 记录 eSIM 清单，包括已上报的当前活动配置文件。下发或切换 eSIM 配置文件需要其他工具。
