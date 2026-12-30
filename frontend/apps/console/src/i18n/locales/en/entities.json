@@ -401,6 +401,7 @@
   "notificationPolicyNoChannel": "(channel removed)",
   "notificationPolicyAnySeverity": "Any severity",
   "deviceProfileDecoderTab": "Decoder",
+  "deviceProfileOutcomeTab": "Outcome limits",
   "notificationChannelTitlePlural": "Notification channels",
   "notificationChannelListDescription": "Where alarm notifications are delivered: email, webhooks, Slack, Microsoft Teams and PagerDuty. Notification policies route alarms to these channels.",
   "notificationChannelNew": "New channel",
