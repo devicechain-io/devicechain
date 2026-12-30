@@ -198,7 +198,8 @@ const metricColumns: DefinitionColumn<MetricDefinition>[] = [
     cell: (d) => (
       <span className="inline-flex items-center gap-2">
         <span className="font-medium">{d.metricKey}</span>
-        {d.calculated && <CalculatedBadge />}
+        {d.calculated && !d.historyOnly && <CalculatedBadge />}
+        {d.historyOnly && <HistoryOnlyBadge />}
       </span>
     ),
   },
@@ -222,6 +223,16 @@ function CalculatedBadge() {
   return (
     <Badge variant="secondary" tooltip={t('metricCalculatedBadgeTitle')}>
       {t('metricKindCalculated')}
+    </Badge>
+  );
+}
+
+/** A calculated metric that no arriving reading computes yet: an average over a time window. */
+function HistoryOnlyBadge() {
+  const { t } = useTranslation('deviceProfiles');
+  return (
+    <Badge variant="secondary" tooltip={t('metricHistoryOnlyBadgeTitle')}>
+      {t('metricHistoryOnlyBadge')}
     </Badge>
   );
 }

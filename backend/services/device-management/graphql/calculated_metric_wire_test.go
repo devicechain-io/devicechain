@@ -178,3 +178,30 @@ func TestGraphQLTestsAFormulaOverAChain(t *testing.T) {
 	require.Equal(t, []string{"power", "kw"}, tested.R.Chain)
 	require.Equal(t, []string{"voltage", "current"}, tested.R.MeasuredInputs)
 }
+
+// A window average is accepted as a draft and says, in fields every Console reads, that it is
+// not live; the list says the same of the saved metric.
+func TestGraphQLSaysAWindowAverageIsHistoryOnly(t *testing.T) {
+	ctx := profileLocationCtx(t)
+	execProfileGql(t, ctx, createProfileMutation, map[string]any{"request": map[string]any{"token": "meter"}})
+	const create = `mutation ($request: MetricDefinitionCreateRequest) {
+	  createMetricDefinition(request: $request) { metricKey historyOnly }
+	}`
+	for _, tc := range []struct {
+		key        string
+		expression any
+		want       string
+	}{{"temp", nil, "null"}, {"double", "temp * 2.0", "false"}, {"mean", `window.avg(temp, "15m")`, "true"}} {
+		data := execProfileGql(t, ctx, create, map[string]any{"request": map[string]any{"token": "md-" + tc.key,
+			"deviceProfileToken": "meter", "metricKey": tc.key, "dataType": "DOUBLE", "expression": tc.expression}})
+		require.JSONEq(t, `{"createMetricDefinition":{"metricKey":"`+tc.key+`","historyOnly":`+tc.want+`}}`, string(data))
+	}
+	// Exactly what the previous release's Console asks for.
+	data := execProfileGql(t, ctx, `query {
+	  testMetricFormula(profileToken: "meter", expression: "window.avg(temp, \"15m\")", dataType: "DOUBLE",
+	    minValue: -50, maxValue: 90, sample: [{key: "temp", value: "20"}]) {
+	    compileError value skippedReason warnings }
+	}`, nil)
+	require.JSONEq(t, `{"testMetricFormula":{"compileError":null,"value":null,"skippedReason":"history_only",
+	  "warnings":["Preview: this average can be tried on a device's stored readings, but a profile with it cannot be published yet; you can save it as a draft"]}}`, string(data))
+}

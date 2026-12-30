@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/calcfield"
+	"github.com/devicechain-io/dc-microservice/calcfield/windowuse"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	"github.com/devicechain-io/dc-microservice/limit"
@@ -315,10 +316,11 @@ func (p *profileFormulas) problems() []string {
 	if err := calcfield.CheckProfileConstants(compiled); err != nil {
 		out = append(out, err.Error())
 	}
-	if len(out) == 0 && !windowPublicationAvailable() {
+	if !windowPublicationAvailable() {
 		for _, f := range compiled {
 			if _, ok := f.Window(); ok {
-				return []string{"window averages are not available"}
+				out = append(out, fmt.Sprintf("calculated metric %q averages over a time window (Preview), "+
+					"which can be tried on stored readings but not published yet", f.Key()))
 			}
 		}
 	}
@@ -328,6 +330,20 @@ func (p *profileFormulas) problems() []string {
 // Keep publication closed throughout the rolling upgrade. The rollout slice
 // replaces this decision once every consumer can handle the plan.
 func windowPublicationAvailable() bool { return false }
+
+// skipHistoryOnly is testMetricFormula's reason for a formula it cannot evaluate from one
+// typed sample. It is not one of calcfield's: no stored or arriving reading is skipped for it.
+const skipHistoryOnly = "history_only"
+
+// historyOnlyWarning also reaches a Console that knows nothing of windows: it shows warnings.
+const historyOnlyWarning = "Preview: this average can be tried on a device's stored readings, but a profile with " +
+	"it cannot be published yet; you can save it as a draft"
+
+// HistoryOnly reports whether the metric's formula can be tried on stored readings but not
+// published by this release. It reads the text alone, so it answers for any draft.
+func (m *MetricDefinition) HistoryOnly() bool {
+	return m.Expression.Valid && !windowPublicationAvailable() && windowuse.In(m.Expression.String)
+}
 
 // checkCalculatedMetrics is the publish gate for calculated metrics (ADR-082, technical
 // spec §4). It parses the EXACT snapshot bytes the publish is about to freeze, like the
@@ -537,9 +553,6 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 		}
 		return refuse(strings.ReplaceAll(describeFormulaError(plan.Step(at).Err, false), `"`+testKey+`"`, "this formula"))
 	}
-	if _, ok := f.Window(); ok {
-		return refuse("window averages are not available yet")
-	}
 	result.Inputs = f.InputKeys()
 	// The constants the formula's whole chain reads: the values the evaluation below needs.
 	upstream := upstreamFormulas(plan, f)
@@ -591,6 +604,17 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 		constants = append(constants, calcfield.ConstantFromString(v.Key, v.Value))
 	}
 	sample.UseConstants(constants)
+	if _, ok := f.Window(); ok && !windowPublicationAvailable() {
+		// One typed sample has no earlier readings to average, and its own value is not the average.
+		reason := skipHistoryOnly
+		result.SkippedReason = &reason
+		warnings, err := api.formulaWarnings(ctx, profile.ID, key, t, request.MinValue, request.MaxValue, f.InputKeys(), p)
+		if err != nil {
+			return nil, err
+		}
+		result.Warnings = append(append([]string{historyOnlyWarning}, result.Warnings...), warnings...)
+		return result, nil
+	}
 	// Every metric up to the formula under test, in the order the resolver evaluates them, so
 	// an upstream calculated metric has the value it would be stored with when this one reads it.
 	var out calcfield.Result
