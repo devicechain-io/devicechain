@@ -244,6 +244,17 @@
   "fromLeft": "Píxeles desde la izquierda",
   "fromBottom": "Píxeles desde abajo",
   "keysPlace": "Haz clic para fijar el lugar, o usa las flechas (con Mayús para pasos más grandes) e Intro. Arrastra para mover la imagen, + y - para el zoom.",
+  "area": "Área (opcional)",
+  "areaHelp": "Los clientes ven una sala solo a través de su área.",
+  "areaSelect": "Elegir un área",
+  "areaSearch": "Buscar áreas",
+  "areaNone": "No se encontraron áreas.",
+  "areaKept": "Vinculada al área {{token}}. No tienes permiso para leer áreas, así que el vínculo se mantiene como está.",
+  "areaFailed": "No se pudieron leer las áreas. La sala conserva su vínculo.",
+  "areaUnlink": "Quitar vínculo",
+  "problem_area": "El área vinculada {{token}} se eliminó o cambió de ID. Elige otra área o quita el vínculo.",
+  "floorsOff": "Los planos con varias plantas están desactivados en esta instancia. Este plano se puede ver, pero no cambiar aquí; aún puedes colocar dispositivos.",
+  "versionArea": "La versión {{version}} vincula una sala a un área que se eliminó o cambió de ID, así que no se puede copiar al borrador.",
   "tabEquipment": "Equipos",
   "addEquipment": "Colocar:",
   "kind_pump": "Bomba",
@@ -274,5 +285,6 @@
   "removePipesText_other": "{{count}} tuberías están conectadas a «{{name}}» y se quitan con el equipo:",
   "removePipes": "Quitar con las tuberías",
   "removeFloorEquipment_one": "También se quita {{count}} equipo de esta planta, con sus tuberías.",
-  "removeFloorEquipment_other": "También se quitan {{count}} equipos de esta planta, con sus tuberías."
+  "removeFloorEquipment_other": "También se quitan {{count}} equipos de esta planta, con sus tuberías.",
+  "equipmentOff": "Los planos con equipos están desactivados en esta instancia. Este plano se puede ver, pero no cambiar aquí; aún puedes colocar dispositivos."
 }

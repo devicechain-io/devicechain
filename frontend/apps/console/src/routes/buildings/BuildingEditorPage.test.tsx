@@ -148,6 +148,7 @@ const refusal = (extensions: object, message = 'building change failed') => ({ e
 let server: { text: string; stamp: number; version: number | null; epoch: string };
 let placements: BuildingPlan['placements'];
 let severalFloors: boolean;
+let areas: { id: string; token: string; name: string | null }[];
 const building = () => ({ ...plan().building, updatedAt: `2026-12-20T10:00:0${server.stamp}Z`, publishedVersion: server.version, placementEpoch: server.epoch });
 /** The store keeps a document's fields in its own order: the shorter name first, then by letter. */
 const asStored = (text: string) => JSON.stringify(JSON.parse(text, (_, v) => (v && typeof v === 'object' && !Array.isArray(v)
@@ -182,6 +183,8 @@ beforeEach(() => {
   };
   on.BuildingVersions = () => ({ buildingVersions: [{ version: 3, publishedAt: '2026-12-20T10:00:00Z', publishedBy: 'ann' }, { version: 2, publishedAt: '2026-12-01T10:00:00Z', publishedBy: 'bo' }] });
   on.PublishedBuilding = () => ({ publishedBuilding: { ...plan(), building: building(), placements } });
+  areas = [{ id: '3', token: 'plant-area', name: 'Plant' }, { id: '12', token: 'north', name: null }];
+  on.Areas = () => ({ areas: { results: areas, pagination: { pageStart: 1, pageEnd: areas.length, totalRecords: areas.length } } });
   on.Devices = () => ({ devices: { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } } });
 });
 
@@ -867,7 +870,7 @@ const write = (name: string, value: string) => fireEvent.change(text(name), { ta
 const theNames = () => screen.getAllByRole('radio').map((radio) => [radio.getAttribute('aria-label'), radio.textContent]);
 const keyed = (document: PlanDocument, key: string) => document.floors.find((floor) => floor.key === key)!;
 
-it('offers no other floor while the server takes only one, and does not open a plan it would not take back', async () => {
+it('offers no other floor while the server takes only one, and says why a plan with several cannot be changed', async () => {
   const { unmount } = show();
   await tab('Picture and scale');
   expect(screen.queryByRole('button', { name: /^Add floor/ })).toBeNull();
@@ -875,7 +878,21 @@ it('offers no other floor while the server takes only one, and does not open a p
   unmount();
   server.text = JSON.stringify(twoFloors());
   show();
+  expect(await screen.findByText(/^Plans with several floors are switched off on this instance/)).toBeTruthy();
+  expect(screen.queryByText(/made with a newer version/)).toBeNull();
+  for (const name of ['Picture and scale', 'Rooms']) expect(screen.getByRole<HTMLButtonElement>('tab', { name }).disabled).toBe(true);
+  expect(button('Save').disabled && button('Publish').disabled).toBe(true);
+  // Placing a device and copying an earlier version do not need the draft.
+  expect(await screen.findByRole('button', { name: /^Pump 1/ })).toBeTruthy();
+  await tab('Versions');
+  expect((await screen.findAllByRole<HTMLButtonElement>('button', { name: 'Copy to draft' }))[1].disabled).toBe(false);
+});
+
+it('a plan of a really newer version is still called that', async () => {
+  startWith({ ...twoFloors(), schemaVersion: 9 as never });
+  show();
   expect(await screen.findByText(/made with a newer version/)).toBeTruthy();
+  expect(screen.queryByText(/switched off/)).toBeNull();
 });
 
 it('a server from before several floors reads as an upgrade in progress', async () => {
@@ -1148,8 +1165,9 @@ it.each([true, false])('a version with two floors replaces a draft with one, als
 
 it('a version with two floors that cannot be edited here takes the old draft off the page', async () => {
   await takeTwoFloors();
-  expect(await screen.findByText(/made with a newer version/)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  expect(await screen.findByText(/switched off on this instance/)).toBeTruthy();
+  expect(button('Save').disabled).toBe(true);
+  expect(await screen.findByRole('button', { name: /^Pump 1/ })).toBeTruthy();
   expect(screen.queryByText(/did not answer/)).toBeNull();
 });
 
@@ -1282,4 +1300,84 @@ it.each(['the building holds at most 2000 rooms', 'writing building plan v2 is d
   await rename('Freezer');
   click('Save');
   expect((await screen.findByText(new RegExp(reason))).textContent).toMatch(/server/i);
+});
+
+// ---- The area of a room.
+
+const areaBox = () => screen.getByRole<HTMLButtonElement>('button', { name: /^Area \(optional\)/ });
+async function openRoom(name: RegExp) {
+  show();
+  fireEvent.click(await screen.findByRole('button', { name }));
+}
+const areaOf = (room: string) => theDraft().floors[0].rooms.find(({ key }) => key === room)!.area;
+
+it('a room is linked to an area by its number and ID, moved to another one, and let go of it', async () => {
+  await openRoom(/^Cold store/);
+  expect(screen.getByText('Customers see a room only through its area.')).toBeTruthy();
+  await waitFor(() => expect(areaBox().disabled).toBe(false));
+  const choose = (name: RegExp) => { click(/^Area \(optional\)/); click(name); };
+  choose(/^Plantplant-area/);
+  expect(areaBox().textContent).toBe('Plant');
+  click('Save');
+  await saved();
+  expect(areaOf('cold')).toEqual({ id: '3', token: 'plant-area' });
+  choose(/^north/);
+  click('Save');
+  await waitFor(() => expect(areaOf('cold')).toEqual({ id: '12', token: 'north' }));
+  click('Clear');
+  await waitFor(() => expect(button('Save').disabled).toBe(false));
+  click('Save');
+  await waitFor(() => expect(areaOf('cold')).toBeUndefined());
+  expect(areaOf('plant')).toEqual({ id: '3', token: 'plant-area' });
+});
+
+it.each([['was deleted', () => []], ['was made anew under the same ID', () => [{ id: '44', token: 'plant-area', name: 'Plant' }]]])('an area that %s is called gone, and the link can be removed', async (_, left) => {
+  areas = left();
+  await openRoom(/^Plant room/);
+  expect(await screen.findByText(/^The linked area plant-area was deleted or changed its ID/)).toBeTruthy();
+  click('Remove link');
+  expect(screen.queryByText(/^The linked area/)).toBeNull();
+  click('Save');
+  await saved();
+  expect(areaOf('plant')).toBeUndefined();
+});
+
+it('a save refused for its area leads to the room and says so, though the area was still in the list', async () => {
+  on.SaveBuildingDraft = () => refusal({ code: 'INVALID_ARGUMENT', floor: 'g', room: 'plant', reason: 'AREA' });
+  await rename('Freezer');
+  click('Save');
+  expect(await screen.findByText(/^The linked area plant-area was deleted/)).toBeTruthy();
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Name of the room' }).value).toBe('Plant room');
+  expect(button('Remove link')).toBeTruthy();
+});
+
+it('an earlier version whose area is gone is not copied, and says why', async () => {
+  on.RollbackBuilding = () => refusal({ code: 'INVALID_ARGUMENT', room: 'cold', reason: 'AREA' });
+  show();
+  await tab('Versions');
+  press((await screen.findAllByRole('button', { name: 'Copy to draft' }))[1]);
+  await inDialog('Copy to draft');
+  expect(await screen.findByText(/^Version 2 links a room to an area that was deleted/)).toBeTruthy();
+});
+
+it('someone who may not read areas keeps the link and has nothing to choose', async () => {
+  on.Areas = () => refusal({ code: 'FORBIDDEN' });
+  await openRoom(/^Plant room/);
+  expect(await screen.findByText(/^Linked to the area plant-area\. You may not read areas/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^Area \(optional\)/ })).toBeNull();
+  type('Name of the room', 'Boiler room');
+  click('Save');
+  await saved();
+  expect(areaOf('plant')).toEqual({ id: '3', token: 'plant-area' });
+});
+
+it('areas that cannot be read are not called gone', async () => {
+  const read = on.Areas;
+  on.Areas = () => null;
+  await openRoom(/^Plant room/);
+  expect(await screen.findByText(/^The areas could not be read/)).toBeTruthy();
+  expect(screen.queryByText(/^The linked area/)).toBeNull();
+  on.Areas = read;
+  click('Retry');
+  await waitFor(() => expect(areaBox().textContent).toBe('Plant'));
 });

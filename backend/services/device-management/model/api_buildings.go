@@ -84,9 +84,15 @@ func (api *Api) CreateBuilding(ctx context.Context, token, name, document string
 }
 
 // lockBuildingAreas locks referenced Areas in ID order through commit. A delete
-// that wins first leaves a missing ID even if its token has been reused.
+// that wins first leaves a missing ID even if its token has been reused. The
+// refusal names the first room whose link does not hold.
 func lockBuildingAreas(tx *gorm.DB, plan *buildingPlan) error {
-	tokens := make(map[uint]string)
+	type link struct {
+		id    uint
+		token string
+		room  *RoomRefusal
+	}
+	var links []link
 	var ids []uint
 	for _, floor := range plan.Floors {
 		for _, room := range floor.Rooms {
@@ -98,29 +104,35 @@ func lockBuildingAreas(tx *gorm.DB, plan *buildingPlan) error {
 			if err != nil {
 				return err
 			}
-			if prior, ok := tokens[uint(id)]; ok && prior != a.Token {
-				return errors.New("inconsistent area reference")
+			refusal := &RoomRefusal{Room: room.Key, Reason: RoomArea}
+			if plan.SchemaVersion > 1 {
+				refusal.Floor = floor.Key
 			}
-			tokens[uint(id)] = a.Token
+			links = append(links, link{uint(id), a.Token, refusal})
 			ids = append(ids, uint(id))
 		}
 	}
-	return rdb.ForEachKeyBatch(ids, func(batch []uint) error {
+	tokens := make(map[uint]string)
+	err := rdb.ForEachKeyBatch(ids, func(batch []uint) error {
 		var areas []Area
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "token").
 			Where("id IN ?", batch).Order("id").Find(&areas).Error; err != nil {
 			return err
 		}
-		if len(areas) != len(batch) {
-			return gorm.ErrRecordNotFound
-		}
 		for _, area := range areas {
-			if tokens[area.ID] != area.Token {
-				return gorm.ErrRecordNotFound
-			}
+			tokens[area.ID] = area.Token
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		if token, ok := tokens[l.id]; !ok || token != l.token {
+			return l.room
+		}
+	}
+	return nil
 }
 
 func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
@@ -132,7 +144,11 @@ func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, doc, err := decodeBuildingPlan(raw, false)
+	checked, doc, err := decodeBuildingPlan(raw, false)
+	if err != nil {
+		return nil, err
+	}
+	_, err = checked.bindingDevices(tx, requireLive, nil)
 	return doc, err
 }
 

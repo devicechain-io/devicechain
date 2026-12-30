@@ -148,6 +148,8 @@ func TestEquipmentVersionShape(t *testing.T) {
 }
 
 func TestBuildingV3WriteRefused(t *testing.T) {
+	enableBuildingV2(t)
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "")
 	api, ctx, b := readyBuilding(t)
 	raw := pipeDoc(string(b.Draft), flowPipe)
 	p, _, err := readBuildingDocument([]byte(raw), true)

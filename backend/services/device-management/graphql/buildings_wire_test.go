@@ -290,6 +290,7 @@ func TestBuildingRoomRefusal(t *testing.T) {
 			"a bow tie":          {room("b", "[0,0],[4,4],[4,0],[0,4]"), "b", "CROSSES"},
 			"doubles back":       {room("b", "[0,0],[4,0],[2,0],[2,3]"), "b", "CROSSES"},
 			"over the first":     {good + "," + room("c", "[4,0],[8,0],[8,4],[4,4]") + "," + room("b", "[3,1],[5,1],[5,3],[3,3]") + "," + room("d", "[1,1],[2,1],[2,2]"), "b", "OVERLAPS"},
+			"a deleted area":     {strings.Replace(room("b", "[0,0],[4,0],[4,4]"), `]]}`, `]],"area":{"id":"99","token":"gone"}}`, 1), "b", "AREA"},
 			"around the earlier": {room("b", "[1,1],[2,1],[2,2]") + "," + good, "a", "OVERLAPS"},
 		} {
 			doc := strings.Replace(buildingDoc, good, c.rooms, 1)
@@ -349,24 +350,31 @@ func TestBuildingDraftSeveralFloors(t *testing.T) {
 	}
 }
 
-// Whatever the switches say, the editor is told exactly what a save of such a plan would answer.
+// The editor offers equipment only where a save would be accepted, here with the document it sends for a new body.
 func TestBuildingDraftEquipmentWrites(t *testing.T) {
 	ctx, api := buildingWire(t)
 	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
-	for _, value := range []string{"", "false", "true"} {
-		t.Setenv("DC_BUILDINGS_V2_WRITES", value)
-		t.Setenv("DC_BUILDINGS_V3_WRITES", value)
+	for _, tc := range []struct {
+		v2, v3 string
+		want   bool
+	}{{"", "", false}, {"true", "false", false}, {"false", "true", false}, {"true", "true", true}} {
+		t.Setenv("DC_BUILDINGS_V2_WRITES", tc.v2)
+		t.Setenv("DC_BUILDINGS_V3_WRITES", tc.v3)
 		b, err := api.BuildingByToken(ctx, "hq")
 		require.NoError(t, err)
-		var doc map[string]any
-		require.NoError(t, json.Unmarshal(b.Draft, &doc))
-		doc["schemaVersion"], doc["equipment"] = 3, []any{}
-		raw, err := json.Marshal(doc)
-		require.NoError(t, err)
-		_, refused := api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), string(raw))
+		doc := strings.TrimSuffix(strings.Replace(string(b.Draft), `"schemaVersion":1`, `"schemaVersion":3`, 1), "}") +
+			`,"equipment":[{"key":"equipment-1","label":"Tank 1","kind":"tank","floorKey":"g","roomKey":"a","base":[1,2,0],"yawDegrees":0,"size":[1.5,1.5,2],` +
+			`"binding":{"metricKey":"","onAt":1,"thresholds":[],"staleAfterSeconds":180}}]}`
+		saved, err := api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), doc)
+		if tc.want {
+			require.NoError(t, err)
+			require.JSONEq(t, doc, string(saved.Draft))
+		} else {
+			require.ErrorContains(t, err, "writing building plan v3 is disabled")
+		}
 		res := s.Exec(ctx, `{buildingDraft(token:"hq"){equipmentWrites}}`, "", nil)
 		require.Empty(t, res.Errors)
-		require.JSONEq(t, fmt.Sprintf(`{"buildingDraft":{"equipmentWrites":%t}}`, refused == nil), string(res.Data), "%q: %v", value, refused)
+		require.JSONEq(t, fmt.Sprintf(`{"buildingDraft":{"equipmentWrites":%t}}`, tc.want), string(res.Data))
 	}
 }
 

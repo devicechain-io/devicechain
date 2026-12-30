@@ -63,7 +63,7 @@ function Loader({ token }: { token: string }) {
   const { data } = query;
   if (before) return <Editor session={session} start={before} />;
   if (data && typeof data === 'object') {
-    const plan = parsePlan(data.draft, data);
+    const plan = parsePlan(data.draft);
     if (plan) return <Editor session={session} start={{ building: data.building, plan, saved: plan, severalFloors: data.severalFloors, equipmentWrites: data.equipmentWrites }} />;
   }
   return (
@@ -83,7 +83,7 @@ interface Conflict {
   equipmentWrites: boolean;
 }
 
-const ROOM_REASONS: Record<string, RefusedRoom['problem']> = { CORNERS: 'corners', OUTSIDE: 'outside', CROSSES: 'crosses', OVERLAPS: 'overlaps' };
+const ROOM_REASONS: Record<string, RefusedRoom['problem']> = { CORNERS: 'corners', OUTSIDE: 'outside', CROSSES: 'crosses', OVERLAPS: 'overlaps', AREA: 'area' };
 
 function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const { t } = useTranslation('buildings');
@@ -115,6 +115,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const { building, plan } = work;
   const { token } = building;
   const several = plan.floors.length > 1;
+  /** The server takes no plan like this one now. Its devices can still be placed: that does not write the plan. */
+  const locked = plan.schemaVersion === 3 && !work.equipmentWrites ? 'equipmentOff' : plan.schemaVersion === 2 && !work.severalFloors ? 'floorsOff' : null;
   // A floor that was removed, here or by the plan that was loaded, gives way to the ground floor.
   const floor = plan.floors.find(({ key }) => key === onFloor) ?? groundOf(plan.floors);
   const { picture: newPicture, outline, scale } = work.begun?.[floor.key] ?? {};
@@ -140,11 +142,11 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const wrongBody = wrongEquipment(plan);
   const bare = plan.floors.find((of) => !hasPicture(of));
   const roomName = (room: string, of: Floor) => (several ? `${room}, ${of.name}` : room);
-  const notSavable = wrong ? t('blockedRoom', { name: roomName(wrong.room.name || t('roomName'), wrong.of) })
+  const notSavable = locked ? t(locked) : wrong ? t('blockedRoom', { name: roomName(wrong.room.name || t('roomName'), wrong.of) })
     : !wrongFloor ? wrongBody && t('blockedRoom', { name: roomName(wrongBody.body.label.trim() || t(`kind_${wrongBody.body.kind}`), wrongBody.of) })
       : wrongFloor.over ? t('floorOverlaps', { name: wrongFloor.floor.name, below: wrongFloor.over.name })
         : several || !wrongFloor.floor.short.trim() ? t('blockedFloorNamed', { name: wrongFloor.floor.name || wrongFloor.floor.short || t('floorName') }) : t('blockedFloor');
-  const notPublishable = !mayLook ? t('publishNoRight') : notSavable ?? (
+  const notPublishable = !mayLook && !locked ? t('publishNoRight') : notSavable ?? (
     bare ? (several ? t('publishFloorNoPicture', { name: bare.name }) : t('publishNoPicture'))
       : plan.floors.every(({ rooms }) => rooms.length === 0) ? t('publishNoRooms')
         : isDrawing(work) ? t('publishOutline') : dirty ? t('publishUnsaved') : null);
@@ -205,7 +207,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       return null;
     }
     const { building: there, draft, severalFloors, equipmentWrites } = now;
-    const theirs = parsePlan(draft, now);
+    const theirs = parsePlan(draft);
     if (theirs) return { building: there, plan: theirs, severalFloors, equipmentWrites };
     if (replaced) {
       setWork(({ begun: _, saved, ...before }) => ({ ...before, plan: saved, saved }));
@@ -272,6 +274,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     await run(async () => {
       const { done, problem } = { done: undefined, ...await rollbackBuilding(building, version, session) };
       if (!session.ownsSession()) return;
+      // The room is one of that version, not of the draft that is shown.
+      if (problem?.is === 'room' && problem.reason === 'AREA') return setFailed(t('versionArea', { version }));
       if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
       const now = await reread(done);
       if (!now) return;
@@ -346,14 +350,15 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
             </div>
           }>{t('conflictText')}</Notice>
         )}
-        {notPublishable && !failed && !conflict && <p className="text-sm text-muted-foreground">{notPublishable}</p>}
+        {locked && <Notice>{t(locked)}</Notice>}
+        {notPublishable && !locked && !failed && !conflict && <p className="text-sm text-muted-foreground">{notPublishable}</p>}
         {!mayLook && <Notice>{t('pictureHidden')}</Notice>}
         {shown === 'failed' && stored && <Notice role="status">{t('pictureFailed')}</Notice>}
       </div>
-      <Tabs value={tab === 'equipment' && !work.equipmentWrites ? 'rooms' : tab} onValueChange={setTab}>
+      <Tabs value={locked && tab !== 'versions' ? 'devices' : tab === 'equipment' && !work.equipmentWrites ? 'rooms' : tab} onValueChange={setTab}>
         <TabsList className="flex-wrap">
-          <TabsTrigger className="px-2 sm:px-4" value="picture" disabled={replacing}>{t('tabPicture')}</TabsTrigger>
-          <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={replacing || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="picture" disabled={replacing || !!locked}>{t('tabPicture')}</TabsTrigger>
+          <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={replacing || !!locked || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
           {work.equipmentWrites && <TabsTrigger className="px-2 sm:px-4" value="equipment" disabled={replacing || !hasPicture(floor)}>{t('tabEquipment')}</TabsTrigger>}
           <TabsTrigger className="px-2 sm:px-4" value="devices" disabled={replacing}>{t('tabDevices')}</TabsTrigger>
           <TabsTrigger className="px-2 sm:px-4" value="versions">{t('tabVersions')}</TabsTrigger>

@@ -80,6 +80,7 @@ const (
 	RoomOutside  = "OUTSIDE"
 	RoomCrosses  = "CROSSES"
 	RoomOverlaps = "OVERLAPS"
+	RoomArea     = "AREA" // the linked Area is gone, or its ID or token is another one now
 )
 
 func (e *RoomRefusal) Error() string {

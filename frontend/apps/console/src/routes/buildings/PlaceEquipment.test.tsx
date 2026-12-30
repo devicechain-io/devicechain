@@ -190,7 +190,7 @@ it('a floor takes its equipment along, and says so', async () => {
   expect([sent.schemaVersion, sent.equipment!.map(({ key }) => key), sent.pipes]).toEqual([3, ['p1', 't1'], [pipe]]);
 });
 
-it('a server that takes no equipment is offered none, and its plans with equipment are not opened', async () => {
+it('where the server takes no equipment none is offered, and a plan that has some says why it cannot be changed', async () => {
   equipmentWrites = false;
   server.document = draft();
   show();
@@ -199,7 +199,9 @@ it('a server that takes no equipment is offered none, and its plans with equipme
   cleanup(); stopTenantWork();
   server.document = equipped();
   show();
-  expect(await screen.findByText(/made with a newer version/)).toBeTruthy();
+  expect(await screen.findByText(/^Plans with equipment are switched off on this instance/)).toBeTruthy();
+  expect(screen.queryByRole('tab', { name: 'Equipment' })).toBeNull();
+  for (const name of ['Picture and scale', 'Rooms']) expect(screen.getByRole<HTMLButtonElement>('tab', { name }).disabled).toBe(true);
 });
 
 it('the reason of the server names the equipment as the person does, and a lost answer is no conflict', async () => {

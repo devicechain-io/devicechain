@@ -97,6 +97,13 @@ for (const lang of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) test(
   expect(await faults(page)).toEqual([]);
 });
 
+test('the floors are picked and listed from the lowest up', async ({ page }) => {
+  await open(page, '', 'plan');
+  expect(await page.getByTestId('floors').getByRole('radio').allTextContents()).toEqual(['B1', 'G', '1', '2']);
+  const listed = await page.locator('section[aria-label]').evaluateAll((all) => all.map((section) => section.getAttribute('aria-label')!));
+  expect(listed.filter((name) => /floor|Basement/i.test(name))).toEqual(['Basement', 'Ground floor', 'Floor 1', 'Floor 2']);
+});
+
 test('three.js is asked for when 3D is opened and not before', async ({ page }) => {
   const asked: string[] = [];
   page.on('request', (request) => { if (/three|scene\.js/.test(request.url())) asked.push(request.url()); });

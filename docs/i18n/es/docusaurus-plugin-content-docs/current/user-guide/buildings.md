@@ -53,6 +53,8 @@ puede mostrar 3D, se mantiene el plano en 2D.
    después.
 3. Se abre el editor. Lo que dibujas va a un borrador. No está en el plano en vigor hasta que lo publicas.
 
+Un edificio solo se puede eliminar mientras no se haya publicado nunca.
+
 ## Imagen y escala {#picture}
 
 En **Imagen y escala**, elige un PNG o JPEG de la planta, de hasta 20 MB y 20 millones de píxeles. Solo
@@ -77,6 +79,11 @@ las salas vecinas. También puedes usar las flechas e Intro, o escribir las esqu
 
 Las salas pueden compartir una pared, pero no superponerse, y las paredes de una sala no pueden cruzarse.
 Una sala que hay que corregir queda marcada, y el plano no se puede guardar ni publicar hasta corregirla.
+
+Con el campo **Área** puedes vincular una sala a una de tus [áreas](./assets-customers-areas.md). Los
+clientes ven una sala solo a través de su área, así que una sala sin área queda oculta para ellos. El vínculo
+no añade al área los dispositivos de la sala. Si el área se elimina o cambia de ID, elige otra o quita el
+vínculo.
 
 ## Varias plantas {#floors}
 

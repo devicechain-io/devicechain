@@ -12,6 +12,7 @@ import { Notice } from '@/components/ui/notice';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
+import { AreaLink } from './AreaLink';
 import type { ShownFloorPicture } from './PlanParts';
 import { PlanCanvas } from './PlanCanvas';
 import { PointFields } from './PointFields';
@@ -24,7 +25,7 @@ export interface TracedRoom {
   name: string;
   polygon: Ring;
   kind: 'ROOM';
-  /** The Area it stands for, when someone linked one. Kept as it is. */
+  /** The Area it stands for, when someone linked one. */
   area?: { id: string; token: string };
 }
 
@@ -58,7 +59,7 @@ export function roomProblem(room: TracedRoom, rooms: readonly TracedRoom[], pape
 /** A room the server refused, as it was then: a changed room is another object, and no longer refused. */
 export interface RefusedRoom {
   room: TracedRoom;
-  problem: 'corners' | 'outside' | 'crosses' | 'overlaps' | 'refused';
+  problem: 'corners' | 'outside' | 'crosses' | 'overlaps' | 'area' | 'refused';
 }
 
 const same = (a: Point, b: Point) => a[0] === b[0] && a[1] === b[1];
@@ -151,7 +152,8 @@ export function RoomTracer({ picture, lie, under, rooms, refused = null, outline
           : room ? (
             <>
               <FormField label={t('roomName')} htmlFor="room-name"><Input id="room-name" value={room.name} maxLength={128} onChange={(event) => { change({ name: event.target.value }); say(''); }} /></FormField>
-              {problem && <Notice role="status">{t(`problem_${problem}`)}</Notice>}
+              {problem && problem !== 'area' && <Notice role="status">{t(`problem_${problem}`)}</Notice>}
+              <AreaLink area={room.area} refused={problem === 'area'} onChange={(area) => change({ area })} />
               <PointFields key={room.key} ring={room.polygon} onChange={(polygon) => change({ polygon })} />
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" onClick={() => { choose(undefined); say(''); }}>{t('roomDone')}</Button>
