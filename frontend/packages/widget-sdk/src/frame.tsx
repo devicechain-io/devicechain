@@ -51,6 +51,10 @@ const FRESHNESS_MIN_HEIGHT = 110;
 // value at all. A dropped title stays available to assistive tech as the frame's aria-label.
 export const FRAME_SUBTITLE_MIN_HEIGHT = 120;
 export const FRAME_TITLE_MIN_HEIGHT = 76;
+// The age readout takes a line of its own under the value, so a frame that shows one gives its
+// subtitle up this much sooner. A two-row card on a phone (five columns, cells of 56 to 69 px)
+// is then a title, the value and its age, with room for the whole value.
+export const FRAME_AGE_ROOM = 24;
 
 // The content column's size is quantised to this many px before it reaches a widget.
 const BODY_SIZE_STEP = 4;
@@ -144,7 +148,7 @@ export function WidgetFrame({ title, severity, subtitle, children, bodyStyle, fl
   // `show` keeps the header whatever the size, `hide` drops it whatever the size.
   const measured = size.height > 0;
   const header = frame.header;
-  const showSub = header === 'show' || (header === 'auto' && (!measured || size.height >= FRAME_SUBTITLE_MIN_HEIGHT * scale));
+  const showSub = header === 'show' || (header === 'auto' && (!measured || size.height >= (FRAME_SUBTITLE_MIN_HEIGHT + (freshness === undefined ? 0 : FRAME_AGE_ROOM)) * scale));
   const showTitle = header === 'show' || (header === 'auto' && (!measured || size.height >= FRAME_TITLE_MIN_HEIGHT * scale));
   const rule = frame.border.width > 0 ? `${frame.border.width}px solid ${css(frame.border.color)}` : 'none';
   const sub = showSub ? dupSub : undefined;
