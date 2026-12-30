@@ -884,6 +884,7 @@ type OutcomeTrial {
   """(Preview: may change in a minor release.) Decisions grouped by action.""" actions: [IntentShadowCodeCount!]!
   """(Preview: may change in a minor release.) Decisions grouped by nonempty reason.""" reasons: [IntentShadowCodeCount!]!
   """(Preview: may change in a minor release.) Pending reset or recorded baseline restart. Null if unavailable, including frozen reviews.""" resetReason: String
+  """(Preview: may change in a minor release.) Why this trial ended for good, kept after the refusing decision leaves the window. Null while it runs and for frozen reviews.""" refusal: String
   """(Preview: may change in a minor release.) Digest of the ordered decision digests.""" decisionsDigest: String!
   """(Preview: may change in a minor release.) Starting setting as an exact decimal integer.""" baseline: String!
   """(Preview: may change in a minor release.) Independent votes needed for approval.""" requiredApprovals: Int!
