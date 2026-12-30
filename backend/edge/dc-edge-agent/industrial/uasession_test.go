@@ -36,6 +36,7 @@ type uaServer struct {
 	address, elsewhere string
 	shows              atomic.Pointer[party] // whose certificate is in the answer to CreateSession
 	accepted, ended    atomic.Int32
+	revised            atomic.Int64 // how long the server says it keeps a session; 0: as asked
 	logins             chan string
 	nonce, client      []byte
 }
@@ -86,6 +87,16 @@ func (u *uaServer) add(name string) {
 	server.NewNodeNameSpace(u.Server, name).AddNewVariableStringNode("Temperature", float64(name[len(name)-1]-'0'))
 }
 
+// spoil leaves the value and takes its quality away.
+func (u *uaServer) spoil(name string) {
+	for _, ns := range u.Namespaces() {
+		if n, ok := ns.(*server.NodeNameSpace); ok && n.Name() == name {
+			n.SetAttribute(ua.NewStringNodeID(n.ID(), "Temperature"), ua.AttributeIDValue, &ua.DataValue{
+				EncodingMask: ua.DataValueValue | ua.DataValueStatusCode, Value: ua.MustVariant(99.0), Status: ua.StatusBadSensorFailure})
+		}
+	}
+}
+
 func header(r ua.Request) *ua.ResponseHeader {
 	return &ua.ResponseHeader{Timestamp: time.Now(), RequestHandle: r.Header().RequestHandle, ServiceDiagnostics: &ua.DiagnosticInfo{},
 		StringTable: []string{}, AdditionalHeader: ua.NewExtensionObject(nil)}
@@ -105,6 +116,9 @@ func (u *uaServer) create(sc *uasc.SecureChannel, r ua.Request, _ uint32) (ua.Re
 	res := &ua.CreateSessionResponse{ResponseHeader: header(r), SessionID: ua.NewNumericNodeID(1, 1), AuthenticationToken: ua.NewNumericNodeID(1, 2),
 		RevisedSessionTimeout: req.RequestedSessionTimeout, ServerNonce: u.nonce, ServerCertificate: u.shows.Load().der,
 		ServerSignature: &ua.SignatureData{Algorithm: algorithm, Signature: signature}}
+	if d := u.revised.Load(); d > 0 {
+		res.RevisedSessionTimeout = float64(time.Duration(d) / time.Millisecond)
+	}
 	for _, policy := range []string{ua.SecurityPolicyURINone, ua.SecurityPolicyURIBasic256Sha256, ua.SecurityPolicyURIAes256Sha256RsaPss} {
 		mode, name := ua.MessageSecurityModeSignAndEncrypt, policy[strings.Index(policy, "#")+1:]
 		if policy == ua.SecurityPolicyURINone {
@@ -155,7 +169,8 @@ func uaSite(t *testing.T, address, serverCert string, client party) (*Supervisor
 	s, _ := supervise(t, nil)
 	o := &config.OPCUAEndpoint{SecurityPolicy: "Basic256Sha256", ServerCertificateFile: serverCert, ClientCertificateFile: client.cert,
 		ClientKeyFile: client.keyFile, Nodes: []config.OPCUANode{temperature(uaLine1), temperature(uaLine2), temperature("urn:gone9")}}
-	s.site.Endpoints = []config.IndustrialEndpoint{{Name: "line", Driver: OPCUA, Address: address, OPCUA: o}}
+	s.site.Endpoints = []config.IndustrialEndpoint{{Name: "line", Driver: OPCUA, Address: address, Children: []string{"line-motor"}, OPCUA: o}}
+	s.drivers = NewDrivers()
 	s.allowFor(time.Hour)
 	return s, o
 }

@@ -329,7 +329,7 @@ to a gateway that has reported them enabled, so the agent refuses to start with 
 ## Reading equipment (Preview)
 
 Off by default. The agent reads registers of Modbus TCP equipment (function codes 3 and 4, nothing
-else). The platform sends a plan (`industrialReadsV1` in the gateway device's own configuration) that
+else) and values of OPC UA servers (see below). The platform sends a plan (`industrialReadsV1` in the gateway device's own configuration) that
 names endpoints by name. The site's file says what those names are and what may be read there, and a
 plan that asks for anything else is refused as a whole:
 
@@ -370,6 +370,39 @@ plan that asks for anything else is refused as a whole:
 - Readings go into the same spool as everything local devices publish, as ordinary measurement events
   of the child: the same size limit, shed order, forwarding and refusals. The time of a reading is when
   its read completed. A read that failed or was skipped stores nothing, and never the last value again.
+
+An OPC UA server has `opcua` in place of `registers`:
+
+```json
+{
+  "name": "line2",
+  "driver": "opc-ua",
+  "address": "10.20.0.30:4840",
+  "children": ["line2-motor"],
+  "opcua": {
+    "securityPolicy": "Basic256Sha256",
+    "serverCertificateFile": "/etc/dc-edge-agent/line2/server.pem",
+    "clientCertificateFile": "/etc/dc-edge-agent/line2/agent.pem",
+    "clientKeyFile": "/etc/dc-edge-agent/line2/agent.key",
+    "username": "reader",
+    "passwordFile": "/etc/dc-edge-agent/line2/password",
+    "nodes": [{ "namespace": "urn:example:line2", "id": "s=Motor.Temperature" }]
+  }
+}
+```
+
+- Always signed and encrypted, with `Basic256Sha256` or `Aes256_Sha256_RsaPss`. The only certificate
+  accepted is the one in `serverCertificateFile`; expiry of both certificates is checked for each connection
+  and each request. The files are read again for each connection.
+- The key and password files must be usable by their owner only. Their content is never logged or sent to
+  the platform. There is no local secret store for them: the agent's user can read either.
+- The plan's points have `namespace` and `node` in place of the register settings. The namespace is a URI;
+  its number is looked up for each session and checked with every answer.
+- Values are asked for at each interval, 100 nodes in one request. Only one finite number of plain Good
+  quality is stored. With an interval over 5 minutes, or over what the server keeps a session for, the
+  session is closed between rounds.
+- Only reads of listed nodes are sent. The agent uses the protocol library's lower layers and not its
+  client, which would connect and reconnect by itself.
 - **A device token that is used again** is treated as for any local device. The spool knows a child by
   its token only. If a device is deleted and a new one gets the same token and is assigned to this
   gateway, readings of the old one that are still in the spool are stored on the new one, with the time

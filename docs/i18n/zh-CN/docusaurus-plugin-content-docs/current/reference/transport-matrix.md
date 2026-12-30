@@ -357,4 +357,4 @@ Kafka 有真正的 `tls` 开关；MQTT 连接器配置则**没有任何 TLS 字�
 | HTTP 上的客户端证书 | 仅限事件，使用默认关闭的[独立 HTTPS 地址](../guides/device-x509.md#https)（预览）。HTTP 上的其他一切仍使用令牌或基本凭据。 |
 | 使用原始 NATS 作为设备传输 | 尚不可用。设备凭据授权的是 MQTT 连接，没有 NATS 原生设备客户端。 |
 | Sparkplug 命令出口（`DCMD`） | 来源启用后可用，以节点上报该值而非应答来确认，因为 Sparkplug 没有应答机制；参见[上文](#sparkplug-b)。 |
-| 工业现场总线协议：OPC-UA、Modbus、BACnet | 不作为平台传输提供。受支持的形态是在工厂网络中部署本地网关，通过 MQTT 或 HTTP 转发。对于 **Modbus TCP**，`dc-edge-agent` 可以充当该网关：它[读取寄存器](../deployment/edge-services.md#read-equipment)（预览，默认关闭，只读），在 WAN 中断时持久暂存，并通过 MQTT 转发。对于 OPC-UA、BACnet 和串行 Modbus，**项目发布的任何组件都不支持**；协议转换由你提供。 |
+| 工业现场总线协议：OPC-UA、Modbus、BACnet | 不作为平台传输提供。受支持的形态是在工厂网络中部署本地网关，通过 MQTT 或 HTTP 转发。对于 **Modbus TCP** 和 **OPC UA**，`dc-edge-agent` 可以充当该网关：它[读取寄存器和节点](../deployment/edge-services.md#read-equipment)（预览，默认关闭，只读），在 WAN 中断时持久暂存，并通过 MQTT 转发。对于 BACnet 和串行 Modbus，**项目发布的任何组件都不支持**；协议转换由你提供。 |

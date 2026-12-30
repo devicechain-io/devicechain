@@ -939,9 +939,9 @@ Los dispositivos de la planta se desconectan unos segundos mientras el agente se
 
 El programa que instalaste tú permanece en su sitio y arranca la versión en uso. Para volver atrás a mano, o pasar a otra versión sin la plataforma, instala ese programa y reinicia el agente: sustituye a cualquier versión que haya enviado la plataforma. En un contenedor, eso es una imagen nueva.
 
-### Leer equipos Modbus (versión preliminar) {#read-equipment}
+### Leer equipos Modbus y OPC UA (versión preliminar) {#read-equipment}
 
-El agente puede leer registros de equipos Modbus TCP de la red de la planta y guardarlos como mediciones de los dispositivos que tiene detrás. Solo lee: nunca escribe en los equipos. Está desactivado por defecto y necesita dos cosas que coincidan: una lista en el archivo del propio agente y un plan de la plataforma.
+El agente puede leer registros de equipos Modbus TCP y valores de servidores OPC UA de la red de la planta y guardarlos como mediciones de los dispositivos que tiene detrás. Solo lee: nunca escribe en los equipos. Está desactivado por defecto y necesita dos cosas que coincidan: una lista en el archivo del propio agente y un plan de la plataforma.
 
 **1. La planta enumera lo que se puede leer**, en el archivo de configuración del agente. Un cambio requiere reiniciar el agente.
 
@@ -965,6 +965,8 @@ Reemplaza el programa instalado del agente, o la imagen de contenedor, por esta 
 ```
 
 `address` es una dirección IP privada exacta con su puerto, no un nombre de host; las direcciones de enlace local (169.254.x.x) todavía no se admiten. `children` son los dispositivos que pueden recibir valores de este equipo, y cada uno debe estar asignado a la pasarela. `registers` se cuenta desde cero, con ambos extremos incluidos.
+
+El ejemplo es para Modbus TCP. [OPC UA](#read-opc-ua) necesita otros ajustes.
 
 **2. La plataforma dice qué leer.** Define el atributo `industrialReadsV1` en el dispositivo pasarela, con ámbito `SHARED` y tipo `JSON`, y declara esa clave como [configuración del dispositivo](../guides/connecting-a-device.md#reserved-device-topics) en el perfil de la pasarela y publica el perfil.
 
@@ -994,7 +996,53 @@ Reemplaza el programa instalado del agente, o la imagen de contenedor, por esta 
 
 **Los dispositivos locales tienen prioridad en el almacén.** La lectura se pausa mientras el almacén está lleno al 80 % o más, y se reanuda por debajo del 70 %. Si usas [clases de prioridad](#priority-classes) con un `shedToFraction` inferior a 0.8, se pausa en esa fracción. Durante la pausa no se lee nada, así que en un corte largo los equipos no desplazan los eventos que enviaron los dispositivos locales. El estado de configuración del dispositivo indica entonces `REJECTED` con el motivo «the local spool is nearly full», y de nuevo `APPLIED` cuando la lectura continúa.
 
-Modbus no tiene autenticación ni cifrado. Mantén los equipos en una red a la que solo lleguen el agente y los sistemas de la propia planta. No se admiten Modbus serie ni OPC UA.
+Modbus no tiene autenticación ni cifrado. Mantén los equipos en una red a la que solo lleguen el agente y los sistemas de la propia planta. No se admite Modbus serie.
+
+#### Servidores OPC UA {#read-opc-ua}
+
+Un servidor OPC UA es una entrada de la misma lista `endpoints`, con `opcua` en lugar de `registers`:
+
+```json
+{
+  "name": "line2",
+  "driver": "opc-ua",
+  "address": "10.20.0.30:4840",
+  "children": ["line2-motor"],
+  "opcua": {
+    "securityPolicy": "Basic256Sha256",
+    "serverCertificateFile": "/etc/dc-edge-agent/line2/server.pem",
+    "clientCertificateFile": "/etc/dc-edge-agent/line2/agent.pem",
+    "clientKeyFile": "/etc/dc-edge-agent/line2/agent.key",
+    "username": "reader",
+    "passwordFile": "/etc/dc-edge-agent/line2/password",
+    "nodes": [{ "namespace": "urn:example:line2", "id": "s=Motor.Temperature" }]
+  }
+}
+```
+
+- **La conexión siempre va firmada y cifrada.** `securityPolicy` es `Basic256Sha256` o `Aes256_Sha256_RsaPss`.
+- **El agente confía en un solo certificado por servidor:** el de `serverCertificateFile`, PEM o DER. No acepta otro certificado del mismo emisor y nunca aprende uno del servidor. Expórtalo del servidor y compara su huella.
+- **El agente necesita su propio certificado y su clave RSA** de al menos 2048 bits, ambos en PEM. El certificado debe contener una URI de aplicación como nombre alternativo del sujeto. Autorízalo en los ajustes del servidor.
+- Si alguno de los dos certificados ha caducado, el agente no se conecta. Al reemplazar un archivo, la siguiente conexión usa el nuevo.
+- `username` y `passwordFile` son opcionales y van juntos. Sin ellos, el agente inicia sesión de forma anónima. Da al usuario solo acceso de lectura.
+- Solo su propietario debe poder leer el archivo de la clave y el de la contraseña (`chmod 600`), y el propietario debe ser el usuario con el que se ejecuta el agente. Nunca se envían a la plataforma.
+- `nodes` son los únicos nodos que se leen. Escribe el espacio de nombres con su URI, no con su número: los números pueden cambiar cuando el servidor se reinicia, y el agente los busca en cada sesión. `id` es `i=`, `s=`, `g=` o `b=` y el identificador.
+- Si la dirección del servidor tiene una ruta, como `/server`, indícala como `path` en `opcua`.
+
+La fuente del plan nombra los mismos nodos:
+
+```json
+{
+  "endpoint": "line2",
+  "driver": "opc-ua",
+  "intervalSeconds": 5,
+  "points": [
+    { "child": "line2-motor", "metric": "temperatureC", "namespace": "urn:example:line2", "node": "s=Motor.Temperature" }
+  ]
+}
+```
+
+El agente pide los valores en cada intervalo. Guarda un valor solo si es un único número finito con el estado Good y sin ninguna otra observación. Lo demás, como la calidad Bad o Uncertain, los textos, los valores verdadero o falso y las matrices, no guarda nada y cuenta como fallo. `scale` y `offset` funcionan igual que en Modbus. Las suscripciones todavía no se admiten. El agente no explora el servidor ni sigue otras direcciones que este indique.
 
 ### El almacén local {#the-spool}
 
@@ -1138,8 +1186,8 @@ caída más larga.
 | `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. También cuenta el tiempo que necesita para abrir los eventos guardados en el equipo: en un equipo con disco lento, deja el valor predeterminado o uno mayor. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
-| `industrialReads.enabled` | `false` | Permite que el agente [lea equipos Modbus](#read-equipment) (versión preliminar). |
-| `industrialReads.endpoints` | ninguno | Los equipos, registros y dispositivos que se pueden usar, 8 entradas como máximo. |
+| `industrialReads.enabled` | `false` | Permite que el agente [lea equipos Modbus y OPC UA](#read-equipment) (versión preliminar). |
+| `industrialReads.endpoints` | ninguno | Los equipos, registros o nodos, y dispositivos que se pueden usar, 8 entradas como máximo. |
 
 ## Qué vigilar {#what-to-watch}
 

@@ -287,7 +287,7 @@ func New(cfg config.Configuration, log *slog.Logger) (*Agent, error) {
 		cfg: cfg, log: log, uplink: up, Version: "dev", startedAt: time.Now().UTC(), localPassword: localPassword, ready: make(chan struct{}),
 		sent: newRecentSent(), dead: newDeadLetters(cfg.Local.StoreDir),
 		pending: newPendingAccepts(), classes: newClassifier(cfg.Local.Priority.Rules),
-		industrialDrivers: map[string]industrial.Driver{industrial.ModbusTCP: industrial.NewModbus()},
+		industrialDrivers: industrial.NewDrivers(),
 	}
 	up.onNotice = a.handleNotice
 	if cfg.ChildConfiguration {

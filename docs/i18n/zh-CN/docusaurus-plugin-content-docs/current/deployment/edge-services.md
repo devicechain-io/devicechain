@@ -613,9 +613,9 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 你自己安装的程序保持不变，由它启动正在使用的版本。要手动回退，或不经过平台换到其他版本，请安装那个程序并重启代理：它会取代平台发送的任何版本。在容器中，这就是一个新镜像。
 
-### 读取 Modbus 设备（预览） {#read-equipment}
+### 读取 Modbus 和 OPC UA 设备（预览） {#read-equipment}
 
-代理可以读取站点网络中 Modbus TCP 设备的寄存器，并将其存储为代理后方设备的测量值。它只读取，从不向设备写入。该功能默认关闭，并且需要两项彼此一致的设置：代理自身配置文件中的清单，以及平台下发的计划。
+代理可以读取站点网络中 Modbus TCP 设备的寄存器和 OPC UA 服务器的值，并将其存储为代理后方设备的测量值。它只读取，从不向设备写入。该功能默认关闭，并且需要两项彼此一致的设置：代理自身配置文件中的清单，以及平台下发的计划。
 
 **1. 站点列出允许读取的内容**，写在代理的配置文件中。更改后需要重启代理。
 
@@ -639,6 +639,8 @@ topic write spBv1.0/plant-a/DCMD/+/+
 ```
 
 `address` 是确切的私有 IP 地址和端口，不能是主机名；暂不支持链路本地地址（169.254.x.x）。`children` 是可以接收该设备数值的设备，每个都必须已分配给该网关。`registers` 从零开始计数，首尾都包含在内。
+
+该示例用于 Modbus TCP。[OPC UA](#read-opc-ua) 需要其他设置。
 
 **2. 平台说明要读取什么。**在网关设备上设置属性 `industrialReadsV1`，作用域为 `SHARED`，类型为 `JSON`，并在网关的配置文件（profile）中将该键声明为[设备配置](../guides/connecting-a-device.md#reserved-device-topics)，然后发布该配置文件。
 
@@ -668,7 +670,53 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 **缓冲存储优先留给本地设备。**缓冲存储占用达到 80% 时读取会暂停，低于 70% 后恢复。如果使用[优先级类别](#priority-classes)且 `shedToFraction` 低于 0.8，则在达到该比例时暂停。暂停期间不进行任何读取，因此在长时间断网时，设备读数不会挤掉本地设备发送的事件。此时设备的配置状态显示 `REJECTED`，原因为“the local spool is nearly full”；恢复读取后重新显示 `APPLIED`。
 
-Modbus 没有身份验证，也没有加密。请将设备放在只有代理和工厂自身系统能够访问的网络中。不支持串行 Modbus 和 OPC UA。
+Modbus 没有身份验证，也没有加密。请将设备放在只有代理和工厂自身系统能够访问的网络中。不支持串行 Modbus。
+
+#### OPC UA 服务器 {#read-opc-ua}
+
+OPC UA 服务器是同一个 `endpoints` 列表中的一项，用 `opcua` 代替 `registers`：
+
+```json
+{
+  "name": "line2",
+  "driver": "opc-ua",
+  "address": "10.20.0.30:4840",
+  "children": ["line2-motor"],
+  "opcua": {
+    "securityPolicy": "Basic256Sha256",
+    "serverCertificateFile": "/etc/dc-edge-agent/line2/server.pem",
+    "clientCertificateFile": "/etc/dc-edge-agent/line2/agent.pem",
+    "clientKeyFile": "/etc/dc-edge-agent/line2/agent.key",
+    "username": "reader",
+    "passwordFile": "/etc/dc-edge-agent/line2/password",
+    "nodes": [{ "namespace": "urn:example:line2", "id": "s=Motor.Temperature" }]
+  }
+}
+```
+
+- **连接始终经过签名和加密。**`securityPolicy` 为 `Basic256Sha256` 或 `Aes256_Sha256_RsaPss`。
+- **代理对每台服务器只信任一个证书：**`serverCertificateFile` 中的证书，格式为 PEM 或 DER。它不接受同一颁发者的其他证书，也从不从服务器获取证书。请从服务器导出该证书并核对其指纹。
+- **代理需要自己的证书和 RSA 密钥**，密钥至少 2048 位，两者均为 PEM 格式。证书的使用者可选名称中必须包含应用程序 URI。请在服务器的设置中允许该证书。
+- 如果其中任一证书已过期，代理不会连接。替换文件后，下一次连接会使用新文件。
+- `username` 和 `passwordFile` 可选，但必须同时设置。不设置时，代理以匿名方式登录。请只授予该用户读取权限。
+- 密钥文件和密码文件必须只有其所有者可以读取（`chmod 600`），且所有者必须是运行代理的用户。它们从不发送到平台。
+- `nodes` 是唯一会被读取的节点。请用 URI 而不是编号填写命名空间：服务器重启后编号可能改变，代理会在每次会话中重新查找。`id` 为 `i=`、`s=`、`g=` 或 `b=` 加标识符。
+- 如果服务器地址带有路径，例如 `/server`，请在 `opcua` 中将其设置为 `path`。
+
+计划中的数据源使用相同的节点名称：
+
+```json
+{
+  "endpoint": "line2",
+  "driver": "opc-ua",
+  "intervalSeconds": 5,
+  "points": [
+    { "child": "line2-motor", "metric": "temperatureC", "namespace": "urn:example:line2", "node": "s=Motor.Temperature" }
+  ]
+}
+```
+
+代理按每个间隔请求这些值。只有当值是单个有限数字、状态为 Good 且没有其他附注时，才会存储。其他情况（例如质量为 Bad 或 Uncertain、文本、布尔值和数组）不存储任何内容，并计为一次故障。`scale` 和 `offset` 的作用与 Modbus 相同。目前尚不支持订阅。代理不会浏览服务器，也不会连接服务器给出的其他地址。
 
 ### 缓冲存储 {#the-spool}
 
@@ -756,8 +804,8 @@ Modbus 没有身份验证，也没有加密。请将设备放在只有代理和�
 | `update.confirmSeconds` | `600` | 新版本必须在多长时间内连接，否则重新启动之前的版本，60 到 86400。打开主机上已存储事件所需的时间也计算在内：磁盘较慢的主机请保留默认值或设得更大。 |
 | `local.priority.rules` | 无 | 按设备令牌 glob 划分的优先级类别：`safety`、`standard`、`bulk`。参见[按优先级类别丢弃](#priority-classes)。 |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | 开始丢弃时的 spool 填充比例，以及停止丢弃时的填充比例。 |
-| `industrialReads.enabled` | `false` | 允许代理[读取 Modbus 设备](#read-equipment)（预览）。 |
-| `industrialReads.endpoints` | 无 | 允许使用的设备地址、寄存器和设备，最多 8 项。 |
+| `industrialReads.enabled` | `false` | 允许代理[读取 Modbus 和 OPC UA 设备](#read-equipment)（预览）。 |
+| `industrialReads.endpoints` | 无 | 允许使用的设备地址、寄存器或节点，以及设备，最多 8 项。 |
 
 ## 应监控什么 {#what-to-watch}
 
