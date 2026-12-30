@@ -199,8 +199,8 @@
       "translationSha256": "a9495a351a1b4d638620a0e287ee3f23687223223039c6b9db9462a308debb9e"
     },
     "deployment/tuning-an-instance.md": {
-      "sourceSha256": "1eba50813ee0a04655d8a800977459ab12f4d66513fa54b079b4bcbcfc3c59fd",
-      "translationSha256": "8bb60dfa1a8d41eff371793be1169ad62ee5fe8a710b56cba2f737aed0583c69"
+      "sourceSha256": "56b0496c476196aa2de9e2ad1d243f8bc1943cc5be9d705467783aaf05e6a697",
+      "translationSha256": "e43abb3cf44b353466c66b474cb86718778108fab5bc1a9feb6eb433d5cb5946"
     },
     "deployment/verifying-releases.md": {
       "sourceSha256": "5e6874f4901e95ef0ff19ce4dc1b5d883819cd3ee219241fa700bca52f8b3f1c",
@@ -427,8 +427,8 @@
       "translationSha256": "a5fc9c713152fcfbd6eaabca8ae10da28af75bd46f1996d23a95055d502ae6ea"
     },
     "user-guide/buildings.md": {
-      "sourceSha256": "ceeebb8d18407293f83bc3973c9823711e242b3058c807f78bfeedd405d1f5a8",
-      "translationSha256": "57d9c2087e0bc50a9e9b23e957c165d535ea202f8f1a8fea6015f278e0ac2d2a"
+      "sourceSha256": "5b58be1309479411a4c11ae82bb9ac051188763bd145d02695f7cc9c2c4f9b4b",
+      "translationSha256": "29b71132f459257f3fae91bc9394e7c811a63947a6dd305ff8781b5e25de46a4"
     },
     "user-guide/calculated-metrics.md": {
       "sourceSha256": "bd6135fed34388e0aca2881c9b9d94b7f58e693b55f85f43d5e191fef22a0c2c",
