@@ -73,7 +73,7 @@ it, the flat plan stays.
    where the building stands on the map and which way is ahead.
 2. Choose **New building**, enter a name and an ID, and choose the local frame. None of the three can be
    changed later. The building keeps the local frame as it was at this moment, so moving
-   the frame later does not move the building.
+   the frame later does not move the building, unless you [agree to that](#moved-frame).
 3. The editor opens. What you draw goes into a draft. It is not on the live plan until you publish it.
 
 :::warning A published building cannot be deleted
@@ -165,6 +165,75 @@ the other one.
 A device that has no installed position of its own also gets this one, and it follows when you move the
 device on the plan. Taking the device off the plan removes that position again. A position that someone
 entered for the device itself is never changed.
+
+## Alarms for a room {#room-alarms}
+
+A [detection rule](./detection-rules.md) can raise an alarm when a device enters or leaves a room, for example
+when a visitor's badge is in the cold store. It uses the position that the device reports, not the place you
+gave it on the plan. So the device must send its position with its height (`elevation`). A
+position without a height counts neither as inside nor as outside.
+
+If you do not see the list described here, publish the plan first, or see [Switching it on](#enable).
+
+### Use a room in rules {#room-alarms-use}
+
+1. In the editor, open the **Rooms** tab and choose the floor. The list **Rooms in alarm rules** has the rooms
+   as they are published, not as you have just drawn them.
+2. Choose **Use in rules** beside the room. The console shows the space from the floor to the ceiling. Check it
+   and choose **Use in rules** again. You need a [second factor](./signing-in.md#two-factor) that you used in the
+   last five minutes.
+3. The room is now marked **Usable in rules**, but nothing watches it yet. Choose **Geofence** beside it and copy
+   the ID of the geofence, which starts with `room-`.
+4. In the profile of the devices, create a detection rule with an advanced condition and the action **Raise
+   alarm**, then publish the profile:
+
+| The alarm is active while the device is | Condition |
+|---|---|
+| in the room | `geo.inFence("room-0123456789abcdef")` |
+| anywhere else, also on another floor or outside the building | `!geo.inFence("room-0123456789abcdef")` |
+
+Such a rule can only raise alarms. A rule that also sends a command or calls another system is refused.
+
+The page of the geofence says *This geofence belongs to*, with the room, the floor and the building. You cannot
+change or delete it there, because it follows the plan. **Open the building** takes you to the plan.
+
+### When you publish a changed room {#room-alarms-publish}
+
+Rules keep watching the published room while you draw. If the draft changes the outline, the floor level or the
+height of a room used in rules, **Publish** shows each such room as it is now and as it will be. Tick every room
+that is right, then publish. Its rules use the new shape from then on, and you do not have to change them. If you
+do not agree, choose **Cancel**: nothing is published.
+
+A room used in rules cannot disappear from the plan. If it did, its rules would have nothing left to watch and
+would stay silent. So a draft without the room is not published. [Stop using the room](#room-alarms-stop) first,
+or copy an earlier version that has it to the draft.
+
+### The local frame has moved {#moved-frame}
+
+Moving the [local frame](../concepts/geofencing.md#local-frames) of a site does not move its buildings. The console
+asks about it only when you publish a change to a room used in rules, because rules compare the room with real
+positions on the map and so need to know where the building stands now.
+
+- **Take the new place** if the frame was corrected and the building stands where the frame is now. The whole draft
+  moves with it: every floor, room and device keeps its place inside the building. Then the console shows the
+  rooms again, and nothing changes for others until you publish.
+- **Cancel** if the frame is wrong. Correct the frame first, then publish again. The console asks once more,
+  because the frame has changed again.
+
+Until the published plan has the new place, **Use in rules** is refused for further rooms. The console offers the
+new place only when a room used in rules changes. In any other case, for example when no room is used in rules yet,
+take it over the [API](./api-explorer.md) with `refreshBuildingFrame`, then publish the plan.
+
+### Stop using a room {#room-alarms-stop}
+
+First take the geofence out of every rule and publish the profiles, or disable those rules and publish. Then
+choose **Stop using** in the list and confirm. While a published rule still uses the geofence, this is refused.
+The message does not name the rule, so look for the ID of the geofence in your rules.
+
+The room stays on the plan. Its geofence is gone for good: if you use the room in rules again, it gets a new ID.
+
+You can also stop using a room when your operator has switched this function off. The list then shows only the
+rooms that are still in use. If the drawing cannot be changed either, you find it under **Devices**.
 
 ## Equipment {#equipment}
 
@@ -277,6 +346,7 @@ the plan is published, the room is linked to an area, and one of their devices i
 | See readings and alarms | `state:read` for readings, `alarm:read` for alarms |
 | Create and draw buildings, save drafts, copy a version to the draft, and delete a building that was never published | `device:read` and `device:write`, for the whole tenant |
 | Publish, place devices, and open or change a draft with equipment | the same, and `location:installed:read` or `location:read` |
+| Use a room in alarm rules, stop using it, and publish a plan that changes such a room | `device:read`, `device:write` and `location:read`, for the whole tenant, and a second factor used in the last five minutes |
 
 Without the right to read positions you still see which room each device is in, but neither the picture
 nor the marks on the drawing. In the editor you can then enter corners as numbers and save, but not publish.
@@ -291,6 +361,7 @@ Only a person who is signed in can change a building. Service accounts cannot.
 | Floors in a building | 60 |
 | Rooms in a building, all floors together | 2,000 |
 | Corners of a room | 3 to 64 |
+| Rooms used in alarm rules | Each counts as a geofence, see [boundary rules](../concepts/geofencing.md#what-a-boundary-may-be) |
 | Devices in a building, with those that need a place | 2,000 |
 | Equipment in a building | 200, and 100 pipes with 1,000 straight pieces in all |
 | Height of a floor | 0.1 to 10,000 metres |
@@ -305,13 +376,14 @@ version still shows it.
 
 ## Switching it on {#enable}
 
-This part is for operators. Building plans have three switches, all off by default:
+This part is for operators. Building plans have four switches, all off by default:
 
 | Setting | What it does |
 |---|---|
 | `buildingsPreview.enabled` | Serves building plans with one floor, and their pictures. It needs `fleetSnapshotScalePreview.enabled` as well; without it, the upgrade is refused. |
 | `buildingsPreview.v2Writes` | Also allows plans with several floors to be saved and published. It needs `buildingsPreview.enabled`. |
 | `buildingsPreview.v3Writes` | Also allows plans with equipment to be saved and published. It needs `buildingsPreview.v2Writes`. |
+| `buildingsPreview.roomFences` | Also allows [rooms to be used in alarm rules](#room-alarms). It needs `buildingsPreview.v3Writes`, also for plans without equipment, and `zones3dPreview.enabled`; without them, the upgrade is refused. |
 
 Before you start:
 
@@ -341,13 +413,19 @@ Then:
 3. For several floors, set `buildingsPreview.v2Writes: true` in another upgrade of its own. Do this only
    when every pod, and every `dcctl` you use to restore a backup, has a release that knows plans with
    several floors.
+4. For equipment, set `buildingsPreview.v3Writes: true` in a later upgrade, with the same care.
+5. For rooms in alarm rules, first set `zones3dPreview.enabled: true` in an upgrade of its own. When that is
+   done, set `buildingsPreview.roomFences: true` in another one. Before each, every pod, and above all every
+   device-management and event-processing pod, must run a release that has this function.
 
 During every later upgrade, plans can be viewed but not changed until all device-management pods run the
 same image again. The console then says that the server is still being upgraded.
 
 Switching off deletes nothing. Without `buildingsPreview.v2Writes`, plans with several floors can still be
-viewed and devices placed on them, but the drawing cannot be changed. Without `buildingsPreview.enabled`,
-no plan is shown until you switch it on again.
+viewed and devices placed on them, but the drawing cannot be changed. Without `buildingsPreview.roomFences`,
+rooms already used in rules keep raising alarms. You can stop using them, but not add others, and a plan that
+changes such a room cannot be published. Switch it off before, or together with, `buildingsPreview.v3Writes` or
+`zones3dPreview.enabled`. Without `buildingsPreview.enabled`, no plan is shown until you switch it on again.
 
 A backup of the database does not contain the pictures. Back up the
 [object store](../deployment/disaster-recovery.md#object-store-backup) too. For how a values file works,
@@ -358,5 +436,7 @@ see [Tuning an instance](../deployment/tuning-an-instance.md).
 - [Local frames](../concepts/geofencing.md#local-frames)
 - [Dashboards](./dashboards.md)
 - [Devices](./devices.md)
+- [Detection rules](./detection-rules.md)
+- [Geofences](./geofences.md)
 - [Assets, customers and areas](./assets-customers-areas.md)
 - [Members, roles and customer users](./members-roles-and-customer-users.md)

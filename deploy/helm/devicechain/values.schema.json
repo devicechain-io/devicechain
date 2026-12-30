@@ -694,6 +694,10 @@
         "v3Writes": {
           "type": "boolean",
           "description": "Allow writes of plans with equipment. Requires buildingsPreview.v2Writes. Enable in a separate upgrade after every reader and recovery tool supports v3."
+        },
+        "roomFences": {
+          "type": "boolean",
+          "description": "Let alarm rules use rooms of a published plan. Requires buildingsPreview.v3Writes and zones3dPreview.enabled. Enable in a separate upgrade after every device-management and event-processing pod and every recovery tool runs a release that has it."
         }
       }
     },

@@ -75,7 +75,7 @@ necesitan un navegador con WebGL 2. Sin él, se mantiene el plano en 2D.
    dónde está el edificio en el mapa y hacia dónde es adelante.
 2. Elige **Nuevo edificio**, escribe un nombre y un ID y elige el marco local. Ninguno de los tres se puede
    cambiar después. El edificio conserva el marco local tal como era en ese momento, así que mover el marco
-   más tarde no mueve el edificio.
+   más tarde no mueve el edificio, salvo que [lo aceptes](#moved-frame).
 3. Se abre el editor. Lo que dibujas va a un borrador. No está en el plano en vigor hasta que lo publicas.
 
 :::warning Un edificio publicado no se puede eliminar
@@ -169,6 +169,77 @@ otro.
 Un dispositivo que no tiene posición de instalación propia recibe también esta, y la posición lo sigue
 cuando lo mueves en el plano. Al quitar el dispositivo del plano, esa posición se borra. Una posición que
 alguien introdujo para el propio dispositivo no se cambia nunca.
+
+## Alarmas para una sala {#room-alarms}
+
+Una [regla de detección](./detection-rules.md) puede generar una alarma cuando un dispositivo entra en una sala o
+sale de ella, por ejemplo cuando la tarjeta de un visitante está en la cámara fría. Usa la posición que comunica el
+dispositivo, no el lugar que le diste en el plano. Por eso el dispositivo debe enviar su posición con su altura
+(`elevation`). Una posición sin altura no cuenta ni como dentro ni como fuera.
+
+Si no ves la lista que se describe aquí, publica antes el plano o consulta [Activar la función](#enable).
+
+### Usar una sala en reglas {#room-alarms-use}
+
+1. En el editor, abre la pestaña **Salas** y elige la planta. La lista **Salas en reglas de alarma** tiene las
+   salas tal como están publicadas, no como las acabas de dibujar.
+2. Elige **Usar en reglas** junto a la sala. La consola muestra el espacio desde el suelo hasta el techo. Compruébalo
+   y elige **Usar en reglas** otra vez. Necesitas un [segundo factor](./signing-in.md#two-factor) que hayas usado
+   en los últimos cinco minutos.
+3. La sala queda marcada como **Disponible en reglas**, pero todavía nada la vigila. Elige **Geocerca** junto a ella
+   y copia el ID de la geocerca, que empieza por `room-`.
+4. En el perfil de los dispositivos, crea una regla de detección con una condición avanzada y la acción de generar
+   una alarma, y después publica el perfil:
+
+| La alarma está activa mientras el dispositivo está | Condición |
+|---|---|
+| en la sala | `geo.inFence("room-0123456789abcdef")` |
+| en cualquier otro sitio, también en otra planta o fuera del edificio | `!geo.inFence("room-0123456789abcdef")` |
+
+Una regla así solo puede generar alarmas. Si además envía un comando o llama a otro sistema, se rechaza.
+
+La página de la geocerca dice *Esta geocerca pertenece a*, con la sala, la planta y el edificio. Allí no puedes
+cambiarla ni eliminarla, porque sigue al plano. **Abrir el edificio** te lleva al plano.
+
+### Cuando publicas una sala cambiada {#room-alarms-publish}
+
+Mientras dibujas, las reglas siguen vigilando la sala publicada. Si el borrador cambia el contorno, el nivel del
+suelo o la altura de una sala usada en reglas, **Publicar** muestra cada una de esas salas como es ahora y como
+será. Marca todas las salas que estén bien y después publica. Desde ese momento sus reglas usan la nueva forma, y no
+tienes que cambiarlas. Si no estás de acuerdo, elige **Cancelar**: no se publica nada.
+
+Una sala usada en reglas no puede desaparecer del plano. Si desapareciera, sus reglas no tendrían nada que vigilar
+y se quedarían en silencio. Por eso no se publica un borrador sin la sala. Antes,
+[deja de usar la sala](#room-alarms-stop) o copia al borrador una versión anterior que la tenga.
+
+### El marco local se ha movido {#moved-frame}
+
+Mover el [marco local](../concepts/geofencing.md#local-frames) de un sitio no mueve sus edificios. La consola solo
+pregunta por ello cuando publicas un cambio en una sala usada en reglas, porque las reglas comparan la sala con
+posiciones reales en el mapa y necesitan saber dónde está ahora el edificio.
+
+- **Tomar la nueva ubicación**, si el marco se corrigió y el edificio está donde el marco indica ahora. Todo el
+  borrador se mueve con él: cada planta, sala y dispositivo conserva su lugar dentro del edificio. Después la
+  consola muestra las salas otra vez, y para los demás no cambia nada hasta que publicas.
+- **Cancelar**, si el marco está mal. Corrige primero el marco y publica de nuevo. La consola pregunta otra vez,
+  porque el marco ha vuelto a cambiar.
+
+Mientras el plano publicado no tenga la nueva ubicación, **Usar en reglas** se rechaza para otras salas. La consola
+solo ofrece la nueva ubicación cuando cambia una sala usada en reglas. En los demás casos, por ejemplo si todavía no
+se usa ninguna sala en reglas, tómala por la [API](./api-explorer.md) con `refreshBuildingFrame` y después publica
+el plano.
+
+### Dejar de usar una sala {#room-alarms-stop}
+
+Primero quita la geocerca de todas las reglas y publica los perfiles, o deshabilita esas reglas y publica. Después
+elige **Dejar de usar** en la lista y confirma. Mientras una regla publicada siga usando la geocerca, se rechaza. El
+mensaje no dice qué regla es, así que busca el ID de la geocerca en tus reglas.
+
+La sala sigue en el plano. Su geocerca se retira para siempre: si vuelves a usar la sala en reglas, recibe un ID
+nuevo.
+
+También puedes dejar de usar una sala cuando tu operador ha desactivado esta función. La lista muestra entonces solo
+las salas que siguen en uso. Si tampoco se puede cambiar el dibujo, la encuentras en **Dispositivos**.
 
 ## Equipos {#equipment}
 
@@ -284,6 +355,7 @@ a esa área.
 | Ver lecturas y alarmas | `state:read` para las lecturas, `alarm:read` para las alarmas |
 | Crear y dibujar edificios, guardar borradores, copiar una versión al borrador y eliminar un edificio que nunca se publicó | `device:read` y `device:write`, para todo el inquilino |
 | Publicar, colocar dispositivos y abrir o cambiar un borrador con equipos | lo mismo, y `location:installed:read` o `location:read` |
+| Usar una sala en reglas de alarma, dejar de usarla y publicar un plano que cambia una sala así | `device:read`, `device:write` y `location:read`, para todo el inquilino, y un segundo factor usado en los últimos cinco minutos |
 
 Sin el permiso para leer posiciones ves en qué sala está cada dispositivo, pero no la imagen ni las marcas
 del dibujo. En el editor puedes entonces escribir las esquinas como números y guardar, pero no publicar.
@@ -298,6 +370,7 @@ Solo una persona que ha iniciado sesión puede cambiar un edificio. Las cuentas 
 | Plantas de un edificio | 60 |
 | Salas de un edificio, sumando todas las plantas | 2000 |
 | Esquinas de una sala | de 3 a 64 |
+| Salas usadas en reglas de alarma | Cada una cuenta como una geocerca; consulta las [reglas de los límites](../concepts/geofencing.md#what-a-boundary-may-be) |
 | Dispositivos de un edificio, con los que necesitan un lugar | 2000 |
 | Equipos de un edificio | 200, y 100 tuberías con 1000 tramos rectos en total |
 | Altura de una planta | de 0,1 a 10 000 metros |
@@ -312,7 +385,7 @@ mientras una versión publicada la siga mostrando.
 
 ## Activar la función {#enable}
 
-Esta parte es para operadores. Los planos de edificios tienen tres interruptores, todos desactivados por
+Esta parte es para operadores. Los planos de edificios tienen cuatro interruptores, todos desactivados por
 defecto:
 
 | Ajuste | Qué hace |
@@ -320,6 +393,7 @@ defecto:
 | `buildingsPreview.enabled` | Ofrece planos de edificios con una planta y sus imágenes. También necesita `fleetSnapshotScalePreview.enabled`; sin él, la actualización se rechaza. |
 | `buildingsPreview.v2Writes` | Permite además guardar y publicar planos con varias plantas. Necesita `buildingsPreview.enabled`. |
 | `buildingsPreview.v3Writes` | Permite además guardar y publicar planos con equipos. Necesita `buildingsPreview.v2Writes`. |
+| `buildingsPreview.roomFences` | Permite además [usar salas en reglas de alarma](#room-alarms). Necesita `buildingsPreview.v3Writes`, también para planos sin equipos, y `zones3dPreview.enabled`; sin ellos, la actualización se rechaza. |
 
 Antes de empezar:
 
@@ -350,6 +424,10 @@ Después:
 3. Para tener varias plantas, activa `buildingsPreview.v2Writes: true` en otra actualización independiente.
    Hazlo solo cuando todos los pods, y todos los `dcctl` con los que restauras copias de seguridad, tengan
    una versión que conozca los planos con varias plantas.
+4. Para los equipos, activa `buildingsPreview.v3Writes: true` en una actualización posterior, con el mismo cuidado.
+5. Para usar salas en reglas de alarma, activa primero `zones3dPreview.enabled: true` en una actualización
+   independiente. Cuando termine, activa `buildingsPreview.roomFences: true` en otra. Antes de cada una, todos los
+   pods, y sobre todo los de device-management y event-processing, deben ejecutar una versión que tenga esta función.
 
 Durante cada actualización posterior, los planos se pueden ver pero no cambiar hasta que todos los pods de
 device-management vuelvan a ejecutar la misma imagen. La consola dice entonces que el servidor todavía se
@@ -357,7 +435,9 @@ está actualizando.
 
 Desactivar no borra nada. Sin `buildingsPreview.v2Writes`, los planos con varias plantas se pueden seguir
 viendo y se pueden colocar dispositivos en ellos, pero el dibujo no se puede cambiar. Sin
-`buildingsPreview.enabled` no se muestra ningún plano hasta que lo actives de nuevo.
+`buildingsPreview.roomFences`, las salas que ya se usan en reglas siguen generando alarmas. Puedes dejar de usarlas,
+pero no añadir otras, y no se puede publicar un plano que cambie una sala así. Desactívalo antes que
+`buildingsPreview.v3Writes` o `zones3dPreview.enabled`, o a la vez. Sin `buildingsPreview.enabled` no se muestra ningún plano hasta que lo actives de nuevo.
 
 Una copia de seguridad de la base de datos no contiene las imágenes. Haz también una copia del
 [almacén de objetos](../deployment/disaster-recovery.md#object-store-backup). Para saber cómo funciona un
@@ -368,5 +448,7 @@ archivo de valores, consulta [Ajustar una instancia](../deployment/tuning-an-ins
 - [Marcos locales](../concepts/geofencing.md#local-frames)
 - [Paneles](./dashboards.md)
 - [Dispositivos](./devices.md)
+- [Reglas de detección](./detection-rules.md)
+- [Geocercas](./geofences.md)
 - [Activos, clientes y áreas](./assets-customers-areas.md)
 - [Miembros, roles y usuarios de cliente](./members-roles-and-customer-users.md)
