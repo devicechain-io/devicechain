@@ -35,6 +35,20 @@ pods are verify-only as <id>_device-state (devicechain.deviceAffinityOn). Off, t
 {{- end }}
 {{- $singleServingAreas := include "devicechain.singleServingAreas" . | fromJson }}
 {{- $census := .Values.claimReadinessCensus | default dict }}
+{{- $outcomes := (.Values.outcomeIntentsPreview | default dict).enabled }}
+{{- if $outcomes }}
+{{- $device := get (.Values.functionalAreas | default dict) "device-management" | default dict }}
+{{- /* An extraEnv entry of the same name wins over the named value, as in $typedEnv below. */}}
+{{- $acting := (.Values.intentExecutionPreview | default dict).enabled }}
+{{- range $entry := $device.extraEnv }}
+{{- if eq $entry.name "DC_INTENT_EXECUTION_PREVIEW_ENABLED" }}
+{{- $acting = eq (default "" $entry.value) "true" }}
+{{- end }}
+{{- end }}
+{{- if not $acting }}
+{{- fail "outcomeIntentsPreview.enabled requires intentExecutionPreview.enabled. If device-management extraEnv sets DC_INTENT_EXECUTION_PREVIEW_ENABLED, that entry wins and must be \"true\"." }}
+{{- end }}
+{{- end }}
 {{- range $area := $enabledAreas }}
 {{- $claimReadinessCensus := and (eq $area "user-management") $census.enabled }}
 {{- $snapshotScale := and (eq $area "device-management") (($root.Values.fleetSnapshotScalePreview | default dict).enabled) }}
@@ -391,6 +405,10 @@ spec:
             - name: DC_AUTOMATION_PACKAGES_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and $outcomes (has $area (list "automation" "device-management")) }}
+            - name: DC_OUTCOME_INTENTS_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if and (eq $area "device-management") (($root.Values.gatewayConfigPreview | default dict).enabled) }}
             - name: DC_GATEWAY_DESIRED_PREVIEW
               value: "true"
@@ -640,6 +658,9 @@ spec:
             duplicate name later in the list wins, so an entry here would replace that login. Refused
             for every area, literal or valueFrom alike. */}}
             {{- range $e := get $areaCfg "extraEnv" | default list }}
+            {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
+            {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
             {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL" "DC_FLEET_COMMANDS_PEER_URL")) }}
             {{- fail "device-management extraEnv cannot replace the bulk change peer wiring" }}
             {{- end }}
