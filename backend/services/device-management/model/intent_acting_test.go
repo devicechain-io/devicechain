@@ -226,7 +226,13 @@ func TestAnIntentActsOnlyWhenEverySwitchIsOn(t *testing.T) {
 		e.run(t, "")
 		e.api.IntentActing = false
 		require.Equal(t, FleetPostResult{Outcome: FleetPostSkipped, Code: IntentExecutionUnavailable}, e.post(t))
+		lease := e.row(t).Permit.LeaseUntil
 		e.run(t, IntentExecutionUnavailable)
+		require.Equal(t, []string{IntentExecutionActive, IntentExecutionUnavailable}, []string{e.row(t).State, e.row(t).Permit.LastCode})
+		require.Equal(t, lease, e.row(t).Permit.LeaseUntil, "nothing is renewed")
+		e.api.IntentActing = true
+		e.run(t, IntentWaveOpen)
+		require.Equal(t, IntentWaveOpen, e.row(t).Permit.LastCode)
 	})
 	t.Run("tenant", func(t *testing.T) {
 		e := actingFixture(t, 1)
