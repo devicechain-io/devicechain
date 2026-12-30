@@ -2715,12 +2715,12 @@ dcctl fleet-manager provider bootstrap [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for bootstrap
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --temporary-file string    预览。包含一次性注册密码的文件
 ```
 
 ### Options inherited from parent commands
@@ -2745,13 +2745,13 @@ dcctl fleet-manager provider create [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for create
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
+      --temporary-file string    预览。包含一次性注册密码的文件
 ```
 
 ### Options inherited from parent commands
@@ -2776,13 +2776,13 @@ dcctl fleet-manager provider disable [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for disable
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       预览。resolve 返回的内置账号身份实例标识（需完全一致）
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
 ```
 
 ### Options inherited from parent commands
@@ -2819,13 +2819,13 @@ dcctl fleet-manager provider enroll [flags]
 ### Options
 
 ```
-      --builtin-ca string       Preview. Customer CA bundle for the issuer (PEM)
+      --builtin-ca string       预览。客户提供的签发方 CA 证书包（PEM）
   -h, --help[=true|false]       help for enroll
-      --plan string             Preview. Path to the public provider JSON plan
-      --recovery-file string    Preview. New private file for recovery codes (0600)
-      --seed-file string        Preview. New private file for the TOTP key (0600)
-      --subject string          Preview. Exact provider email
-      --temporary-file string   Preview. Private temporary password file (0400 or 0600)
+      --plan string             预览。公开的提供商 JSON 计划的路径
+      --recovery-file string    预览。用于保存恢复码的新私有文件（0600）
+      --seed-file string        预览。用于保存 TOTP 密钥的新私有文件（0600）
+      --subject string          预览。提供商账号的电子邮件地址（需完全一致）
+      --temporary-file string   预览。私有的临时密码文件（0400 或 0600）
 ```
 
 ### Options inherited from parent commands
@@ -2850,11 +2850,11 @@ dcctl fleet-manager provider finalize [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for finalize
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
 ```
 
 ### Options inherited from parent commands
@@ -2879,15 +2879,15 @@ dcctl fleet-manager provider grant [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for grant
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --issuer string            Preview. Exact configured issuer
-      --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       预览。resolve 返回的内置账号身份实例标识（需完全一致）
+      --issuer string            预览。已配置的签发方（需完全一致）
+      --passphrase-file string   预览。密钥托管口令文件
+      --permission string        预览。inventory:read、usage:read、adoption:plan、adoption:accept、management:authorize、operations:request 或 operations:approve
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
 ```
 
 ### Options inherited from parent commands
@@ -2938,18 +2938,18 @@ dcctl fleet-manager provider install [flags]
 ### Options
 
 ```
-      --builtin-ca string                    Preview. Path to the built-in issuer CA bundle
-      --console-ca string                    Preview. Path to the independent console CA bundle
-      --dry-run[=true|false]                 Preview. Check prerequisites and render each phase without changing anything
-      --escrow string                        Preview. Fleet root-key escrow file
-      --external-ca string                   Preview. Path to the external issuer CA bundle
-      --external-pins string                 Preview. Path to the external OIDC endpoint and callback pins
+      --builtin-ca string                    预览。内置签发方 CA 证书包的路径
+      --console-ca string                    预览。独立的控制台 CA 证书包的路径
+      --dry-run[=true|false]                 预览。检查前置条件并渲染每个阶段，不做任何更改
+      --escrow string                        预览。Fleet 根密钥托管文件
+      --external-ca string                   预览。外部签发方 CA 证书包的路径
+      --external-pins string                 预览。外部 OIDC 端点和回调地址固定值的路径
   -h, --help[=true|false]                    help for install
-      --passphrase-file string               Preview. Escrow passphrase file
-      --plan string                          Preview. Path to the public provider JSON plan
-      --replace-pending-trust[=true|false]   Preview. Correct console trust for this request only while both databases are empty and pending
-      --request string                       Preview. Unique operation ID, reused only for a retry
-      --temporary-file string                Preview. File with the one-time enrollment password
+      --passphrase-file string               预览。密钥托管口令文件
+      --plan string                          预览。公开的提供商 JSON 计划的路径
+      --replace-pending-trust[=true|false]   预览。仅当两个数据库均为空且处于待处理状态时，为本次请求更正控制台信任配置
+      --request string                       预览。唯一的操作 ID，仅在重试时复用
+      --temporary-file string                预览。包含一次性注册密码的文件
 ```
 
 ### Options inherited from parent commands
@@ -2975,7 +2975,7 @@ dcctl fleet-manager provider plan [flags]
 
 ```
   -h, --help[=true|false]   help for plan
-      --plan string         Preview. Path to the public provider JSON plan
+      --plan string         预览。公开的提供商 JSON 计划的路径
 ```
 
 ### Options inherited from parent commands
@@ -3000,14 +3000,14 @@ dcctl fleet-manager provider recover [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for recover
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --incarnation string       预览。resolve 返回的内置账号身份实例标识（需完全一致）
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
+      --temporary-file string    预览。包含一次性注册密码的文件
 ```
 
 ### Options inherited from parent commands
@@ -3032,14 +3032,14 @@ dcctl fleet-manager provider regrant [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for regrant
-      --issuer string            Preview. Exact configured issuer
-      --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --issuer string            预览。已配置的签发方（需完全一致）
+      --passphrase-file string   预览。密钥托管口令文件
+      --permission string        预览。inventory:read、usage:read、adoption:plan、adoption:accept、management:authorize、operations:request 或 operations:approve
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
 ```
 
 ### Options inherited from parent commands
@@ -3064,14 +3064,14 @@ dcctl fleet-manager provider reset [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for reset
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --incarnation string       预览。resolve 返回的内置账号身份实例标识（需完全一致）
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
+      --temporary-file string    预览。包含一次性注册密码的文件
 ```
 
 ### Options inherited from parent commands
@@ -3096,12 +3096,12 @@ dcctl fleet-manager provider resolve [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
 ```
 
 ### Options inherited from parent commands
@@ -3132,11 +3132,11 @@ dcctl fleet-manager provider restore [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for restore
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
 ```
 
 ### Options inherited from parent commands
@@ -3161,12 +3161,12 @@ dcctl fleet-manager provider resume [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for resume
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --temporary-file string    预览。包含一次性注册密码的文件
 ```
 
 ### Options inherited from parent commands
@@ -3191,15 +3191,15 @@ dcctl fleet-manager provider revoke [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for revoke
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --issuer string            Preview. Exact configured issuer
-      --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       预览。resolve 返回的内置账号身份实例标识（需完全一致）
+      --issuer string            预览。已配置的签发方（需完全一致）
+      --passphrase-file string   预览。密钥托管口令文件
+      --permission string        预览。inventory:read、usage:read、adoption:plan、adoption:accept、management:authorize、operations:request 或 operations:approve
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
 ```
 
 ### Options inherited from parent commands
@@ -3224,13 +3224,13 @@ dcctl fleet-manager provider revoke-all [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for revoke-all
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       预览。resolve 返回的内置账号身份实例标识（需完全一致）
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --subject string           预览。主体或外部 subject（需完全一致）
 ```
 
 ### Options inherited from parent commands
@@ -3255,14 +3255,14 @@ dcctl fleet-manager provider revoke-session [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            预览。Fleet 根密钥托管文件
   -h, --help[=true|false]        help for revoke-session
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --session-file string      Preview. File containing the session ID
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       预览。resolve 返回的内置账号身份实例标识（需完全一致）
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
+      --session-file string      预览。包含会话 ID 的文件
+      --subject string           预览。主体或外部 subject（需完全一致）
 ```
 
 ### Options inherited from parent commands
@@ -3307,20 +3307,20 @@ dcctl fleet-manager provider rotate [flags]
 
 ```
       --abort[=true|false]              预览。撤销尚未切换任何凭据的未完成轮换
-      --builtin-ca string               Preview. Path to the built-in issuer CA bundle
+      --builtin-ca string               预览。内置签发方 CA 证书包的路径
       --candidate-file string           预览。包含新密码或接管密钥 JSON 的私有文件
       --candidate-secret string         预览。包含 plan、request 和 candidate 的不可变 Secret
       --compromised[=true|false]        预览。替换签名信任并使所有会话和内置账号授权失效
       --confirm-origin stringToString   预览。名称=dcctl 或 名称=foreign：本次新轮换将退役、但 dcctl 无法证明由其创建的 Secret 在审计日志中的创建者 (default [])
-      --console-ca string               Preview. Path to the independent console CA bundle
+      --console-ca string               预览。独立的控制台 CA 证书包的路径
       --credential string               预览。要轮换的凭据（trust、identity-db、fleet-db、adoption、signing）
-      --escrow string                   Preview. Fleet root-key escrow file
-      --external-ca string              Preview. Path to the external issuer CA bundle
-      --external-pins string            Preview. Path to the external OIDC endpoint and callback pins
+      --escrow string                   预览。Fleet 根密钥托管文件
+      --external-ca string              预览。外部签发方 CA 证书包的路径
+      --external-pins string            预览。外部 OIDC 端点和回调地址固定值的路径
   -h, --help[=true|false]               help for rotate
-      --passphrase-file string          Preview. Escrow passphrase file
-      --plan string                     Preview. Path to the public provider JSON plan
-      --request string                  Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string          预览。密钥托管口令文件
+      --plan string                     预览。公开的提供商 JSON 计划的路径
+      --request string                  预览。唯一的操作 ID，仅在重试时复用
 ```
 
 ### Options inherited from parent commands
@@ -3352,15 +3352,15 @@ dcctl fleet-manager provider uninstall [flags]
 ### Options
 
 ```
-      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
-      --console-ca string        Preview. Path to the independent console CA bundle
-      --escrow string            Preview. Fleet root-key escrow file
-      --external-ca string       Preview. Path to the external issuer CA bundle
-      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+      --builtin-ca string        预览。内置签发方 CA 证书包的路径
+      --console-ca string        预览。独立的控制台 CA 证书包的路径
+      --escrow string            预览。Fleet 根密钥托管文件
+      --external-ca string       预览。外部签发方 CA 证书包的路径
+      --external-pins string     预览。外部 OIDC 端点和回调地址固定值的路径
   -h, --help[=true|false]        help for uninstall
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
 ```
 
 ### Options inherited from parent commands
@@ -3395,15 +3395,15 @@ dcctl fleet-manager provider upgrade [flags]
 ### Options
 
 ```
-      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
-      --console-ca string        Preview. Path to the independent console CA bundle
-      --escrow string            Preview. Fleet root-key escrow file
-      --external-ca string       Preview. Path to the external issuer CA bundle
-      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+      --builtin-ca string        预览。内置签发方 CA 证书包的路径
+      --console-ca string        预览。独立的控制台 CA 证书包的路径
+      --escrow string            预览。Fleet 根密钥托管文件
+      --external-ca string       预览。外部签发方 CA 证书包的路径
+      --external-pins string     预览。外部 OIDC 端点和回调地址固定值的路径
   -h, --help[=true|false]        help for upgrade
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string   预览。密钥托管口令文件
+      --plan string              预览。公开的提供商 JSON 计划的路径
+      --request string           预览。唯一的操作 ID，仅在重试时复用
 ```
 
 ### Options inherited from parent commands
