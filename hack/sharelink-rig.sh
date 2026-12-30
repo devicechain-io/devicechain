@@ -691,6 +691,16 @@ cmd_verdict() {
   [[ -z "$waived" ]] || warn "PASSED WITH A WAIVER:$waived. A waived judge did not run as specified; say so wherever this verdict is quoted."
 }
 
+# watch_upgrade <pid> <seconds> <sample>: run <sample> every <seconds> while the upgrade runs, and once more when
+# it is over: a new pod that became Ready during the last sleep stands beside the old pod, which no rollout removes.
+watch_upgrade() {
+  while kill -0 "$1" 2>/dev/null; do
+    "$3"
+    sleep "$2"
+  done
+  "$3"
+}
+
 # ---------------------------------------------------------------------------
 # selftest: NO cluster. Each judge is fed recorded passes and recorded fails.
 # ---------------------------------------------------------------------------
@@ -726,6 +736,23 @@ ST_HTML_GOOD=$'HTTP/2 200 \r\ncontent-type: text/html\r\ncache-control: no-store
 ST_HTML_STOCK=$'HTTP/2 200 \r\ncontent-type: text/html\r\netag: "abc"\r\naccept-ranges: bytes\r\n\r\n'
 ST_API_429=$'HTTP/2 429 \r\nallow: POST\r\ncache-control: no-store\r\ncontent-security-policy: default-src \'none\'; frame-ancestors \'none\'; base-uri \'none\'\r\ncontent-type: application/json\r\npragma: no-cache\r\nreferrer-policy: no-referrer\r\nretry-after: 30\r\nx-content-type-options: nosniff\r\nx-robots-tag: noindex\r\n\r\n'
 ST_API_BARE=$'HTTP/2 405 \r\nallow: POST\r\ncontent-type: application/json\r\n\r\n'
+
+# A pod that is Ready only once the upgrade has ended must be seen, and one that never is must not.
+selftest_overlap() {
+  local seen=0 looks=0 pid
+  sleep 1 &
+  pid=$!
+  # shellcheck disable=SC2329 # watch_upgrade calls it
+  late_pod() { looks=$((looks + 1)); kill -0 "$pid" 2>/dev/null || seen=1; }
+  watch_upgrade "$pid" 2 late_pod
+  ((seen == 1)) || fail "selftest: a pod Ready after the last sample was not seen"
+  sleep 1 &
+  pid=$! seen=0 looks=0
+  # shellcheck disable=SC2329 # watch_upgrade calls it
+  no_pod() { looks=$((looks + 1)); }
+  watch_upgrade "$pid" 2 no_pod
+  ((seen == 0 && looks >= 2)) || fail "selftest: an overlap was reported without a pod, or nothing looked (looks $looks)"
+}
 
 selftest_judges() {
   st_pass "exit 0" j_rc "upgrade" 0 0
@@ -1078,6 +1105,7 @@ selftest_premises() {
 cmd_selftest() {
   say "selftest: every judge is fed recorded good and bad evidence; no cluster is touched"
   selftest_judges
+  selftest_overlap
   selftest_helpers
   selftest_plants
   selftest_tables
@@ -2089,7 +2117,7 @@ s_roll() {
       "$target_dcctl" upgrade local "$instance" --yes ${accept_pause[@]+"${accept_pause[@]}"} --registry "$target_registry" --version "$target_tag"
   ) >"$state_dir/upgrade.log" 2>&1 &
   upid=$!
-  while ((rolling)) && kill -0 "$upid" 2>/dev/null; do
+  overlap_sample() {
     s="$(old_pod_state)"
     samples=$((samples + 1))
     [[ "$s" == "ready=true restarts=0"* ]] || notready=$((notready + 1))
@@ -2102,8 +2130,8 @@ s_roll() {
       overlap_code="$(pub carried-during-overlap POST carried "$(body_for dashboard)")"
       note "a $target_id dashboard-management pod is Ready (it ran the migration); the old pod answered shareDashboard with: $during"
     fi
-    sleep 3
-  done
+  }
+  if ((rolling)); then watch_upgrade "$upid" 3 overlap_sample; fi
   rc=0
   wait "$upid" || rc=$?
   redact <"$state_dir/upgrade.log" | tail -25 | sed 's/^/    | /'
