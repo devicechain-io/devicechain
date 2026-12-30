@@ -49,16 +49,16 @@ export function PublishRooms({ building, rooms, changes, children, onPublish, on
             const name = room?.name ?? roomKey;
             // Both in one view, so that a wall that moved is seen to move.
             const view = next && fitOf({ ...next, points: [...next.points, ...before?.points ?? []] });
-            const side = (label: string, draft: ZoneDraft) => (
+            const side = (label: (heights: string) => string, draft: ZoneDraft) => (
               <div className="min-w-0 space-y-1">
-                <p className="text-xs text-muted-foreground">{label}: {t('zones:heightsValue', { from: t('zones:metres', { value: formatExactNumber(Number(draft.minZ)) }), to: t('zones:metres', { value: formatExactNumber(Number(draft.maxZ)) }) })}</p>
+                <p className="text-xs text-muted-foreground">{label(t('zones:heightsValue', { from: t('zones:metres', { value: formatExactNumber(Number(draft.minZ)) }), to: t('zones:metres', { value: formatExactNumber(Number(draft.maxZ)) }) }))}</p>
                 <ZonePlan draft={draft} view={view} />
               </div>
             );
             return (
               <li key={roomKey} aria-label={name} className="space-y-2 rounded-md border p-3">
                 <p className="text-sm font-medium wrap-anywhere">{name}</p>
-                <div className="grid gap-3 sm:grid-cols-2">{before && side(t('roomNow'), before)}{next && side(t('roomNext'), next)}</div>
+                <div className="grid gap-3 sm:grid-cols-2">{before && side((heights) => t('roomNow', { heights }), before)}{next && side((heights) => t('roomNext', { heights }), next)}</div>
                 {/* What could not be shown cannot be agreed to. */}
                 <CheckboxField label={t('roomAgree', { name })} checked={agreed.has(roomKey)} disabled={busy || !next} onChange={(yes) => agree(roomKey, yes)} />
               </li>
