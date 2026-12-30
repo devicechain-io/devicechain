@@ -39,6 +39,9 @@ var numericLabelExemptions = map[string]string{
 	"Mutation.publishOutcomeIntent(expectedVersion:)": "Outcome publication version identifier.",
 	"Mutation.retireOutcomeIntent(version:)":          "Outcome publication version identifier.",
 
+	"Mutation.declineOutcomeReview(round:)":   "Expected review round identifier.",
+	"Mutation.declineOutcomeReview(version:)": "Expected published version identifier.",
+
 	"AutomationLimits.maxIntentsPerTenant":          "Platform ceiling, not an observed count.",
 	"AutomationLimits.maxDevicesPerIntent":          "Platform ceiling, not an observed count.",
 	"AutomationLimits.minIntervalSeconds":           "Minimum duration in seconds.",
