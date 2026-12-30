@@ -287,8 +287,9 @@ despliegue y el botón para continuar. En la API, una etapa es una [cohorte](../
 - **Usar la zona horaria de cada dispositivo** lee las aperturas en la zona que indica el atributo `timezone` de cada
   dispositivo o de su área. La zona que elegiste se usa para un dispositivo que no tiene ninguno.
 
-Fuera de la ventana, ningún dispositivo recibe la orden de actualizar y ninguno empieza a instalar. Un dispositivo que está
-descargando cuando la ventana se cierra termina la descarga y espera a la siguiente apertura. La programación no se puede cambiar una vez creado el
+Fuera de la ventana, ningún dispositivo recibe la orden de actualizar. Esperar para instalar depende del dispositivo: uno que admite
+la ventana termina la descarga cuando esta se cierra y espera a la siguiente apertura, mientras que uno que la ignora instala en cuanto
+ha verificado la imagen, aunque la ventana ya se haya cerrado. La programación no se puede cambiar una vez creado el
 despliegue. Consulta [Una hora de inicio y una ventana de mantenimiento](../concepts/over-the-air-updates.md#rollout-windows) para los
 detalles y para lo que un dispositivo debe admitir.
 

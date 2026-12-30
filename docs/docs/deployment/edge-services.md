@@ -879,7 +879,7 @@ The agent takes a new version as an ordinary signed [over-the-air update](../con
 
 1. Download the release archive for the box, check it, and extract `dc-edge-agent`. The update is that file, not the archive.
 2. Add it as a firmware artifact. The component is `edge-agent/linux-arm64` or `edge-agent/linux-amd64`, the version is the release without the leading `v` (for example `2.1.1`), and the compatible profile is the one your gateway devices use. Upload the file, and [sign it](../guides/signing-updates.md).
-3. Open the gateway from **Connect → Edge agents** and assign the artifact on its **Updates** tab. For many sites, use a [rollout](../concepts/over-the-air-updates.md#rollouts) over a group of gateways.
+3. Open the gateway from **Connect → Edge agents** and assign the artifact in the **Updates** section of its **Commands** tab. For many sites, use a [rollout](../concepts/over-the-air-updates.md#rollouts) over a group of gateways.
 
 The site's devices are disconnected for a few seconds while the agent restarts. What they published before stays in the store.
 

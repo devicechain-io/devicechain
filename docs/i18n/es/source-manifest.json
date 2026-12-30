@@ -418,6 +418,10 @@
       "sourceSha256": "989f9426c5ea48e18216ad0dd4ab683fa2440ddd5ce49701d3a8fd3da4e22b37",
       "translationSha256": "0d48101fd61236d730826394aed6c2bf50d4abf83e6598d24eafade89d1d83aa"
     },
+    "user-guide/approvals.md": {
+      "sourceSha256": "f054502b4bebb9a8d2090645a3c303ee8269e5d4aee9c56ecb25ec8786c3ebc9",
+      "translationSha256": "c4991778b9e2e0fe0fdef20a62d487373544afefab71bc5cc43038415d09ccfb"
+    },
     "user-guide/assets-customers-areas.md": {
       "sourceSha256": "181d23954eff498f4051066b03a960e2b6334947e93edaa821ce3c9025c91a64",
       "translationSha256": "cd436754235552b03189fe3b6a1ac8f2a93bfe948b802ef9ac78cb45e82a98a2"
@@ -425,6 +429,10 @@
     "user-guide/audit.md": {
       "sourceSha256": "eeffa14a99734f091c30fdabd33a7405aa9e04664545806688725248e83331ec",
       "translationSha256": "4ed039785fed6514d631338e149be2311357b55195edd222c2fa3e4dd736a38c"
+    },
+    "user-guide/board-reports.md": {
+      "sourceSha256": "12b90f5aa2c602a31b6ff7a3372258a39105e4f3653471d47ee6b1f9fe84cff0",
+      "translationSha256": "fafee0c5e12718aa5d0f30acd7e5b3a5880a620cd122cc1e96abbeea0a797971"
     },
     "user-guide/calculated-metrics.md": {
       "sourceSha256": "bd6135fed34388e0aca2881c9b9d94b7f58e693b55f85f43d5e191fef22a0c2c",
