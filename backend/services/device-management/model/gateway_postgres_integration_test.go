@@ -32,20 +32,22 @@ func TestGatewayConfigurationOnPostgres(t *testing.T) {
 	t.Cleanup(func() { configTestStore, testClockMoved = nil, nil })
 
 	for name, test := range map[string]func(*testing.T){
-		"TestGatewayBindingGeneration":   TestGatewayBindingGeneration,
-		"TestGatewayBindingLocks":        TestGatewayBindingLocks,
-		"TestGatewayBoundReports":        TestGatewayBoundReports,
-		"TestGatewayChallengeReplay":     TestGatewayChallengeReplay,
-		"TestGatewayDesiredRoutes":       TestGatewayDesiredRoutes,
-		"TestGatewayDesiredStaleBinding": TestGatewayDesiredStaleBinding,
-		"TestGatewayDisabledAtCommit":    TestGatewayDisabledAtCommit,
-		"TestGatewayEnforceReplies":      TestGatewayEnforceReplies,
-		"TestGatewayPreviousSession":     TestGatewayPreviousSession,
-		"TestGatewaySessionAndExpiry":    TestGatewaySessionAndExpiry,
-		"TestGatewaySibling":             TestGatewaySibling,
-		"TestGatewaySubjectChild":        TestGatewaySubjectChild,
-		"TestGatewayUncertainNoDirect":   TestGatewayUncertainNoDirect,
-		"TestGatewayUnconfirmedStatus":   TestGatewayUnconfirmedStatus,
+		"TestGatewayBindingGeneration":          TestGatewayBindingGeneration,
+		"TestGatewayBindingLocks":               TestGatewayBindingLocks,
+		"TestGatewayBoundReports":               TestGatewayBoundReports,
+		"TestGatewayChallengeReplay":            TestGatewayChallengeReplay,
+		"TestGatewayDesiredRoutes":              TestGatewayDesiredRoutes,
+		"TestGatewayDesiredStaleBinding":        TestGatewayDesiredStaleBinding,
+		"TestGatewayDisabledAtCommit":           TestGatewayDisabledAtCommit,
+		"TestGatewayEnforceReplies":             TestGatewayEnforceReplies,
+		"TestGatewayPreviousSession":            TestGatewayPreviousSession,
+		"TestGatewaySessionAndExpiry":           TestGatewaySessionAndExpiry,
+		"TestGatewayExpiredStatusAfterTakeover": TestGatewayExpiredStatusAfterTakeover,
+		"TestGatewayPushAfterAssignmentChange":  TestGatewayPushAfterAssignmentChange,
+		"TestGatewaySibling":                    TestGatewaySibling,
+		"TestGatewaySubjectChild":               TestGatewaySubjectChild,
+		"TestGatewayUncertainNoDirect":          TestGatewayUncertainNoDirect,
+		"TestGatewayUnconfirmedStatus":          TestGatewayUnconfirmedStatus,
 	} {
 		t.Run(name, test)
 	}
