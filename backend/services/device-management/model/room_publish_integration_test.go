@@ -31,13 +31,34 @@ func TestRoomPublishPostgres(t *testing.T) {
 			}
 			stamp := roomDraft(t, api, ctx, "a")
 			a := reviewRooms(t, api, ctx, stamp)
+			require.Len(t, a, 1)
 			publish := func() error {
 				_, err := api.publishBuilding(ctx, "hq", stamp, 0, "author", a)
 				return err
 			}
-			second, wait := publish, "%buildings%FOR UPDATE%"
+			var second func() error
+			var wait string
 			switch race {
+			case "second publish":
+				// Two full publishes serialize on the building. Start the second
+				// at the room phase so its valid review actually tests the fence
+				// locks and the comparison against the winner's committed prisms.
+				draft, err := api.BuildingByToken(ctx, "hq")
+				require.NoError(t, err)
+				require.Equal(t, stamp, buildingStamp(draft))
+				plan, _, err := readBuildingDocument(draft.Draft, true)
+				require.NoError(t, err)
+				caps := api.geoFenceCaps(ctx)
+				wait = "%geo_fences%FOR UPDATE%"
+				second = func() error {
+					db := api.RDB.DB(ctx)
+					return db.Transaction(func(tx *gorm.DB) error {
+						_, _, err := api.publishRooms(tx, draft, plan, a, caps)
+						return err
+					}, readCommittedTx(db)...)
+				}
 			case "retirement":
+				wait = "%buildings%FOR UPDATE%"
 				r, err := api.ReviewZone(ctx, fence.Token, nil)
 				require.NoError(t, err)
 				second = func() error {
@@ -66,6 +87,8 @@ func TestRoomPublishPostgres(t *testing.T) {
 			require.NoError(t, publish())
 			if race == "zone edit" {
 				require.ErrorContains(t, <-done, "fence-set")
+			} else if race == "second publish" {
+				require.ErrorContains(t, <-done, "confirm all changed room fences")
 			} else {
 				require.ErrorIs(t, <-done, ErrBuildingConflict)
 			}

@@ -268,10 +268,11 @@ func (api *Api) createGeoFence(ctx context.Context, request *GeoFenceCreateReque
 }
 
 // Meter growth against the locked row. Whole-set growth is checked at mint.
-func (api *Api) applyFenceEdit(tx *gorm.DB, locked *GeoFence, assignments map[string]any, write fenceWrite, capsAttempt geoFenceCapsAttempt) error {
+func (api *Api) applyFenceEdit(tx *gorm.DB, locked *GeoFence, request *GeoFenceUpdateRequest, write fenceWrite, capsAttempt geoFenceCapsAttempt) error {
 	token := locked.Token
 	incoming := write.positions
-	// Count corrupt geometry as zero so any replacement must meet the ceiling.
+	// A corrupt row earns no exemption. Replacing it within the ceiling
+	// still repairs it without deleting the fence and losing its token.
 	stored := 0
 	if n, err := geoFencePositionsIn([]byte(locked.Geometry)); err == nil {
 		stored = n
@@ -279,7 +280,9 @@ func (api *Api) applyFenceEdit(tx *gorm.DB, locked *GeoFence, assignments map[st
 		log.Warn().Err(err).Str("token", token).
 			Msg("Unable to count the positions in a stored geofence geometry; metering this edit as if the fence were new. An edit that does not increase the position count is still accepted, so replacing it with a smaller geometry will succeed.")
 	}
-	if incoming > stored {
+	// Only replacements have an incoming count. Count a ceiling refusal
+	// before checking other fields so bad metadata cannot hide it.
+	if request.Geometry.Set && incoming > stored {
 		caps, err := capsAttempt.require("this geofence's position count")
 		if err != nil {
 			return err
@@ -292,6 +295,25 @@ func (api *Api) applyFenceEdit(tx *gorm.DB, locked *GeoFence, assignments map[st
 					governance.GeoFencePositionCeilingBecause))
 		}
 	}
+	assignments := map[string]any{}
+	if request.Name.Set {
+		assignments["name"] = request.Name.ApplyToNullString(locked.Name)
+	}
+	if request.Description.Set {
+		assignments["description"] = request.Description.ApplyToNullString(locked.Description)
+	}
+	if request.Metadata.Set {
+		metadataJSON, err := rdb.JSONInputOf("metadata", request.Metadata.ApplyTo(dcgraphql.MetadataStr(locked.Metadata)))
+		if err != nil {
+			return err
+		}
+		assignments["metadata"] = metadataJSON
+	}
+	if request.Geometry.Set {
+		assignments["geometry"] = datatypes.JSON(write.geometry)
+	}
+	// A map writes explicit clears and zeroes while leaving omitted columns alone.
+	// Advance even across equal clock readings so the next writer sees the edit.
 	res := rdb.AdvancingFrom(tx, locked.UpdatedAt).Model(locked).Omit(clause.Associations).
 		Where("id = ?", locked.ID).Updates(assignments)
 	if res.Error != nil {
@@ -347,12 +369,6 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		return nil, gorm.ErrRecordNotFound
 	}
 
-	// 🔴 `incoming` IS ONLY MEANINGFUL WHEN THE CALLER REPLACED THE GEOMETRY, and
-	// replaceGeometry is what says so rather than letting 0 stand in for "unchanged". 0
-	// is a real position count for a document this package refuses to write, and the
-	// ceiling check below reads `incoming > stored` — which would compare the right way
-	// for an unreplaced fence only by luck of the polarity, not because it meant
-	// anything.
 	replaceGeometry := request.Geometry.Set
 	geometry, err := request.Geometry.ApplyToRequired("geometry", string(matches[0].Geometry))
 	if err != nil {
@@ -454,24 +470,7 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		if err := write.confirm(tx, api.Zones3D, token, &locked[0]); err != nil {
 			return err
 		}
-		assignments := map[string]any{}
-		if request.Name.Set {
-			assignments["name"] = request.Name.ApplyToNullString(locked[0].Name)
-		}
-		if request.Description.Set {
-			assignments["description"] = request.Description.ApplyToNullString(locked[0].Description)
-		}
-		if request.Metadata.Set {
-			metadataJSON, err := rdb.JSONInputOf("metadata", request.Metadata.ApplyTo(dcgraphql.MetadataStr(locked[0].Metadata)))
-			if err != nil {
-				return err
-			}
-			assignments["metadata"] = metadataJSON
-		}
-		if replaceGeometry {
-			assignments["geometry"] = datatypes.JSON(write.geometry)
-		}
-		if err := api.applyFenceEdit(tx, &locked[0], assignments, write, capsAttempt); err != nil {
+		if err := api.applyFenceEdit(tx, &locked[0], request, write, capsAttempt); err != nil {
 			return err
 		}
 		var err error

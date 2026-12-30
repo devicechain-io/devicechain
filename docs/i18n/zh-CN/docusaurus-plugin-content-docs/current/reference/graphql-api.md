@@ -72,6 +72,8 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 
 启用建筑预览后，`buildingView` 仅返回调用者可见的房间和设备。房间轮廓使用各房间内的局部坐标，单位为米。调用者无权读取安装位置时，每个设备的位置均为 null，`positionWithheld` 为 true。`buildingReportedPositions` 最多接受 100 个设备令牌，并将每个设备最近上报的位置对应到房间。除 `device:read` 外，还需要 `location:read`。只有在位置确定时才会给出房间：判断楼层需要上报 `elevation`，并且其 `verticalAccuracy` 误差范围完全落在该楼层内。否则楼层保持未知。
 
+本地坐标系移动后，使用建筑令牌和草稿时间戳调用 `refreshBuildingFrame`，只更新草稿中的坐标系。发布前请重新检查变更的围栏。
+
 启用房间围栏预览后，拥有整个租户读取权限的用户可通过 `publishedBuilding` 的 `roomFences` 列出围栏。使用 `bindRoomFence` 获取报警规则所需的稳定令牌，移除引用后可用 `retireRoomFence` 停用围栏。两项操作均需与创建三维区域相同的确认。发布形状变更前，请检查 `previewBuildingPublication` 的结果，并按返回顺序将确认信息作为 `roomConfirmations` 传给 `publishBuilding`。
 
 另有六个端点位于**独立的身份令牌平面**，而非租户平面，只授权给超级用户或运维人员：

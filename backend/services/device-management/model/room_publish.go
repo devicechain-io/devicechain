@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"time"
 
+	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
+
+var errDraftFrameMoved = &InvalidArgumentError{Msg: "the local frame moved. Run refreshBuildingFrame and previewBuildingPublication again"}
 
 type roomChange struct {
 	ZoneConfirmation
@@ -46,8 +48,11 @@ func (api *Api) ReviewRoomFences(ctx context.Context, token, stamp string) ([]ro
 		if err := tx.First(&live, b.FrameId).Error; err != nil {
 			return err
 		}
-		if fmt.Sprint(live.ID) != plan.Frame.ID || live.Token != plan.Frame.Token || live.Revision != plan.Frame.Revision {
+		if fmt.Sprint(live.ID) != plan.Frame.ID || live.Token != plan.Frame.Token {
 			return ErrBuildingConflict
+		}
+		if live.Revision != plan.Frame.Revision {
+			return errDraftFrameMoved
 		}
 		return nil
 	})
@@ -130,15 +135,21 @@ func (api *Api) publishRooms(tx *gorm.DB, b *Building, plan *buildingPlan, appro
 		if a.FenceSetVersion != change.FenceSetVersion {
 			return write, nil, errors.New("stale fence-set version")
 		}
+		if a.FrameId == change.FrameId && a.FrameRevision != change.FrameRevision {
+			return write, nil, &InvalidArgumentError{Msg: "run previewBuildingPublication again to confirm the refreshed frame"}
+		}
 		if a != change.ZoneConfirmation {
 			return write, nil, ErrBuildingConflict
 		}
 		write = fenceWrite{geometry: change.Geometry, zone: true}
 		if err := write.confirm(tx.WithContext(WithZoneConfirmation(ctx, &a)), api.Zones3D, change.FenceToken, change.fence); err != nil {
+			if errors.Is(err, errZoneFrameChanged) {
+				return write, nil, errDraftFrameMoved
+			}
 			return write, nil, err
 		}
-		assignments := map[string]any{"geometry": datatypes.JSON(write.geometry)}
-		if err := api.applyFenceEdit(tx, change.fence, assignments, write, caps); err != nil {
+		edit := &GeoFenceUpdateRequest{Geometry: dcgraphql.OptionalStringOf(write.geometry)}
+		if err := api.applyFenceEdit(tx, change.fence, edit, write, caps); err != nil {
 			return write, nil, err
 		}
 	}
