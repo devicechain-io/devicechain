@@ -9,7 +9,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 Un **informe de panel** es un panel publicado que se envía por correo electrónico según una programación: cada lunes por la mañana, el primer día del mes, cada día al final de un turno. Este capítulo muestra cómo configurar uno, cómo detener uno que ya no quieres y cómo averiguar por qué alguien no lo recibió. Los informes de paneles son una vista previa y pueden cambiar en una versión menor.
 
-El correo enumera cada medición que muestra el panel, con su valor mínimo, medio y máximo en el periodo y el cambio respecto al periodo anterior. Lleva adjunto un PDF que dibuja la evolución de cada una en el periodo, para imprimir o archivar. El correo nombra los widgets que no pudo incluir. Un informe abarca como máximo 50 mediciones; los widgets que superan ese límite están entre los nombrados.
+El correo abarca las tarjetas de último valor, los indicadores y los gráficos de series temporales del panel que muestran un solo dispositivo. Enumera cada una de sus mediciones, con su valor mínimo, medio y máximo en el periodo y el cambio respecto al periodo anterior. Lleva adjunto un PDF que dibuja la evolución de cada una en el periodo, para imprimir o archivar. Los demás widgets con datos, como los mapas, las tablas y los mapas de calor, quedan fuera y el correo los nombra. Un informe abarca como máximo 50 mediciones, y como máximo 20 en un widget; un widget que supera uno de esos límites también queda fuera y se nombra.
 
 El PDF dibuja texto latino, griego, cirílico y chino. Si un nombre del informe usa otros caracteres, como los árabes o los coreanos, el informe se envía sin el PDF y lo indica. Lo mismo ocurre en el caso poco frecuente de que un informe mezcle chino con letras que la fuente china no tiene, como la *Ł* polaca.
 
@@ -40,7 +40,7 @@ Elige **Supervisión → Informes de paneles**. Ves los informes que has configu
 2. Elige el panel. Solo se ofrecen paneles publicados, y cada envío usa la versión publicada en ese momento.
 3. Elige la repetición: **Diaria**, **Semanal**, **Mensual** o **Personalizada** para una expresión cron. Un informe se envía como máximo una vez al día.
 4. Indica la hora y la zona horaria. Un informe mensual fijado en el día 29, 30 o 31 no se envía en los meses que no tienen ese día.
-5. Comprueba el periodo que abarca. Sigue a la programación: 1 día, 7 días o 31 días.
+5. Comprueba el periodo que abarca: 1 día, 7 días o 31 días. Al elegir **Diaria**, **Semanal** o **Mensual** se fija el que corresponde, y puedes elegir otro.
 6. Elige el canal de correo y los destinatarios, 20 como máximo.
 7. Elige **Crear informe** y después **Enviarme una prueba** en el menú del informe para verlo tal como quedará. La prueba te llega solo a ti, como máximo cinco veces por hora.
 
@@ -68,7 +68,7 @@ Un informe funciona con el permiso de su propietario, que dura 180 días desde l
 
 ## Por qué alguien no lo recibió {#history}
 
-Elige **Historial** en el menú del informe. Muestra cada vez que tocaba enviar el informe en los últimos 90 días, qué ocurrió y una línea por destinatario.
+Elige **Historial** en el menú del informe. Muestra los envíos de los últimos 90 días, qué ocurrió con cada uno y una línea por destinatario. Tras una interrupción se añaden los envíos que no se hicieron, como máximo los de los últimos 31 días, y solo el más reciente tiene líneas de destinatarios.
 
 | Estado | Qué ocurrió |
 | --- | --- |

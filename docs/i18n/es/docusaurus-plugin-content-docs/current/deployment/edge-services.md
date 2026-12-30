@@ -868,8 +868,8 @@ Qué ocurre con un comando:
 | Situación | Lo que ves |
 | --- | --- |
 | El agente está desconectado | El comando espera y sale cuando el agente vuelve. Si caduca antes, termina en `EXPIRED` y nunca llegó al dispositivo. |
-| El agente lo tiene, pero el dispositivo aún no escucha | El agente lo guarda en disco hasta la caducidad del comando o `commands.maxAgeSeconds`, lo que llegue antes. Después no se entrega. El agente lo comunica, y el comando termina en `FAILED` con el resultado `NOT_DELIVERED`. Si antes caducó el propio comando, termina en `TIMEOUT`. Cuando el dispositivo se suscribe a su tema de comandos, lo recibe en unos dos minutos. Un dispositivo ausente que tiene una sesión persistente con el agente cuenta como si escuchara. |
-| El dispositivo responde mientras el enlace ascendente está caído | El agente guarda la respuesta en disco y la envía al reconectar. |
+| El agente lo tiene, pero el dispositivo aún no escucha | El agente lo guarda en disco hasta la caducidad del comando o `commands.maxAgeSeconds`, lo que llegue antes. Después no se entrega. El agente lo comunica, y el comando termina en `FAILED` con el resultado `NOT_DELIVERED`. Si antes caducó el propio comando, puede terminar en `TIMEOUT`. Cuando el dispositivo se suscribe a su tema de comandos en los primeros diez minutos, más o menos, lo recibe en unos dos minutos. Más tarde puede tardar hasta una hora, y el comando puede caducar antes. Un dispositivo ausente que tiene una sesión persistente con el agente cuenta como si escuchara. |
+| El dispositivo responde mientras el enlace ascendente está caído | El agente guarda la respuesta en disco al menos un día y la envía al reconectar. Si el enlace sigue caído más tiempo, o se llena el espacio para respuestas, se borran las más antiguas, y esos comandos pueden terminar en `TIMEOUT` aunque el dispositivo respondiera. |
 | El dispositivo lo recibió y nunca responde | El comando termina en `TIMEOUT`: puede que el dispositivo haya actuado. |
 | El enlace falla mientras se envía el comando | La plataforma no puede saber si el agente lo tiene. El comando sigue en `SENT` y se envía de nuevo. Si no llega respuesta antes de su plazo, termina en `TIMEOUT` con el resultado `UNKNOWN`. Nunca se muestra como no entregado. |
 | El equipo se reinicia o pierde el enlace mientras guarda el comando | El agente espera a que la plataforma lo haya enviado de nuevo antes de entregarlo. Si la planta está sin conexión, eso ocurre cuando vuelve el enlace. Si antes vence el plazo, el comando no se entrega. |
@@ -922,7 +922,7 @@ El agente recibe una versión nueva como una [actualización inalámbrica](../co
 
 1. Descarga el archivo de la versión para el equipo, compruébalo y extrae `dc-edge-agent`. La actualización es ese fichero, no el archivo comprimido.
 2. Añádelo como artefacto de firmware. El componente es `edge-agent/linux-arm64` o `edge-agent/linux-amd64`, la versión es la de la publicación sin la `v` inicial (por ejemplo `2.1.1`) y el perfil compatible es el que usan tus dispositivos pasarela. Sube el fichero y [fírmalo](../guides/signing-updates.md).
-3. Abre la pasarela desde **Conectar → Agentes de borde** y asigna el artefacto en su pestaña **Actualizaciones**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
+3. Abre la pasarela desde **Conectar → Agentes de borde** y asigna el artefacto en la sección **Actualizaciones** de su pestaña **Comandos**. Para muchas plantas, usa un [despliegue](../concepts/over-the-air-updates.md#rollouts) sobre un grupo de pasarelas.
 
 Los dispositivos de la planta se desconectan unos segundos mientras el agente se reinicia. Lo que publicaron antes permanece en el almacén.
 
@@ -1069,7 +1069,7 @@ caída más larga.
 | `uplink.acceptTimeoutSeconds` | `120` | Con `retireOn: accept`, cuánto esperar la respuesta de la plataforma antes de ofrecer el evento de nuevo. Ponlo por encima del viaje de ida y vuelta del enlace más el tiempo de ingesta de la plataforma. |
 | `commands.enabled` | `false` | Acepta comandos para los dispositivos tras este agente. Consulta [comandos a dispositivos tras el agente](#agent-commands). |
 | `commands.maxAgeSeconds` | `3600` | Lo máximo que un comando espera a su dispositivo en el equipo. Un comando que caduca antes se atiene a su propia caducidad. Como máximo 604800 (7 días). |
-| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` cada uno | Presupuestos de disco para los comandos en espera y para las respuestas. Una bandeja llena rechaza comandos nuevos; nunca descarta uno que ya guarda. El mínimo es 1 MiB. |
+| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` cada uno | Presupuestos de disco para los comandos en espera y para las respuestas. Una bandeja llena rechaza comandos nuevos; nunca descarta uno que ya guarda. Si se llena el espacio para respuestas, se borran las más antiguas. El mínimo es 1 MiB. |
 | `commands.retryDelaySeconds` | `5` | La espera antes de reintentar una entrega local fallida. Mantenla muy por debajo de 30 segundos: el agente solo entrega un comando en los 30 segundos siguientes a recibirlo de la plataforma. Con una espera mayor, el reintento llega tarde y el comando espera a que la plataforma lo envíe de nuevo o caduca sin entregarse. |
 | `status.disabled` | `false` | Desactiva el [informe del agente sobre sí mismo](#agent-status). |
 | `status.intervalSeconds` | `60` | Cada cuánto informa el agente, de 10 a 3600. |

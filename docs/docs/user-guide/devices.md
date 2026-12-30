@@ -179,8 +179,8 @@ The full list of what disabling does, including configuration and alarms, is in
 ## What deleting a device does {#deleting-a-device}
 
 Deleting a device cannot be undone. The device, its credentials, aliases, attributes, group
-memberships and relationships are removed at once, and its ID becomes free: you can create a
-new device with the same ID. The new device starts with none of the old device's records:
+memberships and relationships are removed at once. Its ID stays reserved for a while; see
+[when the device ID can be used again](#reusing-a-deleted-device-token). A new device with the same ID starts with none of the old device's records:
 
 - **Live state, latest readings and position** are removed. Members of the new device's owner do
   not see the old device's last position or readings.

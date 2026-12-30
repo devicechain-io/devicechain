@@ -58,7 +58,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 1. 发布[设备配置文件](./device-types-and-profiles.md)。此后其告警开始生效。
 2. 添加新设备类型的[设备](./devices.md)。
-3. 打开[仪表板](./dashboards.md)，为其选择一台设备并发布。
+3. 打开[仪表板](./dashboards.md)，为其选择一台设备并发布。**告警**布局涵盖所有设备，无需选择设备。
 
 此后它们就是普通资源，请在各自的页面上修改。设置解决方案只创建新资源，从不更改已有资源。
 
