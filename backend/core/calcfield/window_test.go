@@ -38,6 +38,47 @@ func TestWindowAverage(t *testing.T) {
 	require.Equal(t, SkipEvalError, p.Eval(s, 0).Skip)
 }
 
+func TestWindowUsesOnlyEmittedAverages(t *testing.T) {
+	p, err := NewPlan(planMeasured, []Definition{
+		def("diff", `voltage - window.avg(m["voltage"], "15m")`, Double),
+	})
+	require.NoError(t, err)
+	require.Empty(t, p.Problems())
+	f := p.Step(0).Formula
+	w := NewAverageWindow(15 * time.Minute)
+	for _, tc := range []struct {
+		minute int
+		raw    string
+		want   string
+	}{{0, "20", "0"}, {5, "40", "10"}, {3, "0", ""}, {10, "20", "0"}, {15, "30", "7.5"}} {
+		s := fill(t, p, map[string]string{"voltage": tc.raw})
+		got, emit := f.EvalWindow(s, time.Unix(int64(tc.minute)*60, 0), w)
+		require.Equal(t, tc.want != "", emit)
+		require.Equal(t, tc.want, got.Value)
+		require.Equal(t, SkipEvalError, f.Eval(s).Skip)
+		s.Release()
+	}
+}
+
+func TestWindowIntegerInput(t *testing.T) {
+	p, err := NewPlan(planMeasured, []Definition{
+		def("mean", `window.avg(fan, "1m")`, Double),
+	})
+	require.NoError(t, err)
+	require.Empty(t, p.Problems())
+	f := p.Step(0).Formula
+	w := NewAverageWindow(time.Minute)
+	for _, raw := range []string{"1", "1.5", "2"} {
+		s := fill(t, p, map[string]string{"fan": raw})
+		r, emit := f.EvalWindow(s, time.Unix(0, 0), w)
+		s.Release()
+		require.Equal(t, raw != "1.5", emit)
+		if raw == "2" {
+			require.Equal(t, "1.5", r.Value)
+		}
+	}
+}
+
 func TestWindowRejectsInvalidReads(t *testing.T) {
 	inputs := append(planMeasured, Input{Key: "enabled", Type: Boolean})
 	for _, expr := range []string{
