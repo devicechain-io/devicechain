@@ -72,7 +72,7 @@ son `https://<tu-host>/api/<area>/graphql`:
 | `outbound-connectors` | CRUD de conectores de salida por inquilino |
 | `notification-management` | canales y políticas de notificación |
 | `update-management` | actualizaciones por aire: el catálogo de artefactos, las asignaciones a dispositivos y los despliegues por grupo. Los perfiles `default` y `full` incluyen el área; los despliegues con `telemetry` o `ingest-only` deben habilitarla (consulta más abajo) |
-| `ai-inference` | una única llamada, `inferRuleCandidate`, que respalda la autoría de reglas en lenguaje natural, y el interruptor en vista previa del asistente de la consola (`assistantStatus`, `setAssistantEnabled`) — presente solo cuando el servicio opcional de inferencia está habilitado |
+| `ai-inference` | una única llamada, `inferRuleCandidate`, que respalda la autoría de reglas en lenguaje natural, y el asistente de la consola en vista previa (`askAssistant`, `assistantStatus`, `setAssistantEnabled`) — presente solo cuando el servicio opcional de inferencia está habilitado |
 | `automation` | Cuando el área está desplegada, `/api/automation/graphql` sirve las intenciones declaradas, las evaluaciones en sombra, los recuentos de configuración y los eventos de intención |
 
 `deviceCapabilityDiscovery(deviceToken:)` en `device-management` lee los enlaces de la versión publicada y activa del perfil de un dispositivo, y requiere `device:read` sin restricción de ámbito. Cuando la autoría de capacidades está habilitada, `setDeviceProfileCapabilityBindings` reemplaza los enlaces del borrador usando la revisión actual y requiere `device:write` sin restricción de ámbito.

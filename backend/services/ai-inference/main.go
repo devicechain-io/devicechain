@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-ai-inference/config"
+	"github.com/devicechain-io/dc-ai-inference/consoleread"
 	"github.com/devicechain-io/dc-ai-inference/graphql"
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
@@ -233,6 +234,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					Area:      string(Microservice.FunctionalArea),
 					Inference: InferenceResolver,
 					Assistant: AssistantResolver,
+					Reads:     consoleread.New(),
 					Metrics:   metrics,
 					Receipts:  Receipts,
 				}

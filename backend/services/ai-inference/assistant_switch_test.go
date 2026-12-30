@@ -28,3 +28,9 @@ func TestAssistantResolverFollowsTheInstanceSwitch(t *testing.T) {
 	_, err := buildAssistantResolver(drafts)
 	require.Error(t, err)
 }
+
+// The served resolver has the assistant's reads: without them every plan would fail after its
+// question was sent.
+func TestMainWiresTheAssistantsReads(t *testing.T) {
+	require.True(t, callsIn(t, "afterMicroserviceInitialized")["consoleread.New"])
+}

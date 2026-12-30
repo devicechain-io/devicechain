@@ -128,7 +128,7 @@ func (q assistantQuestion) request() (InferenceRequestInput, error) {
 
 // askAssistantModel is the assistant's only way to a provider: one person's question, after every
 // gate, over the assistant's own guarded connection. It takes one of the tenant's turns of the day
-// right before the provider is called, and never gives one back. No operation serves it yet.
+// right before the provider is called, and never gives one back.
 //
 // A tier's default model answers which model serves the call. It never answers whether the tenant
 // agreed to the assistant: only the tenant's own switch does.
