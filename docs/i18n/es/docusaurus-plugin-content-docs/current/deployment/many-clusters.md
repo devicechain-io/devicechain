@@ -67,7 +67,7 @@ dcctl fleet-manager provider grant --kube-context <management-context> \
   --incarnation <value-from-resolve> --permission placements:write
 ```
 
-Para un usuario de un proveedor de identidad externo, omite `--incarnation`. La ayuda del comando aún no enumera `placements:write`, pero el comando lo acepta.
+Para un usuario de un proveedor de identidad externo, omite `--incarnation`.
 
 La consola muestra los botones a todo el que puede leer la lista. Sin `placements:write`, usar uno responde que no tienes permiso.
 
@@ -108,7 +108,7 @@ La consola no tiene formulario para esto. Usa `POST /provider/v1/projects/{proje
 | Descartar una reserva sin confirmar | En la página del inquilino, **Abandonar esta reserva** y luego **Abandonar de forma permanente** | La entrada sigue en la lista como **Abandonado** |
 | Quitar un inquilino confirmado | **Retirar este inquilino** y luego **Retirar de forma permanente** | El enlace del cliente desaparece. La entrada queda como **Retirado** |
 
-Ninguna de las dos se puede revertir. **El ID del inquilino no se puede volver a colocar en esa instancia**, y el ID del directorio nunca se reutiliza. Usa un ID de inquilino nuevo.
+No puedes deshacer ninguna de las dos acciones. Una vez que retires la entrada o abandones la reserva, puedes volver a usar el mismo ID de inquilino en esa instancia. Usa un ID de directorio nuevo para cada entrada y un ID de solicitud nuevo para cada reserva. Si repites la solicitud original, recibes la entrada histórica.
 
 Ninguna borra el inquilino ni detiene su servicio. Si el inquilino ya estaba creado, [bórralo en la instancia](./tenant-deletion.md). Borrar un inquilino en una instancia no retira su entrada. Retírala tú.
 
@@ -149,6 +149,6 @@ Fleet no limpia nada.
 - No hay inicio de sesión único entre clústeres. Cada cliente inicia sesión en su propia instancia.
 - No hay enrutamiento ni dirección compartida. Clientes y dispositivos usan las direcciones de su instancia.
 - Fleet no elige instancia por ti, no crea inquilinos ni comprueba que existan.
-- **Cambiar el nombre de host de una instancia o el de MQTT rompe sus entradas.** Una reserva pendiente ya no se puede confirmar. Una entrada activa no muestra enlace si cambió el nombre de host. No puedes volver a registrar el mismo ID de inquilino en esa instancia, ni siquiera tras retirar la entrada.
-- Si vuelves a inscribir un clúster, sus reservas pendientes ya no se pueden confirmar. Abandónalas. Para registrar de nuevo un inquilino activo, regístralo con un ID de directorio nuevo mediante la API y retira la entrada antigua.
+- **Cambiar el nombre de host de una instancia o el de MQTT rompe sus entradas.** Una reserva pendiente ya no se puede confirmar. Una entrada activa no muestra enlace si cambió el nombre de host. Abandona la reserva pendiente o retira la entrada activa. Tras verificar el inquilino en la instancia, regístralo mediante la API con el mismo ID de inquilino, un ID de directorio nuevo y las direcciones actuales.
+- Si vuelves a inscribir un clúster, abandona sus reservas pendientes y retira las entradas activas anteriores. Verifica cada inquilino en la instancia tras la inscripción y regístralo mediante la API con el `binding` actual y un ID de directorio nuevo.
 - No hay ningún comando para registrar un clúster ni para arrancar el proceso que lee los clústeres.

@@ -44,9 +44,10 @@ var _ = MigrationChain.Register(&gormigrate.Migration{
 					return err
 				}
 			}
-			// Keep both keys through retirement. A replacement Instance is a different cell.
+			// Pending and active entries compete for the local token. Retirement and
+			// abandonment release only that token, preserving directory and request IDs.
 			if err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_placement_local ON provider_placements
-				(cluster_id, enrollment_uid, instance_uid, token)`).Error; err != nil {
+				(cluster_id, enrollment_uid, instance_uid, token) WHERE retired_at IS NULL`).Error; err != nil {
 				return err
 			}
 			if err := tx.Exec("CREATE INDEX IF NOT EXISTS ix_placement_project ON provider_placements (project_id, id)").Error; err != nil {

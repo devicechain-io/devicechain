@@ -67,7 +67,7 @@ dcctl fleet-manager provider grant --kube-context <management-context> \
   --incarnation <value-from-resolve> --permission placements:write
 ```
 
-For a user of an external identity provider, leave out `--incarnation`. The command's help does not list `placements:write` yet, but the command accepts it.
+For a user of an external identity provider, leave out `--incarnation`.
 
 The console shows the buttons to everyone who can read the list. Without `placements:write`, using one answers that you don't have permission.
 
@@ -108,7 +108,7 @@ The console has no form for this. Use `POST /provider/v1/projects/{project}/plac
 | Drop a reservation that is not confirmed | On the tenant's page, **Abandon this reservation**, then **Abandon permanently** | The entry stays in the list as **Abandoned** |
 | Remove a confirmed tenant | **Retire this tenant**, then **Retire permanently** | The customer link is removed. The entry stays as **Retired** |
 
-Neither can be reversed. **The tenant ID can never be placed on that instance again**, and the directory ID is never reused. Use a new tenant ID.
+Retirement and abandonment are permanent. Once either succeeds, you can use the same tenant ID on that instance again. Use a new directory ID for each entry and a new request ID for each reservation. Retrying the original request returns the historical entry.
 
 Neither one deletes the tenant or stops its service. If the tenant was already created, [delete it on the instance](./tenant-deletion.md). Deleting a tenant on an instance does not retire its entry. Retire it yourself.
 
@@ -149,6 +149,6 @@ Fleet does not clean up.
 - No single sign-in across clusters. A customer signs in on their own instance.
 - No routing and no shared address. Customers and devices use their instance's addresses.
 - Fleet does not choose an instance for you, create tenants or check that they exist.
-- **Changing an instance's host name or MQTT host name breaks its entries.** A waiting reservation can no longer be confirmed. An active entry shows no link if the host changed. You cannot register the same tenant ID on that instance again, even after retiring the entry.
-- If you enroll a cluster again, its waiting reservations can no longer be confirmed. Abandon them. To record an active tenant again, register it with a new directory ID through the API and retire the old entry.
+- **Changing an instance's host name or MQTT host name breaks its entries.** A waiting reservation can no longer be confirmed. An active entry shows no link if the host changed. Abandon a waiting reservation or retire the active entry. After verifying the tenant on the instance, register it through the API with the same tenant ID, a new directory ID and the current addresses.
+- If you enroll a cluster again, abandon its waiting reservations. Retire old active entries. Verify each tenant on the newly enrolled instance and register it through the API with the current binding and a new directory ID.
 - There is no command to register a cluster, or to start the process that reads clusters.

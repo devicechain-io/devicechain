@@ -299,7 +299,7 @@
     },
     "abandon": {
       "title": "Abandonar esta reserva",
-      "help": "Hazlo solo si el inquilino no se creó en la instancia. Es permanente y el ID del inquilino no se podrá volver a usar en esta instancia.",
+      "help": "Hazlo solo si el inquilino no se creó en la instancia. No puedes deshacer el abandono. Puedes volver a reservar el mismo ID de inquilino en una entrada nueva.",
       "send": "Abandonar de forma permanente"
     },
     "retire": {

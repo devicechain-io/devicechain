@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-fleet/internal/pgtest"
+	"github.com/devicechain-io/dc-fleet/schema"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -62,6 +63,46 @@ func TestFleetPGPlacementLocksAndRole(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got.RetiredAt)
 	require.Equal(t, retired, got)
+
+	// Race distinct directory IDs for the same newly available local token.
+	start, results := make(chan struct{}), make(chan error, 2)
+	for _, id := range []string{"global-b", "global-c"} {
+		q := p
+		q.ID = id
+		go func() {
+			<-start
+			results <- store.registerPlacement(ctx, "project-a", f.actor, f.record.ID, q, time.Minute)
+		}()
+	}
+	close(start)
+	require.ElementsMatch(t, []error{nil, ErrPlacementConflict}, []error{<-results, <-results})
+
+	// Replay on a populated database with both historical and current rows.
+	// The first pass must rebuild the missing index, the second must preserve it.
+	require.NoError(t, env.Gorm.Exec("DROP INDEX ux_placement_local").Error)
+	replayed := false
+	for _, m := range schema.Migrations {
+		if m.ID == "20270701000001" {
+			require.NoError(t, m.Migrate(env.Gorm))
+			require.NoError(t, m.Migrate(env.Gorm))
+			replayed = true
+		}
+	}
+	require.True(t, replayed)
+	page, err = store.listPlacements(ctx, "project-a", "", 3)
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	require.Equal(t, retired, page[0])
+	require.Nil(t, page[1].RetiredAt)
+	require.Equal(t, p.Token, page[1].Token)
+	p.ID = "global-d"
+	require.ErrorIs(t, store.registerPlacement(ctx, "project-a", f.actor, f.record.ID, p, time.Minute), ErrPlacementConflict)
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		var count int64
+		require.NoError(t, tx.Table("provider_placements").Count(&count).Error)
+		require.Zero(t, count, "an unbound reader must see neither entry")
+		return nil
+	}))
 }
 
 func TestFleetPGReservationSingleWinner(t *testing.T) {
@@ -114,4 +155,21 @@ func TestFleetPGReservationSingleWinner(t *testing.T) {
 	require.NoError(t, store.registerPlacement(ctx, "project-a", f.actor, winner.InstanceID, winner, time.Minute))
 	_, err = store.retirePlacement(ctx, "project-a", f.actor, winner.ID, true)
 	require.ErrorIs(t, err, ErrNotFound)
+
+	_, err = store.retirePlacement(ctx, "project-a", f.actor, winner.ID, false)
+	require.NoError(t, err)
+	next := p
+	next.Binding, next.InstanceID, next.ID = winner.Binding, winner.InstanceID, "replacement"
+	next.RequestID = winner.RequestID
+	require.ErrorIs(t, store.registerPlacement(ctx, "project-a", f.actor, next.InstanceID, next, time.Minute), ErrPlacementConflict)
+	next.RequestID = "next-request"
+	require.NoError(t, store.registerPlacement(ctx, "project-a", f.actor, next.InstanceID, next, time.Minute))
+	active := Placement{ID: "other-id", Token: next.Token, Binding: next.Binding, HTTPS: p.HTTPS, MQTT: p.MQTT}
+	require.ErrorIs(t, store.registerPlacement(ctx, "project-a", f.actor, next.InstanceID, active, time.Minute), ErrPlacementConflict)
+	abandoned, err := store.retirePlacement(ctx, "project-a", f.actor, next.ID, true)
+	require.NoError(t, err)
+	require.NoError(t, store.registerPlacement(ctx, "project-a", f.actor, next.InstanceID, active, time.Minute))
+	got, err := store.placement(ctx, "project-a", next.ID)
+	require.NoError(t, err)
+	require.Equal(t, abandoned, got)
 }

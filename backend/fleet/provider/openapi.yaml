@@ -62,7 +62,7 @@ paths:
               required: [instanceId, id, token, binding, https, mqtt]
               properties:
                 instanceId: {type: string, description: Inventory ID for checking a new registration.}
-                id: {type: string, description: Permanent platform tenant ID.}
+                id: {type: string, description: Permanent directory entry ID.}
                 token: {type: string, description: Existing local tenant token.}
                 binding: {$ref: '#/components/schemas/Binding'}
                 https: {type: string, example: 'https://console.example.org'}
@@ -76,13 +76,13 @@ paths:
         '400': {description: Invalid request or body over 8192 bytes.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {description: PlacementConflict for a reserved ID or local tenant, or StaleBinding for an ineligible cell or origins.}
+        '409': {description: PlacementConflict for a directory ID or request ID used with different inputs, or a local token held by an active or pending entry on this instance, or StaleBinding for an ineligible cell or origins.}
         '503': {$ref: '#/components/responses/Unavailable'}
   /placements/reserve:
     post:
       operationId: reservePlacement
       x-project-permission: placements:write
-      description: Pin a new tenant before local creation. Repeat identical input to reconcile a lost reply.
+      description: Pin a new tenant before local creation. Repeat identical input to reconcile a lost reply, even after retirement or abandonment. Use a fresh id and requestId for a new reservation.
       requestBody: &reservationBody
         required: true
         content:
@@ -97,7 +97,7 @@ paths:
         '400': {description: Invalid request or body over 8192 bytes.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {description: PlacementConflict for a reserved ID or local tenant, or StaleBinding for an ineligible cell or origins.}
+        '409': {description: PlacementConflict for a directory ID or request ID used with different inputs, or a local token held by an active or pending entry on this instance, or StaleBinding for an ineligible cell or origins.}
         '503': {$ref: '#/components/responses/Unavailable'}
   /placements/confirm:
     post:
@@ -129,7 +129,7 @@ paths:
       x-project-permission: placements:write
       responses:
         '200':
-          description: Permanently retired placement. Both keys stay reserved.
+          description: Retirement releases the local token. The directory ID and any request ID stay reserved.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Placement'}
@@ -144,7 +144,7 @@ paths:
       x-project-permission: placements:write
       responses:
         '200':
-          description: Abandon an unconfirmed reservation permanently. Both keys and request ID stay reserved.
+          description: Abandonment releases the local token. The directory ID and request ID stay reserved.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Placement'}
