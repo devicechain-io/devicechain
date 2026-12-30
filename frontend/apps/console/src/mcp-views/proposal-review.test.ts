@@ -194,4 +194,12 @@ describe('proposal review view', () => {
     expect(intent.text()).toContain('only observes');
     expect(intent.text()).toContain('Devices in the group12');
   });
+
+  it('says when the impact is worked out if the check did not answer it', async () => {
+    const change = submit({ name: 'Night', kind: 'config.set', deviceTokens: ['d1'] }, 'propose_bulk_change');
+    expect((await open(dryRun({ submit: change }))).text()).toContain('ImpactWorked out on submission');
+    expect((await open(dryRun({ preview: { impact: 'DISRUPTIVE' } }))).text()).toContain('Impactdisruptive');
+    expect((await open(dryRun({ verdict: 'REFUSE', submit: undefined }))).text()).not.toContain('Impact');
+    expect((await open(answer(proposal({ kind: 'BULK_CHANGE' })), {})).text()).toContain('Impactnormal');
+  });
 });

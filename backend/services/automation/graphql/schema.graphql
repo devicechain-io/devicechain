@@ -713,7 +713,7 @@ type AgentProposal {
     digest: String!
     """(Preview: may change in a minor release.) How much the action changes: always NORMAL here."""
     impact: String!
-    """(Preview: may change in a minor release.) How many devices the group held when it was proposed."""
+    """(Preview: may change in a minor release.) How many devices the group held when it was proposed. 0 when the request was refused at once."""
     targetCount: Int!
     """(Preview: may change in a minor release.) The person, or agent service account, the agent acted for."""
     proposerPrincipal: String!
@@ -800,7 +800,7 @@ type AgentIntentProposalOutcome {
     digest: String!
     """(Preview: may change in a minor release.) When the proposal stops waiting for approval, as an RFC 3339 timestamp, or null when it is not waiting."""
     expiresAt: String
-    """(Preview: may change in a minor release.) How many devices the group holds."""
+    """(Preview: may change in a minor release.) How many devices the group holds. 0 for a refusal, which carries no count."""
     targetCount: Int!
     """(Preview: may change in a minor release.) What the platform found when it checked the document, as previewIntent answers it. Null for a repeated request and for a refusal by policy, which is asked before the document is checked. A refused document carries the refusal alone, and names another intent only to a token holding intent:read."""
     preview: IntentPreview

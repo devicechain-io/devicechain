@@ -272,7 +272,7 @@ DeviceChain 正在让助手不仅能读取，还能操作：确认告警、发�
 | --- | --- | --- |
 | 遥测图表 | `aggregate_measurements` | 一次显示一个指标：折线，以及最低到最高读数之间的区间、当前使用的单位、时间范围和时区。没有数值读数的时间段留空并计数。数值也可以用表格查看。 |
 | 设备状态卡片 | `get_device_status` | 设备是已连接还是仅在上报数据、未关闭的告警以及最新读数。根据静默推断的状态会标明为推断。无法检查告警是否处于维护保留状态时，卡片会说明。**Refresh** 重新读取。 |
-| 提议审核卡片 | `propose_alarm_action`、`propose_command`、`propose_bulk_change`、`propose_intent`、`get_proposal` | 平台检查过的内容：操作、全部目标、完整的值、影响、所需批准数以及助手给出的理由。试运行之后，**Submit for approval** 发送的正是卡片所显示的内容。之后 **Open in console** 打开其页面，**Check status** 重新读取其状态。 |
+| 提议审核卡片 | `propose_alarm_action`、`propose_command`、`propose_bulk_change`、`propose_intent`、`get_proposal` | 平台检查过的内容：操作、全部目标、完整的值、所需批准数以及助手给出的理由。命令的影响从试运行起就会显示；其他操作的影响在提交时确定，并在那时显示。试运行之后，**Submit for approval** 发送的正是卡片所显示的内容。之后 **Open in console** 打开其页面，**Check status** 重新读取其状态。 |
 
 使用时请了解：
 
