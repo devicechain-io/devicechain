@@ -50,7 +50,7 @@ function OfferedAssistant() {
       <Button type="button" variant="outline" size="sm" className="shrink-0 gap-1.5 px-2 sm:px-3"
         aria-haspopup={POPUP_ROLE} aria-expanded={open} onClick={() => (open ? setOpen(false) : show())}>
         <MessageCircleQuestion className="size-4" aria-hidden />
-        <span className="sr-only md:not-sr-only">{t('assistant')}</span>
+        <span className="sr-only lg:not-sr-only">{t('assistant')}</span>
       </Button>
       {open && <Suspense fallback={null}><AssistantPanel conversation={conversation} close={() => setOpen(false)} /></Suspense>}
     </>

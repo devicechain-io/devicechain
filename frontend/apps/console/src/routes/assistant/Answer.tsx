@@ -33,6 +33,7 @@ function RecordLink({ list, token }: { list: string; token: string }) {
 
 const SOURCES = { DEVICE: { icon: Cpu, label: 'sourceDevice' }, OPERATOR: { icon: UserRound, label: 'sourceOperator' } };
 
+// Stands in a div, never in a paragraph: the mark of invisible characters is a box.
 function Foreign({ text, pre }: { text: AssistantText; pre?: boolean }) {
   const { t } = useTranslation('assistant');
   const { icon: Icon, label } = SOURCES[text.source] ?? SOURCES.DEVICE;
@@ -75,15 +76,15 @@ function Device({ device }: { device: AssistantDevice }) {
   const { t } = useTranslation('assistant');
   return (
     <>
-      <p className="flex flex-wrap items-baseline gap-x-2">
+      <div className="flex flex-wrap items-baseline gap-x-2">
         {device.name && <span className="font-medium"><Foreign text={device.name} /></span>}
         <RecordLink list={LISTS.device} token={device.token} />
-      </p>
-      {device.description && <p><Foreign text={device.description} /></p>}
-      <p className="text-xs text-muted-foreground">
+      </div>
+      {device.description && <div><Foreign text={device.description} /></div>}
+      <div className="text-xs text-muted-foreground">
         {device.deviceType && <span className="me-3">{t('deviceType')} <span className="font-mono">{device.deviceType}</span></span>}
         {device.externalId && <span>{t('externalId')} <Foreign text={device.externalId} /></span>}
-      </p>
+      </div>
     </>
   );
 }
@@ -134,14 +135,14 @@ function Alarms({ alarms, devices }: { alarms: AssistantAlarms | null; devices?:
       <List of={alarms} none={t('noAlarms')}>
         {(alarm) => (
           <>
-            <p className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <AlarmSeverityBadge severity={alarm.severity} />
               <AlarmStatusBadge state={alarm.state} acknowledged={alarm.acknowledged} />
               {alarm.key && <span className="font-medium"><Foreign text={alarm.key} /></span>}
-            </p>
+            </div>
             {/* What raised an alarm is usually a device but need not be, so it is not a link. */}
             {devices && alarm.device && <p className="font-mono text-xs wrap-anywhere">{alarm.device}</p>}
-            {alarm.metric && <p><Foreign text={alarm.metric} />{alarm.lastValue !== null && <>: {formatNumber(alarm.lastValue)}</>}</p>}
+            {alarm.metric && <div><Foreign text={alarm.metric} />{alarm.lastValue !== null && <>: {formatNumber(alarm.lastValue)}</>}</div>}
             <p className="text-xs text-muted-foreground">{t('raised', { time: formatDateTime(alarm.raisedTime) })}</p>
             {!alarm.holdKnown ? <p className="text-xs">{t('holdUnknown')}</p>
               : alarm.heldUntil && <p className="text-xs">{t('heldUntil', { time: formatDateTime(alarm.heldUntil) })}</p>}
@@ -160,12 +161,12 @@ function Rules({ rules }: { rules: AssistantRules | null }) {
       <List of={rules} none={t('noRules')}>
         {(rule) => (
           <>
-            <p className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge variant="outline">{t('draft')}</Badge>
               {rule.name && <span className="font-medium"><Foreign text={rule.name} /></span>}
               <span className="font-mono text-xs wrap-anywhere">{rule.token}</span>
-            </p>
-            {rule.description && <p><Foreign text={rule.description} /></p>}
+            </div>
+            {rule.description && <div><Foreign text={rule.description} /></div>}
             <p className="text-xs">{t('profile')} <RecordLink list={LISTS.profile} token={rule.profile} /></p>
             <p className="text-xs">
               {t(rule.enabledInDraft ? 'ruleOnInDraft' : 'ruleOffInDraft')}{' '}

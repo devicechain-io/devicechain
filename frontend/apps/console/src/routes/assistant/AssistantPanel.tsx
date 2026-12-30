@@ -33,7 +33,7 @@ const failureKey = (error: unknown) =>
 function Reply({ turn }: { turn: Turn }) {
   const { t } = useTranslation('assistant');
   switch (turn.state) {
-    case 'asking': return <p className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" />{t('asking')}</p>;
+    case 'asking': return <div className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" />{t('asking')}</div>;
     case 'stopped': return <p className="text-sm text-muted-foreground">{t('stopped')}</p>;
     case 'failed': return <Notice tone="error" role="alert">{t(failureKey(turn.error))}</Notice>;
     case 'answered': return <Answer answer={turn.answer} at={turn.at} />;
