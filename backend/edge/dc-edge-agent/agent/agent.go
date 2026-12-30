@@ -326,15 +326,21 @@ func (a *Agent) Run(ctx context.Context) error {
 	// resolve the stream-incarnation epoch it is (re)minted/read against — folded into
 	// every minted altId so a stream delete/recreate cannot re-issue sequences that
 	// collide with keys the cloud already consumed (MAJOR-4).
-	epoch, err := a.bootstrapStream()
+	epoch, err := a.bootstrapStream(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil // asked to stop while the store was being opened
+		}
 		return fmt.Errorf("bootstrap capture stream: %w", err)
 	}
 	a.streamEpoch = epoch
 
 	// Phase 2 (serve): full start with the device MQTT listener enabled.
-	srv, err := a.newServer(true)
+	srv, err := a.newServer(ctx, true)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("start embedded broker: %w", err)
 	}
 	a.srv = srv
@@ -462,8 +468,8 @@ func (a *Agent) Run(ctx context.Context) error {
 // baseline exact: no device can publish (and so no RUNTIME eviction can occur and be
 // silently folded into the seed) between adoption and the seed read. It returns the
 // stream-incarnation epoch.
-func (a *Agent) bootstrapStream() (string, error) {
-	srv, err := a.newServer(false)
+func (a *Agent) bootstrapStream(ctx context.Context) (string, error) {
+	srv, err := a.newServer(ctx, false)
 	if err != nil {
 		return "", fmt.Errorf("start bootstrap broker: %w", err)
 	}
@@ -512,7 +518,7 @@ func (a *Agent) bootstrapStream() (string, error) {
 // spool. When mqttEnabled, the MQTT gateway (opts.MQTT.Port) is the ONLY exposed
 // surface; the agent's own client reaches JetStream over an in-process connection.
 // When not, nothing external is bound at all (the phase-1 bootstrap).
-func (a *Agent) newServer(mqttEnabled bool) (*natsserver.Server, error) {
+func (a *Agent) newServer(ctx context.Context, mqttEnabled bool) (*natsserver.Server, error) {
 	opts := &natsserver.Options{
 		Host:       "127.0.0.1",
 		DontListen: true, // no bound client port; in-process only (F5)
@@ -561,15 +567,8 @@ func (a *Agent) newServer(mqttEnabled bool) (*natsserver.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Route the embedded server's own logs (a bind failure on the MQTT port, an
-	// unwritable StoreDir) somewhere visible — otherwise a fatal startup fault is
-	// invisible behind the generic "not ready within 15s" below.
-	srv.ConfigureLogger()
-	go srv.Start()
-	if !srv.ReadyForConnections(15 * time.Second) {
-		srv.Shutdown()
-		return nil, fmt.Errorf("embedded broker not ready within 15s (mqtt=%t, storeDir %q) — check the server log above for a bind or store error",
-			mqttEnabled, a.cfg.Local.StoreDir)
+	if err := a.startAndWait(ctx, srv); err != nil {
+		return nil, fmt.Errorf("embedded broker did not start (mqtt=%t, storeDir %q): %w", mqttEnabled, a.cfg.Local.StoreDir, err)
 	}
 	return srv, nil
 }

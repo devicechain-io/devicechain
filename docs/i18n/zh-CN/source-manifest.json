@@ -135,8 +135,8 @@
       "translationSha256": "593dd6aa1517460a507f95fd7f3238902578d2e5bc1edbb8988bd9c8ba36b8e4"
     },
     "deployment/edge-services.md": {
-      "sourceSha256": "62c931fbc1b522d0e8657a2e864884006900e4c780b3704f8af2ccc723224e9c",
-      "translationSha256": "4e37f93195773b02655f9b3e16b264d3be4fa0a312ea9dd31c8af4f02e60bbd7"
+      "sourceSha256": "f9f1b67f60dde49a491e3b2b6e45cef1fac9d6ca8993c50850aff7428a76e06c",
+      "translationSha256": "6096d455fedd70bb2627743a3e0af7e4a1c7cbda12c0ea820784f7806a6a968d"
     },
     "deployment/fleet-manager.md": {
       "sourceSha256": "b1817f16915a2fa85ee6f401894974bfb7ff43741482b6b4dcbcef99b6995554",

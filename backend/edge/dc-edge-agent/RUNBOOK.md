@@ -111,6 +111,12 @@ reach it; rely on process liveness (the container exits on a fatal fault and is 
 or scrape metrics from a node-local collector. Do **not** point an `httpGet` liveness probe
 at the loopback endpoint.
 
+**A start can take minutes.** The agent opens its spool twice before it accepts devices or
+answers on `/healthz`. That takes about 20 seconds for a full 1 GiB spool on a fast disk, and longer on
+a slow or bigger one. It logs `still opening the local store` every 15 seconds, stops at once when
+asked to, and gives up on an opening only after 10 minutes. Give a startup check of your own (an `exec` probe, a
+monitor that restarts the box) at least 20 minutes.
+
 ### Option B — systemd (bare metal / VM, no container runtime)
 
 Download the binary for your platform from the
@@ -126,6 +132,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Keep "simple", without WatchdogSec: opening a full spool can take minutes (see option A).
 Type=simple
 ExecStart=/usr/local/bin/dc-edge-agent --config /etc/dc-edge-agent/config.json
 # Passwords come from a 0600 EnvironmentFile, never the unit or the config.
