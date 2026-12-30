@@ -93,6 +93,18 @@ func TestRoomFenceDelete(t *testing.T) {
 	require.ErrorIs(t, err, errBuildingFence)
 }
 
+func TestRoomFenceDeleteRetired(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+	deleted, err := api.DeleteGeoFence(ctx, f.Token)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), ErrBuildingConflict)
+	version, err := api.CurrentFenceSetVersion(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, version)
+}
+
 func TestRoomFenceEdit(t *testing.T) {
 	api, ctx, f := ownedRoom(t)
 	taller := strings.Replace(string(f.Geometry), `"maxZ":`, `"maxZ":1`, 1)
@@ -132,6 +144,78 @@ func TestRoomFenceAtomic(t *testing.T) {
 	var rows []roomFence
 	require.NoError(t, db.Find(&rows).Error)
 	require.Empty(t, rows)
+}
+
+func TestRoomFenceRetiredPublish(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	for _, kind := range []string{"raiseAlarm", "sendCommand"} {
+		_, err := publishZoneRule(api, ctx, fmt.Sprintf("!geo.inFence(%q)", f.Token), kind)
+		require.ErrorContains(t, err, `rule "r"`)
+		require.ErrorContains(t, err, f.Token)
+	}
+	var count int64
+	require.NoError(t, api.RDB.DB(ctx).Model(&DeviceProfileVersion{}).Count(&count).Error)
+	require.Zero(t, count)
+}
+
+func TestRoomFenceRetiredGate(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	def := fmt.Sprintf(`{"name":"Trip","type":"crossing","gate":%q,"gap":"300ms","actions":[{"type":"raiseAlarm","raiseAlarm":{}}]}`, f.Token)
+	_, err := api.UpdateDetectionRule(ctx, "r", &DetectionRuleUpdateRequest{Definition: dcgraphql.OptionalStringOf(def)})
+	require.NoError(t, err)
+	_, err = api.PublishDeviceProfile(ctx, "p", nil, nil, "publisher")
+	require.ErrorContains(t, err, f.Token)
+}
+
+func TestRoomFenceRetiredRollback(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	old, err := publishZoneRule(api, ctx, fmt.Sprintf("geo.inFence(%q)", f.Token), "raiseAlarm")
+	require.NoError(t, err)
+	current, err := publishZoneRule(api, ctx, "true", "raiseAlarm")
+	require.NoError(t, err)
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+	_, err = api.RollbackDeviceProfile(ctx, "p", old.Version)
+	require.ErrorContains(t, err, `rule "r"`)
+	require.ErrorContains(t, err, f.Token)
+	p, err := api.deviceProfileByToken(ctx, "p")
+	require.NoError(t, err)
+	require.Equal(t, current.Version, p.ActiveVersion.Int32)
+}
+
+func TestRoomFenceOtherTenant(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+	other := core.WithTenant(ctx, "other")
+	claims, _ := auth.ClaimsFromContext(ctx)
+	copy := *claims
+	copy.Tenant = "other"
+	other = auth.WithClaims(other, &copy)
+	seedProfileWithRule(t, api, other, "p", "r", true)
+	_, err := publishZoneRule(api, other, fmt.Sprintf("geo.inFence(%q)", f.Token), "raiseAlarm")
+	require.NoError(t, err)
+}
+
+func TestRoomFenceNoReference(t *testing.T) {
+	// This fixture has neither room_fences nor geo_fences.
+	api := newPublishEmitTestApi(t)
+	ctx := ruleActionClaims(auth.CommandWrite)
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	_, err := publishZoneRule(api, ctx, "true", "sendCommand")
+	require.NoError(t, err)
+}
+
+func TestRoomFenceManualPrefix(t *testing.T) {
+	api, ctx := roomFixture(t)
+	_, err := api.CreateGeoFence(ctx, &GeoFenceCreateRequest{Token: "room-yard", Geometry: yardGeometry})
+	require.NoError(t, err)
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	_, err = publishZoneRule(api, ctx, `geo.inFence("room-yard")`, "sendCommand")
+	require.NoError(t, err)
 }
 
 func TestRoomFenceActiveRule(t *testing.T) {

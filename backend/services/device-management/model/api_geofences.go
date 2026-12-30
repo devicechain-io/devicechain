@@ -527,18 +527,19 @@ func (api *Api) deleteGeoFence(ctx context.Context, token string, room *roomTarg
 		if found.Error != nil {
 			return found.Error
 		}
+		if found.RowsAffected == 0 {
+			if room != nil {
+				return ErrBuildingConflict
+			}
+			return nil
+		}
 		write := fenceWrite{retiring: room != nil}
 		if room == nil {
 			if err := guardRoomFence(tx, token, false); err != nil {
 				return err
 			}
-		} else if found.RowsAffected == 0 {
-			return ErrBuildingConflict
 		} else if err := room.release(tx, b, &fence, &write, api.Zones3D); err != nil {
 			return err
-		}
-		if found.RowsAffected == 0 {
-			return nil
 		}
 		var naming int64
 		if err := tx.Model(&Area{}).Where("boundary_fence_token = ?", token).Count(&naming).Error; err != nil {

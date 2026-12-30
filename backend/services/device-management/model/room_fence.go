@@ -70,6 +70,29 @@ func (r roomTarget) lock(tx *gorm.DB) (*Building, error) {
 
 const roomPrefix = "room-"
 
+// Under active_rules, a retired reservation cannot change between this read
+// and activation. Only explicit tokens name a reservation, never the wildcard.
+func checkRetiredRoomFences(tx *gorm.DB, rules map[string]string) error {
+	var tokens []string
+	for token := range rules {
+		if strings.HasPrefix(token, roomPrefix) {
+			tokens = append(tokens, token)
+		}
+	}
+	return rdb.ForEachKeyBatch(tokens, func(batch []string) error {
+		var retired []roomFence
+		q := tx.Select("token").Where("fence_id IS NULL").Limit(1)
+		if err := rdb.FindByKeys(q, &retired, "token", batch); err != nil {
+			return err
+		}
+		if len(retired) != 0 {
+			token := retired[0].Token
+			return fmt.Errorf("rule %q names retired room fence %q", rules[token], token)
+		}
+		return nil
+	})
+}
+
 func (api *Api) bindRoomFence(ctx context.Context, r roomTarget) (*GeoFence, error) {
 	if err := api.roomWriter(ctx); err != nil {
 		return nil, err
