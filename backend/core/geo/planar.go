@@ -22,6 +22,10 @@ type planPoint [2]float64
 // from zero, before converting to millimetres. Binary scaling alone can
 // move a decimal tie just below the halfway mark.
 func millimetres(x float64) int64 {
+	// Published plans already lie on the grid.
+	if mm := math.Round(x * 1000); mm/1000 == x {
+		return int64(mm)
+	}
 	r, _ := new(big.Rat).SetString(strconv.FormatFloat(x, 'f', -1, 64))
 	r.Mul(r, big.NewRat(1000, 1))
 	q, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
@@ -38,6 +42,12 @@ func (p planPoint) mm(round func(float64) int64) (mmPoint, bool) {
 	}
 	q := mmPoint{round(p[0]), round(p[1])}
 	return q, q.x*q.x+q.y*q.y <= (MaxBoxDistanceM*1000)*(MaxBoxDistanceM*1000)
+}
+
+// PlanarSide returns twice the signed triangle area on the local millimetre
+// grid. For points within MaxBoxDistanceM, positive places p left of a→b.
+func PlanarSide(a, b, p [2]int64) int64 {
+	return side(mmPoint{a[0], a[1]}, mmPoint{b[0], b[1]}, mmPoint{p[0], p[1]})
 }
 
 func side(a, b, p mmPoint) int64 {
@@ -57,7 +67,8 @@ func intersects(a, b, c, d mmPoint) bool {
 
 // PlanarRing is a simple polygon in local metres, stored on the millimetre grid.
 type PlanarRing struct {
-	corners []mmPoint
+	corners   []mmPoint
+	clockwise bool
 }
 
 // NewPlanarRing accepts 3 to 64 XY corners in either winding. The last edge
@@ -94,7 +105,21 @@ func NewPlanarRing(corners [][2]float64) (PlanarRing, error) {
 	if area == 0 {
 		return PlanarRing{}, errors.New("planar ring has zero area")
 	}
-	return PlanarRing{corners: ring}, nil
+	return PlanarRing{corners: ring, clockwise: area < 0}, nil
+}
+
+// EdgesMM yields millimetre edges with the interior on the left, so
+// a scan can distinguish entry from exit for either winding.
+func (r PlanarRing) EdgesMM(yield func(a, b [2]int64) bool) {
+	for i, a := range r.corners {
+		b := r.corners[(i+1)%len(r.corners)]
+		if r.clockwise {
+			a, b = b, a
+		}
+		if !yield([2]int64{a.x, a.y}, [2]int64{b.x, b.y}) {
+			return
+		}
+	}
 }
 
 // Contains includes walls and corners. Count a ray through a vertex just
