@@ -69,6 +69,7 @@ import type { Basemap } from '@devicechain/client';
 
 import { ConnectionStatus } from './ConnectionStatus';
 import { BoardEvidence } from './BoardEvidence';
+import { HeaderButton } from './HeaderButton';
 import { LinkNotes } from './LinkNotes';
 import { Playlist } from './Playlist';
 import { SUPPORTED_LOCALES, setUserLocale } from './i18n/config';
@@ -1679,42 +1680,4 @@ function TextArea({
 
 function ErrorText({ children }: { children: React.ReactNode }) {
   return <div style={{ color: 'hsl(var(--destructive))', fontSize: 13 }}>{children}</div>;
-}
-
-function HeaderButton({
-  children,
-  onClick,
-  disabled,
-  primary,
-  type = 'button',
-  'data-shot': shot,
-}: {
-  children: React.ReactNode;
-  onClick?: () => void;
-  disabled?: boolean;
-  primary?: boolean;
-  type?: 'button' | 'submit';
-  'data-shot'?: string;
-}) {
-  return (
-    <Button
-      data-shot={shot}
-      type={type}
-      onClick={onClick}
-      disabled={disabled}
-      style={{
-        fontSize: 14,
-        padding: '6px 14px',
-        borderRadius: 6,
-        border: '1px solid hsl(var(--input))',
-        cursor: disabled ? 'default' : 'pointer',
-        opacity: disabled ? 0.5 : 1,
-        color: primary ? 'hsl(var(--primary-foreground))' : 'hsl(var(--foreground))',
-        background: primary ? 'hsl(var(--primary))' : 'hsl(var(--card))',
-        flex: '0 0 auto',
-      }}
-    >
-      {children}
-    </Button>
-  );
 }

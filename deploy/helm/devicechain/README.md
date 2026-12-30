@@ -727,6 +727,8 @@ generated from the schema; do not edit it by hand.
 | `claimReadinessCensus` | object | - | Opt-in writer census for control-admission readiness. Uses a dedicated user-management ServiceAccount. |
 | `claimReadinessCensus.enabled` | boolean | `false` | Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods and the dc-nats StatefulSet in the instance namespace, get nodes and their leases in kube-node-lease, and create TokenReviews. Needs Kubernetes 1.30 or newer. |
 | `claimReadinessCensus.release` | string | `""` | The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest. |
+| `zones3dPreview` | object | - | Preview opt-in for prism and corridor zones. |
+| `zones3dPreview.enabled` | boolean | `false` | Accept prism and corridor zones. Turn it on in an upgrade of its own, after every device-management and event-processing pod runs a release that has it. |
 | `areas3dPreview` | object | - | Preview opt-in for three-dimensional areas. |
 | `areas3dPreview.enabled` | boolean | `false` | Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later. |
 | `buildingsPreview` | object | - | Preview opt-in for building models: floor plans, placed devices and floor pictures. |

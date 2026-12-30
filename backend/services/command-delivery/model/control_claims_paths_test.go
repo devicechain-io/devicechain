@@ -78,7 +78,7 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_configuration.go", "reconcileDeclaredConfiguration", "mintConfigurationRevision", "admit", nil},
 	// Sync and repair can apply a changed profile declaration to stored SHARED values. Both admit
 	// the changed keys: sync before it mints, repair inside reconcileDeclaredConfiguration.
-	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "mintConfigurationRevision", "admit", nil},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.syncDeviceConfiguration", "mintConfigurationRevision", "admit", nil},
 	{claimsDM + "model/api_attributes.go", "Api.DeleteEntityAttribute", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", nil},
 	{claimsDM + "model/api_fleet_operation_post.go", "Api.PostFleetLine", "reconcileAttributePatchOnTx", "applyAttributePatchTx", nil},
 	{claimsDM + "model/api_facet_import.go", "Api.importFacetValue", "reconcileAttributeWriteOnTx", "applyAttributePatchTx", nil},
@@ -90,11 +90,14 @@ var claimsPaths = []claimsPath{
 	{claimsDM + "model/api_attribute_repairs.go", "Api.repairAttribute", "reconcileDeviceConfigurationOnTx", "prepareConfigurationAdmission", nil},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.publishMintedConfiguration", "sendDesiredConfiguration", "", nil},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.publishLatestConfiguration", "sendDesiredConfiguration", "", nil},
-	{claimsDM + "model/api_configuration_delivery.go", "Api.SyncDeviceConfiguration", "sendDesiredConfiguration", "", nil},
+	{claimsDM + "model/api_configuration_delivery.go", "Api.syncDeviceConfiguration", "sendDesiredConfiguration", "", nil},
 	{claimsDM + "model/api_configuration_delivery.go", "Api.sendDesiredConfiguration", "PublishDesiredConfiguration", "",
 		&claimsException{2, "One dormant fast path and one verified SHADOW delivery under the owner lock."}},
-	{claimsDM + "model/desired_publish.go", "Api.sendObligatedDesired", "PublishDesiredConfiguration", "",
-		&claimsException{1, "Publishes a committed revision after the attempt row is stored, under the same owner lock."}},
+	{claimsDM + "model/desired_publish.go", "Api.sendObligatedDesired", "PublishDesiredConfiguration", "requireShadowRoute", nil},
+	{claimsDM + "model/gateway_reports.go", "Api.HandleGatewayReport", "GatewayDesiredSubject", "", &claimsException{1, "Only a sync challenge or an exact decoded report echo, never a configuration document."}},
+	{claimsDM + "model/gateway_delivery.go", "desiredRoute.pin", "GatewayDesiredSubject", "", nil},
+	{claimsDM + "main.go", "createNatsComponents", "NewWriter:GatewayDesired", "", nil},
+	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteGatewayDesiredTracked", "", nil},
 	{claimsDM + "processor/desired_publisher.go", "DesiredConfigurationWriter.PublishDesiredConfiguration", "WriteTracked", "", nil},
 	{claimsMSG + "device_publish.go", "WriteTracked", "WriteToDevice", "", nil},
 	// Command enqueue, including the rule client and the shared batch writer.
@@ -284,6 +287,12 @@ var claimsPaths = []claimsPath{
 	{claimsMSG + "gateway_command.go", "GatewayCommandPublisher.PublishGatewayCommand", "GatewayDeviceSubject", "", nil},
 	{claimsMSG + "gateway_command.go", "GatewayCommandsWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants. Nothing can publish on it."}},
 	{claimsMSG + "gateway_command.go", "GatewayResponsesWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
+	{claimsMSG + "gateway_config.go", "GatewayReportsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the configuration report subject, which flows to the cloud."}},
+	{claimsMSG + "gateway_config.go", "WriteGatewayDesiredTracked", "GatewayDesiredSubject", "", nil},
+	{claimsMSG + "messaging.go", "ConcreteSubjectFor", "GatewayDesiredSubject", "", &claimsException{1, "Builds inventory samples and the tenant purge filter."}},
+	{claimsMSG + "gateway_config.go", "GatewayDesiredSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the desired subject. Each caller is reviewed here."}},
+	{claimsMSG + "gateway_config.go", "GatewayDesiredWildcard", "GatewayDesiredSubject", "", &claimsException{1, "Builds a wildcard for grants. Nothing can publish on it."}},
+	{claimsMSG + "gateway_config.go", "MatchesGatewayDesiredSubject", "GatewayDesiredSubject", "", &claimsException{1, "Compares a received subject on the agent's side. It sends nothing."}},
 	{claimsMSG + "messaging.go", "GatewayEventsSubject", "GatewayDeviceSubject", "", &claimsException{1, "Builds the events subject, which flows to the cloud."}},
 	{claimsMSG + "messaging.go", "GatewayLeafWildcard", "GatewayDeviceSubject", "", &claimsException{1, "Builds a wildcard for grants and subscriptions. Nothing can publish on it."}},
 	{claimsOTA + "processor/desired_writer.go", "DesiredWriter.PublishDesired", "WriteTracked", "", nil},
@@ -635,12 +644,12 @@ func claimsEffect(call claimsCall, watched map[string]bool) string {
 		return qualified
 	}
 	switch name {
-	case "WriteToDevice", "WriteTracked", "PrepareDeviceSend", "ReserveDispatch", "BeginSend", "MarkSent", "MarkSentByToken", "ConfirmDispatch", "PullCommands", "PublishDesiredConfiguration", "PublishDesired", "PublishMetric", "PublishRebirth", "sendDownlink", "GatewayDeviceSubject":
+	case "WriteToDevice", "WriteTracked", "WriteGatewayDesiredTracked", "PrepareDeviceSend", "ReserveDispatch", "BeginSend", "MarkSent", "MarkSentByToken", "ConfirmDispatch", "PullCommands", "PublishDesiredConfiguration", "PublishDesired", "PublishMetric", "PublishRebirth", "sendDownlink", "GatewayDeviceSubject", "GatewayDesiredSubject":
 		return name
 	case "NewReader", "NewWriter":
 		if len(call.Args) > 0 {
 			switch subject := claimsName(call.Args[0]); subject {
-			case "DeviceCommands", "DeviceDesired", "SubjectDeviceCommands", "SubjectDeviceDesired", "SegmentCommands":
+			case "DeviceCommands", "DeviceDesired", "GatewayDesired", "SubjectDeviceCommands", "SubjectDeviceDesired", "SegmentCommands":
 				return name + ":" + subject
 			}
 		}
@@ -743,6 +752,8 @@ func TestUnknownCommandSendersNeedReview(t *testing.T) {
 	func deliver() {
 		m.NewWriter(streams.DeviceCommands)
 		m.NewReader(streams.DeviceDesired)
+		m.NewWriter(streams.GatewayDesired)
+		messaging.WriteGatewayDesiredTracked(ctx, w, gw, child, msg)
 		w.WriteToDevice(ctx, token, msg)
 		a.MarkSentByToken(ctx, token)
 		a.ConfirmDispatch(ctx, token, nonce)
@@ -908,6 +919,7 @@ var claimsSinks = map[claimsSinkSite][2]int{
 	{claimsMSG + "tenant_purge_detect.go", "PurgeTenantDetect", "nats.PublishRequest"}:                                     {1, 0},
 	{"core/natsauth/cmd/calloutfixture/main.go", "controlHandler", "nats.Publish"}:                                         {1, 0},
 	{"core/test/handoffqual/wire.go", "SparkplugCapture.Finish", "mqtt.Publish"}:                                           {1, 0},
+	{claimsDM + "main.go", "createNatsComponents", "nats.Publish"}:                                                         {1, 0},
 	{claimsDM + "processor/callout.go", "CalloutResponder.publishAuthResponse", "nats.Publish"}:                            {1, 0},
 	{claimsDM + "processor/callout_frontend.go", "CalloutResponder.dispatchFrontend", "nats.Publish"}:                      {1, 0},
 	{claimsDM + "processor/callout_issuer_pin.go", "newSystemGather", "nats.PublishRequest"}:                               {1, 0},

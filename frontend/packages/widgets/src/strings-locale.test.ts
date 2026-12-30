@@ -6,6 +6,7 @@ import { accessStrings } from './access-strings';
 import { aggregateStrings } from './aggregate-strings';
 import { alarmStrings } from './alarm-strings';
 import { controlStrings } from './command-control-strings';
+import { buildingStrings } from './building-strings';
 import { commandStrings } from './command-strings';
 import { compareStrings } from './compare-strings';
 import { eventMarkerStrings } from './event-markers-strings';
@@ -40,7 +41,7 @@ function literals(value: unknown): string[] {
 }
 
 describe.each([
-  accessStrings, aggregateStrings, alarmStrings, controlStrings, commandStrings, compareStrings,
+  accessStrings, aggregateStrings, alarmStrings, buildingStrings, controlStrings, commandStrings, compareStrings,
   eventMarkerStrings, fleetStrings, historyStrings, levelStrings, presenceStrings, scadaStrings,
   sharedStrings, selectionStrings, stateTimelineStrings, statusGridStrings, tableStrings, timeRangeStrings,
 ])('%s locale coverage', (read) => {

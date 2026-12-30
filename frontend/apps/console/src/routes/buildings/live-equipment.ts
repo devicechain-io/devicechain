@@ -5,10 +5,10 @@
 // the dashboard symbols. What they cannot know is said here: how old a reading may be, and why there is none.
 import { useEffect, useMemo, useState } from 'react';
 import type { TFunction } from 'i18next';
-import { readScadaSymbol, type ScadaState, type Threshold } from '@devicechain/widgets/scada';
+import { readScadaSymbol, type FlowDirection, type ScadaState, type Threshold } from '@devicechain/widgets/scada';
 import type { Alarm } from '@/lib/api/alarms';
 import { formatDateTime } from '@/lib/format';
-import type { Equipment } from './equipment';
+import { pipeWay, type Equipment, type Metres3, type Pipe } from './equipment';
 import type { Reading, Readings } from './live';
 import { readingText } from './plan-device';
 
@@ -27,18 +27,34 @@ export interface Binding {
 /** A piece of equipment as the live plan has it. `base` is null for someone who may not see where things stand. */
 export type PublishedEquipment = Omit<Equipment, 'base' | 'binding'> & { base: Equipment['base'] | null; binding: Binding };
 
+/** A pipe as the live plan has it. `bends` is null for someone who may not see where things are. */
+export type PublishedPipe = Omit<Pipe, 'bends' | 'binding'> & { bends: Pipe['bends'] | null; binding: Binding };
+
 /** Why its state is not known, or a tank's level. */
 export type Gap = 'noDevice' | 'withheld' | 'notRead' | 'failed' | 'noNumber' | 'future' | 'stale' | 'noScale';
 
-export interface LiveEquipment extends PublishedEquipment {
+interface Live {
   state: ScadaState;
   gap: Gap | null;
   /** Its last reading, also when that is too old to say anything about now. */
   reading?: Reading;
-  /** How full a tank is, 0 to 1. */
-  fill?: number;
   alarms: readonly Alarm[];
 }
+
+export interface LiveEquipment extends PublishedEquipment, Live {
+  /** How full a tank is, 0 to 1. */
+  fill?: number;
+}
+
+/** It is in no room of its own: it can lead through several. */
+export interface LivePipe extends PublishedPipe, Live {
+  kind: 'pipe';
+  roomKey?: undefined;
+  /** Forward is from `from` to `to`. */
+  flow: FlowDirection;
+}
+/** What can be chosen beside rooms and devices. No two of a plan have the same key. */
+export type LivePiece = LiveEquipment | LivePipe;
 
 /** The clocks of a device and of this browser may differ by so much. */
 const CLOCKS_MS = 60_000;
@@ -46,9 +62,11 @@ const CLOCKS_MS = 60_000;
 /** Up to when a reading speaks for now. */
 const expires = ({ staleAfterSeconds }: Binding, { occurredTime }: Reading) => Date.parse(occurredTime) + staleAfterSeconds * 1000;
 
-export function readEquipment(body: PublishedEquipment, { readings, allowed, now, alarms = [] }: { readings: Reading[] | 'failed' | undefined; allowed: boolean; now: number; alarms?: readonly Alarm[] }): LiveEquipment {
-  const { kind, binding } = body;
-  const unknown = (gap: Gap, reading?: Reading): LiveEquipment => ({ ...body, state: readScadaSymbol(kind, undefined).state, gap, reading, alarms });
+interface Now { readings: Reading[] | 'failed' | undefined; allowed: boolean; now: number; alarms?: readonly Alarm[] }
+
+/** What the linked metric says now, by the rules for this kind, or why it says nothing. */
+function readBinding(kind: LivePiece['kind'], binding: Binding, { readings, allowed, now }: Now): Omit<Live, 'alarms'> & { flow: FlowDirection } {
+  const unknown = (gap: Gap, reading?: Reading) => ({ state: 'unknown' as const, flow: 'none' as const, gap, reading });
   if (!binding.device) return unknown('noDevice');
   if (!allowed) return unknown('withheld');
   if (!readings) return unknown('notRead');
@@ -58,22 +76,38 @@ export function readEquipment(body: PublishedEquipment, { readings, allowed, now
   if (!reading || reading.value === null) return unknown('noNumber', reading);
   if (Date.parse(reading.occurredTime) > now + CLOCKS_MS) return unknown('future', reading);
   if (!(now < expires(binding, reading))) return unknown('stale', reading);
-  const { state } = readScadaSymbol(kind, reading.value, { onAt: binding.onAt, thresholds: binding.thresholds });
-  const { min, max } = binding;
-  if (kind !== 'tank') return { ...body, state, gap: null, reading, alarms };
-  if (min === undefined || max === undefined || !(min < max)) return { ...body, state, gap: 'noScale', reading, alarms };
-  return { ...body, state, gap: null, reading, alarms, fill: Math.min(1, Math.max(0, (reading.value - min) / (max - min))) };
+  const { state, flow } = readScadaSymbol(kind, reading.value, { onAt: binding.onAt, thresholds: binding.thresholds });
+  return { state, flow, gap: null, reading };
+}
+
+export function readEquipment(body: PublishedEquipment, at: Now): LiveEquipment {
+  const { kind, binding: { min, max } } = body;
+  const { flow: _, ...said } = readBinding(kind, body.binding, at);
+  const live = { ...body, ...said, alarms: at.alarms ?? [] };
+  if (kind !== 'tank' || said.gap) return live;
+  if (min === undefined || max === undefined || !(min < max)) return { ...live, gap: 'noScale' };
+  return { ...live, fill: Math.min(1, Math.max(0, (said.reading!.value! - min) / (max - min))) };
+}
+
+export const readPipe = (pipe: PublishedPipe, at: Now): LivePipe => ({ ...pipe, kind: 'pipe', ...readBinding('pipe', pipe.binding, at), alarms: at.alarms ?? [] });
+
+/** Its whole way from port to port, also when its equipment is turned. Null when any of it is not known: half a pipe is not drawn. */
+export function pipePath(pipe: PublishedPipe, equipment: readonly PublishedEquipment[]): Metres3[] | null {
+  const { bends } = pipe;
+  if (!bends) return null;
+  const way = pipeWay({ ...pipe, bends }, equipment.flatMap((body) => (body.base ? [{ ...body, base: body.base }] : [])));
+  return way.length === bends.length + 2 ? way : null;
 }
 
 /** Reads all of it, and again at the moment the next reading becomes too old: the server is asked only once a minute. */
-export function useLiveEquipment(equipment: readonly PublishedEquipment[], readings: Readings, allowed: boolean, alarms: ReadonlyMap<string, Alarm[]> | undefined): LiveEquipment[] {
+function useLive<P extends { binding: Binding }, L extends P & Live>(pieces: readonly P[], read: (piece: P, at: Now) => L, readings: Readings, allowed: boolean, alarms: ReadonlyMap<string, Alarm[]> | undefined): L[] {
   const [now, tick] = useState(() => Date.now());
   const [seen, see] = useState(readings);
   if (seen !== readings) { see(readings); tick(Date.now()); }
-  const live = useMemo(() => equipment.map((body) => {
-    const token = body.binding.device?.token ?? '';
-    return readEquipment(body, { readings: readings.get(token), allowed, now, alarms: alarms?.get(token) });
-  }), [equipment, readings, allowed, now, alarms]);
+  const live = useMemo(() => pieces.map((piece) => {
+    const token = piece.binding.device?.token ?? '';
+    return read(piece, { readings: readings.get(token), allowed, now, alarms: alarms?.get(token) });
+  }), [pieces, read, readings, allowed, now, alarms]);
   useEffect(() => {
     const next = Math.min(...live.flatMap(({ gap, binding, reading }) => (reading && (gap === null || gap === 'noScale') ? [expires(binding, reading)] : [])));
     if (next === Infinity) return;
@@ -83,18 +117,30 @@ export function useLiveEquipment(equipment: readonly PublishedEquipment[], readi
   return live;
 }
 
+export const useLiveEquipment = (equipment: readonly PublishedEquipment[], readings: Readings, allowed: boolean, alarms: ReadonlyMap<string, Alarm[]> | undefined) => useLive(equipment, readEquipment, readings, allowed, alarms);
+export const useLivePipes = (pipes: readonly PublishedPipe[], readings: Readings, allowed: boolean, alarms: ReadonlyMap<string, Alarm[]> | undefined) => useLive(pipes, readPipe, readings, allowed, alarms);
+
 /** What the shape says: a tank without a scale has no level to show. */
 export const lookOf = ({ state, gap }: Pick<LiveEquipment, 'state' | 'gap'>): ScadaState => (gap === 'noScale' && state !== 'fault' ? 'unknown' : state);
 
 /** What it does in words, or why that is not known. */
-export function equipmentText({ kind, state, gap, fill, reading }: LiveEquipment, t: TFunction<'buildings'>): string {
+export function equipmentText(piece: LivePiece, t: TFunction<'buildings'>): string {
+  const { kind, state, gap, reading } = piece;
   const fault = state === 'fault' ? t('does_fault') : null;
   if (gap === 'stale') return t('gap_stale', { time: formatDateTime(reading!.occurredTime) });
   if (gap) return [fault, gap === 'notRead' ? t('notRead') : t(`gap_${gap}`)].filter(Boolean).join(' · ');
+  if (kind === 'pipe') return [fault, t(`flow_${piece.flow}`)].filter(Boolean).join(' · ');
+  const { fill } = piece;
   if (fill !== undefined) return [fault, t('does_full', { percent: Math.round(fill * 100) })].filter(Boolean).join(' · ');
   return fault ?? t(kind === 'valve' ? (state === 'running' ? 'does_open' : 'does_closed') : state === 'running' ? 'does_running' : 'does_stopped');
 }
 
-/** Everything the drawing shows of it, as one sentence for a screen reader. */
-export const spokenEquipment = (body: LiveEquipment, room: string | undefined, t: TFunction<'buildings'>) =>
-  [body.label, t(`kind_${body.kind}`), room, equipmentText(body, t), body.reading && `${body.reading.name} ${readingText(body.reading)}`].filter(Boolean).join(', ');
+/** From where to where a pipe leads, in the direction it was drawn. */
+export function pipeBetween({ from, to }: Pick<PublishedPipe, 'from' | 'to'>, equipment: readonly Pick<PublishedEquipment, 'key' | 'label'>[], t: TFunction<'buildings'>): string {
+  const [a, b] = [from, to].map((end) => equipment.find(({ key }) => key === end.equipmentKey)?.label ?? '—');
+  return t('pipeBetween', { from: a, to: b });
+}
+
+/** Everything the drawing shows of it, as one sentence for a screen reader. `place` is its room, or where a pipe leads. */
+export const spokenEquipment = (body: LivePiece, place: string | undefined, t: TFunction<'buildings'>) =>
+  [body.label, t(`kind_${body.kind}`), place, equipmentText(body, t), body.reading && `${body.reading.name} ${readingText(body.reading)}`].filter(Boolean).join(', ');

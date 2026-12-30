@@ -146,6 +146,7 @@
   "REVIEW_NOT_PENDING": "Esta revisión ya no está pendiente de una decisión. Recárguela para ver su estado actual.",
   "REVIEW_UNAVAILABLE": "Las revisiones de cambios no están disponibles en este momento.",
   "REVIEW_REFUSED": "Este borrador no se puede revisar con las entradas seleccionadas.",
+  "serverReason": "Motivo del servidor: {{reason}}",
   "NO_BASELINE": "Publique una versión de referencia antes de ejecutar una revisión.",
   "RATE_LIMITED": "Este inquilino ya ejecutó el máximo de revisiones de la última hora. Inténtalo más tarde.",
   "CONFLICT": "Este identificador de solicitud ya corresponde a otra revisión. Vuelve a enviar el formulario.",

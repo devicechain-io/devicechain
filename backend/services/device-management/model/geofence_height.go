@@ -41,6 +41,9 @@ func (api *Api) GeoFenceKinds() []string {
 	if api.Areas3D {
 		kinds = append(kinds, GeoFenceKindPolygon25D, GeoFenceKindBox3D)
 	}
+	if api.Zones3D {
+		kinds = append(kinds, GeoFenceKindPrism3D, GeoFenceKindCorridor3D)
+	}
 	return kinds
 }
 

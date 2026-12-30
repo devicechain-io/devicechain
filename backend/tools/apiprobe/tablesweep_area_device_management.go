@@ -10,12 +10,14 @@ const (
 		"be published before its picture is uploaded, which no door does yet. Piece 12 replaces this exemption with the create, " +
 		"publish, placement and picture probe."
 )
+const packagesPreviewOff = "The probe leaves DC_AUTOMATION_PACKAGES_PREVIEW off, so export, plan and apply are forbidden and no package receipt is written."
 
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{
 		"device-management.buildings":         buildingStorageOnly,
 		"device-management.building_versions": buildingStorageOnly,
 		"device-management.building_spaces":   buildingStorageOnly,
+		"device-management.room_fences":       buildingStorageOnly,
 		"device-management.placements":        buildingStorageOnly,
 		"device-management.building_pictures": buildingStorageOnly,
 
@@ -105,6 +107,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.device_credential_chain_links": "the path a certificate credential was created " +
 			"through, written alongside the credential. The drill's seed pins no X.509 credential (it registers " +
 			"no CA), so there is no credential to hang a link off.",
+		"device-management.gateway_bindings": "the probe never changes a child's gateway or sends a gateway sync. " +
+			"TestGatewayBindingGeneration exercises both writers and the purge drill seeds the tenant key.",
 		"device-management.edge_agents": "what an edge agent last reported about itself. The only writer is the consumer of the " +
 			"device-reports channel, which needs a device session this drill does not open; no GraphQL mutation reaches " +
 			"the table. Its tenant column is proved by the purge coverage gate and its reads by the edgeAgents query.",
@@ -266,6 +270,7 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"The probe signs in with a password only and nothing is offered. The Postgres permit tests write and close them.",
 		"device-management.intent_permit_devices": "the reviewed devices of an open permit, written with intent_permits and " +
 			"deleted when it closes. The drill opens no permit.",
+		"device-management.package_receipts": packagesPreviewOff,
 		"device-management.solution_receipts": "one row per solution setup, written only by stageSolutionDevices " +
 			"with the profile and device type it creates. The seed creates its profiles and types through their own " +
 			"mutations and sets up no solution. The model tests prove the write, the replay and the rollback, and " +

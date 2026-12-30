@@ -659,6 +659,8 @@ var sweepExemptions = map[string]string{
 		"readable again), so there is no stored shape for the drill to read back through it",
 	"device-management.previewSelector": "an authoring preview: it evaluates a selector expression " +
 		"the CALLER writes, so there is no stored row for the drill to reach through it",
+	"device-management.reviewZone": "an authoring preview: it canonicalizes a zone document the CALLER is " +
+		"drawing, and is refused while the zones Preview is off, which is what the seeded instance runs",
 	"device-management.testMetricFormula": "an authoring preview: it evaluates a formula and a sample " +
 		"the CALLER writes against a profile's draft, and stores nothing, so there is no stored row for " +
 		"the drill to reach through it",
@@ -761,6 +763,8 @@ var sweepExemptions = map[string]string{
 		"proposal authority (which only an act:* OAuth grant or an agent service account's mint derives), " +
 		"and refuses a tenant administrator's console token by design; the policy rows it reads are swept " +
 		"through agentPolicy and seeded by the agent-policy entity",
+	"device-management.previewBuildingPublication": "requires the room fence Preview and a draft revision. The probe enables neither building nor zone writes.",
+
 	"device-management.buildings":         buildingsPreviewOff,
 	"device-management.buildingsByToken":  buildingsPreviewOff,
 	"device-management.publishedBuilding": buildingsPreviewOff,
@@ -768,6 +772,8 @@ var sweepExemptions = map[string]string{
 	"device-management.buildingDraft":     buildingsPreviewOff,
 	"device-management.buildingVersion":   buildingsPreviewOff,
 	"device-management.buildingVersions":  buildingsPreviewOff,
+	"device-management.buildingReportedPositions": "returns null with buildings Preview off. The HTTP tests place " +
+		"reported positions under a customer scope with Preview on.",
 	"device-management.previewDelegatedAlarmAck": "requires alarms visible under a selected customer and the " +
 		"staged alarm:propose-delegated-ack grant. The probe cannot hold that grant and raises no alarms.",
 	"device-management.delegatedAlarmAckReceipt": "reads the caller's own submission by token under the staged " +

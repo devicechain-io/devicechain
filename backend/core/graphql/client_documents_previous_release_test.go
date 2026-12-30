@@ -59,6 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/event-management/graphql.ts#LocalDwellGrid": {
+		Probe:  "frontend/apps/console/src/lib/api/local-dwell.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "The heat map is offered only where geoFenceKinds lists prisms, which an older release never does. While event-management still upgrades, servedAfterUpgrade recognises the older pod's refusal and the tab says it is available after the upgrade; nothing ran on the older pod.",
+	},
 	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#Dashboards": {
 		Probe:          "frontend/apps/console/src/lib/api/dashboard-list.ts",
 		Symbol:         "listDashboards",
@@ -84,6 +89,31 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
 		Symbol: "refusedAsUnserved",
 		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RuleRooms": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about rooms in alarm rules, and the building pages work without it.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PreviewBuildingPublication": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read, sent only when RuleRooms named a room used in rules. An older pod's refusal, which writeProblem of buildings.ts recognises, reads as an upgrade in progress, and nothing is published.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishBuildingRooms": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only after PreviewBuildingPublication named a changed room. An older pod refuses the unknown argument before anything runs; writeProblem of buildings.ts recognises that, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BindRoomFence": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Sent only from the building editor, for a room RuleRooms was served for. An older pod refuses the missing field before anything runs, and the dialog says that this is available after the upgrade.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RetireRoomFence": {
+		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Sent only from the building editor, for a room RuleRooms was served for. An older pod refuses the missing field before anything runs, and the dialog says that this is available after the upgrade.",
 	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#RollbackBuilding": {
 		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
@@ -180,6 +210,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/geofences.ts",
 		Symbol: "GEO_FENCE_KINDS_REFUSAL",
 		Why:    "An older pod does not serve geoFenceKinds. getGeoFenceKinds recognises exactly that refusal and answers the flat polygon, the only kind that pod stores, so the ordinary fence form works as before.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ReviewZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#CreateZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#UpdateZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrames": {
 		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
@@ -320,6 +365,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/device-updates.ts",
 		Symbol: "gqlWithSchedule",
 		Why:    rolloutScheduleSkew,
+	},
+	"frontend/packages/dashboards/src/building.ts#DashboardBuildingView": {
+		Probe:  "frontend/packages/dashboards/src/building.ts",
+		Symbol: "NOT_SERVED",
+		Why:    "Sent only by a building widget, which no older board holds. readBuilding recognises an older pod's refusal of the field, and the widget says that the upgrade is not finished. It is a read, so nothing ran.",
+	},
+	"frontend/packages/dashboards/src/building.ts#DashboardBuildingsOn": {
+		Probe:  "frontend/packages/dashboards/src/building.ts",
+		Symbol: "readBuilding",
+		Why:    "A read, sent only after DashboardBuildingView was served and answered nothing. A pod that refuses it leaves the widget saying that the building is not available.",
 	},
 	"frontend/packages/dashboards/src/chart-notes.ts#DashboardChartNotes": {
 		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",

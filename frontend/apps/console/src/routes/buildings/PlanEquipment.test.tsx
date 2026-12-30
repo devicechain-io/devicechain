@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Alarm } from '@/lib/api/alarms';
 import { plan } from './fixtures.testutil';
 import type { Reading } from './live';
-import { readEquipment, type LiveEquipment, type PublishedEquipment } from './live-equipment';
+import { readEquipment, readPipe, type LiveEquipment, type LivePipe, type PublishedEquipment, type PublishedPipe } from './live-equipment';
 import type { PlanDevice } from './plan-device';
 import { PlanView } from './PlanView';
 import { ART, TINY, placeSymbols, type DrawnEquipment } from './plan-symbols';
@@ -27,9 +27,9 @@ function piece(key: string, { value = 1, allowed = true, at = now, alarms, link,
   return readEquipment(body, { allowed, now: at, alarms, readings: value === null ? [] : [{ id: 'r', name: 'speed', value, textValue: null, occurredTime: time } as unknown as Reading] });
 }
 const alarm = { token: 'a', alarmKey: 'too-warm', severity: 'CRITICAL', raisedTime: time } as Alarm;
-const show = (equipment: LiveEquipment[], more: { backdrop?: Backdrop; devices?: PlanDevice[]; chosen?: string } = {}) => {
+const show = (equipment: LiveEquipment[], more: { backdrop?: Backdrop; devices?: PlanDevice[]; chosen?: string; pipes?: LivePipe[] } = {}) => {
   const said = { onRoom: vi.fn(), onEquipment: vi.fn() };
-  render(<PlanView rooms={floor.rooms} devices={more.devices ?? []} equipment={equipment} picture={null} backdrop={more.backdrop} chosen={{ floor: 'g', equipment: more.chosen }} onDevice={() => {}} {...said} />);
+  render(<PlanView rooms={floor.rooms} devices={more.devices ?? []} equipment={equipment} pipes={more.pipes} picture={null} backdrop={more.backdrop} chosen={{ floor: 'g', equipment: more.chosen }} onDevice={() => {}} {...said} />);
   return said;
 };
 const symbol = (key: string) => document.querySelector<HTMLElement>(`[data-body="${key}"]`)!;
@@ -113,6 +113,18 @@ it('a click means the equipment at that place, else the room', () => {
   expect(onRoom).toHaveBeenCalledWith('plant');
 });
 
+it('a click on a small sign means what it stands for, also over the outline of something larger', () => {
+  // The tank is nearest to every click and larger than the distance between the two.
+  const { onEquipment } = show([piece('v', { kind: 'valve', base: [3, 4, 0], size: [0.3, 0.3, 0.3] }), piece('t', { kind: 'tank', base: [3.45, 4, 0], size: [0.8, 0.8, 1] })]);
+  const { left, width } = symbol('v').style;
+  expect(width).toBe(`${TINY}px`);
+  const [ring] = [corners(outline('t'))];
+  const x = parseFloat(left) + 6;
+  expect(x).toBeGreaterThan(Math.min(...ring.map(([right]) => right)));
+  fireEvent.click(document.querySelector('[data-room="Plant room"]')!, { clientX: x, clientY: parseFloat(symbol('v').style.top) });
+  expect(onEquipment.mock.lastCall![0].key).toBe('v');
+});
+
 describe('close together', () => {
   const box = { width: 600, height: 400 };
   const room: Point[] = [[0, 0], [600, 0], [600, 400], [0, 400]];
@@ -131,6 +143,15 @@ describe('close together', () => {
     expect(both.get('v2')).not.toMatchObject({ left: 136, size: ART });
   });
 
+  it('a full floor is laid out without going through every marker for every try', () => {
+    let read = 0;
+    const pins = Array.from({ length: 2000 }, (_, i) => ({ get left() { read++; return (i * 37) % 690; }, top: (i * 53) % 370, width: 30, height: 30 }));
+    const drawn = Array.from({ length: 200 }, (_, i) => at(`v${i}`, (i * 71) % 600, (i * 43) % 400, i % 2 ? { value: 95 } : {}));
+    place(drawn, pins);
+    // Not even once for each piece and marker: only those close by count.
+    expect(read).toBeLessThan(200 * 2000 / 2);
+  });
+
   it('it goes beside a device marker on it, but into no other room', () => {
     const pin = { left: 85, top: 85, width: 30, height: 30 };
     const spot = place([at('p', 100, 100)], [pin]).get('p')!;
@@ -138,5 +159,66 @@ describe('close together', () => {
     const narrow: Point[] = [[0, 0], [115, 0], [115, 400], [0, 400]];
     const { left } = place([{ ...at('p', 100, 100), room: narrow }], [pin]).get('p')!;
     expect(left).toBeLessThan(115);
+  });
+});
+
+describe('a pipe', () => {
+  const ends = (yawDegrees = 0) => [piece('a', { base: [2, 2, 0], size: [1, 1, 1] }), piece('b', { base: [8, 6, 0], size: [1, 1, 1], yawDegrees })];
+  const pipe = (value: number | null, { at = now, ...more }: Partial<PublishedPipe> & { at?: number } = {}) => readPipe({
+    key: 'p', label: 'Feed', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'a', port: 'out' }, to: { equipmentKey: 'b', port: 'in' }, bends: [[2, 4, 0.5], [2, 4, 2], [8, 4, 2]],
+    binding: { device: { token: 'plc' }, metricKey: 'flow', thresholds: [{ value: 90, level: 'critical' }], staleAfterSeconds: 180 }, ...more,
+  }, { allowed: true, now: at, readings: value === null ? [] : [{ id: 'f', name: 'flow', value, textValue: null, occurredTime: time } as unknown as Reading] });
+  const run = () => document.querySelector<SVGGElement>('[data-pipe="p"]')!;
+  const line = () => run().querySelectorAll('polyline')[1];
+  const turns = () => [...run().querySelectorAll('[data-arrow]')].map((arrow) => Number(/rotate\((.+)\)/.exec(arrow.getAttribute('transform')!)![1]) % 360);
+  const signTurn = () => symbol('p').querySelector<HTMLElement>('[data-equipment-mark] span')?.style.rotate;
+
+  it('has arrows the way it flows, and the other way for reverse flow', () => {
+    show(ends(), { pipes: [pipe(4)] });
+    // Its long piece leads to the right.
+    expect([turns().slice(0, 2), signTurn(), run().dataset.flow]).toEqual([[0, 0], '0deg', 'forward']);
+    cleanup();
+    show(ends(), { pipes: [pipe(-4)] });
+    expect([turns().slice(0, 2), signTurn(), run().dataset.flow]).toEqual([[180, 180], '180deg', 'reverse']);
+  });
+
+  it.each([['stale', 4, now + 180_000, 'unknown', true], ['without a number', null, now, 'unknown', true], ['stopped', 0, now, 'stopped', false], ['at fault', 95, now, 'fault', false]] as const)('%s is told by its form', (_name, value, at, look, dashed) => {
+    show(ends(), { pipes: [pipe(value, { at })] });
+    expect([sign('p'), line().hasAttribute('stroke-dasharray')]).toEqual([look, dashed]);
+    expect(turns().length > 0).toBe(look === 'fault');
+  });
+
+  it('ends where its equipment has the port, also when that is turned, and marks where it rises', () => {
+    show(ends(90), { pipes: [pipe(4)] });
+    const way = corners(line());
+    // The port "in" is at the back: 90 degrees clockwise from behind is left.
+    const [left, , , top] = corners(outline('b'));
+    expect(way[4][0]).toBeCloseTo((left[0] + corners(outline('b'))[1][0]) / 2, 3);
+    expect(way[4][0]).toBeLessThan(top[0]);
+    expect(run().querySelectorAll('circle')).toHaveLength(1);
+  });
+
+  it('is chosen by a click on it or near it and with its button, but its equipment goes first where it stands', () => {
+    const { onEquipment, onRoom } = show(ends(), { pipes: [pipe(4)] });
+    const way = corners(line());
+    const hit = run().querySelector('polyline:last-of-type')!;
+    const [x, y] = [(way[2][0] + way[3][0]) / 2, way[2][1]];
+    fireEvent.click(hit, { clientX: x, clientY: y + 8 });
+    expect(onEquipment.mock.lastCall![0].key).toBe('p');
+    fireEvent.click(hit, { clientX: way[0][0], clientY: way[0][1] + 4 });
+    expect(onEquipment.mock.lastCall![0].key).toBe('a');
+    fireEvent.click(symbol('p'));
+    expect(onEquipment.mock.lastCall![0].key).toBe('p');
+    expect(symbol('p').getAttribute('aria-label')).toBe('Feed, Pipe, a → b, Flowing, flow 4');
+    fireEvent.click(document.querySelector('[data-room="Plant room"]')!, { clientX: x, clientY: y - 60 });
+    expect(onRoom).toHaveBeenCalledWith('plant');
+  });
+
+  it('is not drawn at all when a place is withheld', () => {
+    show(ends(), { pipes: [pipe(4, { bends: null })] });
+    expect(document.querySelector('[data-pipe], [data-body="p"], [data-label="pipe p"]')).toBeNull();
+    cleanup();
+    show(ends().map((body) => ({ ...body, base: null })), { pipes: [pipe(4)] });
+    expect(document.querySelector('[data-pipe], [data-body]')).toBeNull();
   });
 });

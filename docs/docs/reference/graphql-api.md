@@ -75,7 +75,9 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 
 **Delegated alarm acknowledgement (Preview)** on `device-management` lets you propose acknowledgements for one customer. Use `previewDelegatedAlarmAck`, then pass the same input and returned digest to `submitDelegatedAlarmAck` with a unique request ID. Read your receipts with `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. A different person uses `delegatedAlarmAckForReview`, then `approveDelegatedAlarmAck` or `rejectDelegatedAlarmAck`. Only approval acknowledges the alarms.
 
-With buildings Preview enabled, `buildingView` returns only rooms and devices visible to the caller. Room outlines use metres relative to each room. Without installed-position access, each device position is null and `positionWithheld` is true.
+With buildings Preview enabled, `buildingView` returns only rooms and devices visible to the caller. Room outlines use metres relative to each room. Without installed-position access, each device position is null and `positionWithheld` is true. `buildingReportedPositions` takes up to 100 device tokens and places the latest reported position of each device in a room. It requires `location:read` in addition to `device:read`. A room is named only when the position is certain: a floor needs a reported height with a stated error, and position reports do not carry that error yet, so for now no position is placed in a room.
+
+With the room fence Preview enabled, tenant-wide readers can list `roomFences` on `publishedBuilding`. Use `bindRoomFence` to get a stable token for an alarm rule and `retireRoomFence` after removing references. Both require the same approval as creating a 3D zone. Before publishing changed shapes, review `previewBuildingPublication` and send its approvals in order as `roomConfirmations` to `publishBuilding`.
 
 Six more endpoints sit on a **separate identity-token plane** rather than the tenant plane. They
 are authorized for the superuser or operator:

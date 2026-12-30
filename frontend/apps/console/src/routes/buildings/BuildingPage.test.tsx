@@ -166,6 +166,8 @@ it.each([
   ['switched off', () => { on.BuildingByToken = () => refused('FEATURE_SWITCHED_OFF'); }, /not switched on/],
   ['an older server', () => { on.BuildingByToken = () => ({ errors: [{ message: 'Cannot query field "buildingsByToken" on type "Query".' }] }); }, /still being upgraded/],
   ['a server that knows one floor', () => { on.PublishedBuilding = () => ({ errors: [{ message: 'Cannot query field "floors" on type "BuildingPlan".' }] }); }, /still being upgraded/],
+  ['a server that sends no equipment', () => { on.PublishedBuilding = () => ({ errors: [{ message: 'Cannot query field "equipment" on type "BuildingPlan".' }] }); }, /still being upgraded/],
+  ['a server that sends no pipes', () => { on.PublishedBuilding = () => ({ errors: [{ message: 'Cannot query field "pipes" on type "BuildingPlan".' }] }); }, /still being upgraded/],
   ['nothing published', () => live({ ...plan(), building: { ...plan().building, publishedVersion: null } }), /no published plan yet/],
   ['no such building', () => { on.BuildingByToken = () => ({ buildingsByToken: [] }); }, /hq.*(not|no longer|exist)/],
   ['a picture that does not load', () => { pictureAnswer = async () => new Response('gone', { status: 503 }); }, /picture could not be loaded/],
@@ -412,8 +414,10 @@ it('in a building with too many devices the readings of a floor that was left ar
 
 // ---- Equipment on the flat plan
 
+/** As the server sends it. */
+const point = (x: number, y: number, z: number) => ({ x, y, z });
 const standing = [
-  { key: 'e1', label: 'Feed pump', kind: 'pump', floorKey: 'g', roomKey: 'plant', base: [5, 2, 0], yawDegrees: 0, size: [2, 2, 1], binding: { device: { token: 'plc-1' }, metricKey: 'running', thresholds: [], staleAfterSeconds: 90 } },
+  { key: 'e1', label: 'Feed pump', kind: 'pump', floorKey: 'g', roomKey: 'plant', base: point(5, 2, 0), yawDegrees: 0, size: { width: 2, depth: 2, height: 1 }, binding: { device: { token: 'plc-1' }, metricKey: 'running', onAt: null, thresholds: [], staleAfterSeconds: 90, min: null, max: null } },
 ];
 const withEquipment = (equipment: object[] = standing) => live(plan({ equipment } as object));
 const symbol = () => document.querySelector<HTMLElement>('[data-body="e1"]')!;
@@ -476,8 +480,40 @@ it('equipment is chosen on the plan and in the list alike, and is in the list al
   fireEvent.click(rows.getByRole('button', { name: /^Feed pump/ }));
   expect(symbol().getAttribute('aria-pressed')).toBe('true');
   cleanup();
-  live({ ...withheldPlan(), equipment: standing.map((e) => ({ ...e, base: null })) } as BuildingPlan);
+  live({ ...withheldPlan(), equipment: standing.map((e) => ({ ...e, base: null })) } as object as BuildingPlan);
   show();
   expect((await list()).getByRole('button', { name: /^Feed pump/ })).toBeTruthy();
   expect(document.querySelector('[data-body], [data-footprint]')).toBeNull();
+});
+
+it('without the right to places equipment and pipes are in the list alone, and a device that is gone is never read', async () => {
+  const gone = { ...standing[0].binding, device: null };
+  const equipment = [{ ...standing[0], base: null }, { ...standing[0], key: 'e2', label: 'Old pump', base: null, binding: gone }];
+  const pipes = [{ key: 'p1', label: 'Feed line', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'e1', port: 'out' }, to: { equipmentKey: 'e2', port: 'in' }, bends: null, binding: gone }];
+  live({ ...withheldPlan(), equipment, pipes } as object as BuildingPlan);
+  const asked: unknown[] = [];
+  on.LatestMeasurements = (variables) => { asked.push(variables); return { latestMeasurements: [{ ...reading('running', 1), occurredTime: new Date().toISOString() }] }; };
+  show();
+  const rows = await list();
+  await waitFor(() => expect(rows.getByRole('button', { name: /^Feed pump/ }).textContent).toContain('Running'));
+  expect(rows.getByRole('button', { name: /^Old pump/ }).textContent).toContain('No device linked');
+  expect(rows.getByRole('button', { name: /^Feed line/ }).textContent).toContain('No device linked');
+  expect(document.querySelector('[data-body], [data-footprint]')).toBeNull();
+  expect(JSON.stringify(asked)).not.toMatch(/null|""/);
+});
+
+it('a pipe is read, listed on its floor with its state and value, and chosen in the list and on the plan alike', async () => {
+  const equipment = [...standing, { ...standing[0], key: 'e2', label: 'Tank', kind: 'tank', base: point(5, 6, 0) }];
+  const pipes = [{ key: 'p1', label: 'Feed line', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'e1', port: 'out' }, to: { equipmentKey: 'e2', port: 'in' }, bends: [point(8, 3, 0.5), point(8, 6, 1)], binding: { device: { token: 'flow-1' }, metricKey: 'flow', onAt: null, thresholds: [], staleAfterSeconds: 90, min: null, max: null } }];
+  live(plan({ equipment, pipes } as object));
+  on.LatestMeasurements = () => ({ latestMeasurements: [{ ...reading('flow', -4), occurredTime: new Date().toISOString() }] });
+  show();
+  const row = () => screen.getByRole('region', { name: 'Pipes' }).querySelector<HTMLElement>('[data-equipment="p1"]')!;
+  await waitFor(() => expect(row().textContent).toMatch(/Feed line.*Feed pump → Tank · Flowing in reverse.*-4/));
+  fireEvent.click(row());
+  const button = document.querySelector<HTMLElement>('[data-body="p1"]')!;
+  expect(button.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByTestId('chosen-equipment').textContent).toContain('Outlet of Feed pump');
+  fireEvent.click(button);
+  expect(row().getAttribute('aria-pressed')).toBe('false');
 });

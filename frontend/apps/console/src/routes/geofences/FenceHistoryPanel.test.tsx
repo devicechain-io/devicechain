@@ -138,6 +138,9 @@ const NONE_RECORDED =
   'No fence set has been recorded yet. One is frozen whenever a fence is created, its ' +
   'boundary changed, or it is deleted.';
 
+// Loaded here, so that no test waits for the first load of a lazy part.
+await import('./zones/ZoneView');
+
 describe('FenceHistoryPanel', () => {
   it('draws on the tenant basemap, like the Basic tab, and claims no tile field of its own', async () => {
     tenantBasemap.value = { tileUrl: 'https://tiles.example.com/{z}/{x}/{y}.png', attribution: '© Tenant Tiles' };
@@ -199,6 +202,28 @@ describe('FenceHistoryPanel', () => {
 
     expect(await screen.findByTestId('fence-history-unreadable')).toBeTruthy();
     expect(screen.queryByTestId('fence-history-absent')).toBeNull();
+    expect(screen.queryByTestId('fake-map')).toBeNull();
+  });
+
+  it('draws a stored prism in the metres of its frame, with its heights', async () => {
+    const prism = JSON.stringify({
+      kind: 'PRISM_3D',
+      geometry: { type: 'Polygon', coordinates: [RING] },
+      zone: {
+        frame: { token: 'dock', revision: 2, latitude: 40.1, longitude: -74.2, elevationMeters: 3, yawDegrees: 12.5 },
+        points: [[0, 0], [30, 0], [30, 18]],
+        minZ: 0,
+        maxZ: 4,
+      },
+    });
+    transport(7, [{ token: 'yard', geometry: prism }]);
+    render(<FenceHistoryPanel entity={fence({ geometry: prism, kind: 'PRISM_3D' })} />);
+
+    const present = await screen.findByTestId('fence-history-zone');
+    expect((await screen.findByTestId('zone-plan')).getAttribute('aria-label')).toBe('Plan of the prism with 3 corners');
+    for (const shown of ['Prism', 'dock, revision 2', '0 m to 4 m']) expect(present.textContent).toContain(shown);
+    expect(present.textContent).toContain('The shape stored under this ID at version 7.');
+    expect(screen.queryByTestId('fence-history-unreadable')).toBeNull();
     expect(screen.queryByTestId('fake-map')).toBeNull();
   });
 

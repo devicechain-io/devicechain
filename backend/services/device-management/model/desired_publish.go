@@ -14,7 +14,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var desiredPublisherBootID = uuid.NewString()
@@ -39,12 +38,19 @@ func (api *Api) sendObligatedDesired(txCtx, publishCtx context.Context, token st
 	}
 	placement := api.RDB.EvidencePlacementOf(txCtx)
 	db := api.RDB.DB(controlFactContext(txCtx))
-	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested || !routeFenced(db) {
+	if _, nested := db.Statement.ConnPool.(gorm.TxCommitter); nested {
 		return errControlDeferred
 	}
 	row := desiredPublishObligation{TenantId: tenant, AttemptID: uuid.NewString(), BootID: desiredPublisherBootID,
 		PlacementGroup: int64(placement.Group), PlacementEpoch: int64(placement.Generation),
 		DeviceToken: token, Revision: rev.Revision, Digest: rev.Digest}
+	path, err := api.desiredRoute(db, row, rev.DeviceId)
+	if err != nil {
+		return err
+	}
+	if path.via != nil {
+		path.via.delivery = true
+	}
 	opts := routeTxOptions(db)
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		b, err := api.desiredHandoffBinding(tx, tenant, placement)
@@ -52,7 +58,10 @@ func (api *Api) sendObligatedDesired(txCtx, publishCtx context.Context, token st
 			return err
 		}
 		row.ErasureEpoch = b.epoch
-		if err := checkDesiredTarget(tx, token, rev, tenant); err != nil {
+		if err := path.check(tx, row, rev, false); err != nil {
+			return err
+		}
+		if err := path.pin(api.GatewayDesiredInstance, &row, rev); err != nil {
 			return err
 		}
 		return recordDesiredPublishObligation(tx, row)
@@ -61,20 +70,21 @@ func (api *Api) sendObligatedDesired(txCtx, publishCtx context.Context, token st
 	}
 
 	outcome := DesiredNotSent
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		b, err := api.desiredHandoffBinding(tx, tenant, placement)
 		if err != nil || b.epoch != row.ErasureEpoch {
 			return errors.Join(errControlDeferred, err)
 		}
-		if attributeClaimsEnabled {
-			if err := api.requireShadowRoute(tx); err != nil {
-				return err
-			}
+		if err := api.requireShadowRoute(tx); err != nil {
+			return err
 		}
-		if err := checkDesiredTarget(tx.Clauses(clause.Locking{Strength: "SHARE"}), token, rev, tenant); err != nil {
+		if err := path.check(tx, row, rev, true); err != nil {
 			return err
 		}
 		attemptCtx := context.WithValue(publishCtx, desiredAttemptKey{}, row.AttemptID)
+		if path.via != nil {
+			attemptCtx = context.WithValue(attemptCtx, gatewayDeliveryKey{}, path.delivery)
+		}
 		outcome = api.DeviceDesiredPublisher.PublishDesiredConfiguration(attemptCtx, token, rev)
 		return nil
 	}, opts...)

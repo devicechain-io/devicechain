@@ -59,6 +59,8 @@ export interface SyntheticDataSourceConfig {
   max?: number;
   // Period of one sine/ramp cycle in ms. Default 60s.
   periodMs?: number;
+  // The measurements that are on/off readings: each reports 0 or 1, never a value in between.
+  onOff?: readonly string[];
 }
 
 // A measurement name for a selector that lists none (empty = "all" on the live hub);
@@ -174,6 +176,7 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
   private readonly min: number;
   private readonly max: number;
   private readonly periodMs: number;
+  private readonly onOff: readonly string[];
   // Live timers, tracked so disposeAll() can stop every widget's stream at once.
   private readonly timers = new Set<ReturnType<typeof setInterval>>();
 
@@ -187,6 +190,7 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
     this.min = config.min ?? 0;
     this.max = config.max ?? 100;
     this.periodMs = Math.max(1, config.periodMs ?? 60_000);
+    this.onOff = config.onOff ?? [];
   }
 
   subscribeWidget(datasource: DatasourceSelector, sink: WidgetStreamSink): () => void {
@@ -619,7 +623,14 @@ export class SyntheticDataSource implements WidgetDataSource, WidgetActions {
     this.timers.clear();
   }
 
-  private valueFor(name: string, tMs: number, walk: Map<string, number>): number {
+  // `series` is a measurement, or a member and its measurement as `member/measurement`.
+  private valueFor(series: string, tMs: number, walk: Map<string, number>): number {
+    const value = this.waveform(series, tMs, walk);
+    if (!this.onOff.some((name) => series === name || series.endsWith(`/${name}`))) return value;
+    return value >= (this.min + this.max) / 2 ? 1 : 0;
+  }
+
+  private waveform(name: string, tMs: number, walk: Map<string, number>): number {
     const span = this.max - this.min;
     const phase = (hashName(name) % 1000) / 1000; // 0..1 of a cycle
     switch (this.generator) {

@@ -66,6 +66,7 @@ ALTER SEQUENCE "device-management".local_frame_revisions_id_seq OWNED BY "device
 ALTER SEQUENCE "device-management".local_frames_id_seq OWNED BY "device-management".local_frames.id;
 ALTER SEQUENCE "device-management".maintenance_windows_id_seq OWNED BY "device-management".maintenance_windows.id;
 ALTER SEQUENCE "device-management".metric_definitions_id_seq OWNED BY "device-management".metric_definitions.id;
+ALTER SEQUENCE "device-management".package_receipts_id_seq OWNED BY "device-management".package_receipts.id;
 ALTER SEQUENCE "device-management".pending_alarm_events_id_seq OWNED BY "device-management".pending_alarm_events.id;
 ALTER SEQUENCE "device-management".pending_attribute_repairs_id_seq OWNED BY "device-management".pending_attribute_repairs.id;
 ALTER SEQUENCE "device-management".pending_entity_deletions_id_seq OWNED BY "device-management".pending_entity_deletions.id;
@@ -435,6 +436,8 @@ ALTER TABLE ONLY "device-management".fleet_target_snapshot_members
 ALTER TABLE ONLY "device-management".fleet_target_snapshots
  ADD CONSTRAINT fleet_target_snapshots_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".fleet_target_snapshots ALTER COLUMN id SET DEFAULT nextval('"device-management".fleet_target_snapshots_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".gateway_bindings
+ ADD CONSTRAINT gateway_bindings_pkey PRIMARY KEY (tenant_id, device_token);
 ALTER TABLE ONLY "device-management".geo_fence_geometry_blobs
  ADD CONSTRAINT geo_fence_geometry_blobs_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".geo_fence_geometry_blobs ALTER COLUMN id SET DEFAULT nextval('"device-management".geo_fence_geometry_blobs_id_seq'::regclass);
@@ -484,6 +487,9 @@ ALTER TABLE ONLY "device-management".maintenance_windows ALTER COLUMN id SET DEF
 ALTER TABLE ONLY "device-management".metric_definitions
  ADD CONSTRAINT metric_definitions_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".metric_definitions ALTER COLUMN id SET DEFAULT nextval('"device-management".metric_definitions_id_seq'::regclass);
+ALTER TABLE ONLY "device-management".package_receipts
+ ADD CONSTRAINT package_receipts_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "device-management".package_receipts ALTER COLUMN id SET DEFAULT nextval('"device-management".package_receipts_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".pending_alarm_events
  ADD CONSTRAINT pending_alarm_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".pending_alarm_events ALTER COLUMN id SET DEFAULT nextval('"device-management".pending_alarm_events_id_seq'::regclass);
@@ -527,6 +533,12 @@ ALTER TABLE ONLY "device-management".provisioning_profiles
 ALTER TABLE ONLY "device-management".provisioning_profiles ALTER COLUMN id SET DEFAULT nextval('"device-management".provisioning_profiles_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "device-management".room_fences
+ ADD CONSTRAINT fk_room_building FOREIGN KEY (tenant_id, building_id) REFERENCES "device-management".buildings(tenant_id, id);
+ALTER TABLE ONLY "device-management".room_fences
+ ADD CONSTRAINT fk_room_fence FOREIGN KEY (fence_id) REFERENCES "device-management".geo_fences(id);
+ALTER TABLE ONLY "device-management".room_fences
+ ADD CONSTRAINT room_fences_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".secrets ALTER COLUMN id SET DEFAULT nextval('"device-management".secrets_id_seq'::regclass);
@@ -1439,6 +1451,21 @@ BEGIN
  RETURN NULL;
 END;
 $$;
+CREATE FUNCTION "device-management".rotate_gateway() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$
+ BEGIN
+ IF TG_OP = 'DELETE' THEN
+ DELETE FROM gateway_bindings WHERE tenant_id = OLD.tenant_id AND device_id = OLD.id AND device_token = OLD.token;
+ ELSIF OLD.gateway_id IS DISTINCT FROM NEW.gateway_id THEN
+ INSERT INTO gateway_bindings (tenant_id, device_token, device_id, generation)
+ VALUES (NEW.tenant_id, NEW.token, NEW.id, 1)
+ ON CONFLICT (tenant_id, device_token) DO UPDATE SET generation = gateway_bindings.generation + 1, device_id = NEW.id,
+ previous_session_id = NULL, previous_assignment_id = NULL, previous_expires_at = NULL;
+ END IF;
+ RETURN NULL;
+ END;
+ $$;
 CREATE FUNCTION "device-management".seed_alarm_cycle(a "device-management".alarms, next_id uuid) RETURNS uuid
  LANGUAGE plpgsql
  AS $$
@@ -2143,6 +2170,12 @@ CREATE SEQUENCE "device-management".maintenance_windows_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "device-management".metric_definitions_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "device-management".package_receipts_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -2996,6 +3029,8 @@ CREATE TABLE "device-management".desired_publish_obligations (
  revision bigint NOT NULL,
  digest character varying(71) NOT NULL,
  cleared boolean DEFAULT false NOT NULL,
+ gateway_subject text DEFAULT ''::text NOT NULL,
+ frame_hash character varying(71) DEFAULT ''::character varying NOT NULL,
  CONSTRAINT desired_publish_obligations_attempt_id_check CHECK ((length(btrim((attempt_id)::text)) > 0)),
  CONSTRAINT desired_publish_obligations_boot_id_check CHECK ((length(btrim((boot_id)::text)) > 0)),
  CONSTRAINT desired_publish_obligations_device_token_check CHECK ((length(btrim((device_token)::text)) > 0)),
@@ -3808,6 +3843,21 @@ CREATE TABLE "device-management".fleet_target_snapshots (
  expires_at timestamp with time zone NOT NULL,
  created_by character varying(320) DEFAULT ''::character varying NOT NULL
 );
+CREATE TABLE "device-management".gateway_bindings (
+ tenant_id character varying(128) NOT NULL,
+ device_token character varying(128) NOT NULL,
+ device_id bigint NOT NULL,
+ generation bigint NOT NULL,
+ bound_generation bigint,
+ gateway_id bigint,
+ confirmed boolean,
+ session_id text,
+ assignment_id text,
+ expires_at timestamp with time zone,
+ previous_session_id text,
+ previous_assignment_id text,
+ previous_expires_at timestamp with time zone
+);
 CREATE TABLE "device-management".geo_fence_geometry_blobs (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -4011,6 +4061,20 @@ CREATE TABLE "device-management".metric_definitions (
  semantic_property text,
  semantic_point_class text
 );
+CREATE TABLE "device-management".package_receipts (
+ id bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ request_id character varying(128) NOT NULL,
+ actor character varying(320) NOT NULL,
+ package_digest character varying(80) NOT NULL,
+ plan_digest character varying(80) NOT NULL,
+ profile_id bigint NOT NULL,
+ activation_id bigint NOT NULL,
+ rule_id bigint NOT NULL,
+ entity_token character varying(128) NOT NULL,
+ draft_digest character varying(80) NOT NULL
+);
 CREATE TABLE "device-management".pending_alarm_events (
  id bigint NOT NULL,
  tenant_id character varying(128) NOT NULL,
@@ -4164,6 +4228,14 @@ CREATE TABLE "device-management".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TABLE "device-management".room_fences (
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ building_id bigint,
+ space_key character varying(128) NOT NULL,
+ fence_id bigint,
+ CONSTRAINT ck_room_fences_owner CHECK (((building_id IS NULL) = (fence_id IS NULL)))
+);
 CREATE TABLE "device-management".secrets (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -4287,6 +4359,7 @@ CREATE TRIGGER record_alarm_cycle AFTER INSERT ON "device-management".alarms FOR
 CREATE TRIGGER record_alarm_transition AFTER UPDATE OF state, acknowledged, severity ON "device-management".alarms FOR EACH ROW WHEN ((((old.state)::text IS DISTINCT FROM (new.state)::text) OR (new.acknowledged AND (NOT old.acknowledged)) OR ((old.severity)::text IS DISTINCT FROM (new.severity)::text))) EXECUTE FUNCTION "device-management".record_alarm_cycle();
 CREATE TRIGGER release_deleted_prior_unit AFTER DELETE ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL))) EXECUTE FUNCTION "device-management".release_prior_unit();
 CREATE TRIGGER release_prior_unit AFTER UPDATE OF enabled, deleted_at, device_id ON "device-management".device_credentials FOR EACH ROW WHEN ((old.prior_unit AND old.enabled AND (old.deleted_at IS NULL) AND ((NOT new.enabled) OR (new.deleted_at IS NOT NULL) OR (new.device_id IS DISTINCT FROM old.device_id)))) EXECUTE FUNCTION "device-management".release_prior_unit();
+CREATE TRIGGER rotate_gateway AFTER INSERT OR DELETE OR UPDATE OF gateway_id ON "device-management".devices FOR EACH ROW EXECUTE FUNCTION "device-management".rotate_gateway();
 CREATE TRIGGER withhold_alarm_cycle AFTER UPDATE ON "device-management".alarms FOR EACH ROW WHEN (((new.position_derived IS NOT FALSE) AND (old.position_derived IS DISTINCT FROM new.position_derived))) EXECUTE FUNCTION "device-management".withhold_alarm_cycle();
 CREATE UNIQUE INDEX control_hold_outstanding ON "device-management".control_hold_intents USING btree (tenant_id) WHERE (NOT reopened);
 CREATE UNIQUE INDEX effect_permits_one_device ON "device-management".effect_permits USING btree (tenant_id, tenant_epoch, device_id) WHERE (state = ANY (ARRAY['reserved'::text, 'exposed'::text]));
@@ -4376,12 +4449,15 @@ CREATE UNIQUE INDEX uix_local_frame_revisions_frame_revision ON "device-manageme
 CREATE UNIQUE INDEX uix_local_frames_tenant_token ON "device-management".local_frames USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_maintenance_windows_tenant_token ON "device-management".maintenance_windows USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_metric_definitions_tenant_token ON "device-management".metric_definitions USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_package_receipts_request ON "device-management".package_receipts USING btree (tenant_id, request_id);
 CREATE UNIQUE INDEX uix_pending_attribute_repairs_key ON "device-management".pending_attribute_repairs USING btree (tenant_id, entity_type, entity_id, scope, attr_key);
 CREATE UNIQUE INDEX uix_placements_device ON "device-management".placements USING btree (tenant_id, device_id);
 CREATE UNIQUE INDEX uix_placements_id ON "device-management".placements USING btree (tenant_id, id);
 CREATE UNIQUE INDEX uix_profile_decoder_healths_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, profile_version, window_start, replica);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-management".provisioning_profiles USING btree (tenant_id, provision_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management".provisioning_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_room_fences_fence ON "device-management".room_fences USING btree (fence_id);
+CREATE UNIQUE INDEX uix_room_fences_room ON "device-management".room_fences USING btree (tenant_id, building_id, space_key);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "device-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_solution_receipts_request ON "device-management".solution_receipts USING btree (tenant_id, request_id);

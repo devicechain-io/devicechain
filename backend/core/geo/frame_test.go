@@ -118,3 +118,9 @@ func TestStraightUpStaysOverTheOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestBoxMissingFrameField(t *testing.T) {
+	if _, err := (BoxDocument{}).Box(); err == nil || err.Error() != "the geofence needs frame.latitude" {
+		t.Fatalf("missing latitude: %v", err)
+	}
+}

@@ -146,6 +146,7 @@
   "REVIEW_NOT_PENDING": "Diese Prüfung wartet nicht mehr auf eine Entscheidung. Laden Sie sie neu, um ihren aktuellen Zustand zu sehen.",
   "REVIEW_UNAVAILABLE": "Änderungsprüfungen sind derzeit nicht verfügbar.",
   "REVIEW_REFUSED": "Dieser Entwurf kann mit den gewählten Eingaben nicht geprüft werden.",
+  "serverReason": "Begründung des Servers: {{reason}}",
   "NO_BASELINE": "Veröffentlichen Sie eine Basisversion, bevor Sie eine Prüfung ausführen.",
   "RATE_LIMITED": "Dieser Mandant hat in der letzten Stunde die maximale Anzahl an Prüfungen ausgeführt. Versuchen Sie es später erneut.",
   "CONFLICT": "Diese Anfragekennung bezeichnet bereits eine andere Prüfung. Senden Sie das Formular erneut.",

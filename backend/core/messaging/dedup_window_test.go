@@ -133,6 +133,7 @@ func TestEveryDuplicateWindowCoversItsRepublishInterval(t *testing.T) {
 		streams.DeviceAttribute:         noID,
 		streams.DeviceCommands:          noID,
 		streams.DeviceDesired:           noID,
+		streams.GatewayDesired:          noID,
 		streams.DeviceReports:           noID,
 		streams.DeviceEventsCapture:     noID,
 		streams.CommandResponses:        noID,

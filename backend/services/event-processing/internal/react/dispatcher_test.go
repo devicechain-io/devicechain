@@ -140,6 +140,14 @@ func TestIdempotencyTokenDeterministic(t *testing.T) {
 	if idempotencyToken(ev, a) == idempotencyToken(ev2, a) {
 		t.Fatal("token must differ per detection time")
 	}
+	ev = resolvedEvt()
+	action := raiseAlarmRule("hot").Actions[0]
+	token := alarmToken(ev, action)
+	ev.PreviousClearedTime = ev.OccurredTime.Add(-2 * time.Second)
+	ev.RaisedTime = ev.OccurredTime.Add(-time.Second)
+	if alarmToken(ev, action) != token {
+		t.Fatal("predecessor stamps changed the alarm token")
+	}
 }
 
 type dedupCommandSink struct {

@@ -7,7 +7,7 @@ title: Geofencing
 A **geofence** is a named boundary on the Earth's surface. Devices report where they are, and detection rules ask whether a reported position is inside a fence. Both halves move over time — *where the device was* and *what the fence was* — so an honest answer depends on comparing the right version of each.
 
 :::note Status
-Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), [boxes in a local frame](#boxes) (`BOX_3D`) and [gate crossings](#gate-crossings), which an operator turns on. Planned: `VOXEL_3D` and `PRISM_3D`, reserved names that are rejected on write today.
+Available: geofence authoring in the console (draw, edit, delete) or over GraphQL, `POLYGON_2D` boundaries with holes, spherical containment in detection rules, and a frozen archive of every fence set with a browsable history. Preview: [fences with a height range](#height-range) (`POLYGON_2_5D`), [boxes in a local frame](#boxes) (`BOX_3D`), [prisms and corridors](#zones) (`PRISM_3D`, `CORRIDOR_3D`) and [gate crossings](#gate-crossings), which an operator turns on. Planned: `VOXEL_3D`, a reserved name that is rejected on write today.
 :::
 
 ## Drawing a fence {#drawing-a-fence}
@@ -139,6 +139,33 @@ On a new geofence, choose **Box in a local frame**, pick the frame, and enter th
 - The platform adds the frame's placement and the outline to the stored document. Anything you send for those is replaced.
 
 Rules use the same `geo.inFence("token")`. A box needs a height for every position near its outline, exactly as a [height range](#height-range) does, and the [same setting](#height-range-turn-on) allows saving one.
+
+### Prisms and corridors {#zones}
+
+A **prism** is an outline of 3 to 64 corners between two heights. A **corridor** is everything within a radius of a line through 2 to 64 waypoints, and each waypoint has its own height. Both are placed in metres of a local frame and keep the revision they were saved with, as a box does.
+
+**They are for alarms only.** A detection rule can use one to raise an alarm, and for nothing else. A rule that also sends a command, or acts in any other way, cannot name one.
+
+On a new geofence, choose **Prism in a local frame** or **Corridor in a local frame**. Draw the points on the plan or type them, then select **Review and confirm**. The console shows the zone as the server would store it. A person has to confirm every save, a new name included, with a second factor used in the last five minutes. An agent or a service account cannot.
+
+Over GraphQL, the kinds are `PRISM_3D` and `CORRIDOR_3D`:
+
+```json
+{
+  "kind": "CORRIDOR_3D",
+  "zone": {
+    "frame": { "token": "loading-dock", "revision": 4 },
+    "points": [[-30, -12, 2], [-8, -10, 6.5], [14, 4, 11]],
+    "radius": 2.5
+  }
+}
+```
+
+A prism has `points` of two numbers, with `minZ` and `maxZ` in place of the radius. Ask `reviewZone` first: it returns the document as it would be stored and the values that the write expects in `zoneConfirmation`. If the zone, its frame or the set of fences changes in between, the write is refused and you review again.
+
+Saving one is off until an operator sets `zones3dPreview.enabled: true` in the instance values, after every pod runs the new release. Turned off again, stored zones stay in force and can be deleted, but not edited.
+
+While it is on, the page of a geofence also has a **Heat map**: how long up to eight devices were in each square of the frame.
 
 ## Spherical containment {#the-maths-is-spherical}
 

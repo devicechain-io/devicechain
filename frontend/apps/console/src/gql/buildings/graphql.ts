@@ -56,6 +56,18 @@ export type PlaceDeviceRequest = {
   version: number;
 };
 
+/** Preview: may change in a minor release. A reviewed room in a specific publication. */
+export type RoomFenceRequest = {
+  /** Preview: may change in a minor release. Building token. */
+  building: string;
+  /** Preview: may change in a minor release. Published room key. */
+  roomKey: string;
+  /** Preview: may change in a minor release. Published version number. */
+  version: number;
+  /** Preview: may change in a minor release. For binding, use reviewZone on the published prism with an empty fenceToken. For retirement, review the stored token and send an empty frameId. */
+  zoneConfirmation: ZoneConfirmation;
+};
+
 /** Preview. Remove a current placement. */
 export type UnplaceDeviceRequest = {
   /** Building token. */
@@ -66,6 +78,22 @@ export type UnplaceDeviceRequest = {
   expectedEpoch: string | number;
   /** Published version seen by the editor. */
   version: number;
+};
+
+/** A person's approval of one prism or corridor write, with a second factor verified within five minutes. */
+export type ZoneConfirmation = {
+  /** Reviewed currentFenceSetVersion, zero before the first fence. */
+  fenceSetVersion: number;
+  /** Exact token of the fence being created or edited. */
+  fenceToken: string;
+  /** LocalFrame.id, which changes when a deleted frame is recreated. Not compared when the request brings no new zone, because a stored zone keeps its own placement. */
+  frameId: string;
+  /** Reviewed placement revision: the one the stored zone was saved with when the request brings no new zone. */
+  frameRevision: number;
+  /** Local frame token from the reviewed zone. */
+  frameToken: string;
+  /** Lowercase SHA-256 hex of the canonical geometry JSON, including frozen placement and map outline, before database formatting. */
+  geometryDigest: string;
 };
 
 export type BuildingsQueryVariables = Exact<{
@@ -87,7 +115,7 @@ export type PublishedBuildingQueryVariables = Exact<{
 }>;
 
 
-export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floors: Array<{ key: string, name: string, short: string, order: number, z: number, height: number, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }>, placements: Array<{ deviceToken: string, floorKey: string | null, roomKey: string | null, point: { x: number, y: number, z: number } | null }> } | null };
+export type PublishedBuildingQuery = { publishedBuilding: { positionWithheld: boolean, building: { token: string, name: string, updatedAt: string, publishedVersion: number | null, placementEpoch: string }, floors: Array<{ key: string, name: string, short: string, order: number, z: number, height: number, picture: { token: string, widthPx: number, heightPx: number, originX: number, originY: number, metresPerPixel: number, turnDegrees: number } | null, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }>, devices: Array<{ token: string, name: string | null }> }> }>, placements: Array<{ deviceToken: string, floorKey: string | null, roomKey: string | null, point: { x: number, y: number, z: number } | null }>, equipment: Array<{ key: string, label: string, kind: string, floorKey: string, roomKey: string, yawDegrees: number, base: { x: number, y: number, z: number } | null, size: { width: number, depth: number, height: number }, binding: { metricKey: string, onAt: number | null, staleAfterSeconds: number, min: number | null, max: number | null, device: { token: string } | null, thresholds: Array<{ value: number, level: string }> } }>, pipes: Array<{ key: string, label: string, floorKey: string, diameter: number, from: { equipmentKey: string, port: string }, to: { equipmentKey: string, port: string }, bends: Array<{ x: number, y: number, z: number }> | null, binding: { metricKey: string, onAt: number | null, staleAfterSeconds: number, min: number | null, max: number | null, device: { token: string } | null, thresholds: Array<{ value: number, level: string }> } }> } | null };
 
 export type BuildingViewQueryVariables = Exact<{
   token: string;
@@ -166,6 +194,45 @@ export type UnplaceDeviceMutationVariables = Exact<{
 
 
 export type UnplaceDeviceMutation = { unplaceDevice: string };
+
+export type RuleRoomsQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type RuleRoomsQuery = { publishedBuilding: { building: { publishedVersion: number | null }, floors: Array<{ key: string, name: string, z: number, height: number, rooms: Array<{ key: string, name: string, polygon: Array<{ x: number, y: number }> }> }>, roomFences: Array<{ roomKey: string, roomName: string, fenceToken: string }> } | null };
+
+export type PreviewBuildingPublicationQueryVariables = Exact<{
+  token: string;
+  expectedUpdatedAt: string;
+}>;
+
+
+export type PreviewBuildingPublicationQuery = { previewBuildingPublication: Array<{ roomKey: string, geometry: string, fenceToken: string, geometryDigest: string, frameId: string, frameToken: string, frameRevision: number, fenceSetVersion: number }> };
+
+export type BindRoomFenceMutationVariables = Exact<{
+  request: RoomFenceRequest;
+}>;
+
+
+export type BindRoomFenceMutation = { bindRoomFence: { token: string } };
+
+export type RetireRoomFenceMutationVariables = Exact<{
+  request: RoomFenceRequest;
+}>;
+
+
+export type RetireRoomFenceMutation = { retireRoomFence: boolean };
+
+export type PublishBuildingRoomsMutationVariables = Exact<{
+  token: string;
+  expectedUpdatedAt: string;
+  expectedEpoch: string | number;
+  roomConfirmations?: Array<ZoneConfirmation> | ZoneConfirmation | null | undefined;
+}>;
+
+
+export type PublishBuildingRoomsMutation = { publishBuilding: { version: number } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -263,6 +330,71 @@ export const PublishedBuildingDocument = new TypedDocumentString(`
         x
         y
         z
+      }
+    }
+    equipment {
+      key
+      label
+      kind
+      floorKey
+      roomKey
+      base {
+        x
+        y
+        z
+      }
+      yawDegrees
+      size {
+        width
+        depth
+        height
+      }
+      binding {
+        device {
+          token
+        }
+        metricKey
+        onAt
+        thresholds {
+          value
+          level
+        }
+        staleAfterSeconds
+        min
+        max
+      }
+    }
+    pipes {
+      key
+      label
+      floorKey
+      diameter
+      from {
+        equipmentKey
+        port
+      }
+      to {
+        equipmentKey
+        port
+      }
+      bends {
+        x
+        y
+        z
+      }
+      binding {
+        device {
+          token
+        }
+        metricKey
+        onAt
+        thresholds {
+          value
+          level
+        }
+        staleAfterSeconds
+        min
+        max
       }
     }
   }
@@ -377,3 +509,69 @@ export const UnplaceDeviceDocument = new TypedDocumentString(`
   unplaceDevice(request: $request)
 }
     `) as unknown as TypedDocumentString<UnplaceDeviceMutation, UnplaceDeviceMutationVariables>;
+export const RuleRoomsDocument = new TypedDocumentString(`
+    query RuleRooms($token: String!) {
+  publishedBuilding(token: $token) {
+    building {
+      publishedVersion
+    }
+    floors {
+      key
+      name
+      z
+      height
+      rooms {
+        key
+        name
+        polygon {
+          x
+          y
+        }
+      }
+    }
+    roomFences {
+      roomKey
+      roomName
+      fenceToken
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<RuleRoomsQuery, RuleRoomsQueryVariables>;
+export const PreviewBuildingPublicationDocument = new TypedDocumentString(`
+    query PreviewBuildingPublication($token: String!, $expectedUpdatedAt: String!) {
+  previewBuildingPublication(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {
+    roomKey
+    geometry
+    fenceToken
+    geometryDigest
+    frameId
+    frameToken
+    frameRevision
+    fenceSetVersion
+  }
+}
+    `) as unknown as TypedDocumentString<PreviewBuildingPublicationQuery, PreviewBuildingPublicationQueryVariables>;
+export const BindRoomFenceDocument = new TypedDocumentString(`
+    mutation BindRoomFence($request: RoomFenceRequest!) {
+  bindRoomFence(request: $request) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<BindRoomFenceMutation, BindRoomFenceMutationVariables>;
+export const RetireRoomFenceDocument = new TypedDocumentString(`
+    mutation RetireRoomFence($request: RoomFenceRequest!) {
+  retireRoomFence(request: $request)
+}
+    `) as unknown as TypedDocumentString<RetireRoomFenceMutation, RetireRoomFenceMutationVariables>;
+export const PublishBuildingRoomsDocument = new TypedDocumentString(`
+    mutation PublishBuildingRooms($token: String!, $expectedUpdatedAt: String!, $expectedEpoch: ID!, $roomConfirmations: [ZoneConfirmation!]) {
+  publishBuilding(
+    token: $token
+    expectedUpdatedAt: $expectedUpdatedAt
+    expectedEpoch: $expectedEpoch
+    roomConfirmations: $roomConfirmations
+  ) {
+    version
+  }
+}
+    `) as unknown as TypedDocumentString<PublishBuildingRoomsMutation, PublishBuildingRoomsMutationVariables>;

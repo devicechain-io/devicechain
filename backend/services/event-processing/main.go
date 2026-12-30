@@ -838,6 +838,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					RuleStats:       RuleStatStore,
 					Crossings:       GateCrossingStore,
 					Profiles:        ProfileActiveStore,
+					PublishedRules:  DeviceManagementFacts,
 					Drafter:         Drafter,
 					SolutionDrafter: SolutionDrafter,
 					// The replay preview resolves each replayed event's STAMPED fence-set version through

@@ -1,9 +1,10 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Equipment on the flat plan: its outline as it stands there, and the symbol the dashboards use for it. The
+// Equipment and pipes on the flat plan: its outline as it stands there, and the symbol the dashboards use for it. The
 // symbol stays upright; only the outline is turned. The sign at its corner is the one of the list, so the
 // state is never said by colour alone. Nothing moves.
+import type { MouseEvent } from 'react';
 import type { ScadaState } from '@devicechain/widgets/scada';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import { cn } from '@/lib/utils';
@@ -11,8 +12,8 @@ import { SymbolArt } from '../../../../../packages/widgets/src/scada-symbols';
 import { DeviceMark } from './DeviceMark';
 import { EquipmentMark } from './EquipmentRows';
 import { deviceState } from './live';
-import { lookOf, type LiveEquipment } from './live-equipment';
-import { ART, TINY, type DrawnEquipment, type Spot } from './plan-symbols';
+import { lookOf, type LivePiece } from './live-equipment';
+import { ART, TINY, piecesOn, type DrawnEquipment, type DrawnPipe, type Sign, type Spot } from './plan-symbols';
 import type { Point } from './transform';
 
 const OUTLINE: Record<ScadaState, string> = {
@@ -44,7 +45,33 @@ export function Footprint({ body, ring, front, middle, side, spot, chosen }: Dra
   );
 }
 
-export function EquipmentSymbol({ body, spot, middle: [x, y], chosen, label, onChoose }: { body: LiveEquipment; spot: Spot | undefined; middle: Point; chosen: boolean; label: string; onChoose: () => void }) {
+const PIPE: Record<ScadaState, string> = { running: 'stroke-primary', stopped: 'stroke-muted-foreground', fault: 'stroke-destructive', unknown: 'stroke-muted-foreground' };
+/** So long a piece has room for arrows beside the sign. */
+const ROOMY = 48;
+
+/** From above: a line with small arrows the way it flows, none while nothing does, and broken while that is not known. */
+export function PipeRun({ pipe, way, width, sign, chosen, reach, onPress }: DrawnPipe & { sign: Sign | undefined; chosen: boolean; reach: number; onPress?: (event: MouseEvent<SVGElement>) => void }) {
+  const line = { points: pointsOf(way), strokeLinejoin: 'round' as const };
+  const look = lookOf(pipe);
+  const risers = way.filter(([x, y], i) => i > 0 && x === way[i - 1][0] && y === way[i - 1][1]);
+  const back = pipe.flow === 'reverse' ? 180 : 0;
+  return (
+    <g data-pipe={pipe.key} data-look={look} data-flow={pipe.flow}>
+      <polyline {...line} strokeWidth={width + (chosen ? 6 : 3)} className={cn('fill-none', chosen ? 'stroke-foreground' : 'stroke-card')} />
+      {chosen && <polyline {...line} strokeWidth={width + 2} className="fill-none stroke-card" />}
+      <polyline {...line} strokeWidth={width} strokeDasharray={look === 'unknown' ? '7 5' : undefined} className={cn('fill-none', PIPE[look])} />
+      {risers.map(([x, y], i) => <circle key={i} cx={x} cy={y} r={width / 2 + 2.5} className={cn('fill-card stroke-2', PIPE[look])} />)}
+      {pipe.flow !== 'none' && piecesOn(way).filter(({ long }) => long >= ROOMY).flatMap(({ from, to, turn }, i) => [0.15, 0.85].map((part) => (
+        <path key={`${i} ${part}`} data-arrow d="M-4 -5L5 0L-4 5Z" transform={`translate(${from[0] + (to[0] - from[0]) * part} ${from[1] + (to[1] - from[1]) * part}) rotate(${turn + back})`} className="fill-foreground stroke-card" />
+      )))}
+      {sign?.to && <path d={`M${sign.to.join(' ')}L${sign.left} ${sign.top}`} className="stroke-foreground" />}
+      <polyline {...line} strokeWidth={width + 2 * reach} onClick={onPress} className={cn('fill-none stroke-transparent', onPress && 'cursor-pointer')} />
+    </g>
+  );
+}
+
+/** The button of a piece of equipment, or of a pipe with the way it flows as the `turn` of its sign. */
+export function EquipmentSymbol({ body, spot, middle: [x, y], chosen, label, onChoose }: { body: LivePiece; spot: (Spot & { turn?: number }) | undefined; middle: Point; chosen: boolean; label: string; onChoose: () => void }) {
   const look = lookOf(body);
   const alarm = deviceState(body.alarms, undefined);
   const { left, top, size } = spot ?? { left: x, top: y, size: TINY };
@@ -60,7 +87,7 @@ export function EquipmentSymbol({ body, spot, middle: [x, y], chosen, label, onC
         (chosen || look === 'fault' || body.alarms.length > 0) && 'z-5', chosen && 'z-10 outline-2 outline-offset-2 outline-ring')}
       style={{ left, top, width: size, height: size }}
     >
-      {spot && (size < ART ? <EquipmentMark of={body} className={cn(size === TINY && 'size-4 border text-[9px]')} /> : (
+      {spot && (body.kind === 'pipe' || size < ART ? <EquipmentMark of={body} turn={spot.turn} className={cn(size === TINY && 'size-4 border text-[9px]')} /> : (
         <span aria-hidden className={cn('relative block size-full rounded-[3px] bg-card/85', look === 'unknown' && 'text-muted-foreground')}>
           <SymbolArt symbol={body.kind} label="" paint={{ state: look, accent: look === 'fault' ? FAULT : RUNS, ...STILL, fill: body.fill }} />
           <EquipmentMark of={body} className="absolute -bottom-1 -right-1 size-4 border text-[9px]" />

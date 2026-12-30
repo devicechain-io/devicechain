@@ -19,7 +19,7 @@ import { useQuery } from '@/lib/hooks/use-query';
 import { errMessage } from '@/routes/common';
 import type { RegistryResource } from '@/components/registry/types';
 import { useAuth } from '@/auth/AuthProvider';
-import { hasAuthority } from '@devicechain/client';
+import { hasAuthority, isScoped } from '@devicechain/client';
 import { recordName, quotedRecord } from '@/lib/record-name';
 
 const BASIC = 'basic';
@@ -58,6 +58,11 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
     [resource.basePath, token],
   );
   const { data: item, refetch: reload } = query;
+  // A tab that cannot be asked about stays away, as it does on an instance without it.
+  const { current: offered } = useQuery(async () => {
+    const asked = await Promise.all((resource.detailTabs ?? []).map(async (tab) => (await tab.offered?.(claims).catch(() => false)) && tab.value));
+    return asked.filter(Boolean);
+  }, [resource.basePath, claims?.tenant, isScoped(claims)]);
 
   // Only take over the whole page on the FIRST load / hard error. useQuery keeps the
   // prior data and flips loading during a background refetch (e.g. a tab calling
@@ -103,7 +108,7 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
   // Detail tabs beside "Basic": the N-tab list wins (device profiles), else the
   // legacy single labelled extra (a group's Members, a type's Appearance).
   const extraTabs: { value: string; label: string; content: ReactNode }[] = resource.detailTabs
-    ? resource.detailTabs.filter((tab) => !tab.requires || hasAuthority(claims, tab.requires)).map((tab) => ({
+    ? resource.detailTabs.filter((tab) => (!tab.requires || hasAuthority(claims, tab.requires)) && (!tab.offered || offered?.includes(tab.value))).map((tab) => ({
         value: tab.value,
         label: t(tab.label),
         content: tab.render(item, reload),
@@ -140,9 +145,9 @@ function ResourceDetail<T>({ resource }: { resource: RegistryResource<T> }) {
       }
       action={<>
         {resource.renderHeaderAction?.(item)}
-        <Button variant="destructive" size="sm" onClick={remove}>
+        {resource.removable?.(item) !== false && <Button variant="destructive" size="sm" onClick={remove}>
           <Trash2 size={14} /> {t('common:delete')}
-        </Button>
+        </Button>}
       </>}
     >
       {/* The form always lives under a "Basic" tab; any labelled extras (a group's

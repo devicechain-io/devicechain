@@ -5,6 +5,7 @@ import { Languages } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LOCALES, setUserLocale } from '@/i18n/config';
 import { SegmentedControl } from '@/components/ui/segmented-control';
+import { cn } from '@/lib/utils';
 
 /**
  * Language picker — a chrome control (sibling of the ThemeToggle), not a form
@@ -14,7 +15,11 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
  * switches immediately, so it works anywhere it is mounted — the login footer AND
  * the in-app user menu. It reads the registry, so a new locale needs no change here.
  */
-export function LocaleSwitcher({ className }: { className?: string }) {
+export function LocaleSwitcher({ className, twoColumns = false }: {
+  className?: string;
+  /** For a narrow place such as the user menu, where one row cuts the last languages off. */
+  twoColumns?: boolean;
+}) {
   // Subscribing to useTranslation re-renders this control when the language
   // changes; i18n.resolvedLanguage is the locale actually in effect after the
   // supportedLngs/fallback resolution (never a raw unshipped browser value).
@@ -31,9 +36,13 @@ export function LocaleSwitcher({ className }: { className?: string }) {
       value={active}
       onValueChange={setUserLocale}
       fill
-      className={className}
+      className={cn(twoColumns && 'grid grid-cols-[auto_1fr_1fr]', className)}
       leading={
-        <Languages className="ml-1 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <Languages
+          className="ml-1 size-3.5 shrink-0 self-center text-muted-foreground"
+          style={twoColumns ? { gridRow: `span ${Math.ceil(SUPPORTED_LOCALES.length / 2)}` } : undefined}
+          aria-hidden
+        />
       }
       options={SUPPORTED_LOCALES.map(({ code, label, badge }) => ({
         value: code,

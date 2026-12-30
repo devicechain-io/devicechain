@@ -6,7 +6,7 @@
 // also save a picture of every case.
 
 import { createHash } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { faults, fullPageShot } from './page-checks';
 import { expectPainted, watchPainted } from './painted';
 import { prepareReview, sessionToken } from './review-fixtures';
@@ -31,7 +31,7 @@ const things: [string, string | null, string, Corner | null, [string, number | s
 const building = { token: 'juniper-house', name: 'Juniper House', updatedAt: '2026-12-20T10:00:00Z', publishedVersion: 3, placementEpoch: '9' };
 const lie = { widthPx: 1500, heightPx: 900, originX: 40, originY: 850, metresPerPixel: 0.025, turnDegrees: 0 };
 const plan = (withheld = false) => ({ publishedBuilding: {
-  building, positionWithheld: withheld,
+  building, positionWithheld: withheld, equipment: [], pipes: [],
   floors: [{
     key: 'g', name: 'Ground floor', short: 'G', order: 0, z: 0, height: 3, picture: withheld ? null : { token: 'pic', ...lie },
     rooms: shapes.map(([key, name, corners]) => ({
@@ -84,6 +84,27 @@ const draft = {
 const drafted = (document: object, updatedAt = building.updatedAt) => ({ buildingDraft: { document: JSON.stringify(document), updatedAt, severalFloors: false, equipmentWrites: false } });
 answers.BuildingDraft = () => drafted(draft);
 answers.Areas = () => ({ areas: pages([['11', 'north-hall', 'North hall'], ['12', 'river-terrace', null]].map(([id, token, name]) => ({ id, token, name, description: null, metadata: null, createdAt: null, updatedAt: null, areaType: null }))) });
+answers.RuleRooms = () => refused('FEATURE_SWITCHED_OFF');
+/** The store and the plant room are used in rules, and the draft moves a wall of each. */
+const reshaped = { ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'store' ? { ...room, polygon: box(0, 12, 13, 20) } : room.key === 'plant' ? { ...room, polygon: box(0, 0, 21, 11) } : room)) }] };
+const { id: _, ...placement } = draft.frame;
+const prism = (polygon: unknown) => JSON.stringify({ kind: 'PRISM_3D', geometry: { type: 'Polygon', coordinates: [] }, zone: { frame: placement, points: polygon, minZ: 0, maxZ: 3 } });
+const digest = createHash('sha256').update('room').digest('hex');
+const approval = { geometryDigest: digest, frameToken: 'site', frameId: '7', frameRevision: 2, fenceSetVersion: 14 };
+const inRules = [['store', 'Store', 'room-00000000000000aa'], ['plant', 'Plant room', 'room-00000000000000bb']];
+const ruled: typeof answers = {
+  Buildings: () => ({ buildings: pages([building]) }),
+  RuleRooms: () => ({ publishedBuilding: {
+    building, roomFences: inRules.map(([roomKey, roomName, fenceToken]) => ({ roomKey, roomName, fenceToken })),
+    floors: plan().publishedBuilding.floors,
+  } }),
+  ReviewZone: ({ geometry }) => ({ reviewZone: { ...approval, geometry: prism(geometry ? JSON.parse(geometry as string).zone.points : box(0, 12, 15, 20)), frameId: geometry ? '7' : null } }),
+  PreviewBuildingPublication: () => ({ previewBuildingPublication: inRules.map(([roomKey, , fenceToken]) => ({ roomKey, fenceToken, ...approval, geometry: prism(reshaped.floors[0].rooms.find(({ key }) => key === roomKey)!.polygon) })) }),
+  PublishBuildingRooms: () => refused('STALE_WRITE'),
+  // Without the heat map, whose tab makes the strip of tabs scroll on a phone.
+  GeoFenceKinds: () => ({ geoFenceKinds: ['POLYGON_2D'] }),
+  GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token: inRules[0][2], name: null, description: null, metadata: null, createdAt: building.updatedAt, kind: 'PRISM_3D', geometry: prism(box(0, 12, 15, 20)) }] }),
+};
 const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
 answers.BuildingVersions = () => ({ buildingVersions: [3, 2, 1].map((version) => ({ version, publishedAt: `2026-12-${10 + version * 3}T09:30:00Z`, publishedBy: version === 2 ? 'lee@example.com' : 'sam@example.com' })) });
 answers.LocalFrames = () => ({ localFrames: pages([{ name: 'Campus north', description: null, metadata: null, createdAt: building.updatedAt, updatedAt: building.updatedAt, ...draft.frame }]) });
@@ -261,6 +282,15 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Publish' }).click();
   }, says: /6 devices lose their place/ },
+  { name: 'rules-rooms', over: ruled, go: (page) => edit(page, 'Rooms'), says: /Usable in rules/ },
+  { name: 'rules-use', over: ruled, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Use Battery room in rules' }).click(); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /in alarm rules\?/ },
+  { name: 'rules-publish', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => { await reviewed(page); await page.getByRole('checkbox', { name: /Store/ }).click(); }, says: /2 rooms used in alarm rules/ },
+  { name: 'rules-stale', over: { ...ruled, BuildingDraft: () => drafted(reshaped) }, go: async (page) => {
+    await reviewed(page);
+    for (const room of [/Store/, /Plant room/]) await page.getByRole('checkbox', { name: room }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Publish' }).click();
+  }, says: /may have changed since you looked/ },
+  { name: 'rules-geofence', over: ruled, go: async (page) => { await page.goto(`/geofences/${inRules[0][2]}`); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /This geofence belongs to/ },
   { name: 'edit-half-drawn', go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Draw a room' }).click();
@@ -339,6 +369,11 @@ async function rename(page: Page) {
   await page.getByRole('button', { name: /^Stairs/ }).click();
   await page.getByRole('textbox', { name: 'Name of the room' }).fill('Stairwell');
 }
+async function reviewed(page: Page) {
+  await edit(page, 'Rooms');
+  await page.getByRole('button', { name: 'Publish' }).click();
+  await expect(page.getByRole('dialog').getByRole('checkbox')).toHaveCount(2);
+}
 async function edit(page: Page, tab: string) {
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab', { name: tab }).click();
@@ -409,21 +444,24 @@ test('the flat plan never asks for three.js, a choice stays from view to view, a
 
 test('equipment sent with the plan shows the last reading of its device, in the list and in 3D', async ({ page, baseURL }) => {
   const piece = (key: string, label: string, kind: string, [x, y]: Corner, token: string | null, metricKey: string, more: Json = {}) => ({
-    key, label, kind, floorKey: 'g', roomKey: 'plant', base: [x, y, 0], yawDegrees: 0, size: [1.5, 1.5, 1.5], binding: { device: token && { token }, metricKey, thresholds: [], staleAfterSeconds: 180, ...more },
+    key, label, kind, floorKey: 'g', roomKey: 'plant', base: { x, y, z: 0 }, yawDegrees: 0, size: { width: 1.5, depth: 1.5, height: 1.5 }, binding: { device: token && { token }, metricKey, onAt: null, thresholds: [], staleAfterSeconds: 180, min: null, max: null, ...more },
   });
   const equipment = [
     piece('p1', 'Circulation pump', 'pump', [6, 3], 'pump-1', 'speed'), piece('p2', 'Standby pump', 'pump', [12, 3], 'pump-2', 'speed'),
     piece('t1', 'Heating buffer', 'tank', [6, 9], 'tank-1', 'level', { min: 0, max: 100 }), piece('v1', 'Bypass valve', 'valve', [12, 9], null, ''), piece('f1', 'Extract fan', 'fan', [17, 9], 'fan-1', 'power'),
   ];
+  const pipes = [{ key: 'l1', label: 'Supply line', floorKey: 'g', diameter: 0.2, from: { equipmentKey: 'p1', port: 'out' }, to: { equipmentKey: 'p2', port: 'in' }, bends: [{ x: 9, y: 3, z: 0.75 }], binding: { ...equipment[0].binding, device: { token: 'pump-1' }, metricKey: 'flow' } }];
   await page.clock.setFixedTime('2026-12-29T08:06:00Z');
-  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => ({ publishedBuilding: { ...plan().publishedBuilding, equipment } }) });
+  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => ({ publishedBuilding: { ...plan().publishedBuilding, equipment, pipes } }) });
   await page.goto('/buildings/juniper-house');
-  const row = (name: string) => page.locator('[data-equipment]').filter({ hasText: name });
+  // By key: the row of a pipe names the equipment at its ends too.
+  const row = (name: string) => page.locator(`[data-equipment="${[...equipment, ...pipes].find(({ label }) => label === name)!.key}"]`);
   await expect(row('Circulation pump')).toContainText('Pump · Running');
   await expect(row('Standby pump')).toContainText('Pump · Stopped');
   await expect(row('Heating buffer')).toContainText('Tank · 72 % full');
   await expect(row('Bypass valve')).toContainText('No device linked');
   await expect(row('Extract fan')).toContainText('No numeric reading');
+  await expect(row('Supply line')).toContainText('Circulation pump → Standby pump');
   await row('Circulation pump').click();
   await expect(page.getByTestId('chosen-equipment').getByRole('link', { name: 'Pump 1' })).toHaveAttribute('href', '/devices/pump-1');
   await page.getByRole('radio', { name: '3D with walls' }).click();
@@ -576,9 +614,20 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`a 
   await page.getByRole('button', { name: 'Pipe', exact: true }).press('Enter');
   const canvas = page.getByTestId('canvas');
   await canvas.focus();
-  // The cursor starts in the middle of the picture; a port of the air handler is the nearest.
+  // The cursor starts in the middle of the picture, where no port is within reach.
   await canvas.press('Enter');
-  await expect(page.getByText(/^The pipe starts here: \w+ of Air handler/)).toBeVisible();
+  await expect(page.locator('p[role=status]').last()).toHaveText(/^Click the inlet or outlet where the pipe starts/);
+  const middle = async (part: Locator) => { const { x, y, width, height } = (await part.boundingBox())!; return [x + width / 2, y + height / 2]; };
+  const port = await middle(page.locator('[data-mark="fan-1 in"] circle'));
+  for (const [axis, back, on] of [[0, 'ArrowLeft', 'ArrowRight'], [1, 'ArrowUp', 'ArrowDown']] as const) {
+    for (let left = 200; left > 0; left--) {
+      const off = port[axis] - (await middle(page.getByTestId('cursor')))[axis];
+      if (Math.abs(off) < 8) break;
+      await canvas.press(off < 0 ? back : on);
+    }
+  }
+  await canvas.press('Enter');
+  await expect(page.getByText(/^The pipe starts here: Inlet of Air handler/)).toBeVisible();
   await fullPageShot(page, shots, `pipe-ports-${width}-${theme}`);
   await page.getByRole('combobox', { name: /^To/ }).press('Enter');
   await page.getByRole('option', { name: 'Inlet of Circulation pump of the heating circuit' }).press('Enter');

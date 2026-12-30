@@ -39,6 +39,7 @@ import { readLatestMeasurements, readRawMeasurementValues } from './internal/lat
 import { readLocationHistory, type LocationHistory } from './internal/location-history';
 import { FLEET_LATEST_MEASUREMENT_QUERY } from './internal/fleet-latest-doc';
 import { FleetLatestReader, fleetViewerKey, type FleetLatestOutcome, type FleetLatestRequest, type FleetReadOptions } from './fleet-latest';
+import { readBuilding, type BuildingRead } from './building';
 import { fetchMapEntityLocations, fetchMapGeofences, type MapEntityLocations, type MapGeofence } from './map-entities';
 import { DEVICE_INFO_ANCHORS_QUERY, DEVICE_INFO_QUERY } from './internal/device-info-doc';
 import { DEVICE_PRESENCE_QUERY } from './internal/presence-doc';
@@ -426,6 +427,11 @@ export interface WidgetDataSource {
   readMapEntityLocations?(): Promise<MapEntityLocations>;
   /** Optional map layer. Read the selected current geofences under the viewer's own authorization. */
   readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
+  /**
+   * Preview: may change in a minor release. One building as the signed-in viewer may see it, read under
+   * their own authorization each time. `signal` ends its requests. A source without live data omits it.
+   */
+  readBuilding?(token: string, options?: { signal?: AbortSignal }): Promise<BuildingRead>;
   // Whether a widget's bound entity still exists. Optimistic + async: a widget renders
   // from its stream immediately, and this resolves separately — only a device selector
   // (or a slot bound to a device) whose token no longer resolves reports false, so the
@@ -811,6 +817,11 @@ export class DashboardHub implements WidgetDataSource, WidgetActions {
 
   readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory> {
     return this.seedLimiter(() => readLocationHistory(deviceToken, bounds));
+  }
+
+  /** Preview: may change in a minor release. */
+  readBuilding(token: string, options?: { signal?: AbortSignal }): Promise<BuildingRead> {
+    return readBuilding(token, options);
   }
 
   latestMeasurements(

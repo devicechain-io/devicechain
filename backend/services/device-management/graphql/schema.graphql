@@ -1996,18 +1996,49 @@ type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
     """
     geometry: String!
     # The geometry kind, derived from the document above rather than stored separately.
-    # POLYGON_2D, POLYGON_2_5D (polygon + height range) and BOX_3D; VOXEL_3D and PRISM_3D are
-    # reserved names that are rejected on write until the engine can evaluate them. The kind belongs
+    # VOXEL_3D remains reserved. The kind belongs
     # to the FENCE, not to the rule language — a rule asks whether a device is inside a
     # fence, and that question does not change when the fence gains a third dimension.
     """
     The geometry kind, read from the geometry document: POLYGON_2D, POLYGON_2_5D (Preview), a
     polygon with a height range, or BOX_3D (Preview), a box in a local frame. geoFenceKinds lists the kinds this instance accepts on write.
-    VOXEL_3D and PRISM_3D are reserved names that are refused.
+    PRISM_3D and CORRIDOR_3D are alarm-only zones in a local frame (Preview). VOXEL_3D is reserved.
     """
     kind: String!
     """Caller-defined metadata as a JSON document, or null when none is set."""
     metadata: String
+}
+
+"""Preview. A prism or corridor as it would be stored, with the values that confirm it. All of them were read together."""
+type ZoneReview {
+    """The canonical geometry document, with the frame's placement and the map outline."""
+    geometry: String!
+    """ZoneConfirmation.geometryDigest for this document."""
+    geometryDigest: String!
+    """Token of the local frame the zone lies in."""
+    frameToken: String!
+    """The frame's LocalFrame.id. Null for a stored zone, which keeps its own placement when its frame is moved or deleted; the write then does not compare it."""
+    frameId: String
+    """The placement revision the zone lies in."""
+    frameRevision: Int!
+    """The current fence-set version, zero before the first fence."""
+    fenceSetVersion: Int!
+}
+
+"""A person's approval of one prism or corridor write, with a second factor verified within five minutes."""
+input ZoneConfirmation {
+    """Exact token of the fence being created or edited."""
+    fenceToken: String!
+    """Lowercase SHA-256 hex of the canonical geometry JSON, including frozen placement and map outline, before database formatting."""
+    geometryDigest: String!
+    """Local frame token from the reviewed zone."""
+    frameToken: String!
+    """LocalFrame.id, which changes when a deleted frame is recreated. Not compared when the request brings no new zone, because a stored zone keeps its own placement."""
+    frameId: String!
+    """Reviewed placement revision: the one the stored zone was saved with when the request brings no new zone."""
+    frameRevision: Int!
+    """Reviewed currentFenceSetVersion, zero before the first fence."""
+    fenceSetVersion: Int!
 }
 
 # Data required to create a geofence. geometry is the JSON document described
@@ -7888,6 +7919,22 @@ type Query {
     publishedBuilding("""Building token.""" token: String!): BuildingPlan
     """Preview: may change in a minor release. Published rooms and devices visible with device:read. Null when disabled or no room is visible."""
     buildingView("""Preview. Building token.""" token: String!): BuildingView
+    """
+    Preview: may change in a minor release. Places the latest reported position of each requested
+    device in the published building. Requires device:read and location:read. Devices the caller
+    cannot see now are left out. Null when disabled or no room is visible.
+    """
+    buildingReportedPositions(
+        """Preview. Building token."""
+        token: String!
+        """Preview. Devices to look up. More than 100 is refused with LIMIT_EXCEEDED."""
+        deviceTokens: [String!]!
+    ): [BuildingReportedPosition!]
+    """Preview: may change in a minor release. Review changed room prisms in confirmation order. Requires the same rights as binding a room."""
+    previewBuildingPublication(
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Current draft revision.""" expectedUpdatedAt: String!
+    ): [RoomFenceChange!]!
     """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
     buildingDraft("""Building token.""" token: String!): BuildingDraft
     """Preview. Publication history, newest first. Requires tenant-wide device:read."""
@@ -8558,9 +8605,21 @@ type Query {
     ): [GeoFence!]!
     """
     The geofence geometry kinds this instance accepts on write. Preview: POLYGON_2_5D and BOX_3D are
-    listed only where an operator has turned three-dimensional areas on. Requires device:read.
+    listed only where an operator has turned three-dimensional areas on. PRISM_3D and CORRIDOR_3D
+    have a separate Preview switch. Requires device:read.
     """
     geoFenceKinds: [String!]!
+    """
+    Preview. What a person confirms before a prism or corridor is written. Writes nothing, and
+    is refused to whoever could not make the write: it needs a person's own session with device:write
+    and location:read, without a limit to part of the tenant. The write checks every value again.
+    """
+    reviewZone(
+        """Token of the geofence to create or edit."""
+        fenceToken: String!
+        """The new geometry, placed in the live frame. Omit to review the zone stored under the token, before a change to its other fields."""
+        geometry: String
+    ): ZoneReview!
     """Lists the tenant's geofences, one page at a time. Requires device:read."""
     geoFences(
         """The facets the listed geofences must match, and the page to return."""
@@ -9715,11 +9774,16 @@ type Mutation {
         """Last observed draft revision.""" expectedUpdatedAt: String!
         """Complete plan JSON.""" document: String!
     ): Building!
-    """Preview. Publish the draft and reconcile placements. Requires a person with tenant-wide device:write and location:installed:read."""
+    """Preview: may change in a minor release. Make a published room usable in alarm rules. Requires a person with tenant-wide device:write, location:read and a recent second factor."""
+    bindRoomFence("""Preview: may change in a minor release. Room and approval.""" request: RoomFenceRequest!): GeoFence!
+    """Preview: may change in a minor release. Retire a room fence after removing rule references. Requires the same rights and second factor as binding."""
+    retireRoomFence("""Preview: may change in a minor release. Room and approval.""" request: RoomFenceRequest!): Boolean!
+    """Preview: may change in a minor release. Publish the draft and reconcile placements. Requires a person with tenant-wide device:write and location:installed:read."""
     publishBuilding(
-        """Building token.""" token: String!
-        """Last observed draft revision.""" expectedUpdatedAt: String!
-        """Current placement revision.""" expectedEpoch: ID!
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
+        """Preview: may change in a minor release. Current placement revision.""" expectedEpoch: ID!
+        """Preview: may change in a minor release. Approve every changed prism in previewBuildingPublication order with the same rights and second factor as binding.""" roomConfirmations: [ZoneConfirmation!]
     ): BuildingVersion!
     """Preview. Copy a publication into the draft. Requires a person with tenant-wide device:write."""
     rollbackBuilding(
@@ -10303,6 +10367,8 @@ type Mutation {
     createGeoFence(
         """The geofence to create."""
         request: GeoFenceCreateRequest!
+        """Required for a prism or corridor."""
+        zoneConfirmation: ZoneConfirmation
     ): GeoFence!
     # Update an existing geofence. Same authorities as creation, for the same reason: reshaping a
     # fence is the same question-shaping primitive as minting one. The request's `token` must
@@ -10318,6 +10384,8 @@ type Mutation {
         token: String!
         """The fields to change."""
         request: GeoFenceUpdateRequest!
+        """Required when editing a prism or corridor or changing another fence into one."""
+        zoneConfirmation: ZoneConfirmation
     ): GeoFence!
     # Delete a single geofence. device:write alone — removing a fence constructs no question and
     # answers none, and delete-then-recreate is no way around the gate on creation.
@@ -11793,20 +11861,152 @@ type BuildingViewDevice {
     """Preview. Room-local point in metres. Null without location:installed:read or location:read.""" position: BuildingViewPosition
 }
 
-"""Preview. Installed position in the same frame as the room outline."""
+"""Preview. Position in the same frame as the room outline."""
 type BuildingViewPosition {
     """Preview. Metres to the right.""" x: Float!
     """Preview. Metres ahead.""" y: Float!
     """Preview. Metres above this floor.""" z: Float!
 }
 
+"""
+Preview: may change in a minor release. The latest reported position of one device, placed in a
+building. The floor, room and point are null unless the status is PLACED.
+"""
+type BuildingReportedPosition {
+    """Preview. Current device token.""" token: String!
+    """Preview. Whether the position was placed, or why not.""" status: BuildingReportedPositionStatus!
+    """Preview. Floor number as in buildingView.""" floor: Int
+    """Preview. Room key within the building.""" room: String
+    """Preview. Room-local point in metres.""" position: BuildingViewPosition
+    """Preview. Horizontal error of the position in metres, null when not reported.""" accuracy: Float
+    """Preview. When the position was taken, as an RFC 3339 timestamp. Null without a position.""" fixTime: String
+}
+
+"""
+Preview: may change in a minor release. Whether a reported position was placed in a room. A member
+limited to some customers gets UNKNOWN for every position that is not in a room they can see.
+"""
+enum BuildingReportedPositionStatus {
+    """Preview. Certainly inside one room the caller can see."""
+    PLACED
+    """Preview. Older than five minutes, so it does not say where the device is now."""
+    STALE
+    """Preview. The device has not reported a position."""
+    NO_FIX
+    """Preview. The position cannot be used, for example because its time is in the future."""
+    INVALID_FIX
+    """Preview. Not in a room the caller can see, or not certain enough to say."""
+    UNKNOWN
+    """
+    Preview. The floor is not certain. A floor needs a reported height with a stated error, and
+    position reports do not carry that error yet.
+    """
+    FLOOR_UNKNOWN
+    """Preview. The floor is certain and the room is not, for example next to a wall."""
+    ROOM_UNKNOWN
+    """Preview. In no room of its floor."""
+    OUTSIDE
+}
+
 """(Preview: may change in a minor release.) Published floors and current device placements at the same instant."""
 type BuildingPlan {
+    """Preview: may change in a minor release. Active room fences at publication read time. Requires tenant-wide device:read."""
+    roomFences: [RoomFence!]!
     """Building and revisions.""" building: Building!
     """Published ground floor.""" floor: BuildingFloor!
     """(Preview: may change in a minor release.) All published floors in document order. The floor with order zero is ground.""" floors: [BuildingFloor!]!
     """Includes devices still needing a place.""" placements: [Placement!]!
     """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
+    """(Preview: may change in a minor release.) Up to 200 bodies in document order. Empty before plan v3.""" equipment: [BuildingEquipment!]!
+    """(Preview: may change in a minor release.) Up to 100 pipes in document order. Empty before plan v3.""" pipes: [BuildingPipe!]!
+}
+
+"""Preview: may change in a minor release. An alarm-only fence owned by a published room."""
+type RoomFence {
+    """Preview: may change in a minor release. Stable room key.""" roomKey: String!
+    """Preview: may change in a minor release. Current published label.""" roomName: String!
+    """Preview: may change in a minor release. Immutable token for geo.inFence.""" fenceToken: String!
+}
+
+"""Preview: may change in a minor release. A reviewed room in a specific publication."""
+input RoomFenceRequest {
+    """Preview: may change in a minor release. Building token.""" building: String!
+    """Preview: may change in a minor release. Published version number.""" version: Int!
+    """Preview: may change in a minor release. Published room key.""" roomKey: String!
+    """Preview: may change in a minor release. For binding, use reviewZone on the published prism with an empty fenceToken. For retirement, review the stored token and send an empty frameId."""
+    zoneConfirmation: ZoneConfirmation!
+}
+
+"""Preview: may change in a minor release. Replacement prism and the six ZoneConfirmation values to approve."""
+type RoomFenceChange {
+    """Preview: may change in a minor release. Room key in the draft.""" roomKey: String!
+    """Preview: may change in a minor release. Proposed canonical prism.""" geometry: String!
+    """Preview: may change in a minor release. Existing fence token.""" fenceToken: String!
+    """Preview: may change in a minor release. Digest of the proposed prism.""" geometryDigest: String!
+    """Preview: may change in a minor release. Local frame ID.""" frameId: String!
+    """Preview: may change in a minor release. Local frame token.""" frameToken: String!
+    """Preview: may change in a minor release. Placement revision.""" frameRevision: Int!
+    """Preview: may change in a minor release. Reviewed tenant fence-set version.""" fenceSetVersion: Int!
+}
+
+"""Preview. Equipment on a published floor."""
+type BuildingEquipment {
+    """Stable equipment key.""" key: String!
+    """Equipment label.""" label: String!
+    """Shape and port layout.""" kind: String!
+    """Containing floor.""" floorKey: String!
+    """Room containing the base centre.""" roomKey: String!
+    """Bottom centre in metres above this floor. Null when positions are withheld.""" base: LocalPoint
+    """Clockwise rotation from positive y in degrees.""" yawDegrees: Float!
+    """Dimensions before rotation.""" size: BuildingEquipmentSize!
+    """Reading that drives this body.""" binding: BuildingBinding!
+}
+
+"""Preview. Equipment dimensions in metres."""
+type BuildingEquipmentSize {
+    """Span along x.""" width: Float!
+    """Span along y.""" depth: Float!
+    """Vertical extent.""" height: Float!
+}
+
+"""Preview. Pipe with positive flow from the first port to the second."""
+type BuildingPipe {
+    """Stable pipe key.""" key: String!
+    """Pipe label.""" label: String!
+    """Floor shared by both ends.""" floorKey: String!
+    """Diameter in metres.""" diameter: Float!
+    """Start port.""" from: BuildingPipeEnd!
+    """Destination port.""" to: BuildingPipeEnd!
+    """Intermediate points in floor-local metres. Null when positions are withheld.""" bends: [LocalPoint!]
+    """Reading that drives this pipe.""" binding: BuildingBinding!
+}
+
+"""Preview. One port on a piece of equipment."""
+type BuildingPipeEnd {
+    """Key of the connected equipment.""" equipmentKey: String!
+    """Port on that equipment.""" port: String!
+}
+
+"""Preview. Reading configuration for equipment or a pipe."""
+type BuildingBinding {
+    """Null when unbound or the original device is unavailable.""" device: BuildingBindingDevice
+    """Exact metric name.""" metricKey: String!
+    """Value at which the equipment turns on. Defaults to one.""" onAt: Float
+    """Up to eight bands in ascending value order.""" thresholds: [BuildingThreshold!]!
+    """Seconds until a reading is stale.""" staleAfterSeconds: Int!
+    """Lower end of the tank scale, when set.""" min: Float
+    """Upper end of the tank scale, when set.""" max: Float
+}
+
+"""Preview. Live device reference for a published binding."""
+type BuildingBindingDevice {
+    """Current device token.""" token: String!
+}
+
+"""Preview. One reading threshold."""
+type BuildingThreshold {
+    """Start of this band.""" value: Float!
+    """Severity at this threshold.""" level: String!
 }
 
 """(Preview: may change in a minor release.) One floor of a published building."""

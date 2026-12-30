@@ -18,13 +18,24 @@ const (
 	// CodeRateLimited — the tenant is over its inference rate ceiling. Retryable by
 	// waiting.
 	CodeRateLimited = "INFERENCE_RATE_LIMITED"
+	// CodeNotAllowed — the tenant has not opted in to external AI, or has no model. An
+	// administrator changes that. A refusal WITHOUT a code never means this: it is a fault.
+	CodeNotAllowed = "INFERENCE_NOT_ALLOWED"
+	// CodeMisconfigured — the provider's key is missing, or the provider refused the key, the
+	// model or the request. Trying again does not help; an operator corrects it.
+	CodeMisconfigured = "INFERENCE_MISCONFIGURED"
+	// CodeCutOff — the answer reached the output limit. The same request would be cut off again.
+	CodeCutOff = "INFERENCE_CUT_OFF"
+	// CodeRefused — the model declined to answer the request.
+	CodeRefused = "INFERENCE_REFUSED"
 )
 
 // The most one solution-drafting call may send and get back. A token is at least one byte, so the
-// prompt bound is also a bound on input tokens.
+// prompt bound is also a bound on input tokens. The output holds a model's thinking as well as its
+// answer, which alone is under 2048 tokens.
 const (
 	SolutionPromptBytes  = 4096
-	SolutionOutputTokens = 2048
+	SolutionOutputTokens = 8192
 )
 
 // Error is an ai-inference refusal served with an extensions.code. Declared as a

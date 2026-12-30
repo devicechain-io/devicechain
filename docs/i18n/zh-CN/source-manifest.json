@@ -47,8 +47,8 @@
       "translationSha256": "99e6ac9ac6ff730e3e348ba033c6d25d3e80cd71f6f0b6b1bffd3a69a193a3ee"
     },
     "concepts/geofencing.md": {
-      "sourceSha256": "a6977f892a2f4734e5b9df1753b1c3ddb041243ea92c40097635775c15c3e732",
-      "translationSha256": "f997db67c7b0561b701a3a09716cbf7b2bb035a8109791dde8453fec515b788f"
+      "sourceSha256": "7f46df2c6dba3bc53dbf25880c75b50122c4b269d4f9080fbecb8a9c4d297696",
+      "translationSha256": "645943b5b0d291a57798af489abd7d1a339a857406e75b7adef7bc5b483e1747"
     },
     "concepts/governance.md": {
       "sourceSha256": "aef9f56a469b166feccaaf0137e1e9db9d63030886899a416f1e0591967896cf",
@@ -131,8 +131,8 @@
       "translationSha256": "a20e24f932c0c4fae98ed155322685b272446e2c3b27baca61c6b9a47c3c8faa"
     },
     "deployment/disaster-recovery.md": {
-      "sourceSha256": "2e98127a6d3ab7cb5d77f0aff9aaaab44c5e440d7a604d74de5191eea30bea0e",
-      "translationSha256": "53cfe048332f09589fb7a52624c932925b69a894997c4113edf18da637408a24"
+      "sourceSha256": "346caffa9d7d4692d6e03ba0cdcd956eee1ff49013e18b979902e786c09e5ad2",
+      "translationSha256": "1490fc04a47ab1475ca12169212563f83d8742fbb9e19883b491ccdc1c281225"
     },
     "deployment/edge-services.md": {
       "sourceSha256": "62c931fbc1b522d0e8657a2e864884006900e4c780b3704f8af2ccc723224e9c",
@@ -199,8 +199,8 @@
       "translationSha256": "a9495a351a1b4d638620a0e287ee3f23687223223039c6b9db9462a308debb9e"
     },
     "deployment/tuning-an-instance.md": {
-      "sourceSha256": "56b0496c476196aa2de9e2ad1d243f8bc1943cc5be9d705467783aaf05e6a697",
-      "translationSha256": "e43abb3cf44b353466c66b474cb86718778108fab5bc1a9feb6eb433d5cb5946"
+      "sourceSha256": "c2f07779e47ee4c85d49f10ab0b795f07efba47c4fa302908fb294764c5e69c2",
+      "translationSha256": "7a1e19842689959030e6bf3568b158fd871ccf3f8f8201f8c533f7182921fe46"
     },
     "deployment/verifying-releases.md": {
       "sourceSha256": "5e6874f4901e95ef0ff19ce4dc1b5d883819cd3ee219241fa700bca52f8b3f1c",
@@ -355,8 +355,8 @@
       "translationSha256": "a39e7ad7208d03548a365a4499ce22b3208871ededb3fd44174b4f4720e94a4d"
     },
     "guides/writing-a-custom-widget.md": {
-      "sourceSha256": "00d597c94994269dea6c9199222174b5650f6c94a2569b101fe86d84be00a242",
-      "translationSha256": "67fab5c8f4949390a83810c60966cc226157b31a1c22bda160d6dd99a412aa35"
+      "sourceSha256": "d9969eb87c5dff2657abb22b6c2b4631a9777b25a03dff047c980ed36813e5f3",
+      "translationSha256": "03a302a6f8cf564b9d26a8b86ddcf344d14fb425ee707e1ce1f0e6d01fd334e0"
     },
     "intro.md": {
       "sourceSha256": "d5e95234d801cb09efca7ee8ea7d310535526fcadecd5c4b004f38a18b310c70",
@@ -427,8 +427,8 @@
       "translationSha256": "a5fc9c713152fcfbd6eaabca8ae10da28af75bd46f1996d23a95055d502ae6ea"
     },
     "user-guide/buildings.md": {
-      "sourceSha256": "5b58be1309479411a4c11ae82bb9ac051188763bd145d02695f7cc9c2c4f9b4b",
-      "translationSha256": "29b71132f459257f3fae91bc9394e7c811a63947a6dd305ff8781b5e25de46a4"
+      "sourceSha256": "faa83ea5fd96622a730810c6c0a68bd014e153106f5f2b3e25eeef0868c264d6",
+      "translationSha256": "3ec319c12fcf3aacbadd4cf7be053d86479ba9bd793bfb6a8991593f4a7ecdc3"
     },
     "user-guide/calculated-metrics.md": {
       "sourceSha256": "bd6135fed34388e0aca2881c9b9d94b7f58e693b55f85f43d5e191fef22a0c2c",

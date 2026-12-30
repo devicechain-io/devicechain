@@ -64,7 +64,7 @@ func newClaudeProvider(client *http.Client, endpoint, model, apiKey string, maxT
 	}
 	full := strings.TrimRight(base, "/") + anthropicMessagesPath
 	if _, err := httpsink.ValidateURL(full); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w: %v", ErrUnavailable, ErrMisconfigured, err)
 	}
 	if client == nil {
 		client = defaultInferenceClient
@@ -100,6 +100,8 @@ type claudeResponse struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
+	// StopReason says why the model stopped; see claudeStop.
+	StopReason string `json:"stop_reason"`
 	// Usage is what the call actually cost. The Messages API reports it on every
 	// response; reading it is what makes inference spend observable at all (nothing
 	// else in the platform counts tokens). Absent from a provider that does not report
@@ -108,6 +110,17 @@ type claudeResponse struct {
 		InputTokens  int `json:"input_tokens"`
 		OutputTokens int `json:"output_tokens"`
 	} `json:"usage"`
+}
+
+// claudeStop is the error for an answer that is not one, however much text it carries.
+func claudeStop(reason string) error {
+	switch reason {
+	case "max_tokens", "model_context_window_exceeded":
+		return ErrCutOff
+	case "refusal":
+		return ErrRefused
+	}
+	return nil
 }
 
 // Infer runs one prompt through the Messages API and returns the concatenated text
@@ -153,12 +166,16 @@ func (p *claudeProvider) Infer(ctx context.Context, in Input) (Output, error) {
 		// of a secret-bearing call's body. The log gets the provider's error type and code
 		// (logProviderError); the caller learns only the status code.
 		logProviderError(resp.StatusCode, raw)
-		return Output{}, fmt.Errorf("inference provider returned %d", resp.StatusCode)
+		return Output{}, statusError(resp.StatusCode)
 	}
 
 	var parsed claudeResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return Output{}, fmt.Errorf("decode inference response: %w", err)
+	}
+	usage := Output{Model: parsed.Model, InputTokens: parsed.Usage.InputTokens, OutputTokens: parsed.Usage.OutputTokens}
+	if err := claudeStop(parsed.StopReason); err != nil {
+		return usage, err
 	}
 	var text strings.Builder
 	for _, block := range parsed.Content {
@@ -172,12 +189,18 @@ func (p *claudeProvider) Infer(ctx context.Context, in Input) (Output, error) {
 	if strings.TrimSpace(candidate) == "" {
 		return Output{}, fmt.Errorf("inference provider returned no text content")
 	}
-	return Output{
-		Candidate:    candidate,
-		Model:        parsed.Model,
-		InputTokens:  parsed.Usage.InputTokens,
-		OutputTokens: parsed.Usage.OutputTokens,
-	}, nil
+	usage.Candidate = candidate
+	return usage, nil
+}
+
+// statusError is a provider's non-success answer. What the provider will refuse every time is a
+// setup fault; a limit, an overload and an outage pass.
+func statusError(status int) error {
+	switch {
+	case status >= 500, status == http.StatusTooManyRequests, status == http.StatusRequestTimeout, status == http.StatusConflict:
+		return fmt.Errorf("inference provider returned %d", status)
+	}
+	return fmt.Errorf("%w: inference provider returned %d", ErrMisconfigured, status)
 }
 
 // knownProviderErrors are the error types and codes the providers document. A log line carries one

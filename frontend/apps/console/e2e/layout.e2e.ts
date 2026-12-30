@@ -248,6 +248,55 @@ test('the pick-a-host banner stays over the toolbar when the canvas scrolls', as
   expect(covered).toBeNull();
 });
 
+test('a menu of the page opens over the bars of the canvas', async ({ page }) => {
+  await open(page, 'surface=canvas&menu=1&lang=en', 1280, 700);
+  await page.getByTestId('add-widget').getByRole('button').click();
+  const menu = page.getByRole('menu').or(page.getByRole('dialog')).first();
+  await expect(menu).toBeVisible();
+  await expect(page.locator('label.sticky')).toBeInViewport();
+  const covered = await menu.evaluate((el) => {
+    const m = el.getBoundingClientRect();
+    const sticky = document.querySelector<HTMLElement>('label.sticky')!;
+    // An open menu takes the pointer from the rest of the page, and elementFromPoint skips what has none.
+    sticky.style.pointerEvents = 'auto';
+    const bar = sticky.getBoundingClientRect();
+    const x = Math.max(m.left, bar.left) + 20;
+    const y = Math.max(m.top, bar.top) + 4;
+    if (y > Math.min(m.bottom, bar.bottom)) return `the menu does not reach the bar (${m.top} and ${bar.bottom})`;
+    return el.contains(document.elementFromPoint(x, y)) ? null : 'the bar is drawn over the menu';
+  });
+  await shot(page, 'canvas-add-widget-menu');
+  expect(covered).toBeNull();
+});
+
+for (const lang of [...LANGS, 'zh-CN']) {
+  test(`navigation, languages and form rows fit their narrow places (${lang})`, async ({ page }) => {
+    await open(page, `surface=chrome&lang=${lang}`, 1280, 1800);
+    const wrapped = await page.getByTestId('nav').locator('a').evaluateAll((links) => links.flatMap((a) => {
+      const label = a.querySelector('span')!;
+      const lines = label.getBoundingClientRect().height / parseFloat(getComputedStyle(label).lineHeight);
+      const badge = a.querySelector('div');
+      // Only the label of an entry with a badge may be cut short, never the badge.
+      const cut = badge ? a.scrollWidth - a.clientWidth : label.scrollWidth - label.clientWidth;
+      const tall = badge ? badge.getBoundingClientRect().height : 0;
+      return lines > 1.5 || cut > 1 || tall > 24 ? [`${label.textContent}: ${lines.toFixed(1)} lines, ${cut} px cut off, badge ${tall} px high`] : [];
+    }));
+    await shot(page, `chrome-${lang}`);
+    expect(wrapped).toEqual([]);
+
+    const languages = page.getByTestId('languages').getByRole('radio');
+    await expect(languages).toHaveCount(4);
+    for (const language of await languages.all()) {
+      expect(await language.evaluate(clippingOf)).toEqual([]);
+      expect(await language.locator('span').last().evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+
+    const type = (await page.locator('#row-type').boundingBox())!;
+    const id = (await page.locator('#row-id').boundingBox())!;
+    expect(type.x + type.width).toBeLessThanOrEqual(id.x);
+  });
+}
+
 // A pinned device type the catalogue no longer holds is named in full ("unknown type <token>"):
 // in a narrow list row the picker wraps it rather than cutting it off with an ellipsis.
 for (const width of [320, 390, 960] as const) {

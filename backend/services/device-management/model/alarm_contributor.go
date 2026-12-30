@@ -117,6 +117,18 @@ func (cs contributorSet) apply(ruleID string, raised bool, tier string, ts time.
 	return true
 }
 
+// otherDecidedAfter reports whether a rule other than ruleID has decided anything after ts. The set
+// keeps only each rule's latest decision, so it can no longer say whether such a rule held the
+// alarm at ts: clearing there could split one continuous alarm in two.
+func (cs contributorSet) otherDecidedAfter(ruleID string, ts time.Time) bool {
+	for id, c := range cs {
+		if id != ruleID && c.DecisionTs.After(ts) {
+			return true
+		}
+	}
+	return false
+}
+
 // activeSeverity returns the presented severity of the set — the MAX tier (lowest Rank, ADR-041) over
 // the ACTIVE contributors — and whether any contributor is active. An empty/all-tombstone set has no
 // active contributor: the alarm clears. An active contributor whose tier is unknown (Rank < 0) is

@@ -105,7 +105,8 @@
       "complete": "Abgeschlossen",
       "partial": "Unvollständig, kann noch steigen",
       "missing": "Fehlt",
-      "absent": "Mandant nicht auf der Instanz"
+      "absent": "Mandant nicht auf der Instanz",
+      "empty": "Keine Mandanten zu zählen"
     },
     "day": "Tag",
     "status": "Status",

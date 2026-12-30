@@ -34,9 +34,13 @@ async function gql<T>(base: string, query: string, variables: object): Promise<T
   return body.data as T;
 }
 
+/** The record `dcctl sim create` wrote. GUIDE_SIMS_DIR names another directory than the user's own. */
+export function simHandshakePath(name: string): string {
+  return join(process.env.GUIDE_SIMS_DIR ?? join(homedir(), '.devicechain', 'sims'), `${name}.json`);
+}
+
 export function readSimHandshake(name: string): { email: string; password: string; tenant: string } {
-  const file = join(homedir(), '.devicechain', 'sims', `${name}.json`);
-  const rec = JSON.parse(readFileSync(file, 'utf8')) as {
+  const rec = JSON.parse(readFileSync(simHandshakePath(name), 'utf8')) as {
     simEmail: string;
     simPassword: string;
     tenant: string;

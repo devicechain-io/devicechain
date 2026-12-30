@@ -611,6 +611,14 @@ select_drill_clis() {
   *) fail "invalid candidate mode" ;;
   esac
 }
+# shadow_roll_pair: the published pairs a SHADOW intent is carried across.
+shadow_roll_pair() {
+  [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]] || {
+    resolve_baseline_tag
+    [[ "$upgrade_images" == pull && "$baseline_tag" =~ ^v2\.0\.(0|[1-9][0-9]*)$ &&
+       "$upgrade_tag" =~ ^v2\.1\.0-rc\.(0|[1-9][0-9]*)$ ]]
+  }
+}
 apiprobe="$work/bin/apiprobe"
 receipt="$work/receipt.json"
 sweep_receipt="$work/receipt-coverage.json"
@@ -4097,7 +4105,7 @@ $problems"
 #      is the protocol being in force rather than merely present, and an unrelated device's lock does not
 #      delay it (the negative control);
 #   3. nothing is left over: no attribute row and no generation head names a device that is gone, which
-#      is what the readiness probe counts (dcctl fleet-op readiness, when it exists; the SQL it runs
+#      is what the readiness probe counts (dcctl bulk-change readiness, when it exists; the SQL it runs
 #      otherwise), and the same query is shown to count a planted orphan.
 #
 # WHAT THIS DOES NOT COVER, said plainly: it drives attribute WRITES through the old pod, not its device
@@ -4144,7 +4152,7 @@ attrlock_psql() {
   attrlock_last_number <<<"$out"
 }
 
-# attrlock_readiness_orphans reads the orphan count out of `dcctl fleet-op readiness -o json` on stdin, and
+# attrlock_readiness_orphans reads the orphan count out of `dcctl bulk-change readiness -o json` on stdin, and
 # fails for anything that is not a number: a null (the server could not count them), a missing field, or no
 # JSON at all must never read as zero. Pure, so the selftest can feed it each.
 attrlock_readiness_orphans() {
@@ -4157,7 +4165,7 @@ attrlock_readiness() {
   email="$(jq -r '.identity.email' "$receipt")"
   pw="$(jq -r '.identity.password' "$receipt")"
   [[ "$api_scheme" == https ]] && tls=(--tls)
-  out="$("$target_dcctl" fleet-op readiness -o json -s "$api_server" ${tls[@]+"${tls[@]}"} -t "$tenant"     --email "$email" --password "$pw" 2>/dev/null)" || true
+  out="$("$target_dcctl" bulk-change readiness -o json -s "$api_server" ${tls[@]+"${tls[@]}"} -t "$tenant"     --email "$email" --password "$pw" 2>/dev/null)" || true
   attrlock_readiness_orphans <<<"$out"
 }
 
@@ -4382,7 +4390,7 @@ wait seen above does not show the protocol locking per device; it shows somethin
   local orphans planted
   orphans="$(attrlock_psql "$pod" "$attrlock_orphan_sql")"
   [[ "$orphans" == "0" ]] || fail "ORPHANED ATTRIBUTE ROWS OR GENERATION HEADS AFTER THE ROLL WINDOW: $orphans name a device that is gone.
-The sweep removes them, and dcctl fleet-op readiness reports them; a roll that writes attributes from both
+The sweep removes them, and dcctl bulk-change readiness reports them; a roll that writes attributes from both
 versions must leave none."
   planted="$(attrlock_psql "$pod" "BEGIN; INSERT INTO \"device-management\".entity_attribute_generations (id, tenant_id, device_id, scope, attr_key, generation) VALUES ((SELECT COALESCE(max(id), 0) + 1000000 FROM \"device-management\".entity_attribute_generations), 'drill-orphan-control', 999999999, 'SHARED', 'drill-control', 1); $attrlock_orphan_sql; ROLLBACK")"
   [[ "$planted" =~ ^[0-9]+$ && "$planted" -ge 1 ]] ||
@@ -4391,22 +4399,22 @@ versions must leave none."
   [[ "$orphans" == "0" ]] || fail "the planted orphan was not rolled back cleanly ($orphans left)"
   note "no orphaned attribute row or generation head, and the same query counts a planted one ✓ (it can fail)"
 
-  # The platform's OWN answer, as an operator gets it: dcctl fleet-op readiness reports the same count through
+  # The platform's OWN answer, as an operator gets it: dcctl bulk-change readiness reports the same count through
   # the API, for this tenant. It exits non-zero in this release (enforcement is not installed, by design), so
   # its JSON is read and its exit status is not. The SQL above is kept as the cross-check: it counts every
   # tenant, this counts the seed's, and the two must agree here because only this tenant wrote.
   [[ -x "$target_dcctl" ]] || build_target_dcctl
   # 🔴 THE BASELINE COPY MUST BE GONE FIRST. dcctl reaches device-management through the ingress, the copy keeps
-  # the live pods' labels, and a v1.8 pod serves no fleetOperationReadiness: a query routed to it would fail for
+  # the live pods' labels, and a v1.8 pod serves no bulkChangeReadiness: a query routed to it would fail for
   # a reason that is not the release's. Deleted and waited on, not merely asked to go.
   attrlock_cleanup
   kubectl --context "$kube_context" -n "$ns" wait --for=delete pod -l "$oldpod_label=oldpod-device-management" --timeout=120s >/dev/null 2>&1 ||
     fail "the $baseline_tag device-management copy did not terminate, so readiness could be answered by it"
   local ready
   ready="$(attrlock_readiness "$tenant")" ||
-    fail "dcctl fleet-op readiness reported no orphan count (it must answer for the seed's tenant, as that tenant's administrator)"
-  [[ "$ready" == "0" ]] || fail "dcctl fleet-op readiness reports $ready orphaned attribute row(s) after the roll window; the SQL count says $orphans. A roll that writes attributes from both versions must leave none."
-  note "dcctl fleet-op readiness agrees with the SQL: 0 orphans ✓"
+    fail "dcctl bulk-change readiness reported no orphan count (it must answer for the seed's tenant, as that tenant's administrator)"
+  [[ "$ready" == "0" ]] || fail "dcctl bulk-change readiness reports $ready orphaned attribute row(s) after the roll window; the SQL count says $orphans. A roll that writes attributes from both versions must leave none."
+  note "dcctl bulk-change readiness agrees with the SQL: 0 orphans ✓"
   # ...and it is shown to count one: a generation head for a device that does not exist, COMMITTED so the API sees it,
   # then removed.
   attrlock_psql "$pod" "INSERT INTO \"device-management\".entity_attribute_generations (id, tenant_id, device_id, scope, attr_key, generation) VALUES ((SELECT COALESCE(max(id), 0) + 1000000 FROM \"device-management\".entity_attribute_generations), '$tenant', 999999999, 'SHARED', 'drill-readiness-control', 1)" >/dev/null || true
@@ -4432,7 +4440,7 @@ versions must leave none."
 # That is only safe because every pod of the release before this one already sets it. So, on the upgraded
 # instance:
 #
-#   1. the platform reports the guard ENFORCED (dcctl fleet-op readiness), so the checks below run against a
+#   1. the platform reports the guard ENFORCED (dcctl bulk-change readiness), so the checks below run against a
 #      guard that is in force rather than one that is merely present;
 #   2. a pod running the BASELINE's device-management image, which is what keeps writing through a roll, still
 #      has every one of its attribute writes accepted under the trigger;
@@ -4510,7 +4518,7 @@ attrguard_refused() {
   grep -qE 'DCAP1|without the writer protocol marker' <<<"$1"
 }
 
-# attrguard_enforcement reads the enforcement state out of `dcctl fleet-op readiness -o json` on stdin, and fails for
+# attrguard_enforcement reads the enforcement state out of `dcctl bulk-change readiness -o json` on stdin, and fails for
 # anything that is not a string: a missing field or no JSON must never read as enforced. Pure.
 attrguard_enforcement() {
   jq -er '.enforcement | select(type == "string")' 2>/dev/null
@@ -4559,13 +4567,13 @@ cmd_attrguard() {
   email="$(jq -r '.identity.email' "$receipt")"
   pw="$(jq -r '.identity.password' "$receipt")"
   [[ "$api_scheme" == https ]] && tls=(--tls)
-  out="$("$target_dcctl" fleet-op readiness -o json -s "$api_server" ${tls[@]+"${tls[@]}"} -t "$tenant" \
+  out="$("$target_dcctl" bulk-change readiness -o json -s "$api_server" ${tls[@]+"${tls[@]}"} -t "$tenant" \
     --email "$email" --password "$pw" 2>/dev/null)" || true
   enforcement="$(attrguard_enforcement <<<"$out")" || enforcement=""
   [[ "$enforcement" == "ENFORCED" ]] ||
-    fail "THE GUARD IS NOT ENFORCED after the upgrade (dcctl fleet-op readiness reports '${enforcement:-nothing}'): $out
+    fail "THE GUARD IS NOT ENFORCED after the upgrade (dcctl bulk-change readiness reports '${enforcement:-nothing}'): $out
 Every check below would be run against a database that does not refuse anything."
-  note "dcctl fleet-op readiness reports the attribute guard ENFORCED ✓"
+  note "dcctl bulk-change readiness reports the attribute guard ENFORCED ✓"
 
   pod="$(pg_pod)"
   rdb_db="$(rdb_database "$pod" entity_attributes)"
@@ -4681,7 +4689,7 @@ reaches an old pod during the roll fails."
   attrguard_cleanup
   kubectl --context "$kube_context" -n "$ns" wait --for=delete pod -l "$oldpod_label=oldpod-device-management" --timeout=120s >/dev/null 2>&1 ||
     fail "the $baseline_tag device-management copy did not terminate"
-  out="$("$target_dcctl" fleet-op readiness -o json -s "$api_server" ${tls[@]+"${tls[@]}"} -t "$tenant" \
+  out="$("$target_dcctl" bulk-change readiness -o json -s "$api_server" ${tls[@]+"${tls[@]}"} -t "$tenant" \
     --email "$email" --password "$pw" 2>/dev/null)" || true
   enforcement="$(attrguard_enforcement <<<"$out")" || enforcement=""
   [[ "$enforcement" == "ENFORCED" ]] || fail "the guard is no longer ENFORCED after the controls ('${enforcement:-nothing}'); a control left it changed"
@@ -10079,6 +10087,12 @@ STUB
      (upgrade_images=build select_drill_clis) 2>/dev/null; then
     fail "accepted a mismatched release CLI or a release CLI in build mode"
   fi
+  upgrade_tag=v2.1.0-rc.1 baseline_tag=v2.0.0 shadow_roll_pair || fail "refused the v2.0 to v2.1 SHADOW carryover"
+  DC_UPGRADE_CANDIDATE=1 shadow_roll_pair || fail "refused the candidate SHADOW carryover"
+  if (upgrade_tag=v2.1.0-rc.1 baseline_tag=v1.18.0 shadow_roll_pair) || (upgrade_tag=v2.1.0 baseline_tag=v2.0.0 shadow_roll_pair) ||
+     (upgrade_images=build upgrade_tag=v2.1.0-rc.1 baseline_tag=v2.0.0 shadow_roll_pair); then
+    fail "SHADOW carryover accepted another pair"
+  fi
   DC_V118_TARGET_DCCTL=/missing DC_UPGRADE_CANDIDATE=invalid DC_UPGRADE_RIG_BULKROLL=invalid \
     bash "$repo_root/hack/upgrade-rig.sh" --self-test unscoped
 )
@@ -11364,7 +11378,7 @@ v20-report) cmd_v20_report "${2:-}" ;;
 bulkroll-verdict) cmd_bulkroll_verdict ;;
 v117-refusal) cmd_v117_refusal ;;
 shadow-seed|shadow-verify)
-  [[ "${DC_UPGRADE_CANDIDATE:-0}" == 1 ]] || fail "shadow carryover requires the candidate drill"
+  shadow_roll_pair || fail "shadow carryover requires the candidate drill, or a pull drill from v2.0 to a v2.1 RC"
   DC_INTENT_RIG_CLUSTER="$cluster" DC_INTENT_RIG_INSTANCE="$instance" \
     DC_INTENT_RIG_STATE="$work/shadow" DC_INTENT_RIG_KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}" \
     DC_INTENT_RIG_EXISTING_API="$api_scheme://$api_server" bash "$repo_root/hack/intent-rig.sh" "$1"

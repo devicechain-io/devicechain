@@ -347,6 +347,50 @@ input PathFrameInput {
     yawDegrees: Float
 }
 
+"""Preview. Inclusive heights above the frame origin in metres."""
+input DwellBandInput {
+    """Lower height."""
+    minZ: Float!
+    """Upper height, greater than minZ."""
+    maxZ: Float!
+}
+
+"""Time credited to one square, indexed from zero at (minX, minY)."""
+type DwellCell {
+    """Column along the frame's x axis."""
+    x: Int!
+    """Row along the frame's y axis."""
+    y: Int!
+    """Sum of credited seconds across devices."""
+    deviceSeconds: Float!
+}
+
+"""Excluded device-seconds. Each interval counts under the first matching reason."""
+type DwellExcluded {
+    """Time before the first or after the last fix, or the whole window without fixes."""
+    unsupported: Float!
+    """More than 30 seconds between fixes."""
+    longGap: Float!
+    """Either fix lacks usable coordinates or elevation, or the device reported two places at that instant."""
+    invalidFix: Float!
+    """The earlier fix falls outside the XY bounds."""
+    outsideXY: Float!
+    """The earlier fix falls outside the height band."""
+    outsideZ: Float!
+}
+
+"""Preview. Estimated time across the requested devices in one local grid."""
+type LocalDwellGrid {
+    """Only cells with credited time, ordered by row then column."""
+    cells: [DwellCell!]!
+    """Total device-seconds credited to the grid."""
+    creditedSeconds: Float!
+    """Fraction credited of the window length times the number of requested devices."""
+    coverage: Float!
+    """Device-seconds left out, by reason."""
+    excluded: DwellExcluded!
+}
+
 """Preview. One position on a device's path."""
 type DevicePathPoint {
     """The stored location fix."""
@@ -907,6 +951,33 @@ type Query {
         """Continue after an endCursor of the same device and span. Omit for the first page."""
         after: String
     ): DevicePath!
+    """
+    Preview. Requires tenant-wide location:read. Credits the earlier cell between consecutive
+    valid fixes up to 30 seconds apart. Refuses over 20,000 location rows across all devices,
+    including incomplete fixes. The grid spans at most 128 cells on either axis.
+    """
+    localDwellGrid(
+        """One to eight distinct device tokens."""
+        deviceTokens: [String!]!
+        """Included start, RFC 3339."""
+        startTime: String!
+        """Included end, RFC 3339, after the start by at most 24 hours."""
+        endTime: String!
+        """Origin and orientation of the grid."""
+        frame: PathFrameInput!
+        """Inclusive lower x bound in local metres."""
+        minX: Float!
+        """Exclusive upper x bound in local metres."""
+        maxX: Float!
+        """Inclusive lower y bound in local metres."""
+        minY: Float!
+        """Exclusive upper y bound in local metres."""
+        maxY: Float!
+        """Side length in metres. The last row and column are clipped to the bounds."""
+        cellSize: Float!
+        """Local height range. Both fixes must have elevation."""
+        band: DwellBandInput!
+    ): LocalDwellGrid!
     """
     Searches stored measurements, newest first by occurred time, one page at a time. Requires
     event:read. A member whose access is limited to some customers sees only

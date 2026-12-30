@@ -5,9 +5,11 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/internal/roomindex"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -40,12 +42,22 @@ func replaceBuildingSpaces(tx *gorm.DB, v *BuildingVersion, floors []planFloor) 
 	return rdb.CreateChunked(tx, &spaces).Error
 }
 
+func roomOwners(tx *gorm.DB, id uint) ([]roomFence, error) {
+	rows := make([]roomFence, 0)
+	err := tx.Where("building_id = ?", id).Order("fence_id").Find(&rows).Error
+	return rows, err
+}
+
 type PublishedBuildingPlan struct {
 	Building   *Building
 	Version    BuildingVersion
 	Rooms      []BuildingSpace
+	RoomFences []roomFence
 	Placements []Placement
 	Devices    []*Device
+	// Like the placements these keep their places for every caller. Whoever serves them withholds those.
+	Equipment []planEquipment
+	Pipes     []planPipe
 }
 
 func (api *Api) PublishedBuilding(ctx context.Context, token string) (*PublishedBuildingPlan, error) {
@@ -62,6 +74,13 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 			return gorm.ErrRecordNotFound
 		}
 		live.Building = &b
+		if api.RoomFencesPreview() && auth.Authorize(ctx, auth.DeviceRead) == nil {
+			owners, err := roomOwners(tx, b.ID)
+			if err != nil {
+				return err
+			}
+			live.RoomFences = owners
+		}
 		if err := buildingVersion(tx, b.ID, *b.PublishedVersion, &live.Version); err != nil {
 			return err
 		}
@@ -69,14 +88,18 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 		if err != nil {
 			return err
 		}
-		// The public projection needs the rooms even when the raw plan is withheld.
-		if plan.checkPositions(ctx) != nil {
-			plan.Equipment = []planEquipment{}
-			plan.Pipes = nil
-		}
 		live.Version.Document, err = plan.unbindMissing(tx, live.Version.Document, readPublished)
 		if err != nil {
 			return err
+		}
+		// unbindMissing has cleared stale device references on this snapshot.
+		live.Equipment, live.Pipes = plan.Equipment, plan.Pipes
+		// The document is the raw plan: without the right to its places it keeps the rooms alone.
+		if plan.checkPositions(ctx) != nil {
+			plan.Equipment, plan.Pipes = []planEquipment{}, nil
+			if live.Version.Document, err = json.Marshal(plan); err != nil {
+				return err
+			}
 		}
 		if err := tx.Select("id", "created_at", "tenant_id", "building_id", "version", "floor_key", "space_key", "area_id").
 			Where("building_id = ? AND version = ?", b.ID, live.Version.Version).

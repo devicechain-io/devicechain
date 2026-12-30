@@ -32,6 +32,11 @@ import { FenceMap } from './FenceMap';
 import { resolveFenceBasemap } from './tileBasemap';
 import { fromGeometryDocument, heightRangeOf, lookupInSnapshot } from './geometry';
 import { HeightRangeText } from './HeightRangeField';
+import { zoneOf } from './zones/zone';
+import { lazyRetry as lazy } from '@/lib/lazyRetry';
+import { RouteSuspense } from '@/components/RouteSuspense';
+
+const ZoneView = lazy(() => import('./zones/ZoneView'));
 
 export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
   const { t } = useTranslation(['entities', 'common']);
@@ -96,6 +101,9 @@ export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
   // makes stale data unusable rather than merely unlikely.
   const answered = snapshot.data?.version === chosen ? snapshot.data : null;
   const found = answered ? lookupInSnapshot(answered.fences, entity.token) : null;
+  // A prism or corridor is no ring on a map: it is drawn in the metres of its frame.
+  const stored = found?.kind === 'unreadable' ? answered?.fences.find((f) => f.token === entity.token) : undefined;
+  const zone = stored ? zoneOf(stored.geometry) : null;
   const heightThen = found?.kind === 'present' ? found.height : null;
   const heightNow = heightRangeOf(entity.geometry);
 
@@ -175,7 +183,17 @@ export function FenceHistoryPanel({ entity }: { entity: GeoFence }) {
           {t('entities:geofenceHistoryAbsent', { version: chosen })}
         </p>
       )}
-      {found?.kind === 'unreadable' && (
+      {zone && (
+        <div className="space-y-2" data-testid="fence-history-zone">
+          <RouteSuspense>
+            <ZoneView zone={zone} />
+          </RouteSuspense>
+          <p className="text-muted-foreground text-xs">
+            {t('entities:geofenceHistoryZoneLegend', { version: chosen })}
+          </p>
+        </div>
+      )}
+      {found?.kind === 'unreadable' && !zone && (
         <p className="text-muted-foreground text-sm" data-testid="fence-history-unreadable">
           {t('entities:geofenceHistoryUnreadable')}
         </p>

@@ -148,6 +148,8 @@ const (
 	// gatewayCommandArea sends the commands of devices behind a gateway on the gateway's own
 	// subjects, reads the answers the gateway sends for them, and hears when its agent connects.
 	gatewayCommandArea = "command-delivery"
+	// gatewayConfigArea sends child revisions and receives configuration reports.
+	gatewayConfigArea = "device-management"
 	// tenantPurgeArea erases a deleted tenant's data across every stream and bucket.
 	tenantPurgeArea = "user-management"
 )
@@ -236,7 +238,7 @@ func streamGrant(g *grant, instance, area string, st streams.Stream) {
 			g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name, "DIRECT.GET."+name+".>")
 		}
 		// Desired-publish recovery reads individual records from this stream.
-		if st.Suffix == streams.DeviceDesired && area == "device-management" {
+		if (st.Suffix == streams.DeviceDesired || st.Suffix == streams.GatewayDesired) && area == gatewayConfigArea {
 			g.api("STREAM.MSG.GET."+name, "DIRECT.GET."+name)
 		}
 		if streams.AppliesBackpressure(st.Suffix) {
@@ -360,6 +362,9 @@ func controlGrant(g *grant, instance, area string) {
 	if area == gatewayAcceptArea {
 		g.publish(messaging.GatewayAcceptsWildcard(instance))
 		g.publish(messaging.GatewayNoticesWildcard(instance))
+	}
+	if area == gatewayConfigArea {
+		g.subscribe(messaging.GatewayReportsWildcard(instance))
 	}
 	if area == gatewayCommandArea {
 		g.publish(messaging.GatewayCommandsWildcard(instance))

@@ -29,6 +29,7 @@ func buildingFixture(t *testing.T) (*Api, context.Context, string) {
 	require.NoError(t, schema.NewBuildingsSchema().Migrate(db))
 	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db))
 	require.NoError(t, schema.NewRoomIndexSchema().Migrate(db))
+	require.NoError(t, schema.NewRoomFencesSchema().Migrate(db))
 	return api, ctx, buildingDocumentForTest(t, api, ctx)
 }
 

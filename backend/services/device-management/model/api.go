@@ -86,6 +86,8 @@ type GeoFenceCapRefusalCounter interface {
 
 type Api struct {
 	BuildingPictureStorage PictureStorage
+	// ReportedPositions reads latest fixes from device-state as the caller. Nil: unavailable.
+	ReportedPositions ReportedPositionReader
 
 	OwnerTransport  *controljournal.OwnerTransport
 	PlacementMirror controljournal.PlacementMirror
@@ -339,6 +341,8 @@ type Api struct {
 	// repairs a miss). Injected at wiring time and may be nil — in tests, or before wiring —
 	// which disables delivery without disabling the revision.
 	DeviceDesiredPublisher DeviceDesiredPublisher
+	GatewayDesiredInstance string
+	GatewayReply           func(subject string, body []byte) error
 
 	// GeoFenceSetPublisher emits the MANIFEST of each newly-minted fence-set version
 	// (ADR-078) — which fences it holds and the content address of each one's geometry —
@@ -362,6 +366,7 @@ type Api struct {
 	// Areas3D admits writes of three-dimensional geofences (geofence_height.go). Off by default:
 	// a pod of the previous release cannot evaluate them.
 	Areas3D bool
+	Zones3D bool
 
 	// CalculatedMetricsCeiling, when set, supplies how many calculated metrics one of the
 	// tenant's profiles may publish. NIL MEANS THE PLATFORM DEFAULT, WHICH IS ZERO: with

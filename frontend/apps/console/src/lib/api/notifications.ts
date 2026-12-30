@@ -35,7 +35,6 @@ const NOTIFICATION_POLICIES = graphql(`
         token
         name
         enabled
-        deviceTypeToken
         rules {
           severity
           recipients
@@ -101,9 +100,6 @@ export function severityCovered(policies: readonly NotificationPolicy[], severit
   return policies.some(
     (p) =>
       p.enabled &&
-      // Policies are tenant-wide today and a device-type-scoped one is skipped by the dispatcher,
-      // so one that somehow carries a scope does not count as covering every device.
-      !p.deviceTypeToken &&
       p.rules.some(
         (r) =>
           (r.severity === tier || r.severity === '*') &&
