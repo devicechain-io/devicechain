@@ -182,6 +182,10 @@
       "sourceSha256": "ef2a7df463a4658a1ed93230280003b787fac0c52ced04f155fac10e07c19529",
       "translationSha256": "f1feb8e1c1a33cc6cf309c9de689e81d2d8992607afbb0e7445b378dbd42ecbd"
     },
+    "deployment/running-as-a-service.md": {
+      "sourceSha256": "1687c8706e50e7ecce3e1e620075dddf0795ee33cd054890c2aa4ac562aaa965",
+      "translationSha256": "b5f15c54aa769d6fb0c0431d6132ae0d154bf697021421ea1e42757085865695"
+    },
     "deployment/security-process.md": {
       "sourceSha256": "8a0f79d6d26c39d5f1483a7376ce17e965b5868d437e9534b8288312b5cce500",
       "translationSha256": "bb3c4e717741ed848245e5801cae354eaea670e52bfc49048cf896b7e7b5d4bc"

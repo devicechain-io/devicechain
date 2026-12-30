@@ -95,15 +95,15 @@ tenant, and each such entry is audited.
 ## Reading a tenant's usage
 
 DeviceChain keeps a daily record of the events it received for each tenant and the devices that
-sent them. A day runs from midnight to midnight UTC, and every figure is counted by the time the
-platform **received** an event, not the time the event is dated: a reading dated Monday and
+sent them. A day runs from midnight to midnight UTC, and every event figure is counted by the
+time the platform **received** an event, not the time the event is dated: a reading dated Monday and
 received on Tuesday counts towards Tuesday.
 
 The record is read with `dcctl usage export` (below), or with the `tenantEventUsage` query on the
 event-management admin API at `/api/event-management/admin/graphql`, which takes an identity token
 with the `usage:read` authority. See the [GraphQL API](../reference/graphql-api.md).
 
-Each day carries four figures.
+Each day carries four figures from those events.
 
 | Field | What it counts |
 | --- | --- |
@@ -114,21 +114,44 @@ Each day carries four figures.
 
 DeviceChain also records an event each time a device connects and each time it disconnects, and
 these count like any other event. A device that only connects is therefore an active device that
-day. A registered device that neither connects nor sends anything appears in none of these figures.
+day. A registered device that neither connects nor sends anything appears in none of these four figures;
+it is counted in [`registeredDevices`](#dimensions).
 
 For example, if the same ten devices stay connected and each send one event in every hour of a whole
 day, the day reads 240 events, 10 active devices, a peak of 10 and an average of 10. Each connection
 or disconnection during the day adds one event.
 
-The record reports and never enforces: nothing in it limits, throttles or bills anyone. It covers
-events only; it has no figures for registered devices, commands, AI requests, connector calls or
+The record reports and never enforces: nothing in it limits, throttles or bills anyone.
+
+### Registered devices and accepted commands {#dimensions}
+
+The same day also has two figures that do not come from events. `tenantEventUsage` returns them,
+`dcctl usage export` adds them with `--include-dimensions`, and the
+[published report](#publishing-usage) holds them.
+
+| Field | What it counts |
+| --- | --- |
+| `registeredDevices` | Devices registered to the tenant at the end of the UTC day, including silent and disabled ones. |
+| `commandsAccepted` | Commands accepted for the tenant during the day. A batch counts one for each device it admits; refusals, idempotent replays and delivery attempts add nothing. |
+
+A figure that is not available is empty (`null` in the API and in JSON), never zero, and `complete`
+says nothing about these two. `registeredDevices` is empty for a day before counting started, or one
+whose midnight snapshot was missed.
+
+Accepted commands are counted from the first full UTC day after the counter is installed: the day
+after you install the instance, or after you upgrade it from a release without the counter. The
+install or upgrade day itself has no figure, so a provider that collects your
+[published reports](#publishing-usage) shows one missing day for that month.
+
+Admitted AI inference calls and attempted connector dispatches are counted separately, as lower
+bounds (Preview): `--include-admissions ai,connectors` adds them to an export. There is no figure for
 storage.
 
 ### When a day's figures are final {#complete}
 
-Each day also carries `complete`. Check it before you use the day's figures.
+Each day also carries `complete`. Check it before you use the day's event figures.
 
-- **`true`** means all 24 hours of the day are final. A complete day's figures never change.
+- **`true`** means all 24 hours of the day are final. A complete day's event figures never change.
 - **`false`** means the day is still in progress or has not been fully measured. A zero on such a
   day means *not measured yet*, not *nothing used*.
 
@@ -181,6 +204,9 @@ per tenant per day, ordered by tenant token and then by day. The CSV header is:
 ```csv
 tenant,tier,day,eventsIngested,devicesActive,devicesPeak,devicesAvg,complete
 ```
+
+With `--include-dimensions`, the `registeredDevices` and `commandsAccepted` columns come last, after
+any admission columns. Use it once all serving pods are upgraded.
 
 :::note Which tier appears in the export?
 
@@ -306,8 +332,9 @@ instance's owner allows it. See
 ## Operator checklist
 
 1. **Before deleting a tenant**, export and check its usage, then remove its memberships.
-2. **Before closing a reporting period**, check `complete` on every day, and check which tier each
-   tenant was on during the period.
+2. **Before closing a reporting period**, check `complete` on every day, check that any registered
+   device or command figure you rely on is not empty, and check which tier each tenant was on during
+   the period.
 3. **After changing a tier**, check the affected tenants' **Effective settings**, including any
    overrides.
 4. **For a replacement tenant**, choose a fresh token.
