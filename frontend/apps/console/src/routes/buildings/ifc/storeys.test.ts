@@ -66,7 +66,7 @@ it('finds the same floors again, whatever they are called now, and one drawn by 
   expect(again.plan).toEqual(before);
   expect(again.parts.map(({ isNew, preview }) => [isNew, preview!.unchanged])).toEqual([[false, 1], [false, 1]]);
   const drawn = { ...EMPTY, schemaVersion: 2 as const, floors: [...EMPTY.floors, byHand('hand', 1, 3.2)] };
-  expect(floorOf(file(), 0, 1, drawn)?.key).toBe('hand');
+  expect(floorOf(file(), 0, 1, drawn)).toMatchObject({ key: 'hand' });
   expect(floorOf(file(), 0, 3, drawn)).toBeUndefined();
   expect(lay(file(...HALL), [0, 1], drawn).plan.floors.map(({ key, rooms }) => [key, rooms.length])).toEqual([['ground', 1], ['hand', 1]]);
 });
@@ -92,4 +92,65 @@ it('is not ready while a storey has no landmarks, and says when a floor does not
 it('takes only storeys with a height and an ID of their own in the same building', () => {
   const storeys = [...STOREYS, level(4, 'Roof', null), level(5, 'Annex', 103.2, '0ccccccccccccccccccccc'), level(6, 'Twin', 110), level(6, 'Twin', 114), { ...level(7, 'Loft', 118), id: null }];
   expect(storeys.map((_, i) => mayTake(storeys, 0, i))).toEqual([true, true, true, true, false, false, false, false, false]);
+});
+
+const TWO = { ...EMPTY, schemaVersion: 2 as const };
+const more = [...HALL, room(3, 1, 'Studio', { outline: square(4, 0) })];
+
+it('knows a floor drawn by hand by the rooms the storey made there, wherever it lies now', () => {
+  const before = reopened(lay(file(...HALL), [0, 1], { ...TWO, floors: [...EMPTY.floors, byHand('hand', 1, 3.2)] }).plan);
+  before.floors[1].z = 6;
+  // Another floor lies where the storey was. It is not taken for it.
+  for (const plan of [before, { ...before, floors: [...before.floors, byHand('other', 2, 3.2)] }]) {
+    const { plan: after, parts } = lay(file(...more), [0, 1], plan);
+    expect(parts[1]).toMatchObject({ floor: 'hand', isNew: false });
+    expect(after.floors.map(({ rooms }) => rooms.length)).toEqual([1, 2, 0].slice(0, plan.floors.length));
+  }
+  // Nor does another storey get it because it lies at that one's height now.
+  before.floors[1].z = 6.4;
+  expect(floorOf(file(...more), 0, 3, before)).toBeUndefined();
+});
+
+it('does not guess for a storey whose rooms are on several floors, or on one with those of another storey', () => {
+  const made = lay(file(...more), [0, 1]).plan.floors[1].rooms;
+  const split = { ...TWO, floors: [...EMPTY.floors, byHand('a', 1, 3.2, [made[0]]), byHand('b', 2, 7, [made[1]])] };
+  expect(floorOf(file(...more), 0, 1, split)).toBe('split');
+  const { parts, plan } = lay(file(...more), [0, 1], split);
+  expect(parts[1]).toMatchObject({ isSplit: true, preview: null });
+  expect(plan.floors.slice(1)).toEqual(split.floors.slice(1));
+  // One room is said to be on the second storey now: the height tells whose floor it is, else nothing does.
+  const moved = more.map((space, i) => (i === 3 ? { ...space, storey: 3 } : space));
+  const both = (z: number) => ({ ...TWO, floors: [...EMPTY.floors, byHand('a', 1, z, made)] });
+  expect([1, 3].map((storey) => floorOf(file(...moved), 0, storey, both(3.2)))).toMatchObject([{ key: 'a' }, undefined]);
+  expect([1, 3].map((storey) => floorOf(file(...moved), 0, storey, both(5)))).toEqual(['split', 'split']);
+});
+
+it('says which limit of the server the whole plan would be over', () => {
+  const floors = (count: number) => ({ ...TWO, floors: [...EMPTY.floors, ...Array.from({ length: count }, (_, i) => byHand(`f${i}`, i + 1, 20 + i * 3))] });
+  expect(lay(file(...HALL), [0, 1], floors(58)).over).toBeNull();
+  expect(lay(file(...HALL), [0, 1], floors(59)).over).toBe('floors');
+  const many = (count: number, name = 'R') => Array.from({ length: count }, (_, i) => ({ key: `r${i}`, name, kind: 'ROOM' as const, polygon: square(i * 5, 0) }));
+  expect(lay(file(), [0], { ...TWO, floors: [...EMPTY.floors, byHand('top', 1, 20, many(2001))] }).over).toBe('rooms');
+  // Nearly full, and then floors without rooms: no room is refused, and still it is too much.
+  const size = (plan: PlanDocument) => new TextEncoder().encode(JSON.stringify(plan)).length;
+  const base = { ...TWO, floors: [...EMPTY.floors, byHand('top', 1, 500, many(1900, 'x'.repeat(128)))] };
+  base.floors[1].rooms = base.floors[1].rooms.map((of, i) => ({ ...of, name: '&'.repeat(i < 1100 ? 128 : 1) }));
+  const room4k = 1_048_576 - 3000 - size(base) - 1100 * 128 * 5 - 800 * 5;
+  base.floors[1].rooms[1899].name = 'y'.repeat(room4k);
+  const levels = { schema: 'IFC4' as const, spaces: [], storeys: [STOREYS[0], ...Array.from({ length: 40 }, (_, i) => level(i + 1, 'L', 103 + i * 3))] };
+  expect(lay(levels, [0, 1], base)).toMatchObject({ over: null, problem: null });
+  expect(lay(levels, Array.from({ length: 41 }, (_, i) => i), base)).toMatchObject({ over: 'bytes', problem: null });
+});
+
+it('goes through the file once, not once more for each storey and each change', () => {
+  let reads = 0;
+  const spaces = Array.from({ length: 400 }, (_, i) => {
+    const { id, ...of } = room(i, i % 40, 'R', { outline: square(i * 5, 0) });
+    return Object.defineProperty({ ...of } as Space, 'id', { enumerable: true, get: () => { reads += 1; return id; } });
+  });
+  const answer: FileAnswer = { schema: 'IFC4', spaces, storeys: Array.from({ length: 40 }, (_, i) => level(i, 'L', i * 3)) };
+  const all = Array.from({ length: 40 }, (_, i) => i);
+  expect(lay(answer, all).parts.reduce((sum, { preview }) => sum + preview!.rooms.length, 0)).toBe(400);
+  lay(answer, all, EMPTY, { 0: { taken: {} } });
+  expect(reads).toBeLessThan(400 * 20);
 });

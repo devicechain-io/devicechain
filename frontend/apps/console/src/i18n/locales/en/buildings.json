@@ -538,5 +538,9 @@
   "ifcFloorAt": "The new floor starts {{elevation}} from the ground floor and is {{height}} high.",
   "ifcNotReady": "“{{name}}” is not ready yet. Look at it first: all storeys are taken together.",
   "ifcUnsure": "The file has rooms without a clear ID, and any of these may be one of them. So none can be removed here.",
-  "ifcUnclear": "The file does not say clearly which building this storey is in, for example because two buildings have the same ID. So its rooms are not compared with the plan, and none can be taken."
+  "ifcUnclear": "The file does not say clearly which building this storey is in, for example because two buildings have the same ID. So its rooms are not compared with the plan, and none can be taken.",
+  "ifcSplit": "The plan does not show clearly which floor this storey is: its rooms are on several floors, or on one floor with rooms of another storey. It cannot be taken.",
+  "ifcOver_floors": "A building can have 60 floors, and with these storeys it would have more. Untick some.",
+  "ifcOver_rooms": "A building can have 2,000 rooms, and this plan would have more. Untick some storeys.",
+  "ifcOver_bytes": "A plan can have 1 MB of data, and this one would have more. Untick some storeys."
 }

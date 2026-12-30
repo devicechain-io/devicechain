@@ -538,5 +538,9 @@
   "ifcFloorAt": "Das neue Stockwerk beginnt {{elevation}} vom Erdgeschoss aus und ist {{height}} hoch.",
   "ifcNotReady": "„{{name}}“ ist noch nicht bereit. Sehen Sie es sich zuerst an: Alle Stockwerke werden zusammen übernommen.",
   "ifcUnsure": "Die Datei enthält Räume ohne eindeutige ID, und jeder dieser Räume könnte einer davon sein. Deshalb lässt sich hier keiner entfernen.",
-  "ifcUnclear": "Die Datei sagt nicht eindeutig, zu welchem Gebäude dieses Stockwerk gehört, zum Beispiel weil zwei Gebäude dieselbe ID haben. Deshalb werden seine Räume nicht mit dem Plan verglichen, und keiner kann übernommen werden."
+  "ifcUnclear": "Die Datei sagt nicht eindeutig, zu welchem Gebäude dieses Stockwerk gehört, zum Beispiel weil zwei Gebäude dieselbe ID haben. Deshalb werden seine Räume nicht mit dem Plan verglichen, und keiner kann übernommen werden.",
+  "ifcSplit": "Aus dem Plan geht nicht eindeutig hervor, welches Stockwerk das ist: Seine Räume liegen auf mehreren Stockwerken oder zusammen mit Räumen eines anderen Stockwerks. Es kann nicht übernommen werden.",
+  "ifcOver_floors": "Ein Gebäude kann 60 Stockwerke haben, und mit diesen wären es mehr. Wählen Sie einige ab.",
+  "ifcOver_rooms": "Ein Gebäude kann 2.000 Räume haben, und dieser Plan hätte mehr. Wählen Sie einige Stockwerke ab.",
+  "ifcOver_bytes": "Ein Plan kann 1 MB Daten haben, und dieser hätte mehr. Wählen Sie einige Stockwerke ab."
 }

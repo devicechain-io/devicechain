@@ -1759,3 +1759,41 @@ it('a storey whose building is not clear is not compared, and the page says why'
   expect(screen.getByText(/^The file does not say clearly which building this storey is in/)).toBeTruthy();
   expect(screen.queryAllByRole('checkbox')).toEqual([]);
 });
+
+it('the zero point of an empty plan does not depend on which storeys are ticked', async () => {
+  severalFloors = true;
+  server.text = JSON.stringify({ ...draft(), floors: [{ ...draft().floors[0], ...bare }] });
+  const of = (n: number, name: string, elevation: number) => ({ ...storey(name, elevation), id: `1aaaaaaaaaaaaaaaaaaaa${n}` });
+  ifc.answer = { schema: 'IFC4', storeys: [of(0, 'Street level', 100), of(1, 'A', 103), of(2, 'B', 106), of(3, 'C', 109)], spaces: [
+    space(1, 'Room A', { storey: 1, outline: outline(0, 0), height: 2.5 }), space(2, 'Room B', { storey: 2, outline: outline(20, 0), height: 2.5 }), space(3, 'Room C', { storey: 3, outline: outline(20, 0), height: 2.5 }),
+  ] };
+  await chooseFile();
+  for (const name of ['A', 'C', 'B']) fireEvent.click(screen.getByRole('checkbox', { name }));
+  click('Set its own landmarks');
+  fireEvent.click(screen.getByRole('checkbox', { name: 'A' }));
+  click('Add 2 rooms to the draft');
+  click('Save');
+  await saved();
+  expect(theDraft().floors.slice(1).map(({ name, rooms }) => [name, rooms[0].polygon[0]])).toEqual([['B', [20, 0]], ['C', [20, 0]]]);
+});
+
+it('a storey that is on several floors is not taken, and a plan over a limit names it', async () => {
+  severalFloors = true;
+  const [ground] = draft().floors;
+  const up = (n: number, rooms: typeof ground.rooms = []) => ({ ...ground, key: `up${n}`, name: `Up ${n}`, short: String(n), order: n, z: n * 5, rooms });
+  const first = (ifc.answer as { storeys: { id: string | null }[]; spaces: object[] });
+  first.storeys[0].id = '1aaaaaaaaaaaaaaaaaaaa1';
+  first.spaces.push(space(5, 'Loft', { storey: 0, outline: outline(104, 0), height: 2 }));
+  const of = (n: number, x: number) => ({ key: keyOf(n), name: 'Attic', kind: 'ROOM' as const, polygon: outline(x, 0) as [number, number][] });
+  server.text = JSON.stringify({ ...draft(), schemaVersion: 2, floors: [ground, up(1, [of(4, 0)]), up(2, [of(5, 4)])] });
+  await chooseFile();
+  expect(screen.getByRole<HTMLButtonElement>('checkbox', { name: 'Upstairs' }).disabled).toBe(true);
+  expect(screen.getByText(/^The plan does not show clearly which floor this storey is/)).toBeTruthy();
+  cleanup();
+  server.text = JSON.stringify({ ...draft(), schemaVersion: 2, floors: [ground, ...Array.from({ length: 59 }, (_, i) => up(i + 1))] });
+  await chooseFile();
+  setLandmarks();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Upstairs' }));
+  expect(screen.getByText(/^A building can have 60 floors/)).toBeTruthy();
+  expect(button('Add 4 rooms to the draft').disabled).toBe(true);
+});

@@ -538,5 +538,9 @@
   "ifcFloorAt": "La planta nueva empieza a {{elevation}} de la planta baja y mide {{height}} de alto.",
   "ifcNotReady": "«{{name}}» aún no está lista. Mírala primero: todas las plantas se llevan juntas.",
   "ifcUnsure": "El archivo tiene salas sin un ID claro, y cualquiera de estas puede ser una de ellas. Por eso aquí no se puede quitar ninguna.",
-  "ifcUnclear": "El archivo no dice con claridad en qué edificio está esta planta, por ejemplo porque dos edificios tienen el mismo ID. Por eso sus salas no se comparan con el plano y no se puede tomar ninguna."
+  "ifcUnclear": "El archivo no dice con claridad en qué edificio está esta planta, por ejemplo porque dos edificios tienen el mismo ID. Por eso sus salas no se comparan con el plano y no se puede tomar ninguna.",
+  "ifcSplit": "El plano no muestra con claridad qué planta es esta: sus salas están en varias plantas, o en una junto con salas de otra. No se puede llevar.",
+  "ifcOver_floors": "Un edificio puede tener 60 plantas y con estas tendría más. Desmarca algunas.",
+  "ifcOver_rooms": "Un edificio puede tener 2000 salas y este plano tendría más. Desmarca algunas plantas.",
+  "ifcOver_bytes": "Un plano puede tener 1 MB de datos y este tendría más. Desmarca algunas plantas."
 }

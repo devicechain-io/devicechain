@@ -5,10 +5,10 @@
 // ones before it would leave it, so the limits and the keys count for the whole building. It is one new
 // plan or none: nothing is taken storey by storey.
 import { byElevation, groundOf } from '../floor-selection';
-import { NEW_HEIGHT, floorProblem, noPicture, withFloor, withFloors, type Floor, type PlanDocument } from '../plan-document';
+import { MAX_FLOORS, NEW_HEIGHT, floorProblem, noPicture, withFloor, withFloors, type Floor, type PlanDocument } from '../plan-document';
 import { mm } from '../transform';
 import type { Taken } from './compare';
-import { IMPORTED, LOWEST, heightsFrom, previewOf, scoped, withRooms, type Landmark, type Preview } from './preview';
+import { IMPORTED, LOWEST, MOST_BYTES, MOST_ROOMS, heightsFrom, indexOf, previewOf, scoped, sizeOf, withRooms, type Landmark, type Preview } from './preview';
 import type { FileAnswer, Storey } from './read-file';
 
 const LEVEL = 0.0101; // metres between two floors that are one
@@ -19,14 +19,47 @@ export const mayTake = (storeys: readonly Storey[], ground: number, storey: numb
   return !!id && !!building && building === storeys[ground].building && elevation !== null && storeys[ground].elevation !== null && storeys.filter((other) => other.id === id).length === 1;
 };
 
-/** The floor a storey goes into: the one it made before, else one drawn by hand at the same height. */
-export function floorOf({ storeys }: FileAnswer, ground: number, storey: number, plan: PlanDocument): Floor | undefined {
-  if (storey === ground) return groundOf(plan.floors);
-  const others = plan.floors.filter(({ order }) => order !== 0);
-  const { id, building } = storeys[storey];
-  const z = heightsFrom(storeys, ground)[storey];
-  return others.find(({ key }) => id && building && key === scoped(building, id)) ?? others.find((floor) => z !== null && !IMPORTED.test(floor.key) && Math.abs(floor.z - z) < LEVEL);
+type Home = Floor | 'split' | undefined;
+let last: { answer: FileAnswer; ground: number; plan: PlanDocument; homes: Home[] } | undefined;
+
+/**
+ * The floor each storey goes into: the one it made before, else the one where its rooms are, else one drawn
+ * by hand at the same height. `split` where its rooms do not tell: they are on several floors, or on one with
+ * those of another storey that the height does not tell apart either.
+ */
+function homesOf(answer: FileAnswer, ground: number, plan: PlanDocument): Home[] {
+  if (last?.answer === answer && last.ground === ground && last.plan === plan) return last.homes;
+  const { storeys, spaces } = answer;
+  const { keys, own } = indexOf(answer);
+  const heights = heightsFrom(storeys, ground);
+  const byKey = new Map(plan.floors.map((floor) => [floor.key, floor]));
+  const drawn = plan.floors.filter(({ key, order }) => order !== 0 && !IMPORTED.test(key));
+  const level = (floor: Floor, i: number) => heights[i] !== null && Math.abs(floor.z - heights[i]) < LEVEL;
+  const made = storeys.map(({ id, building }) => (id && building ? byKey.get(scoped(building, id)) : undefined));
+  const roomAt = new Map(drawn.flatMap((floor) => floor.rooms.map(({ key }) => [key, floor] as const)));
+  const lived = storeys.map(() => new Set<Floor>());
+  spaces.forEach(({ storey }, i) => {
+    const floor = storey !== null && storey !== ground && !made[storey] && own[i] && roomAt.get(keys[i]!);
+    if (floor) lived[storey].add(floor);
+  });
+  const homes = storeys.map((_, i): Home => {
+    if (i === ground) return groundOf(plan.floors);
+    if (made[i] && made[i].order !== 0) return made[i];
+    if (lived[i].size > 1) return 'split';
+    for (const floor of lived[i]) {
+      const both = storeys.flatMap((_, n) => (lived[n].has(floor) ? [n] : []));
+      if (both.length === 1) return floor;
+      const right = both.filter((n) => level(floor, n));
+      if (right.length !== 1) return 'split';
+      if (right[0] === i) return floor;
+    }
+    // One with rooms of another storey is not free, wherever it lies.
+    return drawn.find((floor) => level(floor, i) && !lived.some((floors) => floors.has(floor)));
+  });
+  last = { answer, ground, plan, homes };
+  return homes;
 }
+export const floorOf = (answer: FileAnswer, ground: number, storey: number, plan: PlanDocument): Home => homesOf(answer, ground, plan)[storey];
 
 export interface Part {
   storey: number;
@@ -37,9 +70,17 @@ export interface Part {
 export interface Staged {
   plan: PlanDocument;
   /** Per part, the ground floor first. The preview is null while its landmarks are not set. */
-  parts: { storey: number; floor: string; isNew: boolean; preview: Preview | null }[];
+  parts: { storey: number; floor: string; isNew: boolean; isSplit?: boolean; preview: Preview | null }[];
   /** New floors do not fit between the others. */
   problem: ReturnType<typeof floorProblem>;
+  /** The limit of the server that the whole plan is over. */
+  over: 'floors' | 'rooms' | 'bytes' | null;
+}
+
+function limitOf(plan: PlanDocument): Staged['over'] {
+  if (plan.floors.length > MAX_FLOORS) return 'floors';
+  if (plan.floors.reduce((sum, { rooms }) => sum + rooms.length, 0) > MOST_ROOMS) return 'rooms';
+  return sizeOf(plan) > MOST_BYTES ? 'bytes' : null;
 }
 
 /** The plan with these storeys. `parts` has the ground floor first. */
@@ -51,6 +92,7 @@ export function staged(answer: FileAnswer, ground: number, parts: readonly Part[
   let next = plan;
   const done = parts.map(({ storey, marks, taken }) => {
     const known = floorOf(answer, ground, storey, plan);
+    if (known === 'split') return { storey, floor: '', isNew: false, isSplit: true, preview: null };
     const isNew = !known || used.has(known.key);
     const { id, building, name } = answer.storeys[storey];
     const key = isNew ? scoped(building!, id!) : known.key;
@@ -63,7 +105,7 @@ export function staged(answer: FileAnswer, ground: number, parts: readonly Part[
     return { storey, floor: key, isNew, preview };
   });
   const added = new Set(done.filter(({ isNew }) => isNew).map(({ floor }) => floor));
-  if (added.size === 0) return { plan: next, parts: done, problem: null };
+  if (added.size === 0) return { plan: next, parts: done, problem: null, over: limitOf(next) };
 
   const up = byElevation(next.floors);
   const zero = up.indexOf(groundOf(next.floors));
@@ -83,5 +125,5 @@ export function staged(answer: FileAnswer, ground: number, parts: readonly Part[
     return [floor.key, { ...floor, ...change }];
   }));
   next = { ...next, floors: next.floors.map(({ key }) => floors.get(key)!) };
-  return { plan: next, parts: done, problem: floorProblem(next.floors) };
+  return { plan: next, parts: done, problem: floorProblem(next.floors), over: limitOf(next) };
 }

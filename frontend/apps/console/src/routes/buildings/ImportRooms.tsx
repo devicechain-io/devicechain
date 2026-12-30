@@ -22,7 +22,7 @@ import { overlapping } from './ifc/overlapping';
 import { readFile, type FileAnswer, type FileProblem, type Storey } from './ifc/read-file';
 import { floorOf, mayTake, staged, type Staged } from './ifc/storeys';
 import { metresText } from './plan-device';
-import { MAX_FLOORS, hasPicture, lieOf, underOf, type FileWork, type OpenLandmark, type PlanDocument, type StoreyWork } from './plan-document';
+import { hasPicture, lieOf, underOf, type FileWork, type OpenLandmark, type PlanDocument, type StoreyWork } from './plan-document';
 import { PlanCanvas } from './PlanCanvas';
 import { PlaceFields, isPlace, type OpenPlace } from './PointFields';
 import { isBlank } from './rings';
@@ -104,7 +104,8 @@ function landmarksOf({ answer: { storeys }, storey: ground, parts }: FileWork, o
   const taken = [ground, ...upwards(storeys).filter((i) => i !== ground && parts[i])];
   // A plan with something in it has its own zero point. Without an outline there is nothing to lay on it.
   const begun = !isEmpty(plan);
-  const drawn = taken.find((i) => outlines[i].length > 0);
+  // Whatever is ticked, now or later, the zero point stays: rooms that were looked at do not move.
+  const drawn = [ground, ...upwards(storeys).filter((i) => i !== ground && mayTake(storeys, ground, i))].find((i) => outlines[i].length > 0);
   const plain = begun && outlines[ground].length > 0 ? UNSET : plainLandmarks(drawn === undefined ? [] : outlines[drawn].map(({ outline }) => outline));
   const first = parts[ground]?.marks ?? plain;
   // A building has one zero point and one direction, so what is right for the ground floor is right for all its
@@ -214,8 +215,8 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
             <ul aria-labelledby={others} className={LIST}>
               {up.filter((i) => i !== ground).map((i) => {
                 const [into, can] = [floorOf(answer, ground, i, plan), mayTake(storeys, ground, i)];
-                return <li key={i}><CheckboxField label={storeyName(i)} checked={!!parts[i]} disabled={!parts[i] && (!can || (!into && all!.plan.floors.length >= MAX_FLOORS))} onChange={(on) => tick(i, on)}
-                  hint={!can ? t('ifcNoFloor') : into ? t('ifcIntoFloor', { name: into.name }) : t('ifcNewFloor')} /></li>;
+                return <li key={i}><CheckboxField label={storeyName(i)} checked={!!parts[i]} disabled={!parts[i] && (!can || into === 'split')} onChange={(on) => tick(i, on)}
+                  hint={!can ? t('ifcNoFloor') : into === 'split' ? t('ifcSplit') : into ? t('ifcIntoFloor', { name: into.name }) : t('ifcNewFloor')} /></li>;
               })}
             </ul>
           </div>
@@ -270,7 +271,7 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
                 </div>
               )}
             </div>
-            {!preview ? <Notice role="status">{t(marks.every(isSet) ? 'landmarksClose' : 'landmarksMissing')}</Notice> : (
+            {!preview ? <Notice role="status">{t(shown?.isSplit ? 'ifcSplit' : marks.every(isSet) ? 'landmarksClose' : 'landmarksMissing')}</Notice> : (
               <>
                 {preview.misfit >= 0.01 && <Notice role="status">{t('landmarksMisfit', { distance: metresText(preview.misfit) })}</Notice>}
                 {preview.foreign > 0 && <Notice role="status">{t('ifcForeign', { count: preview.foreign })}</Notice>}
@@ -329,9 +330,10 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
               </>
             )}
             {all?.problem && <Notice role="status">{all.problem.over ? t('floorOverlaps', { name: all.problem.floor.name, below: all.problem.over.name }) : t('blockedFloorNamed', { name: all.problem.floor.name })}</Notice>}
+            {all?.over && <Notice role="status">{t(`ifcOver_${all.over}`)}</Notice>}
             {shown && waiting.includes(shown.floor) && <Notice role="status">{t('scaleNeeded')}</Notice>}
             {back && back.storey !== storey && <Notice role="status">{t('ifcNotReady', { name: storeyName(back.storey) })}</Notice>}
-            {all && (preview || laid.taken.length > 1) && <Button disabled={disabled || (rooms + takes === 0 && !added) || !!back || !!all.problem} onClick={() => onApply(all)}>{takes > 0 || (added && rooms === 0) ? t('ifcApply') : t('ifcAdd', { count: rooms })}</Button>}
+            {all && (preview || laid.taken.length > 1) && <Button disabled={disabled || (rooms + takes === 0 && !added) || !!back || !!all.problem || !!all.over} onClick={() => onApply(all)}>{takes > 0 || (added && rooms === 0) ? t('ifcApply') : t('ifcAdd', { count: rooms })}</Button>}
           </>
         )}
       </div>

@@ -164,7 +164,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [turn, setTurn] = useState(0);
   /** While a building file is looked at, the picture is that of the floor its storey goes into. */
   const seen = file && tab === 'picture' && file.storey !== null ? floorOf(file.answer, file.storey, file.at ?? file.storey, plan) : undefined;
-  const pictured = file && tab === 'picture' ? (seen && hasPicture(seen) ? seen.backdrop.pictureToken : undefined) : stored?.token;
+  const pictured = file && tab === 'picture' ? (seen && seen !== 'split' && hasPicture(seen) ? seen.backdrop.pictureToken : undefined) : stored?.token;
   const shown = useFloorPicture(token, mayLook ? pictured : undefined, session, turn);
   const url = typeof shown === 'object' ? shown.url : null;
   const paper = { picture: { url: newPicture ? null : url, widthPx: floor.backdrop.widthPx, heightPx: floor.backdrop.heightPx }, lie: lieOf(floor) };
