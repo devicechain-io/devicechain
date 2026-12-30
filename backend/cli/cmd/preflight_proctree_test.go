@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -178,31 +179,56 @@ func TestABoundCommandThatNeverAnswersIsEndedAtItsTimeout(t *testing.T) {
 	}
 }
 
-// Exercise the real plain runner. The watchdog also bounds a broken implementation,
-// and watchExit cleans up any process it left running.
+// expiringContext ends, as a deadline does, when the test says so.
+type expiringContext struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c expiringContext) Done() <-chan struct{} { return c.done }
+
+func (c expiringContext) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// Exercise the real plain runner. The deadline arrives once the test is watching the
+// processes, so that starting them is not on its clock; that a command is bounded from its
+// launch is the test above. The watchdog also bounds a broken implementation, and watchExit
+// cleans up any process it left running.
 func TestPlainPreflightEndsHungCommandsAndTheirDescendants(t *testing.T) {
 	for _, role := range []string{"stall", "child", "orphan"} {
 		t.Run(role, func(t *testing.T) {
 			old := hostCommandTimeout
 			t.Cleanup(func() { hostCommandTimeout = old })
-			hostCommandTimeout = 2 * time.Second
+			hostCommandTimeout = time.Minute // never what ends it here
 			pids := filepath.Join(t.TempDir(), "pids")
 			t.Setenv(procTreeRoleEnv, role)
 			t.Setenv(procTreePidsEnv, pids)
+			ctx := expiringContext{Context: context.Background(), done: make(chan struct{})}
+			expire := sync.OnceFunc(func() { close(ctx.done) })
 			done := make(chan struct{})
 			var out string
 			var timedOut bool
 			go func() {
 				defer close(done)
-				out, timedOut = (&doctor{}).run(os.Args[0], procTreeArgs...)
+				out, timedOut = (&doctor{ctx: ctx}).run(os.Args[0], procTreeArgs...)
 			}()
-			watchdog := time.After(hostCommandTimeout + commandWaitDelay + time.Second)
-			childGone, grandchildGone := watchProcTree(t, pids, done, watchdog)
+			// Before hostCommandTimeout is put back, and before the next subtest.
+			defer func() { expire(); <-done }()
+			childGone, grandchildGone := watchProcTree(t, pids, done, time.After(30*time.Second))
 			if role == "orphan" {
 				if err := os.WriteFile(pids+".exit", nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
+			} else {
+				expire()
 			}
+			watchdog := time.After(commandWaitDelay + time.Second)
 			select {
 			case <-done:
 			case <-watchdog:
