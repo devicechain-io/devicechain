@@ -17,6 +17,7 @@ import (
 func TestBuildingModelsMatchStorage(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, schema.NewBuildingsSchema().Migrate(db))
+	require.NoError(t, schema.NewRoomIndexSchema().Migrate(db))
 	live := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, live.AutoMigrate(&Building{}, &BuildingVersion{}, &BuildingSpace{}, &Placement{}, &BuildingPicture{}))
 	for _, table := range []string{"buildings", "building_versions", "building_spaces", "placements", "building_pictures"} {

@@ -537,6 +537,12 @@ ALTER TABLE ONLY "device-management".provisioning_profiles
 ALTER TABLE ONLY "device-management".provisioning_profiles ALTER COLUMN id SET DEFAULT nextval('"device-management".provisioning_profiles_id_seq'::regclass);
 ALTER TABLE ONLY "device-management".purged_tenants
  ADD CONSTRAINT purged_tenants_pkey PRIMARY KEY (token, epoch);
+ALTER TABLE ONLY "device-management".room_fences
+ ADD CONSTRAINT fk_room_building FOREIGN KEY (tenant_id, building_id) REFERENCES "device-management".buildings(tenant_id, id);
+ALTER TABLE ONLY "device-management".room_fences
+ ADD CONSTRAINT fk_room_fence FOREIGN KEY (fence_id) REFERENCES "device-management".geo_fences(id);
+ALTER TABLE ONLY "device-management".room_fences
+ ADD CONSTRAINT room_fences_pkey PRIMARY KEY (tenant_id, token);
 ALTER TABLE ONLY "device-management".secrets
  ADD CONSTRAINT secrets_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "device-management".secrets ALTER COLUMN id SET DEFAULT nextval('"device-management".secrets_id_seq'::regclass);
@@ -2634,7 +2640,11 @@ CREATE TABLE "device-management".building_spaces (
  version integer NOT NULL,
  floor_key character varying(128) NOT NULL,
  space_key character varying(128) NOT NULL,
- area_id bigint
+ area_id bigint,
+ floor_order bigint,
+ origin_x_mm bigint,
+ origin_y_mm bigint,
+ outline_mm jsonb
 );
 CREATE TABLE "device-management".building_versions (
  id bigint NOT NULL,
@@ -4268,6 +4278,14 @@ CREATE TABLE "device-management".purged_tenants (
  planted_at timestamp with time zone NOT NULL,
  completed_at timestamp with time zone
 );
+CREATE TABLE "device-management".room_fences (
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ building_id bigint,
+ space_key character varying(128) NOT NULL,
+ fence_id bigint,
+ CONSTRAINT ck_room_fences_owner CHECK (((building_id IS NULL) = (fence_id IS NULL)))
+);
 CREATE TABLE "device-management".secrets (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -4493,6 +4511,8 @@ CREATE UNIQUE INDEX uix_placements_id ON "device-management".placements USING bt
 CREATE UNIQUE INDEX uix_profile_decoder_healths_window ON "device-management".profile_decoder_healths USING btree (tenant_id, device_profile_id, profile_version, window_start, replica);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_provision_key ON "device-management".provisioning_profiles USING btree (tenant_id, provision_key) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_provisioning_profiles_tenant_token ON "device-management".provisioning_profiles USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
+CREATE UNIQUE INDEX uix_room_fences_fence ON "device-management".room_fences USING btree (fence_id);
+CREATE UNIQUE INDEX uix_room_fences_room ON "device-management".room_fences USING btree (tenant_id, building_id, space_key);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "device-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_semantic_contexts_tenant ON "device-management".semantic_contexts USING btree (tenant_id) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_solution_receipts_request ON "device-management".solution_receipts USING btree (tenant_id, request_id);

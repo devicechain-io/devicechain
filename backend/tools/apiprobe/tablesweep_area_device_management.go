@@ -12,6 +12,7 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.buildings":         buildingStorageOnly,
 		"device-management.building_versions": buildingStorageOnly,
 		"device-management.building_spaces":   buildingStorageOnly,
+		"device-management.room_fences":       buildingStorageOnly,
 		"device-management.placements":        buildingStorageOnly,
 		"device-management.building_pictures": buildingStorageOnly,
 
