@@ -77,7 +77,8 @@ changes someone made to them in the meantime are kept, so check the drafts befor
 
 1. Publish the [device profile](./device-types-and-profiles.md). Its alarms start working then.
 2. Add [devices](./devices.md) of the new device type.
-3. Open the [dashboard](./dashboards.md), choose a device for it, and publish it.
+3. Open the [dashboard](./dashboards.md), choose a device for it, and publish it. The **Alarms** layout
+   covers all your devices, so it needs no device.
 
 From here on these are ordinary resources: change them on their own pages. Setting up a solution
 only creates new ones; it never changes existing ones.

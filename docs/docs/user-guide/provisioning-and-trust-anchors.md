@@ -151,10 +151,11 @@ trust anchor cannot authenticate; remove it and add it again.
 
 A profile whose **Authenticates by** is **Certificate** names a trust anchor instead of holding a
 secret. There is nothing to issue, show or rotate. The device's ID is derived from its certificate:
-`pv-` followed by the certificate's common name, which is the device's external id.
+`pv-`, a readable form of the certificate's common name, and a short hash of that name.
+[The client id](../guides/device-x509.md#client-id) shows how to compute it. The common name is the device's external id.
 
 That rule shows where you expect a device for such a profile. In the device form, set the **External
-id** to the certificate's common name and the ID to the derived value. A device expected for a certificate profile cannot change its external id afterwards. A tenant
+id** to the certificate's common name and the ID to the derived value; any other ID is refused. Over the API you can leave the ID out. A device expected for a certificate profile cannot change its external id afterwards. A tenant
 may hold up to eight certificate profiles.
 
 Open a certificate profile and find **Certificate renewal**. Members with `device:write`

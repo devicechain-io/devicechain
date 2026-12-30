@@ -78,7 +78,8 @@ los borradores antes de publicar.
 1. Publica el [perfil de dispositivo](./device-types-and-profiles.md). Sus alarmas empiezan a
    funcionar entonces.
 2. Añade [dispositivos](./devices.md) del nuevo tipo de dispositivo.
-3. Abre el [panel](./dashboards.md), elige un dispositivo para él y publícalo.
+3. Abre el [panel](./dashboards.md), elige un dispositivo para él y publícalo. El diseño **Alarmas**
+   abarca todos tus dispositivos, así que no necesita ninguno.
 
 A partir de aquí son recursos normales: cámbialos en sus propias páginas. Configurar una solución
 solo crea recursos nuevos; nunca cambia los existentes.
