@@ -47,6 +47,7 @@ var frozenPackages = []string{
 	"graphql",
 	"internal/intentseam",
 	"internal/outcomeobserve",
+	"internal/roomindex",
 	"internal/selector",
 	"internal/shareaccess",
 	"internal/usageinventory",
@@ -108,6 +109,7 @@ var frozenPackageEdges = []string{
 	"revocationupload -> model",
 	"ruleverify -> model",
 	"ruleverify -> packageclient",
+	"schema -> internal/roomindex",
 	"test -> model",
 }
 
