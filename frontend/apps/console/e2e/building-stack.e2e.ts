@@ -308,7 +308,7 @@ for (const view of ['stack', 'full'] as const) for (const theme of ['light', 'da
   await fullPageShot(page, shots, `equipment-${view}-${width}-${theme}`);
   expect(await faults(page)).toEqual([]);
   await page.locator('[data-equipment]').filter({ hasText: 'Buffer tank' }).click();
-  await expect(page.getByTestId('chosen-equipment')).toContainText('72 % full');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('72% full');
   await expect(page.locator('[data-tag]:visible').filter({ hasText: 'Buffer tank' })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('application').scrollIntoViewIfNeeded();
   await settled(page);
@@ -419,7 +419,7 @@ test('the list keeps the equipment and the choice when the graphics go', async (
   await expect(page.getByTestId('chosen-equipment')).toContainText('Booster pump');
   await expect(page.locator('[data-equipment]')).toHaveCount(10);
   await page.locator('[data-equipment="eq-7"]').click();
-  await expect(page.getByTestId('chosen-equipment')).toContainText('72 % full');
+  await expect(page.getByTestId('chosen-equipment')).toContainText('72% full');
 });
 
 test('equipment whose place is withheld is in the list and nowhere in the picture', async ({ page }) => {

@@ -469,7 +469,7 @@ test('equipment sent with the plan shows the last reading of its device, in the 
   const row = (name: string) => page.locator(`[data-equipment="${[...equipment, ...pipes].find(({ label }) => label === name)!.key}"]`);
   await expect(row('Circulation pump')).toContainText('Pump · Running');
   await expect(row('Standby pump')).toContainText('Pump · Stopped');
-  await expect(row('Heating buffer')).toContainText('Tank · 72 % full');
+  await expect(row('Heating buffer')).toContainText('Tank · 72% full');
   await expect(row('Bypass valve')).toContainText('No device linked');
   await expect(row('Extract fan')).toContainText('No numeric reading');
   await expect(row('Supply line')).toContainText('Circulation pump → Standby pump');
