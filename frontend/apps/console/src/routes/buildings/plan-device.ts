@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import i18n, { type TFunction } from 'i18next';
+import { formatUnit } from '@devicechain/dashboards';
 import type { Alarm } from '@/lib/api/alarms';
 import type { BuildingPlan } from '@/lib/api/buildings';
 import { formatNumber, formatDateTime } from '@/lib/format';
@@ -44,7 +45,7 @@ export const stateText = ({ state, readings, unread }: PlanDevice, t: TFunction<
 /** The value with its unit. */
 export function readingText({ value, textValue, unit }: Reading): string {
   const text = value !== null ? formatNumber(value) : textValue ?? '—';
-  return unit ? `${text} ${unit}` : text;
+  return unit ? `${text} ${formatUnit(unit)}` : text;
 }
 
 /** Everything the drawing shows of a device, as one sentence for a screen reader. */
