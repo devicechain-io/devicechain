@@ -85,7 +85,7 @@ function Pie({
         style={{
           flex: '0 1 auto',
           maxHeight: '45%',
-          overflow: 'hidden',
+          overflow: 'auto',
           margin: 0,
           padding: 0,
           listStyle: 'none',
@@ -98,7 +98,7 @@ function Pie({
         }}
       >
         {items.map((item, i) => (
-          <Tooltip key={item.label} text={`${item.label}: ${item.value === null ? '—' : fmt(item.value)}`}><li style={{ whiteSpace: 'nowrap' }}>
+          <Tooltip key={item.label} text={`${item.label}: ${item.value === null ? '—' : fmt(item.value)}`}><li style={{ wordBreak: 'break-all' }}>
             <span
               aria-hidden="true"
               style={{

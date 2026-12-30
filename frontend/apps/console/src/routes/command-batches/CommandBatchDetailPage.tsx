@@ -351,7 +351,7 @@ function BatchCommandsPanel({ batchToken, reloadKey }: { batchToken: string; rel
                   <DataTableCell className="whitespace-nowrap text-muted-foreground">
                     {formatTime(c.queuedTime)}
                   </DataTableCell>
-                  <DataTableCell className="max-w-xs truncate text-muted-foreground">
+                  <DataTableCell long className="text-muted-foreground">
                     {c.error || c.responsePayload || '—'}
                   </DataTableCell>
                 </DataTableRow>

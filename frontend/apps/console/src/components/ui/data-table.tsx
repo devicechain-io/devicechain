@@ -101,14 +101,18 @@ export function DataTableLink({ className, ...props }: React.ComponentProps<type
 export function DataTableCell({
   children,
   className,
+  long,
   ...rest
 }: { children: React.ReactNode; className?: string } & Pick<React.TdHTMLAttributes<HTMLTableCellElement>, 'colSpan'> & {
+    /** A value of any length (an error, a selector): it wraps in full instead of being cut off. */
+    long?: boolean;
     /** User-guide capture: paint over this cell's (moving) content. See CONVENTIONS.md. */
     'data-shot-mask'?: boolean;
   }) {
   return (
     <td className={cn('px-3 py-2.5 text-sm sm:px-4', className)} {...rest}>
-      {children}
+      {/* On a block inside the cell, because a width cap on the cell itself does not hold in a table. */}
+      {long ? <div className="w-max max-w-xs wrap-anywhere">{children}</div> : children}
     </td>
   );
 }

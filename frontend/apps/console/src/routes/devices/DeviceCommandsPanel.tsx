@@ -445,7 +445,7 @@ export function DeviceCommandsPanel({
             <CommandWaitingNote command={command} />
             <SparkplugOutcomeNote command={command} />
           </DataTableCell>
-          <DataTableCell className="max-w-xs truncate text-muted-foreground">
+          <DataTableCell long className="text-muted-foreground">
             {command.error || command.responsePayload || '—'}
           </DataTableCell>
           <DataTableCell className="text-right">
