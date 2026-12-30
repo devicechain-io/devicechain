@@ -764,6 +764,7 @@ var sweepExemptions = map[string]string{
 	"device-management.buildings":         buildingsPreviewOff,
 	"device-management.buildingsByToken":  buildingsPreviewOff,
 	"device-management.publishedBuilding": buildingsPreviewOff,
+	"device-management.buildingView":      "returns null with buildings Preview off. The HTTP tests exercise a published plan under customer scope with Preview on.",
 	"device-management.buildingDraft":     buildingsPreviewOff,
 	"device-management.buildingVersion":   buildingsPreviewOff,
 	"device-management.buildingVersions":  buildingsPreviewOff,
