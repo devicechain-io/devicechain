@@ -28,7 +28,7 @@ export const policyNotice = (t: TFunction, policy: AutomationReviewPolicy) => po
   ? t('policyDelayed', { time: formatTime(policy.pendingChange.effectiveAt) }) : t('policyWaiting');
 
 /** A refusal that a fresh second factor of the person's own answers. An area with one code for several refusals marks this one. */
-const asksStepUp = (err: unknown) => ['STEP_UP_REQUIRED', 'SECOND_FACTOR_REQUIRED'].includes(serverErrorCode(err) ?? '') ||
+export const asksStepUp = (err: unknown) => ['STEP_UP_REQUIRED', 'SECOND_FACTOR_REQUIRED'].includes(serverErrorCode(err) ?? '') ||
   err instanceof GraphQLRequestError && err.errors?.[0]?.extensions?.stepUpRequired === true;
 
 /** One decision at a time, with its refusal in words and the second factor asked for when needed. */
