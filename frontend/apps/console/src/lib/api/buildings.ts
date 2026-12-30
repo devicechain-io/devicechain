@@ -231,13 +231,18 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
  * The plan being worked on, and the building it belongs to. They are two reads: only the same edit time
  * says that both are of one building at one moment, and not of one that was deleted and made anew
  * under its ID in between. Otherwise both are read again.
+ * `forbidden`: the building may be read and its draft may not.
  */
-export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string; severalFloors: boolean; equipmentWrites: boolean } | null | BuildingRefusal> {
+export function readEditor(token: string, session: Session): Promise<{ building: Building; draft: string; severalFloors: boolean; equipmentWrites: boolean } | 'forbidden' | null | BuildingRefusal> {
   return answered(async () => {
     for (let turn = 0; turn < TRIES; turn++) {
       const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
-      const draft = building && (await gql('device-management', BUILDING_DRAFT, { token }, session)).buildingDraft;
-      if (!draft) return null;
+      if (!building) return null;
+      const draft = await gql('device-management', BUILDING_DRAFT, { token }, session).then((data) => data.buildingDraft, (err: unknown) => {
+        if (isForbiddenError(err)) return 'forbidden' as const;
+        throw err;
+      });
+      if (!draft || draft === 'forbidden') return draft;
       if (draft.updatedAt === building.updatedAt) return { building, draft: draft.document, severalFloors: draft.severalFloors, equipmentWrites: draft.equipmentWrites };
     }
     throw new Error('the building kept changing while it was read');

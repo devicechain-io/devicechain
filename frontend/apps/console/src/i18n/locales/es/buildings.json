@@ -286,5 +286,6 @@
   "removePipes": "Quitar con las tuberías",
   "removeFloorEquipment_one": "También se quita {{count}} equipo de esta planta, con sus tuberías.",
   "removeFloorEquipment_other": "También se quitan {{count}} equipos de esta planta, con sus tuberías.",
-  "equipmentOff": "Los planos con equipos están desactivados en esta instancia. Este plano se puede ver, pero no cambiar aquí; aún puedes colocar dispositivos."
+  "equipmentOff": "Los planos con equipos están desactivados en esta instancia. Este plano se puede ver, pero no cambiar aquí; aún puedes colocar dispositivos.",
+  "equipmentNoRight": "Este plano contiene equipos. Para verlo o cambiarlo necesitas el permiso para leer posiciones de instalación."
 }

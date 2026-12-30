@@ -286,5 +286,6 @@
   "removePipes": "连同管道移除",
   "removeFloorEquipment_one": "此楼层上的 {{count}} 台机械设备及其管道也会一并移除。",
   "removeFloorEquipment_other": "此楼层上的 {{count}} 台机械设备及其管道也会一并移除。",
-  "equipmentOff": "此实例已关闭带有机械设备的平面图。此平面图可以查看，但无法在这里更改；仍可放置设备。"
+  "equipmentOff": "此实例已关闭带有机械设备的平面图。此平面图可以查看，但无法在这里更改；仍可放置设备。",
+  "equipmentNoRight": "此平面图包含机械设备。要查看或更改它，需要读取安装位置的权限。"
 }

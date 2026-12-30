@@ -286,5 +286,6 @@
   "removePipes": "Remove with pipes",
   "removeFloorEquipment_one": "{{count}} piece of equipment on this floor is removed too, with its pipes.",
   "removeFloorEquipment_other": "{{count}} pieces of equipment on this floor are removed too, with their pipes.",
-  "equipmentOff": "Plans with equipment are switched off on this instance. This plan can be viewed but not changed here; devices can still be placed."
+  "equipmentOff": "Plans with equipment are switched off on this instance. This plan can be viewed but not changed here; devices can still be placed.",
+  "equipmentNoRight": "This plan contains equipment. To see or change it you need the right to read installed positions."
 }

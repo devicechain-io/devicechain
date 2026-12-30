@@ -46,6 +46,9 @@ import { useFloorPicture } from './useFloorPicture';
 
 export const mayReadPlaces = (claims: DecodedClaims | null) => hasAuthority(claims, 'location:installed:read') || hasAuthority(claims, 'location:read');
 
+/** What a refusal of the draft or of a change to it means. Only a plan with equipment asks for the right to read positions. */
+const forbiddenText = (claims: DecodedClaims | null) => (mayReadPlaces(claims) ? 'write_forbidden' : 'equipmentNoRight');
+
 export default function BuildingEditorPage() {
   const { t } = useTranslation('buildings');
   const { token = '' } = useParams();
@@ -57,6 +60,7 @@ export default function BuildingEditorPage() {
 
 function Loader({ token }: { token: string }) {
   const { t } = useTranslation('buildings');
+  const { claims } = useAuth();
   const [session] = useState(thisSession);
   const [before] = useState(() => keptWork(token));
   const query = useQuery(async () => (before ? null : readEditor(token, session)), [token, session]);
@@ -68,7 +72,7 @@ function Loader({ token }: { token: string }) {
   }
   return (
     <PageShell title={token}>
-      {typeof data === 'string' ? <EmptyState description={t(data)} />
+      {typeof data === 'string' ? <EmptyState description={t(data === 'forbidden' ? forbiddenText(claims) : data)} />
         : data ? <EmptyState description={t('newerPlan')} />
           : query.current === null ? <NotFoundState id={token} /> : <PendingRecord id={token} query={query} />}
     </PageShell>
@@ -131,6 +135,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   });
 
   const mayLook = mayReadPlaces(claims);
+  const mayEquip = !!work.equipmentWrites && mayLook;
   const stored = newPicture ?? (hasPicture(floor) ? { ...floor.backdrop, token: floor.backdrop.pictureToken } : null);
   const shown = useFloorPicture(token, mayLook ? stored?.token : undefined, session);
   const url = typeof shown === 'object' ? shown.url : null;
@@ -186,6 +191,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       const names = new Map([...plan.equipment ?? [], ...plan.pipes ?? []].map(({ key, label }) => [key, label]));
       return setFailed(t('write_invalid', { reason: problem.reason.replace(/\b(equipment|pipe|for) ([^\s:]+)/g, (all, of, key) => (names.has(key) ? `${of} “${names.get(key)}”` : all)) }));
     }
+    if (problem.is === 'forbidden') return setFailed(t(forbiddenText(claims)));
     if (problem.is !== 'room') return setFailed(t(`write_${problem.is}`));
     const of = plan.floors.find(({ rooms }) => rooms.some((r) => r.key === problem.room));
     const room = of?.rooms.find((r) => r.key === problem.room);
@@ -203,7 +209,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     const now = await readEditor(token, session).catch(() => null);
     if (!session.ownsSession()) return null;
     if (!now || typeof now !== 'object') {
-      setFailed(t('write_unknown'));
+      setFailed(t(now === 'forbidden' ? forbiddenText(claims) : 'write_unknown'));
       return null;
     }
     const { building: there, draft, severalFloors, equipmentWrites } = now;
@@ -355,11 +361,11 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
         {!mayLook && <Notice>{t('pictureHidden')}</Notice>}
         {shown === 'failed' && stored && <Notice role="status">{t('pictureFailed')}</Notice>}
       </div>
-      <Tabs value={locked && tab !== 'versions' ? 'devices' : tab === 'equipment' && !work.equipmentWrites ? 'rooms' : tab} onValueChange={setTab}>
+      <Tabs value={locked && tab !== 'versions' ? 'devices' : tab === 'equipment' && !mayEquip ? 'rooms' : tab} onValueChange={setTab}>
         <TabsList className="flex-wrap">
           <TabsTrigger className="px-2 sm:px-4" value="picture" disabled={replacing || !!locked}>{t('tabPicture')}</TabsTrigger>
           <TabsTrigger className="px-2 sm:px-4" value="rooms" disabled={replacing || !!locked || !hasPicture(floor)}>{t('rooms')}</TabsTrigger>
-          {work.equipmentWrites && <TabsTrigger className="px-2 sm:px-4" value="equipment" disabled={replacing || !hasPicture(floor)}>{t('tabEquipment')}</TabsTrigger>}
+          {mayEquip && <TabsTrigger className="px-2 sm:px-4" value="equipment" disabled={replacing || !hasPicture(floor)}>{t('tabEquipment')}</TabsTrigger>}
           <TabsTrigger className="px-2 sm:px-4" value="devices" disabled={replacing}>{t('tabDevices')}</TabsTrigger>
           <TabsTrigger className="px-2 sm:px-4" value="versions">{t('tabVersions')}</TabsTrigger>
         </TabsList>
@@ -383,7 +389,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
           <RoomTracer key={floor.key} {...paper} under={under} rooms={floor.rooms} refused={refused} outline={outline} onOutline={(outline) => begin({ outline })} onChange={(rooms) => change({ rooms })} />
         </TabsContent>
-        {work.equipmentWrites && (
+        {mayEquip && (
           <TabsContent value="equipment">
             {picker}
             {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}

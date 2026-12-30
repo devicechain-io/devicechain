@@ -286,5 +286,6 @@
   "removePipes": "Mit Rohren entfernen",
   "removeFloorEquipment_one": "{{count}} Anlage auf diesem Stockwerk wird mit ihren Rohren ebenfalls entfernt.",
   "removeFloorEquipment_other": "{{count}} Anlagen auf diesem Stockwerk werden mit ihren Rohren ebenfalls entfernt.",
-  "equipmentOff": "Pläne mit Anlagen sind auf dieser Instanz ausgeschaltet. Dieser Plan kann angesehen, aber hier nicht geändert werden; Geräte lassen sich weiterhin platzieren."
+  "equipmentOff": "Pläne mit Anlagen sind auf dieser Instanz ausgeschaltet. Dieser Plan kann angesehen, aber hier nicht geändert werden; Geräte lassen sich weiterhin platzieren.",
+  "equipmentNoRight": "Dieser Plan enthält Anlagen. Um ihn zu sehen oder zu ändern, brauchen Sie das Recht, Einbaupositionen zu lesen."
 }
