@@ -310,16 +310,27 @@ func (s issuerStore) beginWork(ctx context.Context, boot issuerBoot, k issuerSco
 		return issuerWork{}, nil
 	}
 	w := issuerWork{k.TenantId, prefix + rand.Text(), boot.BootID, k.ErasureEpoch, k.PlacementEpoch}
-	err := s.transaction(ctx, func(tx *gorm.DB) error {
-		if err := s.admitInTx(tx, boot, k); err != nil {
-			return err
+	// A purge of any tenant refuses the NOWAIT fence lock for a few milliseconds. The refused
+	// transaction rolled back and nothing was sent, so it is repeated, with the same work ID.
+	for i := 0; ; i++ {
+		err := s.transaction(ctx, func(tx *gorm.DB) error {
+			if err := s.admitInTx(tx, boot, k); err != nil {
+				return err
+			}
+			return tx.Create(&w).Error
+		})
+		if err == nil {
+			return w, nil
 		}
-		return tx.Create(&w).Error
-	})
-	if err != nil {
-		return issuerWork{}, err
+		if !rdb.IsLockNotAvailable(err) || i == settleAttempts-1 {
+			return issuerWork{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return issuerWork{}, err
+		case <-time.After(settleBackoff << i):
+		}
 	}
-	return w, nil
 }
 
 // finish removes an exact ticket after definitive completion or proof the effect
@@ -405,8 +416,9 @@ func notIssued(err error) error { return &notIssuedError{err} }
 
 func (e *notIssuedError) Unwrap() error { return e.error }
 
-// settleAttempts and settleBackoff bound the retry of a ticket's removal after its effect has
-// completed. A refused NOWAIT lock (a purge of any tenant is mid-flight) clears in milliseconds.
+// settleAttempts and settleBackoff bound the retry of a ticket's creation, and of its removal after
+// its effect has completed. A refused NOWAIT lock (a purge of any tenant is mid-flight) clears in
+// milliseconds.
 const settleAttempts = 4
 
 var settleBackoff = 50 * time.Millisecond
