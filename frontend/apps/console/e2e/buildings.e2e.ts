@@ -387,6 +387,33 @@ test('the flat plan never asks for three.js, a choice stays from view to view, a
   await expect(page.getByTestId('chosen-device')).toContainText('Leak sensor');
 });
 
+test('equipment sent with the plan shows the last reading of its device, in the list and in 3D', async ({ page, baseURL }) => {
+  const piece = (key: string, label: string, kind: string, [x, y]: Corner, token: string | null, metricKey: string, more: Json = {}) => ({
+    key, label, kind, floorKey: 'g', roomKey: 'plant', base: [x, y, 0], yawDegrees: 0, size: [1.5, 1.5, 1.5], binding: { device: token && { token }, metricKey, thresholds: [], staleAfterSeconds: 180, ...more },
+  });
+  const equipment = [
+    piece('p1', 'Circulation pump', 'pump', [6, 3], 'pump-1', 'speed'), piece('p2', 'Standby pump', 'pump', [12, 3], 'pump-2', 'speed'),
+    piece('t1', 'Heating buffer', 'tank', [6, 9], 'tank-1', 'level', { min: 0, max: 100 }), piece('v1', 'Bypass valve', 'valve', [12, 9], null, ''), piece('f1', 'Extract fan', 'fan', [17, 9], 'fan-1', 'power'),
+  ];
+  await page.clock.setFixedTime('2026-12-29T08:06:00Z');
+  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => ({ publishedBuilding: { ...plan().publishedBuilding, equipment } }) });
+  await page.goto('/buildings/juniper-house');
+  const row = (name: string) => page.locator('[data-equipment]').filter({ hasText: name });
+  await expect(row('Circulation pump')).toContainText('Pump · Running');
+  await expect(row('Standby pump')).toContainText('Pump · Stopped');
+  await expect(row('Heating buffer')).toContainText('Tank · 72 % full');
+  await expect(row('Bypass valve')).toContainText('No device linked');
+  await expect(row('Extract fan')).toContainText('No numeric reading');
+  await row('Circulation pump').click();
+  await expect(page.getByTestId('chosen-equipment').getByRole('link', { name: 'Pump 1' })).toHaveAttribute('href', '/devices/pump-1');
+  await page.getByRole('radio', { name: '3D with walls' }).click();
+  await expect(page.locator('[data-tag="p1"]')).toHaveAttribute('aria-pressed', 'true');
+  await row('Heating buffer').click();
+  await expect(page.getByTestId('chosen-equipment')).toContainText('0 – 100');
+  await expect(page.locator('[data-tag="t1"]')).toBeVisible();
+  if (shots) await page.screenshot({ path: `${shots}/equipment-page-1440-light.png` });
+});
+
 for (const view of ['Stacked floors', '3D with walls']) test(`${view}: the view goes along when a chosen device moves to another floor`, async ({ page, baseURL }) => {
   let now = tower();
   await page.clock.install();
