@@ -414,7 +414,8 @@ test('equipment sent with the plan shows the last reading of its device, in the 
   await page.clock.setFixedTime('2026-12-29T08:06:00Z');
   await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => ({ publishedBuilding: { ...plan().publishedBuilding, equipment, pipes } }) });
   await page.goto('/buildings/juniper-house');
-  const row = (name: string) => page.locator('[data-equipment]').filter({ hasText: name });
+  // By key: the row of a pipe names the equipment at its ends too.
+  const row = (name: string) => page.locator(`[data-equipment="${[...equipment, ...pipes].find(({ label }) => label === name)!.key}"]`);
   await expect(row('Circulation pump')).toContainText('Pump · Running');
   await expect(row('Standby pump')).toContainText('Pump · Stopped');
   await expect(row('Heating buffer')).toContainText('Tank · 72 % full');
