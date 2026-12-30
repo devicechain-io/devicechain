@@ -1,3 +1,12 @@
 {
-  "title": "Edificios"
+  "title": "Edificios",
+  "floors": "Plantas",
+  "notRead": "Sin leer",
+  "state_alarm": "Alarma",
+  "state_warning": "Aviso",
+  "state_reporting": "Envía datos",
+  "state_silent": "Sin lectura",
+  "place": "{{right}} m a la derecha, {{ahead}} m adelante",
+  "placePixels": "{{right}} píxeles desde la izquierda, {{ahead}} desde abajo",
+  "device": "Dispositivo"
 }
