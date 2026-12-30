@@ -286,7 +286,7 @@ func intentWaveDue(db *gorm.DB, permit *IntentPermit) (string, error) {
 			Where("dispatch IN ? OR (dispatch = ? AND evidence = ?)", []string{FleetDispatchPlanning, FleetDispatchReady, FleetDispatchRunning, FleetDispatchPaused},
 				FleetDispatchDispatched, FleetEvidenceOpen).Count(&open).Error,
 		db.Model(&IntentPermit{}).Where("intent_token = ? AND last_wave_at > ?", permit.IntentToken, now.Add(-interval)).Count(&recent).Error,
-		db.Model(&FleetOperation{}).Where("driver_protocol = ? AND created_at > ?", int32(fleetProtocolIntent), now.Add(-24*time.Hour)).Count(&today).Error)
+		intentWaveCount(db, &today))
 	switch {
 	case err != nil:
 		return "", err
@@ -298,6 +298,12 @@ func intentWaveDue(db *gorm.DB, permit *IntentPermit) (string, error) {
 		return IntentWaveTenantLimit, nil
 	}
 	return "", nil
+}
+
+var intentProtocols = []ledger.DriverProtocol{fleetProtocolIntent, ledger.OutcomeProtocol}
+
+func intentWaveCount(db *gorm.DB, today *int64) error {
+	return db.Model(&FleetOperation{}).Where("driver_protocol IN ? AND created_at > ?", intentProtocols, fleetTimestampAfter(db, -24*time.Hour, time.Time{})).Count(today).Error
 }
 
 // admitIntentWave takes the wave in the transaction that creates it, under the tenant's admission lock:

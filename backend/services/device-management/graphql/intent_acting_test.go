@@ -30,6 +30,14 @@ func TestOnlyAPersonWithEveryAuthorityDecidesWhetherAnIntentActs(t *testing.T) {
 			_, err := r.StopIntentExecution(ctx, struct{ IntentToken string }{"lights"})
 			return err
 		}},
+		"start outcome": {[]auth.Authority{auth.IntentActuationPolicy, auth.DeviceWrite, auth.FleetOperate}, func(ctx context.Context) error {
+			_, err := r.StartOutcomeExecution(ctx, struct{ ReviewDigest, TermsDigest string }{"r", "d"})
+			return err
+		}},
+		"stop outcome": {[]auth.Authority{auth.DeviceWrite}, func(ctx context.Context) error {
+			_, err := r.StopOutcomeExecution(ctx, struct{ ReviewDigest string }{"r"})
+			return err
+		}},
 		"switch": {[]auth.Authority{auth.IntentActuationPolicy}, func(ctx context.Context) error {
 			_, err := r.SetIntentExecutionPolicy(ctx, struct{ Enabled bool }{true})
 			return err
