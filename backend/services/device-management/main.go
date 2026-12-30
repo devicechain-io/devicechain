@@ -663,6 +663,18 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}
+	if _, err = model.BuildingsPreviewEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingV2WritesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingV3WritesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingRoomFencesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
 	if err := api.ConfigureZones3D(os.Getenv); err != nil {
 		return nil, nil, err
 	}
@@ -1723,6 +1735,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = wireRevocation(Api, Configuration, Microservice, Microservice.InstanceConfiguration.Infrastructure); err != nil {
 				return err
 			}
+			wireBuildingPictures(ctx, Api, Microservice)
 			Api.GeoFenceCapRefusals = processor.NewGeoFenceCapRefusalCounter(
 				Microservice.NewCounterVec(
 					"geofence_cap_refusals_total",
