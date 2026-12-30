@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- Copyright The DeviceChain Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  Reads one building file away from the console. The console opens this page in a sandboxed frame
+  and hands it everything it needs in one message: the reader's code, its WebAssembly and the file.
+  The page has no session, no storage and no network. nginx.conf allows the script below by its
+  hash, so a change here needs the new hash there; frame-nginx.test.ts prints it.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Building file reader</title>
+  </head>
+  <body>
+    <script>
+      addEventListener('message', function start({ source, data, ports: [port] }) {
+        if (source !== parent || !port) return;
+        removeEventListener('message', start);
+        const worker = new Worker(URL.createObjectURL(new Blob([data.code], { type: 'text/javascript' })));
+        worker.onmessage = (answer) => port.postMessage(answer.data);
+        worker.onerror = () => port.postMessage(null);
+        worker.postMessage({ wasm: data.wasm, file: data.file }, [data.wasm, data.file]);
+      });
+    </script>
+  </body>
+</html>
