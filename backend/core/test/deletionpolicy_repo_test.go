@@ -31,6 +31,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "A pending row pins the device token, revision and binding of one desired publish and has no foreign key to devices, on purpose: deleting a device must not erase evidence of a publish that may still arrive. It is removed only by the attempt's own proof (PubAck or a proven refusal); until then it vetoes the tenant's relational purge sweep, so the purge can remove a row only after that proof has cleared it."},
 	"backend/services/device-management/model/effect_permit.go:effectPermit": {
 		deletionHistory, "A permit receipt records the device id, token and token generation it was decided for, and has no foreign key to devices, on purpose: withdrawing a device must not erase a possible exposure. Acquire, consume and recover lock the live device and refuse a changed token or generation, so a receipt never applies to replacement hardware. Release still resolves a withdrawn device's receipt. The tenant purge erases the rows."},
+	"backend/services/device-management/model/model_buildings.go:Placement": {
+		deletionPurge, "DeleteDevice removes the placement by tenant and device ID in the deletion transaction. Published reads require the live device ID and token. Tenant purge erases leftovers."},
 	"backend/services/device-management/model/model_detection_rule_scope_ref.go:DetectionRuleScopeRef": {
 		deletionPurge, "DeleteEntityGroup refuses a group pinned by live rules; syncProfileScopeRefsAndEnroll hard-deletes refs on profile publish/rollback/delete before group deletion can proceed."},
 	"backend/services/device-management/model/model_fleet_target_snapshots.go:FleetTargetSnapshot": {
