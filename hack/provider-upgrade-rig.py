@@ -29,6 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EDGE = os.environ.setdefault("DC_PROVIDER_EDGE", "127.0.0.20")
+sys.dont_write_bytecode = True  # a __pycache__ would make the checkout dirty
 sys.path.insert(0, str(ROOT/"hack/lib"))
 import provider_console as pc  # noqa: E402
 
