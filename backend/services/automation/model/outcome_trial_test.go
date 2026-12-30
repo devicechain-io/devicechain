@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -182,6 +183,31 @@ func TestOutcomeShadowBaselineAndLatch(t *testing.T) {
 		}
 		f.now = f.now.Add(time.Minute)
 	}
+}
+
+func TestOutcomeRefusalOutlastsTheWindow(t *testing.T) {
+	api, f, pub := trial(t, sqliteStorage(t))
+	ctx := tenantCtx(tenantA)
+	read := func() *OutcomeEvidence {
+		page, err := api.OutcomeIntents(ctx, OutcomeFilter{}, nil, 25)
+		require.NoError(t, err)
+		return page.Rows[0].Trial
+	}
+	require.NoError(t, api.tickOutcomes(ctx))
+	require.Empty(t, read().Refusal)
+	f.now, f.conflict = f.now.Add(time.Minute), true
+	require.NoError(t, api.tickOutcomes(ctx))
+	require.Equal(t, "CONFLICT", read().Refusal)
+	// A day later only unanswered minutes are in the window.
+	f.now, f.conflict, f.fail = f.now.Add(25*time.Hour), false, errors.New("down")
+	require.NoError(t, api.tickOutcomes(ctx))
+	got := read()
+	require.Equal(t, map[string]int{"WAIT": 1}, got.Actions)
+	require.Equal(t, "CONFLICT", got.Refusal)
+	require.False(t, got.Counts)
+	f.fail = nil
+	require.NoError(t, pub("a", 2))
+	require.Empty(t, read().Refusal)
 }
 
 func TestOutcomeFifthPublication(t *testing.T) {
