@@ -63,6 +63,11 @@ func BuildingRoomFencesEnabled(getenv func(string) string) (bool, error) {
 	return BuildingsPreviewEnabled(getenv)
 }
 
+func (api *Api) RoomFencesPreview() bool {
+	on, _ := BuildingRoomFencesEnabled(os.Getenv)
+	return on && api.Zones3D
+}
+
 // ConfirmBuildingWrite requires both a settled lease and a fresh inventory.
 func (api *Api) ConfirmBuildingWrite(ctx context.Context) bool {
 	return api.snapshotScale.confirm(ctx)

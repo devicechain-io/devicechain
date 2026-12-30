@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/internal/roomindex"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -41,10 +42,78 @@ func replaceBuildingSpaces(tx *gorm.DB, v *BuildingVersion, floors []planFloor) 
 	return rdb.CreateChunked(tx, &spaces).Error
 }
 
+func roomOwners(tx *gorm.DB, id uint) ([]roomFence, error) {
+	rows := make([]roomFence, 0)
+	err := tx.Where("building_id = ?", id).Order("fence_id").Find(&rows).Error
+	return rows, err
+}
+
+type RoomOwner struct {
+	BuildingToken, BuildingName, RoomKey, RoomName, FloorName string
+}
+
+// FenceRoomOwners reads each published document once, on the same snapshot
+// as the bindings. Fence IDs exclude retired reservations and token reuse.
+func (api *Api) FenceRoomOwners(ctx context.Context, ids []uint) (map[uint]*RoomOwner, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	out := make(map[uint]*RoomOwner)
+	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
+		var bindings []roomFence
+		if err := rdb.FindByKeys(tx, &bindings, "fence_id", ids); err != nil || len(bindings) == 0 {
+			return err
+		}
+		byBuilding := make(map[uint]map[string]uint)
+		var buildings []uint
+		for _, binding := range bindings {
+			if binding.BuildingId == nil || binding.FenceId == nil {
+				return ErrBuildingConflict
+			}
+			id := *binding.BuildingId
+			if byBuilding[id] == nil {
+				buildings = append(buildings, id)
+				byBuilding[id] = make(map[string]uint)
+			}
+			byBuilding[id][binding.SpaceKey] = *binding.FenceId
+		}
+		var plans []struct {
+			BuildingId uint
+			Token      string
+			Name       string
+			Document   []byte
+		}
+		q := tx.Model(&Building{}).Select("building_id, buildings.token, buildings.name, v.document").
+			Joins("JOIN building_versions v ON v.tenant_id = buildings.tenant_id AND v.building_id = buildings.id AND v.version = buildings.published_version")
+		if err := rdb.FindByKeys(q, &plans, "building_id", buildings); err != nil {
+			return err
+		}
+		for _, row := range plans {
+			plan, _, err := readBuildingDocument(row.Document, true)
+			if err != nil {
+				return err
+			}
+			for _, floor := range plan.Floors {
+				for _, room := range floor.Rooms {
+					if id, ok := byBuilding[row.BuildingId][room.Key]; ok {
+						out[id] = &RoomOwner{row.Token, row.Name, room.Key, room.Name, floor.Name}
+					}
+				}
+			}
+		}
+		if len(out) != len(bindings) {
+			return ErrBuildingConflict
+		}
+		return nil
+	})
+	return out, err
+}
+
 type PublishedBuildingPlan struct {
 	Building   *Building
 	Version    BuildingVersion
 	Rooms      []BuildingSpace
+	RoomFences []roomFence
 	Placements []Placement
 	Devices    []*Device
 	// Like the placements these keep their places for every caller. Whoever serves them withholds those.
@@ -66,6 +135,15 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 			return gorm.ErrRecordNotFound
 		}
 		live.Building = &b
+		if BuildingsPreview() && auth.Authorize(ctx, auth.DeviceRead) == nil {
+			owners, err := roomOwners(tx, b.ID)
+			if err != nil {
+				return err
+			}
+			if len(owners) != 0 || api.RoomFencesPreview() {
+				live.RoomFences = owners
+			}
+		}
 		if err := buildingVersion(tx, b.ID, *b.PublishedVersion, &live.Version); err != nil {
 			return err
 		}
