@@ -90,6 +90,7 @@
   "METRIC": "Metrik",
   "COMMAND": "Befehl",
   "DECODER": "Decoder",
+  "OUTCOME": "Grenzen für Ergebnis-Intents",
   "LOCATION": "Standort",
   "CONFIGURATION": "Konfiguration",
   "SEMANTICS": "Semantik",
