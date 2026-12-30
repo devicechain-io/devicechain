@@ -121,9 +121,12 @@ func TestNoConnectionOutlivesItsPlan(t *testing.T) {
 	s.joinWait = 3 * time.Second
 	s.Set(judged(t, s, press), time.Hour)
 	peer := <-accepted
-	began := time.Now()
 	s.Set(nil, 0)
-	require.Less(t, time.Since(began), 2*time.Second, "the connection was not cut")
+	select {
+	case <-s.workers:
+	default:
+		t.Fatal("the worker is still connected")
+	}
 	require.ErrorIs(t, <-redial, ErrStopped)
 	_, err := peer.Read(make([]byte, 1))
 	require.Error(t, err)
