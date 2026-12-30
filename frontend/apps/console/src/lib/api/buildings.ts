@@ -5,15 +5,16 @@
 // generated documents, so the first download does not carry them.
 import { GraphQLRequestError, gql, isForbiddenError, isStaleWrite, resolveAuthToken, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/buildings';
-import type { BuildingCreateRequest, BuildingsQuery, PlaceDeviceRequest, PublishedBuildingQuery, UnplaceDeviceRequest } from '@/gql/buildings/graphql';
+import type { BuildingCreateRequest, BuildingsQuery, BuildingViewQuery, PlaceDeviceRequest, PublishedBuildingQuery, UnplaceDeviceRequest } from '@/gql/buildings/graphql';
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import { serverErrorCode } from '@/i18n/signInError';
-import { refusedAsUnserved, unservedField } from './rolling-upgrade';
+import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
 
 export type Building = BuildingsQuery['buildings']['results'][number];
 export type BuildingPlan = NonNullable<PublishedBuildingQuery['publishedBuilding']>;
 export type BuildingFloor = BuildingPlan['floors'][number];
 export type BuildingRoom = BuildingFloor['rooms'][number];
+export type BuildingView = NonNullable<BuildingViewQuery['buildingView']>;
 export type FloorPicture = NonNullable<BuildingFloor['picture']>;
 
 /** The session this was called in: a request of an earlier one is neither sent nor answered. */
@@ -102,6 +103,34 @@ const PUBLISHED_BUILDING = graphql(`
           x
           y
           z
+        }
+      }
+    }
+  }
+`);
+
+const BUILDING_VIEW = graphql(`
+  query BuildingView($token: String!) {
+    buildingView(token: $token) {
+      name
+      positionWithheld
+      floors {
+        number
+        rooms {
+          key
+          areaToken
+          outline {
+            x
+            y
+          }
+          devices {
+            token
+            position {
+              x
+              y
+              z
+            }
+          }
         }
       }
     }
@@ -224,6 +253,11 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
       throw err;
     }
   });
+}
+
+/** The part of the live plan a member limited to some customers may see. Null without saying why. */
+export async function readBuildingView(token: string, session: Session): Promise<BuildingView | null> {
+  return (await servedAfterUpgrade(unservedField('Query', 'buildingView'), () => gql('device-management', BUILDING_VIEW, { token }, session))).buildingView;
 }
 
 /**

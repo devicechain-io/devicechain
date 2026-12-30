@@ -20,9 +20,11 @@ import { toDevice, toFloor, toRoom, type FloorSelection } from './floor-selectio
 import { rank } from './live';
 import { readingText, shownReading, stateText, type PlanDevice } from './plan-device';
 
+type ListFloor = Pick<BuildingFloor, 'key' | 'name'> & { rooms: Pick<BuildingFloor['rooms'][number], 'key' | 'name'>[] };
+
 interface ListProps {
   /** In the order they are shown. */
-  floors: BuildingFloor[];
+  floors: ListFloor[];
   devices: PlanDevice[];
   chosen: FloorSelection;
   onChoose: (selection: FloorSelection) => void;
@@ -54,7 +56,7 @@ export function RoomDeviceList({ floors, devices, chosen, onChoose }: ListProps)
   }, [chosen.floor]);
 
   const row = (d: PlanDevice) => <li key={d.token}><DeviceRow device={d} chosen={d === device} onChoose={() => onChoose(toDevice(chosen, d))} /></li>;
-  const rooms = (floor: BuildingFloor) => floor.rooms.map((room) => {
+  const rooms = (floor: ListFloor) => floor.rooms.map((room) => {
     const inside = inRoom.get(room.key) ?? [];
     const isChosen = chosen.room === room.key;
     return (

@@ -25,7 +25,7 @@ import { CreateBuilding } from './CreateBuilding';
 
 const PAGE_SIZE = 25;
 
-/** The server refuses anyone else. A member limited to some customers gets nothing about buildings. */
+/** The server refuses anyone else the list and the whole plan. A member limited to some customers opens a building by its address (CustomerBuilding). */
 export const mayReadBuildings = (claims: DecodedClaims | null) => hasAuthority(claims, 'device:read') && !isScoped(claims);
 
 export const mayEditBuildings = (claims: DecodedClaims | null) => mayReadBuildings(claims) && hasAuthority(claims, 'device:write');

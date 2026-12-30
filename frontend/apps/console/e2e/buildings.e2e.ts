@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { faults, fullPageShot } from './page-checks';
 import { expectPainted, watchPainted } from './painted';
-import { prepareReview } from './review-fixtures';
+import { prepareReview, sessionToken } from './review-fixtures';
 
 type Json = Record<string, unknown>;
 type Corner = [number, number];
@@ -496,4 +496,66 @@ test('signing out with unsaved rooms asks once, and leaves only when told to', a
   await expect(page.getByRole('textbox', { name: 'Name of the room' })).toBeHidden();
   await expect(page).not.toHaveURL(/juniper-house/);
   await expect(page.getByRole('dialog', { name: 'Leave without saving?' })).toBeHidden();
+});
+
+/** The rooms of two customers' areas on two floors, as the server gives them to a member limited to them. */
+const customerView = (withheld = false) => ({ buildingView: { name: building.name, positionWithheld: withheld, floors: [['plant', 'corridor', 'store'], ['switch']].map((keys, i) => ({
+  number: i + 1,
+  rooms: shapes.filter(([key]) => keys.includes(key)).map(([key, , corners]) => ({
+    key, areaToken: key === 'corridor' ? null : key, outline: corners.map(([x, y]) => ({ x: x - corners[0][0], y: y - corners[0][1] })),
+    devices: things.filter((d) => d[1] === key).map(([token, , , at]) => ({ token, position: withheld ? null : { x: at![0] - corners[0][0], y: at![1] - corners[0][1], z: 1 } })),
+  })),
+})) } });
+async function asCustomer(page: Page, baseURL: string, theme: string, width: number, language: string, answer: unknown) {
+  await serve(page, baseURL, theme, width, language, {
+    BuildingView: () => answer,
+    AreaByToken: ({ tokens }) => ({ areasByToken: (tokens as string[]).map((token) => ({ token, name: shapes.find(([key]) => key === token)![1] })) }),
+    DeviceNames: ({ tokens }) => ({ devicesByToken: (tokens as string[]).map((token) => ({ token, name: things.find((d) => d[0] === token)![2] })) }),
+  });
+  const [head, claims, tail] = sessionToken().split('.');
+  const token = [head, Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(claims, 'base64url').toString()), scp: ['customer:harbor'] })).toString('base64url'), tail].join('.');
+  await page.addInitScript((accessToken) => localStorage.setItem('dc-auth', JSON.stringify({ accessToken, refreshToken: accessToken })), token);
+  const asked: string[] = [];
+  page.on('request', (request) => { if (request.url().endsWith('/graphql')) asked.push(/(?:query|mutation)\s+(\w+)/.exec(request.postDataJSON().query)![1]); });
+  await page.goto(PLAN);
+  return asked;
+}
+
+for (const width of [1440, 390]) for (const theme of ['light', 'dark']) for (const [name, answer, says] of [
+  ['rooms', customerView(), 'Each room is drawn by itself'], ['withheld', customerView(true), 'not where it stands'], ['none', { buildingView: null }, 'This building is not available.'],
+] as const) test(`customer-${name} ${width} ${theme}`, async ({ page, baseURL }) => {
+  if (theme === 'dark') test.skip(!shots, 'its layout is the light one');
+  const asked = await asCustomer(page, baseURL!, theme, width, 'en', answer);
+  await expect(page.getByText(says).first()).toBeVisible();
+  await expect(page.locator('main polygon')).toHaveCount(name === 'none' ? 0 : 3);
+  await expect(page.locator('[data-pin]')).toHaveCount(name === 'rooms' ? 7 : 0);
+  if (name === 'rooms') await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-label', /9\.6/);
+  await page.evaluate(() => document.fonts.ready);
+  await fullPageShot(page, shots, `customer-${name}-${width}-${theme}`);
+  expect(await faults(page)).toEqual([]);
+  expect(asked.filter((op) => /^(Buildings?|BuildingByToken|PublishedBuilding|BuildingDraft|BuildingVersions|DeviceMetricVocabulary)$/.test(op))).toEqual([]);
+});
+
+for (const language of ['de', 'es', 'zh-CN']) test(`customer-withheld in ${language}, 390`, async ({ page, baseURL }) => {
+  await asCustomer(page, baseURL!, 'light', 390, language, customerView(true));
+  await expect(page.locator('main polygon')).toHaveCount(3);
+  await fullPageShot(page, shots, `customer-withheld-${language}-390`);
+  expect(await faults(page)).toEqual([]);
+});
+
+test('a customer picks a floor, a room and a device with the keyboard at 390 px', async ({ page, baseURL }) => {
+  await asCustomer(page, baseURL!, 'light', 390, 'en', customerView());
+  await page.getByRole('radio', { name: 'Floor 1' }).focus();
+  await page.keyboard.press('ArrowRight', { delay: 80 });
+  await expect(page.getByRole('radio', { name: 'Floor 2' })).toBeChecked();
+  await expect(page.locator('[data-pin]')).toHaveCount(1);
+  await page.keyboard.press('Tab');
+  await expect(page.locator('[data-pin="meter-1"]')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('chosen-device')).toContainText('Switch room, Floor 2');
+  await page.getByRole('button', { name: /Cold store temperature/ }).last().focus();
+  await page.keyboard.press('Space');
+  await expect(page.getByRole('radio', { name: /^Floor 1/ })).toBeChecked();
+  await expect(page.locator('[data-pin="cold-1"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-room-drawing]').filter({ has: page.locator('[data-pin="cold-1"]') })).toBeInViewport();
 });

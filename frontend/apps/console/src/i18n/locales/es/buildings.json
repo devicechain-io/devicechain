@@ -254,5 +254,10 @@
   "areaUnlink": "Quitar vínculo",
   "problem_area": "El área vinculada {{token}} se eliminó o cambió de ID. Elige otra área o quita el vínculo.",
   "floorsOff": "Los planos con varias plantas están desactivados en esta instancia. Este plano se puede ver, pero no cambiar aquí; aún puedes colocar dispositivos.",
-  "versionArea": "La versión {{version}} vincula una sala a un área que se eliminó o cambió de ID, así que no se puede copiar al borrador."
+  "versionArea": "La versión {{version}} vincula una sala a un área que se eliminó o cambió de ID, así que no se puede copiar al borrador.",
+  "viewFloor": "Planta {{number}}",
+  "roomsApart": "Cada sala está dibujada por separado. El orden no indica dónde están en el edificio.",
+  "viewWithheld": "Ves en qué sala está cada dispositivo, pero no su lugar exacto. Para eso necesitas permiso para leer las posiciones de instalación.",
+  "notAvailable": "Este edificio no está disponible.",
+  "viewFailed": "No se pudo leer el edificio. Inténtalo de nuevo."
 }

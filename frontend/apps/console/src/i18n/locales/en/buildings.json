@@ -254,5 +254,10 @@
   "areaUnlink": "Remove link",
   "problem_area": "The linked area {{token}} was deleted or changed its ID. Choose another area or remove the link.",
   "floorsOff": "Plans with several floors are switched off on this instance. This plan can be viewed but not changed here; devices can still be placed.",
-  "versionArea": "Version {{version}} links a room to an area that was deleted or changed its ID, so it cannot be copied to the draft."
+  "versionArea": "Version {{version}} links a room to an area that was deleted or changed its ID, so it cannot be copied to the draft.",
+  "viewFloor": "Floor {{number}}",
+  "roomsApart": "Each room is drawn by itself. Their order says nothing about where they are in the building.",
+  "viewWithheld": "You see which room a device is in, but not where it stands. That needs the right to read installed positions.",
+  "notAvailable": "This building is not available.",
+  "viewFailed": "The building could not be read. Try again."
 }

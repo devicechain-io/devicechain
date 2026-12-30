@@ -254,5 +254,10 @@
   "areaUnlink": "Verknüpfung entfernen",
   "problem_area": "Der verknüpfte Bereich {{token}} wurde gelöscht oder hat eine andere ID. Wählen Sie einen anderen Bereich, oder entfernen Sie die Verknüpfung.",
   "floorsOff": "Pläne mit mehreren Stockwerken sind auf dieser Instanz ausgeschaltet. Dieser Plan kann angesehen, aber hier nicht geändert werden; Geräte lassen sich weiterhin platzieren.",
-  "versionArea": "Version {{version}} verknüpft einen Raum mit einem Bereich, der gelöscht wurde oder eine andere ID hat. Sie kann deshalb nicht in den Entwurf kopiert werden."
+  "versionArea": "Version {{version}} verknüpft einen Raum mit einem Bereich, der gelöscht wurde oder eine andere ID hat. Sie kann deshalb nicht in den Entwurf kopiert werden.",
+  "viewFloor": "Etage {{number}}",
+  "roomsApart": "Jeder Raum ist für sich gezeichnet. Die Reihenfolge sagt nichts darüber, wo die Räume im Gebäude liegen.",
+  "viewWithheld": "Sie sehen, in welchem Raum ein Gerät ist, aber nicht seine genaue Stelle. Dafür brauchen Sie das Recht, Einbaupositionen zu lesen.",
+  "notAvailable": "Dieses Gebäude ist nicht verfügbar.",
+  "viewFailed": "Das Gebäude konnte nicht gelesen werden. Versuchen Sie es erneut."
 }

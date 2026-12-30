@@ -254,5 +254,10 @@
   "areaUnlink": "移除关联",
   "problem_area": "关联的区域 {{token}} 已被删除或更改了 ID。请选择其他区域或移除关联。",
   "floorsOff": "此实例已关闭多楼层平面图。此平面图可以查看，但无法在这里更改；仍可放置设备。",
-  "versionArea": "版本 {{version}} 将某个房间关联到已被删除或更改了 ID 的区域，因此无法复制到草稿。"
+  "versionArea": "版本 {{version}} 将某个房间关联到已被删除或更改了 ID 的区域，因此无法复制到草稿。",
+  "viewFloor": "第 {{number}} 层",
+  "roomsApart": "每个房间单独绘制，排列顺序不代表它们在建筑中的位置。",
+  "viewWithheld": "你可以看到设备所在的房间，但看不到其确切位置。这需要读取安装位置的权限。",
+  "notAvailable": "此建筑不可用。",
+  "viewFailed": "无法读取此建筑。请重试。"
 }

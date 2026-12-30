@@ -6,7 +6,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { hasAuthority } from '@devicechain/client';
+import { hasAuthority, isScoped } from '@devicechain/client';
 import { useAuth } from '@/auth/AuthProvider';
 import { useTenantSession } from '@/auth/useTenantSession';
 import { Pencil } from 'lucide-react';
@@ -23,12 +23,13 @@ import { readBuilding, thisSession, type BuildingPlan, type Session } from '@/li
 import { useQuery } from '@/lib/hooks/use-query';
 import '@/i18n/lazy/buildings';
 import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
+import { CustomerBuilding } from './CustomerBuilding';
 import { FloorPicker } from './FloorPicker';
 import { byElevation, settled, toDevice, toFloor, toRoom, type FloorSelection } from './floor-selection';
-import { MAX_READ, deviceState, useActiveAlarms, useDeviceNames, useReadings, useRefresh, type DeviceState } from './live';
+import { useDeviceNames, useRefresh } from './live';
+import { LiveNotices, usePlanDevices } from './LiveDevices';
 import { PlanView } from './PlanView';
 import { RoomDeviceList } from './RoomDeviceList';
-import type { PlanDevice } from './plan-device';
 import { FLAT, PlanViews, type Shown } from './stack/PlanViews';
 import { useFloorPicture } from './useFloorPicture';
 
@@ -37,6 +38,8 @@ export default function BuildingPage() {
   const { token = '' } = useParams();
   const { claims } = useAuth();
   const session = useTenantSession();
+  // Another scope or other rights are another page: nothing that was read under the old ones stays.
+  if (isScoped(claims) && hasAuthority(claims, 'device:read')) return <CustomerBuilding key={JSON.stringify([session, token, claims?.scopeAnchors, claims?.authorities])} token={token} />;
   if (!mayReadBuildings(claims)) return <PageShell title={token}><EmptyState description={t('notAllowed')} /></PageShell>;
   return <Building key={`${session} ${token}`} token={token} />;
 }
@@ -66,7 +69,6 @@ function Building({ token }: { token: string }) {
 
 function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; session: Session }) {
   const { t } = useTranslation('buildings');
-  const { claims } = useAuth();
   const { placements, positionWithheld } = plan;
   const floors = useMemo(() => byElevation(plan.floors), [plan]);
   const several = floors.length > 1;
@@ -80,36 +82,9 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   const picture = useFloorPicture(plan.building.token, floor.picture?.token, session);
   const drawing = useRef<HTMLDivElement>(null);
 
-  const mayReadState = hasAuthority(claims, 'state:read');
-  const mayReadAlarms = hasAuthority(claims, 'alarm:read');
-  const crowded = placements.length > MAX_READ;
-  const here = placements.filter((p) => p.floorKey === chosen.floor);
-  const crowdedFloor = crowded && (!several || here.length > MAX_READ);
-  const asked = !crowded ? placements : crowdedFloor ? here.filter((p) => p.roomKey === chosen.room) : here;
-  const askedTokens = asked.map((p) => p.deviceToken).sort();
-  const readings = useReadings(askedTokens, mayReadState, session);
-  const alarms = useActiveAlarms(mayReadAlarms, session);
-
   const names = useDeviceNames(plan);
-
-  const askedKey = askedTokens.join('\n');
-  const devices = useMemo<PlanDevice[]>(() => {
-    const reads = new Set(askedKey.split('\n'));
-    return placements.map(({ deviceToken: token, floorKey, roomKey, point }) => ({
-      token, name: names.get(token) ?? null, floor: floorKey, room: roomKey, point,
-      readings: readings.get(token), unread: !reads.has(token), alarms: alarms.data?.of.get(token) ?? [],
-      state: deviceState(alarms.data?.of.get(token), readings.get(token)),
-    }));
-  }, [placements, askedKey, names, readings, alarms.data]);
-  const alarmsOn = useMemo(() => {
-    const on = new Map<string, { count: number; state: DeviceState }>();
-    for (const { floor: key, alarms: active, state } of devices) {
-      if (key === null || active.length === 0) continue;
-      const known = on.get(key);
-      on.set(key, { count: (known?.count ?? 0) + 1, state: known?.state === 'alarm' ? 'alarm' : state });
-    }
-    return on;
-  }, [devices]);
+  const live = usePlanDevices({ placements, names, chosen, several, session });
+  const { devices, alarmsOn } = live;
 
   function chooseInList(next: FloorSelection) {
     choose(next);
@@ -121,11 +96,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
     <div className="space-y-4">
       {stale && <Notice role="status">{t('stale')}</Notice>}
       {positionWithheld && <Notice>{t('withheld')}</Notice>}
-      {!mayReadState && <Notice>{t('noReadingRight')}</Notice>}
-      {!mayReadAlarms ? <Notice>{t('noAlarmRight')}</Notice>
-        : alarms.error ? <Notice role="status">{t('alarmsFailed')}</Notice>
-          : alarms.data?.complete === false && <Notice role="status">{t('alarmsPartial')}</Notice>}
-      {crowded && mayReadState && <Notice>{t(crowdedFloor ? 'crowded' : 'crowdedBuilding', { count: MAX_READ })}</Notice>}
+      <LiveNotices live={live} />
       {several && <p role="status" className="sr-only">{t('floorShown', { name: floor.name })}</p>}
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_23rem]">
         <div ref={drawing} className="min-w-0">

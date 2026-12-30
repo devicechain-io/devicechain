@@ -21,7 +21,9 @@ const UNMEASURED = { width: 720, height: 480 };
 const MARK = 15;
 
 interface PlanViewProps {
-  rooms: BuildingRoom[];
+  rooms: Pick<BuildingRoom, 'key' | 'name' | 'polygon'>[];
+  /** What is drawn, when a heading beside it already says so. The rooms carry no names then. */
+  label?: string;
   /** Those of this floor. */
   devices: PlanDevice[];
   /** The picture to draw, once it is there and wanted. */
@@ -33,7 +35,7 @@ interface PlanViewProps {
   onDevice: (device: PlanDevice) => void;
 }
 
-export function PlanView({ rooms, devices, picture, backdrop, chosen, onRoom, onDevice }: PlanViewProps) {
+export function PlanView({ rooms, label: heading, devices, picture, backdrop, chosen, onRoom, onDevice }: PlanViewProps) {
   const { t } = useTranslation('buildings');
   const [stage, measured] = useElementSize<HTMLDivElement>();
   const box = measured.width > 0 && measured.height > 0 ? measured : UNMEASURED;
@@ -45,7 +47,7 @@ export function PlanView({ rooms, devices, picture, backdrop, chosen, onRoom, on
 
   const drawn = outlines.map(({ room, corners }) => {
     const points = corners.map((corner) => toScreen(view, corner));
-    return { room, points, name: nameRect(room.name, points) };
+    return { room, points, name: heading === undefined ? nameRect(room.name, points) : undefined };
   });
   const order = new Map(rooms.map((room, i) => [room.key, i]));
   const names = new Map(rooms.map((room) => [room.key, room.name]));
@@ -70,7 +72,7 @@ export function PlanView({ rooms, devices, picture, backdrop, chosen, onRoom, on
         ))}
         <ScaleBar left={view.left + 4} top={box.height - 10} pixelsPerMetre={view.scale / lie.metresPerPixel} room={box.width * 0.3} />
       </svg>
-      <div role="group" aria-label={t('pins')}>
+      <div role="group" aria-label={heading ?? t('pins')}>
         {pins.map(({ device, left, top }) => {
           const reading = shownReading(device);
           // The value first: a long name is what gets cut.
