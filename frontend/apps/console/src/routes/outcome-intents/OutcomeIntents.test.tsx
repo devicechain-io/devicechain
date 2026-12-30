@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import '@/i18n/config';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphQLRequestError } from '@devicechain/client';
@@ -14,7 +14,9 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({
   claims: { typ: 'access', tenant: 'acme', username: 'cat@example.com', authorities: h.authorities, scopeAnchors: [], actingAsSuperuser: h.superuser },
   identityToken: 'session', logout: vi.fn(), stepUp: vi.fn(),
 }) }));
-import { active, approved, DIGEST, publication, run, TERMS, trial } from './fixtures';
+import { active, approved, DIGEST, minutes, publication, run, SPEC, TERMS, trial } from './fixtures';
+import type { OutcomeDeliveryStatus } from '@/gql/outcome-runs/graphql';
+import OutcomeIntentPage from './OutcomeIntentPage';
 import OutcomeIntentsPage from './OutcomeIntentsPage';
 
 const ALL = ['intent:read', 'intent:write', 'intent:actuation-policy', 'device:read', 'device:write', 'fleet:operate'];
@@ -48,8 +50,9 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
-const show = (path = '/outcome-intents') => render(<MemoryRouter initialEntries={[path]}><ConfirmProvider><Routes>
+const show = (path = '/outcome-intents/room-201-comfort') => render(<MemoryRouter initialEntries={[path]}><ConfirmProvider><Routes>
   <Route path="outcome-intents" element={<OutcomeIntentsPage />} />
+  <Route path="outcome-intents/:token" element={<OutcomeIntentPage />} />
 </Routes></ConfirmProvider></MemoryRouter>);
 const button = (name: string | RegExp) => screen.findByRole<HTMLButtonElement>('button', { name });
 const confirmWith = async (name: string) => fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name }));
@@ -132,4 +135,79 @@ describe('the list', () => {
     expect((await screen.findAllByText(/upgrade/)).length).toBeGreaterThan(0);
     expect(screen.queryByText('No outcome intent has been published yet.')).toBeNull();
   });
+});
+
+describe('one outcome intent', () => {
+  it('retires exactly the version it shows', async () => {
+    show();
+    const retire = await button('Retire');
+    await waitFor(() => expect(retire.disabled).toBe(false));
+    fireEvent.click(retire); await confirmWith('Retire');
+    await waitFor(() => expect(sent('mutation RetireOutcomeIntent(')[0]?.[2]).toEqual({ token: 'room-201-comfort', version: 3 }));
+  });
+
+  it('does not go back to an older answer while it asks again after a failure', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+    show();
+    await screen.findByText('Approved, not started');
+    answers['query OutcomeExecutions('] = refuse('no answer');
+    fireEvent.click(await button('Refresh'));
+    await screen.findByText(/It is not known whether this version is started/);
+    answers['query OutcomeExecutions('] = () => new Promise(() => {});
+    await waitFor(async () => expect((await button('Refresh')).disabled).toBe(false));
+    fireEvent.click(await button('Refresh'));
+    await waitFor(() => expect(sent('query OutcomeExecutions(')).toHaveLength(3));
+    expect(screen.queryByText('Approved, not started')).toBeNull();
+    screen.getByText(/It is not known whether this version is started/);
+  });
+
+  it('shows the state of a replaced run until it ended', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ version: 4 }), publication({ retired: true, trial: null }));
+    answers['query OutcomeExecutions('] = runs(active());
+    show();
+    const notice = (await screen.findByText(/Version 3 was replaced, but it is still started/)).parentElement!;
+    within(notice).getByText('May change the setting');
+    cleanup();
+    answers['query OutcomeExecutions('] = runs(active({ state: 'CLOSED', stoppedAt: minutes(-1) }));
+    show();
+    await screen.findByText(/A trial changes nothing on the device/);
+    expect(screen.queryByText(/still started/)).toBeNull();
+  });
+
+  it('shows every part of a time limit and a very small one exactly', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ spec: SPEC.replace('"minIntervalSeconds":1800', '"minIntervalSeconds":90061')
+      .replace('"scale":10', '"scale":2000000000000000000').replace('"minProgress":2', '"minProgress":1') }));
+    show();
+    await screen.findByText('1 day 1 hour 1 minute 1 second');
+    screen.getByText(/^1\/2,000,000,000,000,000,000 °C within/);
+  });
+
+  it('reads a version older than the newest 100 by itself', async () => {
+    answers['query OutcomeIntents('] = ({ version }) => version
+      ? { outcomeIntents: { rows: version === 1 ? [publication({ version: 1, retired: true, trial: null, publisher: 'first@example.com' })] : [], nextCursor: null } }
+      : { outcomeIntents: { rows: [publication({ version: 101 })], nextCursor: 'more' } };
+    show('/outcome-intents/room-201-comfort?version=1');
+    await screen.findByText(/first@example.com/);
+    expect(sent('query OutcomeIntents(').slice(-1)[0][2]).toMatchObject({ token: 'room-201-comfort', version: 1 });
+    cleanup();
+    show('/outcome-intents/room-201-comfort?version=0');
+    await waitFor(() => expect(screen.queryByText(/Loading outcome intents/)).toBeNull());
+    expect(sent('query OutcomeIntents(').every(call => call[2].version !== 0)).toBe(true);
+  });
+
+  it('says why a run ended and that its last change may still apply', async () => {
+    answers['query OutcomeExecutions('] = runs(active({ state: 'CLOSED', stoppedAt: minutes(-5), stopCode: 'OVERSHOOT', deliveryStatus: 'HANDED' }));
+    show();
+    expect((await screen.findAllByText(/crossed the whole wanted range/)).length).toBe(1);
+    screen.getByText(/It may still apply, also after Stop/);
+    screen.getByText('OVERSHOOT');
+  });
+
+  it.each<[OutcomeDeliveryStatus, RegExp]>([['UNKNOWN', /not known whether the last change reached the device/], ['REPORTED', /has not confirmed that it applied it/], ['APPLIED', /confirmed as applied/]])(
+    'tells what became of the last change when its delivery is %s', async (deliveryStatus, words) => {
+      answers['query OutcomeExecutions('] = runs(active({ lastBulkChange: null, deliveryStatus }));
+      show();
+      await screen.findByText(words);
+      screen.getByText('Not kept any more');
+    });
 });
