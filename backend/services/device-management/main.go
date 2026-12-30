@@ -33,6 +33,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
@@ -613,6 +614,15 @@ func newStoreHold(consumer string) *storehold.Holder {
 	return storehold.New(Microservice, consumer, storehold.RDBProbe(RdbManager))
 }
 
+func configureIntentPreviews(api *model.Api) error {
+	var err error
+	if api.IntentActing, err = config.IntentExecutionPreviewEnabled(os.Getenv); err != nil {
+		return err
+	}
+	api.OutcomePreview, err = outcome.PreviewEnabled()
+	return err
+}
+
 // buildApis builds the service's two Apis over the relational store and the broker: the
 // plain Api every GraphQL resolver writes through, and the caching decorator the inbound
 // resolution path reads through.
@@ -646,7 +656,7 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if err := configureSnapshotScalePreview(api, os.Getenv); err != nil {
 		return nil, nil, err
 	}
-	if api.IntentActing, err = config.IntentExecutionPreviewEnabled(os.Getenv); err != nil {
+	if err := configureIntentPreviews(api); err != nil {
 		return nil, nil, err
 	}
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
