@@ -20,6 +20,8 @@
 //   layout.html?surface=chrome             narrow chrome: every sidebar section open, the language picker at
 //                                          the user menu's width, and a form row whose first field holds a
 //                                          value longer than the field
+//   layout.html?surface=alarm-tabs         an alarm table grouped by device type, with 24 long type names
+//   layout.html?surface=fleet-name         a 500 px fleet table whose first device has no name and a long ID
 //   &menu=1                                (canvas) the page's Add widget button above the canvas
 //   &labels=none                           (versions) a history in which no version has a label
 //   &lang=es                               the locale (default en)
@@ -37,7 +39,10 @@ import '@/i18n/config';
 import '@fontsource-variable/inter';
 import '@/index.css';
 
-import { parseDashboardDefinition, SyntheticDataSource } from '@devicechain/dashboards';
+import {
+  parseDashboardDefinition, SyntheticDataSource,
+  type AlarmStreamSink, type AlarmSubscription, type DatasourceSelector, type MemberSink,
+} from '@devicechain/dashboards';
 import BroadcastPlayer from '@devicechain/host-widgets/broadcast';
 import '@devicechain/host-widgets/broadcast.css';
 import { createBuiltinWidgetRegistry, DashboardRenderer } from '@devicechain/widgets';
@@ -231,6 +236,35 @@ function Wall({ longTitle }: { longTitle: boolean }) {
   );
 }
 
+// Data past what a board's own shape allows for: many device types, and one very long device ID.
+class LongDataSource extends SyntheticDataSource {
+  override subscribeAlarms(subscription: AlarmSubscription, sink: AlarmStreamSink) {
+    if (!subscription.countByDeviceType) return super.subscribeAlarms(subscription, sink);
+    const typeCounts = Array.from({ length: 24 }, (_, i) => ({
+      deviceType: { token: `type-${i}`, name: `Refrigerated container monitoring unit model ${i + 1}` },
+      severity: 'CRITICAL', count: 1,
+    }));
+    sink.next({ alarms: [], total: typeCounts.length, typeCounts });
+    return () => {};
+  }
+
+  override subscribeMembers(_datasource: DatasourceSelector, sink: MemberSink) {
+    const token = 'IMPORTEDCOLDSTORAGEUNIT'.repeat(4);
+    sink.roster({ members: [{ token, name: null }], total: 1, unbound: false });
+    sink.next({ id: token, deviceToken: token, eventType: 0, occurredTime: new Date().toISOString(), name: 'temperature', value: 4, classifier: null });
+    return () => {};
+  }
+}
+
+function OneWidget({ widget, width }: { widget: Record<string, unknown>; width?: number }) {
+  const [hub] = useState(() => new LongDataSource());
+  return (
+    <div style={{ width }}>
+      <DashboardRenderer definition={parseDashboardDefinition({ title: 'x', widgets: [widget] })} hub={hub} seedHistory={false} />
+    </div>
+  );
+}
+
 function Ready({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.gate = 'ready';
@@ -331,6 +365,17 @@ async function main() {
         </>
       );
     }
+  } else if (surface === 'alarm-tabs') {
+    page = <OneWidget widget={{
+      id: 'alarms', type: 'alarm-table', layout: { base: { mode: 'grid', col: 0, row: 0, cols: 6, rows: 4 } },
+      options: { groupBy: 'deviceType' },
+    }} />;
+  } else if (surface === 'fleet-name') {
+    page = <OneWidget width={500} widget={{
+      id: 'fleet', type: 'fleet-table', layout: { base: { mode: 'grid', col: 0, row: 0, cols: 12, rows: 6 } },
+      datasource: { kind: 'anchor', anchor: { relationship: 'assigned-to', targetType: 'area', targetToken: 'plant' }, measurements: ['temperature'] },
+      options: {},
+    }} />;
   } else if (surface === 'chrome') {
     page = <Chrome />;
   } else if (surface === 'label') {
