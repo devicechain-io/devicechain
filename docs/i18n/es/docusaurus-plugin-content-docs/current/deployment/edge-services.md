@@ -887,6 +887,8 @@ Usa un solo agente por identidad de pasarela. A un agente anterior a v2.1 nunca 
 
 Antes de volver a usar el token de un dispositivo para otro, asegúrate de que la sesión del dispositivo anterior con el agente ha terminado y de que ese dispositivo no puede volver a conectarse. El agente entrega a quien escuche en el topic de comandos de ese token.
 
+La configuración a través de una pasarela (vista previa) tiene el mismo límite, y alguno más: si eliminas un dispositivo y vuelves a usar su token para otro detrás de la misma pasarela, el agente conserva el historial de entregas del dispositivo anterior. Un resultado tardío del anterior puede entonces registrarse como del nuevo, y una solicitud que el anterior dejó en espera puede obtener la configuración del nuevo. Usa un token nuevo para cada dispositivo nuevo.
+
 **Cuando el resultado es `UNKNOWN`.** Puede que el dispositivo haya actuado. Comprueba el dispositivo antes de enviar el comando de nuevo.
 
 **Reclamaciones de control.** Un comando que pasa por un agente no queda cubierto por las reclamaciones de control, porque el agente lo entrega más tarde. Un inquilino que las hace cumplir no puede enviar comandos por esta vía: quedan sin entregar hasta que caducan. Un inquilino que ha enviado comandos a través de un agente no puede activar ese cumplimiento.

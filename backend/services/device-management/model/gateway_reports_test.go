@@ -228,20 +228,28 @@ func TestGatewaySessionAndExpiry(t *testing.T) {
 }
 
 func TestGatewayExpiredStatusAfterTakeover(t *testing.T) {
-	for _, change := range []string{"roundtrip", "direct"} {
+	for _, change := range []string{"roundtrip", "direct", "unconfirmed", "rebound"} {
 		t.Run(change, func(t *testing.T) {
 			clock := fakeSyncClock(t)
 			api, ctx, subject, status := gatewayConfigFixture(t)
 			route, err := api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, "", childSync))
 			require.NoError(t, err)
-			_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
-			require.NoError(t, err)
+			if change != "unconfirmed" {
+				_, err = api.HandleGatewayReport(ctx, "i", subject, gatewayFrame(t, route.AssignmentID, childSync))
+				require.NoError(t, err)
+			}
 			clock.advance(2 * time.Hour)
-			if change == "direct" {
+			switch change {
+			case "direct":
 				api.GatewayDesiredInstance = "i"
 				_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
 				require.NoError(t, err)
-			} else {
+			case "rebound": // another session replaced the expired assignment
+				open, err := ota.EncodeGatewayReport(ota.GatewayConfigRoute{SessionID: "next", AssignmentID: ota.GatewayConfigOpen}, []byte(childSync))
+				require.NoError(t, err)
+				_, err = api.HandleGatewayReport(ctx, "i", subject, open)
+				require.NoError(t, err)
+			case "roundtrip":
 				for _, token := range []string{"b", "a"} {
 					_, err = api.AssignDeviceGateway(ctx, "dev", token)
 					require.NoError(t, err)
@@ -254,6 +262,28 @@ func TestGatewayExpiredStatusAfterTakeover(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With the preview off, a direct sync looks at gateway bindings only for a device that has a gateway.
+func TestGatewayDirectSyncStatements(t *testing.T) {
+	api, ctx, _, _ := gatewayConfigFixture(t)
+	bindings := 0
+	require.NoError(t, api.RDB.DB(ctx).Callback().Update().Before("gorm:update").Register("binding_update", func(tx *gorm.DB) {
+		if tx.Statement.Table == "gateway_bindings" {
+			bindings++
+		}
+	}))
+	require.NoError(t, api.RDB.DB(ctx).Callback().Query().Before("gorm:query").Register("binding_query", func(tx *gorm.DB) {
+		if tx.Statement.Table == "gateway_bindings" {
+			bindings++
+		}
+	}))
+	_, err := api.SyncDeviceConfiguration(ctx, "other", 0)
+	require.NoError(t, err)
+	require.Zero(t, bindings)
+	_, err = api.SyncDeviceConfiguration(ctx, "dev", 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, bindings)
 }
 
 func TestGatewayBoundReports(t *testing.T) {

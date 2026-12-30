@@ -38,6 +38,7 @@ func TestGatewayConfigurationOnPostgres(t *testing.T) {
 		"TestGatewayChallengeReplay":            TestGatewayChallengeReplay,
 		"TestGatewayDesiredRoutes":              TestGatewayDesiredRoutes,
 		"TestGatewayDesiredStaleBinding":        TestGatewayDesiredStaleBinding,
+		"TestGatewayDirectSyncStatements":       TestGatewayDirectSyncStatements,
 		"TestGatewayDisabledAtCommit":           TestGatewayDisabledAtCommit,
 		"TestGatewayEnforceReplies":             TestGatewayEnforceReplies,
 		"TestGatewayPreviousSession":            TestGatewayPreviousSession,
