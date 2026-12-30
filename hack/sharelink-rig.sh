@@ -742,11 +742,13 @@ selftest_overlap() {
   local seen=0 looks=0 pid
   sleep 1 &
   pid=$!
+  # shellcheck disable=SC2329 # watch_upgrade calls it
   late_pod() { looks=$((looks + 1)); kill -0 "$pid" 2>/dev/null || seen=1; }
   watch_upgrade "$pid" 2 late_pod
   ((seen == 1)) || fail "selftest: a pod Ready after the last sample was not seen"
   sleep 1 &
   pid=$! seen=0 looks=0
+  # shellcheck disable=SC2329 # watch_upgrade calls it
   no_pod() { looks=$((looks + 1)); }
   watch_upgrade "$pid" 2 no_pod
   ((seen == 0 && looks >= 2)) || fail "selftest: an overlap was reported without a pod, or nothing looked (looks $looks)"
