@@ -95,6 +95,7 @@ var knownRefusalCodes = map[string]bool{
 	"DEVICE_NOT_EARMARKED":                             true,
 	"DEVICE_NOT_FOUND":                                 true,
 	"DEVICE_NOT_REGISTERED":                            true,
+	"DEVICE_PLACED_ELSEWHERE":                          true,
 	"DEVICE_REPLACED":                                  true,
 	"DEVICE_TOKEN_COLLISION":                           true,
 	"DEVICE_TYPE_MISMATCH":                             true,

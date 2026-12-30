@@ -88,7 +88,8 @@ func TestPlanarRingFixRounding(t *testing.T) {
 
 func TestPlanarRingContainsAllocations(t *testing.T) {
 	result := testing.Benchmark(BenchmarkPlanarRingContains)
-	if result.MemAllocs != 0 {
+	// MemAllocs also counts what the runtime allocates beside the loop.
+	if result.AllocsPerOp() != 0 {
 		t.Errorf("Contains: %s %s", result, result.MemString())
 	}
 }
