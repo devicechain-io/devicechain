@@ -94,6 +94,28 @@ func goodRequest() StartBackfillRequest {
 
 func startCtx() context.Context { return core.WithTenant(context.Background(), "acme") }
 
+func TestBackfillExcludesWindows(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	require.NoError(t, api.RDB.Database.AutoMigrate(&CalculatedBackfill{}))
+	doc := cleanPlan()
+	doc.Calculated = append(doc.Calculated, CalculatedPlanMetric{Key: "mean",
+		Expression: `window.avg(voltage, "15m")`, DataType: "DOUBLE", NewInVersion: true})
+	api.Backfill = newRuntime(&fakePlans{doc: doc})
+	req := goodRequest()
+	req.MetricKeys = []string{"power", "mean"}
+	_, err := api.StartBackfill(startCtx(), req, "")
+	refusedAs(t, err, "mean")
+
+	req.MetricKeys = nil
+	job, err := api.StartBackfill(startCtx(), req, "")
+	require.NoError(t, err)
+	assert.JSONEq(t, `["power"]`, string(job.MetricKeys))
+	assert.Contains(t, string(job.Warnings), "mean")
+	doc.Calculated[0].NewInVersion = false
+	_, err = api.StartBackfill(startCtx(), req, "")
+	refusedAs(t, err, "window")
+}
+
 // refusedAs asserts err is an INVALID_VALUE refusal whose sentence contains want.
 func refusedAs(t *testing.T, err error, want string) {
 	t.Helper()

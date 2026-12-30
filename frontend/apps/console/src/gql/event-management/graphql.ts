@@ -30,7 +30,8 @@ export type CalculatedMetricBackfillInput = {
    * The calculated metrics to fill. Omit to fill the metrics that are new in the version, those
    * its previous published version did not calculate; a version with none then needs them named.
    * A metric whose formula changed since an earlier version may be named, and is flagged in
-   * warnings.
+   * warnings. Naming a metric that uses a window average refuses the request. The default
+   * selection skips these metrics with a warning and requires at least one metric it can fill.
    */
   metricKeys?: Array<string> | null | undefined;
   /** The token of the device profile. */

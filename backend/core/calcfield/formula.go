@@ -157,10 +157,10 @@ func (e *Env) compile(def Definition, staticCeiling uint64) (*Formula, error) {
 		return nil, &CostError{Key: def.Key, EstimatedMax: est.Max, Ceiling: staticCeiling}
 	}
 	// No cel.CostLimit: the static gate above is the bound (see CostCeiling).
-	var program cel.Program
-	if walk.window.Length == 0 {
-		program, err = e.cel.Program(ast)
+	if w.windowCall != nil {
+		bindAverage(ast.NativeRep(), w.windowCall)
 	}
+	program, err := e.cel.Program(ast)
 	if err != nil {
 		return refuse(fmt.Errorf("build program: %w", err))
 	}
@@ -261,6 +261,10 @@ func (f *Formula) Eval(s *Sample) Result {
 	if _, ok := f.Window(); ok {
 		return Result{Skip: SkipEvalError, Err: errors.New("window averages are not available")}
 	}
+	return f.eval(s, s)
+}
+
+func (f *Formula) eval(s *Sample, inputs cel.Activation) Result {
 	if s.env != f.env {
 		return Result{Skip: SkipEvalError, Err: errForeignSample}
 	}
@@ -274,7 +278,7 @@ func (f *Formula) Eval(s *Sample) Result {
 			return Result{Skip: r}
 		}
 	}
-	out, _, err := f.program.Eval(s)
+	out, _, err := f.program.Eval(inputs)
 	if err != nil {
 		return Result{Skip: classify(err), Err: err}
 	}
