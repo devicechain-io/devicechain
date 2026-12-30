@@ -3,6 +3,7 @@ module github.com/devicechain-io/dc-user-management
 go 1.27.0
 
 require (
+	github.com/beevik/etree v1.8.1
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/devicechain-io/dc-automation v0.0.0-00010101000000-000000000000
 	github.com/devicechain-io/dc-microservice v0.0.1
@@ -17,6 +18,7 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/rs/zerolog v1.35.1
+	github.com/russellhaering/goxmldsig v1.6.2
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
@@ -67,6 +69,7 @@ require (
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
+	github.com/jonboulle/clockwork v0.5.0 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect

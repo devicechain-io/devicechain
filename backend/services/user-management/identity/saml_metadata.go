@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/beevik/etree"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/devicechain-io/dc-user-management/iam"
 )
@@ -26,7 +28,7 @@ import (
 const (
 	maxSamlMetadataBytes = 256 << 10
 	maxSamlMetadataDepth = 32
-	maxSamlMetadataNodes = 5000
+	maxSamlMetadataNodes = 5000 // elements and attributes
 	maxSamlCertificates  = 10
 	maxSamlEntityID      = 512
 	maxSamlSsoURL        = 2048
@@ -41,12 +43,16 @@ const (
 	xmlDsigNS           = "http://www.w3.org/2000/09/xmldsig#"
 )
 
+const utf8BOM = "\xef\xbb\xbf"
+
 // xmlNode is an element of a small document that was read whole under the bounds above.
 type xmlNode struct {
 	name     xml.Name
 	attrs    []xml.Attr
 	children []*xmlNode
 	text     strings.Builder
+	// el is the element it was made from, where samlTree made it.
+	el *etree.Element
 }
 
 // attr returns an attribute that has no namespace, which is how SAML declares all of its own.
@@ -71,19 +77,21 @@ func (n *xmlNode) all(space, local string) []*xmlNode {
 	return out
 }
 
-// readBoundedXML reads one document. It refuses what a metadata document never needs and a
+// readBoundedXML reads one document. It refuses what a SAML document never needs and a
 // hostile one uses: a DTD (and so every entity but the five predefined ones), processing
 // instructions, another encoding than UTF-8, deep nesting, repeated attributes, and anything
 // but space and comments outside the one root element.
+//
+// Its errors go on after the name of the document, and quote nothing of it.
 func readBoundedXML(doc []byte) (*xmlNode, error) {
 	if len(doc) > maxSamlMetadataBytes {
-		return nil, invalid("the metadata is larger than %d KiB", maxSamlMetadataBytes>>10)
+		return nil, fmt.Errorf("is larger than %d KiB", maxSamlMetadataBytes>>10)
 	}
 	// The decoder checks this in text only, not in a comment or a name.
 	if !utf8.Valid(doc) {
-		return nil, invalid("the metadata is not well-formed XML in UTF-8")
+		return nil, errors.New("is not well-formed XML in UTF-8")
 	}
-	d := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(doc, []byte("\xef\xbb\xbf"))))
+	d := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(doc, []byte(utf8BOM))))
 	var root *xmlNode
 	var open []*xmlNode
 	nodes := 0
@@ -94,23 +102,23 @@ func readBoundedXML(doc []byte) (*xmlNode, error) {
 		}
 		if err != nil {
 			// The parser's message can quote the document.
-			return nil, invalid("the metadata is not well-formed XML in UTF-8")
+			return nil, errors.New("is not well-formed XML in UTF-8")
 		}
 		switch tok := tok.(type) {
 		case xml.Directive:
-			return nil, invalid("the metadata must not contain a document type declaration")
+			return nil, errors.New("must not contain a document type declaration")
 		case xml.ProcInst:
 			if !first || tok.Target != "xml" {
-				return nil, invalid("the metadata must not contain processing instructions")
+				return nil, errors.New("must not contain processing instructions")
 			}
 		case xml.StartElement:
-			if nodes++; nodes > maxSamlMetadataNodes || len(open) >= maxSamlMetadataDepth {
-				return nil, invalid("the metadata has too many or too deeply nested elements")
+			if nodes += 1 + len(tok.Attr); nodes > maxSamlMetadataNodes || len(open) >= maxSamlMetadataDepth {
+				return nil, errors.New("has too many or too deeply nested elements")
 			}
 			seen := make(map[xml.Name]bool, len(tok.Attr))
 			for _, a := range tok.Attr {
 				if seen[a.Name] {
-					return nil, invalid("the metadata repeats an attribute on one element")
+					return nil, errors.New("repeats an attribute on one element")
 				}
 				seen[a.Name] = true
 			}
@@ -120,7 +128,7 @@ func readBoundedXML(doc []byte) (*xmlNode, error) {
 				parent := open[len(open)-1]
 				parent.children = append(parent.children, n)
 			case root != nil:
-				return nil, invalid("the metadata has more than one root element")
+				return nil, errors.New("has more than one root element")
 			default:
 				root = n
 			}
@@ -131,12 +139,12 @@ func readBoundedXML(doc []byte) (*xmlNode, error) {
 			if len(open) > 0 {
 				open[len(open)-1].text.Write(tok)
 			} else if len(bytes.TrimSpace(tok)) > 0 {
-				return nil, invalid("the metadata has text outside its root element")
+				return nil, errors.New("has text outside its root element")
 			}
 		}
 	}
 	if root == nil {
-		return nil, invalid("the metadata is empty")
+		return nil, errors.New("is empty")
 	}
 	return root, nil
 }
@@ -151,7 +159,7 @@ func readBoundedXML(doc []byte) (*xmlNode, error) {
 func parseSamlMetadata(doc string, now time.Time) (*iam.SamlProposal, error) {
 	root, err := readBoundedXML([]byte(doc))
 	if err != nil {
-		return nil, err
+		return nil, invalid("the metadata %v", err)
 	}
 	if root.name != (xml.Name{Space: samlMetadataNS, Local: "EntityDescriptor"}) {
 		return nil, invalid("the metadata must be one EntityDescriptor, the description of one identity provider")
