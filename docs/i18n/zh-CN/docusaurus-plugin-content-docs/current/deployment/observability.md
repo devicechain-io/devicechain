@@ -790,7 +790,7 @@ UPDATE "event-management".calculated_backfills
 | `devicechain_devicestate_state_inflight` | 写入器持有事件，包括等待批提交。 |
 | `devicechain_devicestate_state_collect_full_total` | 未等满等待时间就达到 `projection.maxBatch` 的批次数。占 `state_batch_size` 观测的比例接近 100% 表示有积压。 |
 | `devicechain_devicestate_state_handoff_depth` | 写入器接收完一批时，交接通道中仍在等待的事件数。接近通道大小且批次已满，说明限制在写入器或数据库；接近 0 且很少满批是涓流，属正常。 |
-| `devicechain_devicestate_state_batch_conflict_retries_total` | 因事务冲突（死锁受害者或序列化失败）而丢失、并原样重新执行一次的批次数。两次都丢失的批次也计入 `state_batch_fallbacks_total`。通常为 0。 |
+| `devicechain_devicestate_state_batch_conflict_retries_total` | 因事务冲突（成为死锁受害者或发生序列化失败）而中止、随后原样重试一次的批次数。两次尝试都因冲突而中止的批次也计入 `state_batch_fallbacks_total`。通常为 0。 |
 
 `state_duration_seconds` 从写入器取得事件计到批提交，包括最多 `projection.lingerMillis` 的填批等待以及等待其他写入器接收完它那一批的时间。
 
@@ -863,7 +863,7 @@ UPDATE "event-management".calculated_backfills
 - `inMemoryCache.credentialCacheMiB`：每 1,000 台出示凭据的设备 1.4。一个事件走其中一条路径，所以两者由不同的设备填满。
 - 服务的内存限制：2 × (3 × `perDeviceCacheMiB` + `credentialCacheMiB` + 36 + 60) MiB。36 是两个小缓存，60 是服务的其余部分。默认的 768Mi 就是默认上限下的这条规则。该规则把三个逐设备缓存都按写满计算，而在这些规模下只有按令牌缓存会满，所以偏保守。
 
-60,000 台按令牌解析的设备，将 `perDeviceCacheMiB` 设为 240，内存限制设为 1.7Gi。`DeviceLookupCacheTooSmall` 在某副本的缓存已满且在 15 分钟内淘汰超过 5% 的查找时触发；它表明设备群已超出该设置。按类型和租户的配置、分组范围缓存各 4,096 条或 4 MiB。满时移除最近最少使用条目；插入时也从该端移除过期条目，遇到首个未过期即停止。NATS 报告不存在的结果不缓存。
+60,000 台按令牌解析的设备，将 `perDeviceCacheMiB` 设为 240，内存限制设为 1.7Gi。当某个副本的缓存已满，且连续 15 分钟有超过 5% 的查找导致缓存条目被淘汰时，`DeviceLookupCacheTooSmall` 触发；它表明设备群已超出该设置。按类型和租户的配置、分组范围缓存各 4,096 条或 4 MiB。满时移除最近最少使用条目；插入时也从该端移除过期条目，遇到首个未过期即停止。NATS 报告不存在的结果不缓存。
 
 **变更同时到达所有副本，存活时间只兜底丢失的消息。** 使已缓存值失效的变更（设备更新或删除、关系增删、配置发布或回滚、分组成员变化、租户被清除）先从桶中移除该值，再通过 NATS 发送一条消息，使每个设备管理副本丢弃自己的副本。副本与 NATS 断开又重新连上时，会丢弃其持有的全部内容，因为可能漏收了消息。所以副本只有在连接期间丢失了消息（例如落后太多而未能收到）时，才会在短暂时刻之后继续提供旧值，而且只持续到时间用尽。变更发生时正在进行的读取若在变更之前读到并随后写入缓存，情况相同。消息数由 `cache_eviction_broadcasts_total` 统计。
 
@@ -881,7 +881,7 @@ UPDATE "event-management".calculated_backfills
 - **`devicechain_devicemanagement_kv_cache_request_duration_seconds{cache, op}`**：桶操作时长。读写半秒截止，移除五秒。内存命中不访问桶，所以 `op="get"` 只统计内存无法回答的查找。
 - **`devicechain_devicemanagement_kv_cache_local_lookups_total{cache, result}`**：内存回答 `hit` 或交给桶 `miss`。
 - **`devicechain_devicemanagement_kv_cache_local_evictions_total{cache, reason}`**：超时过期 `expired`、满容量 `capacity`、变更移除 `deleted`。
-- **`devicechain_devicemanagement_kv_cache_local_entries{cache}`**、**`devicechain_devicemanagement_kv_cache_local_bytes{cache}`**：副本内存条目和约字节数。过期条目直到查找发现、插入时从最少使用端清除，或需要空间才不再计入。
+- **`devicechain_devicemanagement_kv_cache_local_entries{cache}`**、**`devicechain_devicemanagement_kv_cache_local_bytes{cache}`**：副本内存条目和约字节数。过期条目仍计入统计，直到查找时发现它们、插入新条目时从最久未使用的一端将它们清除，或缓存需要腾出空间。
 - **`devicechain_devicemanagement_kv_cache_local_max_entries{cache}`**、**`devicechain_devicemanagement_kv_cache_local_max_bytes{cache}`**：开始驱逐前的条目和字节上限。
 
 未构建内存副本的缓存没有六项 `kv_cache_local_` 序列，目前设备管理所有缓存都有。
