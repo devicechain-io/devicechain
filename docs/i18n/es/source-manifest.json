@@ -131,8 +131,8 @@
       "translationSha256": "0fc8b7574fca456970fa8c57947794fbd0619b0a014ca5ec80c41260a819b5f7"
     },
     "deployment/disaster-recovery.md": {
-      "sourceSha256": "346caffa9d7d4692d6e03ba0cdcd956eee1ff49013e18b979902e786c09e5ad2",
-      "translationSha256": "912272e02e329fbf00cdb7d685ca2ea46268532a69de46c2a9b342910fc33a4f"
+      "sourceSha256": "02c662a1264ba1c323c8fd741d47bbbddd33e3e62b5940faa9147871d71fbc9f",
+      "translationSha256": "3da2bfc3fbe47de3215b0b408722b766d4a7384209ad38f4100d62e0cdec4f35"
     },
     "deployment/edge-services.md": {
       "sourceSha256": "62c931fbc1b522d0e8657a2e864884006900e4c780b3704f8af2ccc723224e9c",

@@ -694,9 +694,11 @@ contents may be missing.
   carries one onto the claim).
 - **An S3-compatible bucket.** The bucket is yours, so the platform does not copy it. Turn on
   versioning and replication, or use your provider's backup service.
-- **Take the copy after the database base backup it belongs with.** Objects are written once, so a
-  copy that is newer than the database holds a few objects the database does not know about, which
-  does no harm. A copy that is older than the database leaves artifacts the database lists as
+- **Take the copy after the database base backup it belongs with.** For Buildings (Preview),
+  pause all building edits from the database cutoff until the object copy finishes, because cleanup
+  can delete a floor picture replaced in a draft before the newer copy captures it. If a floor picture
+  is missing after a restore, upload the same file again to that building.
+  A copy that is older than the database leaves artifacts the database lists as
   available with no content behind them. A device that is sent one cannot download it. Retire the
   artifact and declare it again with the same file; assign again any update that used the retired one.
 
