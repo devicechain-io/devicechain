@@ -27,6 +27,11 @@ const (
 	maxMetricBytes     = 128
 )
 
+// storedMagnitude is what a stored measurement stays below. The platform refuses a whole event for
+// one value over it. It is core's calcfield.StoredMagnitude, repeated because that package brings an
+// expression compiler with it.
+const storedMagnitude = 1e12
+
 // ModbusTCP names the Modbus TCP driver in a plan.
 const ModbusTCP = config.DriverModbusTCP
 
@@ -177,7 +182,7 @@ func (p *Point) check(gateway string) error {
 
 func (p Point) convert(raw float64) (float64, bool) {
 	v := raw**p.Scale + p.Offset
-	return v, !math.IsNaN(v) && !math.IsInf(v, 0)
+	return v, math.Abs(v) < storedMagnitude // false for NaN
 }
 
 func printable(s string) bool {

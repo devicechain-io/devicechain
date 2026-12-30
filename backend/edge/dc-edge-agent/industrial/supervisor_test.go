@@ -69,10 +69,10 @@ func TestOldWorkerEmitsNothing(t *testing.T) {
 					workers++
 					if workers == 1 {
 						<-release
-						late <- emit(time.Now(), []Sample{{Value: 40}})
+						late <- emit([]Sample{{At: time.Now(), Value: 40}})
 						return nil
 					}
-					_ = emit(time.Now(), []Sample{{Value: 50}})
+					_ = emit([]Sample{{At: time.Now(), Value: 50}})
 					<-ctx.Done()
 					return nil
 				})
@@ -106,7 +106,7 @@ func TestOldWorkerEmitsNothing(t *testing.T) {
 // a lock does not let a synctest clock advance.)
 func TestEndingWaitsForTheSink(t *testing.T) {
 	s, _ := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
-		_ = emit(time.Now(), []Sample{{Value: 1}})
+		_ = emit([]Sample{{At: time.Now(), Value: 1}})
 		<-ctx.Done()
 		return nil
 	})
@@ -129,7 +129,7 @@ func TestPlanEndsWithItsLease(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, out := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
 			for ctx.Err() == nil {
-				_ = emit(time.Now(), []Sample{{Value: 1}})
+				_ = emit([]Sample{{At: time.Now(), Value: 1}})
 				select {
 				case <-ctx.Done():
 				case <-time.After(time.Hour):
@@ -156,10 +156,11 @@ func TestPlanEndsWithItsLease(t *testing.T) {
 func TestFailedReadIsNotAValue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, out := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
-			_ = emit(time.Now(), []Sample{
-				{Point: 0, Value: 7, Err: errors.New("timeout")}, {Point: 0, Value: math.NaN()},
-				{Point: 0, Value: math.Inf(1)}, {Point: 0, Value: math.MaxFloat64 * 1, Err: context.Canceled},
-				{Point: 1, Value: 7}, {Point: -1, Value: 7}, {Point: 0, Value: 20},
+			at := time.Now()
+			_ = emit([]Sample{
+				{Value: 7, At: at, Err: errors.New("timeout")}, {Value: math.NaN(), At: at},
+				{Value: math.Inf(1), At: at}, {Value: 3e12, At: at}, {Value: -3e12, At: at},
+				{Point: 1, Value: 7, At: at}, {Point: -1, Value: 7, At: at}, {Value: 7}, {Value: 20, At: at},
 			})
 			<-ctx.Done()
 			return nil
@@ -168,8 +169,40 @@ func TestFailedReadIsNotAValue(t *testing.T) {
 		synctest.Wait()
 		require.Len(t, out.got, 1)
 		require.Equal(t, 11.0, (<-out.got).Value)
-		require.Equal(t, int64(6), s.faults.Load())
+		kept, faults := s.Counts()
+		require.Equal(t, int64(1), kept)
+		require.Equal(t, int64(8), faults)
 	})
+}
+
+// What could not be kept is lost and counted. It is not kept for the next round.
+func TestFailedWriteIsNotRepeated(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		round := 0
+		s, _ := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
+			round++
+			if err := emit([]Sample{{Value: float64(round), At: time.Now()}}); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return nil
+		})
+		var offered []float64
+		s.sink = func(_ context.Context, r []Reading) error {
+			offered = append(offered, r[0].Value)
+			if len(offered) == 1 {
+				return errors.New("disk")
+			}
+			return nil
+		}
+		s.Set(judged(t, s, press), time.Hour)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Equal(t, []float64{1.5, 2}, offered)
+		kept, faults := s.Counts()
+		require.Equal(t, []int64{1, 2}, []int64{kept, faults}, "the lost reading and the driver's failure")
+	})
+	require.Less(t, SinkWait, New("gw1", Site{}, nil, nil, nil).joinWait)
 }
 
 func TestFailingDriverRunsAgain(t *testing.T) {

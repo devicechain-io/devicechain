@@ -209,6 +209,8 @@ Metrics + health are on `http://127.0.0.1:<metricsPort>` (default `9090`; set
 | `…_commands_received_total` / `…_commands_delivered_total` / `…_commands_expired_total` | With `commands.enabled`: commands taken from the platform, handed to a device, and expired before delivery (the cloud was told `UNSENT`). |
 | `…_commands_refused_total{reason}` | **Alert on `inbox_full`.** The command inbox is full and new commands are being refused durably; clear the cause (a device that never takes commands) or raise `commands.inboxMaxBytes`. `another_store`: the platform sent a command that belongs to another box's store (a replaced box). |
 | `…_command_responses_refused_total{reason}` / `…_command_responses_dropped_total` | Answers the agent would not forward (not the device's command, wrong nonce, duplicate) / answers evicted from the bounded response stream. Alert on `dropped`. |
+| `…_industrial_active` | With `industrialReads.enabled`: `1` while a reading plan is being read. `0` when there is none, when the stop file exists, or when the platform has been away for 24 hours; the log says which. |
+| `…_industrial_readings_total` / `…_industrial_faults_total` | Readings stored / reads, connections and writes that failed. Nothing is stored for a failure. **Alert on faults that keep rising**; the log names the endpoint. |
 | `…_command_inbox_depth` | Commands durable on the box and not yet delivered or expired. |
 
 `GET /healthz` → `200` when the agent is up and the last stream sample succeeded, `503`

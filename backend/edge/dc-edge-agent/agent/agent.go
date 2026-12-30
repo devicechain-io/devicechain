@@ -248,10 +248,10 @@ type Agent struct {
 	shedMu     sync.Mutex
 	shedCursor [numClasses]uint64
 
-	// What reads equipment, and where readings go. No driver is built in yet, so every reading
-	// plan is refused.
+	// reads is nil unless the site allows equipment to be read. No driver is built in yet, so
+	// every reading plan is refused.
 	industrialDrivers map[string]industrial.Driver
-	industrialSink    industrial.Sink
+	reads             *industrial.Supervisor
 }
 
 // New builds an Agent from validated config (the uplink credential is resolved
@@ -394,6 +394,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	// the ring buffer's cap is reached — surface it (does not fail the start). The
 	// acked-count seed already happened in phase 1 (bootstrapStream), before MQTT.
 	a.warnIfDiskUndersized()
+
+	if a.cfg.IndustrialReads.Enabled {
+		a.reads = a.newIndustrial() // before the metrics that read it
+	}
 
 	// Start the loopback metrics/health endpoint (E3), unless disabled (metricsPort 0).
 	// A bind failure is fail-closed: fold down the broker first so the deferred Shutdowns

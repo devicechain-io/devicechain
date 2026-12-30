@@ -108,6 +108,9 @@ func newEdgeMetrics(a *Agent) *edgeMetrics {
 	if a.cmd != nil {
 		m.registerCommandMetrics(auto, a.cmd)
 	}
+	if a.reads != nil {
+		registerIndustrialMetrics(auto, a.reads)
+	}
 
 	m.refused = auto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: metricsNamespace, Subsystem: metricsSubsystem, Name: "refused_total",

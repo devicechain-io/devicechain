@@ -31,22 +31,28 @@ type Reading struct {
 	At            time.Time
 }
 
-// Sample is what a driver read for one point of its source. A read that failed carries Err, and
-// then Value is never looked at.
+// Sample is what a driver read for one point of its source. At is when that read completed. A read
+// that failed carries Err, and then Value is never looked at.
 type Sample struct {
 	Point int
 	Value float64
+	At    time.Time
 	Err   error
 }
 
-// Emit takes the samples of one read that completed at a time.
-type Emit func(at time.Time, samples []Sample) error
+// Emit takes the samples of one round of reading. After an error the driver returns: what could
+// not be kept is lost and counted, never offered a second time.
+type Emit func(samples []Sample) error
 
 // Driver reads one source until ctx ends or the connection fails. The supervisor runs it again
 // after an error, with a growing delay, so a driver has no retry loop of its own.
 type Driver func(ctx context.Context, src Source, dial Dial, emit Emit) error
 
-// Sink keeps readings. It must return within a bounded time: ending a plan waits for it.
+// SinkWait bounds a Sink. Ending a plan waits for a value on its way out before it waits for the
+// workers, so this is shorter than that second wait.
+const SinkWait = 3 * time.Second
+
+// Sink keeps the readings of one round, all of one source. It returns within SinkWait.
 type Sink func(ctx context.Context, readings []Reading) error
 
 // Supervisor runs at most one plan at a time.
@@ -58,7 +64,9 @@ type Supervisor struct {
 	log      *slog.Logger
 	joinWait time.Duration
 	changed  chan struct{}
+	kept     atomic.Int64
 	faults   atomic.Int64
+	active   atomic.Bool
 
 	// control admits one start or stop of workers at a time.
 	control  sync.Mutex
@@ -126,6 +134,12 @@ func (s *Supervisor) Reads() bool {
 	return s.plan.reads()
 }
 
+// Counts are the readings kept, and the reads, connections and writes that failed.
+func (s *Supervisor) Counts() (kept, faults int64) { return s.kept.Load(), s.faults.Load() }
+
+// Active reports whether workers are running for a plan. It never waits.
+func (s *Supervisor) Active() bool { return s.active.Load() }
+
 // Changed has a value after Halted changed by itself.
 func (s *Supervisor) Changed() <-chan struct{} { return s.changed }
 
@@ -184,6 +198,7 @@ func (s *Supervisor) reconcile() {
 func (s *Supervisor) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.running, s.cancel, s.workers = s.plan, cancel, make(chan struct{})
+	s.active.Store(true)
 	var group sync.WaitGroup
 	for _, src := range s.plan.Sources {
 		emit := s.emitter(ctx, s.generation, src)
@@ -202,6 +217,7 @@ func (s *Supervisor) stop() {
 	s.generation++
 	s.fence.Unlock()
 	s.running = nil
+	s.active.Store(false)
 	select {
 	case <-s.workers:
 	case <-time.After(s.joinWait):
@@ -240,10 +256,10 @@ func (s *Supervisor) drive(ctx context.Context, src Source, dial Dial, emit Emit
 }
 
 func (s *Supervisor) emitter(ctx context.Context, generation uint64, src Source) Emit {
-	return func(at time.Time, samples []Sample) error {
+	return func(samples []Sample) error {
 		readings := make([]Reading, 0, len(samples))
 		for _, sample := range samples {
-			if sample.Err != nil || sample.Point < 0 || sample.Point >= len(src.Points) {
+			if sample.Err != nil || sample.At.IsZero() || sample.Point < 0 || sample.Point >= len(src.Points) {
 				s.faults.Add(1)
 				continue
 			}
@@ -253,7 +269,7 @@ func (s *Supervisor) emitter(ctx context.Context, generation uint64, src Source)
 				s.faults.Add(1)
 				continue
 			}
-			readings = append(readings, Reading{point.Child, point.Metric, value, at})
+			readings = append(readings, Reading{point.Child, point.Metric, value, sample.At})
 		}
 		s.fence.RLock()
 		defer s.fence.RUnlock()
@@ -263,6 +279,11 @@ func (s *Supervisor) emitter(ctx context.Context, generation uint64, src Source)
 		if len(readings) == 0 {
 			return nil
 		}
-		return s.sink(ctx, readings)
+		if err := s.sink(ctx, readings); err != nil {
+			s.faults.Add(int64(len(readings)))
+			return err
+		}
+		s.kept.Add(int64(len(readings)))
+		return nil
 	}
 }

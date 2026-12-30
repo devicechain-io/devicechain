@@ -348,7 +348,8 @@ names are and what may be read there, and a plan that asks for anything else is 
 }
 ```
 
-- `address` is an exact private IP address and port, never a host name. `children` are the devices
+- `address` is an exact private IP address and port, never a host name. Equipment that only has a
+  link-local address (169.254.x.x) is not supported yet. `children` are the devices
   behind this gateway that may be given values from this endpoint; the gateway itself is refused.
 - `registers` are the only registers that are asked for, counted from zero with both ends included.
 - The agent only reads. A request that is not a read of listed registers is not sent; the connection
@@ -357,8 +358,15 @@ names are and what may be read there, and a plan that asks for anything else is 
   effect within a second, the platform cannot undo it, and deleting the file starts reading again.
 - Without the platform the site keeps reading its last accepted plan for 24 hours, restarts included.
   Then it stops until the platform sends the plan again.
-- Changes to this block need a restart of the agent. Add the block only after the agent runs a version
-  that knows it: an older one refuses to start with it.
+- Readings go into the same spool as everything local devices publish, as ordinary measurement events
+  of the child: the same size limit, shed order, forwarding and refusals. The time of a reading is when
+  its read completed. A read that failed or was skipped stores nothing, and never the last value again.
+- **A device token that is used again** is treated as for any local device. The spool knows a child by
+  its token only. If a device is deleted and a new one gets the same token and is assigned to this
+  gateway, readings of the old one that are still in the spool are stored on the new one, with the time
+  they were read. Let the spool drain first, or give the new device a new token.
+- **Upgrade the agent before you write this block.** An older agent refuses to start with it, and so does
+  one that has gone back to an older version. Changes to the block need a restart of the agent.
 
 ## Configuration
 
