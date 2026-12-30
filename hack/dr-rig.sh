@@ -409,10 +409,14 @@ dr_refused_for_missing_area_repair() {
 # awaitAreaMintRollouts names every stalled Deployment. Require only this area, with its one updated
 # replica unready. A generic Helm deadline or a restart note from restartAreasOnNewLogins proves nothing.
 dr_login_rollout_stalled() {
-  local area="$1" instance="$2" out="$3" expected
-  # The heading lists every mint credential that is new to the release (update-management's fleet-ota is minted
-  # beside the area's); the lines under it name the Deployments that are unready.
-  expected="step \"Install instance (Helm)\": instance chart: the release succeeded, but the Deployments affected by the mint credential of $area, fleet-ota did not finish rolling in time:
+  local area="$1" instance="$2" out="$3" expected minted
+  # The heading lists every mint credential that is new to the release, and each release may add one (fleet-ota,
+  # board-report and fleet-commands are minted beside the area's). Require this area among them; the lines under
+  # it name the Deployments that are unready.
+  [[ "$out" =~ "by the mint credential of "([a-z0-9-]+(", "[a-z0-9-]+)*)" did not finish rolling in time:" ]] || return 1
+  minted="${BASH_REMATCH[1]}"
+  [[ ", $minted, " == *", $area, "* ]] || return 1
+  expected="step \"Install instance (Helm)\": instance chart: the release succeeded, but the Deployments affected by the mint credential of $minted did not finish rolling in time:
   $area: 0 of 1 updated replicas ready (kubectl -n dci-$instance rollout status deployment/$area)"
   # dcctl can append its restart note after a blank line.
   local restart="area $area's database login generation changed, so dcctl patched its Deployment's pod template"
@@ -567,6 +571,7 @@ Error: step "Install instance (Helm)": instance chart: reading the mint credenti
   local stalled='Error: step "Install instance (Helm)": instance chart: the release succeeded, but the Deployments affected by the mint credential of automation, fleet-ota did not finish rolling in time:
   automation: 0 of 1 updated replicas ready (kubectl -n dci-drdrill rollout status deployment/automation)'
   dr_login_rollout_stalled automation drdrill "$stalled" || fail "selftest: the automation readiness failure was refused"
+  dr_login_rollout_stalled automation drdrill "${stalled/automation, fleet-ota/automation, board-report, fleet-commands, fleet-ota}" || fail "selftest: a release that mints more credentials was refused"
   local restart="area automation's database login generation changed, so dcctl patched its Deployment's pod template (devicechain.io/rdb-login-generation=0123456789abcdef) to restart its pods onto it, and did not wait for them; follow it with kubectl -n dci-drdrill rollout status deployment/automation"
   dr_login_rollout_stalled automation drdrill "$stalled"$'\n\n'"$restart" || fail "selftest: readiness failure with restart note was refused"
   # A plant of a stamped candidate carries the candidate's own stamps: an upgrade by the candidate refuses a cluster
@@ -617,7 +622,7 @@ Error: step "Install instance (Helm)": instance chart: reading the mint credenti
     if dr_password_rejected automation_login "$out"; then fail "selftest: accepted a non-password failure as the restored verifier's refusal: $out"; fi
   done
   for out in "$restart" "$stalled"$'\n\n'"$restart"$'\nother failure' "$stalled"$'\n\n'"${restart/(devicechain.io\/rdb-login-generation=0123456789abcdef)/(anything at all)}" "" "$refusal" 'Error: step "Install instance (Helm)": instance chart: context deadline exceeded' \
-    "${stalled//automation/mcp}" "${stalled//drdrill/other}" "${stalled/0 of 1/1 of 1}" \
+    "${stalled/automation, fleet-ota/board-report, fleet-ota}" "${stalled//automation/mcp}" "${stalled//drdrill/other}" "${stalled/0 of 1/1 of 1}" \
     "${stalled/Install instance (Helm)/Other}" "$stalled"$'\n  user-management: 0 of 1 updated replicas ready' \
     "$stalled"$'\n  device-management: 0 of 1 updated replicas ready (kubectl -n dci-drdrill rollout status deployment/device-management)'; do
     if dr_login_rollout_stalled automation drdrill "$out"; then fail "selftest: accepted an unrelated readiness failure: $out"; fi
