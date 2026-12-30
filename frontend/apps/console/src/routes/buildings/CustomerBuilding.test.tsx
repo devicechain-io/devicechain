@@ -66,6 +66,17 @@ it('asks only for what a member limited to some customers may read', async () =>
   expect([...new Set(sent)].sort()).toEqual(['Alarms', 'AreaByToken', 'BuildingView', 'DeviceNames', 'LatestMeasurements']);
 });
 
+it('asks for names in lots the server takes, and keeps those of the others when one fails', async () => {
+  const lots: number[] = [];
+  const rooms = Array.from({ length: 1001 }, (_, i) => room(`k-${i}`, `a-${String(i).padStart(4, '0')}`, `d-${String(i).padStart(4, '0')}`));
+  on.BuildingView = () => ({ buildingView: view({ floors: [{ number: 1, rooms }] }) });
+  on.AreaByToken = ({ tokens }) => { lots.push(tokens.length); return tokens.length > 1 ? refused('busy') : { areasByToken: [{ token: tokens[0], name: 'Last room' }] }; };
+  on.DeviceNames = ({ tokens }) => { lots.push(tokens.length); return { devicesByToken: [] }; };
+  render(page());
+  expect((await screen.findAllByText('Last room', {}, { timeout: 15_000 })).length).toBeGreaterThan(0);
+  await waitFor(() => expect([...lots].sort()).toEqual([1, 1, 1000, 1000]));
+}, 30_000);
+
 it('offers nothing to change, no history, no picture and no 3D view', async () => {
   render(page());
   await list();

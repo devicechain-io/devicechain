@@ -61,9 +61,10 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); setAuthTokenGetter(null); vi.unstubAllGlobals(); });
 
-const show = (path = '/buildings/hq') => render(
-  <MemoryRouter initialEntries={[path]}><Routes><Route path="/buildings" element={<BuildingsPage />} /><Route path="/buildings/:token" element={<BuildingPage />} /></Routes></MemoryRouter>,
+const at = (path = '/buildings/hq') => (
+  <MemoryRouter initialEntries={[path]}><Routes><Route path="/buildings" element={<BuildingsPage />} /><Route path="/buildings/:token" element={<BuildingPage />} /></Routes></MemoryRouter>
 );
+const show = (path?: string) => render(at(path));
 const pin = (token: string) => document.querySelector<HTMLElement>(`[data-pin="${token}"]`);
 const list = async () => within((await screen.findByRole('heading', { name: 'Rooms and devices' })).closest('section')!);
 
@@ -192,6 +193,29 @@ it('says what a member without state and alarm rights is missing, and does not a
   expect(await screen.findByText(/You cannot see readings/)).toBeTruthy();
   expect(screen.getByText(/You cannot see alarms/)).toBeTruthy();
   await waitFor(() => expect(sent).toEqual(['BuildingByToken', 'PublishedBuilding', 'DeviceNames']));
+});
+
+it('positions and readings are gone at once when the member loses the right to them', async () => {
+  const { rerender } = render(at());
+  await waitFor(() => expect(document.querySelector('image')).toBeTruthy());
+  on.BuildingByToken = () => new Promise(() => {});
+  h.claims = { ...h.claims, authorities: ['device:read'] };
+  rerender(at());
+  expect(document.querySelectorAll('[data-pin], polygon, image')).toHaveLength(0);
+});
+
+it('reads a chosen device that needs a place on a crowded plan', async () => {
+  const [first] = plan().placements;
+  const crowd = Array.from({ length: 201 }, (_, i) => ({ ...first, deviceToken: `d-${i}` }));
+  const asked: string[] = [];
+  live({ ...plan(), placements: [...crowd, { ...first, deviceToken: 'tag-12', floorKey: null, roomKey: null, point: null }] as BuildingPlan['placements'] });
+  on.LatestMeasurements = ({ deviceToken }) => { asked.push(deviceToken); return { latestMeasurements: [] }; };
+  on.DeviceNames = ({ tokens }) => ({ devicesByToken: tokens.map((token: string) => ({ token, name: token })) });
+  show();
+  const tag = await screen.findByRole('button', { name: /tag-12/ });
+  expect(asked).not.toContain('tag-12');
+  fireEvent.click(tag);
+  await waitFor(() => expect(asked).toContain('tag-12'));
 });
 
 it('gives the picture back on leaving, and at once on sign-out', async () => {

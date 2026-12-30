@@ -63,6 +63,12 @@ export function useReadings(devices: readonly string[], allowed: boolean, sessio
   return readings;
 }
 
+/** A lookup by ID takes at most 1,000. What one of them does not answer is left out. */
+export async function inBatches<T>(tokens: string[], read: (batch: string[]) => Promise<T[]>): Promise<T[]> {
+  const batches = Array.from({ length: Math.ceil(tokens.length / 1000) }, (_, i) => tokens.slice(i * 1000, (i + 1) * 1000));
+  return (await Promise.all(batches.map((batch) => read(batch).catch(() => [])))).flat();
+}
+
 /**
  * What the devices of the plan are called. The plan names only those in a room, so the others are asked
  * for, and `chosen` with them: a device about to be placed. Without an answer they keep their ID.
@@ -71,7 +77,7 @@ export function useDeviceNames({ floors, placements }: { floors: BuildingPlan['f
   const known = useMemo(() => new Map(floors.flatMap(({ rooms }) => rooms).flatMap((room) => room.devices.map((d) => [d.token, d.name ?? null] as const))), [floors]);
   const wanted = [...new Set([...placements.map((p) => p.deviceToken), ...(chosen ? [chosen] : [])])].filter((token) => !known.has(token)).sort();
   const key = wanted.join('\n');
-  const { data } = useQuery(() => (key ? getDeviceNames(key.split('\n')) : Promise.resolve([])).catch(() => []), [key]);
+  const { data } = useQuery(() => inBatches(key ? key.split('\n') : [], getDeviceNames), [key]);
   return useMemo(() => new Map([...(data ?? []).map((d) => [d.token, d.name ?? null] as const), ...known]), [data, known]);
 }
 
