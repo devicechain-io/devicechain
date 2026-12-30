@@ -223,6 +223,9 @@ rol, así que un usuario de cliente no puede cambiar tu configuración ni siquie
 lo permitiría al personal. Tampoco puede ver la asignación, las facetas ni la configuración
 almacenada de un dispositivo.
 
+Hay una excepción: un [edificio](./buildings.md#customers) (vista previa) cuya dirección le envíes. En él solo
+ve las salas y los dispositivos que le corresponden.
+
 El distintivo de inquilino, arriba a la derecha, muestra a qué está limitado y su rol, por ejemplo
 **Acme · viewer** o **Acme, Ala norte · viewer** (los nombres de sus clientes y grupos y después el
 ID del rol).

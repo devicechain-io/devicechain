@@ -47,8 +47,8 @@ Import only the paths exposed in each package's `exports` map:
 | Package | Entry points |
 | --- | --- |
 | `@devicechain/client`, `@devicechain/dashboards` | Root API and `/package.json` |
-| `@devicechain/widget-sdk` | Root API, `/echarts`, `/empty-state`, `/strict-csp`, `/package.json` |
-| `@devicechain/widgets` | Root API, `/host-context`, `/vite`, `/package.json` |
+| `@devicechain/widget-sdk` | Root API, `/echarts`, `/empty-state`, `/strict-csp`, `/thresholds` (Preview), `/package.json` |
+| `@devicechain/widgets` | Root API, `/host-context`, `/vite`, `/scada` (Preview), `/package.json` |
 | `@devicechain/brand` | `/tokens.json`, `/tokens`, `/css/brand.css`, `/css/shadcn.css`, `/css/infima.css`; no root API |
 
 The widget SDK's root is chart-free. Its `/echarts` entry exports `EChart`,

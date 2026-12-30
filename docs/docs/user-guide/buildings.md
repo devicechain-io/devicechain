@@ -5,58 +5,78 @@ sidebar_position: 10.5
 
 # Buildings
 
-**Buildings** shows a floor of a building as a drawing, with your devices where they stand, what they
-last sent and their active alarms. You draw the rooms over a picture of the floor, for example a
-scanned plan. A floor is shown from above, or the whole building [in 3D](#stacked). A building can have [several floors](#floors) once an
-operator has allowed it. This page is a Preview: it may change in a minor release.
+A **building plan** is a drawing of the floors of one building, to scale, with your devices where they
+stand. It shows what each device last sent and its active alarms. You make the plan yourself: you upload
+a picture of a floor, for example a scanned drawing, and trace the rooms over it.
+
+A plan has two parts that change separately:
+
+- **The drawing**: floors, pictures and rooms. You change it in a draft. Others see it only after you
+  [publish](#publish) it as a new version.
+- **The devices** in the rooms. You [place them](#devices) on the published plan, and each change is live
+  at once.
+
+:::note Preview
+Building plans are in the [preview tier](../deployment/versioning-policy.md#preview-interfaces): they may
+change in a minor release. They are off until an operator [switches them on](#enable).
+:::
 
 Open **Organization → Areas → Buildings** in the sidebar. If the page says that buildings are not
-switched on, see [Switching it on](#enable).
+switched on, ask your operator.
 
 ## Look at a building {#view}
 
 The list shows every building and which version of its plan is live. Open one to see:
 
-- **The drawing.** Every device has a mark, with its first reading beside it where there is room. A
-  square with "!" is a critical or major alarm, a round "!" is a less severe one, and a dashed "?" is a
-  device without a reading.
-- **The list of rooms and devices.** It says the same as text. Choose a room to see only its devices, or
-  a device to see all its readings and alarms.
+- **The drawing.** Every device has a mark. Where there is room, one reading stands beside it: the one its
+  most severe alarm is about, or else its first by name. A square with "!" is a critical or major alarm, a
+  round "!" is a less severe one, a dot is a device that has sent readings, and a dashed "?" is a device
+  without a reading.
+- **The list of rooms and devices.** It says the same as text. Choose a room to highlight it on the
+  drawing, or a device to see all its readings and alarms.
 - **The floor buttons.** A building with several floors has one button per floor, from the lowest to the
   highest. A mark on a button says that devices on that floor have an alarm. The list always covers all
   floors, with the active alarms first. Choose a device or an alarm in it to go to its floor.
 
-Readings and alarms are read again every minute. On a floor with more than 200 devices, choose a room
-to see readings.
+Readings and alarms are read again every minute. In a building with more than 200 devices, you see only the
+readings of the floor shown. If that floor has more than 200 devices too, or is the only one, choose a room
+to see its readings.
 
-## Look at it in 3D {#stacked}
+## Flat, stacked and 3D views {#stacked}
 
 The buttons above the drawing change the view. Your choice of floor, room and device stays.
 
 - **Flat plan** shows one floor from above, over its picture.
-- **Stacked floors** shows all floors at once, pulled apart. Alarms on every floor have a marker.
-- **3D with walls** shows the floors at their real height, without those above the chosen one. The walls
-  follow the outlines of the rooms; doors and windows are not shown.
+- **Stacked floors** shows all floors at once, pulled apart. Alarms on every floor have a marker. A
+  building with one floor does not have this view.
+- **3D with walls** shows the floors at their real height, without those above the chosen one, and the
+  devices of the chosen floor. The walls follow the outlines of the rooms. Doors, windows and the true
+  thickness of the walls are not shown.
 
 Drag to turn the building, and click a floor, a room or a device to choose it. The keys are listed below
 the picture. If a building has more alarms than the view has markers for, a line below the picture says
-how many are missing; the list always has all of them. If your browser cannot show 3D, the flat plan stays.
+how many are missing; the list always has all of them. The 3D views need a browser with WebGL 2. Without
+it, the flat plan stays.
 
 ## Create a building {#create}
 
 1. Make sure there is a [local frame](../concepts/geofencing.md#local-frames) for the site. It says
    where the building stands on the map and which way is ahead.
-2. Choose **New building**, enter a name and an ID, and choose the local frame. The ID cannot be
-   changed later.
+2. Choose **New building**, enter a name and an ID, and choose the local frame. None of the three can be
+   changed later. The building keeps the local frame as it was at this moment, so moving
+   the frame later does not move the building.
 3. The editor opens. What you draw goes into a draft. It is not on the live plan until you publish it.
 
-A building can be deleted only while it was never published.
+:::warning A published building cannot be deleted
+You can delete a building only while it was never published. After that it stays, and so does its local
+frame. Try things out in a draft first.
+:::
 
 ## Picture and scale {#picture}
 
 Under **Picture and scale**, choose a PNG or JPEG of the floor, up to 20 MB and 20 million pixels.
 Only the picture itself is stored. The place where a photo was taken and other details in the file
-are left out.
+are left out. A detailed photo may be stored at a smaller size.
 
 Then tell the plan how large the picture is:
 
@@ -78,15 +98,20 @@ them. You can also use the arrow keys and Enter, or type the corners in metres.
 Rooms may share a wall but may not lie over each other, and the walls of one room may not cross. A room
 that needs work is marked, and the plan can be neither saved nor published before it is corrected.
 
-A room can be linked to one of your [areas](./assets-customers-areas.md) with the field **Area**. Customers
-see a room only through its area, so a room without one stays hidden from them. The link does not put the
-room's devices into the area. If the area is deleted or changes its ID, choose another one or remove the link.
+### Link a room to an area {#areas}
+
+With the field **Area** you can link a room to one of your [areas](./assets-customers-areas.md). Do this
+when members who are [limited to some customers](#customers) should see the room: they see a room only
+through its area. The link does not assign the room's devices to the area. You do that
+[on each device](../guides/managing-assignments.md#assign-a-device-console).
+
+An area cannot be deleted while the live plan or the draft links a room to it. If the ID of an area was
+changed, choose the area again or remove the link.
 
 ## Several floors {#floors}
 
 If the instance allows several floors, **Picture and scale** has the buttons **Add floor above** and
-**Add floor below**. A building can have up to 60 floors. If the buttons are missing, see
-[Switching it on](#enable).
+**Add floor below**. If the buttons are missing, see [Switching it on](#enable).
 
 - **Name and elevation.** Each floor has a name, a short name for its button, a height and an elevation,
   which is measured in metres from the ground floor and is negative below it. The ground floor is always
@@ -102,51 +127,153 @@ If the instance allows several floors, **Picture and scale** has the buttons **A
 
 Saving and publishing always cover the whole building with all its floors.
 
-## Save and publish {#publish}
+## Save, publish and go back {#publish}
 
 **Save** stores the draft. **Publish** makes it a new version that everyone who can see the building
-gets at once.
+gets at once. A plan needs at least one room before you can publish it. Before it publishes, the console
+lists the devices that lose their place.
 
 - **Someone else saved in the meantime.** Nothing is overwritten. Your drawing stays, and you choose:
   **Keep my drawing**, so that your next save replaces their changes, or **Load their plan**.
 - **Leaving with unsaved changes.** The console asks first. Unsaved changes are only in this browser
   tab. They are gone when you close it, reload the page or sign out.
-- **Going back.** Under **Versions**, **Copy to draft** puts an earlier version into the draft. The
-  live plan changes only when you publish it.
+- **Going back.** **Versions** lists the 50 newest versions, with the time and the person who published
+  each one. **Copy to draft** puts an earlier version into the draft. The live plan changes only when you
+  publish the draft, and that makes another new version. A version that links a room to an area that was
+  deleted or changed its ID cannot be copied.
 - **A device whose room is gone.** If a new version removes a room, or changes it so that a device
   stands outside it, the device stays with the building but is no longer on the drawing. It is listed
-  under **Needs a place** until someone places it again.
+  under **Needs a place** until someone places it again. Going back does not place it again either.
 
 ## Place devices {#devices}
 
-Under **Devices** you put devices on the live plan. Choose a device, click where it stands inside a
-room, enter its height above the floor, and choose **Place here**. **Move here** and **Take off the
-plan** change it later. Unlike the drawing, each of these changes is live at once. A device that has no
-installed position of its own also gets this one.
+Under **Devices** you put devices on the live plan, so publish the plan first. Choose a device, click where
+it stands inside a room, enter its height above the floor, and choose **Place here**. **Move here** and
+**Take off the plan** change it later. A device can be on the
+plan of one building only. To move it to another building, take it off the first plan and then place it on
+the other one.
+
+A device that has no installed position of its own also gets this one, and it follows when you move the
+device on the plan. Taking the device off the plan removes that position again. A position that someone
+entered for the device itself is never changed.
+
+## Equipment {#equipment}
+
+Pumps, fans, valves, tanks and the pipes between them are not available yet. The editor and the plan format
+are being prepared for them, but this release has no setting that switches them on. So you do not see an
+**Equipment** tab, a plan with equipment is refused, and no view shows equipment. Place the devices that
+measure your equipment on the plan instead.
+
+## What a member limited to some customers sees {#customers}
+
+A member who is [limited to customers or groups of devices](./members-roles-and-customer-users.md#customer-users)
+has no **Buildings** entry in the sidebar. Send them the address of the building, which ends in
+`/buildings/` and the building's ID. They can look, but not change anything.
+
+They see:
+
+- **Rooms** of the live plan that are linked to an area to which at least one device they can see is
+  assigned now.
+- **Devices** in those rooms, but only their own, with the readings and alarms that their role lets them
+  read.
+- **The name of the building**, and the names of those areas. Keep confidential details out of both.
+
+They do not see:
+
+- the floor picture, the names of rooms and floors, or how many other rooms and floors there are. A room is
+  called after its area, and floors are numbered from 1 among those they can see;
+- where the rooms are in the building. Each room is drawn by itself;
+- the stacked and 3D views.
+
+If they can see no room at all, the page says that the building is not available. Check these three things:
+the plan is published, the room is linked to an area, and one of their devices is assigned to that area.
 
 ## Who may do what {#permissions}
 
 | To do this | You need |
 |---|---|
-| See buildings, rooms and which room a device is in | `device:read` for all devices of the tenant. Members limited to some customers do not see buildings. |
+| See buildings, rooms and which room a device is in | `device:read`. A member limited to some customers sees only [their part](#customers). |
 | See the floor picture and where devices stand | `location:installed:read` or `location:read` as well |
 | See readings and alarms | `state:read` for readings, `alarm:read` for alarms |
-| Create and draw buildings, and save drafts | `device:write` as well |
-| Publish, and place devices | `device:write`, and `location:installed:read` or `location:read` |
+| Create and draw buildings, save drafts, copy a version to the draft, and delete a building that was never published | `device:read` and `device:write`, for the whole tenant |
+| Publish, and place devices | the same, and `location:installed:read` or `location:read` |
 
 Without the right to read positions you still see which room each device is in, but neither the picture
 nor the marks on the drawing. In the editor you can then enter corners as numbers and save, but not publish.
 
+Only a person who is signed in can change a building. Service accounts cannot.
+
+## Limits {#limits}
+
+| What | Limit |
+|---|---|
+| Buildings in a tenant | 10,000 |
+| Floors in a building | 60 |
+| Rooms in a building, all floors together | 2,000 |
+| Corners of a room | 3 to 64 |
+| Devices in a building, with those that need a place | 2,000 |
+| Height of a floor | 0.1 to 10,000 metres |
+| Picture file | PNG or JPEG, 20 MB, 20 million pixels, longest side 16,384 pixels |
+| Stored pictures of all buildings of a tenant | 256 MiB |
+| Size of the drawing, without its pictures | 1 MiB |
+| Versions kept of a building | 1,000; after that the oldest is removed |
+
+Pictures are stored as PNG, so a photo can take more space than its file. A picture counts as long as the
+draft or a kept version uses it. Replacing it in the draft does not free its space while a published
+version still shows it.
+
 ## Switching it on {#enable}
 
-Buildings are off by default. An operator sets `buildingsPreview.enabled` and
-`fleetSnapshotScalePreview.enabled` in an upgrade of its own, after every pod runs a release that has
-them. For several floors, the operator also sets `buildingsPreview.v2Writes`, in a later upgrade of its
-own. The floor pictures go into the instance object store. See
-[Tuning an instance](../deployment/tuning-an-instance.md).
+This part is for operators. Building plans have two switches, both off by default:
+
+| Setting | What it does |
+|---|---|
+| `buildingsPreview.enabled` | Serves building plans with one floor, and their pictures. It needs `fleetSnapshotScalePreview.enabled` as well; without it, the upgrade is refused. |
+| `buildingsPreview.v2Writes` | Also allows plans with several floors to be saved and published. It needs `buildingsPreview.enabled`. |
+
+Before you start:
+
+- **Finish the release upgrade first.** Every pod must run a release that has building plans. Do not
+  switch them on in the same upgrade that brings this release.
+- **Have an object store.** The floor pictures are kept in the
+  [instance object store](../deployment/bootstrap.md#object-store). Without one, no picture can be stored,
+  and a plan without a picture cannot be published. A store on a `ReadWriteOnce` volume needs all pods
+  that use it on one node, and device-management becomes one of them.
+- **Know what the second switch does.** `fleetSnapshotScalePreview.enabled` also opens a preview of
+  [bulk changes](../guides/bulk-changes.md). Buildings need it because it checks that all device-management
+  pods run the same image.
+
+Then:
+
+1. Add the settings to your values file, beside what is already in it, and apply it with
+   `dcctl upgrade <provider> <instance> --values tuning.yaml`. The file replaces the one you gave before.
+
+   ```yaml title="tuning.yaml"
+   fleetSnapshotScalePreview:
+     enabled: true
+   buildingsPreview:
+     enabled: true
+   ```
+
+2. Wait until all device-management pods are replaced. After about half a minute more, plans can be changed.
+3. For several floors, set `buildingsPreview.v2Writes: true` in another upgrade of its own. Do this only
+   when every pod, and every `dcctl` you use to restore a backup, has a release that knows plans with
+   several floors.
+
+During every later upgrade, plans can be viewed but not changed until all device-management pods run the
+same image again. The console then says that the server is still being upgraded.
+
+Switching off deletes nothing. Without `buildingsPreview.v2Writes`, plans with several floors can still be
+viewed and devices placed on them, but the drawing cannot be changed. Without `buildingsPreview.enabled`,
+no plan is shown until you switch it on again.
+
+A backup of the database does not contain the pictures. Back up the
+[object store](../deployment/disaster-recovery.md#object-store-backup) too. For how a values file works,
+see [Tuning an instance](../deployment/tuning-an-instance.md).
 
 ## Related
 
 - [Local frames](../concepts/geofencing.md#local-frames)
 - [Devices](./devices.md)
 - [Assets, customers and areas](./assets-customers-areas.md)
+- [Members, roles and customer users](./members-roles-and-customer-users.md)
