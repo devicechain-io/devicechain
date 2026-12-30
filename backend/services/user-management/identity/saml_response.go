@@ -5,7 +5,6 @@ package identity
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
@@ -338,8 +337,8 @@ func checkSamlHeader(n *xmlNode, want *samlExpected) error {
 }
 
 func (n *xmlNode) answers(want *samlExpected) error {
-	id, _ := n.attr("InResponseTo")
-	if subtle.ConstantTimeCompare([]byte(id), []byte(want.RequestID)) != 1 {
+	// Not a secret: the browser carried it to the provider. The signature is what proves it.
+	if id, _ := n.attr("InResponseTo"); id != want.RequestID {
 		return samlRefused("a %s does not answer the request of this sign-in", n.name.Local)
 	}
 	return nil
