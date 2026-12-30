@@ -59,6 +59,21 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
+		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
+		Symbol: "packagesOffered",
+		Why:    "The Console asks with this operation before it offers anything. An older pod's refusal, recognised by packageProblem, reads as an upgrade in progress: the import page says so and a profile's versions show no export.",
+	},
+	"frontend/apps/console/src/gql/automation-packages/graphql.ts#PlanAutomationPackage": {
+		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
+		Symbol: "packageProblem",
+		Why:    "Sent only after the offer check. When it still reaches an older pod, packageProblem turns the refusal into the upgrade message and the person checks again later. It writes nothing.",
+	},
+	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ApplyAutomationPackageRule": {
+		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
+		Symbol: "packageProblem",
+		Why:    "An older pod runs nothing and packageProblem says that the upgrade is in progress. The first try returns to the comparison; a repeat after a lost answer keeps its request ID, so it can never add a second rule.",
+	},
 	"frontend/apps/console/src/gql/event-management/graphql.ts#LocalDwellGrid": {
 		Probe:  "frontend/apps/console/src/lib/api/local-dwell.ts",
 		Symbol: "servedAfterUpgrade",
