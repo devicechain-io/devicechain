@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -126,6 +127,34 @@ func TestWindowCountsWarmupAgainstCaps(t *testing.T) {
 		_, err := api.CalculatedEvents(acme(), averageRequest())
 		*cap = old
 		require.ErrorAs(t, err, new(*limit.Error))
+	}
+}
+
+// The average needs only its own metric before the range, so the formula's other readings there
+// must not use up the caps.
+func TestWindowLeadInReadsOnlyTheWindowMetric(t *testing.T) {
+	api := newCalculatedTestApi(t)
+	req := averageRequest()
+	req.Expression += " + current"
+	for i := 1; i <= 3; i++ {
+		seedReading(t, api, "acme", "meter-1", fmt.Sprint("unused", i), calcAt.Add(-time.Duration(i)*time.Minute), "current", 9)
+	}
+	seedReading(t, api, "acme", "meter-1", "prior", calcAt.Add(-time.Minute), "voltage", 20)
+	seedReading(t, api, "acme", "meter-1", "now", calcAt, "voltage", 40)
+	seedReading(t, api, "acme", "meter-1", "now", calcAt, "current", 2)
+	for name, limit := range map[string]struct {
+		cap  *int
+		used int
+	}{
+		"samples": {&calculatedSampleCap, 2}, "values": {&calculatedInputValueCap, 3},
+	} {
+		old := *limit.cap
+		*limit.cap = limit.used
+		res, err := api.CalculatedEvents(acme(), req)
+		*limit.cap = old
+		require.NoError(t, err, name)
+		require.Len(t, res.Samples, 1, name)
+		assert.Equal(t, "32", *res.Samples[0].Value, name)
 	}
 }
 

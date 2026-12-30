@@ -257,6 +257,10 @@ func (api *Api) readCalculatedEvents(ctx context.Context, req CalculatedEventsRe
 		Select("event_id, occurred_time, name, value").
 		Where("device_token = ? AND name IN ? AND occurred_time >= ? AND occurred_time <= ?",
 			req.DeviceToken, keys, readFrom, req.To)
+	if windowed {
+		// Before the range only the average reads anything.
+		query = query.Where("(occurred_time >= ? OR name = ?)", req.From, avg.Metric)
+	}
 	rows, err := api.payloadRows(ctx, incarnation, "measurement_events", query).
 		Order("occurred_time ASC, event_id ASC, name ASC, payload_id ASC").
 		Rows()
@@ -333,7 +337,7 @@ func newSampleEvaluator(f *calcfield.Formula, env *calcfield.Env, types map[stri
 	if avg, ok := f.Window(); ok {
 		ev.window = calcfield.NewAverageWindow(avg.Length)
 		note := "This is an estimate. Stored readings are ordered by event time, with ties ordered by event ID, " +
-			"and may include repaired readings. Points without a full window of history in the read are left out."
+			"and may include repaired readings. Points without a full window of history in the read, and points without a valid value of the averaged metric, are left out and not counted as skipped."
 		ev.result.WindowEstimate = &note
 	}
 	return ev

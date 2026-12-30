@@ -593,9 +593,11 @@ type CalculatedEventsResult {
     inputDecimalPlaces: Int!
     """
     Preview: may change in a minor release. Explains why a window average is an estimate.
-    Readings are ordered by event time and may include repairs. Points without a full window
-    of history in the read are omitted, and so are points whose window holds more than 1,024
-    readings; the text says when that happened. Null for a formula without a window.
+    Readings are ordered by event time and may include repairs. These points are
+    left out and are not counted in skipped: those without a full window of history in the
+    read, those where the averaged metric is missing or not a valid value, and those whose
+    window held more than 1,024 readings (the text says when that happened). Null for a formula
+    without a window.
     """
     windowEstimate: String
 }
