@@ -248,7 +248,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     const now = await reread();
     if (!now) return;
     if (samePlan(now.plan, sending)) return adopt(now.building);
-    if (now.building.updatedAt === building.updatedAt) return setFailed(t('write_unknown'));
+    // A refusal although nothing moved: something the plan needs was held for a moment.
+    if (now.building.updatedAt === building.updatedAt) return setFailed(t(problem!.is === 'conflict' ? 'write_busy' : 'write_unknown'));
     setConflict(now);
   });
 
@@ -281,7 +282,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       if (!samePlan(now.plan, work.saved)) return setConflict(now);
       setWork((later) => ({ ...later, building: now.building }));
       if (done) setNote(t('publishedNow', { version: done }));
-      else setFailed(t(now.building.publishedVersion !== building.publishedVersion ? 'publishOther' : problem!.is === 'conflict' ? 'publishMoved' : 'write_unknown'));
+      else setFailed(t(now.building.publishedVersion !== building.publishedVersion ? 'publishOther' : problem!.is === 'unknown' ? 'write_unknown' : now.building.placementEpoch !== placementEpoch ? 'publishMoved' : 'write_busy'));
     });
   };
 
@@ -297,6 +298,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       const now = await reread(done);
       if (!now) return;
       if (problem?.is === 'unknown') return setFailed(t('write_unknown'));
+      if (problem && now.building.updatedAt === building.updatedAt) return setFailed(t('write_busy'));
       // The copy was refused, or someone saved over it before it was read back.
       if (now.building.updatedAt !== done) return setConflict(now);
       setWork({ ...now, saved: now.plan });

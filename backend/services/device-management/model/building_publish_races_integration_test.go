@@ -101,8 +101,8 @@ func TestBuildingPublishRacesPostgres(t *testing.T) {
 		require.ErrorIs(t, second, ErrEntityInUse)
 		versions(t, f, 2)
 	})
-	// The deletion holds the area while it looks for its uses. The draft is one, so
-	// it gives up, and the publisher that waited finds the area still there.
+	// The deletion holds the area while it looks for its uses. A room of the published
+	// plan is one, so it gives up, and the publisher that waited finds the area still there.
 	t.Run("area deletion before publish", func(t *testing.T) {
 		f, _, _, publish := setup(t)
 		cb := f.mgr.Database.Callback().Query()

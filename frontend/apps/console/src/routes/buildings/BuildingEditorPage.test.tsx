@@ -587,6 +587,36 @@ it('a device moved while the question is open stops the publishing, and the next
   expect((await screen.findByRole('dialog')).textContent).toContain('1 device loses its place:Pump 1');
 });
 
+// The server refuses at once when a device is held by another change. Draft, version and devices are as they were.
+it('publishing that met a busy device says so, and not that devices were moved', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  on.PublishBuilding = () => refusal({ code: 'STALE_WRITE' });
+  click('Publish');
+  await inDialog('Publish');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/Devices were moved/)).toBeNull();
+});
+
+it('saving that met a busy device says so, and not that the server did not answer', async () => {
+  await rename('Freezer');
+  on.SaveBuildingDraft = () => refusal({ code: 'STALE_WRITE' });
+  click('Save');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/did not answer/)).toBeNull();
+  expect(button('Save').disabled).toBe(false);
+});
+
+it('copying a version that met a busy device says so, and not that someone changed the plan', async () => {
+  show();
+  await tab('Versions');
+  on.RollbackBuilding = () => refusal({ code: 'STALE_WRITE' });
+  press((await screen.findAllByRole('button', { name: /Copy to draft/ }))[0]);
+  await inDialog('Copy to draft');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/Someone else changed this plan/)).toBeNull();
+});
+
 it('nothing is published when the live plan cannot be read first', async () => {
   show();
   await screen.findByRole('button', { name: /^Cold store/ });

@@ -149,14 +149,17 @@ func pictureUsage(tx *gorm.DB, held *int64) error {
 // reads every plan of the tenant once: a test per picture parses all of them again
 // for each one, which took 12 s at the tenant's limit.
 func unnamedPictures(tx *gorm.DB, tenant string) clause.Expr {
-	each, token := "CROSS JOIN jsonb_path_query(%s, '$.floors[*].backdrop.pictureToken') AS floor(value)", "floor.value #>> '{}' AS token"
-	if tx.Dialector.Name() != "postgres" {
-		each, token = "CROSS JOIN json_each(%s, '$.floors') AS floor", "json_extract(floor.value, '$.backdrop.pictureToken') AS token"
+	draft := tx.Model(&Building{}).Where("buildings.tenant_id = ?", tenant)
+	history := tx.Model(&BuildingVersion{}).Where("building_versions.tenant_id = ?", tenant)
+	if tx.Dialector.Name() == "postgres" {
+		draft = draft.Select("id AS building_id, jsonb_path_query(draft, '$.floors[*].backdrop.pictureToken') #>> '{}' AS token")
+		history = history.Select("building_id, jsonb_path_query(document, '$.floors[*].backdrop.pictureToken') #>> '{}' AS token")
+	} else {
+		draft = draft.Joins("CROSS JOIN json_each(buildings.draft, '$.floors') AS floor").
+			Select("buildings.id AS building_id, json_extract(floor.value, '$.backdrop.pictureToken') AS token")
+		history = history.Joins("CROSS JOIN json_each(building_versions.document, '$.floors') AS floor").
+			Select("building_versions.building_id, json_extract(floor.value, '$.backdrop.pictureToken') AS token")
 	}
-	draft := tx.Model(&Building{}).Joins(fmt.Sprintf(each, "buildings.draft")).
-		Select("buildings.id AS building_id, "+token).Where("buildings.tenant_id = ?", tenant)
-	history := tx.Model(&BuildingVersion{}).Joins(fmt.Sprintf(each, "building_versions.document")).
-		Select("building_versions.building_id, "+token).Where("building_versions.tenant_id = ?", tenant)
 	return gorm.Expr("NOT EXISTS (SELECT 1 FROM (? UNION ALL ?) AS named"+
 		" WHERE named.building_id = building_pictures.building_id AND named.token = building_pictures.token)", draft, history)
 }

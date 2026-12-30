@@ -233,6 +233,7 @@
   "write_forbidden": "You are not allowed to do this, or your sign-in has ended.",
   "write_off": "Buildings are not switched on for this installation.",
   "write_picture": "The server no longer has this floor picture. Choose it again.",
+  "write_busy": "Something this plan needs was busy for a moment. Nothing was changed on the server; try again.",
   "write_elsewhere": "This device is on the plan of another building. Take it off that plan first, then place it here.",
   "write_refused": "The server did not accept this change.",
   "write_invalid": "The server did not accept this change. It says: {{reason}}",

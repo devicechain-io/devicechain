@@ -233,6 +233,7 @@
   "write_forbidden": "No tienes permiso para hacer esto o tu sesión ha terminado.",
   "write_off": "Los edificios no están activados en esta instalación.",
   "write_picture": "El servidor ya no tiene esta imagen de la planta. Elígela de nuevo.",
+  "write_busy": "Algo que este plano necesita estaba ocupado en ese momento. No se cambió nada en el servidor; inténtalo de nuevo.",
   "write_elsewhere": "Este dispositivo está en el plano de otro edificio. Quítalo primero de ese plano y luego colócalo aquí.",
   "write_refused": "El servidor no aceptó este cambio.",
   "write_invalid": "El servidor no aceptó este cambio. Dice: {{reason}}",

@@ -233,6 +233,7 @@
   "write_forbidden": "Sie dürfen das nicht, oder Ihre Anmeldung ist abgelaufen.",
   "write_off": "Gebäude sind in dieser Installation nicht eingeschaltet.",
   "write_picture": "Der Server hat dieses Bild des Stockwerks nicht mehr. Wählen Sie es noch einmal.",
+  "write_busy": "Etwas, das dieser Plan braucht, war gerade in Benutzung. Auf dem Server wurde nichts geändert; versuchen Sie es noch einmal.",
   "write_elsewhere": "Dieses Gerät ist auf dem Plan eines anderen Gebäudes. Nehmen Sie es zuerst dort vom Plan, und platzieren Sie es dann hier.",
   "write_refused": "Der Server hat diese Änderung nicht angenommen.",
   "write_invalid": "Der Server hat diese Änderung nicht angenommen. Er meldet: {{reason}}",
