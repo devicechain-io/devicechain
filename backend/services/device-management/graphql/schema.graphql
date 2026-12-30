@@ -9798,7 +9798,7 @@ type Mutation {
         """Version to copy.""" version: Int!
         """Last observed draft revision.""" expectedUpdatedAt: String!
     ): Building!
-    """Preview. Place a device and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read."""
+    """Preview. Place a device and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read. Refused with DEVICE_PLACED_ELSEWHERE while the device is on the plan of another building."""
     placeDevice("""Placement and revisions.""" request: PlaceDeviceRequest!): ID!
     """Preview. Remove a placement and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read."""
     unplaceDevice("""Placement and revisions.""" request: UnplaceDeviceRequest!): ID!

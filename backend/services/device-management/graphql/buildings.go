@@ -301,7 +301,7 @@ func buildingError(err error) error {
 	if invalid, ok := errors.AsType[*model.InvalidArgumentError](err); ok {
 		return invalid
 	}
-	if err == nil || errors.Is(err, model.ErrBuildingConflict) || errors.Is(err, model.ErrBuildingPictureUnavailable) {
+	if err == nil || errors.Is(err, model.ErrBuildingConflict) || errors.Is(err, model.ErrPlacedElsewhere) || errors.Is(err, model.ErrBuildingPictureUnavailable) {
 		return err
 	}
 	return buildingFailure{err}

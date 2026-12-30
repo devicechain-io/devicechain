@@ -230,6 +230,18 @@ it('a confirmation that is out of date is never sent again: it says so, and look
   expect(await screen.findByText('Version 4 is live.')).toBeTruthy();
 });
 
+it.each([['was busy', '4', /was busy for a moment/], ['was moved', '5', /^Nothing was published\. A geofence, a device/]])('a device that %s while the rooms were looked at is told as that', async (_, placementEpoch, says) => {
+  reshape();
+  show();
+  const dialog = await look();
+  for (const box of dialog.getAllByRole('checkbox')) fireEvent.click(box);
+  on.PublishBuildingRooms = () => refusal({ code: 'STALE_WRITE' });
+  on.BuildingByToken = () => ({ buildingsByToken: [{ ...plan().building, placementEpoch }] });
+  await inDialog('Publish');
+  expect(await screen.findByText(says)).toBeTruthy();
+  expect((await button('Look again')).disabled).toBe(false);
+});
+
 it('a draft whose frame moved takes the new place after a yes, and then every room is confirmed anew', async () => {
   const [{ fenceToken }] = fences;
   const preview = on.PreviewBuildingPublication;
@@ -269,8 +281,15 @@ it('a draft someone else saved while it took the new place is not published', as
   show();
   await look();
   await inDialog('Take the new place');
+  // Nobody changed anything: something was busy.
+  expect(await screen.findByText(/was busy for a moment/)).toBeTruthy();
+  const updatedAt = '2026-12-30T10:00:00Z';
+  await look();
+  on.BuildingByToken = () => ({ buildingsByToken: [{ ...plan().building, updatedAt }] });
+  on.BuildingDraft = () => ({ buildingDraft: { document: JSON.stringify(draftNow), updatedAt, severalFloors: false, equipmentWrites: true } });
+  await inDialog('Take the new place');
   expect(await screen.findByText('Someone else changed this plan')).toBeTruthy();
-  expect(calls('PreviewBuildingPublication')).toHaveLength(1);
+  expect(calls('PreviewBuildingPublication')).toHaveLength(2);
   expect([...calls('PublishBuilding'), ...calls('PublishBuildingRooms')]).toEqual([]);
 });
 

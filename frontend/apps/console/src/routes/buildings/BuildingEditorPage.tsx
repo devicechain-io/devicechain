@@ -270,22 +270,26 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     const now = await reread();
     if (!now) return;
     if (samePlan(now.plan, sending)) return adopt(now.building);
-    if (now.building.updatedAt === building.updatedAt) return setFailed(t('write_unknown'));
+    // A refusal although nothing moved: something the plan needs was held for a moment.
+    if (now.building.updatedAt === building.updatedAt) return setFailed(t(problem!.is === 'conflict' ? 'write_busy' : 'write_unknown'));
     setConflict(now);
   });
 
-  const publish = async (): Promise<void> => {
-    const { building, plan } = latest.current;
+  const publish = async (of = work): Promise<void> => {
+    const { building, plan } = of;
     // Devices are moved without the draft noticing. Who publishes sees what that does to them, and only that is agreed to.
     const read = await run(async () => {
       const now = await readBuilding(token, session);
       if (!session.ownsSession()) return;
       if (!now || typeof now !== 'object') return setFailed(t(now ? `write_${now}` : 'write_unknown'));
-      const rooms = await changedRooms();
+      const rooms = await changedRooms(of);
       return rooms && (rooms === 'moved' ? { moved: true } : { now, ...rooms });
     });
     if (!read || stay.current.signal.aborted) return;
-    if ('moved' in read) return await takeFrame() ? publish() : undefined;
+    if ('moved' in read) {
+      const next = await takeFrame(building);
+      return next && publish(next);
+    }
     // The page could be drawn on meanwhile. What would be asked is no longer what is seen.
     if (latest.current.plan !== plan || isDirty(latest.current)) return setFailed(t('publishChanged'));
     const live = read.now;
@@ -304,32 +308,31 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       if (problem?.is === 'refused' && read.unread && session.ownsSession()) return setFailed(read.unread);
       // Buildings were on a moment ago: what is off is changing a room that rules use.
       if (problem?.is === 'off' && (read.rooms || read.unread)) return refuseRooms();
-      await settle(done, problem);
+      await settle(done, problem, placementEpoch);
     });
   };
   /** Moves the draft to where its local frame is now, once someone agreed. The rooms can be looked at again then. */
-  async function takeFrame(): Promise<boolean> {
-    if (!await ask({ title: t('frameTitle'), description: t('frameText'), confirmLabel: t('frameTake'), destructive: false, returnFocusTo: publishButton.current })) return false;
-    if (isDirty(latest.current)) {
-      setFailed(t('publishChanged'));
-      return false;
-    }
+  async function takeFrame(building: Building): Promise<PlanWork | undefined> {
+    if (!await ask({ title: t('frameTitle'), description: t('frameText'), confirmLabel: t('frameTake'), destructive: false, returnFocusTo: publishButton.current })) return;
+    if (isDirty(latest.current)) return void setFailed(t('publishChanged'));
     setReplacing(true);
     const taken = await run(async () => {
-      const { done, problem } = { done: undefined, ...await refreshFrame(latest.current.building, session) };
+      const { done, problem } = { done: undefined, ...await refreshFrame(building, session) };
       if (!session.ownsSession()) return;
       if (problem && problem.is !== 'conflict' && problem.is !== 'unknown') return explain(problem);
       const now = await reread(done);
       if (!now) return;
-      if (problem?.is === 'unknown' && samePlan(now.plan, latest.current.saved)) return setFailed(t('write_unknown'));
+      if (problem && now.building.updatedAt === building.updatedAt) return setFailed(t(problem.is === 'unknown' ? 'write_unknown' : 'write_busy'));
       // Refused, or someone saved over it before it was read back.
       if (now.building.updatedAt !== done) return setConflict(now);
-      latest.current = { ...now, saved: now.plan };
-      setWork(latest.current);
-      return true;
+      const next = { ...now, saved: now.plan };
+      // The publishing that goes on compares with it, perhaps before the page was drawn again.
+      latest.current = next;
+      setWork(next);
+      return next;
     });
     setReplacing(false);
-    return !!taken && !stay.current.signal.aborted;
+    return stay.current.signal.aborted ? undefined : taken || undefined;
   }
   /** The draft changes a room used in rules, which is switched off here. The list below has the way out. */
   function refuseRooms(): undefined {
@@ -339,7 +342,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setFailed(t('roomsOff'));
   }
   /** Says what came of a publishing, from the building as it is afterwards. */
-  async function settle(done?: number, problem?: WriteProblem, rooms = false) {
+  async function settle(done: number | undefined, problem: WriteProblem | undefined, epoch: string, rooms = false) {
     if (!session.ownsSession()) return;
     if (problem && problem.is !== 'conflict' && problem.is !== 'unknown' && !(rooms && problem.is === 'refused')) return explain(problem);
     const now = await reread();
@@ -349,12 +352,16 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setWork((later) => ({ ...later, building: now.building }));
     if (done) setNote(t('publishedNow', { version: done }));
     else if (now.building.publishedVersion !== building.publishedVersion) setFailed(t('publishOther'));
-    else if (rooms && problem!.is !== 'unknown') { setFailed(t('roomsMoved')); setOutdated(true); }
-    else setFailed(t(problem!.is === 'conflict' ? 'publishMoved' : 'write_unknown'));
+    else if (rooms && problem!.is !== 'unknown') {
+      // Of a conflict that left all of this as it was, only a device that was busy is the cause.
+      const same = problem!.is === 'conflict' && now.building.placementEpoch === epoch && now.building.updatedAt === building.updatedAt;
+      setFailed(t(same ? 'write_busy' : 'roomsMoved'));
+      setOutdated(true);
+    }
+    else setFailed(t(problem!.is === 'unknown' ? 'write_unknown' : now.building.placementEpoch !== epoch ? 'publishMoved' : 'write_busy'));
   }
   /** The rooms used in rules that the draft changes. Undefined when nothing can be published, and the page says why. */
-  async function changedRooms(): Promise<{ rooms: RuleRooms | null; changes: RoomChange[]; unread?: string } | 'moved' | undefined> {
-    const { building, plan, saved } = latest.current;
+  async function changedRooms({ building, plan, saved }: PlanWork): Promise<{ rooms: RuleRooms | null; changes: RoomChange[]; unread?: string } | 'moved' | undefined> {
     let rooms: RuleRooms | null;
     try {
       rooms = rules.current === null ? null : await readRuleRooms(token, session);
@@ -398,7 +405,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       if (problem.is === 'refused' && !isUnexplained(err)) throw err;
     }
     setReviewing(null);
-    await run(async () => (problem?.is === 'off' ? refuseRooms() : settle(done, problem, true)));
+    await run(async () => (problem?.is === 'off' ? refuseRooms() : settle(done, problem, epoch, true)));
   };
 
   const takeVersion = async (version: number) => {
@@ -413,6 +420,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       const now = await reread(done);
       if (!now) return;
       if (problem?.is === 'unknown') return setFailed(t('write_unknown'));
+      if (problem && now.building.updatedAt === building.updatedAt) return setFailed(t('write_busy'));
       // The copy was refused, or someone saved over it before it was read back.
       if (now.building.updatedAt !== done) return setConflict(now);
       setWork({ ...now, saved: now.plan });
