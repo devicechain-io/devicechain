@@ -103,6 +103,52 @@ func TestBuildingExpectedUpdatedAt(t *testing.T) {
 	require.JSONEq(t, string(saved.Draft), string(read.Draft))
 }
 
+func TestBuildingTenantIsolation(t *testing.T) {
+	api, ctx, doc := buildingFixture(t)
+	b, err := api.CreateBuilding(ctx, "hq", "HQ", doc)
+	require.NoError(t, err)
+	other := core.WithTenant(t.Context(), "globex")
+	_, err = api.BuildingByToken(other, "hq")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = api.SaveBuildingDraft(other, "hq", b.UpdatedAt.Format(time.RFC3339Nano), doc)
+	require.Error(t, err)
+	_, err = api.CreateBuilding(other, "hq", "HQ", doc)
+	require.Error(t, err)
+	deleted, err := api.DeleteBuilding(other, "hq", buildingStamp(b))
+	require.NoError(t, err)
+	require.False(t, deleted)
+	scoped := auth.WithClaims(ctx, &auth.Claims{ScopeAnchors: []string{"customer:x"}})
+	_, err = api.BuildingByToken(scoped, "hq")
+	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
+	_, err = api.CreateBuilding(scoped, "copy", "HQ", doc)
+	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
+	_, err = api.SaveBuildingDraft(scoped, "hq", b.UpdatedAt.Format(time.RFC3339Nano), doc)
+	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
+	_, err = api.DeleteBuilding(scoped, "hq", buildingStamp(b))
+	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
+}
+
+func TestBuildingFrameInUse(t *testing.T) {
+	api, ctx, doc := buildingFixture(t)
+	b, err := api.CreateBuilding(ctx, "hq", "HQ", doc)
+	require.NoError(t, err)
+	deleted, err := api.DeleteLocalFrame(ctx, "site")
+	require.ErrorIs(t, err, ErrEntityInUse)
+	require.False(t, deleted)
+	deleted, err = api.DeleteBuilding(ctx, "hq", buildingStamp(b))
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, err = api.BuildingByToken(ctx, "hq")
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	deleted, err = api.DeleteLocalFrame(ctx, "site")
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, err = api.CreateLocalFrame(ctx, &LocalFrameCreateRequest{Token: "site"})
+	require.NoError(t, err)
+	_, err = api.CreateBuilding(ctx, "hq", "HQ", doc)
+	require.Error(t, err, "a replacement frame inherited a draft")
+}
+
 func TestBuildingAreaInUse(t *testing.T) {
 	api, ctx, doc := buildingFixture(t)
 	b, err := api.CreateBuilding(ctx, "hq", "HQ", doc)

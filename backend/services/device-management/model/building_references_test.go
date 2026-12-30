@@ -101,3 +101,38 @@ func TestBuildingReferenceQueries(t *testing.T) {
 	require.NoError(t, lockBuildingPictures(db, b.ID, read))
 	require.Len(t, counter.taken(), 2, "areas and pictures for 60 floors")
 }
+
+func TestBuildingUpstairsPictureRetention(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	checkUpstairsRetention(t, dst, store, db)
+}
+
+func checkUpstairsRetention(t *testing.T, dst *PictureTarget, store *pictureStore, db *gorm.DB) {
+	t.Helper()
+	b := dst.building
+	plan := twoFloors(t, string(b.Draft))
+	// A draft that does not read keeps every picture, so the checks below would
+	// pass without looking at a floor.
+	_, _, err := readBuildingDocument(planBytes(t, plan), false)
+	require.NoError(t, err, "the fixture draft has one floor")
+	p := pictureInput()
+	p.BuildingId, p.Token = b.ID, "upper"
+	name := dst.ref(p).String()
+	p.ObjectRef = &name
+	plan.Floors[1].Backdrop.PictureToken = p.Token
+	raw := datatypes.JSON(planBytes(t, plan))
+	require.NoError(t, db.Model(b).Update("draft", raw).Error)
+	dst.discard(p)
+	require.Empty(t, store.deletes, "upstairs draft")
+
+	plan.Floors[1].Backdrop.PictureToken = "other"
+	require.NoError(t, db.Model(b).Update("draft", datatypes.JSON(planBytes(t, plan))).Error)
+	dst.discard(p)
+	require.Len(t, store.deletes, 1, "unreferenced picture")
+	require.Contains(t, store.deletes, dst.ref(p))
+	store.deletes = nil
+	v := BuildingVersion{BuildingId: b.ID, Version: 1, PublishedBy: "editor", Document: raw}
+	require.NoError(t, db.Create(&v).Error)
+	dst.discard(p)
+	require.Empty(t, store.deletes, "upstairs history")
+}
