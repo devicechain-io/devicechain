@@ -267,6 +267,42 @@ func (api *Api) createGeoFence(ctx context.Context, request *GeoFenceCreateReque
 	return created, nil
 }
 
+// Meter growth against the locked row. Whole-set growth is checked at mint.
+func (api *Api) applyFenceEdit(tx *gorm.DB, locked *GeoFence, assignments map[string]any, write fenceWrite, capsAttempt geoFenceCapsAttempt) error {
+	token := locked.Token
+	incoming := write.positions
+	// Count corrupt geometry as zero so any replacement must meet the ceiling.
+	stored := 0
+	if n, err := geoFencePositionsIn([]byte(locked.Geometry)); err == nil {
+		stored = n
+	} else {
+		log.Warn().Err(err).Str("token", token).
+			Msg("Unable to count the positions in a stored geofence geometry; metering this edit as if the fence were new. An edit that does not increase the position count is still accepted, so replacing it with a smaller geometry will succeed.")
+	}
+	if incoming > stored {
+		caps, err := capsAttempt.require("this geofence's position count")
+		if err != nil {
+			return err
+		}
+		if incoming > caps.PositionCeiling {
+			return api.refuseGeoFenceCap(governance.GeoFencePositionCeilingField,
+				fmt.Errorf("geofence would have %d positions across its rings, up from %d; this tenant's "+
+					"%s is %d (%s). An edit that does not increase the position count is always allowed",
+					incoming, stored, governance.GeoFencePositionCeilingField, caps.PositionCeiling,
+					governance.GeoFencePositionCeilingBecause))
+		}
+	}
+	res := rdb.AdvancingFrom(tx, locked.UpdatedAt).Model(locked).Omit(clause.Associations).
+		Where("id = ?", locked.ID).Updates(assignments)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
 // UpdateGeoFence replaces a geofence, and mints a new fence-set version only when the
 // replacement changed the fence SET — that is, its geometry. An edit touching only the
 // name, the description or the metadata mints nothing, publishes nothing, evicts nothing.
@@ -418,42 +454,6 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		if err := write.confirm(tx, api.Zones3D, token, &locked[0]); err != nil {
 			return err
 		}
-		incoming := write.positions
-		// 🔴 AN UNCOUNTABLE STORED DOCUMENT IS TREATED AS ZERO, WHICH MAKES THIS EDIT LOOK
-		// LIKE GROWTH AND DEMANDS THE CAP. Unreachable — every write to this column is
-		// canonicalized by validateGeoFenceGeometry first — but the polarity is a choice, and
-		// it is the opposite of the one mintGeoFenceSetVersion makes for an undecodable
-		// SNAPSHOT. The difference is whether refusing leaves a route out. There, refusing
-		// would block every mutation the tenant can make, permanently, with no way to repair
-		// the row through the API. Here the route out is this same call: an edit that does not
-		// increase the count is always allowed, so REPLACING the corrupt document with a
-		// smaller one succeeds. Deleting is a route out too but a worse one to advertise — for
-		// a tenant over its budget, delete-then-recreate forfeits the headroom and the fence
-		// cannot be put back (see GeoFenceUpdateRequest).
-		stored := 0
-		if n, err := geoFencePositionsIn([]byte(locked[0].Geometry)); err == nil {
-			stored = n
-		} else {
-			log.Warn().Err(err).Str("token", token).
-				Msg("Unable to count the positions in a stored geofence geometry; metering this edit as if the fence were new. An edit that does not increase the position count is still accepted, so replacing it with a smaller geometry will succeed.")
-		}
-		// replaceGeometry is stated rather than left to `incoming > stored`. An update that
-		// did not name a geometry has no incoming count at all, and reading its sentinel 0
-		// as a shrink gives the right answer for the wrong reason — the next edit to this
-		// comparison would silently start metering unchanged fences against the ceiling.
-		if replaceGeometry && incoming > stored {
-			caps, err := capsAttempt.require("this geofence's position count")
-			if err != nil {
-				return err
-			}
-			if incoming > caps.PositionCeiling {
-				return api.refuseGeoFenceCap(governance.GeoFencePositionCeilingField,
-					fmt.Errorf("geofence would have %d positions across its rings, up from %d; this tenant's "+
-						"%s is %d (%s). An edit that does not increase the position count is always allowed",
-						incoming, stored, governance.GeoFencePositionCeilingField, caps.PositionCeiling,
-						governance.GeoFencePositionCeilingBecause))
-			}
-		}
 		assignments := map[string]any{}
 		if request.Name.Set {
 			assignments["name"] = request.Name.ApplyToNullString(locked[0].Name)
@@ -471,13 +471,8 @@ func (api *Api) UpdateGeoFence(ctx context.Context, token string,
 		if replaceGeometry {
 			assignments["geometry"] = datatypes.JSON(write.geometry)
 		}
-		res := rdb.AdvancingFrom(tx, locked[0].UpdatedAt).Model(&locked[0]).Omit(clause.Associations).
-			Where("id = ?", locked[0].ID).Updates(assignments)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return gorm.ErrRecordNotFound
+		if err := api.applyFenceEdit(tx, &locked[0], assignments, write, capsAttempt); err != nil {
+			return err
 		}
 		var err error
 		minted, err = api.mintGeoFenceSetVersion(tx, time.Now(), capsAttempt, write.approval)
@@ -790,10 +785,14 @@ func (api *Api) GeoFences(ctx context.Context, criteria GeoFenceSearchCriteria) 
 // served from that lookup's per-type cache entry rather than from a cache of its own — see
 // CachedApi.EvictFenceSetVersion for how a fence change invalidates it.
 func (api *Api) CurrentFenceSetVersion(ctx context.Context) (int32, error) {
+	return currentFenceSetVersion(api.RDB.DB(ctx))
+}
+
+func currentFenceSetVersion(tx *gorm.DB) (int32, error) {
 	found := make([]GeoFenceSetVersion, 0, 1)
 	// Select only the version: the snapshot column is the large one and no caller of
 	// this function wants it.
-	err := api.RDB.DB(ctx).Model(&GeoFenceSetVersion{}).
+	err := tx.Model(&GeoFenceSetVersion{}).
 		Select("version").Order("version desc").Limit(1).Find(&found).Error
 	if err != nil {
 		return 0, err

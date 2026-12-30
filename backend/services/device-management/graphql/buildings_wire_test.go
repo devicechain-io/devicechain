@@ -37,6 +37,7 @@ func buildingWire(t *testing.T) (context.Context, *model.Api) {
 	require.NoError(t, schema.NewBuildingsSchema().Migrate(db))
 	require.NoError(t, schema.NewBuildingPictureDeletionsSchema().Migrate(db))
 	require.NoError(t, schema.NewRoomIndexSchema().Migrate(db))
+	require.NoError(t, schema.NewRoomFencesSchema().Migrate(db))
 	_, err := api.CreateLocalFrame(ctx, &model.LocalFrameCreateRequest{Token: "site"})
 	require.NoError(t, err)
 	b, err := api.CreateBuilding(ctx, "hq", "Headquarters", buildingDoc)
