@@ -286,7 +286,7 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
   { name: 'edit-devices-elsewhere', over: { PlaceDevice: () => refused('DEVICE_PLACED_ELSEWHERE') }, go: async (page) => {
     await edit(page, 'Devices');
     await page.getByRole('button', { name: /^Main meter/ }).click();
-    await moved(page, { json: { data: plan() } });
+    await moved(page, { json: { data: { publishedBuilding: { ...plan().publishedBuilding, placements: plan().publishedBuilding.placements.filter((p) => p.deviceToken !== 'meter-1') } } } });
   }, says: /on the plan of another building/ },
   { name: 'edit-devices-stale', over: { PlaceDevice: () => refused('STALE_WRITE') }, go: async (page) => {
     await edit(page, 'Devices');

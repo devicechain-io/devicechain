@@ -629,7 +629,11 @@ it('a device someone else moved shows its new place and waits for a new choice',
 
 it('a device on the plan of another building is said to be there, not to have changed a moment ago', async () => {
   await pickPump();
-  on.PlaceDevice = () => refusal({ code: 'DEVICE_PLACED_ELSEWHERE' });
+  // Someone took it over to another building after this plan was read.
+  on.PlaceDevice = () => {
+    placements = placements.filter((p) => p.deviceToken !== 'pump-1');
+    return refusal({ code: 'DEVICE_PLACED_ELSEWHERE' });
+  };
   type('Pump 1, metres to the right', '3');
   click('Move here');
   expect(await screen.findByText(/on the plan of another building\. Take it off that plan first/)).toBeTruthy();
