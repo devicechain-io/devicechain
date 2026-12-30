@@ -363,8 +363,8 @@
       "translationSha256": "67fab5c8f4949390a83810c60966cc226157b31a1c22bda160d6dd99a412aa35"
     },
     "intro.md": {
-      "sourceSha256": "d4d335fc9b0f83434d1e54b425497962085975e03c0694c4d10b1e749b8fd8e1",
-      "translationSha256": "058174b1f7c7e42b708eb1c2ed6da25d944fe977a2bc7ae19757757de0e76a86"
+      "sourceSha256": "c860726da0d5e6eaa2e83edef1ba914bde36b1d32a2931aedab40a9591d69a8d",
+      "translationSha256": "9d5b5693b3628ab587dc291e501967077984041f11a66fbab2f29697dd866266"
     },
     "quickstart/feature-tour.md": {
       "sourceSha256": "86824ec6d1095a541c2e1341b0300d69160d61db57fdf1a1fd83c64dd236d6c8",
@@ -387,8 +387,8 @@
       "translationSha256": "1ca62411c4ade6ddae9de69a87c2d0cf0b8a683c12910ea93febc65fecf178b3"
     },
     "reference/device-apis.md": {
-      "sourceSha256": "fdf65086ef54210a7cb08a4d23a3de29e29cb50421f404d30ac356a73c9594dd",
-      "translationSha256": "87034716b37e7cf6ffe16b73a2a3faddb5e76bb3f8d6cde1bbce42fb15a411bd"
+      "sourceSha256": "018ab4c55e87c82b5b9d446f9646722fee574f89caa6651d83a56f884ee96fcf",
+      "translationSha256": "2ce26abd2cb99bf5af3819c1b5151c9893414e35274f1239eba151d6bfb7a201"
     },
     "reference/device-protocol.md": {
       "sourceSha256": "d1fc18159ec59a7f2884273d95257e3fdca3ec17a597300a9a2475c9b5390dff",
@@ -527,8 +527,8 @@
       "translationSha256": "5d14dc6aef90c774b8aa47e728c2859d5d85f2f43a924c7a980f954a5b97978a"
     },
     "why-devicechain.md": {
-      "sourceSha256": "6efdf8e76f4f003b2691130f1d1aa98dec9cc9989990dcf9bcb91a90cb5bc060",
-      "translationSha256": "e35dce8757d63cceb3b162b4a79056384012e9d80a1efbea09636ea670fee839"
+      "sourceSha256": "5222ec94345f61803cde43b8d85602efb88bbd0e50a29871d5013a9864b30bea",
+      "translationSha256": "c240b8313cc6518ad235b9553e5c1015d77c663e0dc0b9084bed99572f79614d"
     }
   }
 }

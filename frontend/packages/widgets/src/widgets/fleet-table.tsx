@@ -137,6 +137,8 @@ const headBox: CSSProperties = {
 };
 // The device column stays in view while the measurement columns scroll under it.
 const stickyFirst: CSSProperties = { position: 'sticky', left: 0, background: css('card') };
+// A long name wraps within half the board, so the pinned column cannot cover the readings.
+const stickyName: CSSProperties = { display: 'block', width: 'max-content', maxWidth: '50cqw', whiteSpace: 'normal', overflowWrap: 'anywhere' };
 const plainButton: CSSProperties = {
   padding: 0,
   border: 'none',
@@ -308,7 +310,7 @@ function Table({
           return (
             <tr key={member.token} data-device={member.token} style={{ borderBottom: `1px solid ${css('border')}` }}>
               <th scope="row" style={{ ...cellBox, ...stickyFirst, fontWeight: 500 }}>
-                {drillTo ? (
+                <span style={stickyName}>{drillTo ? (
                   <TooltipButton
                     type="button"
                     style={{ ...plainButton, color: css('primary'), textDecoration: 'underline', textUnderlineOffset: 2 }}
@@ -319,7 +321,7 @@ function Table({
                   </TooltipButton>
                 ) : (
                   label
-                )}
+                )}</span>
               </th>
               {columns.map((name) => (
                 <td key={name} data-measurement={name} style={cellBox}>

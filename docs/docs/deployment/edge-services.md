@@ -758,7 +758,7 @@ device creates one. With it off, its telemetry is dropped and counted in
 ## The edge agent
 
 The edge agent is **not a fourth ingest path**. It runs at a site, presents an ordinary MQTT endpoint
-to local devices, buffers what they publish to local disk, and re-publishes it to the cloud as a [gateway](#gateway-identity): an ordinary device of its own, which the platform lets speak only for the devices you have assigned to it. There is no agent-shaped service on the platform side, and no agent-shaped configuration in the cloud services.
+to local devices, buffers what they publish to local disk, and re-publishes it to the cloud as a [gateway](#gateway-identity): an ordinary device of its own, which the platform lets speak only for the devices you have assigned to it. There is no agent-shaped service on the platform side, and the cloud services need no setting to accept its events. They do have some agent features: the [Edge agents page](#agent-status) (Preview), and configuration delivery through a gateway (Preview). That delivery is off by default. To use it, turn on the chart value `gatewayConfigPreview.enabled`, and then set `childConfiguration` in the agent's configuration.
 
 **It is not a chart functional area.** It appears in no area list and no deployment profile, and it
 cannot be enabled the way a service is. It ships as static binaries and a container image, and you

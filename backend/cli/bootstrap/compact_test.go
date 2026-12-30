@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/kv"
 	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dcctl/internal/installflow"
 	"sigs.k8s.io/yaml"
 )
 
@@ -504,6 +505,74 @@ func TestCompactPassesTheConfigTheServicesEnforce(t *testing.T) {
 	}
 	if err := validateRenderedInstanceConfig(t.Context(), ch, helmValues(compactState(true)), nil); err != nil {
 		t.Fatalf("the compact preset renders a config the services refuse: %v", err)
+	}
+}
+
+// TestPreflightFitsRenderedRequests budgets one local instance. Pre-install jobs
+// finish before the Deployments start. Count every replica, including the frontend.
+func TestPreflightFitsRenderedRequests(t *testing.T) {
+	t.Parallel()
+	raw, err := fs.ReadFile(assets.OpenTofuInstance(), "variables.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		compact bool
+		cpus    int64
+	}{
+		{"default", false, installflow.StandardEngineCPUs},
+		{"compact", true, installflow.CompactEngineCPUs},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := compactState(tc.compact)
+			manifest, err := renderChart(t, helmValues(st))
+			if err != nil {
+				t.Fatal(err)
+			}
+			areas := renderedAreas(t, manifest)
+			var cpu, memory int64
+			for _, c := range containersOf(t, manifest) {
+				area := areas[c.area]
+				if area == nil || area.Replicas < 1 {
+					t.Fatalf("missing replicas for %s", c.area)
+				}
+				cpu += int64(area.Replicas) * q(t, "cpu", c.requests["cpu"])
+				memory += int64(area.Replicas) * q(t, "memory", c.requests["memory"])
+			}
+			t.Logf("chart: %dm CPU, %dMi memory", cpu, memory)
+
+			// One NATS server, with the preset's overrides or the instance root's defaults.
+			vars := infraVars(st)
+			broker := func(name string) string {
+				if st.Compact {
+					return valueOf(t, vars, name)
+				}
+				return tofuDefault(t, raw, name)
+			}
+			cpu += q(t, "cpu", broker("nats_cpu_request"))
+			memory += q(t, "memory", broker("nats_memory_request"))
+
+			// OpenTofu modules cnpg, cnpg-cluster (both stores), traefik,
+			// and the DeviceChain operator. Units are millicores and MiB.
+			cpu += 100 + 2*100 + 50 + 20
+			memory += 128 + 2*256 + 64 + 64
+			if databaseBackupsEnabled(st) { // two Barman sidecars and the object store
+				cpu += 2*50 + 50
+				memory += 2*128 + 512
+			}
+			if !st.NoMonitoring { // slim Prometheus, Grafana, Alertmanager
+				cpu += 100 + 50 + 50
+				memory += 400 + 150 + 100
+			}
+			// kind: API server, controller, scheduler, etcd, two CoreDNS pods and kindnet.
+			cpu += 250 + 200 + 100 + 100 + 2*100 + 100
+			memory += 100 + 2*70 + 50
+			t.Logf("with infrastructure: %dm CPU, %dMi memory", cpu, memory)
+			if want := (cpu + 999) / 1000; tc.cpus != want || memory > 8*1024 {
+				t.Errorf("requests %dm/%dMi need %d CPUs, preflight advertises %d CPUs and 8Gi", cpu, memory, want, tc.cpus)
+			}
+		})
 	}
 }
 

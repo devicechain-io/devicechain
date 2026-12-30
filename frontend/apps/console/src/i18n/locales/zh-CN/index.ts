@@ -21,6 +21,7 @@ import branding from './branding.json';
 import browse from './browse.json';
 import commandBatches from './commandBatches.json';
 import bulkChanges from './bulkChanges.json';
+import outcomeIntents from './outcomeIntents.json';
 import common from './common.json';
 import consoleSearch from './consoleSearch.json';
 import connectors from './connectors.json';
@@ -75,6 +76,7 @@ export default {
   browse,
   commandBatches,
   bulkChanges,
+  outcomeIntents,
   common,
   consoleSearch,
   connectors,

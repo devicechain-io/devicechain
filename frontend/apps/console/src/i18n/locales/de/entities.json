@@ -401,6 +401,7 @@
   "notificationPolicyNoChannel": "(Kanal entfernt)",
   "notificationPolicyAnySeverity": "Beliebiger Schweregrad",
   "deviceProfileDecoderTab": "Decoder",
+  "deviceProfileOutcomeTab": "Ergebnisgrenzen",
   "notificationChannelTitlePlural": "Benachrichtigungskanäle",
   "notificationChannelListDescription": "Wohin Alarmbenachrichtigungen zugestellt werden: E-Mail, Webhooks, Slack, Microsoft Teams und PagerDuty. Benachrichtigungsrichtlinien leiten Alarme an diese Kanäle.",
   "notificationChannelNew": "Neuer Kanal",
