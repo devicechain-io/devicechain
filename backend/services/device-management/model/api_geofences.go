@@ -537,7 +537,7 @@ func (api *Api) deleteGeoFence(ctx context.Context, token string, room *roomTarg
 			if err := guardRoomFence(tx, token, false); err != nil {
 				return err
 			}
-		} else if err := room.release(tx, b, &fence, &write, api.Zones3D); err != nil {
+		} else if err := room.release(tx, b, &fence, &write); err != nil {
 			return err
 		}
 		var naming int64

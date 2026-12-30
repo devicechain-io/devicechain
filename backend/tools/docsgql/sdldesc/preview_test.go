@@ -19,6 +19,7 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 			"Query.buildingView", "BuildingView", "BuildingViewFloor", "BuildingViewRoom",
 			"BuildingViewCorner", "BuildingViewDevice", "BuildingViewPosition",
 			"Query.buildingReportedPositions", "BuildingReportedPosition", "BuildingReportedPositionStatus",
+			"GeoFence.roomOwner", "RoomFenceOwner",
 			"BuildingPlan.roomFences", "RoomFence", "RoomFenceRequest", "RoomFenceChange",
 			"Query.previewBuildingPublication", "Mutation.bindRoomFence", "Mutation.retireRoomFence",
 			"Mutation.publishBuilding", "Mutation.refreshBuildingFrame",

@@ -90,6 +90,33 @@ func TestRoomFenceSwitch(t *testing.T) {
 	require.ErrorIs(t, err, ErrFeatureOff)
 }
 
+func TestRoomExitOff(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
+	api.Zones3D = false
+	review, err := api.ReviewZone(ctx, f.Token, nil)
+	require.NoError(t, err)
+	ctx = WithZoneConfirmation(ctx, confirmed(f.Token, review))
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+}
+
+func TestRoomRetireStepUpOff(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.MfaTime = nil
+	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), auth.ErrForbidden)
+	require.NoError(t, api.RDB.DB(ctx).First(&GeoFence{}, f.ID).Error)
+	_, err := roomBinding(api.RDB.DB(ctx), 1, "a")
+	require.NoError(t, err)
+}
+
+func TestRoomRetireOff(t *testing.T) {
+	api, ctx, f := ownedRoom(t)
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
+	require.NoError(t, api.retireRoomFence(ctx, officeRoom, f.Token))
+}
+
 func TestRoomFenceUnique(t *testing.T) {
 	api, ctx, f := ownedRoom(t)
 	db := api.RDB.DB(ctx)
@@ -228,6 +255,22 @@ func TestRoomFenceNoReference(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestRoomOrdinaryTokens(t *testing.T) {
+	api, ctx := roomFixture(t)
+	db := api.RDB.DB(ctx)
+	// Any unnecessary reservation query now fails even on SQLite.
+	require.NoError(t, db.Migrator().DropTable(&roomFence{}))
+	for _, token := range []string{"room-yard", "room-0123456789abcdef0", "room-0123456789abcdeF", "room-0123456789abcde\x00"} {
+		require.NoError(t, checkRetiredRoomFences(db, map[string]string{token: "alarm"}))
+		require.NoError(t, guardRoomFence(db, token, true))
+	}
+	_, err := api.CreateGeoFence(ctx, &GeoFenceCreateRequest{Token: "room-yard", Geometry: yardGeometry})
+	require.NoError(t, err)
+	seedProfileWithRule(t, api, ctx, "p", "r", true)
+	_, err = publishZoneRule(api, ctx, `geo.inFence("room-\u0000")`, "raiseAlarm")
+	require.NoError(t, err)
+}
+
 func TestRoomFenceManualPrefix(t *testing.T) {
 	api, ctx := roomFixture(t)
 	_, err := api.CreateGeoFence(ctx, &GeoFenceCreateRequest{Token: "room-yard", Geometry: yardGeometry})
@@ -242,6 +285,7 @@ func TestRoomFenceActiveRule(t *testing.T) {
 	seedProfileWithRule(t, api, ctx, "p", "r", true)
 	_, err := publishZoneRule(api, ctx, fmt.Sprintf("geo.inFence(%q)", f.Token), "raiseAlarm")
 	require.NoError(t, err)
+	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
 	require.ErrorIs(t, api.retireRoomFence(ctx, officeRoom, f.Token), ErrEntityInUse)
 }
 

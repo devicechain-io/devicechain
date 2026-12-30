@@ -52,9 +52,15 @@ func reviewRooms(t *testing.T, api *Api, ctx context.Context, stamp string) []Zo
 func TestRoomPublishSwitch(t *testing.T) {
 	api, ctx, _ := ownedRoom(t)
 	stamp := roomDraft(t, api, ctx, "a")
-	a := reviewRooms(t, api, ctx, stamp)
 	t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
-	_, err := api.PublishBuilding(ctx, "hq", stamp, 0, "author", a...)
+	api.Zones3D = false
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.MfaTime = nil
+	a := reviewRooms(t, api, ctx, stamp)
+	require.Len(t, a, 1)
+	_, err := api.PublishBuilding(ctx, "hq", stamp, 0, "author")
+	require.ErrorIs(t, err, ErrFeatureOff)
+	_, err = api.PublishBuilding(ctx, "hq", stamp, 0, "author", a...)
 	require.ErrorIs(t, err, ErrFeatureOff)
 }
 

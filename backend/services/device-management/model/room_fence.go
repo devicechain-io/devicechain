@@ -7,7 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"regexp"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
@@ -53,14 +53,28 @@ func (api *Api) RetireRoomFence(ctx context.Context, q RoomFenceRequest) error {
 	return api.retireRoomFence(WithZoneConfirmation(ctx, &q.ZoneConfirmation), roomTarget{q.Building, q.Version, q.RoomKey}, q.ZoneConfirmation.FenceToken)
 }
 
-func (api *Api) roomWriter(ctx context.Context) error {
+// existing names the building for review or retirement. Binding and
+// changing a prism always require both authoring switches.
+func (api *Api) roomWriter(ctx context.Context, existing string) error {
 	if err := refuseScopedWrite(ctx); err != nil {
 		return err
 	}
 	if !api.RoomFencesPreview() {
-		return ErrFeatureOff
+		if existing == "" || !BuildingsPreview() {
+			return ErrFeatureOff
+		}
+		db := api.RDB.DB(ctx)
+		building := db.Model(&Building{}).Select("id").Where("token = ?", existing)
+		var owner roomFence
+		err := db.Where("building_id IN (?)", building).Take(&owner).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrFeatureOff
+		}
+		if err != nil {
+			return err
+		}
 	}
-	person, err := zoneWriter(ctx, api.Zones3D)
+	person, err := zoneWriter(ctx, true)
 	if err != nil {
 		return err
 	}
@@ -87,12 +101,19 @@ func (r roomTarget) lock(tx *gorm.DB) (*Building, error) {
 
 const roomPrefix = "room-"
 
+// core.RandomHexToken encodes eight bytes as sixteen lowercase hex digits.
+var generatedRoomToken = regexp.MustCompile("^" + roomPrefix + "[0-9a-f]{16}$")
+
+func (f *GeoFence) CanHaveRoomOwner() bool {
+	return generatedRoomToken.MatchString(f.Token)
+}
+
 // Under active_rules, a retired reservation cannot change between this read
 // and activation. Only explicit tokens name a reservation, never the wildcard.
 func checkRetiredRoomFences(tx *gorm.DB, rules map[string]string) error {
 	var tokens []string
 	for token := range rules {
-		if strings.HasPrefix(token, roomPrefix) {
+		if generatedRoomToken.MatchString(token) {
 			tokens = append(tokens, token)
 		}
 	}
@@ -111,7 +132,7 @@ func checkRetiredRoomFences(tx *gorm.DB, rules map[string]string) error {
 }
 
 func (api *Api) bindRoomFence(ctx context.Context, r roomTarget) (*GeoFence, error) {
-	if err := api.roomWriter(ctx); err != nil {
+	if err := api.roomWriter(ctx, ""); err != nil {
 		return nil, err
 	}
 	a, _ := ctx.Value(zoneConfirmationKey{}).(*ZoneConfirmation)
@@ -145,11 +166,11 @@ func (r roomTarget) prism(tx *gorm.DB, owner *roomFence) (fenceWrite, error) {
 	return fenceWrite{geometry: raw, zone: true}, nil
 }
 
-// The prefix only saves a lookup. Existing hand-authored tokens with it stay editable.
+// Only a generated name needs a lookup. Matching hand-authored tokens stay editable.
 // The fence row is locked for edits and deletes. A create has no row yet, so
 // serialize its lookup with a bind's active_rules lock through commit.
 func guardRoomFence(tx *gorm.DB, token string, creating bool) error {
-	if !strings.HasPrefix(token, roomPrefix) {
+	if !generatedRoomToken.MatchString(token) {
 		return nil
 	}
 	if creating {
@@ -169,14 +190,14 @@ func guardRoomFence(tx *gorm.DB, token string, creating bool) error {
 }
 
 func (api *Api) retireRoomFence(ctx context.Context, r roomTarget, token string) error {
-	if err := api.roomWriter(ctx); err != nil {
+	if err := api.roomWriter(ctx, r.building); err != nil {
 		return err
 	}
 	_, err := api.deleteGeoFence(ctx, token, &r)
 	return err
 }
 
-func (r roomTarget) release(tx *gorm.DB, b *Building, f *GeoFence, w *fenceWrite, enabled bool) error {
+func (r roomTarget) release(tx *gorm.DB, b *Building, f *GeoFence, w *fenceWrite) error {
 	owner, err := roomBinding(tx, b.ID, r.key)
 	if err != nil {
 		return err
@@ -184,7 +205,7 @@ func (r roomTarget) release(tx *gorm.DB, b *Building, f *GeoFence, w *fenceWrite
 	if owner.Token != f.Token || owner.FenceId == nil || *owner.FenceId != f.ID || !zoneKind(f.Kind()) {
 		return ErrBuildingConflict
 	}
-	if err := w.confirm(tx, enabled, f.Token, f); err != nil {
+	if err := w.confirm(tx, true, f.Token, f); err != nil {
 		return err
 	}
 	return tx.Model(owner).Where("token = ?", f.Token).Updates(map[string]any{"building_id": nil, "fence_id": nil}).Error
