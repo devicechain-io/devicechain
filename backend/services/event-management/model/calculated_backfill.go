@@ -333,5 +333,5 @@ func OldestActiveBackfillAge(db *gorm.DB, now time.Time) (time.Duration, error) 
 // attaches to an event that already exists, which is also why a caller cannot reach the event
 // anchors, the state tables or the stream through it.
 func InsertDerivedMeasurementRows(tx *gorm.DB, rows []*MeasurementEvent) (int64, error) {
-	return measurementColumns.Insert(tx, rows)
+	return insertMeasurementRows(tx, rows)
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -332,6 +333,15 @@ func (ep *EventPersistenceWorker) writeBatch(ctx context.Context, batch []pendin
 	ep.writeStart = time.Now()
 	err := ep.Api.PersistInTx(ctx, func(tx *gorm.DB) error {
 		var err error
+		if model.ExportCostEnabled {
+			tenants := make([]string, 0, len(batch))
+			for _, p := range batch {
+				tenants = append(tenants, p.tenant)
+			}
+			if err := model.LockExportTenants(tx, tenants); err != nil {
+				return err
+			}
+		}
 		failedAt, err = write(tx, batch)
 		return err
 	})

@@ -66,6 +66,7 @@ func BenchmarkWalPerEventReport(b *testing.B) {
 		require.NotEmpty(t, create, "DC_WAL_TIME_INDEX: desc|asc|brin|none")
 		require.NoError(t, sys.Exec(create).Error)
 	}
+	check := SetupExportCost(b, mgr.Database, tenant, os.Getenv("DC_EXPORT_COST"))
 	require.NoError(t, sys.Exec("CHECKPOINT").Error)
 	lsn := func() string {
 		var s string
@@ -115,6 +116,9 @@ func BenchmarkWalPerEventReport(b *testing.B) {
 	}
 	inserted := lsn()
 	elapsed := time.Since(began)
+	check(events)
+	b.ReportMetric(diff(first, inserted)/float64(events), "insert-B/reading")
+	b.ReportMetric(float64(events)/elapsed.Seconds(), "events/s")
 	require.NoError(t, sys.Exec(fmt.Sprintf(
 		`CALL refresh_continuous_aggregate('event-management.measurement_rollups', '%s', '%s')`,
 		start.Add(-time.Hour).Format(time.RFC3339), start.Add(time.Hour*3).Format(time.RFC3339))).Error)

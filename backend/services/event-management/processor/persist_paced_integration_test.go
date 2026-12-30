@@ -163,6 +163,7 @@ func benchPacedArm(b *testing.B, mgr *rdb.RdbManager, arm pacedArm, invocation *
 	*invocation++
 	inv := *invocation
 	truncateEvents(b, mgr)
+	check := emmodel.SetupExportCost(b, mgr.Database, fenceCostTenant, os.Getenv("DC_EXPORT_COST"))
 	n := b.N
 	reg := prometheus.NewRegistry()
 	ms := &core.Microservice{InstanceId: "bench", FunctionalArea: "event-management"}
@@ -241,6 +242,7 @@ func benchPacedArm(b *testing.B, mgr *rdb.RdbManager, arm pacedArm, invocation *
 		b.Fatalf("stop: %v", err)
 	}
 
+	check(3 * (n + 1)) // includes the one warm-up event
 	commits := float64(cnt1 - cnt0)
 	b.ReportMetric((sum1-sum0)/commits, "events/commit")
 	b.ReportMetric(commits/elapsed.Seconds(), "commits/s")
@@ -260,6 +262,9 @@ func benchPacedArm(b *testing.B, mgr *rdb.RdbManager, arm pacedArm, invocation *
 	sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
 	b.ReportMetric(percentileMs(lat, 0.50), "ack-p50-ms")
 	b.ReportMetric(percentileMs(lat, 0.99), "ack-p99-ms")
+	if os.Getenv("DC_EXPORT_COST") != "" {
+		b.Logf("events/s=%.1f ack-p99-ms=%.3f", float64(n)/elapsed.Seconds(), percentileMs(lat, 0.99))
+	}
 
 	// Admission cost per event (tenant from the subject + decode), measured untimed on a
 	// worker of its own over fresh messages.
