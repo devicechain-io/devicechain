@@ -56,6 +56,9 @@ class WireTests(unittest.TestCase):
             (Location(33.749, -84.388, elevation=10, accuracy=3.5, speed=0, heading=359.9999),
              "Location", {"latitude": "33.749", "longitude": "-84.388", "elevation": "10",
                           "accuracy": "3.5", "speed": "0", "heading": "359.9999"}),
+            (Location(1, 2, 3, 4, 5, 6, 0.35), "Location",
+             {"latitude": "1", "longitude": "2", "elevation": "3", "accuracy": "4",
+              "verticalAccuracy": "0.35", "speed": "5", "heading": "6"}),
             (Location(0, 0), "Location", {"latitude": "0", "longitude": "0"}),
             (Alert("overheat", 3, "hot", "s1"), "Alert",
              {"type": "overheat", "level": 3, "message": "hot", "source": "s1"}),
@@ -100,6 +103,7 @@ class WireTests(unittest.TestCase):
             Alert("t", "3"), Alert("t", 1.0), Location(91, 0), Location(1, 181),
             Location(float("nan"), 1), Location(0, 0, heading=359.99995),
             Location(0, 0, elevation=100000000), Location(0, 0, accuracy=-1),
+            Location(0, 0, vertical_accuracy=-1),
         ):
             with self.subTest(event=event), self.assertRaises(ValueError):
                 encode_event(device, event)

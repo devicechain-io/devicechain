@@ -191,6 +191,8 @@ message PScopeMembership {
     // string for an instant this count cannot hold. Neither present: a message written
     // before per-sample times existed, which decodes at the envelope's time.
     optional sfixed64 occurred = 8;
+    // Stated error of elevation, metres. Absent when not reported.
+    optional string vertical_accuracy = 9;
 }
 
 /**
