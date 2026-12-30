@@ -97,13 +97,12 @@ func decodeBuildingPlan(raw []byte, publish bool) (*buildingPlan, []byte, error)
 	return p, doc, nil
 }
 
-// Create and save decode caller input. Publish and rollback copy stored JSON
-// directly, so apply the same write policy without re-encoding those bytes.
+// Apply the same write policy to caller input and stored snapshots.
 func (p *buildingPlan) checkWrite() error {
 	if p.SchemaVersion == 1 {
 		return nil
 	}
-	if p.SchemaVersion != 2 || !BuildingV2Writes() {
+	if !(p.SchemaVersion == 2 && BuildingV2Writes() || p.SchemaVersion == 3 && BuildingV3Writes()) {
 		return fmt.Errorf("writing building plan v%d is disabled", p.SchemaVersion)
 	}
 	for _, f := range p.Floors {

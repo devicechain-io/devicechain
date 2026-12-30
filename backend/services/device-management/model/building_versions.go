@@ -175,10 +175,15 @@ func (api *Api) RollbackBuilding(ctx context.Context, token string, number int32
 		if err := buildingVersion(tx, b.ID, number, &v); err != nil {
 			return err
 		}
-		if _, err := checkBuildingVersion(tx, b, v.Document); err != nil {
+		plan, err := checkBuildingVersion(tx, b, v.Document)
+		if err != nil {
 			return err
 		}
-		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"draft": v.Document}, ErrBuildingConflict); err != nil {
+		draft, err := plan.unbindMissing(tx, v.Document, restoreDraft)
+		if err != nil {
+			return err
+		}
+		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"draft": draft}, ErrBuildingConflict); err != nil {
 			return err
 		}
 		return tx.First(&saved, b.ID).Error

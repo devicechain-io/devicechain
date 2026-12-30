@@ -132,7 +132,11 @@ func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, doc, err := decodeBuildingPlan(raw, false)
+	checked, doc, err := decodeBuildingPlan(raw, false)
+	if err != nil {
+		return nil, err
+	}
+	_, err = checked.bindingDevices(tx, requireLive, nil)
 	return doc, err
 }
 
