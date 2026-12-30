@@ -3,26 +3,40 @@
 
 // The outcome intents pages in a real browser: every state that decides whether something may change a
 // device, on a desktop and a phone, light and dark, with a mocked server. It checks that nothing scrolls
-// sideways or is cut off and that no native control is drawn.
+// sideways or is cut off, that no native control is drawn, and that the navigation entry stays on one line.
 // OUTCOME_SHOTS names a directory to also save a picture of every case.
 
 import { expect, test, type Page } from '@playwright/test';
-import { DECLARATION } from '../src/routes/outcome-intents/fixtures';
+import { active, approved, DECLARATION, DIGEST, publication, trial } from '../src/routes/outcome-intents/fixtures';
 import { faults, fullPageShot } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
 type Answers = Record<string, unknown>;
 const pages = (results: unknown[]) => ({ results, pagination: { pageStart: results.length ? 1 : 0, pageEnd: results.length, totalRecords: results.length } });
+const rows = (...list: unknown[]) => ({ rows: list, nextCursor: null });
+const token = 'room-201-comfort';
+const target = { token, version: 3, reviewDigest: DIGEST };
 const { profileVersion: _version, ...draft } = JSON.parse(DECLARATION);
 const metric = (metricKey: string) => ({ id: metricKey, token: metricKey, name: null, description: null, metricKey, dataType: 'DOUBLE', unit: '°C', minValue: null, maxValue: null, enum: null, descriptor: null, metadata: null, expression: null, calculated: false });
 const profile = (change: object = {}) => ({ deviceProfilesByToken: [{ token: 'air-handler', outcome: JSON.stringify(draft), configurationDeclaration: [{ key: 'supply-setpoint', valueType: 'LONG' }],
   activeProfileVersion: { version: 3, outcome: DECLARATION }, ...change }] });
-const usual: Answers = {
-  ProfileOutcome: profile(), MetricDefinitions: { metricDefinitions: pages([metric('room-temperature'), metric('supply-setpoint-actual')]) },
-};
+const REFUSED = (message: string, code?: string) => ({ errors: [{ message, ...code && { extensions: { code } } }] });
 
-interface Case { name: string; path: string; answers?: Answers; authorities?: string[]; claims?: object; expected: RegExp; act?: (page: Page) => Promise<void> }
+const usual: Answers = {
+  OutcomeIntents: { outcomeIntents: rows(publication()) }, OutcomeExecutions: { outcomeExecutions: rows() }, OutcomeStopTargets: { outcomeStopTargets: rows() },
+  CheckOutcomeIntent: REFUSED('invalid spec', 'INVALID_SPEC'), ProfileOutcome: profile(), MetricDefinitions: { metricDefinitions: pages([metric('room-temperature'), metric('supply-setpoint-actual')]) },
+};
+const reviewed = { approval: approved(), reviewedEvidence: trial() };
+const shown = (row: object, more: Answers = {}): Answers => ({ OutcomeIntents: { outcomeIntents: rows(publication(row)) }, ...more });
+const running = (change: object = {}): Answers => shown(reviewed, { OutcomeExecutions: { outcomeExecutions: rows(active(change)) }, OutcomeStopTargets: { outcomeStopTargets: rows(target) } });
+
+interface Case { name: string; path?: string; answers?: Answers; authorities?: string[]; claims?: object; expected: RegExp; act?: (page: Page) => Promise<void> }
 const cases: Case[] = [
+  { name: 'list', expected: /May change the setting/, answers: { ...running(), OutcomeIntents: { outcomeIntents: rows(publication(reviewed),
+    publication({ token: 'lab-humidity', version: 1, evidenceDigest: `outcome:${DIGEST}` }), publication({ token: 'lobby-comfort', version: 2, trial: trial({ coveredMinutes: 410, longestGapMinutes: 12, counts: false }) }),
+    publication({ token: 'lobby-comfort', version: 1, retired: true, trial: null })) } } },
+  { name: 'list-empty', answers: { OutcomeIntents: { outcomeIntents: rows() } }, expected: /No outcome intent has been published yet/ },
+  { name: 'list-not-known', answers: { OutcomeExecutions: null, OutcomeStopTargets: null }, expected: /something may be running/ },
   { name: 'profile-limits', path: '/device-profiles/air-handler?tab=outcome-limits', expected: /Same as version 3/ },
   { name: 'profile-limits-problems', path: '/device-profiles/air-handler?tab=outcome-limits', expected: /Correct the marked fields/, act: async page => {
     await page.getByLabel('Changes in 24 hours, at most').fill('9'); await page.getByLabel('One change').fill('0.5');
@@ -33,17 +47,18 @@ const cases: Case[] = [
 
 async function visit(page: Page, baseURL: string, item: Case, theme: string, width: number, language = 'en') {
   await page.setViewportSize({ width, height: 900 });
-  await prepareReview(page, '/device-profiles', 'populated', language, theme, baseURL, item.authorities, item.claims);
+  await prepareReview(page, '/outcome-intents', 'populated', language, theme, baseURL, item.authorities, item.claims);
   const answers = { ...usual, ...item.answers };
   await page.route('**/api/**/graphql', async route => {
     const { query } = route.request().postDataJSON();
     if (/\bfunctionalAreas\b/.test(query)) return route.fulfill({ json: { data: { functionalAreas: ['device-management', 'command-delivery', 'user-management', 'automation', 'event-management', 'device-state'] } } });
     const operation = /(?:query|mutation)\s+(\w+)/.exec(query)?.[1] ?? '';
     if (!(operation in answers)) return route.fallback();
-    const answer = answers[operation] as object;
+    const answer = answers[operation] as object | null;
+    if (answer === null) return route.fulfill({ status: 503, body: 'no healthy upstream' });
     return route.fulfill({ json: 'errors' in answer ? answer : { data: answer } });
   });
-  await page.goto(item.path);
+  await page.goto(item.path ?? '/outcome-intents');
   if (item.act) {
     await expect(page.locator('[data-shot="loading"]')).toHaveCount(0);
     await item.act(page);
@@ -65,9 +80,34 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) for (con
 }
 
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) for (const [name, path, expected] of [
-  ['profile-limits', '/device-profiles/air-handler?tab=outcome-limits', /°C/],
+  ['list', '/outcome-intents', new RegExp(token)], ['profile-limits', '/device-profiles/air-handler?tab=outcome-limits', /°C/],
 ] as const) test(`${name} fits in ${language}, ${width}`, async ({ page, baseURL }) => {
-  await visit(page, baseURL!, { name, path, expected }, 'light', width, language);
+  await visit(page, baseURL!, { name, path, answers: running(), expected }, 'light', width, language);
   await fullPageShot(page, process.env.OUTCOME_SHOTS, `${name}-${width}-${language}`);
   expect(await faults(page)).toEqual([]);
+});
+
+for (const language of ['en', 'de', 'es', 'zh-CN']) test(`the navigation entry stays on one line, ${language}`, async ({ page, baseURL }) => {
+  await visit(page, baseURL!, { name: 'navigation', answers: running(), expected: new RegExp(token) }, 'light', 1440, language);
+  const entry = page.locator('a[href="/outcome-intents"]').first();
+  await expect(entry).toBeVisible();
+  expect(await entry.evaluate(link => {
+    const label = [...link.querySelectorAll('span')].find(part => part.textContent && !part.closest('.sr-only'))!;
+    const range = document.createRange(); range.selectNodeContents(label);
+    return { lines: new Set([...range.getClientRects()].map(box => Math.round(box.top / 6))).size, cut: label.scrollWidth > label.clientWidth + 1 };
+  })).toEqual({ lines: 1, cut: false });
+});
+
+test('Stop is reached and confirmed with the keyboard alone', async ({ page, baseURL }) => {
+  await visit(page, baseURL!, { name: 'keyboard', answers: running(), expected: /Started and not stopped/ }, 'light', 1440);
+  const stop = page.getByRole('button', { name: `Stop ${token}, version 3` });
+  for (let i = 0; i < 80 && !await stop.evaluate(button => button === document.activeElement); i++) await page.keyboard.press('Tab');
+  await expect(stop).toBeFocused();
+  await page.keyboard.press('Enter');
+  const confirm = page.getByRole('dialog').getByRole('button', { name: 'Stop', exact: true });
+  for (let i = 0; i < 6 && !await confirm.evaluate(button => button === document.activeElement); i++) await page.keyboard.press('Tab');
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(stop).toBeFocused();
 });

@@ -16,6 +16,7 @@
   "deviceGroups": "Gerätegruppen",
   "commandBatches": "Befehlsstapel",
   "bulkChanges": "Massenänderungen",
+  "outcomeIntents": "Ergebnis-Intents",
   "ingestFailures": "Aufnahmefehler",
   "assets": "Assets",
   "assetTypes": "Asset-Typen",

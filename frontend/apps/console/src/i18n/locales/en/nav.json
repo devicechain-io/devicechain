@@ -16,6 +16,7 @@
   "deviceGroups": "Device groups",
   "commandBatches": "Command batches",
   "bulkChanges": "Bulk changes",
+  "outcomeIntents": "Outcome intents",
   "ingestFailures": "Ingest failures",
   "assets": "Assets",
   "assetTypes": "Asset types",
