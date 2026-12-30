@@ -208,7 +208,7 @@ teniendo prioridad sobre el del nivel.
 nivel no se puede eliminar mientras algún inquilino lo tenga. Consulta
 [Niveles de inquilino y empaquetado](../concepts/tenant-tiers.md).
 
-La pestaña **Settings** de un nivel también tiene **Exigir autenticación en dos pasos**. Si se marca, todos los inquilinos del nivel deben usar un segundo factor en los inicios de sesión con contraseña, y un inquilino no puede desactivarlo. Consulta [Autenticación en dos pasos](/guides/two-factor-authentication#tier-floor).
+La pestaña **Ajustes** de un nivel también tiene **Exigir autenticación en dos pasos**. Si se marca, todos los inquilinos del nivel deben usar un segundo factor en los inicios de sesión con contraseña, y un inquilino no puede desactivarlo. Consulta [Autenticación en dos pasos](/guides/two-factor-authentication#tier-floor).
 
 ## Identidades
 
@@ -300,7 +300,7 @@ cambiar después. El secreto de cliente es de solo escritura: no se vuelve a mos
 está dentro de tu red y su certificado TLS lo firmó tu propia autoridad de certificación, pega ese
 certificado de CA (PEM) en **Certificados de CA privada**, o elige el archivo.
 
-<GuideShot id="admin-identity-provider-new" alt="El panel Nuevo proveedor de identidad. El tipo tiene Inquilino seleccionado, con Instancia como alternativa, y explica que los inicios de sesión de un proveedor de inquilino solo pueden entrar en sus inquilinos. Campos: token, nombre, emisor, ID de cliente, secreto de cliente (de solo escritura), ámbitos y claim de correo, cada uno con una breve explicación." />
+<GuideShot id="admin-identity-provider-new" alt="El panel Nuevo proveedor de identidad. El tipo tiene Inquilino seleccionado, con Instancia como alternativa, y explica que los inicios de sesión de un proveedor de inquilino solo pueden entrar en sus inquilinos. Campos: ID, nombre, emisor, ID de cliente, secreto de cliente (de solo escritura), ámbitos y claim de correo, cada uno con una breve explicación." />
 
 La página de una conexión tiene cuatro pestañas, con **Habilitar** (o **Deshabilitar**) y
 **Eliminar** arriba.

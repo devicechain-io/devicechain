@@ -63,7 +63,7 @@ sidebar_position: 19
 
 ### 登录安全 {#sign-in-security}
 
-**Access → Sign-in Security**（访问 → 登录安全）集中管理本租户人员的登录要求。其中的 **Two-factor authentication**（双重身份验证）面板只有一项设置，**Require two-factor authentication**（要求双重身份验证）：以密码登录的成员必须使用验证器应用中的验证码，没有设置的人会在下次进入租户时被引导去设置。
+**Access → Sign-in security**（访问 → 登录安全）集中管理本租户人员的登录要求。其中的 **Two-factor authentication**（双重身份验证）面板只有一项设置，**Require two-factor authentication**（要求双重身份验证）：以密码登录的成员必须使用验证器应用中的验证码，没有设置的人会在下次进入租户时被引导去设置。
 
 选择 **Require**（要求）。控制台会先请你确认：以密码登录且没有第二重验证的成员，需要先设置才能进入，已在租户内的密码会话会在下一次刷新时结束。若要不再强制，请使用同一个控件。
 
@@ -164,7 +164,7 @@ sidebar_position: 19
 成员可以被限定于一个设备组，以代替客户，或在客户之外同时限定。该组必须先成为**访问范围**，这在组本身上设置：
 
 1. 该组必须是**动态**设备组：其成员由针对设备属性的筛选条件选出。可以在 **Browse**（浏览）界面中保存一个，见[分组、分面与浏览](/user-guide/groups-facets-browse)。
-2. 在 **Device Groups**（设备分组）下打开该组，选择其 **Access scope**（访问范围）选项卡。
+2. 在 **Device groups**（设备分组）下打开该组，选择其 **Access scope**（访问范围）选项卡。
 3. 从未发布过的动态组会显示 **Publish filter**（发布筛选条件）。选择它，把该组的筛选条件发布为第一个版本。访问范围跟随组的已发布版本，因此必须先发布筛选条件，组才能成为访问范围。如果在您打开该标签页期间有其他人发布了该组，**Publish filter** 不会在其版本之上再发布第二个版本：标签页会提示该组已更改，并显示其当前状态。
 4. 勾选 **Use as access scope**（用作访问范围）。这需要 `device:write`。
 
