@@ -343,6 +343,8 @@ type DeviceProfile implements Model & TokenReference & NamedEntity & MetadataEnt
     changes.
     """
     decoder: PayloadDecoder
+    """(Preview: may change in a minor release.) Draft equipment limits as JSON text without profileVersion. Null when absent."""
+    outcome: String
     """
     The published version a device currently resolves through this profile, with the
     content frozen into it, or null until the profile is first published. Read the
@@ -503,6 +505,8 @@ type DeviceProfileVersion {
     every version published before decoders existed. It never changes after publication.
     """
     decoder: PayloadDecoder
+    """(Preview: may change in a minor release.) Frozen equipment limits as JSON text including profileVersion. Null when absent."""
+    outcome: String
     """
     This version as a W3C Web of Things Thing Model (TD 1.1), as JSON-LD text. Each metric
     is a read-only, observable property typed from its data type, with its unit, bounds,
@@ -7066,6 +7070,8 @@ enum AutomationReviewProfileChangeArea {
     COMMAND
     """(Preview: may change in a minor release.) Decoder."""
     DECODER
+    """(Preview: may change in a minor release.) Outcome equipment limits."""
+    OUTCOME
     """(Preview: may change in a minor release.) Location."""
     LOCATION
     """(Preview: may change in a minor release.) Configuration."""
@@ -10138,6 +10144,18 @@ type Mutation {
     clearDeviceProfileDecoder(
         """Token of the profile."""
         profileToken: String!
+    ): DeviceProfile!
+    """(Preview: may change in a minor release.) Declare draft equipment limits. Requires device:write. Approval to act is separate."""
+    setDeviceProfileOutcome(
+        """Profile token."""
+        token: String!
+        """Equipment JSON without profileVersion, group, device or target band. Publish supplies profileVersion."""
+        declaration: String!
+    ): DeviceProfile!
+    """(Preview: may change in a minor release.) Clear the draft equipment limits. Published versions keep theirs. Requires device:write."""
+    clearDeviceProfileOutcome(
+        """Profile token."""
+        token: String!
     ): DeviceProfile!
     """
     Makes a device's desired configuration equal to the content of one of its own earlier
