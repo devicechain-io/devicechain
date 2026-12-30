@@ -48,6 +48,8 @@
   "zoomOut": "Verkleinern",
   "zoomAll": "Ganzes Bild zeigen",
   "view": "Ansicht",
+  "unmarked_one": "{{count}} weiteres Gerät mit Alarm hat hier keine Markierung. Es steht in der Liste.",
+  "unmarked_other": "{{count}} weitere Geräte mit Alarm haben hier keine Markierung. Sie stehen alle in der Liste.",
   "place": "{{right}} m rechts, {{ahead}} m voraus",
   "placePixels": "{{right}} Pixel von links, {{ahead}} von unten",
   "corners": "Ecken",

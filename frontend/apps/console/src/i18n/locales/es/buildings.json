@@ -48,6 +48,8 @@
   "zoomOut": "Alejar",
   "zoomAll": "Mostrar toda la imagen",
   "view": "Vista",
+  "unmarked_one": "{{count}} dispositivo más con alarma no tiene marca aquí. Está en la lista.",
+  "unmarked_other": "{{count}} dispositivos más con alarma no tienen marca aquí. Están todos en la lista.",
   "place": "{{right}} m a la derecha, {{ahead}} m adelante",
   "placePixels": "{{right}} píxeles desde la izquierda, {{ahead}} desde abajo",
   "corners": "Esquinas",
