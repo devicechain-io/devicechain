@@ -88,7 +88,16 @@ Solo se pueden reproducir los eventos que fallen después de la activación. Des
 3. Elige **Vista previa**. Cada evento recibe un resultado, y un motivo cuando no se puede reproducir. La vista previa no ejecuta el decodificador ni vuelve a comprobar los valores, así que un evento que **se intentará de nuevo** todavía puede fallar. Si coinciden más de 100 eventos, se incluyen los 100 más recientes.
 4. Elige **Reproducir** y sigue los resultados. Se reproducen los eventos de la vista previa, no otros posteriores que coincidan con los mismos filtros. Las reproducciones anteriores permanecen en **Reproducciones recientes**.
 
-Lo mismo desde una terminal: `dcctl events failed replay --reason INVALID --since 24h --dry-run`, y después sin `--dry-run`.
+Desde una terminal, empieza por la vista previa. Después reproduce los eventos que elijas con los ID de fallo que mostró la vista previa, con un `--id` para cada uno:
+
+```bash
+dcctl events failed replay --tenant <tenant> --email <correo> --password <contraseña> \
+  --reason INVALID --since 24h --dry-run
+dcctl events failed replay --tenant <tenant> --email <correo> --password <contraseña> \
+  --id <id-de-fallo> --id <id-de-fallo>
+```
+
+No repitas el primer comando sin `--dry-run`: volvería a buscar y podría reproducir eventos que no has visto en la vista previa.
 
 ### Qué se puede reproducir {#replay-limits}
 

@@ -64,6 +64,11 @@ func (b *Bundle) Normalize() error {
 		w := "profile " + p.Token
 		canon(w+" metadata", &p.Metadata)
 		canon(w+" decoder", &p.Decoder)
+		if clears(p.Outcome) {
+			p.Outcome = clearDoc
+		} else {
+			canon(w+" outcome", &p.Outcome)
+		}
 		for j := range p.Metrics {
 			canon(w+" metric "+p.Metrics[j].Token+" enum", &p.Metrics[j].Enum)
 			p.Metrics[j].Enum = noEmptyEnum(p.Metrics[j].Enum)
@@ -214,6 +219,9 @@ func (b *Bundle) Validate() error {
 				bad("profile %q configurationDeclaration: key %q is declared twice", p.Token, k.Key)
 			}
 			cfg[k.Key] = true
+		}
+		if p.Outcome != nil && !clears(p.Outcome) && !isObject(p.Outcome) {
+			bad("profile %q: outcome must be a JSON object, or null to remove the stored limits", p.Token)
 		}
 		if p.Decoder != nil && !isObject(p.Decoder) {
 			bad("profile %q: decoder must be a JSON object", p.Token)

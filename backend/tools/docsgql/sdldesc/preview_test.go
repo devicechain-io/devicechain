@@ -86,7 +86,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 			"IntentSeamTargetInput", "ConfigurationKeyDeclarationCount", "ConfigurationKeyStateDigest",
 			"ConfigurationKeyStateRow", "ConfigurationKeyStatePage", "GroupTargetsIntersection",
 			"BulkChangeGranteeStanding", "IntentBulkChangeReadiness",
-			"Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
+			"Query.inspectOutcomeTarget", "Query.observeOutcomes", "Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
 			"ConfigurationKeyStateProfile", "ConfigurationKeyStateCohort", "ConfigurationKeyStateDesiredCounts", "ConfigurationKeyStateReportedCounts",
 			"Query.controlClaim", "Query.controlClaims", "Query.controlAdmission",
 			"Mutation.placeControlHold", "Mutation.renewControlHold", "Mutation.releaseControlHold",
@@ -115,11 +115,16 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 	preview := map[string][]string{
 		"automation": {
 			"IntentLifecycle.ACTIVE",
+			"Query.outcomeIntents", "OutcomeIntentPage", "OutcomeIntent", "OutcomeTrial",
+			"IntentApprovalsWaiting.outcomes", "OutcomeApprovalsWaiting", "IntentReviewWaiting.reviewedEvidence",
+			"Query.checkOutcomeIntent", "OutcomeIntentCheck", "Mutation.publishOutcomeIntent", "Mutation.retireOutcomeIntent", "Mutation.declineOutcomeReview",
 			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Query.intentApprovalsWaiting", "Mutation.setIntentActuationPolicy",
 			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
 			"Mutation.prepareIntentExecution", "IntentExecutionTerms",
 		},
 		"device-management": {
+			"Mutation.setDeviceProfileOutcome", "Mutation.clearDeviceProfileOutcome",
+			"DeviceProfile.outcome", "DeviceProfileVersion.outcome", "AutomationReviewProfileChangeArea.OUTCOME",
 			"ControlHoldPlaceRequest.requestId", "PendingControlHold",
 			"Query.pendingControlHold", "Mutation.cancelPendingControlHold",
 		},

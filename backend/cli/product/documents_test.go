@@ -62,6 +62,7 @@ func recordEverything(t *testing.T) []recordedCall {
 		b.Profiles[1].Location = nil
 		b.Profiles[1].ConfigurationDeclaration = nil
 		b.Profiles[1].Decoder = nil
+		b.Profiles[1].Outcome = Doc(`{"measurement":"temp"}`)
 		b.Profiles[1].Metrics[0].Unit = "K"
 		b.Profiles[1].CalculatedMetrics[0].Expression = "temp-c + 1"
 		b.Profiles[1].Commands[0].Impact = "NORMAL"
@@ -82,6 +83,7 @@ func recordEverything(t *testing.T) []recordedCall {
 		b.Profiles[1].CalculatedMetrics = nil
 		b.Profiles[1].Commands = nil
 		b.Profiles[1].Rules = nil
+		b.Profiles[1].Outcome = clearDoc
 		b.Profiles[1].Decoder = Doc(`{"kind":"CEL","envVersion":1,"input":"FRAME"}`)
 		b.Dashboards[0].Name = "metadata only"
 		var keep []Metric
@@ -102,6 +104,9 @@ func recordEverything(t *testing.T) []recordedCall {
 		}
 	}
 	if _, err := Export(context.Background(), f, ep(), mustKinds(t, "connectors"), false, filepath.Join(t.TempDir(), "c"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(context.Background(), beforeOutcome{f}, ep(), mustKinds(t, "profiles"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	return f.calls
@@ -139,8 +144,8 @@ func TestEveryDocumentValidatesAgainstTheServedSchemas(t *testing.T) {
 }
 
 var allDocuments = []string{
-	qDeviceTypes, qProfiles, qIntegrations, qConnectors, qConnectorVersions, qDashboards, qDashboard, qPublishedDashboard,
-	mCreateDeviceType, mUpdateDeviceType, mCreateProfile, mUpdateProfile, mSetConfigDecl, mSetDecoder, mClearDecoder,
+	qDeviceTypes, qProfiles, qProfilesBeforeOutcome, qIntegrations, qConnectors, qConnectorVersions, qDashboards, qDashboard, qPublishedDashboard,
+	mCreateDeviceType, mUpdateDeviceType, mCreateProfile, mUpdateProfile, mSetConfigDecl, mSetDecoder, mClearDecoder, mSetOutcome, mClearOutcome,
 	mPublishProfile, mCreateMetric, mUpdateMetric, mDeleteMetric, mCreateCommand, mUpdateCommand, mDeleteCommand,
 	mCreateRule, mUpdateRule, mDeleteRule, mCreateIntegration, mUpdateIntegration, mCreateConnector, mUpdateConnector,
 	mPublishConnector, mCreateDashboard, mUpdateDashboard, mUpdateDashboardWithClearSettings, mPublishDashboard, mRotateIntegrationToken,

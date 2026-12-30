@@ -162,10 +162,11 @@ credencial de certificado sin ancla de confianza no puede autenticar; quítala y
 
 Un perfil cuyo **Se autentica mediante** es **Certificado** nombra un ancla de confianza en lugar de
 tener un secreto. No hay nada que emitir, mostrar ni rotar. El ID del dispositivo se deriva de su
-certificado: `pv-` seguido del nombre común del certificado, que es el id externo del dispositivo.
+certificado: `pv-`, una forma legible del nombre común del certificado y un hash corto de ese nombre.
+[El client id](../guides/device-x509.md#client-id) muestra cómo calcularlo. El nombre común es el id externo del dispositivo.
 
 Esa regla se ve donde esperas un dispositivo para un perfil así. En el formulario del dispositivo,
-indica como **Id externo** el nombre común del certificado, y como ID el valor derivado. Un dispositivo esperado para un perfil por certificado no puede cambiar después su
+indica como **Id externo** el nombre común del certificado, y como ID el valor derivado; cualquier otro ID se rechaza. Con la API puedes omitir el ID. Un dispositivo esperado para un perfil por certificado no puede cambiar después su
 id externo. Un inquilino puede tener hasta ocho perfiles por certificado.
 
 Abre un perfil por certificado y busca **Renovación de certificados**. Los miembros

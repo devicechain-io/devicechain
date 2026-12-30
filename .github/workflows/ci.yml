@@ -741,6 +741,11 @@ jobs:
       - name: replay-rig self-test
         run: hack/replay-rig.sh selftest
 
+      # The provider upgrade rig judges the migration ledger exactly, so its list has to be the one
+      # dcctl qualifies the upgrade with. Needs no cluster.
+      - name: provider-upgrade-rig self-test
+        run: python3 hack/provider-upgrade-rig.py selftest
+
       # The device replacement rig's judges against recorded evidence, plus a check that its switch-on
       # and each planted source defect still apply exactly once to this tree. Needs no cluster.
       - name: unit-swap-rig self-test

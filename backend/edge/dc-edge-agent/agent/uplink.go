@@ -93,6 +93,7 @@ type Uplink struct {
 
 	mu     sync.RWMutex
 	client mqtt.Client
+	bridge *configBridge
 }
 
 // storeSettleTime is much longer than the platform normally needs to apply a report.
@@ -388,19 +389,31 @@ func signalOne(c chan struct{}) {
 func (up *Uplink) waitUntilDisconnected(ctx context.Context) bool {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	// Retry on this clean connection until its wildcard SUBACK is confirmed.
+	// A refusal must leave telemetry running and a success activates only once.
+	pending := up.bridge != nil
 	for {
+		up.mu.RLock()
+		c := up.client
+		up.mu.RUnlock()
+		if c == nil || !c.IsConnectionOpen() {
+			up.clearClient(c)
+			return false
+		}
+		if pending {
+			filter := messaging.SubjectToMqttTopic(messaging.GatewayDesiredSubject(up.instanceID, up.tenant, up.gateway, "*"))
+			if err := messaging.SubscribeMqttConfirmed(c, filter, 1, up.bridge.desired, uplinkSubscribeTimeout); err != nil {
+				up.log.Error("cannot listen for child configuration, will retry", "err", err)
+			} else {
+				up.bridge.activate(c)
+				pending = false
+			}
+		}
 		select {
 		case <-ctx.Done():
 			up.disconnect()
 			return true
 		case <-ticker.C:
-			up.mu.RLock()
-			c := up.client
-			up.mu.RUnlock()
-			if c == nil || !c.IsConnectionOpen() {
-				up.clearClient(c)
-				return false
-			}
 		}
 	}
 }

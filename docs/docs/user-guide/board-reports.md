@@ -9,7 +9,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 A **board report** is a published dashboard sent by email on a schedule: every Monday morning, on the first of the month, every day at the end of a shift. This chapter shows how to set one up, how to stop one you no longer want, and how to find out why somebody did not get it. Board reports are a preview and may change in a minor release.
 
-The mail lists each measurement the dashboard shows, with its lowest, average and highest value over the period and the change against the period before. A PDF is attached that draws the course of each one over the period, for printing or filing. The mail names the widgets it could not include. A report covers at most 50 measurements; the widgets beyond that are among those named.
+The mail covers the dashboard's latest-value cards, gauges and time-series charts that show one device. It lists each of their measurements, with its lowest, average and highest value over the period and the change against the period before. A PDF is attached that draws the course of each one over the period, for printing or filing. Other widgets with data, such as maps, tables and heat maps, are left out, and the mail names them. A report covers at most 50 measurements, and at most 20 in one widget; a widget beyond either limit is left out and named too.
 
 The PDF draws Latin, Greek, Cyrillic and Chinese text. If a name in the report uses other characters, such as Arabic or Korean, the report is sent without the PDF and says so. The same happens in the rare case that one report mixes Chinese with letters that the Chinese font lacks, such as the Polish *Ł*.
 
@@ -40,7 +40,7 @@ Choose **Monitor → Board reports**. You see the reports you set up and the one
 2. Pick the dashboard. Only published dashboards are offered, and each sending uses the version published at that time.
 3. Choose how often it repeats: **Daily**, **Weekly**, **Monthly**, or **Custom** for a cron expression. A report is sent at most once a day.
 4. Set the time and the time zone. A monthly report set to the 29th, 30th or 31st is not sent in a month without that day.
-5. Check the period covered. It follows the schedule: 1 day, 7 days or 31 days.
+5. Check the period covered: 1 day, 7 days or 31 days. Choosing **Daily**, **Weekly** or **Monthly** sets the matching one, and you can pick another.
 6. Pick the mail channel and the recipients, at most 20.
 7. Choose **Create report**, then **Send me a test** in the report's menu to see it as it will look. A test goes to you alone, at most five times an hour.
 
@@ -68,7 +68,7 @@ A report runs on its owner's permission, which lasts 180 days from the last save
 
 ## Why somebody did not get it {#history}
 
-Choose **History** in the report's menu. It shows each time the report was due in the last 90 days, what became of it, and one line for each recipient.
+Choose **History** in the report's menu. It shows the sendings of the last 90 days, what became of each, and one line for each recipient. After an outage, the sendings that were missed are added, for at most the last 31 days, and only the newest of them has lines for the recipients.
 
 | Status | What happened |
 | --- | --- |

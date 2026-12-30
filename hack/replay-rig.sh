@@ -125,7 +125,20 @@ j_gone() {
   left="$(awk '$2 != "0"' <<<"$1" | sed '/^$/d' | tr '\n' ' ')"
   [[ -z "$left" ]] || { violation "rows are left: $left"; return; }
 }
-tenant_tables="events measurement_events failed_event_records replay_jobs replay_items replay_budgets replay_receipts"
+tenant_tables="events measurement_events failed_event_records replay_jobs replay_items replay_budgets replay_receipts
+  replay_quota_accounts replay_quota_reservations replay_quota_registrations
+  replay_coverage_inventories replay_coverage_owners replay_coverage_routes replay_coverage_proofs
+  replay_coverage_replicas replay_coverage_replica_routes"
+
+# j_tables <purge catalogue>: every replay table the tenant purge knows is one R6 counts.
+purge_catalogue="$repo_root/backend/tools/migrationdiff/purge_coverage_area_event_management_test.go"
+j_tables() {
+  local t known missing=""
+  known="$(sed -nE 's/^[[:space:]]*\{"event-management\.(replay_[a-z_]+)".*"tenant_id = \?".*/\1/p' <<<"$1")"
+  [[ -n "$known" ]] || { violation "the purge catalogue names no replay table"; return; }
+  for t in $known; do [[ " $(tr -s '\n ' ' ' <<<"$tenant_tables") " == *" $t "* ]] || missing+=" $t"; done
+  [[ -z "$missing" ]] || { violation "R6 does not count:$missing"; return; }
+}
 
 # must_red <what> <judge> <args...>: the planted run must turn the judge red.
 must_red() {
@@ -166,6 +179,11 @@ cmd_selftest() {
   must_green "all rows gone" j_gone "$gone"
   must_red "a row left" j_gone "${gone/replay_budgets 0/replay_budgets 1}"
   must_red "a table not read" j_gone "${gone/replay_budgets 0/}"
+  must_red "a quota account left" j_gone "${gone/replay_quota_accounts 0/replay_quota_accounts 1}"
+  must_red "a coverage proof left" j_gone "${gone/replay_coverage_proofs 0/replay_coverage_proofs 1}"
+  must_green "R6 counts every replay table that is purged" j_tables "$(cat "$purge_catalogue")"
+  must_red "a purged table R6 does not count" j_tables '    {"event-management.replay_new_table", `"event-management".replay_new_table`, "tenant_id = ?", 1},'
+  must_red "an unreadable purge catalogue" j_tables ""
   say "SELFTEST PASS"
 }
 

@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-device-management/internal/intentseam"
+	"github.com/devicechain-io/dc-device-management/packageclient"
 	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/controljournal"
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/governance"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/x509trust"
 	"github.com/prometheus/client_golang/prometheus"
@@ -146,7 +148,10 @@ type Api struct {
 	IntentSeam *intentseam.Seam
 	// IntentActing is this process's opt-in to acting intents. Off, none is offered, started or driven,
 	// and no line of an earlier wave is applied.
-	IntentActing bool
+	IntentActing    bool
+	OutcomePreview  bool
+	OutcomeProfiles []string
+	OutcomeObserver func(context.Context, outcome.Batch) outcome.Answer
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool
 
@@ -337,6 +342,8 @@ type Api struct {
 	// repairs a miss). Injected at wiring time and may be nil — in tests, or before wiring —
 	// which disables delivery without disabling the revision.
 	DeviceDesiredPublisher DeviceDesiredPublisher
+	GatewayDesiredInstance string
+	GatewayReply           func(subject string, body []byte) error
 
 	// GeoFenceSetPublisher emits the MANIFEST of each newly-minted fence-set version
 	// (ADR-078) — which fences it holds and the content address of each one's geometry —
@@ -361,6 +368,9 @@ type Api struct {
 	// a pod of the previous release cannot evaluate them.
 	Areas3D bool
 	Zones3D bool
+
+	AutomationPackages bool
+	PackageClient      *packageclient.Client
 
 	// CalculatedMetricsCeiling, when set, supplies how many calculated metrics one of the
 	// tenant's profiles may publish. NIL MEANS THE PLATFORM DEFAULT, WHICH IS ZERO: with

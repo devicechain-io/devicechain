@@ -51,7 +51,7 @@ describe('publish protection', () => {
   it('offers step-up on an approval refusal', async () => {
     h.policy.mockResolvedValue(pending); h.approve.mockRejectedValue(new GraphQLRequestError('Verify', 200, [{ message: 'Verify', extensions: { code: 'STEP_UP_REQUIRED' } }]));
     show(); fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    await screen.findByText('Approving needs a fresh second factor');
+    await screen.findByText('This action needs a fresh second factor');
     expect(h.approve).toHaveBeenCalledExactlyOnceWith('change');
   });
   it('hides editing for scoped callers', async () => {

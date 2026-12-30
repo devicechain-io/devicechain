@@ -825,8 +825,8 @@ What happens to a command:
 | Situation | What you see |
 | --- | --- |
 | The agent is offline | The command waits, and goes out when the agent is back. If it expires first, it ends `EXPIRED` and never reached the device. |
-| The agent has it, but the device is not listening yet | The agent holds it on disk until the command's expiry or `commands.maxAgeSeconds`, whichever is earlier. After that it is not delivered. The agent reports it, and the command ends `FAILED` with the outcome `NOT_DELIVERED`. If the command itself expired first, it ends `TIMEOUT`. When the device subscribes to its command topic, it gets the command within about two minutes. A device that is away but has a persistent session with the agent counts as listening. |
-| The device answers while the uplink is down | The agent keeps the answer on disk and sends it on reconnection. |
+| The agent has it, but the device is not listening yet | The agent holds it on disk until the command's expiry or `commands.maxAgeSeconds`, whichever is earlier. After that it is not delivered. The agent reports it, and the command ends `FAILED` with the outcome `NOT_DELIVERED`. If the command itself expired first, it can end `TIMEOUT` instead. When the device subscribes to its command topic in the first ten minutes or so, it gets the command within about two minutes. Later it can take up to an hour, and the command can expire first. A device that is away but has a persistent session with the agent counts as listening. |
+| The device answers while the uplink is down | The agent keeps the answer on disk for at least a day and sends it on reconnection. If the link stays down longer, or the space for answers fills up, the oldest answers are deleted, and those commands can end `TIMEOUT` although the device answered. |
 | The device got it and never answers | The command ends `TIMEOUT`: the device may have acted. |
 | The link fails while the command is being sent | The platform cannot know whether the agent has it. The command stays `SENT` and is sent again. If no answer comes by its deadline, it ends `TIMEOUT` with the outcome `UNKNOWN`. It is never shown as not delivered. |
 | The box restarts or loses its link while it holds the command | The agent waits until the platform has sent the command again before it hands it over. If the site is offline, that is when the link returns. If the deadline passes first, the command is not delivered. |
@@ -843,6 +843,8 @@ Run one agent per gateway identity. An agent older than v2.1 is never sent comma
 **Moving or reusing a device.** Moving a device to another gateway does not recall a command that the old gateway has already accepted. If the device can still be reached there, the old agent may hand it over. The platform does not send that command through the new gateway.
 
 Before you use a device's token again for another device, make sure that the old device's session with the agent has ended, and that the old device cannot connect again. The agent delivers to whoever listens on that token's command topic.
+
+Configuration through a gateway (Preview) has the same limit, and more: if you remove a device and use its token again for another device behind the same gateway, the agent keeps the old device's delivery history. A late result from the old device can then be recorded for the new one, and a request the old device left waiting can fetch the new device's configuration. Use a new token for a new device.
 
 **When the outcome is `UNKNOWN`.** The device may have acted. Check the device before you send the command again.
 
@@ -879,7 +881,7 @@ The agent takes a new version as an ordinary signed [over-the-air update](../con
 
 1. Download the release archive for the box, check it, and extract `dc-edge-agent`. The update is that file, not the archive.
 2. Add it as a firmware artifact. The component is `edge-agent/linux-arm64` or `edge-agent/linux-amd64`, the version is the release without the leading `v` (for example `2.1.1`), and the compatible profile is the one your gateway devices use. Upload the file, and [sign it](../guides/signing-updates.md).
-3. Open the gateway from **Connect → Edge agents** and assign the artifact on its **Updates** tab. For many sites, use a [rollout](../concepts/over-the-air-updates.md#rollouts) over a group of gateways.
+3. Open the gateway from **Connect → Edge agents** and assign the artifact in the **Updates** section of its **Commands** tab. For many sites, use a [rollout](../concepts/over-the-air-updates.md#rollouts) over a group of gateways.
 
 The site's devices are disconnected for a few seconds while the agent restarts. What they published before stays in the store.
 
@@ -1018,14 +1020,14 @@ impossible. Size the spool for the safety traffic of your longest outage.
 | `uplink.acceptTimeoutSeconds` | `120` | With `retireOn: accept`, how long to wait for the platform's answer before offering the event again. Set it above the link's round trip plus the platform's ingest time. |
 | `commands.enabled` | `false` | Takes commands for the devices behind this agent. See [commands to devices behind the agent](#agent-commands). |
 | `commands.maxAgeSeconds` | `3600` | The longest a command waits on the box for its device. A command that expires earlier is held to its own expiry. At most 604800 (7 days). |
-| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` each | Disk budgets for waiting commands and for answers. A full inbox refuses new commands; it never drops one it holds. The floor is 1 MiB. |
+| `commands.inboxMaxBytes` / `commands.responsesMaxBytes` | `64 MiB` each | Disk budgets for waiting commands and for answers. A full inbox refuses new commands; it never drops one it holds. Full answer storage deletes the oldest answers. The floor is 1 MiB. |
 | `commands.retryDelaySeconds` | `5` | The wait before a failed local delivery is tried again. Keep it well below 30 seconds: the agent hands a command over only within 30 seconds of receiving it from the platform. With a longer wait the retry comes too late, and the command waits for the platform to send it again or expires without being delivered. |
 | `status.disabled` | `false` | Turns off the agent's [report about itself](#agent-status). |
 | `status.intervalSeconds` | `60` | How often the agent reports, from 10 to 3600. |
 | `update.enabled` | `false` | Lets the platform [upgrade this agent](#agent-upgrade). |
 | `update.trustedKeysFile` | none | PEM file of the public keys whose signatures the agent accepts. Required with `update.enabled`. |
 | `update.downloadOrigin` | none | The platform's `https` origin, the only one the agent downloads from. Required with `update.enabled`. |
-| `update.confirmSeconds` | `600` | How long a new version has to connect before the previous one starts again, from 60 to 86400. |
+| `update.confirmSeconds` | `600` | How long a new version has to connect before the previous one starts again, from 60 to 86400. The time it needs to open the events stored on the box counts too: leave the default, or more, on a box with a slow disk. |
 | `local.priority.rules` | none | Priority classes by device token glob: `safety`, `standard`, `bulk`. See [shedding by priority class](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | The spool fill at which shedding starts, and the fill it stops at. |
 

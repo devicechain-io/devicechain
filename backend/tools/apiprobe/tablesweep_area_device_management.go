@@ -3,6 +3,8 @@
 
 package main
 
+const packagesPreviewOff = "The probe leaves DC_AUTOMATION_PACKAGES_PREVIEW off, so export, plan and apply are forbidden and no package receipt is written."
+
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{
 		"device-management.fleet_operation_counters": "the trigger counts protocol-2 lines here for legacy operations, " +
@@ -92,7 +94,7 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"through, written alongside the credential. The drill's seed pins no X.509 credential (it registers " +
 			"no CA), so there is no credential to hang a link off.",
 		"device-management.gateway_bindings": "the probe never changes a child's gateway or sends a gateway sync. " +
-			"TestGatewayBindingOldWriterPostgres exercises the trigger and the purge drill seeds the tenant key.",
+			"TestGatewayBindingGeneration exercises both writers and the purge drill seeds the tenant key.",
 		"device-management.edge_agents": "what an edge agent last reported about itself. The only writer is the consumer of the " +
 			"device-reports channel, which needs a device session this drill does not open; no GraphQL mutation reaches " +
 			"the table. Its tenant column is proved by the purge coverage gate and its reads by the edgeAgents query.",
@@ -247,6 +249,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.intent_execution_policies": "the tenant's switch for acting intents, written only by " +
 			"setIntentExecutionPolicy, which refuses to turn it on while the operator has not enabled acting intents on the " +
 			"instance. That is off by default and off on the drill, so there is no row and no row reads as off.",
+		"device-management.outcome_posts":  "Only the outcome driver records a step. The purge drill seeds both tenants.",
+		"device-management.outcome_offers": "Only automation can offer a reviewed outcome in Preview. The purge drill seeds both tenants.",
 		"device-management.intent_offers": "terms that wait for a person, written only when the automation service hands " +
 			"over an approved review while acting intents are on. They are off on the drill, and the probe's intent is a " +
 			"draft that nobody reviewed.",
@@ -254,6 +258,7 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"The probe signs in with a password only and nothing is offered. The Postgres permit tests write and close them.",
 		"device-management.intent_permit_devices": "the reviewed devices of an open permit, written with intent_permits and " +
 			"deleted when it closes. The drill opens no permit.",
+		"device-management.package_receipts": packagesPreviewOff,
 		"device-management.solution_receipts": "one row per solution setup, written only by stageSolutionDevices " +
 			"with the profile and device type it creates. The seed creates its profiles and types through their own " +
 			"mutations and sets up no solution. The model tests prove the write, the replay and the rollback, and " +

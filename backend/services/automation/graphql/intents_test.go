@@ -6,8 +6,11 @@ package graphql
 import (
 	"context"
 	"sort"
+	"strings"
 	"testing"
 
+	"github.com/devicechain-io/dc-automation/model"
+	"github.com/devicechain-io/dc-automation/schema"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
@@ -19,6 +22,8 @@ import (
 // mutationDocs is one document per served mutation. TestEveryMutationHasADocument holds it equal to
 // the SDL's mutation set, so a mutation added to the schema cannot escape the caller tests below.
 var mutationDocs = map[string]string{
+	"publishOutcomeIntent":     `mutation { publishOutcomeIntent(token: "t", spec: "{}", expectedVersion: 1, targetDigest: "d") { version } }`,
+	"retireOutcomeIntent":      `mutation { retireOutcomeIntent(token: "t", version: 1) }`,
 	"createIntent":             `mutation { createIntent(request: {token: "t", name: "n", spec: "{}"}) { token } }`,
 	"replaceIntentDraft":       `mutation { replaceIntentDraft(token: "t", spec: "{}", expectedDraftDigest: "d") { token } }`,
 	"publishIntent":            `mutation { publishIntent(token: "t", draftDigest: "d") { token } }`,
@@ -29,6 +34,7 @@ var mutationDocs = map[string]string{
 	"setIntentActuationPolicy": `mutation { setIntentActuationPolicy(enabled: true) { enabled } }`,
 	"requestIntentActivation":  `mutation { requestIntentActivation(token: "t", version: 1, evidenceDigest: "d") { digest } }`,
 	"approveIntentActivation":  `mutation { approveIntentActivation(token: "t", version: 1, approvalDigest: "d", round: 1) { digest } }`,
+	"declineOutcomeReview":     `mutation { declineOutcomeReview(token: "t", version: 1, approvalDigest: "d", round: 1) { digest } }`,
 	"prepareIntentExecution":   `mutation { prepareIntentExecution(token: "t", version: 1, approvalDigest: "d") { state } }`,
 	"revokeIntentApproval":     `mutation { revokeIntentApproval(token: "t", approvalDigest: "d") { digest } }`,
 	"approveAgentProposal":     `mutation { approveAgentProposal(token: "t", digest: "d") { token } }`,
@@ -80,7 +86,7 @@ func TestEveryMutationHasADocument(t *testing.T) {
 	all := append(keys(mutationDocs), agentMutation)
 	sort.Strings(all)
 	require.Equal(t, served(t, "mutation"), all)
-	require.Len(t, mutationDocs, 14)
+	require.Len(t, mutationDocs, 17)
 	require.NotContains(t, served(t, "mutation"), "activateIntent")
 	require.Contains(t, served(t, "query"), "previewIntentActivation")
 	q := served(t, "query")
@@ -105,7 +111,7 @@ func person(tenant string, authorities ...auth.Authority) context.Context {
 		grants[i] = string(a)
 	}
 	return auth.WithClaims(core.WithTenant(context.Background(), tenant),
-		&auth.Claims{Tenant: tenant, Username: "jane", TokenType: auth.TokenTypeAccess, Authorities: grants})
+		&auth.Claims{Tenant: tenant, Username: "jane", SessionID: "session", TokenType: auth.TokenTypeAccess, Authorities: grants})
 }
 
 var everything = []auth.Authority{auth.IntentWrite, auth.IntentRead, auth.DeviceRead, auth.AlarmWrite,
@@ -153,6 +159,8 @@ func TestEveryMutationRefusesAgentsAndServiceTokens(t *testing.T) {
 func TestEachMutationNeedsItsAuthorities(t *testing.T) {
 	r := &SchemaResolver{Lifecycle: activeLifecycle(), BoundaryHeld: held}
 	needs := map[string][][]auth.Authority{
+		"publishOutcomeIntent":     {{auth.IntentWrite, auth.DeviceRead}},
+		"retireOutcomeIntent":      {{auth.IntentWrite}},
 		"createIntent":             {{auth.IntentWrite}},
 		"replaceIntentDraft":       {{auth.IntentWrite}},
 		"publishIntent":            {{auth.IntentWrite, auth.DeviceRead}},
@@ -163,6 +171,7 @@ func TestEachMutationNeedsItsAuthorities(t *testing.T) {
 		"setIntentActuationPolicy": {{auth.IntentActuationPolicy}},
 		"requestIntentActivation":  {{auth.IntentWrite, auth.DeviceRead}},
 		"approveIntentActivation":  {{auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate}},
+		"declineOutcomeReview":     {{auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate}},
 		"prepareIntentExecution":   {{auth.IntentActuationPolicy}},
 		"revokeIntentApproval":     {{auth.IntentWrite}},
 		"approveAgentProposal":     {{auth.IntentWrite, auth.DeviceRead}},
@@ -217,13 +226,32 @@ func TestTheIntentReadsAreGated(t *testing.T) {
 	}
 }
 
+func TestOutcomeReviewScopeBeforeLookup(t *testing.T) {
+	r, _ := previewPlane(t)
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(r.IntentStore.RDB.Database))
+	r.IntentStore.OutcomePreview = true
+	scoped := auth.WithClaims(core.WithTenant(t.Context(), "acme"), &auth.Claims{
+		Tenant: "acme", Username: "jane", TokenType: auth.TokenTypeAccess,
+		Authorities: []string{string(auth.AuthorityAll)}, ScopeAnchors: []string{"customer:acme"}})
+	for _, name := range []string{"requestIntentActivation", "approveIntentActivation", "declineOutcomeReview", "prepareIntentExecution", "revokeIntentApproval"} {
+		doc := strings.Replace(mutationDocs[name], `"d"`, `"outcome:sha256:`+strings.Repeat("a", 64)+`"`, 1)
+		errs := exec(t, r, scoped, doc)
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], auth.ErrScopeUnsupported, name)
+		if name == "revokeIntentApproval" {
+			reviewer := person("acme", auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate)
+			require.ErrorIs(t, exec(t, r, reviewer, doc)[0], auth.ErrForbidden)
+		}
+	}
+}
+
 func held() bool    { return true }
 func notHeld() bool { return false }
 
 // stoppingMutations are the mutations that can only stop an intent. They are the ONLY ones served
 // while the broker boundary is not held: a person must be able to stop an intent exactly then.
 var stoppingMutations = map[string]bool{"suspendIntent": true, "retireIntent": true, "revokeIntentApproval": true,
-	"rejectAgentProposal": true}
+	"rejectAgentProposal": true, "retireOutcomeIntent": true}
 
 // While the broker boundary is not held, every mutation that could lead an intent to act is
 // refused BOUNDARY_NOT_HELD before the lifecycle gate is asked, and the two that only stop an
@@ -303,4 +331,36 @@ func TestTheWaitingReviewsAreGated(t *testing.T) {
 		require.ErrorIs(t, errs[0], auth.ErrForbidden, "without %s", missing)
 	}
 	require.Equal(t, CodeDependencyUnavailable, code(t, exec(t, r, person("acme", all...), doc)), "control")
+}
+
+func TestOutcomeInboxFailurePreservesFixedReviews(t *testing.T) {
+	r, _ := previewPlane(t)
+	api := r.IntentStore
+	ctx := person("acme", auth.IntentRead, auth.DeviceRead, auth.DeviceWrite, auth.FleetOperate)
+	api.PromotionInstallation = func() (string, error) { return "installation", nil }
+	require.NoError(t, schema.NewIntentReconcileSchema().Migrate(api.RDB.Database))
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(api.RDB.Database))
+	_, err := api.SetIntentActuationPolicy(ctx, true, "owner")
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.Database.Exec("INSERT INTO outcome_runtime (tenant_id, claim_gen, claim_until, due_at, state) VALUES ('acme', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'bad')").Error)
+
+	s := gqlcore.MustParseSchema(SchemaContent, r)
+	const fixed = `limited reviews { token approval { version digest round } }`
+	const both = `{ intentApprovalsWaiting { ` + fixed + ` outcomes {
+		limited reviews { token cohortSize requiredApprovals approval { digest }
+			reviewedEvidence { coveredMinutes decisionsDigest } }
+	} } }`
+	const empty = `{"intentApprovalsWaiting":{"limited":false,"reviews":[],"outcomes":{"limited":false,"reviews":[]}}}`
+	resp := s.Exec(ctx, both, "", nil)
+	require.Empty(t, resp.Errors)
+	require.JSONEq(t, empty, string(resp.Data))
+
+	api.OutcomePreview = true
+	legacy := s.Exec(ctx, "{ intentApprovalsWaiting { "+fixed+" } }", "", nil)
+	require.Empty(t, legacy.Errors)
+	require.JSONEq(t, `{"intentApprovalsWaiting":{"limited":false,"reviews":[]}}`, string(legacy.Data))
+	resp = s.Exec(ctx, both, "", nil)
+	require.Len(t, resp.Errors, 1)
+	require.Contains(t, resp.Errors[0].Message, model.ErrClaimLost.Error())
+	require.JSONEq(t, `{"intentApprovalsWaiting":{"limited":false,"reviews":[],"outcomes":null}}`, string(resp.Data))
 }

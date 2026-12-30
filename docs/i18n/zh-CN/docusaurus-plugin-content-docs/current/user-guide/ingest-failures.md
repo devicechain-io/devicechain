@@ -88,7 +88,16 @@ dcctl upgrade <provider> <instance> --failed-event-replay
 3. 选择**预览**。每个事件都会得到一个结果；无法重放时会给出原因。预览不会运行载荷解码器，也不会重新检查数值，因此显示**将再次尝试**的事件仍可能失败。如果匹配的事件超过 100 个，则包含最新的 100 个。
 4. 选择**重放**并查看结果。系统重放的是您预览过的事件，而不是之后匹配相同筛选条件的事件。之前的重放会保留在**最近的重放**中。
 
-也可以在终端中执行：`dcctl events failed replay --reason INVALID --since 24h --dry-run`，然后去掉 `--dry-run` 再次运行。
+在终端中，请先预览，然后使用预览输出的失败 ID 重放您选定的事件，每个事件使用一个 `--id`：
+
+```bash
+dcctl events failed replay --tenant <tenant> --email <email> --password <password> \
+  --reason INVALID --since 24h --dry-run
+dcctl events failed replay --tenant <tenant> --email <email> --password <password> \
+  --id <failure-id> --id <failure-id>
+```
+
+请勿去掉 `--dry-run` 重复第一条命令：它会重新搜索，可能重放您没有预览过的事件。
 
 ### 可以重放的内容 {#replay-limits}
 

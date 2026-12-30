@@ -84,10 +84,54 @@ los borradores antes de publicar.
 1. Publica el [perfil de dispositivo](./device-types-and-profiles.md). Sus alarmas empiezan a
    funcionar entonces.
 2. Añade [dispositivos](./devices.md) del nuevo tipo de dispositivo.
-3. Abre el [panel](./dashboards.md), elige un dispositivo para él y publícalo.
+3. Abre el [panel](./dashboards.md), elige un dispositivo para él y publícalo. El diseño **Alarmas**
+   abarca todos tus dispositivos, así que no necesita ninguno.
 
 A partir de aquí son recursos normales: cámbialos en sus propias páginas. Configurar una solución
 solo crea recursos nuevos; nunca cambia los existentes.
+
+## Importa reglas de alarma desde un archivo {#import}
+
+Puedes llevar reglas de alarma que funcionan bien en un perfil de dispositivo a otro, también en otro
+inquilino u otra instalación. Las reglas viajan en un pequeño archivo de texto. Es una función Preview
+y está desactivada hasta que un operador [la active](../deployment/tuning-an-instance.md).
+
+### Exportar {#export}
+
+1. Abre el perfil de dispositivo, después **Versiones**, y elige **Exportar reglas de alarma** junto
+   a una versión publicada.
+2. Selecciona hasta ocho reglas. Si una regla no se puede exportar, se indica el motivo. Un archivo
+   puede contener reglas que comparan una lectura medida con un límite fijo, con o sin tiempo de
+   espera, y activan una alarma.
+3. Pon un nombre al contenido y elige **Mostrar el archivo**. Lo que ves es exactamente lo que sale:
+   ni el inquilino, ni el perfil, ni lecturas de tus dispositivos. Sí contiene los nombres de las
+   reglas que elegiste, para que una regla importada se llame igual. Después, descárgalo.
+
+### Importar {#import-file}
+
+Necesitas permiso para leer y modificar dispositivos y para leer eventos (`device:read`,
+`device:write` y `event:read`) en todo el inquilino. El perfil de destino debe estar publicado y
+[exigir una revisión de cambios aprobada](../concepts/automation-change-review.md).
+
+1. Abre **Dispositivos**, después **Configurar una solución** e **Importar desde un archivo**, y
+   elige el archivo.
+2. Elige el perfil de dispositivo e indica a cuál de sus lecturas corresponde cada lectura del
+   archivo. Solo se rellena sola la que tiene la misma clave, el mismo tipo y la misma unidad. Las
+   unidades nunca se convierten.
+3. **Comparar con este perfil** no cambia nada. Para cada alarma muestra el límite, el tiempo de
+   espera, la gravedad, cómo se comportó en la prueba y si es nueva, ya está presente o entra en
+   conflicto con una regla que ya tienes. La regla existente se muestra junto a la del archivo; una
+   importación nunca la cambia.
+4. **Añadir al borrador** añade una regla. Se guarda habilitada, pero no hace nada hasta que se
+   publique el borrador. A partir de entonces, sus alarmas pueden activar las
+   [notificaciones](./notification-policies.md) propias del inquilino.
+5. Sigue el enlace a la revisión de cambios, haz que se apruebe el cambio y publica el perfil.
+   Después vuelve para la siguiente regla. Tus elecciones se conservan hasta que recargues la página
+   o cierres sesión.
+
+Si alguien cambia el perfil después de tu comparación, no se añade nada y ves el resultado nuevo. Si
+se corta la conexión mientras se añade una regla, elige **Enviar de nuevo**: la regla nunca se añade
+dos veces.
 
 ## Desde la API {#api}
 

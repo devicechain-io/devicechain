@@ -17,6 +17,7 @@ const (
 	OpStanding  = "standing"
 	OpReadiness = "readiness"
 	OpCounts    = "counts"
+	OpOutcomes  = "outcomes"
 	OpPermits   = "permits"
 	OpOffer     = "offer"
 	OpWave      = "wave"
@@ -53,7 +54,7 @@ const (
 // Ops and Results are the label vocabularies, fixed: no tenant, token, query text or message is
 // ever a label.
 var (
-	Ops     = []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpPermits, OpOffer, OpWave, OpWithdraw}
+	Ops     = []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpOutcomes, OpPermits, OpOffer, OpWave, OpWithdraw}
 	Results = []string{ResultOK, ResultRejected, ResultBusy, ResultTimeout, ResultUnserved, ResultRefused,
 		ResultUnavailable, ResultOversize, ResultMalformed, ResultDeadline, ResultError}
 )

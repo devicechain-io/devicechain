@@ -561,3 +561,26 @@ func intersectTargets(tx *gorm.DB, tenant string, a, b Target) (*IntersectAnswer
 	out.OverlapCountCapped = row.OverlapCount >= MaxOverlapCount
 	return out, nil
 }
+
+// SoleMember verifies the entire frozen selector before matching the expected id.
+func SoleMember(tx *gorm.DB, t Target, id uint) error {
+	tenant, ok := core.TenantFromContext(tx.Statement.Context)
+	if !ok {
+		return core.ErrNoTenant
+	}
+	frozen, rej, err := resolveTarget(tx, tenant, t)
+	if err != nil {
+		return err
+	}
+	if !rej.Rejected {
+		q, args := membersSQL(tenant, frozen, 0, 2, false)
+		var rows []struct{ ID uint }
+		if err := tx.Raw(q, args...).Scan(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 1 && rows[0].ID == id {
+			return nil
+		}
+	}
+	return gorm.ErrRecordNotFound
+}

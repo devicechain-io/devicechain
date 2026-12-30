@@ -1321,11 +1321,26 @@ claimReadinessCensus:
 fleetSnapshotScalePreview:
   enabled: false
 
+# Preview. Let prism and corridor zones be saved in a local frame. Independent of areas3dPreview.
+# Turn it on in an upgrade of its own, after every device-management and event-processing pod, and
+# the recovery tools, run a release that has it. Turning it off again refuses new ones and edits;
+# stored zones stay in force and can be deleted.
+zones3dPreview:
+  enabled: false
+
 # Preview. Accept geofences with a height range and boxes in a local frame, and gate crossing rules. Turn it on in an upgrade of its own, after every
 # service runs v2.1 or later: an earlier event-processing pod cannot evaluate such a fence and
 # skips the check. Turning it off again refuses new ones; stored fences keep working, and gate
 # crossing rules stop.
 areas3dPreview:
+  enabled: false
+
+# Preview. Deliver a device's configuration through the gateway it is assigned to. Turn it on in an
+# upgrade of its own, and only then set childConfiguration on the edge agents. Keep it off until
+# every device-management pod and every participating edge agent runs a release that has it, and
+# the broker grants are current. Turned off, devices behind a gateway get no configuration
+# through it.
+gatewayConfigPreview:
   enabled: false
 
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also
@@ -1345,6 +1360,12 @@ fleetMembershipPreview:
 # decision. Turn it on in an upgrade of its own, after every user-management and
 # device-management pod runs v2.0 or later.
 delegatedAlarmAckPreview:
+  enabled: false
+
+# Preview. Export alarm rules of a published profile as a file, and plan and apply such a file to
+# another profile. A person applies one rule at a time, to a draft that still needs approval. Turn it
+# on after every device-management and event-processing pod runs a release that has it.
+automationPackagesPreview:
   enabled: false
 
 # Preview. Publish this instance's sealed daily usage per tenant (events, registered devices,

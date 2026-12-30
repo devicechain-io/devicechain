@@ -421,3 +421,100 @@ func TestAWithdrawalStopsEveryNamedPermitOnPostgres(t *testing.T) {
 	require.NoError(t, e.api.WithdrawIntentPermits(e.ctx, ids))
 	require.Equal(t, IntentExecutionActive, e.row(t).State)
 }
+
+func TestOutcomeReservationRacesFixedStartOnPostgres(t *testing.T) {
+	e := actingPG(t, 1)
+	_, err := e.api.SetIntentExecutionPolicy(e.ctx, true, alice.Name)
+	require.NoError(t, err)
+	row, err := e.api.OfferIntentExecution(e.ctx, e.offer)
+	require.NoError(t, err)
+	tx := e.api.RDB.DB(e.ctx).Begin()
+	defer tx.Rollback()
+	d := e.devs[0]
+	_, err = reserveOutcome(tx, d.ID, d.Token, "k")
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.api.StartIntentExecution(e.person(e.now), row.IntentToken, row.TermsDigest, alice)
+		done <- err
+	}()
+	requireStillWaiting(t, done)
+	require.NoError(t, tx.Commit().Error)
+	requireFleetCode(t, <-done, intentExecutionConflict)
+	require.Equal(t, IntentExecutionOffered, e.row(t).State)
+}
+
+func TestOutcomePostRacesOnPostgres(t *testing.T) {
+	for _, kind := range []string{"stop", "edit", "drivers", "session"} {
+		t.Run(kind, func(t *testing.T) { outcomeRace(t, actingPG(t, 1), kind) })
+	}
+}
+
+func TestOutcomeAbortWaitsForPostPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	s := outcomeStep{OutcomeOffer: e.offer}
+	done := make(chan error, 1)
+	var waited bool
+	var abortErr error
+	fleetPostHook = func(stage string, tx *gorm.DB) {
+		switch stage {
+		case "claim":
+			var pid int
+			require.NoError(t, tx.Raw("SELECT pg_backend_pid()").Scan(&pid).Error)
+			go func() {
+				_, err := e.api.abortFleetOperation(e.ctx, s.stepToken(), "intent:trial", false)
+				done <- err
+			}()
+			waitForBlockedBackends(t, e.db, 1, pid)
+			waited = true
+		case "done":
+			if waited {
+				abortErr = <-done // give the abort its turn before finishDriven
+			}
+		}
+	}
+	t.Cleanup(func() { fleetPostHook = nil })
+	require.NoError(t, e.pass())
+	require.True(t, waited)
+	require.NoError(t, abortErr)
+	e.posts(t, 1)
+	require.Equal(t, FleetDispatchDispatched, e.firstStep(t).Dispatch)
+	e.stopped(t, "")
+}
+
+func TestOutcomeStepTwoDriversPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	require.NoError(t, e.pass())
+	e.report(t, ConfigurationApplied)
+	require.NoError(t, e.db.Model(&OutcomePost{}).Where("permit_id = ?", e.offer.PermitId).Update("posted_at", e.now.Add(-31*time.Minute)).Error)
+	require.NoError(t, e.db.Model(&DeviceConfigurationReport{}).Where("source = ?", "REPORT").Update("created_at", e.now.Add(-2*time.Minute)).Error)
+	e.feedback(t, 0, 19, 23)
+	e.before = func() { require.NoError(t, e.pass()) }
+	require.NoError(t, e.pass())
+	require.Nil(t, e.before)
+	e.posts(t, 2)
+}
+
+func TestOutcomeAckDuringSweepPG(t *testing.T) {
+	e := outcomeSetup(t, actingPG(t, 1))
+	require.NoError(t, e.pass())
+	require.NoError(t, e.db.Model(&OutcomePost{}).Where("permit_id = ?", e.offer.PermitId).Update("posted_at", e.now.Add(-time.Hour)).Error)
+	e.feedback(t, 0, 19, 23)
+	rev, err := latestConfigurationRevision(e.db, e.devs[0].ID)
+	require.NoError(t, err)
+	tx := e.db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, lockDeviceConfiguration(e.ctx, tx, e.devs[0].ID))
+	done := make(chan error, 2)
+	go func() { done <- e.api.sweepOutcomeResponses(e.ctx) }()
+	requireStillWaiting(t, done)
+	go func() {
+		done <- e.api.ApplyDeviceConfigurationReport(e.ctx, "dev", rev.Revision, rev.Digest, ConfigurationApplied, nil)
+	}()
+	requireStillWaiting(t, done)
+	require.NoError(t, tx.Commit().Error)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	e.stopped(t, "UNANSWERED")
+	e.posts(t, 1)
+}

@@ -35,6 +35,7 @@ const config: CodegenConfig = {
         'src/lib/api/browse.ts',
         'src/lib/api/geofences.ts',
         'src/lib/api/local-frames.ts',
+        'src/lib/api/zones.ts',
         'src/lib/api/replacements.ts',
         'src/lib/api/device-configuration.ts',
         'src/lib/api/maintenance-windows.ts',
@@ -60,6 +61,13 @@ const config: CodegenConfig = {
     './src/gql/solution-devices/': {
       schema: '../../../backend/services/device-management/graphql/schema.graphql',
       documents: ['src/lib/api/solution-devices.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    './src/gql/automation-packages/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/automation-packages.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string', onlyOperationTypes: true },
@@ -117,7 +125,7 @@ const config: CodegenConfig = {
     },
     './src/gql/event-management/': {
       schema: '../../../backend/services/event-management/graphql/schema.graphql',
-      documents: ['src/lib/api/event-management.ts', 'src/lib/api/ingest-failures.ts'],
+      documents: ['src/lib/api/event-management.ts', 'src/lib/api/ingest-failures.ts', 'src/lib/api/local-dwell.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },

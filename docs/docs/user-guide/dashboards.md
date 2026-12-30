@@ -297,7 +297,9 @@ entry what its readings are:
 - **A rate per hour**, such as L/h or kW: each average counts until the next reading. Set the unit to
   the amount, L or kWh.
 - **A running total**, a counter that only rises: the last value less the first. If the counter goes
-  down in the range, it was reset or replaced, and the diagram says its total is not known.
+  down in the range, it was reset or replaced, and the diagram says its total is not known. It compares
+  each time bucket with the one before, so it can miss a reset inside a single bucket, above all the first
+  one of the range. The total is then wrong.
 
 The thickness of a flow is its amount, at one scale for the whole diagram. **What the parts do not explain is a
 flow of its own**, hatched and called *Unaccounted*, with its amount and share. When a part has no readings or

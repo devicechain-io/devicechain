@@ -483,6 +483,8 @@ export type AutomationReviewProfileChangeArea =
   | 'LOCATION'
   /** (Preview: may change in a minor release.) Metric. */
   | 'METRIC'
+  /** (Preview: may change in a minor release.) Outcome equipment limits. */
+  | 'OUTCOME'
   /** (Preview: may change in a minor release.) Rule. */
   | 'RULE'
   /** (Preview: may change in a minor release.) Semantics. */
@@ -2383,6 +2385,22 @@ export type X509RenewalPolicyInput = {
   retireOnFirstUse?: boolean | null | undefined;
 };
 
+/** A person's approval of one prism or corridor write, with a second factor verified within five minutes. */
+export type ZoneConfirmation = {
+  /** Reviewed currentFenceSetVersion, zero before the first fence. */
+  fenceSetVersion: number;
+  /** Exact token of the fence being created or edited. */
+  fenceToken: string;
+  /** LocalFrame.id, which changes when a deleted frame is recreated. Not compared when the request brings no new zone, because a stored zone keeps its own placement. */
+  frameId: string;
+  /** Reviewed placement revision: the one the stored zone was saved with when the request brings no new zone. */
+  frameRevision: number;
+  /** Local frame token from the reviewed zone. */
+  frameToken: string;
+  /** Lowercase SHA-256 hex of the canonical geometry JSON, including frozen placement and map outline, before database formatting. */
+  geometryDigest: string;
+};
+
 export type AgentProposalsQueryVariables = Exact<{
   criteria: AgentProposalSearchCriteria;
 }>;
@@ -3968,6 +3986,31 @@ export type DeleteDeviceTrustAnchorMutationVariables = Exact<{
 
 
 export type DeleteDeviceTrustAnchorMutation = { deleteDeviceTrustAnchor: boolean };
+
+export type ReviewZoneQueryVariables = Exact<{
+  fenceToken: string;
+  geometry?: string | null | undefined;
+}>;
+
+
+export type ReviewZoneQuery = { reviewZone: { geometry: string, geometryDigest: string, frameToken: string, frameId: string | null, frameRevision: number, fenceSetVersion: number } };
+
+export type CreateZoneMutationVariables = Exact<{
+  request: GeoFenceCreateRequest;
+  zoneConfirmation: ZoneConfirmation;
+}>;
+
+
+export type CreateZoneMutation = { createGeoFence: { token: string } };
+
+export type UpdateZoneMutationVariables = Exact<{
+  token: string;
+  request: GeoFenceUpdateRequest;
+  zoneConfirmation: ZoneConfirmation;
+}>;
+
+
+export type UpdateZoneMutation = { updateGeoFence: { token: string } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -7609,3 +7652,33 @@ export const DeleteDeviceTrustAnchorDocument = new TypedDocumentString(`
   deleteDeviceTrustAnchor(token: $token)
 }
     `) as unknown as TypedDocumentString<DeleteDeviceTrustAnchorMutation, DeleteDeviceTrustAnchorMutationVariables>;
+export const ReviewZoneDocument = new TypedDocumentString(`
+    query ReviewZone($fenceToken: String!, $geometry: String) {
+  reviewZone(fenceToken: $fenceToken, geometry: $geometry) {
+    geometry
+    geometryDigest
+    frameToken
+    frameId
+    frameRevision
+    fenceSetVersion
+  }
+}
+    `) as unknown as TypedDocumentString<ReviewZoneQuery, ReviewZoneQueryVariables>;
+export const CreateZoneDocument = new TypedDocumentString(`
+    mutation CreateZone($request: GeoFenceCreateRequest!, $zoneConfirmation: ZoneConfirmation!) {
+  createGeoFence(request: $request, zoneConfirmation: $zoneConfirmation) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<CreateZoneMutation, CreateZoneMutationVariables>;
+export const UpdateZoneDocument = new TypedDocumentString(`
+    mutation UpdateZone($token: String!, $request: GeoFenceUpdateRequest!, $zoneConfirmation: ZoneConfirmation!) {
+  updateGeoFence(
+    token: $token
+    request: $request
+    zoneConfirmation: $zoneConfirmation
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateZoneMutation, UpdateZoneMutationVariables>;

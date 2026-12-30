@@ -388,7 +388,7 @@ describe('the approvals inbox', () => {
       const open = await openIntent();
       fireEvent.click(within(open).getByRole('button', { name: 'Approve' }));
       fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Approve' }));
-      await within(open).findByText('Approving needs a fresh second factor');
+      await within(open).findByText('This action needs a fresh second factor');
       expect(within(open).queryByText('Approval recorded.')).toBeNull();
     });
   });

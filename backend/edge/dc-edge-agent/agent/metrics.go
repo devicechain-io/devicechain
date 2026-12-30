@@ -99,6 +99,12 @@ func newEdgeMetrics(a *Agent) *edgeMetrics {
 		spoolOldestAgeSeconds: gauge("spool_oldest_age_seconds", "Age in seconds of the oldest buffered event; the primary backlog signal."),
 	}
 
+	if a.uplink != nil && a.uplink.bridge != nil {
+		counterFunc("child_configuration_refused_total", "Child configuration reports refused at admission.", func() float64 {
+			b := a.uplink.bridge
+			return float64(b.refused.Load() + b.dropped.Load())
+		})
+	}
 	if a.cmd != nil {
 		m.registerCommandMetrics(auto, a.cmd)
 	}

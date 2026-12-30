@@ -197,7 +197,7 @@ func changedReviewAuthorRows(profileID uint, baseline, draft *ProfileSnapshot) (
 				return nil, err
 			}
 		}
-		declarations := &ProfileSnapshot{Location: snap.Location, Configuration: snap.Configuration, Decoder: snap.Decoder}
+		declarations := &ProfileSnapshot{Location: snap.Location, Configuration: snap.Configuration, Decoder: snap.Decoder, Outcome: snap.Outcome}
 		if err := add(3, profileID, declarations); err != nil {
 			return nil, err
 		}

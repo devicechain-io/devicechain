@@ -6,7 +6,7 @@
   "notAuthorized": "您无权审阅智能体提案。",
   "notEnabled": "此实例未启用智能体操作。",
   "empty": "没有处于此状态的提案。",
-  "stepUp": "审批需要重新进行二次验证",
+  "stepUp": "此操作需要重新进行二次验证",
   "stepUpHelp": "请输入验证器应用中的新验证码。恢复码不能用于升级验证。",
   "signInAgain": "重新登录",
   "agentActions": "智能体操作",

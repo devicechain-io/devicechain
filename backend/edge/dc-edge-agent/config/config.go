@@ -45,6 +45,9 @@ type Configuration struct {
 	// and behaves exactly as it did before the downlink existed.
 	Commands CommandsConfiguration `json:"commands"`
 
+	// ChildConfiguration enables the independent child configuration bridge.
+	ChildConfiguration bool `json:"childConfiguration,omitempty"`
+
 	// Status configures the agent's report about itself: its version, its backlog and that it is
 	// there. The platform must be on v2.1 or later to read it.
 	Status StatusConfiguration `json:"status"`

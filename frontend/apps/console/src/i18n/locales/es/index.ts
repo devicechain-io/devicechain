@@ -20,6 +20,7 @@ import deviceSilence from './deviceSilence.json';
 import esDevices from './devices.json';
 import esApprovals from './approvals.json';
 import approvalsInbox from './approvalsInbox.json';
+import automationPackages from './automationPackages.json';
 import esAutomationReview from './automationReview.json';
 import esAlarms from './alarms.json';
 import esDashboards from './dashboards.json';
@@ -73,6 +74,7 @@ const es = {
     alarms: esAlarms,
     approvals: esApprovals,
     approvalsInbox,
+    automationPackages,
     automationReview: esAutomationReview,
     dashboards: esDashboards,
     deviceProfiles: esDeviceProfiles,

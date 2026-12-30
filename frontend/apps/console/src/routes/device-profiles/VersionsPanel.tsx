@@ -39,6 +39,7 @@ import '@/i18n/lazy/automationReview';
 // out of the JSX tree — the i18n literal-string lint walks every node under a JSX
 // element and cannot tell the two apart.
 const PublishReviewSelect = lazy(() => import('@/routes/automation-reviews/PublishReviewSelect'));
+const PackageExportAction = lazy(() => import('@/routes/automation-packages/PackageExportAction'));
 const DEVICE_WRITE = 'device:write';
 
 export function VersionsPanel({
@@ -67,6 +68,13 @@ export function VersionsPanel({
   }, [profileToken, reviewRevision]);
   const [request, setRequest] = useState<number | null>(null);
   const handled = useCallback(() => setRequest(null), []);
+  // Alarm rules as a file: offered where the installation has it on and the caller may take rules out.
+  const mayExport = !isScoped(claims) && hasAuthority(claims, 'device:read');
+  const { data: packages } = useQuery(async () => {
+    if (!mayExport) return 'off';
+    const { packagesOffered } = await import('@/lib/api/automation-packages');
+    return packagesOffered();
+  }, [mayExport]);
   const offersBackfill = !isScoped(claims) && hasAuthority(claims, DEVICE_WRITE);
 
   // Publishing a version that ADDS a calculated metric offers to fill the history for it, once:
@@ -131,11 +139,18 @@ export function VersionsPanel({
       rollback={(token, version) => breakGlass.run(async reason => { if (reason === undefined) await rollbackDeviceProfile(token, version); else await rollbackDeviceProfile(token, version, reason); return true; }).then(result => result ?? false)}
       onChanged={onChanged}
       rowAction={(v, versions) => (
-        <ThingModelDownload
-          profileToken={profileToken}
-          version={v.version}
-          latest={versions[0]?.version ?? v.version}
-        />
+        <>
+          <ThingModelDownload
+            profileToken={profileToken}
+            version={v.version}
+            latest={versions[0]?.version ?? v.version}
+          />
+          {packages === 'on' && (
+            <Suspense fallback={null}>
+              <PackageExportAction profileToken={profileToken} version={v.version} />
+            </Suspense>
+          )}
+        </>
       )}
     />
     {/* Keyed by what it describes: a profile switch or a new active version starts it empty

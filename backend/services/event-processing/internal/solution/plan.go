@@ -106,9 +106,11 @@ func (p *rulePlan) checkTarget(t *solutionwire.PackageTarget, token string, toke
 			}
 		}
 	}
+	before := len(p.Refusals)
 	if p.Measurement != "" {
 		p.checkMeasurement(t.Metrics)
 	}
+	fits := len(p.Refusals) == before
 	for _, r := range t.Rules {
 		if r.Name == p.bound.Name || r.Token == token {
 			p.Existing = append(p.Existing, r.Token)
@@ -140,7 +142,8 @@ func (p *rulePlan) checkTarget(t *solutionwire.PackageTarget, token string, toke
 				if r.Token != token && r.Name != p.bound.Name {
 					p.Existing = append(p.Existing, r.Token)
 				}
-				p.Identical = p.Identical || (r.Enabled && r.ProfileWide && reflect.DeepEqual(def, want))
+				// The same limit on a measurement of another unit or type is another alarm.
+				p.Identical = p.Identical || (fits && r.Enabled && r.ProfileWide && reflect.DeepEqual(def, want))
 				p.Refusals = append(p.Refusals, "ALARM_KEY_IN_USE")
 			}
 		}

@@ -217,7 +217,7 @@ instalado la actualización y no haber vuelto.
 | --- | --- | --- |
 | `pauseUpdateRollout` | Ningún dispositivo más recibe la orden de actualizar. | Los dispositivos que ya se están actualizando continúan. |
 | `resumeUpdateRollout` | El envío continúa. | No pone a cero el recuento de fallos: tras una pausa por umbral se rechaza (`ROLLOUT_FAILURE_THRESHOLD_REACHED`) salvo que pases un `failureThreshold` más alto. |
-| `abortUpdateRollout` | Los dispositivos que aún no recibieron la orden quedan `CANCELLED` y el despliegue termina para siempre. También se cancela una actualización que espera una [ventana](#rollout-windows) y a la que su dispositivo no ha respondido. | Los dispositivos que ya se están actualizando terminan, y se siguen mostrando. Cancela cualquiera de ellos con `cancelUpdate`. |
+| `abortUpdateRollout` | Los dispositivos que aún no recibieron la orden quedan `CANCELLED` y el despliegue termina para siempre. También se cancela una actualización que espera una [ventana](#rollout-windows) y a la que su dispositivo no ha respondido, salvo que otro despliegue en marcha o en pausa quiera la misma actualización. | Los dispositivos que ya se están actualizando terminan, y se siguen mostrando. Cancela cualquiera de ellos con `cancelUpdate`. |
 
 Cuando el número de dispositivos fallidos y desconocidos alcanza `failureThreshold`, el despliegue se
 pausa solo con el motivo `FAILURE_THRESHOLD`. También se pausa con `ARTIFACT_NOT_ASSIGNABLE` si el
@@ -240,8 +240,10 @@ máximo 20 cohortes.
 
 La siguiente cohorte empieza cuando todos los dispositivos de la actual han terminado sin fallos (un
 dispositivo omitido o cancelado no la retiene). Con `manualPromotion`, el despliegue se pausa entonces y espera a
-que una persona llame a `promoteUpdateRollout`. Un dispositivo fallido o desconocido detiene la cohorte con el
-motivo `COHORT_FAILED`; continuar de todos modos es una decisión explícita (`overrideFailure`).
+que una persona llame a `promoteUpdateRollout`. Tras un dispositivo fallido o desconocido, los
+demás dispositivos de la cohorte se siguen actualizando, salvo que los desconocidos ocupen todo `maxInFlight`. Después, el despliegue se detiene antes de la cohorte siguiente con el
+motivo `COHORT_FAILED`; continuar de todos modos es una decisión explícita (`overrideFailure`). Para detenerlo tras el primer
+dispositivo así, pon `failureThreshold` en `1`.
 
 `failureRate` es una segunda parada automática. Pausa el despliegue cuando más del `percentage` por ciento de
 los resultados de los últimos `windowSeconds` son fallos o desconocidos, siempre que haya al menos
@@ -285,7 +287,8 @@ Un dispositivo que espera conserva su plaza dentro del límite de dispositivos q
 cuenta para los [plazos](#deadlines) anteriores a la instalación.
 
 Mientras el despliegue está en pausa, a un dispositivo que no ha respondido no se le ofrece la actualización. Abortar el despliegue cancela
-la actualización de ese dispositivo. Uno que ya trabaja en ella continúa en su propia ventana, igual que sin ventana.
+la actualización de ese dispositivo, salvo que otro despliegue en marcha o en pausa quiera la misma actualización: entonces
+todavía se le puede ofrecer. Uno que ya trabaja en ella continúa en su propia ventana, igual que sin ventana.
 
 **El dispositivo es quien respeta la ventana, así que tiene que saber hacerlo.** La asignación lleva la hora de apertura y la de cierre, y el dispositivo
 empieza a instalar solo entre ellas. Con la ventana abierta pregunta a la plataforma e instala solo con la respuesta a esa pregunta, de modo que una
@@ -356,7 +359,7 @@ componente. No averigua qué ejecuta el dispositivo, así que compruébalo antes
 cualquiera de las dos versiones.
 
 Una actualización con [ventana de mantenimiento](#rollout-windows) recibe de nuevo el plazo a partir de la siguiente apertura si
-la ventana se cerró antes de que venciera.
+la ventana se cerró antes de que venciera, pero como máximo hasta que termine esa apertura.
 
 ## Firmantes {#signers}
 

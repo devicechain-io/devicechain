@@ -9,7 +9,7 @@ import GuideShot from '@site/src/components/GuideShot';
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
 
 :::note Estado
-Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), [cajas en un marco local](#boxes) (`BOX_3D`) y [pasos por una puerta](#gate-crossings), que activa un operador. Planeado: `VOXEL_3D` y `PRISM_3D`, nombres reservados que hoy se rechazan en la escritura.
+Disponible: la autoría de geocercas en la consola (dibujar, editar, eliminar) o a través de GraphQL, contornos `POLYGON_2D` con huecos, contención esférica en las reglas de detección, y un archivo congelado de cada conjunto de geocercas con un historial navegable. Vista previa: [geocercas con un rango de altura](#height-range) (`POLYGON_2_5D`), [cajas en un marco local](#boxes) (`BOX_3D`), [prismas y corredores](#zones) (`PRISM_3D`, `CORRIDOR_3D`) y [pasos por una puerta](#gate-crossings), que activa un operador. Planeado: `VOXEL_3D`, un nombre reservado que hoy se rechaza en la escritura.
 :::
 
 ## Dibujar una geocerca {#drawing-a-fence}
@@ -100,9 +100,9 @@ Una geocerca puede llevar una altura mínima y una máxima, de modo que una regl
 
 ### Activarlo {#height-range-turn-on}
 
-Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después, en una actualización propia, pasa esta [superposición de valores](../deployment/tuning-an-instance.md) con `--values`:
+Guardar una geocerca así está desactivado hasta que un operador lo permite. Primero actualiza la instancia y espera a que todos los pods estén en la v2.1 o posterior, porque un motor de detección anterior omite estas geocercas. Después añade este ajuste a la [superposición de valores](../deployment/tuning-an-instance.md) de la instancia y pásala completa con `--values`, en una actualización propia. El archivo que pasas sustituye al registrado, así que se pierde todo ajuste que no incluyas:
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```
@@ -147,6 +147,33 @@ A través de GraphQL, el tipo es `BOX_3D`:
 - La plataforma añade al documento guardado la posición del marco y el contorno. Lo que envíes en su lugar se reemplaza.
 
 Las reglas usan el mismo `geo.inFence("token")`. Una caja necesita la altura de cada posición cercana a su contorno, igual que un [rango de altura](#height-range), y el [mismo ajuste](#height-range-turn-on) permite guardarla.
+
+### Prismas y corredores {#zones}
+
+Un **prisma** es un contorno de 3 a 64 vértices entre dos alturas. Un **corredor** es todo lo que queda dentro de un radio alrededor de una línea que pasa por entre 2 y 64 puntos de paso, y cada punto tiene su propia altura. Ambos se sitúan en metros de un marco local y conservan la revisión con la que se guardaron, igual que una caja.
+
+**Solo sirven para alarmas.** Una regla de detección puede usar uno para generar una alarma y para nada más. Una regla que además envíe un comando, o que actúe de cualquier otra forma, no puede nombrarlo.
+
+En una geocerca nueva, elige **Prisma en un marco local** o **Corredor en un marco local**. Dibuja los puntos en el plano o escríbelos, y selecciona **Revisar y confirmar**. La consola muestra la zona tal como la guardaría el servidor. Una persona tiene que confirmar cada cambio, también un nombre nuevo, con un segundo factor usado en los últimos cinco minutos. Un agente o una cuenta de servicio no puede hacerlo.
+
+A través de GraphQL, los tipos son `PRISM_3D` y `CORRIDOR_3D`:
+
+```json
+{
+  "kind": "CORRIDOR_3D",
+  "zone": {
+    "frame": { "token": "loading-dock", "revision": 4 },
+    "points": [[-30, -12, 2], [-8, -10, 6.5], [14, 4, 11]],
+    "radius": 2.5
+  }
+}
+```
+
+Un prisma lleva `points` de dos números, con `minZ` y `maxZ` en lugar del radio. Consulta antes `reviewZone`: devuelve el documento tal como se guardaría y los valores que la escritura espera en `zoneConfirmation`. Si entretanto cambian la zona, su marco o el conjunto de geocercas, la escritura se rechaza y hay que revisar de nuevo.
+
+Guardar uno está desactivado hasta que un operador define `zones3dPreview.enabled: true` en la [superposición de valores](../deployment/tuning-an-instance.md) de la instancia, en una actualización propia y cuando todos los pods ejecutan la nueva versión. Pasa la superposición completa con `dcctl upgrade --values`: el archivo que pasas sustituye al registrado, así que se pierde todo ajuste que no incluyas. Al desactivarlo de nuevo, las zonas guardadas siguen en vigor y se pueden eliminar, pero no editar.
+
+Mientras está activado, la página de una geocerca tiene también un **Mapa de calor**: cuánto tiempo estuvieron hasta ocho dispositivos en cada cuadro del marco.
 
 ## Contención esférica {#the-maths-is-spherical}
 

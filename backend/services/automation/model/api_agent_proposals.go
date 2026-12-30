@@ -155,7 +155,9 @@ func (api *Api) ProposeIntent(ctx context.Context, proposer actiongate.Proposer,
 			ask.Refusals = append(ask.Refusals, ReasonTokenInUse)
 		}
 		if o := preview.Observed; o != nil {
-			ask.TargetCount = int(o.MemberCount)
+			if len(ask.Refusals) == 0 {
+				ask.TargetCount = int(o.MemberCount)
+			}
 			if o.Digest != nil {
 				stored.StateDigest = *o.Digest
 			}
@@ -179,6 +181,9 @@ func (api *Api) ProposeIntent(ctx context.Context, proposer actiongate.Proposer,
 		return nil, err
 	}
 	result := &IntentProposalOutcome{Outcome: *out}
+	if out.Verdict != actiongate.VerdictApprove {
+		result.TargetCount = 0 // also for a request the rate limits refused after the devices were counted
+	}
 	switch {
 	case preview == nil: // refused by the policy, or a repeated request
 	case out.Verdict == actiongate.VerdictApprove:

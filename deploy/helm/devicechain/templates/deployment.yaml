@@ -379,8 +379,20 @@ spec:
             - name: DC_FLEET_SNAPSHOT_SCALE_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.zones3dPreview | default dict).enabled) }}
+            - name: DC_ZONES_3D_PREVIEW
+              value: "true"
+            {{- end }}
             {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.areas3dPreview | default dict).enabled) }}
             - name: DC_AREAS_3D_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.automationPackagesPreview | default dict).enabled) }}
+            - name: DC_AUTOMATION_PACKAGES_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and (eq $area "device-management") (($root.Values.gatewayConfigPreview | default dict).enabled) }}
+            - name: DC_GATEWAY_DESIRED_PREVIEW
               value: "true"
             {{- end }}
             {{- if $usageReports }}

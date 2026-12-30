@@ -342,3 +342,19 @@ func TestTickTheRuntimeRoleCannotRewriteAPlan(t *testing.T) {
 	require.NoError(t, role.Exec(`DELETE FROM intent_plans WHERE intent_id = ?`, id).Error, "the prune pass may delete")
 	require.NoError(t, role.Exec(`DELETE FROM intent_runtime WHERE intent_id = ?`, id).Error)
 }
+
+func TestOutcomeTakeoverAsRuntimeRole(t *testing.T) {
+	st := pgStorage(t)
+	api, f, _ := trial(t, st)
+	other, ctx := st.api(f), tenantCtx(tenantA)
+	other.OutcomePreview = true
+	f.during = func() {
+		f.during = nil
+		require.NoError(t, other.tickOutcomes(ctx))
+		require.Empty(t, decisions(t, other))
+		require.NoError(t, st.raw("UPDATE outcome_runtime SET claim_until = clock_timestamp() WHERE tenant_id = ?", tenantA))
+		require.NoError(t, other.tickOutcomes(ctx))
+	}
+	require.ErrorIs(t, api.tickOutcomes(ctx), ErrClaimLost)
+	require.Len(t, decisions(t, api), 1)
+}

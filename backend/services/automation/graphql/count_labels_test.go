@@ -35,6 +35,17 @@ var configurationCountLabels = map[string]string{
 
 // Exact schema coordinates only: a new numeric field is denied until labelled or reviewed here.
 var numericLabelExemptions = map[string]string{
+	"Query.outcomeIntents(version:)": "Publication version filter.",
+	"Query.outcomeIntents(first:)":   "Requested page size.",
+	"OutcomeIntent.version":          "Publication version.",
+	"OutcomeTrial.coveredMinutes":    "Trial duration with evidence.",
+	"OutcomeTrial.longestGapMinutes": "Duration without evidence.",
+	"OutcomeTrial.requiredApprovals": "Human approval quorum.",
+
+	"OutcomeIntentCheck.nextVersion":                  "Outcome publication version identifier.",
+	"Mutation.publishOutcomeIntent(expectedVersion:)": "Outcome publication version identifier.",
+	"Mutation.retireOutcomeIntent(version:)":          "Outcome publication version identifier.",
+
 	"AutomationLimits.maxIntentsPerTenant":          "Platform ceiling, not an observed count.",
 	"AutomationLimits.maxDevicesPerIntent":          "Platform ceiling, not an observed count.",
 	"AutomationLimits.minIntervalSeconds":           "Minimum duration in seconds.",
@@ -79,6 +90,8 @@ var numericLabelExemptions = map[string]string{
 	"IntentApproval.round":                          "Review round identifier.",
 	"IntentPriorApproval.round":                     "Approved review round identifier.",
 	"IntentApproval.version":                        "Published version identifier.",
+	"Mutation.declineOutcomeReview(round:)":         "Expected review round identifier.",
+	"Mutation.declineOutcomeReview(version:)":       "Expected published version identifier.",
 	"Mutation.approveIntentActivation(round:)":      "Expected review round identifier.",
 	"Mutation.approveIntentActivation(version:)":    "Expected published version identifier.",
 	"Mutation.requestIntentActivation(version:)":    "Expected published version identifier.",

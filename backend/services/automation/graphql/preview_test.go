@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/intent"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/partialupdatetest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -288,4 +289,127 @@ func TestThePreviewDescriptionScopesAdmissionToEachPod(t *testing.T) {
 	require.Contains(t, query, "per tenant in each automation pod")
 	require.Contains(t, query, "a second in the same pod is refused CONFLICT")
 	require.NotContains(t, query, "per tenant at a time")
+}
+
+const checkOutcome = `{ checkOutcomeIntent(token: "t", spec: "{}") { canonicalSpec specDigest nextVersion targetDigest profileVersion trialAllowed actingAvailable reasons } }`
+
+func TestOutcomeScopeBeforeLookup(t *testing.T) {
+	r, _ := previewPlane(t)
+	r.IntentStore.OutcomePreview = true
+	r.Lifecycle.Strict = func(string) bool { t.Error("looked up tenant"); return false }
+	ctx := person("acme", auth.IntentWrite, auth.DeviceRead)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ScopeAnchors = []string{"customer:one"}
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"], mutationDocs["retireOutcomeIntent"]} {
+		errs := exec(t, r, auth.WithClaims(ctx, c), doc)
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], auth.ErrScopeUnsupported)
+	}
+}
+
+func TestOutcomeSuperuserCanRetire(t *testing.T) {
+	r, _ := previewPlane(t)
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(r.IntentStore.RDB.Database))
+	r.BoundaryHeld = notHeld
+	ctx := person("acme", auth.IntentWrite)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ActingAsSuperuser = true
+	// With no publication the caller must reach retirement's version check.
+	errs := exec(t, r, ctx, mutationDocs["retireOutcomeIntent"])
+	require.Equal(t, model.CodeVersionMismatch, code(t, errs))
+}
+
+func TestOutcomeSuperuserCannotPublish(t *testing.T) {
+	r, _ := previewPlane(t)
+	ctx := person("acme", auth.IntentWrite, auth.DeviceRead)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ActingAsSuperuser = true
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"]} {
+		require.Equal(t, CodeAgentNotPermitted, code(t, exec(t, r, ctx, doc)))
+	}
+}
+
+func TestOutcomeCallerBeforeBoundaryAndLifecycle(t *testing.T) {
+	r := &SchemaResolver{
+		BoundaryHeld: func() bool { t.Error("checked broker"); return false },
+		Lifecycle: &Lifecycle{
+			Strict:  func(string) bool { t.Error("checked tenant"); return true },
+			Deleted: func(string) bool { return true },
+		},
+	}
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"], mutationDocs["retireOutcomeIntent"]} {
+		ctx := person("acme", auth.IntentWrite, auth.DeviceRead)
+		c, _ := auth.ClaimsFromContext(ctx)
+		c.SessionID = ""
+		assert.Equal(t, CodeAgentNotPermitted, code(t, exec(t, r, ctx, doc)))
+		c.SessionID, c.Tenant = "session", "other"
+		assert.Equal(t, CodeAgentNotPermitted, code(t, exec(t, r, ctx, doc)))
+		if doc != mutationDocs["retireOutcomeIntent"] {
+			c.Tenant, c.ActingAsSuperuser = "acme", true
+			assert.Equal(t, CodeAgentNotPermitted, code(t, exec(t, r, ctx, doc)))
+		}
+	}
+}
+
+func TestOutcomePreviewOff(t *testing.T) {
+	r, _ := previewPlane(t)
+	ctx := person("acme", auth.IntentWrite, auth.DeviceRead)
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"]} {
+		errs := exec(t, r, ctx, doc)
+		require.Len(t, errs, 1)
+		require.ErrorIs(t, errs[0], model.ErrSeamUnserved)
+	}
+}
+
+const listOutcomes = `{ outcomeIntents(token:"room") { rows { token version retired trial { counts } approval { digest } reviewedEvidence { counts } evidenceDigest } nextCursor } }`
+
+func TestOutcomeListScopeBeforeLookup(t *testing.T) {
+	r, _ := previewPlane(t)
+	r.Lifecycle.Strict = func(string) bool { t.Fatal("looked up tenant"); return false }
+	ctx := person("acme", auth.IntentRead, auth.DeviceRead)
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ScopeAnchors = []string{"customer:one"}
+	errs := exec(t, r, auth.WithClaims(ctx, c), listOutcomes)
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], auth.ErrScopeUnsupported)
+}
+
+func TestOutcomeListPreviewOff(t *testing.T) {
+	r, _ := previewPlane(t)
+	ctx := person("acme", auth.IntentRead, auth.DeviceRead)
+	db := r.IntentStore.RDB.DB(ctx)
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(db))
+	require.NoError(t, db.Create(&model.OutcomeVersion{Token: "room", Version: 1}).Error)
+	s := gqlcore.MustParseSchema(SchemaContent, r)
+	resp := s.Exec(ctx, listOutcomes, "", nil)
+	require.Empty(t, resp.Errors)
+	require.JSONEq(t, `{"outcomeIntents":{"rows":[{"token":"room","version":1,"retired":true,"trial":null,"approval":null,"reviewedEvidence":null,"evidenceDigest":null}],"nextCursor":null}}`, string(resp.Data))
+	for _, grant := range []auth.Authority{auth.IntentRead, auth.DeviceRead} {
+		require.NotEmpty(t, exec(t, r, person("acme", grant), listOutcomes))
+	}
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.SessionID = ""
+	require.NotEmpty(t, exec(t, r, auth.WithClaims(ctx, c), listOutcomes))
+}
+
+// A superuser acting in the tenant may stop an outcome, so it may also find it.
+func TestOutcomeSuperuserFindsButNeverPublishes(t *testing.T) {
+	r, _ := previewPlane(t)
+	r.IntentStore.OutcomePreview = true
+	ctx := person("acme", auth.IntentRead, auth.IntentWrite, auth.DeviceRead)
+	require.NoError(t, schema.NewOutcomesSchema().Migrate(r.IntentStore.RDB.DB(ctx)))
+	c, _ := auth.ClaimsFromContext(ctx)
+	c.ActingAsSuperuser = true
+	ctx = auth.WithClaims(ctx, c)
+	require.Empty(t, exec(t, r, ctx, listOutcomes))
+	for _, doc := range []string{checkOutcome, mutationDocs["publishOutcomeIntent"]} {
+		errs := exec(t, r, ctx, doc)
+		require.Len(t, errs, 1)
+		var refusal *RefusalError
+		require.ErrorAs(t, errs[0], &refusal)
+		require.Equal(t, CodeAgentNotPermitted, refusal.Code)
+	}
+	for _, err := range exec(t, r, ctx, mutationDocs["retireOutcomeIntent"]) {
+		require.NotContains(t, err.Error(), "personal session")
+	}
 }

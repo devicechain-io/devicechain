@@ -280,6 +280,8 @@ sin nada ahí es un origen. Todas las entradas deben compartir una unidad. Indic
   de la cantidad, L o kWh.
 - **Un total acumulado**, un contador que solo sube: el último valor menos el primero. Si el contador
   baja dentro del intervalo, se reinició o se sustituyó, y el diagrama indica que su total no se conoce.
+  Compara cada intervalo de agrupación con el anterior, así que puede no detectar un reinicio dentro de un
+  solo intervalo de agrupación, sobre todo en el primero. En ese caso el total es incorrecto.
 
 El grosor de un flujo es su cantidad, con una sola escala para todo el diagrama. **Lo que las partes no explican
 es un flujo propio**, rayado y llamado *Sin explicar*, con su cantidad y su proporción. Cuando una parte no tiene

@@ -29,8 +29,8 @@ const (
 )
 
 // TestAgentProcess is the process the tests below start and kill; on its own it does nothing.
-// Its local side writes each hand-over to a file and then, by mode, says that nothing was sent
-// ("hold") or that the device has it ("deliver").
+// By mode its local side says that nothing was sent ("hold") or that the device has the command
+// ("deliver"). The hand-over file is what the test waits for before it kills the process.
 func TestAgentProcess(t *testing.T) {
 	store := os.Getenv(killStoreEnv)
 	if store == "" {
@@ -38,14 +38,28 @@ func TestAgentProcess(t *testing.T) {
 	}
 	a := newAgent(t, cmdConfigNoListener(os.Getenv(killCloudEnv), store), func(a *Agent) {
 		a.cmdAckWaitOverride = 3 * time.Second // as cmdRig's agents, which take over the store
-		a.adapterOverride = &fakeAdapter{fn: func(int, string, []byte) error {
-			if err := os.WriteFile(handedOverFile(store), nil, 0o600); err != nil {
+		handedOver := func() error { return os.WriteFile(handedOverFile(store), nil, 0o600) }
+		a.adapterOverride = &fakeAdapter{fn: func(_ int, _ string, env []byte) error {
+			if os.Getenv(killModeEnv) != "hold" {
+				return handedOver()
+			}
+			// The file waits until the command is back in the queue. A kill before that finds it still
+			// being handed over, which the next start reports as unknown instead of trying it again.
+			var cmd commandEnvelope
+			if err := json.Unmarshal(env, &cmd); err != nil {
 				return err
 			}
-			if os.Getenv(killModeEnv) == "hold" {
-				return errNotSubmitted
-			}
-			return nil
+			a.cmd.setTold(cmd.Token, false) // no second hand-over in this process
+			go func() {
+				for {
+					if le, _, err := a.cmd.get(cmd.Token); err == nil && le.State == stAccepted {
+						_ = handedOver()
+						return
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+			return errNotSubmitted
 		}}
 	})
 	_ = a.Run(context.Background())

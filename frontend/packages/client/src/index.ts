@@ -71,6 +71,7 @@ export {
   isExpired,
   hasAuthority,
   isScoped,
+  viewerKey,
   scopeAnchorRefs,
   type DecodedClaims,
   type ScopeAnchorRef,

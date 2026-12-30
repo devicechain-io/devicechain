@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/approval"
@@ -114,7 +115,7 @@ func (api *Api) SetIntentActuationPolicy(ctx context.Context, enabled bool, acto
 	if err != nil || enabled {
 		return out, err
 	}
-	if err := api.withdrawPermits(ctx, tenant, out); err != nil {
+	if err := api.withdrawPermits(ctx, out); err != nil {
 		log.Warn().Err(err).Str("tenant", tenant).Msg("Review is off, but the withdrawal of its acting intents is not confirmed")
 		return out, refuse(CodeWithdrawalUnconfirmed, "review is off, but it is not confirmed that every acting intent has stopped; "+
 			"repeat this request to confirm it. Without that, each one stops within five minutes")
@@ -163,6 +164,7 @@ type promotionRound struct {
 	ReviewBy    time.Time
 	Votes       []promotionVote
 	ExpiresAt   *time.Time
+	Refused     bool `json:",omitempty"`
 }
 
 // IntentPromotion is a review receipt. Its evidence captures the journal at request time and
@@ -170,6 +172,7 @@ type promotionRound struct {
 // StandingCheckedAt records when user-management last confirmed all counted voters in the
 // current round. Any future activation must check every counted voter again.
 type IntentPromotion struct {
+	ReviewedEvidence      *OutcomeEvidence
 	Digest                string
 	Evidence              PromotionEvidence
 	Round                 int32
@@ -295,6 +298,9 @@ func (api *Api) RequestIntentActivation(ctx context.Context, token string, versi
 	if err := checkActor(actor); err != nil {
 		return out, err
 	}
+	if raw, ok := strings.CutPrefix(digest, outcomePrefix); ok {
+		return api.requestOutcomeActivation(ctx, tenant, token, version, raw, actor, renew)
+	}
 	err = api.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
 		subject, from, to, err := api.promotionSubject(tx, tenant, token, version, true)
 		if err != nil {
@@ -418,23 +424,93 @@ func subjectPlanned(subject PromotionSubject, rt IntentRuntime) bool {
 	return rt.LastPlanId.Valid && rt.LastPlanId.Int64 == int64(subject.PlanID)
 }
 
+func (api *Api) reviewSigner(ctx context.Context, tenant string) (*auth.Claims, error) {
+	claims, ok := auth.ClaimsFromContext(ctx)
+	if !ok || claims == nil || claims.Tenant != tenant || claims.SessionID == "" {
+		return nil, refuse(CodeInvalidStanding, "review needs a person's own sign-in with recent TOTP step-up")
+	}
+	if !auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, api.now()) {
+		return nil, &Error{Code: CodeInvalidStanding, Message: "review needs a person's own sign-in with recent TOTP step-up", StepUpRequired: true}
+	}
+	if err := checkActor(claims.Username); err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
+func (api *Api) confirmReviewers(ctx context.Context, sessions []PromotionSession) ([]PromotionReviewer, error) {
+	if api.PromotionStanding == nil {
+		return nil, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
+	}
+	reviewers, err := api.PromotionStanding.CheckIntentReviewers(ctx, sessions)
+	if err != nil {
+		return nil, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
+	}
+	return reviewers, nil
+}
+
+// Check standing outside SQL. Apply only to the same rounds, after reloading
+// the subject and checking for concurrent votes or revocation under the lock.
+func (api *Api) prepareVote(ctx context.Context, claims *auth.Claims, subject PromotionSubject, rounds []promotionRound, revoked bool, expectedRound int32, decline bool) (func(time.Time) error, error) {
+	if int32(len(rounds)) != expectedRound {
+		return nil, refuse(CodeReviewRoundMismatch, "re-read the current review round before voting")
+	}
+	round := &rounds[len(rounds)-1]
+	if revoked || round.ExpiresAt != nil {
+		return nil, refuse(CodeReviewClosed, "this review round is closed")
+	}
+	if subject.Authors == nil {
+		return nil, refuse(CodeUnknownAuthors, "review requires a publication with a complete draft author history")
+	}
+	if !independentReviewer(subject, rounds, claims.Username) {
+		return nil, refuse(CodeIndependentReview, "each reviewer must be distinct from the requesters, owner, publisher, draft authors, and other reviewers")
+	}
+	reviewer := PromotionSession{Principal: claims.Username, Sid: string(claims.SessionID)}
+	sessions := []PromotionSession{reviewer}
+	for _, vote := range round.Votes {
+		sessions = append(sessions, vote.PromotionSession)
+	}
+	if _, err := api.confirmReviewers(ctx, sessions); err != nil {
+		return nil, err
+	}
+	standingCheckedAt := api.now().UTC()
+	return func(now time.Time) error {
+		if !now.Before(round.ReviewBy) {
+			return refuse(CodeReviewClosed, "this review round has expired")
+		}
+		if !auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, now) {
+			return &Error{Code: CodeInvalidStanding, Message: "the second factor is no longer recent", StepUpRequired: true}
+		}
+		if decline {
+			round.Refused = true
+			return nil
+		}
+		round.Votes = append(round.Votes, promotionVote{PromotionSession: reviewer, At: now.UTC(), StepUpAt: claims.MfaTime.Time.UTC(), StandingCheckedAt: standingCheckedAt})
+		if int32(len(round.Votes)) >= subject.RequiredApprovals {
+			expires := now.Add(promotionLife).UTC()
+			if expires.After(rounds[0].RequestedAt.Add(approval.MaxStandingLifetime)) {
+				return refuse(CodeReviewClosed, "the approval would exceed the 90-day limit")
+			}
+			round.ExpiresAt = &expires
+		}
+		return nil
+	}, nil
+}
+
 // ApproveIntentActivation records a vote only while the observed subject, tenant opt-in
 // generation, and request round still match. It reviews the saved report and checks the live
 // subject. The standing RPC runs outside database locks.
 func (api *Api) ApproveIntentActivation(ctx context.Context, token string, version int32, digest string, expectedRound int32) (IntentPromotion, error) {
+	if raw, ok := strings.CutPrefix(digest, outcomePrefix); ok {
+		return api.voteOutcome(ctx, token, version, raw, expectedRound, false)
+	}
 	var out IntentPromotion
 	tenant, err := tenantOf(ctx)
 	if err != nil {
 		return out, err
 	}
-	claims, ok := auth.ClaimsFromContext(ctx)
-	if !ok || claims == nil || claims.Tenant != tenant || claims.SessionID == "" {
-		return out, refuse(CodeInvalidStanding, "review needs a person's own sign-in with recent TOTP step-up")
-	}
-	if !auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, api.now()) {
-		return out, &Error{Code: CodeInvalidStanding, Message: "review needs a person's own sign-in with recent TOTP step-up", StepUpRequired: true}
-	}
-	if err := checkActor(claims.Username); err != nil {
+	claims, err := api.reviewSigner(ctx, tenant)
+	if err != nil {
 		return out, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -446,31 +522,10 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 	if evidence.Subject.Version != version {
 		return out, refuse(CodeVersionMismatch, "the review is for a different published version")
 	}
-	if int32(len(rounds)) != expectedRound {
-		return out, refuse(CodeReviewRoundMismatch, "re-read the current review round before voting")
+	record, err := api.prepareVote(ctx, claims, evidence.Subject, rounds, seen.RevokedAt != nil, expectedRound, false)
+	if err != nil {
+		return out, err
 	}
-	round := &rounds[len(rounds)-1]
-	if seen.RevokedAt != nil || round.ExpiresAt != nil {
-		return out, refuse(CodeReviewClosed, "this review round is closed")
-	}
-	if evidence.Subject.Authors == nil {
-		return out, refuse(CodeUnknownAuthors, "review requires a publication with a complete draft author history")
-	}
-	if !independentReviewer(evidence.Subject, rounds, claims.Username) {
-		return out, refuse(CodeIndependentReview, "each reviewer must be distinct from the requesters, owner, publisher, draft authors, and other reviewers")
-	}
-	reviewer := PromotionSession{Principal: claims.Username, Sid: string(claims.SessionID)}
-	sessions := []PromotionSession{reviewer}
-	for _, vote := range round.Votes {
-		sessions = append(sessions, vote.PromotionSession)
-	}
-	if api.PromotionStanding == nil {
-		return out, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
-	}
-	if _, err := api.PromotionStanding.CheckIntentReviewers(ctx, sessions); err != nil {
-		return out, refuse(CodeInvalidStanding, "the reviewers' current standing could not be confirmed")
-	}
-	standingCheckedAt := api.now().UTC()
 	err = api.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
 		subject, _, _, err := api.promotionSubject(tx, tenant, token, version, true)
 		if err != nil {
@@ -490,19 +545,8 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 		if err != nil {
 			return err
 		}
-		if !now.Before(round.ReviewBy) {
-			return refuse(CodeReviewClosed, "this review round has expired")
-		}
-		if !auth.StepUpFresh(claims, auth.StepUp{MaxAge: approval.MaxStepUpAge}, now) {
-			return &Error{Code: CodeInvalidStanding, Message: "the second factor is no longer recent", StepUpRequired: true}
-		}
-		round.Votes = append(round.Votes, promotionVote{PromotionSession: reviewer, At: now.UTC(), StepUpAt: claims.MfaTime.Time.UTC(), StandingCheckedAt: standingCheckedAt})
-		if int32(len(round.Votes)) >= subject.RequiredApprovals {
-			expires := now.Add(promotionLife).UTC()
-			if expires.After(rounds[0].RequestedAt.Add(approval.MaxStandingLifetime)) {
-				return refuse(CodeReviewClosed, "the approval would exceed the 90-day limit")
-			}
-			round.ExpiresAt = &expires
+		if err := record(now); err != nil {
+			return err
 		}
 		if err := savePromotionReviews(tx, &current, rounds, false); err != nil {
 			return err
@@ -515,6 +559,11 @@ func (api *Api) ApproveIntentActivation(ctx context.Context, token string, versi
 
 // RevokeIntentApproval revokes the pinned review regardless of current journal retention.
 func (api *Api) RevokeIntentApproval(ctx context.Context, token, digest, actor string) (IntentPromotion, error) {
+	if raw, ok := strings.CutPrefix(digest, outcomePrefix); ok {
+		op := &outcomeOperation{token: token}
+		err := api.revokeOutcomeApproval(ctx, raw, actor, op)
+		return op.receipt, err
+	}
 	var out IntentPromotion
 	tenant, err := tenantOf(ctx)
 	if err != nil {

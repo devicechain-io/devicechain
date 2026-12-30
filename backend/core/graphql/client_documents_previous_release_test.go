@@ -59,6 +59,26 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
+		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
+		Symbol: "packagesOffered",
+		Why:    "The Console asks with this operation before it offers anything. An older pod's refusal, recognised by packageProblem, reads as an upgrade in progress: the import page says so and a profile's versions show no export.",
+	},
+	"frontend/apps/console/src/gql/automation-packages/graphql.ts#PlanAutomationPackage": {
+		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
+		Symbol: "packageProblem",
+		Why:    "Sent only after the offer check. When it still reaches an older pod, packageProblem turns the refusal into the upgrade message and the person checks again later. It writes nothing.",
+	},
+	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ApplyAutomationPackageRule": {
+		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
+		Symbol: "packageProblem",
+		Why:    "An older pod runs nothing and packageProblem says that the upgrade is in progress. The first try returns to the comparison; a repeat after a lost answer keeps its request ID, so it can never add a second rule.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#LocalDwellGrid": {
+		Probe:  "frontend/apps/console/src/lib/api/local-dwell.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "The heat map is offered only where geoFenceKinds lists prisms, which an older release never does. While event-management still upgrades, servedAfterUpgrade recognises the older pod's refusal and the tab says it is available after the upgrade; nothing ran on the older pod.",
+	},
 	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#Dashboards": {
 		Probe:          "frontend/apps/console/src/lib/api/dashboard-list.ts",
 		Symbol:         "listDashboards",
@@ -115,6 +135,21 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/geofences.ts",
 		Symbol: "GEO_FENCE_KINDS_REFUSAL",
 		Why:    "An older pod does not serve geoFenceKinds. getGeoFenceKinds recognises exactly that refusal and answers the flat polygon, the only kind that pod stores, so the ordinary fence form works as before.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#ReviewZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#CreateZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#UpdateZone": {
+		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrames": {
 		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
