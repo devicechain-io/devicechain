@@ -23,6 +23,7 @@ func buildingFixture(t *testing.T) (*Api, context.Context, string) {
 	t.Helper()
 	api := newDeleteEmitTestApi(t)
 	ctx := core.WithTenant(t.Context(), "acme")
+	ctx = auth.WithClaims(ctx, &auth.Claims{Authorities: []string{string(auth.LocationInstalledRead)}})
 	db := api.RDB.DB(ctx)
 	require.NoError(t, db.AutoMigrate(&LocalFrame{}, &LocalFrameRevision{}, &AreaType{}, &Area{}))
 	require.NoError(t, schema.NewBuildingsSchema().Migrate(db))
