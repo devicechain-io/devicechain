@@ -270,6 +270,8 @@ Wait for automation and user-management to finish upgrading before granting the 
 
 Acting intents are a Preview and off by default. An acting intent changes its configuration key on the devices that differ from it, through ordinary [bulk changes](./bulk-changes.md), a few devices at a time.
 
+Only an intent whose `class` is `OPTIMIZATION` and which sets a configuration value, not one that clears it, can act. The review accepts other intents too, but `prepareIntentExecution` then refuses them. Check the class before you publish: to change it you edit the draft and publish a new version, and the 24 hours in `SHADOW` start again.
+
 **Limit: this works only in a tenant that does not [enforce control holds and claims](./enforcing-control-holds.md).** While a tenant enforces them, its desired configuration is closed to intents. Starting one is refused with `DESIRED_CONFIGURATION_CLOSED`, a started one makes no further bulk change, and the remaining lines of an open one are skipped with the same code.
 
 ### Turn it on {#acting-intents-on}
