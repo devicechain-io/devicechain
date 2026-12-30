@@ -950,7 +950,7 @@ CREATE UNIQUE INDEX ux_cloud_identities_live_cloud_name ON fleet.cloud_identitie
 CREATE UNIQUE INDEX ux_cloud_identities_ownership_nonce ON fleet.cloud_identities USING btree (ownership_nonce) WHERE (ownership_nonce IS NOT NULL);
 CREATE UNIQUE INDEX ux_cloud_operations_cluster_uid_operation_name ON fleet.cloud_operations USING btree (cluster_uid, operation_name);
 CREATE UNIQUE INDEX ux_import_records_imported_address ON fleet.import_records USING btree (cluster_uid, address) WHERE (decision = 'IMPORTED'::text);
-CREATE UNIQUE INDEX ux_placement_local ON fleet.provider_placements USING btree (cluster_id, enrollment_uid, instance_uid, token);
+CREATE UNIQUE INDEX ux_placement_local ON fleet.provider_placements USING btree (cluster_id, enrollment_uid, instance_uid, token) WHERE (retired_at IS NULL);
 CREATE UNIQUE INDEX ux_placement_request ON fleet.provider_placements USING btree (project_id, request_id) WHERE (request_id <> ''::text);
 CREATE UNIQUE INDEX ux_runs_cluster_uid_epoch ON fleet.runs USING btree (cluster_uid, epoch);
 CREATE UNIQUE INDEX ux_runs_run_uid ON fleet.runs USING btree (run_uid);
