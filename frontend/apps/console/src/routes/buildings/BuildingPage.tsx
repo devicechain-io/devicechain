@@ -26,7 +26,7 @@ import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
 import { CustomerBuilding } from './CustomerBuilding';
 import { FloorPicker } from './FloorPicker';
 import { byElevation, settled, toDevice, toEquipment, toFloor, toRoom, type FloorSelection } from './floor-selection';
-import { useLiveEquipment, useLivePipes, type PublishedEquipment, type PublishedPipe } from './live-equipment';
+import { useLiveEquipment, useLivePipes } from './live-equipment';
 import { useDeviceNames, useRefresh } from './live';
 import { LiveNotices, usePlanDevices } from './LiveDevices';
 import { PlanView } from './PlanView';
@@ -69,18 +69,13 @@ function Building({ token }: { token: string }) {
   );
 }
 
-/** The server does not send the equipment and the pipes of a live plan yet. Until it does there is none, here and in every view. */
-const NONE: readonly never[] = [];
-const standingIn = ({ equipment = NONE, pipes = NONE }: BuildingPlan & { equipment?: readonly PublishedEquipment[]; pipes?: readonly PublishedPipe[] }) => ({ equipment, pipes });
-
 function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; session: Session }) {
   const { t } = useTranslation('buildings');
-  const { placements, positionWithheld } = plan;
+  const { placements, positionWithheld, equipment, pipes } = plan;
   const floors = useMemo(() => byElevation(plan.floors), [plan]);
   const several = floors.length > 1;
   const [wanted, choose] = useState<FloorSelection | null>(null);
   const spots = useMemo(() => placements.map(({ deviceToken, floorKey, roomKey }) => ({ token: deviceToken, floor: floorKey, room: roomKey })), [placements]);
-  const { equipment, pipes } = standingIn(plan);
   const pieces = useMemo(() => [...equipment, ...pipes], [equipment, pipes]);
   const chosen = settled(wanted, floors, spots, pieces);
   const floor = floors.find(({ key }) => key === chosen.floor)!;

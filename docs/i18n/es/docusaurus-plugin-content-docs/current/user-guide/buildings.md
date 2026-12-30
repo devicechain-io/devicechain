@@ -162,10 +162,32 @@ alguien introdujo para el propio dispositivo no se cambia nunca.
 
 ## Equipos {#equipment}
 
-Las bombas, los ventiladores, las válvulas, los tanques y las tuberías entre ellos todavía no están
-disponibles. El editor y el formato del plano se están preparando para ellos, pero esta versión no tiene
-ningún ajuste que los active. Por eso no ves la pestaña **Equipos**, un plano con equipos se rechaza y
-ninguna vista los muestra. Mientras tanto, coloca en el plano los dispositivos que miden tus equipos.
+Un plano publicado también puede tener bombas, ventiladores, válvulas y tanques, y las tuberías entre ellos.
+Cada uno se puede vincular a una métrica de un dispositivo y muestra lo que significa su última lectura:
+
+- una bomba o un ventilador está en marcha o parado, y una válvula está abierta o cerrada;
+- un tanque muestra cuánto está lleno, si el plano tiene las lecturas de vacío y de lleno;
+- una tubería muestra si hay flujo y en qué sentido;
+- una lectura en un rango de severidad mayor o crítica marca cualquiera de ellos con un fallo, y una alarma activa del dispositivo
+  vinculado añade la misma marca que en un dispositivo.
+
+Los ves en el plano en 2D, en la vista apilada y en la vista en 3D, y también en la lista junto al dibujo.
+Elige uno en la lista o en el dibujo para ver su lectura y un enlace a su dispositivo. Si no se conoce su
+estado, aparece en gris y el texto dice por qué: no hay dispositivo vinculado, el dispositivo vinculado se
+eliminó, no hay ningún número que leer o la última lectura es demasiado antigua. Un dispositivo nuevo con el
+ID de uno eliminado no queda vinculado por sí solo.
+
+**Qué necesitas.** Con `device:read` ves los equipos y las tuberías en la lista, con su sala. Para
+ver dónde están, y por tanto todo lo que aparece en el dibujo, necesitas `location:installed:read` o
+`location:read`. El estado necesita `state:read` y las alarmas necesitan `alarm:read`. Los
+[miembros limitados a algunos clientes](#customers) y el [widget de los paneles](#dashboard) no reciben los
+equipos.
+
+**Cómo dibujarlos.** En la pestaña **Equipos** del editor colocas los equipos, los unes con tuberías y los
+vinculas a dispositivos. Los planos con equipos tienen para eso su propio interruptor, distinto del de varias
+plantas y desactivado por defecto. Mientras está desactivado, un plano con equipos no se puede guardar ni
+publicar; si ya estaba publicado, se sigue viendo. Para ver o cambiar un borrador así también necesitas
+`location:installed:read` o `location:read`.
 
 ## Un edificio en un panel {#dashboard}
 
@@ -248,10 +270,10 @@ a esa área.
 | Para hacer esto | Necesitas |
 |---|---|
 | Ver edificios, salas y en qué sala está un dispositivo | `device:read`. Un miembro limitado a algunos clientes solo ve [su parte](#customers). |
-| Ver la imagen de la planta y dónde están los dispositivos | además, `location:installed:read` o `location:read` |
+| Ver la imagen de la planta y dónde están los dispositivos y los equipos | además, `location:installed:read` o `location:read` |
 | Ver lecturas y alarmas | `state:read` para las lecturas, `alarm:read` para las alarmas |
 | Crear y dibujar edificios, guardar borradores, copiar una versión al borrador y eliminar un edificio que nunca se publicó | `device:read` y `device:write`, para todo el inquilino |
-| Publicar y colocar dispositivos | lo mismo, y `location:installed:read` o `location:read` |
+| Publicar, colocar dispositivos y abrir o cambiar un borrador con equipos | lo mismo, y `location:installed:read` o `location:read` |
 
 Sin el permiso para leer posiciones ves en qué sala está cada dispositivo, pero no la imagen ni las marcas
 del dibujo. En el editor puedes entonces escribir las esquinas como números y guardar, pero no publicar.
@@ -267,6 +289,7 @@ Solo una persona que ha iniciado sesión puede cambiar un edificio. Las cuentas 
 | Salas de un edificio, sumando todas las plantas | 2000 |
 | Esquinas de una sala | de 3 a 64 |
 | Dispositivos de un edificio, con los que necesitan un lugar | 2000 |
+| Equipos de un edificio | 200, y 100 tuberías con 1000 tramos rectos en total |
 | Altura de una planta | de 0,1 a 10 000 metros |
 | Archivo de imagen | PNG o JPEG, 20 MB, 20 millones de píxeles, lado más largo de 16 384 píxeles |
 | Imágenes guardadas de todos los edificios de un inquilino | 256 MiB |

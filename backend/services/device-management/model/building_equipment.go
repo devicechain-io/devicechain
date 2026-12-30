@@ -23,10 +23,11 @@ type planEquipment struct {
 	Base       [3]float64       `json:"base"`
 	YawDegrees float64          `json:"yawDegrees"`
 	Size       [3]float64       `json:"size"`
-	Binding    equipmentBinding `json:"binding"`
+	Binding    EquipmentBinding `json:"binding"`
 }
 
-type equipmentBinding struct {
+// EquipmentBinding holds the shared reading settings for equipment and pipes.
+type EquipmentBinding struct {
 	Device            *planReference       `json:"device,omitempty"`
 	MetricKey         string               `json:"metricKey"`
 	OnAt              *float64             `json:"onAt,omitempty"`
@@ -90,7 +91,7 @@ func (e *planEquipment) validate(floor *planFloor) error {
 // JSON decoding into float64 rejects non-finite numbers. Preserve metric
 // spelling for exact lookup. Identity and numeric type need the device store.
 // Equipment placed before its device is chosen has no metric key or tank scale yet.
-func (b *equipmentBinding) validate(kind string) error {
+func (b *EquipmentBinding) validate(kind string) error {
 	if b.Device != nil && (!validPlanID(b.Device.ID) || core.ValidateToken(b.Device.Token) != nil) ||
 		b.Device != nil && strings.TrimSpace(b.MetricKey) == "" || strings.ContainsRune(b.MetricKey, 0) || utf8.RuneCountInString(b.MetricKey) > 128 {
 		return errors.New("invalid device or metric key")
