@@ -384,6 +384,10 @@ func TestX509RetirementKickTargetsOnlyTheOldCredentialGeneration(t *testing.T) {
 	newSession, err := r.connect(clientID+":new", r.user(), "", *presenting(next))
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return r.rows().credentials == 1 }, time.Second, 10*time.Millisecond)
+	// The renewal commits before the responder counts it: let its callout finish, so that it
+	// is not counted against the refusal below.
+	require.Eventually(t, func() bool { return r.resp.InFlight() == 0 },
+		time.Second, 10*time.Millisecond, "the renewal callout must finish")
 
 	anchor, leafPEM := "maker", first.pem()
 	_, err = r.api.CreateDeviceCredential(r.ctx, &model.DeviceCredentialCreateRequest{
