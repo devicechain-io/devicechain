@@ -6,6 +6,7 @@
 // also save a picture of every case.
 
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { faults, fullPageShot } from './page-checks';
 import { expectPainted, watchPainted } from './painted';
@@ -555,6 +556,23 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
   await expect(page.locator('#floor-elevation')).toHaveValue('4');
   await fullPageShot(page, shots, `floors-edit-${language}-${width}`);
   expect(await faults(page)).toEqual([]);
+});
+
+for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`rooms in rules in ${language}, ${width}`, async ({ page, baseURL }) => {
+  const words = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/buildings.json`, import.meta.url), 'utf8')) as Record<string, string>;
+  const shot = async (name: string) => { await fullPageShot(page, shots, `rules-${name}-${language}-${width}`); expect(await faults(page)).toEqual([]); };
+  await serve(page, baseURL!, 'light', width, language, { ...ruled, BuildingDraft: () => drafted(reshaped) });
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab', { name: words.rooms }).click();
+  await expect(page.getByText(words.ruleOn).first()).toBeVisible();
+  await shot('rooms');
+  await page.getByRole('button', { name: words.publish, exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('checkbox')).toHaveCount(2);
+  await shot('publish');
+  await page.goto(`/geofences/${inRules[0][2]}`);
+  await expect(page.getByText(words.fenceOwnedText)).toBeVisible();
+  await expect(page.getByTestId('zone-plan')).toBeVisible();
+  await shot('geofence');
 });
 
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`equipment in ${language}, ${width}`, async ({ page, baseURL }) => {

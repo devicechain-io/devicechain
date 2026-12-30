@@ -403,13 +403,13 @@
   "lookAgain": "重新查看",
   "roomsChange_one": "{{count}} 个用于告警规则的房间形状有变。请逐一查看并确认：",
   "roomsChange_other": "{{count}} 个用于告警规则的房间形状有变。请逐一查看并确认：",
-  "roomNow": "现在",
-  "roomNext": "发布之后",
+  "roomNow": "现在：{{heights}}",
+  "roomNext": "发布之后：{{heights}}",
   "roomAgree": "规则可以使用新形状的“{{name}}”",
   "roomsMoved": "未发布任何内容。在您查看之后，某个地理围栏、设备或局部坐标系可能已经改变。",
   "roomsNoRight": "未发布任何内容。此平面图可能改变了用于告警规则的房间，确认它需要读取全部位置的权限，而不仅是安装位置。",
   "roomStillUsed": "未发布任何内容：“{{name}}”用于告警规则，但草稿中已没有它。请在下方停止在规则中使用它，或从较早的版本恢复该房间。",
-  "fenceOwned": "此地理围栏属于{{building}}的“{{room}}”",
+  "fenceOwned": "此地理围栏属于建筑“{{building}}”中的房间“{{room}}”",
   "fenceOwnedText": "它随房间而变，只能通过建筑的平面图更改。",
   "fenceToBuilding": "打开建筑"
 }
