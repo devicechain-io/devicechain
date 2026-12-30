@@ -306,5 +306,6 @@
   "gap_noNumber": "Sin lectura numérica",
   "gap_future": "La lectura tiene una fecha futura",
   "gap_stale": "Desactualizada, última lectura {{time}}",
-  "gap_noScale": "Sin escala: faltan el mínimo y el máximo"
+  "gap_noScale": "Sin escala: faltan el mínimo y el máximo",
+  "equipmentNoRight": "Este plano contiene equipos. Para verlo o cambiarlo necesitas el permiso para leer posiciones de instalación."
 }

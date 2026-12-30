@@ -8,7 +8,8 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setAuthTokenGetter } from '@devicechain/client';
 
-vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { username: 'ann', authorities: ['*'], scopeAnchors: [] }, isAuthenticated: true }) }));
+const h = vi.hoisted(() => ({ authorities: ['*'] }));
+vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ claims: { username: 'ann', authorities: h.authorities, scopeAnchors: [] }, isAuthenticated: true }) }));
 
 import { stopTenantWork } from '@/auth/tenantSession';
 import { ConfirmProvider } from '@/components/ui/confirm-dialog';
@@ -30,6 +31,7 @@ const equipped = (): PlanDocument => {
     pipes: [pipe] };
 };
 
+const forbidden = { errors: [{ message: 'forbidden', extensions: { code: 'FORBIDDEN' } }] };
 let server: { document: PlanDocument; stamp: number };
 let equipmentWrites: boolean;
 let saves: PlanDocument[];
@@ -37,6 +39,7 @@ let answerSave: (() => object | null) | undefined;
 const building = () => ({ ...plan().building, updatedAt: `2026-12-20T10:00:0${server.stamp}Z` });
 beforeEach(() => {
   server = { document: equipped(), stamp: 0 };
+  h.authorities = ['*'];
   equipmentWrites = true; saves = []; answerSave = undefined;
   setAuthTokenGetter(async () => 'ann');
   vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
@@ -48,6 +51,7 @@ beforeEach(() => {
       if (answerSave && !answerSave()) throw new TypeError('no answer');
       return Response.json(answerSave?.() ?? { data: { saveBuildingDraft: building() } });
     }
+    if (query.includes('buildingDraft(') && server.document.equipment && !h.authorities.some((right) => right === '*' || right.startsWith('location:'))) return Response.json(forbidden);
     return Response.json({ data: query.includes('buildingDraft(')
       ? { buildingDraft: { document: JSON.stringify(server.document), updatedAt: building().updatedAt, severalFloors: true, equipmentWrites } } : { buildingsByToken: [building()] } });
   }));
@@ -202,6 +206,26 @@ it('where the server takes no equipment none is offered, and a plan that has som
   expect(await screen.findByText(/^Plans with equipment are switched off on this instance/)).toBeTruthy();
   expect(screen.queryByRole('tab', { name: 'Equipment' })).toBeNull();
   for (const name of ['Picture and scale', 'Rooms']) expect(screen.getByRole<HTMLButtonElement>('tab', { name }).disabled).toBe(true);
+});
+
+it('without the right to read positions no equipment is offered, and a plan with some says which right is missing', async () => {
+  h.authorities = ['device:read', 'device:write'];
+  const { unmount } = show();
+  expect(await screen.findByText(/^This plan contains equipment.*right to read installed positions/)).toBeTruthy();
+  unmount();
+  server.document = draft();
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: /^Cold store/ }));
+  expect(screen.queryByRole('tab', { name: 'Equipment' })).toBeNull();
+  // Meanwhile someone else placed equipment: this draft must not go over it.
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Freezer' } });
+  answerSave = () => forbidden;
+  click('Save');
+  expect(await screen.findByText(/^This plan contains equipment/)).toBeTruthy();
+  cleanup(); stopTenantWork();
+  h.authorities.push('location:read');
+  show();
+  expect(await screen.findByRole('tab', { name: 'Equipment' })).toBeTruthy();
 });
 
 it('the reason of the server names the equipment as the person does, and a lost answer is no conflict', async () => {

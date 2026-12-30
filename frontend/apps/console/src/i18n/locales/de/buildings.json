@@ -306,5 +306,6 @@
   "gap_noNumber": "Kein Zahlenwert",
   "gap_future": "Messwert liegt in der Zukunft",
   "gap_stale": "Veraltet, letzter Messwert {{time}}",
-  "gap_noScale": "Keine Skala: Minimum und Maximum fehlen"
+  "gap_noScale": "Keine Skala: Minimum und Maximum fehlen",
+  "equipmentNoRight": "Dieser Plan enthält Anlagen. Um ihn zu sehen oder zu ändern, brauchen Sie das Recht, Einbaupositionen zu lesen."
 }

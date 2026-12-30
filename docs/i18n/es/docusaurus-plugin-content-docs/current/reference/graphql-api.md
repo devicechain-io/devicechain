@@ -79,6 +79,8 @@ son `https://<tu-host>/api/<area>/graphql`:
 
 El **reconocimiento delegado de alarmas (Preview)** en `device-management` permite proponer el reconocimiento de alarmas de un solo cliente. Use `previewDelegatedAlarmAck` y pase los mismos datos y el resumen devuelto a `submitDelegatedAlarmAck` con un identificador de solicitud único. Consulte sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Otra persona usa `delegatedAlarmAckForReview` y luego `approveDelegatedAlarmAck` o `rejectDelegatedAlarmAck`. Solo la aprobación reconoce las alarmas.
 
+Con la vista previa de edificios activa, `buildingView` devuelve solo las salas y los dispositivos visibles para quien consulta. Los contornos se expresan en metros con respecto a cada sala. Sin permiso para leer posiciones de instalación, cada posición es nula y `positionWithheld` es verdadero.
+
 Otros seis endpoints residen en un **plano de token de identidad separado**, no en el plano de
 inquilino. Están autorizados para el superusuario o el operador:
 

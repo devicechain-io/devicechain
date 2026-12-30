@@ -306,5 +306,6 @@
   "gap_noNumber": "没有数值读数",
   "gap_future": "读数的时间在未来",
   "gap_stale": "已过期，上次读数 {{time}}",
-  "gap_noScale": "没有量程：未设置最小值和最大值"
+  "gap_noScale": "没有量程：未设置最小值和最大值",
+  "equipmentNoRight": "此平面图包含机械设备。要查看或更改它，需要读取安装位置的权限。"
 }

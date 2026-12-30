@@ -155,6 +155,8 @@ consulta sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckRec
 usa `delegatedAlarmAckForReview`, `approveDelegatedAlarmAck` y `rejectDelegatedAlarmAck`.
 Todo el flujo queda **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
+La consulta `buildingView` de device-management está en Preview y puede cambiar en una versión menor.
+
 Las superficies GraphQL en vista previa incluyen sus tipos de entrada y resultado exclusivos, campos,
 argumentos y valores de enumeración, con la misma condición de promoción que sus operaciones.
 El campo `ServiceAccount.agent` no está en vista previa: está cubierto desde la versión que lo añade.
