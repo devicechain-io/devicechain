@@ -61,6 +61,8 @@ func TestFleetPGPlacementLocksAndRole(t *testing.T) {
 	rebuilt.Items[0].UID = "uid-rebuilt"
 	require.NoError(t, f.Observe(ctx, "project-a", "cluster-1", time.Now(), verifiedEnrollment("enrollment-1"), rebuilt))
 	require.Equal(t, linkRebuilt, link(time.Minute))
+	require.NoError(t, f.Observe(ctx, "project-a", "cluster-1", time.Now(), verifiedEnrollment("enrollment-1"), f.list))
+	require.Equal(t, linkAvailable, link(time.Minute))
 	for _, column := range []string{"tenant_id", "retired_at", "retired_by", "confirmed_at", "confirmed_by"} {
 		require.Equal(t, "42501", rdb.SQLState(db.Exec("INSERT INTO provider_placements ("+column+") VALUES (NULL)").Error), column)
 	}
