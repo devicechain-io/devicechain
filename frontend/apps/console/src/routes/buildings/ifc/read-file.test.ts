@@ -15,8 +15,8 @@ afterEach(() => {
 const never = () => new Promise<Response>(() => {});
 const got = async () => new Response(new ArrayBuffer(8));
 const PLACE = { x: 1, y: 2, z: 3, turn: 0 };
-const STOREY = { id: null, name: 'Ground', elevation: 0 };
-const SPACE = { id: '2aaaaaaaaaaaaaaaaaaa00', number: '101', name: null, storey: 0, place: PLACE };
+const STOREY = { id: null, name: 'Ground', elevation: 0, building: null };
+const SPACE = { id: '2aaaaaaaaaaaaaaaaaaa00', number: '101', name: null, storey: 0, place: PLACE, outline: [[0, 0], [1, 0], [1, 1]], height: 3, problem: null };
 const FINE = { schema: 'IFC4', storeys: [STOREY], spaces: [SPACE] };
 const SAID = JSON.stringify(FINE);
 /** A file of `size` bytes, as far as this side looks at one. */
@@ -168,6 +168,15 @@ describe('readFile', () => {
     ['of a room on half a storey', space({ storey: 0.5 })],
     ['of a place that is not all numbers', space({ place: { ...PLACE, turn: null } })],
     ['of a place carrying something else', space({ place: { ...PLACE, more: 0 } })],
+    ['of a building that is not an id', storey({ building: 1 })],
+    ['of an outline of two corners', space({ outline: [[0, 0], [1, 0]] })],
+    ['of an outline of 65 corners', space({ outline: Array(65).fill([0, 0]) })],
+    ['of a corner that is not two numbers', space({ outline: [[0, 0], [1, 0], [1, null]] })],
+    ['of more corners than a storey can use', { ...FINE, spaces: Array(1001).fill({ ...SPACE, outline: Array(64).fill([0, 0]) }) }],
+    ['of a height that is not one', space({ height: 0 })],
+    ['of a problem that is not one', space({ outline: null, height: null, problem: '<b>' })],
+    ['of an outline with a problem', space({ problem: 'holes' })],
+    ['of no outline and no problem', space({ outline: null, height: null })],
     ['an object rather than text', FINE],
     ['not JSON', 'x'],
     ['no answer', null],

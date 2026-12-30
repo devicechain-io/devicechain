@@ -78,7 +78,7 @@ test('a runaway parse is stopped at 256 MiB of WebAssembly memory', async ({ pag
     await api.Init((name) => name, true);
     let opened = 0;
     try { for (; opened < 12; opened++) api.OpenModel(new Uint8Array(file)); } catch {}
-    const said = (elevation) => ({ id: null, name: null, elevation });
+    const said = (elevation) => ({ id: null, name: null, elevation, building: null });
     self.postMessage(JSON.stringify({ schema: 'IFC4', storeys: [said(Math.ceil(api.wasmModule.HEAPU8.buffer.byteLength / 1048576)), said(opened)], spaces: [] }));
   };`;
   await page.route('**/_app/reader-*.js', (route) => route.fulfill({ contentType: 'text/javascript', body: script.replace(job, () => runaway) }));

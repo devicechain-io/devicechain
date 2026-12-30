@@ -7,6 +7,7 @@
 //
 // The reader is web-ifc, vendored unmodified in web-ifc/ (version and checksums in web-ifc.json).
 import { tenantSessionSignal } from '@/auth/tenantSession';
+import type { Point } from '../transform';
 
 const LARGEST_BYTES = 25_000_000;
 const LONGEST_MS = 30_000;
@@ -17,9 +18,16 @@ const AFTER_LOAD_MS = 1_000;
 
 /** Metres in the file's own frame (x, y and up), and the turn about up in radians. */
 export type Place = { x: number; y: number; z: number; turn: number };
-export type Storey = { id: string | null; name: string | null; elevation: number | null };
+export type Storey = { id: string | null; name: string | null; elevation: number | null; building: string | null };
+/** Why the reader gives a room no outline. */
+const PROBLEMS = ['place', 'missing', 'parts', 'shape', 'holes', 'curves', 'tilted', 'corners'] as const;
+export type Unread = (typeof PROBLEMS)[number];
 /** `storey` indexes `storeys`. It and `place` are null when the file does not say them unambiguously. */
-export type Space = { id: string | null; number: string | null; name: string | null; storey: number | null; place: Place | null };
+export type Space = {
+  id: string | null; number: string | null; name: string | null; storey: number | null; place: Place | null;
+  /** The corners of the room in the same metres, unrounded, and its height; or why they are not there. */
+  outline: Point[] | null; height: number | null; problem: Unread | null;
+};
 export type FileAnswer = { schema: 'IFC2X3' | 'IFC4'; storeys: Storey[]; spaces: Space[] };
 export type FileProblem = 'large' | 'cancelled' | 'slow' | 'unavailable' | 'failed';
 
@@ -37,16 +45,22 @@ function checked(said: unknown): FileAnswer {
   const id = (value: unknown) => typeof value === 'string' && /^[0-9A-Za-z_$]{22}$/.test(value);
   const name = (value: unknown) => typeof value === 'string' && value.length <= 256;
   const number = (value: unknown) => Number.isFinite(value);
+  const corner = (value: unknown) => Array.isArray(value) && value.length === 2 && value.every(number);
   const data = JSON.parse(said as string) as FileAnswer;
   const right =
     has(data, 'schema', 'storeys', 'spaces') &&
     ['IFC2X3', 'IFC4'].includes(data.schema) &&
     list(data.storeys, 200, (storey: Storey) =>
-      has(storey, 'id', 'name', 'elevation') && nullOr(storey.id, id) && nullOr(storey.name, name) && nullOr(storey.elevation, number)) &&
+      has(storey, 'id', 'name', 'elevation', 'building') && nullOr(storey.id, id) && nullOr(storey.name, name) && nullOr(storey.elevation, number) &&
+      nullOr(storey.building, id)) &&
     list(data.spaces, 10_000, (space: Space) =>
-      has(space, 'id', 'number', 'name', 'storey', 'place') && nullOr(space.id, id) && nullOr(space.number, name) && nullOr(space.name, name) &&
+      has(space, 'id', 'number', 'name', 'storey', 'place', 'outline', 'height', 'problem') &&
+      (space.problem === null
+        ? list(space.outline, 64, corner) && space.outline!.length >= 3 && Number.isFinite(space.height) && space.height! > 0
+        : PROBLEMS.includes(space.problem) && space.outline === null && space.height === null) && nullOr(space.id, id) && nullOr(space.number, name) && nullOr(space.name, name) &&
       nullOr(space.storey, (at) => Number.isInteger(at) && data.storeys[at as number] !== undefined) &&
-      nullOr(space.place, (place) => has(place, 'x', 'y', 'z', 'turn') && Object.values(place as Place).every(number)));
+      nullOr(space.place, (place) => has(place, 'x', 'y', 'z', 'turn') && Object.values(place as Place).every(number))) &&
+    data.spaces.reduce((all, space) => all + (space.outline?.length ?? 0), 0) <= 64_000;
   if (!right) throw new Error('the reader failed');
   return data;
 }

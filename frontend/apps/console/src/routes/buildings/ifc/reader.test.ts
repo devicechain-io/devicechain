@@ -50,15 +50,23 @@ describe('the vendored reader', () => {
 
   // Numbers are compared to a micrometre.
   const rounded = (answer: unknown) => JSON.parse(JSON.stringify(answer, (_, v) => (typeof v === 'number' ? Math.round(v * 1e6) / 1e6 : v)));
-  const storey = (n: number, name: string, elevation: number) => ({ id: `1aaaaaaaaaaaaaaaaaaaa${n}`, name, elevation });
-  const space = (id: string, number: string, at: number, x: number, y: number, z: number, degrees: number) =>
-    ({ id: `2aaaaaaaaaaaaaaaaaaa${id}`, number, name: null, storey: at, place: rounded({ x, y, z, turn: (degrees * Math.PI) / 180 }) });
+  const storey = (n: number, name: string, elevation: number) => ({ id: `1aaaaaaaaaaaaaaaaaaaa${n}`, name, elevation, building: '0ccccccccccccccccccccc' });
+  /** A room whose corners are given in metres from where it is placed, turned with it. */
+  const space = (id: string, number: string, at: number, x: number, y: number, z: number, degrees: number, height: number, corners: number[][]) => {
+    const turn = (degrees * Math.PI) / 180;
+    const outline = corners.map(([a, b]) => [x + a * Math.cos(turn) - b * Math.sin(turn), y + a * Math.sin(turn) + b * Math.cos(turn)]);
+    return { id: `2aaaaaaaaaaaaaaaaaaa${id}`, number, name: null, storey: at, ...rounded({ place: { x, y, z, turn }, outline, height }), problem: null };
+  };
+  const box = (width: number, depth: number) => [[0, 0], [width, 0], [width, depth], [0, depth]];
+  const ELL = [[0, 0], [5, 0], [5, 2], [2, 2], [2, 4], [0, 4]];
+  const FOOT = 0.3048;
 
   it('reads the storeys and rooms of mm-rotated in metres', async () => {
     expect(rounded(await worker().ask(sample('mm-rotated')))).toEqual({
       schema: 'IFC4',
       storeys: [storey(0, 'Ground', 0), storey(1, 'First', 3.2)],
-      spaces: [space('00', 'Hall', 0, 10, 5, 0, 30), space('01', 'Ell', 0, 16.928203, 9, 0, 30), space('10', 'Loft', 1, 10.616025, 5.933013, 3.2, 30)],
+      spaces: [space('00', 'Hall', 0, 10, 5, 0, 30, 3, box(6, 4)), space('01', 'Ell', 0, 16.92820324, 9, 0, 30, 2.5, ELL),
+        space('10', 'Loft', 1, 10.616025404, 5.933012702, 3.2, 30, 2.4, box(3, 2))],
     });
   });
 
@@ -66,7 +74,8 @@ describe('the vendored reader', () => {
     expect(rounded(await worker().ask(sample('feet')))).toEqual({
       schema: 'IFC2X3',
       storeys: [storey(0, 'Level 1', 0), storey(1, 'Level 2', 3.6576)],
-      spaces: [space('00', 'Office', 0, 30.48, 0, 0, 90), space('10', 'Store', 1, 28.956, 1.524, 3.6576, 90)],
+      spaces: [space('00', 'Office', 0, 30.48, 0, 0, 90, 9 * FOOT, box(20 * FOOT, 10 * FOOT)),
+        space('10', 'Store', 1, 28.956, 1.524, 3.6576, 90, 8 * FOOT, box(8 * FOOT, 8 * FOOT))],
     });
   });
 
@@ -127,6 +136,72 @@ describe('the vendored reader', () => {
     expect(found.spaces[0]).toMatchObject({ id: null, number: '101', name: 'Bü'.repeat(64) });
   });
 
+  // The Store: its profile is #72 of the closed line #71, extruded along #77 by #78 placed at #76, the one
+  // item of the representation #79 in #80.
+  const PROFILE = '#72=IFCARBITRARYCLOSEDPROFILEDEF(.AREA.,$,#71);';
+  const SOLID = '#78=IFCEXTRUDEDAREASOLID(#72,#76,#77,8.000000);';
+  const SHAPE = "#79=IFCSHAPEREPRESENTATION(#11,'Body','SweptSolid',(#78));";
+  const ALONG = '#77=IFCDIRECTION((0.000000000,0.000000000,1.000000000))';
+  const LINE = '#71=IFCPOLYLINE((#66,#67,#68,#69,#70));';
+  // Indexed lines came with IFC4.
+  const FOUR: [string, string] = ["'IFC2X3'", "'IFC4'"];
+  const EIGHT = '#98=IFCCARTESIANPOINTLIST2D(((0.,0.),(8.,0.),(8.,8.),(0.,8.)));';
+  /** The closed line of the Store as one of `corners` corners on a circle. */
+  const round = (corners: number): [string, string] => {
+    const points = Array.from({ length: corners }, (_, i) => `#${900 + i}=IFCCARTESIANPOINT((${(4 * Math.cos((2 * Math.PI * i) / corners)).toFixed(6)},${(4 * Math.sin((2 * Math.PI * i) / corners)).toFixed(6)}));`);
+    return [LINE, `${points.join('\n')}\n#71=IFCPOLYLINE((${points.map((_, i) => `#${900 + i}`).join(',')},#900));`];
+  };
+  const store = async (...changes: [string | RegExp, string][]) => (await worker().ask(feet(...changes))).spaces[1];
+
+  it.each([
+    ['holes', 'a profile with a hole', [[PROFILE, '#72=IFCARBITRARYPROFILEDEFWITHVOIDS(.AREA.,$,#71,(#71));']]],
+    ['curves', 'a round profile', [[PROFILE, '#72=IFCCIRCLEPROFILEDEF(.AREA.,$,$,3.);']]],
+    ['curves', 'an arc in its line', [[LINE, `${EIGHT}\n#71=IFCINDEXEDPOLYCURVE(#98,(IFCLINEINDEX((1,2,3)),IFCARCINDEX((3,4,1))),$);`], FOUR]],
+    ['curves', 'a composite line', [[LINE, '#71=IFCCOMPOSITECURVE((),.F.);']]],
+    ['parts', 'two solids', [[SHAPE, SHAPE.replace('(#78)', '(#78,#78)')]]],
+    ['parts', 'two bodies', [['(#79));', '(#79,#79));']]],
+    ['missing', 'no representation', [['$,$,#65,#80', '$,$,#65,$']]],
+    ['missing', 'no body', [["'Body','SweptSolid',(#78)", "'Axis','SweptSolid',(#78)"]]],
+    ['shape', 'a body that is not an extrusion', [[SOLID, '#78=IFCFACETEDBREP(#72);']]],
+    ['shape', 'a steel section for a profile', [[PROFILE, '#72=IFCISHAPEPROFILEDEF(.AREA.,$,$,8.,8.,1.,1.,$,$,$);']]],
+    ['tilted', 'a leaning extrusion', [[ALONG, '#77=IFCDIRECTION((0.,0.1,1.))']]],
+    ['tilted', 'a leaning profile', [['#74=IFCDIRECTION((0.000000000,0.000000000,1.000000000))', '#74=IFCDIRECTION((0.,0.1,1.))']]],
+    ['shape', 'no depth', [[SOLID, SOLID.replace('8.000000', '0.')]]],
+    ['corners', 'two corners', [[LINE, '#71=IFCPOLYLINE((#66,#67,#70));']]],
+    ['corners', '65 corners', [round(65)]],
+    ['shape', 'a corner that is not a point', [[LINE, '#71=IFCPOLYLINE((#66,#67,#68,#11,#70));']]],
+    ['place', 'a room that is not placed', [['$,$,#65,#80', '$,$,$,#80']]],
+  ] as [string, string, [string, string][]][])('reports %s for %s, and guesses no outline', async (problem, _, changes) => {
+    expect(await store(...changes)).toMatchObject({ outline: null, height: null, problem });
+  });
+
+  it.each([
+    ['64 corners', [round(64)], 64],
+    ['an extrusion downwards', [[ALONG, '#77=IFCDIRECTION((0.,0.,-1.))']], 4],
+    ['a line of point numbers', [[LINE, `${EIGHT}\n#71=IFCINDEXEDPOLYCURVE(#98,(IFCLINEINDEX((1,2,3)),IFCLINEINDEX((3,4,1))),$);`], FOUR], 4],
+    ['a line of all its points', [[LINE, `${EIGHT}\n#71=IFCINDEXEDPOLYCURVE(#98,$,$);`], FOUR], 4],
+  ] as [string, [string, string][], number][])('reads %s', async (_, changes, corners) => {
+    const found = await store(...changes);
+    expect(found.problem).toBeNull();
+    expect(found.outline).toHaveLength(corners);
+  });
+
+  it('reads a rectangle about where its profile puts it', async () => {
+    const found = await store([PROFILE, '#98=IFCAXIS2PLACEMENT2D(#68,$);\n#72=IFCRECTANGLEPROFILEDEF(.AREA.,$,#98,4.,2.);']);
+    // 6 to 10 by 7 to 9 feet from the Store's place, turned by 90 degrees.
+    expect(rounded(found.outline)).toEqual(rounded([[6, 7], [10, 7], [10, 9], [6, 9]].map(([a, b]) => [28.956 - b * FOOT, 1.524 + a * FOOT])));
+  });
+
+  it('answers failed to a file with more corners than a storey can use', async () => {
+    const [line, many] = round(64);
+    const rooms = Array.from({ length: 1001 }, (_, i) => `#${5000 + i}=IFCSPACE('2aaaaaaaaaaaaaaaaaaa00',$,'x',$,$,#65,#80,$,.ELEMENT.,.INTERNAL.,$);`);
+    expect(await worker().ask(feet([line, many], ['#82=', `${rooms.join('\n')}\n#82=`]))).toBeNull();
+  });
+
+  it('does not open a file with an endless line', async () => {
+    expect(await worker().ask(feet([LINE, `#71=IFCPOLYLINE((${'#66,'.repeat(300_000)}#66));`]))).toBeNull();
+  });
+
   // Every entity the reader hands to JavaScript is handed there whole, outside the memory cap.
   const many = ',0.'.repeat(50_000);
   it.each([
@@ -138,7 +213,7 @@ describe('the vendored reader', () => {
   });
 
   it('reads past a very long entity it does not look into', async () => {
-    const file = feet(['ENDSEC;\nEND-ISO', `#99=IFCCARTESIANPOINTLIST2D((${'(0.,0.),'.repeat(20_000)}(0.,0.)));\nENDSEC;\nEND-ISO`]);
+    const file = feet(['ENDSEC;\nEND-ISO', `#99=IFCCARTESIANPOINTLIST3D((${'(0.,0.,0.),'.repeat(20_000)}(0.,0.,0.)));\nENDSEC;\nEND-ISO`]);
     expect(counts(await worker().ask(file))).toEqual(READ);
   });
 
