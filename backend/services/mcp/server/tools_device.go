@@ -149,11 +149,7 @@ type GetLatestMeasurementsOutput struct {
 	Measurements    []LatestMeasurement `json:"measurements"`
 }
 
-var latestMeasurementsQuery = newDocument("device-state", `query LatestMeasurements($deviceToken: String!) {
-  latestMeasurements(deviceToken: $deviceToken) {
-    name value textValue unit dataType occurredTime
-  }
-}`)
+var latestMeasurementsQuery = newDocument("device-state", callerread.LatestMeasurements)
 
 // latestMeasurementsWithoutTextQuery is the same read for a device-state older than textValue,
 // whose validator refuses the whole document that names the field. During a rolling upgrade such a
@@ -192,16 +188,7 @@ func (t *Tools) GetLatestMeasurements(ctx context.Context, req *mcp.CallToolRequ
 	if in.DeviceToken == "" {
 		return nil, GetLatestMeasurementsOutput{}, fmt.Errorf("deviceToken is required")
 	}
-	var resp struct {
-		LatestMeasurements []struct {
-			Name         string   `json:"name"`
-			Value        *float64 `json:"value"`
-			TextValue    *string  `json:"textValue"`
-			Unit         string   `json:"unit"`
-			DataType     string   `json:"dataType"`
-			OccurredTime string   `json:"occurredTime"`
-		} `json:"latestMeasurements"`
-	}
+	var resp callerread.LatestMeasurementsData
 	vars := map[string]any{"deviceToken": in.DeviceToken}
 	textUnavailable := false
 	if err := t.gql.Query(ctx, latestMeasurementsQuery, token, vars, &resp); err != nil {

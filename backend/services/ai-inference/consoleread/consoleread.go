@@ -30,7 +30,12 @@ type Reader struct {
 }
 
 // New builds a Reader over the in-cluster areas.
-func New() *Reader { return &Reader{client: callerread.NewHTTPClient(), url: callerread.AreaURL} }
+func New() *Reader { return NewAt(callerread.AreaURL) }
+
+// NewAt builds a Reader over areas at other addresses, for a test.
+func NewAt(url func(area string) string) *Reader {
+	return &Reader{client: callerread.NewHTTPClient(), url: url}
+}
 
 func (r *Reader) post(ctx context.Context, area, document string, variables map[string]any, out any) error {
 	bearer, ok := auth.BearerFromContext(ctx)
@@ -83,4 +88,32 @@ func (r *Reader) DeviceStates(ctx context.Context, tokens []string) ([]callerrea
 	var data callerread.DeviceStatesData[callerread.DeviceState]
 	err := r.post(ctx, "device-state", callerread.DeviceStates, map[string]any{"deviceTokens": tokens}, &data)
 	return data.DeviceStatesByDeviceToken, err
+}
+
+// Measurements reads the last value of each metric of one device.
+func (r *Reader) Measurements(ctx context.Context, device string) ([]callerread.Measurement, error) {
+	if device == "" {
+		return nil, ErrTokens
+	}
+	var data callerread.LatestMeasurementsData
+	err := r.post(ctx, "device-state", callerread.LatestMeasurements, map[string]any{"deviceToken": device}, &data)
+	return data.LatestMeasurements, err
+}
+
+// AlarmPage is one page of alarms and how many there are in all.
+type AlarmPage struct {
+	Alarms []callerread.Alarm
+	Total  int
+}
+
+// ActiveAlarms reads one page of MaxRows active alarms, the latest raised first, of one device
+// when device is not empty.
+func (r *Reader) ActiveAlarms(ctx context.Context, page int, device string) (AlarmPage, error) {
+	criteria := map[string]any{"pageNumber": max(page, 1), "pageSize": MaxRows, "state": "ACTIVE"}
+	if device != "" {
+		criteria["originatorType"], criteria["originatorToken"] = "device", device
+	}
+	var data callerread.AlarmListData
+	err := r.post(ctx, "device-management", callerread.AlarmList, map[string]any{"criteria": criteria}, &data)
+	return AlarmPage{Alarms: data.Alarms.Results, Total: data.Alarms.Pagination.TotalRecords}, err
 }

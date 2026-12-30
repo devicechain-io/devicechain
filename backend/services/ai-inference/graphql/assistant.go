@@ -5,6 +5,11 @@ package graphql
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-ai-inference/model"
@@ -86,13 +91,43 @@ func (r *SchemaResolver) SetAssistantEnabled(ctx context.Context, args struct{ E
 	return &AssistantStatusResolver{instance: r.Assistant != nil, tenant: optIn.Enabled}, nil
 }
 
+// maxQuestionBytes bounds what a person may ask in one turn.
+const maxQuestionBytes = 4 << 10
+
+var errAssistantQuestion = errors.New("ask a question of at most 4096 bytes")
+
+// assistantLocales are the Console's languages.
+var assistantLocales = []string{"en", "es", "de", "zh-CN"}
+
+// assistantQuestion is everything of a turn that may go to a provider: what the person typed and
+// the language of their Console. It has no field for what the tenant's data answered, and
+// askAssistantModel takes nothing else.
+type assistantQuestion struct{ text, locale string }
+
+// request is the provider's input. An unsupported locale is English, as in the Console.
+func (q assistantQuestion) request() (InferenceRequestInput, error) {
+	text := strings.TrimSpace(q.text)
+	if text == "" || len(text) > maxQuestionBytes || !utf8.ValidString(text) {
+		return InferenceRequestInput{}, errAssistantQuestion
+	}
+	locale := "en"
+	if slices.Contains(assistantLocales, q.locale) {
+		locale = q.locale
+	}
+	prompt, err := json.Marshal(struct {
+		Locale   string `json:"locale"`
+		Question string `json:"question"`
+	}{locale, text})
+	return InferenceRequestInput{Prompt: string(prompt)}, err
+}
+
 // askAssistantModel is the assistant's only way to a provider: one person's question, after every
 // gate, over the assistant's own guarded connection. No operation serves it yet; the operation
 // that does must reserve the tenant's daily allowance first.
 //
 // A tier's default model answers which model serves the call. It never answers whether the tenant
 // agreed to the assistant: only the tenant's own switch does.
-func (r *SchemaResolver) askAssistantModel(ctx context.Context, req InferenceRequestInput) (*InferenceResultResolver, error) {
+func (r *SchemaResolver) askAssistantModel(ctx context.Context, question assistantQuestion) (*InferenceResultResolver, error) {
 	if _, err := assistantCaller(ctx); err != nil {
 		return nil, err
 	}
@@ -109,6 +144,10 @@ func (r *SchemaResolver) askAssistantModel(ctx context.Context, req InferenceReq
 	}
 	if !optIn.Enabled {
 		return nil, errAssistantNotEnabled
+	}
+	req, err := question.request()
+	if err != nil {
+		return nil, err
 	}
 	return r.inferWith(ctx, r.Assistant, model.FunctionConsoleAssistant, req, assistantOutputTokens)
 }

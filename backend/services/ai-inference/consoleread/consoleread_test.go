@@ -24,18 +24,12 @@ func as(t *testing.T, c callerreadtest.Caller) context.Context {
 	return auth.WithBearer(ctx, c.Token)
 }
 
-func readerAt(url func(string) string) *Reader {
-	r := New()
-	r.url = url
-	return r
-}
-
 // Each person gets from the assistant's reads exactly what they get by asking the areas
 // themselves, across two tenants and members limited to one customer. The MCP server's device
 // tools are held to the same contract.
 func TestConsoleReadsAnswerAsADirectReadDoes(t *testing.T) {
 	world := callerreadtest.New(t)
-	r := readerAt(world.URL)
+	r := NewAt(world.URL)
 	world.Check(t, callerreadtest.Reads{
 		Devices: func(c callerreadtest.Caller, tokens []string) ([]callerread.Device, error) {
 			return r.Devices(as(t, c), tokens)
@@ -47,6 +41,13 @@ func TestConsoleReadsAnswerAsADirectReadDoes(t *testing.T) {
 		DeviceStates: func(c callerreadtest.Caller, tokens []string) ([]callerread.DeviceState, error) {
 			return r.DeviceStates(as(t, c), tokens)
 		},
+		Measurements: func(c callerreadtest.Caller, token string) ([]callerread.Measurement, error) {
+			return r.Measurements(as(t, c), token)
+		},
+		Alarms: func(c callerreadtest.Caller) ([]callerread.Alarm, int, error) {
+			page, err := r.ActiveAlarms(as(t, c), 1, "")
+			return page.Alarms, page.Total, err
+		},
 	})
 }
 
@@ -54,7 +55,7 @@ func TestConsoleReadsAnswerAsADirectReadDoes(t *testing.T) {
 // before anything is sent.
 func TestConsoleReadsRefuseBeforeSending(t *testing.T) {
 	world := callerreadtest.New(t)
-	r := readerAt(world.URL)
+	r := NewAt(world.URL)
 	caller := as(t, world.Callers[0])
 	many := make([]string, MaxRows+1)
 	for i := range many {
@@ -70,6 +71,10 @@ func TestConsoleReadsRefuseBeforeSending(t *testing.T) {
 		require.ErrorIs(t, err, auth.ErrUnauthenticated, name)
 		_, err = r.DeviceStates(ctx, []string{"pump-1"})
 		require.ErrorIs(t, err, auth.ErrUnauthenticated, name)
+		_, err = r.Measurements(ctx, "pump-1")
+		require.ErrorIs(t, err, auth.ErrUnauthenticated, name)
+		_, err = r.ActiveAlarms(ctx, 1, "")
+		require.ErrorIs(t, err, auth.ErrUnauthenticated, name)
 	}
 	for name, tokens := range map[string][]string{"none": nil, "blank": {"pump-1", ""}, "too many": many} {
 		_, err := r.Devices(caller, tokens)
@@ -77,13 +82,16 @@ func TestConsoleReadsRefuseBeforeSending(t *testing.T) {
 		_, err = r.DeviceStates(caller, tokens)
 		require.ErrorIs(t, err, ErrTokens, name)
 	}
+	_, err := r.Measurements(caller, "")
+	require.ErrorIs(t, err, ErrTokens)
 	require.Empty(t, world.Bearers())
-	_, err := r.Devices(caller, many[:MaxRows])
+	_, err = r.Devices(caller, many[:MaxRows])
 	require.NoError(t, err)
 }
 
-// A page is never larger than MaxRows, and the page and filter asked for are the ones sent.
-func TestConsoleDeviceListIsOneBoundedPage(t *testing.T) {
+// A page is never larger than MaxRows, and the page and filter asked for are the ones sent. The
+// alarms are always the active ones.
+func TestConsoleListsAreOneBoundedPage(t *testing.T) {
 	var body struct {
 		Variables struct{ Criteria map[string]any }
 	}
@@ -94,7 +102,7 @@ func TestConsoleDeviceListIsOneBoundedPage(t *testing.T) {
 	}))
 	defer srv.Close()
 	ctx := auth.WithBearer(t.Context(), "caller")
-	r := readerAt(func(string) string { return srv.URL })
+	r := NewAt(func(string) string { return srv.URL })
 
 	page, err := r.ListDevices(ctx, 3, "pump")
 	require.NoError(t, err)
@@ -103,6 +111,14 @@ func TestConsoleDeviceListIsOneBoundedPage(t *testing.T) {
 	_, err = r.ListDevices(ctx, -1, "")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"pageNumber": 1.0, "pageSize": 25.0}, body.Variables.Criteria)
+
+	_, err = r.ActiveAlarms(ctx, 2, "pump-1")
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"pageNumber": 2.0, "pageSize": 25.0, "state": "ACTIVE", "originatorType": "device",
+		"originatorToken": "pump-1"}, body.Variables.Criteria)
+	_, err = r.ActiveAlarms(ctx, 0, "")
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"pageNumber": 1.0, "pageSize": 25.0, "state": "ACTIVE"}, body.Variables.Criteria)
 }
 
 // The caller's token goes to the area that owns the data and nowhere else.
@@ -118,7 +134,7 @@ func TestConsoleReadsSendTheTokenOnlyToTheOwningArea(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	var areas []string
-	r := readerAt(func(area string) string { areas = append(areas, area); return srv.URL + "/graphql" })
+	r := NewAt(func(area string) string { areas = append(areas, area); return srv.URL + "/graphql" })
 	ctx := auth.WithBearer(t.Context(), "caller")
 
 	_, err := r.Devices(ctx, []string{"pump-1"})
@@ -127,6 +143,10 @@ func TestConsoleReadsSendTheTokenOnlyToTheOwningArea(t *testing.T) {
 	require.ErrorContains(t, err, "HTTP 307")
 	_, err = r.DeviceStates(ctx, []string{"pump-1"})
 	require.ErrorContains(t, err, "HTTP 307")
+	_, err = r.Measurements(ctx, "pump-1")
+	require.ErrorContains(t, err, "HTTP 307")
+	_, err = r.ActiveAlarms(ctx, 1, "")
+	require.ErrorContains(t, err, "HTTP 307")
 	require.False(t, followed, "a redirect was followed with the caller's token")
-	require.Equal(t, []string{"device-management", "device-management", "device-state"}, areas)
+	require.Equal(t, []string{"device-management", "device-management", "device-state", "device-state", "device-management"}, areas)
 }

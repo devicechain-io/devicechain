@@ -55,5 +55,27 @@ func TestDeviceToolsAnswerAsADirectReadDoes(t *testing.T) {
 			}
 			return states, err
 		},
+		Measurements: func(c callerreadtest.Caller, token string) ([]callerread.Measurement, error) {
+			_, out, err := tools.GetLatestMeasurements(t.Context(), authedReq(c.Token), GetLatestMeasurementsInput{DeviceToken: token})
+			var readings []callerread.Measurement
+			for _, m := range out.Measurements {
+				r := callerread.Measurement{Name: text(m.Untrusted.Name), Value: m.Value, Unit: text(m.Untrusted.Unit), DataType: m.DataType, OccurredTime: m.OccurredTime}
+				if m.Untrusted.Text != nil {
+					r.TextValue = &m.Untrusted.Text.Value
+				}
+				readings = append(readings, r)
+			}
+			return readings, err
+		},
+		Alarms: func(c callerreadtest.Caller) ([]callerread.Alarm, int, error) {
+			_, out, err := tools.ListAlarms(t.Context(), authedReq(c.Token), ListAlarmsInput{State: "ACTIVE"})
+			var alarms []callerread.Alarm
+			for _, a := range out.Alarms {
+				alarms = append(alarms, callerread.Alarm{Token: a.Token, OriginatorToken: a.OriginatorToken, OriginatorID: a.OriginatorID,
+					AlarmKey: text(a.Untrusted.AlarmKey), MetricKey: text(a.Untrusted.MetricKey), State: a.State, Severity: a.Severity,
+					Acknowledged: a.Acknowledged, RaisedTime: a.RaisedTime, LastValue: a.LastValue})
+			}
+			return alarms, out.TotalRecords, err
+		},
 	})
 }
