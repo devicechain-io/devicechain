@@ -170,6 +170,6 @@ var (
 // Exactly three are mutations. None confers authority: device-management keeps the first until a person
 // starts it, judges the second on the permit that person opened, and the third only closes permits.
 func Documents() []Document {
-	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument,
+	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument, outcomesDocument, inspectDocument,
 		permitsDocument, offerDocument, waveDocument, withdrawDocument}
 }

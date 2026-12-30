@@ -1992,7 +1992,7 @@ var unprobedCreates = map[string]string{
 // TestThePublishDenominatorMatchesTheSchemas. Separate from the count above because
 // they are separate claims: a table can cover every create and no publish, which is
 // exactly the state this constant was added to end.
-const tenantPublishMutations = 7
+const tenantPublishMutations = 8
 
 // printCoverage prints the tool's coverage CLAIM. Given a baseline it also
 // prints what a seed against that release would SKIP — so the drill's real

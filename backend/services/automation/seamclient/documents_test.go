@@ -62,6 +62,8 @@ var seamQueries = map[string]string{
 	"bulkChangeGranteeStanding":   OpStanding,
 	"intentBulkChangeReadiness":   OpReadiness,
 	"configurationKeyStateCounts": OpCounts,
+	"inspectOutcomeTarget":        OpOutcomes,
+	"observeOutcomes":             OpOutcomes,
 	"intentPermits":               OpPermits,
 	"offerIntentExecution":        OpOffer,
 	"runIntentWave":               OpWave,
@@ -83,7 +85,7 @@ func TestTheAreaSendsOnlyTheExecutionMutations(t *testing.T) {
 
 func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testing.T) {
 	docs := Documents()
-	// Exactly the seven seam queries are registered, each under its own operation, plus the bounded
+	// Exactly the nine seam queries are registered, each under its own operation, plus the bounded
 	// digest and the legacy intersection (the same field and operation, distinct text): a loop over a
 	// registry that lost one would validate what is left and pass.
 	registered := map[string]string{}
@@ -92,10 +94,10 @@ func TestEverySeamDocumentValidatesAgainstDeviceManagementsTenantSchema(t *testi
 		registered[d.Field] = d.Op
 		byText[d.Text] = true
 	}
-	require.Len(t, docs, 14, "seven seam queries, the four execution documents, plus the bounded digest, the oversize digest and the legacy intersection")
+	require.Len(t, docs, 16, "nine seam queries, the four execution documents, plus the bounded digest, the oversize digest and the legacy intersection")
 	require.Len(t, byText, len(docs), "every registered document has distinct text")
 	require.Equal(t, seamQueries, registered)
-	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpPermits, OpOffer, OpWave, OpWithdraw},
+	require.ElementsMatch(t, Ops, []string{OpDigest, OpIntersect, OpPage, OpPreview, OpStanding, OpReadiness, OpCounts, OpOutcomes, OpPermits, OpOffer, OpWave, OpWithdraw},
 		"every operation has a document, and every document an operation")
 
 	s := deviceManagementTenantSchema(t)

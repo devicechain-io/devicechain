@@ -323,5 +323,37 @@ func (p *Pruner) Pass(ctx context.Context) error {
 	if failed > 0 && lastErr == nil {
 		lastErr = errors.New("an intent's plans could not be pruned")
 	}
-	return core.PassResult(visited, failed, lastErr)
+	if p.Limits.Keep <= 0 {
+		limits.Keep = 8192 // Four decisions a minute for a day, plus margin.
+	}
+	return errors.Join(core.PassResult(visited, failed, lastErr), p.pruneOutcomes(ctx, limits))
+}
+
+// Outcome tokens have no v1 queue entry. Visit each tenant with decisions once
+// per pass, spending at most one journal batch per tenant. Future approval
+// writers must use the same tenant lock (api.write) and re-read the evidence
+// under it before inserting a pin. The fence prevents a stale pass crossing purge.
+func (p *Pruner) pruneOutcomes(ctx context.Context, limits PruneLimits) error {
+	tenants, err := p.API.RDB.TenantsWith(ctx, &OutcomeDecision{})
+	if err != nil {
+		return err
+	}
+	_, err = core.ForEachTenant(ctx, tenants, func(ctx context.Context, tenant string) error {
+		ctx, cancel := context.WithTimeout(ctx, discoveryBudget)
+		defer cancel()
+		return p.API.write(ctx, tenant, func(tx *gorm.DB, now time.Time) error {
+			// Count across publications. Equal timestamps have a stable digest tie-break.
+			rows := func() *gorm.DB {
+				return tx.Model(&OutcomeDecision{}).Where("tenant_id = ?", tenant)
+			}
+			pins := tx.Model(&OutcomeApproval{}).Select("decision_digest").
+				Where("tenant_id = ? AND revoked_at IS NULL", tenant)
+			newest := rows().Select("digest").Order("evaluated_at DESC, digest DESC").Limit(limits.Keep)
+			candidates := rows().Select("digest").Where("digest NOT IN (?)", pins).
+				Where("evaluated_at < ? OR digest NOT IN (?)", now.Add(-JournalRetention), newest).
+				Order("evaluated_at, digest").Limit(limits.Batch)
+			return tx.Where("tenant_id = ? AND digest IN (?)", tenant, candidates).Delete(&OutcomeDecision{}).Error
+		})
+	})
+	return err
 }
