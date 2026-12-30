@@ -11,7 +11,7 @@ import GuideShot from '@site/src/components/GuideShot';
 Esta página puede cambiar en una versión menor.
 :::
 
-**Supervisión → Aprobaciones** muestra todo lo que espera tu aprobación en este inquilino, venga de la parte de la plataforma que venga. Revisas cada elemento y decides en la misma página.
+**Supervisión → Aprobaciones** muestra lo que espera tu aprobación en este inquilino, de todas las partes de la plataforma. Revisas cada elemento y decides en la misma página.
 
 ## Qué muestra {#what-it-lists}
 
@@ -25,11 +25,11 @@ Un elemento aparece solo cuando puedes decidirlo ahora. No se muestra lo que pro
 | **Intención de un agente** | Un agente pide publicar una [intención](../guides/intents.md) nueva, que después solo observa. | `intent:read`, `intent:write`, `device:read` y ser aprobador en la política de agentes |
 | **Cambio de automatización** | Una [revisión de cambios](../concepts/automation-change-review.md) de las reglas de un perfil necesita la aprobación de una persona. | `device:read`, `device:write` y `event:read` |
 | **Cambio de protección de publicación** | Alguien propuso relajar la protección de un perfil. | `device:read` y `device:write` |
-| **Cambio masivo** | Un [cambio masivo](../guides/bulk-changes.md) está planificado y espera que alguien lo inicie. | `device:read`, `device:write` y `fleet:operate`; para firmware, también `artifact:read` y `artifact:write`; para un comando, también `command:read` y `command:write` |
+| **Cambio masivo** | Un [cambio masivo](../guides/bulk-changes.md) de configuración, de firmware o de un comando en una lista de dispositivos está listo y espera que alguien lo inicie. | `device:read`, `device:write` y `fleet:operate`; para firmware, también `artifact:read` y `artifact:write`; para un comando, también `command:read` y `command:write` |
 | **Despliegue de actualización** | Un despliegue [por etapas](./updates.md#rollout-stages) se detuvo al final de una etapa. | `artifact:read` y `artifact:write` |
 | **Revisión de intención** | Una [intención publicada](../guides/intents.md#intent-promotion-review) necesita el voto de un revisor. | `intent:read`, `device:read`, `device:write` y `fleet:operate` |
 
-Todos requieren una membresía para el inquilino completo. Las sesiones de agentes no ven nada aquí. Las partes de la plataforma que no están instaladas se omiten.
+Todos requieren una membresía para el inquilino completo. Las sesiones de agentes no ven nada aquí. Las partes de la plataforma que no están instaladas se omiten. Los demás cambios masivos, como uno sobre una instantánea o de pertenencia a grupos, no se muestran aquí.
 
 Primero aparece el elemento que vence antes. Los que no vencen van después, del más reciente al más antiguo. El número junto a **Aprobaciones** en la barra lateral es el número de elementos de esta página. Muestra un signo más cuando puede haber otros.
 
@@ -51,4 +51,4 @@ La página también avisa cuando solo se leyó una parte de lo pendiente.
 
 ## Todas las propuestas de agentes {#all-proposals}
 
-**Todas las propuestas de agentes** abre la lista de todas las propuestas de agentes, incluidas las decididas y las caducadas, y el interruptor que desactiva las acciones de agentes. Consulta [Revisar propuestas en la consola](../concepts/mcp.md#approvals-inbox).
+**Todas las propuestas de agentes** abre la lista de propuestas de agentes. Empieza por las que están en estado **Pendiente**; elige otro estado para ver las decididas o las caducadas. El botón aparece solo si tu rol te permite leer propuestas. El interruptor que desactiva las acciones de agentes está en la misma página, para los miembros con `agent:admin`. Consulta [Revisar propuestas en la consola](../concepts/mcp.md#approvals-inbox).

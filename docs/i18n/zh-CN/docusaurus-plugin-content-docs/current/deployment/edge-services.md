@@ -596,7 +596,7 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 1. 下载适合该主机的发布归档，核对后解压出 `dc-edge-agent`。升级内容是这个文件，不是归档。
 2. 把它添加为固件制品。组件为 `edge-agent/linux-arm64` 或 `edge-agent/linux-amd64`，版本为发布版本去掉开头的 `v`（例如 `2.1.1`），兼容配置文件为网关设备所用的配置文件。上传文件并[签名](../guides/signing-updates.md)。
-3. 从**连接 → 边缘代理**打开网关，在其**更新**选项卡分配该制品。现场较多时，对一组网关使用[发布](../concepts/over-the-air-updates.md#rollouts)。
+3. 从**连接 → 边缘代理**打开网关，在其**命令**选项卡的**更新**部分分配该制品。现场较多时，对一组网关使用[发布](../concepts/over-the-air-updates.md#rollouts)。
 
 代理重启期间，现场的设备会断开几秒钟。之前发布的内容保留在存储中。
 

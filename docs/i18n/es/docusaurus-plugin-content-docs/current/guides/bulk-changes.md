@@ -66,7 +66,7 @@ Compara las dos huellas después de crear el cambio. Usa `bulkChange` para consu
 
 Un cambio masivo de tipo `commands.send` envía un comando, con los mismos parámetros, a un máximo de 10 000 dispositivos de una lista y registra el resultado de cada uno. **Un comando enviado no se puede revertir**, por lo que este tipo no admite reversión.
 
-1. En **Dispositivos → Cambios masivos**, elige **Iniciar un cambio → Enviar un comando**. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `command:read` y `command:write`.
+1. En **Operar → Cambios masivos**, elige **Iniciar un cambio → Enviar un comando**. Usa una cuenta personal con acceso a todo el tenant y los permisos `device:read`, `device:write`, `fleet:operate`, `command:read` y `command:write`.
 2. Introduce los dispositivos, elige el comando y completa sus parámetros. El formulario sigue el primer dispositivo de la lista. La vista previa comprueba todos los dispositivos: se rechaza, con el motivo, un dispositivo deshabilitado o cuyo perfil publicado no acepta el comando o sus parámetros.
 3. Define la tasa, los umbrales de pausa y el plazo de respuesta. Ese plazo es también el tiempo que un comando espera a su dispositivo.
 4. Crea el cambio, revisa el contrato sellado e inícialo.

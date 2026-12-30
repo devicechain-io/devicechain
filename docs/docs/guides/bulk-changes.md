@@ -66,7 +66,7 @@ Compare both digests after creation. Use `bulkChange` to read the current state,
 
 A bulk change of kind `commands.send` sends one command, with the same parameters, to up to 10,000 listed devices, and records the result for each device. **A command that was sent cannot be reversed**, so this kind has no reversal.
 
-1. In **Devices → Bulk changes**, choose **Start a change → Send a command**. Use a whole-tenant personal account with `device:read`, `device:write`, `fleet:operate`, `command:read` and `command:write`.
+1. In **Operate → Bulk changes**, choose **Start a change → Send a command**. Use a whole-tenant personal account with `device:read`, `device:write`, `fleet:operate`, `command:read` and `command:write`.
 2. Enter the devices, choose the command and fill in its parameters. The form follows the first device in the list. The preview checks every device: a disabled device, or one whose published profile does not accept the command or its parameters, is refused with a reason.
 3. Set the rate, the pause thresholds and the response deadline. The deadline is also how long a command waits for its device.
 4. Create the change, review the sealed contract and start it.

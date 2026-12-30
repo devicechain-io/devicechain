@@ -100,9 +100,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ### 开启 {#height-range-turn-on}
 
-在运维人员允许之前，无法保存此类围栏。首先升级实例，并等待所有 Pod 都运行 v2.1 或更高版本，因为更早的检测引擎会跳过这些围栏。然后在一次单独的升级中，通过 `--values` 传入以下[值覆盖文件](../deployment/tuning-an-instance.md)：
+在运维人员允许之前，无法保存此类围栏。首先升级实例，并等待所有 Pod 都运行 v2.1 或更高版本，因为更早的检测引擎会跳过这些围栏。然后将以下设置加入该实例的[值覆盖文件](../deployment/tuning-an-instance.md)，并在一次单独的升级中通过 `--values` 传入完整文件。传入的文件会替换已记录的文件，因此未包含在其中的设置会丢失：
 
-```yaml title="areas-3d.yaml"
+```yaml title="tuning.yaml"
 areas3dPreview:
   enabled: true
 ```
