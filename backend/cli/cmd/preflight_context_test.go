@@ -155,7 +155,7 @@ func TestPlainPreflightCommandTimeouts(t *testing.T) {
 				case "{{.MemTotal}}":
 					return "17179869184"
 				case "{{.NCPU}}":
-					return "4"
+					return "8"
 				case "{{.Driver}}":
 					return "overlay2"
 				case "show":

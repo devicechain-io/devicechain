@@ -3,7 +3,7 @@
 |                                                                              |
 | ... 7 lines above                                                            |
 | > FAIL        engine memory: 6.0Gi                                           |
-|               fix: give Docker >= 4 CPUs and >= 8Gi, or re-run install with  |
+|               fix: give Docker >= 7 CPUs and >= 8Gi, or re-run install with  |
 |                    --compact                                                 |
 |   WARN        storage driver: vfs                                            |
 | Ports & registry                                                             |

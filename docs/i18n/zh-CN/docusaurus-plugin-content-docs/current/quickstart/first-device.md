@@ -25,7 +25,7 @@ import YouTubeLite from '@site/src/components/YouTubeLite';
 `dcctl install` 和 `dcctl bootstrap` 都会先运行预检。如果这四个工具中有任何一个缺失，命令就会**停止**。这样你只会花十秒发现缺失，而不是等上十分钟。
 
 - **OpenTofu 1.10 或更高版本。** 预检会确认 `tofu`（或 `terraform`）存在，并拒绝早于 1.10 的版本，因此旧的二进制文件会在创建任何资源之前就让运行停止。`tofu version` 会打印你的版本。
-- **足够的集群资源。** 当 Docker 的 CPU 少于 4 个或内存少于 8 GiB 时，预检会发出警告；镜像和数据库卷需要 40 GiB 可用磁盘。在 Docker Desktop 中，可在 **Settings → Resources** 中设置。第 1 步使用 `--compact` 安装，它会降低每个 Pod 的资源请求，使实例能在笔记本电脑上运行。
+- **足够的集群资源。** 完整规格的安装需要 Docker 至少有 7 个 CPU；少于 4 个会被拒绝。使用 `--compact` 时，少于 2 个 CPU 预检会发出警告。内存少于 8 GiB 时预检也会警告；镜像和数据库卷需要 40 GiB 可用磁盘。在 Docker Desktop 中，可在 **Settings → Resources** 中设置。第 1 步使用 `--compact` 安装，它会降低每个 Pod 的资源请求，使实例能在笔记本电脑上运行。
 - 不需要 `helm` 命令。`dcctl` 自带 Chart，并通过 Helm 的 Go 库安装，预检不会检查这个二进制文件。
 - 缺少 `ko` 和 `cloud-provider-kind` 只会产生警告。只有从源码构建镜像（`--build`）时才需要 `ko`。
 - 无需事先准备集群。`dcctl install local` 会查找名为 `devicechain` 的 kind 集群（或通过 `--cluster` 指定的名称）；如果不存在，就会询问是否创建。`--kube-context <name>` 可指向你已有的集群，该命令绝不会创建或删除这个集群。
