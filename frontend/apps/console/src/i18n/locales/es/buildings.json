@@ -536,5 +536,7 @@
   "landmarksShared": "Esta planta se coloca con los puntos de referencia de la planta baja.",
   "landmarksOwn": "Fijar puntos propios",
   "ifcFloorAt": "La planta nueva empieza a {{elevation}} de la planta baja y mide {{height}} de alto.",
-  "ifcNotReady": "«{{name}}» aún no está lista. Mírala primero: todas las plantas se llevan juntas."
+  "ifcNotReady": "«{{name}}» aún no está lista. Mírala primero: todas las plantas se llevan juntas.",
+  "ifcUnsure": "El archivo tiene salas sin un ID claro, y cualquiera de estas puede ser una de ellas. Por eso aquí no se puede quitar ninguna.",
+  "ifcUnclear": "El archivo no dice con claridad en qué edificio está esta planta, por ejemplo porque dos edificios tienen el mismo ID. Por eso sus salas no se comparan con el plano y no se puede tomar ninguna."
 }

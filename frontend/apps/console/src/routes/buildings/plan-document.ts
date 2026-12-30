@@ -8,7 +8,7 @@
 // session it was made in, so after a sign-out or a tenant switch there is nothing to come back to.
 import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
-import { roomProblem, type TracedRoom, type Under } from './RoomTracer';
+import { roomProblems, type TracedRoom, type Under } from './RoomTracer';
 import type { Taken } from './ifc/compare';
 import type { FileAnswer } from './ifc/read-file';
 import type { OpenPlace } from './PointFields';
@@ -153,7 +153,8 @@ export function wrongRoom(floor: Floor): TracedRoom | null {
   let wrong = wrongRooms.get(floor);
   if (wrong === undefined) {
     const paper = { picture: { url: null, ...floor.backdrop }, lie: lieOf(floor) };
-    wrong = [...floor.rooms].reverse().find((room) => roomProblem(room, floor.rooms, paper)) ?? null;
+    const problems = roomProblems(floor.rooms, paper);
+    wrong = [...floor.rooms].reverse().find((room) => problems.has(room)) ?? null;
     wrongRooms.set(floor, wrong);
   }
   return wrong;

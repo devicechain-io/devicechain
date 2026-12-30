@@ -18,6 +18,7 @@ const AFTER_LOAD_MS = 1_000;
 
 /** Metres in the file's own frame (x, y and up), and the turn about up in radians. */
 export type Place = { x: number; y: number; z: number; turn: number };
+/** `building` is the ID of the building it is in, null when the file does not say one unambiguously. */
 export type Storey = { id: string | null; name: string | null; elevation: number | null; building: string | null };
 /** Why the reader gives a room no outline. */
 const PROBLEMS = ['place', 'missing', 'parts', 'shape', 'holes', 'curves', 'tilted', 'corners'] as const;

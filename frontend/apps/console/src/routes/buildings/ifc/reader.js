@@ -355,6 +355,11 @@ function extract(api, model) {
     // The height is where the storey is placed. Its Elevation says the same from another datum.
     return { id: global(storey.GlobalId), name: text(storey.Name), elevation: where(storey.ObjectPlacement)?.z ?? null, building: null };
   });
+  // An ID that two buildings have says nothing about which of them is meant.
+  const buildings = ids(WebIFC.IFCBUILDING, MOST_STOREYS).map((id) => [id, global(api.GetLine(model, id).GlobalId)]);
+  const buildingOf = new Map(buildings.map(([id, name]) => [id, buildings.filter((other) => other[1] === name).length === 1 ? name : null]));
+  /** By storey: the building it is said to be a part of. */
+  const inBuilding = new Map();
   const storeyAt = new Map(storeyIds.map((id, i) => [id, i]));
   /** By room: the storeys and rooms it is said to be a part of. */
   const wholes = new Map(spaceIds.map((id) => [id, new Set()]));
@@ -363,10 +368,11 @@ function extract(api, model) {
     if (storeyAt.has(whole?.value) || wholes.has(whole?.value)) {
       for (const part of parts) wholes.get(part.value)?.add(whole.value);
     } else if (whole && is(whole, WebIFC.IFCBUILDING)) {
-      const building = global(api.GetLine(model, whole.value).GlobalId);
-      for (const part of parts) {
-        const under = storeys[storeyAt.get(part.value)];
-        if (under) under.building = building;
+      for (const { value } of parts) {
+        const under = storeys[storeyAt.get(value)];
+        if (!under) continue;
+        under.building = (inBuilding.get(value) ?? whole.value) === whole.value ? buildingOf.get(whole.value) ?? null : null;
+        inBuilding.set(value, under.building ? whole.value : -1);
       }
     }
   }

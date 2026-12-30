@@ -11,7 +11,7 @@ import { mm, reachesOutside, type Point } from '../transform';
 import type { TracedRoom } from '../RoomTracer';
 import { changeOf, tookOf, withChange, type Changed, type Taken } from './compare';
 import { overlapping } from './overlapping';
-import type { FileAnswer, Storey, Unread } from './read-file';
+import type { FileAnswer, Space, Storey, Unread } from './read-file';
 
 /** A place in the file and the same place in the building's frame, both in metres. */
 export type Landmark = { file: Point; plan: Point };
@@ -25,10 +25,14 @@ export interface Preview {
   /** Rooms of the plan's floor that came from this building: what the file says about them now. */
   changed: Changed<Refused>[];
   unchanged: number;
-  /** The file does not have them any more. */
+  /** The file does not have them any more, as far as that can be told. */
   missing: { room: TracedRoom; took: boolean }[];
   /** The file has them, but not as something that can be a room of this floor. They stay as they are. */
   unresolved: { room: TracedRoom; reason: Refused }[];
+  /** The file has rooms without an ID of their own. Any of them may be a missing one, so none of those can be removed. */
+  unsure: boolean;
+  /** The file does not say which building this is, so nothing was compared. */
+  unclear: boolean;
   /** How many rooms came from another building's file. Nothing is said about them. */
   foreign: number;
   /** All of them lie differently, so probably the landmarks do. */
@@ -128,8 +132,12 @@ export function previewOf({ storeys, spaces }: FileAnswer, at: number, marks: re
     const building = storey === null ? null : storeys[storey].building;
     return id && building && scoped(building, id);
   });
-  const times = new Map<string | null, number>();
-  for (const key of keys) times.set(key, (times.get(key) ?? 0) + 1);
+  const count = (all: readonly (string | null)[]) => all.reduce((times, one) => (one ? times.set(one, (times.get(one) ?? 0) + 1) : times), new Map<string, number>());
+  const [inAll, inOne] = [count(spaces.map(({ id }) => id)), count(keys)];
+  /** The IDs of rooms that no building can be told for. They count in every building. */
+  const loose = count(spaces.map(({ id }, i) => (keys[i] ? null : id)));
+  /** Whether no other room can be meant by this one's ID. */
+  const isOwn = ({ id }: Space, i: number) => !!id && (keys[i] ? inOne.get(keys[i]) === 1 && !loose.has(id) : inAll.get(id) === 1);
   const known = new Set(plan.floors.flatMap((of) => (of === floor ? [] : of.rooms.map(({ key }) => key))));
   const fit: (Preview['rooms'][number] & { height: number })[] = [];
   let rejected: Preview['rejected'] = [];
@@ -141,7 +149,7 @@ export function previewOf({ storeys, spaces }: FileAnswer, at: number, marks: re
     const name = (space.name?.trim() || space.number?.trim() || '').split('\0').join('');
     if (!name) return refuse('unnamed');
     const key = keys[index];
-    if (!key || times.get(key)! > 1) return refuse('unidentified');
+    if (!key || !isOwn(space, index)) return refuse('unidentified');
     if (known.has(key)) return refuse('known');
     const polygon = space.outline.map(to.place);
     if (polygon.some((point) => !(Math.hypot(...point) <= FURTHEST)) || mm(space.height!) > HIGHEST) return refuse('outside');
@@ -153,13 +161,18 @@ export function previewOf({ storeys, spaces }: FileAnswer, at: number, marks: re
 
   // The rooms that came from this building before. A room that is only hard to read is not one that is gone.
   const from = storeys[at].building && `ifc-${hex(storeys[at].building)}-`;
+  const unsure = spaces.some((space, i) => {
+    const building = space.storey === null ? null : storeys[space.storey].building;
+    return !isOwn(space, i) && (!building || building === storeys[at].building);
+  });
   const ids = spaces.map(({ id }) => id && hex(id));
   const [changed, missing, unresolved]: [Preview['changed'], Preview['missing'], Preview['unresolved']] = [[], [], []];
   const stuck = new Set<string | null>();
   let [unchanged, foreign] = [0, 0];
   for (const room of floor.rooms) {
     if (!IMPORTED.test(room.key)) continue;
-    if (!from || !room.key.startsWith(from)) { foreign += 1; continue; }
+    if (from === null) continue;
+    if (!room.key.startsWith(from)) { foreign += 1; continue; }
     const hit = fit.findIndex(({ key }) => key === room.key);
     const id = room.key.slice(from.length);
     const space = ids.indexOf(id);
@@ -168,10 +181,10 @@ export function previewOf({ storeys, spaces }: FileAnswer, at: number, marks: re
       const change = changeOf(room, found, taken);
       if (change) changed.push(change);
       else unchanged += 1;
-    } else if (space < 0) missing.push({ room, took: !!tookOf(taken, room).gone });
+    } else if (space < 0) missing.push({ room, took: !unsure && !!tookOf(taken, room).gone });
     else {
       stuck.add(id);
-      unresolved.push({ room, reason: rejected.find((one) => ids[one.space] === id)?.reason ?? 'elsewhere' });
+      unresolved.push({ room, reason: ids.indexOf(id) !== ids.lastIndexOf(id) ? 'unidentified' : rejected.find((one) => ids[one.space] === id)?.reason ?? 'elsewhere' });
     }
   }
   rejected = rejected.filter(({ space }) => !stuck.has(ids[space]));
@@ -189,10 +202,10 @@ export function previewOf({ storeys, spaces }: FileAnswer, at: number, marks: re
   let height = 0;
   let text = written(withFloor(plan, floor.key, { rooms: kept }));
   if (text > MOST_TEXT && text > written(plan)) for (const change of changed) if (change.took.name || change.took.outline) change.problem ??= 'budget';
-  const count = known.size + kept.length;
+  const before = known.size + kept.length;
   fit.forEach(({ height: high, ...room }, i) => {
     const size = written(asRoom(room)) + 1;
-    const reason = crossed.get(there.length + i) ?? (count + rooms.length >= MOST_ROOMS || text + size > MOST_TEXT ? 'budget' : null);
+    const reason = crossed.get(there.length + i) ?? (before + rooms.length >= MOST_ROOMS || text + size > MOST_TEXT ? 'budget' : null);
     if (reason) return void rejected.push({ space: room.space, reason });
     text += size;
     height = Math.max(height, high);
@@ -200,7 +213,7 @@ export function previewOf({ storeys, spaces }: FileAnswer, at: number, marks: re
   });
   rejected.sort((a, b) => a.space - b.space);
   return {
-    rooms, rejected, changed, unchanged, missing, unresolved, foreign, kept,
+    rooms, rejected, changed, unchanged, missing, unresolved, unsure, unclear: from === null, foreign, kept,
     shifted: changed.length > 1 && unchanged === 0 && changed.every(({ polygon }) => polygon),
     backdrop: hasPicture(floor) ? floor.backdrop : paper([...there, ...rooms.map(({ polygon }) => polygon)].flat()),
     height: plan.floors.length === 1 && isEmpty(plan) && floor.height === NEW_HEIGHT && height >= LOWEST ? mm(height) : null,

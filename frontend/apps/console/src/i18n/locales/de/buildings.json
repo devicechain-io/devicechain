@@ -536,5 +536,7 @@
   "landmarksShared": "Dieses Stockwerk liegt nach den Festpunkten des Erdgeschosses.",
   "landmarksOwn": "Eigene Festpunkte setzen",
   "ifcFloorAt": "Das neue Stockwerk beginnt {{elevation}} vom Erdgeschoss aus und ist {{height}} hoch.",
-  "ifcNotReady": "„{{name}}“ ist noch nicht bereit. Sehen Sie es sich zuerst an: Alle Stockwerke werden zusammen übernommen."
+  "ifcNotReady": "„{{name}}“ ist noch nicht bereit. Sehen Sie es sich zuerst an: Alle Stockwerke werden zusammen übernommen.",
+  "ifcUnsure": "Die Datei enthält Räume ohne eindeutige ID, und jeder dieser Räume könnte einer davon sein. Deshalb lässt sich hier keiner entfernen.",
+  "ifcUnclear": "Die Datei sagt nicht eindeutig, zu welchem Gebäude dieses Stockwerk gehört, zum Beispiel weil zwei Gebäude dieselbe ID haben. Deshalb werden seine Räume nicht mit dem Plan verglichen, und keiner kann übernommen werden."
 }

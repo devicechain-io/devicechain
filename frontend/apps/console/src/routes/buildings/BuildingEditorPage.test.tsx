@@ -1712,3 +1712,50 @@ it('where the server takes one floor only, no other storey is offered', async ()
   await chooseFile();
   expect(screen.queryByText('Take other storeys too')).toBeNull();
 });
+
+it('rooms of one name that are gone are told apart by a number, on the plan too, and the one that is pointed at stands out', async () => {
+  const before = draft();
+  before.floors[0].rooms.push(...[0, 1].map((n) => ({ key: keyOf(n), name: 'Archive', kind: 'ROOM' as const, polygon: outline(n * 4, 8) as [number, number][] })));
+  server.text = JSON.stringify(before);
+  const answer = ifc.answer as { spaces: object[] };
+  answer.spaces = [space(5, 'Studio', { outline: outline(108, 8), height: 2.7 })];
+  await chooseFile();
+  setLandmarks();
+  const plan = screen.getByRole('application', { name: 'On the plan' });
+  expect(within(plan).getByText('Archive (2)')).toBeTruthy();
+  const second = screen.getByRole('checkbox', { name: 'Remove “Archive (2)” from the plan' });
+  const looks = () => plan.innerHTML;
+  const plain = looks();
+  fireEvent.focus(second);
+  const focused = looks();
+  expect(focused).not.toBe(plain);
+  fireEvent.blur(second);
+  expect(looks()).toBe(plain);
+  fireEvent.mouseEnter(second.closest('li')!);
+  expect(looks()).toBe(focused);
+  fireEvent.click(second);
+  click('Take the changes into the draft');
+  click('Save');
+  await saved();
+  expect(theDraft().floors[0].rooms.map(({ key }) => key)).toEqual(['plant', 'cold', keyOf(0), keyOf(5)]);
+});
+
+it('while a room of the file cannot be identified no room can be removed, and one line says so', async () => {
+  importedBefore();
+  (ifc.answer as { spaces: object[] }).spaces.push(space(1, 'Server room', { id: null, outline: outline(104, 8), height: 2.7 }));
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByRole('list', { name: '1 room is no longer in the file' }).textContent).toBe('Server room');
+  expect(screen.getByText(/^The file has rooms without a clear ID/)).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /^Remove/ })).toBeNull();
+});
+
+it('a storey whose building is not clear is not compared, and the page says why', async () => {
+  importedBefore();
+  const answer = ifc.answer as { storeys: object[] };
+  answer.storeys = answer.storeys.map((storey) => ({ ...storey, building: null }));
+  await chooseFile();
+  setLandmarks();
+  expect(screen.getByText(/^The file does not say clearly which building this storey is in/)).toBeTruthy();
+  expect(screen.queryAllByRole('checkbox')).toEqual([]);
+});

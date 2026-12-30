@@ -70,6 +70,16 @@ describe('the vendored reader', () => {
     });
   });
 
+  it('names no building for a storey when two buildings have one ID, or the storey is in two', async () => {
+    const text = new TextDecoder().decode(sample('mm-rotated'));
+    const buildings = async (...lines: string[]) => (await worker().ask(new TextEncoder().encode(text.replace('ENDSEC;\nEND-ISO', [...lines, 'ENDSEC;\nEND-ISO'].join('\n'))))).storeys.map((storey: { building: string | null }) => storey.building);
+    const other = (id: string) => `#901=IFCBUILDING('${id}',$,'Annex',$,$,#20,$,$,.ELEMENT.,$,$,$);`;
+    const OURS = '0ccccccccccccccccccccc';
+    expect(await buildings(other('0fffffffffffffffffffff'))).toEqual([OURS, OURS]);
+    expect(await buildings(other(OURS))).toEqual([null, null]);
+    expect(await buildings(other('0fffffffffffffffffffff'), "#902=IFCRELAGGREGATES('0ggggggggggggggggggggg',$,$,$,#901,(#29));")).toEqual([null, OURS]);
+  });
+
   it('reads the storeys and rooms of feet in metres', async () => {
     expect(rounded(await worker().ask(sample('feet')))).toEqual({
       schema: 'IFC2X3',

@@ -269,6 +269,33 @@ describe('a file that comes again', () => {
     expect(twice).toMatchObject({ rooms: [], rejected: [], missing: [], unresolved: [{ room: office, reason: 'unidentified' }] });
   });
 
+  it('offers no room for removal while a room of the file, or its ID, could be that one', () => {
+    const gone = { [office.key]: { was: office, gone: true } };
+    const from = (...spaces: Space[]) => previewOf({ schema: 'IFC4', storeys: [...STOREYS, { ...STOREYS[1], building: '0ccccccccccccccccccccc' }], spaces }, 1, SAME, plan, gone)!;
+    for (const lost of [{ ...first[1], id: null }, { ...first[1], id: null, storey: null }, { ...first[1], id: null, storey: 2 }]) {
+      const proposed = from(first[0], lost, first[2]);
+      expect(proposed).toMatchObject({ unsure: true, missing: [{ room: office, took: false }] });
+      expect(roomsOf(proposed)).toEqual([hall, office, last]);
+    }
+    // One of these two may be the office with an ID copied from the hall.
+    expect(from(first[0], { ...first[1], id: A }, first[2])).toMatchObject({ unsure: true, missing: [{ room: office, took: false }] });
+    // In another building it cannot be.
+    expect(from(first[0], { ...first[1], id: null, storey: 4 }, first[2])).toMatchObject({ unsure: false, missing: [{ room: office, took: true }] });
+  });
+
+  it('does not take a room for another one with the same ID that is on no storey', () => {
+    const proposed = again([{ ...first[0], storey: null }, { ...first[1], id: A, outline: square(20, 0) }, first[2]]);
+    expect(proposed).toMatchObject({ changed: [], unresolved: [{ room: hall, reason: 'unidentified' }] });
+  });
+
+  it('compares nothing with a storey whose building is not clear', () => {
+    const unclear = { ...found(...first), storeys: STOREYS.map((storey) => ({ ...storey, building: null })) };
+    const proposed = previewOf(unclear, 1, SAME, plan)!;
+    expect(proposed).toMatchObject({ unclear: true, foreign: 0, changed: [], missing: [], unresolved: [], rooms: [] });
+    expect(withRooms(plan, proposed)).toEqual(plan);
+    expect(again(first).unclear).toBe(false);
+  });
+
   it('says when a new outline does not fit the rooms as they would be, and gives new rooms the space of removed ones', () => {
     const wider = [first[0], { ...first[1], outline: [[4, 0], [9, 0], [9, 4], [4, 4]] as Point[] }, { ...first[2], outline: [[9, 0], [12, 0], [12, 4], [9, 4]] as Point[] }];
     const one = { [office.key]: { was: office, outline: true } };

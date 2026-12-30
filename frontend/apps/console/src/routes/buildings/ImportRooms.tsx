@@ -45,6 +45,13 @@ type Marks = readonly [OpenLandmark, OpenLandmark];
 const UNSET: Marks = [NOWHERE, NOWHERE];
 const isSet = (mark: OpenLandmark): mark is Landmark => isPlace(mark.file) && isPlace(mark.plan);
 
+/** What to call each room, by its key. Those with one name get a number, here and in the drawing. */
+function numbered(rooms: readonly { key: string; name: string }[]): ReadonlyMap<string, string> {
+  const names = new Map<string, string[]>();
+  for (const { key, name } of rooms) names.set(name, [...names.get(name) ?? [], key]);
+  return new Map([...names].flatMap(([name, keys]) => keys.map((key, i) => [key, keys.length > 1 ? `${name} (${i + 1})` : name])));
+}
+
 /** From the lowest storey to the highest. Those without a height come last. */
 const upwards = (storeys: readonly Storey[]) => storeys.map((_, i) => i).sort((a, b) => (storeys[a].elevation ?? Infinity) - (storeys[b].elevation ?? Infinity) || a - b);
 
@@ -158,9 +165,12 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
     onChange({ ...file, parts: on ? { ...parts, [i]: { turn: 0 } } : rest, at: on ? i : file.at === i ? undefined : file.at });
   }
 
+  const [pointed, point] = useState<string>();
+  const pointing = (key: string) => ({ onMouseEnter: () => point(key), onFocus: () => point(key), onMouseLeave: () => point(undefined), onBlur: () => point(undefined) });
   const floor = plan.floors.find(({ key }) => key === shown?.floor);
   const later = all?.plan.floors.find(({ key }) => key === shown?.floor);
   const there = floor?.rooms.filter(({ polygon }) => !polygon.some(isBlank)) ?? [];
+  const called = useMemo(() => numbered(floor?.rooms ?? []), [floor]);
   const coming = preview?.rooms ?? [];
   const changed = preview?.changed ?? [];
   const dashed = [...coming.map(({ polygon }) => polygon), ...changed.flatMap(({ polygon }) => (polygon ? [polygon] : []))];
@@ -250,11 +260,11 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
                     marks={pins(IN_FILE)} onPoint={(point) => mark(part.turn, IN_FILE, point, true)} />
                 </div>
               )}
-              {(marking || coming.length > 0) && (
+              {(marking || coming.length > 0 || known) && (
                 <div className="space-y-2">
                   <h3 className="font-medium">{t('landmark_plan')}</h3>
                   {/* What is there already is what a landmark is set on. In a plan without rooms the new ones are drawn in full. */}
-                  <PlanCanvas key={`${storey} ${sheet.widthPx} ${sheet.heightPx}`} label={t('landmark_plan')} picture={{ ...sheet, url }} lie={lieOf({ backdrop: sheet })} rooms={there.length > 0 ? there : coming} snap={there.length > 0}
+                  <PlanCanvas key={`${storey} ${sheet.widthPx} ${sheet.heightPx}`} label={t('landmark_plan')} picture={{ ...sheet, url }} lie={lieOf({ backdrop: sheet })} rooms={there.length > 0 ? there.map((room) => ({ ...room, name: called.get(room.key)! })) : coming} chosen={pointed} snap={there.length > 0}
                     under={there.length > 0 ? dashed : beside?.rings} marks={marking ? pins(ON_PLAN) : []} onPoint={(storey === ground ? own : marking) ? (point) => mark(part.turn, ON_PLAN, point, true) : undefined} lookKeys={t('ifcKeys')} />
                   {there.length > 0 ? dashed.length > 0 && <p className="text-xs text-muted-foreground">{t('ifcDashed')}</p> : beside && <p className="text-xs text-muted-foreground">{t('underlay', { name: beside.name })}</p>}
                 </div>
@@ -264,6 +274,7 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
               <>
                 {preview.misfit >= 0.01 && <Notice role="status">{t('landmarksMisfit', { distance: metresText(preview.misfit) })}</Notice>}
                 {preview.foreign > 0 && <Notice role="status">{t('ifcForeign', { count: preview.foreign })}</Notice>}
+                {preview.unclear && <Notice role="status">{t('ifcUnclear')}</Notice>}
                 {preview.shifted && <Notice role="status">{t('ifcShifted')}</Notice>}
                 <div className={cn(size, 'lg:grid-cols-2')}>
                   <div className="space-y-2">
@@ -284,7 +295,7 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
                       <p className="text-xs text-muted-foreground">{t('ifcChangedHelp')}</p>
                       <ul aria-label={t('ifcChanged', { count: changed.length })} className={LIST}>
                         {changed.map(({ room, name, polygon, took, problem }) => (
-                          <li key={room.key}><div role="group" aria-label={room.name} className="space-y-1 wrap-anywhere">{room.name}
+                          <li key={room.key} {...pointing(room.key)}><div role="group" aria-label={called.get(room.key)} className="space-y-1 wrap-anywhere">{called.get(room.key)}
                             {name !== undefined && <CheckboxField label={t('ifcTakeName', { name })} checked={!!took.name} onChange={(on) => take(room, { ...took, name: on })} />}
                             {polygon && <CheckboxField label={t('ifcTakeOutline')} checked={!!took.outline} onChange={(on) => take(room, { ...took, outline: on })} />}
                             {problem && <span role="alert" className="block text-xs text-destructive">{t(REASONS[problem])}</span>}
@@ -296,9 +307,10 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
                   {preview.missing.length > 0 && (
                     <div className="space-y-2">
                       <h3 className="font-medium">{t('ifcMissing', { count: preview.missing.length })}</h3>
-                      <p className="text-xs text-muted-foreground">{t('ifcMissingHelp')}</p>
+                      <p className="text-xs text-muted-foreground">{t(preview.unsure ? 'ifcUnsure' : 'ifcMissingHelp')}</p>
                       <ul aria-label={t('ifcMissing', { count: preview.missing.length })} className={LIST}>
-                        {preview.missing.map(({ room, took }) => <li key={room.key}><CheckboxField label={t('ifcRemove', { name: room.name })} checked={took} onChange={(on) => take(room, { gone: on })} /></li>)}
+                        {preview.missing.map(({ room, took }) => <li key={room.key} {...pointing(room.key)} className="wrap-anywhere">{preview.unsure ? called.get(room.key)
+                          : <CheckboxField label={t('ifcRemove', { name: called.get(room.key) })} checked={took} onChange={(on) => take(room, { gone: on })} />}</li>)}
                       </ul>
                     </div>
                   )}
@@ -306,7 +318,7 @@ export function ReviewFile({ plan, url, several, waiting, file, disabled, onChan
                     <div className="space-y-2">
                       <h3 className="font-medium">{t('ifcUnresolved', { count: preview.unresolved.length })}</h3>
                       <ul aria-label={t('ifcUnresolved', { count: preview.unresolved.length })} className={LIST}>
-                        {preview.unresolved.map(({ room, reason }) => <li key={room.key} className="wrap-anywhere">{room.name}<span className="block text-xs text-muted-foreground">{t(REASONS[reason])}</span></li>)}
+                        {preview.unresolved.map(({ room, reason }) => <li key={room.key} {...pointing(room.key)} className="wrap-anywhere">{called.get(room.key)}<span className="block text-xs text-muted-foreground">{t(REASONS[reason])}</span></li>)}
                       </ul>
                     </div>
                   )}
