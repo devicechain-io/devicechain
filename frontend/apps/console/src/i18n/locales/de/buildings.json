@@ -449,5 +449,7 @@
   "reported_UNKNOWN": "Kein Raum genannt",
   "reportedWhy_UNKNOWN": "Die Position lässt sich keinem Raum sicher zuordnen.",
   "reported_INVALID_FIX": "Position nicht verwendbar",
-  "reportedWhy_INVALID_FIX": "Zum Beispiel liegt ihre Zeit in der Zukunft."
+  "reportedWhy_INVALID_FIX": "Zum Beispiel liegt ihre Zeit in der Zukunft.",
+  "ifcLarge": "Diese Datei ist größer als 25 MB. Exportieren Sie einen kleineren Teil des Gebäudes und versuchen Sie es erneut.",
+  "ifcUnavailable": "Der Leser für Gebäudedateien wurde nicht geladen. Laden Sie die Seite neu und versuchen Sie es erneut."
 }

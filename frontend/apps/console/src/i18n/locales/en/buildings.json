@@ -449,5 +449,7 @@
   "reported_UNKNOWN": "No room named",
   "reportedWhy_UNKNOWN": "The position cannot be matched to a room with certainty.",
   "reported_INVALID_FIX": "Position not usable",
-  "reportedWhy_INVALID_FIX": "For example, its time is in the future."
+  "reportedWhy_INVALID_FIX": "For example, its time is in the future.",
+  "ifcLarge": "This file is larger than 25 MB. Export a smaller part of the building and try again.",
+  "ifcUnavailable": "The building file reader did not load. Reload the page and try again."
 }

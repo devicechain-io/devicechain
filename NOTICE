@@ -138,6 +138,24 @@ notices in their file headers.
 
 Vendored third-party code
 
+The console reads building files with a vendored, unmodified copy of web-ifc:
+
+  frontend/apps/console/src/routes/buildings/ifc/web-ifc/
+
+  web-ifc 0.0.79 - https://github.com/ThatOpen/engine_web-ifc
+  Licensed under the Mozilla Public License 2.0 (LICENSE.md beside the files).
+  Source of exactly this version: commit 8e9bfebfbc6505960f01376c24f5a8e76ded6042,
+  built with Emscripten 4.0.23. web-ifc.json beside the files pins the checksums.
+
+Its WebAssembly has compiled into it CDT (MPL-2.0), tinynurbs (BSD-3-Clause), GLM,
+spdlog with fmt, fast_float, stduuid and unordered_dense (MIT), earcut.hpp (ISC),
+and the Emscripten runtime: Emscripten and musl (MIT), libc++, libc++abi and
+compiler-rt (Apache-2.0 with LLVM exceptions) and dlmalloc (public domain, CC0).
+The text of each notice is served with the console, from
+frontend/apps/console/public/building-import/web-ifc-notice.txt.
+
+-------------------------------------------------------------------------------
+
 The documentation site serves a vendored copy of the PostHog
 browser library for its opt-in product analytics:
 

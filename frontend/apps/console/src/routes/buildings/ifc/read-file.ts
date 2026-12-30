@@ -4,6 +4,10 @@
 // Hands a building file to a reader that cannot reach the console. The reader runs in a worker
 // inside a sandboxed frame without an origin, a session or a network, so this side downloads its
 // code for it. Nothing is downloaded before readFile is called.
+//
+// The reader is web-ifc, vendored unmodified in web-ifc/ (version and checksums in web-ifc.json).
+import { tenantSessionSignal } from '@/auth/tenantSession';
+
 const LARGEST_BYTES = 25_000_000;
 const LONGEST_MS = 30_000;
 /** For the frame's page to load and say it is ready, however long the reading itself may take. */
@@ -11,11 +15,15 @@ const READY_MS = 10_000;
 /** What the page said while loading may still be on its way when the frame reports its load. */
 const AFTER_LOAD_MS = 1_000;
 
-export type FileAnswer = { semicolons: number };
+export type FileAnswer = { schema: 'IFC2X3' | 'IFC4'; storeys: number; spaces: number };
 export type FileProblem = 'large' | 'cancelled' | 'slow' | 'unavailable' | 'failed';
 
-/** Reads the file once. Taking the frame away ends its worker, whatever that is doing. */
+/**
+ * Reads the file once. Taking the frame away ends its worker, whatever that is doing. Signing out
+ * or changing tenant cancels it.
+ */
 export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONGEST_MS): Promise<FileAnswer | FileProblem> {
+  const session = tenantSessionSignal();
   if (cancel.aborted) return 'cancelled';
   if (file.size > LARGEST_BYTES) return 'large';
   const stop = new AbortController();
@@ -26,6 +34,7 @@ export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONG
   };
   const cancelled = () => end('cancelled');
   cancel.addEventListener('abort', cancelled);
+  session.addEventListener('abort', cancelled);
   const late = setTimeout(end, longestMs, 'slow');
   let missing: ReturnType<typeof setTimeout> | undefined;
   const { port1: mine, port2: theirs } = new MessageChannel();
@@ -61,9 +70,13 @@ export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONG
   }
   async function read(): Promise<FileAnswer> {
     const ready = frameReady();
-    const [code, wasm] = await Promise.all([
-      download(new URL('./reader.js', import.meta.url)), download(new URL('./count.wasm', import.meta.url)), ready,
+    const [ours, webIfc, wasm] = await Promise.all([
+      download(new URL('./reader.js', import.meta.url)),
+      download(new URL('./web-ifc/web-ifc-api-iife.js', import.meta.url)),
+      download(new URL('./web-ifc/web-ifc.wasm', import.meta.url)),
+      ready,
     ]);
+    const code = await new Blob([ours, '\n;\n', webIfc]).arrayBuffer();
     const bytes = await file.arrayBuffer();
     stop.signal.throwIfAborted();
     const size = bytes.byteLength;
@@ -74,11 +87,11 @@ export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONG
     // A frame without an origin can only be addressed as '*'. The window is the one that said it was ready.
     frame.contentWindow!.postMessage({ code, wasm, file: bytes }, '*', [theirs, code, wasm, bytes]);
     const data = (await answer) as Partial<FileAnswer> | null;
-    const found = data?.semicolons;
-    if (!data || Object.keys(data).length !== 1 || !Number.isSafeInteger(found) || found! < 0 || found! > size) {
+    const count = (found: unknown) => Number.isSafeInteger(found) && (found as number) >= 0 && (found as number) <= size;
+    if (!data || Object.keys(data).length !== 3 || !['IFC2X3', 'IFC4'].includes(data.schema!) || !count(data.storeys) || !count(data.spaces)) {
       throw new Error('the reader failed');
     }
-    return { semicolons: found! };
+    return { schema: data.schema!, storeys: data.storeys!, spaces: data.spaces! };
   }
   const stopped = new Promise<never>((_, reject) => stop.signal.addEventListener('abort', () => reject(), { once: true }));
   try {
@@ -89,6 +102,7 @@ export async function readFile(file: Blob, cancel: AbortSignal, longestMs = LONG
     clearTimeout(late);
     clearTimeout(missing);
     cancel.removeEventListener('abort', cancelled);
+    session.removeEventListener('abort', cancelled);
     stop.abort();
     frame.remove();
     mine.close();

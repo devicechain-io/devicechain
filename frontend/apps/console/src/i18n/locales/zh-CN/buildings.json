@@ -449,5 +449,7 @@
   "reported_UNKNOWN": "未指明房间",
   "reportedWhy_UNKNOWN": "无法确定该位置属于哪个房间。",
   "reported_INVALID_FIX": "位置不可用",
-  "reportedWhy_INVALID_FIX": "例如，其时间在未来。"
+  "reportedWhy_INVALID_FIX": "例如，其时间在未来。",
+  "ifcLarge": "此文件超过 25 MB。请导出建筑的较小部分后重试。",
+  "ifcUnavailable": "建筑文件读取器未能加载。请刷新页面后重试。"
 }

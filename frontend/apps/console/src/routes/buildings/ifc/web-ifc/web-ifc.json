@@ -1,0 +1,15 @@
+{
+  "name": "web-ifc",
+  "version": "0.0.79",
+  "license": "MPL-2.0",
+  "npm": "https://registry.npmjs.org/web-ifc/-/web-ifc-0.0.79.tgz",
+  "npmSha256": "267e76590e1a7865aed3de6128958bac265a523d3a6e20c7067a630783b884a9",
+  "source": "https://github.com/ThatOpen/engine_web-ifc",
+  "commit": "8e9bfebfbc6505960f01376c24f5a8e76ded6042",
+  "emscripten": "4.0.23",
+  "files": {
+    "web-ifc-api-iife.js": "e472e5d856342ff5be74a9f0906ba7df9cd10a0f1c809715f8315af3c3dbf5c2",
+    "web-ifc.wasm": "5f28f448c35c47b87010a51a8812b4301a58330b6affdb1485f23f6aef6f9e07",
+    "LICENSE.md": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+  }
+}

@@ -1,11 +1,10 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The two scripts that run away from the console, the frame page's and the worker's, run here with
-// stand-ins for what a browser gives them.
+// The frame page's script, which runs away from the console, run here with
+// stand-ins for what a browser gives it. reader.test.ts runs the worker's.
 import { describe, expect, it, vi } from 'vitest';
 import FRAME from '../../../../public/building-import/frame.html?raw';
-import READER from './reader.js?raw';
 
 function frame() {
   const SCRIPT = /<script>([\s\S]*?)<\/script>/.exec(FRAME)![1];
@@ -41,15 +40,17 @@ describe('the frame page', () => {
     const { send, port, workers, addresses } = frame();
     send(request());
     const answer = workers[0].onmessage!;
-    answer({ data: { semicolons: 10 } });
-    expect(port.postMessage.mock.calls).toEqual([[{ semicolons: 10 }]]);
+    answer({ data: { schema: 'IFC4', storeys: 0, spaces: 10 } });
+    expect(port.postMessage.mock.calls).toEqual([[{ schema: 'IFC4', storeys: 0, spaces: 10 }]]);
     expect(workers[0].terminate).toHaveBeenCalled();
     expect(port.close).toHaveBeenCalled();
     expect(addresses.revokeObjectURL).toHaveBeenCalledWith('blob:x');
     expect(workers[0].onmessage).toBeNull();
   });
 
-  it.each([{ semicolons: -1 }, { semicolons: 11 }, { semicolons: '1' }, { semicolons: 1, more: new ArrayBuffer(9) }, null])(
+  const fine = { schema: 'IFC4', storeys: 1, spaces: 1 };
+  it.each([{ ...fine, storeys: -1 }, { ...fine, spaces: 11 }, { ...fine, spaces: '1' }, { ...fine, schema: '<b>' },
+    { ...fine, more: new ArrayBuffer(9) }, null])(
     'passes nothing of %j on', (data) => {
       const { send, port, workers } = frame();
       send(request());
@@ -74,28 +75,4 @@ describe('the frame page', () => {
       expect(port.postMessage.mock.calls).toEqual([[null]]);
       expect(workers).toHaveLength(0);
     });
-});
-
-describe('the reader', () => {
-  async function run(data: unknown, pages = 2) {
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: pages });
-    const self = { onmessage: null as ((message: { data: unknown }) => unknown) | null, postMessage: vi.fn() };
-    const wasm = { instantiate: async () => ({ instance: { exports: { memory, count: () => 0 } } }) };
-    new Function('self', 'WebAssembly', READER)(self, wasm);
-    await self.onmessage!({ data });
-    return self;
-  }
-
-  it('grows the memory only by what the file needs beyond what is there', async () => {
-    for (const size of [0, 1, 65_536, 131_072]) {
-      const self = await run({ wasm: new ArrayBuffer(0), file: new ArrayBuffer(size) });
-      expect(self.postMessage.mock.calls, `${size} bytes`).toEqual([[{ semicolons: 0 }]]);
-    }
-  });
-
-  it('answers failed to a message it cannot use, and takes only one', async () => {
-    const self = await run(null);
-    expect(self.postMessage.mock.calls).toEqual([[null]]);
-    expect(self.onmessage).toBeNull();
-  });
 });

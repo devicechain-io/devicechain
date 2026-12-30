@@ -3,6 +3,7 @@
 
 // What this side does without a browser's frames: e2e/import-frame runs the reader for real.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { invalidateTenantSession } from '@/auth/tenantSession';
 import { readFile } from './read-file';
 
 afterEach(() => {
@@ -13,6 +14,7 @@ afterEach(() => {
 
 const never = () => new Promise<Response>(() => {});
 const got = async () => new Response(new ArrayBuffer(8));
+const FINE = { schema: 'IFC4', storeys: 2, spaces: 3 };
 /** A file of `size` bytes, as far as this side looks at one. */
 const file = (size = 10, arrayBuffer = vi.fn(async () => new ArrayBuffer(size))) => ({ size, arrayBuffer }) as unknown as Blob;
 const read = (chosen = file(), cancel = new AbortController().signal, longestMs?: number) => readFile(chosen, cancel, longestMs);
@@ -44,7 +46,7 @@ describe('readFile', () => {
     const frame = document.querySelector('iframe')!;
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
     expect(frame.getAttribute('src')).toBe('/building-import/frame.html');
-    expect(get.mock.calls).toHaveLength(2);
+    expect(get.mock.calls).toHaveLength(3);
     for (const [, how] of get.mock.calls as unknown as [URL, RequestInit][]) expect(how.credentials).toBe('omit');
     cancel.abort();
     expect(await answer).toBe('cancelled');
@@ -81,8 +83,8 @@ describe('readFile', () => {
     expect(chosen.arrayBuffer).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
     say({ ready: true });
-    await reply({ semicolons: 3 });
-    expect(await answer).toEqual({ semicolons: 3 });
+    await reply(FINE);
+    expect(await answer).toEqual(FINE);
     expect(post).toHaveBeenCalledTimes(1);
   });
 
@@ -102,11 +104,24 @@ describe('readFile', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
+  it('is cancelled by signing out, and a late answer goes nowhere', async () => {
+    vi.stubGlobal('fetch', got);
+    const answer = read();
+    const { say, post } = frameWindow();
+    say({ ready: true });
+    await vi.waitFor(() => expect(post).toHaveBeenCalled());
+    invalidateTenantSession();
+    (post.mock.calls[0][2] as MessagePort[])[0].postMessage(FINE);
+    expect(await answer).toBe('cancelled');
+    expect(document.querySelector('iframe')).toBeNull();
+  });
+
   it.each([
-    ['less than nothing', { semicolons: -1 }],
-    ['more than the file has bytes', { semicolons: 11 }],
-    ['not a whole number', { semicolons: 1.5 }],
-    ['carrying something else', { semicolons: 1, more: 'x' }],
+    ['less than nothing', { ...FINE, storeys: -1 }],
+    ['more than the file has bytes', { ...FINE, spaces: 11 }],
+    ['not a whole number', { ...FINE, spaces: 1.5 }],
+    ['of a schema that is not read', { ...FINE, schema: 'IFC4X3' }],
+    ['carrying something else', { ...FINE, more: 'x' }],
     ['no answer', null],
   ])('fails on an answer that is %s', async (_, data) => {
     vi.stubGlobal('fetch', got);

@@ -34,8 +34,10 @@
           // One answer, of one shape: nothing else the worker says reaches the console.
           worker.onmessage = ({ data: said }) => {
             worker.onmessage = null;
-            const found = said && Object.keys(said).length === 1 ? said.semicolons : undefined;
-            done(Number.isSafeInteger(found) && found >= 0 && found <= size ? { semicolons: found } : null);
+            const count = (found) => Number.isSafeInteger(found) && found >= 0 && found <= size;
+            const right = said && Object.keys(said).length === 3 && ['IFC2X3', 'IFC4'].includes(said.schema)
+              && count(said.storeys) && count(said.spaces);
+            done(right ? { schema: said.schema, storeys: said.storeys, spaces: said.spaces } : null);
           };
           worker.onerror = worker.onmessageerror = () => done(null);
           worker.postMessage({ wasm, file }, [wasm, file]);

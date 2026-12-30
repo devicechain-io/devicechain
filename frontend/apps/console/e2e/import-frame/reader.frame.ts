@@ -5,6 +5,8 @@
 // it answers, it reaches neither the console nor the network, nothing of it is downloaded before
 // a file is chosen, and cancelling or running out of time ends its worker.
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -12,10 +14,12 @@ import { createServer as createDevServer } from 'vite';
 import { expect, test, type Page } from '@playwright/test';
 import { prepareReview } from '../review-fixtures';
 import type { Gate } from './page';
+import PIN from '../../src/routes/buildings/ifc/web-ifc/web-ifc.json' with { type: 'json' };
 
 const GATE = '/e2e/import-frame/index.html';
-const PARTS = /\/building-import\/|\/_app\/(?:reader|count)-/;
+const PARTS = /\/building-import\/|\/_app\/(?:reader|web-ifc)/;
 type GateWindow = Window & { gate: Gate };
+const local = (file: string) => readFileSync(path.resolve(import.meta.dirname, file), 'utf8');
 
 function downloads(page: Page) {
   const paths: string[] = [];
@@ -25,6 +29,9 @@ function downloads(page: Page) {
 
 /** Starts a read whose reader is replaced by `code`, and returns its worker, its frame and its answer. */
 async function replaced(page: Page, code: string, longestMs?: number) {
+  // web-ifc itself is left out: it is not what these ask about, and Firefox under Playwright has crashed
+  // the page when a worker holding its 6 MB was inspected as it started.
+  await page.route('**/_app/web-ifc-api-iife-*.js', (route) => route.fulfill({ contentType: 'text/javascript', body: '' }));
   await page.route('**/_app/reader-*.js', (route) => route.fulfill({ contentType: 'text/javascript', body: code }));
   await page.goto(GATE);
   const started = page.waitForEvent('worker');
@@ -34,17 +41,53 @@ async function replaced(page: Page, code: string, longestMs?: number) {
   return { answer, worker, frame: page.frames().find((frame) => frame.url().endsWith('/frame.html'))! };
 }
 
-test('reads a file with WebAssembly, and only downloads its parts when asked to', async ({ page }) => {
+test('reads a building with web-ifc, unchanged, and only downloads its parts when asked to', async ({ page }) => {
   const paths = downloads(page);
+  const sums = new Map<string, Promise<string>>();
+  page.on('response', (response) => {
+    // Only a full answer has a body: a later read may be told its copy is still good.
+    if (response.ok() && response.url().includes('/_app/web-ifc')) sums.set(new URL(response.url()).pathname, response.body().then((body) => createHash('sha256').update(body).digest('hex')));
+  });
   await page.goto(GATE, { waitUntil: 'networkidle' });
   expect(paths.filter((path) => PARTS.test(path))).toEqual([]);
 
-  const text = 'ISO-10303-21;\nHEADER;\nENDSEC;\n'.repeat(5000);
-  expect(await page.evaluate((file) => (window as unknown as GateWindow).gate.read(file), text)).toEqual({ semicolons: 15_000 });
-  expect(paths.filter((path) => PARTS.test(path)).map((path) => path.replace(/-[\w-]+\./, '.')).sort())
-    .toEqual(['/_app/count.wasm', '/_app/reader.js', '/building-import/frame.html']);
+  const read = (file: string) => page.evaluate((text) => (window as unknown as GateWindow).gate.read(text), local(`samples/${file}.ifc`));
+  expect(await read('mm-rotated')).toEqual({ schema: 'IFC4', storeys: 2, spaces: 3 });
+  expect([...new Set(paths.filter((path) => PARTS.test(path)).map((path) => path.replace(/-[\w-]{8}\./, '.')))].sort())
+    .toEqual(['/_app/reader.js', '/_app/web-ifc-api-iife.js', '/_app/web-ifc.wasm', '/building-import/frame.html']);
+  expect(await Promise.all([...sums.values()])).toEqual([...sums.keys()].map((path) => PIN.files[path.endsWith('.wasm') ? 'web-ifc.wasm' : 'web-ifc-api-iife.js']));
+  expect(await read('feet')).toEqual({ schema: 'IFC2X3', storeys: 2, spaces: 2 });
+  expect(await page.evaluate(() => (window as unknown as GateWindow).gate.read('not a building'))).toBe('failed');
   await expect.poll(() => page.workers().length).toBe(0);
   await expect(page.locator('iframe')).toHaveCount(0);
+});
+
+// The shipped reader script with its one job swapped for a parse that never lets go of memory.
+test('a runaway parse is stopped at 256 MiB of WebAssembly memory', async ({ page }) => {
+  const script = local('../../src/routes/buildings/ifc/reader.js');
+  const job = script.slice(script.indexOf('self.onmessage = async'));
+  const runaway = `self.onmessage = async ({ data: { wasm, file } }) => {
+    self.fetch = async () => new Response(wasm, { headers: { 'Content-Type': 'application/wasm' } });
+    const api = new WebIFC.IfcAPI();
+    await api.Init((name) => name, true);
+    let opened = 0;
+    try { for (; opened < 12; opened++) api.OpenModel(new Uint8Array(file)); } catch {}
+    self.postMessage({ schema: 'IFC4', storeys: Math.ceil(api.wasmModule.HEAPU8.buffer.byteLength / 1048576), spaces: opened });
+  };`;
+  await page.route('**/_app/reader-*.js', (route) => route.fulfill({ contentType: 'text/javascript', body: script.replace(job, () => runaway) }));
+  await page.goto(GATE);
+  const answer = await page.evaluate(() => {
+    const points: string[] = [];
+    for (let i = 1, size = 0; size < 24_900_000; i++) {
+      points.push(`#${i}=IFCCARTESIANPOINT((${i}.5,${i}.25,0.));`);
+      size += points[i - 1].length + 1;
+    }
+    return (window as unknown as GateWindow).gate.read(`ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n${points.join('\n')}\nENDSEC;\nEND-ISO-10303-21;\n`);
+  }) as { storeys: number; spaces: number };
+  expect(answer.storeys).toBeGreaterThan(100);
+  expect(answer.storeys).toBeLessThanOrEqual(256);
+  expect(answer.spaces).toBeGreaterThan(0);
+  expect(answer.spaces).toBeLessThan(12);
 });
 
 test('the building editor downloads nothing of the reader', async ({ page, baseURL }) => {
@@ -144,7 +187,8 @@ for (const [why, longestMs] of [['cancelled', undefined], ['slow', 1500]] as con
 }
 
 test('a reader that breaks or answers something else is reported', async ({ page }) => {
-  const answers = ['{ semicolons: "<b>1</b>" }', '{ semicolons: -1 }', '{ semicolons: 99 }', '{ semicolons: 1, more: "x" }'];
+  const fine = 'schema: "IFC4", storeys: 1';
+  const answers = [`{ ${fine}, spaces: "<b>1</b>" }`, `{ ${fine}, spaces: -1 }`, `{ ${fine}, spaces: 99 }`, `{ ${fine}, spaces: 1, more: "x" }`];
   for (const code of ['throw new Error();', ...answers.map((answer) => `onmessage = () => postMessage(${answer});`)]) {
     const { answer } = await replaced(page, code);
     expect(await answer).toBe('failed');

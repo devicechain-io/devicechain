@@ -449,5 +449,7 @@
   "reported_UNKNOWN": "Sin sala indicada",
   "reportedWhy_UNKNOWN": "La posición no se puede asignar a una sala con certeza.",
   "reported_INVALID_FIX": "Posición no utilizable",
-  "reportedWhy_INVALID_FIX": "Por ejemplo, su hora está en el futuro."
+  "reportedWhy_INVALID_FIX": "Por ejemplo, su hora está en el futuro.",
+  "ifcLarge": "Este archivo supera los 25 MB. Exporta una parte más pequeña del edificio e inténtalo de nuevo.",
+  "ifcUnavailable": "El lector de archivos de edificios no se ha cargado. Vuelve a cargar la página e inténtalo de nuevo."
 }
