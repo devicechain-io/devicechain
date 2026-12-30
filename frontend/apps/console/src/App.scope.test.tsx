@@ -72,6 +72,7 @@ beforeAll(async () => {
     import('@/routes/RegistryRoute'),
     import('@/routes/bulk-changes/BulkChangesPage'),
     import('@/routes/bulk-changes/BulkChangeDetailPage'),
+    import('@/routes/outcome-intents/OutcomeIntentsPage'),
   ]);
 }, 60_000);
 
@@ -93,7 +94,7 @@ const SCOPES = [['customer:acme'], ['group:north'], ['customer:acme', 'group:nor
 const cases = (paths: string[]) => SCOPES.flatMap((scope) => paths.map((path) => [path, scope] as [string, string[]]));
 
 describe('the route guard for a scoped member', () => {
-  it.each(cases(['/customers', '/members', '/roles/new', '/device-types', '/device-groups', '/audit', '/bulk-changes/rollout']))(
+  it.each(cases(['/customers', '/members', '/roles/new', '/device-types', '/device-groups', '/audit', '/bulk-changes/rollout', '/outcome-intents']))(
     'sends a scoped member home from %s (scope %j)',
     async (path, scope) => {
       visit(path, scope);
@@ -131,6 +132,19 @@ describe('the Bulk changes route grant', () => {
     visit(path, [], ['device:read']);
     expect(await screen.findByText(loading)).toBeTruthy();
     expect(screen.getByTestId('where').textContent).toBe(path);
+  });
+});
+
+// Stopping an outcome intent needs device:write alone, so that is enough to open the page.
+describe('the Outcome intents route grant', () => {
+  it.each([[['device:write']], [['intent:read', 'device:read']]])('opens for a whole-tenant member with %j', async (authorities) => {
+    visit('/outcome-intents', [], authorities);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Outcome intents' })).toBeTruthy();
+  });
+  it('sends a member with only device:read home', async () => {
+    visit('/outcome-intents', [], ['device:read']);
+    expect(await screen.findByText('home page')).toBeTruthy();
+    expect(gql).not.toHaveBeenCalled();
   });
 });
 

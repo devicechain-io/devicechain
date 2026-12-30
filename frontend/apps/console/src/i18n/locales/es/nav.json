@@ -16,6 +16,7 @@
   "deviceGroups": "Grupos de dispositivos",
   "commandBatches": "Lotes de comandos",
   "bulkChanges": "Cambios masivos",
+  "outcomeIntents": "Intenciones",
   "ingestFailures": "Fallos de ingesta",
   "assets": "Activos",
   "assetTypes": "Tipos de activo",
