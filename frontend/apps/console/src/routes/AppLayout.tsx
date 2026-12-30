@@ -9,6 +9,7 @@ import { SidebarInset, SidebarPage, SidebarProvider, SidebarSkipLink, SidebarTri
 import { AppSidebar, isLeaf, NAV, navLeaves, useVisibleNav } from '@/routes/AppSidebar';
 import { PageTitleContext, TopBarPath, type PageParent } from '@/components/ui/top-bar';
 import { SearchButton } from '@/components/console-search/SearchButton';
+import { AssistantButton } from '@/routes/assistant/AssistantButton';
 import { TenantChip } from '@/routes/TenantChip';
 import { TenantProvider } from '@/auth/TenantProvider';
 import { useAuth } from '@/auth/AuthProvider';
@@ -71,6 +72,7 @@ function TenantShell() {
             />
           )}
           <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">
+            <AssistantButton />
             <SearchButton pages={navLeaves(nav)} tenant />
             <TenantChip />
           </div>
