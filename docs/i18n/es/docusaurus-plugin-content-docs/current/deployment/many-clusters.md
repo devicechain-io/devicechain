@@ -141,7 +141,7 @@ Fleet no limpia nada.
 
 - Una instancia destruida sigue en el inventario como observación desactualizada. Sus entradas activas **siguen mostrando el antiguo enlace del cliente**. Retíralas una a una.
 - Para quitar un clúster, retira sus entradas, sácalo del archivo de lectores y reinicia el proceso de lectura. Ningún comando lo borra de la base de datos.
-- Una instancia reconstruida con el mismo nombre es otra instancia. Fleet no le traslada las entradas y no muestra ningún enlace para ellas.
+- Una instancia reconstruida con el mismo nombre es otra instancia. Fleet no le traslada las entradas. Las entradas antiguas **siguen mostrando el enlace antiguo**, que ahora abre la instancia nueva si tiene el mismo nombre de host. El inquilino no está allí. Retira las entradas antiguas.
 
 ## Límites {#limits}
 

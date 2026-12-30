@@ -141,7 +141,7 @@ Fleet does not clean up.
 
 - A destroyed instance stays in the inventory as a stale observation. Its active entries **still show the old customer link**. Retire them one at a time.
 - To remove a cluster, retire its entries, take it out of the readers file and restart the reading process. No command removes it from the database.
-- An instance rebuilt under the same name is a different instance. Fleet does not move entries to it, and shows no link for them.
+- An instance rebuilt under the same name is a different instance. Fleet does not move entries to it. The old entries **still show the old link**, which now opens the new instance if it has the same host name. The tenant is not there. Retire the old entries.
 
 ## Limits {#limits}
 
