@@ -3,7 +3,6 @@
 
 // Which device and which of its metrics a piece of equipment shows, and what the numbers mean. Nothing is
 // chosen for the person: a device without a chosen metric stays so, and the plan says that one is missing.
-import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, X } from 'lucide-react';
 import { SEVERITY_LEVELS, type SeverityLevel } from '@devicechain/widget-sdk/thresholds';
@@ -20,7 +19,7 @@ import { getLatestMeasurements } from '@/lib/api/device-state';
 import { optionOf } from '@/lib/api/pickers';
 import { useQuery } from '@/lib/hooks/use-query';
 import '@/i18n/lazy/buildings';
-import { MAX_LIMITS, NEW_LIMIT, STALE, linkedTo, unlinked, type Binding, type Kind } from './equipment';
+import { MAX_LIMITS, NEW_LIMIT, STALE, isMetric, linkedTo, unlinked, type Binding, type Kind } from './equipment';
 import { readingText } from './plan-device';
 import { Field } from './PointFields';
 
@@ -42,17 +41,19 @@ async function metricsOf(device: string): Promise<Metric[]> {
   const text = new Set(declared?.filter(({ dataType }) => dataType === TEXT).map(({ metricKey }) => metricKey));
   const units = new Map(declared?.map(({ metricKey, unit }) => [metricKey, unit]));
   const last = new Map(sent.filter(({ value }) => value !== null).map((reading) => [reading.name, readingText({ ...reading, unit: units.get(reading.name) ?? undefined })]));
-  return [...new Set([...units.keys(), ...last.keys()])].filter((key) => !text.has(key)).sort().map((key) => ({ key, unit: units.get(key), last: last.get(key) }));
+  return [...new Set([...units.keys(), ...last.keys()])].filter((key) => !text.has(key) && isMetric(key)).sort().map((key) => ({ key, unit: units.get(key), last: last.get(key) }));
 }
+
+/** The number and the ID of a device as one choice, so that no later answer can part them. Neither has spaces. */
+const choiceOf = ({ id, token }: NonNullable<Binding['device']>) => `${id} ${token}`;
+const offered = (row: Parameters<typeof optionOf>[0] & { id: string }) => ({ ...optionOf(row), value: choiceOf(row) });
 
 /** `refused`: the server did not find the device any more, whatever was read here before. */
 export function BindingFields({ kind, binding, refused, onChange }: { kind: Kind | 'pipe'; binding: Binding; refused: boolean; onChange: (binding: Binding) => void }) {
   const { t } = useTranslation('buildings');
   const { device, metricKey, thresholds } = binding;
   const token = device?.token;
-  /** The number of every device that was offered: the plan keeps it beside the ID. */
-  const numbers = useRef(new Map<string, string>());
-  const { current: found } = useQuery(() => (token ? getDeviceRows([token]) : Promise.resolve([])), [token]);
+  const { current: found, error: unread } = useQuery(() => (token ? getDeviceRows([token]) : Promise.resolve([])), [token]);
   const metrics = useQuery(() => (token ? metricsOf(token) : Promise.resolve([])), [token]);
   const gone = !!device && (refused || (!!found && !found.some(({ id }) => id === device.id)));
   const change = (next: Partial<Binding>) => onChange({ ...binding, ...next });
@@ -65,14 +66,14 @@ export function BindingFields({ kind, binding, refused, onChange }: { kind: Kind
     <div className="space-y-4 border-t border-border pt-4">
       <FormField label={t('device')} description={device ? undefined : t('deviceHelp')}>
         <AsyncCombobox
-          value={gone ? '' : token ?? ''}
+          value={device && !gone && (found || unread) ? choiceOf(device) : ''}
+          placeholder={gone ? undefined : token}
           search={async (nameContains) => {
             const { results, pagination } = await listDevices({ pageNumber: 1, pageSize: ASYNC_COMBOBOX_PAGE_SIZE, nameContains });
-            for (const { id, token: offered } of results) numbers.current.set(offered, id);
-            return { options: results.map(optionOf), total: pagination.totalRecords ?? undefined };
+            return { options: results.map(offered), total: pagination.totalRecords ?? undefined };
           }}
-          resolve={async (value) => { const [row] = await getDeviceRows([value]); return row ? optionOf(row) : null; }}
-          onChange={(value) => { const id = numbers.current.get(value); if (id) onChange(linkedTo(binding, { id, token: value })); else unlink(); }}
+          resolve={async (value) => { const row = found?.find((one) => choiceOf(one) === value); return row ? offered(row) : { value, label: token }; }}
+          onChange={(value) => { const [id, chosen] = value.split(' '); if (chosen) onChange(linkedTo(binding, { id, token: chosen })); else unlink(); }}
         />
       </FormField>
       {gone && <Notice role="status" action={<Button size="sm" variant="outline" onClick={unlink}>{t('areaUnlink')}</Button>}>{t('deviceGone', { token })}</Notice>}

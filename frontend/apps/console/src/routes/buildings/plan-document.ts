@@ -60,16 +60,19 @@ export function newPlan({ id, token, revision, latitude, longitude, elevationMet
 /**
  * The plan as the server stores it, names without spaces around them and heights in whole millimetres, so
  * that what was sent can be recognised again. The order follows the elevation: it is counted anew only
- * when someone moved a floor past another.
+ * when someone moved a floor past another. What stands on no floor of the plan is left out: nobody could
+ * see it, and the server would refuse the whole plan for it.
  */
 export function trimmed(plan: PlanDocument): PlanDocument {
   const up = byElevation(plan.floors);
   const inOrder = up.every((floor, i) => i === 0 || up[i - 1].order < floor.order);
   const ground = up.indexOf(groundOf(up));
+  const floorOf = ({ floorKey }: Equipment | Pipe) => plan.floors.find(({ key }) => key === floorKey);
   return { ...plan, floors: plan.floors.map((floor) => ({
     ...floor, name: floor.name.trim(), short: floor.short.trim(), z: mm(floor.z), height: mm(floor.height), order: inOrder ? floor.order : up.indexOf(floor) - ground,
     rooms: floor.rooms.map((room) => ({ ...room, name: room.name.trim() })),
-  })), ...(plan.equipment && { equipment: plan.equipment.map((body) => settledBody(body, plan.floors.find(({ key }) => key === body.floorKey)!)) }), ...(plan.pipes && { pipes: plan.pipes.map(settledPipe) }) };
+  })), ...(plan.equipment && { equipment: plan.equipment.flatMap((body) => { const of = floorOf(body); return of ? settledBody(body, of) : []; }) }),
+  ...(plan.pipes && { pipes: plan.pipes.filter(floorOf).map(settledPipe) }) };
 }
 
 const byKey = (_: string, value: unknown) => (value && typeof value === 'object' && !Array.isArray(value)

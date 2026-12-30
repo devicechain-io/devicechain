@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
 import { BindingFields } from './BindingFields';
 import {
-  KINDS, MAX_EQUIPMENT, MAX_PIECES, MAX_PIPES, PORTS, SIDES, equipmentAt, equipmentProblem, footprint, isDrawable, isPlaced, newEquipment, newPipe, piecesOf, pipeAt, pipeProblem, pipeWay, pipesOf,
+  KINDS, MAX_EQUIPMENT, MAX_PIECES, MAX_PIPES, PORTS, SIDES, equipmentProblem, footprint, isDrawable, isPlaced, newEquipment, newPipe, pieceAt, piecesOf, pipeProblem, pipeWay, pipesOf,
   portAt, portPlace, roomOf, type Equipment, type Kind, type Metres3, type Pipe, type Port,
 } from './equipment';
 import { PipeFields } from './PipeFields';
@@ -97,14 +97,15 @@ export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask,
     choose(added.key);
     say(t('pipe_from'));
   }
-  function putPipe(point: Point) {
+  function putPipe(point: Point, reach: number) {
     if (open === 'bend') {
       const at = pipe!.bends.findIndex(isOpen);
       changePipe({ bends: pipe!.bends.map((bend, i) => (i === at ? [point[0], point[1], bend[2]] : bend)) });
       return say(t('bendSet', { number: at + 1, place: placeText(point, true, t) }));
     }
-    const end = portAt(joinable.filter(({ key }) => open === 'from' || key !== pipe!.from.equipmentKey), point);
-    if (!end || !open) return;
+    const end = portAt(joinable.filter(({ key }) => open === 'from' || key !== pipe!.from.equipmentKey), point, reach);
+    if (!open) return;
+    if (!end) return say(t(`pipe_${open}`));
     changePipe({ [open]: end });
     const set = t(open === 'from' ? 'pipeStarts' : 'pipeEnds', { port: t(`port_${end.port as Port}`, { name: nameOf(here.find(({ key }) => key === end.equipmentKey)!) }) });
     say(open === 'from' && !pipe!.to.port ? `${set} ${t('pipe_to')}` : set);
@@ -163,7 +164,7 @@ export function PlaceEquipment({ picture, lie, plan, floor, refused = null, ask,
           pipes={pipesHere.map((one) => ({ key: one.key, way: pipeWay(one, here).map(([x, y]) => [x, y] as const), metres: one.diameter, chosen: one === pipe }))}
           onPoint={open ? putPipe : body && (moving || !isPlaced(body)) ? put : undefined}
           onCancel={moving ? () => choose(chosen) : undefined}
-          onLook={(point, reach) => choose((equipmentAt(here, point, reach) ?? pipeAt(pipesHere, here, point, reach))?.key)}
+          onLook={(point, reach) => choose(pieceAt(here, pipesHere, point, reach)?.key)}
           lookKeys={t('keysEquipment')}
         />
         <p role="status" className="min-h-5 text-sm">{said}</p>

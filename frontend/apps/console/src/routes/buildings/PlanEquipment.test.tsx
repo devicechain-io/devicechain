@@ -113,6 +113,18 @@ it('a click means the equipment at that place, else the room', () => {
   expect(onRoom).toHaveBeenCalledWith('plant');
 });
 
+it('a click on a small sign means what it stands for, also over the outline of something larger', () => {
+  // The tank is nearest to every click and larger than the distance between the two.
+  const { onEquipment } = show([piece('v', { kind: 'valve', base: [3, 4, 0], size: [0.3, 0.3, 0.3] }), piece('t', { kind: 'tank', base: [3.45, 4, 0], size: [0.8, 0.8, 1] })]);
+  const { left, width } = symbol('v').style;
+  expect(width).toBe(`${TINY}px`);
+  const [ring] = [corners(outline('t'))];
+  const x = parseFloat(left) + 6;
+  expect(x).toBeGreaterThan(Math.min(...ring.map(([right]) => right)));
+  fireEvent.click(document.querySelector('[data-room="Plant room"]')!, { clientX: x, clientY: parseFloat(symbol('v').style.top) });
+  expect(onEquipment.mock.lastCall![0].key).toBe('v');
+});
+
 describe('close together', () => {
   const box = { width: 600, height: 400 };
   const room: Point[] = [[0, 0], [600, 0], [600, 400], [0, 400]];
@@ -129,6 +141,15 @@ describe('close together', () => {
     const both = place(row({ 2: { value: 95 } }), [], 'v3');
     expect(both.get('v3')).toEqual({ left: 154, top: 100, size: ART });
     expect(both.get('v2')).not.toMatchObject({ left: 136, size: ART });
+  });
+
+  it('a full floor is laid out without going through every marker for every try', () => {
+    let read = 0;
+    const pins = Array.from({ length: 2000 }, (_, i) => ({ get left() { read++; return (i * 37) % 690; }, top: (i * 53) % 370, width: 30, height: 30 }));
+    const drawn = Array.from({ length: 200 }, (_, i) => at(`v${i}`, (i * 71) % 600, (i * 43) % 400, i % 2 ? { value: 95 } : {}));
+    place(drawn, pins);
+    // Not even once for each piece and marker: only those close by count.
+    expect(read).toBeLessThan(200 * 2000 / 2);
   });
 
   it('it goes beside a device marker on it, but into no other room', () => {
