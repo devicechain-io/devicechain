@@ -17,6 +17,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	gql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -48,6 +49,116 @@ func buildingWire(t *testing.T) (context.Context, *model.Api) {
 	d.Token, d.Name.String, d.Name.Valid = "meter", "Meter", true
 	require.NoError(t, db.Create(d).Error)
 	return ctx, api
+}
+
+func TestBuildingEquipmentAccess(t *testing.T) {
+	ctx, api := buildingWire(t)
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "true")
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "true")
+	writer := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "editor", Tenant: "acme", Authorities: []string{"device:write"}})
+	plain, equipped := equipmentWireDocs()
+	const create = `mutation($doc:String!){createBuilding(request:{token:"annex",name:"Annex",document:$doc}){token}}`
+	const save = `mutation($ts:String!, $doc:String!){saveBuildingDraft(token:"hq",expectedUpdatedAt:$ts,document:$doc){updatedAt}}`
+	const rollback = `mutation($ts:String!){rollbackBuilding(token:"hq",version:2,expectedUpdatedAt:$ts){updatedAt}}`
+	const draft = `{buildingDraft(token:"hq"){document}}`
+	const version = `{buildingVersion(token:"hq",version:2)}`
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		stamp := func() string {
+			b, err := api.BuildingByToken(ctx, "hq")
+			require.NoError(t, err)
+			return *gql.FormatTime(b.UpdatedAt)
+		}
+		vars := map[string]any{"doc": equipped, "ts": stamp()}
+		deny := func(name, query string) {
+			res := s.Exec(writer, query, "", vars)
+			if len(res.Errors) != 1 || res.Errors[0].Extensions["code"] != "FORBIDDEN" || strings.Contains(string(res.Data), "meter") {
+				t.Errorf("%s: expected FORBIDDEN without document, got %v", name, res.Errors)
+			}
+		}
+		deny("create", create)
+		deny("save", save)
+		vars["ts"] = stamp()
+		vars["doc"] = plain
+		require.Empty(t, s.Exec(writer, save, "", vars).Errors)
+		require.Empty(t, s.Exec(writer, draft, "", nil).Errors)
+		b, err := api.SaveBuildingDraft(ctx, "hq", stamp(), equipped)
+		require.NoError(t, err)
+		_, err = api.PublishBuilding(ctx, "hq", *gql.FormatTime(b.UpdatedAt), 0, "editor")
+		require.NoError(t, err)
+		vars["ts"] = stamp()
+		deny("draft", draft)
+		deny("replace", save)
+		deny("rollbackOverEquipment", strings.Replace(rollback, "version:2", "version:1", 1))
+		for _, right := range []auth.Authority{auth.LocationInstalledRead, auth.LocationRead} {
+			full := withAuthorities(ctx, auth.DeviceWrite, right)
+			require.Contains(t, string(s.Exec(full, draft, "", nil).Data), "meter")
+			require.Contains(t, string(s.Exec(full, version, "", nil).Data), "meter")
+		}
+		reader := withAuthorities(ctx, auth.DeviceRead)
+		projected, err := api.PublishedBuilding(reader, "hq")
+		require.NoError(t, err)
+		require.NotContains(t, string(projected.Version.Document), "meter")
+		require.NotContains(t, string(projected.Version.Document), `"base"`)
+		live := s.Exec(reader, buildingQuery, "", nil)
+		require.Empty(t, live.Errors)
+		require.JSONEq(t, `{"view":{"positionWithheld":true,"floor":{"rooms":[{"name":"Lab","devices":[]}]},"placements":[]}}`, string(live.Data))
+		_, err = api.SaveBuildingDraft(ctx, "hq", stamp(), plain)
+		require.NoError(t, err)
+		vars["ts"] = stamp()
+		deny("version", version)
+		deny("rollback", rollback)
+		t.Setenv("DC_BUILDINGS_V3_WRITES", "false")
+		vars["doc"] = equipped
+		deny("saveDisabled", save)
+		deny("createDisabled", create)
+	})
+}
+
+func equipmentWireDocs() (string, string) {
+	plain := strings.Replace(buildingDoc, `"schemaVersion":1`, `"schemaVersion":3,"equipment":[]`, 1)
+	equipped := strings.Replace(plain, `"equipment":[]`, `"equipment":[{"key":"p1","label":"Feed","kind":"pump","floorKey":"g","roomKey":"a",`+
+		`"base":[1,2,1],"yawDegrees":90,"size":[1,1,1],"binding":{"device":{"id":"1","token":"meter"},"metricKey":"rpm","thresholds":[],"staleAfterSeconds":180}}]`, 1)
+	return plain, equipped
+}
+
+func TestBuildingDeviceLockConflict(t *testing.T) {
+	ctx, api := buildingWire(t)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "true")
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "true")
+	_, equipped := equipmentWireDocs()
+	b, err = api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), equipped)
+	require.NoError(t, err)
+	_, err = api.PublishBuilding(ctx, "hq", *gql.FormatTime(b.UpdatedAt), 0, "editor")
+	require.NoError(t, err)
+	b, err = api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	q := api.RDB.DB(ctx).Callback().Query()
+	require.NoError(t, q.Before("gorm:query").Register("test:building-lock", func(tx *gorm.DB) {
+		if tx.Statement.Table == "devices" {
+			tx.AddError(&pgconn.PgError{Code: "55P03"})
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, q.Remove("test:building-lock")) })
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		const publish = `mutation($ts:String!){publishBuilding(token:"hq",expectedUpdatedAt:$ts,expectedEpoch:"0"){version}}`
+		vars := map[string]any{"ts": *gql.FormatTime(b.UpdatedAt), "doc": equipped}
+		for _, query := range []string{
+			`mutation($doc:String!){createBuilding(request:{token:"annex",name:"Annex",document:$doc}){token}}`,
+			`mutation($ts:String!, $doc:String!){saveBuildingDraft(token:"hq",expectedUpdatedAt:$ts,document:$doc){updatedAt}}`,
+			publish,
+			`mutation($ts:String!){rollbackBuilding(token:"hq",version:2,expectedUpdatedAt:$ts){updatedAt}}`,
+		} {
+			e := onlyError(t, execServed(t, ctx, query, vars))
+			require.Equal(t, "STALE_WRITE", e.Extensions["code"], "%s: %s", query, e.Message)
+		}
+	})
 }
 
 func TestBuildingRoomOnly(t *testing.T) {

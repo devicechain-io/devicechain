@@ -24,6 +24,10 @@ func lockBuildingEdit(tx *gorm.DB, token, expectedUpdatedAt string) (*Building, 
 	if err := rdb.RefuseIfMoved(b.UpdatedAt, &expectedUpdatedAt, ErrBuildingConflict); err != nil {
 		return nil, err
 	}
+	// Check the locked draft too. A plain replacement could erase equipment.
+	if err := checkStoredPlanAccess(tx.Statement.Context, b.Draft); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
@@ -31,6 +35,9 @@ func lockBuildingEdit(tx *gorm.DB, token, expectedUpdatedAt string) (*Building, 
 func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, error) {
 	plan, _, err := readBuildingDocument(raw, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := plan.checkPositions(tx.Statement.Context); err != nil {
 		return nil, err
 	}
 	if err := plan.checkWrite(); err != nil {
@@ -195,7 +202,7 @@ func (api *Api) RollbackBuilding(ctx context.Context, token string, number int32
 }
 
 func (api *Api) BuildingVersions(ctx context.Context, token string, page *VersionListArgs) ([]BuildingVersion, error) {
-	b, err := api.BuildingByToken(ctx, token)
+	b, err := api.buildingByToken(ctx, token, false)
 	if err != nil {
 		return nil, err
 	}
@@ -210,12 +217,15 @@ func (api *Api) BuildingVersions(ctx context.Context, token string, page *Versio
 }
 
 func (api *Api) BuildingVersion(ctx context.Context, token string, number int32) (*BuildingVersion, error) {
-	b, err := api.BuildingByToken(ctx, token)
+	b, err := api.buildingByToken(ctx, token, false)
 	if err != nil {
 		return nil, err
 	}
 	var v BuildingVersion
 	if err := buildingVersion(api.RDB.DB(ctx), b.ID, number, &v); err != nil {
+		return nil, err
+	}
+	if err := checkStoredPlanAccess(ctx, v.Document); err != nil {
 		return nil, err
 	}
 	return &v, nil

@@ -69,6 +69,11 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 		if err != nil {
 			return err
 		}
+		// The public projection needs the rooms even when the raw plan is withheld.
+		if plan.checkPositions(ctx) != nil {
+			plan.Equipment = []planEquipment{}
+			plan.Pipes = nil
+		}
 		live.Version.Document, err = plan.unbindMissing(tx, live.Version.Document, readPublished)
 		if err != nil {
 			return err

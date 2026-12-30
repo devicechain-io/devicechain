@@ -110,7 +110,7 @@ func (plan *buildingPlan) ground() *planFloor {
 // Resolve identifiers in this tenant. editPlacement rechecks both rows
 // under lock, including the version that selected the room and floor.
 func (api *Api) BuildingPlacement(ctx context.Context, token string, edit PlacementEdit, key string, point *geo.Local) (int64, error) {
-	b, err := api.BuildingByToken(ctx, token)
+	b, err := api.buildingByToken(ctx, token, false)
 	if err != nil {
 		return 0, err
 	}
