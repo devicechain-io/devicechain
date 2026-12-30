@@ -31,7 +31,7 @@ const things: [string, string | null, string, Corner | null, [string, number | s
 const building = { token: 'juniper-house', name: 'Juniper House', updatedAt: '2026-12-20T10:00:00Z', publishedVersion: 3, placementEpoch: '9' };
 const lie = { widthPx: 1500, heightPx: 900, originX: 40, originY: 850, metresPerPixel: 0.025, turnDegrees: 0 };
 const plan = (withheld = false) => ({ publishedBuilding: {
-  building, positionWithheld: withheld,
+  building, positionWithheld: withheld, equipment: [], pipes: [],
   floors: [{
     key: 'g', name: 'Ground floor', short: 'G', order: 0, z: 0, height: 3, picture: withheld ? null : { token: 'pic', ...lie },
     rooms: shapes.map(([key, name, corners]) => ({
@@ -404,14 +404,15 @@ test('the flat plan never asks for three.js, a choice stays from view to view, a
 
 test('equipment sent with the plan shows the last reading of its device, in the list and in 3D', async ({ page, baseURL }) => {
   const piece = (key: string, label: string, kind: string, [x, y]: Corner, token: string | null, metricKey: string, more: Json = {}) => ({
-    key, label, kind, floorKey: 'g', roomKey: 'plant', base: [x, y, 0], yawDegrees: 0, size: [1.5, 1.5, 1.5], binding: { device: token && { token }, metricKey, thresholds: [], staleAfterSeconds: 180, ...more },
+    key, label, kind, floorKey: 'g', roomKey: 'plant', base: { x, y, z: 0 }, yawDegrees: 0, size: { width: 1.5, depth: 1.5, height: 1.5 }, binding: { device: token && { token }, metricKey, onAt: null, thresholds: [], staleAfterSeconds: 180, min: null, max: null, ...more },
   });
   const equipment = [
     piece('p1', 'Circulation pump', 'pump', [6, 3], 'pump-1', 'speed'), piece('p2', 'Standby pump', 'pump', [12, 3], 'pump-2', 'speed'),
     piece('t1', 'Heating buffer', 'tank', [6, 9], 'tank-1', 'level', { min: 0, max: 100 }), piece('v1', 'Bypass valve', 'valve', [12, 9], null, ''), piece('f1', 'Extract fan', 'fan', [17, 9], 'fan-1', 'power'),
   ];
+  const pipes = [{ key: 'l1', label: 'Supply line', floorKey: 'g', diameter: 0.2, from: { equipmentKey: 'p1', port: 'out' }, to: { equipmentKey: 'p2', port: 'in' }, bends: [{ x: 9, y: 3, z: 0.75 }], binding: { ...equipment[0].binding, device: { token: 'pump-1' }, metricKey: 'flow' } }];
   await page.clock.setFixedTime('2026-12-29T08:06:00Z');
-  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => ({ publishedBuilding: { ...plan().publishedBuilding, equipment } }) });
+  await serve(page, baseURL!, 'light', 1440, 'en', { PublishedBuilding: () => ({ publishedBuilding: { ...plan().publishedBuilding, equipment, pipes } }) });
   await page.goto('/buildings/juniper-house');
   const row = (name: string) => page.locator('[data-equipment]').filter({ hasText: name });
   await expect(row('Circulation pump')).toContainText('Pump · Running');
@@ -419,6 +420,7 @@ test('equipment sent with the plan shows the last reading of its device, in the 
   await expect(row('Heating buffer')).toContainText('Tank · 72 % full');
   await expect(row('Bypass valve')).toContainText('No device linked');
   await expect(row('Extract fan')).toContainText('No numeric reading');
+  await expect(row('Supply line')).toContainText('Circulation pump → Standby pump');
   await row('Circulation pump').click();
   await expect(page.getByTestId('chosen-equipment').getByRole('link', { name: 'Pump 1' })).toHaveAttribute('href', '/devices/pump-1');
   await page.getByRole('radio', { name: '3D with walls' }).click();
