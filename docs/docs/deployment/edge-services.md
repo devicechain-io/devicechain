@@ -999,7 +999,7 @@ The source in the plan names the same nodes:
 }
 ```
 
-The agent asks for the values at each interval. It stores a value only if it is a single finite number with the status Good and no further remark. Anything else, such as Bad or Uncertain quality, text, true or false, and arrays, stores nothing and counts as a fault. `scale` and `offset` work as for Modbus. Subscriptions are not supported yet. The agent does not browse the server, and it does not follow other addresses the server names.
+The agent asks for the values at each interval. It stores a value only if it is a single finite number with the status Good and no further remark. Anything else, such as Bad or Uncertain quality, text, true or false, arrays, and 64-bit integers too large to store exactly, stores nothing and counts as a fault. The time stored is when the agent read the value; the server's quality mark is what says whether the value is current. `scale` and `offset` work as for Modbus. Subscriptions are not supported yet. The agent does not browse the server, and it does not follow other addresses the server names.
 
 ### The spool {#the-spool}
 

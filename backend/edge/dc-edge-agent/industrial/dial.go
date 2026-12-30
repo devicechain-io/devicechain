@@ -49,10 +49,12 @@ func (s *Supervisor) dialer(ctx context.Context, name string) Dial {
 		if err != nil {
 			return nil, err
 		}
-		unlink := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		if e.Driver == OPCUA {
+			// The one thing that may still leave after the end is the request to close the session.
+			unlink := context.AfterFunc(ctx, func() { time.AfterFunc(uaCloseTime, func() { _ = conn.Close() }) })
 			return &uaConn{TCPConn: conn.(*net.TCPConn), endpoint: e, identity: id, may: may, unlink: unlink}, nil
 		}
+		unlink := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		return &readOnlyConn{Conn: conn, endpoint: e, may: may, unlink: unlink}, nil
 	}
 }

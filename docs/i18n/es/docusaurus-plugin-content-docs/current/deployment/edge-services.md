@@ -1042,7 +1042,7 @@ La fuente del plan nombra los mismos nodos:
 }
 ```
 
-El agente pide los valores en cada intervalo. Guarda un valor solo si es un único número finito con el estado Good y sin ninguna otra observación. Lo demás, como la calidad Bad o Uncertain, los textos, los valores verdadero o falso y las matrices, no guarda nada y cuenta como fallo. `scale` y `offset` funcionan igual que en Modbus. Las suscripciones todavía no se admiten. El agente no explora el servidor ni sigue otras direcciones que este indique.
+El agente pide los valores en cada intervalo. Guarda un valor solo si es un único número finito con el estado Good y sin ninguna otra observación. Lo demás, como la calidad Bad o Uncertain, los textos, los valores verdadero o falso, las matrices y los enteros de 64 bits demasiado grandes para guardarse con exactitud, no guarda nada y cuenta como fallo. La hora guardada es la de la lectura del agente; la marca de calidad del servidor es la que indica si el valor está al día. `scale` y `offset` funcionan igual que en Modbus. Las suscripciones todavía no se admiten. El agente no explora el servidor ni sigue otras direcciones que este indique.
 
 ### El almacén local {#the-spool}
 

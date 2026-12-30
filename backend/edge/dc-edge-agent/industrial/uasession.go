@@ -17,6 +17,7 @@ import (
 	"github.com/gopcua/opcua/uacp"
 	"github.com/gopcua/opcua/uapolicy"
 	"github.com/gopcua/opcua/uasc"
+	"golang.org/x/time/rate"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
 )
@@ -24,8 +25,12 @@ import (
 const (
 	uaTimeout     = 5 * time.Second
 	uaKeyLifetime = time.Hour
-	// maxReadNodes is the most nodes one request asks for, besides the namespaces.
-	maxReadNodes = 100
+	// uaCloseTime is how long a session has to be closed when its plan has ended. Then the
+	// connection is cut. A server keeps a session that was not closed until it times out.
+	uaCloseTime = time.Second
+	// maxReadNodes is the most points in one request. With the namespaces that makes 100 nodes,
+	// which is where some servers draw the line.
+	maxReadNodes = 99
 )
 
 var errNamespacesChanged = errors.New("the server's namespaces changed")
@@ -52,6 +57,7 @@ func (c *uaConn) Close() error {
 type uaSession struct {
 	conn    *uaConn
 	channel *uasc.SecureChannel
+	limit   *rate.Limiter
 	// broken has a value once the connection or a renewal of its keys failed.
 	broken chan error
 	token  *ua.NodeID
@@ -62,8 +68,8 @@ type uaSession struct {
 }
 
 // openSession takes the connection over: it is closed when this fails or the session is closed.
-func openSession(ctx context.Context, conn *uaConn, idle time.Duration) (_ *uaSession, err error) {
-	s := &uaSession{conn: conn, broken: make(chan error, 1)}
+func openSession(ctx context.Context, conn *uaConn, limit *rate.Limiter, idle time.Duration) (_ *uaSession, err error) {
+	s := &uaSession{conn: conn, limit: limit, broken: make(chan error, 1)}
 	defer func() {
 		if err != nil {
 			s.close()
@@ -224,6 +230,9 @@ func (s *uaSession) request(ctx context.Context, nodes []*ua.NodeID) (namespaces
 	for _, n := range append([]*ua.NodeID{namespaceArray}, nodes...) {
 		req.NodesToRead = append(req.NodesToRead, &ua.ReadValueID{NodeID: n, AttributeID: ua.AttributeIDValue, DataEncoding: &ua.QualifiedName{}})
 	}
+	if err := s.limit.Wait(ctx); err != nil {
+		return nil, nil, err
+	}
 	res, err := ask[*ua.ReadResponse](ctx, s, req)
 	if err != nil {
 		return nil, nil, err
@@ -241,16 +250,19 @@ func (s *uaSession) request(ctx context.Context, nodes []*ua.NodeID) (namespaces
 	return namespaces, res.Results[1:], nil
 }
 
-// ask is the only way a request leaves. Permission is looked up for each one.
+// ask is the only way a request leaves. Permission is looked up for each one, except to close the
+// session: that asks nothing of the equipment, and has to work when permission has ended.
 func ask[T ua.Response](ctx context.Context, s *uaSession, req ua.Request) (answer T, err error) {
 	if !s.allowed(req) {
 		return answer, ErrNotAllowed
 	}
-	if err := s.conn.may(); err != nil {
-		return answer, err
-	}
-	if err := s.conn.identity.valid(time.Now()); err != nil {
-		return answer, err
+	if _, closing := req.(*ua.CloseSessionRequest); !closing {
+		if err := s.conn.may(); err != nil {
+			return answer, err
+		}
+		if err := s.conn.identity.valid(time.Now()); err != nil {
+			return answer, err
+		}
 	}
 	err = s.channel.SendRequest(ctx, req, s.token, func(res ua.Response) error {
 		var ok bool
@@ -288,7 +300,7 @@ func (s *uaSession) onList(at *ua.NodeID) bool {
 // close lets the server forget the session, when there is still a connection to say so on.
 func (s *uaSession) close() {
 	if s.token != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), uaCloseTime)
 		_, _ = ask[*ua.CloseSessionResponse](ctx, s, &ua.CloseSessionRequest{DeleteSubscriptions: true})
 		cancel()
 	}

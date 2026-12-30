@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/gopcua/opcua/uapolicy"
 	"github.com/gopcua/opcua/uasc"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
 )
@@ -36,7 +38,9 @@ type uaServer struct {
 	address, elsewhere string
 	shows              atomic.Pointer[party] // whose certificate is in the answer to CreateSession
 	accepted, ended    atomic.Int32
-	revised            atomic.Int64 // how long the server says it keeps a session; 0: as asked
+	reads              atomic.Int32
+	hang               chan struct{} // when set, the answer to CloseSession waits for it
+	revised            atomic.Int64  // how long the server says it keeps a session; 0: as asked
 	logins             chan string
 	nonce, client      []byte
 }
@@ -76,10 +80,16 @@ func startUA(t *testing.T, who party, address, elsewhere string, namespaces ...s
 	u.RegisterHandler(id.ActivateSessionRequest_Encoding_DefaultBinary, u.activate)
 	u.RegisterHandler(id.CloseSessionRequest_Encoding_DefaultBinary, func(_ *uasc.SecureChannel, r ua.Request, _ uint32) (ua.Response, error) {
 		u.ended.Add(1)
+		if u.hang != nil {
+			<-u.hang
+		}
 		return &ua.CloseSessionResponse{ResponseHeader: header(r)}, nil
 	})
-	require.NoError(t, u.Start(t.Context()))
-	t.Cleanup(func() { _ = u.Close() })
+	u.RegisterHandler(id.ReadRequest_Encoding_DefaultBinary, u.read)
+	// Not the test's context: that ends before the clean-up, and the server would no longer answer.
+	ctx, cancel := context.WithCancel(context.Background())
+	require.NoError(t, u.Start(ctx))
+	t.Cleanup(func() { _ = u.Close(); cancel() })
 	return u
 }
 
@@ -100,6 +110,24 @@ func (u *uaServer) spoil(name string) {
 func header(r ua.Request) *ua.ResponseHeader {
 	return &ua.ResponseHeader{Timestamp: time.Now(), RequestHandle: r.Header().RequestHandle, ServiceDiagnostics: &ua.DiagnosticInfo{},
 		StringTable: []string{}, AdditionalHeader: ua.NewExtensionObject(nil)}
+}
+
+// read takes 100 nodes at most, as some servers do.
+func (u *uaServer) read(_ *uasc.SecureChannel, r ua.Request, _ uint32) (ua.Response, error) {
+	u.reads.Add(1)
+	nodes := r.(*ua.ReadRequest).NodesToRead
+	if len(nodes) > 100 {
+		return nil, ua.StatusBadTooManyOperations
+	}
+	res := &ua.ReadResponse{ResponseHeader: header(r)}
+	for _, n := range nodes {
+		ns, err := u.Namespace(int(n.NodeID.Namespace()))
+		if err != nil {
+			return nil, err
+		}
+		res.Results = append(res.Results, ns.Attribute(n.NodeID, n.AttributeID))
+	}
+	return res, nil
 }
 
 // create sends the client elsewhere in every address it gives.
@@ -181,7 +209,7 @@ func connectUA(t *testing.T, s *Supervisor) (*uaSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	session, err := openSession(t.Context(), conn.(*uaConn), time.Minute)
+	session, err := openSession(t.Context(), conn.(*uaConn), rate.NewLimiter(rate.Inf, 1), time.Minute)
 	if err == nil {
 		t.Cleanup(session.close)
 	}
@@ -308,6 +336,10 @@ func TestUAOnlyListedReadsLeave(t *testing.T) {
 		return &ua.ReadRequest{NodesToRead: []*ua.ReadValueID{{NodeID: listed, AttributeID: ua.AttributeIDValue}, {NodeID: n, AttributeID: a}}}
 	}
 	require.True(t, session.allowed(one(listed, ua.AttributeIDValue)))
+	full := &ua.ReadRequest{NodesToRead: slices.Repeat(one(listed, ua.AttributeIDValue).NodesToRead, 50)}
+	require.True(t, session.allowed(full))
+	full.NodesToRead = append(full.NodesToRead, full.NodesToRead[0])
+	require.False(t, session.allowed(full), "101 nodes")
 	other, err := temperature("").At(listed.Namespace() + 1)
 	require.NoError(t, err)
 	for _, req := range []ua.Request{
@@ -366,10 +398,14 @@ func TestUASessionEndsWithItsPlan(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	conn, err := s.dialer(ctx, "line")(ctx)
 	require.NoError(t, err)
-	session, err := openSession(ctx, conn.(*uaConn), time.Minute)
+	session, err := openSession(ctx, conn.(*uaConn), rate.NewLimiter(rate.Inf, 1), time.Minute)
 	require.NoError(t, err)
+	reads := u.reads.Load()
 	cancel()
-	require.Error(t, <-session.broken)
+	_, err = session.read(context.Background(), nil)
+	require.ErrorIs(t, err, ErrStopped)
+	require.Error(t, <-session.broken, "nobody closed it, so it was cut")
+	require.Equal(t, reads, u.reads.Load())
 	session.close()
 	require.Zero(t, u.ended.Load())
 }

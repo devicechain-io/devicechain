@@ -4,14 +4,18 @@
 package industrial
 
 import (
+	"errors"
 	"fmt"
 	"math"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gopcua/opcua/ua"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
 )
@@ -44,7 +48,8 @@ func TestUAPlan(t *testing.T) {
 	o.Nodes = nil
 	_, err := s.Judge([]byte(line))
 	require.Error(t, err)
-	require.Equal(t, 3, Source{Driver: OPCUA, Points: make([]Point, 201)}.requests())
+	require.Equal(t, 1, Source{Driver: OPCUA, Points: make([]Point, 99)}.requests())
+	require.Equal(t, 2, Source{Driver: OPCUA, Points: make([]Point, 100)}.requests())
 }
 
 func TestUANumbers(t *testing.T) {
@@ -56,6 +61,14 @@ func TestUANumbers(t *testing.T) {
 	for _, v := range []any{true, "7", time.Now(), []float64{7}, []uint8{7}, []int32{7, 8}, ua.StatusCode(7), math.NaN(), math.Inf(1), float32(math.Inf(-1))} {
 		_, err := number(&ua.DataValue{Value: ua.MustVariant(v)})
 		require.Error(t, err, "%T", v)
+	}
+	for _, v := range []any{uint64(1 << 53), int64(-1 << 53), int64(math.MinInt64), uint64(3 << 62)} {
+		_, err := number(&ua.DataValue{Value: ua.MustVariant(v)})
+		require.NoError(t, err, "%d is exact", v)
+	}
+	for _, v := range []any{uint64(1<<53 + 1), int64(1<<53 + 1), int64(-1<<53 - 1), int64(math.MaxInt64), uint64(math.MaxUint64)} {
+		_, err := number(&ua.DataValue{Value: ua.MustVariant(v)})
+		require.Error(t, err, "%d is not", v)
 	}
 	_, err := number(&ua.DataValue{})
 	require.Error(t, err)
@@ -138,9 +151,63 @@ func TestUALongIntervalsCloseTheSession(t *testing.T) {
 		if c.closed {
 			require.Eventually(t, func() bool { return u.ended.Load() == before+1 }, 10*time.Second, 10*time.Millisecond)
 		}
-		s.Set(nil, 0)
 		if !c.closed {
 			require.Equal(t, before, u.ended.Load())
 		}
+		s.Set(nil, 0)
 	}
+}
+
+// The end of a plan gives the session back to the server, and does not wait for a server that does
+// not answer.
+func TestUAPlanEndClosesTheSession(t *testing.T) {
+	who := newParty(t, "server", time.Now().Add(time.Hour))
+	u := startUA(t, who, "", "127.0.0.1:1", uaLine1, uaLine2)
+	s, _ := uaSite(t, u.address, who.cert, who)
+	run := func(end func()) {
+		t.Helper()
+		before, _ := s.Counts()
+		s.Set(judged(t, s, line), time.Hour)
+		require.Eventually(t, func() bool { kept, _ := s.Counts(); return kept > before }, 10*time.Second, 10*time.Millisecond)
+		end()
+		select {
+		case <-s.workers:
+		default:
+			t.Fatal("the worker is still there")
+		}
+	}
+	run(func() { s.Set(nil, 0) })
+	require.Equal(t, int32(1), u.ended.Load())
+	run(func() {
+		require.NoError(t, os.WriteFile(s.site.StopFile, nil, 0o600))
+		s.Renew(time.Hour)
+	})
+	require.Equal(t, int32(2), u.ended.Load(), "stopped at the site")
+	require.NoError(t, os.Remove(s.site.StopFile))
+
+	u.hang = make(chan struct{})
+	defer close(u.hang)
+	run(func() { s.Set(nil, 0) })
+	require.Equal(t, int32(3), u.ended.Load())
+}
+
+// Every read takes a permit, the one that opens a session too, and no request is larger than what a
+// server with a limit of 100 nodes takes.
+func TestUAReadsTakePermitsAndFitTheServer(t *testing.T) {
+	who := newParty(t, "server", time.Now().Add(time.Hour))
+	u := startUA(t, who, "", "127.0.0.1:1", uaLine1)
+	s, _ := uaSite(t, u.address, who.cert, who)
+	limit := rate.NewLimiter(rate.Every(1000*time.Hour), 10)
+	points := slices.Repeat([]Point{{Namespace: uaLine1, Node: "s=Temperature"}}, 100)
+	enough := errors.New("enough")
+	err := newOPCUA(limit)(t.Context(), Source{Driver: OPCUA, IntervalSeconds: 60, Points: points}, s.dialer(t.Context(), "line"), func(samples []Sample) error {
+		require.Len(t, samples, 100)
+		for _, sample := range samples {
+			require.NoError(t, sample.Err)
+		}
+		return enough
+	})
+	require.ErrorIs(t, err, enough)
+	require.Equal(t, int32(3), u.reads.Load())
+	require.InDelta(t, 7, limit.Tokens(), 0.01)
 }

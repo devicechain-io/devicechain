@@ -398,9 +398,11 @@ An OPC UA server has `opcua` in place of `registers`:
   the platform. There is no local secret store for them: the agent's user can read either.
 - The plan's points have `namespace` and `node` in place of the register settings. The namespace is a URI;
   its number is looked up for each session and checked with every answer.
-- Values are asked for at each interval, 100 nodes in one request. Only one finite number of plain Good
-  quality is stored. With an interval over 5 minutes, or over what the server keeps a session for, the
-  session is closed between rounds.
+- Values are asked for at each interval, at most 100 nodes in one request: 99 points and the server's
+  namespace list, which is read although the site does not list it. Only one finite number of plain Good
+  quality is stored, and a 64-bit integer only if it fits a float64 exactly. With an interval over
+  5 minutes, or over what the server keeps a session for, the session is closed between rounds. When a
+  plan ends, the session has one second to be closed; then the connection is cut.
 - Only reads of listed nodes are sent. The agent uses the protocol library's lower layers and not its
   client, which would connect and reconnect by itself.
 - **A device token that is used again** is treated as for any local device. The spool knows a child by

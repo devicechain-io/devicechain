@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"time"
 
@@ -36,9 +37,9 @@ func newOPCUA(limit *rate.Limiter) Driver {
 		for {
 			var failed error
 			if session == nil {
-				session, failed = dialSession(ctx, dial, 2*min(src.interval(), uaKeepOpen)+4*uaTimeout)
+				session, failed = dialSession(ctx, dial, limit, 2*min(src.interval(), uaKeepOpen)+4*uaTimeout)
 			}
-			samples, err := uaRound(ctx, limit, session, src.Points, failed)
+			samples, err := uaRound(ctx, session, src.Points, failed)
 			if err := emit(samples); err != nil {
 				return err
 			}
@@ -59,7 +60,7 @@ func newOPCUA(limit *rate.Limiter) Driver {
 	}
 }
 
-func dialSession(ctx context.Context, dial Dial, idle time.Duration) (*uaSession, error) {
+func dialSession(ctx context.Context, dial Dial, limit *rate.Limiter, idle time.Duration) (*uaSession, error) {
 	conn, err := dial(ctx)
 	if err != nil {
 		return nil, err
@@ -69,18 +70,15 @@ func dialSession(ctx context.Context, dial Dial, idle time.Duration) (*uaSession
 		_ = conn.Close()
 		return nil, fmt.Errorf("the endpoint is not set up for %s", OPCUA)
 	}
-	return openSession(ctx, c, idle)
+	return openSession(ctx, c, limit, idle)
 }
 
 // uaRound reads every point once. After the first failure the rest are not asked for. A bad answer
 // for one node is a fault of that point only.
-func uaRound(ctx context.Context, limit *rate.Limiter, session *uaSession, points []Point, failed error) ([]Sample, error) {
+func uaRound(ctx context.Context, session *uaSession, points []Point, failed error) ([]Sample, error) {
 	samples := make([]Sample, 0, len(points))
 	for part := range slices.Chunk(points, maxReadNodes) {
 		var values []*ua.DataValue
-		if failed == nil {
-			failed = limit.Wait(ctx)
-		}
 		if failed == nil {
 			nodes := make([]config.OPCUANode, len(part))
 			for i, p := range part {
@@ -109,7 +107,7 @@ func number(v *ua.DataValue) (float64, error) {
 	if v.Value == nil {
 		return 0, errors.New("there is no value")
 	}
-	n := math.NaN()
+	n, exact := math.NaN(), true
 	switch x := v.Value.Value().(type) { // an array or a matrix is a slice here, and no number
 	case int8:
 		n = float64(x)
@@ -124,9 +122,9 @@ func number(v *ua.DataValue) (float64, error) {
 	case uint32:
 		n = float64(x)
 	case int64:
-		n = float64(x)
+		n, exact = float64(x), fits(uint64(max(x, -x))) // -x of the lowest is itself, and right as a uint64
 	case uint64:
-		n = float64(x)
+		n, exact = float64(x), fits(x)
 	case float32:
 		n = float64(x)
 	case float64:
@@ -134,8 +132,14 @@ func number(v *ua.DataValue) (float64, error) {
 	default:
 		return 0, fmt.Errorf("the value is a %T, not one number", x)
 	}
+	if !exact {
+		return 0, errors.New("the value has too many digits to be stored exactly")
+	}
 	if math.IsNaN(n) || math.IsInf(n, 0) {
 		return 0, errors.New("the value is not finite")
 	}
 	return n, nil
 }
+
+// fits reports whether a float64 holds this size exactly.
+func fits(u uint64) bool { return bits.Len64(u)-bits.TrailingZeros64(u) <= 53 }
