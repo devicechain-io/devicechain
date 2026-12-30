@@ -7930,6 +7930,8 @@ type Query {
     buildings("""Page to return.""" criteria: PaginationInput!): BuildingSearchResults!
     """Preview. Find building summaries, omitting unknown tokens. Requires tenant-wide device:read."""
     buildingsByToken("""Building tokens.""" tokens: [String!]!): [Building!]!
+    """Preview. Read the live plan. Requires tenant-wide device:read and location:installed:read for points."""
+    publishedBuilding("""Building token.""" token: String!): BuildingPlan
     """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
     buildingDraft("""Building token.""" token: String!): BuildingDraft
     """Preview. Publication history, newest first. Requires tenant-wide device:read."""
@@ -9809,12 +9811,22 @@ type Mutation {
         """Preview: may change in a minor release. Building token.""" token: String!
         """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
     ): Building!
+    """Preview: may change in a minor release. Publish the draft and reconcile placements. Requires a person with tenant-wide device:write and location:installed:read."""
+    publishBuilding(
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
+        """Preview: may change in a minor release. Current placement revision.""" expectedEpoch: ID!
+    ): BuildingVersion!
     """Preview. Copy a publication into the draft. Requires a person with tenant-wide device:write."""
     rollbackBuilding(
         """Building token.""" token: String!
         """Version to copy.""" version: Int!
         """Last observed draft revision.""" expectedUpdatedAt: String!
     ): Building!
+    """Preview. Place a device and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read. Refused with DEVICE_PLACED_ELSEWHERE while the device is on the plan of another building."""
+    placeDevice("""Placement and revisions.""" request: PlaceDeviceRequest!): ID!
+    """Preview. Remove a placement and return the new epoch. Requires a person with tenant-wide device:write and location:installed:read."""
+    unplaceDevice("""Placement and revisions.""" request: UnplaceDeviceRequest!): ID!
 
     """(Preview: may change in a minor release.) Save one enabled rule in a protected draft. Review and publish before staging another. Requires a person's unscoped device:read, device:write and event:read session."""
     applyAutomationPackageRule(
@@ -11905,6 +11917,73 @@ type BuildingVersion {
     """Sign-in name of the publisher.""" publishedBy: String!
 }
 
+"""(Preview: may change in a minor release.) Published floors and current device placements at the same instant."""
+type BuildingPlan {
+    """Building and revisions.""" building: Building!
+    """Published ground floor.""" floor: BuildingFloor!
+    """(Preview: may change in a minor release.) All published floors in document order. The floor with order zero is ground.""" floors: [BuildingFloor!]!
+    """Includes devices still needing a place.""" placements: [Placement!]!
+    """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
+}
+
+"""(Preview: may change in a minor release.) One floor of a published building."""
+type BuildingFloor {
+    """Stable floor key.""" key: String!
+    """Floor label.""" name: String!
+    """(Preview: may change in a minor release.) Compact floor label.""" short: String!
+    """(Preview: may change in a minor release.) Signed floor order, with ground at zero.""" order: Int!
+    """(Preview: may change in a minor release.) Elevation in metres relative to ground.""" z: Float!
+    """(Preview: may change in a minor release.) Floor height in metres.""" height: Float!
+    """Rooms in document order.""" rooms: [BuildingRoom!]!
+    """The picture the plan was traced from. Null without location:installed:read, because a drawing can name devices.""" picture: BuildingPicture
+}
+
+"""Preview. The floor's picture and how it lies on the plan. Download it with the same sign-in."""
+type BuildingPicture {
+    """Token to download the picture by.""" token: String!
+    """Width in pixels.""" widthPx: Int!
+    """Height in pixels.""" heightPx: Int!
+    """Pixels from the left edge to the plan's zero point.""" originX: Float!
+    """Pixels from the top edge to the plan's zero point.""" originY: Float!
+    """Size of one pixel in metres.""" metresPerPixel: Float!
+    """Clockwise turn of the picture's up direction from the plan's y axis, in degrees.""" turnDegrees: Float!
+}
+
+"""Preview. One corner in metres in the building's fixed frame."""
+type BuildingCorner {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
+}
+
+"""Preview. One published room."""
+type BuildingRoom {
+    """Stable room key.""" key: String!
+    """Room label.""" name: String!
+    """Corners in drawing order; the last joins the first.""" polygon: [BuildingCorner!]!
+    """Current occupants, without positions.""" devices: [BuildingDevice!]!
+}
+
+"""Preview. A device on the floor."""
+type BuildingDevice {
+    """Current token.""" token: String!
+    """Device label, when set.""" name: String
+}
+
+"""Preview. Current placement on a published floor."""
+type Placement {
+    """Current device token.""" deviceToken: String!
+    """(Preview: may change in a minor release.) Key of the room's floor. Null when this device needs a place.""" floorKey: String
+    """Null when this device needs a place.""" roomKey: String
+    """Null if withheld or the device needs a place.""" point: LocalPoint
+}
+
+"""Preview. Metres in the building's fixed frame."""
+type LocalPoint {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
+    """Up.""" z: Float!
+}
+
 """Preview. Page through publication history."""
 input BuildingVersionCriteria {
     """Maximum entries, capped at 1000.""" limit: Int
@@ -11916,6 +11995,31 @@ input BuildingCreateRequest {
     """Unique building token.""" token: String!
     """Display name.""" name: String!
     """Plan JSON including the selected frame ID, token and revision.""" document: String!
+}
+
+"""Preview. Point in local metres, rounded to millimetres."""
+input LocalPointInput {
+    """Right.""" x: Float!
+    """Ahead.""" y: Float!
+    """Up.""" z: Float!
+}
+
+"""Preview. Place a device on the live floor."""
+input PlaceDeviceRequest {
+    """Building token.""" building: String!
+    """Published version seen by the editor.""" version: Int!
+    """Current placement revision.""" expectedEpoch: ID!
+    """Device to place.""" deviceToken: String!
+    """Published room containing the point.""" roomKey: String!
+    """Position in local metres.""" point: LocalPointInput!
+}
+
+"""Preview. Remove a current placement."""
+input UnplaceDeviceRequest {
+    """Building token.""" building: String!
+    """Published version seen by the editor.""" version: Int!
+    """Current placement revision.""" expectedEpoch: ID!
+    """Device to remove.""" deviceToken: String!
 }
 
 # Fleet target snapshots

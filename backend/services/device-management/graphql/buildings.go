@@ -13,6 +13,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/geo"
 	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	gql "github.com/graph-gophers/graphql-go"
@@ -76,6 +77,110 @@ func (r *SchemaResolver) BuildingsByToken(ctx context.Context, a struct{ Tokens 
 	}
 	rows, err := r.GetApi(ctx).BuildingsByToken(ctx, a.Tokens)
 	return buildingRows(rows), err
+}
+
+type buildingPlan struct {
+	b        *building
+	floor    *buildingFloor
+	floors   []*buildingFloor
+	pins     []*placement
+	withheld bool
+}
+
+type buildingRoom struct {
+	floor     string
+	key, name string
+	polygon   []*localPoint
+	devices   []*DeviceResolver
+}
+
+type buildingPicture struct{ b model.PlanBackdrop }
+
+func (r *buildingPicture) Token() string           { return r.b.PictureToken }
+func (r *buildingPicture) WidthPx() int32          { return int32(r.b.WidthPx) }
+func (r *buildingPicture) HeightPx() int32         { return int32(r.b.HeightPx) }
+func (r *buildingPicture) OriginX() float64        { return r.b.Origin[0] }
+func (r *buildingPicture) OriginY() float64        { return r.b.Origin[1] }
+func (r *buildingPicture) MetresPerPixel() float64 { return float64(r.b.MetresPerPixel) }
+func (r *buildingPicture) TurnDegrees() float64    { return r.b.TurnDegrees }
+
+type placement struct {
+	token string
+	floor *string
+	room  *string
+	point *localPoint
+}
+
+type localPoint struct{ x, y, z float64 }
+
+func (r *buildingPlan) Building() *building        { return r.b }
+func (r *buildingPlan) Floor() *buildingFloor      { return r.floor }
+func (r *buildingPlan) Placements() []*placement   { return r.pins }
+func (r *buildingPlan) PositionWithheld() bool     { return r.withheld }
+func (r *buildingRoom) Key() string                { return r.key }
+func (r *buildingRoom) Name() string               { return r.name }
+func (r *buildingRoom) Polygon() []*localPoint     { return r.polygon }
+func (r *buildingRoom) Devices() []*DeviceResolver { return r.devices }
+func (r *placement) DeviceToken() string           { return r.token }
+func (r *placement) RoomKey() *string              { return r.room }
+func (r *placement) Point() *localPoint            { return r.point }
+func (r *localPoint) X() float64                   { return r.x }
+func (r *localPoint) Y() float64                   { return r.y }
+func (r *localPoint) Z() float64                   { return r.z }
+
+func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token string }) (*buildingPlan, error) {
+	if err := authorizeBuilding(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	live, err := r.GetApi(ctx).PublishedBuilding(ctx, a.Token)
+	if err != nil {
+		return nil, err
+	}
+	floors, ground, err := live.Floors()
+	if err != nil {
+		return nil, errors.New("invalid published floor")
+	}
+	out := &buildingPlan{b: &building{live.Building}, withheld: positionWithheld(ctx)}
+	rooms := make(map[string]*buildingRoom)
+	for _, f := range floors {
+		level := &buildingFloor{key: f.Key, name: f.Name, short: f.Short, order: f.Order, z: f.Z, height: f.Height}
+		out.floors = append(out.floors, level)
+		if f.Key == ground.Key {
+			out.floor = level
+		}
+		if !out.withheld {
+			level.picture = &buildingPicture{f.Backdrop}
+		}
+		for _, room := range f.Rooms {
+			entry := &buildingRoom{floor: f.Key, key: room.Key, name: room.Name}
+			for _, p := range room.Polygon {
+				entry.polygon = append(entry.polygon, &localPoint{x: p[0], y: p[1]})
+			}
+			rooms[room.Key] = entry
+			level.rooms = append(level.rooms, entry)
+		}
+	}
+	devices := make(map[uint]*DeviceResolver)
+	for _, d := range live.Devices {
+		devices[d.ID] = &DeviceResolver{M: *d}
+	}
+	for _, p := range live.Placements {
+		pin := &placement{token: p.DeviceToken, room: p.SpaceKey}
+		out.pins = append(out.pins, pin)
+		if p.SpaceKey == nil {
+			continue
+		}
+		room := rooms[*p.SpaceKey]
+		if room == nil || room.floor != p.FloorKey || devices[p.DeviceId] == nil {
+			return nil, errors.New("inconsistent published placement")
+		}
+		pin.floor = &p.FloorKey
+		room.devices = append(room.devices, devices[p.DeviceId])
+		if !out.withheld {
+			pin.point = &localPoint{float64(*p.XMm) / 1000, float64(*p.YMm) / 1000, float64(*p.ZMm) / 1000}
+		}
+	}
+	return out, nil
 }
 
 type buildingVersion struct{ v *model.BuildingVersion }
@@ -235,4 +340,64 @@ func (r *SchemaResolver) RollbackBuilding(ctx context.Context, a struct {
 	}
 	b, err := r.GetApi(ctx).RollbackBuilding(ctx, a.Token, a.Version, a.ExpectedUpdatedAt)
 	return &building{b}, buildingError(err)
+}
+
+func buildingEpoch(id gql.ID) (int64, error) {
+	n, err := strconv.ParseInt(string(id), 10, 64)
+	if err != nil || n < 0 {
+		return 0, &model.InvalidArgumentError{Msg: "invalid placement epoch"}
+	}
+	return n, nil
+}
+
+// PublishBuilding needs the position right too: the epoch and the lost pins it leaves show
+// whether a device stood in the part of a room the new plan cut off.
+func (r *SchemaResolver) PublishBuilding(ctx context.Context, a struct {
+	Token, ExpectedUpdatedAt string
+	ExpectedEpoch            gql.ID
+}) (*buildingVersion, error) {
+	actor, err := r.buildingWriter(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	epoch, err := buildingEpoch(a.ExpectedEpoch)
+	if err != nil {
+		return nil, err
+	}
+	v, err := r.GetApi(ctx).PublishBuilding(ctx, a.Token, a.ExpectedUpdatedAt, epoch, actor)
+	return &buildingVersion{v}, buildingError(err)
+}
+
+type PlacementInput struct {
+	Building, DeviceToken string
+	Version               int32
+	ExpectedEpoch         gql.ID
+}
+
+type placeInput struct {
+	PlacementInput
+	RoomKey string
+	Point   geo.Local
+}
+
+func (r *SchemaResolver) PlaceDevice(ctx context.Context, a struct{ Request placeInput }) (gql.ID, error) {
+	return r.editPin(ctx, a.Request.PlacementInput, a.Request.RoomKey, &a.Request.Point)
+}
+
+func (r *SchemaResolver) UnplaceDevice(ctx context.Context, a struct{ Request PlacementInput }) (gql.ID, error) {
+	return r.editPin(ctx, a.Request, "", nil)
+}
+
+func (r *SchemaResolver) editPin(ctx context.Context, q PlacementInput, room string, point *geo.Local) (gql.ID, error) {
+	actor, err := r.buildingWriter(ctx, true)
+	if err != nil {
+		return "", err
+	}
+	epoch, err := buildingEpoch(q.ExpectedEpoch)
+	if err != nil {
+		return "", err
+	}
+	edit := model.PlacementEdit{Target: model.PlacementRevision{Version: q.Version, Epoch: epoch}, DeviceToken: q.DeviceToken, UpdatedBy: actor}
+	next, err := r.GetApi(ctx).BuildingPlacement(ctx, q.Building, edit, room, point)
+	return gql.ID(strconv.FormatInt(next, 10)), buildingError(err)
 }

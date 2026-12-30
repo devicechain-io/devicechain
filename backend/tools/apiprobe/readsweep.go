@@ -765,11 +765,12 @@ var sweepExemptions = map[string]string{
 		"proposal authority (which only an act:* OAuth grant or an agent service account's mint derives), " +
 		"and refuses a tenant administrator's console token by design; the policy rows it reads are swept " +
 		"through agentPolicy and seeded by the agent-policy entity",
-	"device-management.buildings":        buildingsPreviewOff,
-	"device-management.buildingsByToken": buildingsPreviewOff,
-	"device-management.buildingDraft":    buildingsPreviewOff,
-	"device-management.buildingVersion":  buildingsPreviewOff,
-	"device-management.buildingVersions": buildingsPreviewOff,
+	"device-management.buildings":         buildingsPreviewOff,
+	"device-management.buildingsByToken":  buildingsPreviewOff,
+	"device-management.publishedBuilding": buildingsPreviewOff,
+	"device-management.buildingDraft":     buildingsPreviewOff,
+	"device-management.buildingVersion":   buildingsPreviewOff,
+	"device-management.buildingVersions":  buildingsPreviewOff,
 	"device-management.previewDelegatedAlarmAck": "requires alarms visible under a selected customer and the " +
 		"staged alarm:propose-delegated-ack grant. The probe cannot hold that grant and raises no alarms.",
 	"device-management.delegatedAlarmAckReceipt": "reads the caller's own submission by token under the staged " +
