@@ -76,9 +76,17 @@ func TestOutcomeDeclineLosesToApprovalOnPostgres(t *testing.T) {
 func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
 	api, f, a := postgresOutcomeReview(t)
 	ctx := tenantCtx(tenantA)
-	_, err := api.OutcomeApprovalUsable(ctx, a.Digest)
+	page, err := api.OutcomeIntents(ctx, OutcomeFilter{}, nil, 25)
+	require.NoError(t, err)
+	require.Equal(t, "outcome:"+a.Digest, page.Rows[0].Approval.Digest)
+	_, err = api.OutcomeApprovalUsable(ctx, a.Digest)
 	wantCode(t, err, "OUTCOME_FLOOR_UNMET")
+	outcomeInboxRetired(t, api, a)
+	waiting := outcomeInbox(t, api, "voter").Reviews
+	require.Len(t, waiting, 1)
+	require.Equal(t, page.Rows[0].ReviewedEvidence, waiting[0].ReviewedEvidence)
 	require.NoError(t, api.ApproveOutcomeReview(reviewContext(tenantA, "voter", f.now), a.Digest, 1))
+	require.Empty(t, outcomeInbox(t, api, "another").Reviews)
 	for range 2 {
 		_, err = api.OutcomeApprovalUsable(ctx, a.Digest)
 		require.NoError(t, err)
@@ -87,3 +95,5 @@ func TestOutcomeReviewAsRuntimeRole(t *testing.T) {
 	_, err = api.OutcomeApprovalUsable(ctx, a.Digest)
 	wantCode(t, err, "OUTCOME_REVOKED")
 }
+
+func TestOutcomeListAsRuntimeRole(t *testing.T) { outcomeListTie(t, pgStorage(t)) }
