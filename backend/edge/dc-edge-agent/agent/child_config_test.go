@@ -571,9 +571,9 @@ func TestChildReportStreamIsolatesSubjects(t *testing.T) {
 	cfg := cmdConfigNoListener("127.0.0.1:1883", dctest.JetStreamStoreDir(t))
 	cfg.ChildConfiguration, cfg.Commands.Enabled = true, false
 	a := newAgent(t, cfg, nil)
-	_, err := a.bootstrapStream()
+	_, err := a.bootstrapStream(t.Context())
 	require.NoError(t, err)
-	a.srv, err = a.newServer(true)
+	a.srv, err = a.newServer(t.Context(), true)
 	require.NoError(t, err)
 	defer a.srv.Shutdown()
 	require.NoError(t, a.connect())
@@ -604,9 +604,9 @@ func TestCapturePrecedesLocalMQTT(t *testing.T) {
 	cfg := cmdConfigNoListener("127.0.0.1:1883", dctest.JetStreamStoreDir(t))
 	cfg.ChildConfiguration, cfg.Commands.Enabled = true, false
 	a := newAgent(t, cfg, nil)
-	_, err := a.bootstrapStream()
+	_, err := a.bootstrapStream(t.Context())
 	require.NoError(t, err)
-	a.srv, err = a.newServer(true)
+	a.srv, err = a.newServer(t.Context(), true)
 	require.NoError(t, err)
 	defer a.srv.Shutdown()
 	devicePublish(t, a.mqttAddr(t), "early", "test/tenant1/device-reports/dev1", []byte(childSync))
@@ -631,7 +631,7 @@ func TestChildCaptureAcrossDisabledRestart(t *testing.T) {
 			// Next boot stops after local capture, before the consumer binds.
 			a := newAgent(t, cfg, nil)
 			var err error
-			a.srv, err = a.newServer(true)
+			a.srv, err = a.newServer(t.Context(), true)
 			require.NoError(t, err)
 			defer a.srv.Shutdown()
 			require.NoError(t, a.connect())

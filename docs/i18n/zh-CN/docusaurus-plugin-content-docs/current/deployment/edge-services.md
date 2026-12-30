@@ -694,7 +694,7 @@ topic write spBv1.0/plant-a/DCMD/+/+
 | `update.enabled` | `false` | 允许平台[升级此代理](#agent-upgrade)。 |
 | `update.trustedKeysFile` | 无 | 代理接受其签名的公钥的 PEM 文件。开启 `update.enabled` 时必填。 |
 | `update.downloadOrigin` | 无 | 平台的 `https` 源，代理只从这里下载。开启 `update.enabled` 时必填。 |
-| `update.confirmSeconds` | `600` | 新版本必须在多长时间内连接，否则重新启动之前的版本，60 到 86400。 |
+| `update.confirmSeconds` | `600` | 新版本必须在多长时间内连接，否则重新启动之前的版本，60 到 86400。打开主机上已存储事件所需的时间也计算在内：磁盘较慢的主机请保留默认值或设得更大。 |
 | `local.priority.rules` | 无 | 按设备令牌 glob 划分的优先级类别：`safety`、`standard`、`bulk`。参见[按优先级类别丢弃](#priority-classes)。 |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | 开始丢弃时的 spool 填充比例，以及停止丢弃时的填充比例。 |
 

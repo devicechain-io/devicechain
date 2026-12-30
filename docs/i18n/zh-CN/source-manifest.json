@@ -47,8 +47,8 @@
       "translationSha256": "99e6ac9ac6ff730e3e348ba033c6d25d3e80cd71f6f0b6b1bffd3a69a193a3ee"
     },
     "concepts/geofencing.md": {
-      "sourceSha256": "1f04958cc4be59ff248806dc5c19d858e0628c4f9f4e25463101b8ce91844b8f",
-      "translationSha256": "498acf10573d2e18ae00163a0ddf02e833a6064a5fa34c5ab1df3693afd13f89"
+      "sourceSha256": "7f46df2c6dba3bc53dbf25880c75b50122c4b269d4f9080fbecb8a9c4d297696",
+      "translationSha256": "645943b5b0d291a57798af489abd7d1a339a857406e75b7adef7bc5b483e1747"
     },
     "concepts/governance.md": {
       "sourceSha256": "aef9f56a469b166feccaaf0137e1e9db9d63030886899a416f1e0591967896cf",
@@ -135,8 +135,8 @@
       "translationSha256": "2f9c08ed3a814061aedd5244a74c67e0468f66a2a04f9d001aa6187e5cf6442a"
     },
     "deployment/edge-services.md": {
-      "sourceSha256": "62c931fbc1b522d0e8657a2e864884006900e4c780b3704f8af2ccc723224e9c",
-      "translationSha256": "4e37f93195773b02655f9b3e16b264d3be4fa0a312ea9dd31c8af4f02e60bbd7"
+      "sourceSha256": "f9f1b67f60dde49a491e3b2b6e45cef1fac9d6ca8993c50850aff7428a76e06c",
+      "translationSha256": "6096d455fedd70bb2627743a3e0af7e4a1c7cbda12c0ea820784f7806a6a968d"
     },
     "deployment/fleet-manager.md": {
       "sourceSha256": "b1817f16915a2fa85ee6f401894974bfb7ff43741482b6b4dcbcef99b6995554",

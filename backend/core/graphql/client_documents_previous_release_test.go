@@ -59,6 +59,11 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/event-management/graphql.ts#LocalDwellGrid": {
+		Probe:  "frontend/apps/console/src/lib/api/local-dwell.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "The heat map is offered only where geoFenceKinds lists prisms, which an older release never does. While event-management still upgrades, servedAfterUpgrade recognises the older pod's refusal and the tab says it is available after the upgrade; nothing ran on the older pod.",
+	},
 	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#Dashboards": {
 		Probe:          "frontend/apps/console/src/lib/api/dashboard-list.ts",
 		Symbol:         "listDashboards",
