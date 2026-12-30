@@ -303,10 +303,14 @@ func (d *doctor) checkDockerEngine(opts doctorOpts) string {
 	capacityFix := fmt.Sprintf("give Docker >= %d CPUs and >= 8Gi%s", minCPUs, advice)
 	cpus, timeout := d.run("docker", "info", "--format", "{{.NCPU}}")
 	if n, err := strconv.Atoi(cpus); err == nil && n > 0 {
-		if n >= minCPUs {
-			d.pass(fmt.Sprintf("engine CPUs: %d", n))
-		} else {
-			capacityIssue(fmt.Sprintf("engine CPUs: %d", n), capacityFix)
+		found := fmt.Sprintf("engine CPUs: %d", n)
+		switch {
+		case n >= minCPUs:
+			d.pass(found)
+		case !opts.Compact && n >= installflow.MinimumEngineCPUs:
+			d.warn(found, "a full-size install asks for about 6.4 CPUs, so pods may stay Pending: "+capacityFix)
+		default:
+			capacityIssue(found, capacityFix)
 		}
 	} else {
 		msg := "engine CPUs: could not be read"

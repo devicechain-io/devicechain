@@ -1,28 +1,24 @@
 ---
-section: before-upgrade
+section: whats-new
 ---
 
 ## en
 
-- **The local CPU check now matches what an install asks for.** A full-size local install requests
-  about 6.4 CPUs, so `dcctl install local` without `--compact` now refuses a Docker engine with
-  fewer than 7 CPUs (before, 4). This includes running it again on an existing kind cluster. Give
-  Docker 7 CPUs. `--compact` is now checked against 2 CPUs and remains a warning. If your instance
-  runs a smaller profile and already fits the machine, `--skip-preflight` skips the checks, all of
-  them.
+- **The local CPU check now says what a full-size install asks for.** It asks for about 6.4 CPUs,
+  so `dcctl install local` without `--compact` now warns when Docker has 4 to 6 CPUs, where it
+  passed before, because pods may stay Pending. Docker needs at least 7 CPUs for the full-size
+  install; fewer than 4 is refused, as before. `--compact` is now checked against 2 CPUs.
 
 ## es
 
-- **La comprobación local de CPU ahora coincide con lo que pide una instalación.** Una instalación
-  local de tamaño completo solicita unas 6,4 CPU, así que `dcctl install local` sin `--compact`
-  ahora rechaza un motor Docker con menos de 7 CPU (antes, 4). Esto incluye volver a ejecutarlo en
-  un clúster kind existente. Asigna 7 CPU a Docker. `--compact` se comprueba ahora contra 2 CPU y
-  sigue siendo una advertencia. Si tu instancia ejecuta un perfil más pequeño y ya cabe en la
-  máquina, `--skip-preflight` omite las comprobaciones, todas ellas.
+- **La comprobación local de CPU ahora indica lo que pide una instalación de tamaño completo.** Pide
+  unas 6,4 CPU, así que `dcctl install local` sin `--compact` ahora avisa cuando Docker tiene de 4 a
+  6 CPU, donde antes pasaba, porque los pods pueden quedarse en `Pending`. Docker necesita al menos
+  7 CPU para la instalación de tamaño completo; con menos de 4 se rechaza, como antes. `--compact` se
+  comprueba ahora contra 2 CPU.
 
 ## zh-CN
 
-- **本地 CPU 检查现在与安装实际请求的资源一致。** 完整规格的本地安装请求约 6.4 个 CPU，因此不带 `--compact` 的
-  `dcctl install local` 现在会拒绝少于 7 个 CPU 的 Docker 引擎（此前为 4 个）。在现有 kind 集群上再次运行也是如此。请给
-  Docker 分配 7 个 CPU。`--compact` 现在按 2 个 CPU 检查，并且仍然只是警告。如果你的实例运行的是更小的配置档并且机器本来就装得下，
-  `--skip-preflight` 可以跳过检查（跳过全部检查）。
+- **本地 CPU 检查现在会说明完整规格安装实际请求的资源。** 完整规格安装请求约 6.4 个 CPU，因此当 Docker 有 4 到 6 个 CPU 时，
+  不带 `--compact` 的 `dcctl install local` 现在会发出警告（此前直接通过），因为 Pod 可能一直处于 Pending。完整规格安装需要
+  Docker 至少有 7 个 CPU；少于 4 个会像以前一样被拒绝。`--compact` 现在按 2 个 CPU 检查。

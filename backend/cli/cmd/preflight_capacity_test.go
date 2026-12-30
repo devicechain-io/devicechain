@@ -22,8 +22,8 @@ func TestInstallDockerCapacity(t *testing.T) {
 	}{
 		{"small CPU", "2", "17179869184", nil, 1, 0},
 		{"three CPUs", "3", "17179869184", nil, 1, 0},
-		{"four CPUs", "4", "17179869184", nil, 1, 0},
-		{"six CPUs", "6", "17179869184", nil, 1, 0},
+		{"four CPUs", "4", "17179869184", nil, 0, 1},
+		{"six CPUs", "6", "17179869184", nil, 0, 1},
 		{"small memory", "8", "4294967296", nil, 1, 0},
 		{"compact", "1", "17179869184", []string{"--compact"}, 0, 1},
 		{"size compact", "2", "17179869184", []string{"--size=compact"}, 0, 0},
@@ -162,6 +162,37 @@ func TestEngineMemoryFloorIsByteExact(t *testing.T) {
 	}
 	if !engineMemoryRefused(7945689498) { // 7.4GiB
 		t.Fatal("a 7.4GiB engine was not refused")
+	}
+}
+
+// The full-size CPU thresholds: refused below 4, warned from 4 to 6, passed from 7.
+func TestFullSizeEngineCPUThresholds(t *testing.T) {
+	const why = "a full-size install asks for about 6.4 CPUs, so pods may stay Pending"
+	const advice = "give Docker >= 7 CPUs and >= 8Gi, or re-run install with --compact"
+	for _, tc := range []struct {
+		cpus         string
+		fails, warns int
+		explains     bool
+	}{
+		{"3", 1, 0, false},
+		{"4", 0, 1, true},
+		{"6", 0, 1, true},
+		{"7", 0, 0, false},
+	} {
+		t.Run(tc.cpus, func(t *testing.T) {
+			fakeDockerCapacity(t, tc.cpus, "17179869184")
+			d := &doctor{}
+			output := capacityOutput(t, func() { d.checkDocker(doctorOpts{Install: true}) })
+			if d.fails != tc.fails || d.warns != tc.warns {
+				t.Fatalf("failures=%d warnings=%d, want %d and %d\n%s", d.fails, d.warns, tc.fails, tc.warns, output)
+			}
+			if got := strings.Contains(output, why); got != tc.explains {
+				t.Errorf("explanation shown = %v, want %v\n%s", got, tc.explains, output)
+			}
+			if got := strings.Contains(output, advice); got != (tc.cpus != "7") {
+				t.Errorf("advice shown = %v\n%s", got, output)
+			}
+		})
 	}
 }
 

@@ -39,8 +39,9 @@ const (
 	consequencesRecheck = "The plan changes to this footprint and every check runs again for it."
 )
 
-var consequencesStandard = fmt.Sprintf("Standard is the full-size footprint. A local kind cluster then needs Docker to "+
-	"have at least %d CPUs and 8 GiB of memory.", installflow.StandardEngineCPUs)
+var consequencesStandard = fmt.Sprintf("Standard is the full-size footprint. A local kind cluster then needs at least "+
+	"%d CPUs for the full-size install; fewer than %d is refused. Docker also needs 8 GiB of memory.",
+	installflow.StandardEngineCPUs, installflow.MinimumEngineCPUs)
 
 // The preflight screen's actions.
 type pfAction uint8

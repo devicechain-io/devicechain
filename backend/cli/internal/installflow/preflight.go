@@ -8,9 +8,13 @@ import (
 	"fmt"
 )
 
-// Minimum whole CPUs for a single-node kind install. TestPreflightFitsRenderedRequests
-// checks both footprints against the embedded chart and local infrastructure.
+// Docker CPUs for a single-node kind install. StandardEngineCPUs and CompactEngineCPUs are the
+// whole CPUs each footprint's requests need; TestPreflightFitsRenderedRequests checks both
+// against the embedded chart and local infrastructure. A full-size install is refused only
+// below MinimumEngineCPUs: between that and StandardEngineCPUs it warns, because a smaller
+// profile may still fit.
 const (
+	MinimumEngineCPUs  = 4
 	StandardEngineCPUs = 7
 	CompactEngineCPUs  = 2
 )
