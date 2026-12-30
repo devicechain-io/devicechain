@@ -184,6 +184,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "buildingsHere",
 		Why:    "It is the probe itself: a read with no tokens. A pod that refuses it answers unknown, and the Console offers no entry to buildings.",
 	},
+	"frontend/packages/dashboards/src/building.ts#DashboardBuildingView": {
+		Probe:  "frontend/packages/dashboards/src/building.ts",
+		Symbol: "NOT_SERVED",
+		Why:    "Sent only by a building widget, which no older board holds. readBuilding recognises an older pod's refusal of the field, and the widget says that the upgrade is not finished. It is a read, so nothing ran.",
+	},
+	"frontend/packages/dashboards/src/building.ts#DashboardBuildingsOn": {
+		Probe:  "frontend/packages/dashboards/src/building.ts",
+		Symbol: "readBuilding",
+		Why:    "A read, sent only after DashboardBuildingView was served and answered nothing. A pod that refuses it leaves the widget saying that the building is not available.",
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.
