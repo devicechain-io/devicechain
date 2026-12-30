@@ -38,6 +38,9 @@ type SamlConnection struct {
 	SsoURLApprovedAt *time.Time
 	SsoURLApprovedBy string
 	PendingSsoURL    string
+	// Enabled is this connection's own switch. The one on the IdpConnection row stays off for
+	// good, because that is the one an earlier pod reads. Nothing sets this one yet.
+	Enabled bool
 	// TrustRevision moves with every change to what is trusted or proposed.
 	TrustRevision int64
 }
@@ -55,13 +58,7 @@ func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, sett
 	c.Issuer = p.EntityID
 	c.Protocol, c.EmailClaim, c.SessionMaxAgeSeconds = IdpProtocolSaml, "email", DefaultSessionMaxAgeSeconds
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		// Held through commit, so a purge cannot begin and count nothing in between.
-		var tenant Tenant
-		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
-			Where("token = ? AND purge_state = ?", settings.TenantId, PurgeActive).First(&tenant).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return fmt.Errorf("%w: %q", ErrUnknownTenant, settings.TenantId)
-		}
+		incarnation, err := holdLiveTenant(tx, settings.TenantId)
 		if err != nil {
 			return err
 		}
@@ -71,7 +68,7 @@ func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, sett
 		if err := tx.Create(&IdpConnectionTenant{ConnectionID: c.ID, TenantId: settings.TenantId}).Error; err != nil {
 			return err
 		}
-		settings.ConnectionID, settings.TenantIncarnation, settings.TrustRevision = c.ID, tenant.ID, 1
+		settings.ConnectionID, settings.TenantIncarnation, settings.TrustRevision = c.ID, incarnation, 1
 		if err := tx.Create(settings).Error; err != nil {
 			return err
 		}
@@ -82,4 +79,17 @@ func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, sett
 		_, err = proposeSamlTrust(tx, &samlTrust{settings: *settings, now: now}, p, by)
 		return err
 	})
+}
+
+// holdLiveTenant keeps a tenant from being deleted until the caller's transaction ends, and
+// returns its row's id. A deletion already begun is ErrUnknownTenant. So nothing new is trusted
+// for a tenant once its deletion has begun, and the erasure that follows meets no such writer.
+func holdLiveTenant(tx *gorm.DB, token string) (uint, error) {
+	var tenant Tenant
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+		Where("token = ? AND purge_state = ?", token, PurgeActive).First(&tenant).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, fmt.Errorf("%w: %q", ErrUnknownTenant, token)
+	}
+	return tenant.ID, err
 }

@@ -106,9 +106,11 @@ func (t *samlTrust) keyRetired(digest string) bool {
 
 // changeSamlTrust runs one decision about a connection's trust. The connection row is locked
 // first, so two decisions, a decision and an import, or a decision and a deletion are judged
-// one after the other. fn answers whether it changed anything; if so the revision moves, and
-// with it the ground under every decision made on the earlier one.
-func (s *Store) changeSamlTrust(ctx context.Context, connectionID uint, fn func(tx *gorm.DB, conn *IdpConnection, t *samlTrust) (bool, error)) error {
+// one after the other. adds is whether the change proposes or trusts something: a tenant whose
+// deletion has begun gets neither, while withdrawing goes on working. fn answers whether it
+// changed anything; if so the revision moves, and with it the ground under every decision made
+// on the earlier one.
+func (s *Store) changeSamlTrust(ctx context.Context, connectionID uint, adds bool, fn func(tx *gorm.DB, conn *IdpConnection, t *samlTrust) (bool, error)) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		conn, err := lockConnection(tx, connectionID, "NO KEY UPDATE")
 		if err != nil {
@@ -123,6 +125,16 @@ func (s *Store) changeSamlTrust(ctx context.Context, connectionID uint, fn func(
 		}
 		if err := tx.Where("connection_id = ?", connectionID).Order("id").Find(&t.certs).Error; err != nil {
 			return err
+		}
+		if adds {
+			// After the connection, the order every other writer of both takes.
+			id, err := holdLiveTenant(tx, t.settings.TenantId)
+			if err != nil {
+				return err
+			}
+			if id != t.settings.TenantIncarnation {
+				return fmt.Errorf("%w: %q", ErrUnknownTenant, t.settings.TenantId)
+			}
 		}
 		if t.now, err = rdb.WallNow(tx, time.Now); err != nil {
 			return err
@@ -139,7 +151,7 @@ func (s *Store) changeSamlTrust(ctx context.Context, connectionID uint, fn func(
 // exactly what the document names; what is trusted does not change, in either direction: a
 // certificate the document no longer names stays trusted until it is retired.
 func (s *Store) ProposeSamlTrust(ctx context.Context, connectionID uint, p SamlProposal, by string) error {
-	return s.changeSamlTrust(ctx, connectionID, func(tx *gorm.DB, conn *IdpConnection, t *samlTrust) (bool, error) {
+	return s.changeSamlTrust(ctx, connectionID, true, func(tx *gorm.DB, conn *IdpConnection, t *samlTrust) (bool, error) {
 		if conn.Issuer != p.EntityID {
 			return false, ErrSamlEntityID
 		}
@@ -193,7 +205,7 @@ func proposeSamlTrust(tx *gorm.DB, t *samlTrust, p SamlProposal, by string) (boo
 // ConfirmSamlCertificate makes a staged certificate trusted, on the word of the person who
 // compared its fingerprint. revision is the one they were looking at.
 func (s *Store) ConfirmSamlCertificate(ctx context.Context, connectionID uint, fingerprint string, revision int64, by string) error {
-	return s.changeSamlTrust(ctx, connectionID, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
+	return s.changeSamlTrust(ctx, connectionID, true, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
 		if t.settings.TrustRevision != revision {
 			return false, ErrSamlStale
 		}
@@ -216,7 +228,7 @@ func (s *Store) ConfirmSamlCertificate(ctx context.Context, connectionID uint, f
 
 // ApproveSamlEndpoint makes the proposed sign-in address the one that is used.
 func (s *Store) ApproveSamlEndpoint(ctx context.Context, connectionID uint, ssoURL string, revision int64, by string) error {
-	return s.changeSamlTrust(ctx, connectionID, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
+	return s.changeSamlTrust(ctx, connectionID, true, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
 		if t.settings.TrustRevision != revision {
 			return false, ErrSamlStale
 		}
@@ -232,7 +244,7 @@ func (s *Store) ApproveSamlEndpoint(ctx context.Context, connectionID uint, ssoU
 // RetireSamlCertificate withdraws a certificate, trusted or only staged, for good. It takes no
 // revision: withdrawing trust must not fail because something else changed first.
 func (s *Store) RetireSamlCertificate(ctx context.Context, connectionID uint, fingerprint, by string) error {
-	return s.changeSamlTrust(ctx, connectionID, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
+	return s.changeSamlTrust(ctx, connectionID, false, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
 		c := t.byFingerprint(fingerprint)
 		if c == nil {
 			return false, ErrSamlNoSuchCertificate

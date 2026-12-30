@@ -52,3 +52,26 @@ func TestTheDatabaseRefusesAnUnconfirmedActiveCertificate(t *testing.T) {
 	require.NoError(t, insert("active", "CURRENT_TIMESTAMP", "op"))
 	require.Error(t, insert("retired", "NULL", ""))
 }
+
+// A SAML connection has a switch of its own, off at first. It needs an approved sign-in address,
+// and turning it on leaves the switch an earlier pod reads where it was.
+func TestTheSamlSwitchIsItsOwnAndStartsOff(t *testing.T) {
+	db := newFKMigratedDB(t)
+	require.NoError(t, db.Exec(`INSERT INTO iam_idp_connections (id, token, name, kind, protocol, issuer, client_id, enabled) VALUES (1, 'c', 'C', 'tenant', 'saml', 'e', '', false)`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO iam_idp_connection_tenants (connection_id, tenant_id) VALUES (1, 'acme')`).Error)
+	require.NoError(t, db.Exec(`INSERT INTO iam_saml_connections (connection_id, tenant_id, tenant_incarnation) VALUES (1, 'acme', 1)`).Error)
+	var own, base bool
+	read := func() {
+		require.NoError(t, db.Raw(`SELECT s.enabled, c.enabled FROM iam_saml_connections s JOIN iam_idp_connections c ON c.id = s.connection_id`).Row().Scan(&own, &base))
+	}
+	read()
+	require.False(t, own)
+	for _, address := range []string{`''`, `'https://idp.example/sso'`} {
+		require.Error(t, db.Exec(`UPDATE iam_saml_connections SET enabled = true, sso_url = `+address).Error, address)
+	}
+	require.NoError(t, db.Exec(`UPDATE iam_saml_connections SET enabled = true, sso_url = 'https://idp.example/sso', sso_url_approved_at = CURRENT_TIMESTAMP`).Error)
+	read()
+	require.True(t, own)
+	require.False(t, base)
+	require.Error(t, db.Exec(`UPDATE iam_idp_connections SET enabled = true`).Error, "an earlier pod could take the connection for its own")
+}

@@ -65,7 +65,10 @@ type samlConnection struct {
 	SsoURLApprovedAt *time.Time
 	SsoURLApprovedBy string `gorm:"not null;size:256;default:''"`
 	PendingSsoURL    string `gorm:"not null;size:2048;default:''"`
-	TrustRevision    int64  `gorm:"not null;default:1"`
+	// Enabled is the switch of a SAML connection. It is not the one on iam_idp_connections,
+	// which samlProtocolColumn holds off for good so that an earlier pod refuses the row.
+	Enabled       bool  `gorm:"not null;default:false;check:chk_iam_saml_connections_enabled,NOT enabled OR (sso_url <> '' AND sso_url_approved_at IS NOT NULL)"`
+	TrustRevision int64 `gorm:"not null;default:1"`
 
 	Certificates []samlCertificate `gorm:"foreignKey:ConnectionID,TenantId;references:ConnectionID,TenantId;constraint:OnDelete:CASCADE"`
 }

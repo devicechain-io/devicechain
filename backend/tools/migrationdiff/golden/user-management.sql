@@ -1125,7 +1125,9 @@ CREATE TABLE "user-management".iam_saml_connections (
  sso_url_approved_at timestamp with time zone,
  sso_url_approved_by character varying(256) DEFAULT ''::character varying NOT NULL,
  pending_sso_url character varying(2048) DEFAULT ''::character varying NOT NULL,
- trust_revision bigint DEFAULT 1 NOT NULL
+ enabled boolean DEFAULT false NOT NULL,
+ trust_revision bigint DEFAULT 1 NOT NULL,
+ CONSTRAINT chk_iam_saml_connections_enabled CHECK (((NOT enabled) OR (((sso_url)::text <> ''::text) AND (sso_url_approved_at IS NOT NULL))))
 );
 CREATE TABLE "user-management".iam_service_account_roles (
  service_account_id bigint NOT NULL,
