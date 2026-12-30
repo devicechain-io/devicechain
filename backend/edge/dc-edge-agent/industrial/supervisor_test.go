@@ -26,17 +26,17 @@ const press = `{"enabled":true,"sources":[{"endpoint":"press7","driver":"modbus-
 
 type sink struct{ got chan Reading }
 
-func (s sink) take(_ context.Context, readings []Reading) error {
+func (s sink) take(_ context.Context, readings []Reading) (int, error) {
 	for _, r := range readings {
 		s.got <- r
 	}
-	return nil
+	return len(readings), nil
 }
 
 func supervise(t *testing.T, d Driver) (*Supervisor, sink) {
 	t.Helper()
 	out := sink{make(chan Reading, 64)}
-	s := New("gw1", site(t, "127.0.0.1:1"), map[string]Driver{ModbusTCP: d}, out.take, slog.New(slog.DiscardHandler))
+	s := New("gw1", site(t, "127.0.0.1:1"), map[string]Driver{ModbusTCP: d}, out.take, func() bool { return false }, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { s.Set(nil, 0) })
 	return s, out
 }
@@ -112,11 +112,11 @@ func TestEndingWaitsForTheSink(t *testing.T) {
 	})
 	inSink := make(chan struct{})
 	var stored atomic.Bool
-	s.sink = func(context.Context, []Reading) error {
+	s.sink = func(context.Context, []Reading) (int, error) {
 		close(inSink)
 		time.Sleep(100 * time.Millisecond)
 		stored.Store(true)
-		return nil
+		return 1, nil
 	}
 	s.Set(judged(t, s, press), time.Hour)
 	<-inSink
@@ -137,7 +137,7 @@ func TestPlanEndsWithItsLease(t *testing.T) {
 			}
 			return nil
 		})
-		s.sink = func(context.Context, []Reading) error { out.got <- Reading{}; return nil }
+		s.sink = func(context.Context, []Reading) (int, error) { out.got <- Reading{}; return 1, nil }
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go s.Watch(ctx)
@@ -188,12 +188,12 @@ func TestFailedWriteIsNotRepeated(t *testing.T) {
 			return nil
 		})
 		var offered []float64
-		s.sink = func(_ context.Context, r []Reading) error {
+		s.sink = func(_ context.Context, r []Reading) (int, error) {
 			offered = append(offered, r[0].Value)
 			if len(offered) == 1 {
-				return errors.New("disk")
+				return 0, errors.New("disk")
 			}
-			return nil
+			return 1, nil
 		}
 		s.Set(judged(t, s, press), time.Hour)
 		time.Sleep(time.Minute)
@@ -202,7 +202,7 @@ func TestFailedWriteIsNotRepeated(t *testing.T) {
 		kept, faults := s.Counts()
 		require.Equal(t, []int64{1, 2}, []int64{kept, faults}, "the lost reading and the driver's failure")
 	})
-	require.Less(t, SinkWait, New("gw1", Site{}, nil, nil, nil).joinWait)
+	require.Less(t, SinkWait, New("gw1", Site{}, nil, nil, nil, nil).joinWait)
 }
 
 func TestFailingDriverRunsAgain(t *testing.T) {
@@ -285,4 +285,53 @@ func TestParse(t *testing.T) {
 		_, err := parse(raw)
 		require.ErrorContains(t, err, "must be an object", raw[:1])
 	}
+}
+
+// While the spool belongs to other devices nothing is read at all.
+func TestNothingIsReadWhileTheSpoolIsCrowded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var crowded atomic.Bool
+		reading := false
+		s, _ := supervise(t, func(ctx context.Context, _ Source, _ Dial, _ Emit) error {
+			reading = true
+			<-ctx.Done()
+			reading = false
+			return nil
+		})
+		s.crowded = crowded.Load
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go s.Watch(ctx)
+		crowded.Store(true)
+		s.Set(judged(t, s, press), time.Hour) // not even until the first look of Watch
+		for range 2 {
+			synctest.Wait()
+			require.False(t, reading)
+			require.Equal(t, HaltedSpool, s.Halted())
+			require.True(t, s.Paused())
+			crowded.Store(false)
+			time.Sleep(1100 * time.Millisecond)
+			synctest.Wait()
+			require.True(t, reading)
+			require.Empty(t, s.Halted())
+			require.False(t, s.Paused())
+			crowded.Store(true)
+			time.Sleep(1100 * time.Millisecond)
+		}
+	})
+}
+
+func TestKeptPartOfARoundIsCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := supervise(t, func(ctx context.Context, _ Source, _ Dial, emit Emit) error {
+			require.Error(t, emit([]Sample{{At: time.Now()}, {At: time.Now()}, {At: time.Now()}}))
+			<-ctx.Done()
+			return nil
+		})
+		s.sink = func(context.Context, []Reading) (int, error) { return 2, errors.New("disk") }
+		s.Set(judged(t, s, press), time.Hour)
+		synctest.Wait()
+		kept, faults := s.Counts()
+		require.Equal(t, []int64{2, 1}, []int64{kept, faults})
+	})
 }

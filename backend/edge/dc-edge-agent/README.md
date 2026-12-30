@@ -359,9 +359,14 @@ plan that asks for anything else is refused as a whole:
   and that unit is left alone until the next round; a round that runs late skips ticks. With an interval
   over 10 seconds the connection is closed between rounds.
 - **To stop all reading at once**, create the file `industrial-reads.stop` in `local.storeDir`. It takes
-  effect within a second, the platform cannot undo it, and deleting the file starts reading again.
+  effect before the next request, the platform cannot undo it, and deleting the file starts reading again.
+- **Local devices come first in the spool.** Reading pauses while the spool is 80 % full or more, and starts
+  again below 70 %. With priority classes and a `shedToFraction` under 0.8 it pauses at that fraction. While
+  paused nothing is read, so an outage does not make equipment push out what local devices sent. The platform
+  is told "the local spool is nearly full", and `industrial_spool_paused` is 1.
 - Without the platform the site keeps reading its last accepted plan for 24 hours, restarts included.
-  Then it stops until the platform sends the plan again.
+  Then it stops until the platform sends the plan again. The time used is written down ten minutes ahead.
+  If the store cannot be written, reading stops when that time is over, and does not start after a restart.
 - Readings go into the same spool as everything local devices publish, as ordinary measurement events
   of the child: the same size limit, shed order, forwarding and refusals. The time of a reading is when
   its read completed. A read that failed or was skipped stores nothing, and never the last value again.
@@ -369,8 +374,11 @@ plan that asks for anything else is refused as a whole:
   its token only. If a device is deleted and a new one gets the same token and is assigned to this
   gateway, readings of the old one that are still in the spool are stored on the new one, with the time
   they were read. Let the spool drain first, or give the new device a new token.
-- **Upgrade the agent before you write this block.** An older agent refuses to start with it, and so does
-  one that has gone back to an older version. Changes to the block need a restart of the agent.
+- **Replace the installed program (or the image) before you write this block, and remove the block
+  before you go back to an older one.** An upgrade from the platform is not enough. The installed program
+  reads the file first and only then starts the version the platform sent. An older installed program
+  refuses the block, and the whole agent stays down, telemetry of local devices included. Changes to the
+  block need a restart of the agent.
 
 ## Configuration
 

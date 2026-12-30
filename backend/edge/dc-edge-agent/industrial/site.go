@@ -95,8 +95,8 @@ func (s *Supervisor) dialer(ctx context.Context, name string) Dial {
 		if e == nil {
 			return nil, ErrNotAllowed
 		}
-		if ctx.Err() != nil || s.site.stopped() {
-			return nil, ErrStopped
+		if err := s.may(ctx); err != nil {
+			return nil, err
 		}
 		to, err := netip.ParseAddrPort(e.Address)
 		if err != nil {
@@ -114,7 +114,8 @@ func (s *Supervisor) dialer(ctx context.Context, name string) Dial {
 		if err != nil {
 			return nil, err
 		}
-		return &readOnlyConn{Conn: conn, endpoint: e, unlink: context.AfterFunc(ctx, func() { _ = conn.Close() })}, nil
+		return &readOnlyConn{Conn: conn, endpoint: e, may: func() error { return s.may(ctx) },
+			unlink: context.AfterFunc(ctx, func() { _ = conn.Close() })}, nil
 	}
 }
 
@@ -123,6 +124,7 @@ func (s *Supervisor) dialer(ctx context.Context, name string) Dial {
 type readOnlyConn struct {
 	net.Conn
 	endpoint *config.IndustrialEndpoint
+	may      func() error
 	unlink   func() bool
 }
 
@@ -135,6 +137,10 @@ func (c *readOnlyConn) Write(b []byte) (int, error) {
 	if !allowedRequest(c.endpoint, b) {
 		_ = c.Close()
 		return 0, ErrNotAllowed
+	}
+	if err := c.may(); err != nil {
+		_ = c.Close()
+		return 0, err
 	}
 	n, err := c.Conn.Write(b)
 	if err == nil && n < len(b) {

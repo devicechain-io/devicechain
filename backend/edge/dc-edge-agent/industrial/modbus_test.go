@@ -361,7 +361,7 @@ func TestEveryRequestIsOneWrite(t *testing.T) {
 			} else {
 				go p.serve(server)
 			}
-			return spy{&readOnlyConn{Conn: client, endpoint: e, unlink: func() bool { return true }}, &writes}, nil
+			return spy{&readOnlyConn{Conn: client, endpoint: e, may: func() error { return nil }, unlink: func() bool { return true }}, &writes}, nil
 		}
 		driver := NewModbus()
 		run := func(ctx context.Context) (samples []Sample, err error) {
@@ -385,5 +385,30 @@ func TestEveryRequestIsOneWrite(t *testing.T) {
 		for _, w := range writes {
 			require.True(t, allowedRequest(e, w), "% x", w)
 		}
+	})
+}
+
+// Connections that come up together do not send together.
+func TestRequestRateHoldsAfterSlowConnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var asked atomic.Int32
+		p := &plc{answer: func(r []byte) []byte { asked.Add(1); return registers(r, same) }}
+		driver := NewModbus()
+		up := make(chan struct{})
+		for range 8 {
+			go func() {
+				_ = driver(t.Context(), Source{IntervalSeconds: 60, Points: points(t, 1, 10)}, func(ctx context.Context) (net.Conn, error) {
+					<-up
+					return p.dial(ctx)
+				}, func([]Sample) error { return nil })
+			}()
+		}
+		time.Sleep(400 * time.Millisecond)
+		close(up)
+		synctest.Wait()
+		require.Equal(t, int32(1), asked.Load())
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(8), asked.Load())
 	})
 }

@@ -943,7 +943,11 @@ El programa que instalaste tú permanece en su sitio y arranca la versión en us
 
 El agente puede leer registros de equipos Modbus TCP de la red de la planta y guardarlos como mediciones de los dispositivos que tiene detrás. Solo lee: nunca escribe en los equipos. Está desactivado por defecto y necesita dos cosas que coincidan: una lista en el archivo del propio agente y un plan de la plataforma.
 
-**1. La planta enumera lo que se puede leer**, en el archivo de configuración del agente. Actualiza el agente antes de añadir este bloque, porque un agente anterior no arranca con él. Un cambio requiere reiniciar el agente.
+**1. La planta enumera lo que se puede leer**, en el archivo de configuración del agente. Un cambio requiere reiniciar el agente.
+
+:::warning Reemplaza primero el programa instalado
+Reemplaza el programa instalado del agente, o la imagen de contenedor, por esta versión antes de añadir este bloque. Una [actualización desde la plataforma](#agent-upgrade) no basta: el programa instalado lee el archivo de configuración antes de iniciar la versión actualizada, y uno anterior rechaza el bloque. Entonces todo el agente queda detenido, incluidos los eventos de los dispositivos locales. Por el mismo motivo, elimina el bloque antes de volver a un programa o una imagen anterior.
+:::
 
 ```json
 "industrialReads": {
@@ -986,7 +990,9 @@ El agente puede leer registros de equipos Modbus TCP de la red de la planta y gu
 - Un plan tiene como máximo 8 equipos (`sources`) y 256 puntos, y puede necesitar como máximo 20 peticiones por segundo en total. Los puntos en registros contiguos comparten una petición.
 - Un plan que pide algo fuera de la lista de la planta se rechaza entero. El estado de configuración del dispositivo indica entonces `REJECTED` y el motivo.
 
-**Qué esperar.** Cada lectura lleva la hora en que terminó y pasa por el mismo [almacén local](#the-spool) que todo lo demás. Una lectura fallida u omitida no guarda nada. Sin la plataforma, el agente sigue leyendo el último plan aceptado durante 24 horas y después se detiene hasta que la plataforma lo envía de nuevo. Para detener todas las lecturas en la planta en alrededor de un segundo, crea un archivo llamado `industrial-reads.stop` en `local.storeDir`; bórralo para reanudarlas.
+**Qué esperar.** Cada lectura lleva la hora en que terminó y pasa por el mismo [almacén local](#the-spool) que todo lo demás. Una lectura fallida u omitida no guarda nada. Sin la plataforma, el agente sigue leyendo el último plan aceptado durante 24 horas y después se detiene hasta que la plataforma lo envía de nuevo. Si no se puede escribir en el directorio de almacenamiento, se detiene en unos diez minutos. Para detener de inmediato todas las lecturas en la planta, crea un archivo llamado `industrial-reads.stop` en `local.storeDir`; bórralo para reanudarlas.
+
+**Los dispositivos locales tienen prioridad en el almacén.** La lectura se pausa mientras el almacén está lleno al 80 % o más, y se reanuda por debajo del 70 %. Si usas [clases de prioridad](#priority-classes) con un `shedToFraction` inferior a 0.8, se pausa en esa fracción. Durante la pausa no se lee nada, así que en un corte largo los equipos no desplazan los eventos que enviaron los dispositivos locales. El estado de configuración del dispositivo indica entonces `REJECTED` con el motivo «the local spool is nearly full», y de nuevo `APPLIED` cuando la lectura continúa.
 
 Modbus no tiene autenticación ni cifrado. Mantén los equipos en una red a la que solo lleguen el agente y los sistemas de la propia planta. No se admiten Modbus serie ni OPC UA.
 
@@ -1288,6 +1294,7 @@ Prefijo: `devicechain_edge_`.
 | `uplink_inflight` | Publicaciones a la espera de acuse, como máximo 64. Mantenerse en 64 mientras se vacía un atraso es normal. |
 | `local_auth_enabled` | 0 significa que el listener MQTT de la planta no exige credencial. |
 | `industrial_active` | Solo con `industrialReads.enabled`: 1 mientras se lee un [plan de lectura](#read-equipment), 0 si no hay ninguno o está detenido. |
+| `industrial_spool_paused` | Solo con `industrialReads.enabled`: 1 mientras el almacén local está demasiado lleno para lecturas de equipos, por lo que no se hace ninguna. |
 | `industrial_readings_total` / `industrial_faults_total` | Solo con `industrialReads.enabled`: lecturas escritas en el almacén local / lecturas, conexiones y escrituras en el almacén que fallaron. Un fallo no guarda ningún valor. |
 
 ## Límites de la validación {#what-is-not-validated}

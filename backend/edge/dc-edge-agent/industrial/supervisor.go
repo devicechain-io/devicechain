@@ -19,6 +19,7 @@ const (
 	HaltedExpired  = "the platform has not refreshed this plan in time"
 	HaltedAtSite   = "reading is stopped at the site"
 	HaltedStopping = "a worker of the previous plan has not stopped yet"
+	HaltedSpool    = "the local spool is nearly full"
 )
 
 // ErrStopped tells a worker that its plan was replaced, removed or stopped.
@@ -52,8 +53,9 @@ type Driver func(ctx context.Context, src Source, dial Dial, emit Emit) error
 // workers, so this is shorter than that second wait.
 const SinkWait = 3 * time.Second
 
-// Sink keeps the readings of one round, all of one source. It returns within SinkWait.
-type Sink func(ctx context.Context, readings []Reading) error
+// Sink keeps the readings of one round, all of one source, and says how many it kept. It returns
+// within SinkWait.
+type Sink func(ctx context.Context, readings []Reading) (kept int, err error)
 
 // Supervisor runs at most one plan at a time.
 type Supervisor struct {
@@ -64,9 +66,14 @@ type Supervisor struct {
 	log      *slog.Logger
 	joinWait time.Duration
 	changed  chan struct{}
-	kept     atomic.Int64
-	faults   atomic.Int64
-	active   atomic.Bool
+	// crowded says that the spool must be left to other devices. It may ask a server.
+	crowded func() bool
+	paused  atomic.Bool // its last answer
+	// until is a copy of deadline for workers, which must not wait for control.
+	until  atomic.Pointer[time.Time]
+	kept   atomic.Int64
+	faults atomic.Int64
+	active atomic.Bool
 
 	// control admits one start or stop of workers at a time.
 	control  sync.Mutex
@@ -84,10 +91,10 @@ type Supervisor struct {
 }
 
 // New builds a supervisor for the children of one gateway. It has no plan yet.
-func New(gateway string, site Site, drivers map[string]Driver, sink Sink, log *slog.Logger) *Supervisor {
+func New(gateway string, site Site, drivers map[string]Driver, sink Sink, crowded func() bool, log *slog.Logger) *Supervisor {
 	none := make(chan struct{})
 	close(none)
-	return &Supervisor{gateway: gateway, site: site, drivers: drivers, sink: sink, log: log,
+	return &Supervisor{gateway: gateway, site: site, drivers: drivers, sink: sink, crowded: crowded, log: log,
 		joinWait: 5 * time.Second, changed: make(chan struct{}, 1), workers: none}
 }
 
@@ -106,9 +113,13 @@ func (s *Supervisor) Judge(raw []byte) (*Plan, error) {
 // Set replaces the plan and may run it for lease. A nil plan reads nothing. When it returns, no
 // value of the previous plan can be emitted any more.
 func (s *Supervisor) Set(plan *Plan, lease time.Duration) {
+	if plan.reads() {
+		s.paused.Store(s.crowded())
+	}
 	s.control.Lock()
 	defer s.control.Unlock()
-	s.plan, s.deadline = plan, time.Now().Add(lease)
+	s.plan = plan
+	s.allowFor(lease)
 	s.reconcile()
 }
 
@@ -116,8 +127,24 @@ func (s *Supervisor) Set(plan *Plan, lease time.Duration) {
 func (s *Supervisor) Renew(lease time.Duration) {
 	s.control.Lock()
 	defer s.control.Unlock()
-	s.deadline = time.Now().Add(lease)
+	s.allowFor(lease)
 	s.reconcile()
+}
+
+func (s *Supervisor) allowFor(lease time.Duration) {
+	until := time.Now().Add(lease)
+	s.deadline = until
+	s.until.Store(&until)
+}
+
+// may is asked right before every connect and every request, so that nothing waits for the next
+// look of Watch.
+func (s *Supervisor) may(ctx context.Context) error {
+	until := s.until.Load()
+	if ctx.Err() != nil || until == nil || !time.Now().Before(*until) || s.site.stopped() {
+		return ErrStopped
+	}
+	return nil
 }
 
 // Halted says why the plan is not running, or "" when it runs or asks for nothing.
@@ -137,13 +164,17 @@ func (s *Supervisor) Reads() bool {
 // Counts are the readings kept, and the reads, connections and writes that failed.
 func (s *Supervisor) Counts() (kept, faults int64) { return s.kept.Load(), s.faults.Load() }
 
+// Paused reports whether the spool was too full to read at the last look.
+func (s *Supervisor) Paused() bool { return s.paused.Load() }
+
 // Active reports whether workers are running for a plan. It never waits.
 func (s *Supervisor) Active() bool { return s.active.Load() }
 
 // Changed has a value after Halted changed by itself.
 func (s *Supervisor) Changed() <-chan struct{} { return s.changed }
 
-// Watch ends a plan when its time is up or the site stops it, until ctx ends. Then it stops everything.
+// Watch ends a plan when its time is up, the site stops it or the spool is nearly full, until ctx
+// ends. Then it stops everything.
 func (s *Supervisor) Watch(ctx context.Context) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -153,6 +184,7 @@ func (s *Supervisor) Watch(ctx context.Context) {
 			s.Set(nil, 0)
 			return
 		case <-tick.C:
+			s.paused.Store(s.Reads() && s.crowded())
 			s.control.Lock()
 			before := s.halted
 			s.reconcile()
@@ -176,6 +208,8 @@ func (s *Supervisor) reconcile() {
 		why = HaltedAtSite
 	case !time.Now().Before(s.deadline):
 		why = HaltedExpired
+	case s.paused.Load():
+		why = HaltedSpool
 	}
 	if s.running != nil && (s.running != s.plan || why != "") {
 		s.stop()
@@ -279,11 +313,9 @@ func (s *Supervisor) emitter(ctx context.Context, generation uint64, src Source)
 		if len(readings) == 0 {
 			return nil
 		}
-		if err := s.sink(ctx, readings); err != nil {
-			s.faults.Add(int64(len(readings)))
-			return err
-		}
-		s.kept.Add(int64(len(readings)))
-		return nil
+		kept, err := s.sink(ctx, readings)
+		s.kept.Add(int64(kept))
+		s.faults.Add(int64(len(readings) - kept))
+		return err
 	}
 }

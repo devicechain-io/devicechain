@@ -128,7 +128,11 @@ func modbusRound(ctx context.Context, limit *rate.Limiter, handler *modbus.TCPCl
 		var data []byte
 		err := errNotRead
 		if failed == nil && silent[r.unit] == nil {
-			if failed = errors.Join(limit.Wait(ctx), handler.Connect(ctx)); failed == nil {
+			// The permit comes last: connects that finish together must not send together.
+			if failed = handler.Connect(ctx); failed == nil {
+				failed = limit.Wait(ctx)
+			}
+			if failed == nil {
 				handler.SetSlave(r.unit)
 				read := client.ReadHoldingRegisters
 				if r.table == "input" {

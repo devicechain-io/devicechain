@@ -14,9 +14,11 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/devicechain-io/dc-edge-agent/industrial"
@@ -25,13 +27,18 @@ import (
 
 const (
 	gatewayFile = "gateway-config"
+	// What gatewayFile is renamed to before its plan is replaced: it still fences old revisions, and
+	// nothing in it runs.
+	gatewayEndedFile = gatewayFile + ".ended"
 	// While this file exists in the store directory, no equipment is read.
 	industrialStopFile = "industrial-reads.stop"
 
 	// A site keeps reading its last accepted plan this long after the platform last sent it.
 	planLease = 24 * time.Hour
-	// How often the time used so far is written down.
+	// How far ahead the time used is written down. Without a newer record reading stops there.
 	leaseCharge = 10 * time.Minute
+
+	writeFailed = "gateway configuration write failed"
 )
 
 // Last fences even a rejected revision. Only a successful replacement changes
@@ -53,6 +60,7 @@ type gatewayConfig struct {
 	inbox      chan []byte
 	connected  chan struct{}
 	send       func([]byte) error
+	write      func(dir, name, value string) error // writeTokenAtomic
 	reads      *industrial.Supervisor
 	log        *slog.Logger
 	state      gatewayState
@@ -61,6 +69,10 @@ type gatewayConfig struct {
 	// site's own settings changed since it was accepted.
 	unrunnable string
 	have       atomic.Int64
+
+	leaseEnd time.Time // when the platform's word runs out
+	paid     time.Time // up to when the store says that time is used
+	unpaid   bool      // the last attempt to write that failed
 }
 
 // Cover identity, revision and outcome as well as the document, so even a
@@ -75,6 +87,10 @@ func gatewaySum(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(dat
 
 func (c *gatewayConfig) load() error {
 	data, err := os.ReadFile(filepath.Join(c.dir, gatewayFile))
+	ended := errors.Is(err, os.ErrNotExist)
+	if ended {
+		data, err = os.ReadFile(filepath.Join(c.dir, gatewayEndedFile))
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -85,6 +101,9 @@ func (c *gatewayConfig) load() error {
 		s.Last.Validate() != nil || s.Last.Status == ota.ConfigReceived {
 		c.blocked = true
 		return errors.New("gateway configuration store damaged, unreadable or owned by another gateway")
+	}
+	if ended {
+		s.Accepted, c.unrunnable = ota.ConfigRevision{}, writeFailed
 	}
 	c.state = s
 	c.have.Store(s.Accepted.Revision)
@@ -135,30 +154,87 @@ func (c *gatewayConfig) resume() {
 		c.have.Store(0)
 		return
 	}
-	c.reads.Set(plan, planLease-max(c.state.Used, time.Since(c.state.Renewed)))
-	c.charge()
+	c.leaseEnd = time.Now().Add(planLease - max(c.state.Used, time.Since(c.state.Renewed)))
+	if plan != nil && *plan.Enabled {
+		c.pay()
+	}
+	c.reads.Set(plan, c.allowed())
 }
 
-// charge writes down that the next stretch of the lease is spent. A restart cannot win it back.
-func (c *gatewayConfig) charge() {
-	if !c.reads.Reads() {
-		return
+// allowed is how long equipment may be read from now without another record.
+func (c *gatewayConfig) allowed() time.Duration {
+	return min(time.Until(c.leaseEnd), time.Until(c.paid))
+}
+
+// pay writes down that the lease is used up to leaseCharge from now. A restart cannot win that back,
+// and where it cannot be written, that time is not to be had.
+func (c *gatewayConfig) pay() {
+	now := time.Now()
+	from := now
+	if c.paid.After(now) {
+		from = c.paid
 	}
-	c.state.Used += leaseCharge
-	c.save()
+	next, paid := c.state, now.Add(leaseCharge)
+	next.Used += paid.Sub(from)
+	if c.save(next) {
+		c.state, c.paid = next, paid
+	}
+}
+
+func (c *gatewayConfig) charge() {
+	if c.reads.Reads() {
+		c.pay()
+		c.reads.Renew(c.allowed())
+	}
 }
 
 // renew starts the lease again: the platform has just sent the accepted revision.
 func (c *gatewayConfig) renew() {
-	c.state.Renewed, c.state.Used = time.Now(), leaseCharge
-	c.save()
-	c.reads.Renew(planLease)
+	now, next := time.Now(), c.state
+	next.Renewed, next.Used = now, leaseCharge
+	if c.save(next) {
+		c.state, c.leaseEnd, c.paid = next, now.Add(planLease), now.Add(leaseCharge)
+	}
+	c.reads.Renew(c.allowed())
 }
 
-func (c *gatewayConfig) save() {
-	if err := writeTokenAtomic(c.dir, gatewayFile, c.state.record()); err != nil {
-		c.log.Error("gateway configuration write failed", "err", err)
+func (c *gatewayConfig) save(s gatewayState) bool {
+	err := c.write(c.dir, gatewayFile, s.record())
+	if err == nil {
+		err = syncStore(c.dir)
 	}
+	if c.unpaid = err != nil; c.unpaid {
+		c.log.Error(writeFailed, "err", err)
+	}
+	return !c.unpaid
+}
+
+// end stops the accepted plan, here and for every later start, before anything takes its place. It
+// needs no room on the disk. In memory the plan is gone even if the store cannot be changed.
+func (c *gatewayConfig) end() {
+	c.reads.Set(nil, 0)
+	c.state.Accepted, c.unrunnable = ota.ConfigRevision{}, writeFailed // until the next one is stored
+	c.have.Store(0)
+	err := os.Rename(filepath.Join(c.dir, gatewayFile), filepath.Join(c.dir, gatewayEndedFile))
+	if err == nil {
+		err = syncStore(c.dir)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		c.log.Error("the plan that ends could not be taken out of the store", "err", err)
+	}
+}
+
+// syncStore makes a rename in dir survive a power cut. A filesystem that cannot do it is no error.
+func syncStore(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && runtime.GOOS != "windows" && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, errors.ErrUnsupported) {
+		return err
+	}
+	return nil
 }
 
 // outcome is what is true now about the last revision. An accepted plan that is not being read
@@ -169,6 +245,9 @@ func (c *gatewayConfig) outcome() ota.ConfigStatusReport {
 		reason := c.unrunnable
 		if reason == "" {
 			reason = c.reads.Halted()
+		}
+		if reason == industrial.HaltedExpired && c.unpaid {
+			reason = writeFailed
 		}
 		if reason != "" {
 			last.Status, last.Errors = ota.ConfigRejected, []string{reason}
@@ -202,7 +281,7 @@ func (c *gatewayConfig) receive(body []byte) {
 		reject("stale configuration revision")
 	case rev.Revision == last.Revision && rev.Digest != last.Digest:
 		reject("conflicting configuration revision")
-	case rev.Revision == last.Revision && last.Status == ota.ConfigApplied:
+	case rev.Revision == last.Revision && last.Status == ota.ConfigApplied && c.state.Accepted.Revision == rev.Revision:
 		c.renew()
 		c.report(c.outcome())
 	default:
@@ -218,18 +297,23 @@ func (c *gatewayConfig) receive(body []byte) {
 				return
 			}
 		} else {
+			// Whatever happens from here on, the plan it ends does not run again.
+			c.end()
+			now := time.Now()
 			next.Last.Status, next.Accepted = ota.ConfigApplied, rev
-			next.Renewed, next.Used = time.Now(), leaseCharge
+			next.Renewed, next.Used = now, leaseCharge
+			c.leaseEnd, c.paid = now.Add(planLease), now.Add(leaseCharge)
 		}
-		if writeTokenAtomic(c.dir, gatewayFile, next.record()) != nil {
-			reject("gateway configuration write failed")
+		if !c.save(next) {
+			reject(writeFailed)
 			return
 		}
+		_ = os.Remove(filepath.Join(c.dir, gatewayEndedFile))
 		c.state = next
 		if next.Last.Status == ota.ConfigApplied {
 			c.have.Store(rev.Revision)
 			c.unrunnable = ""
-			c.reads.Set(plan, planLease)
+			c.reads.Set(plan, c.allowed())
 			// The platform refuses a receipt after an outcome of the same revision.
 			if rev.Revision != last.Revision {
 				status.Status = ota.ConfigReceived
@@ -246,6 +330,7 @@ func (a *Agent) startGatewayConfig(ctx context.Context) func() {
 		dir: a.cfg.Local.StoreDir, owner: up.desiredTopic(),
 		inbox: make(chan []byte, 8), connected: make(chan struct{}, 1),
 		send:  reportSender{up}.Send,
+		write: writeTokenAtomic,
 		reads: a.reads, log: a.log,
 	}
 	up.config = c
@@ -257,7 +342,7 @@ func (a *Agent) startGatewayConfig(ctx context.Context) func() {
 	// Ending a plan must not wait for a report that is on its way to the platform.
 	both.Go(func() { c.reads.Watch(ctx) })
 	both.Go(func() {
-		spent := time.NewTicker(leaseCharge)
+		spent := time.NewTicker(leaseCharge / 2)
 		defer spent.Stop()
 		var periodic <-chan time.Time
 		for {

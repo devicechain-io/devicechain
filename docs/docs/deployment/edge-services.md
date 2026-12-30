@@ -900,7 +900,11 @@ The program you installed yourself stays in place and starts the version that is
 
 The agent can read registers of Modbus TCP equipment on the site's network and store them as measurements of the devices behind it. It only reads: it never writes to equipment. It is off by default, and it needs two things that agree: a list in the agent's own file, and a plan from the platform.
 
-**1. The site lists what may be read**, in the agent's configuration file. Upgrade the agent before you add this block, because an older agent does not start with it. A change needs a restart of the agent.
+**1. The site lists what may be read**, in the agent's configuration file. A change needs a restart of the agent.
+
+:::warning Replace the installed program first
+Replace the installed agent program, or the container image, with this version before you add this block. An [upgrade from the platform](#agent-upgrade) is not enough: the installed program reads the configuration file before it starts the upgraded version, and an older one refuses the block. The whole agent then stays down, including the events of local devices. For the same reason, remove the block before you go back to an older program or image.
+:::
 
 ```json
 "industrialReads": {
@@ -943,7 +947,9 @@ The agent can read registers of Modbus TCP equipment on the site's network and s
 - A plan has at most 8 endpoints and 256 points, and may need at most 20 requests a second in all. Points in neighboring registers share a request.
 - A plan that asks for anything outside the site's list is refused as a whole. The device's configuration status then says `REJECTED` and why.
 
-**What to expect.** Each reading has the time its read completed and goes through the same [spool](#the-spool) as everything else. A failed or skipped read stores nothing. Without the platform, the agent keeps reading the last accepted plan for 24 hours, then stops until the platform sends it again. To stop all reading at the site within about a second, create a file named `industrial-reads.stop` in `local.storeDir`; delete it to start again.
+**What to expect.** Each reading has the time its read completed and goes through the same [spool](#the-spool) as everything else. A failed or skipped read stores nothing. Without the platform, the agent keeps reading the last accepted plan for 24 hours, then stops until the platform sends it again. If the store directory cannot be written, it stops within about ten minutes. To stop all reading at the site at once, create a file named `industrial-reads.stop` in `local.storeDir`; delete it to start again.
+
+**Local devices come first in the spool.** Reading pauses while the spool is 80% full or more, and starts again below 70%. If you use [priority classes](#priority-classes) with a `shedToFraction` below 0.8, it pauses at that fraction. Nothing is read while it is paused, so in a long outage equipment does not push out events that local devices sent. The device's configuration status then says `REJECTED` with the reason "the local spool is nearly full", and `APPLIED` again once reading continues.
 
 Modbus has no authentication or encryption. Keep the equipment on a network that only the agent and the plant's own systems can reach. Serial Modbus and OPC UA are not supported.
 
@@ -1236,6 +1242,7 @@ Prefix: `devicechain_edge_`.
 | `uplink_inflight` | Publishes waiting for an acknowledgement, at most 64. Staying at 64 while a backlog drains is normal. |
 | `local_auth_enabled` | 0 means the site's MQTT listener requires no credential. |
 | `industrial_active` | Only with `industrialReads.enabled`: 1 while a [reading plan](#read-equipment) is being read, 0 when there is none or it is stopped. |
+| `industrial_spool_paused` | Only with `industrialReads.enabled`: 1 while the spool is too full for readings of equipment, so none are taken. |
 | `industrial_readings_total` / `industrial_faults_total` | Only with `industrialReads.enabled`: readings written to the spool / reads, connections and writes to the spool that failed. No value is stored for a failure. |
 
 ## Validation limits {#what-is-not-validated}

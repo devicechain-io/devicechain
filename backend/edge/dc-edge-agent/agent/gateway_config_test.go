@@ -11,7 +11,9 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,7 @@ import (
 
 	"devicechain.io/examples/ota-device/slotupdate"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/stretchr/testify/require"
 
 	"github.com/devicechain-io/dc-edge-agent/config"
@@ -39,8 +42,8 @@ func testSite(dir string) industrial.Site {
 }
 
 func newGateway(dir, owner string, drivers map[string]industrial.Driver) *gatewayConfig {
-	return &gatewayConfig{dir: dir, owner: owner, log: testLogger(), send: func([]byte) error { return nil },
-		reads: industrial.New("gw", testSite(dir), drivers, func(context.Context, []industrial.Reading) error { return nil }, testLogger())}
+	return &gatewayConfig{dir: dir, owner: owner, log: testLogger(), send: func([]byte) error { return nil }, write: writeTokenAtomic,
+		reads: industrial.New("gw", testSite(dir), drivers, func(context.Context, []industrial.Reading) (int, error) { return 0, nil }, func() bool { return false }, testLogger())}
 }
 
 // openGateway is what a start of the agent does with its store.
@@ -243,6 +246,7 @@ type fieldRig struct {
 	dir     string
 	running atomic.Int32
 	reports []string
+	known   map[string]industrial.Driver
 	c       *gatewayConfig
 }
 
@@ -251,16 +255,16 @@ func (r *fieldRig) start(drivers bool) {
 	if r.c != nil {
 		r.c.reads.Set(nil, 0)
 	}
-	var known map[string]industrial.Driver
+	r.known = nil
 	if drivers {
-		known = map[string]industrial.Driver{industrial.ModbusTCP: func(ctx context.Context, _ industrial.Source, _ industrial.Dial, _ industrial.Emit) error {
+		r.known = map[string]industrial.Driver{industrial.ModbusTCP: func(ctx context.Context, _ industrial.Source, _ industrial.Dial, _ industrial.Emit) error {
 			r.running.Add(1)
 			defer r.running.Add(-1)
 			<-ctx.Done()
 			return nil
 		}}
 	}
-	r.c = openGateway(r.T, r.dir, "gw", known)
+	r.c = openGateway(r.T, r.dir, "gw", r.known)
 	r.c.send = func(body []byte) error {
 		report, err := ota.DecodeDeviceReport(body)
 		require.NoError(r, err)
@@ -339,7 +343,7 @@ func TestGatewayPlanOfflineLease(t *testing.T) {
 				for hour := range 24 {
 					if clock == "behind" {
 						r.c.state.Renewed = time.Now().Add(1000 * time.Hour)
-						r.c.save()
+						require.True(t, r.c.save(r.c.state))
 					}
 					r.start(true)
 					if hour < 20 {
@@ -407,4 +411,135 @@ func TestSyncWithoutConfigDoesNotPanic(t *testing.T) {
 	up := testUplink(t)
 	up.config = &gatewayConfig{}
 	require.ErrorContains(t, reportSender{up}.Send([]byte(`{"v":1,"kind":"sync"}`)), "not connected")
+}
+
+// A plan that ends has ended before anything is written, and stays ended through a restart when
+// nothing can be written. The old revision still fences what is older.
+func TestGatewayPlanEndsBeforeTheWrite(t *testing.T) {
+	for name, document := range map[string]string{"removed": "{}", "replaced": readingPlan + " "} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := &fieldRig{T: t, dir: t.TempDir()}
+				r.start(true)
+				r.c.receive(gatewayRevision(t, 4, readingPlan))
+				r.expect(1, ota.ConfigReceived, ota.ConfigApplied)
+				full := func(string, string, string) error {
+					synctest.Wait()
+					require.Zero(t, r.running.Load(), "still reading at the write")
+					_, err := os.Stat(filepath.Join(r.dir, gatewayFile))
+					require.ErrorIs(t, err, os.ErrNotExist, "a crash here would start the old plan")
+					return errors.New("no space left on device")
+				}
+				r.c.write = full
+				r.c.receive(gatewayRevision(t, 5, document))
+				r.c.charge()
+				r.c.replay()
+				r.expect(0, ota.ConfigRejected, ota.ConfigRejected)
+				r.start(true)
+				r.c.replay()
+				r.c.receive(gatewayRevision(t, 3, readingPlan))
+				r.expect(0, ota.ConfigRejected, ota.ConfigRejected)
+				require.Zero(t, r.c.have.Load())
+				r.c.receive(gatewayRevision(t, 6, readingPlan))
+				r.expect(1, ota.ConfigReceived, ota.ConfigApplied)
+				_, err := os.Stat(filepath.Join(r.dir, gatewayEndedFile))
+				require.ErrorIs(t, err, os.ErrNotExist)
+			})
+		})
+	}
+}
+
+// Time that is not written down as used is not used.
+func TestGatewayLeaseIsPaidFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		full := func(string, string, string) error { return errors.New("no space left on device") }
+		r := &fieldRig{T: t, dir: t.TempDir()}
+		r.start(true)
+		plan := gatewayRevision(t, 4, readingPlan)
+		r.c.receive(plan)
+		r.expect(1, ota.ConfigReceived, ota.ConfigApplied)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go r.c.reads.Watch(ctx)
+		time.Sleep(leaseCharge / 2)
+		r.c.charge()
+		time.Sleep(leaseCharge / 2) // the first payment ends here, the second does not
+		r.c.write = full
+		r.c.charge()
+		r.c.receive(plan) // nor can the platform's word be written down
+		r.expect(1, ota.ConfigApplied)
+		time.Sleep(leaseCharge/2 + 2*time.Second)
+		r.c.replay()
+		r.expect(0, ota.ConfigRejected)
+		require.Equal(t, []string{writeFailed}, r.c.outcome().Errors)
+		r.c.write = writeTokenAtomic
+		r.c.charge()
+		r.expect(1, []string(nil)...)
+
+		// At a start the write comes before the workers.
+		cancel()
+		r.c.reads.Set(nil, 0)
+		r.expect(0, []string(nil)...)
+		for _, fails := range []bool{true, false} {
+			c := newGateway(r.dir, "gw", r.known)
+			require.NoError(t, c.load())
+			c.write = func(dir, name, value string) error {
+				synctest.Wait()
+				require.Zero(t, r.running.Load(), "reading before it is paid for")
+				if fails {
+					return full(dir, name, value)
+				}
+				return writeTokenAtomic(dir, name, value)
+			}
+			c.resume()
+			synctest.Wait()
+			require.Equal(t, !fails, r.running.Load() == 1)
+			if fails {
+				c.write = writeTokenAtomic
+				c.receive(plan)
+				synctest.Wait()
+				require.Equal(t, int32(1), r.running.Load())
+			}
+			c.reads.Set(nil, 0)
+		}
+	})
+}
+
+// A refused subscription is asked for again on the connection that is up, and those who wait for it
+// hear of it then.
+func TestGatewayDesiredRetriesOnSameConnection(t *testing.T) {
+	ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	defer ln.Close()
+	require.NoError(t, ln.SetDeadline(time.Now().Add(5*time.Second)))
+	up := testUplink(t)
+	up.broker = "tcp://" + ln.Addr().String()
+	up.desired, up.listening = make(chan []byte, 1), make(chan struct{}, 1)
+	up.config = &gatewayConfig{connected: make(chan struct{}, 1)}
+	go up.Run(t.Context())
+	conn, err := ln.Accept()
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(8*time.Second)))
+	_, err = packets.ReadPacket(conn)
+	require.NoError(t, err)
+	require.NoError(t, packets.NewControlPacket(packets.Connack).Write(conn))
+	for i, code := range []byte{0, 0x80, 1} {
+		p, err := packets.ReadPacket(conn)
+		require.NoError(t, err, "expected subscription %d on the original connection", i)
+		sub := p.(*packets.SubscribePacket)
+		if i > 0 {
+			require.Equal(t, []string{up.desiredTopic()}, sub.Topics)
+			require.Empty(t, up.listening)
+			require.Empty(t, up.config.connected)
+		}
+		ack := packets.NewControlPacket(packets.Suback).(*packets.SubackPacket)
+		ack.MessageID, ack.ReturnCodes = sub.MessageID, []byte{code}
+		require.NoError(t, ack.Write(conn))
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		up.mu.RLock()
+		defer up.mu.RUnlock()
+		return up.subscribed && len(up.listening) == 1 && len(up.config.connected) == 1
+	})
 }

@@ -24,7 +24,33 @@ func (a *Agent) newIndustrial() *industrial.Supervisor {
 	return industrial.New(a.uplink.gateway, industrial.Site{
 		StopFile:  filepath.Join(a.cfg.Local.StoreDir, industrialStopFile),
 		Endpoints: a.cfg.IndustrialReads.Endpoints,
-	}, a.industrialDrivers, a.captureReadings, a.log)
+	}, a.industrialDrivers, a.captureReadings, a.spoolCrowded, a.log)
+}
+
+// Equipment is read again and again, while a local device's event exists once. So reading pauses
+// while the spool is this full, and an outage fills the rest with events of local devices only.
+const (
+	crowdedAt   = 0.8
+	uncrowdedAt = 0.7
+)
+
+// spoolCrowded reports whether reading must pause. Where priority classes delete events earlier than
+// usual, it pauses before they would. A spool that does not answer counts as full.
+func (a *Agent) spoolCrowded() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	info, err := a.js.StreamInfo(captureStream, nats.Context(ctx))
+	if err != nil {
+		return true
+	}
+	level := crowdedAt
+	if a.reads.Paused() {
+		level = uncrowdedAt
+	}
+	if p := a.cfg.Local.Priority; len(p.Rules) > 0 {
+		level *= min(1, p.ShedToFraction/crowdedAt)
+	}
+	return float64(info.State.Bytes) >= level*float64(a.cfg.Local.SpoolMaxBytes)
 }
 
 // readingEvent is the platform's ordinary measurement event, as a local device publishes it.
@@ -70,21 +96,25 @@ func readingEvents(readings []industrial.Reading) []*readingEvent {
 
 // captureReadings puts readings in the spool that local devices publish to, under the child's own
 // subject. From there on nothing tells them apart: the size limit, the shed order, the forwarder
-// and its refusals are the same. It returns once they are on disk, or gives up after SinkWait.
-func (a *Agent) captureReadings(ctx context.Context, readings []industrial.Reading) error {
+// and its refusals are the same. It returns once they are on disk, or gives up after SinkWait, and
+// says how many readings are stored.
+func (a *Agent) captureReadings(ctx context.Context, readings []industrial.Reading) (kept int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, industrial.SinkWait)
 	defer cancel()
 	for _, e := range readingEvents(readings) {
 		body, err := json.Marshal(e)
 		if err != nil {
-			return err
+			return kept, err
 		}
 		subject := messaging.DeviceEventsSubject(a.cfg.InstanceId, a.cfg.Uplink.Tenant, e.Device)
 		if _, err := a.js.Publish(subject, body, nats.Context(ctx), nats.ExpectStream(captureStream)); err != nil {
-			return err
+			return kept, err
+		}
+		for _, entry := range e.Payload.Entries {
+			kept += len(entry.Measurements)
 		}
 	}
-	return nil
+	return kept, nil
 }
 
 // registerIndustrialMetrics adds series that exist only where equipment may be read.
@@ -96,11 +126,14 @@ func registerIndustrialMetrics(auto promauto.Factory, s *industrial.Supervisor) 
 		func() float64 { kept, _ := s.Counts(); return float64(kept) })
 	auto.NewCounterFunc(prometheus.CounterOpts(opts("industrial_faults_total", "Reads, connections and writes to the spool that failed while reading equipment. No value was stored for them.")),
 		func() float64 { _, faults := s.Counts(); return float64(faults) })
-	auto.NewGaugeFunc(prometheus.GaugeOpts(opts("industrial_active", "1 while a reading plan is being read, 0 when there is none or it is stopped.")),
-		func() float64 {
-			if s.Active() {
+	gauge := func(name, help string, is func() bool) {
+		auto.NewGaugeFunc(prometheus.GaugeOpts(opts(name, help)), func() float64 {
+			if is() {
 				return 1
 			}
 			return 0
 		})
+	}
+	gauge("industrial_active", "1 while a reading plan is being read, 0 when there is none or it is stopped.", s.Active)
+	gauge("industrial_spool_paused", "1 while the spool is too full for readings of equipment, so none are taken.", s.Paused)
 }

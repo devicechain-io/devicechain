@@ -209,7 +209,8 @@ Metrics + health are on `http://127.0.0.1:<metricsPort>` (default `9090`; set
 | `…_commands_received_total` / `…_commands_delivered_total` / `…_commands_expired_total` | With `commands.enabled`: commands taken from the platform, handed to a device, and expired before delivery (the cloud was told `UNSENT`). |
 | `…_commands_refused_total{reason}` | **Alert on `inbox_full`.** The command inbox is full and new commands are being refused durably; clear the cause (a device that never takes commands) or raise `commands.inboxMaxBytes`. `another_store`: the platform sent a command that belongs to another box's store (a replaced box). |
 | `…_command_responses_refused_total{reason}` / `…_command_responses_dropped_total` | Answers the agent would not forward (not the device's command, wrong nonce, duplicate) / answers evicted from the bounded response stream. Alert on `dropped`. |
-| `…_industrial_active` | With `industrialReads.enabled`: `1` while a reading plan is being read. `0` when there is none, when the stop file exists, or when the platform has been away for 24 hours; the log says which. |
+| `…_industrial_active` | With `industrialReads.enabled`: `1` while a reading plan is being read. `0` when there is none, when the stop file exists, when the spool is nearly full, when the store cannot be written, or when the platform has been away for 24 hours; the log says which. |
+| `…_industrial_spool_paused` | With `industrialReads.enabled`: `1` while the spool is too full (80 %, until it is below 70 %) for readings of equipment. None are taken, so that events of local devices are not pushed out. It clears when the uplink drains the spool. |
 | `…_industrial_readings_total` / `…_industrial_faults_total` | Readings stored / reads, connections and writes that failed. Nothing is stored for a failure. **Alert on faults that keep rising**; the log names the endpoint. |
 | `…_command_inbox_depth` | Commands durable on the box and not yet delivered or expired. |
 
@@ -268,5 +269,10 @@ the uplink.
   hand and restarting always wins over what the platform sent. The box needs a `storeDir` that
   allows programs to run (no `noexec`). Setup and outcomes: the edge services page of the docs,
   "Upgrade the agent from the platform".
+- **`industrialReads` and the installed program.** The installed program (or image) reads the
+  configuration file before it starts the version the platform sent, and an older one refuses the block:
+  `unknown field` in the log, and nothing runs. Replace the installed program before you add the block, and
+  remove the block before you go back to an older one. An agent that is down for this reason starts again
+  once either is done; the spool is kept.
 - **Version:** `dc-edge-agent version` reports the build (the container image tag is the
   authoritative version; a `go build`/image without release ldflags reports `dev`).

@@ -284,7 +284,7 @@ var claimsPaths = []claimsPath{
 	{claimsED + "agent/uplink.go", "Uplink.waitUntilDisconnected", "GatewayDesiredSubject", "", &claimsException{1, "Builds a subscription filter. It sends nothing."}},
 	{claimsED + "agent/child_config.go", "configBridge.retry", "client.Publish", "", &claimsException{1, "Sends a child's configuration report to the cloud."}},
 	{claimsED + "agent/child_config.go", "configBridge.desired", "nc.Publish", "", &claimsException{1, "Hands on, at once and under the live binding, a document device-management admitted. Nothing is stored or repeated."}},
-	{claimsED + "agent/industrial.go", "Agent.captureReadings", "js.Publish", "", &claimsException{1, "Stores readings of equipment in the agent's own event spool, bound to that stream. It sends nothing to a device."}},
+	{claimsED + "agent/industrial.go", "Agent.captureReadings", "js.Publish", "", &claimsException{1, "Publishes measurement telemetry on the child's event subject. No command or desired configuration is dispatched."}},
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "sendThroughGateway", "CheckDispatchHandoff", nil},
 	{claimsCD + "processor/gateway_commands.go", "CommandDeliveryProcessor.sendThroughGateway", "PublishGatewayCommand", "", nil},
 	{claimsCD + "processor/gateway_commands.go", "CommandDeliveryProcessor.repeatGatewayCommand", "PublishGatewayCommand", "BrokerDispatchEnforced", nil},

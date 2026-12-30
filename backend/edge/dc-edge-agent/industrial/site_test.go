@@ -66,6 +66,7 @@ func TestOnlyAllowedReadsReachEquipment(t *testing.T) {
 	address, accepted := controller(t)
 	s, _ := supervise(t, nil)
 	s.site = site(t, address)
+	s.allowFor(time.Hour)
 	send := func(frame string) (string, error) {
 		b, err := hex.DecodeString(strings.ReplaceAll(frame, " ", ""))
 		require.NoError(t, err)
@@ -176,11 +177,44 @@ func TestPartOfAFrameEndsTheConnection(t *testing.T) {
 	client, server := net.Pipe()
 	got := make(chan []byte, 1)
 	go func() { b, _ := io.ReadAll(server); got <- b }()
-	c := &readOnlyConn{Conn: short{client}, endpoint: &site(t, "").Endpoints[0], unlink: func() bool { return true }}
+	c := &readOnlyConn{Conn: short{client}, endpoint: &site(t, "").Endpoints[0], may: func() error { return nil }, unlink: func() bool { return true }}
 	frame := []byte{0, 1, 0, 0, 0, 6, 1, 4, 0, 10, 0, 1}
 	_, err := c.Write(frame)
 	require.ErrorIs(t, err, io.ErrShortWrite)
 	_, err = c.Write(frame)
 	require.ErrorIs(t, err, io.ErrClosedPipe)
 	require.Equal(t, frame[:5], <-got)
+}
+
+// Permission is looked up for each request, not only for each connection or once a second.
+func TestOpenConnectionNeedsPermissionForEachRequest(t *testing.T) {
+	frame := []byte{0, 1, 0, 0, 0, 6, 1, 4, 0, 10, 0, 1}
+	for name, end := range map[string]func(*Supervisor, context.CancelFunc){
+		"stop file": func(s *Supervisor, _ context.CancelFunc) {
+			require.NoError(t, os.WriteFile(s.site.StopFile, nil, 0o600))
+		},
+		"lease": func(s *Supervisor, _ context.CancelFunc) { s.allowFor(0) },
+		"plan":  func(_ *Supervisor, cancel context.CancelFunc) { cancel() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			address, accepted := controller(t)
+			s, _ := supervise(t, nil)
+			s.site = site(t, address)
+			s.allowFor(time.Hour)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			conn, err := s.dialer(ctx, "press7")(t.Context())
+			require.NoError(t, err)
+			c := conn.(*readOnlyConn)
+			c.unlink() // only the check itself can end it
+			_, err = c.Write(frame)
+			require.NoError(t, err)
+			end(s, cancel)
+			_, err = c.Write(frame)
+			require.ErrorIs(t, err, ErrStopped)
+			got, err := io.ReadAll(<-accepted) // ends because the connection is closed
+			require.NoError(t, err)
+			require.Equal(t, frame, got)
+		})
+	}
 }
