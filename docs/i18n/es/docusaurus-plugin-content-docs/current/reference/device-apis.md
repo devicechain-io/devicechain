@@ -57,7 +57,7 @@ Un cliente LwM2M se registra por CoAP sobre DTLS, **UDP 5684**, presentando una 
 ./leshan-client-demo -u coaps://<lwm2m-host>:5684 -n sensor-001 -i <pskIdentity> -p <pskKeyHex>
 ```
 
-La plataforma observa entonces los objetos de sensor del dispositivo y almacena cada notificación como una medición. Consulta [LwM2M](../concepts/lwm2m.md) para la presencia, las escrituras y lo que no se admite.
+La plataforma observa entonces los objetos de sensor del dispositivo y almacena como mediciones cada notificación en **SenML-JSON**. No almacena otros formatos de sensor. Un cliente que solo implemente LwM2M 1.0 no puede enviar SenML-JSON, así que se registra y acepta comandos, pero no almacena ninguna medición. Consulta [LwM2M](../concepts/lwm2m.md) para la presencia, las escrituras y lo que no se admite.
 
 ## Sparkplug B {#sparkplug}
 
