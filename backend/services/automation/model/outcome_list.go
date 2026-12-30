@@ -38,7 +38,8 @@ type OutcomeEvidence struct {
 	RequiredApprovals int32
 	Counts, Fresh     bool
 	OwnerQualified    *bool
-	ResetReason       string
+	// Refusal is empty on a frozen review: a refused trial is never reviewed.
+	ResetReason, Refusal string
 }
 
 type outcomeKey struct {
@@ -133,7 +134,7 @@ func (api *Api) OutcomeIntents(ctx context.Context, f OutcomeFilter, after *stri
 			}
 			report := r.summary()
 			row.Trial = &OutcomeEvidence{Trial: report, Since: p.Since, Baseline: p.Baseline.Value, RequiredApprovals: int32(o.ReviewFloor()),
-				Counts: r.Counts, Fresh: r.Fresh, OwnerQualified: r.Standing.Qualifies, ResetReason: r.ResetReason}
+				Counts: r.Counts, Fresh: r.Fresh, OwnerQualified: r.Standing.Qualifies, ResetReason: r.ResetReason, Refusal: r.Refusal}
 			if !r.Counts || r.Standing.Qualifies == nil || !*r.Standing.Qualifies || !policy.Enabled {
 				continue
 			}
