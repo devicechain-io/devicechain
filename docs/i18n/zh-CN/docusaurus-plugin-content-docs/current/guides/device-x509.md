@@ -296,7 +296,7 @@ curl --cert device.crt --key device.key \
 | `400` | 请求体没有写明设备，或带有凭据。在这里证书是唯一的凭据。 |
 | `401` | 该证书不能认证此设备。响应不说明原因。 |
 | `429` | 租户超出其摄取上限。请稍后重试。 |
-| `503` | 无法检查证书，或摄取正在施加背压。请在 `Retry-After` 给出的时间后重试。 |
+| `503` | 无法检查证书、摄取正在施加背压，或未能确认事件已存储。请在 `Retry-After` 给出的时间后重试；没有该标头时，稍等片刻再重试。事件可能已经存储：使用相同的 `altId` 和 `occurredTime` 重试时，[只会存储一次](./connecting-a-device.md)。 |
 
 - 已撤销或已禁用的证书会在大约 10 秒后被拒绝，即使连接一直保持打开。
 - 设备不能通过 HTTPS 注册自己或续期证书。请通过 MQTT 完成这两项操作，或先固定证书。续期后，请先用新证书通过 MQTT 连接一次：在此之前 HTTPS 会拒绝它。
@@ -340,7 +340,7 @@ await session.StartAsync(handler, cancellationToken);
 
 ## 它不做什么 {#limits}
 
-- **吊销列表由你提供；OCSP 是可选的，且有限制。** 把 CA 的吊销列表上传到信任锚，[配置获取地址](../concepts/device-certificates.md#crl-fetch)，或按指纹撤销某张证书；每种方式都会从其下一次连接起拒绝它，并结束它所影响的打开的会话（请查看结果中的 `sessionsEnded`）。撤销 CA 会让该信任锚下的所有设备重新连接。要在不撤销证书的情况下停用一台设备，请禁用它的凭据（或该设备，或信任锚）。信任锚也可以在连接时询问证书的 OCSP 响应方（`ocspMode` 为 `ENFORCE_KNOWN` 或 `REQUIRE_CURRENT`；默认为 `OFF`，实例开关 `deviceManagement.callout.ocsp.enabled` 在运营方打开之前保持关闭）。已撤销的响应会拒绝该次连接，但目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](../concepts/device-certificates.md#revocation)。
+- **吊销列表由你提供；OCSP 是可选的，且有限制。** 把 CA 的吊销列表上传到信任锚，[配置获取地址](../concepts/device-certificates.md#crl-fetch)，或按指纹撤销某张证书；每种方式都会从其下一次连接起拒绝它，并结束它所影响的打开的会话。上传列表或撤销后，请查看结果中的 `sessionsEnded`；自动获取的列表不报告这一项。撤销 CA 会让该信任锚下的所有设备重新连接。要在不撤销证书的情况下停用一台设备，请禁用它的凭据（或该设备，或信任锚）。信任锚也可以在连接时询问证书的 OCSP 响应方（`ocspMode` 为 `ENFORCE_KNOWN` 或 `REQUIRE_CURRENT`；默认为 `OFF`，实例开关 `deviceManagement.callout.ocsp.enabled` 在运营方打开之前保持关闭）。已撤销的响应会拒绝该次连接，但目前还不会结束已打开的会话或更新吊销存储，也没有后台刷新。见[撤销](../concepts/device-certificates.md#revocation)。
 - **带名称约束的 CA 会被拒绝。** 信任锚是身份的边界。
 - **重置后重新采用。** 使用固定证书恢复访问。
 - **HTTPS 上没有注册、续期或命令，LwM2M 上没有证书注册或续期。**
