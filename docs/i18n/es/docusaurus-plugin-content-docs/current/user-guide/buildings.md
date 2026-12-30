@@ -341,6 +341,9 @@ No ve:
 - dónde están las salas en el edificio. Cada sala se dibuja por separado;
 - las vistas apilada y en 3D.
 
+Con `location:installed:read` puede comparar las posiciones de sus propios dispositivos y calcular así a qué
+distancia están dos de sus salas.
+
 Si no puede ver ninguna sala, la página dice que el edificio no está disponible. Comprueba estas tres cosas:
 que el plano esté publicado, que la sala esté vinculada a un área y que uno de sus dispositivos esté asignado
 a esa área.
@@ -380,7 +383,9 @@ Solo una persona que ha iniciado sesión puede cambiar un edificio. Las cuentas 
 
 Las imágenes se guardan como PNG, así que una foto puede ocupar más que su archivo. Una imagen cuenta
 mientras la use el borrador o una versión conservada. Sustituirla en el borrador no libera su espacio
-mientras una versión publicada la siga mostrando.
+mientras una versión publicada la siga mostrando. Si se elimina un edificio con los planos de edificios
+desactivados, los archivos de sus imágenes pueden quedar en el almacenamiento hasta que los planos vuelvan a
+estar activados y se elimine otro edificio o una subida encuentre el espacio lleno.
 
 ## Activar la función {#enable}
 

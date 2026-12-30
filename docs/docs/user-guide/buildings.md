@@ -332,6 +332,9 @@ They do not see:
 - where the rooms are in the building. Each room is drawn by itself;
 - the stacked and 3D views.
 
+With `location:installed:read` they can compare the positions of their own devices, and so work out how far
+apart two of their rooms are.
+
 If they can see no room at all, the page says that the building is not available. Check these three things:
 the plan is published, the room is linked to an area, and one of their devices is assigned to that area.
 
@@ -370,7 +373,8 @@ Only a person who is signed in can change a building. Service accounts cannot.
 
 Pictures are stored as PNG, so a photo can take more space than its file. A picture counts as long as the
 draft or a kept version uses it. Replacing it in the draft does not free its space while a published
-version still shows it.
+version still shows it. If a building is deleted while building plans are switched off, its picture files can
+stay in storage until plans are on again and the next building is deleted or an upload finds the space full.
 
 ## Switching it on {#enable}
 
