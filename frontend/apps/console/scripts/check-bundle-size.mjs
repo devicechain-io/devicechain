@@ -133,6 +133,8 @@ export function lazyBoundaries() {
     // The reader of the building widget, and the texts of the building pages, one chunk per language.
     { what: 'the reader of the building widget', chunk: 'building', markers: ['DashboardBuildingView'] },
     { what: 'the building API', chunk: 'buildings', markers: ['PublishedBuilding('] },
+    // The building in 3D: its page loads this only when a 3D view is chosen (e2e/buildings.e2e.ts).
+    { what: 'three.js for the building in 3D', chunk: 'scene', markers: ['THREE.WebGLRenderer'] },
   ];
 }
 
