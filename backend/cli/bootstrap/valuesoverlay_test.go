@@ -166,6 +166,8 @@ zones3dPreview:
   enabled: true
 automationPackagesPreview:
   enabled: true
+gatewayConfigPreview:
+  enabled: true
 usageReports:
   enabled: true
 functionalAreas:
@@ -212,6 +214,9 @@ functionalAreas:
 	}
 	if optIn := envOf(*dm, "DC_AUTOMATION_PACKAGES_PREVIEW"); optIn == nil || optIn.Value != "true" {
 		t.Errorf("DC_AUTOMATION_PACKAGES_PREVIEW after upgrade = %v, want true", optIn)
+	}
+	if optIn := envOf(*dm, "DC_GATEWAY_DESIRED_PREVIEW"); optIn == nil || optIn.Value != "true" {
+		t.Errorf("DC_GATEWAY_DESIRED_PREVIEW after upgrade = %v, want true", optIn)
 	}
 	checkShareLinkTenantEnv(t, manifest, "acme,west")
 }

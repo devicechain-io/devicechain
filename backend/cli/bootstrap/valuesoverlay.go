@@ -158,6 +158,9 @@ var tunableValues = []string{
 	"delegatedAlarmAckPreview.enabled",
 	// Preview: alarm rules may be exported as a file and applied to another profile.
 	"automationPackagesPreview.enabled",
+	// Preview: a device's configuration may travel through its gateway. Off by default: every
+	// device-management pod must run a release that has it before the first gateway asks.
+	"gatewayConfigPreview.enabled",
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",
