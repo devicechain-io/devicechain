@@ -7,7 +7,8 @@
 import i18n from 'i18next';
 import type { LabelRect, Size } from '../../../../../packages/widgets/src/image-layout';
 import type { Metres3 } from './equipment';
-import type { LiveEquipment } from './live-equipment';
+import type { LiveEquipment, LivePiece, LivePipe } from './live-equipment';
+import { readingText } from './plan-device';
 import { holds } from './rings';
 import type { Point } from './transform';
 
@@ -46,7 +47,7 @@ export interface Spot {
 }
 
 /** What matters most is 0: the chosen one, then a fault or an alarm. */
-export const weight = ({ key, state, alarms }: LiveEquipment, chosen: string | undefined) => (key === chosen ? 0 : state === 'fault' || alarms.length > 0 ? 1 : 2);
+export const weight = ({ key, state, alarms }: LivePiece, chosen: string | undefined) => (key === chosen ? 0 : state === 'fault' || alarms.length > 0 ? 1 : 2);
 
 export function boundsOf(ring: readonly Point[]): LabelRect {
   const [xs, ys] = [ring.map(([x]) => x), ring.map(([, y]) => y)];
@@ -81,11 +82,50 @@ export function placeSymbols(drawn: readonly DrawnEquipment[], pins: readonly La
   return spots;
 }
 
+/** On the screen. */
+export interface DrawnPipe {
+  pipe: LivePipe;
+  way: Point[];
+  /** As wide as it is, but never too thin to be seen. */
+  width: number;
+}
+
+/** The straight pieces of a way, the longest first. `turn` is where they go, in degrees. One that goes straight up or down is left out. */
+export const piecesOn = (way: readonly Point[]) => way.slice(1).map((to, i) => ({ from: way[i], to, long: Math.hypot(to[0] - way[i][0], to[1] - way[i][1]), turn: (Math.atan2(to[1] - way[i][1], to[0] - way[i][0]) * 180) / Math.PI }))
+  .filter(({ long }) => long > 0).sort((a, b) => b.long - a.long);
+
+/** `turn`: which way it flows there. `to`: the place on the pipe it stands beside, when it is not on it. */
+export type Sign = Spot & { turn: number; to?: Point };
+
+/** Where the sign of each pipe goes, on the pipe and beside everything else. Adds what it places to `taken`. */
+export function placeSigns(drawn: readonly DrawnPipe[], bodies: readonly LabelRect[], taken: LabelRect[], box: Size, chosen: string | undefined): ReadonlyMap<string, Sign> {
+  const signs = new Map<string, Sign>();
+  for (const { pipe, way } of [...drawn].sort((a, b) => weight(a.pipe, chosen) - weight(b.pipe, chosen))) {
+    const urgent = weight(pipe, chosen) < 2;
+    const places = piecesOn(way).flatMap(({ from, to, turn }) => [0.5, 0.3, 0.7, 0.15, 0.85].map((part) => ({ left: from[0] + (to[0] - from[0]) * part, top: from[1] + (to[1] - from[1]) * part, turn: pipe.flow === 'reverse' ? turn + 180 : turn })));
+    const spots: Sign[] = (urgent ? [SIGN, TINY] : [TINY]).flatMap((size) => places.map((place) => ({ ...place, size })));
+    const free = (of: readonly Sign[], others: readonly LabelRect[]) => of.find((one) => {
+      const rect = rectOf(one);
+      return rect.left >= 0 && rect.top >= 0 && rect.left + rect.width <= box.width && rect.top + rect.height <= box.height && others.every((other) => apart(rect, other));
+    });
+    // One that matters may lie on an outline, or beside the pipe with a line to it.
+    const beside = urgent ? places.flatMap((place) => [...AROUND, ...FURTHER].map(([right, down]) => ({ ...place, left: place.left + right * (SIGN / 2 + ASIDE), top: place.top + down * (SIGN / 2 + ASIDE), size: SIGN, to: [place.left, place.top] as Point }))) : [];
+    const spot = free(spots, [...taken, ...bodies]) ?? (urgent ? free(spots, taken) ?? free(beside, taken) ?? spots[0] : undefined);
+    if (!spot) continue;
+    signs.set(pipe.key, spot);
+    taken.push(rectOf(spot));
+  }
+  return signs;
+}
+
 /** How wide a text is about. Chinese characters are as wide as they are high. */
 export const labelWidth = (text: string) => Math.min(168, [...text].reduce((width, sign) => width + (sign > '\u2e7f' ? 12.5 : 7.5), 26));
 
-/** The text beside a symbol, and a shorter one for where that has no room. The level of a tank comes first. */
-export function tagTexts({ label, fill }: LiveEquipment): string[] {
+/** The text beside a symbol, and a shorter one for where that has no room. The level of a tank or what flows comes first. */
+export function tagTexts(piece: LivePiece): string[] {
+  const { label } = piece;
+  if (piece.kind === 'pipe') return piece.reading && !piece.gap ? [`${readingText(piece.reading)} · ${label}`, readingText(piece.reading)] : [label];
+  const { fill } = piece;
   if (fill === undefined) return [label];
   const level = new Intl.NumberFormat(i18n.resolvedLanguage ?? 'en', { style: 'percent' }).format(Math.round(fill * 100) / 100);
   return [`${level} · ${label}`, level];

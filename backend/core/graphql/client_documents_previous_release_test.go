@@ -341,6 +341,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "gqlWithSchedule",
 		Why:    rolloutScheduleSkew,
 	},
+	"frontend/packages/dashboards/src/building.ts#DashboardBuildingView": {
+		Probe:  "frontend/packages/dashboards/src/building.ts",
+		Symbol: "NOT_SERVED",
+		Why:    "Sent only by a building widget, which no older board holds. readBuilding recognises an older pod's refusal of the field, and the widget says that the upgrade is not finished. It is a read, so nothing ran.",
+	},
+	"frontend/packages/dashboards/src/building.ts#DashboardBuildingsOn": {
+		Probe:  "frontend/packages/dashboards/src/building.ts",
+		Symbol: "readBuilding",
+		Why:    "A read, sent only after DashboardBuildingView was served and answered nothing. A pod that refuses it leaves the widget saying that the building is not available.",
+	},
 	"frontend/packages/dashboards/src/chart-notes.ts#DashboardChartNotes": {
 		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
 		Symbol: "NOTES_UNSERVED",

@@ -6,7 +6,10 @@ import type { Alarm } from '@/lib/api/alarms';
 import type { BuildingPlan } from '@/lib/api/buildings';
 import { formatNumber, formatDateTime } from '@/lib/format';
 import { recordName } from '@/lib/record-name';
+import { shownReading } from '../../../../../packages/widgets/src/building/room-view';
 import type { DeviceState, Reading } from './live';
+
+export { shownReading };
 
 /** A device of the building with what is known about it now. */
 export interface PlanDevice {
@@ -42,12 +45,6 @@ export const stateText = ({ state, readings, unread }: PlanDevice, t: TFunction<
 export function readingText({ value, textValue, unit }: Reading): string {
   const text = value !== null ? formatNumber(value) : textValue ?? '—';
   return unit ? `${text} ${unit}` : text;
-}
-
-/** The reading shown where there is room for one: what the most urgent alarm is about, else the first by name. */
-export function shownReading({ readings, alarms }: PlanDevice): Reading | undefined {
-  if (!Array.isArray(readings)) return undefined;
-  return readings.find(({ name }) => name === alarms[0]?.metricKey) ?? readings[0];
 }
 
 /** Everything the drawing shows of a device, as one sentence for a screen reader. */

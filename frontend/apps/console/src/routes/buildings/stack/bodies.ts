@@ -41,7 +41,7 @@ class Solid {
     return this;
   }
   /** Around an axis through `centre`, from one radius to another. With a `hole` it is a ring. */
-  tube(axis: Axis, centre: World, [from, to]: [number, number], [r0, r1]: [number, number], { shade = 1, sides = 12, hole = 0 } = {}) {
+  tube(axis: Axis, centre: World, [from, to]: [number, number], [r0, r1]: [number, number], { shade = 1, sides = 12, hole = 0, ends = true } = {}) {
     const [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
     const at = (along: number, r: number, i: number): World => {
       const p = [...centre] as [number, number, number];
@@ -52,7 +52,7 @@ class Solid {
       this.face(shade, at(from, r0, i), at(from, r0, i + 1), at(to, r1, i + 1), at(to, r1, i));
       for (const [end, r] of [[to, r1], [from, r0]]) {
         // Nobody sees anything from below.
-        if (axis === 1 && end === from) continue;
+        if (!ends || (axis === 1 && end === from)) continue;
         if (hole) this.face(shade, at(end, hole, i), at(end, r, i), at(end, r, i + 1), at(end, hole, i + 1));
         else this.face(shade, at(end, 0, i), at(end, r, i), at(end, r, i + 1));
       }
@@ -96,12 +96,18 @@ const blades = (count: number) => () => Array.from({ length: count }).reduce<Sol
   return solid.box([0.06, 0, -0.11], [0.4, 1, 0.11], 1, turn);
 }, new Solid().tube(1, [0, 0, 0], [0, 1], [0.12, 0.12], { sides: 8 }));
 const bar = (turn: number) => () => new Solid().box([-0.1, 0, -0.42], [0.1, 1, 0.42], 1, turn);
+/** What pipes are made of: hidden in one another at their ends, so these have none. */
+const PIPE = { sides: 8, ends: false };
+const BALL = [-90, -30, 30, 90].map((degrees) => (degrees * Math.PI) / 180);
+const ball = () => BALL.slice(1).reduce((solid, to, i) => solid.tube(1, [0, 0, 0], [0.5 + Math.sin(BALL[i]) / 2, 0.5 + Math.sin(to) / 2], [Math.cos(BALL[i]) / 2, Math.cos(to) / 2], PIPE), new Solid());
+
 /** Two bars side by side: standing still. */
 const pause = () => new Solid().box([-0.26, 0, -0.3], [-0.08, 1, 0.3]).box([0.08, 0, -0.3], [0.26, 1, 0.3]);
 
 /** The forms of the part that shows the state. A handle along the pipe is open and one across it is closed. */
 export const PARTS = {
   cross, ring, pause, blades5: blades(5), blades3: blades(3), along: bar(0), across: bar(Math.PI / 2),
+  ball, tube: () => new Solid().tube(1, [0, 0, 0], [0, 1], [0.5, 0.5], PIPE), arrow: () => new Solid().tube(1, [0, 0, 0], [1, 0], [0, 0.5], { sides: 8 }),
   level: () => new Solid().tube(1, [0, 0, 0], [0, 1], [0.49, 0.49], { sides: 14 }),
 } satisfies Record<string, () => Solid>;
 export type Part = keyof typeof PARTS;

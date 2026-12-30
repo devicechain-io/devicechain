@@ -112,6 +112,10 @@ export const newEquipment = (kind: Kind, label: string, { key, height }: Floor):
 /** What a drawing needs of it. */
 export type Shape = Pick<Equipment, 'base' | 'size' | 'yawDegrees'>;
 const placeOf = ({ base: [x, y] }: Shape): Point => [x, y];
+/** What the ends of a pipe need of it. */
+export type Joinable = Shape & Pick<Equipment, 'key' | 'kind' | 'floorKey'>;
+/** Where a pipe goes. */
+export type Route = Pick<Pipe, 'floorKey' | 'from' | 'to' | 'bends'>;
 export const isPlaced = (body: Shape) => !isBlank(placeOf(body));
 
 /** The room it stands in: the one it was in while that still holds it, so that a shared wall changes nothing. */
@@ -172,7 +176,7 @@ const THROUGH: Record<Port, Metres3> = { in: [0, -0.5, 0.5], out: [0, 0.5, 0.5] 
 /** Parts of width, depth and height from the middle of the underside. The same table as the server's `equipmentPorts`. */
 const PORT_PLACES: Record<Kind, Record<Port, Metres3>> = { pump: THROUGH, fan: THROUGH, valve: THROUGH, tank: { in: [0, 0, 1], out: THROUGH.out } };
 
-export function portPlace(body: Equipment, port: Port): Metres3 {
+export function portPlace(body: Shape & Pick<Equipment, 'kind'>, port: Port): Metres3 {
   const [right, ahead, up] = PORT_PLACES[body.kind][port];
   const [width, depth, height] = body.size;
   return mm3([...turned(body, right * width, ahead * depth), body.base[2] + up * height]);
@@ -208,14 +212,14 @@ export const newPipe = (label: string, { key }: Floor): Pipe => ({
 export const settledPipe = (pipe: Pipe): Pipe => ({ ...pipe, label: pipe.label.trim(), diameter: mm(pipe.diameter), bends: pipe.bends.map(mm3), binding: settledBinding(pipe.binding) });
 
 /** Where an end is. Undefined while none is chosen, or when what it names is not on the floor of the pipe. */
-function endPlace({ equipmentKey, port }: PipeEnd, { floorKey }: Pipe, bodies: readonly Equipment[]): Metres3 | undefined {
+function endPlace({ equipmentKey, port }: PipeEnd, { floorKey }: Pick<Pipe, 'floorKey'>, bodies: readonly Joinable[]): Metres3 | undefined {
   const body = bodies.find((one) => one.key === equipmentKey && one.floorKey === floorKey);
   return body && port ? portPlace(body, port) : undefined;
 }
 
 const isPlace3 = (place: Metres3 | undefined): place is Metres3 => !!place?.every(Number.isFinite);
 /** Its whole way, as far as it is known. */
-export const pipeWay = (pipe: Pipe, bodies: readonly Equipment[]): Metres3[] => [endPlace(pipe.from, pipe, bodies), ...pipe.bends, endPlace(pipe.to, pipe, bodies)].filter(isPlace3);
+export const pipeWay = (pipe: Route, bodies: readonly Joinable[]): Metres3[] => [endPlace(pipe.from, pipe, bodies), ...pipe.bends, endPlace(pipe.to, pipe, bodies)].filter(isPlace3);
 
 export type PipeProblem = `pipe_${'label' | 'diameter' | 'from' | 'to' | 'same' | 'body' | 'bend' | 'outside' | 'height' | 'twice'}` | `equipment_${BindingProblem}`;
 export function pipeProblem(pipe: Pipe, floor: Floor, bodies: readonly Equipment[]): PipeProblem | null {
@@ -244,8 +248,8 @@ export function portAt(bodies: readonly Equipment[], [x, y]: Point): PipeEnd | u
 }
 
 /** The pipe that passes nearest to a point, within reach. */
-export function pipeAt(pipes: readonly Pipe[], bodies: readonly Equipment[], [x, y]: Point, reach: number): Pipe | undefined {
-  const far = (pipe: Pipe) => Math.min(...pipeWay(pipe, bodies).map(([bx, by], i, way) => {
+export function pipeAt<P extends Route & Pick<Pipe, 'diameter'>>(pipes: readonly P[], bodies: readonly Joinable[], [x, y]: Point, reach: number): P | undefined {
+  const far = (pipe: P) => Math.min(...pipeWay(pipe, bodies).map(([bx, by], i, way) => {
     const [ax, ay] = way[Math.max(0, i - 1)];
     const long = (bx - ax) ** 2 + (by - ay) ** 2;
     const along = long && Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / long));
