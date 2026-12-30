@@ -20,9 +20,9 @@ export type Refused = Unread | 'storey' | 'unnamed' | 'outside' | 'few' | 'many'
 export interface Preview {
   /** `space` indexes the answer's spaces. The key says which room of which building it is in the file. */
   rooms: { space: number; key: string; name: string; polygon: Point[] }[];
-  /** The rooms of the ground storey that are left out, and those no one storey can be told for. */
+  /** The rooms of the storey that are left out, and those no one storey can be told for. */
   rejected: { space: number; reason: Refused }[];
-  /** Rooms of the plan's ground floor that came from this building: what the file says about them now. */
+  /** Rooms of the plan's floor that came from this building: what the file says about them now. */
   changed: Changed<Refused>[];
   unchanged: number;
   /** The file does not have them any more. */
@@ -38,6 +38,10 @@ export interface Preview {
   backdrop: Floor['backdrop'];
   /** The highest of the rooms, for a plan nobody has begun. Null where the floor keeps the height it has: it was chosen, or theirs is too low for a floor. */
   height: number | null;
+  /** The highest of the rooms, zero without any. */
+  highest: number;
+  /** The floor of the plan they are for. */
+  floor: string;
   /** By how many metres the two landmarks are further apart in the one than in the other. */
   misfit: number;
 }
@@ -46,7 +50,8 @@ export interface Preview {
 const MOST_ROOMS = 2000;
 const FURTHEST = 10_000; // metres from the origin
 const MOST_PIXELS = 39_000_000; // below the server's 40 million, to have room to round up
-const [LOWEST, HIGHEST] = [0.1, 10_000]; // metres, a floor on the ground
+export const LOWEST = 0.1; // metres, a floor
+const HIGHEST = 10_000; // metres, a floor on the ground
 /** The server writes a plan of 1 MiB at most. What else changes with the rooms, the backdrop above all, takes less than the rest. */
 const MOST_TEXT = 1_048_576 - 4096;
 /** The bytes of this as the server writes it, which spells these five characters in six. */
@@ -56,7 +61,10 @@ const DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$
 /** An ID of the file, in the digits a room key may have. It can be turned back into the ID. */
 const hex = (id: string) => [...id].reduce((all, digit) => all * 64n + BigInt(DIGITS.indexOf(digit)), 0n).toString(16).padStart(32, '0');
 
-const IMPORTED = /^ifc-[0-9a-f]{32}-[0-9a-f]{32}$/;
+export const IMPORTED = /^ifc-[0-9a-f]{32}-[0-9a-f]{32}$/;
+
+/** The key of what has this ID in this building of the file, a room or a storey. */
+export const scoped = (building: string, id: string) => `ifc-${hex(building)}-${hex(id)}`;
 
 /** Nothing was drawn or placed on any floor yet, so the file may say where the plan's zero point is. */
 export const isEmpty = (plan: PlanDocument) => plan.floors.every((floor) => !hasPicture(floor) && floor.rooms.length === 0);
@@ -108,17 +116,17 @@ export function paper(points: readonly Point[], from: Point = [0, 0]): Floor['ba
 }
 
 /**
- * Null when the landmarks give no direction or `ground` is no storey of the file. The rooms are for the
- * ground floor of `plan`: what is there stays as it is, except for what is `taken`. If it has a picture,
+ * Null when the landmarks give no direction or `storey` is none of the file's. The rooms are for the
+ * floor `key` of `plan`, the ground floor unless said: what is there stays as it is, except for what is `taken`. If it has a picture,
  * rooms have to lie on it.
  */
-export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks: readonly [Landmark, Landmark], plan: PlanDocument, taken: Taken = {}): Preview | null {
+export function previewOf({ storeys, spaces }: FileAnswer, at: number, marks: readonly [Landmark, Landmark], plan: PlanDocument, taken: Taken = {}, key = groundOf(plan.floors).key): Preview | null {
   const to = laid(marks);
-  if (!to || !storeys[ground]) return null;
-  const floor = groundOf(plan.floors);
+  const floor = plan.floors.find((of) => of.key === key);
+  if (!to || !storeys[at] || !floor) return null;
   const keys = spaces.map(({ id, storey }) => {
     const building = storey === null ? null : storeys[storey].building;
-    return id && building && `ifc-${hex(building)}-${hex(id)}`;
+    return id && building && scoped(building, id);
   });
   const times = new Map<string | null, number>();
   for (const key of keys) times.set(key, (times.get(key) ?? 0) + 1);
@@ -128,7 +136,7 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
   spaces.forEach((space, index) => {
     const refuse = (reason: Refused) => rejected.push({ space: index, reason });
     if (space.storey === null) return refuse('storey');
-    if (space.storey !== ground) return;
+    if (space.storey !== at) return;
     if (!space.outline) return refuse(space.problem!);
     const name = (space.name?.trim() || space.number?.trim() || '').split('\0').join('');
     if (!name) return refuse('unnamed');
@@ -144,7 +152,7 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
   });
 
   // The rooms that came from this building before. A room that is only hard to read is not one that is gone.
-  const from = storeys[ground].building && `ifc-${hex(storeys[ground].building)}-`;
+  const from = storeys[at].building && `ifc-${hex(storeys[at].building)}-`;
   const ids = spaces.map(({ id }) => id && hex(id));
   const [changed, missing, unresolved]: [Preview['changed'], Preview['missing'], Preview['unresolved']] = [[], [], []];
   const stuck = new Set<string | null>();
@@ -152,11 +160,11 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
   for (const room of floor.rooms) {
     if (!IMPORTED.test(room.key)) continue;
     if (!from || !room.key.startsWith(from)) { foreign += 1; continue; }
-    const at = fit.findIndex(({ key }) => key === room.key);
+    const hit = fit.findIndex(({ key }) => key === room.key);
     const id = room.key.slice(from.length);
     const space = ids.indexOf(id);
-    if (at >= 0) {
-      const [found] = fit.splice(at, 1);
+    if (hit >= 0) {
+      const [found] = fit.splice(hit, 1);
       const change = changeOf(room, found, taken);
       if (change) changed.push(change);
       else unchanged += 1;
@@ -196,14 +204,14 @@ export function previewOf({ storeys, spaces }: FileAnswer, ground: number, marks
     shifted: changed.length > 1 && unchanged === 0 && changed.every(({ polygon }) => polygon),
     backdrop: hasPicture(floor) ? floor.backdrop : paper([...there, ...rooms.map(({ polygon }) => polygon)].flat()),
     height: plan.floors.length === 1 && isEmpty(plan) && floor.height === NEW_HEIGHT && height >= LOWEST ? mm(height) : null,
+    highest: height, floor: key,
     misfit: to.misfit,
   };
 }
 
 const asRoom = ({ key, name, polygon }: Omit<Preview['rooms'][number], 'space'>): TracedRoom => ({ key, name, kind: 'ROOM', polygon });
 
-/** The plan with these rooms on its ground floor, after the ones that were there. */
-export function withRooms(plan: PlanDocument, { rooms, kept, backdrop, height }: Preview): PlanDocument {
-  const floor = groundOf(plan.floors);
-  return withFloor(plan, floor.key, { backdrop, height: height ?? floor.height, rooms: [...kept, ...rooms.map(asRoom)] });
+/** The plan with these rooms on their floor, after the ones that were there. */
+export function withRooms(plan: PlanDocument, { floor, rooms, kept, backdrop, height }: Preview): PlanDocument {
+  return withFloor(plan, floor, { backdrop, ...(height !== null && { height }), rooms: [...kept, ...rooms.map(asRoom)] });
 }

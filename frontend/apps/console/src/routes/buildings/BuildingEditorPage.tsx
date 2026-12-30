@@ -32,20 +32,19 @@ import { FloorButtons, FloorFields } from './FloorFields';
 import { FloorPicker } from './FloorPicker';
 import { byElevation, groundOf } from './floor-selection';
 import { withEquipment, withPipes, wrongEquipment, type Equipment, type Pipe } from './equipment';
-import { withRooms, type Preview } from './ifc/preview';
-import { ChooseFile, ReviewFile } from './ImportRooms';
+import { floorOf, type Staged } from './ifc/storeys';
+import { ChooseFile, ReviewFile, countOf } from './ImportRooms';
 import { PictureImport } from './PictureImport';
 import { PlaceDevices } from './PlaceDevices';
 import { PlaceEquipment } from './PlaceEquipment';
 import { metresText } from './plan-device';
 import { PlanVersions } from './PlanVersions';
 import { PublishRooms } from './PublishRooms';
-import { isBlank } from './rings';
 import { RoomRules, roomLabel } from './RoomRules';
 import { RoomTracer, type RefusedRoom } from './RoomTracer';
 import { ScalePicture } from './ScalePicture';
 import {
-  MAX_FLOORS, floorBeside, floorProblem, hasPaper, hasPicture, isDirty, isDrawing, keepWork, keptWork, lieOf, losePlace, parsePlan, samePlan, trimmed,
+  MAX_FLOORS, floorProblem, hasPaper, hasPicture, isDirty, isDrawing, keepWork, keptWork, lieOf, losePlace, parsePlan, samePlan, trimmed, underOf,
   withBegun, withFloor, withNewFloor, withPicture, withoutFloor, wrongRoom, type Begun, type Floor, type PlanDocument, type PlanWork,
 } from './plan-document';
 import type { Backdrop } from './transform';
@@ -163,11 +162,13 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const stored = newPicture ?? (hasPicture(floor) ? { ...floor.backdrop, token: floor.backdrop.pictureToken } : null);
   /** Goes up when the picture was stored again after it could not be loaded. */
   const [turn, setTurn] = useState(0);
-  const shown = useFloorPicture(token, mayLook ? stored?.token : undefined, session, turn);
+  /** While a building file is looked at, the picture is that of the floor its storey goes into. */
+  const seen = file && tab === 'picture' && file.storey !== null ? floorOf(file.answer, file.storey, file.at ?? file.storey, plan) : undefined;
+  const pictured = file && tab === 'picture' ? (seen && hasPicture(seen) ? seen.backdrop.pictureToken : undefined) : stored?.token;
+  const shown = useFloorPicture(token, mayLook ? pictured : undefined, session, turn);
   const url = typeof shown === 'object' ? shown.url : null;
   const paper = { picture: { url: newPicture ? null : url, widthPx: floor.backdrop.widthPx, heightPx: floor.backdrop.heightPx }, lie: lieOf(floor) };
-  const beside = floorBeside(plan.floors, floor);
-  const under = beside && { name: beside.name, rings: beside.rooms.map((room) => room.polygon).filter((ring) => !ring.some(isBlank)) };
+  const under = underOf(plan.floors, floor);
   const wrong = plan.floors.flatMap((of) => { const room = wrongRoom(of); return room ? [{ of, room }] : []; })[0];
   const wrongFloor = floorProblem(plan.floors);
   const wrongBody = wrongEquipment(plan);
@@ -465,10 +466,10 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     setTab('rooms');
   }
 
-  function addRooms(preview: Preview) {
-    setWork((now) => withBegun({ ...now, plan: withRooms(plan, preview) }, floor.key, { file: undefined }));
-    const only = preview.changed.every(({ took }) => !took.name && !took.outline) && preview.missing.every(({ took }) => !took);
-    setNote(only ? t('ifcAdded', { count: preview.rooms.length }) : t('ifcApplied'));
+  function takeStoreys(all: Staged) {
+    const { rooms, takes } = countOf(all);
+    setWork((now) => withBegun({ ...now, plan: all.plan }, floor.key, { file: undefined }));
+    setNote(takes > 0 || rooms === 0 ? t('ifcApplied') : t('ifcAdded', { count: rooms }));
     setTab('rooms');
   }
 
@@ -528,7 +529,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           <TabsTrigger className="px-2 sm:px-4" value="versions">{t('tabVersions')}</TabsTrigger>
         </TabsList>
         <TabsContent value="picture" className="space-y-4">
-          {file ? <ReviewFile plan={plan} picture={paper.picture} under={under} file={file} disabled={replacing} onChange={(next) => begin({ file: next })} onStop={() => begin({ file: undefined })} onApply={addRooms} /> : <>
+          {file ? <ReviewFile plan={plan} url={url} several={!!work.severalFloors} waiting={plan.floors.flatMap(({ key }) => (work.begun?.[key]?.picture ? [key] : []))} file={file} disabled={replacing} onChange={(next) => begin({ file: next })} onStop={() => begin({ file: undefined })} onApply={takeStoreys} /> : <>
           <SectionPanel title={t('floor')}>
             {picker}
             <FloorFields key={floor.key} floor={floor} several={several} onChange={change} />

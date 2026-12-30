@@ -589,7 +589,8 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
   };
   let of: object = { ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.slice(0, 3) }] };
   let stored = '';
-  await serve(page, baseURL!, theme, width, language, { BuildingDraft: () => drafted(of), SaveBuildingDraft: ({ document }) => { stored = document as string; return { saveBuildingDraft: building }; } });
+  let several = false;
+  await serve(page, baseURL!, theme, width, language, { BuildingDraft: () => ({ buildingDraft: { ...drafted(of).buildingDraft, severalFloors: several } }), SaveBuildingDraft: ({ document }) => { stored = document as string; return { saveBuildingDraft: building }; } });
   await choose('not a building');
   await expect(page.getByText(words.ifcFailed)).toBeVisible();
   await shot('refused');
@@ -637,6 +638,15 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 3
   await expect(page.getByRole('checkbox')).toHaveCount(3);
   await page.getByRole('checkbox').nth(1).click();
   await shot('again');
+  // Both storeys into an empty plan, the upper one drawn over the lower one.
+  [of, several] = [empty, true];
+  await page.reload();
+  await choose(buildingFile());
+  await page.getByRole('radio', { name: /^Ground/ }).click();
+  await page.getByRole('checkbox', { name: 'First' }).click();
+  await expect(page.getByText(words.landmarksShared)).toBeVisible();
+  await expect(page.getByRole('button', { name: words.ifcAdd_other.replace('{{count}}', '3') })).toBeEnabled();
+  await shot('several');
 });
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`rooms in rules in ${language}, ${width}`, async ({ page, baseURL }) => {
   const words = wordsOf(language);

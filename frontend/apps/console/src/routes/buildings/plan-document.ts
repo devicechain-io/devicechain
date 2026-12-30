@@ -8,13 +8,13 @@
 // session it was made in, so after a sign-out or a tenant switch there is nothing to come back to.
 import type { Building, BuildingPlan, Session, StoredPicture } from '@/lib/api/buildings';
 import type { LocalFrame } from '@/lib/api/local-frames';
-import { roomProblem, type TracedRoom } from './RoomTracer';
+import { roomProblem, type TracedRoom, type Under } from './RoomTracer';
 import type { Taken } from './ifc/compare';
 import type { FileAnswer } from './ifc/read-file';
 import type { OpenPlace } from './PointFields';
 import { byElevation, groundOf } from './floor-selection';
 import { settledBody, settledPipe, type Equipment, type Pipe } from './equipment';
-import { holds } from './rings';
+import { holds, isBlank } from './rings';
 import { mm, type Backdrop, type Point } from './transform';
 
 export interface PlanDocument {
@@ -46,7 +46,7 @@ export const NO_PICTURE_YET = 'no-picture';
 /** Of a floor nobody has given a height. */
 export const NEW_HEIGHT = 3;
 
-const noPicture = (): Floor['backdrop'] => ({ pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 });
+export const noPicture = (): Floor['backdrop'] => ({ pictureToken: NO_PICTURE_YET, widthPx: 1, heightPx: 1, origin: [0, 0], metresPerPixel: 1, turnDegrees: 0 });
 export const hasPicture = ({ backdrop }: Floor) => backdrop.pictureToken !== NO_PICTURE_YET;
 /** Rooms can be drawn: over a picture, or on the empty paper that rooms from a building file brought along. */
 export const hasPaper = (floor: Floor) => hasPicture(floor) || floor.backdrop.widthPx > 1;
@@ -113,7 +113,7 @@ export const losePlace = (floors: readonly Floor[], placements: BuildingPlan['pl
 export const withFloor = (plan: PlanDocument, key: string, change: Partial<Floor>): PlanDocument =>
   ({ ...plan, floors: plan.floors.map((floor) => (floor.key === key ? { ...floor, ...change } : floor)) });
 
-const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: plan.schemaVersion === 3 ? 3 : floors.length === 1 ? 1 : 2, floors });
+export const withFloors = (plan: PlanDocument, floors: Floor[]): PlanDocument => ({ ...plan, schemaVersion: plan.schemaVersion === 3 ? 3 : floors.length === 1 ? 1 : 2, floors });
 
 export const MAX_FLOORS = 60;
 
@@ -157,6 +157,12 @@ export function wrongRoom(floor: Floor): TracedRoom | null {
     wrongRooms.set(floor, wrong);
   }
   return wrong;
+}
+
+/** What is drawn dashed under a floor. */
+export function underOf(floors: readonly Floor[], floor: Floor): Under | undefined {
+  const beside = floorBeside(floors, floor);
+  return beside && { name: beside.name, rings: beside.rooms.map(({ polygon }) => polygon).filter((ring) => !ring.some(isBlank)) };
 }
 
 /** The floor whose rooms show whether another one's picture lies right: the nearest one below that has rooms, else above. */
@@ -203,7 +209,17 @@ export interface FileWork {
   answer: FileAnswer;
   /** The storey that is the ground floor. */
   storey: number | null;
-  /** What was marked and typed. Without it the file's own zero point and directions are used where that is possible. */
+  /** The storeys that are taken, by their place in the answer, the ground floor among them. */
+  parts: Readonly<Record<number, StoreyWork>>;
+  /** The one that is looked at. The ground floor unless said. */
+  at?: number;
+}
+
+export interface StoreyWork {
+  /**
+   * What was marked and typed. Without it the ground floor takes the file's own zero point and directions
+   * where that is possible, and every other storey lies as the ground floor does.
+   */
   marks?: readonly [OpenLandmark, OpenLandmark];
   /** The landmark the next click sets. */
   turn: 0 | 1;

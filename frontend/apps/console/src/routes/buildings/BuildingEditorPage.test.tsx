@@ -1677,3 +1677,38 @@ it('after a conflict the file is compared with the plan of the other person', as
   expect(await screen.findByText(/^1 room is the same in the file/)).toBeTruthy();
   expect(screen.queryByRole('checkbox', { name: /^Take the name/ })).toBeNull();
 });
+
+it('ticked storeys become floors in one step, with the landmarks of the ground floor or their own, and are saved together', async () => {
+  severalFloors = true;
+  await chooseFile();
+  const storeys = (ifc.answer as { storeys: { id: string | null }[] }).storeys;
+  expect(screen.getByRole<HTMLButtonElement>('checkbox', { name: 'Upstairs' }).disabled).toBe(true);
+  storeys[0].id = '1aaaaaaaaaaaaaaaaaaaa1';
+  setLandmarks();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Upstairs' }));
+  expect(screen.getByText(/^This storey is laid by the landmarks of the ground floor/)).toBeTruthy();
+  expect(screen.getByRole('list', { name: '1 room comes in' }).textContent).toBe('Attic');
+  expect(screen.getByText('The new floor starts 3.2 m from the ground floor and is 2 m high.')).toBeTruthy();
+  // Its own landmarks: until both are set nothing at all is taken, and the ground floor says why.
+  click('Set its own landmarks');
+  type('Landmark 1, On the plan, metres ahead', '');
+  fireEvent.click(screen.getByRole('button', { name: 'Street level' }));
+  expect(screen.getByText(/^“Upstairs” is not ready yet/)).toBeTruthy();
+  expect(button('Add 2 rooms to the draft').disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Upstairs' }));
+  type('Landmark 1, On the plan, metres ahead', '1');
+  type('Landmark 2, On the plan, metres ahead', '1');
+  click('Add 3 rooms to the draft');
+  expect(calls('SaveBuildingDraft')).toEqual([]);
+  click('Save');
+  await saved();
+  expect(calls('SaveBuildingDraft')).toHaveLength(1);
+  const { floors: [ground, up], schemaVersion } = theDraft();
+  expect([schemaVersion, ground.rooms.map(({ name }) => name)]).toEqual([2, ['Plant room', 'Cold store', 'Archive', 'Server room']]);
+  expect([up.name, up.order, up.z, up.height, up.rooms[0].polygon[0]]).toEqual(['Upstairs', 1, 3.2, 2, [0, 1]]);
+});
+
+it('where the server takes one floor only, no other storey is offered', async () => {
+  await chooseFile();
+  expect(screen.queryByText('Take other storeys too')).toBeNull();
+});

@@ -16,17 +16,15 @@ import { Spinner } from '@/components/ui/spinner';
 import { ToggleButton } from '@/components/ui/toggle-button';
 import { cn } from '@/lib/utils';
 import '@/i18n/lazy/buildings';
-import { groundOf } from './floor-selection';
 import type { Taken } from './ifc/compare';
-import { heightsFrom, isEmpty, paper, plainLandmarks, previewOf, type Landmark, type Preview, type Refused } from './ifc/preview';
+import { heightsFrom, isEmpty, paper, plainLandmarks, type Landmark, type Refused } from './ifc/preview';
 import { overlapping } from './ifc/overlapping';
-import { readFile, type FileAnswer, type FileProblem } from './ifc/read-file';
+import { readFile, type FileAnswer, type FileProblem, type Storey } from './ifc/read-file';
+import { floorOf, mayTake, staged, type Staged } from './ifc/storeys';
 import { metresText } from './plan-device';
-import { hasPicture, lieOf, type FileWork, type OpenLandmark, type PlanDocument } from './plan-document';
-import type { ShownFloorPicture } from './PlanParts';
+import { MAX_FLOORS, hasPicture, lieOf, underOf, type FileWork, type OpenLandmark, type PlanDocument, type StoreyWork } from './plan-document';
 import { PlanCanvas } from './PlanCanvas';
 import { PlaceFields, isPlace, type OpenPlace } from './PointFields';
-import type { Under } from './RoomTracer';
 import { isBlank } from './rings';
 import type { Point } from './transform';
 
@@ -43,7 +41,18 @@ const LIST = 'max-h-72 space-y-2 overflow-y-auto';
 const NOWHERE: OpenLandmark = { file: ['', ''], plan: ['', ''] };
 const [IN_FILE, ON_PLAN] = ['file', 'plan'] as const;
 const SIDES = [IN_FILE, ON_PLAN] as const;
+type Marks = readonly [OpenLandmark, OpenLandmark];
+const UNSET: Marks = [NOWHERE, NOWHERE];
 const isSet = (mark: OpenLandmark): mark is Landmark => isPlace(mark.file) && isPlace(mark.plan);
+
+/** From the lowest storey to the highest. Those without a height come last. */
+const upwards = (storeys: readonly Storey[]) => storeys.map((_, i) => i).sort((a, b) => (storeys[a].elevation ?? Infinity) - (storeys[b].elevation ?? Infinity) || a - b);
+
+/** How many rooms come in, and for how many of those that are there something was taken. */
+export const countOf = (all: Staged | null) => (all?.parts ?? []).reduce(({ rooms, takes }, { preview }) => ({
+  rooms: rooms + (preview?.rooms.length ?? 0),
+  takes: takes + (preview ? preview.changed.filter(({ took }) => took.name || took.outline).length + preview.missing.filter(({ took }) => took).length : 0),
+}), { rooms: 0, takes: 0 });
 
 /** `waits`: a new picture has no scale yet, so nobody can say where rooms lie on it. */
 export function ChooseFile({ waits, onRead }: { waits: boolean; onRead: (work: FileWork) => void }) {
@@ -63,7 +72,7 @@ export function ChooseFile({ waits, onRead }: { waits: boolean; onRead: (work: F
     const answer: FileAnswer | FileProblem = await readFile(file, mine.signal);
     if (mine.signal.aborted) return;
     if (typeof answer === 'string') return setPhase(answer === 'cancelled' ? 'idle' : answer);
-    onRead({ name: file.name, answer, storey: answer.storeys.length === 1 ? 0 : null, turn: 0 });
+    onRead({ name: file.name, answer, ...(answer.storeys.length === 1 ? { storey: 0, parts: { 0: { turn: 0 } } } : { storey: null, parts: {} }) });
   }
 
   return (
@@ -82,56 +91,92 @@ export function ChooseFile({ waits, onRead }: { waits: boolean; onRead: (work: F
   );
 }
 
-export function ReviewFile({ plan, picture, under, file, disabled, onChange, onStop, onApply }: {
+/** The storeys that are taken, the ground floor first and then upwards, and the landmarks each is laid by. */
+function landmarksOf({ answer: { storeys }, storey: ground, parts }: FileWork, outlines: readonly { outline: Point[] }[][], plan: PlanDocument) {
+  if (ground === null) return { taken: [], marks: new Map<number, Marks>(), alone: false };
+  const taken = [ground, ...upwards(storeys).filter((i) => i !== ground && parts[i])];
+  // A plan with something in it has its own zero point. Without an outline there is nothing to lay on it.
+  const begun = !isEmpty(plan);
+  const drawn = taken.find((i) => outlines[i].length > 0);
+  const plain = begun && outlines[ground].length > 0 ? UNSET : plainLandmarks(drawn === undefined ? [] : outlines[drawn].map(({ outline }) => outline));
+  const first = parts[ground]?.marks ?? plain;
+  // A building has one zero point and one direction, so what is right for the ground floor is right for all its
+  // storeys. A ground floor without outlines was laid on nothing: then every other storey needs its own.
+  const alone = begun && outlines[ground].length === 0 && !parts[ground]?.marks;
+  return { taken, alone, marks: new Map<number, Marks>(taken.map((i) => [i, i === ground ? first : parts[i].marks ?? (alone ? UNSET : first)])) };
+}
+
+export function ReviewFile({ plan, url, several, waiting, file, disabled, onChange, onStop, onApply }: {
   plan: PlanDocument;
-  /** The picture of the ground floor. */
-  picture: ShownFloorPicture;
-  under?: Under;
+  /** The picture of the floor that is looked at. */
+  url: string | null;
+  /** The server takes a plan with several floors. */
+  several: boolean;
+  /** The floors with a new picture that has no scale yet: nobody can say where rooms lie on it. */
+  waiting: readonly string[];
   file: FileWork;
   disabled: boolean;
   onChange: (file: FileWork) => void;
   onStop: () => void;
-  onApply: (preview: Preview) => void;
+  onApply: (all: Staged) => void;
 }) {
   const { t } = useTranslation('buildings');
-  const question = useId();
-  const { answer: { storeys, spaces }, answer, storey } = file;
+  const [question, others] = [useId(), useId()];
+  const { answer: { storeys, spaces }, answer, storey: ground, parts } = file;
+  const storey = file.at ?? ground;
+  const part: StoreyWork = (storey !== null && parts[storey]) || { turn: 0 };
   const nameOf = (space: number) => spaces[space].name?.trim() || spaces[space].number?.trim() || t('ifcNameless');
-  const heights = storey === null ? storeys.map(({ elevation }) => elevation) : heightsFrom(storeys, storey);
-  const upwards = storeys.map((_, i) => i).sort((a, b) => (storeys[a].elevation ?? Infinity) - (storeys[b].elevation ?? Infinity) || a - b);
+  const storeyName = (i: number) => storeys[i].name?.trim() || t('ifcStoreyNumber', { number: i + 1 });
+  const heights = ground === null ? storeys.map(({ elevation }) => elevation) : heightsFrom(storeys, ground);
+  const up = upwards(storeys);
   const counts = useMemo(() => storeys.map((_, i) => spaces.filter((space) => space.storey === i).length), [storeys, spaces]);
-  const drawn = useMemo(() => spaces.flatMap(({ outline, ...space }, i) => (outline && space.storey === storey ? [{ key: String(i), outline }] : [])), [spaces, storey]);
+  const outlines = useMemo(() => storeys.map((_, i) => spaces.flatMap(({ outline, storey }, n) => (outline && storey === i ? [{ key: String(n), outline }] : []))), [storeys, spaces]);
+  const drawn = useMemo(() => (storey === null ? [] : outlines[storey]), [outlines, storey]);
   const over = useMemo(() => overlapping(drawn.map(({ outline }) => outline)), [drawn]);
-  const plain = useMemo(() => plainLandmarks(drawn.map(({ outline }) => outline)), [drawn]);
-
-  // A plan with something in it has its own zero point. Without an outline there is nothing to lay on it.
+  const laid = useMemo(() => landmarksOf(file, outlines, plan), [file, outlines, plan]);
+  const all = useMemo(() => (ground === null ? null : staged(answer, ground, laid.taken.map((i) => {
+    const [one, two] = laid.marks.get(i)!;
+    return { storey: i, marks: isSet(one) && isSet(two) ? [one, two] as const : null, taken: parts[i]?.taken };
+  }), plan, (order) => (order > 0 ? t('floorNumber', { number: order }) : t('basementNumber', { number: -order })))), [answer, ground, laid, parts, plan, t]);
+  const shown = all?.parts.find((of) => of.storey === storey);
+  const preview = shown?.preview ?? null;
+  const marks: Marks = (storey !== null && laid.marks.get(storey)) || UNSET;
   const own = !isEmpty(plan) && drawn.length > 0;
-  const marks = file.marks ?? (own ? [NOWHERE, NOWHERE] as const : plain);
-  const preview = useMemo(() => {
-    const [one, two] = marks;
-    return storey !== null && isSet(one) && isSet(two) ? previewOf(answer, storey, [one, two], plan, file.taken) : null;
-  }, [answer, storey, marks, plan, file.taken]);
+
+  /** Landmarks of the ground floor count for the others too. What was taken was taken for rooms where they lay then. */
+  const withPart = (change: Partial<StoreyWork>) => {
+    const before = 'marks' in change && storey === ground ? Object.fromEntries(Object.entries(parts).map(([i, of]) => [i, { ...of, taken: undefined }])) : parts;
+    onChange({ ...file, parts: { ...before, [storey!]: { ...part, ...('marks' in change && { taken: undefined }), ...change } } });
+  };
   function mark(which: 0 | 1, side: typeof SIDES[number], place: OpenPlace, clicked = false) {
     const next = { ...marks[which], [side]: place };
-    onChange({ ...file, marks: which === 0 ? [next, marks[1]] : [marks[0], next], turn: clicked && isSet(next) ? 1 : which, taken: undefined });
+    withPart({ marks: which === 0 ? [next, marks[1]] : [marks[0], next], turn: clicked && isSet(next) ? 1 : which });
   }
-  const take = (was: Taken[string]['was'], took: Omit<Taken[string], 'was'>) => onChange({ ...file, taken: { ...file.taken, [was.key]: { ...took, was } } });
+  const take = (was: Taken[string]['was'], took: Omit<Taken[string], 'was'>) => withPart({ taken: { ...part.taken, [was.key]: { ...took, was } } });
+  function tick(i: number, on: boolean) {
+    const { [i]: _, ...rest } = parts;
+    onChange({ ...file, parts: on ? { ...parts, [i]: { turn: 0 } } : rest, at: on ? i : file.at === i ? undefined : file.at });
+  }
 
-  const floor = groundOf(plan.floors);
-  const there = floor.rooms.filter(({ polygon }) => !polygon.some(isBlank));
+  const floor = plan.floors.find(({ key }) => key === shown?.floor);
+  const later = all?.plan.floors.find(({ key }) => key === shown?.floor);
+  const there = floor?.rooms.filter(({ polygon }) => !polygon.some(isBlank)) ?? [];
   const coming = preview?.rooms ?? [];
   const changed = preview?.changed ?? [];
   const dashed = [...coming.map(({ polygon }) => polygon), ...changed.flatMap(({ polygon }) => (polygon ? [polygon] : []))];
   const known = !!preview && preview.unchanged + changed.length + preview.missing.length + preview.unresolved.length > 0;
-  const takes = changed.filter(({ took }) => took.name || took.outline).length + (preview?.missing.filter(({ took }) => took).length ?? 0);
+  const { rooms, takes } = countOf(all);
+  const added = all?.parts.some(({ isNew }) => isNew);
+  /** All storeys are taken together, so one that is not ready keeps the others back. */
+  const back = all?.parts.find(({ preview, floor }) => !preview || waiting.includes(floor) || preview.changed.some(({ problem }) => problem));
   // A room over an earlier one has the same place for its name. The one that comes in is on top and gets it.
   const isUnder = (i: number) => over.has(i) && !coming.some(({ space }) => String(space) === drawn[i].key);
   const inFile = drawn.map(({ key, outline }, i) => ({ key, name: isUnder(i) ? '' : nameOf(Number(key)), polygon: outline })).sort((a, b) => Number(!!a.name) - Number(!!b.name));
-  const beside = there.length > 0 ? undefined : under;
-  const sheet = hasPicture(floor) ? floor.backdrop : paper([...there.map(({ polygon }) => polygon), ...dashed, ...beside?.rings ?? []].flat());
+  const beside = there.length > 0 || !later ? undefined : underOf(all!.plan.floors, later);
+  const sheet = floor && hasPicture(floor) ? floor.backdrop : paper([...there.map(({ polygon }) => polygon), ...dashed, ...beside?.rings ?? []].flat());
   const fileSheet = useMemo(() => paper(drawn.flatMap(({ outline }) => outline), drawn[0]?.outline[0]), [drawn]);
-  const pins = (side: typeof SIDES[number]) => marks.flatMap(({ [side]: place }, i) => (isPlace(place) ? [{ key: String(i), label: t('landmark', { number: i + 1 }), point: place as Point, chosen: file.turn === i }] : []));
-  const marking = own || !!file.marks;
+  const pins = (side: typeof SIDES[number]) => marks.flatMap(({ [side]: place }, i) => (isPlace(place) ? [{ key: String(i), label: t('landmark', { number: i + 1 }), point: place as Point, chosen: part.turn === i }] : []));
+  const marking = !!part.marks || (storey === ground ? own : laid.alone);
   const row = 'grid grid-cols-[5rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2';
   const size = 'grid grid-cols-[minmax(0,1fr)] items-start gap-4';
   return (
@@ -140,29 +185,50 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
         {storeys.length === 0 ? <Notice>{t('ifcNoStoreys')}</Notice> : (
           <div className="space-y-2">
             <h3 id={question} className="font-medium">{t('ifcStorey')}</h3>
-            <RadioGroup aria-labelledby={question} className="max-h-72 overflow-y-auto" value={storey === null ? '' : String(storey)} onValueChange={(value) => onChange({ ...file, storey: Number(value), marks: undefined, turn: 0, taken: undefined })}>
-              {upwards.map((i) => (
+            <RadioGroup aria-labelledby={question} className="max-h-72 overflow-y-auto" value={ground === null ? '' : String(ground)} onValueChange={(value) => onChange({ ...file, storey: Number(value), parts: { [Number(value)]: { turn: 0 as const } }, at: undefined })}>
+              {up.map((i) => (
                 <label key={i} className="flex items-center gap-2">
                   <RadioGroupItem value={String(i)} className="shrink-0" />
-                  <span className="min-w-0 wrap-anywhere">{storeys[i].name?.trim() || t('ifcStoreyNumber', { number: i + 1 })}
-                    <span className="block text-xs text-muted-foreground">{t('ifcRooms', { count: counts[i] })} · {i === storey ? t('groundFloor') : heights[i] === null ? t('ifcNoHeight')
-                      : t(storey === null ? 'ifcHeightInFile' : 'ifcHeightFrom', { height: metresText(heights[i]) })}</span></span>
+                  <span className="min-w-0 wrap-anywhere">{storeyName(i)}
+                    <span className="block text-xs text-muted-foreground">{t('ifcRooms', { count: counts[i] })} · {i === ground ? t('groundFloor') : heights[i] === null ? t('ifcNoHeight')
+                      : t(ground === null ? 'ifcHeightInFile' : 'ifcHeightFrom', { height: metresText(heights[i]) })}</span></span>
                 </label>
               ))}
             </RadioGroup>
           </div>
         )}
+        {several && ground !== null && storeys.length > 1 && (
+          <div className="space-y-2">
+            <h3 id={others} className="font-medium">{t('ifcMore')}</h3>
+            <p className="text-xs text-muted-foreground">{t('ifcMoreHelp')}</p>
+            <ul aria-labelledby={others} className={LIST}>
+              {up.filter((i) => i !== ground).map((i) => {
+                const [into, can] = [floorOf(answer, ground, i, plan), mayTake(storeys, ground, i)];
+                return <li key={i}><CheckboxField label={storeyName(i)} checked={!!parts[i]} disabled={!parts[i] && (!can || (!into && all!.plan.floors.length >= MAX_FLOORS))} onChange={(on) => tick(i, on)}
+                  hint={!can ? t('ifcNoFloor') : into ? t('ifcIntoFloor', { name: into.name }) : t('ifcNewFloor')} /></li>;
+              })}
+            </ul>
+          </div>
+        )}
+        {laid.taken.length > 1 && (
+          <div role="group" aria-label={t('ifcLook')} className="flex max-h-36 flex-wrap gap-2 overflow-y-auto">
+            {laid.taken.map((i) => <ToggleButton key={i} pressed={i === storey} onClick={() => onChange({ ...file, at: i })} className={cn('rounded-md border border-border px-2 py-1.5 font-medium wrap-anywhere', i === storey && 'border-primary bg-primary/10')}>{storeyName(i)}</ToggleButton>)}
+          </div>
+        )}
         {storey !== null && (
           <>
-            {marking ? <p className="text-muted-foreground">{t('landmarksHelp')}</p> : drawn.length > 0 && (
+            {marking ? <p className="text-muted-foreground">{t('landmarksHelp')}</p> : storey !== ground ? (
+              <div className="flex flex-wrap items-center gap-3"><p className="min-w-0 grow basis-60 text-muted-foreground">{t('landmarksShared')}</p>
+                <Button size="sm" variant="outline" onClick={() => withPart({ marks })}>{t('landmarksOwn')}</Button></div>
+            ) : drawn.length > 0 && (
               <div className="flex flex-wrap items-center gap-3"><p className="min-w-0 grow basis-60 text-muted-foreground">{t('landmarksPlain')}</p>
-                <Button size="sm" variant="outline" onClick={() => onChange({ ...file, marks: plain, taken: undefined })}>{t('landmarksSet')}</Button></div>
+                <Button size="sm" variant="outline" onClick={() => withPart({ marks })}>{t('landmarksSet')}</Button></div>
             )}
             {marking && (
               <div className={cn(size, 'sm:grid-cols-2')}>
                 {([0, 1] as const).map((which) => (
                   <div key={which} role="group" aria-label={t('landmark', { number: which + 1 })} className="space-y-1.5">
-                    <ToggleButton pressed={file.turn === which} onClick={() => onChange({ ...file, turn: which })} className={cn('w-full rounded-md border border-border px-2 py-1.5 text-start font-medium max-sm:justify-start', file.turn === which && 'border-primary bg-primary/10')}>
+                    <ToggleButton pressed={part.turn === which} onClick={() => withPart({ turn: which })} className={cn('w-full rounded-md border border-border px-2 py-1.5 text-start font-medium max-sm:justify-start', part.turn === which && 'border-primary bg-primary/10')}>
                       {t('landmark', { number: which + 1 })}
                     </ToggleButton>
                     <div className={cn(row, 'text-xs text-muted-foreground')} aria-hidden><span /><span>{t('right')}</span><span>{t('ahead')}</span></div>
@@ -181,15 +247,15 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
                 <div className="space-y-2">
                   <h3 className="font-medium">{t('landmark_file')}</h3>
                   <PlanCanvas key={storey} label={t('landmark_file')} picture={{ url: null, ...fileSheet }} lie={lieOf({ backdrop: fileSheet })} rooms={inFile}
-                    marks={pins(IN_FILE)} onPoint={(point) => mark(file.turn, IN_FILE, point, true)} />
+                    marks={pins(IN_FILE)} onPoint={(point) => mark(part.turn, IN_FILE, point, true)} />
                 </div>
               )}
               {(marking || coming.length > 0) && (
                 <div className="space-y-2">
                   <h3 className="font-medium">{t('landmark_plan')}</h3>
                   {/* What is there already is what a landmark is set on. In a plan without rooms the new ones are drawn in full. */}
-                  <PlanCanvas key={`${sheet.widthPx} ${sheet.heightPx}`} label={t('landmark_plan')} picture={{ ...sheet, url: picture.url }} lie={lieOf({ backdrop: sheet })} rooms={there.length > 0 ? there : coming} snap={there.length > 0}
-                    under={there.length > 0 ? dashed : beside?.rings} marks={marking ? pins(ON_PLAN) : []} onPoint={own ? (point) => mark(file.turn, ON_PLAN, point, true) : undefined} lookKeys={t('ifcKeys')} />
+                  <PlanCanvas key={`${storey} ${sheet.widthPx} ${sheet.heightPx}`} label={t('landmark_plan')} picture={{ ...sheet, url }} lie={lieOf({ backdrop: sheet })} rooms={there.length > 0 ? there : coming} snap={there.length > 0}
+                    under={there.length > 0 ? dashed : beside?.rings} marks={marking ? pins(ON_PLAN) : []} onPoint={(storey === ground ? own : marking) ? (point) => mark(part.turn, ON_PLAN, point, true) : undefined} lookKeys={t('ifcKeys')} />
                   {there.length > 0 ? dashed.length > 0 && <p className="text-xs text-muted-foreground">{t('ifcDashed')}</p> : beside && <p className="text-xs text-muted-foreground">{t('underlay', { name: beside.name })}</p>}
                 </div>
               )}
@@ -246,10 +312,14 @@ export function ReviewFile({ plan, picture, under, file, disabled, onChange, onS
                   )}
                 </div>
                 {preview.unchanged > 0 && <p className="text-muted-foreground">{t('ifcUnchanged', { count: preview.unchanged })}</p>}
-                {coming.length > 0 && preview.height !== null && <p className="text-muted-foreground">{t('ifcHeight', { height: metresText(preview.height) })}</p>}
-                <Button disabled={disabled || coming.length + takes === 0 || changed.some(({ problem }) => problem)} onClick={() => onApply(preview)}>{takes > 0 ? t('ifcApply') : t('ifcAdd', { count: coming.length })}</Button>
+                {coming.length > 0 && preview.height !== null && <p className="text-muted-foreground">{t('ifcHeight', { height: metresText(later!.height) })}</p>}
+                {shown!.isNew && <p className="text-muted-foreground">{t('ifcFloorAt', { elevation: metresText(later!.z), height: metresText(later!.height) })}</p>}
               </>
             )}
+            {all?.problem && <Notice role="status">{all.problem.over ? t('floorOverlaps', { name: all.problem.floor.name, below: all.problem.over.name }) : t('blockedFloorNamed', { name: all.problem.floor.name })}</Notice>}
+            {shown && waiting.includes(shown.floor) && <Notice role="status">{t('scaleNeeded')}</Notice>}
+            {back && back.storey !== storey && <Notice role="status">{t('ifcNotReady', { name: storeyName(back.storey) })}</Notice>}
+            {all && (preview || laid.taken.length > 1) && <Button disabled={disabled || (rooms + takes === 0 && !added) || !!back || !!all.problem} onClick={() => onApply(all)}>{takes > 0 || (added && rooms === 0) ? t('ifcApply') : t('ifcAdd', { count: rooms })}</Button>}
           </>
         )}
       </div>
