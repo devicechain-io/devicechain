@@ -1,0 +1,239 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package model
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
+	"gorm.io/gorm"
+)
+
+func pgPictureFixture(t *testing.T) (*pgFixture, *Building, PictureStorage, *pictureStore) {
+	t.Helper()
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	require.NoError(t, f.mgr.Database.WithContext(core.WithSystemContext(f.ctx)).AutoMigrate(&rdb.PurgedTenant{}))
+	store := &pictureStore{}
+	return f, b, PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }}, store
+}
+
+// Two buildings upload at the same moment with room for one. The second must
+// wait at the tenant lock, then count the first one's reservation.
+func TestBuildingPictureLimitRacePostgres(t *testing.T) {
+	f, b, storage, store := pgPictureFixture(t)
+	db := f.api.RDB.DB(f.ctx)
+	_, err := f.api.CreateBuilding(f.ctx, "annex", "Annex", string(b.Draft))
+	require.NoError(t, err)
+	var held int64
+	require.NoError(t, pictureUsage(db, &held))
+	fillPictures(t, db, b.ID, int32(testPictureLimit-4-held))
+	first, err := f.api.PictureTarget(f.ctx, "hq", storage)
+	require.NoError(t, err)
+	peerStorage, peerStore := storage, &pictureStore{}
+	peerStorage.Store = peerStore
+	second, err := f.api.PictureTarget(f.ctx, "annex", peerStorage)
+	require.NoError(t, err)
+
+	sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+	creates := f.mgr.Database.Callback().Create()
+	done := make(chan error, 1)
+	started := false
+	require.NoError(t, creates.After("gorm:create").Register("test:reservation", func(tx *gorm.DB) {
+		if started || tx.Statement.Table != "building_pictures" || tx.Error != nil {
+			return
+		}
+		started = true
+		writer := backendPID(t, tx)
+		go func() {
+			_, err := second.Save(nextPicture(), []byte("png"))
+			done <- err
+		}()
+		waitForRowWaiter(t, sys, done, "second upload", writer, "%pg_advisory_xact_lock%")
+	}))
+	t.Cleanup(func() { _ = creates.Remove("test:reservation") })
+
+	_, err = first.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.True(t, started)
+	require.ErrorIs(t, <-done, ErrPictureQuota)
+	require.Len(t, store.writes, 1)
+	require.Empty(t, peerStore.writes)
+	require.NoError(t, pictureUsage(db, &held))
+	require.EqualValues(t, testPictureLimit-1, held)
+}
+
+func TestBuildingDeleteDuringUploadPostgres(t *testing.T) {
+	jobs := func(t *testing.T, db *gorm.DB, picture BuildingPicture) int64 {
+		var n int64
+		require.NoError(t, db.Model(&buildingPictureDeletion{}).Where("sha256 = ?", picture.SHA256).Count(&n).Error)
+		return n
+	}
+	gone := func(t *testing.T, db *gorm.DB, id uint) {
+		var n int64
+		require.NoError(t, db.Model(&BuildingPicture{}).Where("building_id = ?", id).Count(&n).Error)
+		require.Zero(t, n)
+	}
+	// The delete commits while Put runs. The upload must remove its own object.
+	t.Run("during put", func(t *testing.T) {
+		f, b, storage, store := pgPictureFixture(t)
+		f.api.BuildingPictureStorage = storage
+		db := f.api.RDB.DB(f.ctx)
+		dst, err := f.api.PictureTarget(f.ctx, "hq", storage)
+		require.NoError(t, err)
+		store.onPut = func() {
+			ok, err := f.api.DeleteBuilding(f.ctx, "hq", buildingStamp(b))
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.EqualValues(t, 1, jobs(t, db, pictureInput()), "the running Put keeps its receipt")
+			require.NotContains(t, store.deletes, store.writes[0])
+		}
+		_, err = dst.Save(pictureInput(), []byte("png"))
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		require.Contains(t, store.deletes, store.writes[0])
+		require.Zero(t, jobs(t, db, pictureInput()))
+		gone(t, db, b.ID)
+	})
+	// The delete starts while the upload commits READY. It waits, then releases.
+	t.Run("during commit", func(t *testing.T) {
+		f, b, storage, store := pgPictureFixture(t)
+		f.api.BuildingPictureStorage = storage
+		db := f.api.RDB.DB(f.ctx)
+		dst, err := f.api.PictureTarget(f.ctx, "hq", storage)
+		require.NoError(t, err)
+		sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+		updates := f.mgr.Database.Callback().Update()
+		done := make(chan error, 1)
+		started := false
+		require.NoError(t, updates.After("gorm:update").Register("test:ready", func(tx *gorm.DB) {
+			if started || tx.Statement.Table != "building_pictures" || tx.Error != nil {
+				return
+			}
+			started = true
+			writer := backendPID(t, tx)
+			go func() {
+				_, err := f.api.DeleteBuilding(f.ctx, "hq", buildingStamp(b))
+				done <- err
+			}()
+			waitForRowWaiter(t, sys, done, "delete", writer, "%buildings%FOR UPDATE%")
+		}))
+		t.Cleanup(func() { _ = updates.Remove("test:ready") })
+		_, err = dst.Save(pictureInput(), []byte("png"))
+		require.NoError(t, err)
+		require.True(t, started)
+		require.NoError(t, <-done)
+		require.Contains(t, store.deletes, store.writes[0])
+		require.Zero(t, jobs(t, db, pictureInput()))
+		gone(t, db, b.ID)
+	})
+}
+
+// The reclaiming query must see a picture that only an upper floor of an older
+// version names.
+func TestBuildingPictureUpperFloorOldVersionPostgres(t *testing.T) {
+	f, b, storage, store := pgPictureFixture(t)
+	db := f.api.RDB.DB(f.ctx)
+	dst, err := f.api.PictureTarget(f.ctx, "hq", storage)
+	require.NoError(t, err)
+	old := seedPicture(t, dst, testPictureLimit-1, "READY")
+	plan := twoFloors(t, string(b.Draft))
+	plan.Floors[1].Backdrop.PictureToken = old.Token
+	for i, doc := range []datatypes.JSON{datatypes.JSON(planBytes(t, plan)), b.Draft} {
+		v := BuildingVersion{BuildingId: b.ID, Version: int32(i + 1), PublishedBy: "editor", Document: doc}
+		require.NoError(t, db.Create(&v).Error)
+	}
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.ErrorIs(t, err, ErrPictureQuota)
+	require.Empty(t, store.deletes)
+	// Without that one reference the same upload reclaims it.
+	require.NoError(t, db.Model(&BuildingVersion{}).Where("building_id = ? AND version = 1", b.ID).Update("document", b.Draft).Error)
+	_, err = dst.Save(nextPicture(), []byte("x"))
+	require.NoError(t, err)
+	require.Contains(t, store.deletes, dst.ref(old))
+}
+
+// 1,000 pictures and 200 versions of five floors. All but the newest picture
+// are named by some version, so an upload at the limit looks at every one.
+// Logs the plan of the reclaiming query that Save ran.
+func TestBuildingPictureReclaimPlanPostgres(t *testing.T) {
+	for _, size := range []struct {
+		name  string
+		rooms int
+	}{{"rooms10", 10}} {
+		t.Run(size.name, func(t *testing.T) {
+			f, b, storage, store := pgPictureFixture(t)
+			db := f.api.RDB.DB(f.ctx)
+			dst, err := f.api.PictureTarget(f.ctx, "hq", storage)
+			require.NoError(t, err)
+			base := twoFloors(t, string(b.Draft))
+			ground := base.Floors[0]
+			room := ground.Rooms[0]
+			room.Area = nil
+			var pictures []BuildingPicture
+			for i := range 1000 {
+				p := pictureInput()
+				p.SHA256, p.Token = fmt.Sprintf("%064x", i+1000), fmt.Sprintf("plan%04d", i)
+				p.BuildingId, p.SizeBytes, p.Status = b.ID, 1, "READY"
+				p.ObjectRef, p.CreatedAt = new(dst.ref(p).String()), time.Now().Add(-48*time.Hour)
+				pictures = append(pictures, p)
+			}
+			require.NoError(t, db.CreateInBatches(&pictures, 100).Error)
+			bytes := 0
+			for v := range 200 {
+				plan := base
+				plan.Floors = nil
+				for floor := range 5 {
+					fl := ground
+					fl.Key, fl.Order, fl.Z = fmt.Sprint("level", floor), floor, float64(floor*3)
+					// The last picture stays unnamed.
+					fl.Backdrop.PictureToken = fmt.Sprintf("plan%04d", min(v*5+floor, 998))
+					fl.Rooms = nil
+					for r := range size.rooms {
+						one := room
+						one.Key, one.Name = fmt.Sprintf("r%d-%d", floor, r), fmt.Sprintf("Room %d-%d-%d", v, floor, r)
+						fl.Rooms = append(fl.Rooms, one)
+					}
+					plan.Floors = append(plan.Floors, fl)
+				}
+				row := BuildingVersion{BuildingId: b.ID, Version: int32(v + 1), PublishedBy: "editor", Document: planBytes(t, plan)}
+				bytes += len(row.Document)
+				require.NoError(t, db.Create(&row).Error)
+			}
+			var held int64
+			require.NoError(t, pictureUsage(db, &held))
+			fillPictures(t, db, b.ID, int32(testPictureLimit-held))
+			sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+			for _, table := range []string{"buildings", "building_versions", "building_pictures"} {
+				require.NoError(t, sys.Exec(`ANALYZE "device-management".`+table).Error)
+			}
+			var query string
+			var took time.Duration
+			var started time.Time
+			queries := f.mgr.Database.Callback().Query()
+			require.NoError(t, queries.Before("gorm:query").Register("test:clock", func(*gorm.DB) { started = time.Now() }))
+			require.NoError(t, queries.After("gorm:query").Register("test:reclaim", func(tx *gorm.DB) {
+				if sql := tx.Statement.SQL.String(); !tx.DryRun && query == "" && strings.Contains(sql, "building_pictures.token") {
+					took = time.Since(started)
+					query = tx.Dialector.Explain(sql, tx.Statement.Vars...)
+				}
+			}))
+			t.Cleanup(func() { _, _ = queries.Remove("test:reclaim"), queries.Remove("test:clock") })
+			_, err = dst.Save(nextPicture(), []byte("x"))
+			require.NoError(t, err)
+			require.Contains(t, store.deletes, dst.ref(pictures[999]))
+			require.Contains(t, query, f.tenant, "the tenant predicate is part of the plan")
+			var lines []string
+			require.NoError(t, sys.Raw("EXPLAIN (ANALYZE, BUFFERS) "+query).Scan(&lines).Error)
+			t.Logf("mean document %d bytes, the query took %s\n%s\n%s", bytes/200, took, query, strings.Join(lines, "\n"))
+		})
+	}
+}

@@ -50,7 +50,8 @@ func visibleBuildingSpaces(tx *gorm.DB, token string) *gorm.DB {
 }
 
 // BuildingView projects only indexed geometry and live, independently
-// authorized devices. Each statement uses the same visible room set.
+// authorized devices. Both statements read one snapshot, and a pin is returned
+// only in a room the first statement showed this caller.
 func (api *Api) BuildingView(ctx context.Context, token string) (*BuildingView, error) {
 	if _, ok := core.TenantFromContext(ctx); !ok || core.IsSystemContext(ctx) {
 		return nil, core.ErrNoTenant
@@ -58,13 +59,17 @@ func (api *Api) BuildingView(ctx context.Context, token string) (*BuildingView, 
 	var view BuildingView
 	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
 		var rooms []struct {
-			Name     string
-			Floor    int
-			SpaceKey string
-			Area     string
-			Outline  string
+			Name      string
+			Floor     int
+			FloorKey  string
+			SpaceKey  string
+			Area      string
+			Outline   string
+			OriginXMm int64
+			OriginYMm int64
 		}
-		err := visibleBuildingSpaces(tx, token).Select(`b.name, building_spaces.space_key,
+		err := visibleBuildingSpaces(tx, token).Select(`b.name, building_spaces.floor_key, building_spaces.space_key,
+			building_spaces.origin_x_mm, building_spaces.origin_y_mm,
 			COALESCE(areas.token, '') AS area, building_spaces.outline_mm AS outline,
 			DENSE_RANK() OVER (ORDER BY building_spaces.floor_order) AS floor`).
 			Order("floor, building_spaces.space_key").Find(&rooms).Error
@@ -76,37 +81,44 @@ func (api *Api) BuildingView(ctx context.Context, token string) (*BuildingView, 
 		}
 		view.Token, view.Name = token, rooms[0].Name
 		view.Rooms = make([]BuildingViewRoom, len(rooms))
-		byKey := make(map[string]*BuildingViewRoom, len(rooms))
+		type roomKey struct{ floor, space string }
+		type shown struct {
+			room *BuildingViewRoom
+			x, y int64
+		}
+		byKey := make(map[roomKey]shown, len(rooms))
 		for i, row := range rooms {
 			room := &view.Rooms[i]
 			room.Floor, room.Key, room.AreaToken = row.Floor, row.SpaceKey, row.Area
 			if err := json.Unmarshal([]byte(row.Outline), &room.OutlineMm); err != nil {
 				return err
 			}
-			byKey[room.Key] = room
+			byKey[roomKey{row.FloorKey, row.SpaceKey}] = shown{room, row.OriginXMm, row.OriginYMm}
 		}
 
-		// Room keys are unique across the plan. Keep the set in SQL, so even
-		// the largest publication needs no per-room bind parameters.
-		visible := visibleBuildingSpaces(tx, token).Select(`building_spaces.tenant_id, building_spaces.building_id,
-			building_spaces.floor_key, building_spaces.space_key, building_spaces.origin_x_mm, building_spaces.origin_y_mm`)
+		// Do not join the room set here: PostgreSQL ran that subquery once per
+		// pin, past the snapshot timeout for a limited caller of a large plan.
 		var pins []struct {
+			FloorKey string
 			SpaceKey string
 			BuildingViewDevice
 		}
 		err = tx.Model(&Device{}).
 			Joins(`JOIN placements p ON p.tenant_id = devices.tenant_id AND p.device_id = devices.id AND p.device_token = devices.token`).
-			Joins(`JOIN (?) AS room ON room.tenant_id = p.tenant_id AND room.building_id = p.building_id
-				AND room.floor_key = p.floor_key AND room.space_key = p.space_key`, visible).
-			Select(`room.space_key, devices.token, p.x_mm - room.origin_x_mm AS x_mm,
-				p.y_mm - room.origin_y_mm AS y_mm, p.z_mm`).
+			Joins(`JOIN buildings b ON b.tenant_id = p.tenant_id AND b.id = p.building_id AND b.token = ?`, token).
+			Where("p.space_key IS NOT NULL").
+			Select(`p.floor_key, p.space_key, devices.token, p.x_mm, p.y_mm, p.z_mm`).
 			Order("devices.token").Find(&pins).Error
 		if err != nil {
 			return err
 		}
 		for _, pin := range pins {
-			room := byKey[pin.SpaceKey]
-			room.Devices = append(room.Devices, pin.BuildingViewDevice)
+			at, ok := byKey[roomKey{pin.FloorKey, pin.SpaceKey}]
+			if !ok {
+				continue // A room this caller does not see.
+			}
+			pin.XMm, pin.YMm = pin.XMm-at.x, pin.YMm-at.y
+			at.room.Devices = append(at.room.Devices, pin.BuildingViewDevice)
 		}
 		return nil
 	})
