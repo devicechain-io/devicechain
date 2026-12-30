@@ -2715,12 +2715,12 @@ dcctl fleet-manager provider bootstrap [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for bootstrap
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --temporary-file string    Vista previa. Archivo con la contraseña de registro de un solo uso
 ```
 
 ### Options inherited from parent commands
@@ -2745,13 +2745,13 @@ dcctl fleet-manager provider create [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for create
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
+      --temporary-file string    Vista previa. Archivo con la contraseña de registro de un solo uso
 ```
 
 ### Options inherited from parent commands
@@ -2776,13 +2776,13 @@ dcctl fleet-manager provider disable [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for disable
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       Vista previa. Encarnación integrada exacta obtenida con resolve
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
 ```
 
 ### Options inherited from parent commands
@@ -2823,13 +2823,13 @@ dcctl fleet-manager provider enroll [flags]
 ### Options
 
 ```
-      --builtin-ca string       Preview. Customer CA bundle for the issuer (PEM)
+      --builtin-ca string       Vista previa. Paquete de CA del cliente para el emisor (PEM)
   -h, --help[=true|false]       help for enroll
-      --plan string             Preview. Path to the public provider JSON plan
-      --recovery-file string    Preview. New private file for recovery codes (0600)
-      --seed-file string        Preview. New private file for the TOTP key (0600)
-      --subject string          Preview. Exact provider email
-      --temporary-file string   Preview. Private temporary password file (0400 or 0600)
+      --plan string             Vista previa. Ruta al plan JSON público del proveedor
+      --recovery-file string    Vista previa. Archivo privado nuevo para los códigos de recuperación (0600)
+      --seed-file string        Vista previa. Archivo privado nuevo para la clave TOTP (0600)
+      --subject string          Vista previa. Correo exacto del proveedor
+      --temporary-file string   Vista previa. Archivo privado con la contraseña temporal (0400 o 0600)
 ```
 
 ### Options inherited from parent commands
@@ -2854,11 +2854,11 @@ dcctl fleet-manager provider finalize [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for finalize
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
 ```
 
 ### Options inherited from parent commands
@@ -2883,15 +2883,15 @@ dcctl fleet-manager provider grant [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for grant
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --issuer string            Preview. Exact configured issuer
-      --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       Vista previa. Encarnación integrada exacta obtenida con resolve
+      --issuer string            Vista previa. Emisor configurado exacto
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --permission string        Vista previa. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request u operations:approve
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
 ```
 
 ### Options inherited from parent commands
@@ -2942,18 +2942,18 @@ dcctl fleet-manager provider install [flags]
 ### Options
 
 ```
-      --builtin-ca string                    Preview. Path to the built-in issuer CA bundle
-      --console-ca string                    Preview. Path to the independent console CA bundle
-      --dry-run[=true|false]                 Preview. Check prerequisites and render each phase without changing anything
-      --escrow string                        Preview. Fleet root-key escrow file
-      --external-ca string                   Preview. Path to the external issuer CA bundle
-      --external-pins string                 Preview. Path to the external OIDC endpoint and callback pins
+      --builtin-ca string                    Vista previa. Ruta al paquete de CA del emisor integrado
+      --console-ca string                    Vista previa. Ruta al paquete de CA independiente de la consola
+      --dry-run[=true|false]                 Vista previa. Comprueba los requisitos previos y genera cada fase sin cambiar nada
+      --escrow string                        Vista previa. Archivo de custodia de la clave raíz de Fleet
+      --external-ca string                   Vista previa. Ruta al paquete de CA del emisor externo
+      --external-pins string                 Vista previa. Ruta a los valores fijados (pins) del punto de conexión OIDC externo y de la URL de retorno
   -h, --help[=true|false]                    help for install
-      --passphrase-file string               Preview. Escrow passphrase file
-      --plan string                          Preview. Path to the public provider JSON plan
-      --replace-pending-trust[=true|false]   Preview. Correct console trust for this request only while both databases are empty and pending
-      --request string                       Preview. Unique operation ID, reused only for a retry
-      --temporary-file string                Preview. File with the one-time enrollment password
+      --passphrase-file string               Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string                          Vista previa. Ruta al plan JSON público del proveedor
+      --replace-pending-trust[=true|false]   Vista previa. Corrige la confianza de la consola para esta solicitud, solo mientras ambas bases de datos están vacías y pendientes
+      --request string                       Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --temporary-file string                Vista previa. Archivo con la contraseña de registro de un solo uso
 ```
 
 ### Options inherited from parent commands
@@ -2979,7 +2979,7 @@ dcctl fleet-manager provider plan [flags]
 
 ```
   -h, --help[=true|false]   help for plan
-      --plan string         Preview. Path to the public provider JSON plan
+      --plan string         Vista previa. Ruta al plan JSON público del proveedor
 ```
 
 ### Options inherited from parent commands
@@ -3004,14 +3004,14 @@ dcctl fleet-manager provider recover [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for recover
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --incarnation string       Vista previa. Encarnación integrada exacta obtenida con resolve
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
+      --temporary-file string    Vista previa. Archivo con la contraseña de registro de un solo uso
 ```
 
 ### Options inherited from parent commands
@@ -3036,14 +3036,14 @@ dcctl fleet-manager provider regrant [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for regrant
-      --issuer string            Preview. Exact configured issuer
-      --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --issuer string            Vista previa. Emisor configurado exacto
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --permission string        Vista previa. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request u operations:approve
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
 ```
 
 ### Options inherited from parent commands
@@ -3068,14 +3068,14 @@ dcctl fleet-manager provider reset [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for reset
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --incarnation string       Vista previa. Encarnación integrada exacta obtenida con resolve
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
+      --temporary-file string    Vista previa. Archivo con la contraseña de registro de un solo uso
 ```
 
 ### Options inherited from parent commands
@@ -3100,12 +3100,12 @@ dcctl fleet-manager provider resolve [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
 ```
 
 ### Options inherited from parent commands
@@ -3137,11 +3137,11 @@ dcctl fleet-manager provider restore [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for restore
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
 ```
 
 ### Options inherited from parent commands
@@ -3166,12 +3166,12 @@ dcctl fleet-manager provider resume [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for resume
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --temporary-file string    Preview. File with the one-time enrollment password
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --temporary-file string    Vista previa. Archivo con la contraseña de registro de un solo uso
 ```
 
 ### Options inherited from parent commands
@@ -3196,15 +3196,15 @@ dcctl fleet-manager provider revoke [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for revoke
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --issuer string            Preview. Exact configured issuer
-      --passphrase-file string   Preview. Escrow passphrase file
-      --permission string        Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       Vista previa. Encarnación integrada exacta obtenida con resolve
+      --issuer string            Vista previa. Emisor configurado exacto
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --permission string        Vista previa. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request u operations:approve
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
 ```
 
 ### Options inherited from parent commands
@@ -3229,13 +3229,13 @@ dcctl fleet-manager provider revoke-all [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for revoke-all
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       Vista previa. Encarnación integrada exacta obtenida con resolve
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
 ```
 
 ### Options inherited from parent commands
@@ -3260,14 +3260,14 @@ dcctl fleet-manager provider revoke-session [flags]
 ### Options
 
 ```
-      --escrow string            Preview. Fleet root-key escrow file
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
   -h, --help[=true|false]        help for revoke-session
-      --incarnation string       Preview. Exact built-in incarnation from resolve
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
-      --session-file string      Preview. File containing the session ID
-      --subject string           Preview. Exact principal or external subject
+      --incarnation string       Vista previa. Encarnación integrada exacta obtenida con resolve
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
+      --session-file string      Vista previa. Archivo que contiene el ID de sesión
+      --subject string           Vista previa. Identidad principal o sujeto externo exacto
 ```
 
 ### Options inherited from parent commands
@@ -3320,20 +3320,20 @@ dcctl fleet-manager provider rotate [flags]
 
 ```
       --abort[=true|false]              Vista previa. Deshace una rotación sin terminar que no ha cambiado ninguna credencial
-      --builtin-ca string               Preview. Path to the built-in issuer CA bundle
+      --builtin-ca string               Vista previa. Ruta al paquete de CA del emisor integrado
       --candidate-file string           Vista previa. Archivo privado con la nueva contraseña o el JSON de adopción
       --candidate-secret string         Vista previa. Secret inmutable con plan, request y candidate
       --compromised[=true|false]        Vista previa. Sustituye la clave de firma e invalida todas las sesiones y los permisos de cuentas integradas
       --confirm-origin stringToString   Vista previa. NOMBRE=dcctl o NOMBRE=foreign: el creador, según el registro de auditoría, de un Secret que esta rotación nueva retira y cuya creación dcctl no puede demostrar (default [])
-      --console-ca string               Preview. Path to the independent console CA bundle
+      --console-ca string               Vista previa. Ruta al paquete de CA independiente de la consola
       --credential string               Vista previa. Credencial que se va a rotar (trust, identity-db, fleet-db, adoption, signing)
-      --escrow string                   Preview. Fleet root-key escrow file
-      --external-ca string              Preview. Path to the external issuer CA bundle
-      --external-pins string            Preview. Path to the external OIDC endpoint and callback pins
+      --escrow string                   Vista previa. Archivo de custodia de la clave raíz de Fleet
+      --external-ca string              Vista previa. Ruta al paquete de CA del emisor externo
+      --external-pins string            Vista previa. Ruta a los valores fijados (pins) del punto de conexión OIDC externo y de la URL de retorno
   -h, --help[=true|false]               help for rotate
-      --passphrase-file string          Preview. Escrow passphrase file
-      --plan string                     Preview. Path to the public provider JSON plan
-      --request string                  Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string          Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string                     Vista previa. Ruta al plan JSON público del proveedor
+      --request string                  Vista previa. ID único de la operación; solo se reutiliza para reintentar
 ```
 
 ### Options inherited from parent commands
@@ -3365,15 +3365,15 @@ dcctl fleet-manager provider uninstall [flags]
 ### Options
 
 ```
-      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
-      --console-ca string        Preview. Path to the independent console CA bundle
-      --escrow string            Preview. Fleet root-key escrow file
-      --external-ca string       Preview. Path to the external issuer CA bundle
-      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+      --builtin-ca string        Vista previa. Ruta al paquete de CA del emisor integrado
+      --console-ca string        Vista previa. Ruta al paquete de CA independiente de la consola
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
+      --external-ca string       Vista previa. Ruta al paquete de CA del emisor externo
+      --external-pins string     Vista previa. Ruta a los valores fijados (pins) del punto de conexión OIDC externo y de la URL de retorno
   -h, --help[=true|false]        help for uninstall
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
 ```
 
 ### Options inherited from parent commands
@@ -3409,15 +3409,15 @@ dcctl fleet-manager provider upgrade [flags]
 ### Options
 
 ```
-      --builtin-ca string        Preview. Path to the built-in issuer CA bundle
-      --console-ca string        Preview. Path to the independent console CA bundle
-      --escrow string            Preview. Fleet root-key escrow file
-      --external-ca string       Preview. Path to the external issuer CA bundle
-      --external-pins string     Preview. Path to the external OIDC endpoint and callback pins
+      --builtin-ca string        Vista previa. Ruta al paquete de CA del emisor integrado
+      --console-ca string        Vista previa. Ruta al paquete de CA independiente de la consola
+      --escrow string            Vista previa. Archivo de custodia de la clave raíz de Fleet
+      --external-ca string       Vista previa. Ruta al paquete de CA del emisor externo
+      --external-pins string     Vista previa. Ruta a los valores fijados (pins) del punto de conexión OIDC externo y de la URL de retorno
   -h, --help[=true|false]        help for upgrade
-      --passphrase-file string   Preview. Escrow passphrase file
-      --plan string              Preview. Path to the public provider JSON plan
-      --request string           Preview. Unique operation ID, reused only for a retry
+      --passphrase-file string   Vista previa. Archivo con la frase de contraseña de custodia
+      --plan string              Vista previa. Ruta al plan JSON público del proveedor
+      --request string           Vista previa. ID único de la operación; solo se reutiliza para reintentar
 ```
 
 ### Options inherited from parent commands
