@@ -115,3 +115,22 @@ func TestPlacementLinkNeedsAnActiveEntry(t *testing.T) {
 	}
 	require.Equal(t, linkUnknown, p.home("project-b", []InventoryRecord{r}, now, time.Minute).Link)
 }
+
+// A retired entry and its successor share the tenant ID and the instance. Each answers for itself.
+func TestPlacementLinkIsPerEntry(t *testing.T) {
+	h, s, p := placementAPI(t)
+	previewRequest(t, h, "POST", "/placements/"+p.ID+"/retire", nil, 200)
+	next := p
+	next.ID = "global-b"
+	require.NoError(t, s.insert(next))
+	var list struct{ Items []placementView }
+	require.NoError(t, json.Unmarshal(previewRequest(t, h, "GET", "/placements", nil, 200), &list))
+	require.Len(t, list.Items, 2)
+	require.Equal(t, list.Items[0].Token, list.Items[1].Token)
+	for i, want := range []linkState{linkInactive, linkAvailable} {
+		require.Equal(t, want, list.Items[i].Home.Link)
+		var one placementView
+		require.NoError(t, json.Unmarshal(previewRequest(t, h, "GET", "/placements/"+list.Items[i].ID, nil, 200), &one))
+		require.Equal(t, list.Items[i], one)
+	}
+}

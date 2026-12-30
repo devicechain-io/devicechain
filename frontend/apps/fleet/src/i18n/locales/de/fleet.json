@@ -312,7 +312,7 @@
     },
     "abandon": {
       "title": "Diese Reservierung aufgeben",
-      "help": "Tun Sie dies nur, wenn der Mandant nicht auf der Instanz angelegt wurde. Es ist endgültig, und die Mandanten-ID kann auf dieser Instanz nicht mehr verwendet werden.",
+      "help": "Tun Sie dies nur, wenn der Mandant nicht auf der Instanz angelegt wurde. Der Vorgang ist endgültig. Sie können dieselbe Mandanten-ID mit einem neuen Eintrag erneut reservieren.",
       "send": "Endgültig aufgeben"
     },
     "retire": {

@@ -189,6 +189,68 @@ func reservationBody(p Placement) map[string]any {
 	return body
 }
 
+func TestPlacementReuseAfterRetirement(t *testing.T) {
+	h, _, p := placementAPI(t)
+	old := placementBody(p)
+	retired := previewRequest(t, h, "POST", "/placements/"+p.ID+"/retire", nil, 200)
+	p.ID = "global-b"
+	active := previewRequest(t, h, "POST", "/placements", placementBody(p), 200)
+	require.JSONEq(t, string(retired), string(previewRequest(t, h, "POST", "/placements", old, 200)))
+	require.JSONEq(t, string(active), savedPlacement(t, previewRequest(t, h, "GET", "/placements/"+p.ID, nil, 200)))
+}
+
+func TestPendingReservationHoldsLocalToken(t *testing.T) {
+	h, _, p := placementAPI(t)
+	p.ID, p.Token = "first-id", "new-token"
+	previewRequest(t, h, "POST", "/placements/reserve", reservationBody(p), 200)
+	p.ID = "second-id"
+	conflict := previewRequest(t, h, "POST", "/placements", placementBody(p), 409)
+	require.JSONEq(t, `{"code":"PlacementConflict"}`, string(conflict))
+	next := reservationBody(p)
+	next["requestId"] = "request-2"
+	previewRequest(t, h, "POST", "/placements/reserve", next, 409)
+}
+
+func TestRetiredRequestReplay(t *testing.T) {
+	h, s, p := placementAPI(t)
+	p.ID, p.Token = "first-id", "new-token"
+	old := reservationBody(p)
+	previewRequest(t, h, "POST", "/placements/reserve", old, 200)
+	previewRequest(t, h, "POST", "/placements/confirm", old, 200)
+	retired := previewRequest(t, h, "POST", "/placements/"+p.ID+"/retire", nil, 200)
+
+	// Replay while the local token is free. A fresh insert could succeed here.
+	s.beforeRegister = func() { t.Fatal("replay attempted a new write") }
+	for _, path := range []string{"/placements/reserve", "/placements/confirm"} {
+		require.JSONEq(t, string(retired), string(previewRequest(t, h, "POST", path, old, 200)))
+	}
+	s.beforeRegister = nil
+	next := reservationBody(p)
+	next["requestId"] = "request-2"
+	previewRequest(t, h, "POST", "/placements/reserve", next, 409)
+	next["id"], next["requestId"] = "second-id", "request-1"
+	previewRequest(t, h, "POST", "/placements/reserve", next, 409)
+	next["requestId"] = "request-2"
+	previewRequest(t, h, "POST", "/placements/reserve", next, 200)
+	require.JSONEq(t, string(retired), string(previewRequest(t, h, "POST", "/placements/reserve", old, 200)))
+}
+
+func TestAbandonedReservationReleasesLocalToken(t *testing.T) {
+	h, _, p := placementAPI(t)
+	p.ID, p.Token = "first-id", "new-token"
+	old := reservationBody(p)
+	previewRequest(t, h, "POST", "/placements/reserve", old, 200)
+	abandoned := previewRequest(t, h, "POST", "/placements/"+p.ID+"/abandon", nil, 200)
+	p.ID = "second-id"
+	next := reservationBody(p)
+	previewRequest(t, h, "POST", "/placements/reserve", next, 409)
+	next["requestId"] = "request-2"
+	previewRequest(t, h, "POST", "/placements/reserve", next, 200)
+	previewRequest(t, h, "POST", "/placements/confirm", old, 409)
+	require.JSONEq(t, string(abandoned), string(previewRequest(t, h, "POST", "/placements/reserve", old, 200)))
+	previewRequest(t, h, "POST", "/placements/confirm", next, 200)
+}
+
 func TestReservationPendingLinks(t *testing.T) {
 	h, s, p := placementAPI(t)
 	p.ID, p.Token = "new-id", "new-token"

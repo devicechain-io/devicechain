@@ -312,7 +312,7 @@
     },
     "abandon": {
       "title": "Abandon this reservation",
-      "help": "Do this only if the tenant was not created on the instance. It is permanent, and the tenant ID cannot be used on this instance again.",
+      "help": "Do this only if the tenant was never created on the instance. Abandonment is permanent. You can reserve the same tenant ID again in a new entry.",
       "send": "Abandon permanently"
     },
     "retire": {
