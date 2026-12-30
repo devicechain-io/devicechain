@@ -46,9 +46,10 @@ func earlierUsable(c earlierIdpConnection) bool {
 
 func samlConnectionFor(t *testing.T, s *Store, token, tenant string) (*IdpConnection, *SamlConnection) {
 	t.Helper()
-	c := &IdpConnection{Token: token, Name: token, Kind: IdpKindTenant, Issuer: "https://" + token + ".idp.example/entity"}
+	c := &IdpConnection{Token: token, Name: token, Kind: IdpKindTenant}
 	settings := &SamlConnection{TenantId: tenant}
-	require.NoError(t, s.CreateSamlConnection(context.Background(), c, settings))
+	require.NoError(t, s.CreateSamlConnection(context.Background(), c, settings,
+		SamlProposal{EntityID: "https://" + token + ".idp.example/entity"}, "admin"))
 	return c, settings
 }
 
@@ -146,12 +147,12 @@ func TestASamlConnectionIsBoundToOneLiveTenant(t *testing.T) {
 			ssoTenant(t, s, bad)
 			require.NoError(t, s.sys(ctx).Model(&Tenant{}).Where("token = ?", bad).Update("purge_state", "purging").Error)
 		}
-		err := s.CreateSamlConnection(ctx, &IdpConnection{Token: bad, Name: bad, Kind: IdpKindTenant, Issuer: "x"}, &SamlConnection{TenantId: bad})
+		err := s.CreateSamlConnection(ctx, &IdpConnection{Token: bad, Name: bad, Kind: IdpKindTenant}, &SamlConnection{TenantId: bad}, SamlProposal{EntityID: "x"}, "admin")
 		require.ErrorIs(t, err, ErrUnknownTenant, bad)
 		_, err = s.IdpConnectionByToken(ctx, bad)
 		require.ErrorIs(t, err, gorm.ErrRecordNotFound, "the refused connection left a row")
 	}
-	require.ErrorIs(t, s.CreateSamlConnection(ctx, &IdpConnection{Token: "i", Name: "i", Kind: IdpKindInstance, Issuer: "x"},
-		&SamlConnection{TenantId: "acme"}), ErrInvalidIdpConnection)
+	require.ErrorIs(t, s.CreateSamlConnection(ctx, &IdpConnection{Token: "i", Name: "i", Kind: IdpKindInstance},
+		&SamlConnection{TenantId: "acme"}, SamlProposal{EntityID: "x"}, "admin"), ErrInvalidIdpConnection)
 	require.ErrorIs(t, s.CreateIdpConnection(ctx, &IdpConnection{Token: "p", Name: "p", Kind: IdpKindTenant, Protocol: IdpProtocolSaml}), ErrInvalidIdpConnection)
 }

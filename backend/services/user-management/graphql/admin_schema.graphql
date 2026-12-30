@@ -1582,6 +1582,75 @@ type IdpCaCertificate {
     isCa: Boolean!
 }
 
+"""
+(Preview: may change in a minor release.) A SAML identity provider connection. It
+serves one tenant. Signing in through it is not available yet.
+"""
+type SamlConnection {
+    """(Preview: may change in a minor release.) Short unique token of the connection."""
+    token: String!
+    """(Preview: may change in a minor release.) Display name."""
+    name: String!
+    """(Preview: may change in a minor release.) The one tenant the connection serves. Null once that tenant has been deleted; the connection can then only be deleted."""
+    tenant: String
+    """(Preview: may change in a minor release.) The provider's entity ID. It never changes: another provider needs a new connection."""
+    entityId: String!
+    """(Preview: may change in a minor release.) The approved sign-in address, or null if none has been approved."""
+    ssoUrl: String
+    """(Preview: may change in a minor release.) Who approved the sign-in address."""
+    ssoUrlApprovedBy: String
+    """(Preview: may change in a minor release.) When the sign-in address was approved."""
+    ssoUrlApprovedAt: String
+    """(Preview: may change in a minor release.) A sign-in address the provider's metadata proposed and nobody has approved. It is not used until approveSamlEndpoint."""
+    pendingSsoUrl: String
+    """(Preview: may change in a minor release.) Changes with everything that is trusted or proposed. Pass the value you reviewed to approveSamlEndpoint and confirmSamlCertificate."""
+    trustRevision: Int!
+    """(Preview: may change in a minor release.) The provider's signing certificates, retired ones included."""
+    certificates: [SamlCertificate!]!
+    """(Preview: may change in a minor release.) When the connection was created."""
+    createdAt: String
+}
+
+"""(Preview: may change in a minor release.) One signing certificate of a SAML connection's provider."""
+type SamlCertificate {
+    """(Preview: may change in a minor release.) SHA-256 fingerprint in hex. Compare it with the one the provider gives you by another way than the metadata file."""
+    fingerprintSha256: String!
+    """(Preview: may change in a minor release.) Subject distinguished name."""
+    subject: String!
+    """(Preview: may change in a minor release.) Start of the validity period."""
+    notBefore: String!
+    """(Preview: may change in a minor release.) End of the validity period."""
+    notAfter: String!
+    """(Preview: may change in a minor release.) `staged` (waiting to be confirmed, not trusted), `active` (confirmed) or `retired` (never accepted again)."""
+    state: String!
+    """(Preview: may change in a minor release.) Whether a signature by this certificate can be accepted now: it is active, inside its validity period, and the connection's sign-in address is approved."""
+    trusted: Boolean!
+    """(Preview: may change in a minor release.) Who supplied the metadata it came from."""
+    stagedBy: String!
+    """(Preview: may change in a minor release.) When it was supplied."""
+    stagedAt: String
+    """(Preview: may change in a minor release.) Who confirmed its fingerprint."""
+    confirmedBy: String
+    """(Preview: may change in a minor release.) When its fingerprint was confirmed."""
+    confirmedAt: String
+    """(Preview: may change in a minor release.) Who retired it."""
+    retiredBy: String
+    """(Preview: may change in a minor release.) When it was retired."""
+    retiredAt: String
+}
+
+"""(Preview: may change in a minor release.) Data to create a SAML connection."""
+input SamlConnectionCreateRequest {
+    """(Preview: may change in a minor release.) Short unique token for the connection (letters, digits and hyphens)."""
+    token: String!
+    """(Preview: may change in a minor release.) Display name."""
+    name: String!
+    """(Preview: may change in a minor release.) Token of the one tenant the connection serves. It cannot be changed later."""
+    tenant: String!
+    """(Preview: may change in a minor release.) The provider's SAML 2.0 metadata document, as XML text of up to 256 KiB describing one identity provider."""
+    metadata: String!
+}
+
 """Data to create a connection."""
 input IdpConnectionCreateRequest {
     """Short unique token for the connection (letters, digits and hyphens)."""
@@ -1883,6 +1952,19 @@ type Query {
     # List the OAuth 2.1 client registry (requires client:read).
     oauthClients: [AdminOAuthClient!]!
 
+    """
+    (Preview: may change in a minor release.) Lists the SAML connections. idpConnections
+    lists only the OpenID Connect ones. Requires user:read.
+    """
+    samlConnections: [SamlConnection!]!
+    """
+    (Preview: may change in a minor release.) Returns one SAML connection, or null if
+    there is none with that token. Requires user:read.
+    """
+    samlConnection(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+    ): SamlConnection
     """
     Lists the configured identity provider connections. Client secrets are never included.
     Requires user:read.
@@ -2560,6 +2642,81 @@ type Mutation {
     deleteOauthClient(
         """The clientId of the client to delete."""
         clientId: String!
+    ): Boolean!
+
+    """
+    (Preview: may change in a minor release.) Creates a SAML connection from the
+    provider's metadata and returns it. Nothing in the metadata is trusted yet: compare each
+    fingerprint with the provider, then confirmSamlCertificate and approveSamlEndpoint. Fails if
+    SAML connections are not switched on for this instance, it has no public issuer address, the
+    token is taken, there is no such tenant, or the metadata does not describe exactly one
+    identity provider with one HTTP-Redirect sign-in address. Requires user:write.
+    """
+    createSamlConnection(
+        """(Preview: may change in a minor release.) The connection to create."""
+        request: SamlConnectionCreateRequest!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Reads new metadata for a SAML connection
+    and returns it. New certificates and a new sign-in address wait to be confirmed, and replace
+    what was waiting before. Certificates already confirmed stay trusted, even if the metadata no
+    longer names them. Fails if the metadata names another entity ID, or carries a signing key
+    that was retired. Requires user:write.
+    """
+    importSamlMetadata(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The provider's SAML 2.0 metadata document, as XML text."""
+        metadata: String!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Approves the proposed sign-in address of
+    a SAML connection and returns the connection. Fails with the code STALE_WRITE if anything
+    changed since the revision you reviewed. Requires user:write.
+    """
+    approveSamlEndpoint(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The address you reviewed, exactly as pendingSsoUrl shows it."""
+        ssoUrl: String!
+        """(Preview: may change in a minor release.) The connection's trustRevision when you reviewed it."""
+        trustRevision: Int!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Trusts a staged signing certificate and
+    returns the connection. Do this only after comparing the fingerprint with one the provider
+    gave you another way. Fails if the certificate is not waiting to be confirmed, is outside its
+    validity period or uses a retired key, and with the code STALE_WRITE if anything changed since
+    the revision you reviewed. Requires user:write.
+    """
+    confirmSamlCertificate(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The SHA-256 fingerprint the provider gave you, in hex, with or without colons."""
+        fingerprintSha256: String!
+        """(Preview: may change in a minor release.) The connection's trustRevision when you reviewed it."""
+        trustRevision: Int!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Stops trusting one signing certificate,
+    for good, and returns the connection. Neither it nor a new certificate with the same key can
+    be confirmed again, unless another confirmed certificate still uses that key. Works when SAML
+    connections are switched off, too. Requires user:write.
+    """
+    retireSamlCertificate(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The certificate's SHA-256 fingerprint, in hex, with or without colons."""
+        fingerprintSha256: String!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Deletes a SAML connection with everything
+    it trusts. Works when SAML connections are switched off, too. Returns true if it was deleted
+    and false if there was no such connection. Requires user:write.
+    """
+    deleteSamlConnection(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
     ): Boolean!
 
     """

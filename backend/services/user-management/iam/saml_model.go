@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -43,14 +44,15 @@ type SamlConnection struct {
 
 func (SamlConnection) TableName() string { return "iam_saml_connections" }
 
-// CreateSamlConnection inserts a SAML connection, the tenant it serves and its settings
-// together. The caller has checked that SAML is switched on. The base row stays disabled for
-// good (the database refuses anything else), which is what keeps a pod that does not know the
-// protocol from using it.
-func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, settings *SamlConnection) error {
+// CreateSamlConnection inserts a SAML connection, the tenant it serves, its settings and what
+// its provider's metadata proposes, together. Nothing proposed is trusted yet. The caller has
+// checked that SAML is switched on. The base row stays disabled for good (the database refuses
+// anything else), which is what keeps a pod that does not know the protocol from using it.
+func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, settings *SamlConnection, p SamlProposal, by string) error {
 	if c.Kind != IdpKindTenant {
 		return fmt.Errorf("%w: a SAML connection serves a tenant", ErrInvalidIdpConnection)
 	}
+	c.Issuer = p.EntityID
 	c.Protocol, c.EmailClaim, c.SessionMaxAgeSeconds = IdpProtocolSaml, "email", DefaultSessionMaxAgeSeconds
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// Held through commit, so a purge cannot begin and count nothing in between.
@@ -70,6 +72,14 @@ func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, sett
 			return err
 		}
 		settings.ConnectionID, settings.TenantIncarnation, settings.TrustRevision = c.ID, tenant.ID, 1
-		return tx.Create(settings).Error
+		if err := tx.Create(settings).Error; err != nil {
+			return err
+		}
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		_, err = proposeSamlTrust(tx, &samlTrust{settings: *settings, now: now}, p, by)
+		return err
 	})
 }

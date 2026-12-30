@@ -284,6 +284,7 @@ func (s *Store) DeleteIdpConnection(ctx context.Context, store secrets.SecretSto
 		// Children before parents, so the order is right whether or not the database is
 		// enforcing the foreign keys that would also do it.
 		for _, model := range []any{
+			&SamlCertificate{}, &SamlConnection{},
 			&IdpRoleMapping{}, &IdpConnectionTenant{}, &IdpConnectionDomain{},
 			&IdentityLink{}, &SsoLinkRequest{},
 		} {
@@ -853,7 +854,7 @@ func (s *Store) LockIdpConnectionForUpdate(ctx context.Context, id uint) error {
 // memberships a connection manages takes, so they serialize on it.
 func lockConnection(tx *gorm.DB, connectionID uint, strength string) (*IdpConnection, error) {
 	var rows []IdpConnection
-	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id", "protocol", "enabled", "discovery_approved_at").
+	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id", "protocol", "issuer", "enabled", "discovery_approved_at").
 		Where("id = ?", connectionID).Find(&rows).Error; err != nil {
 		return nil, err
 	}

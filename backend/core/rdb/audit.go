@@ -51,6 +51,10 @@ const (
 	// bundle an identity provider connection trusts. The label is the connection token; the
 	// certificates themselves are not recorded.
 	AuditOpIdpCaBundleChanged = "idp_ca_bundle_changed"
+	// AuditOpSamlTrustChanged records an administrator changing what a SAML connection trusts
+	// or is asked to trust. The label is the connection token, what was done, and the
+	// certificate's fingerprint or the sign-in address it was done to.
+	AuditOpSamlTrustChanged = "saml_trust_changed"
 	// AuditOpIdentityProvisioned records a first single sign-on creating the identity it
 	// signed in as (just-in-time provisioning). The actor is the email the provider asserted.
 	AuditOpIdentityProvisioned = "identity_provisioned"

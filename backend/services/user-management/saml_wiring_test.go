@@ -21,7 +21,8 @@ func TestInitializerEnablesSamlOnlyOnExplicitOptIn(t *testing.T) {
 			return value
 		}))
 		// Switched on, a Manager with no public address refuses for THAT reason instead.
-		require.ErrorIs(t, m.CreateSamlConnection(t.Context(), identity.SamlConnectionInput{}), want, value)
+		_, err := m.CreateSamlConnection(t.Context(), identity.SamlConnectionInput{})
+		require.ErrorIs(t, err, want, value)
 	}
 	for _, bad := range []string{"TRUE", "1", "yes"} {
 		require.Error(t, configureSaml(&identity.Manager{}, func(string) string { return bad }), bad)

@@ -89,7 +89,10 @@ func TestOidcAdministrationDoesNotTouchASamlConnection(t *testing.T) {
 	e := newSsoEnv(t)
 	ctx := context.Background()
 	e.m.SetSamlPreview(true)
-	require.NoError(t, e.m.CreateSamlConnection(ctx, SamlConnectionInput{Token: "acme-saml", Name: "Acme", Tenant: "acme", EntityID: e.op.url()}))
+	// Its entity ID is the OpenID Connect provider's address, so a discovery fetch would work.
+	_, err := e.m.CreateSamlConnection(ctx, SamlConnectionInput{Token: "acme-saml", Name: "Acme", Tenant: "acme",
+		Metadata: NewSamlIdp(t, e.op.url()).Metadata()})
+	require.NoError(t, err)
 
 	list, err := e.m.ListIdpConnections(ctx)
 	require.NoError(t, err)
@@ -122,19 +125,48 @@ func TestOidcAdministrationDoesNotTouchASamlConnection(t *testing.T) {
 func TestSamlCannotBeConfiguredUntilItIsSwitchedOn(t *testing.T) {
 	e := newSsoEnv(t)
 	ctx := context.Background()
-	in := SamlConnectionInput{Token: "acme-saml", Name: "Acme", Tenant: "acme", EntityID: "https://idp.example/entity"}
-	require.ErrorIs(t, e.m.CreateSamlConnection(ctx, in), ErrSamlOff)
+	idp := NewSamlIdp(t, "https://idp.example/entity")
+	first, second := idp.AddCert(t), NewSamlCert(t, nil)
+	in := SamlConnectionInput{Token: "acme-saml", Name: "Acme", Tenant: "acme", Metadata: idp.Metadata()}
+	adding := func() map[string]error {
+		_, create := e.m.CreateSamlConnection(ctx, in)
+		_, imported := e.m.ImportSamlMetadata(ctx, "acme-saml", idp.Metadata())
+		_, confirm := e.m.ConfirmSamlCertificate(ctx, "acme-saml", first.Fingerprint(), 1)
+		_, approve := e.m.ApproveSamlEndpoint(ctx, "acme-saml", idp.SsoURL, 1)
+		return map[string]error{"create": create, "import": imported, "confirm": confirm, "approve": approve}
+	}
+	for name, err := range adding() {
+		require.ErrorIs(t, err, ErrSamlOff, name)
+	}
 	_, err := e.store.IdpConnectionByToken(ctx, "acme-saml")
 	require.Error(t, err, "a refused creation left a row")
 
 	e.m.SetSamlPreview(true)
 	issuer := e.m.issuerUrl
 	e.m.issuerUrl = ""
-	require.ErrorIs(t, e.m.CreateSamlConnection(ctx, in), ErrSsoNoPublicIssuer)
+	for name, err := range adding() {
+		require.ErrorIs(t, err, ErrSsoNoPublicIssuer, name)
+	}
 	e.m.issuerUrl = issuer
-	require.NoError(t, e.m.CreateSamlConnection(ctx, in))
+	_, err = e.m.CreateSamlConnection(ctx, in)
+	require.NoError(t, err)
 	// The gate opens the configuration, not a sign-in.
 	conn := e.reloadConn(t, "acme-saml")
 	require.False(t, conn.Enabled)
 	require.False(t, usableConnection(conn))
+
+	// Switched off again, trust can still be withdrawn, and none can be added.
+	_, err = e.m.ConfirmSamlCertificate(ctx, "acme-saml", first.Fingerprint(), 1)
+	require.NoError(t, err)
+	idp.Certs = append(idp.Certs, second)
+	e.m.SetSamlPreview(false)
+	for name, err := range adding() {
+		require.ErrorIs(t, err, ErrSamlOff, name)
+	}
+	d, err := e.m.RetireSamlCertificate(ctx, "acme-saml", first.Fingerprint())
+	require.NoError(t, err)
+	require.Equal(t, iam.SamlCertificateRetired, d.Certificates[0].State)
+	removed, err := e.m.DeleteSamlConnection(ctx, "acme-saml")
+	require.NoError(t, err)
+	require.True(t, removed)
 }
