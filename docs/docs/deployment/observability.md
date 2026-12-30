@@ -1454,7 +1454,7 @@ Check the database, and the `device-state` log for `Giving up on`, which names t
 device.
 
 `ProjectionRelaySourceDataLoss` (critical) exists only on an instance with device-state affinity
-turned on (`projection.deviceAffinity`, off by default; it cannot serve in v1.13, so this alert is dormant in this build). It fires
+turned on (`projection.deviceAffinity`, off by default; it cannot serve in this release, so this alert is dormant). It fires
 when a resolved event the affinity relay had not yet checkpointed disappears from its source stream,
 through retention or a purge, and no recorded tenant erasure accounts for it. The relay stops that
 source instead of skipping work it never delivered. Check the source stream's retention and storage

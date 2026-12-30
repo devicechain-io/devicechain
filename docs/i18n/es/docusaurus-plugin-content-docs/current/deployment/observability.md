@@ -1523,8 +1523,8 @@ base de datos y, en el registro de `device-state`, `Giving up on`, que indica la
 dispositivo.
 
 `ProjectionRelaySourceDataLoss` (critical) solo existe en una instancia con la afinidad de
-device-state activada (`projection.deviceAffinity`, desactivada de forma predeterminada; en la
-versión 1.13 no puede dar servicio, así que esta alerta está inactiva en esta compilación). Salta cuando un evento resuelto que el retransmisor de afinidad aún no
+device-state activada (`projection.deviceAffinity`, desactivada de forma predeterminada; en esta
+versión no puede dar servicio, así que esta alerta está inactiva). Salta cuando un evento resuelto que el retransmisor de afinidad aún no
 había guardado como avance desaparece de su flujo de origen, por retención o por una purga, y ningún
 borrado de inquilino registrado lo explica. El retransmisor detiene ese origen en lugar de saltarse
 trabajo que nunca entregó. Revisa los límites de retención y de almacenamiento del flujo de origen, y
