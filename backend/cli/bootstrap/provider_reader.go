@@ -207,16 +207,17 @@ func (s providerSecrets) writeReader(ctx context.Context, b readerBinding, previ
 			found && old.Generation == b.Generation && old.Intent != b.Intent {
 			return errCustody
 		}
-		if _, err := provider.InventoryReader(entry.Kubeconfig); err != nil {
-			return errCustody
-		}
 		if obj.Data == nil {
 			obj.Data = map[string][]byte{}
 		}
-		obj.Data[b.ID], err = json.Marshal(entry)
+		data, err := json.Marshal(entry)
 		if err != nil {
 			return errCustody
 		}
+		if _, err := provider.DecodeReader(b.ID, data); err != nil {
+			return errCustody
+		}
+		obj.Data[b.ID] = data
 	}
 	if create {
 		_, err = api.Create(ctx, obj, metav1.CreateOptions{})

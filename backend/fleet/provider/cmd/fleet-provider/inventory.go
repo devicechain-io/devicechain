@@ -16,8 +16,6 @@ import (
 	"github.com/devicechain-io/dc-fleet/provider"
 	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"gorm.io/gorm"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/json"
 )
 
 func serveInventory(ctx context.Context, runtime serverRuntime) error {
@@ -46,12 +44,7 @@ func serveInventory(ctx context.Context, runtime serverRuntime) error {
 	})
 }
 
-type credential struct {
-	Project, ID, UID, Intent, Generation string
-	Expires                              time.Time
-	Kubeconfig                           []byte
-	reader                               client.Reader
-}
+type credential = provider.ReaderCredential
 
 var errBundle = errors.New("invalid fleet reader bundle")
 
@@ -69,12 +62,7 @@ func inventorySnapshot(root fs.FS, revision string) ([]credential, error) {
 		if err != nil {
 			return nil, errBundle
 		}
-		var e credential
-		if issues, err := json.UnmarshalStrict(data, &e); err != nil || len(issues) != 0 ||
-			e.ID != file.Name() || e.Project == "" || e.UID == "" || e.Intent == "" || e.Generation == "" || e.Expires.IsZero() {
-			return nil, errBundle
-		}
-		e.reader, err = provider.InventoryReader(e.Kubeconfig)
+		e, err := provider.DecodeReader(file.Name(), data)
 		if err != nil {
 			return nil, errBundle
 		}
@@ -132,7 +120,7 @@ func pollInventory(ctx context.Context, db *gorm.DB, e credential) {
 		var instances *dc.InstanceList
 		if live.Err() == nil && at.Before(e.Expires) {
 			read, done := context.WithTimeout(live, pollInterval/2)
-			enrollment, instances = provider.ReadCluster(read, e.reader)
+			enrollment, instances = provider.ReadCluster(read, e.Reader)
 			done()
 		}
 		expired := !time.Now().Before(e.Expires) || live.Err() == context.DeadlineExceeded

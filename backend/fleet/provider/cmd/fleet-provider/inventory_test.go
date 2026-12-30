@@ -62,7 +62,7 @@ func TestInventoryNoUsage(t *testing.T) {
 		go func() {
 			defer close(finished)
 			pollInventory(ctx, db, credential{Project: "first", ID: "east", UID: "uid", Generation: "old",
-				Expires: time.Now().Add(2 * pollInterval), reader: fake.NewClientBuilder().Build()})
+				Expires: time.Now().Add(2 * pollInterval), Reader: fake.NewClientBuilder().Build()})
 		}()
 		time.Sleep(2 * pollInterval)
 		synctest.Wait()

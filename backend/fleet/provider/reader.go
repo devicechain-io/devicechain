@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"time"
 
 	dcv1beta1 "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -17,6 +18,7 @@ import (
 	api "k8s.io/client-go/tools/clientcmd/api"
 	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/json"
 )
 
 // readAttempts bounds how often one poll re-reads a cluster whose enrollment moves under it.
@@ -135,6 +137,28 @@ func InventoryReader(data []byte) (client.Reader, error) {
 		return nil, errCredential
 	}
 	return reader, nil
+}
+
+// ReaderCredential is one published bundle entry. Generation is the
+// registration's own opaque value and is only ever compared for equality.
+type ReaderCredential struct {
+	Project, ID, UID, Intent, Generation string
+	Expires                              time.Time
+	Kubeconfig                           []byte
+	Reader                               client.Reader `json:"-"`
+}
+
+// DecodeReader reads the bundle entry published under name. The publisher runs
+// it on what it is about to write, so neither side can drift from the other.
+func DecodeReader(name string, data []byte) (ReaderCredential, error) {
+	var e ReaderCredential
+	issues, err := json.UnmarshalStrict(data, &e)
+	if err != nil || len(issues) != 0 || e.ID != name || e.Project == "" || e.UID == "" ||
+		e.Intent == "" || e.Generation == "" || e.Expires.IsZero() {
+		return ReaderCredential{}, errCredential
+	}
+	e.Reader, err = InventoryReader(e.Kubeconfig)
+	return e, err
 }
 
 type ignoreWarnings struct{}

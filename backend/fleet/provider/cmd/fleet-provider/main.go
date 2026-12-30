@@ -46,7 +46,13 @@ type clusterReader struct {
 }
 
 func main() {
-	if err := serve(serverRuntime{
+	if err := serve(installedRuntime()); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func installedRuntime() serverRuntime {
+	return serverRuntime{
 		open: openDatabase, listen: (*http.Server).ListenAndServeTLS,
 		assets: os.DirFS("/srv/fleet"), trust: os.DirFS("/etc/fleet-provider/trust"),
 		standingURL: "https://devicechain-fleet-identity:9443",
@@ -55,8 +61,6 @@ func main() {
 			defer cancel()
 			return provider.VerifyObserverDatabase(ctx, db)
 		},
-	}); err != nil {
-		log.Fatal(err)
 	}
 }
 

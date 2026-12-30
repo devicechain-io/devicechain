@@ -285,9 +285,16 @@ func TestReaderStaleSecret(t *testing.T) {
 	current, err := s.api.Get(ctx, readerSecret, meta.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, "other", string(current.Data["west"]))
-	var saved readerEntry
-	require.NoError(t, json.Unmarshal(current.Data[cell.ID], &saved))
-	require.True(t, saved.readerBinding == cell && bytes.Equal(saved.Kubeconfig, entry.Kubeconfig))
+	// The reader process decodes the published bytes with this same function.
+	saved, err := provider.DecodeReader(cell.ID, current.Data[cell.ID])
+	require.NoError(t, err)
+	require.Equal(t, cell, readerBinding{saved.Project, saved.ID, saved.UID, saved.Intent, saved.Generation})
+	require.True(t, saved.Expires.Equal(entry.Expires) && bytes.Equal(saved.Kubeconfig, entry.Kubeconfig))
+	require.Equal(t, cell.UID, provider.VerifiedRead(ctx, saved.Reader, func() error { return nil }))
+	numeric := bytes.Replace(current.Data[cell.ID], []byte(`"Generation":"first"`), []byte(`"Generation":1`), 1)
+	require.NotEqual(t, current.Data[cell.ID], numeric)
+	_, err = provider.DecodeReader(cell.ID, numeric)
+	require.Error(t, err)
 	require.ErrorIs(t, s.writeReader(ctx, cell, "", obj.UID, "6", entry), errCustody)
 	conflicted := false
 	k.PrependReactor("update", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
