@@ -152,6 +152,7 @@ func NewPlan(measured []Input, calculated []Definition) (*Plan, error) {
 
 	p := &Plan{env: env}
 	markCycles(steps, at)
+	checkWindows(steps)
 	markDepths(steps, at)
 
 	for i := range steps {

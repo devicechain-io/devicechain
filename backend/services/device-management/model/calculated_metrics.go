@@ -315,8 +315,19 @@ func (p *profileFormulas) problems() []string {
 	if err := calcfield.CheckProfileConstants(compiled); err != nil {
 		out = append(out, err.Error())
 	}
+	if len(out) == 0 && !windowPublicationAvailable() {
+		for _, f := range compiled {
+			if _, ok := f.Window(); ok {
+				return []string{"window averages are not available"}
+			}
+		}
+	}
 	return out
 }
+
+// Keep publication closed throughout the rolling upgrade. The rollout slice
+// replaces this decision once every consumer can handle the plan.
+func windowPublicationAvailable() bool { return false }
 
 // checkCalculatedMetrics is the publish gate for calculated metrics (ADR-082, technical
 // spec §4). It parses the EXACT snapshot bytes the publish is about to freeze, like the
@@ -525,6 +536,9 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 				"above the maximum of %d", deep.Depth, strings.Join(chain, " -> "), calcfield.MaxChainDepth))
 		}
 		return refuse(strings.ReplaceAll(describeFormulaError(plan.Step(at).Err, false), `"`+testKey+`"`, "this formula"))
+	}
+	if _, ok := f.Window(); ok {
+		return refuse("window averages are not available yet")
 	}
 	result.Inputs = f.InputKeys()
 	// The constants the formula's whole chain reads: the values the evaluation below needs.

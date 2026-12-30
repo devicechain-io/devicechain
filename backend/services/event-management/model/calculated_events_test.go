@@ -55,6 +55,15 @@ func powerRequest() CalculatedEventsRequest {
 
 func acme() context.Context { return core.WithTenant(context.Background(), "acme") }
 
+// Until the history read keeps a window, every average would come back as a failed sample, so
+// the request is refused instead.
+func TestCalculatedEventsRefusesAWindow(t *testing.T) {
+	req := powerRequest()
+	req.Expression = `window.avg(voltage, "15m")`
+	_, err := newCalculatedTestApi(t).CalculatedEvents(acme(), req)
+	refusedAs(t, err, "not available yet")
+}
+
 // A sample is the readings of one event at one instant: two readings of one event at the same
 // time are one sample, a batch's readings at two times are two, and readings the formula does
 // not read are not inputs. Samples come back oldest first, each with what the formula read.
