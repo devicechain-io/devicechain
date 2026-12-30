@@ -40,3 +40,22 @@ for (const width of [1440, 390]) for (const theme of ['light', 'dark']) test(`bu
   await expect(field).toContainText('Juniper House');
   await picture('console-settings');
 });
+
+test('a board with a building gets no public link, and the reason is shown', async ({ page, baseURL }) => {
+  const board = 'cold-chain-overview';
+  const reason = 'widget "house" is a building, which shows the rooms a signed-in viewer may see and so cannot be shown on a public link';
+  await prepareReview(page, '/dashboards', 'populated', 'en', 'light', baseURL!);
+  await page.route('**/api/dashboard-management/graphql', async (request) => {
+    const { query } = request.request().postDataJSON();
+    if (/query DashboardSharing\b/.test(query)) return request.fulfill({ json: { data: { dashboard: { token: board, publishedVersion: 4, sharedWith: [{ kind: 'CUSTOMER', token: 'harbor-foods' }] } } } });
+    if (/query ListDashboardShareLinks\b/.test(query)) return request.fulfill({ json: { data: { dashboardShareLinks: [] } } });
+    if (/mutation IssueDashboardShareLink\b/.test(query)) return request.fulfill({ json: { data: null, errors: [{ message: `this version cannot be published as a public link: ${reason}`, extensions: { code: 'INVALID_VALUE' } }] } });
+    return request.fallback();
+  });
+  await page.goto('/dashboards');
+  await page.locator('[data-shot="dashboard-share-button"]').first().click();
+  await page.getByRole('tab', { name: 'Public link' }).click();
+  await page.getByRole('button', { name: 'Create public link' }).click();
+  await expect(page.getByRole('dialog').getByText(reason)).toBeVisible();
+  await expect(page.getByTestId('issued-public-link')).toHaveCount(0);
+});
