@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,12 +16,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/devicechain-io/dc-edge-agent/config"
 )
-
-const press = `{"enabled":true,"sources":[{"endpoint":"press7","driver":"modbus-tcp","intervalSeconds":5,"points":[
-	{"child":"press7-motor","metric":"temperatureC","unit":1,"table":"input","address":12,"type":"uint16","scale":0.5,"offset":1}]}]}`
 
 type sink struct{ got chan Reading }
 
@@ -39,15 +33,6 @@ func supervise(t *testing.T, d Driver) (*Supervisor, sink) {
 	s := New("gw1", site(t, "127.0.0.1:1"), map[string]Driver{ModbusTCP: d}, out.take, func() bool { return false }, slog.New(slog.DiscardHandler))
 	t.Cleanup(func() { s.Set(nil, 0) })
 	return s, out
-}
-
-func site(t *testing.T, address string) Site {
-	t.Helper()
-	unit, first, last := uint8(1), uint16(10), uint16(19)
-	return Site{StopFile: filepath.Join(t.TempDir(), "stop"), Endpoints: []config.IndustrialEndpoint{{
-		Name: "press7", Driver: ModbusTCP, Address: address, Children: []string{"press7-motor", "press7-pump"},
-		Registers: []config.RegisterRange{{Unit: &unit, Table: "input", First: &first, Last: &last}},
-	}}}
 }
 
 func judged(t *testing.T, s *Supervisor, raw string) *Plan {
@@ -220,71 +205,6 @@ func TestFailingDriverRunsAgain(t *testing.T) {
 		require.Greater(t, runs, 50)
 		require.Less(t, runs, 130)
 	})
-}
-
-func TestParse(t *testing.T) {
-	drivers := map[string]Driver{ModbusTCP: func(context.Context, Source, Dial, Emit) error { return nil }}
-	parse := func(raw string) (*Plan, error) { return Parse([]byte(raw), "gw1", drivers) }
-	p, err := parse(press)
-	require.NoError(t, err)
-	require.True(t, p.reads())
-	for _, raw := range []string{"", "{}"} {
-		p, err := parse(raw)
-		require.NoError(t, err)
-		require.Nil(t, p)
-	}
-	p, err = parse(strings.Replace(press, "true", "false", 1))
-	require.NoError(t, err)
-	require.False(t, p.reads())
-	_, err = Parse([]byte(press), "gw1", nil)
-	require.ErrorIs(t, err, ErrUnsupported)
-
-	point := press[strings.Index(press, `{"child"`) : strings.LastIndex(press, "}]}]}")+1]
-	source := press[strings.Index(press, `{"endpoint"`) : strings.LastIndex(press, "}]}")+1]
-	many := strings.Repeat(point+",", MaxPoints)
-	for i := range MaxPoints {
-		many = strings.Replace(many, `"temperatureC"`, fmt.Sprintf(`"m%d"`, i), 1)
-	}
-	for _, c := range []struct{ old, new, want string }{
-		{`"press7-motor"`, `"gw1"`, "sources[0].points[0].child is the gateway itself"},
-		{`"press7-motor"`, `"a.b"`, "child is not a valid"},
-		{`"enabled":true,`, ``, "enabled must be"},
-		{`"enabled"`, `"url":"http://10.0.0.1","enabled"`, "unknown setting"},
-		{`"enabled"`, `"Enabled"`, "unknown setting"},
-		{`"unit":1`, `"unit":1,"unit":2`, "must be an object"},
-		{`"unit":1`, `"unit":256`, "wrong type"},
-		{`"unit":1,`, ``, "unit is required"},
-		{`"address":12,`, ``, "address is required"},
-		{`"address":12`, `"address":-1`, "wrong type"},
-		{`"address":12,"type":"uint16"`, `"address":65535,"type":"int32"`, "past the last register"},
-		{`"uint16"`, `"int64"`, "type is not supported"},
-		{`"input"`, `"coil"`, "table must be"},
-		{`"scale":0.5`, `"scale":0`, "scale must not be 0"},
-		{`"scale":0.5`, `"scale":1e999`, "must be an object"},
-		{`"scale":0.5`, `"wordOrder":"little"`, "wordOrder needs"},
-		{`"scale":0.5`, `"byteOrder":"middle"`, "byteOrder and wordOrder"},
-		{`"temperatureC"`, `""`, "metric must be"},
-		{`"temperatureC"`, `"a\u0007"`, "metric must be"},
-		{`"modbus-tcp"`, `"opc-ua"`, "driver is not one"},
-		{`"press7"`, `"10.0.0.1:502"`, "endpoint is not a valid alias"},
-		{`:5,`, `:0,`, "intervalSeconds must be"},
-		{`:5,`, `:86401,`, "intervalSeconds must be"},
-		{point, ``, "points is empty"},
-		{point, point + "," + point, "points[1] writes a child's metric"},
-		{point, many + point, "a plan has at most"},
-		{source, source + "," + source, "sources[1].endpoint is used twice"},
-		{source, strings.Repeat(source+",", MaxSources) + source, "1 to 8"},
-		{source, ``, "1 to 8"},
-	} {
-		raw := strings.Replace(press, c.old, c.new, 1)
-		require.NotEqual(t, press, raw, c.old)
-		_, err := parse(raw)
-		require.ErrorContains(t, err, c.want, "%s -> %s", c.old, c.new)
-	}
-	for _, raw := range []string{"null", "[]", "1", `{"x":"` + strings.Repeat("x", MaxPlanBytes) + `"}`} {
-		_, err := parse(raw)
-		require.ErrorContains(t, err, "must be an object", raw[:1])
-	}
 }
 
 // While the spool belongs to other devices nothing is read at all.

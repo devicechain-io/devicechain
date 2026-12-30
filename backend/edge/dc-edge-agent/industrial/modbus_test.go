@@ -68,15 +68,6 @@ func registers(request []byte, value func(address int) uint16) []byte {
 
 func same(address int) uint16 { return uint16(address) }
 
-func points(t *testing.T, unitAddress ...int) (ps []Point) {
-	t.Helper()
-	for i := 0; i < len(unitAddress); i += 2 {
-		unit, address := uint8(unitAddress[i]), uint16(unitAddress[i+1])
-		ps = append(ps, Point{Unit: &unit, Table: "input", Address: &address, Type: "uint16"})
-	}
-	return ps
-}
-
 // rounds runs the driver over p inside a synctest bubble.
 func rounds(t *testing.T, p *plc, seconds int, ps []Point) (got chan []Sample, ended chan error) {
 	t.Helper()
@@ -123,47 +114,6 @@ func TestDecode(t *testing.T) {
 		p := Point{Type: c.kind, ByteOrder: c.bytes, WordOrder: c.words}
 		require.Equal(t, c.want, p.decode([]byte(c.wire+"\x55\x55")), "%+v", c)
 	}
-}
-
-// A request never asks for a register that no point names, never splits a value, and stays in bounds.
-func TestRegisterReads(t *testing.T) {
-	ps := points(t, 1, 12, 1, 10, 1, 14, 2, 15, 1, 11, 1, 11)
-	ps[4].Type = "float32" // 11 and 12
-	holding := points(t, 1, 13)[0]
-	holding.Table = "holding"
-	require.Equal(t, []registerRead{
-		{1, "holding", 13, 1, []int{6}},
-		{1, "input", 10, 3, []int{1, 4, 5, 0}},
-		{1, "input", 14, 1, []int{2}},
-		{2, "input", 15, 1, []int{3}},
-	}, registerReads(append(ps, holding)))
-
-	var long []int
-	for i := range 101 {
-		long = append(long, 1, i)
-	}
-	ps = points(t, long...)
-	ps[99].Type = "uint32" // 99 and 100
-	reads := registerReads(ps)
-	require.Len(t, reads, 2)
-	require.Equal(t, []int{0, 99, 99, 2}, []int{reads[0].first, reads[0].count, reads[1].first, reads[1].count})
-}
-
-func TestPlanWithinTheRequestRate(t *testing.T) {
-	plan := func(gap int) string {
-		var ps []string
-		for i := range 21 {
-			ps = append(ps, fmt.Sprintf(`{"child":"m","metric":"%d","unit":1,"table":"input","address":%d,"type":"uint16"}`, i, i*gap))
-		}
-		return `{"enabled":true,"sources":[{"endpoint":"e","driver":"modbus-tcp","intervalSeconds":1,"points":[` + strings.Join(ps, ",") + `]}]}`
-	}
-	drivers := map[string]Driver{ModbusTCP: NewModbus()}
-	_, err := Parse([]byte(plan(1)), "gw", drivers)
-	require.NoError(t, err)
-	_, err = Parse([]byte(plan(2)), "gw", drivers)
-	require.ErrorContains(t, err, "more than 20 requests a second")
-	_, err = Parse([]byte(strings.Replace(plan(2), `"intervalSeconds":1`, `"intervalSeconds":2`, 1)), "gw", drivers)
-	require.NoError(t, err)
 }
 
 // Known registers of a controller on loopback become known values, through the site's list, the
@@ -329,11 +279,6 @@ func (c spy) Write(b []byte) (int, error) {
 	*c.writes = append(*c.writes, append([]byte{}, b...))
 	return c.Conn.Write(b)
 }
-
-// short is a wire that takes part of a frame and calls it done.
-type short struct{ net.Conn }
-
-func (c short) Write(b []byte) (int, error) { return c.Conn.Write(b[:5]) }
 
 // The wire check judges one Write at a time, so the library must send every request as one Write,
 // also after a reconnect. After part of a frame nothing more goes out on that connection.

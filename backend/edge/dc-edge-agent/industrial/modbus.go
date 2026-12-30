@@ -10,18 +10,13 @@ import (
 	"math"
 	"net"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/grid-x/modbus"
 	"golang.org/x/time/rate"
 )
 
-const (
-	// maxRequestsPerSecond is for all endpoints of this agent together.
-	maxRequestsPerSecond = 20
-	modbusTimeout        = 3 * time.Second
-)
+const modbusTimeout = 3 * time.Second
 
 // keepOpen is the longest interval over which a connection stays open between rounds. Equipment
 // closes idle connections, and often has room for only a few.
@@ -29,50 +24,6 @@ const keepOpen = 10 * time.Second
 
 // errNotRead marks the points of a round that were given up without asking for them.
 var errNotRead = errors.New("not read: the connection or this unit failed earlier in the round")
-
-// registerRead is one request: a run of registers with no gap in it, and the points it answers.
-// Registers that no point names are never asked for, because on some equipment a read has effects.
-type registerRead struct {
-	unit         uint8
-	table        string
-	first, count int
-	points       []int
-}
-
-func registerReads(points []Point) []registerRead {
-	order := make([]int, len(points))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(a, b int) int {
-		p, q := points[a], points[b]
-		if *p.Unit != *q.Unit {
-			return int(*p.Unit) - int(*q.Unit)
-		}
-		if p.Table != q.Table {
-			if p.Table < q.Table {
-				return -1
-			}
-			return 1
-		}
-		return int(*p.Address) - int(*q.Address)
-	})
-	var reads []registerRead
-	for _, i := range order {
-		p := points[i]
-		first, end := int(*p.Address), int(*p.Address)+p.Registers()
-		if n := len(reads); n > 0 {
-			r := &reads[n-1]
-			joined := max(r.first+r.count, end) - r.first
-			if r.unit == *p.Unit && r.table == p.Table && first <= r.first+r.count && joined <= maxReadRegisters {
-				r.count, r.points = joined, append(r.points, i)
-				continue
-			}
-		}
-		reads = append(reads, registerRead{*p.Unit, p.Table, first, end - first, []int{i}})
-	}
-	return reads
-}
 
 // NewModbus returns the Modbus TCP driver. Every source it runs shares one request rate.
 func NewModbus() Driver {
