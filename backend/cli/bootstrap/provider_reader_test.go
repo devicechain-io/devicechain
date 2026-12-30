@@ -21,7 +21,6 @@ import (
 	"github.com/devicechain-io/dc-fleet/provider"
 	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
 	"github.com/stretchr/testify/require"
-	auth "k8s.io/api/authentication/v1"
 	v1 "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,15 +49,23 @@ func readerAdmin(t *testing.T, token string, expiry time.Time) client.WithWatch 
 	}).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			obj.SetUID(types.UID("created-" + obj.GetName()))
-			return c.Create(ctx, obj, opts...)
-		},
-		SubResourceCreate: func(_ context.Context, _ client.Client, sub string, obj, body client.Object, _ ...client.SubResourceCreateOption) error {
-			req := body.(*auth.TokenRequest)
-			if sub != "token" || obj.GetUID() == "" || req.UID != obj.GetUID() || req.Spec.ExpirationSeconds == nil || *req.Spec.ExpirationSeconds != 86400 {
-				return errors.New("wrong token request")
+			secret, ok := obj.(*v1.Secret)
+			if !ok {
+				return c.Create(ctx, obj, opts...)
 			}
-			req.Status = auth.TokenRequestStatus{Token: token, ExpirationTimestamp: meta.NewTime(expiry)}
-			return nil
+			sa := &v1.ServiceAccount{}
+			if c.Get(ctx, client.ObjectKeyFromObject(obj), sa) != nil || secret.Type != v1.SecretTypeServiceAccountToken ||
+				secret.Annotations[v1.ServiceAccountNameKey] != sa.Name || secret.Annotations[v1.ServiceAccountUIDKey] != string(sa.UID) || len(secret.Data) != 0 {
+				return errors.New("wrong token Secret")
+			}
+			secret.CreationTimestamp = meta.NewTime(expiry.Add(-90 * 24 * time.Hour))
+			if err := c.Create(ctx, secret, opts...); err != nil {
+				return err
+			}
+			// The token controller answers later, in a write of its own.
+			filled := secret.DeepCopy()
+			filled.Data = map[string][]byte{v1.ServiceAccountTokenKey: []byte(token)}
+			return c.Update(ctx, filled)
 		},
 	}).Build()
 }
@@ -125,7 +132,7 @@ func readerServer(t *testing.T, token, uid string) *rest.Config {
 func TestReaderOnlyMintedCredential(t *testing.T) {
 	token := providerHash(providerEntropy())
 	cfg := readerServer(t, token, cell.UID)
-	expiry := time.Now().Add(24 * time.Hour)
+	expiry := time.Now().Add(90 * 24 * time.Hour).Truncate(time.Second)
 	entry, err := cell.issue(t.Context(), readerAdmin(t, token, expiry), cfg)
 	require.NoError(t, err)
 	require.True(t, expiry.Equal(entry.Expires))
@@ -147,10 +154,16 @@ func TestReaderOnlyMintedCredential(t *testing.T) {
 func TestReaderClockSkew(t *testing.T) {
 	token := providerHash(providerEntropy())
 	cfg := readerServer(t, token, cell.UID)
-	expiry := time.Now().Add(24*time.Hour + 45*time.Second)
-	entry, err := cell.issue(t.Context(), readerAdmin(t, token, expiry), cfg)
+	expiry := time.Now().Add(90*24*time.Hour + 45*time.Second).Truncate(time.Second)
+	admin := readerAdmin(t, token, expiry)
+	entry, err := cell.issue(t.Context(), admin, cfg)
 	require.NoError(t, err)
 	require.True(t, expiry.Equal(entry.Expires))
+	// A retry finds the same Secret and keeps its end date.
+	again, err := cell.issue(t.Context(), admin, cfg)
+	require.NoError(t, err)
+	require.Equal(t, entry.Kubeconfig, again.Kubeconfig)
+	require.True(t, expiry.Equal(again.Expires))
 }
 
 func TestReaderAdminCA(t *testing.T) {
@@ -229,13 +242,16 @@ func TestReaderEnrollmentChanged(t *testing.T) {
 func TestReaderExpiryAndRedaction(t *testing.T) {
 	token := providerHash(providerEntropy())
 	cfg := readerServer(t, token, cell.UID)
-	for _, expiry := range []time.Time{time.Now(), time.Now().Add(24*time.Hour + 2*time.Minute)} {
+	for _, expiry := range []time.Time{time.Now(), time.Now().Add(90*24*time.Hour + 2*time.Minute)} {
 		_, err := cell.issue(t.Context(), readerAdmin(t, token, expiry), cfg)
 		require.Error(t, err)
 	}
 	c := interceptor.NewClient(readerAdmin(t, token, time.Now().Add(time.Hour)), interceptor.Funcs{
-		SubResourceCreate: func(context.Context, client.Client, string, client.Object, client.Object, ...client.SubResourceCreateOption) error {
-			return errors.New(token)
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*v1.Secret); ok {
+				return errors.New(token)
+			}
+			return c.Create(ctx, obj, opts...)
 		},
 	})
 	_, err := cell.issue(t.Context(), c, cfg)
@@ -322,6 +338,22 @@ func TestReaderStaleSecret(t *testing.T) {
 	current, err = s.api.Get(ctx, readerSecret, meta.GetOptions{})
 	require.NoError(t, err)
 	require.Len(t, current.Data, 1)
+}
+
+// A Secret of the same name that this binding did not create is never used.
+func TestReaderForeignTokenSecret(t *testing.T) {
+	token := providerHash(providerEntropy())
+	cfg := readerServer(t, token, cell.UID)
+	admin := readerAdmin(t, token, time.Now().Add(time.Hour))
+	_, err := cell.issue(t.Context(), admin, cfg)
+	require.NoError(t, err)
+	secrets := &v1.SecretList{}
+	require.NoError(t, admin.List(t.Context(), secrets))
+	require.Len(t, secrets.Items, 1)
+	secrets.Items[0].Annotations[v1.ServiceAccountUIDKey] = "another"
+	require.NoError(t, admin.Update(t.Context(), &secrets.Items[0]))
+	_, err = cell.issue(t.Context(), admin, cfg)
+	require.ErrorIs(t, err, errCustody)
 }
 
 func TestReaderFinalizer(t *testing.T) {

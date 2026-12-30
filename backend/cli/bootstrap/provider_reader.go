@@ -14,12 +14,12 @@ import (
 
 	"github.com/devicechain-io/dc-fleet/provider"
 	dc "github.com/devicechain-io/dc-k8s/api/v1beta1"
-	auth "k8s.io/api/authentication/v1"
 	v1 "k8s.io/api/core/v1"
 	rbac "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,9 +28,14 @@ import (
 const readerIntent = "devicechain.io/reader-intent"
 const readerSecret = "fleet-readers"
 
-// One operator day caps exposure if remote revocation fails. Renew
-// before the actual server expiry (the reader cannot request another token).
-const readerLifetime = 24 * time.Hour
+// The reader process stops using a credential after this. The API server
+// enforces no end of its own: some managed clusters cap a requested token at one
+// day, so the credential is the account's token Secret, and it works until the
+// account is deleted there.
+const readerLifetime = 90 * 24 * time.Hour
+
+// The remote control plane fills in a token Secret after it is created.
+const readerTokenWait = 30 * time.Second
 
 var errReaderCleanup = errors.New("remote reader revocation unconfirmed, retry cleanup on the enrolled cluster")
 
@@ -116,6 +121,33 @@ func (b readerBinding) revoke(ctx context.Context, admin client.Client) error {
 	return nil
 }
 
+// token returns the account's own token Secret. The remote control plane deletes
+// it together with the account, so revocation has nothing more to remove.
+func (b readerBinding) token(ctx context.Context, admin client.Client, sa *v1.ServiceAccount) (*v1.Secret, error) {
+	obj := &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: sa.Name, Namespace: sa.Namespace, Annotations: map[string]string{
+		readerIntent: providerHash(b), v1.ServiceAccountNameKey: sa.Name, v1.ServiceAccountUIDKey: string(sa.UID),
+	}}, Type: v1.SecretTypeServiceAccountToken}
+	want := maps.Clone(obj.Annotations)
+	key := client.ObjectKeyFromObject(obj)
+	if err := admin.Create(ctx, obj); err != nil && !apierrors.IsAlreadyExists(err) {
+		return nil, errCustody
+	}
+	err := wait.PollUntilContextTimeout(ctx, readerTokenWait/60, readerTokenWait, true, func(ctx context.Context) (bool, error) {
+		if err := admin.Get(ctx, key, obj); err != nil {
+			return false, err
+		}
+		if obj.UID == "" || obj.DeletionTimestamp != nil || obj.CreationTimestamp.IsZero() || len(obj.OwnerReferences) != 0 ||
+			obj.Type != v1.SecretTypeServiceAccountToken || !maps.Equal(obj.Annotations, want) {
+			return false, errCustody
+		}
+		return len(obj.Data[v1.ServiceAccountTokenKey]) != 0, nil
+	})
+	if err != nil {
+		return nil, errCustody
+	}
+	return obj, nil
+}
+
 func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest.Config) (*readerEntry, error) {
 	if cfg == nil || cfg.Insecure || cfg.ServerName != "" {
 		return nil, errCustody
@@ -137,18 +169,18 @@ func (b readerBinding) issue(ctx context.Context, admin client.Client, cfg *rest
 	if admin.Get(ctx, key, sa) != nil || sa.UID == "" || sa.Annotations[readerIntent] != providerHash(b) {
 		return nil, errCustody
 	}
-	seconds := int64(readerLifetime / time.Second)
-	req := &auth.TokenRequest{ObjectMeta: metav1.ObjectMeta{UID: sa.UID}, Spec: auth.TokenRequestSpec{ExpirationSeconds: &seconds}}
-	if admin.SubResource("token").Create(ctx, sa, req) != nil {
+	secret, err := b.token(ctx, admin, sa)
+	if err != nil {
 		return nil, errCustody
 	}
-	expiry := req.Status.ExpirationTimestamp.Time
-	// The API server stamps expiry on its own clock.
+	// Counted from the Secret, so a retry cannot extend the same token. The API
+	// server stamps the creation on its own clock.
+	expiry := secret.CreationTimestamp.Add(readerLifetime)
 	now := time.Now()
 	if expiry.After(now.Add(readerLifetime+time.Minute)) || !expiry.After(now) {
 		return nil, errCustody
 	}
-	data, err := clientcmd.Write(provider.ReaderConfig(cfg.Host, ca, req.Status.Token))
+	data, err := clientcmd.Write(provider.ReaderConfig(cfg.Host, ca, string(secret.Data[v1.ServiceAccountTokenKey])))
 	if err != nil {
 		return nil, errCustody
 	}
