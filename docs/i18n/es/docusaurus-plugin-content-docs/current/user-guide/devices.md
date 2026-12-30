@@ -189,8 +189,8 @@ está en [Deshabilitar un dispositivo](../guides/device-credentials.md#disabling
 ## Qué hace la eliminación de un dispositivo {#deleting-a-device}
 
 La eliminación de un dispositivo no se puede deshacer. El dispositivo, sus credenciales, alias,
-atributos, pertenencias a grupos y relaciones se eliminan de inmediato, y su ID queda libre:
-puedes crear un dispositivo nuevo con el mismo ID. El dispositivo nuevo no hereda ninguno de los
+atributos, pertenencias a grupos y relaciones se eliminan de inmediato. Su ID sigue reservado un tiempo;
+consulta [cuándo se puede reutilizar el ID](#reusing-a-deleted-device-token). Un dispositivo nuevo con el mismo ID no hereda ninguno de los
 registros del anterior:
 
 - **El estado en vivo, las últimas lecturas y la posición** se eliminan. Los miembros del
