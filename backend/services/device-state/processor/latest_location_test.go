@@ -141,12 +141,13 @@ func TestLocationEventDrivesTheProjection(t *testing.T) {
 	t0 := time.Date(2026, 8, 9, 14, 32, 17, 0, time.UTC)
 
 	sp.mergeOne(context.Background(), locationMessage(t, "dozer-01", t0, []resolvedevent.ResolvedLocationEntry{{
-		Latitude:  str("41.87231954"),
-		Longitude: str("-87.62819473"),
-		Elevation: str("179.6231"),
-		Accuracy:  str("3.8417"),
-		Speed:     str("12.9053"),
-		Heading:   str("217.6384"),
+		Latitude:         str("41.87231954"),
+		Longitude:        str("-87.62819473"),
+		Elevation:        str("179.6231"),
+		Accuracy:         str("3.8417"),
+		VerticalAccuracy: str("0.3562"),
+		Speed:            str("12.9053"),
+		Heading:          str("217.6384"),
 	}}))
 
 	got := loadProjectedLocation(t, sp, ctx, "dozer-01")
@@ -159,6 +160,7 @@ func TestLocationEventDrivesTheProjection(t *testing.T) {
 		{"longitude", got.Longitude.Float64, -87.62819473},
 		{"elevation", got.Elevation.Float64, 179.6231},
 		{"accuracy", got.Accuracy.Float64, 3.8417},
+		{"vertical accuracy", got.ReportedVerticalAccuracy().Float64, 0.3562},
 		{"speed", got.Speed.Float64, 12.9053},
 		{"heading", got.Heading.Float64, 217.6384},
 	} {

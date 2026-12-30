@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import alarmMaintenance from './alarmMaintenance.json';
+import zones from './zones.json';
 
 // The Spanish catalogs as ONE module, so the bundler emits them as one on-demand chunk (see
 // ../catalogLoaders.ts) instead of folding ~70 kB gzip into the first download.
@@ -19,6 +20,7 @@ import deviceSilence from './deviceSilence.json';
 import esDevices from './devices.json';
 import esApprovals from './approvals.json';
 import approvalsInbox from './approvalsInbox.json';
+import automationPackages from './automationPackages.json';
 import esAutomationReview from './automationReview.json';
 import esAlarms from './alarms.json';
 import esDashboards from './dashboards.json';
@@ -30,7 +32,6 @@ import esConnectors from './connectors.json';
 import esProvisioning from './provisioning.json';
 import esTrustAnchors from './trustAnchors.json';
 import esBoardReports from './boardReports.json';
-import esBuildings from './buildings.json';
 import esEdgeAgents from './edgeAgents.json';
 import esIntegrations from './integrations.json';
 import esCommandBatches from './commandBatches.json';
@@ -59,6 +60,7 @@ import esExplorer from './explorer.json';
 
 const es = {
     alarmMaintenance,
+    zones,
     common: esCommon,
     home: esHome,
   consoleSearch,
@@ -72,6 +74,7 @@ const es = {
     alarms: esAlarms,
     approvals: esApprovals,
     approvalsInbox,
+    automationPackages,
     automationReview: esAutomationReview,
     dashboards: esDashboards,
     deviceProfiles: esDeviceProfiles,
@@ -82,7 +85,6 @@ const es = {
     provisioning: esProvisioning,
     trustAnchors: esTrustAnchors,
     boardReports: esBoardReports,
-    buildings: esBuildings,
     edgeAgents: esEdgeAgents,
     integrations: esIntegrations,
     commandBatches: esCommandBatches,

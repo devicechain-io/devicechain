@@ -69,7 +69,7 @@ func NewSolutionInferenceClient(seam svcclient.Seam) nldraft.Inferer {
 // candidate. Any error (not configured, no active provider, consent denied, rate limited, or a
 // transport failure) propagates to the drafter, which reports it as an unavailable result — the
 // caller never sees a partial success. Two transient outcomes are classified so the drafter can
-// report them without knowing the transport:
+// report them without knowing the transport, and so are the lasting ones in inferenceCauses:
 //
 //   - rate limited → nldraft.ErrRateLimited, on ai-inference's extensions.code
 //   - timed out → nldraft.ErrTimedOut, on ai-inference's extensions.code, or this call's own
@@ -102,10 +102,24 @@ func (c *inferenceClient) Infer(ctx context.Context, tenant, prompt, system stri
 		case hasCode(err, aiwire.CodeTimedOut) || isTimeout(err):
 			return nldraft.InferOutput{}, fmt.Errorf("ai-inference: %w: %v", nldraft.ErrTimedOut, err)
 		}
+		for code, cause := range inferenceCauses {
+			if hasCode(err, code) {
+				return nldraft.InferOutput{}, fmt.Errorf("ai-inference: %w: %v", cause, err)
+			}
+		}
 		return nldraft.InferOutput{}, fmt.Errorf("ai-inference: %w", err)
 	}
 	answer := out[c.field]
 	return nldraft.InferOutput{Candidate: answer.Candidate, Model: answer.Model, Provider: answer.Provider}, nil
+}
+
+// inferenceCauses are the refusals that trying again does not change. One without a code, an older
+// ai-inference's included, is a fault that may pass.
+var inferenceCauses = map[string]error{
+	aiwire.CodeNotAllowed:    nldraft.ErrNotAllowed,
+	aiwire.CodeMisconfigured: nldraft.ErrMisconfigured,
+	aiwire.CodeCutOff:        nldraft.ErrCutOff,
+	aiwire.CodeRefused:       nldraft.ErrRefused,
 }
 
 // hasCode reports whether ai-inference answered with a GraphQL error carrying code.

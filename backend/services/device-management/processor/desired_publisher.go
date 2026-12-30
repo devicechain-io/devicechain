@@ -23,7 +23,8 @@ import (
 // sync. Failures are logged and counted, never returned, because they must not fail the write
 // that minted the revision.
 type DesiredConfigurationWriter struct {
-	writer messaging.MessageWriter
+	writer  messaging.MessageWriter
+	Gateway messaging.MessageWriter
 	// failures counts revisions this writer could not put on the wire. Nil-safe.
 	failures prometheus.Counter
 }
@@ -36,17 +37,19 @@ func NewDesiredConfigurationWriter(writer messaging.MessageWriter, failures prom
 // PublishDesiredConfiguration implements model.DeviceDesiredPublisher.
 func (w *DesiredConfigurationWriter) PublishDesiredConfiguration(ctx context.Context, deviceToken string,
 	rev *model.DeviceConfigurationRevision) model.DesiredPublishOutcome {
-	msg, err := model.DesiredConfigurationMessage(ctx, rev)
-	if err != nil {
-		// A revision that cannot be framed intact (a stored document that no longer hashes to its
-		// digest, or one over the wire cap) is never sent in a form the device would mis-handle.
-		log.Error().Err(err).Str("device", deviceToken).Int64("revision", rev.Revision).
-			Msg("Not delivering a configuration revision that cannot be framed intact.")
-		countFactFailure(w.failures)
-		return model.DesiredNotSent
+	gateway, msg := model.GatewayDesiredMessage(ctx)
+	var notSent bool
+	var err error
+	if gateway != "" {
+		_, notSent, err = messaging.WriteGatewayDesiredTracked(ctx, w.Gateway, gateway, deviceToken, msg)
+	} else {
+		msg, err = model.DesiredConfigurationMessage(ctx, rev)
+		if err == nil {
+			_, notSent, err = messaging.WriteTracked(ctx, w.writer, deviceToken, msg)
+		} else {
+			notSent = true
+		}
 	}
-	// The writer owns the turn, the connection wait and the request.
-	_, notSent, err := messaging.WriteTracked(ctx, w.writer, deviceToken, msg)
 	if err != nil {
 		log.Error().Err(err).Str("device", deviceToken).Int64("revision", rev.Revision).
 			Msg("Unable to publish a configuration revision; the device picks it up at its next sync.")

@@ -1,5 +1,6 @@
 {
   "availableAfterUpgrade": "Dieser Server bietet diese Funktion noch nicht an. Sie ist nach Abschluss des Upgrades verfügbar.",
+  "dimensionSelfRegistration": "Selbstregistrierung",
   "notifications": "Benachrichtigungen",
   "skipToContent": "Zum Inhalt springen",
   "add": "Hinzufügen",
@@ -126,6 +127,7 @@
   "tryAgain": "Erneut versuchen",
   "unitCallsPerSec": "Aufrufe/s",
   "unitReadingsPerSec": "Messwerte/s",
+  "unitRegistrationsPerSec": "Registrierungen/s",
   "unitRequestsPerMin": "Anfragen/min",
   "commandWaitingForWindow": "Wartet auf Wartungsfenster bis {{until}}",
   "commandWaitingWindowTitle": "Wartungsfenster: {{token}}",

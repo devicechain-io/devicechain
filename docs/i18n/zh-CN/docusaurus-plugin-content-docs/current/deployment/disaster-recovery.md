@@ -349,6 +349,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
+| `gateway-desired` | stream | rebuildable | device-management holds the current revision and can resend it on a child's next sync |
 | `device-reports` | stream | rebuildable | a device sends its reports again, and its state is held in the database |
 | `device-events-capture` | stream | must-back-up | raw device telemetry already acknowledged to the device and not yet forwarded; the database holds no copy of it. Freeze producers and consumers, then export with dcctl backup and verify with dcctl backup inspect --verify. Coordinate the database recovery cutoff separately; restore --plan is read-only and does not apply a restore. |
 | `command-responses` | stream | transient | a device answer not yet consumed; the command it answers is settled from its stored state as unanswered |
@@ -449,7 +450,7 @@ dcctl restore devicechain --from ./backup-set --apply --only object-store --blob
 
 - **卷（默认）。** 使用集群的卷快照，或存储类提供的备份策略为该卷创建快照（chart 的 `blobStorage.persistence.annotations` 会把它带到卷声明上）。
 - **兼容 S3 的存储桶。** 存储桶归您所有，因此平台不会复制它。请开启版本控制和复制，或使用云服务商的备份服务。
-- **在与之配套的数据库基础备份之后再做副本。** 对象只写入一次，所以比数据库更新的副本会多出数据库不知道的几个对象，这不会造成危害。比数据库更旧的副本，会让数据库列为可用的制品背后没有内容。收到这种制品的设备无法下载它。请停用该制品，并用同一文件重新声明；凡使用过被停用制品的更新，都要重新分配。
+- **在与之配套的数据库基础备份之后再做副本。** 对于建筑平面图（预览），从数据库备份的截止时刻到对象复制完成，须暂停所有建筑编辑，因为草稿中被替换的楼层图片可能在复制前被清理。如果恢复后缺少楼层图片，请将原文件重新上传到同一建筑。比数据库更旧的副本，会让数据库列为可用的制品背后没有内容。收到这种制品的设备无法下载它。请停用该制品，并用同一文件重新声明；凡使用过被停用制品的更新，都要重新分配。
 
 ### 分区租约与单写入者区域 {#restore-fence}
 

@@ -32,7 +32,7 @@ func (api *Api) CreateBuilding(ctx context.Context, token, name, document string
 	if !planLabel(&name, 128) {
 		return nil, errors.New("invalid building name")
 	}
-	plan, _, err := decodeBuildingPlan([]byte(document), false)
+	plan, _, err := decodeBuildingPlan(ctx, []byte(document), false)
 	if err != nil {
 		return nil, err
 	}
@@ -65,10 +65,7 @@ func (api *Api) CreateBuilding(ctx context.Context, token, name, document string
 			return ErrBuildingConflict
 		}
 		b.FrameId = frame.ID
-		plan.Frame.Latitude = geo.Decimal(frame.Latitude)
-		plan.Frame.Longitude = geo.Decimal(frame.Longitude)
-		plan.Frame.ElevationMeters = geo.Decimal(frame.ElevationMeters)
-		plan.Frame.YawDegrees = geo.Decimal(frame.YawDegrees)
+		plan.pinFrame(frame)
 		if b.Draft, err = buildingDraft(tx, plan); err != nil {
 			return err
 		}
@@ -135,6 +132,14 @@ func lockBuildingAreas(tx *gorm.DB, plan *buildingPlan) error {
 	return nil
 }
 
+func (plan *buildingPlan) pinFrame(frame *LocalFrame) {
+	plan.Frame.Revision = frame.Revision
+	plan.Frame.Latitude = geo.Decimal(frame.Latitude)
+	plan.Frame.Longitude = geo.Decimal(frame.Longitude)
+	plan.Frame.ElevationMeters = geo.Decimal(frame.ElevationMeters)
+	plan.Frame.YawDegrees = geo.Decimal(frame.YawDegrees)
+}
+
 func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
 	if err := lockBuildingAreas(tx, plan); err != nil {
 		return nil, err
@@ -144,7 +149,7 @@ func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	checked, doc, err := decodeBuildingPlan(raw, false)
+	checked, doc, err := decodeBuildingPlan(tx.Statement.Context, raw, false)
 	if err != nil {
 		return nil, err
 	}
@@ -153,15 +158,28 @@ func buildingDraft(tx *gorm.DB, plan *buildingPlan) (datatypes.JSON, error) {
 }
 
 func (api *Api) BuildingByToken(ctx context.Context, token string) (*Building, error) {
+	return api.buildingByToken(ctx, token, true)
+}
+
+// Metadata and version lookups must not depend on access to the current draft.
+func (api *Api) buildingByToken(ctx context.Context, token string, includeDraft bool) (*Building, error) {
 	if err := refuseScopedWrite(ctx); err != nil {
 		return nil, err
 	}
 	var b Building
 	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(ctx context.Context, tx *gorm.DB) error {
+		if !includeDraft {
+			tx = tx.Omit("draft")
+		}
 		return tx.Where("token = ?", token).First(&b).Error
 	})
 	if err != nil {
 		return nil, err
+	}
+	if includeDraft {
+		if err := checkStoredPlanAccess(ctx, b.Draft); err != nil {
+			return nil, err
+		}
 	}
 	return &b, nil
 }
@@ -187,12 +205,24 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 	if err := refuseScopedWrite(ctx); err != nil {
 		return nil, err
 	}
-	plan, _, err := decodeBuildingPlan([]byte(document), false)
+	plan, _, err := decodeBuildingPlan(ctx, []byte(document), false)
 	if err != nil {
 		return nil, err
 	}
+	return api.editBuildingDraft(ctx, token, expectedUpdatedAt, plan)
+}
+
+// RefreshBuildingFrame takes only the live placement of the draft's original frame.
+func (api *Api) RefreshBuildingFrame(ctx context.Context, token, expectedUpdatedAt string) (*Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	return api.editBuildingDraft(ctx, token, expectedUpdatedAt, nil)
+}
+
+func (api *Api) editBuildingDraft(ctx context.Context, token, expectedUpdatedAt string, plan *buildingPlan) (*Building, error) {
 	var saved Building
-	err = api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
 		if err != nil {
 			return err
@@ -201,19 +231,29 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 		if err != nil {
 			return err
 		}
-		// The decoder already requires a v1 target to be a single ground
-		// floor. On upgrade, locate ground by order even with a basement.
-		if pinned.SchemaVersion == 2 && plan.SchemaVersion == 1 && !BuildingV2Writes() {
-			return ErrBuildingConflict
+		if plan == nil { // Refresh starts from the locked draft, with no client document.
+			frame, err := lockPlanFrame(tx, b, pinned)
+			if err != nil {
+				return err
+			}
+			plan = pinned
+			plan.pinFrame(frame)
+		} else {
+			if plan.SchemaVersion < pinned.SchemaVersion && !pinned.writesEnabled() {
+				return ErrBuildingConflict
+			}
+			// Locate ground by order even when a basement comes first.
+			if pinned.SchemaVersion == 1 && plan.SchemaVersion >= 2 && plan.ground().Key != pinned.ground().Key {
+				return &InvalidArgumentError{Msg: fmt.Sprintf("keep the ground floor key when upgrading to plan v%d", plan.SchemaVersion)}
+			}
+			if plan.Frame.ID != fmt.Sprint(b.FrameId) || plan.Frame.ID != pinned.Frame.ID || plan.Frame.Token != pinned.Frame.Token {
+				return ErrBuildingConflict
+			}
+			if plan.Frame.Revision != pinned.Frame.Revision {
+				return &InvalidArgumentError{Msg: "the draft pins a different frame revision. Reload it and use refreshBuildingFrame to take the current placement"}
+			}
+			plan.Frame = pinned.Frame
 		}
-		if pinned.SchemaVersion == 1 && plan.SchemaVersion == 2 && plan.ground().Key != pinned.ground().Key {
-			return &InvalidArgumentError{Msg: "keep the ground floor key when upgrading to plan v2"}
-		}
-		if plan.Frame.ID != fmt.Sprint(b.FrameId) || plan.Frame.ID != pinned.Frame.ID ||
-			plan.Frame.Token != pinned.Frame.Token || plan.Frame.Revision != pinned.Frame.Revision {
-			return ErrBuildingConflict
-		}
-		plan.Frame = pinned.Frame
 		doc, err := buildingDraft(tx, plan)
 		if err != nil {
 			return err

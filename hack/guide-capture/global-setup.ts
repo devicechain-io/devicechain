@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { BASE_URL } from './playwright.config';
-import { readSimHandshake, signIn } from './session';
+import { readSimHandshake, signIn, simHandshakePath } from './session';
 import { resolveAdminPassword } from './superuser';
 
 export const AUTH_DIR = '.auth';
@@ -39,7 +37,7 @@ export default async function globalSetup() {
   // dashboards recipes then fail loudly (capture.spec) instead of shooting the wrong tenant.
   const widgetsName = process.env.GUIDE_WIDGETS_SIM ?? 'widgets';
   rmSync(`${AUTH_DIR}/widgets.json`, { force: true });
-  if (existsSync(join(homedir(), '.devicechain', 'sims', `${widgetsName}.json`))) {
+  if (existsSync(simHandshakePath(widgetsName))) {
     const w = readSimHandshake(widgetsName);
     writeFileSync(`${AUTH_DIR}/widgets.json`, JSON.stringify(await signIn(BASE_URL, w.email, w.password, w.tenant)), { mode: 0o600 });
     console.log('widgets session minted');

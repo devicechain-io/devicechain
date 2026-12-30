@@ -295,7 +295,9 @@ entry what its readings are:
 - **A rate per hour**, such as L/h or kW: each average counts until the next reading. Set the unit to
   the amount, L or kWh.
 - **A running total**, a counter that only rises: the last value less the first. If the counter goes
-  down in the range, it was reset or replaced, and the diagram says its total is not known.
+  down in the range, it was reset or replaced, and the diagram says its total is not known. It compares
+  each time bucket with the one before, so it can miss a reset inside a single bucket, above all the first
+  one of the range. The total is then wrong.
 
 The thickness of a flow is its amount, at one scale for the whole diagram. **What the parts do not explain is a
 flow of its own**, hatched and called *Unaccounted*, with its amount and share. When a part has no readings or
@@ -320,6 +322,11 @@ drag the slider or press **Play** to look back. A marker in the past has no stat
 label, because those describe the present. A map bound to several devices says that playback needs one
 device and shows their current positions. A viewer on an older release shows the map without the path, and a
 public link cannot show a map.
+
+A **Building** widget (Preview) shows the rooms of a [building plan](./buildings.md) with their devices,
+readings and alarms. Each viewer sees only the rooms and devices they may see. It shows the current state, and
+a dashboard that holds one cannot get a public link. A viewer on an older release shows it as an unsupported
+widget. See [A building on a dashboard](./buildings.md#dashboard) for its settings and the rights a viewer needs.
 
 ### Time-series styles and comparisons {#time-series-styles}
 
@@ -441,7 +448,7 @@ draft only. Viewers see nothing new until you publish a version.
 | Alarms | Alarm table, Alarm count, Alarm severity |
 | Control | Command button, Command slider, Command toggle |
 | Navigation | Entity selector, which lets a viewer choose which device or entity the dashboard shows |
-| Location | Map, which draws on the tenant's map (see [Tenant settings](/user-guide/tenant-settings)) |
+| Location | Map, which draws on the tenant's map (see [Tenant settings](/user-guide/tenant-settings)); [Building](./buildings.md#dashboard) (Preview) |
 
 Each entry shows the size, in cells, the widget is added at, such as *4×3*. Scroll the menu for the
 groups after **Telemetry**. Choose a widget to add it to the first free space on the canvas, then
@@ -772,7 +779,8 @@ back to live data.
 
 <GuideShot id="dashboard-preview" alt="The Widget Lab dashboard in preview mode, with the generator picker set to Sine wave and the Preview button highlighted. The chart shows smooth sine curves, the alarm count shows 1 alarm, worst Major, the cards and gauge show generated values, and the table lists a single generated value." />
 
-Generated data stays in your browser and is never saved.
+Generated data stays in your browser and is never saved. A **Building** widget has no generated data: it says
+that it is shown on the live dashboard only.
 
 ## Exporting {#exporting}
 

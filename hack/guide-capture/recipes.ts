@@ -17,8 +17,6 @@ export interface Recipe {
   session: 'tenant' | 'superuser' | 'widgets' | 'none' | 'dash';
   /** Which app's source carries the anchors: the console (default) or the /dash viewer (frontend/apps/dashboard/src). */
   app?: 'console' | 'dash';
-  /** Keep toasts in the frame (they are hidden by default): for a shot whose subject is the toast. */
-  keepToasts?: boolean;
   /** A taller (or wider) frame than the default 1440x900, for a screen that does not fit it. Same for every locale. */
   viewport?: { width: number; height: number };
   route: string;
@@ -75,6 +73,8 @@ async function pick(page: Page, scope: string, value: string) {
 
 const DEVICE_DETAIL = 'routes/devices/DeviceDetailPage.tsx';
 const DEVICES_PAGE = 'routes/devices/DevicesPage.tsx';
+// Owned by the seed, never driven by the simulator (seed.ts, SPARE).
+const SPARE_DEVICE = 'bp-therm-boiler';
 
 /** A tab, or a section of a tab, of a device's detail page, opened by its address. */
 function deviceTab(
@@ -172,12 +172,12 @@ const IDP_DETAIL = 'routes/admin/identity-providers/IdentityProviderDetailPage.t
 // Chapter 17's board: the widgetlab gallery, as published by its simulator.
 const DASH_BOARD = 'wl-gallery';
 
-// The gallery's first screen in EDIT mode: the two Temperature cards, the chart and the table
-// each draw a freshness footer once their first reading lands. Right after the switch to edit
+// The gallery's first screen in EDIT mode: the two Temperature cards each draw a
+// freshness footer once their first reading lands. Right after the switch to edit
 // mode they can still be waiting, and the shot shows dashes and "No data yet": wait for the
 // footers instead of sleeping. Counted over the widgets that START inside the viewport (a
 // footer itself can sit below the fold), since only those are in the shot.
-const EDIT_LIVE_WIDGETS = 4;
+const EDIT_LIVE_WIDGETS = 2;
 async function waitForEditReadings(page: Page) {
   await page.waitForFunction(
     (want) =>
@@ -188,14 +188,15 @@ async function waitForEditReadings(page: Page) {
     EDIT_LIVE_WIDGETS,
     { timeout: 20_000 },
   );
+  await page.waitForTimeout(5000); // the chart draws its history after the cards, with no settled signal
 }
 
 // A band of the widgetlab gallery in view mode, scrolled so the widget titled `title` sits at
 // the top of the frame. The one text selector in this file, and deliberately so: a widget
 // title is text the dashboard's AUTHOR wrote (the simulator's gallery spec), which the console
 // never translates, so it reads the same in every locale. The widgets carry no data-shot
-// anchor of their own in view mode. The title must be unique on the board: a second widget
-// with the same title fails the recipe (strict locator) rather than shooting whichever came first.
+// anchor of their own in view mode. A board may use a title twice; the first in
+// document order is the band's.
 //
 // `ready`, when given, is a selector the band must show before the shot: the content a reader
 // is meant to see, waited for rather than slept for, so a card still waiting on its first
@@ -205,18 +206,26 @@ function galleryBand(id: string, title: string, ready?: string): Recipe {
     id,
     session: 'widgets',
     route: '/dashboards/wl-gallery',
+    viewport: { width: 1440, height: 1100 },
     setup: async (page) => {
-      const heading = page.getByText(title, { exact: true });
+      const heading = page.getByText(title, { exact: true }).first();
       await heading.waitFor({ timeout: 30_000 });
       if (ready) await page.locator(ready).waitFor({ state: 'visible', timeout: 20_000 });
-      await heading.evaluate((el) => {
-        el.scrollIntoView({ block: 'start' });
-        // Leave a little room above the widget's frame: walk up to the scrolling ancestor.
-        let p: HTMLElement | null = el.parentElement;
-        while (p && p.scrollHeight <= p.clientHeight) p = p.parentElement;
-        (p ?? document.scrollingElement)?.scrollBy(0, -12);
-      });
+      const scroll = () =>
+        heading.evaluate((el) => {
+          el.scrollIntoView({ block: 'start' });
+          // Leave a little room above the widget's frame: walk up to the scrolling ancestor.
+          let p: HTMLElement | null = el.parentElement;
+          while (p && p.scrollHeight <= p.clientHeight) p = p.parentElement;
+          (p ?? document.scrollingElement)?.scrollBy(0, -12);
+        });
+      await scroll();
       await page.waitForTimeout(4000); // chart layout: ECharts gives no settled signal
+      // Widgets that filled in meanwhile may have moved the band: place it again, and check it.
+      await scroll();
+      await page.waitForTimeout(1000);
+      const box = await heading.boundingBox();
+      if (!box || box.y > 450) throw new Error(`${id}: "${title}" is not at the top of the board (y=${box?.y})`);
     },
     anchor: '[data-shot="dashboard-edit"]',
     sources: ['routes/dashboards/editor/DashboardWorkspace.tsx'],
@@ -293,6 +302,7 @@ export const recipes: Recipe[] = [
   },
   {
     id: 'console-sidebar',
+    viewport: { width: 1440, height: 1240 }, // every section, down to Settings
     session: 'tenant',
     route: '/',
     anchor: '[data-shot="sidebar"]',
@@ -306,6 +316,18 @@ export const recipes: Recipe[] = [
     anchor: '[data-shot="tenant-chip"]',
     clip: '[data-shot="tenant-chip"]',
     sources: ['routes/TenantChip.tsx'],
+  },
+  {
+    // The seed pinned a page, a device and a dashboard for this member.
+    id: 'favourites-list',
+    session: 'tenant',
+    route: '/',
+    setup: async (page) => {
+      await page.locator('[data-shot="favourites"]').click();
+      await page.locator('[data-shot="favourites-list"] li').nth(2).waitFor({ timeout: 30_000 });
+    },
+    anchor: '[data-shot="favourites-list"]',
+    sources: ['routes/AppSidebar.tsx'],
   },
   {
     // An area this instance does not run. The Connectors page used to be the example, but
@@ -324,8 +346,8 @@ export const recipes: Recipe[] = [
     id: 'devices-list',
     session: 'tenant',
     route: '/devices',
-    anchor: `${ROWS}[role="button"]`,
-    minRows: { selector: `${ROWS}[role="button"]`, count: 12 },
+    anchor: ROWS,
+    minRows: { selector: ROWS, count: 12 },
   },
   {
     id: 'devices-new',
@@ -357,28 +379,30 @@ export const recipes: Recipe[] = [
     anchor: `${DRAWER}[data-shot-drawer="device-import"]`,
     sources: [DEVICES_PAGE, 'routes/devices/DeviceImportForm.tsx'],
   },
-  {
-    id: 'devices-export-csv',
-    session: 'tenant',
-    route: '/devices',
-    setup: async (page) => {
-      const download = page.waitForEvent('download');
-      await page.locator('[data-shot="export-csv"]').click();
-      await download;
-      // The end state is the "exported N rows" toast. Holding the pointer over it pauses its timer,
-      // so it is still there when the frame is taken.
-      await page.locator('[data-sonner-toast]').first().waitFor({ timeout: 30_000 });
-      await page.locator('[data-sonner-toast]').first().hover();
+  // The lobby thermostat reports and holds a live reading of each metric: wait for them.
+  deviceTab('device-detail-overview', 'bp-therm-001', 'overview', {
+    then: async (page) => {
+      await page.waitForTimeout(3000); // the summary's parts load one by one, with no settled signal
     },
-    // The button returns once the export has finished and the notice has rendered.
-    anchor: '[data-shot="export-csv"]',
-    keepToasts: true,
-    sources: ['components/ExportCsvButton.tsx'],
-  },
+  }),
+  // The spare boiler never reported, so its overview starts with the checks that say why.
+  deviceTab('device-silence', SPARE_DEVICE, 'overview', {
+    anchor: '[data-shot="device-silence"]',
+    allowEmpty: true,
+    sources: [DEVICE_DETAIL, 'routes/devices/DeviceSilence.tsx'],
+  }),
   deviceTab('device-detail-basic', 'bp-therm-001', 'basic'),
   deviceTab('device-detail-assignment', 'bp-therm-001', 'assignment'),
-  deviceTab('device-detail-facets', 'bp-therm-001', 'facets'),
-  deviceTab('device-detail-connectivity', 'bp-therm-001', 'connectivity', { mask: true }),
+  deviceTab('device-detail-facets', 'bp-therm-001', 'facets', { viewport: { width: 1440, height: 1240 } }),
+  // Its presence is inferred from activity, so it has no connection history: that part says so.
+  deviceTab('device-detail-connectivity', 'bp-therm-001', 'connectivity', {
+    mask: true,
+    allowEmpty: true,
+    viewport: { width: 1440, height: 1200 }, // the readings sit under the connection history
+    then: async (page) => {
+      await page.locator('td[data-shot-mask]').first().waitFor({ timeout: 30_000 });
+    },
+  }),
   deviceTab('device-detail-events', 'bp-therm-001', 'events', { mask: true }),
   // The typed command vocabulary and the history of the command issued during seeding.
   deviceTab('device-detail-commands', 'bp-therm-001', 'commands', { mask: true }),
@@ -390,7 +414,7 @@ export const recipes: Recipe[] = [
     },
     sources: [DEVICE_DETAIL, 'routes/devices/DeviceCommandsPanel.tsx', 'routes/devices/CommandParameterForm.tsx'],
   }),
-  deviceTab('device-detail-configuration', 'bp-therm-001', 'configuration'),
+  deviceTab('device-detail-configuration', 'bp-therm-001', 'configuration', { viewport: { width: 1440, height: 1400 } }),
   // Restoring an earlier revision shows its diff against the current one before anything is applied.
   deviceTab('device-configuration-restore', 'bp-therm-001', 'configuration', {
     then: async (page) => {
@@ -410,10 +434,13 @@ export const recipes: Recipe[] = [
     },
     sources: [DEVICE_DETAIL, 'routes/devices/DeviceConfigurationPanel.tsx'],
   }),
-  // ACCESS_TOKEN ids are masked (a bearer secret); the MQTT credential's password is shown once,
-  // here by setting a new one (the same banner a create produces).
+  // The list never shows a token or a password. The MQTT credential's password is shown once, here
+  // by setting a new one (the same banner a create produces).
   deviceTab('device-detail-credentials', 'bp-therm-003', 'credentials', {
-    mask: true,
+    then: async (page) => {
+      await page.locator('[data-shot="credential-rotate"]').waitFor({ timeout: 30_000 });
+      await page.locator('[data-shot="credential-rotate"]').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    },
     sources: [DEVICE_DETAIL, 'routes/devices/DeviceCredentialsPanel.tsx'],
   }),
   deviceTab('device-credentials-shown-once', 'bp-therm-003', 'credentials', {
@@ -423,15 +450,18 @@ export const recipes: Recipe[] = [
       await page.locator('[data-shot="credential-new-password"]').click();
       await page.locator('[data-shot="credential-new-password"]').fill('Rooftop-AHU2-r0tated-Kx83');
       await page.locator('[data-shot="credential-rotate-save"]').click();
-      await page.locator('[data-testid="issued-password"]').waitFor({ timeout: 30_000 });
+      const issued = page.locator('[data-testid="issued-password"]');
+      await issued.waitFor({ timeout: 30_000 });
+      await issued.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     },
     sources: [DEVICE_DETAIL, 'routes/devices/DeviceCredentialsPanel.tsx'],
   }),
-  deviceTab('device-detail-replacement', 'bp-therm-boiler', 'replacement', {
-    mask: true,
-    pii: true,
+  // A device never replaced: the form, over a history that says so.
+  deviceTab('device-detail-replacement', SPARE_DEVICE, 'replacement', {
+    allowEmpty: true,
     then: async (page) => {
       await page.locator('[data-shot="replacement-reason"]').waitFor({ timeout: 30_000 });
+      await page.locator('[data-shot="replacement-reason"]').evaluate((el) => el.scrollIntoView({ block: 'center' }));
     },
     sources: [DEVICE_DETAIL, 'routes/devices/DeviceReplacementPanel.tsx'],
   }),
@@ -554,6 +584,21 @@ export const recipes: Recipe[] = [
     minRows: { selector: ROWS, count: 1 },
   },
 
+  // ---- Approvals ----------------------------------------------------------------------------
+  {
+    // The bulk change the seed planned and did not start, open for review. Nothing is started.
+    id: 'approvals-review',
+    session: 'tenant',
+    route: '/approvals',
+    setup: async (page) => {
+      await page.locator('[data-shot="approval-review"]').first().click();
+      await page.locator('[data-shot="approval-review"][aria-expanded="true"]').waitFor({ timeout: 30_000 });
+      await page.waitForTimeout(2000);
+    },
+    anchor: '[data-shot="approval-review"][aria-expanded="true"]',
+    sources: ['routes/approvals/inbox/InboxPage.tsx'],
+  },
+
   // ---- Chapter 7: Commanding a fleet -----------------------------------------------------------
   {
     id: 'batches-list',
@@ -635,6 +680,7 @@ export const recipes: Recipe[] = [
   galleryBand('dashboard-fleet-table', 'Sensors in the zone'),
   {
     id: 'dashboard-edit',
+    viewport: { width: 1440, height: 1200 }, // the settings bar and enough of the canvas
     session: 'widgets',
     route: '/dashboards/wl-gallery',
     setup: async (page) => {
@@ -659,6 +705,7 @@ export const recipes: Recipe[] = [
   },
   {
     id: 'dashboard-widget-config',
+    viewport: { width: 1440, height: 1200 }, // the settings bar and enough of the canvas
     session: 'widgets',
     route: '/dashboards/wl-gallery',
     setup: async (page) => {
@@ -703,6 +750,66 @@ export const recipes: Recipe[] = [
     sources: ['routes/dashboards/editor/DashboardWorkspace.tsx', 'routes/dashboards/editor/VersionHistorySheet.tsx'],
   },
 
+  {
+    // The hero tenant's own board: its chart marks notes, and the seed wrote two.
+    id: 'dashboard-notes',
+    session: 'tenant',
+    route: '/dashboards/lobby-climate',
+    setup: async (page) => {
+      await page.waitForTimeout(6000); // chart layout and the notes' first read give no settled signal
+    },
+    anchor: '[data-shot="dashboard-edit"]',
+    sources: ['routes/dashboards/editor/DashboardWorkspace.tsx'],
+  },
+
+  // ---- Board reports ------------------------------------------------------------------------
+  {
+    id: 'board-reports-list',
+    session: 'tenant',
+    route: '/board-reports',
+    anchor: ROWS,
+    pii: true,
+    minRows: { selector: ROWS, count: 1 },
+    sources: ['routes/board-reports/BoardReportsPage.tsx'],
+  },
+  {
+    // Filled in, not saved. The drawer is longer than the default frame.
+    ...newDrawer('board-report-new', '/board-reports', 'routes/board-reports/BoardReportsPage.tsx'),
+    viewport: { width: 1440, height: 1240 },
+    setup: async (page) => {
+      await page.locator('[data-shot="new-button"]').click();
+      await page.locator('#br-name').fill('Lobby climate, monthly');
+      await page.locator('#br-dashboard').click();
+      await page.locator('[data-shot="combobox-option"][data-shot-value="lobby-climate"]').click();
+      await page.locator('#br-channel').click();
+      await page.locator('[data-shot="combobox-option"][data-shot-value="facilities-mail"]').click();
+      await page.locator(DRAWER).evaluate((el) => el.scrollTo(0, 0));
+    },
+  },
+
+  // ---- Setting up a solution ----------------------------------------------------------------
+  {
+    id: 'solution-setup-choose',
+    session: 'tenant',
+    route: '/solution-setup',
+    anchor: '[data-shot="solution-template"]',
+    sources: ['routes/solution-setup/SolutionSetupPage.tsx'],
+  },
+  {
+    // The cold room template, tested. Approve is not chosen, so nothing is created.
+    id: 'solution-setup-review',
+    session: 'tenant',
+    route: '/solution-setup',
+    setup: async (page) => {
+      await page.locator('[data-shot="solution-template"]').first().click();
+      await page.waitForTimeout(2000); // the ID is derived from the template's name and checked
+      await page.locator('[data-shot="solution-review"]').click();
+      await page.locator('[data-shot="solution-review"]').waitFor({ state: 'detached', timeout: 60_000 });
+    },
+    anchor: PAGE,
+    sources: ['routes/solution-setup/SolutionSetupPage.tsx'],
+  },
+
   // ---- Chapter 9: Assets, customers and areas ----------------------------------------------------
   {
     id: 'assets-list',
@@ -727,6 +834,7 @@ export const recipes: Recipe[] = [
   resourceTab('customer-detail-facets', '/customers/bp-acme', 'facets', 'routes/customers/resource.tsx', { allowEmpty: true }),
   {
     id: 'areas-list',
+    viewport: { width: 1440, height: 1240 }, // with the Areas menu, which the text points at
     session: 'tenant',
     route: '/areas',
     anchor: ROWS,
@@ -768,6 +876,27 @@ export const recipes: Recipe[] = [
   // Taller than the default frame: the Spanish labels wrap the boundary editor's buttons, which
   // pushed the bottom of the drawer out of a 900-pixel frame.
   { ...newDrawer('geofences-new', '/geofences', 'components/registry/ResourceListPage.tsx'), viewport: { width: 1440, height: 1120 } },
+
+  {
+    // A box typed in metres of the seed's local frame; the outline appears on the map. Not saved.
+    ...newDrawer('geofences-new-box', '/geofences', 'components/registry/ResourceListPage.tsx'),
+    viewport: { width: 1440, height: 1240 },
+    tiles: true,
+    setup: async (page) => {
+      await page.locator('[data-shot="new-button"]').click();
+      await page.locator('#gf-name').fill('Loading bay 2');
+      await page.locator(`${DRAWER} [data-shot-option]`).last().click(); // drawn on the map, or a box
+      await page.locator('#gf-box-frame').click();
+      await page.locator('[data-shot="combobox-option"][data-shot-value="loading-dock"]').click();
+      for (const [key, value] of [['x', '12'], ['y', '20'], ['z', '2'], ['heading', '0'], ['depth', '18'], ['width', '10'], ['height', '4']]) {
+        await page.locator(`#gf-box-${key}`).fill(value);
+      }
+      await page.locator('[data-testid="fence-map"]').waitFor({ timeout: 30_000 });
+      await page.waitForTimeout(3000); // tiles
+    },
+    sources: ['components/registry/ResourceListPage.tsx', 'routes/geofences/GeoFenceForm.tsx', 'routes/geofences/FenceMap.tsx'],
+  },
+  resourceTab('local-frame-revisions', '/local-frames/loading-dock', 'revisions', 'routes/local-frames/resource.tsx'),
 
   // ---- Chapter 11: Groups, facets and Browse ---------------------------------------------------------
   {
@@ -823,6 +952,14 @@ export const recipes: Recipe[] = [
     id: 'integration-detail',
     session: 'tenant',
     route: '/integrations/chirpstack-eu868',
+    setup: async (page) => {
+      // The endpoint's address follows the browser's. A capture on a kind cluster that publishes
+      // another port than 80 must not put that port in the guide.
+      await page.waitForFunction(() => [...document.querySelectorAll('input')].some((i) => i.value.includes('/api/integrations/')));
+      await page.evaluate(() => {
+        for (const i of document.querySelectorAll('input')) i.value = i.value.replace(/\/\/localhost:\d+\//, '//localhost/');
+      });
+    },
     anchor: PAGE,
     sources: ['routes/integrations/IntegrationDetailPage.tsx'],
   },
@@ -947,7 +1084,25 @@ export const recipes: Recipe[] = [
     anchor: '[data-shot="confirm"]',
     sources: ['routes/updates/SignersPage.tsx'],
   },
+  {
+    // A canary group and a share of the rest. Filled in, not created.
+    ...newDrawerShot('updates-rollout-new', '/updates/rollouts', 'rollout-new', 'routes/updates/RolloutsPage.tsx'),
+    allowEmpty: true, // no rollout exists yet, so the list behind the drawer is empty
+    viewport: { width: 1440, height: 1500 },
+    setup: async (page) => {
+      await page.locator('[data-shot="new-button"]').click();
+      await page.locator('#rollout-token').fill('thermostats-2-4-0');
+      await page.locator('#rollout-name').fill('Thermostat firmware 2.4.0');
+      await page.locator('#rollout-artifact').click();
+      await page.locator('[data-shot="combobox-option"][data-shot-value="thermostat-fw-2-4-0"]').click();
+      await page.locator('#rollout-group').click();
+      await page.locator('[data-shot="combobox-option"]').first().click();
+      await page.locator('[data-shot="rollout-staged"]').click();
+    },
+    sources: ['routes/updates/RolloutsPage.tsx', 'routes/updates/NewRolloutForm.tsx'],
+  },
   deviceTab('updates-device-tab', 'bp-therm-001', 'updates', {
+    viewport: { width: 1440, height: 1240 },
     then: async (page) => {
       await page.locator(`${PAGE} table tbody tr`).first().waitFor({ timeout: 30_000 });
     },

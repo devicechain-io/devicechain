@@ -57,6 +57,7 @@ describe('/dash dashboard list', () => {
     render(<Load onRender={onRender} onSignOut={() => {}} />);
 
     const item = await screen.findByText('Acme fleet');
+    expect(screen.getByLabelText(/^Dashboard ID/)).toBeTruthy();
     // A dashboard that was never published has nothing a viewer can open, so it is not offered.
     expect(screen.queryByText('Never published')).toBeNull();
     fireEvent.click(item);

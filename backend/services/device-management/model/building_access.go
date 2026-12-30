@@ -55,6 +55,19 @@ func BuildingsPreview() bool {
 	return on
 }
 
+func BuildingRoomFencesEnabled(getenv func(string) string) (bool, error) {
+	on, err := fleetPreviewEnabled(getenv, "DC_BUILDINGS_ROOM_FENCES")
+	if err != nil || !on {
+		return false, err
+	}
+	return BuildingsPreviewEnabled(getenv)
+}
+
+func (api *Api) RoomFencesPreview() bool {
+	on, _ := BuildingRoomFencesEnabled(os.Getenv)
+	return on && api.Zones3D
+}
+
 // ConfirmBuildingWrite requires both a settled lease and a fresh inventory.
 func (api *Api) ConfirmBuildingWrite(ctx context.Context) bool {
 	return api.snapshotScale.confirm(ctx)
@@ -110,7 +123,7 @@ func (plan *buildingPlan) ground() *planFloor {
 // Resolve identifiers in this tenant. editPlacement rechecks both rows
 // under lock, including the version that selected the room and floor.
 func (api *Api) BuildingPlacement(ctx context.Context, token string, edit PlacementEdit, key string, point *geo.Local) (int64, error) {
-	b, err := api.BuildingByToken(ctx, token)
+	b, err := api.buildingByToken(ctx, token, false)
 	if err != nil {
 		return 0, err
 	}

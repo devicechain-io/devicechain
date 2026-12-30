@@ -267,6 +267,8 @@ describe('describing a solution', () => {
   it.each([
     ['REJECTED', /No usable draft/], ['RATE_LIMITED', /used its AI requests/],
     ['TIMED_OUT', /did not answer in time/], ['UNAVAILABLE', /not available for this tenant/],
+    ['BUSY', /is busy or could not answer/], ['MISCONFIGURED', /key is missing/],
+    ['CUT_OFF', /was cut off/], ['REFUSED', /declined this description/],
   ])('explains %s and still offers the templates', async (status, message) => {
     h.draft.mockResolvedValue(answer({ status, diagnostics: [{ path: 'metrics[0].key', code: 'INVALID_KEY' }] }));
     describeIt('freezers');

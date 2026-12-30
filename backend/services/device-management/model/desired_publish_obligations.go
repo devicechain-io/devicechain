@@ -17,6 +17,7 @@ const desiredObligationTable = `"device-management".desired_publish_obligations`
 type desiredPublishObligation struct {
 	TenantId                                               string `gorm:"size:128"`
 	AttemptID, BootID, DeviceToken, Digest                 string
+	GatewaySubject, FrameHash                              string
 	PlacementGroup, PlacementEpoch, ErasureEpoch, Revision int64
 }
 
@@ -31,10 +32,10 @@ func recordDesiredPublishObligation(tx *gorm.DB, row desiredPublishObligation) e
 		return err
 	}
 	return tx.Exec(`INSERT INTO `+desiredObligationTable+`
- (tenant_id, route, attempt_id, boot_id, placement_group, placement_epoch, erasure_epoch, device_token, revision, digest)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+ (tenant_id, route, attempt_id, boot_id, placement_group, placement_epoch, erasure_epoch, device_token, revision, digest, gateway_subject, frame_hash)
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		row.TenantId, RouteDesiredConfiguration, row.AttemptID, row.BootID, row.PlacementGroup,
-		row.PlacementEpoch, row.ErasureEpoch, row.DeviceToken, row.Revision, row.Digest).Error
+		row.PlacementEpoch, row.ErasureEpoch, row.DeviceToken, row.Revision, row.Digest, row.GatewaySubject, row.FrameHash).Error
 }
 
 // List across all placements and erasure epochs. Settlement must see even old
@@ -45,7 +46,7 @@ func listPendingDesiredPublishObligations(db *gorm.DB, tenant, afterAttempt stri
 	}
 	var rows []desiredPublishObligation
 	err := db.Raw(`SELECT tenant_id, attempt_id, boot_id, placement_group, placement_epoch,
- erasure_epoch, device_token, revision, digest FROM `+desiredObligationTable+`
+ erasure_epoch, device_token, revision, digest, gateway_subject, frame_hash FROM `+desiredObligationTable+`
  WHERE tenant_id = ? AND route = ? AND NOT cleared AND attempt_id > ?
  ORDER BY attempt_id LIMIT ?`, tenant, RouteDesiredConfiguration, afterAttempt, limit).Scan(&rows).Error
 	return rows, err
@@ -80,9 +81,9 @@ func cleanupDesiredPublishObligation(db *gorm.DB, row desiredPublishObligation,
 func deleteProvenDesiredPublishObligation(db *gorm.DB, row desiredPublishObligation) (bool, error) {
 	const exact = ` WHERE tenant_id = ? AND route = ? AND attempt_id = ? AND boot_id = ?
  AND placement_group = ? AND placement_epoch = ? AND erasure_epoch = ?
- AND device_token = ? AND revision = ? AND digest = ?`
+ AND device_token = ? AND revision = ? AND digest = ? AND gateway_subject = ? AND frame_hash = ?`
 	args := []any{row.TenantId, RouteDesiredConfiguration, row.AttemptID, row.BootID,
-		row.PlacementGroup, row.PlacementEpoch, row.ErasureEpoch, row.DeviceToken, row.Revision, row.Digest}
+		row.PlacementGroup, row.PlacementEpoch, row.ErasureEpoch, row.DeviceToken, row.Revision, row.Digest, row.GatewaySubject, row.FrameHash}
 	var removed bool
 	err := db.Transaction(func(tx *gorm.DB) error {
 		// Raw SQL lets proof discharge an old row while the tenant is fenced.

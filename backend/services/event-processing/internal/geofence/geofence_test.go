@@ -275,7 +275,7 @@ func TestDispatchIsKindAgnostic(t *testing.T) {
 // "not inside" for a shape nothing can evaluate is the one outcome indistinguishable from a
 // correct negative.
 func TestReservedKindErrorsRatherThanAnsweringFalse(t *testing.T) {
-	for _, kind := range []string{KindVoxel3D, KindPrism3D, "SOMETHING_FROM_THE_FUTURE"} {
+	for _, kind := range []string{KindVoxel3D, "SOMETHING_FROM_THE_FUTURE"} {
 		env, err := json.Marshal(map[string]any{"kind": kind, "geometry": json.RawMessage(`{}`)})
 		if err != nil {
 			t.Fatal(err)

@@ -178,7 +178,7 @@ Ningún rol integrado incluye explícitamente el permiso `fleet:operate`, aunque
 
 `control:hold` autoriza colocar, renovar, liberar y leer [retenciones de control](../guides/control-holds.md) (vista previa). Una retención registra y no rechaza nada en esta versión, así que concederla no da a nadie el poder de detener una escritura o un comando. No se incluye en ningún rol integrado, aunque `*` ya la satisface, y un miembro limitado a un cliente o a un grupo actúa solo sobre las retenciones dentro de ese ámbito. Como con `fleet:operate`, concédela a roles personalizados solo cuando la actualización haya terminado de desplegarse, y retira las concesiones antes de volver a una versión anterior: un pod antiguo de user-management rechaza cualquier edición de un rol que la contenga.
 
-`report:write` es para los informes programados de paneles (vista previa), que todavía no están disponibles: hasta entonces, concederla no tiene efecto en esta versión. Permitirá a un miembro enviar por correo un panel publicado según una programación, leído con los permisos que ese miembro tenga en el momento del envío. En esta primera versión, un miembro limitado a clientes o grupos no puede configurar ni recibir un informe de panel. Guardar de nuevo un informe también termina una pausa, incluso la que haya puesto un administrador; para terminar un informe definitivamente hay que eliminarlo. No se incluye en ningún rol integrado, aunque `*` ya la satisface. Como con `fleet:operate`, concédela a roles personalizados solo cuando la actualización haya terminado de desplegarse.
+`report:write` es para los [informes de paneles](./board-reports.md) programados (vista previa). Permite a un miembro enviar por correo un panel publicado según una programación, leído con los permisos que ese miembro tenga en el momento del envío. Tiene efecto cuando el operador de la plataforma ha habilitado los informes de paneles para el inquilino. Un miembro limitado a clientes o grupos no puede configurar ni recibir un informe de panel. Guardar de nuevo un informe también termina una pausa, incluso la que haya puesto un administrador; para terminar un informe definitivamente hay que eliminarlo. No se incluye en ningún rol integrado, aunque `*` ya la satisface. Como con `fleet:operate`, concédela a roles personalizados solo cuando la actualización haya terminado de desplegarse.
 
 Las autoridades que no tienes aparecen atenuadas: nadie puede conceder más de lo que tiene. Un rol
 solo puede llevar autoridades del inquilino, así que nunca se ofrecen permisos de nivel de
@@ -222,6 +222,9 @@ lleva de vuelta a la página de inicio. El servidor le rechaza esas operaciones 
 rol, así que un usuario de cliente no puede cambiar tu configuración ni siquiera con un rol que se
 lo permitiría al personal. Tampoco puede ver la asignación, las facetas ni la configuración
 almacenada de un dispositivo.
+
+Hay una excepción: un [edificio](./buildings.md#customers) (vista previa) cuya dirección le envíes. En él solo
+ve las salas y los dispositivos que le corresponden.
 
 El distintivo de inquilino, arriba a la derecha, muestra a qué está limitado y su rol, por ejemplo
 **Acme · viewer** o **Acme, Ala norte · viewer** (los nombres de sus clientes y grupos y después el

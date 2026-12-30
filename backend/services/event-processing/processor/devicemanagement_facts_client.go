@@ -157,6 +157,9 @@ func (c *deviceManagementFactsClient) ActiveProfiles(ctx context.Context, tenant
 			if err != nil {
 				return nil, fmt.Errorf("profile %q: unreadable activeSince %q: %w", e.ProfileToken, e.ActiveSince, err)
 			}
+			if e.Rules == nil {
+				return nil, fmt.Errorf("profile %q: missing published rules", e.ProfileToken)
+			}
 			rules := make([]dmcontract.PublishedDetectionRule, 0, len(e.Rules))
 			for _, r := range e.Rules {
 				rules = append(rules, dmcontract.PublishedDetectionRule(r))

@@ -164,7 +164,7 @@ func TestBuildingViewClosedDoors(t *testing.T) {
 func TestBuildingViewFields(t *testing.T) {
 	post := viewHTTP(t)
 	for typ, want := range map[string][]string{
-		"BuildingView":         {"token", "name", "positionWithheld", "floors"},
+		"BuildingView":         {"token", "name", "version", "positionWithheld", "floors"},
 		"BuildingViewFloor":    {"number", "rooms"},
 		"BuildingViewRoom":     {"key", "areaToken", "outline", "devices"},
 		"BuildingViewDevice":   {"token", "position"},

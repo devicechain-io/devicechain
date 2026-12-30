@@ -23,6 +23,8 @@ export const plan = (over: Partial<BuildingPlan> = {}): BuildingPlan => ({
     { deviceToken: 'temp-1', floorKey: 'g', roomKey: 'cold', point: { x: 14, y: 2, z: 2 } },
     { deviceToken: 'tag-12', floorKey: null, roomKey: null, point: null },
   ],
+  equipment: [],
+  pipes: [],
   ...over,
 });
 

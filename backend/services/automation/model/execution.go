@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/intent"
+	o "github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
@@ -51,6 +53,9 @@ type ExecutionPermit struct {
 	ApprovalRound             int32
 }
 
+// OutcomePermit names only the frozen review and the exact terms a person started.
+type OutcomePermit struct{ PermitID, ReviewDigest, TermsDigest string }
+
 // ExecutionOffer is the terms of one finished review.
 type ExecutionOffer struct {
 	IntentID                        int64
@@ -68,6 +73,8 @@ type ExecutionOffer struct {
 // Executor is device-management's side of an acting intent. 🔴 This area holds no authority over a
 // device: it offers terms a person must start there, and confirms there that an approval still stands.
 type Executor interface {
+	OutcomePermits(context.Context, string) ([]OutcomePermit, string, error)
+	ConfirmOutcomePermit(context.Context, OutcomePermit, string) error
 	Permits(ctx context.Context) ([]ExecutionPermit, error)
 	OfferExecution(ctx context.Context, o ExecutionOffer) (*ExecutionState, error)
 	// RunWave confirms the permit, or closes it when stop says why its approval no longer stands. It
@@ -75,6 +82,8 @@ type Executor interface {
 	RunWave(ctx context.Context, permit, stop string) (string, error)
 	// WithdrawPermits closes the permits together. Without an error, none of them acts again.
 	WithdrawPermits(ctx context.Context, permits []string) error
+	// Standing is the Observer's: whether principal could run a bulk change now.
+	Standing(ctx context.Context, principal string) (StandingAnswer, error)
 }
 
 // approvedTerms reads the exact approval and judges it against the intent as it is now. standing is
@@ -111,6 +120,9 @@ func (api *Api) approvedTerms(db *gorm.DB, in *Intent, digest string, number int
 // PrepareIntentExecution hands the approved terms to device-management, where a person may start
 // them. The review must still be current in full, and every counted reviewer still qualified.
 func (api *Api) PrepareIntentExecution(ctx context.Context, token string, version int32, digest string) (*ExecutionState, error) {
+	if raw, ok := strings.CutPrefix(digest, outcomePrefix); ok {
+		return api.prepareOutcomeExecution(ctx, raw, &outcomeOperation{token: token, version: &version})
+	}
 	receipt, err := api.IntentApproval(ctx, token, version, digest)
 	if err != nil {
 		return nil, err
@@ -159,7 +171,8 @@ func (api *Api) PrepareIntentExecution(ctx context.Context, token string, versio
 
 // permitStop answers why the approval behind a permit no longer stands, or empty when it does. An error
 // means that is not known: the permit is neither confirmed nor closed, and it stops posting by itself.
-func (api *Api) permitStop(db *gorm.DB, tenant string, permit ExecutionPermit) (string, error) {
+func (api *Api) permitStop(ctx context.Context, tenant string, permit ExecutionPermit) (string, error) {
+	db := api.RDB.DB(ctx)
 	in, err := findIntent(db, tenant, permit.Token)
 	if err != nil {
 		return "", err
@@ -177,14 +190,15 @@ func (api *Api) permitStop(db *gorm.DB, tenant string, permit ExecutionPermit) (
 	if !standing {
 		return permitWithdrawn, nil
 	}
-	var rt IntentRuntime
-	if err := db.Select("owner_qualifies").Where("tenant_id = ? AND intent_id = ?", tenant, in.ID).Take(&rt).Error; err != nil {
+	// Asked now: the last evaluation's answer may be a day old.
+	owner, err := callSeam(ctx, 0, func() (StandingAnswer, error) { return api.Execution.Standing(ctx, in.Owner) })
+	if err != nil {
 		return "", err
 	}
-	if !rt.OwnerQualifies.Valid {
+	if owner.Qualifies == nil {
 		return "", errors.New("the intent owner's standing is not known")
 	}
-	if !rt.OwnerQualifies.Bool {
+	if !*owner.Qualifies {
 		return permitWithdrawn, nil
 	}
 	// device-management heeds this until the permit's first bulk change, which itself changes the plan.
@@ -214,7 +228,7 @@ func (api *Api) ConfirmPermits(ctx context.Context) error {
 	_, err = core.ForEachTenantN(ctx, tenants, permitWorkers, func(ctx context.Context, tenant string) error {
 		ctx, cancel := context.WithTimeout(ctx, permitBudget)
 		defer cancel()
-		return api.reportPermits(ctx, tenant, "")
+		return errors.Join(api.reportPermits(ctx, tenant, ""), api.reportOutcomes(ctx, true, nil))
 	})
 	return err
 }
@@ -243,7 +257,7 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 		if token != "" && permit.Token != token {
 			continue
 		}
-		stop, err := api.permitStop(api.RDB.DB(ctx), tenant, permit)
+		stop, err := api.permitStop(ctx, tenant, permit)
 		if err == nil && (token == "" || stop != "") {
 			_, err = api.Execution.RunWave(ctx, permit.ID, stop)
 		}
@@ -254,9 +268,21 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 	return errors.Join(errs...)
 }
 
-// withdrawPermits closes, in one device-management transaction, every permit open once review is off. A
-// permit started later has no lease and is judged under the new policy before it gets one.
-func (api *Api) withdrawPermits(ctx context.Context, tenant string, off IntentActuationPolicy) error {
+// Check after listing so a later generation's permits cannot be in the list.
+func (off IntentActuationPolicy) checkWithdrawal(db *gorm.DB) error {
+	current, err := readActuationPolicy(db, off.TenantId)
+	if err != nil {
+		return err
+	}
+	if current.Generation != off.Generation || current.Enabled {
+		return errors.New("the review policy was changed again")
+	}
+	return nil
+}
+
+// Fixed permits close together. Outcome permits acknowledge closure individually.
+// A permit started later has no lease and faces the new policy before it gets one.
+func (api *Api) withdrawPermits(ctx context.Context, off IntentActuationPolicy) error {
 	if api.Execution == nil {
 		return errors.New("device-management is not configured on this pod")
 	}
@@ -266,21 +292,17 @@ func (api *Api) withdrawPermits(ctx context.Context, tenant string, off IntentAc
 	if err != nil {
 		return err
 	}
-	current, err := readActuationPolicy(api.RDB.DB(ctx), tenant)
-	if err != nil {
+	if err := off.checkWithdrawal(api.RDB.DB(ctx)); err != nil {
 		return err
 	}
-	if current.Generation != off.Generation {
-		return errors.New("the review policy was changed again")
-	}
 	if len(permits) == 0 {
-		return nil
+		return api.reportOutcomes(ctx, false, &off)
 	}
 	ids := make([]string, len(permits))
 	for i, permit := range permits {
 		ids[i] = permit.ID
 	}
-	return api.Execution.WithdrawPermits(ctx, ids)
+	return errors.Join(api.Execution.WithdrawPermits(ctx, ids), api.reportOutcomes(ctx, false, &off))
 }
 
 // stopActing tells device-management at once that a person suspended, retired or revoked, or published
@@ -298,5 +320,78 @@ func (api *Api) stopActing(ctx context.Context, tenant, token string) {
 	if err := api.reportPermits(ctx, tenant, token); err != nil {
 		log.Warn().Err(err).Str("tenant", tenant).Str("intent", token).
 			Msg("Unable to tell device-management at once that an intent may no longer act; the next pass tells it again")
+	}
+}
+
+// An older service has no outcome permits. Once a permit is listed, withdrawal
+// needs a positive acknowledgment even during rollout.
+func (api *Api) reportOutcomes(ctx context.Context, renew bool, off *IntentActuationPolicy) error {
+	driver := api.Execution
+	if driver == nil || renew && !api.OutcomePreview {
+		return nil
+	}
+	// A permit needs a review stored here, and reviews are kept. A tenant without one
+	// must not wait for, or fail on, a question about outcomes.
+	var reviews []OutcomeApproval
+	if err := api.RDB.DB(ctx).Select("digest").Limit(1).Find(&reviews).Error; err != nil || len(reviews) == 0 {
+		return err
+	}
+	var result error
+	for after := ""; ; {
+		rows, next, err := driver.OutcomePermits(ctx, after)
+		if after == "" && errors.Is(err, ErrSeamUnserved) {
+			return result
+		}
+		if err != nil {
+			return errors.Join(result, err)
+		}
+		// Policy shutdown withdraws the whole page, even if the original
+		// review is unreadable. Fence the list against a later opt-in.
+		if off != nil {
+			if err := off.checkWithdrawal(api.RDB.DB(ctx)); err != nil {
+				return errors.Join(result, err)
+			}
+		}
+		for _, p := range rows {
+			if off != nil {
+				result = errors.Join(result, driver.ConfirmOutcomePermit(ctx, p, permitWithdrawn))
+				continue
+			}
+			var offer *o.Offer
+			if renew {
+				offer = new(o.Offer)
+			}
+			err := api.checkOutcome(ctx, p.ReviewDigest, nil, offer, true, nil)
+			switch CodeOf(err) {
+			case CodeVersionMismatch, CodeActuationOff, "OUTCOME_POLICY_CHANGED", "OUTCOME_REVOKED", "OUTCOME_EXPIRED", "OUTCOME_REFUSED":
+				err = driver.ConfirmOutcomePermit(ctx, p, permitWithdrawn)
+			default:
+				if err != nil || !renew {
+					break
+				}
+				if digest, e := offer.TermsDigest(); e != nil || digest != p.TermsDigest {
+					err = refuse(CodeStaleEvidence, "outcome terms changed")
+				} else {
+					err = driver.ConfirmOutcomePermit(ctx, p, "")
+				}
+			}
+			if err != nil && (!renew || !errors.Is(err, ErrSeamUnserved)) {
+				result = errors.Join(result, err)
+			}
+		}
+		if next == "" {
+			return result
+		}
+		after = next
+	}
+}
+
+// Best effort after a publication change, including a lost commit reply.
+// Only withdraw. A later minute pass retries any unanswered request.
+func (api *Api) stopStaleOutcomes(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := api.reportOutcomes(ctx, false, nil); err != nil {
+		log.Warn().Err(err).Msg("Unable to withdraw stale outcome permits")
 	}
 }

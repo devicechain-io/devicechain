@@ -16,8 +16,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/geo"
 )
 
-// Integer millimetres make all orientation and area tests exact. Even 64
-// cross products of differences up to 20,000,000 fit comfortably in int64.
 type mmPoint struct{ x, y int64 }
 
 func (p planPoint) mm() mmPoint {
@@ -25,36 +23,22 @@ func (p planPoint) mm() mmPoint {
 	return mmPoint{xy[0], xy[1]}
 }
 
-func side(a, b, p mmPoint) int64 {
-	return (b.x-a.x)*(p.y-a.y) - (b.y-a.y)*(p.x-a.x)
+func (r buildingRoom) planarRing() (geo.PlanarRing, error) {
+	corners := make([][2]float64, len(r.Polygon))
+	for i, p := range r.Polygon {
+		corners[i] = p
+	}
+	return geo.NewPlanarRing(corners)
 }
 
-func between(a, b, p mmPoint) bool {
-	return min(a.x, b.x) <= p.x && p.x <= max(a.x, b.x) && min(a.y, b.y) <= p.y && p.y <= max(a.y, b.y)
-}
-
-// contains includes the wall of the selected room. Count a ray through a
-// vertex just once by taking the lower end of each edge and omitting the top.
 func (r buildingRoom) contains(x, y float64) bool {
+	// Plans round decimal ties before containment. Computed fixes use binary rounding.
 	q := planPoint{roundToScale(x, 3), roundToScale(y, 3)}
-	if !(math.Hypot(q[0], q[1]) <= geo.MaxBoxDistanceM) || len(r.Polygon) < 3 {
+	if !(math.Hypot(q[0], q[1]) <= geo.MaxBoxDistanceM) {
 		return false
 	}
-	p := q.mm()
-	inside := false
-	a := r.Polygon[len(r.Polygon)-1].mm()
-	for _, v := range r.Polygon {
-		b := v.mm()
-		s := side(a, b, p)
-		if s == 0 && between(a, b, p) {
-			return true
-		}
-		if (a.y > p.y) != (b.y > p.y) && (s > 0) == (b.y > a.y) {
-			inside = !inside
-		}
-		a = b
-	}
-	return inside
+	ring, err := r.planarRing()
+	return err == nil && ring.Contains(q[0], q[1])
 }
 
 // Origin is the frame origin in picture pixels (right, down). The image's
@@ -123,38 +107,21 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop, keys map[string]bool) e
 		if n < 3 || n > 64 {
 			return &RoomRefusal{Room: r.Key, Reason: RoomCorners}
 		}
-		ring := make([]mmPoint, n)
 		for j, p := range r.Polygon {
 			p = planPoint{roundToScale(p[0], 3), roundToScale(p[1], 3)}
 			if !b.containsPoint(p) {
 				return &RoomRefusal{Room: r.Key, Reason: RoomOutside}
 			}
-			r.Polygon[j], ring[j] = p, p.mm()
+			r.Polygon[j] = p
 		}
-		var area int64
-		for j, a := range ring {
-			next := (j + 1) % n
-			end := ring[next]
-			area += side(mmPoint{}, a, end)
-			for k, c := range ring[:j] {
-				d := ring[k+1]
-				if a == c || (k+1 != j && next != k && intersects(a, end, c, d)) {
-					return &RoomRefusal{Room: r.Key, Reason: RoomCrosses}
-				}
-			}
-			prev := ring[(j+n-1)%n]
-			if side(prev, a, end) == 0 && !between(prev, end, a) {
-				return &RoomRefusal{Room: r.Key, Reason: RoomCrosses}
-			}
-		}
-		if area == 0 {
+		ring, err := r.planarRing()
+		if err != nil {
 			return &RoomRefusal{Room: r.Key, Reason: RoomCrosses}
 		}
-		for j, a := range ring {
-			end := ring[(j+1)%n]
-			if a.y != end.y {
-				enter := (a.y > end.y) == (area > 0)
-				if a.y > end.y {
+		for a, end := range ring.EdgesMM {
+			if a[1] != end[1] {
+				enter := a[1] > end[1]
+				if enter {
 					a, end = end, a
 				}
 				edges = append(edges, planEdge{a, end, enter, i})
@@ -176,18 +143,11 @@ func validateRooms(rooms []buildingRoom, b PlanBackdrop, keys map[string]bool) e
 	return &RoomRefusal{Room: rooms[later].Key, Reason: RoomOverlaps}
 }
 
-func intersects(a, b, c, d mmPoint) bool {
-	u, v, w, z := side(a, b, c), side(a, b, d), side(c, d, a), side(c, d, b)
-	return u == 0 && between(a, b, c) || v == 0 && between(a, b, d) ||
-		w == 0 && between(c, d, a) || z == 0 && between(c, d, b) ||
-		cmp.Compare(u, 0)*cmp.Compare(v, 0) < 0 && cmp.Compare(w, 0)*cmp.Compare(z, 0) < 0
-}
-
 // Between consecutive vertex heights each horizontal scan must alternate
 // entering and leaving rooms. Horizontal walls have no interior height.
 // Coincident walls sort exit before entry, so either winding shares a wall.
 type planEdge struct {
-	lo, hi mmPoint
+	lo, hi [2]int64
 	enter  bool
 	room   int
 }
@@ -195,13 +155,13 @@ type planEdge struct {
 // Compare at the start of the common y interval, then by slope. Any
 // subsequent change of order is a proper crossing, checked on adjacency.
 func wallOrder(a, b *planEdge) int {
-	if a.lo.y > b.lo.y {
+	if a.lo[1] > b.lo[1] {
 		return -wallOrder(b, a)
 	}
-	if s := side(a.lo, a.hi, b.lo); s != 0 {
+	if s := geo.PlanarSide(a.lo, a.hi, b.lo); s != 0 {
 		return cmp.Compare(s, 0)
 	}
-	if s := side(a.lo, a.hi, b.hi); s != 0 {
+	if s := geo.PlanarSide(a.lo, a.hi, b.hi); s != 0 {
 		return cmp.Compare(s, 0)
 	}
 	if a.enter != b.enter {
@@ -221,26 +181,26 @@ func disjointRooms(edges []planEdge) error {
 		starts[i] = &edges[i]
 	}
 	ends := slices.Clone(starts)
-	slices.SortFunc(starts, func(a, b *planEdge) int { return cmp.Compare(a.lo.y, b.lo.y) })
-	slices.SortFunc(ends, func(a, b *planEdge) int { return cmp.Compare(a.hi.y, b.hi.y) })
+	slices.SortFunc(starts, func(a, b *planEdge) int { return cmp.Compare(a.lo[1], b.lo[1]) })
+	slices.SortFunc(ends, func(a, b *planEdge) int { return cmp.Compare(a.hi[1], b.hi[1]) })
 	active := make([]*planEdge, 0, len(edges))
 	cross := func(i int) bool {
 		if i <= 0 || i >= len(active) {
 			return false
 		}
 		a, b := active[i-1], active[i]
-		return side(a.lo, a.hi, b.hi) > 0 && side(b.lo, b.hi, a.hi) < 0
+		return geo.PlanarSide(a.lo, a.hi, b.hi) > 0 && geo.PlanarSide(b.lo, b.hi, a.hi) < 0
 	}
 	overlap := errors.New("room interiors overlap")
 	var changed []*planEdge
 	for len(ends) > 0 {
 		// Stop at every end too: a notch can close over another room there.
-		y := ends[0].hi.y
+		y := ends[0].hi[1]
 		if len(starts) > 0 {
-			y = min(y, starts[0].lo.y)
+			y = min(y, starts[0].lo[1])
 		}
 		changed = changed[:0]
-		for len(ends) > 0 && ends[0].hi.y <= y {
+		for len(ends) > 0 && ends[0].hi[1] <= y {
 			i, found := slices.BinarySearchFunc(active, ends[0], wallOrder)
 			if !found {
 				return overlap
@@ -254,7 +214,7 @@ func disjointRooms(edges []planEdge) error {
 				changed = append(changed, active[i-1])
 			}
 		}
-		for len(starts) > 0 && starts[0].lo.y == y {
+		for len(starts) > 0 && starts[0].lo[1] == y {
 			e := starts[0]
 			starts = starts[1:]
 			i, _ := slices.BinarySearchFunc(active, e, wallOrder)
@@ -267,7 +227,7 @@ func disjointRooms(edges []planEdge) error {
 		// After all starts at this height, check both neighbours of every
 		// added wall, and of the wall left of every removed one.
 		for _, e := range changed {
-			if e.hi.y <= y {
+			if e.hi[1] <= y {
 				continue
 			}
 			i, _ := slices.BinarySearchFunc(active, e, wallOrder)

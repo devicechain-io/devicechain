@@ -578,6 +578,8 @@ var sweepTokenArgs = map[string]string{
 // are different facts, and collapsing them into silence is how a hole becomes invisible.
 // A reader scanning the sweep's output sees each one printed, with its sentence.
 var sweepExemptions = map[string]string{
+	"device-management.exportAutomationPackage": packagesPreviewOff,
+	"device-management.planAutomationPackage":   packagesPreviewOff,
 	"dashboard-management.dashboardShareLinks": "it lists a dashboard's public share links and is refused " +
 		"unless the deployment lists the tenant in DC_DASHBOARD_SHARE_LINK_TENANTS (an environment setting of the " +
 		"dashboard-management pods, off by default), so on a drill instance it answers with an error by design, not a " +
@@ -659,6 +661,8 @@ var sweepExemptions = map[string]string{
 		"readable again), so there is no stored shape for the drill to read back through it",
 	"device-management.previewSelector": "an authoring preview: it evaluates a selector expression " +
 		"the CALLER writes, so there is no stored row for the drill to reach through it",
+	"device-management.reviewZone": "an authoring preview: it canonicalizes a zone document the CALLER is " +
+		"drawing, and is refused while the zones Preview is off, which is what the seeded instance runs",
 	"device-management.testMetricFormula": "an authoring preview: it evaluates a formula and a sample " +
 		"the CALLER writes against a profile's draft, and stores nothing, so there is no stored row for " +
 		"the drill to reach through it",
@@ -761,6 +765,8 @@ var sweepExemptions = map[string]string{
 		"proposal authority (which only an act:* OAuth grant or an agent service account's mint derives), " +
 		"and refuses a tenant administrator's console token by design; the policy rows it reads are swept " +
 		"through agentPolicy and seeded by the agent-policy entity",
+	"device-management.previewBuildingPublication": "requires the room fence Preview and a draft revision. The probe enables neither building nor zone writes.",
+
 	"device-management.buildings":         buildingsPreviewOff,
 	"device-management.buildingsByToken":  buildingsPreviewOff,
 	"device-management.publishedBuilding": buildingsPreviewOff,
@@ -768,6 +774,8 @@ var sweepExemptions = map[string]string{
 	"device-management.buildingDraft":     buildingsPreviewOff,
 	"device-management.buildingVersion":   buildingsPreviewOff,
 	"device-management.buildingVersions":  buildingsPreviewOff,
+	"device-management.buildingReportedPositions": "returns null with buildings Preview off. The HTTP tests place " +
+		"reported positions under a customer scope with Preview on.",
 	"device-management.previewDelegatedAlarmAck": "requires alarms visible under a selected customer and the " +
 		"staged alarm:propose-delegated-ack grant. The probe cannot hold that grant and raises no alarms.",
 	"device-management.delegatedAlarmAckReceipt": "reads the caller's own submission by token under the staged " +
@@ -821,6 +829,10 @@ var sweepExemptions = map[string]string{
 	"automation.previewIntentActivation":            "takes a token AND a published version and refuses unless the tenant has opted in and the intent has held SHADOW on that version for at least 24 hours with a fresh completed observation; the seed holds only a DRAFT intent and never publishes it, so every value the probe could send answers a refusal and reads nothing. It holds no row of its own and writes none. The rows it reads are swept through intent, intentVersions and intentPlans",
 	"device-management.configurationKeyStateDigest": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads devices, attributes, profile versions and group versions, which the sweep reads through their own doors",
 	"device-management.configurationKeyStateCounts": "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it counts the desired records and reported configuration of devices the sweep reads through their own doors",
+	"automation.checkOutcomeIntent":                 "The outcome preview is disabled and the probe has no qualified equipment.",
+	"device-management.inspectOutcomeTarget":        "Only the area-bound automation service can inspect an outcome target.",
+	"device-management.observeOutcomes":             "Only the automation service may observe retained outcome evidence. The user sweep has no service token.",
+	"device-management.outcomePermits":              "Only the automation service may page outcome leases. The user sweep has no service token.",
 	"device-management.configurationKeyState":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it pages the rows configurationKeyStateDigest summarizes",
 	"device-management.groupTargetsIntersect":       "answers only a SERVICE token whose subject is the automation service (the intent observation seam); the tenant administrator this probe runs as is refused by design. It holds no row of its own: it reads the devices and group versions the sweep reads through their own doors",
 	"device-management.previewIntentExecution":      "answers only the automation service, so the tenant administrator running this sweep is refused. It owns no rows and reads the same group, device, configuration and claim evidence as the individual queries",

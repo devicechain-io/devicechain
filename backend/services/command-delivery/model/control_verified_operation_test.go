@@ -75,7 +75,7 @@ func TestApplyControlOperationRefusesAnOpenedOperationPastItsDeadline(t *testing
 	api, ctx := commandActivationFixture(t)
 	op := commandOwnerFixture(control.ModeShadow, time.Now().UTC().Truncate(time.Microsecond))
 	op.Action = controljournal.ReceiptStaged
-	op.Deadline = time.Now().UTC().Truncate(time.Microsecond).Add(500 * time.Millisecond)
+	op.Deadline = time.Now().UTC().Truncate(time.Microsecond).Add(2 * time.Second) // Open has to get in first.
 	o := ownerqual.New(t, op.Boot)
 	bound := o.Bind(t, ctx, &op)
 	opened := o.Open(t, op)

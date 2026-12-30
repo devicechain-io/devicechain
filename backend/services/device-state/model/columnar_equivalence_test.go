@@ -104,7 +104,7 @@ func legacyLocations(tx *gorm.DB, rows []LatestLocation) error {
 	return tx.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "tenant_id"}, {Name: "device_token"}},
 		DoUpdates: clause.AssignmentColumns([]string{"latitude", "longitude", "elevation", "accuracy", "speed",
-			"heading", "occurred_time", "updated_at"}),
+			"heading", "vertical_accuracy", "vertical_accuracy_at", "occurred_time", "updated_at"}),
 		Where: clause.Where{Exprs: []clause.Expression{
 			clause.Expr{SQL: "latest_locations.occurred_time < excluded.occurred_time"}}},
 	}).CreateInBatches(&rows, upsertChunk).Error

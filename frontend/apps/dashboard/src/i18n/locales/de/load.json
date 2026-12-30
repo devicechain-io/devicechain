@@ -3,7 +3,7 @@
   "definitionPlaceholder": "Exportierte Dashboard-Definition einfügen…",
   "errorDashboardFetchFailed": "Das Dashboard konnte nicht geladen werden: {{detail}}",
   "errorDashboardForbidden": "Sie haben keinen Zugriff auf Dashboards in diesem Mandanten.",
-  "errorDashboardNotFound": "In diesem Mandanten existiert kein Dashboard mit diesem Token.",
+  "errorDashboardNotFound": "In diesem Mandanten existiert kein Dashboard mit dieser ID.",
   "errorDashboardNotPublished": "Dieses Dashboard wurde noch nicht veröffentlicht. Bitten Sie eine Autorin oder einen Autor, es zu veröffentlichen.",
   "errorDefinitionInvalid": "Definition: {{detail}}",
   "errorDefinitionTooLarge": "Die Definition ist zu groß (über {{limit}} MiB).",
@@ -12,9 +12,9 @@
   "errorManifestDropped_other": "Bindungsmanifest: {{slots}} wurden ignoriert – prüfen Sie die Form (kind + deviceToken oder anchor mit einem targetToken).",
   "errorManifestInvalid": "Bindungsmanifest: {{detail}}",
   "errorManifestNotObject": "Das Bindungsmanifest muss ein JSON-Objekt aus Slot → Bindung sein.",
-  "listEmpty": "Für Sie wurden noch keine Dashboards veröffentlicht. Bitten Sie eine Autorin oder einen Autor, eines zu veröffentlichen oder freizugeben, oder öffnen Sie unten eines über sein Token.",
+  "listEmpty": "Für Sie wurden noch keine Dashboards veröffentlicht. Bitten Sie eine Autorin oder einen Autor, eines zu veröffentlichen oder freizugeben, oder öffnen Sie unten eines über seine ID.",
   "listHeading": "Ihre Dashboards",
-  "listMore": "Die ersten 200 werden angezeigt. Öffnen Sie weitere unten über ihr Token.",
+  "listMore": "Die ersten 200 werden angezeigt. Öffnen Sie weitere unten über ihre ID.",
   "loadPublished": "Veröffentlichtes laden",
   "loading": "Wird geladen…",
   "manifestLabel": "Bindungsmanifest (JSON, optional)",
@@ -23,6 +23,6 @@
   "render": "Darstellen",
   "title": "Dashboard laden",
   "tokenHint": "Ruft die zuletzt veröffentlichte Version dieses Dashboards ab.",
-  "tokenLabel": "Dashboard-Token",
+  "tokenLabel": "Dashboard-ID",
   "tokenPlaceholder": "ops-overview"
 }

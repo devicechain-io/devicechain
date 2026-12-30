@@ -36,6 +36,7 @@ async function open(served: Served, subject = 'bob') {
       return served.post?.(path) ?? new Response(null, { status: 204 });
     }
     if (path === '') return Response.json(instance);
+    if (path === '/capabilities') return Response.json({ mode: instance.mode, executableActions: [], reason: 'NotExecutableInThisBuild' });
     if (path === '/management') {
       const answer = served.management ?? { state: 'managed', planDigest: digest };
       return answer instanceof Response ? answer.clone() : Response.json(answer);
@@ -54,10 +55,10 @@ async function open(served: Served, subject = 'bob') {
   const router = createMemoryRouter(routes(identity), { initialEntries: ['/projects/alpha/instances/one/changes'] });
   render(<RouterProvider router={router} />);
   await screen.findByRole('heading', { level: 1, name: en.changes.title.replace('{{name}}', 'factory') });
-  return { posts, send };
+  return { posts, send, router };
 }
 
-const click = async (name: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name })); });
+const click = async (name: string, role = 'button') => act(async () => { fireEvent.click(screen.getByRole(role, { name })); });
 function choose(name: string, option: string) {
   fireEvent.click(screen.getByRole('combobox', { name }));
   fireEvent.click(screen.getByRole('option', { name: option }));
@@ -77,6 +78,13 @@ it('shows the owner the exact command, then lets the provider confirm', async ()
   const { posts } = await open({ management: { state: 'awaitingProvider', planDigest: digest } });
   await click(en.changes.confirmManagement);
   expect(posts).toEqual([{ path: '/management', body: { digest } }]);
+});
+
+it('leads back to the instance', async () => {
+  const { router } = await open({});
+  await click(en.changes.back, 'link');
+  expect(router.state.location.pathname).toBe('/projects/alpha/instances/one');
+  expect(await screen.findByRole('heading', { level: 1, name: 'factory' })).toBeTruthy();
 });
 
 it('requests only a checked change, and repeats it under one identifier', async () => {

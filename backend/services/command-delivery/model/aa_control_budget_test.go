@@ -114,7 +114,7 @@ func TestHandoffRechecksAfterBudgetWait(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, won)
 			db := api.RDB.DB(ctx)
-			until := time.Now().UTC().Add(300 * time.Millisecond)
+			until := time.Now().UTC().Add(2 * time.Second) // The budget read has to start first.
 			if expiry == "claims" {
 				var v commandControlVerdict
 				require.NoError(t, db.Take(&v).Error)

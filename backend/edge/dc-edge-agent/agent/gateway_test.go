@@ -572,7 +572,7 @@ func TestUpgradedStoreWithTheWideFilterDrainsItsBacklog(t *testing.T) {
 	// durable, and a backlog for this tenant and another one.
 	const wide = "test.*.devices.*.events"
 	old := newAgent(t, cfg, nil)
-	srv, err := old.newServer(false)
+	srv, err := old.newServer(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -21,6 +22,7 @@ func bindingPostgres(t *testing.T) (*pgFixture, *Building) {
 	t.Cleanup(func() { unitWaitLimit = was })
 	unitWaitLimit = "20s"
 	f := newPgFixture(t)
+	f.ctx = auth.WithClaims(f.ctx, &auth.Claims{Authorities: []string{string(auth.LocationInstalledRead)}})
 	f.api.SessionKicker = nil
 	create := func(token string) string {
 		d, err := f.api.CreateDevice(f.ctx, &DeviceCreateRequest{Token: token, DeviceTypeToken: "dt-a"})
@@ -79,6 +81,18 @@ func TestBindingPublishFirstPostgres(t *testing.T) {
 	live, err := f.api.PublishedBuilding(f.ctx, "hq")
 	require.NoError(t, err)
 	require.NotContains(t, string(live.Version.Document), "motor")
+	// Without the right to installed positions the plan still lists both, and its document has neither.
+	reader := auth.WithClaims(f.ctx, &auth.Claims{Authorities: []string{string(auth.DeviceRead)}})
+	live, err = f.api.PublishedBuilding(reader, "hq")
+	require.NoError(t, err)
+	require.NotEmpty(t, live.Equipment)
+	require.Len(t, live.Pipes, 1)
+	for _, e := range live.Equipment {
+		require.Nil(t, e.Binding.Device, e.Key)
+	}
+	require.Equal(t, "meter", live.Pipes[0].Binding.Device.Token)
+	require.NotContains(t, string(live.Version.Document), `"base"`)
+	require.NotContains(t, string(live.Version.Document), "meter")
 }
 
 func TestBindingRollbackReusePostgres(t *testing.T) {

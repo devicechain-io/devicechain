@@ -25,6 +25,7 @@ var frontendDocumentGroups = []struct {
 	names string
 }{
 	{"packages/dashboards/src/queries.ts", "device-management", "CUSTOMER_DEVICES ANCHOR_DEVICES DEVICES_BY_TOKEN DEVICE_NAMES DECLARED_METRICS METRIC_NAMES LIST_DEVICES LIST_CUSTOMERS LIST_AREAS LIST_ASSETS GROUP_DEVICES TYPE_DEVICES"},
+	{"packages/dashboards/src/building.ts", "device-management", "VIEW SWITCHED_ON AREA_NAMES"},
 	{"packages/dashboards/src/chart-notes.ts", "dashboard-management", "CHART_NOTES CREATE_NOTE UPDATE_NOTE DELETE_NOTE"},
 	{"packages/dashboards/src/queries.ts", "event-management", "BUCKETED_MEASUREMENTS"},
 	{"packages/dashboards/src/map-entities.ts", "device-management", "ASSETS AREAS MAP_GEOFENCES"},

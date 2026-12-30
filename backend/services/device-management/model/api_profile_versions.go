@@ -118,6 +118,13 @@ func (api *Api) assembleProfileSnapshot(profile *DeviceProfile, metrics []*Metri
 	if err = ValidateConfigurationDeclaration(configuration); err != nil {
 		return nil, fmt.Errorf("cannot publish device profile: invalid configuration declaration: %w", err)
 	}
+	var declaration json.RawMessage
+	if profile.OutcomeDeclaration != nil {
+		declaration = json.RawMessage(*profile.OutcomeDeclaration)
+		if err := validateOutcome(declaration, profile.Token, metrics, configuration); err != nil {
+			return nil, err
+		}
+	}
 	var decoder json.RawMessage
 	if d := profile.DecoderDeclaration; d != nil && len(*d) > 0 {
 		if len(*d) > payloaddecode.MaxDocumentBytes {
@@ -151,7 +158,7 @@ func (api *Api) assembleProfileSnapshot(profile *DeviceProfile, metrics []*Metri
 		}
 	}
 	raw, err := json.Marshal(ProfileSnapshot{Metrics: metrics, Commands: commands, Rules: rules, Location: location,
-		Configuration: configuration, Decoder: decoder, SemanticPackVersions: semanticPackVersionsFor(bound),
+		Configuration: configuration, Decoder: decoder, Outcome: declaration, SemanticPackVersions: semanticPackVersionsFor(bound),
 		CapabilityBindings: bindingDraft.Bindings})
 	if err != nil {
 		return nil, err
@@ -426,6 +433,19 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 			return err
 		}
 		version.Version = maxVersion + 1
+		if newSnap.Outcome != nil {
+			if profile.Token != token {
+				return conflict.New("profile token changed during publish; read it and retry")
+			}
+			newSnap.Outcome, err = outcomeDocument(newSnap.Outcome, fmt.Sprintf("%s@%d", profile.Token, version.Version))
+			if err != nil {
+				return err
+			}
+			version.Snapshot, err = json.Marshal(newSnap)
+			if err != nil {
+				return err
+			}
+		}
 		if review != nil {
 			if err = consumeAutomationReview(tx, review, version.Version, now); err != nil {
 				return err
@@ -471,7 +491,7 @@ func (api *Api) PublishDeviceProfileReviewed(ctx context.Context, token string,
 		// state, not the mutable draft.
 		evictions, changed, err = api.syncProfileScopeRefsAndEnroll(ctx, tx, profile.ID, scopedRulesInSnapshot(newSnap))
 		return err
-	}, attributeActivationTx(db, attributeClaimsEnabled)...)
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}
@@ -661,6 +681,15 @@ func (api *Api) RollbackDeviceProfileWithReason(ctx context.Context, token strin
 	// the other direction, a rollback onto a version whose decoder names a library this build does
 	// not know. Refusing is the loud answer; activating it would make every integration uplink of
 	// the profile fail at resolve.
+	if targetSnap.Outcome != nil {
+		draft, err := outcomeDocument(targetSnap.Outcome, "")
+		if err != nil {
+			return nil, err
+		}
+		if err := validateOutcome(draft, token, targetSnap.Metrics, targetSnap.Configuration); err != nil {
+			return nil, err
+		}
+	}
 	if err := api.checkRollbackPayloadDecoder(ctx, target.Snapshot, token, version); err != nil {
 		return nil, err
 	}
@@ -725,7 +754,7 @@ func (api *Api) RollbackDeviceProfileWithReason(ctx context.Context, token strin
 		// the same transaction as the pointer flip.
 		evictions, changed, err = api.syncProfileScopeRefsAndEnroll(ctx, tx, profile.ID, scopedRulesInSnapshot(targetSnap))
 		return err
-	}, attributeActivationTx(db, attributeClaimsEnabled)...)
+	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, mapAutomationReviewGuard(err)
 	}

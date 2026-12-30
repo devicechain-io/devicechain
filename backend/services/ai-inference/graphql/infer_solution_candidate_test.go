@@ -46,7 +46,7 @@ func TestInferSolutionCandidate(t *testing.T) {
 		sentCap       float64
 		wantErr       string
 	}{
-		{name: "served, output capped", claims: service("event-processing"), promptBytes: 100, configuredCap: 8000, sentCap: aiwire.SolutionOutputTokens},
+		{name: "served, output capped", claims: service("event-processing"), promptBytes: 100, configuredCap: 16000, sentCap: aiwire.SolutionOutputTokens},
 		{name: "a lower configured cap wins", claims: service("event-processing"), promptBytes: 100, configuredCap: 500, sentCap: 500},
 		{name: "largest prompt", claims: service("event-processing"), promptBytes: aiwire.SolutionPromptBytes, configuredCap: 500, sentCap: 500},
 		{name: "prompt too large", claims: service("event-processing"), promptBytes: aiwire.SolutionPromptBytes + 1, configuredCap: 500, wantErr: "maximum size"},

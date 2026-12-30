@@ -155,7 +155,23 @@ consulta sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckRec
 usa `delegatedAlarmAckForReview`, `approveDelegatedAlarmAck` y `rejectDelegatedAlarmAck`.
 Todo el flujo queda **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
-La consulta `buildingView` de device-management está en Preview y puede cambiar en una versión menor.
+**Planos de edificios (vista previa).** En device-management: las consultas `buildings`, `buildingsByToken`, `publishedBuilding`,
+`buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` y `buildingDraft`; las mutaciones `createBuilding`, `saveBuildingDraft`, `refreshBuildingFrame`,
+`publishBuilding`, `rollbackBuilding`, `deleteBuilding`, `placeDevice` y `unplaceDevice`; el documento del plano que transportan
+(`schemaVersion` de 1 a 3); las direcciones que guardan y leen las imágenes de planta; y las páginas
+[Edificios](../user-guide/buildings.md) de la consola. Promoción: la regla predeterminada de dos versiones menores.
+
+La vista previa de geocercas de sala incluye `roomFences` en `publishedBuilding`, `roomOwner` en `GeoFence`, `roomRules` en `buildingDraft`, `bindRoomFence`, `retireRoomFence`, `previewBuildingPublication` y el argumento opcional `roomConfirmations` de `publishBuilding`.
+
+El widget de edificio para paneles también está en vista previa: el ID de widget `building` con sus opciones; en
+`@devicechain/dashboards`, los tipos `BuildingRead`, `BuildingRoomView` y `BuildingView`, y el método `readBuilding` de
+`WidgetDataSource` y `DashboardHub`; y el control de ajustes `building-token`. Promoción: la regla predeterminada de dos
+versiones menores.
+
+Dos puntos de entrada de npm están en vista previa: `@devicechain/widgets/scada`, que convierte una lectura en el estado de un
+símbolo de proceso, y `@devicechain/widget-sdk/thresholds`, que encuentra la banda de severidad de un valor sin React.
+Promoción: la regla predeterminada de dos versiones menores. Los demás
+[puntos de entrada](../reference/npm-packages.md) de ambos paquetes siguen cubiertos.
 
 Las superficies GraphQL en vista previa incluyen sus tipos de entrada y resultado exclusivos, campos,
 argumentos y valores de enumeración, con la misma condición de promoción que sus operaciones.

@@ -24,18 +24,37 @@ func lockBuildingEdit(tx *gorm.DB, token, expectedUpdatedAt string) (*Building, 
 	if err := rdb.RefuseIfMoved(b.UpdatedAt, &expectedUpdatedAt, ErrBuildingConflict); err != nil {
 		return nil, err
 	}
+	// Check the locked draft too. A plain replacement could erase equipment.
+	if err := checkStoredPlanAccess(tx.Statement.Context, b.Draft); err != nil {
+		return nil, err
+	}
 	return b, nil
 }
 
 // Reuse the frozen frame even when its revision has aged out of history.
 func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, error) {
+	plan, err := publicationPlan(tx, raw)
+	if err != nil {
+		return nil, err
+	}
+	return plan, lockPlanReferences(tx, b, plan)
+}
+
+func publicationPlan(tx *gorm.DB, raw []byte) (*buildingPlan, error) {
 	plan, _, err := readBuildingDocument(raw, true)
 	if err != nil {
+		return nil, err
+	}
+	if err := plan.checkPositions(tx.Statement.Context); err != nil {
 		return nil, err
 	}
 	if err := plan.checkWrite(); err != nil {
 		return nil, err
 	}
+	return plan, nil
+}
+
+func lockPlanFrame(tx *gorm.DB, b *Building, plan *buildingPlan) (*LocalFrame, error) {
 	frame, err := rdb.LockPinned[LocalFrame](tx, b.FrameId, "SHARE")
 	if err != nil {
 		return nil, err
@@ -43,13 +62,20 @@ func checkBuildingVersion(tx *gorm.DB, b *Building, raw []byte) (*buildingPlan, 
 	if plan.Frame.ID != fmt.Sprint(frame.ID) || plan.Frame.Token != frame.Token {
 		return nil, ErrBuildingConflict
 	}
+	return frame, nil
+}
+
+func lockPlanReferences(tx *gorm.DB, b *Building, plan *buildingPlan) error {
+	if _, err := lockPlanFrame(tx, b, plan); err != nil {
+		return err
+	}
 	if err := lockBuildingAreas(tx, plan); err != nil {
-		return nil, err
+		return err
 	}
 	if err := lockBuildingPictures(tx, b.ID, plan); err != nil {
-		return nil, err
+		return err
 	}
-	return plan, nil
+	return nil
 }
 
 func lockBuildingPictures(tx *gorm.DB, buildingID uint, plan *buildingPlan) error {
@@ -80,10 +106,22 @@ func lockBuildingPictures(tx *gorm.DB, buildingID uint, plan *buildingPlan) erro
 }
 
 // PublishBuilding consumes the edit timestamp so a replay cannot publish twice.
-func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string) (*BuildingVersion, error) {
+func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string, approvals ...ZoneConfirmation) (*BuildingVersion, error) {
+	if approvals != nil && !api.RoomFencesPreview() {
+		return nil, ErrFeatureOff
+	}
+	return api.publishBuilding(ctx, token, expectedUpdatedAt, expectedEpoch, publishedBy, approvals)
+}
+
+func (api *Api) publishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string, approvals []ZoneConfirmation) (*BuildingVersion, error) {
 	if err := refuseScopedWrite(ctx); err != nil {
 		return nil, err
 	}
+	caps := geoFenceCapsNotNeeded()
+	if len(approvals) > 0 {
+		caps = api.geoFenceCaps(ctx)
+	}
+	var minted *GeoFenceSetVersion
 	var v BuildingVersion
 	var changes positionChanges
 	db := api.RDB.DB(ctx)
@@ -109,8 +147,16 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		if previous.Version == math.MaxInt32 {
 			return errors.New("building version limit reached")
 		}
-		plan, err := checkBuildingVersion(tx, b, b.Draft)
+		plan, err := publicationPlan(tx, b.Draft)
 		if err != nil {
+			return err
+		}
+		write, set, err := api.publishRooms(tx, b, plan, approvals, caps)
+		if err != nil {
+			return err
+		}
+		minted = set
+		if err := lockPlanReferences(tx, b, plan); err != nil {
 			return err
 		}
 		v = BuildingVersion{BuildingId: b.ID, Version: previous.Version + 1, Document: b.Draft, PublishedBy: publishedBy}
@@ -126,11 +172,12 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict); err != nil {
 			return err
 		}
-		return trimBuildingHistory(tx, &v)
+		return write.finish(tx, trimBuildingHistory(tx, &v))
 	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
+	api.announceMintedGeoFenceSet(ctx, minted)
 	changes.evict(api, ctx)
 	return &v, nil
 }
@@ -195,7 +242,7 @@ func (api *Api) RollbackBuilding(ctx context.Context, token string, number int32
 }
 
 func (api *Api) BuildingVersions(ctx context.Context, token string, page *VersionListArgs) ([]BuildingVersion, error) {
-	b, err := api.BuildingByToken(ctx, token)
+	b, err := api.buildingByToken(ctx, token, false)
 	if err != nil {
 		return nil, err
 	}
@@ -210,12 +257,15 @@ func (api *Api) BuildingVersions(ctx context.Context, token string, page *Versio
 }
 
 func (api *Api) BuildingVersion(ctx context.Context, token string, number int32) (*BuildingVersion, error) {
-	b, err := api.BuildingByToken(ctx, token)
+	b, err := api.buildingByToken(ctx, token, false)
 	if err != nil {
 		return nil, err
 	}
 	var v BuildingVersion
 	if err := buildingVersion(api.RDB.DB(ctx), b.ID, number, &v); err != nil {
+		return nil, err
+	}
+	if err := checkStoredPlanAccess(ctx, v.Document); err != nil {
 		return nil, err
 	}
 	return &v, nil

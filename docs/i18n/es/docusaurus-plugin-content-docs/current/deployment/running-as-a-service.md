@@ -101,15 +101,15 @@ auditada.
 ## Leer el uso de un inquilino {#reading-a-tenants-usage}
 
 DeviceChain lleva un registro diario de los eventos que recibió de cada inquilino y de los
-dispositivos que los enviaron. Un día va de medianoche a medianoche UTC, y cada cifra se cuenta por
-el momento en que la plataforma **recibió** un evento, no por la fecha del evento: una lectura con
+dispositivos que los enviaron. Un día va de medianoche a medianoche UTC, y cada cifra de eventos
+se cuenta por el momento en que la plataforma **recibió** un evento, no por la fecha del evento: una lectura con
 fecha del lunes recibida el martes cuenta para el martes.
 
 El registro se lee con `dcctl usage export` (más abajo), o con la consulta `tenantEventUsage` de la
 API de administración de event-management en `/api/event-management/admin/graphql`, que acepta un
 token de identidad con la autoridad `usage:read`. Consulta la [API de GraphQL](../reference/graphql-api.md).
 
-Cada día lleva cuatro cifras.
+Cada día lleva cuatro cifras obtenidas de esos eventos.
 
 | Campo | Qué cuenta |
 | --- | --- |
@@ -118,20 +118,47 @@ Cada día lleva cuatro cifras.
 | `devicesPeak` | El mayor número de dispositivos distintos con un evento en una sola hora UTC del día. |
 | `devicesAvg` | La media de los 24 recuentos horarios de dispositivos distintos del día. Una hora sin eventos, o una que aún no es definitiva, cuenta como cero. |
 
-Un dispositivo registrado que no envía nada no aparece en ninguna de estas cifras. Por ejemplo, si
-los mismos diez dispositivos envían cada uno un evento en cada hora de un día entero, el día marca
-240 eventos, 10 dispositivos activos, un pico de 10 y una media de 10.
+DeviceChain también registra un evento cada vez que un dispositivo se conecta y cada vez que se
+desconecta, y estos cuentan como cualquier otro. Por eso, un dispositivo que solo se conecta es un
+dispositivo activo ese día. Un dispositivo registrado que no se conecta ni envía nada no aparece en
+ninguna de estas cuatro cifras; sí se cuenta en [`registeredDevices`](#dimensions).
 
-El registro informa y nunca impone: nada en él limita, regula ni factura a nadie. Cubre solo los
-eventos; no tiene cifras de dispositivos registrados, comandos, solicitudes de IA, llamadas de
-conectores ni almacenamiento.
+Por ejemplo, si los mismos diez dispositivos permanecen conectados y envían cada uno un evento en cada
+hora de un día entero, el día marca 240 eventos, 10 dispositivos activos, un pico de 10 y una media
+de 10. Cada conexión o desconexión durante el día añade un evento.
+
+El registro informa y nunca impone: nada en él limita, regula ni factura a nadie.
+
+### Dispositivos registrados y comandos aceptados {#dimensions}
+
+El mismo día tiene además dos cifras que no salen de los eventos. `tenantEventUsage` las devuelve,
+`dcctl usage export` las añade con `--include-dimensions` y el
+[informe publicado](#publishing-usage) las contiene.
+
+| Campo | Qué cuenta |
+| --- | --- |
+| `registeredDevices` | Dispositivos registrados en el inquilino al final del día UTC, incluidos los que no envían nada y los deshabilitados. |
+| `commandsAccepted` | Comandos aceptados para el inquilino durante el día. Un lote cuenta uno por cada dispositivo que admite; los rechazos, las repeticiones idempotentes y los intentos de entrega no suman nada. |
+
+Una cifra que no está disponible queda vacía (`null` en la API y en JSON), nunca en cero, y
+`complete` no dice nada sobre estas dos. `registeredDevices` queda vacía en un día anterior al
+comienzo del recuento, o en uno cuya instantánea de medianoche se perdió.
+
+Los comandos aceptados se cuentan desde el primer día UTC completo después de instalar el contador:
+el día siguiente a instalar la instancia, o a actualizarla desde una versión sin el contador. El
+propio día de la instalación o de la actualización no tiene cifra, así que un proveedor que recopile
+tus [informes publicados](#publishing-usage) muestra un día sin datos en ese mes.
+
+Las llamadas de inferencia de IA admitidas y los envíos de conectores intentados se cuentan aparte,
+como cotas inferiores (vista previa): `--include-admissions ai,connectors` los añade a una
+exportación. No hay ninguna cifra de almacenamiento.
 
 ### Cuándo son definitivas las cifras de un día {#complete}
 
-Cada día lleva también `complete`. Compruébalo antes de usar las cifras del día.
+Cada día lleva también `complete`. Compruébalo antes de usar las cifras de eventos del día.
 
-- **`true`** significa que las 24 horas del día son definitivas. Las cifras de un día completo no
-  cambian nunca.
+- **`true`** significa que las 24 horas del día son definitivas. Las cifras de eventos de un día
+  completo no cambian nunca.
 - **`false`** significa que el día sigue en curso o no se ha medido por completo. Un cero en un día
   así significa *aún no medido*, no *nada usado*.
 
@@ -187,6 +214,10 @@ por inquilino y día, ordenadas por token de inquilino y luego por día. La cabe
 ```csv
 tenant,tier,day,eventsIngested,devicesActive,devicesPeak,devicesAvg,complete
 ```
+
+Con `--include-dimensions`, las columnas `registeredDevices` y `commandsAccepted` van al final,
+después de las columnas de admisiones, si las hay. Úsalo cuando todos los pods en servicio estén
+actualizados.
 
 :::note ¿Qué nivel aparece en la exportación?
 
@@ -321,8 +352,9 @@ cuando el propietario de la instancia lo permite. Consulta
 ## Lista de comprobación del operador {#operator-checklist}
 
 1. **Antes de eliminar un inquilino**, exporta y comprueba su uso, y luego quita sus membresías.
-2. **Antes de cerrar un periodo de informe**, comprueba `complete` en cada día, y comprueba en qué
-   nivel estuvo cada inquilino durante el periodo.
+2. **Antes de cerrar un periodo de informe**, comprueba `complete` en cada día, comprueba que no esté
+   vacía ninguna cifra de dispositivos registrados o de comandos de la que dependas, y comprueba en
+   qué nivel estuvo cada inquilino durante el periodo.
 3. **Después de cambiar un nivel**, revisa los **Ajustes efectivos** de los inquilinos afectados,
    incluidas las anulaciones.
 4. **Para un inquilino de reemplazo**, elige un token nuevo.

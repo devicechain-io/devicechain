@@ -968,7 +968,7 @@ func TestClientPortUnboundMqttOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	srv, err := a.newServer(true)
+	srv, err := a.newServer(t.Context(), true)
 	if err != nil {
 		t.Fatalf("newServer: %v", err)
 	}

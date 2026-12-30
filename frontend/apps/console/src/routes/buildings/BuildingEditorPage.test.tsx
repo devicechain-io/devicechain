@@ -39,6 +39,7 @@ beforeEach(() => {
   on = {
     BuildingByToken: () => ({ buildingsByToken: [plan().building] }),
     BuildingDraft: () => ({ buildingDraft: { document: JSON.stringify(draft()), updatedAt: plan().building.updatedAt, severalFloors: false } }),
+    RuleRooms: () => ({ errors: [{ message: 'feature off', extensions: { code: 'FEATURE_SWITCHED_OFF' } }] }),
   };
   setAuthTokenGetter(async () => 'ann');
   vi.stubGlobal('Worker', class {
@@ -123,7 +124,7 @@ it('says that there is no space left for a picture, and what helps', async () =>
   await tab('Picture and scale');
   pick();
   await answer({ picture: cleaned });
-  expect(await screen.findByText(/no space left for floor pictures.*256 MB/)).toBeTruthy();
+  expect(await screen.findByText(/no space left for floor pictures.*256 MiB/)).toBeTruthy();
 });
 
 it('without the right to change devices nothing is asked', async () => {
@@ -415,6 +416,22 @@ it('another picture says what happens to the rooms and joins the plan only with 
   expect(button('Publish').disabled).toBe(true);
 });
 
+it('the picture of the floor stored again is loaded again, and its scale and the draft stay', async () => {
+  const get = vi.mocked(fetch).getMockImplementation()!;
+  let broken = true;
+  vi.mocked(fetch).mockImplementation(async (url, init) => (broken && init?.method !== 'PUT' && String(url).includes('/pictures/') ? new Response(null, { status: 404 }) : get(url, init)));
+  put = async () => { broken = false; return Response.json({ ...stored, token: 'pic', widthPx: 1000, heightPx: 700 }); };
+  show();
+  await tab('Picture and scale');
+  expect(await screen.findByText(/The floor picture could not be loaded/)).toBeTruthy();
+  pick();
+  await answer({ picture: cleaned });
+  await waitFor(() => expect(screen.queryByText(/The floor picture could not be loaded/)).toBeNull());
+  await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(1));
+  expect(screen.queryByText(/The new picture is not part of the plan yet/)).toBeNull();
+  expect(screen.getByText('All changes are saved.')).toBeTruthy();
+});
+
 it('publishing sends what was read, and says which version is live', async () => {
   show();
   await screen.findByRole('button', { name: /^Cold store/ });
@@ -587,6 +604,36 @@ it('a device moved while the question is open stops the publishing, and the next
   expect((await screen.findByRole('dialog')).textContent).toContain('1 device loses its place:Pump 1');
 });
 
+// The server refuses at once when a device is held by another change. Draft, version and devices are as they were.
+it('publishing that met a busy device says so, and not that devices were moved', async () => {
+  show();
+  await screen.findByRole('button', { name: /^Cold store/ });
+  on.PublishBuilding = () => refusal({ code: 'STALE_WRITE' });
+  click('Publish');
+  await inDialog('Publish');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/Devices were moved/)).toBeNull();
+});
+
+it('saving that met a busy device says so, and not that the server did not answer', async () => {
+  await rename('Freezer');
+  on.SaveBuildingDraft = () => refusal({ code: 'STALE_WRITE' });
+  click('Save');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/did not answer/)).toBeNull();
+  expect(button('Save').disabled).toBe(false);
+});
+
+it('copying a version that met a busy device says so, and not that someone changed the plan', async () => {
+  show();
+  await tab('Versions');
+  on.RollbackBuilding = () => refusal({ code: 'STALE_WRITE' });
+  press((await screen.findAllByRole('button', { name: /Copy to draft/ }))[0]);
+  await inDialog('Copy to draft');
+  expect(await screen.findByText(/was busy for a moment.*try again/)).toBeTruthy();
+  expect(screen.queryByText(/Someone else changed this plan/)).toBeNull();
+});
+
 it('nothing is published when the live plan cannot be read first', async () => {
   show();
   await screen.findByRole('button', { name: /^Cold store/ });
@@ -625,6 +672,19 @@ it('a device someone else moved shows its new place and waits for a new choice',
   click('Move here');
   expect(await screen.findByText('Pump 1 is in Plant room now.')).toBeTruthy();
   expect(calls('PlaceDevice')[1].variables.request.point).toEqual({ x: 4, y: 7, z: 2 });
+});
+
+it('a device on the plan of another building is said to be there, not to have changed a moment ago', async () => {
+  await pickPump();
+  // Someone took it over to another building after this plan was read.
+  on.PlaceDevice = () => {
+    placements = placements.filter((p) => p.deviceToken !== 'pump-1');
+    return refusal({ code: 'DEVICE_PLACED_ELSEWHERE' });
+  };
+  type('Pump 1, metres to the right', '3');
+  click('Move here');
+  expect(await screen.findByText(/on the plan of another building\. Take it off that plan first/)).toBeTruthy();
+  expect(screen.queryByText(/changed a moment ago/)).toBeNull();
 });
 
 it.each([['a change that was made', false], ['a conflict', true]])('after %s a plan that cannot be read again is called old, and nothing is moved on it', async (_, conflict) => {

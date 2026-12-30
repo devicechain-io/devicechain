@@ -1,5 +1,6 @@
 {
   "availableAfterUpgrade": "此服务器尚不提供此功能。升级完成后即可使用。",
+  "dimensionSelfRegistration": "自注册",
   "notifications": "通知",
   "skipToContent": "跳到内容",
   "add": "添加",
@@ -126,6 +127,7 @@
   "tryAgain": "重试",
   "unitCallsPerSec": "次调用/秒",
   "unitReadingsPerSec": "条读数/秒",
+  "unitRegistrationsPerSec": "次注册/秒",
   "unitRequestsPerMin": "次请求/分钟",
   "commandWaitingForWindow": "正在等待维护窗口，直至 {{until}}",
   "commandWaitingWindowTitle": "维护窗口：{{token}}",

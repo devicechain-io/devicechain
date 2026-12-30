@@ -16,14 +16,58 @@ import type {
 } from '@/gql/device-management/graphql';
 import { createEntityGroup, type EntityGroup } from './device-management';
 
-// A resolved group member — the lightweight identity of a family entity.
-export type GroupMember = GroupMembersQuery['entityGroupsByToken'][number]['members']['results'][number];
+// A resolved group member: the lightweight identity of a family entity, with its name when it has one.
+export type GroupMember = GroupMembersQuery['entityGroupsByToken'][number]['members']['results'][number] & {
+  name?: string | null;
+};
 
 // A saved dynamic group as listed on the browse screen (carries its selector).
 export type DynamicGroup = DynamicGroupsQuery['entityGroups']['results'][number];
 
 // The outcome of previewing a candidate selector: valid + matches, or an inline error.
-export type SelectorPreview = PreviewSelectorQuery['previewSelector'];
+export type SelectorPreview = Omit<PreviewSelectorQuery['previewSelector'], 'members'> & {
+  members?: { results: GroupMember[]; pagination: { totalRecords?: number | null } } | null;
+};
+
+const MEMBER_NAMES = graphql(`
+  query MemberNames($tokens: [String!]!, $device: Boolean!, $asset: Boolean!, $area: Boolean!, $customer: Boolean!) {
+    devicesByToken(tokens: $tokens) @include(if: $device) {
+      token
+      name
+    }
+    assetsByToken(tokens: $tokens) @include(if: $asset) {
+      token
+      name
+    }
+    areasByToken(tokens: $tokens) @include(if: $area) {
+      token
+      name
+    }
+    customersByToken(tokens: $tokens) @include(if: $customer) {
+      token
+      name
+    }
+  }
+`);
+
+// The server resolves members to tokens only, so their names are a second read. Without it the
+// matches are still right, and each shows its ID.
+async function withNames(memberType: string, members: GroupMember[]): Promise<GroupMember[]> {
+  if (members.length === 0) return members;
+  try {
+    const data = await gql('device-management', MEMBER_NAMES, {
+      tokens: members.map((m) => m.token),
+      device: memberType === 'device',
+      asset: memberType === 'asset',
+      area: memberType === 'area',
+      customer: memberType === 'customer',
+    });
+    const names = new Map(Object.values(data).flat().map((r) => [r.token, r.name]));
+    return members.map((m) => ({ ...m, name: names.get(m.token) }));
+  } catch {
+    return members;
+  }
+}
 
 const PREVIEW_SELECTOR = graphql(`
   query PreviewSelector($memberType: String!, $selector: String!, $pagination: PaginationInput!) {
@@ -59,7 +103,8 @@ export async function previewSelector(
     selector,
     pagination: { pageNumber: 1, pageSize },
   });
-  return data.previewSelector;
+  const { members, ...preview } = data.previewSelector;
+  return { ...preview, members: members && { ...members, results: await withNames(memberType, members.results) } };
 }
 
 const DYNAMIC_GROUPS = graphql(`
@@ -93,6 +138,7 @@ const GROUP_MEMBERS = graphql(`
   query GroupMembers($tokens: [String!]!, $pagination: PaginationInput!) {
     entityGroupsByToken(tokens: $tokens) {
       token
+      memberType
       members(pagination: $pagination) {
         results {
           id
@@ -126,7 +172,7 @@ export async function resolveGroupMembers(
   const group = data.entityGroupsByToken[0];
   if (!group) return { results: [], totalRecords: 0 };
   return {
-    results: group.members.results,
+    results: await withNames(group.memberType, group.members.results),
     totalRecords: group.members.pagination.totalRecords ?? 0,
   };
 }

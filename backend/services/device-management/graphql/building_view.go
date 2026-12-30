@@ -17,9 +17,9 @@ import (
 // Only the visible projection reaches field resolution. In particular, aliases
 // of position can never reach the model's coordinates when access is withheld.
 type buildingView struct {
-	token, name string
-	withheld    bool
-	floors      []*viewFloor
+	token, name, version string
+	withheld             bool
+	floors               []*viewFloor
 }
 
 type viewFloor struct {
@@ -41,6 +41,7 @@ type viewDevice struct {
 
 func (r *buildingView) Token() string          { return r.token }
 func (r *buildingView) Name() string           { return r.name }
+func (r *buildingView) Version() string        { return r.version }
 func (r *buildingView) PositionWithheld() bool { return r.withheld }
 func (r *buildingView) Floors() []*viewFloor   { return r.floors }
 func (r *viewFloor) Rooms() []*viewRoom        { return r.rooms }
@@ -73,7 +74,7 @@ func (r *SchemaResolver) BuildingView(ctx context.Context, a struct{ Token strin
 		return nil, buildingError(err)
 	}
 
-	out := &buildingView{token: view.Token, name: view.Name, withheld: positionWithheld(ctx)}
+	out := &buildingView{token: view.Token, name: view.Name, version: view.Version, withheld: positionWithheld(ctx)}
 	var floor *viewFloor
 	for _, room := range view.Rooms {
 		if floor == nil || room.Floor != floor.number {

@@ -727,11 +727,15 @@ generated from the schema; do not edit it by hand.
 | `claimReadinessCensus` | object | - | Opt-in writer census for control-admission readiness. Uses a dedicated user-management ServiceAccount. |
 | `claimReadinessCensus.enabled` | boolean | `false` | Allow user-management to list pods for readiness. With a release catalogue it can also get individual pods and the dc-nats StatefulSet in the instance namespace, get nodes and their leases in kube-node-lease, and create TokenReviews. Needs Kubernetes 1.30 or newer. |
 | `claimReadinessCensus.release` | string | `""` | The candidate release's image catalogue (canonical JSON), written by dcctl from its stamped release record. Not an operator setting. Empty: the census recognises no pod by image digest. |
+| `zones3dPreview` | object | - | Preview opt-in for prism and corridor zones. |
+| `zones3dPreview.enabled` | boolean | `false` | Accept prism and corridor zones. Turn it on in an upgrade of its own, after every device-management and event-processing pod runs a release that has it. |
 | `areas3dPreview` | object | - | Preview opt-in for three-dimensional areas. |
 | `areas3dPreview.enabled` | boolean | `false` | Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later. |
 | `buildingsPreview` | object | - | Preview opt-in for building models: floor plans, placed devices and floor pictures. |
 | `buildingsPreview.enabled` | boolean | `false` | Serve buildings and floor pictures. Needs fleetSnapshotScalePreview.enabled and the instance object store, which device-management then mounts too. |
 | `buildingsPreview.v2Writes` | boolean | `false` | Allow multi-floor plan writes. Requires buildingsPreview.enabled. Enable in a separate upgrade after every reader and recovery tool supports v2. |
+| `buildingsPreview.v3Writes` | boolean | `false` | Allow writes of plans with equipment. Requires buildingsPreview.v2Writes. Enable in a separate upgrade after every reader and recovery tool supports v3. |
+| `buildingsPreview.roomFences` | boolean | `false` | Let alarm rules use rooms of a published plan. Requires buildingsPreview.v3Writes and zones3dPreview.enabled. Enable in a separate upgrade after every device-management and event-processing pod and every recovery tool runs a release that has it. |
 | `intentExecutionPreview` | object | - | Preview opt-in for intents that act on devices. |
 | `intentExecutionPreview.enabled` | boolean | `false` | Let approved intents change the reviewed devices, in tenants that also allow it. Turn it on in an upgrade of its own, after every device-management and automation pod runs v2.1 or later. If device-management's extraEnv already sets DC_INTENT_EXECUTION_PREVIEW_ENABLED, that entry takes precedence. |
 | `fleetMembershipPreview` | object | - | Preview opt-in for bulk changes of device group membership. |
@@ -740,6 +744,10 @@ generated from the schema; do not edit it by hand.
 | `delegatedAlarmAckPreview.enabled` | boolean | `false` | Let a customer's members propose alarm acknowledgements for a second person to approve. Turn it on in an upgrade of its own, after every user-management and device-management pod runs v2.0 or later. If user-management's extraEnv already sets DC_DELEGATED_ALARM_ACK_ENABLED, that entry takes precedence. |
 | `fleetSnapshotScalePreview` | object | - | Preview opt-in for 100,000-target snapshot bulk changes. Runs device-management under a dedicated ServiceAccount that may list the instance namespace's pods. |
 | `fleetSnapshotScalePreview.enabled` | boolean | `false` | Lift the 256-target snapshot planner cap on device-management, once every device-management pod runs the same image digest. |
+| `automationPackagesPreview` | object | - | Preview opt-in for automation packages. |
+| `automationPackagesPreview.enabled` | boolean | `false` | Let people export alarm rules as a file and apply such a file to another profile. Turn it on after every device-management and event-processing pod runs a release that has it. |
+| `gatewayConfigPreview` | object | - | Preview opt-in for device configuration through a gateway. |
+| `gatewayConfigPreview.enabled` | boolean | `false` | Deliver configuration to a device through its gateway. Keep it off until every device-management pod and every participating edge agent runs a release that has it. Turn it on in an upgrade of its own, before childConfiguration is set on an edge agent. |
 | `usageReports` | object | - | Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect. |
 | `usageReports.enabled` | boolean | `false` | Run event-management under a dedicated ServiceAccount that may get and patch the 62 usage ConfigMaps, and create the reader Role for the provider. |
 | `serviceAccount` | object | - | The ServiceAccount the area Deployments run as, in place of the namespace's default one. |

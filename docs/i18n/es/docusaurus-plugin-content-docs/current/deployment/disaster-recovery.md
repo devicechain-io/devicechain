@@ -626,6 +626,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
+| `gateway-desired` | stream | rebuildable | device-management holds the current revision and can resend it on a child's next sync |
 | `device-reports` | stream | rebuildable | a device sends its reports again, and its state is held in the database |
 | `device-events-capture` | stream | must-back-up | raw device telemetry already acknowledged to the device and not yet forwarded; the database holds no copy of it. Freeze producers and consumers, then export with dcctl backup and verify with dcctl backup inspect --verify. Coordinate the database recovery cutoff separately; restore --plan is read-only and does not apply a restore. |
 | `command-responses` | stream | transient | a device answer not yet consumed; the command it answers is settled from its stored state as unanswered |
@@ -733,9 +734,12 @@ restauración de la base de datos por sí sola devuelve un catálogo cuyo conten
   (`blobStorage.persistence.annotations` del chart la lleva hasta el claim).
 - **Un bucket compatible con S3.** El bucket es tuyo, así que la plataforma no lo copia. Activa el
   versionado y la replicación, o usa el servicio de copia de seguridad de tu proveedor.
-- **Haz la copia después de la copia base de la base de datos con la que va.** Los objetos se
-  escriben una sola vez, así que una copia más reciente que la base de datos contiene algunos
-  objetos que esta no conoce, lo cual no causa daño. Una copia más antigua que la base de datos deja
+- **Haz la copia después de la copia base de la base de datos con la que va.** En Edificios (vista previa),
+  suspende toda edición de edificios desde el punto de corte de la base de datos hasta que termine la
+  copia de objetos, porque la limpieza puede borrar una imagen de planta sustituida en un borrador
+  antes de que se copie. Si falta una imagen de planta tras la restauración, vuelve a subir el mismo
+  archivo al mismo edificio.
+  Una copia más antigua que la base de datos deja
   artefactos que la base de datos lista como disponibles sin contenido detrás. Un dispositivo al que
   se le envíe uno no puede descargarlo. Retira el artefacto y vuelve a declararlo con el mismo
   archivo; asigna de nuevo cualquier actualización que usara el retirado.

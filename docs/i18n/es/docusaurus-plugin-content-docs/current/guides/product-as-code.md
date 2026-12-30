@@ -126,6 +126,9 @@ Los tokens de definición (`metrics`, `calculatedMetrics`, `commands`, `rules`) 
 un token nombra una definición esté donde esté. La `key` de una métrica es la clave que usa una
 medición, y es única dentro del perfil.
 
+Un perfil también puede tener una sección `outcome`, con los límites para las intenciones de resultado.
+Un paquete sin esa sección no modifica los límites guardados; `outcome: null` los elimina.
+
 ### Paneles
 
 Un archivo de panel es JSON. La definición es el mismo documento opaco que edita la consola.

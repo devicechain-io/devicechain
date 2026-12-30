@@ -22,7 +22,7 @@ const room = (key: string, areaToken: string | null, device: string, position: {
   ({ key, areaToken, outline: box(6, 4), devices: [{ token: device, position }] });
 /** Two rooms on the first visible floor, one on the next. */
 const view = (over: Partial<BuildingView> = {}): BuildingView => ({
-  name: 'Juniper House', positionWithheld: false,
+  name: 'Juniper House', version: 'v-1', positionWithheld: false,
   floors: [{ number: 1, rooms: [room('k-1', 'lab', 'pump-1'), room('k-2', 'store', 'temp-1')] }, { number: 2, rooms: [room('k-3', 'office', 'fan-9')] }],
   ...over,
 });
@@ -65,6 +65,17 @@ it('asks only for what a member limited to some customers may read', async () =>
   await waitFor(() => expect(sent).toContain('LatestMeasurements'));
   expect([...new Set(sent)].sort()).toEqual(['Alarms', 'AreaByToken', 'BuildingView', 'DeviceNames', 'LatestMeasurements']);
 });
+
+it('asks for names in lots the server takes, and keeps those of the others when one fails', async () => {
+  const lots: number[] = [];
+  const rooms = Array.from({ length: 1001 }, (_, i) => room(`k-${i}`, `a-${String(i).padStart(4, '0')}`, `d-${String(i).padStart(4, '0')}`));
+  on.BuildingView = () => ({ buildingView: view({ floors: [{ number: 1, rooms }] }) });
+  on.AreaByToken = ({ tokens }) => { lots.push(tokens.length); return tokens.length > 1 ? refused('busy') : { areasByToken: [{ token: tokens[0], name: 'Last room' }] }; };
+  on.DeviceNames = ({ tokens }) => { lots.push(tokens.length); return { devicesByToken: [] }; };
+  render(page());
+  expect((await screen.findAllByText('Last room', {}, { timeout: 15_000 })).length).toBeGreaterThan(0);
+  await waitFor(() => expect([...lots].sort()).toEqual([1, 1, 1000, 1000]));
+}, 30_000);
 
 it('offers nothing to change, no history, no picture and no 3D view', async () => {
   render(page());

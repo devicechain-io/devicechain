@@ -8,10 +8,12 @@ import { graphql } from '@/gql/buildings';
 import type { BuildingCreateRequest, BuildingsQuery, BuildingViewQuery, PlaceDeviceRequest, PublishedBuildingQuery, UnplaceDeviceRequest } from '@/gql/buildings/graphql';
 import { tenantSessionSignal } from '@/auth/tenantSession';
 import { serverErrorCode } from '@/i18n/signInError';
-import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
+import type { Binding, PublishedEquipment, PublishedPipe } from '@/routes/buildings/live-equipment';
+import { refusedAsUnserved, servedAfterUpgrade, unservedArgument, unservedField } from './rolling-upgrade';
 
 export type Building = BuildingsQuery['buildings']['results'][number];
-export type BuildingPlan = NonNullable<PublishedBuildingQuery['publishedBuilding']>;
+type PlanAnswer = NonNullable<PublishedBuildingQuery['publishedBuilding']>;
+export type BuildingPlan = Omit<PlanAnswer, 'equipment' | 'pipes'> & { equipment: PublishedEquipment[]; pipes: PublishedPipe[] };
 export type BuildingFloor = BuildingPlan['floors'][number];
 export type BuildingRoom = BuildingFloor['rooms'][number];
 export type BuildingView = NonNullable<BuildingViewQuery['buildingView']>;
@@ -105,6 +107,71 @@ const PUBLISHED_BUILDING = graphql(`
           z
         }
       }
+      equipment {
+        key
+        label
+        kind
+        floorKey
+        roomKey
+        base {
+          x
+          y
+          z
+        }
+        yawDegrees
+        size {
+          width
+          depth
+          height
+        }
+        binding {
+          device {
+            token
+          }
+          metricKey
+          onAt
+          thresholds {
+            value
+            level
+          }
+          staleAfterSeconds
+          min
+          max
+        }
+      }
+      pipes {
+        key
+        label
+        floorKey
+        diameter
+        from {
+          equipmentKey
+          port
+        }
+        to {
+          equipmentKey
+          port
+        }
+        bends {
+          x
+          y
+          z
+        }
+        binding {
+          device {
+            token
+          }
+          metricKey
+          onAt
+          thresholds {
+            value
+            level
+          }
+          staleAfterSeconds
+          min
+          max
+        }
+      }
     }
   }
 `);
@@ -113,6 +180,7 @@ const BUILDING_VIEW = graphql(`
   query BuildingView($token: String!) {
     buildingView(token: $token) {
       name
+      version
       positionWithheld
       floors {
         number
@@ -198,6 +266,14 @@ const ROLLBACK_BUILDING = graphql(`
   }
 `);
 
+const REFRESH_FRAME = graphql(`
+  mutation RefreshBuildingFrame($token: String!, $expectedUpdatedAt: String!) {
+    refreshBuildingFrame(token: $token, expectedUpdatedAt: $expectedUpdatedAt) {
+      updatedAt
+    }
+  }
+`);
+
 const DELETE_BUILDING = graphql(`
   mutation DeleteBuilding($token: String!, $expectedUpdatedAt: String!) {
     deleteBuilding(token: $token, expectedUpdatedAt: $expectedUpdatedAt)
@@ -220,9 +296,11 @@ const UNPLACE_DEVICE = graphql(`
 export type BuildingRefusal = 'upgrading' | 'off';
 
 const UNSERVED = ['buildings', 'buildingsByToken', 'publishedBuilding', 'buildingDraft', 'buildingVersions'].map((field) => unservedField('Query', field))
-  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)))
-  // A release that knows only one floor.
-  .concat(unservedField('BuildingPlan', 'floors'), unservedField('BuildingDraft', 'severalFloors'), unservedField('BuildingDraft', 'equipmentWrites'));
+  .concat(['createBuilding', 'saveBuildingDraft', 'publishBuilding', 'rollbackBuilding', 'refreshBuildingFrame', 'deleteBuilding', 'placeDevice', 'unplaceDevice'].map((field) => unservedField('Mutation', field)))
+  // A release that keeps no geofences for rooms.
+  .concat(unservedField('Query', 'previewBuildingPublication'), unservedArgument('Mutation', 'publishBuilding', 'roomConfirmations'))
+  // A release that knows only one floor, or no equipment.
+  .concat(unservedField('BuildingPlan', 'floors'), unservedField('BuildingPlan', 'equipment'), unservedField('BuildingPlan', 'pipes'), unservedField('BuildingDraft', 'severalFloors'), unservedField('BuildingDraft', 'equipmentWrites'));
 
 /** The server's code when the buildings preview is off, given to a caller who has the rights. */
 const switchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';
@@ -242,13 +320,27 @@ export function listBuildings(criteria: { pageNumber: number; pageSize: number }
   return answered(async () => (await gql('device-management', BUILDINGS, { criteria }, session)).buildings);
 }
 
+type Point = NonNullable<PlanAnswer['equipment'][number]['base']>;
+const metres = ({ x, y, z }: Point): [number, number, number] => [x, y, z];
+const linked = ({ onAt, min, max, ...binding }: PlanAnswer['pipes'][number]['binding']): Binding =>
+  ({ ...binding, onAt: onAt ?? undefined, min: min ?? undefined, max: max ?? undefined }) as Binding;
+
+/** Points and sizes as the drafts have them. A place the server withheld stays null: it is not the corner of the plan. */
+const planOf = ({ equipment, pipes, ...plan }: PlanAnswer): BuildingPlan => ({
+  ...plan,
+  equipment: equipment.map(({ base, size: { width, depth, height }, ...body }) =>
+    ({ ...body, base: base && metres(base), size: [width, depth, height], binding: linked(body.binding) }) as PublishedEquipment),
+  pipes: pipes.map(({ bends, ...pipe }) => ({ ...pipe, bends: bends && bends.map(metres), binding: linked(pipe.binding) }) as PublishedPipe),
+});
+
 /** The live plan; the building alone when nothing was published yet; null when there is no such building. */
 export function readBuilding(token: string, session: Session): Promise<BuildingPlan | Building | null | BuildingRefusal> {
   return answered(async () => {
     const building = (await gql('device-management', BUILDING_BY_TOKEN, { tokens: [token] }, session)).buildingsByToken[0];
     if (!building || building.publishedVersion === null) return building ?? null;
     try {
-      return (await gql('device-management', PUBLISHED_BUILDING, { token }, session)).publishedBuilding;
+      const { publishedBuilding } = await gql('device-management', PUBLISHED_BUILDING, { token }, session);
+      return publishedBuilding && planOf(publishedBuilding);
     } catch (err) {
       if (serverErrorCode(err) === 'NOT_FOUND') return null;
       throw err;
@@ -258,7 +350,7 @@ export function readBuilding(token: string, session: Session): Promise<BuildingP
 
 /** The part of the live plan a member limited to some customers may see. Null without saying why. */
 export async function readBuildingView(token: string, session: Session): Promise<BuildingView | null> {
-  return (await servedAfterUpgrade(unservedField('Query', 'buildingView'), () => gql('device-management', BUILDING_VIEW, { token }, session))).buildingView;
+  return (await servedAfterUpgrade(new RegExp(`${unservedField('Query', 'buildingView').source}|${unservedField('BuildingView', 'version').source}`), () => gql('device-management', BUILDING_VIEW, { token }, session))).buildingView;
 }
 
 /**
@@ -351,13 +443,14 @@ export async function listVersions(token: string, session: Session) {
  * `room`: the server refused one room of the plan and says which and why. `invalid`: it says in its own
  * words what it does not accept.
  */
-export type WriteProblem = { is: 'conflict' | 'upgrading' | 'off' | 'forbidden' | 'picture' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string } | { is: 'invalid'; reason: string };
+export type WriteProblem = { is: 'conflict' | 'upgrading' | 'off' | 'forbidden' | 'picture' | 'elsewhere' | 'refused' | 'unknown' } | { is: 'room'; room: string; reason: string } | { is: 'invalid'; reason: string };
 
-function writeProblem(err: unknown): WriteProblem {
+export function writeProblem(err: unknown): WriteProblem {
   if (isStaleWrite(err)) return { is: 'conflict' };
   if (refusedAsUnserved(err, UNSERVED)) return { is: 'upgrading' };
   if (switchedOff(err)) return { is: 'off' };
   if (isForbiddenError(err)) return { is: 'forbidden' };
+  if (serverErrorCode(err) === 'DEVICE_PLACED_ELSEWHERE') return { is: 'elsewhere' };
   if (!(err instanceof GraphQLRequestError) || !err.errors?.length) return { is: 'unknown' };
   const [{ message, extensions }] = err.errors;
   if (typeof extensions?.room === 'string') return { is: 'room', room: extensions.room, reason: String(extensions.reason) };
@@ -388,6 +481,10 @@ export const publishBuilding = ({ token, updatedAt }: Building, placementEpoch: 
 /** Copies a published version into the draft, and says when. Nothing goes live by it. */
 export const rollbackBuilding = ({ token, updatedAt }: Building, version: number, session: Session) =>
   written(gql('device-management', ROLLBACK_BUILDING, { token, version, expectedUpdatedAt: updatedAt }, session).then((data) => data.rollbackBuilding.updatedAt));
+
+/** Moves the draft to where its local frame is now, and says when. Nothing goes live by it. */
+export const refreshFrame = ({ token, updatedAt }: Building, session: Session) =>
+  written(gql('device-management', REFRESH_FRAME, { token, expectedUpdatedAt: updatedAt }, session).then((data) => data.refreshBuildingFrame.updatedAt));
 
 /** Only a building that was never published can be deleted. One that is gone already is as good as deleted. */
 export const deleteBuilding = ({ token, updatedAt }: Building, session: Session) =>

@@ -2485,6 +2485,17 @@ one image, so with that switch off every write would be refused: refuse to rende
 {{- if and (.Values.buildingsPreview | default dict).v2Writes (not (.Values.buildingsPreview | default dict).enabled) -}}
 {{- fail "buildingsPreview.v2Writes needs buildingsPreview.enabled" -}}
 {{- end -}}
+{{- if and (.Values.buildingsPreview | default dict).v3Writes (not (.Values.buildingsPreview | default dict).v2Writes) -}}
+{{- fail "buildingsPreview.v3Writes needs buildingsPreview.v2Writes" -}}
+{{- end -}}
+{{- if (.Values.buildingsPreview | default dict).roomFences -}}
+{{- if not .Values.buildingsPreview.v3Writes -}}
+{{- fail "buildingsPreview.roomFences needs buildingsPreview.v3Writes" -}}
+{{- end -}}
+{{- if not (.Values.zones3dPreview | default dict).enabled -}}
+{{- fail "buildingsPreview.roomFences needs zones3dPreview.enabled" -}}
+{{- end -}}
+{{- end -}}
 {{- if (.Values.buildingsPreview | default dict).enabled -}}
 {{- if not (.Values.fleetSnapshotScalePreview | default dict).enabled -}}
 {{- fail "buildingsPreview.enabled needs fleetSnapshotScalePreview.enabled: building changes and floor picture uploads are accepted only while that switch's pod census finds every device-management pod on one image. Turn fleetSnapshotScalePreview.enabled on too, or leave buildingsPreview.enabled off." -}}

@@ -46,6 +46,23 @@ func TestPlacementFrozenPosition(t *testing.T) {
 	require.Empty(t, storedInstallation(t, api, ctx, edit.DeviceId))
 }
 
+func TestRefreshBuildingFrameProjection(t *testing.T) {
+	api, ctx, edit, point := placementFixture(t)
+	epoch, err := api.PlaceDevice(ctx, edit, point)
+	require.NoError(t, err)
+	before := storedInstallation(t, api, ctx, edit.DeviceId)
+	_, err = api.UpdateLocalFrame(ctx, "site", &LocalFrameUpdateRequest{Latitude: setTo(48)})
+	require.NoError(t, err)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	b, err = api.RefreshBuildingFrame(ctx, "hq", buildingStamp(b))
+	require.NoError(t, err)
+	require.Equal(t, before, storedInstallation(t, api, ctx, edit.DeviceId))
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(b), epoch, "editor")
+	require.NoError(t, err)
+	require.NotEqual(t, before.InstalledLat, storedInstallation(t, api, ctx, edit.DeviceId).InstalledLat)
+}
+
 func TestPlacementPreservesSurvey(t *testing.T) {
 	for _, source := range []string{InstalledSourceSurvey, InstalledSourceManual, InstalledSourceImport, InstalledSourceInferred} {
 		t.Run(source, func(t *testing.T) {

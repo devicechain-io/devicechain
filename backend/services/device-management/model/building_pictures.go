@@ -46,6 +46,16 @@ type PictureTarget struct {
 
 // PictureTarget pins the tenant and building before the first body read.
 func (api *Api) PictureTarget(ctx context.Context, token string, s PictureStorage) (*PictureTarget, error) {
+	return api.pictureTarget(ctx, token, s, false)
+}
+
+// PictureUploadTarget is PictureTarget for a write. Like every other write to a
+// building, it refuses a caller who may not see the places its draft holds.
+func (api *Api) PictureUploadTarget(ctx context.Context, token string, s PictureStorage) (*PictureTarget, error) {
+	return api.pictureTarget(ctx, token, s, true)
+}
+
+func (api *Api) pictureTarget(ctx context.Context, token string, s PictureStorage, upload bool) (*PictureTarget, error) {
 	tenant, ok := core.TenantFromContext(ctx)
 	if !ok || core.IsSystemContext(ctx) {
 		return nil, core.ErrNoTenant
@@ -60,8 +70,8 @@ func (api *Api) PictureTarget(ctx context.Context, token string, s PictureStorag
 	if err := rdb.CheckTenantFence(observe, api.RDB.DB(observe), tenant); err != nil {
 		return nil, err
 	}
-	// BuildingByToken refuses scoped writes before querying.
-	b, err := api.BuildingByToken(ctx, token)
+	// buildingByToken refuses scoped writes before querying, and checks a draft it loads.
+	b, err := api.buildingByToken(ctx, token, upload)
 	if err != nil {
 		return nil, err
 	}
@@ -126,11 +136,19 @@ func (d *PictureTarget) ReadyPicture(token string) (*BuildingPicture, blob.Ref, 
 	if err != nil {
 		return nil, blob.Ref{}, err
 	}
-	ref := d.ref(p)
-	if p.ObjectRef == nil || *p.ObjectRef != ref.String() {
-		return nil, blob.Ref{}, ErrBuildingPictureUnavailable
+	ref, err := d.readyRef(p)
+	if err != nil {
+		return nil, blob.Ref{}, err
 	}
 	return &p, ref, nil
+}
+
+func (d *PictureTarget) readyRef(p BuildingPicture) (blob.Ref, error) {
+	ref := d.ref(p)
+	if p.ObjectRef == nil || *p.ObjectRef != ref.String() {
+		return blob.Ref{}, ErrBuildingPictureUnavailable
+	}
+	return ref, nil
 }
 
 // Reservations, ready pictures and unconfirmed deletions share one tenant limit.
@@ -145,8 +163,27 @@ func pictureUsage(tx *gorm.DB, held *int64) error {
 	return tx.Model(&BuildingPicture{}).Select(sum+" + (?)", jobs).Find(held).Error
 }
 
-// Filter before LIMIT. Repeat the same test after locking the candidate's
-// building because a save or publication can win between the two reads.
+// unnamedPictures keeps the pictures that no draft and no kept version names. It
+// reads every plan of the tenant once: a test per picture parses all of them again
+// for each one, which took 12 s at the tenant's limit.
+func unnamedPictures(tx *gorm.DB, tenant string) clause.Expr {
+	draft := tx.Model(&Building{}).Where("buildings.tenant_id = ?", tenant)
+	history := tx.Model(&BuildingVersion{}).Where("building_versions.tenant_id = ?", tenant)
+	if tx.Dialector.Name() == "postgres" {
+		draft = draft.Select("id AS building_id, jsonb_path_query(draft, '$.floors[*].backdrop.pictureToken') #>> '{}' AS token")
+		history = history.Select("building_id, jsonb_path_query(document, '$.floors[*].backdrop.pictureToken') #>> '{}' AS token")
+	} else {
+		draft = draft.Joins("CROSS JOIN json_each(buildings.draft, '$.floors') AS floor").
+			Select("buildings.id AS building_id, json_extract(floor.value, '$.backdrop.pictureToken') AS token")
+		history = history.Joins("CROSS JOIN json_each(building_versions.document, '$.floors') AS floor").
+			Select("building_versions.building_id, json_extract(floor.value, '$.backdrop.pictureToken') AS token")
+	}
+	return gorm.Expr("NOT EXISTS (SELECT 1 FROM (? UNION ALL ?) AS named"+
+		" WHERE named.building_id = building_pictures.building_id AND named.token = building_pictures.token)", draft, history)
+}
+
+// pictureReferences repeats the test for one picture after locking its building,
+// because a save or publication can win between the two reads.
 func pictureReferences(tx *gorm.DB, building, token any) clause.Expr {
 	uses := func(column string) string {
 		if tx.Dialector.Name() == "postgres" {
@@ -204,11 +241,60 @@ func (d *PictureTarget) reserve(p *BuildingPicture) (BuildingPicture, time.Time,
 	return victim, stop, err
 }
 
-// Save stores checked PNG bytes. Never hold a database connection over Put.
+// Check storage outside the reservation. READY cannot carry a lease, and
+// switching to PENDING would strand published references after a crash.
+// Pin just this picture through the bounded repair, so cleanup cannot commit
+// its deletion receipt during Put. If it won during Stat, never recreate its key.
+func (d *PictureTarget) repair(p BuildingPicture, data []byte) error {
+	ref, err := d.readyRef(p)
+	if err != nil || int64(p.SizeBytes) != int64(len(data)) {
+		return ErrBuildingPictureUnavailable
+	}
+	// A client that leaves must not release the lock while Put still runs. Only the time
+	// limit can: a store that finishes a write after it may leave an object that a cleanup
+	// in between already took for deleted.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(d.db.Statement.Context), pictureCleanup)
+	defer cancel()
+	info, err := d.Stat(ctx, ref)
+	if err == nil {
+		if info.Key != ref.Key {
+			return ErrBuildingPictureUnavailable
+		}
+		if info.Size == int64(p.SizeBytes) {
+			return nil
+		}
+	} else if !errors.Is(err, blob.ErrNotFound) {
+		return err
+	}
+	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, err := rdb.LockPinned[BuildingPicture](tx, p.ID, "UPDATE")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrPictureBusy
+		}
+		if err != nil {
+			return err
+		}
+		lockedRef, err := d.readyRef(*row)
+		if err != nil || lockedRef != ref || row.Status != "READY" || row.BuildingId != p.BuildingId ||
+			row.Token != p.Token || row.SHA256 != p.SHA256 || row.SizeBytes != p.SizeBytes {
+			return ErrPictureBusy
+		}
+		return d.putPicture(ctx, p, data)
+	}, readCommittedTx(d.db)...)
+}
+
+func (d *PictureTarget) putPicture(ctx context.Context, p BuildingPicture, data []byte) error {
+	ref, err := d.Put(ctx, pictureKey(d.building.TenantId, p), bytes.NewReader(data), blob.PutOptions{ContentType: "image/png", MaxSize: int64(len(data))})
+	if err == nil && ref.String() != *p.ObjectRef {
+		return errors.New("unexpected picture storage namespace")
+	}
+	return err
+}
+
+// Save stores checked PNG bytes. New uploads release their connection before Put.
 func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, error) {
 	ctx := d.db.Statement.Context
 	p.Token, p.BuildingId, p.SizeBytes = rand.Text(), d.building.ID, int32(len(data))
-	name := d.ref(p).String()
 	var stop time.Time
 	var after, digest uint
 	drained := false
@@ -223,6 +309,9 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 		}
 		if err == nil && victim.ID == 0 {
 			if p.Status == "READY" {
+				if err := d.repair(p, data); err != nil {
+					return nil, err
+				}
 				return &p, nil
 			}
 			stop = deadline
@@ -241,7 +330,7 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 			}
 			err = d.db.Where("id > ?", after).
 				Where("(status = 'READY' AND created_at < ?) OR (status = 'PENDING' AND lease_until <= ?)", now.Add(-24*time.Hour), now).
-				Where("NOT (?)", pictureReferences(d.db, gorm.Expr("building_pictures.building_id"), gorm.Expr("building_pictures.token"))).
+				Where(unnamedPictures(d.db, d.building.TenantId)).
 				Order("id").Take(&victim).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, ErrPictureQuota
@@ -263,10 +352,7 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 	// Counted from before the lease was read, so Put never outlives it.
 	putCtx, cancel := context.WithDeadline(ctx, stop)
 	defer cancel()
-	ref, err := d.Put(putCtx, pictureKey(d.building.TenantId, p), bytes.NewReader(data), blob.PutOptions{ContentType: "image/png", MaxSize: int64(len(data))})
-	if err == nil && ref.String() != name {
-		err = errors.New("unexpected picture storage namespace")
-	}
+	err := d.putPicture(putCtx, p, data)
 	if err == nil {
 		err = d.locked(ctx, false, func(tx *gorm.DB) error {
 			if _, err := rdb.LockPinned[BuildingPicture](tx, p.ID, "UPDATE"); err != nil {
@@ -276,7 +362,7 @@ func (d *PictureTarget) Save(p BuildingPicture, data []byte) (*BuildingPicture, 
 				return err
 			}
 			row := tx.Model(&p).Where("token = ? AND status = 'PENDING' AND lease_until > ?", p.Token, rdb.WallNowExpr(tx, time.Now))
-			result := row.Updates(map[string]any{"status": "READY", "object_ref": ref.String(), "lease_until": nil})
+			result := row.Updates(map[string]any{"status": "READY", "object_ref": *p.ObjectRef, "lease_until": nil})
 			if result.Error == nil && result.RowsAffected != 1 {
 				return ErrPictureBusy
 			}

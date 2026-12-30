@@ -167,9 +167,8 @@ var (
 // query without the overlap size) that Intersect falls back to when an older device-management does
 // not serve the size fields.
 //
-// Exactly three are mutations. None confers authority: device-management keeps the first until a person
-// starts it, judges the second on the permit that person opened, and the third only closes permits.
+// The outcome mutations open no permit.
 func Documents() []Document {
-	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument,
-		permitsDocument, offerDocument, waveDocument, withdrawDocument}
+	return []Document{digestDocument, intersectDocument, pageDocument, previewDocument, standingDocument, readinessDocument, boundedDigestDocument, oversizeDigestDocument, legacyIntersectDocument, countsDocument, outcomesDocument, inspectDocument,
+		permitsDocument, offerDocument, waveDocument, withdrawDocument, offerOutcomeDocument, revokeOutcomeDocument, outcomePermitsDocument, confirmOutcomeDocument}
 }

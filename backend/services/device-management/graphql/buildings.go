@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/control"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -79,11 +80,14 @@ func (r *SchemaResolver) BuildingsByToken(ctx context.Context, a struct{ Tokens 
 }
 
 type buildingPlan struct {
-	b        *building
-	floor    *buildingFloor
-	floors   []*buildingFloor
-	pins     []*placement
-	withheld bool
+	b         *building
+	floor     *buildingFloor
+	floors    []*buildingFloor
+	pins      []*placement
+	equipment []*buildingEquipment
+	pipes     []*buildingPipe
+	fences    []*roomFence
+	withheld  bool
 }
 
 type buildingRoom struct {
@@ -140,6 +144,7 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 		return nil, errors.New("invalid published floor")
 	}
 	out := &buildingPlan{b: &building{live.Building}, withheld: positionWithheld(ctx)}
+	out.addEquipment(live)
 	rooms := make(map[string]*buildingRoom)
 	for _, f := range floors {
 		level := &buildingFloor{key: f.Key, name: f.Name, short: f.Short, order: f.Order, z: f.Z, height: f.Height}
@@ -158,6 +163,16 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 			rooms[room.Key] = entry
 			level.rooms = append(level.rooms, entry)
 		}
+	}
+	if live.RoomFences != nil {
+		out.fences = make([]*roomFence, 0, len(live.RoomFences))
+	}
+	for _, owner := range live.RoomFences {
+		room := rooms[owner.SpaceKey]
+		if room == nil {
+			return nil, model.ErrBuildingConflict
+		}
+		out.fences = append(out.fences, &roomFence{room.key, room.name, owner.Token})
 	}
 	devices := make(map[uint]*DeviceResolver)
 	for _, d := range live.Devices {
@@ -203,7 +218,10 @@ func (r *SchemaResolver) BuildingVersions(ctx context.Context, a struct {
 	return out, err
 }
 
-type buildingDraft struct{ b *model.Building }
+type buildingDraft struct {
+	b   *model.Building
+	api *model.Api
+}
 
 func (r *buildingDraft) Document() string  { return string(r.b.Draft) }
 func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.UpdatedAt) }
@@ -211,6 +229,8 @@ func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.Updated
 func (r *buildingDraft) SeveralFloors() bool { return model.BuildingV2Writes() }
 
 func (r *buildingDraft) EquipmentWrites() bool { return model.BuildingV3Writes() }
+
+func (r *buildingDraft) RoomRules(ctx context.Context) bool { return r.api.RoomRules(ctx) }
 
 func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token string }) (*buildingDraft, error) {
 	if err := authorizeBuilding(ctx, auth.DeviceWrite); err != nil {
@@ -220,7 +240,7 @@ func (r *SchemaResolver) BuildingDraft(ctx context.Context, a struct{ Token stri
 	if err != nil {
 		return nil, err
 	}
-	return &buildingDraft{b}, nil
+	return &buildingDraft{b, r.GetApi(ctx)}, nil
 }
 
 func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {
@@ -269,13 +289,19 @@ type buildingFailure struct{ cause error }
 func (buildingFailure) Error() string   { return "building change failed" }
 func (e buildingFailure) Unwrap() error { return e.cause }
 func buildingError(err error) error {
+	if errors.Is(err, model.ErrFeatureOff) || actiongate.IsCode(err, actiongate.CodeMfaRequired) || actiongate.IsCode(err, actiongate.CodeStepUpRequired) {
+		return err
+	}
+	if errors.Is(err, auth.ErrForbidden) {
+		return auth.ErrForbidden
+	}
 	if room, ok := errors.AsType[*model.RoomRefusal](err); ok {
 		return room
 	}
 	if invalid, ok := errors.AsType[*model.InvalidArgumentError](err); ok {
 		return invalid
 	}
-	if err == nil || errors.Is(err, model.ErrBuildingConflict) || errors.Is(err, model.ErrBuildingPictureUnavailable) {
+	if err == nil || errors.Is(err, model.ErrBuildingConflict) || errors.Is(err, model.ErrPlacedElsewhere) || errors.Is(err, model.ErrBuildingPictureUnavailable) {
 		return err
 	}
 	return buildingFailure{err}
@@ -308,6 +334,14 @@ func (r *SchemaResolver) SaveBuildingDraft(ctx context.Context, a struct{ Token,
 	return &building{b}, buildingError(err)
 }
 
+func (r *SchemaResolver) RefreshBuildingFrame(ctx context.Context, a struct{ Token, ExpectedUpdatedAt string }) (*building, error) {
+	if _, err := r.buildingWriter(ctx, false); err != nil {
+		return nil, err
+	}
+	b, err := r.GetApi(ctx).RefreshBuildingFrame(ctx, a.Token, a.ExpectedUpdatedAt)
+	return &building{b}, buildingError(err)
+}
+
 func (r *SchemaResolver) RollbackBuilding(ctx context.Context, a struct {
 	Token, ExpectedUpdatedAt string
 	Version                  int32
@@ -332,6 +366,7 @@ func buildingEpoch(id gql.ID) (int64, error) {
 func (r *SchemaResolver) PublishBuilding(ctx context.Context, a struct {
 	Token, ExpectedUpdatedAt string
 	ExpectedEpoch            gql.ID
+	RoomConfirmations        *[]model.ZoneConfirmation
 }) (*buildingVersion, error) {
 	actor, err := r.buildingWriter(ctx, true)
 	if err != nil {
@@ -341,7 +376,14 @@ func (r *SchemaResolver) PublishBuilding(ctx context.Context, a struct {
 	if err != nil {
 		return nil, err
 	}
-	v, err := r.GetApi(ctx).PublishBuilding(ctx, a.Token, a.ExpectedUpdatedAt, epoch, actor)
+	var approvals []model.ZoneConfirmation
+	if a.RoomConfirmations != nil {
+		if err := requireFenceAuthoring(ctx); err != nil {
+			return nil, err
+		}
+		approvals = *a.RoomConfirmations
+	}
+	v, err := r.GetApi(ctx).PublishBuilding(ctx, a.Token, a.ExpectedUpdatedAt, epoch, actor, approvals...)
 	return &buildingVersion{v}, buildingError(err)
 }
 

@@ -105,7 +105,8 @@
       "complete": "Sealed",
       "partial": "Incomplete, can still grow",
       "missing": "Missing",
-      "absent": "Tenant not on the instance"
+      "absent": "Tenant not on the instance",
+      "empty": "No tenants to count"
     },
     "day": "Day",
     "status": "Status",

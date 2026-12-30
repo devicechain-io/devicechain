@@ -1,9 +1,8 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { buildSchema, parse, validate } from 'graphql';
+import { buildSchema, Kind, parse, print, validate, visit } from 'graphql';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import PREVIOUS from '../../../../../../backend/core/graphql/testdata/previous-release/update-management/schema.graphql?raw';
 import CURRENT from '../../../../../../backend/services/update-management/graphql/schema.graphql?raw';
 
 const h = vi.hoisted(() => ({ gql: vi.fn() }));
@@ -15,6 +14,23 @@ import { GraphQLRequestError } from '@devicechain/client';
 import { listDeviceUpdateAssignments } from './device-updates';
 import { resetScheduleSupport } from './rollout-schedule-support';
 import * as updates from './update-management';
+
+// A pod from before schedules (v2.0): today's schema without the fields v2.1 added. Not the checked-in
+// previous-release schema, which serves them as soon as v2.1.0 is the previous release.
+const ADDED = ['UpdateRollout.startAt', 'UpdateRollout.window', 'UpdateRollout.waitingUntil',
+  'UpdateRolloutTarget.notBefore', 'UpdateAssignment.installWindow'];
+const removed: string[] = [];
+const BEFORE_SCHEDULES = print(visit(parse(CURRENT), {
+  [Kind.OBJECT_TYPE_DEFINITION]: (type) => ({
+    ...type,
+    fields: type.fields?.filter((field) => {
+      const name = `${type.name.value}.${field.name.value}`;
+      if (!ADDED.includes(name)) return true;
+      removed.push(name);
+      return false;
+    }),
+  }),
+}));
 
 // Each pod answers as its validator does: from the schema it serves.
 const pod = (sdl: string, sent: string[]) => {
@@ -48,10 +64,14 @@ beforeEach(() => {
   resetScheduleSupport();
 });
 
-describe('rollout documents on a pod of the previous release', () => {
+describe('rollout documents on a pod without schedules', () => {
+  it('stands in for a pod that serves none of the schedule fields', () => {
+    expect([...removed].sort()).toEqual([...ADDED].sort());
+  });
+
   it.each(calls)('%s is answered without the schedule', async (_, call) => {
     const sent: string[] = [];
-    h.gql.mockImplementation(pod(PREVIOUS, sent));
+    h.gql.mockImplementation(pod(BEFORE_SCHEDULES, sent));
     await expect(call()).resolves.toBeTruthy();
     expect(sent).toHaveLength(2);
   });

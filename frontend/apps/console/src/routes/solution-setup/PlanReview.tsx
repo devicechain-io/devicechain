@@ -4,16 +4,16 @@
 // What is about to be created, exactly: every resource, what each alarm did when it was tested,
 // and the dashboard drawn with sample data. The documents shown are the ones that are sent.
 import { useEffect, useMemo } from 'react';
-import { CheckCircle2, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { parseDashboardDefinition, SyntheticDataSource } from '@devicechain/dashboards';
 import { DashboardRenderer } from '@devicechain/widgets';
 import { Disclosure } from '@/components/ui/disclosure';
 import { SectionPanel } from '@/components/ui/section-panel';
 import type { SolutionCheck } from '@/lib/api/solution-setup';
-import { formatDuration, formatExactNumber } from '@/lib/format';
+import { formatDuration } from '@/lib/format';
 import { defaultWidgetRegistry } from '@/routes/dashboards/editor/widgetRegistry';
 import '@/i18n/lazy/solutionSetup';
+import { AlarmChecks, conditionText } from './AlarmText';
 import type { ApprovedPlan } from './attempt';
 import { previewBindings, type Alarm, type Recipe } from './recipe';
 
@@ -25,7 +25,10 @@ export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: App
     [plan.dashboard.definition, registry],
   );
   const bindings = useMemo(() => previewBindings(t('sampleDevice')), [t]);
-  const hub = useMemo(() => new SyntheticDataSource(), []);
+  const hub = useMemo(
+    () => new SyntheticDataSource({ onOff: recipe.metrics.filter((m) => m.dataType === 'BOOLEAN').map((m) => m.key) }),
+    [recipe.metrics],
+  );
   useEffect(() => () => hub.disposeAll(), [hub]);
 
   return (
@@ -70,19 +73,7 @@ export function PlanReview({ recipe, plan, checks }: { recipe: Recipe; plan: App
             {recipe.alarms.map((a) => (
               <li key={a.key}>
                 <p className="font-medium">{a.name}</p>
-                <ul role="list" className="space-y-1">
-                  {checks.filter((c) => c.alarmKey === a.key).map((c, i) => (
-                    <li key={i} className="flex items-start gap-2">
-                      {c.passed
-                        ? <CheckCircle2 role="img" aria-label={t('passed')} className="mt-0.5 size-4 shrink-0 text-success" />
-                        : <XCircle role="img" aria-label={t('failed')} className="mt-0.5 size-4 shrink-0 text-destructive" />}
-                      {t(`check_${c.expect}${c.seconds > 0 ? '_held' : ''}`, {
-                        value: a.op === 'eq' ? t(c.value === 1 ? 'valueOn' : 'valueOff') : readingText(a, recipe, c.value),
-                        duration: formatDuration(c.seconds),
-                      })}
-                    </li>
-                  ))}
-                </ul>
+                <AlarmChecks checks={checks.filter((c) => c.alarmKey === a.key)} op={a.op} unit={unitOf(a, recipe)} />
               </li>
             ))}
           </ul>
@@ -112,22 +103,16 @@ function Item({ label, value, token }: { label: string; value: string; token: st
   );
 }
 
-function readingText(alarm: Alarm, recipe: Recipe, value: number): string {
-  const unit = recipe.metrics.find((m) => m.key === alarm.metric)?.unit;
-  return unit ? `${formatExactNumber(value)}\u00a0${unit}` : formatExactNumber(value);
-}
+const unitOf = (alarm: Alarm, recipe: Recipe) => recipe.metrics.find((m) => m.key === alarm.metric)?.unit;
 
 function AlarmSentence({ alarm, recipe }: { alarm: Alarm; recipe: Recipe }) {
   const { t } = useTranslation('solutionSetup');
-  const condition = alarm.op === 'eq'
-    ? t(alarm.threshold === 1 ? 'whenOn' : 'whenOff')
-    : `${t(`when_${alarm.op}`)} ${readingText(alarm, recipe, alarm.threshold ?? 0)}`;
   return (
     <>
       {t(alarm.forSeconds ? 'alarmSentenceFor' : 'alarmSentence', {
         name: alarm.name,
         reading: recipe.metrics.find((m) => m.key === alarm.metric)?.name,
-        condition,
+        condition: conditionText(t, alarm.op, alarm.threshold ?? 0, unitOf(alarm, recipe)),
         duration: formatDuration(alarm.forSeconds ?? 0),
         severity: t(`severity_${alarm.severity}`),
       })}

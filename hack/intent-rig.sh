@@ -158,6 +158,8 @@
 #                         configuration write after quorum, and a command is sent on the first vote and again
 #                         while the approval is revoked. Each must turn its clean judge red. Every effect
 #                         baseline is taken before the first vote; the final sample is taken after revocation.
+#                         The re-enable replaces device-management: its process counter starts again from 0,
+#                         and the stored counts are compared across the restart.
 #                         Each walk waits at least 24 hours. Only the first receipt's expiry is moved to open
 #                         the renewal window; observation timestamps and the server clocks are untouched.
 #
@@ -603,6 +605,29 @@ need_num() { is_num "${2:-}" || fail "control reading '$1' is '${2:-}', not a nu
 need_http() { [[ "${2:-}" =~ ^[1-9][0-9]{2}$ ]] || fail "control reading '$1' is '${2:-}', not an HTTP status: the probe did not answer, so a red judge would prove nothing"; }
 need_eq() { [[ "${2:-}" == "${3:-}" && -n "${3:-}" ]] || fail "control reading '$1' is '${2:-}', wanted '${3:-}' as the premise of the planted defect"; }
 
+channel_delta() {
+  local before="$1" after="$2" w0 p0 r0 b0 w1 p1 r1 b1
+  read -r w0 p0 r0 b0 <<<"$before"
+  read -r w1 p1 r1 b1 <<<"$after"
+  is_num "$w0" && is_num "$w1" && is_num "$r0" && is_num "$r1" && is_num "$b0" && is_num "$b1" || return 1
+  [[ -n "$p0" && "$p0" == "$p1" ]] || return 1
+  ((w1 >= w0 && r1 >= r0 && b1 >= b0)) || return 1
+  printf '%s %s %s\n' "$((w1 - w0))" "$((r1 - r0))" "$((b1 - b0))"
+}
+
+# channel_restart <before> <after>: the baseline to judge the next reading against when device-management may
+# have been replaced in between, as every enable-area does. Only the process counter and the pod identity are
+# new; the counter starts at 0, so everything the new process was ever asked still counts. The stored counts
+# keep their value from BEFORE the restart, so a write made during it is seen.
+channel_restart() {
+  local before="$1" after="$2" w0 p0 r0 b0 w1 p1 r1 b1
+  read -r w0 p0 r0 b0 <<<"$before"
+  read -r w1 p1 r1 b1 <<<"$after"
+  is_num "$w0" && is_num "$w1" && is_num "$r0" && is_num "$r1" && is_num "$b0" && is_num "$b1" || return 1
+  [[ -n "$p0" && -n "$p1" ]] || return 1
+  if [[ "$p0" == "$p1" ]]; then printf '%s\n' "$before"; else printf '0 %s %s %s\n' "$p1" "$r0" "$b0"; fi
+}
+
 # ---------------------------------------------------------------------------
 # selftest: NO cluster. Each judge is fed recorded passes and recorded fails.
 # ---------------------------------------------------------------------------
@@ -895,6 +920,29 @@ selftest_helpers() {
   if pin_repair_matches "$before" $'rig-01|40|old|1\nrig-02|10|new|2' 2 2 40 2; then
     fail "selftest: a repair that left the wrong value was accepted"
   fi
+
+  # A restart of device-management between two readings: the process counter and pod identity are new,
+  # the stored counts are not.
+  local old='7 uid-a/0, 101 900' base fx='0 0' still='bulkChanges=0 lines=0 intentInitiated=0'
+  restart_judge() { # <the reading after the restart>
+    local d
+    d="$(channel_delta "$base" "$1")" || { echo "readings changed sources or reset"; return 1; }
+    j_approved_shadow 'SHADOW true' "$still" 0 0123456789abcdef 0123456789abcdef "$d" "$fx" "$fx"
+  }
+  channel_delta "$old" '0 uid-b/0, 101 900' >/dev/null && fail "selftest: channel_delta compared two different pods"
+  base="$(channel_restart "$old" '0 uid-b/0, 101 900')" || fail "selftest: channel_restart refused a plain restart"
+  restart_judge '0 uid-b/0, 101 900' >/dev/null || fail "selftest: a restart with every stored count unchanged was refused"
+  restart_judge '1 uid-b/0, 101 900' >/dev/null && fail "selftest: a mutation sent to the new process was accepted"
+  restart_judge '0 uid-b/1, 101 900' >/dev/null && fail "selftest: a second, unexplained restart was accepted"
+  # The write happened DURING the restart, so it is already in the reading the baseline is made from.
+  local moved
+  for moved in '0 uid-b/0, 102 900' '0 uid-b/0, 101 901' '0 uid-b/0, 100 900' '1 uid-b/0, 101 900'; do
+    base="$(channel_restart "$old" "$moved")" || fail "selftest: channel_restart refused '$moved'"
+    restart_judge "$moved" >/dev/null && fail "selftest: a change made during the restart was accepted: '$moved'"
+  done
+  [[ "$(channel_restart "$old" '9 uid-a/0, 101 900')" == "$old" ]] || fail "selftest: channel_restart moved a baseline although no pod changed"
+  channel_restart "$old" '0  101 900' >/dev/null && fail "selftest: channel_restart accepted a reading without a pod"
+  unset -f restart_judge
 
   marks="$saved_marks"
   head_sha="$saved_head"
@@ -2200,14 +2248,13 @@ channel_snapshot() {
   printf '%s %s %s\n' "$mutations" "$revisions" "$messages"
 }
 
-channel_delta() {
-  local before="$1" after="$2" w0 p0 r0 b0 w1 p1 r1 b1
-  read -r w0 p0 r0 b0 <<<"$before"
-  read -r w1 p1 r1 b1 <<<"$after"
-  is_num "$w0" && is_num "$w1" && is_num "$r0" && is_num "$r1" && is_num "$b0" && is_num "$b1" || return 1
-  [[ -n "$p0" && "$p0" == "$p1" ]] || return 1
-  ((w1 >= w0 && r1 >= r0 && b1 >= b0)) || return 1
-  printf '%s %s %s\n' "$((w1 - w0))" "$((r1 - r0))" "$((b1 - b0))"
+# dm_settled: device-management has exactly the pods it asks for and none is still going away.
+dm_settled() {
+  local want
+  want="$(k -n "$namespace" get deploy device-management -o json | jq -er '.spec.replicas')" || return 1
+  k -n "$namespace" get pods -o json | jq -e --argjson n "$want" '
+    [.items[] | select((.metadata.name | startswith("device-management-")) and .status.phase != "Succeeded")]
+    | length == $n and all(.[]; .metadata.deletionTimestamp == null and .status.phase == "Running")' >/dev/null
 }
 
 judge_channels() {

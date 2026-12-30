@@ -19,7 +19,7 @@ export interface PublishedSchema {
 
 export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
   'ai-inference/admin': {
-    path: 'published-sdl/ai-inference-admin.graphql?v=58cbc183ec6d',
+    path: 'published-sdl/ai-inference-admin.graphql?v=6833f43a67f8',
     plane: 'identity',
   },
   'command-delivery': {
@@ -31,7 +31,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'device-management': {
-    path: 'published-sdl/device-management.graphql?v=1ee3e94f1a5f',
+    path: 'published-sdl/device-management.graphql?v=ca90f3ee9f87',
     plane: 'tenant',
   },
   'device-management/admin': {
@@ -39,11 +39,11 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'device-state': {
-    path: 'published-sdl/device-state.graphql?v=2172be169632',
+    path: 'published-sdl/device-state.graphql?v=3016126cd07d',
     plane: 'tenant',
   },
   'event-management': {
-    path: 'published-sdl/event-management.graphql?v=0aca6534bfa8',
+    path: 'published-sdl/event-management.graphql?v=b633a2be260a',
     plane: 'tenant',
   },
   'event-management/admin': {
@@ -51,7 +51,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'identity',
   },
   'event-processing': {
-    path: 'published-sdl/event-processing.graphql?v=03955af12258',
+    path: 'published-sdl/event-processing.graphql?v=4289f521d9fb',
     plane: 'tenant',
   },
   'notification-management': {

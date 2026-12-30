@@ -43,6 +43,20 @@ func (api *Api) UnplaceDevice(ctx context.Context, edit PlacementEdit) (int64, e
 	return api.editPlacement(ctx, edit, nil)
 }
 
+// ErrPlacedElsewhere refuses to place a device that stands in another building. It
+// does not say which: reading the same plan again would never help the caller.
+var ErrPlacedElsewhere = &placedElsewhereError{}
+
+type placedElsewhereError struct{}
+
+func (*placedElsewhereError) Error() string {
+	return "this device is on the plan of another building; take it off that plan first"
+}
+
+func (*placedElsewhereError) Extensions() map[string]any {
+	return map[string]any{"code": "DEVICE_PLACED_ELSEWHERE"}
+}
+
 // The building lock serializes all changes to its pins, including publication.
 // A device can be absent from both buildings, so recheck ownership under its row lock.
 func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *PlacementPoint) (int64, error) {
@@ -90,6 +104,9 @@ func (api *Api) editPlacement(ctx context.Context, edit PlacementEdit, point *Pl
 		var p Placement
 		if err := tx.Where("device_id = ?", device.ID).Limit(1).Find(&p).Error; err != nil {
 			return err
+		}
+		if p.ID != 0 && p.BuildingId != target.BuildingId && point != nil && edit.From == nil {
+			return ErrPlacedElsewhere
 		}
 		if p.ID != 0 && (p.BuildingId != source.BuildingId || p.DeviceToken != device.Token) {
 			return ErrBuildingConflict
@@ -178,15 +195,6 @@ func (changes *positionChanges) writePlacement(tx *gorm.DB, device *Device, edit
 		"UpdatedBy", "InferredAt", "UpdatedAt").Updates(p).Error
 }
 
-func (plan *buildingPlan) floor(key string) *planFloor {
-	for i := range plan.Floors {
-		if plan.Floors[i].Key == key {
-			return &plan.Floors[i]
-		}
-	}
-	return nil
-}
-
 func (p Placement) fits(plan *buildingPlan) bool {
 	floor := plan.floor(p.FloorKey)
 	if floor == nil || *p.ZMm < 0 || float64(*p.ZMm)/1000 > floor.Height {
@@ -228,7 +236,7 @@ func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Buil
 		}
 		if !p.fits(plan) {
 			lost = append(lost, p.ID)
-		} else if p.InferredAt == nil || prior.Z == plan.floor(p.FloorKey).Z {
+		} else if p.InferredAt == nil || (old.Frame == plan.Frame && prior.Z == plan.floor(p.FloorKey).Z) {
 			continue
 		}
 		if p.InferredAt != nil {

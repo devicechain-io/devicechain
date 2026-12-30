@@ -36,6 +36,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/governance"
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/svcclient"
@@ -383,6 +384,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := parseConfiguration(); err != nil {
 		return err
 	}
+	preview, err := outcome.PreviewEnabled()
+	if err != nil {
+		return err
+	}
 	infra := Microservice.InstanceConfiguration.Infrastructure
 	peers, err := buildPeers(infra, Microservice.FunctionalArea)
 	if err != nil {
@@ -413,6 +418,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			w := wirePeers(Microservice, peers, infra.DeviceManagement.Endpoint(), Svc.SafetyGates(), nil)
 			DeviceManagement = w.device
 			store := intentStore(m.Rdb, w)
+			store.OutcomePreview = preview
 			store.PromotionInstallation = promotionInstallation
 			// Agent proposals are decided by user-management UNDER THE CALLER'S OWN TOKEN, never one
 			// this area mints. Without its address every proposal and approval is refused.

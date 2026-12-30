@@ -495,7 +495,9 @@ func TestClaimsV20CDConsumeStartBudgetPostgres(t *testing.T) {
 			f, sys, requests := pgDispatchFixture(t, "dcdispatchbudget"+step, "budget")
 			f.request = requests[0]
 			send := f.reserve(t)
-			send.ValidUntil = time.Now().Add(350 * time.Millisecond)
+			// The reservation fixes the start budget, under dispatchVerdictFreshness:
+			// setup has to fit in it, and the wait is judged against the same instant.
+			deadline := send.Body.Attempts[0].StartBefore
 			right, err := f.BeginSend(f.ctx, send)
 			require.NoError(t, err)
 			blocker := sys.Begin()
@@ -512,10 +514,12 @@ func TestClaimsV20CDConsumeStartBudgetPostgres(t *testing.T) {
 				done <- right.Consume(func(time.Time) error { t.Error("blocked send reached wire"); return nil })
 			}()
 			waitForLockWaiters(t, sys, 1)
+			require.True(t, time.Now().Before(deadline), "Consume was not seen blocked inside its start budget")
 			select {
 			case err := <-done:
 				require.ErrorIs(t, err, errControlDeferred)
-			case <-time.After(time.Second):
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(time.Until(deadline) + time.Second):
 				t.Fatal("Consume waited beyond its start budget")
 			}
 			require.NoError(t, blocker.Rollback().Error)

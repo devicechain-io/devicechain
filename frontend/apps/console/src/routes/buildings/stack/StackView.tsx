@@ -19,7 +19,7 @@ import { holds } from '../rings';
 import { EquipmentMark } from '../EquipmentRows';
 import { byElevation, toDevice, toEquipment, toFloor, toRoom, type FloorSelection } from '../floor-selection';
 import type { DeviceState } from '../live';
-import { equipmentText, lookOf, spokenEquipment, type LiveEquipment } from '../live-equipment';
+import { equipmentText, lookOf, pipeBetween, pipePath, spokenEquipment, type LiveEquipment, type LivePiece, type LivePipe } from '../live-equipment';
 import { readingText, shownReading, spokenDevice, type PlanDevice } from '../plan-device';
 import { DESKTOP, PHONE, extentOf, isCovered, isShown, marksOf, middleOf, toWorld, type StackFloor, type StackKind } from './geometry';
 import { paletteOf, type Palette } from './palette';
@@ -29,6 +29,7 @@ export interface StackViewProps {
   floors: readonly StackFloor[];
   devices: readonly PlanDevice[];
   equipment: readonly LiveEquipment[];
+  pipes?: readonly LivePipe[];
   kind: StackKind;
   chosen: FloorSelection;
   onSelect: (selection: FloorSelection) => void;
@@ -43,8 +44,9 @@ const KEYS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight:
 const MOST_READINGS = 8;
 /** So many names of equipment, or fewer on a phone, leave the bodies themselves to be seen. */
 const MOST_TAGS = 12;
+const NONE: readonly never[] = [];
 
-export function StackView({ floors: given, devices, equipment, kind, chosen, onSelect, onUnavailable }: StackViewProps) {
+export function StackView({ floors: given, devices, equipment, pipes = NONE, kind, chosen, onSelect, onUnavailable }: StackViewProps) {
   const { t } = useTranslation('buildings');
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -86,8 +88,12 @@ export function StackView({ floors: given, devices, equipment, kind, chosen, onS
     const { key, floorKey, roomKey, base, yawDegrees, size, fill } = body;
     return base && at.has(floorKey) ? [{ key, kind: body.kind, floorKey, roomKey, base, yawDegrees, size, fill, look: lookOf(body) }] : [];
   });
-  const weight = (body: LiveEquipment) => (body.key === chosen.equipment ? 0 : body.state === 'fault' ? 1 : 2);
-  const tags = equipment.filter(({ base, floorKey }) => base && floorKey === chosen.floor).sort((a, b) => weight(a) - weight(b)).slice(0, limits === PHONE ? MOST_TAGS / 3 : MOST_TAGS);
+  const tubes = pipes.flatMap((pipe) => {
+    const way = at.has(pipe.floorKey) ? pipePath(pipe, equipment) : null;
+    return way ? [{ key: pipe.key, floorKey: pipe.floorKey, way, diameter: pipe.diameter, flow: pipe.flow, look: lookOf(pipe) }] : [];
+  });
+  const weight = (body: LivePiece) => (body.key === chosen.equipment ? 0 : body.state === 'fault' ? 1 : body.kind === 'pipe' ? 3 : 2);
+  const tags = [...equipment.filter(({ base }) => base), ...pipes.filter(({ key }) => tubes.some((tube) => tube.key === key))].filter(({ floorKey }) => floorKey === chosen.floor).sort((a, b) => weight(a) - weight(b)).slice(0, limits === PHONE ? MOST_TAGS / 3 : MOST_TAGS);
   const loudTags = new Set(tags.filter((body) => weight(body) < 2).map(({ key }) => key));
 
   // ---- What lies over the picture is put in place after each frame, without React.
@@ -175,7 +181,7 @@ export function StackView({ floors: given, devices, equipment, kind, chosen, onS
 
   const gone = useRef(onUnavailable);
   useLayoutEffect(() => { gone.current = onUnavailable; });
-  const state = palette && { floors, extent, kind, chosen: { floor: chosen.floor, room: chosen.room, equipment: chosen.equipment }, rooms: alarms, dots, bodies, palette, limits, motion: !still };
+  const state = palette && { floors, extent, kind, chosen: { floor: chosen.floor, room: chosen.room, equipment: chosen.equipment }, rooms: alarms, dots, bodies, pipes: tubes, palette, limits, motion: !still };
   const latest = useRef(state);
   useLayoutEffect(() => {
     latest.current = state;
@@ -225,10 +231,13 @@ export function StackView({ floors: given, devices, equipment, kind, chosen, onS
   function release(event: PointerEvent<HTMLDivElement>) {
     if (!fingers.current.delete(event.pointerId) || fingers.current.size > 0) return;
     const { x, y, moved } = press.current!;
-    const hit = !moved && event.type === 'pointerup' ? stage.current?.pick(x, y) : null;
+    if (moved || event.type !== 'pointerup') return;
+    // Without the browser's mouse events a finger does not give the view the keyboard, see onTouchEnd.
+    if (event.pointerType !== 'mouse') event.currentTarget.focus({ preventScroll: true });
+    const hit = stage.current?.pick(x, y);
     if (!hit) return;
     const device = devices.find(({ token }) => token === hit.device);
-    const body = equipment.find(({ key: of }) => of === hit.equipment);
+    const body = [...equipment, ...pipes].find(({ key: of }) => of === hit.equipment);
     onSelect(body ? toEquipment(chosen, body) : device ? toDevice(chosen, device) : hit.room ? toRoom(chosen, hit.floor, hit.room) : toFloor(hit.floor));
   }
   function key(event: KeyboardEvent<HTMLDivElement>) {
@@ -271,6 +280,9 @@ export function StackView({ floors: given, devices, equipment, kind, chosen, onS
           onPointerMove={drag}
           onPointerUp={release}
           onPointerCancel={release}
+          // A finger's click comes after its pointerup, on whatever lies there by then: the choice moves the
+          // picture, and a marker or a floor name that arrived under the finger would be chosen instead.
+          onTouchEnd={(event) => event.preventDefault()}
           onKeyDown={key}
           className="absolute inset-0 cursor-grab touch-none select-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
@@ -307,7 +319,7 @@ export function StackView({ floors: given, devices, equipment, kind, chosen, onS
                   key={body.key}
                   data-tag={body.key}
                   pressed={pressed}
-                  aria-label={spokenEquipment(body, roomNames.get(body.roomKey), t)}
+                  aria-label={spokenEquipment(body, body.kind === 'pipe' ? pipeBetween(body, equipment, t) : roomNames.get(body.roomKey), t)}
                   onClick={() => onSelect(toEquipment(chosen, body))}
                   className={cn('invisible absolute left-0 top-0 inline-flex h-6.5 max-w-52 items-center gap-1.5 rounded-md border border-input bg-card px-1 pe-2 text-xs text-foreground focus-visible:ring-2 max-sm:min-h-6.5 max-sm:min-w-7', pressed && 'z-10 border-foreground outline-1 outline-foreground')}
                 >

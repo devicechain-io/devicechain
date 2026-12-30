@@ -19,8 +19,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// oneReviewer is user-management answering that the review's one voter still qualifies.
+// oneReviewer is user-management answering that the review's one voter and the starter still qualify.
 type oneReviewer struct{ model.PrincipalStandingChecker }
+
+func (oneReviewer) PrincipalStanding(_ context.Context, principals, _ []string) (map[string]bool, error) {
+	return map[string]bool{principals[0]: true}, nil
+}
 
 func (oneReviewer) ApproverIncarnation(context.Context, model.PrincipalSession, []string) (string, error) {
 	return "", nil

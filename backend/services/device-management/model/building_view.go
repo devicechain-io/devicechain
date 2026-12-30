@@ -5,7 +5,9 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/core"
@@ -16,7 +18,9 @@ import (
 type BuildingView struct {
 	Token string
 	Name  string
-	Rooms []BuildingViewRoom
+	// Version identifies the rooms this caller sees. See roomsVersion.
+	Version string
+	Rooms   []BuildingViewRoom
 }
 
 type BuildingViewRoom struct {
@@ -32,6 +36,24 @@ type BuildingViewDevice struct {
 	XMm   int64
 	YMm   int64
 	ZMm   int64
+}
+
+// roomsVersion identifies the plan that an answer is about. Tenant-wide readers get the
+// published version. A limited member gets a digest of what the view shows them anyway,
+// so that a publication around their rooms stays unnoticed.
+func roomsVersion(ctx context.Context, published int32, shown any) (string, error) {
+	if _, limited := auth.ScopeFromContext(ctx); !limited {
+		return fmt.Sprint(published), nil
+	}
+	doc, err := json.Marshal(shown)
+	return fmt.Sprintf("%x", sha256.Sum256(doc)), err
+}
+
+// ShownRoomOutline is one room of that digest, in the order of the view.
+type ShownRoomOutline struct {
+	Floor    int
+	SpaceKey string
+	Outline  string
 }
 
 // Keep the restricted models closed. For a scoped read, start at Area so
@@ -59,16 +81,15 @@ func (api *Api) BuildingView(ctx context.Context, token string) (*BuildingView, 
 	var view BuildingView
 	err := api.RDB.ReadSnapshot(ctx, rdb.SnapshotOptions{}, func(_ context.Context, tx *gorm.DB) error {
 		var rooms []struct {
-			Name      string
-			Floor     int
-			FloorKey  string
-			SpaceKey  string
-			Area      string
-			Outline   string
+			Name     string
+			Version  int32
+			FloorKey string
+			Area     string
+			ShownRoomOutline
 			OriginXMm int64
 			OriginYMm int64
 		}
-		err := visibleBuildingSpaces(tx, token).Select(`b.name, building_spaces.floor_key, building_spaces.space_key,
+		err := visibleBuildingSpaces(tx, token).Select(`b.name, building_spaces.version, building_spaces.floor_key, building_spaces.space_key,
 			building_spaces.origin_x_mm, building_spaces.origin_y_mm,
 			COALESCE(areas.token, '') AS area, building_spaces.outline_mm AS outline,
 			DENSE_RANK() OVER (ORDER BY building_spaces.floor_order) AS floor`).
@@ -86,14 +107,20 @@ func (api *Api) BuildingView(ctx context.Context, token string) (*BuildingView, 
 			room *BuildingViewRoom
 			x, y int64
 		}
+		outlines := make([]ShownRoomOutline, len(rooms))
 		byKey := make(map[roomKey]shown, len(rooms))
 		for i, row := range rooms {
 			room := &view.Rooms[i]
+			outlines[i] = row.ShownRoomOutline
 			room.Floor, room.Key, room.AreaToken = row.Floor, row.SpaceKey, row.Area
 			if err := json.Unmarshal([]byte(row.Outline), &room.OutlineMm); err != nil {
 				return err
 			}
 			byKey[roomKey{row.FloorKey, row.SpaceKey}] = shown{room, row.OriginXMm, row.OriginYMm}
+		}
+
+		if view.Version, err = roomsVersion(tx.Statement.Context, rooms[0].Version, outlines); err != nil {
+			return err
 		}
 
 		// Do not join the room set here: PostgreSQL ran that subquery once per

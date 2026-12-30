@@ -43,13 +43,14 @@ func TestLocationPayloadRoundTripCarriesEveryField(t *testing.T) {
 	occurred := at(t, "2026-08-09T14:32:07.125Z")
 	payload := &ResolvedLocationsPayload{
 		Entries: []ResolvedLocationEntry{{
-			Latitude:     s("33.749"),
-			Longitude:    s("-84.388"),
-			Elevation:    s("320.5"),
-			Accuracy:     s("4.2"),
-			Speed:        s("1.75"),
-			Heading:      s("271.5"),
-			OccurredTime: occurred,
+			Latitude:         s("33.749"),
+			Longitude:        s("-84.388"),
+			Elevation:        s("320.5"),
+			Accuracy:         s("4.2"),
+			VerticalAccuracy: s("0.35"),
+			Speed:            s("1.75"),
+			Heading:          s("271.5"),
+			OccurredTime:     occurred,
 		}},
 	}
 
@@ -69,6 +70,8 @@ func TestLocationPayloadRoundTripCarriesEveryField(t *testing.T) {
 	assert.Equal(t, "320.5", *got.Elevation)
 	require.NotNil(t, got.Accuracy, "accuracy did not survive the round trip")
 	assert.Equal(t, "4.2", *got.Accuracy)
+	require.NotNil(t, got.VerticalAccuracy, "vertical accuracy did not survive the round trip")
+	assert.Equal(t, "0.35", *got.VerticalAccuracy)
 	require.NotNil(t, got.Speed, "speed did not survive the round trip")
 	assert.Equal(t, "1.75", *got.Speed)
 	require.NotNil(t, got.Heading, "heading did not survive the round trip")
@@ -106,6 +109,7 @@ func TestLocationPayloadRoundTripPreservesNilAndEmpty(t *testing.T) {
 	assert.Equal(t, "-87.6298", *got.Longitude)
 	assert.Nil(t, got.Elevation, "an absent elevation must come back absent, not as an empty string")
 	assert.Nil(t, got.Accuracy, "an absent accuracy must come back absent, not as an empty string")
+	assert.Nil(t, got.VerticalAccuracy)
 	require.NotNil(t, got.Speed, "a present empty speed must come back present, not absent")
 	assert.Equal(t, "", *got.Speed)
 	require.NotNil(t, got.Heading, "heading \"0\" is a real bearing (due north) and must not be dropped")

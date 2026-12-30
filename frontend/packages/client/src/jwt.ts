@@ -103,6 +103,17 @@ export function isScoped(claims: DecodedClaims | null): boolean {
 }
 
 /**
+ * Identifies who the claims belong to and what they may see: the tenant, the person, and their
+ * roles, authorities and scope anchors, in any order. An ordinary refresh keeps the key, so data
+ * read under one key must be dropped once it changes. Null when signed out.
+ */
+export function viewerKey(claims: DecodedClaims | null): string | null {
+  if (!claims) return null;
+  const sorted = (values: readonly string[] | undefined) => [...(values ?? [])].sort();
+  return JSON.stringify([claims.tenant, claims.username, sorted(claims.roles), sorted(claims.authorities), sorted(claims.scopeAnchors)]);
+}
+
+/**
  * The claims' scope anchors split into kind and token (`customer:acme` → customer/acme).
  * An anchor with no `:` is dropped rather than guessed at.
  */

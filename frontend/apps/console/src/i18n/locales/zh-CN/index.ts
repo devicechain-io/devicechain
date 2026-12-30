@@ -9,10 +9,12 @@ import adminSettings from './adminSettings.json';
 import aiPackaging from './aiPackaging.json';
 import aiProviders from './aiProviders.json';
 import alarmMaintenance from './alarmMaintenance.json';
+import zones from './zones.json';
 import alarms from './alarms.json';
 import approvals from './approvals.json';
 import approvalsInbox from './approvalsInbox.json';
 import audit from './audit.json';
+import automationPackages from './automationPackages.json';
 import automationReview from './automationReview.json';
 import basemap from './basemap.json';
 import branding from './branding.json';
@@ -35,7 +37,6 @@ import identityProviders from './identityProviders.json';
 import explorer from './explorer.json';
 import ingestFailures from './ingestFailures.json';
 import boardReports from './boardReports.json';
-import buildings from './buildings.json';
 import edgeAgents from './edgeAgents.json';
 import integrations from './integrations.json';
 import locale from './locale.json';
@@ -62,10 +63,12 @@ export default {
   aiPackaging,
   aiProviders,
   alarmMaintenance,
+  zones,
   alarms,
   approvals,
   approvalsInbox,
   audit,
+  automationPackages,
   automationReview,
   basemap,
   branding,
@@ -88,7 +91,6 @@ export default {
   explorer,
   ingestFailures,
   boardReports,
-  buildings,
   edgeAgents,
   integrations,
   locale,

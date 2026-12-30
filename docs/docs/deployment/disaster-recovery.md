@@ -586,6 +586,7 @@ outbound connector deliveries, and the object store. Everything else comes back 
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
+| `gateway-desired` | stream | rebuildable | device-management holds the current revision and can resend it on a child's next sync |
 | `device-reports` | stream | rebuildable | a device sends its reports again, and its state is held in the database |
 | `device-events-capture` | stream | must-back-up | raw device telemetry already acknowledged to the device and not yet forwarded; the database holds no copy of it. Freeze producers and consumers, then export with dcctl backup and verify with dcctl backup inspect --verify. Coordinate the database recovery cutoff separately; restore --plan is read-only and does not apply a restore. |
 | `command-responses` | stream | transient | a device answer not yet consumed; the command it answers is settled from its stored state as unanswered |
@@ -693,9 +694,11 @@ contents may be missing.
   carries one onto the claim).
 - **An S3-compatible bucket.** The bucket is yours, so the platform does not copy it. Turn on
   versioning and replication, or use your provider's backup service.
-- **Take the copy after the database base backup it belongs with.** Objects are written once, so a
-  copy that is newer than the database holds a few objects the database does not know about, which
-  does no harm. A copy that is older than the database leaves artifacts the database lists as
+- **Take the copy after the database base backup it belongs with.** For Buildings (Preview),
+  pause all building edits from the database cutoff until the object copy finishes, because cleanup
+  can delete a floor picture replaced in a draft before the newer copy captures it. If a floor picture
+  is missing after a restore, upload the same file again to that building.
+  A copy that is older than the database leaves artifacts the database lists as
   available with no content behind them. A device that is sent one cannot download it. Retire the
   artifact and declare it again with the same file; assign again any update that used the retired one.
 

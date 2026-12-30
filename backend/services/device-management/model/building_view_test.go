@@ -82,7 +82,8 @@ func checkViewScope(t *testing.T, f viewFixture) {
 	t.Helper()
 	counter := countQueries(t, f.api)
 	got := f.read(t, f.member)
-	require.Equal(t, &BuildingView{Token: "hq", Name: "HQ", Rooms: []BuildingViewRoom{{
+	require.NotEmpty(t, got.Version)
+	require.Equal(t, &BuildingView{Token: "hq", Name: "HQ", Version: got.Version, Rooms: []BuildingViewRoom{{
 		Floor: 1, Key: "b", AreaToken: "west", OutlineMm: [][2]int64{{0, 0}, {4000, 0}, {4000, 4000}, {0, 4000}},
 		Devices: []BuildingViewDevice{{Token: "mine", XMm: 1500, YMm: 1000, ZMm: 100}},
 	}}}, got)

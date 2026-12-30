@@ -6,6 +6,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func pgPictureFixture(t *testing.T) (*pgFixture, *Building, PictureStorage, *pictureStore) {
@@ -70,6 +72,33 @@ func TestBuildingPictureLimitRacePostgres(t *testing.T) {
 	require.Empty(t, peerStore.writes)
 	require.NoError(t, pictureUsage(db, &held))
 	require.EqualValues(t, testPictureLimit-1, held)
+}
+
+// The client leaves during the Put of a repair. PostgreSQL must keep the picture locked until Put returns.
+func TestPictureRepairClientLeavesPostgres(t *testing.T) {
+	f, _, storage, store := pgPictureFixture(t)
+	request, leave := context.WithCancel(f.ctx)
+	defer leave()
+	dst, err := f.api.PictureTarget(request, "hq", storage)
+	require.NoError(t, err)
+	first, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	store.data = nil
+	free := func() bool {
+		tx := f.api.RDB.DB(f.ctx).Begin()
+		defer tx.Rollback()
+		var row BuildingPicture
+		return tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Take(&row, first.ID).Error == nil
+	}
+	require.True(t, free())
+	store.onPut = func() {
+		leave()
+		require.Never(t, free, time.Second, 50*time.Millisecond, "a cleanup could take the picture while Put runs")
+	}
+	again, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, first.Token, again.Token)
+	require.True(t, free())
 }
 
 func TestBuildingDeleteDuringUploadPostgres(t *testing.T) {
@@ -233,6 +262,14 @@ func TestBuildingPictureReclaimPlanPostgres(t *testing.T) {
 			require.Contains(t, query, f.tenant, "the tenant predicate is part of the plan")
 			var lines []string
 			require.NoError(t, sys.Raw("EXPLAIN (ANALYZE, BUFFERS) "+query).Scan(&lines).Error)
+			scans := 0
+			for _, line := range lines {
+				if strings.Contains(line, " on buildings") || strings.Contains(line, " on building_versions") {
+					scans++
+					require.Contains(t, line, "loops=1)", "the plans are read once, not once for each picture")
+				}
+			}
+			require.Equal(t, 2, scans, "one scan of the drafts and one of the versions:\n%s", strings.Join(lines, "\n"))
 			t.Logf("mean document %d bytes, the query took %s\n%s\n%s", bytes/200, took, query, strings.Join(lines, "\n"))
 		})
 	}

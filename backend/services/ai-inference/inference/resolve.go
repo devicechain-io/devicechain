@@ -144,7 +144,7 @@ func (r *Resolver) ResolveForFunction(ctx context.Context, tenant, function stri
 		return nil, fmt.Errorf("%w: could not read the provider grants: %v", ErrUnavailable, err)
 	}
 	if !granted {
-		return nil, fmt.Errorf("%w: no provider is granted to any tier or tenant", ErrUnavailable)
+		return nil, fmt.Errorf("%w: %w: no provider is granted to any tier or tenant", ErrUnavailable, ErrNoModel)
 	}
 	// Charged once per resolution, and only past the cheap local gate above, so a call
 	// that could never have been served does not burn the tenant's budget.
@@ -193,10 +193,10 @@ func (r *Resolver) chooseModel(ctx context.Context, facts TenantFacts, function 
 		// is exactly the shape five bugs grew out of, and the next reader should find
 		// nothing here to copy.
 		return nil, fmt.Errorf(
-			"%w: no model resolved for %q — either no model is granted to this tenant or to its tier %q, "+
+			"%w: %w: no model resolved for %q — either no model is granted to this tenant or to its tier %q, "+
 				"or its tier marked no default model, or the model it assigned (or the tier default it "+
 				"would fall back to) is not granted to it or is disabled",
-			ErrUnavailable, function, facts.TierToken)
+			ErrUnavailable, ErrNoModel, function, facts.TierToken)
 	}
 	if model.IsExternalProviderKind(chosen.Kind) && !facts.ExternalEnabled {
 		return nil, ErrConsentRequired
@@ -243,7 +243,7 @@ func (r *Resolver) resolve(ctx context.Context, choose func(context.Context, *go
 			return fmt.Errorf("%w: could not resolve the provider key: %v", ErrUnavailable, err)
 		}
 		if len(key) == 0 {
-			return fmt.Errorf("%w: the provider has no API key configured", ErrUnavailable)
+			return fmt.Errorf("%w: %w: the provider has no API key configured", ErrUnavailable, ErrMisconfigured)
 		}
 		return nil
 	})
@@ -273,6 +273,6 @@ func (r *Resolver) build(p *model.AIProvider, key string) (*Resolved, error) {
 		}
 		return &Resolved{Provider: provider, Token: p.Token, Kind: p.Kind}, nil
 	default:
-		return nil, fmt.Errorf("%w: no implementation for provider kind %q", ErrUnavailable, p.Kind)
+		return nil, fmt.Errorf("%w: %w: no implementation for provider kind %q", ErrUnavailable, ErrMisconfigured, p.Kind)
 	}
 }

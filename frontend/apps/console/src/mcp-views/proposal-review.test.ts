@@ -120,6 +120,26 @@ describe('proposal review view', () => {
     for (const part of ['alarm-99', 'odd one', 'THE END']) expect(stored.text()).toContain(part);
   });
 
+  it('shows the values of a stored command, not the record they are kept in', async () => {
+    const record = (payload: string, over = '') =>
+      `{"v":1,"intent":{"deviceToken":"pump-1","command":"setRate","payload":${payload},"payloadPresent":true${over}},"effective":{"incarnation":"77","definition":"d"}}`;
+    const values = async (payload: string, kind = 'COMMAND_SEND') => {
+      const view = await open(answer(proposal({ kind, untrusted: { payload: said(payload, 'agent') } })), {});
+      const term = [...view.document.querySelectorAll('dt')].find((n) => n.textContent!.startsWith('Values'));
+      return term?.nextElementSibling?.textContent;
+    };
+    // A number JSON.parse would round, a nested "payload", and brackets inside text.
+    for (const payload of ['{"id":12345678901234567890,"payload":[1.50]}', '{"note":"} \\"payload\\": {"}', '7', '"on"', '[]', 'null']) {
+      expect(await values(record(payload))).toBe(payload);
+    }
+    expect(await values(record('null').replace('"payloadPresent":true', '"payloadPresent":false'))).toBeUndefined();
+    // What this view does not know is shown whole.
+    for (const whole of ['{"rate":5}', 'not JSON', '{"intent":{"payload":{"rate":5}}}', '{"intent":null}']) {
+      expect((await values(whole))!.replace(/\s/g, '')).toContain(whole.replace(/\s/g, ''));
+    }
+    expect((await values(record('7'), 'SOMETHING_NEW'))!).toContain('incarnation');
+  });
+
   it('offers no submission that is not bound to the check on screen', async () => {
     for (const expectedDigest of [undefined, '', null, 'd2']) {
       const view = await open(dryRun({ submit: submit({ ...checked, expectedDigest }) }));
@@ -173,5 +193,13 @@ describe('proposal review view', () => {
     const intent = await open(dryRun({ preview: { eligibility: 'ELIGIBLE', memberCount: 12 }, submit: submit({ token: 'i1', name: 'Cold', spec: { key: 'k' } }, 'propose_intent') }));
     expect(intent.text()).toContain('only observes');
     expect(intent.text()).toContain('Devices in the group12');
+  });
+
+  it('says when the impact is worked out if the check did not answer it', async () => {
+    const change = submit({ name: 'Night', kind: 'config.set', deviceTokens: ['d1'] }, 'propose_bulk_change');
+    expect((await open(dryRun({ submit: change }))).text()).toContain('ImpactWorked out on submission');
+    expect((await open(dryRun({ preview: { impact: 'DISRUPTIVE' } }))).text()).toContain('Impactdisruptive');
+    expect((await open(dryRun({ verdict: 'REFUSE', submit: undefined }))).text()).not.toContain('Impact');
+    expect((await open(answer(proposal({ kind: 'BULK_CHANGE' })), {})).text()).toContain('Impactnormal');
   });
 });

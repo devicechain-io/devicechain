@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,25 +16,46 @@ import (
 	"github.com/devicechain-io/dc-microservice/blob"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
 type pictureStore struct {
 	blob.Store
+	onStat   func(blob.Ref) (blob.Info, error)
 	onPut    func()
+	putErr   error
+	putCtx   error // The state of its context once onPut ran.
+	data     []byte
 	onDelete func() error
 	writes   []blob.Ref
 	deletes  []blob.Ref
 }
 
-func (s *pictureStore) Put(_ context.Context, k blob.Key, _ io.Reader, _ blob.PutOptions) (blob.Ref, error) {
+func (s *pictureStore) Put(ctx context.Context, k blob.Key, r io.Reader, _ blob.PutOptions) (blob.Ref, error) {
 	ref := blob.Ref{Backend: "filesystem", Key: "inst/" + k.Tenant + "/" + k.Purpose + "/" + k.ID}
 	s.writes = append(s.writes, ref)
 	if s.onPut != nil {
 		s.onPut()
 	}
-	return ref, nil
+	s.putCtx = ctx.Err()
+	if s.putErr != nil {
+		return blob.Ref{}, s.putErr
+	}
+	var err error
+	s.data, err = io.ReadAll(r)
+	return ref, err
+}
+
+func (s *pictureStore) Stat(_ context.Context, ref blob.Ref) (blob.Info, error) {
+	if s.onStat != nil {
+		return s.onStat(ref)
+	}
+	if len(s.data) == 0 {
+		return blob.Info{}, blob.ErrNotFound
+	}
+	return blob.Info{Key: ref.Key, Size: int64(len(s.data))}, nil
 }
 
 func (s *pictureStore) Delete(ctx context.Context, ref blob.Ref) error {
@@ -52,11 +74,120 @@ func pictureFixture(t *testing.T) (*PictureTarget, *pictureStore, *gorm.DB) {
 	store := &pictureStore{}
 	dst, err := api.PictureTarget(ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
 	require.NoError(t, err)
+	// The target leaves the draft out. The tests below start from it.
+	dst.building, err = api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
 	return dst, store, db
 }
 
 func pictureInput() BuildingPicture {
 	return BuildingPicture{SHA256: strings.Repeat("b", 64), WidthPx: 1, HeightPx: 1, CreatedBy: "user"}
+}
+
+func TestPictureRetryRestoresOriginal(t *testing.T) {
+	dst, store, _ := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "READY")
+	p, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("png"), store.data)
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.writes)
+	require.Equal(t, old.Token, p.Token)
+	ready, ref, err := dst.ReadyPicture(old.Token)
+	require.NoError(t, err)
+	require.Equal(t, old.ID, ready.ID)
+	require.Equal(t, dst.ref(old), ref)
+
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Len(t, store.writes, 1)
+}
+
+func TestPictureRetryWrongSize(t *testing.T) {
+	dst, store, _ := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "READY")
+	store.data = []byte("p")
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("png"), store.data)
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.writes)
+}
+
+func TestPictureRetryStoreError(t *testing.T) {
+	dst, store, _ := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "READY")
+	offline := errors.New("offline")
+	store.onStat = func(ref blob.Ref) (blob.Info, error) {
+		require.Equal(t, dst.ref(old), ref)
+		return blob.Info{}, offline
+	}
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, offline)
+	require.Empty(t, store.writes)
+	store.onStat, store.putErr = nil, offline
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, offline)
+	require.Empty(t, store.deletes)
+	_, _, err = dst.ReadyPicture(old.Token)
+	require.NoError(t, err)
+}
+
+func TestPictureCleanupBeforeRepair(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "READY")
+	store.onStat = func(ref blob.Ref) (blob.Info, error) {
+		_, err := dst.forgetPicture(db.Statement.Context, old)
+		require.NoError(t, err)
+		return blob.Info{}, blob.ErrNotFound
+	}
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, ErrPictureBusy)
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.deletes)
+	require.Empty(t, store.writes)
+}
+
+func TestPictureCleanupDuringRepair(t *testing.T) {
+	// Two connections must see the same database. SQLite blocks the competing
+	// delete at commit while the repair transaction holds the picture open.
+	db := sqlitetest.OpenDSN(t, filepath.Join(t.TempDir(), "repair.db")+"?_pragma=busy_timeout(0)", nil)
+	require.NoError(t, rdb.RegisterTenantScoping(db))
+	require.NoError(t, db.AutoMigrate(&Building{}, &BuildingPicture{}, &BuildingVersion{}, &buildingPictureDeletion{}, &rdb.PurgedTenant{}))
+	ctx := core.WithTenant(t.Context(), "acme")
+	db = db.WithContext(ctx)
+	b := &Building{Token: "hq", Draft: []byte("{}")}
+	require.NoError(t, db.Create(b).Error)
+	store := &pictureStore{}
+	dst := &PictureTarget{db: db, building: b, PictureStorage: PictureStorage{
+		Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false },
+	}}
+	old := seedPicture(t, dst, 3, "READY")
+	// SQLite leaves the losing transaction open on SQLITE_BUSY at commit.
+	// Close its connection when it returns to the pool.
+	pool, err := db.DB()
+	require.NoError(t, err)
+	pool.SetMaxIdleConns(0)
+	store.onPut = func() {
+		_, err := dst.forgetPicture(ctx, old)
+		require.ErrorContains(t, err, "locked")
+	}
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Empty(t, store.deletes)
+	require.Len(t, store.writes, 1)
+	_, _, err = dst.ReadyPicture(old.Token)
+	require.NoError(t, err)
+}
+
+// A client that leaves during Put neither ends the repair nor frees the picture before Put returned.
+func TestPictureRepairClientLeaves(t *testing.T) {
+	dst, store, db := pictureFixture(t)
+	old := seedPicture(t, dst, 3, "READY")
+	request, leave := context.WithCancel(db.Statement.Context)
+	dst.db = db.WithContext(request)
+	store.onPut = leave
+	_, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.NoError(t, store.putCtx, "Put was told to stop")
+	require.Equal(t, []blob.Ref{dst.ref(old)}, store.writes)
 }
 
 func TestReadyPictureOtherBuilding(t *testing.T) {

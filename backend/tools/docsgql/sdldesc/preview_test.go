@@ -18,6 +18,11 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 		"device-management": {
 			"Query.buildingView", "BuildingView", "BuildingViewFloor", "BuildingViewRoom",
 			"BuildingViewCorner", "BuildingViewDevice", "BuildingViewPosition",
+			"Query.buildingReportedPositions", "BuildingReportedPosition", "BuildingReportedPositionStatus",
+			"GeoFence.roomOwner", "RoomFenceOwner",
+			"BuildingPlan.roomFences", "RoomFence", "RoomFenceRequest", "RoomFenceChange",
+			"Query.previewBuildingPublication", "Mutation.bindRoomFence", "Mutation.retireRoomFence",
+			"Mutation.publishBuilding", "Mutation.refreshBuildingFrame",
 			"Query.previewDelegatedAlarmAck", "Query.delegatedAlarmAckReceipt",
 			"Query.delegatedAlarmAckReceipts", "Query.delegatedAlarmAckForReview",
 			"Mutation.submitDelegatedAlarmAck", "Mutation.approveDelegatedAlarmAck",
@@ -89,7 +94,7 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 			"IntentSeamTargetInput", "ConfigurationKeyDeclarationCount", "ConfigurationKeyStateDigest",
 			"ConfigurationKeyStateRow", "ConfigurationKeyStatePage", "GroupTargetsIntersection",
 			"BulkChangeGranteeStanding", "IntentBulkChangeReadiness",
-			"Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
+			"Query.inspectOutcomeTarget", "Query.observeOutcomes", "Query.configurationKeyStateCounts", "ConfigurationKeyStateCountAnswer", "ConfigurationKeyStateCountSnapshot",
 			"ConfigurationKeyStateProfile", "ConfigurationKeyStateCohort", "ConfigurationKeyStateDesiredCounts", "ConfigurationKeyStateReportedCounts",
 			"Query.controlClaim", "Query.controlClaims", "Query.controlAdmission",
 			"Mutation.placeControlHold", "Mutation.renewControlHold", "Mutation.releaseControlHold",
@@ -118,11 +123,14 @@ func TestCoveredIntentHoldAndUsageDescriptions(t *testing.T) {
 	preview := map[string][]string{
 		"automation": {
 			"IntentLifecycle.ACTIVE",
+			"Query.checkOutcomeIntent", "OutcomeIntentCheck", "Mutation.publishOutcomeIntent", "Mutation.retireOutcomeIntent", "Mutation.declineOutcomeReview",
 			"Query.intentActuationPolicy", "Query.previewIntentActivation", "Query.intentApprovalsWaiting", "Mutation.setIntentActuationPolicy",
 			"Mutation.requestIntentActivation", "Mutation.approveIntentActivation", "Mutation.revokeIntentApproval",
 			"Mutation.prepareIntentExecution", "IntentExecutionTerms",
 		},
 		"device-management": {
+			"Mutation.setDeviceProfileOutcome", "Mutation.clearDeviceProfileOutcome",
+			"DeviceProfile.outcome", "DeviceProfileVersion.outcome", "AutomationReviewProfileChangeArea.OUTCOME",
 			"ControlHoldPlaceRequest.requestId", "PendingControlHold",
 			"Query.pendingControlHold", "Mutation.cancelPendingControlHold",
 		},

@@ -456,3 +456,23 @@ func anyTokens(in []string) []any {
 	}
 	return out
 }
+
+func TestOutcomeNeedsProfileWrite(t *testing.T) {
+	w := newDecoderWire(t)
+	w.seed("acme")
+	for _, ctx := range []context.Context{
+		w.as("acme", nil, auth.DeviceRead),
+		w.as("acme", []string{"customer:acme-corp"}, auth.DeviceWrite),
+	} {
+		for _, mutation := range []string{
+			`setDeviceProfileOutcome(token:"meter", declaration:"{}")`,
+			`clearDeviceProfileOutcome(token:"meter")`,
+		} {
+			_, errs := w.run(ctx, "mutation { "+mutation+" { token } }", nil)
+			require.Len(t, errs, 1)
+			require.ErrorIs(t, errs[0].ResolverError, auth.ErrForbidden)
+		}
+	}
+	data := w.mustRun(w.admin("acme"), `mutation { clearDeviceProfileOutcome(token:"meter") { outcome } }`, nil)
+	require.Contains(t, string(data), `"outcome":null`)
+}

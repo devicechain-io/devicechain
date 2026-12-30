@@ -6,8 +6,9 @@ import '@/i18n/lazy/buildings';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import i18n from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { portPlace, type Equipment } from './equipment';
 import type { Reading, Readings } from './live';
-import { equipmentText, lookOf, readEquipment, useLiveEquipment, type Binding, type PublishedEquipment } from './live-equipment';
+import { equipmentText, lookOf, pipePath, readEquipment, readPipe, useLiveEquipment, useLivePipes, type Binding, type PublishedEquipment, type PublishedPipe } from './live-equipment';
 
 const at = '2026-12-29T08:00:00Z';
 const now = Date.parse(at) + 60_000;
@@ -61,4 +62,61 @@ it('a reading becomes too old by itself, without another answer of the server', 
   act(() => { vi.advanceTimersByTime(1_100); });
   expect([result.current[0].state, result.current[0].gap]).toEqual(['unknown', 'stale']);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+describe('a pipe', () => {
+  const pipe = (binding: Partial<Binding> = {}, more: Partial<PublishedPipe> = {}): PublishedPipe => ({
+    key: 'p', label: 'Feed', floorKey: 'g', diameter: 0.1, from: { equipmentKey: 'a', port: 'out' }, to: { equipmentKey: 'b', port: 'in' }, bends: [[3, 9, 1]],
+    binding: { device: { token: 'plc' }, metricKey: 'flow', thresholds: [], staleAfterSeconds: 180, ...binding }, ...more,
+  });
+  const flows = (value: number | null, binding?: Partial<Binding>, more = {}) => {
+    const live = readPipe(pipe(binding), { readings: [reading('flow', value)], allowed: true, now, ...more });
+    return [live.state, live.flow, equipmentText(live, i18n.getFixedT('en', 'buildings'))];
+  };
+
+  it('flows forwards, in reverse below zero, or not at all', () => {
+    expect(flows(4)).toEqual(['running', 'forward', 'Flowing']);
+    expect(flows(-4)).toEqual(['running', 'reverse', 'Flowing in reverse']);
+    expect(flows(0.5)).toEqual(['stopped', 'none', 'No flow']);
+    expect(flows(-0.5)).toEqual(['stopped', 'none', 'No flow']);
+  });
+
+  it('is at fault by the signed value, and still says which way it flows', () => {
+    const thresholds = [{ value: 90, level: 'critical' as const }];
+    expect(flows(95, { thresholds })).toEqual(['fault', 'forward', 'Fault · Flowing']);
+    expect(flows(-95, { thresholds })).toEqual(['running', 'reverse', 'Flowing in reverse']);
+  });
+
+  it('shows no flow for a stale, future, missing or withheld reading, and says why', () => {
+    expect(flows(4, {}, { now: now + 180_000 }).slice(0, 2)).toEqual(['unknown', 'none']);
+    expect(flows(4, {}, { now: now + 180_000 })[2]).toMatch(/^Out of date/);
+    expect(flows(4, {}, { now: now - 300_000 })).toEqual(['unknown', 'none', 'Reading is dated in the future']);
+    expect(flows(null)).toEqual(['unknown', 'none', 'No numeric reading']);
+    expect(flows(4, {}, { allowed: false })).toEqual(['unknown', 'none', 'Reading withheld']);
+    expect(flows(4, { device: null })).toEqual(['unknown', 'none', 'No device linked']);
+  });
+
+  it('stops to flow by itself when its reading becomes too old', () => {
+    vi.useFakeTimers({ now });
+    const [pipes, readings]: [PublishedPipe[], Readings] = [[pipe()], new Map([['plc', [reading('flow', -4)]]])];
+    const { result } = renderHook(() => useLivePipes(pipes, readings, true, undefined));
+    expect(result.current[0].flow).toBe('reverse');
+    act(() => { vi.advanceTimersByTime(120_100); });
+    expect([result.current[0].flow, result.current[0].gap]).toEqual(['none', 'stale']);
+  });
+
+  it('ends at the ports of its equipment, also when that is turned', () => {
+    const [a, b] = [{ ...body('pump'), key: 'a' }, { ...body('pump'), key: 'b', base: [8, 2, 0] as const }];
+    expect(pipePath(pipe(), [a, b])).toEqual([[1, 2.5, 0.5], [3, 9, 1], [8, 1.5, 0.5]]);
+    const turned = { ...b, yawDegrees: 90 };
+    expect(pipePath(pipe(), [a, turned])).toEqual([[1, 2.5, 0.5], [3, 9, 1], [7.5, 2, 0.5]]);
+    expect(pipePath(pipe(), [a, turned])![2]).toEqual(portPlace(turned as unknown as Equipment, 'in'));
+  });
+
+  it('has no way at all when any part of it is withheld', () => {
+    const [a, b] = [{ ...body('pump'), key: 'a' }, { ...body('pump'), key: 'b' }];
+    expect(pipePath(pipe(), [a, { ...b, base: null }])).toBeNull();
+    expect(pipePath(pipe({}, { bends: null }), [a, b])).toBeNull();
+    expect(pipePath(pipe(), [a])).toBeNull();
+  });
 });

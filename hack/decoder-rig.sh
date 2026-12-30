@@ -598,6 +598,16 @@ selftest_m5_drain() (
 
 # selftest_mqtt_completeness: the mqtt phase closes green only with M5's planted control run, and M6's
 # planted red counts only when the broker accepted the publish.
+selftest_outage() (
+  k() { printf '%s' "$listed"; return "$answer"; }
+  local listed="" answer=0
+  no_dm_pod || fail "selftest: an outage was refused"
+  listed="pod/device-management-0"
+  if no_dm_pod; then fail "selftest: a running device-management pod was taken for an outage"; fi
+  listed="" answer=1
+  if no_dm_pod; then fail "selftest: a kubectl that failed was taken for an outage"; fi
+  note "selftest: only an answer without a pod is an outage"
+)
 selftest_mqtt_completeness() {
   local frc=0
   (mqtt_finish 0) >/dev/null 2>&1 || frc=$?
@@ -611,6 +621,7 @@ selftest_mqtt_completeness() {
 }
 
 cmd_selftest() {
+  selftest_outage
   selftest_m5_drain
   selftest_mqtt_completeness
   local good name rows
@@ -827,6 +838,12 @@ cmd_test() {
 # the uplink stream by accident; it also means the old-image half of this test cannot be built
 # without disarming the very check it would be testing.
 
+# no_dm_pod: kubectl answered, and named no device-management pod. A kubectl that fails says nothing about pods.
+no_dm_pod() {
+  local pods
+  pods="$(k -n "$namespace" get pods -l devicechain.io/functional-area=device-management -o name 2>/dev/null)" || return 1
+  [[ -z "$pods" ]]
+}
 dm_replicas() { k -n "$namespace" get deploy device-management -o jsonpath='{.spec.replicas}'; }
 
 cmd_mixed() {
@@ -849,18 +866,17 @@ cmd_mixed() {
   k -n "$namespace" scale deploy/device-management --replicas=0 >/dev/null
   # A pod that survived would read the stream and make the whole phase pass without an outage.
   dm_restore_to="$replicas"
-  local left
   for _ in $(seq 1 60); do
-    left="$(k -n "$namespace" get pods -l devicechain.io/functional-area=device-management -o name 2>/dev/null | grep -c . || true)"
-    [[ "$left" == 0 ]] && break
+    if no_dm_pod; then break; fi
     sleep 2
   done
-  [[ "$left" == 0 ]] || fail "$left device-management pod(s) still run after scaling to zero: there is no outage to test"
+  no_dm_pod || fail "a device-management pod still runs after scaling to zero, or kubectl does not answer: there is no outage to test"
 
   say "(a) uplinks for a decoder's type meanwhile: accepted, parked, not stored, not failed"
   s="$(send "$eui" 3)"; note "$s"
   expect_status "$s" 202 3
   sleep 25
+  no_dm_pod || fail "a device-management pod ran while the uplinks waited, or kubectl does not answer: this run shows no outage"
   # The read path is device-management's too, so the counts are read once it is back.
   say "device-management comes back"
   k -n "$namespace" scale deploy/device-management --replicas="$replicas" >/dev/null

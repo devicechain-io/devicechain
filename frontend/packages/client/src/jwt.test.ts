@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { decodeToken, isScoped, scopeAnchorRefs } from './jwt';
+import { decodeToken, isScoped, scopeAnchorRefs, viewerKey } from './jwt';
 
 // A JWT with the given payload; the signature is irrelevant to a client-side decode.
 function jwt(payload: Record<string, unknown>): string {
@@ -65,5 +65,25 @@ describe('agent origin', () => {
     ['a proposal authority', { authorities: ['device:read', 'alarm:propose'] }],
   ])('marks a token minted for %s', (_name, extra) => {
     expect(decodeToken(jwt({ ...login, ...extra }))?.agentOrigin).toBe(true);
+  });
+});
+
+describe('viewer key', () => {
+  const base = { tenant: 'oem', username: 'ann', roles: ['a', 'b'], authorities: ['device:read', 'alarm:read'], scp: ['customer:a', 'customer:b'], exp: 1 };
+  const key = (claims: Record<string, unknown>) => viewerKey(decodeToken(jwt({ ...base, ...claims })));
+
+  it('stays the same across a refresh, in whatever order the rights are listed', () => {
+    expect(key({ exp: 2, jti: 'next', roles: ['b', 'a'], authorities: ['alarm:read', 'device:read'], scp: ['customer:b', 'customer:a'] })).toBe(key({}));
+  });
+
+  it.each([
+    { tenant: 'other' }, { username: 'bob' }, { roles: ['a'] }, { authorities: ['device:read'] },
+    { scp: ['customer:a'] }, { scp: undefined },
+  ])('changes with %o', (change) => {
+    expect(key(change)).not.toBe(key({}));
+  });
+
+  it('is null when signed out', () => {
+    expect(viewerKey(null)).toBeNull();
   });
 });

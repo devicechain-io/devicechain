@@ -75,7 +75,9 @@ type DerivedEvent struct {
 	Series string `json:"series"`
 	// OccurredTime is the logical (event) time the detection is stamped at — the same value
 	// that anchors its dedup identity.
-	OccurredTime time.Time `json:"occurredTime"`
+	OccurredTime        time.Time `json:"occurredTime"`
+	PreviousClearedTime time.Time `json:"previousClearedTime,omitzero"`
+	RaisedTime          time.Time `json:"raisedTime,omitzero"`
 	// Severity is the detection's significance tier (ADR-041 vocabulary, lowercase) — an
 	// INFORMATIONAL fire-time snapshot for ADR-037 subscribers, empty when the rule declares none.
 	// It is NOT authoritative for what a raiseAlarm action raises at: the REACT dispatcher resolves
@@ -342,17 +344,19 @@ func (p *Publisher) Prepare(det core.Detection, triggeredAt time.Time, replayed 
 	// not a correctness break. Accepted; noted for honesty. A detection already PREPARED keeps the
 	// type it was prepared with on every retry (see PreparedOutput).
 	de := DerivedEvent{
-		Replayed:     replayed,
-		Unit:         det.Unit,
-		RuleID:       det.RuleID,
-		Tenant:       sr.Tenant,
-		Kind:         string(sr.Compiled.Type),
-		Series:       det.Series,
-		OccurredTime: det.At,
-		Severity:     string(sr.Compiled.Severity),
-		Edge:         wireEdge(det.Edge),
-		TriggeredAt:  triggeredAt,
-		Crossing:     gateCrossing(sr.Compiled.Gate, det),
+		Replayed:            replayed,
+		Unit:                det.Unit,
+		RuleID:              det.RuleID,
+		Tenant:              sr.Tenant,
+		Kind:                string(sr.Compiled.Type),
+		Series:              det.Series,
+		OccurredTime:        det.At,
+		PreviousClearedTime: det.PreviousFall,
+		RaisedTime:          det.RaisedAt,
+		Severity:            string(sr.Compiled.Severity),
+		Edge:                wireEdge(det.Edge),
+		TriggeredAt:         triggeredAt,
+		Crossing:            gateCrossing(sr.Compiled.Gate, det),
 	}
 	// A value rides only on a RAISED edge: a Resolved reports the condition ceased, not a reading. The
 	// core never stamps a value on a falling edge today (resolve() emits none), but pinning it here

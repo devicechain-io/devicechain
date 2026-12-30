@@ -197,6 +197,7 @@ export {
 export { sameLabel } from './same-label';
 
 export { ConnectionTracker, OFFLINE_AFTER_MS, type ConnectionHandle, type HubConnectionState } from './connection';
+export type { BuildingRead, BuildingRoomView, BuildingView } from './building';
 export type { MapEntityLocation, MapEntityLocations, MapGeofence } from './map-entities';
 export type { IncidentPage, PresenceTransition } from './internal/incident-reads';
 export { BoardRefresh, type BoardFreshness } from './board-refresh';

@@ -721,7 +721,7 @@ func TestDispatchExpiredSealResumes(t *testing.T) {
 	send := f.reserve(t)
 	_, err = f.BeginSend(f.ctx, send)
 	require.NoError(t, err)
-	f.seal.ValidUntil = time.Now().Add(300 * time.Millisecond)
+	f.seal.ValidUntil = time.Now().Add(2 * time.Second) // Seal must get in first.
 	_, err = f.Seal(f.ctx, f.seal)
 	require.ErrorIs(t, err, ErrDrainPending)
 	require.Eventually(t, func() bool { return !f.seal.ValidUntil.After(time.Now()) }, 5*time.Second, 10*time.Millisecond)
@@ -729,7 +729,7 @@ func TestDispatchExpiredSealResumes(t *testing.T) {
 	other.Body.ScopeHash[0]++
 	_, err = f.Seal(f.ctx, other)
 	require.ErrorIs(t, err, errControlDeferred)
-	report := h.Envelope[h.Settlement]{Certificate: send.Certificate, ValidUntil: time.Now().Add(300 * time.Millisecond),
+	report := h.Envelope[h.Settlement]{Certificate: send.Certificate, ValidUntil: time.Now().Add(2 * time.Second),
 		Body: h.Settlement{Attempt: send.Body.Attempts[0], SendHash: testDigest(send), Outcome: h.ConfirmedHandoff, EvidenceHash: h.Digest{1}}}
 	_, err = f.SettleDispatch(f.ctx, report)
 	require.NoError(t, err)
@@ -753,7 +753,7 @@ func TestDispatchDecisionSignedAgain(t *testing.T) {
 			if kind == h.Committed {
 				first.Body.DrainedHash, first.Body.Generation = testDigest(drain), f.gate.Generation+1
 			}
-			first.ValidUntil = time.Now().Add(300 * time.Millisecond)
+			first.ValidUntil = time.Now().Add(2 * time.Second) // Reopen must get in first.
 			require.NoError(t, f.Reopen(f.ctx, first))
 			type state struct {
 				Gate     dispatchGate
@@ -942,11 +942,11 @@ func TestDispatchSendRightKeepsItsOriginalStartDeadline(t *testing.T) {
 
 	t.Run("a sender paused past the granted instant does not start", func(t *testing.T) {
 		f := newDispatchFixture(t)
-		f.request.ValidUntil = time.Now().Add(2 * pause)
 		send := f.reserve(t)
+		startBefore := send.Body.Attempts[0].StartBefore // The granted instant is no later.
 		right, err := f.BeginSend(f.ctx, send)
 		require.NoError(t, err)
-		sendChecked.Store(new(func() { time.Sleep(3 * pause) }))
+		sendChecked.Store(new(func() { time.Sleep(time.Until(startBefore) + pause) }))
 		calls := 0
 		require.Error(t, right.Consume(func(time.Time) error { calls++; return nil }))
 		require.Zero(t, calls, "the wire was called after the start deadline CD granted")
@@ -970,7 +970,7 @@ func TestConsumeRechecksGateBeforeWire(t *testing.T) {
 func TestConsumeBoundsConnectionWaitByStartBudget(t *testing.T) {
 	f := newDispatchFixture(t)
 	send := f.reserve(t)
-	send.ValidUntil = time.Now().Add(300 * time.Millisecond)
+	deadline := send.Body.Attempts[0].StartBefore
 	right, err := f.BeginSend(f.ctx, send)
 	require.NoError(t, err)
 	pool, err := f.db.DB()
@@ -987,7 +987,7 @@ func TestConsumeBoundsConnectionWaitByStartBudget(t *testing.T) {
 	case err := <-done:
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.ErrorIs(t, err, errControlDeferred)
-	case <-time.After(time.Second):
+	case <-time.After(time.Until(deadline) + time.Second):
 		t.Fatal("Consume did not bound connection checkout")
 	}
 	require.NoError(t, conn.Close())

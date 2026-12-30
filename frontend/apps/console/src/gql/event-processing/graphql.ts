@@ -137,17 +137,25 @@ export type SolutionCheckExpectation =
 
 /** (Preview: may change in a minor release.) The outcome of a solution draft. */
 export type SolutionDraftStatus =
+  /** (Preview: may change in a minor release.) The AI service is busy or could not answer. Try again later. */
+  | 'BUSY'
+  /** (Preview: may change in a minor release.) The model's answer was longer than allowed and was cut off. Ask for fewer readings or alarms. */
+  | 'CUT_OFF'
   /** (Preview: may change in a minor release.) The recipe is ready to review. */
   | 'DRAFTED'
+  /** (Preview: may change in a minor release.) The AI service is not set up correctly, for example its key is missing or was refused. An operator must correct it. */
+  | 'MISCONFIGURED'
   /** (Preview: may change in a minor release.) The description lacks something, such as an alarm limit. Add it and try again. */
   | 'NEEDS_DETAIL'
   /** (Preview: may change in a minor release.) The tenant is over its AI request limit. Wait a moment and try again. */
   | 'RATE_LIMITED'
+  /** (Preview: may change in a minor release.) The model declined the description. */
+  | 'REFUSED'
   /** (Preview: may change in a minor release.) No acceptable recipe came back within the allowed attempts, or the description is empty or too long. */
   | 'REJECTED'
   /** (Preview: may change in a minor release.) The model did not answer in time. */
   | 'TIMED_OUT'
-  /** (Preview: may change in a minor release.) AI is not set up on this installation, or the tenant has not opted in to it. */
+  /** (Preview: may change in a minor release.) AI is not set up on this installation, the tenant has not opted in to it, or no model is assigned to the tenant. */
   | 'UNAVAILABLE';
 
 export type ValidateDetectionRulesQueryVariables = Exact<{

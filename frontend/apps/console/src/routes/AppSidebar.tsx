@@ -1,7 +1,7 @@
 // Copyright The DeviceChain Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { Fragment, lazy, Suspense, useId, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -83,6 +83,7 @@ import { useFavourites } from '@/routes/favourites/useFavourites';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
 import { NavUser } from '@/routes/NavUser';
 import { useUpdateAccess } from '@/lib/updateAuthority';
+import { useBuildingsHere } from '@/lib/buildings-here';
 import { lazyRetry } from '@/lib/lazyRetry';
 import { LoadingState } from '@/components/ui/loading-state';
 import { readNavState, writeNavState, type NavOpenState } from '@/lib/navState';
@@ -98,8 +99,9 @@ interface NavLeaf {
   // Authority required to see this item; omit for always-visible (e.g. Home).
   requires?: string;
   // Names a gate beyond authority. 'updates' hides the item unless the update-management
-  // area is KNOWN to be deployed and the caller may read it (see useUpdateAccess).
-  gate?: 'updates';
+  // area is KNOWN to be deployed and the caller may read it (see useUpdateAccess). 'buildings'
+  // hides it unless the server said that buildings are switched on (see useBuildingsHere).
+  gate?: 'updates' | 'buildings';
   // Shown to a member limited to part of the tenant (a customer user). Everything else is
   // hidden from one, because the server refuses it to them whatever their role says. The
   // opt-in mirrors the server's: a new leaf is hidden from scoped members until someone
@@ -267,7 +269,7 @@ export const NAV: NavNode[] = [
           // by device-management under the same authority.
           { labelKey: 'geofences', href: '/geofences', icon: Pentagon, requires: 'device:read' },
           { labelKey: 'localFrames', href: '/local-frames', icon: Axis3d, requires: 'device:read' },
-          { labelKey: 'buildings', href: '/buildings', icon: Building, requires: 'device:read' },
+          { labelKey: 'buildings', href: '/buildings', icon: Building, requires: 'device:read', gate: 'buildings' },
         ],
       },
       // Facets classify every member family (ADR-061), so they are one cross-cutting
@@ -337,23 +339,24 @@ export function navLeaves(nodes: readonly NavNode[] = NAV): NavLeaf[] {
 const WaitingCount = lazy(() => import('@/routes/approvals/inbox/WaitingCount'));
 const Favourites = lazyRetry(() => import('@/routes/favourites/Favourites'));
 
-function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean): boolean {
+function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean, buildingsVisible: boolean): boolean {
   if (leaf.href === '/bulk-changes') return bulkAccess(claims).read;
   if (isScoped(claims) && !leaf.scoped) return false;
   if (leaf.href === '/approvals' && approverVisible) return true;
   if (leaf.gate === 'updates' && !updatesVisible) return false;
+  if (leaf.gate === 'buildings' && !buildingsVisible) return false;
   return !leaf.requires || hasAuthority(claims, leaf.requires);
 }
 
 // Drop nav the user can't use: leaves they lack the authority for, then any sub-group and any
 // section left with nothing visible. Pages stay fail-closed server-side regardless; this just
 // avoids advertising what would only return "forbidden".
-export function visibleNav(claims: DecodedClaims | null, updatesVisible: boolean, approverVisible = false): NavNode[] {
+export function visibleNav(claims: DecodedClaims | null, updatesVisible: boolean, approverVisible = false, buildingsVisible = false): NavNode[] {
   return NAV.flatMap<NavNode>((node) => {
-    if (isLeaf(node)) return canSee(node, claims, updatesVisible, approverVisible) ? [node] : [];
+    if (isLeaf(node)) return canSee(node, claims, updatesVisible, approverVisible, buildingsVisible) ? [node] : [];
     const items = node.items.flatMap<NavItem>((item) => {
-      if (isLeaf(item)) return canSee(item, claims, updatesVisible, approverVisible) ? [item] : [];
-      const children = item.children.filter((c) => canSee(c, claims, updatesVisible, approverVisible));
+      if (isLeaf(item)) return canSee(item, claims, updatesVisible, approverVisible, buildingsVisible) ? [item] : [];
+      const children = item.children.filter((c) => canSee(c, claims, updatesVisible, approverVisible, buildingsVisible));
       return children.length > 0 ? [{ ...item, children }] : [];
     });
     return items.length > 0 ? [{ ...node, items }] : [];
@@ -392,10 +395,11 @@ export function useVisibleNav() {
   const approvalAccess = useQuery(() => askApprovalAccess ? getAgentApprovalAccess() : Promise.resolve(null),
     [askApprovalAccess, claims?.tenant, claims?.username, identityToken]);
   const updates = useUpdateAccess();
+  const buildings = useBuildingsHere();
   // Agent proposals wait on the instance and the policy; everything else in the inbox only on what this person may decide.
   const decides = eligibleSources(claims, area => area === 'update-management' && !updates.present)
     .some(source => !['alarms', 'commands', 'intentProposals'].includes(source));
-  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)));
+  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)), buildings === 'on');
 }
 
 export function AppSidebar({ nav }: { nav: NavNode[] }) {
@@ -448,6 +452,7 @@ export function AppSidebar({ nav }: { nav: NavNode[] }) {
       </SidebarHeader>
 
       <SidebarContent className="overflow-x-hidden">
+        <ActiveEntryInView pathname={pathname} entries={navLeaves(nav).length} />
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
@@ -496,6 +501,16 @@ export function AppSidebar({ nav }: { nav: NavNode[] }) {
   );
 }
 
+// Keeps the entry of the current page on screen: after a navigation, and when entries appear above it.
+// Inside the content, so it also runs when the phone's drawer opens.
+function ActiveEntryInView({ pathname, entries }: { pathname: string; entries: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    ref.current?.parentElement?.querySelector('a[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [pathname, entries]);
+  return <span ref={ref} hidden />;
+}
+
 // The person's own list. Not an entry of NAV, so it cannot be pinned itself. Open only where it was opened:
 // it closes, and forgets the names it showed, on every navigation.
 function FavouritesEntry({ nav }: { nav: NavNode[] }) {
@@ -509,13 +524,13 @@ function FavouritesEntry({ nav }: { nav: NavNode[] }) {
     <SidebarMenuItem>
       <Popover open={openedAt === key} onOpenChange={(open) => setOpenedAt(open ? key : undefined)}>
         <PopoverTrigger asChild>
-          <SidebarMenuButton type="button" tooltip={t('favourites')} className="text-[0.9375rem] font-medium">
+          <SidebarMenuButton type="button" data-shot="favourites" tooltip={t('favourites')} className="text-[0.9375rem] font-medium">
             <Star />
             <span>{t('favourites')}</span>
             <Badge variant="secondary" className="ml-auto text-[0.625rem]">{t('approvals:preview')}</Badge>
           </SidebarMenuButton>
         </PopoverTrigger>
-        <PopoverContent side={isMobile ? 'bottom' : 'right'} aria-label={t('favourites')} className="w-80 max-w-[calc(100vw-2rem)]">
+        <PopoverContent data-shot="favourites-list" side={isMobile ? 'bottom' : 'right'} aria-label={t('favourites')} className="w-80 max-w-[calc(100vw-2rem)]">
           <ErrorBoundary>
             <Suspense fallback={<LoadingState className="h-16" />}><Favourites pages={navLeaves(nav)} /></Suspense>
           </ErrorBoundary>
@@ -538,12 +553,13 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
   const active = isActive(pathname, leaf.href);
   const hintId = useId();
   const hint = leaf.hintKey ? t(leaf.hintKey) : undefined;
-  const preview = <Badge variant="secondary" className="text-[0.625rem]">{t('approvals:preview')}</Badge>;
+  const preview = <Badge variant="secondary" className="ms-auto shrink-0 whitespace-nowrap px-1.5 text-[0.625rem]">{t('approvals:preview')}</Badge>;
   const link = (
     <SidebarMenuSubButton asChild isActive={active} className={subLinkClass(active)}>
       <Link to={leaf.href} aria-describedby={hint ? hintId : undefined}>
         <leaf.icon />
-        <span>{t(leaf.labelKey)}</span>
+        {/* An entry is one line: beside a badge, a long label is cut short. */}
+        <span className="truncate">{t(leaf.labelKey)}</span>
         {leaf.labelKey === 'approvals' && (
           // The count takes the badge's place: German and Spanish do not fit both on one line.
           <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
@@ -620,7 +636,7 @@ function Disclosure({
   );
 }
 
-function NavSectionView({
+export function NavSectionView({
   section,
   pathname,
   stored,

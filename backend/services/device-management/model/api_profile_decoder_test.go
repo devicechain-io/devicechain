@@ -398,6 +398,7 @@ func TestUpdatingTheProfileNeverWritesTheDecoderColumn(t *testing.T) {
 	require.NotEmpty(t, updates, "the update statement was not observed")
 	for _, sql := range updates {
 		assert.NotContains(t, sql, "decoder_declaration")
+		assert.NotContains(t, sql, "outcome_declaration")
 	}
 }
 

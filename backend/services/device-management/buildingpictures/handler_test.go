@@ -40,6 +40,13 @@ func (s *captureStore) Put(_ context.Context, key blob.Key, r io.Reader, opts bl
 	return blob.Ref{Backend: "filesystem", Key: "inst/" + key.Tenant + "/" + key.Purpose + "/" + key.ID}, err
 }
 
+func (s *captureStore) Stat(_ context.Context, ref blob.Ref) (blob.Info, error) {
+	if s.data == nil {
+		return blob.Info{}, blob.ErrNotFound
+	}
+	return blob.Info{Key: ref.Key, Size: int64(len(s.data))}, nil
+}
+
 func uploadFixture(t *testing.T, scoped bool) (*Handler, *http.Request, *captureStore) {
 	t.Helper()
 	return tenantUpload(t, "acme", scoped)
@@ -111,6 +118,33 @@ func TestPictureScopeBeforeBody(t *testing.T) {
 	require.Equal(t, int(r.ContentLength), body.Len())
 }
 
+func TestPictureNeedsPlacesOfDraft(t *testing.T) {
+	for _, field := range []string{"equipment", "pipes"} {
+		h, r, store := uploadFixture(t, false)
+		db := h.api.RDB.DB(core.WithTenant(t.Context(), "acme"))
+		draft := datatypes.JSON(`{"schemaVersion":3,"` + field + `":[{"key":"p1"}]}`)
+		require.NoError(t, db.Model(&model.Building{}).Where("token = ?", "hq").Update("draft", draft).Error)
+		body := bytes.NewReader(samplePNG(t))
+		r.Body = io.NopCloser(body)
+		require.Equal(t, 403, putPicture(h, r).Code)
+		require.Equal(t, int(r.ContentLength), body.Len())
+		require.Empty(t, store.data)
+		var rows int64
+		require.NoError(t, db.Model(&model.BuildingPicture{}).Count(&rows).Error)
+		require.Zero(t, rows)
+
+		pictureLogin(t, h, r, "acme", false, string(auth.DeviceWrite), string(auth.LocationInstalledRead))
+		w := putPicture(h, r)
+		require.Equal(t, 200, w.Code, w.Body.String())
+	}
+}
+
+func TestPictureForbiddenResponse(t *testing.T) {
+	w := httptest.NewRecorder()
+	fail(w, auth.ErrForbidden)
+	require.Equal(t, 403, w.Code)
+}
+
 func TestPictureStreamLimit(t *testing.T) {
 	h, r, _ := uploadFixture(t, false)
 	body := strings.NewReader(strings.Repeat("x", MaxBytes+50))
@@ -174,6 +208,14 @@ func TestPicturePut(t *testing.T) {
 	require.Equal(t, pic.Bytes, store.data)
 	require.Contains(t, w.Body.String(), pic.SHA256)
 	require.NotContains(t, w.Body.String(), "blob://")
+
+	// A database-only restore keeps the token that the floor plan names.
+	store.data = nil
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	retry := putPicture(h, r)
+	require.Equal(t, 200, retry.Code)
+	require.JSONEq(t, w.Body.String(), retry.Body.String())
+	require.Equal(t, pic.Bytes, store.data)
 }
 
 // stalledBody sends nothing until released, and says when it is first read.

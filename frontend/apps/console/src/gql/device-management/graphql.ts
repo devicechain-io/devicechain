@@ -483,6 +483,8 @@ export type AutomationReviewProfileChangeArea =
   | 'LOCATION'
   /** (Preview: may change in a minor release.) Metric. */
   | 'METRIC'
+  /** (Preview: may change in a minor release.) Outcome equipment limits. */
+  | 'OUTCOME'
   /** (Preview: may change in a minor release.) Rule. */
   | 'RULE'
   /** (Preview: may change in a minor release.) Semantics. */
@@ -2383,6 +2385,22 @@ export type X509RenewalPolicyInput = {
   retireOnFirstUse?: boolean | null | undefined;
 };
 
+/** A person's approval of one prism or corridor write, with a second factor verified within five minutes. */
+export type ZoneConfirmation = {
+  /** Reviewed currentFenceSetVersion, zero before the first fence. */
+  fenceSetVersion: number;
+  /** Exact token of the fence being created or edited. */
+  fenceToken: string;
+  /** LocalFrame.id, which changes when a deleted frame is recreated. Not compared when the request brings no new zone, because a stored zone keeps its own placement. */
+  frameId: string;
+  /** Reviewed placement revision: the one the stored zone was saved with when the request brings no new zone. */
+  frameRevision: number;
+  /** Local frame token from the reviewed zone. */
+  frameToken: string;
+  /** Lowercase SHA-256 hex of the canonical geometry JSON, including frozen placement and map outline, before database formatting. */
+  geometryDigest: string;
+};
+
 export type AgentProposalsQueryVariables = Exact<{
   criteria: AgentProposalSearchCriteria;
 }>;
@@ -2771,6 +2789,17 @@ export type AutomationReviewBreakGlassQueryVariables = Exact<{
 
 export type AutomationReviewBreakGlassQuery = { automationReviewBreakGlass: Array<{ action: AutomationReviewBreakGlassAction, target: string, reason: string, actor: string, at: string }> | null };
 
+export type MemberNamesQueryVariables = Exact<{
+  tokens: Array<string> | string;
+  device: boolean;
+  asset: boolean;
+  area: boolean;
+  customer: boolean;
+}>;
+
+
+export type MemberNamesQuery = { devicesByToken?: Array<{ token: string, name: string | null }>, assetsByToken?: Array<{ token: string, name: string | null }>, areasByToken?: Array<{ token: string, name: string | null }>, customersByToken?: Array<{ token: string, name: string | null }> };
+
 export type PreviewSelectorQueryVariables = Exact<{
   memberType: string;
   selector: string;
@@ -2793,7 +2822,12 @@ export type GroupMembersQueryVariables = Exact<{
 }>;
 
 
-export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
+export type GroupMembersQuery = { entityGroupsByToken: Array<{ token: string, memberType: string, members: { results: Array<{ id: string, token: string }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } }> };
+
+export type BuildingsOnQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type BuildingsOnQuery = { buildingsByToken: Array<{ token: string }> };
 
 export type BulkChangeProposalQueryVariables = Exact<{
   token: string;
@@ -3958,6 +3992,31 @@ export type DeleteDeviceTrustAnchorMutationVariables = Exact<{
 
 export type DeleteDeviceTrustAnchorMutation = { deleteDeviceTrustAnchor: boolean };
 
+export type ReviewZoneQueryVariables = Exact<{
+  fenceToken: string;
+  geometry?: string | null | undefined;
+}>;
+
+
+export type ReviewZoneQuery = { reviewZone: { geometry: string, geometryDigest: string, frameToken: string, frameId: string | null, frameRevision: number, fenceSetVersion: number } };
+
+export type CreateZoneMutationVariables = Exact<{
+  request: GeoFenceCreateRequest;
+  zoneConfirmation: ZoneConfirmation;
+}>;
+
+
+export type CreateZoneMutation = { createGeoFence: { token: string } };
+
+export type UpdateZoneMutationVariables = Exact<{
+  token: string;
+  request: GeoFenceUpdateRequest;
+  zoneConfirmation: ZoneConfirmation;
+}>;
+
+
+export type UpdateZoneMutation = { updateGeoFence: { token: string } };
+
 export class TypedDocumentString<TResult, TVariables>
   extends String
   implements DocumentTypeDecoration<TResult, TVariables>
@@ -5028,6 +5087,26 @@ export const AutomationReviewBreakGlassDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<AutomationReviewBreakGlassQuery, AutomationReviewBreakGlassQueryVariables>;
+export const MemberNamesDocument = new TypedDocumentString(`
+    query MemberNames($tokens: [String!]!, $device: Boolean!, $asset: Boolean!, $area: Boolean!, $customer: Boolean!) {
+  devicesByToken(tokens: $tokens) @include(if: $device) {
+    token
+    name
+  }
+  assetsByToken(tokens: $tokens) @include(if: $asset) {
+    token
+    name
+  }
+  areasByToken(tokens: $tokens) @include(if: $area) {
+    token
+    name
+  }
+  customersByToken(tokens: $tokens) @include(if: $customer) {
+    token
+    name
+  }
+}
+    `) as unknown as TypedDocumentString<MemberNamesQuery, MemberNamesQueryVariables>;
 export const PreviewSelectorDocument = new TypedDocumentString(`
     query PreviewSelector($memberType: String!, $selector: String!, $pagination: PaginationInput!) {
   previewSelector(
@@ -5072,6 +5151,7 @@ export const GroupMembersDocument = new TypedDocumentString(`
     query GroupMembers($tokens: [String!]!, $pagination: PaginationInput!) {
   entityGroupsByToken(tokens: $tokens) {
     token
+    memberType
     members(pagination: $pagination) {
       results {
         id
@@ -5086,6 +5166,13 @@ export const GroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<GroupMembersQuery, GroupMembersQueryVariables>;
+export const BuildingsOnDocument = new TypedDocumentString(`
+    query BuildingsOn {
+  buildingsByToken(tokens: []) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<BuildingsOnQuery, BuildingsOnQueryVariables>;
 export const BulkChangeProposalDocument = new TypedDocumentString(`
     query BulkChangeProposal($token: String!) {
   agentProposal(token: $token) {
@@ -7577,3 +7664,33 @@ export const DeleteDeviceTrustAnchorDocument = new TypedDocumentString(`
   deleteDeviceTrustAnchor(token: $token)
 }
     `) as unknown as TypedDocumentString<DeleteDeviceTrustAnchorMutation, DeleteDeviceTrustAnchorMutationVariables>;
+export const ReviewZoneDocument = new TypedDocumentString(`
+    query ReviewZone($fenceToken: String!, $geometry: String) {
+  reviewZone(fenceToken: $fenceToken, geometry: $geometry) {
+    geometry
+    geometryDigest
+    frameToken
+    frameId
+    frameRevision
+    fenceSetVersion
+  }
+}
+    `) as unknown as TypedDocumentString<ReviewZoneQuery, ReviewZoneQueryVariables>;
+export const CreateZoneDocument = new TypedDocumentString(`
+    mutation CreateZone($request: GeoFenceCreateRequest!, $zoneConfirmation: ZoneConfirmation!) {
+  createGeoFence(request: $request, zoneConfirmation: $zoneConfirmation) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<CreateZoneMutation, CreateZoneMutationVariables>;
+export const UpdateZoneDocument = new TypedDocumentString(`
+    mutation UpdateZone($token: String!, $request: GeoFenceUpdateRequest!, $zoneConfirmation: ZoneConfirmation!) {
+  updateGeoFence(
+    token: $token
+    request: $request
+    zoneConfirmation: $zoneConfirmation
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<UpdateZoneMutation, UpdateZoneMutationVariables>;

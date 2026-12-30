@@ -20,7 +20,7 @@ type planPipe struct {
 	From     pipeEnd          `json:"from"`
 	To       pipeEnd          `json:"to"`
 	Bends    [][3]float64     `json:"bends"`
-	Binding  equipmentBinding `json:"binding"`
+	Binding  EquipmentBinding `json:"binding"`
 }
 
 type pipeEnd struct {
