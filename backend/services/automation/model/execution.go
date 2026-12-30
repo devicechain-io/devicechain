@@ -75,6 +75,8 @@ type Executor interface {
 	RunWave(ctx context.Context, permit, stop string) (string, error)
 	// WithdrawPermits closes the permits together. Without an error, none of them acts again.
 	WithdrawPermits(ctx context.Context, permits []string) error
+	// Standing is the Observer's: whether principal could run a bulk change now.
+	Standing(ctx context.Context, principal string) (StandingAnswer, error)
 }
 
 // approvedTerms reads the exact approval and judges it against the intent as it is now. standing is
@@ -159,7 +161,8 @@ func (api *Api) PrepareIntentExecution(ctx context.Context, token string, versio
 
 // permitStop answers why the approval behind a permit no longer stands, or empty when it does. An error
 // means that is not known: the permit is neither confirmed nor closed, and it stops posting by itself.
-func (api *Api) permitStop(db *gorm.DB, tenant string, permit ExecutionPermit) (string, error) {
+func (api *Api) permitStop(ctx context.Context, tenant string, permit ExecutionPermit) (string, error) {
+	db := api.RDB.DB(ctx)
 	in, err := findIntent(db, tenant, permit.Token)
 	if err != nil {
 		return "", err
@@ -177,14 +180,15 @@ func (api *Api) permitStop(db *gorm.DB, tenant string, permit ExecutionPermit) (
 	if !standing {
 		return permitWithdrawn, nil
 	}
-	var rt IntentRuntime
-	if err := db.Select("owner_qualifies").Where("tenant_id = ? AND intent_id = ?", tenant, in.ID).Take(&rt).Error; err != nil {
+	// Asked now: the last evaluation's answer may be a day old.
+	owner, err := callSeam(ctx, 0, func() (StandingAnswer, error) { return api.Execution.Standing(ctx, in.Owner) })
+	if err != nil {
 		return "", err
 	}
-	if !rt.OwnerQualifies.Valid {
+	if owner.Qualifies == nil {
 		return "", errors.New("the intent owner's standing is not known")
 	}
-	if !rt.OwnerQualifies.Bool {
+	if !*owner.Qualifies {
 		return permitWithdrawn, nil
 	}
 	// device-management heeds this until the permit's first bulk change, which itself changes the plan.
@@ -243,7 +247,7 @@ func (api *Api) reportPermits(ctx context.Context, tenant, token string) error {
 		if token != "" && permit.Token != token {
 			continue
 		}
-		stop, err := api.permitStop(api.RDB.DB(ctx), tenant, permit)
+		stop, err := api.permitStop(ctx, tenant, permit)
 		if err == nil && (token == "" || stop != "") {
 			_, err = api.Execution.RunWave(ctx, permit.ID, stop)
 		}

@@ -410,6 +410,9 @@ func (api *Api) intentExecutionTerms(ctx context.Context, tenant string, o Inten
 // intentReviewAuthorities are what a reviewer had to hold to vote, and must keep while the intent acts.
 var intentReviewAuthorities = []string{string(auth.IntentRead), string(auth.DeviceRead), string(auth.DeviceWrite), string(auth.FleetOperate)}
 
+// intentStartAuthorities are what the person who starts an intent must hold, and must keep while it acts.
+const intentStartAuthorities = string(auth.IntentActuationPolicy) + " " + fleetStartAuthorities
+
 // checkIntentReviewers confirms that every person whose vote counted still qualifies. It is bound to the
 // identity that voted, so it survives a sign-out, and not a lost role, a reset or a deleted identity.
 func (api *Api) checkIntentReviewers(ctx context.Context, terms *IntentTerms) error {
