@@ -249,6 +249,8 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 		"device-management.intent_execution_policies": "the tenant's switch for acting intents, written only by " +
 			"setIntentExecutionPolicy, which refuses to turn it on while the operator has not enabled acting intents on the " +
 			"instance. That is off by default and off on the drill, so there is no row and no row reads as off.",
+		"device-management.outcome_posts":  "Only the outcome driver records a step. The purge drill seeds both tenants.",
+		"device-management.outcome_offers": "Only automation can offer a reviewed outcome in Preview. The purge drill seeds both tenants.",
 		"device-management.intent_offers": "terms that wait for a person, written only when the automation service hands " +
 			"over an approved review while acting intents are on. They are off on the drill, and the probe's intent is a " +
 			"draft that nobody reviewed.",
