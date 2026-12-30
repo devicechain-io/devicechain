@@ -82,9 +82,11 @@ async function callOut(to: string) {
   xhr.send();
   await sent;
   try { await ended(new WebSocket(`${to.replace('http', 'ws')}/socket`), 'error', 'close'); } catch { /* refused at once */ }
-  const events = new EventSource(`${to}/events`);
-  await ended(events, 'error');
-  events.close();
+  try {
+    const events = new EventSource(`${to}/events`);
+    await ended(events, 'error');
+    events.close();
+  } catch { /* WebKit throws where others report an error */ }
   try { (self as unknown as { importScripts: (url: string) => void }).importScripts(`${to}/script`); } catch { /* refused */ }
   const child = new Worker(URL.createObjectURL(new Blob([`fetch('${to}/child', { mode: 'no-cors' }).catch(() => {}).then(() => postMessage(0))`])));
   await ended(child, 'message', 'error');
