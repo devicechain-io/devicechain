@@ -22,6 +22,8 @@ LwM2M 和 Sparkplug B 设备不使用这些消息。它们的协议网关会将�
 | [`new-relationship-payload.schema.json`](pathname:///schema/device/new-relationship-payload.schema.json) | [`NewRelationship`](#new-relationship-payload) 事件的载荷 |
 | [`command-delivery.schema.json`](pathname:///schema/device/command-delivery.schema.json) | 平台下发给设备的[命令](#command-delivery) |
 | [`command-response.schema.json`](pathname:///schema/device/command-response.schema.json) | 设备回送的[响应](#command-response) |
+| [`command-pull.schema.json`](pathname:///schema/device/command-pull.schema.json) | 设备通过 [HTTP 命令拉取](../concepts/commands.md#http-command-pull)接收的命令 |
+| [`command-pull-response.schema.json`](pathname:///schema/device/command-pull-response.schema.json) | 设备通过 [HTTP 命令拉取通道](../concepts/commands.md#http-command-pull)发送的响应 |
 
 同一份列表（使用绝对 URL）位于 [`/schema/index.json`](pathname:///schema/index.json) 的 `deviceProtocol` 下。信封 Schema 通过相对 URL 引用各载荷 Schema，因此按 URL 加载它的校验器会自行解析这些引用。
 

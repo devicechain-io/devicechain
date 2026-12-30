@@ -189,6 +189,41 @@ for (const board of [...BOARDS, ...PAGES]) {
   }
 }
 
+// ---- Small cards on a phone ----------------------------------------------------------
+//
+// A board of default sizes (a one-row selector, two-row value cards) as the console draws it on a 360
+// and a 390 px phone and on a desktop: its 16 px page margin, its line height, and on a phone its larger
+// small text (the console's own dashboard-phone.css), which leaves the value the least room. On a phone the value comes first: the card gives its device name up, shows the
+// whole number at a readable size, and the selector's box is whole. A desktop card keeps the name.
+
+const CONSOLE_CSS = `:root { --text-xs: 0.8125rem; line-height: 1.5 } body { padding: 0 16px }
+${readFileSync(path.resolve(import.meta.dirname, '../../console/src/routes/dashboards/editor/dashboard-phone.css'), 'utf8')}`;
+
+for (const width of [360, 390, 1280]) {
+  test(`the small cards board at ${width} px shows whole values`, async ({ page }) => {
+    await page.addInitScript((css) => {
+      addEventListener('DOMContentLoaded', () => document.head.append(Object.assign(document.createElement('style'), { textContent: css })));
+    }, CONSOLE_CSS);
+    for (const theme of THEMES) {
+      const { findings } = await measure(page, 'fixture/small-cards', width, theme, '[data-widget="sc-selector"] button');
+      expect(findings.map(describeFinding), theme).toEqual([]);
+      for (const id of ['sc-temperature', 'sc-humidity']) {
+        const value = page.locator(`[data-widget="${id}"]`).getByText(/^88[89]/);
+        const sizes = await value.evaluate((el) => [el, el.querySelector('span')!].map((e) => parseFloat(getComputedStyle(e).fontSize)));
+        expect(sizes[0], `${theme}: ${id}: the number`).toBeGreaterThanOrEqual(16);
+        expect(sizes[1], `${theme}: ${id}: the unit`).toBeGreaterThanOrEqual(10);
+        await expect(page.locator(`[data-widget="${id}"]`).getByText('gate-device-01')).toHaveCount(width < STACK_BELOW_WIDTH ? 0 : 1);
+      }
+      const cut = await page.locator('[data-widget="sc-selector"] button').evaluate((el) => {
+        const column = el.closest('[data-widget-content]')!;
+        const box = column.getBoundingClientRect();
+        return el.getBoundingClientRect().bottom - (box.bottom - parseFloat(getComputedStyle(column).paddingBottom));
+      });
+      expect(cut, `${theme}: the selector's lower edge is inside its row`).toBeLessThanOrEqual(0.5);
+    }
+  });
+}
+
 // ---- The compare chart ---------------------------------------------------------------
 //
 // The time-series chart set to one line per device (frontend/packages/widgets/src/compare-feed.tsx):

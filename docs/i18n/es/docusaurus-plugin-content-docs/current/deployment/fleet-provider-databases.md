@@ -62,7 +62,7 @@ GRANT CONNECT ON DATABASE inventory TO inventory_fleet;
 | `inventory` | Es propietario de la base de Fleet. `dcctl` lo usa sin cargas de trabajo activas para las migraciones de esquema, los permisos de ejecución, las operaciones de proyecto y de permisos, y la configuración de políticas de adopción. |
 | `inventory_fleet` | Solo se conecta a la base de Fleet. Tras la migración puede leer el inventario, los permisos de proyecto, los registros de claves de adopción y los eventos de auditoría. Puede escribir el estado del navegador, añadir eventos de auditoría, bloquear filas de permisos de proyecto y de clúster, y marcar inventario como adoptado. Con las políticas por fila puede leer, crear, consumir o eliminar planes de adopción e insertar recibos de adopción. Usa un rol aparte para cada proceso que escriba observaciones. |
 
-Antes de instalar, los roles de ejecución solo reciben `CONNECT`. No les des propiedad de objetos, permisos para crear en esquemas ni permisos manuales de aplicación. El instalador aplica los permisos de ejecución de la versión. No concedas a ninguno de los cuatro roles pertenencia a otros roles, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ni `REPLICATION`. Limita cada rol a su propia base en las reglas de conexión del servidor. Reserva las credenciales de propietario para los operadores que trabajan sin cargas activas.
+Antes de instalar, los roles de ejecución solo reciben `CONNECT`. No les des propiedad de objetos, permisos para crear esquemas ni permisos manuales de aplicación. El instalador aplica los permisos de ejecución de la versión. No concedas a ninguno de los cuatro roles pertenencia a otros roles, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ni `REPLICATION`. Limita cada rol a su propia base en las reglas de conexión del servidor. Reserva las credenciales de propietario para los operadores que trabajan sin cargas activas.
 
 ### Definir los comentarios de estado pendiente {#markers}
 
@@ -73,7 +73,7 @@ COMMENT ON DATABASE identity IS 'pending:devicechain-provider-identity:v1:https:
 COMMENT ON DATABASE inventory IS 'pending:devicechain-provider-fleet:v1:REPLACE_WITH_REALM_DIGEST';
 ```
 
-Durante la preparación, el instalador quita `pending:` de cada comentario antes de migrar esa base. Si la instalación se interrumpe durante la preparación, conserva los comentarios y los datos. Repite la instalación con el mismo plan, ID de solicitud y archivo de custodia.
+Durante la preparación, el instalador quita `pending:` de cada comentario antes de migrar esa base. Si la instalación se interrumpe una vez iniciada la preparación, conserva intactos los comentarios y los datos. Repite la instalación con el mismo plan, ID de solicitud y archivo de custodia.
 
 ## Configurar TLS y los Secrets {#tls-and-secrets}
 
@@ -192,11 +192,11 @@ Con ambas respuestas se conserva el Secret anterior tras sustituirlo y se quita
 del recibo. Considera que su creador conoce el contenido. Antes de retirarlo a
 mano, verifica de forma independiente su UID, su propietario y que nadie lo usa.
 
-Programa una pausa del acceso para una consola publicada con dcctl. Usa la misma
-versión de dcctl, el plan y el depósito originales y una solicitud nueva por
-credencial. Excluye a otros escritores. El observador sigue activo y las instancias
-administradas no reciben escrituras. Las instalaciones de v1.18 con el chart
-conservan el procedimiento documentado de `helm upgrade`.
+Programa una pausa del acceso para una consola publicada con dcctl. Usa la versión
+correspondiente de dcctl, el plan y el depósito originales y un ID de solicitud nuevo por
+cada credencial. Excluye a otros escritores. El observador sigue activo y las instancias
+administradas no reciben escrituras. Las instalaciones de v1.18 con el chart conservan el
+procedimiento documentado de `helm upgrade`.
 
 ```sh
 dcctl fleet-manager provider rotate --kube-context management --namespace dc-fleet \
@@ -206,17 +206,18 @@ dcctl fleet-manager provider rotate --kube-context management --namespace dc-fle
   --candidate-file /private/next-password
 ```
 
-Indica las CA actuales y, para el acceso externo, `--external-ca` y
-`--external-pins`. Mantén `PGSSLROOTCERT` apuntando a la CA de la base de datos.
+Indica las CA actuales y, para el acceso externo, `--external-ca` y `--external-pins`.
+Mantén `PGSSLROOTCERT` apuntando a la CA de la base de datos del operador.
 
 - `identity-db` y `fleet-db` cambian la contraseña del usuario de ejecución
-  correspondiente. Genera al menos 24 caracteres ASCII aleatorios imprimibles sin
-  espacios. Desactiva el registro de parámetros SQL también para errores. dcctl
-  termina todas las demás sesiones del usuario de ejecución al cambiar la contraseña.
-  Tras confirmar el cambio las sigue terminando durante el `authentication_timeout`
-  del servidor (un minuto por defecto) más un margen, para que no pueda completarse
-  un inicio de sesión empezado con la contraseña anterior, y comprueba que no queda
-  ninguna. El administrador conserva las claves de propietario.
+  correspondiente. Genera al menos 24 caracteres ASCII imprimibles, sin espacios, y elige
+  cada uno al azar de forma independiente. Desactiva el registro de parámetros SQL tanto
+  en las operaciones correctas como en las fallidas. dcctl termina todas las demás
+  sesiones del usuario de ejecución al cambiar la contraseña. Tras confirmar el cambio las
+  sigue terminando durante el `authentication_timeout` del servidor (un minuto por
+  defecto) más un margen, para que no pueda completarse un inicio de sesión empezado con
+  la contraseña anterior, y comprueba que no queda ninguna. El administrador conserva las
+  claves de propietario.
 - Si PostgreSQL rechaza un cambio de contraseña, dcctl evita que el error incluya
   el verificador SCRAM. Las extensiones de auditoría y los proxies que registran SQL
   aún pueden guardarlo. También puede quedar registrado si se termina la sesión
@@ -228,29 +229,31 @@ Indica las CA actuales y, para el acceso externo, `--external-ca` y
   `--candidate-file` por `--candidate-secret NOMBRE`. El Secret inmutable del espacio
   de administración debe contener solo `plan` (resumen Target), `request` y
   `candidate`. Nunca pases contraseñas ni claves por la línea de comandos.
-- Para `trust` sustituye la CA del emisor o los puntos de conexión externos en
-  sus archivos. Omite las opciones de candidato. Verifica la confianza por un
-  canal independiente. Mantén el emisor, cliente y retorno. Sustituye todo el
-  paquete afectado sin conservar raíces anteriores. Bloquea primero el tráfico
-  y coordina los cambios de PKI y Gateway. La nueva CA debe validar el Secret
-  del servidor y coincidir con la política del backend. dcctl comprueba el
-  descubrimiento externo y JWKS desde el equipo del operador.
-- `signing` genera una clave sellada sin conexión, elimina la anterior y cierra
-  las sesiones del navegador. Omite el candidato y vuelve a iniciar sesión.
+- Para `trust`, usa la CA de reemplazo del emisor o los pines externos en los archivos
+  correspondientes. Omite las opciones de candidato. Verifica la confianza por un canal
+  independiente. Mantén el emisor, cliente y retorno. Sustituye todo el paquete afectado
+  sin conservar raíces anteriores. Bloquea primero el tráfico y coordina los cambios de
+  PKI y Gateway. La nueva CA debe validar el Secret del servidor y coincidir con la
+  política del backend. dcctl comprueba el descubrimiento externo y JWKS desde el equipo
+  del operador.
+- `signing` no requiere candidato. Genera una clave sellada sin conexión y elimina la
+  clave de verificación anterior. Se cierran las sesiones del navegador y los usuarios
+  vuelven a iniciar sesión.
 
-Ante una posible filtración, bloquea ambos hosts públicos de inmediato en el
-perímetro. Añade `--compromised` a la rotación afectada. También sustituye las
-claves de firma y navegador, termina las sesiones, invalida las altas pendientes
-y cambia las encarnaciones de cuentas integradas. Exige un nuevo inicio de sesión.
-Revisa los permisos y usa `resolve` y `grant` para las cuentas aprobadas.
-Mantén el bloqueo hasta verificar el cambio y permite las pruebas de Gateway de dcctl.
+Ante una posible filtración, bloquea ambos hosts públicos de inmediato en el perímetro del
+cliente. Añade `--compromised` a la rotación afectada. También sustituye las claves de
+firma y navegador, termina las sesiones, invalida las altas pendientes y cambia las
+encarnaciones de cuentas integradas. Exige un nuevo inicio de sesión. Revisa los permisos
+y usa `resolve` y `grant` para las cuentas aprobadas. Mantén el bloqueo externo hasta
+verificar el reemplazo. Permite las comprobaciones de Gateway que realiza dcctl desde el
+equipo del operador.
 
 Quien tenga una credencial filtrada no puede sobrevivir en silencio a una rotación comprometida. Si
 ya eliminaste las rutas de la consola, dcctl acepta su ausencia, pero cualquier
 ruta con el mismo nombre que no haya creado la detiene. Si un administrador de
 base de datos ya puso el candidato como contraseña del usuario de ejecución, dcctl
 lo acepta y lo usa. Si la base rechaza tanto la contraseña actual como la
-candidata, por ejemplo porque quien la filtró la cambió antes, dcctl se detiene
+candidata, por ejemplo, porque quien tiene la credencial filtrada cambió la contraseña antes, dcctl se detiene
 sin cambiar nada. Pide a un administrador de base de datos que ponga el candidato
 como contraseña del usuario de ejecución y termine sus sesiones, y repite la misma
 solicitud. Un usuario de ejecución puede terminar sus propias sesiones, así que
@@ -274,13 +277,14 @@ candidato a partir de él en el equipo del operador, nunca en el historial del
 shell ni en un registro. Tras el éxito, elimina el Secret o archivo candidato. El
 Secret preparado ya guarda la credencial.
 
-dcctl retira ambas rutas, prepara Secrets inmutables, detiene ambos servicios
-y verifica el cambio antes de retirar la generación anterior y reabrir el acceso.
-Permite actualizar los dos Deployments y eliminar los Secrets retirados. Si falla,
-mantén el acceso cerrado y repite la solicitud sin cambiar las entradas. Después del
-éxito actualiza las entradas independientes del operador y del finalizador y las
-copias de seguridad. Conserva los nombres actuales del recibo de ciclo de vida.
-Nunca vuelvas a una revisión anterior de Helm.
+dcctl retira ambas rutas, prepara Secrets inmutables, detiene ambos servicios y verifica
+el cambio antes de retirar la generación anterior y reabrir el acceso. Permite actualizar
+los dos Deployments y eliminar los Secrets retirados. Si falla, mantén el acceso cerrado y
+repite la solicitud sin cambiar las entradas. Cuando termine correctamente, actualiza las
+entradas del operador y del finalizador que se gestionan por separado y las copias de
+seguridad antes de realizar otras operaciones. Conserva los nombres actuales de los
+Secrets que figuran en el recibo de ciclo de vida. Nunca vuelvas a una revisión anterior
+de Helm.
 
 ### Abortar una rotación sin terminar {#rotate-abort}
 
@@ -302,21 +306,20 @@ dcctl fleet-manager provider rotate --kube-context management --namespace dc-fle
   --console-ca /private/console-ca.crt --abort
 ```
 
-Usa la misma solicitud, el mismo plan y el mismo depósito de claves, y los
-archivos de CA y de puntos de conexión actuales, no los de reemplazo. Omite las
-opciones de candidato. `--credential` es opcional. Mantén definido
-`PGSSLROOTCERT`: antes de registrar nada, dcctl comprueba que ambos usuarios de
-ejecución siguen aceptando sus contraseñas actuales, que la clave de adopción
-actual sigue verificándose y que la clave de firma no se ha sustituido. Registra
-el aborto mientras mantiene el bloqueo de base de datos que un cambio de
-contraseña o de clave de adopción hecho por dcctl mantiene hasta confirmarse,
-así que ninguna otra ejecución de dcctl puede cambiar esa credencial mientras
-tanto. El bloqueo no detiene un cambio hecho fuera de dcctl, por ejemplo un
-usuario de ejecución que cambia su propia contraseña, así que dcctl vuelve a
-comprobar las credenciales antes de eliminar nada. Después elimina solo los
-Secrets preparados que registra el recibo de ciclo de vida, reinicia ambos
-servicios con las credenciales actuales y reabre ambas rutas. Si se interrumpe,
-sigue los pasos de recuperación anteriores y repite el mismo comando de aborto.
+Usa la misma solicitud, el mismo plan y el mismo depósito de claves, y los archivos
+actuales de CA y de pines, no los de reemplazo. Omite las opciones de candidato.
+`--credential` es opcional. Mantén definido `PGSSLROOTCERT`: antes de registrar nada,
+dcctl comprueba que ambos usuarios de ejecución siguen aceptando sus contraseñas actuales,
+que la clave de adopción actual sigue verificándose y que la clave de firma no se ha
+sustituido. Registra el aborto mientras mantiene el bloqueo de base de datos que un cambio
+de contraseña o de clave de adopción hecho por dcctl mantiene hasta confirmarse, así que
+ninguna otra ejecución de dcctl puede cambiar esa credencial mientras tanto. El bloqueo no
+detiene un cambio hecho fuera de dcctl, por ejemplo un usuario de ejecución que cambia su
+propia contraseña, así que dcctl vuelve a comprobar las credenciales antes de eliminar
+nada. Después elimina solo los Secrets preparados que registra el recibo de ciclo de vida,
+reinicia ambos servicios con las credenciales actuales y reabre ambas rutas. Si se
+interrumpe, sigue los pasos de recuperación anteriores y repite el mismo comando de
+aborto.
 
 dcctl se niega a abortar en cuanto una credencial ha cambiado, y siempre que no
 puede demostrar que ninguna lo ha hecho. Una base de datos que ya no acepta las

@@ -107,6 +107,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `intentExecutionPreview.enabled` | 是否允许已批准的意图更改设备（预览），默认关闭；租户管理员也必须允许，参见[允许一个已批准的意图执行](../guides/intents.md#acting-intents)。请在所有 device-management 和 automation Pod 都运行 v2.1 或更高版本后，通过一次独立升级启用 |
 | `fleetMembershipPreview.enabled` | 是否允许执行 `groups.membership` [批量变更](../guides/bulk-changes.md)（预览），默认关闭。请在所有 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
 | `delegatedAlarmAckPreview.enabled` | 是否允许客户的成员提出[告警确认](../reference/graphql-api.md)并由另一人批准（预览），默认关闭。请在所有 user-management 和 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
+| `outcomeIntentsPreview.enabled` | 结果意图（预览版）默认关闭。所有 automation 和 device-management Pod 都升级到 v2.2 或更高版本，且已启用可执行操作的意图后，才能开启。关闭后，有效许可会在大约五分钟内终止。请至少等待这段时间后再重新开启，否则已启动的结果意图可能会继续执行，而无需重新审核和启动。已发送的更改仍可能生效。 |
 | `instance.config.infrastructure.messaging.envelopes.resolved`、`.inbound`、`.inboundLingerMillis` | 事件是否以信封形式写入，默认关闭 |
 | `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |

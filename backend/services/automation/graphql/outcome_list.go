@@ -85,6 +85,7 @@ func (r *outcomeTrial) Counts() bool                              { return r.m.C
 func (r *outcomeTrial) Fresh() bool                               { return r.m.Fresh }
 func (r *outcomeTrial) OwnerQualified() *bool                     { return r.m.OwnerQualified }
 func (r *outcomeTrial) ResetReason() *string                      { return optional(r.m.ResetReason) }
+func (r *outcomeTrial) Refusal() *string                          { return optional(r.m.Refusal) }
 func (r *outcomeTrial) DecisionsDigest() string                   { return r.m.DecisionsDigest }
 func (r *outcomeTrial) Baseline() string                          { return strconv.FormatInt(r.m.Baseline, 10) }
 func (r *outcomeTrial) RequiredApprovals() int32                  { return r.m.RequiredApprovals }

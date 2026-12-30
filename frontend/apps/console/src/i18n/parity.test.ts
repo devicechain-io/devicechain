@@ -141,6 +141,7 @@ describe('the shipped registries carry every namespace', () => {
     automationReview: () => import('@/i18n/lazy/automationReview'),
     buildings: () => import('@/i18n/lazy/buildings'),
     bulkChanges: () => import('@/i18n/lazy/bulkChanges'),
+    outcomeIntents: () => import('@/i18n/lazy/outcomeIntents'),
     commandBatches: () => import('@/i18n/lazy/commandBatches'),
     consoleSearch: () => import('@/i18n/lazy/consoleSearch'),
     dashboards: () => import('@/i18n/lazy/dashboards'),

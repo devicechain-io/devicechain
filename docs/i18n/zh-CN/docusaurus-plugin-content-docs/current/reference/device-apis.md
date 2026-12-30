@@ -57,7 +57,7 @@ LwM2M 客户端通过 DTLS 上的 CoAP（**UDP 5684**）注册，并出示一个
 ./leshan-client-demo -u coaps://<lwm2m-host>:5684 -n sensor-001 -i <pskIdentity> -p <pskKeyHex>
 ```
 
-随后平台会观察设备的传感器对象，并把每次通知存为一条测量。在线状态、写入以及不支持的内容见 [LwM2M](../concepts/lwm2m.md)。
+随后平台会观察设备的传感器对象，并把每个 **SenML-JSON** 通知存为测量。其他传感器格式不会被存储。仅支持 LwM2M 1.0 的客户端无法发送 SenML-JSON，因此它可以注册并接收命令，但不会存下任何测量。在线状态、写入以及不支持的内容见 [LwM2M](../concepts/lwm2m.md)。
 
 ## Sparkplug B {#sparkplug}
 

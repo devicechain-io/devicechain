@@ -81,8 +81,10 @@ This list is here so that you find these things out before you adopt DeviceChain
 - **SNMP.** DeviceChain does not collect from SNMP agents or receive SNMP traps. Use a collector that
   forwards over MQTT or HTTP.
 - **Other transports.** WebSocket device ingest is not available, and CoAP reaches the platform only
-  through LwM2M. Only the platform's MQTT broker authenticates a device by client certificate; HTTP
-  uses a token or basic credential and LwM2M uses pre-shared keys. See the
+  through LwM2M. The platform's MQTT broker authenticates a device by client certificate. In
+  Preview, and off by default, [HTTPS event posting](./guides/device-x509.md#https) and
+  [LwM2M](./deployment/edge-services.md#lwm2m-certificates) accept one too. Otherwise HTTP uses a
+  token or basic credential and LwM2M uses pre-shared keys. See the
   [transport capability matrix](./reference/transport-matrix.md#not-available).
 - **Certificate renewal.** You can enable [in-place renewal](./guides/device-x509.md#renewal) on
   a certificate provisioning profile in the Console. Renewal is in Preview and requires a
@@ -114,10 +116,13 @@ This list is here so that you find these things out before you adopt DeviceChain
   [Public dashboard share links](./user-guide/dashboards.md#public-dashboard-share-links).
 - **MCP actions.** The optional [MCP server](./concepts/mcp.md) has read tools and Preview tools for
   proposing alarm actions and commands. Those proposals require human approval before execution.
-- **Fleet provider console.** The console is in Preview. Users with the required project grants can
-  view inventory and accept plans for observation only. Instance creation and operations use
-  separate tools. For a console installed with dcctl, run `dcctl fleet-manager provider upgrade`
-  from the target release with the original plan, escrow and trust files. See
+- **Fleet provider console.** The console is in Preview, and the optional provider is installed
+  separately. Users with the required project grants can view inventory and accept plans for
+  observation. Once the instance's owner allows it, they can also
+  [upgrade an instance or change its areas](./deployment/kubernetes-operator.md#provider-changes),
+  with an approval for each change. The console cannot create instances. For a console installed
+  with dcctl, run `dcctl fleet-manager provider upgrade` from the target release with the original
+  plan, escrow and trust files. See
   [upgrading the provider console](./deployment/fleet-manager.md#rerun) for supported releases and steps.
 - **Platforms other than Kubernetes.** The platform runs on Kubernetes. A local instance runs in a
   [kind](./quickstart/first-device.md) cluster, and a real one in your own cluster.
