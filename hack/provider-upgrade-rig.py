@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Upgrade a provider console from the published v2.0.0 to a v2.1.0 built from this tree.
 
-  provider-upgrade-rig.py up | run | down
+  provider-upgrade-rig.py up | run | down | selftest
 
 `up` creates its own kind cluster and registry, installs a console with the published v2.0.0 dcctl
 and signs in. `run` upgrades it: first with a dcctl whose pair omits a migration (the planted
 defect, which must turn the verdict red and change nothing), then with the real one, killed part
 way and run again. `down` removes the cluster, the registry and the work directory.
+`selftest` needs no cluster: it compares ADDED with the migrations dcctl expects.
 
 Linux only. Needs docker, kind, kubectl, tofu, jq, openssl, go and ko. Set DC_PROVUP_WORK to a
 private directory that does not exist yet, and DC_PROVUP_SOURCE to the published linux/amd64
@@ -34,15 +35,16 @@ import provider_console as pc  # noqa: E402
 CLUSTER, REGISTRY_NAME, PORT = "dc-provup", "dc-provup-registry", 5077
 SOURCE, TARGET = "v2.0.0", "v2.1.0"
 REGISTRY, PUBLISHED = f"localhost:{PORT}", "ghcr.io/devicechain-io"
-LAST = "20270601000111"  # the migration the planted pair omits
-ADDED = {"rig-provider-identity": ("user_management_migrations", ["20270601000151"]),
+SCHEMAS = ROOT/"backend/cli/bootstrap/provider_upgrade_database.go"
+LAST = "20270601000111"  # the fleet migration the planted pair omits
+ADDED = {"rig-provider-identity": ("user_management_migrations", ["20270601000151", "20270601000201"]),
          "rig-provider-fleet": ("fleet_migrations", ["20270601000101", "20270601000102", "20270601000103", LAST])}
 MODULES = {"operator": ("backend/k8s", "./", {}), "user-management": ("backend/services/user-management", "./", {}),
            "fleet-provider": ("backend/fleet", "./provider/cmd/fleet-provider", {}),
            "dc-nats-server": ("backend/broker/dc-nats-server", "./", dict(GOWORK="off", GOFLAGS="-buildvcs=false"))}
 WORKLOADS = {"deployment/"+pc.IDENTITY: ["user-management"], "deployment/"+pc.PROVIDER: ["fleet-provider", "frontend"],
              "statefulset/"+pc.IDENTITY+"-nats": ["dc-nats-server"], "deployment/"+pc.OBSERVER: ["operator"]}
-work = Path(os.environ["DC_PROVUP_WORK"])
+work = Path(os.environ.get("DC_PROVUP_WORK", ""))
 results = []
 
 
@@ -73,6 +75,31 @@ def free_disk():
     pc.require(shutil.disk_usage("/").free > 60 << 30)
 
 
+def omit(source):
+    """The Go source of the planted pair: the same, without LAST."""
+    return source.replace(f', "{LAST}"', "")
+
+
+def expected(source):
+    """The migrations providerSchemasFromV20 adds: identity's, then fleet's."""
+    block = re.search(r"^var providerSchemasFromV20 = .*?^\}\}$", source, re.M | re.S)
+    return [re.findall(r'"(\d+)"', ids) for ids in re.findall(r"added:\s*\[\]string\{([^}]*)\}", block[0])] if block else []
+
+
+def selftest():
+    source, mine = SCHEMAS.read_text(encoding="utf-8"), [added for _, added in ADDED.values()]
+    def need(ok, text):
+        if not ok:
+            raise SystemExit("FAIL selftest: "+text)
+    need(expected(source) == mine, f"dcctl expects {expected(source)}, this rig expects {mine}")
+    for one in sum(mine, []):
+        need(expected(source.replace(f'"{one}"', '"1"')) != mine, f"a list without {one} was accepted")
+    need(expected(source.replace(f'"{LAST}"', f'"{LAST}", "1"')) != mine, "a list with one more migration was accepted")
+    need(expected("") != mine, "a source without the list was accepted")
+    need(LAST == mine[1][-1] and expected(omit(source)) == [mine[0], mine[1][:-1]], f"the planted pair does not omit exactly {LAST}")
+    say(f"PASS selftest: {len(sum(mine, []))} migrations as in dcctl; the planted pair omits only {LAST}")
+
+
 def build():
     digests = {}
     for repo, (module, package, env) in MODULES.items():
@@ -92,8 +119,8 @@ def build():
         Path(f"refs/ref-{r}/ref.txt").write_text(f"{REGISTRY}/{'charts/devicechain' if r == 'chart' else r}@{d}\n")
     stamp = re.search("DC_RELEASE_MANIFEST=(.*)", sh("go", "run", "./releasemanifest/cmd/releasemanifest", "generate",
         "--release", TARGET, "--registry", REGISTRY, "--sign", json.dumps(sign), "--refs", str(work/"refs"), cwd=cli))[1]
-    source = cli/"bootstrap/provider_upgrade_database.go"
-    planted = source.read_text().replace(f', "{LAST}"', "")
+    source = SCHEMAS
+    planted = omit(source.read_text())
     pc.require(planted != source.read_text())
     Path("planted.go").write_text(planted)
     Path("overlay.json").write_text(json.dumps(dict(Replace={str(source): str(work/"planted.go")})))
@@ -412,6 +439,8 @@ def down():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["selftest"]:
+        sys.exit(selftest())
     pc.require(sys.platform == "linux" and work.is_absolute())
     os.umask(0o077)
     os.environ["KUBECONFIG"] = str(work/"kubeconfig")
