@@ -195,15 +195,6 @@ func (changes *positionChanges) writePlacement(tx *gorm.DB, device *Device, edit
 		"UpdatedBy", "InferredAt", "UpdatedAt").Updates(p).Error
 }
 
-func (plan *buildingPlan) floor(key string) *planFloor {
-	for i := range plan.Floors {
-		if plan.Floors[i].Key == key {
-			return &plan.Floors[i]
-		}
-	}
-	return nil
-}
-
 func (p Placement) fits(plan *buildingPlan) bool {
 	floor := plan.floor(p.FloorKey)
 	if floor == nil || *p.ZMm < 0 || float64(*p.ZMm)/1000 > floor.Height {

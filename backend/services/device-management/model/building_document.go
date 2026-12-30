@@ -267,6 +267,15 @@ func (floor *planFloor) validate(roomKeys map[string]bool) error {
 	return validateRooms(floor.Rooms, b, roomKeys)
 }
 
+func (plan *buildingPlan) floor(key string) *planFloor {
+	for i := range plan.Floors {
+		if plan.Floors[i].Key == key {
+			return &plan.Floors[i]
+		}
+	}
+	return nil
+}
+
 func validPlanID(s string) bool {
 	id, err := strconv.ParseInt(s, 10, 64)
 	return err == nil && id > 0 && strconv.FormatInt(id, 10) == s
