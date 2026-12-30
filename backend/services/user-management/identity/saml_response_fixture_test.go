@@ -23,6 +23,8 @@ type samlAnswer struct {
 	t    *testing.T
 	want samlExpected
 	by   SamlCert
+	// id is the assertion's.
+	id string
 
 	// Changes made before signing, as pairs of old and new text.
 	assertion, signedInfo, response []string
@@ -35,7 +37,7 @@ type samlAnswer struct {
 func newSamlAnswer(t *testing.T) *samlAnswer {
 	t.Helper()
 	by := NewSamlCert(t, nil)
-	return &samlAnswer{t: t, by: by, want: samlExpected{
+	return &samlAnswer{t: t, by: by, id: "_assertion-1", want: samlExpected{
 		Issuer: "https://idp.example/entity", Audience: "https://dc.example/saml/acme", AcsURL: "https://dc.example/saml/acme/acs",
 		RequestID: "_request-1", Now: time.Now().UTC().Truncate(time.Second), MaxAuthnAge: 12 * time.Hour,
 		Trusted: []iam.SamlCertificate{samlTrusted(by)},
@@ -64,7 +66,7 @@ const samlSignatureMark = "<!--signature-->"
 
 func (a *samlAnswer) assertionText() string {
 	w := a.want
-	return `<saml:Assertion xmlns:saml="` + samlAssertionNS + `" ID="_assertion-1" IssueInstant="` + a.at(0) + `" Version="2.0">` +
+	return `<saml:Assertion xmlns:saml="` + samlAssertionNS + `" ID="` + a.id + `" IssueInstant="` + a.at(0) + `" Version="2.0">` +
 		`<saml:Issuer>` + w.Issuer + `</saml:Issuer>` + samlSignatureMark +
 		`<saml:Subject><saml:NameID Format="` + samlFormatPersisted + `" NameQualifier="` + w.Issuer + `" SPNameQualifier="` + w.Audience + `">person-1</saml:NameID>` +
 		`<saml:SubjectConfirmation Method="` + samlBearer + `"><saml:SubjectConfirmationData InResponseTo="` + w.RequestID + `" NotOnOrAfter="` + a.at(5*time.Minute) + `" Recipient="` + w.AcsURL + `"></saml:SubjectConfirmationData></saml:SubjectConfirmation></saml:Subject>` +
@@ -96,7 +98,7 @@ func (a *samlAnswer) sign(element, id string) string {
 // doc is the whole answer as XML.
 func (a *samlAnswer) doc() string {
 	a.t.Helper()
-	assertion := a.sign(edit(a.t, a.assertionText(), a.assertion), "_assertion-1")
+	assertion := a.sign(edit(a.t, a.assertionText(), a.assertion), a.id)
 	response := `<samlp:Response xmlns:samlp="` + samlProtocolNS + `" Destination="` + a.want.AcsURL + `" ID="_response-1" InResponseTo="` + a.want.RequestID + `" IssueInstant="` + a.at(0) + `" Version="2.0">` +
 		`<saml:Issuer xmlns:saml="` + samlAssertionNS + `">` + a.want.Issuer + `</saml:Issuer>` + samlSignatureMark +
 		`<samlp:Status><samlp:StatusCode Value="` + samlStatusSuccess + `"></samlp:StatusCode></samlp:Status>`

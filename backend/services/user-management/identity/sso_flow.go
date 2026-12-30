@@ -81,6 +81,7 @@ const (
 	SsoOutcomeRefusedLinkBrowser        = "refused_link_browser"
 	SsoOutcomeRefusedLinkStepUp         = "refused_link_step_up"
 	SsoOutcomeRefusedConnectionUnusable = "refused_connection_unavailable"
+	SsoOutcomeRefusedReplay             = "refused_assertion_replayed"
 	SsoOutcomeServerError               = "server_error"
 )
 
@@ -171,6 +172,8 @@ type ssoCode struct {
 	Epoch string `json:"epoch,omitempty"`
 	// Authorize carries the pending request from an authorize-kind state to its resume.
 	Authorize *AuthorizeParams `json:"authorize,omitempty"`
+	// Saml is there for a sign-in through a SAML connection, and only for one.
+	Saml *samlCode `json:"saml,omitempty"`
 }
 
 const (
@@ -855,24 +858,35 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 	if outcome := linkStands(); outcome != "" {
 		return finish(outcome, claims.Email, nil)
 	}
-	link := resolved
-	code, err := randomKey()
-	if err != nil {
-		return finish(SsoOutcomeServerError, claims.Email, nil)
-	}
-	rec, _ := json.Marshal(ssoCode{
-		Kind: st.Kind, ConnectionID: conn.ID, Email: id.Email, LinkID: link.ID, Epoch: id.SessionEpoch,
+	landing, err := m.issueSsoCode(ssoCode{
+		Kind: st.Kind, ConnectionID: conn.ID, Email: id.Email, LinkID: resolved.ID, Epoch: id.SessionEpoch,
 		CodeChallenge: st.CodeChallenge, Anchor: time.Now().UTC(), Authorize: st.Authorize,
-	})
-	if _, err := m.ssoCodesKV.Create(code, rec); err != nil {
+	}, returnTo)
+	if err != nil {
 		log.Error().Err(err).Msg("Single sign-on could not write its login code.")
 		return finish(SsoOutcomeServerError, claims.Email, nil)
 	}
+	return landing
+}
+
+// issueSsoCode writes a login code and returns the redirect that hands it to the browser.
+func (m *Manager) issueSsoCode(rec ssoCode, returnTo string) (SsoCallbackResult, error) {
+	code, err := randomKey()
+	if err != nil {
+		return SsoCallbackResult{}, err
+	}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return SsoCallbackResult{}, err
+	}
+	if _, err := m.ssoCodesKV.Create(code, b); err != nil {
+		return SsoCallbackResult{}, err
+	}
 	param := "code"
-	if st.Kind == ssoKindAuthorize {
+	if rec.Kind == ssoKindAuthorize {
 		param = authorizeResumeParam
 	}
-	return SsoCallbackResult{Location: withQuery(returnTo, url.Values{param: {code}}), Outcome: SsoOutcomeSuccess}
+	return SsoCallbackResult{Location: withQuery(returnTo, url.Values{param: {code}}), Outcome: SsoOutcomeSuccess}, nil
 }
 
 // CompleteSso exchanges a login code and the beginning browser's PKCE verifier for the same
@@ -929,7 +943,7 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 	// disabled, or whose discovery approval was withdrawn, in the minute since the callback
 	// starts no session. This matters most for an INSTANCE connection, whose identity token
 	// carries system authorities straight to the admin plane without passing admitTenant.
-	if err != nil || !usableConnection(conn) {
+	if err != nil || !m.codeStands(ctx, conn, &rec) {
 		return nil, ErrSsoCodeInvalid
 	}
 	id, err := m.iam.IdentityByEmail(ctx, rec.Email)
@@ -956,7 +970,11 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 		m.countSso(conn.Token, SsoOutcomeRefusedSystemRole)
 		return nil, ErrSsoCodeInvalid
 	}
-	sid, err := m.startSsoSession(id.Email, id.SessionEpoch, conn, link, rec.Anchor)
+	var ends *time.Time
+	if rec.Saml != nil {
+		ends = rec.Saml.SessionEnds
+	}
+	sid, err := m.startSsoSession(id.Email, id.SessionEpoch, conn, link, rec.Anchor, ends)
 	if err != nil {
 		return nil, err
 	}

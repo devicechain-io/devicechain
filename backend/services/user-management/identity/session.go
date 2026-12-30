@@ -96,6 +96,8 @@ type sessionRecord struct {
 	// upgrading to v1.15 and start its v1.16 rollout while such a session is still live.
 	LinkID uint      `json:"link_id,omitempty"`
 	Anchor time.Time `json:"anchor"`
+	// Ends is when a SAML provider said that its own session ends. Ours does not outlive it.
+	Ends *time.Time `json:"ends,omitempty"`
 	// Amr is how a PASSWORD sign-in proved who the person is (auth.AmrPasswordOnly,
 	// AmrPasswordOTP, AmrPasswordRecovery). Written by startSession and advanced by StepUp,
 	// every token minted from this sign-in takes its "amr" claim from HERE and nowhere else: never
@@ -163,11 +165,12 @@ func (m *Manager) startSession(email string, epoch string, amr []string) (auth.S
 }
 
 // startSsoSession records a new single sign-on for email through conn and the link it rests
-// on, anchored at the moment the callback accepted it.
-func (m *Manager) startSsoSession(email string, epoch string, conn *iam.IdpConnection, link *iam.IdentityLink, anchor time.Time) (auth.SessionID, error) {
+// on, anchored at the moment the callback accepted it. ends is when the provider ends its own
+// session, nil if it did not say.
+func (m *Manager) startSsoSession(email string, epoch string, conn *iam.IdpConnection, link *iam.IdentityLink, anchor time.Time, ends *time.Time) (auth.SessionID, error) {
 	return m.putSession(sessionRecord{
 		Email: email, Epoch: epoch, Method: SessionMethodSso,
-		ConnectionID: conn.ID, ConnectionKind: conn.Kind, LinkID: link.ID, Anchor: anchor.UTC(),
+		ConnectionID: conn.ID, ConnectionKind: conn.Kind, LinkID: link.ID, Anchor: anchor.UTC(), Ends: ends,
 	})
 }
 
@@ -496,9 +499,24 @@ func (m *Manager) admitSsoSession(ctx context.Context, rec *sessionRecord, id *i
 		}
 		return nil, err
 	}
-	// Only OpenID Connect sign-ins exist; a session on a connection of another protocol is
-	// one this build did not start and cannot judge.
-	if conn.Protocol != iam.IdpProtocolOidc || !conn.Enabled {
+	// A session on a connection of a protocol this build does not know is one it cannot judge.
+	switch conn.Protocol {
+	case iam.IdpProtocolOidc:
+		if !conn.Enabled {
+			return nil, errSessionEnded
+		}
+	case iam.IdpProtocolSaml:
+		// The trust may have changed since, as when the provider takes a new key, but it must be
+		// there: withdrawing the last certificate ends what it let in.
+		if _, err := m.samlForSignIn(ctx, conn.ID); errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errSessionEnded
+		} else if err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errSessionEnded
+	}
+	if rec.Ends != nil && !m.clock().Before(*rec.Ends) {
 		return nil, errSessionEnded
 	}
 	// The link the sign-in rested on must still exist: unlinking an identity ends the

@@ -214,6 +214,8 @@ type Manager struct {
 	resources   *resourcePolicy
 	samlPreview bool
 	ssoLimiter  beginLimiter
+	// samlLimiter rations the SAML answers per source address (the shape beginSso uses).
+	samlLimiter beginLimiter
 	// agentActuation is the instance flag for agent actions (SetAgentActuation). False, the
 	// default, refuses every act:* scope and every agent decision on this instance.
 	agentActuation    bool
@@ -299,6 +301,7 @@ var errInstanceOnly = errors.New("identity: operation unavailable in provider re
 // allowing them unmetered: the limiters' zero value is the refusing one.
 func (m *Manager) initLimiters() {
 	m.ssoLimiter = newBeginLimiter()
+	m.samlLimiter = newBeginLimiter()
 	m.mfaLimiter = newMfaVerifyLimiter()
 	m.saAttempts = sourcelimit.Must(serviceAccountAttemptLimits)
 	m.saGlobal = sourcelimit.Must(serviceAccountGlobalLimits)

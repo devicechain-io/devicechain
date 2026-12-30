@@ -351,7 +351,7 @@ func TestReportPermissionFromSingleSignOn(t *testing.T) {
 		id, _ := e.ownerRow(t)
 		link := &iam.IdentityLink{IdentityID: id.ID, ConnectionID: conn.ID, Subject: "s", CreatedBy: "test"}
 		require.NoError(t, e.store.CreateIdentityLink(ctx, link))
-		sid, err := e.m.startSsoSession(reportOwner, id.SessionEpoch, conn, link, time.Now())
+		sid, err := e.m.startSsoSession(reportOwner, id.SessionEpoch, conn, link, time.Now(), nil)
 		require.NoError(t, err)
 		e.owner.SessionID = sid
 		p := e.permission(t)

@@ -42,6 +42,10 @@ const (
 // until the last check has passed. It is for the log and the metrics, not for the browser.
 var ErrSamlResponse = errors.New("the SAML response was refused")
 
+// errSamlDeclined is the refusal of an answer in which the provider says that it did not sign the
+// person in. Nobody has to have signed it, so it means no more than that.
+var errSamlDeclined = errors.New("the provider did not sign the person in")
+
 func samlRefused(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrSamlResponse, fmt.Sprintf(format, args...))
 }
@@ -302,7 +306,7 @@ func (n *xmlNode) checkStatus() error {
 		return samlRefused("it does not have one StatusCode")
 	}
 	if code, _ := codes[0].attr("Value"); code != samlStatusSuccess {
-		return samlRefused("the provider did not sign the person in")
+		return fmt.Errorf("%w: %w", ErrSamlResponse, errSamlDeclined)
 	}
 	if err := codes[0].expect(); err != nil {
 		return err

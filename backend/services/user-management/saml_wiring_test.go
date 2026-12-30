@@ -4,6 +4,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/devicechain-io/dc-user-management/config"
@@ -27,4 +29,24 @@ func TestInitializerEnablesSamlOnlyOnExplicitOptIn(t *testing.T) {
 	for _, bad := range []string{"TRUE", "1", "yes"} {
 		require.Error(t, configureSaml(&identity.Manager{}, func(string) string { return bad }), bad)
 	}
+}
+
+// The address a provider answers at is built and served by nothing, whatever is switched on.
+func TestTheSamlAnswerAddressIsNotServedYet(t *testing.T) {
+	ms := newUserManagementForRoutes(t, "https://iot.example.com/api/user-management")
+	IdentityManager.SetSamlPreview(true)
+	registerKeyHandlers()
+	registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
+	registerOAuthHandlersIfEnabled()
+	registerSsoHandlersIfEnabled()
+	registerAdminHandler()
+	registerSettingsHandler()
+	for _, mux := range []*http.ServeMux{ms.Mux(), internalAuthMux()} {
+		_, pattern := mux.Handler(httptest.NewRequest(http.MethodPost, "/sso/saml/acme-saml/acs", nil))
+		require.Empty(t, pattern)
+	}
+	// With the handler registered, the same question is answered.
+	ms.Mux().Handle(identity.SamlAcsPattern, identity.SamlAcsHandler(IdentityManager))
+	_, pattern := ms.Mux().Handler(httptest.NewRequest(http.MethodPost, "/sso/saml/acme-saml/acs", nil))
+	require.Equal(t, identity.SamlAcsPattern, pattern)
 }

@@ -73,7 +73,8 @@ func newSsoMetrics(ms *core.Microservice) identity.SsoMetrics {
 			"Single sign-on attempts by connection and outcome. outcome=\"success\" is a completed "+
 				"sign-in; every refusal has an outcome of its own (refused_*, state_invalid, idp_error). "+
 				"outcome=\"state_store_full\" means the sign-in state bucket was full and beginSso failed "+
-				"closed. refused_unverified_email, refused_unverified_domain, refused_required_claim and "+
+				"closed. refused_unverified_email, refused_unverified_domain, refused_required_claim, "+
+				"refused_assertion_replayed and "+
 				"refused_system_role_identity are SECURITY events: an identity provider vouched for someone "+
 				"it should not have been able to. The connection label is a connection token, or "+
 				"\"unknown\" when the request named none.",
