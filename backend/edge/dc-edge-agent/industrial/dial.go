@@ -29,6 +29,14 @@ func (s *Supervisor) dialer(ctx context.Context, name string) Dial {
 		if err != nil {
 			return nil, err
 		}
+		may := func() error { return s.may(ctx) }
+		var id *uaIdentity
+		if e.Driver == OPCUA {
+			// Before the connect: a server is not even called while its certificate, or ours, is no good.
+			if id, err = loadIdentity(e.OPCUA); err != nil {
+				return nil, err
+			}
+		}
 		dialing, cancel := context.WithCancel(dialing)
 		defer cancel()
 		defer context.AfterFunc(ctx, cancel)()
@@ -41,7 +49,10 @@ func (s *Supervisor) dialer(ctx context.Context, name string) Dial {
 		if err != nil {
 			return nil, err
 		}
-		return &readOnlyConn{Conn: conn, endpoint: e, may: func() error { return s.may(ctx) },
-			unlink: context.AfterFunc(ctx, func() { _ = conn.Close() })}, nil
+		unlink := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		if e.Driver == OPCUA {
+			return &uaConn{TCPConn: conn.(*net.TCPConn), endpoint: e, identity: id, may: may, unlink: unlink}, nil
+		}
+		return &readOnlyConn{Conn: conn, endpoint: e, may: may, unlink: unlink}, nil
 	}
 }
