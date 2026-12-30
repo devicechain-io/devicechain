@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -46,16 +47,22 @@ func (t *samlTrust) byFingerprint(fingerprint string) *SamlCertificate {
 	return nil
 }
 
+// currentAt is whether t is inside the certificate's validity.
+func (c *SamlCertificate) currentAt(t time.Time) bool {
+	return !t.Before(c.NotBefore) && !t.After(c.NotAfter)
+}
+
 // keyRetired is whether a key was withdrawn and nothing trusted still uses it. A provider that
 // renews its certificate around the same key keeps it: its new certificate is confirmed before
-// the old one is retired.
+// the old one is retired. A confirmed certificate that ran out is not trusted, so it does not
+// keep its key either.
 func (t *samlTrust) keyRetired(digest string) bool {
 	retired := false
 	for _, c := range t.certs {
 		if c.KeyDigest != digest {
 			continue
 		}
-		if c.State == SamlCertificateActive {
+		if c.State == SamlCertificateActive && c.currentAt(t.now) {
 			return false
 		}
 		retired = retired || c.State == SamlCertificateRetired
@@ -69,8 +76,14 @@ func (t *samlTrust) keyRetired(digest string) bool {
 // deletion has begun gets neither, while withdrawing goes on working. fn answers whether it
 // changed anything; if so the revision moves, and with it the ground under every decision made
 // on the earlier one.
-func (s *Store) changeSamlTrust(ctx context.Context, connectionID uint, adds bool, fn func(tx *gorm.DB, conn *IdpConnection, t *samlTrust) (bool, error)) error {
-	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+//
+// The locks are taken in the order connection, tenant, certificates, settings. The last two are
+// what a tenant's erasure deletes, in its order, and it takes neither of the first two.
+//
+// It returns the connection as this transaction leaves it and whether anything changed, so that
+// what is reported and audited is this change and not what somebody did to the token after it.
+func (s *Store) changeSamlTrust(ctx context.Context, connectionID uint, adds bool, fn func(tx *gorm.DB, conn *IdpConnection, t *samlTrust) (bool, error)) (d *SamlDetail, changed bool, err error) {
+	err = s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		conn, err := lockConnection(tx, connectionID, "NO KEY UPDATE")
 		if err != nil {
 			return err
@@ -79,14 +92,11 @@ func (s *Store) changeSamlTrust(ctx context.Context, connectionID uint, adds boo
 			return gorm.ErrRecordNotFound
 		}
 		var t samlTrust
-		if err := tx.First(&t.settings, "connection_id = ?", connectionID).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("connection_id = ?", connectionID).Order("id").Find(&t.certs).Error; err != nil {
-			return err
-		}
 		if adds {
-			// After the connection, the order every other writer of both takes.
+			// Which tenant it is never changes, so this read needs no lock.
+			if err := tx.First(&t.settings, "connection_id = ?", connectionID).Error; err != nil {
+				return err
+			}
 			id, err := holdLiveTenant(tx, t.settings.TenantId)
 			if err != nil {
 				return err
@@ -95,21 +105,69 @@ func (s *Store) changeSamlTrust(ctx context.Context, connectionID uint, adds boo
 				return fmt.Errorf("%w: %q", ErrUnknownTenant, t.settings.TenantId)
 			}
 		}
+		forUpdate := clause.Locking{Strength: "UPDATE"}
+		if err := tx.Clauses(forUpdate).Where("connection_id = ?", connectionID).Order("id").Find(&t.certs).Error; err != nil {
+			return err
+		}
+		t.settings = SamlConnection{}
+		if err := tx.Clauses(forUpdate).First(&t.settings, "connection_id = ?", connectionID).Error; err != nil {
+			return err
+		}
 		if t.now, err = rdb.WallNow(tx, time.Now); err != nil {
 			return err
 		}
-		changed, err := fn(tx, conn, &t)
-		if err != nil || !changed {
+		if changed, err = fn(tx, conn, &t); err != nil {
 			return err
 		}
-		return tx.Model(&t.settings).Update("trust_revision", gorm.Expr("trust_revision + 1")).Error
+		if changed {
+			if err := oneRow(tx.Model(&t.settings).Update("trust_revision", gorm.Expr("trust_revision + 1"))); err != nil {
+				return err
+			}
+		}
+		d, err = readSamlDetail(tx, connectionID, t.now)
+		return err
 	})
+	if err != nil {
+		return nil, false, err
+	}
+	return d, changed, nil
+}
+
+// oneRow refuses a write that met another number of rows than the one it was judged on.
+func oneRow(res *gorm.DB) error {
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
+}
+
+func readSamlDetail(tx *gorm.DB, connectionID uint, now time.Time) (*SamlDetail, error) {
+	d := &SamlDetail{ReadAt: now}
+	if err := tx.First(&d.Connection, connectionID).Error; err != nil {
+		return nil, err
+	}
+	return d, d.readTrust(tx)
+}
+
+// readTrust fills in what hangs off d.Connection.
+func (d *SamlDetail) readTrust(tx *gorm.DB) error {
+	var settings []SamlConnection
+	if err := tx.Where("connection_id = ?", d.Connection.ID).Find(&settings).Error; err != nil {
+		return err
+	}
+	if len(settings) > 0 {
+		d.Settings = &settings[0]
+	}
+	return tx.Where("connection_id = ?", d.Connection.ID).Order("id").Find(&d.Certificates).Error
 }
 
 // ProposeSamlTrust records what metadata says, as a proposal. What waits for a decision becomes
 // exactly what the document names; what is trusted does not change, in either direction: a
 // certificate the document no longer names stays trusted until it is retired.
-func (s *Store) ProposeSamlTrust(ctx context.Context, connectionID uint, p SamlProposal, by string) error {
+func (s *Store) ProposeSamlTrust(ctx context.Context, connectionID uint, p SamlProposal, by string) (*SamlDetail, bool, error) {
 	return s.changeSamlTrust(ctx, connectionID, true, func(tx *gorm.DB, conn *IdpConnection, t *samlTrust) (bool, error) {
 		if conn.Issuer != p.EntityID {
 			return false, ErrSamlEntityID
@@ -142,7 +200,7 @@ func proposeSamlTrust(tx *gorm.DB, t *samlTrust, p SamlProposal, by string) (boo
 	}
 	for _, c := range t.certs {
 		if c.State == SamlCertificateStaged && !named[c.Fingerprint] {
-			if err := tx.Delete(&c).Error; err != nil {
+			if err := oneRow(tx.Delete(&c)); err != nil {
 				return false, err
 			}
 			changed = true
@@ -154,7 +212,7 @@ func proposeSamlTrust(tx *gorm.DB, t *samlTrust, p SamlProposal, by string) (boo
 	}
 	if pending != t.settings.PendingSsoURL {
 		changed = true
-		if err := tx.Model(&t.settings).Update("pending_sso_url", pending).Error; err != nil {
+		if err := oneRow(tx.Model(&t.settings).Update("pending_sso_url", pending)); err != nil {
 			return false, err
 		}
 	}
@@ -163,7 +221,7 @@ func proposeSamlTrust(tx *gorm.DB, t *samlTrust, p SamlProposal, by string) (boo
 
 // ConfirmSamlCertificate makes a staged certificate trusted, on the word of the person who
 // compared its fingerprint. revision is the one they were looking at.
-func (s *Store) ConfirmSamlCertificate(ctx context.Context, connectionID uint, fingerprint string, revision int64, by string) error {
+func (s *Store) ConfirmSamlCertificate(ctx context.Context, connectionID uint, fingerprint string, revision int64, by string) (*SamlDetail, bool, error) {
 	return s.changeSamlTrust(ctx, connectionID, true, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
 		if t.settings.TrustRevision != revision {
 			return false, ErrSamlStale
@@ -176,17 +234,17 @@ func (s *Store) ConfirmSamlCertificate(ctx context.Context, connectionID uint, f
 		if t.keyRetired(c.KeyDigest) {
 			return false, ErrSamlRetiredKey
 		}
-		if t.now.Before(c.NotBefore) || t.now.After(c.NotAfter) {
+		if !c.currentAt(t.now) {
 			return false, ErrSamlCertificateNotCurrent
 		}
-		return true, tx.Model(c).Updates(map[string]any{
+		return true, oneRow(tx.Model(c).Updates(map[string]any{
 			"state": SamlCertificateActive, "confirmed_at": t.now, "confirmed_by": by,
-		}).Error
+		}))
 	})
 }
 
 // ApproveSamlEndpoint makes the proposed sign-in address the one that is used.
-func (s *Store) ApproveSamlEndpoint(ctx context.Context, connectionID uint, ssoURL string, revision int64, by string) error {
+func (s *Store) ApproveSamlEndpoint(ctx context.Context, connectionID uint, ssoURL string, revision int64, by string) (*SamlDetail, bool, error) {
 	return s.changeSamlTrust(ctx, connectionID, true, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
 		if t.settings.TrustRevision != revision {
 			return false, ErrSamlStale
@@ -194,15 +252,15 @@ func (s *Store) ApproveSamlEndpoint(ctx context.Context, connectionID uint, ssoU
 		if ssoURL == "" || ssoURL != t.settings.PendingSsoURL {
 			return false, ErrSamlEndpoint
 		}
-		return true, tx.Model(&t.settings).Updates(map[string]any{
+		return true, oneRow(tx.Model(&t.settings).Updates(map[string]any{
 			"sso_url": ssoURL, "sso_url_approved_at": t.now, "sso_url_approved_by": by, "pending_sso_url": "",
-		}).Error
+		}))
 	})
 }
 
 // RetireSamlCertificate withdraws a certificate, trusted or only staged, for good. It takes no
 // revision: withdrawing trust must not fail because something else changed first.
-func (s *Store) RetireSamlCertificate(ctx context.Context, connectionID uint, fingerprint, by string) error {
+func (s *Store) RetireSamlCertificate(ctx context.Context, connectionID uint, fingerprint, by string) (*SamlDetail, bool, error) {
 	return s.changeSamlTrust(ctx, connectionID, false, func(tx *gorm.DB, _ *IdpConnection, t *samlTrust) (bool, error) {
 		c := t.byFingerprint(fingerprint)
 		if c == nil {
@@ -211,9 +269,9 @@ func (s *Store) RetireSamlCertificate(ctx context.Context, connectionID uint, fi
 		if c.State == SamlCertificateRetired {
 			return false, nil
 		}
-		return true, tx.Model(c).Updates(map[string]any{
+		return true, oneRow(tx.Model(c).Updates(map[string]any{
 			"state": SamlCertificateRetired, "retired_at": t.now, "retired_by": by,
-		}).Error
+		}))
 	})
 }
 
@@ -236,7 +294,7 @@ func (d *SamlDetail) Trusted() []SamlCertificate {
 	}
 	var out []SamlCertificate
 	for _, c := range d.Certificates {
-		if c.State == SamlCertificateActive && !d.ReadAt.Before(c.NotBefore) && !d.ReadAt.After(c.NotAfter) {
+		if c.State == SamlCertificateActive && c.currentAt(d.ReadAt) {
 			out = append(out, c)
 		}
 	}
@@ -263,14 +321,7 @@ func (s *Store) SamlConnections(ctx context.Context, token string) ([]SamlDetail
 		out = make([]SamlDetail, 0, len(conns))
 		for _, c := range conns {
 			d := SamlDetail{Connection: c, ReadAt: now}
-			var settings []SamlConnection
-			if err := s.sys(ctx).Where("connection_id = ?", c.ID).Find(&settings).Error; err != nil {
-				return err
-			}
-			if len(settings) > 0 {
-				d.Settings = &settings[0]
-			}
-			if err := s.sys(ctx).Where("connection_id = ?", c.ID).Order("id").Find(&d.Certificates).Error; err != nil {
+			if err := d.readTrust(s.sys(ctx)); err != nil {
 				return err
 			}
 			out = append(out, d)

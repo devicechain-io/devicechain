@@ -31,6 +31,7 @@ const (
 	maxSamlEntityID      = 512
 	maxSamlSsoURL        = 2048
 	minSamlRsaBits       = 2048
+	maxSamlRsaBits       = 8192
 )
 
 const (
@@ -220,7 +221,7 @@ func samlSsoURL(role *xmlNode) (string, error) {
 		return "", invalid("the metadata must name exactly one sign-in address for the HTTP-Redirect binding (it has %d)", len(found))
 	}
 	u, err := url.Parse(found[0])
-	if err != nil || len(found[0]) > maxSamlSsoURL || u.Host == "" || u.Opaque != "" || u.User != nil ||
+	if err != nil || len(found[0]) > maxSamlSsoURL || u.Hostname() == "" || u.Opaque != "" || u.User != nil ||
 		strings.Contains(found[0], "#") || strings.ContainsFunc(found[0], notInIdentifier) {
 		return "", invalid("the sign-in address in the metadata is not a plain absolute URL")
 	}
@@ -280,8 +281,11 @@ func samlCertificate(key *xmlNode) (*iam.SamlCertificate, error) {
 		return nil, invalid("a signing certificate in the metadata is not a valid X.509 certificate")
 	}
 	pub, ok := cert.PublicKey.(*rsa.PublicKey)
-	if !ok || pub.N.BitLen() < minSamlRsaBits {
-		return nil, invalid("a signing certificate in the metadata does not have an RSA key of at least %d bits", minSamlRsaBits)
+	if !ok || pub.N.BitLen() < minSamlRsaBits || pub.N.BitLen() > maxSamlRsaBits {
+		return nil, invalid("a signing certificate in the metadata does not have an RSA key of %d to %d bits", minSamlRsaBits, maxSamlRsaBits)
+	}
+	if cert.NotAfter.Before(cert.NotBefore) {
+		return nil, invalid("a signing certificate in the metadata ends before it starts")
 	}
 	// Encoded again rather than taken from the certificate, so one key has one digest.
 	spki, err := x509.MarshalPKIXPublicKey(pub)

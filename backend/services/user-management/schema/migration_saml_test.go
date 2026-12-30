@@ -43,14 +43,17 @@ func TestTheDatabaseRefusesAnUnconfirmedActiveCertificate(t *testing.T) {
 		"settings for a tenant the connection does not serve")
 	require.NoError(t, db.Exec(`INSERT INTO iam_saml_connections (connection_id, tenant_id, tenant_incarnation) VALUES (1, 'acme', 1)`).Error)
 	insert := func(state, confirmed, by string) error {
-		return db.Exec(`INSERT INTO iam_saml_certificates (connection_id, tenant_id, fingerprint, key_digest, certificate, state, staged_at, staged_by, confirmed_at, confirmed_by)
-			VALUES (1, 'acme', ?, 'k', 'pem', ?, CURRENT_TIMESTAMP, 'op', `+confirmed+`, ?)`, state+confirmed+by, state, by).Error
+		return db.Exec(`INSERT INTO iam_saml_certificates (connection_id, tenant_id, fingerprint, key_digest, certificate, not_before, not_after, state, staged_at, staged_by, confirmed_at, confirmed_by)
+			VALUES (1, 'acme', ?, 'k', 'pem', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP, 'op', `+confirmed+`, ?)`, state+confirmed+by, state, by).Error
 	}
 	require.NoError(t, insert("staged", "NULL", ""))
 	require.Error(t, insert("active", "NULL", ""))
 	require.Error(t, insert("active", "CURRENT_TIMESTAMP", ""))
 	require.NoError(t, insert("active", "CURRENT_TIMESTAMP", "op"))
 	require.Error(t, insert("retired", "NULL", ""))
+	for _, column := range []string{"not_before", "not_after"} {
+		require.Error(t, db.Exec(`UPDATE iam_saml_certificates SET `+column+` = NULL`).Error, column)
+	}
 }
 
 // A SAML connection has a switch of its own, off at first. It needs an approved sign-in address,
@@ -66,10 +69,13 @@ func TestTheSamlSwitchIsItsOwnAndStartsOff(t *testing.T) {
 	}
 	read()
 	require.False(t, own)
-	for _, address := range []string{`''`, `'https://idp.example/sso'`} {
-		require.Error(t, db.Exec(`UPDATE iam_saml_connections SET enabled = true, sso_url = `+address).Error, address)
+	require.Error(t, db.Exec(`UPDATE iam_saml_connections SET enabled = true`).Error, "on without an address")
+	// An address in use names who approved it, and when, whether the switch is on or not.
+	const address = `UPDATE iam_saml_connections SET sso_url = 'https://idp.example/sso'`
+	for _, unapproved := range []string{"", ", sso_url_approved_at = CURRENT_TIMESTAMP", ", sso_url_approved_by = 'op'"} {
+		require.Error(t, db.Exec(address+unapproved).Error, unapproved)
 	}
-	require.NoError(t, db.Exec(`UPDATE iam_saml_connections SET enabled = true, sso_url = 'https://idp.example/sso', sso_url_approved_at = CURRENT_TIMESTAMP`).Error)
+	require.NoError(t, db.Exec(address+`, enabled = true, sso_url_approved_at = CURRENT_TIMESTAMP, sso_url_approved_by = 'op'`).Error)
 	read()
 	require.True(t, own)
 	require.False(t, base)

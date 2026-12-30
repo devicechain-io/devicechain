@@ -52,7 +52,8 @@ type samlServedTenant struct {
 
 func (samlServedTenant) TableName() string { return "iam_idp_connection_tenants" }
 
-// samlConnection is a SAML connection's own settings. ConnectionID alone is the key, so a
+// samlConnection is a SAML connection's own settings. The checks keep an address nobody approved
+// from being the one in use, and the switch from being on without one. ConnectionID alone is the key, so a
 // connection serves one tenant; the unique pair is what the certificates refer to.
 type samlConnection struct {
 	ConnectionID      uint   `gorm:"primaryKey;autoIncrement:false;uniqueIndex:idx_iam_saml_connections_pair,priority:1"`
@@ -61,13 +62,13 @@ type samlConnection struct {
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 
-	SsoURL           string `gorm:"not null;size:2048;default:''"`
+	SsoURL           string `gorm:"not null;size:2048;default:'';check:chk_iam_saml_connections_sso_url,sso_url = '' OR (sso_url_approved_at IS NOT NULL AND sso_url_approved_by <> '')"`
 	SsoURLApprovedAt *time.Time
 	SsoURLApprovedBy string `gorm:"not null;size:256;default:''"`
 	PendingSsoURL    string `gorm:"not null;size:2048;default:''"`
 	// Enabled is the switch of a SAML connection. It is not the one on iam_idp_connections,
 	// which samlProtocolColumn holds off for good so that an earlier pod refuses the row.
-	Enabled       bool  `gorm:"not null;default:false;check:chk_iam_saml_connections_enabled,NOT enabled OR (sso_url <> '' AND sso_url_approved_at IS NOT NULL)"`
+	Enabled       bool  `gorm:"not null;default:false;check:chk_iam_saml_connections_enabled,NOT enabled OR sso_url <> ''"`
 	TrustRevision int64 `gorm:"not null;default:1"`
 
 	Certificates []samlCertificate `gorm:"foreignKey:ConnectionID,TenantId;references:ConnectionID,TenantId;constraint:OnDelete:CASCADE"`
@@ -78,14 +79,14 @@ func (samlConnection) TableName() string { return "iam_saml_connections" }
 // samlCertificate is one signing certificate of the provider. The checks keep "active" out of
 // reach of a write that names nobody who confirmed it.
 type samlCertificate struct {
-	ID           uint   `gorm:"primarykey"`
-	ConnectionID uint   `gorm:"not null;uniqueIndex:idx_iam_saml_certificates_fingerprint,priority:1"`
-	TenantId     string `gorm:"not null;size:128;index"`
-	Fingerprint  string `gorm:"not null;size:64;uniqueIndex:idx_iam_saml_certificates_fingerprint,priority:2"`
-	KeyDigest    string `gorm:"not null;size:64"`
-	Certificate  string `gorm:"type:text;not null"`
-	NotBefore    time.Time
-	NotAfter     time.Time
+	ID           uint      `gorm:"primarykey"`
+	ConnectionID uint      `gorm:"not null;uniqueIndex:idx_iam_saml_certificates_fingerprint,priority:1"`
+	TenantId     string    `gorm:"not null;size:128;index"`
+	Fingerprint  string    `gorm:"not null;size:64;uniqueIndex:idx_iam_saml_certificates_fingerprint,priority:2"`
+	KeyDigest    string    `gorm:"not null;size:64"`
+	Certificate  string    `gorm:"type:text;not null"`
+	NotBefore    time.Time `gorm:"not null"`
+	NotAfter     time.Time `gorm:"not null"`
 	State        string    `gorm:"not null;size:16;check:chk_iam_saml_certificates_state,(state = 'staged' AND confirmed_at IS NULL AND retired_at IS NULL) OR (state = 'active' AND confirmed_at IS NOT NULL AND confirmed_by <> '' AND retired_at IS NULL) OR (state = 'retired' AND retired_at IS NOT NULL)"`
 	StagedAt     time.Time `gorm:"not null"`
 	StagedBy     string    `gorm:"not null;size:256"`
@@ -103,22 +104,25 @@ func NewSamlMigration() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270622000101",
 		Migrate: func(db *gorm.DB) error {
-			install := func(tx *gorm.DB) error {
-				if err := addSamlProtocol(tx); err != nil {
-					return err
-				}
+			tables := func(tx *gorm.DB) error {
 				return tx.AutoMigrate(&samlServedTenant{}, &samlConnection{}, &samlCertificate{})
 			}
 			_, open := db.Statement.ConnPool.(gorm.TxCommitter)
 			if db.Dialector.Name() != "postgres" || open {
-				return install(db)
+				if err := addSamlProtocol(db); err != nil {
+					return err
+				}
+				return tables(db)
 			}
 			ctx, cancel := context.WithTimeout(db.Statement.Context, time.Minute)
 			defer cancel()
-			// A new column needs the strongest lock, and sign-ins read this table. The order is
-			// the one live writers take: the connection, then what it serves.
-			return rdb.AlterBusyTables(ctx, db, rdb.AccessExclusive, []string{
-				`"user-management".iam_idp_connections`, `"user-management".iam_idp_connection_tenants`}, install)
+			// A new column needs the strongest lock, and sign-ins read this table: one statement
+			// under it. The foreign key to the other table holds up its writers only.
+			if err := rdb.AlterBusyTables(ctx, db, rdb.AccessExclusive,
+				[]string{`"user-management".iam_idp_connections`}, addSamlProtocol); err != nil {
+				return err
+			}
+			return rdb.AlterBusyTable(ctx, db, `"user-management".iam_idp_connection_tenants`, tables)
 		},
 	}
 }

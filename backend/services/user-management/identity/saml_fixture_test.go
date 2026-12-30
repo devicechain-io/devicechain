@@ -40,14 +40,25 @@ func newSamlCertBetween(t *testing.T, key crypto.Signer, from, to time.Time) Sam
 		require.NoError(t, err)
 		key = k
 	}
+	return SamlCert{Cert: samlCertBetween(t, key.Public(), key, from, to), Key: key}
+}
+
+// samlCertAround is a certificate for pub that somebody else's key signed.
+func samlCertAround(t *testing.T, pub crypto.PublicKey, by crypto.Signer) SamlCert {
+	t.Helper()
+	return SamlCert{Cert: samlCertBetween(t, pub, by, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))}
+}
+
+func samlCertBetween(t *testing.T, pub crypto.PublicKey, by crypto.Signer, from, to time.Time) *x509.Certificate {
+	t.Helper()
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "idp signing"}, NotBefore: from, NotAfter: to}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, by)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
-	return SamlCert{Cert: cert, Key: key}
+	return cert
 }
 
 // SamlIdp is a provider as its metadata describes it.

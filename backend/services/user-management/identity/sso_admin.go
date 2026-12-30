@@ -813,6 +813,9 @@ func (m *Manager) ApproveSsoLinkRequestFor(ctx context.Context, requestID uint, 
 		}
 		return err
 	}
+	if conn.Protocol != iam.IdpProtocolOidc {
+		return ErrIdpNotOidc
+	}
 	id, err := m.iam.IdentityByEmail(ctx, req.Email)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {

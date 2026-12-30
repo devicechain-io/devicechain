@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/devicechain-io/dc-user-management/internal/concurrencytest"
+	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -62,19 +63,23 @@ func (f *samlPg) connection(token string) *IdpConnection {
 }
 
 func (f *samlPg) create(ctx context.Context, c *IdpConnection) error {
-	return f.s.CreateSamlConnection(ctx, c, &SamlConnection{TenantId: "acme"}, samlPgProposal("first"), "op")
+	_, err := f.s.CreateSamlConnection(ctx, c, &SamlConnection{TenantId: "acme"}, samlPgProposal("first"), "op")
+	return err
 }
 
 func (f *samlPg) confirm(ctx context.Context) error {
-	return f.s.ConfirmSamlCertificate(ctx, f.conn.ID, "first", 1, "op")
+	_, _, err := f.s.ConfirmSamlCertificate(ctx, f.conn.ID, "first", 1, "op")
+	return err
 }
 
 func (f *samlPg) retire(ctx context.Context) error {
-	return f.s.RetireSamlCertificate(ctx, f.conn.ID, "first", "op")
+	_, _, err := f.s.RetireSamlCertificate(ctx, f.conn.ID, "first", "op")
+	return err
 }
 
 func (f *samlPg) propose(ctx context.Context) error {
-	return f.s.ProposeSamlTrust(ctx, f.conn.ID, samlPgProposal("second"), "op")
+	_, _, err := f.s.ProposeSamlTrust(ctx, f.conn.ID, samlPgProposal("second"), "op")
+	return err
 }
 
 func (f *samlPg) remove(ctx context.Context) error {
@@ -114,6 +119,13 @@ const beforeMembershipUpdate = "iam_memberships"
 // second is seen waiting for a lock. It returns what each of them answered.
 func (f *samlPg) race(t *testing.T, first, second samlPgWrite, table string) (error, error) {
 	t.Helper()
+	return f.raceWaiting(t, first, second, table, 2)
+}
+
+// raceWaiting is race where the barrier sees waiting sessions: it does not count one that waits
+// in a DELETE.
+func (f *samlPg) raceWaiting(t *testing.T, first, second samlPgWrite, table string, waiting int) (error, error) {
+	t.Helper()
 	ctx := context.Background()
 	release := concurrencytest.Park(t, f.db, table == beforeMembershipUpdate, func(tx *gorm.DB) bool {
 		return tx.Statement.Table == table
@@ -123,7 +135,7 @@ func (f *samlPg) race(t *testing.T, first, second samlPgWrite, table string) (er
 	requireWaiting(t, a, "the first writer, at the barrier,")
 	b := async(func() error { return second(ctx) })
 	requireWaiting(t, b, "the second writer")
-	release(2)
+	release(waiting)
 	return receive(t, a), receive(t, b)
 }
 
@@ -219,8 +231,8 @@ func (f *samlPg) cutFirst(t *testing.T, write samlPgWrite) error {
 	return receive(t, done)
 }
 
-// erase runs the real relational sweep, and nothing of the tenant's SAML trust may be left.
-func (f *samlPg) erase(t *testing.T) {
+// sweep is the real relational sweep of the tenant, whose deletion has begun.
+func (f *samlPg) sweep(t *testing.T) samlPgWrite {
 	t.Helper()
 	ctx := context.Background()
 	tenant, err := f.s.TenantByToken(ctx, "acme")
@@ -228,8 +240,16 @@ func (f *samlPg) erase(t *testing.T) {
 	require.Equal(t, PurgePurging, tenant.PurgeState)
 	plan, err := tenantpurge.Classify(ctx, f.db)
 	require.NoError(t, err)
-	_, err = tenantpurge.Sweep(ctx, f.db, plan, "acme", *tenant.PurgeEpoch, nil)
-	require.NoError(t, err)
+	return func(ctx context.Context) error {
+		_, err := tenantpurge.Sweep(ctx, f.db, plan, "acme", *tenant.PurgeEpoch, nil)
+		return err
+	}
+}
+
+// erase runs the sweep, and nothing of the tenant's SAML trust may be left.
+func (f *samlPg) erase(t *testing.T) {
+	t.Helper()
+	require.NoError(t, f.sweep(t)(context.Background()))
 	require.Empty(t, f.states(t))
 	require.Zero(t, count(t, f.s, &SamlConnection{}))
 }
@@ -272,4 +292,65 @@ func TestSamlPgCreateAgainstTenantPurge(t *testing.T) {
 		require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 		f.erase(t)
 	})
+}
+
+// Withdrawing a certificate stays allowed while the tenant is being erased, so it meets the
+// erasure itself. It either finishes first or finds nothing; it never reports, and has audited,
+// a change that met no row.
+func TestSamlPgRetireAgainstTheErasure(t *testing.T) {
+	t.Run("retire first", func(t *testing.T) {
+		f := newSamlPg(t)
+		require.NoError(t, f.cut(context.Background()))
+		retired, swept := f.raceWaiting(t, f.retire, f.sweep(t), "iam_saml_certificates", 1)
+		require.NoError(t, retired)
+		require.NoError(t, swept)
+		require.Empty(t, f.states(t))
+	})
+	t.Run("erasure first", func(t *testing.T) {
+		f := newSamlPg(t)
+		require.NoError(t, f.cut(context.Background()))
+		// The sweep's own statements in its order, held before it commits.
+		erasing := f.db.Begin()
+		require.NoError(t, erasing.Error)
+		defer erasing.Rollback()
+		for _, table := range []string{"iam_saml_certificates", "iam_saml_connections", "iam_idp_connection_tenants"} {
+			require.NoError(t, erasing.Exec(`DELETE FROM "user-management".`+table+` WHERE tenant_id = 'acme'`).Error)
+		}
+		retired := async(func() error { return f.retire(context.Background()) })
+		requireWaiting(t, retired, "withdrawing the certificate")
+		require.NoError(t, erasing.Commit().Error)
+		require.ErrorIs(t, receive(t, retired), gorm.ErrRecordNotFound)
+	})
+}
+
+func TestSamlPgATakenTokenIsRefusedInOurOwnWords(t *testing.T) {
+	f := newSamlPg(t)
+	err := f.create(context.Background(), f.connection("acme-saml"))
+	require.ErrorIs(t, err, ErrInvalidIdpConnection)
+	require.ErrorContains(t, err, `the token "acme-saml" is already used`)
+	require.NotContains(t, err.Error(), "SQLSTATE")
+	require.NotContains(t, err.Error(), "idx_")
+}
+
+// The migration on a database from before it, while a sign-in reads which tenants a connection
+// serves: that reader is not waited for, and so nobody queues behind the migration there.
+func TestSamlPgTheMigrationDoesNotWaitForReadersOfTheServedTenants(t *testing.T) {
+	s, _ := newMfaPostgres(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	db := s.sys(ctx)
+	for _, undo := range []string{
+		`DROP TABLE "user-management".iam_saml_certificates`, `DROP TABLE "user-management".iam_saml_connections`,
+		`ALTER TABLE "user-management".iam_idp_connections DROP COLUMN protocol`,
+	} {
+		require.NoError(t, db.Exec(undo).Error)
+	}
+	reader := s.sys(context.Background()).Begin()
+	require.NoError(t, reader.Error)
+	defer reader.Rollback()
+	var served int64
+	require.NoError(t, reader.Model(&IdpConnectionTenant{}).Count(&served).Error)
+	require.NoError(t, schema.NewSamlMigration().Migrate(db))
+	require.NoError(t, reader.Model(&IdpConnectionTenant{}).Count(&served).Error, "the reader was still there")
+	require.True(t, db.Migrator().HasTable(&SamlCertificate{}))
 }

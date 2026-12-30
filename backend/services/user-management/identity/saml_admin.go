@@ -23,10 +23,11 @@ var ErrSamlOff = errors.New("SAML connections are not switched on for this insta
 // SetSamlPreview switches SAML connections on. Off, the default, none can be created and none
 // can gain trust.
 //
-// 🔑 IT IS NOT WHAT PROTECTS A ROLLING UPGRADE. A pod of an earlier release refuses a SAML
-// row because of the shape the database holds that row to (schema.NewSamlMigration), so no
-// census of the running pods has to pass before the first one is written; the migration, which
-// every pod of this release runs before it serves, is the only thing that must be there.
+// 🔴 SWITCH IT ON ONLY ONCE EVERY POD RUNS A RELEASE THAT KNOWS SAML. A pod of an earlier release
+// cannot sign anybody in through a SAML row, because of the shape the database holds that row to
+// (schema.NewSamlMigration). But it takes the row for a disabled OpenID Connect connection, and
+// its administration can still change or delete it: a tenant change made there removes the
+// connection's whole SAML trust. Pods of this release refuse those operations (ErrIdpNotOidc).
 func (m *Manager) SetSamlPreview(on bool) { m.samlPreview = on }
 
 // samlWritable is the gate every operation that adds SAML state or trust passes first.
@@ -93,10 +94,12 @@ func (m *Manager) CreateSamlConnection(ctx context.Context, in SamlConnectionInp
 		return nil, err
 	}
 	conn := &iam.IdpConnection{Token: in.Token, Name: name, Kind: iam.IdpKindTenant}
-	if err := m.iam.CreateSamlConnection(ctx, conn, &iam.SamlConnection{TenantId: in.Tenant}, *proposal, actor(ctx)); err != nil {
+	d, err := m.iam.CreateSamlConnection(ctx, conn, &iam.SamlConnection{TenantId: in.Tenant}, *proposal, actor(ctx))
+	if err != nil {
 		return nil, err
 	}
-	return m.samlChanged(ctx, in.Token, "created")
+	m.auditSaml(ctx, d, "created")
+	return d, nil
 }
 
 // ImportSamlMetadata reads the provider's metadata again, to pick up new certificates or a new
@@ -109,7 +112,7 @@ func (m *Manager) ImportSamlMetadata(ctx context.Context, token, metadata string
 	if err != nil {
 		return nil, err
 	}
-	return m.changeSaml(ctx, token, "metadata imported", func(id uint) error {
+	return m.changeSaml(ctx, token, "metadata imported", func(id uint) (*iam.SamlDetail, bool, error) {
 		return m.iam.ProposeSamlTrust(ctx, id, *proposal, actor(ctx))
 	})
 }
@@ -119,7 +122,7 @@ func (m *Manager) ApproveSamlEndpoint(ctx context.Context, token, ssoURL string,
 	if err := m.samlWritable(); err != nil {
 		return nil, err
 	}
-	return m.changeSaml(ctx, token, "sign-in address approved: "+ssoURL, func(id uint) error {
+	return m.changeSaml(ctx, token, "sign-in address approved: "+samlURLLabel(ssoURL), func(id uint) (*iam.SamlDetail, bool, error) {
 		return m.iam.ApproveSamlEndpoint(ctx, id, ssoURL, revision, actor(ctx))
 	})
 }
@@ -134,7 +137,7 @@ func (m *Manager) ConfirmSamlCertificate(ctx context.Context, token, fingerprint
 	if err != nil {
 		return nil, err
 	}
-	return m.changeSaml(ctx, token, "certificate confirmed: "+fp, func(id uint) error {
+	return m.changeSaml(ctx, token, "certificate confirmed: "+fp, func(id uint) (*iam.SamlDetail, bool, error) {
 		return m.iam.ConfirmSamlCertificate(ctx, id, fp, revision, actor(ctx))
 	})
 }
@@ -146,7 +149,7 @@ func (m *Manager) RetireSamlCertificate(ctx context.Context, token, fingerprint 
 	if err != nil {
 		return nil, err
 	}
-	return m.changeSaml(ctx, token, "certificate retired: "+fp, func(id uint) error {
+	return m.changeSaml(ctx, token, "certificate retired: "+fp, func(id uint) (*iam.SamlDetail, bool, error) {
 		return m.iam.RetireSamlCertificate(ctx, id, fp, actor(ctx))
 	})
 }
@@ -166,8 +169,17 @@ func (m *Manager) DeleteSamlConnection(ctx context.Context, token string) (bool,
 		}
 		return false, err
 	}
-	m.auditSaml(ctx, token, d.Settings, "deleted")
+	m.auditSaml(ctx, d, "deleted")
 	return true, nil
+}
+
+// samlURLLabel names an approved address in the journal without its query, which may carry
+// something of the provider's that not every reader of the journal should see. The digest is of
+// the whole address, so which one was approved can still be proved.
+func samlURLLabel(raw string) string {
+	digest := sha256.Sum256([]byte(raw))
+	plain, _, _ := strings.Cut(raw, "?")
+	return plain + " (SHA-256 of the full address " + hex.EncodeToString(digest[:]) + ")"
 }
 
 // samlFingerprint accepts a SHA-256 fingerprint the way certificate tools print it, with
@@ -180,30 +192,27 @@ func samlFingerprint(raw string) (string, error) {
 	return fp, nil
 }
 
-func (m *Manager) changeSaml(ctx context.Context, token, what string, change func(id uint) error) (*iam.SamlDetail, error) {
-	d, err := m.SamlConnection(ctx, token)
+// changeSaml runs one change and audits it from what its own transaction read, and only if it
+// changed something.
+func (m *Manager) changeSaml(ctx context.Context, token, what string, change func(id uint) (*iam.SamlDetail, bool, error)) (*iam.SamlDetail, error) {
+	found, err := m.SamlConnection(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	if err := change(d.Connection.ID); err != nil {
+	d, changed, err := change(found.Connection.ID)
+	if err != nil {
 		return nil, idpWriteErr(err)
 	}
-	return m.samlChanged(ctx, token, what)
-}
-
-func (m *Manager) samlChanged(ctx context.Context, token, what string) (*iam.SamlDetail, error) {
-	d, err := m.SamlConnection(ctx, token)
-	if err != nil {
-		return nil, err
+	if changed {
+		m.auditSaml(ctx, d, what)
 	}
-	m.auditSaml(ctx, token, d.Settings, what)
 	return d, nil
 }
 
-func (m *Manager) auditSaml(ctx context.Context, token string, settings *iam.SamlConnection, what string) {
+func (m *Manager) auditSaml(ctx context.Context, d *iam.SamlDetail, what string) {
 	tenant := ""
-	if settings != nil {
-		tenant = settings.TenantId
+	if d.Settings != nil {
+		tenant = d.Settings.TenantId
 	}
-	m.recordAuthLabeled(ctx, rdb.AuditOpSamlTrustChanged, actor(ctx), tenant, token+" "+what)
+	m.recordAuthLabeled(ctx, rdb.AuditOpSamlTrustChanged, actor(ctx), tenant, d.Connection.Token+" "+what)
 }

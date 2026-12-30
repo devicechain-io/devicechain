@@ -5,6 +5,8 @@ package identity
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +188,46 @@ func TestASamlCertificateStagedBeforeItsKeyWasRetiredCannotBeConfirmed(t *testin
 	require.ErrorIs(t, e.importAll(), iam.ErrSamlRetiredKey)
 }
 
+// A confirmed certificate that ran out is still marked active. It must not hide that its key was
+// withdrawn afterwards.
+func TestAnExpiredSamlCertificateDoesNotBringItsRetiredKeyBack(t *testing.T) {
+	e := newSamlEnv(t)
+	old := e.idp.Certs[0]
+	require.NoError(t, e.confirm(old))
+	second := NewSamlCert(t, old.Key)
+	e.idp.Certs = append(e.idp.Certs, second)
+	require.NoError(t, e.importAll())
+	require.NoError(t, e.confirm(second))
+	third := NewSamlCert(t, old.Key)
+	e.idp.Certs = append(e.idp.Certs, third)
+	require.NoError(t, e.importAll())
+	require.NoError(t, e.db().WithContext(core.WithSystemContext(e.ctx)).Model(&iam.SamlCertificate{}).
+		Where("fingerprint = ?", old.Fingerprint()).Update("not_after", time.Now().Add(-time.Minute)).Error)
+	e.retire(second)
+	require.ErrorIs(t, e.confirm(third), iam.ErrSamlRetiredKey)
+	e.idp.Certs = []SamlCert{NewSamlCert(t, old.Key)}
+	require.ErrorIs(t, e.importAll(), iam.ErrSamlRetiredKey)
+}
+
+// What is audited is the change, not what the token names a moment later: here the connection is
+// gone before the operation returns.
+func TestASamlChangeIsAuditedAlthoughTheConnectionIsGoneAMomentLater(t *testing.T) {
+	e := newSamlEnv(t)
+	id := e.detail().Connection.ID
+	fp := e.idp.Certs[0].Fingerprint()
+	d, err := e.m.changeSaml(e.ctx, "acme-saml", "certificate retired: "+fp, func(uint) (*iam.SamlDetail, bool, error) {
+		d, changed, err := e.m.iam.RetireSamlCertificate(e.ctx, id, fp, "op")
+		require.NoError(t, err)
+		require.NoError(t, e.m.iam.DeleteIdpConnection(e.ctx, e.m.secrets, &d.Connection))
+		return d, changed, err
+	})
+	require.NoError(t, err)
+	require.Equal(t, iam.SamlCertificateRetired, d.Certificates[0].State)
+	rows := e.auditRows(t, rdb.AuditOpSamlTrustChanged)
+	require.Equal(t, "acme-saml certificate retired: "+fp, rows[len(rows)-1].EntityLabel)
+	require.Equal(t, "acme", rows[len(rows)-1].TenantId)
+}
+
 // What waits is what the latest document names, so nobody can confirm a leftover.
 func TestSamlMetadataReplacesWhatWasWaiting(t *testing.T) {
 	e := newSamlEnv(t)
@@ -304,6 +346,9 @@ func TestSamlOperationsLeaveOidcConnectionsAloneAndAreAudited(t *testing.T) {
 	require.NoError(t, e.confirm(e.idp.Certs[0]))
 	e.approve()
 	e.retire(e.idp.Certs[0])
+	// Neither of these changes anything, so neither is in the journal.
+	e.retire(e.idp.Certs[0])
+	require.NoError(t, e.importAll())
 	removed, err = e.m.DeleteSamlConnection(e.ctx, "acme-saml")
 	require.NoError(t, err)
 	require.True(t, removed)
@@ -312,6 +357,7 @@ func TestSamlOperationsLeaveOidcConnectionsAloneAndAreAudited(t *testing.T) {
 		require.NoError(t, e.db().WithContext(core.WithSystemContext(e.ctx)).Model(left).Count(&n).Error)
 		require.Zero(t, n)
 	}
+	address := sha256.Sum256([]byte("https://idp.example/sso?app=1"))
 	var labels []string
 	for _, row := range e.auditRows(t, rdb.AuditOpSamlTrustChanged) {
 		require.Equal(t, "acme", row.TenantId)
@@ -319,7 +365,7 @@ func TestSamlOperationsLeaveOidcConnectionsAloneAndAreAudited(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"acme-saml created", "acme-saml certificate confirmed: " + fp,
-		"acme-saml sign-in address approved: " + e.idp.SsoURL,
+		"acme-saml sign-in address approved: https://idp.example/sso (SHA-256 of the full address " + hex.EncodeToString(address[:]) + ")",
 		"acme-saml certificate retired: " + fp, "acme-saml deleted",
 	}, labels)
 }

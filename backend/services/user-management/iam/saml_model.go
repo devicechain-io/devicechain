@@ -92,18 +92,22 @@ type SamlProposal struct {
 // its provider's metadata proposes, together. Nothing proposed is trusted yet. The caller has
 // checked that SAML is switched on. The base row stays disabled for good (the database refuses
 // anything else), which is what keeps a pod that does not know the protocol from using it.
-func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, settings *SamlConnection, p SamlProposal, by string) error {
+func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, settings *SamlConnection, p SamlProposal, by string) (*SamlDetail, error) {
 	if c.Kind != IdpKindTenant {
-		return fmt.Errorf("%w: a SAML connection serves a tenant", ErrInvalidIdpConnection)
+		return nil, fmt.Errorf("%w: a SAML connection serves a tenant", ErrInvalidIdpConnection)
 	}
 	c.Issuer = p.EntityID
 	c.Protocol, c.EmailClaim, c.SessionMaxAgeSeconds = IdpProtocolSaml, "email", DefaultSessionMaxAgeSeconds
-	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+	var d *SamlDetail
+	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		incarnation, err := holdLiveTenant(tx, settings.TenantId)
 		if err != nil {
 			return err
 		}
 		if err := tx.Create(c).Error; err != nil {
+			if rdb.IsUniqueViolation(err) {
+				return fmt.Errorf("%w: the token %q is already used by another identity provider connection", ErrInvalidIdpConnection, c.Token)
+			}
 			return err
 		}
 		if err := tx.Create(&IdpConnectionTenant{ConnectionID: c.ID, TenantId: settings.TenantId}).Error; err != nil {
@@ -117,9 +121,16 @@ func (s *Store) CreateSamlConnection(ctx context.Context, c *IdpConnection, sett
 		if err != nil {
 			return err
 		}
-		_, err = proposeSamlTrust(tx, &samlTrust{settings: *settings, now: now}, p, by)
+		if _, err = proposeSamlTrust(tx, &samlTrust{settings: *settings, now: now}, p, by); err != nil {
+			return err
+		}
+		d, err = readSamlDetail(tx, c.ID, now)
 		return err
 	})
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
 // holdLiveTenant keeps a tenant from being deleted until the caller's transaction ends, and

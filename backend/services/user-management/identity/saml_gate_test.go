@@ -170,3 +170,16 @@ func TestSamlCannotBeConfiguredUntilItIsSwitchedOn(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, removed)
 }
+
+// A request to link a person, left by an OpenID Connect callback, cannot be approved onto a SAML
+// connection: an account is linked there only by its own rules.
+func TestALinkRequestIsNotApprovedOnASamlConnection(t *testing.T) {
+	e := newSamlEnv(t)
+	conn := e.detail().Connection
+	request := &iam.SsoLinkRequest{ConnectionID: conn.ID, Subject: "sub", Email: "ada@acme.com"}
+	require.NoError(t, e.m.iam.UpsertLinkRequest(e.ctx, request))
+	require.NoError(t, e.m.iam.CreateIdentity(e.ctx, &iam.Identity{Email: request.Email, Enabled: true}))
+	require.ErrorIs(t, e.m.ApproveSsoLinkRequestFor(e.ctx, request.ID, DispositionConvert, nil), ErrIdpNotOidc)
+	_, err := e.m.iam.LinkBySubject(e.ctx, conn.ID, request.Subject)
+	require.Error(t, err)
+}
