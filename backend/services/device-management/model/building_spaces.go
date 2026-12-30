@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	"github.com/devicechain-io/dc-device-management/internal/roomindex"
+	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -41,10 +42,17 @@ func replaceBuildingSpaces(tx *gorm.DB, v *BuildingVersion, floors []planFloor) 
 	return rdb.CreateChunked(tx, &spaces).Error
 }
 
+func roomOwners(tx *gorm.DB, id uint) ([]roomFence, error) {
+	rows := make([]roomFence, 0)
+	err := tx.Where("building_id = ?", id).Order("fence_id").Find(&rows).Error
+	return rows, err
+}
+
 type PublishedBuildingPlan struct {
 	Building   *Building
 	Version    BuildingVersion
 	Rooms      []BuildingSpace
+	RoomFences []roomFence
 	Placements []Placement
 	Devices    []*Device
 	// Like the placements these keep their places for every caller. Whoever serves them withholds those.
@@ -66,6 +74,13 @@ func (api *Api) PublishedBuilding(ctx context.Context, token string) (*Published
 			return gorm.ErrRecordNotFound
 		}
 		live.Building = &b
+		if api.RoomFencesPreview() && auth.Authorize(ctx, auth.DeviceRead) == nil {
+			owners, err := roomOwners(tx, b.ID)
+			if err != nil {
+				return err
+			}
+			live.RoomFences = owners
+		}
 		if err := buildingVersion(tx, b.ID, *b.PublishedVersion, &live.Version); err != nil {
 			return err
 		}

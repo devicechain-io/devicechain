@@ -661,6 +661,9 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 	if _, err = model.BuildingV3WritesEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}
+	if _, err = model.BuildingRoomFencesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
 	if err := api.ConfigureZones3D(os.Getenv); err != nil {
 		return nil, nil, err
 	}

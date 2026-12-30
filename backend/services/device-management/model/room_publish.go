@@ -20,8 +20,8 @@ type roomChange struct {
 	fence         *GeoFence
 }
 
-// reviewRoomFences returns only replacements, ordered by the stable fence ID.
-func (api *Api) reviewRoomFences(ctx context.Context, token, stamp string) ([]roomChange, error) {
+// ReviewRoomFences returns only replacements, ordered by the stable fence ID.
+func (api *Api) ReviewRoomFences(ctx context.Context, token, stamp string) ([]roomChange, error) {
 	if err := api.roomWriter(ctx); err != nil {
 		return nil, err
 	}
@@ -60,8 +60,8 @@ func roomChanges(tx *gorm.DB, b *Building, plan *buildingPlan, writing bool) ([]
 	if b.PublishedVersion == nil {
 		return nil, nil
 	}
-	var owners []roomFence
-	if err := tx.Where("building_id = ?", b.ID).Order("fence_id").Find(&owners).Error; err != nil {
+	owners, err := roomOwners(tx, b.ID)
+	if err != nil {
 		return nil, err
 	}
 	var changes []roomChange
