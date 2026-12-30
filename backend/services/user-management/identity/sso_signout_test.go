@@ -193,7 +193,7 @@ func TestTheSignOutReturnAddressIsOnlyEverOneOfTheFixedTwo(t *testing.T) {
 	require.Empty(t, (&Manager{}).signOutReturnURLs())
 
 	conn := &iam.IdpConnection{
-		ClientID: "dc-client", Enabled: true, ProviderSignOut: true,
+		Protocol: iam.IdpProtocolOidc, ClientID: "dc-client", Enabled: true, ProviderSignOut: true,
 		DiscoverySnapshot: &iam.DiscoverySnapshot{
 			EndSessionEndpoint: "https://idp.example/logout?tenant=t1&post_logout_redirect_uri=https%3A%2F%2Fevil.example%2F&client_id=other",
 		},
@@ -216,7 +216,7 @@ func TestTheSignOutReturnAddressIsOnlyEverOneOfTheFixedTwo(t *testing.T) {
 func TestTheProviderSignOutRequestRefusesAnUnsafeEndpoint(t *testing.T) {
 	conn := func(endpoint string) *iam.IdpConnection {
 		c := &iam.IdpConnection{
-			ClientID: "dc-client", Enabled: true, ProviderSignOut: true,
+			Protocol: iam.IdpProtocolOidc, ClientID: "dc-client", Enabled: true, ProviderSignOut: true,
 			DiscoverySnapshot: &iam.DiscoverySnapshot{EndSessionEndpoint: endpoint},
 		}
 		now := c.CreatedAt

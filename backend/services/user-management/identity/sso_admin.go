@@ -143,6 +143,11 @@ func snapshotFingerprint(s *iam.DiscoverySnapshot) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ErrIdpNotOidc answers an OpenID Connect operation that names a SAML connection. To those
+// operations the connection does not exist: their settings mean nothing for it.
+var ErrIdpNotOidc = fmt.Errorf("%w: it is a SAML connection", ErrIdpNotFound)
+
+// loadConnection resolves the OpenID Connect connection an administrator named.
 func (m *Manager) loadConnection(ctx context.Context, token string) (*iam.IdpConnection, error) {
 	conn, err := m.iam.IdpConnectionByToken(ctx, token)
 	if err != nil {
@@ -150,6 +155,9 @@ func (m *Manager) loadConnection(ctx context.Context, token string) (*iam.IdpCon
 			return nil, ErrIdpNotFound
 		}
 		return nil, err
+	}
+	if conn.Protocol != iam.IdpProtocolOidc {
+		return nil, ErrIdpNotOidc
 	}
 	return conn, nil
 }
@@ -317,7 +325,7 @@ func (m *Manager) connectionDetail(ctx context.Context, conn *iam.IdpConnection)
 	}, nil
 }
 
-// ListIdpConnections returns every connection with its review detail.
+// ListIdpConnections returns every OpenID Connect connection with its review detail.
 func (m *Manager) ListIdpConnections(ctx context.Context) ([]IdpConnectionDetail, error) {
 	conns, err := m.iam.ListIdpConnections(ctx)
 	if err != nil {
@@ -325,6 +333,9 @@ func (m *Manager) ListIdpConnections(ctx context.Context) ([]IdpConnectionDetail
 	}
 	out := make([]IdpConnectionDetail, 0, len(conns))
 	for i := range conns {
+		if conns[i].Protocol != iam.IdpProtocolOidc {
+			continue
+		}
 		d, err := m.connectionDetail(ctx, &conns[i])
 		if err != nil {
 			return nil, err

@@ -144,6 +144,16 @@ func configureDelegatedAlarmAck(manager *identity.Manager, service *admin.Servic
 	service.SetDelegatedAlarmAck(enabled)
 }
 
+// configureSaml reads the instance's opt-in to SAML connections (Preview, off by default).
+func configureSaml(manager *identity.Manager, getenv func(string) string) error {
+	on, err := config.SamlPreviewEnabled(getenv)
+	if err != nil {
+		return err
+	}
+	manager.SetSamlPreview(on)
+	return nil
+}
+
 // lifecycleCallbacks is the service's whole lifecycle wiring, as a function so a test can build
 // the Microservice production builds rather than restate which callback runs when.
 func lifecycleCallbacks() core.LifecycleCallbacks {
@@ -393,6 +403,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	}
 	// The instance switch for agent actions, off unless the configuration turns it on.
 	IdentityManager.SetAgentActuation(Configuration.AgentActuation.Enabled)
+	if err := configureSaml(IdentityManager, os.Getenv); err != nil {
+		return err
+	}
 	if err := IdentityManager.Initialize(ctx, refreshKV, codesKV); err != nil {
 		return explainSeedRefusal(err)
 	}

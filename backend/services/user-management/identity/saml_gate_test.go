@@ -1,0 +1,140 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package identity
+
+import (
+	"context"
+	"net/url"
+	"testing"
+
+	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/stretchr/testify/require"
+)
+
+// turnIntoSaml makes a WORKING OpenID Connect connection say it is a SAML one, with the
+// database's own check held off, so what refuses it is this build's reading of the protocol
+// and nothing else about the row.
+func (e *ssoEnv) turnIntoSaml(t *testing.T, token string) {
+	t.Helper()
+	require.NoError(t, e.db().Exec("PRAGMA ignore_check_constraints = ON").Error)
+	require.NoError(t, e.db().Exec("UPDATE iam_idp_connections SET protocol = 'saml' WHERE token = ?", token).Error)
+}
+
+// Every step of an OpenID Connect sign-in refuses a connection of another protocol, including
+// the steps after the one it began at.
+func TestAnOidcSignInRefusesASamlConnectionAtEveryStep(t *testing.T) {
+	ctx := context.Background()
+	begin := func(e *ssoEnv) (*SsoBegin, string, error) {
+		verifier, challenge := verifierPair()
+		b, err := e.m.BeginSso(ctx, BeginSsoInput{Connection: "acme-idp", ReturnTo: ssoTestReturnTo, CodeChallenge: challenge}, e.source())
+		return b, verifier, err
+	}
+	t.Run("begin", func(t *testing.T) {
+		e := newSsoEnv(t)
+		_, _, err := begin(e)
+		require.NoError(t, err, "the control: it works as an OpenID Connect connection")
+		e.turnIntoSaml(t, "acme-idp")
+		_, _, err = begin(e)
+		require.ErrorIs(t, err, ErrSsoUnavailable)
+	})
+	t.Run("callback", func(t *testing.T) {
+		e := newSsoEnv(t)
+		e.linkedPat(t)
+		b, _, err := begin(e)
+		require.NoError(t, err)
+		state, code := e.op.authorize(b.AuthorizationURL, "sub-pat", linkedEmail)
+		e.turnIntoSaml(t, "acme-idp")
+		l := e.callback(t, "acme-idp", url.Values{"state": {state}, "code": {code}})
+		e.refused(t, l, "acme-idp", SsoOutcomeRefusedConnectionUnusable)
+		require.Zero(t, e.op.tokenHits.Load(), "the provider's code was redeemed for a refused connection")
+	})
+	t.Run("redemption", func(t *testing.T) {
+		e := newSsoEnv(t)
+		e.linkedPat(t)
+		l, verifier, _, _ := e.signIn(t, "acme-idp", "sub-pat", linkedEmail)
+		require.NotEmpty(t, l.Code)
+		e.turnIntoSaml(t, "acme-idp")
+		_, err := e.m.CompleteSso(ctx, l.Code, verifier)
+		require.ErrorIs(t, err, ErrSsoCodeInvalid)
+	})
+	t.Run("session", func(t *testing.T) {
+		e := newSsoEnv(t)
+		e.linkedPat(t)
+		auth, _ := e.signInOK(t, "acme-idp", "sub-pat", linkedEmail)
+		pair, err := e.m.SelectTenant(ctx, auth.IdentityToken, "acme")
+		require.NoError(t, err)
+		e.turnIntoSaml(t, "acme-idp")
+		_, err = e.m.Refresh(ctx, pair.RefreshToken)
+		require.Error(t, err)
+	})
+	t.Run("membership write", func(t *testing.T) {
+		e := newSsoEnv(t)
+		e.linkedPat(t)
+		conn := e.reloadConn(t, "acme-idp")
+		id, err := e.store.IdentityByEmail(ctx, linkedEmail)
+		require.NoError(t, err)
+		link, err := e.store.IdentityLinkOn(ctx, id.ID, conn.ID)
+		require.NoError(t, err)
+		_, err = e.store.SyncManagedMembership(ctx, id.ID, "acme", conn.ID, link.ID, nil)
+		require.NoError(t, err)
+		e.turnIntoSaml(t, "acme-idp")
+		_, err = e.store.SyncManagedMembership(ctx, id.ID, "acme", conn.ID, link.ID, nil)
+		require.ErrorIs(t, err, iam.ErrConnectionUnusable)
+	})
+}
+
+// The operations for OpenID Connect connections do not see a SAML one.
+func TestOidcAdministrationDoesNotTouchASamlConnection(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	e.m.SetSamlPreview(true)
+	require.NoError(t, e.m.CreateSamlConnection(ctx, SamlConnectionInput{Token: "acme-saml", Name: "Acme", Tenant: "acme", EntityID: e.op.url()}))
+
+	list, err := e.m.ListIdpConnections(ctx)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, "acme-idp", list[0].Connection.Token)
+	hits := e.op.discoveryHits.Load()
+	for name, call := range map[string]func() error{
+		"read": func() error { _, err := e.m.IdpConnection(ctx, "acme-saml"); return err },
+		"update": func() error {
+			_, err := e.m.UpdateIdpConnection(ctx, "acme-saml", &IdpConnectionUpdateRequest{})
+			return err
+		},
+		"refresh":   func() error { _, err := e.m.RefreshIdpDiscovery(ctx, "acme-saml"); return err },
+		"approve":   func() error { _, err := e.m.ApproveIdpDiscovery(ctx, "acme-saml", "x"); return err },
+		"tenants":   func() error { _, err := e.m.SetIdpConnectionTenants(ctx, "acme-saml", nil); return err },
+		"provision": func() error { _, err := e.m.SetIdpJit(ctx, "acme-saml", true, nil, false); return err },
+		"link":      func() error { return e.m.LinkIdentity(ctx, linkedEmail, "acme-saml", "s") },
+		"secret":    func() error { return e.m.SetIdpConnectionSecret(ctx, "acme-saml", "s") },
+	} {
+		require.ErrorIs(t, call(), ErrIdpNotFound, name)
+	}
+	removed, err := e.m.DeleteIdpConnection(ctx, "acme-saml")
+	require.NoError(t, err)
+	require.False(t, removed)
+	require.Equal(t, hits, e.op.discoveryHits.Load(), "the provider was asked for a discovery document")
+	_, err = e.store.IdpConnectionByToken(ctx, "acme-saml")
+	require.NoError(t, err)
+}
+
+func TestSamlCannotBeConfiguredUntilItIsSwitchedOn(t *testing.T) {
+	e := newSsoEnv(t)
+	ctx := context.Background()
+	in := SamlConnectionInput{Token: "acme-saml", Name: "Acme", Tenant: "acme", EntityID: "https://idp.example/entity"}
+	require.ErrorIs(t, e.m.CreateSamlConnection(ctx, in), ErrSamlOff)
+	_, err := e.store.IdpConnectionByToken(ctx, "acme-saml")
+	require.Error(t, err, "a refused creation left a row")
+
+	e.m.SetSamlPreview(true)
+	issuer := e.m.issuerUrl
+	e.m.issuerUrl = ""
+	require.ErrorIs(t, e.m.CreateSamlConnection(ctx, in), ErrSsoNoPublicIssuer)
+	e.m.issuerUrl = issuer
+	require.NoError(t, e.m.CreateSamlConnection(ctx, in))
+	// The gate opens the configuration, not a sign-in.
+	conn := e.reloadConn(t, "acme-saml")
+	require.False(t, conn.Enabled)
+	require.False(t, usableConnection(conn))
+}

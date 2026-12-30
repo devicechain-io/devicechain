@@ -683,3 +683,19 @@ func validateIssuerUrl(raw string) error {
 	}
 	return nil
 }
+
+// SamlPreviewEnv is this process's opt-in to SAML connections. It is an environment variable
+// and not a key of the service document, because a pod of an earlier release refuses to start
+// on a key it does not know.
+const SamlPreviewEnv = "DC_SAML_PREVIEW"
+
+// SamlPreviewEnabled reads the opt-in. A value it does not know is an error.
+func SamlPreviewEnabled(getenv func(string) string) (bool, error) {
+	switch getenv(SamlPreviewEnv) {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be true or false", SamlPreviewEnv)
+}

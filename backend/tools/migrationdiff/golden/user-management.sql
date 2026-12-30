@@ -15,6 +15,7 @@ ALTER SEQUENCE "user-management".iam_mfa_recovery_codes_id_seq OWNED BY "user-ma
 ALTER SEQUENCE "user-management".iam_oauth_clients_id_seq OWNED BY "user-management".iam_oauth_clients.id;
 ALTER SEQUENCE "user-management".iam_report_permissions_id_seq OWNED BY "user-management".iam_report_permissions.id;
 ALTER SEQUENCE "user-management".iam_roles_id_seq OWNED BY "user-management".iam_roles.id;
+ALTER SEQUENCE "user-management".iam_saml_certificates_id_seq OWNED BY "user-management".iam_saml_certificates.id;
 ALTER SEQUENCE "user-management".iam_service_account_secrets_id_seq OWNED BY "user-management".iam_service_account_secrets.id;
 ALTER SEQUENCE "user-management".iam_service_accounts_id_seq OWNED BY "user-management".iam_service_accounts.id;
 ALTER SEQUENCE "user-management".iam_sso_link_requests_id_seq OWNED BY "user-management".iam_sso_link_requests.id;
@@ -153,6 +154,15 @@ ALTER TABLE ONLY "user-management".iam_report_permissions ALTER COLUMN id SET DE
 ALTER TABLE ONLY "user-management".iam_roles
  ADD CONSTRAINT iam_roles_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_roles ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_roles_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_saml_certificates
+ ADD CONSTRAINT fk_iam_saml_connections_certificates FOREIGN KEY (connection_id, tenant_id) REFERENCES "user-management".iam_saml_connections(connection_id, tenant_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_saml_certificates
+ ADD CONSTRAINT iam_saml_certificates_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "user-management".iam_saml_certificates ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_saml_certificates_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_saml_connections
+ ADD CONSTRAINT fk_iam_idp_connection_tenants_settings FOREIGN KEY (connection_id, tenant_id) REFERENCES "user-management".iam_idp_connection_tenants(connection_id, tenant_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_saml_connections
+ ADD CONSTRAINT iam_saml_connections_pkey PRIMARY KEY (connection_id);
 ALTER TABLE ONLY "user-management".iam_service_account_roles
  ADD CONSTRAINT fk_iam_service_account_roles_role FOREIGN KEY (role_id) REFERENCES "user-management".iam_roles(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "user-management".iam_service_account_roles
@@ -436,6 +446,7 @@ CREATE INDEX idx_iam_oauth_clients_deleted_at ON "user-management".iam_oauth_cli
 CREATE INDEX idx_iam_report_permissions_membership ON "user-management".iam_report_permissions USING btree (membership_id);
 CREATE INDEX idx_iam_report_permissions_tenant ON "user-management".iam_report_permissions USING btree (tenant_id);
 CREATE INDEX idx_iam_roles_deleted_at ON "user-management".iam_roles USING btree (deleted_at);
+CREATE INDEX idx_iam_saml_certificates_tenant_id ON "user-management".iam_saml_certificates USING btree (tenant_id);
 CREATE INDEX idx_iam_service_account_secrets_account ON "user-management".iam_service_account_secrets USING btree (service_account_id);
 CREATE INDEX idx_iam_tenant_purges_completed_at ON "user-management".iam_tenant_purges USING btree (completed_at);
 CREATE INDEX idx_iam_tenant_tiers_deleted_at ON "user-management".iam_tenant_tiers USING btree (deleted_at);
@@ -542,6 +553,12 @@ CREATE SEQUENCE "user-management".iam_report_permissions_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "user-management".iam_roles_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "user-management".iam_saml_certificates_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -964,7 +981,9 @@ CREATE TABLE "user-management".iam_idp_connections (
  discovery_approved_at timestamp with time zone,
  discovery_approved_by character varying(256) DEFAULT ''::character varying NOT NULL,
  provider_sign_out boolean DEFAULT false NOT NULL,
- ca_bundle text DEFAULT ''::text NOT NULL
+ ca_bundle text DEFAULT ''::text NOT NULL,
+ protocol character varying(16) DEFAULT 'oidc'::character varying NOT NULL,
+ CONSTRAINT chk_iam_idp_connections_protocol CHECK ((((protocol)::text = 'oidc'::text) OR (((protocol)::text = 'saml'::text) AND ((kind)::text = 'tenant'::text) AND (enabled = false) AND (jit_enabled = false) AND (discovery_snapshot IS NULL) AND (discovery_approved_at IS NULL))))
 );
 CREATE TABLE "user-management".iam_idp_role_mappings (
  id bigint NOT NULL,
@@ -1077,6 +1096,36 @@ CREATE TABLE "user-management".iam_roles (
  token character varying(128) NOT NULL,
  authorities text,
  tenant_id character varying(128)
+);
+CREATE TABLE "user-management".iam_saml_certificates (
+ id bigint NOT NULL,
+ connection_id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ fingerprint character varying(64) NOT NULL,
+ key_digest character varying(64) NOT NULL,
+ certificate text NOT NULL,
+ not_before timestamp with time zone,
+ not_after timestamp with time zone,
+ state character varying(16) NOT NULL,
+ staged_at timestamp with time zone NOT NULL,
+ staged_by character varying(256) NOT NULL,
+ confirmed_at timestamp with time zone,
+ confirmed_by character varying(256) DEFAULT ''::character varying NOT NULL,
+ retired_at timestamp with time zone,
+ retired_by character varying(256) DEFAULT ''::character varying NOT NULL,
+ CONSTRAINT chk_iam_saml_certificates_state CHECK (((((state)::text = 'staged'::text) AND (confirmed_at IS NULL) AND (retired_at IS NULL)) OR (((state)::text = 'active'::text) AND (confirmed_at IS NOT NULL) AND ((confirmed_by)::text <> ''::text) AND (retired_at IS NULL)) OR (((state)::text = 'retired'::text) AND (retired_at IS NOT NULL))))
+);
+CREATE TABLE "user-management".iam_saml_connections (
+ connection_id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ tenant_incarnation bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone,
+ sso_url character varying(2048) DEFAULT ''::character varying NOT NULL,
+ sso_url_approved_at timestamp with time zone,
+ sso_url_approved_by character varying(256) DEFAULT ''::character varying NOT NULL,
+ pending_sso_url character varying(2048) DEFAULT ''::character varying NOT NULL,
+ trust_revision bigint DEFAULT 1 NOT NULL
 );
 CREATE TABLE "user-management".iam_service_account_roles (
  service_account_id bigint NOT NULL,
@@ -1284,6 +1333,8 @@ CREATE UNIQUE INDEX idx_iam_oauth_clients_client_id ON "user-management".iam_oau
 CREATE UNIQUE INDEX idx_iam_report_permissions_token ON "user-management".iam_report_permissions USING btree (token);
 CREATE UNIQUE INDEX idx_iam_roles_catalogue_token ON "user-management".iam_roles USING btree (scope, token) WHERE (tenant_id IS NULL);
 CREATE UNIQUE INDEX idx_iam_roles_owned_token ON "user-management".iam_roles USING btree (scope, tenant_id, token) WHERE (tenant_id IS NOT NULL);
+CREATE UNIQUE INDEX idx_iam_saml_certificates_fingerprint ON "user-management".iam_saml_certificates USING btree (connection_id, fingerprint);
+CREATE UNIQUE INDEX idx_iam_saml_connections_pair ON "user-management".iam_saml_connections USING btree (connection_id, tenant_id);
 CREATE UNIQUE INDEX idx_iam_service_accounts_client_id ON "user-management".iam_service_accounts USING btree (client_id);
 CREATE UNIQUE INDEX idx_iam_service_accounts_tenant_token ON "user-management".iam_service_accounts USING btree (tenant_id, token);
 CREATE UNIQUE INDEX idx_iam_sso_link_requests_connection_subject ON "user-management".iam_sso_link_requests USING btree (connection_id, subject);

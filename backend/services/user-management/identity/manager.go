@@ -211,8 +211,9 @@ type Manager struct {
 	// resources is the authorization server's resource allowlist (rule 1), installed by
 	// SetTokenAudience. Nil means the release default over an empty allowlist
 	// (defaultResourcePolicy), never "unchecked".
-	resources  *resourcePolicy
-	ssoLimiter beginLimiter
+	resources   *resourcePolicy
+	samlPreview bool
+	ssoLimiter  beginLimiter
 	// agentActuation is the instance flag for agent actions (SetAgentActuation). False, the
 	// default, refuses every act:* scope and every agent decision on this instance.
 	agentActuation    bool

@@ -1,0 +1,157 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package iam
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+// earlierIdpConnection is iam_idp_connections as a pod of the release before SAML knows it:
+// its columns, frozen. It must never gain Protocol; the point is that such a pod does not.
+type earlierIdpConnection struct {
+	ID                   uint `gorm:"primarykey"`
+	CreatedAt            time.Time
+	UpdatedAt            time.Time
+	Token, Name, Kind    string
+	Enabled              bool
+	Issuer, ClientID     string
+	ClientSecretRef      string
+	Scopes               []string `gorm:"serializer:json"`
+	EmailClaim           string
+	GroupsClaim          string
+	RequiredClaims       map[string]string `gorm:"serializer:json"`
+	RequiredAmr          []string          `gorm:"serializer:json"`
+	JitEnabled           bool
+	DefaultTenantRoles   []string `gorm:"serializer:json"`
+	SessionMaxAgeSeconds int
+	ProviderSignOut      bool
+	CaBundle             string
+	DiscoverySnapshot    *DiscoverySnapshot `gorm:"serializer:json"`
+	DiscoveryApprovedAt  *time.Time
+	DiscoveryApprovedBy  string
+}
+
+func (earlierIdpConnection) TableName() string { return "iam_idp_connections" }
+
+// earlierUsable is that pod's whole decision to begin, complete and redeem a sign-in.
+func earlierUsable(c earlierIdpConnection) bool {
+	return c.Enabled && c.DiscoverySnapshot != nil && c.DiscoveryApprovedAt != nil
+}
+
+func samlConnectionFor(t *testing.T, s *Store, token, tenant string) (*IdpConnection, *SamlConnection) {
+	t.Helper()
+	c := &IdpConnection{Token: token, Name: token, Kind: IdpKindTenant, Issuer: "https://" + token + ".idp.example/entity"}
+	settings := &SamlConnection{TenantId: tenant}
+	require.NoError(t, s.CreateSamlConnection(context.Background(), c, settings))
+	return c, settings
+}
+
+func (s *Store) earlier(t *testing.T, id uint) earlierIdpConnection {
+	t.Helper()
+	var c earlierIdpConnection
+	require.NoError(t, s.sys(context.Background()).First(&c, id).Error)
+	return c
+}
+
+// An insert that does not name the protocol, which is every insert an earlier pod makes, is an
+// OpenID Connect connection, and this release goes on treating it as one.
+func TestAnEarlierPodsInsertIsAnOidcConnection(t *testing.T) {
+	s := newSsoStore(t)
+	now := time.Now()
+	old := earlierIdpConnection{Token: "old", Name: "Old", Kind: "tenant", Enabled: true, Issuer: "https://idp.example",
+		ClientID: "cid", EmailClaim: "email", SessionMaxAgeSeconds: 43200, JitEnabled: true,
+		DiscoverySnapshot: &DiscoverySnapshot{Issuer: "https://idp.example"}, DiscoveryApprovedAt: &now}
+	require.NoError(t, s.sys(context.Background()).Create(&old).Error)
+	got, err := s.IdpConnectionByToken(context.Background(), "old")
+	require.NoError(t, err)
+	require.Equal(t, IdpProtocolOidc, got.Protocol)
+	require.True(t, got.Enabled)
+}
+
+// 🔴 The rolling-upgrade guarantee: an earlier pod refuses a SAML row by its own rules, and
+// nothing that pod can write changes that.
+func TestAnEarlierPodRefusesASamlConnectionAndCannotMakeItUsable(t *testing.T) {
+	s := newSsoStore(t)
+	ssoTenant(t, s, "acme")
+	c, _ := samlConnectionFor(t, s, "acme-saml", "acme")
+	db := s.sys(context.Background())
+
+	row := s.earlier(t, c.ID)
+	require.False(t, earlierUsable(row))
+	// Its session check reads only this, so a session is refused there too, and it does not
+	// count the connection as a way into a tenant that requires single sign-on.
+	require.False(t, row.Enabled)
+
+	now := time.Now()
+	for name, write := range map[string]map[string]any{
+		"enabling it":                     {"enabled": true},
+		"approving its discovery":         {"discovery_approved_at": now},
+		"storing a fetched discovery":     {"discovery_snapshot": `{"issuer":"x"}`},
+		"just-in-time provisioning":       {"jit_enabled": true},
+		"turning it into an instance one": {"kind": "instance"},
+		"an unknown protocol":             {"protocol": "wsfed"},
+	} {
+		require.Error(t, db.Model(&earlierIdpConnection{}).Where("id = ?", c.ID).Updates(write).Error, name)
+	}
+	// A control: the same statement shape works on a column that carries no trust.
+	require.NoError(t, db.Model(&earlierIdpConnection{}).Where("id = ?", c.ID).Updates(map[string]any{"name": "New"}).Error)
+	require.False(t, earlierUsable(s.earlier(t, c.ID)))
+}
+
+// The SAML settings go with the row they hang off, whichever release removes it: an earlier
+// pod's delete and tenant change do not name the new tables.
+func TestSamlSettingsGoWithTheConnectionAndWithItsTenant(t *testing.T) {
+	for name, remove := range map[string]func(db *gorm.DB, id uint) error{
+		"connection deleted": func(db *gorm.DB, id uint) error {
+			if err := db.Exec("DELETE FROM iam_idp_connection_tenants WHERE connection_id = ?", id).Error; err != nil {
+				return err
+			}
+			return db.Exec("DELETE FROM iam_idp_connections WHERE id = ?", id).Error
+		},
+		"tenant no longer served": func(db *gorm.DB, id uint) error {
+			return db.Exec("DELETE FROM iam_idp_connection_tenants WHERE connection_id = ? AND tenant_id = 'acme'", id).Error
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSsoStore(t)
+			ssoTenant(t, s, "acme")
+			c, _ := samlConnectionFor(t, s, "acme-saml", "acme")
+			require.EqualValues(t, 1, count(t, s, &SamlConnection{}))
+			require.NoError(t, remove(s.sys(context.Background()), c.ID))
+			require.Zero(t, count(t, s, &SamlConnection{}))
+		})
+	}
+}
+
+func TestASamlConnectionIsBoundToOneLiveTenant(t *testing.T) {
+	s := newSsoStore(t)
+	ctx := context.Background()
+	ssoTenant(t, s, "acme")
+	c, settings := samlConnectionFor(t, s, "acme-saml", "acme")
+	tenant, err := s.TenantByToken(ctx, "acme")
+	require.NoError(t, err)
+	require.Equal(t, tenant.ID, settings.TenantIncarnation)
+	served, err := s.ConnectionTenants(ctx, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"acme"}, served)
+
+	for _, bad := range []string{"nobody", "leaving"} {
+		if bad == "leaving" {
+			ssoTenant(t, s, bad)
+			require.NoError(t, s.sys(ctx).Model(&Tenant{}).Where("token = ?", bad).Update("purge_state", "purging").Error)
+		}
+		err := s.CreateSamlConnection(ctx, &IdpConnection{Token: bad, Name: bad, Kind: IdpKindTenant, Issuer: "x"}, &SamlConnection{TenantId: bad})
+		require.ErrorIs(t, err, ErrUnknownTenant, bad)
+		_, err = s.IdpConnectionByToken(ctx, bad)
+		require.ErrorIs(t, err, gorm.ErrRecordNotFound, "the refused connection left a row")
+	}
+	require.ErrorIs(t, s.CreateSamlConnection(ctx, &IdpConnection{Token: "i", Name: "i", Kind: IdpKindInstance, Issuer: "x"},
+		&SamlConnection{TenantId: "acme"}), ErrInvalidIdpConnection)
+	require.ErrorIs(t, s.CreateIdpConnection(ctx, &IdpConnection{Token: "p", Name: "p", Kind: IdpKindTenant, Protocol: IdpProtocolSaml}), ErrInvalidIdpConnection)
+}

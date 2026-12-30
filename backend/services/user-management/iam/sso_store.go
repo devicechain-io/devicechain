@@ -57,6 +57,12 @@ func createIdpConnection(db *gorm.DB, c *IdpConnection) error {
 	if !c.Kind.Valid() {
 		return fmt.Errorf("%w: kind must be %q or %q", ErrInvalidIdpConnection, IdpKindTenant, IdpKindInstance)
 	}
+	if c.Protocol == "" {
+		c.Protocol = IdpProtocolOidc
+	}
+	if c.Protocol != IdpProtocolOidc {
+		return fmt.Errorf("%w: protocol must be %q here", ErrInvalidIdpConnection, IdpProtocolOidc)
+	}
 	if c.SessionMaxAgeSeconds == 0 {
 		c.SessionMaxAgeSeconds = DefaultSessionMaxAgeSeconds
 	}
@@ -794,7 +800,7 @@ func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tena
 		}
 		// Disabling a connection, or withdrawing its approval, writes this row, so under the
 		// shared lock what is read here is what stands until this commits.
-		if !conn.Enabled || conn.DiscoveryApprovedAt == nil {
+		if conn.Protocol != IdpProtocolOidc || !conn.Enabled || conn.DiscoveryApprovedAt == nil {
 			return ErrConnectionUnusable
 		}
 		var served int64
@@ -847,7 +853,7 @@ func (s *Store) LockIdpConnectionForUpdate(ctx context.Context, id uint) error {
 // memberships a connection manages takes, so they serialize on it.
 func lockConnection(tx *gorm.DB, connectionID uint, strength string) (*IdpConnection, error) {
 	var rows []IdpConnection
-	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id", "enabled", "discovery_approved_at").
+	if err := tx.Clauses(clause.Locking{Strength: strength}).Select("id", "protocol", "enabled", "discovery_approved_at").
 		Where("id = ?", connectionID).Find(&rows).Error; err != nil {
 		return nil, err
 	}

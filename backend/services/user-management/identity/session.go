@@ -496,7 +496,9 @@ func (m *Manager) admitSsoSession(ctx context.Context, rec *sessionRecord, id *i
 		}
 		return nil, err
 	}
-	if !conn.Enabled {
+	// Only OpenID Connect sign-ins exist; a session on a connection of another protocol is
+	// one this build did not start and cannot judge.
+	if conn.Protocol != iam.IdpProtocolOidc || !conn.Enabled {
 		return nil, errSessionEnded
 	}
 	// The link the sign-in rested on must still exist: unlinking an identity ends the

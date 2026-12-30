@@ -318,10 +318,10 @@ func emailDomain(email string) (string, error) {
 	return NormalizeDomain(emailaddr.Domain(email))
 }
 
-// usableConnection is whether a connection can begin a sign-in at all: enabled, with a
-// snapshot a person has approved.
+// usableConnection is whether a connection can begin an OpenID Connect sign-in at all: it
+// speaks that protocol and is enabled, with a snapshot a person has approved.
 func usableConnection(conn *iam.IdpConnection) bool {
-	return conn.Enabled && conn.DiscoverySnapshot != nil && conn.DiscoveryApprovedAt != nil
+	return conn.Protocol == iam.IdpProtocolOidc && conn.Enabled && conn.DiscoverySnapshot != nil && conn.DiscoveryApprovedAt != nil
 }
 
 // beginWithState writes st (completed with the connection, nonce, verifier and time) and
