@@ -561,6 +561,11 @@ func isStaleDecision(err error) bool {
 // authorities, nil with no hold for a definite no, and a hold for anything that is not an answer (an error,
 // a timeout, no checker wired): an unavailable answer is never a pass and never a pause.
 func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease, string, error) {
+	if api.PrincipalStanding == nil {
+		return nil, FleetHoldAuthorityUnavailable, nil
+	}
+	askCtx, cancel := context.WithTimeout(ctx, FleetStandingTimeout)
+	defer cancel()
 	sent := time.Now() // the lease counts from when the question was SENT, on this process's monotonic clock
 	required := fleetStandingAuthorities
 	if k, ok := fleetHandoffKinds[op.Kind]; ok {
@@ -569,11 +574,15 @@ func (api *Api) fleetLease(ctx context.Context, op *FleetOperation) (*FleetLease
 	if fleetIntentStarted(op) {
 		required = strings.Fields(intentStartAuthorities)
 	}
-	qualifies := api.principalHolds(ctx, op.Grantee, required)
-	if qualifies == nil {
+	answer, err := api.PrincipalStanding.PrincipalStanding(askCtx, []string{op.Grantee}, required)
+	if err != nil || answer == nil {
 		return nil, FleetHoldAuthorityUnavailable, nil
 	}
-	if !*qualifies {
+	qualifies, present := answer[op.Grantee]
+	if !present {
+		return nil, FleetHoldAuthorityUnavailable, nil
+	}
+	if !qualifies {
 		return nil, "", nil
 	}
 	return &FleetLease{Epoch: op.ExecutionEpoch, Grantee: op.Grantee, Deadline: sent.Add(FleetLeaseTTL)}, "", nil
