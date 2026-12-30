@@ -108,6 +108,10 @@ end at their next refresh. To stop requiring it, use the same control.
   to [Two-factor authentication](/guides/two-factor-authentication#require) covers what the requirement
   does and does not bind.
 
+Where the operator offers the console assistant (Preview), the page also has an **Assistant (Preview)**
+panel for members with the permission to manage it. It says what leaves the tenant when you turn it on;
+see [The assistant](../concepts/ai-authoring.md#assistant).
+
 ### Changing a member's access {#changing-access}
 
 Select a member to open their page. It has an address of its own, so you can send another administrator a link to

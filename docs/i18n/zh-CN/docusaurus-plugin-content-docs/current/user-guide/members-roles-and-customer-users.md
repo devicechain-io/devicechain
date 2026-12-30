@@ -72,6 +72,8 @@ sidebar_position: 19
 - 单点登录由其连接的要求来管辖，不受此设置影响。
 - 每个人在用户菜单的 **Account security**（账号安全）下设置自己的第二重验证。[双重身份验证](/guides/two-factor-authentication#require)指南说明了该要求能约束什么、不能约束什么。
 
+如果运维人员提供控制台助手（Preview），此页面还会为有权管理它的成员显示 **Assistant (Preview)**（助手（预览））面板。面板会说明开启后哪些内容会离开租户；参见[助手](../concepts/ai-authoring.md#assistant)。
+
 ### 修改成员的访问权限 {#changing-access}
 
 选择某个成员即可打开其页面。该页面有自己的地址，因此你可以把链接发给其他管理员。你可以在该页面上，或在列表中某一行的菜单中：
