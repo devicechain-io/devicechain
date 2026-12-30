@@ -281,6 +281,9 @@ var claimsPaths = []claimsPath{
 	{claimsED + "agent/uplink.go", "Uplink.Begin", "c.Publish", "", &claimsException{1, "Forwards events and answers from the agent to the cloud."}},
 	{claimsED + "agent/uplink.go", "Uplink.reportStore", "client.Publish", "", &claimsException{1, "Sends the agent's report about itself to the cloud."}},
 	{claimsED + "agent/uplink.go", "Uplink.childTopic", "GatewayDeviceSubject", "", &claimsException{1, "Builds the agent's own uplink topics."}},
+	{claimsED + "agent/uplink.go", "Uplink.waitUntilDisconnected", "GatewayDesiredSubject", "", &claimsException{1, "Builds a subscription filter. It sends nothing."}},
+	{claimsED + "agent/child_config.go", "configBridge.retry", "client.Publish", "", &claimsException{1, "Sends a child's configuration report to the cloud."}},
+	{claimsED + "agent/child_config.go", "configBridge.desired", "nc.Publish", "", &claimsException{1, "Hands on, at once and under the live binding, a document device-management admitted. Nothing is stored or repeated."}},
 	{claimsCD + "processor/CommandDeliveryProcessor.go", "CommandDeliveryProcessor.deliverCommand", "sendThroughGateway", "CheckDispatchHandoff", nil},
 	{claimsCD + "processor/gateway_commands.go", "CommandDeliveryProcessor.sendThroughGateway", "PublishGatewayCommand", "", nil},
 	{claimsCD + "processor/gateway_commands.go", "CommandDeliveryProcessor.repeatGatewayCommand", "PublishGatewayCommand", "BrokerDispatchEnforced", nil},
@@ -899,6 +902,8 @@ var claimsSinks = map[claimsSinkSite][2]int{
 	{claimsED + "agent/commands.go", "Agent.emitReplay", "nats.PublishMsg"}:      {1, 0},
 	{claimsED + "agent/uplink.go", "Uplink.Begin", "mqtt.Publish"}:               {1, 0},
 	{claimsED + "agent/uplink.go", "Uplink.reportStore", "mqtt.Publish"}:         {1, 0},
+	{claimsED + "agent/child_config.go", "configBridge.retry", "mqtt.Publish"}:   {1, 0},
+	{claimsED + "agent/child_config.go", "configBridge.desired", "nats.Publish"}: {1, 0},
 	// Broker control, uplink persistence, replay and qualification fixtures.
 	{claimsMSG + "affinity.go", "affinity.answerCensus", "nats.Publish"}:              {1, 0},
 	{claimsMSG + "affinity.go", "affinity.census", "nats.PublishRequest"}:             {1, 0},
