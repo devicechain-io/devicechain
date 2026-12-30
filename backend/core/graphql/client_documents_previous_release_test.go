@@ -376,6 +376,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "NOT_SERVED",
 		Why:    "Sent only by a building widget, which no older board holds. readBuilding recognises an older pod's refusal of the field, and the widget says that the upgrade is not finished. It is a read, so nothing ran.",
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#BuildingsOn": {
+		Probe:  "frontend/apps/console/src/lib/buildings-here.ts",
+		Symbol: "buildingsHere",
+		Why:    "It is the probe itself: a read with no tokens. A pod that refuses it answers unknown, and the Console offers no entry to buildings.",
+	},
 	"frontend/packages/dashboards/src/building.ts#DashboardBuildingsOn": {
 		Probe:  "frontend/packages/dashboards/src/building.ts",
 		Symbol: "readBuilding",
