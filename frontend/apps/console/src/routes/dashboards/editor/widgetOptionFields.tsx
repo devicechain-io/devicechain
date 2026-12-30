@@ -196,6 +196,20 @@ function SchemaField({
           </FormField>
         );
       }
+      if (spec.control === BUILDING_CONTROL) {
+        return (
+          <FormField label={label} description={hint}>
+            {/* The ID alone is stored. The building's name is read for whoever opens the board. */}
+            <EntityPicker
+              kind={BUILDING_KIND}
+              ariaLabel={label}
+              typedLabel={label}
+              value={optString(ctx.widget, option)}
+              onChange={(token) => ctx.setOption(option, token)}
+            />
+          </FormField>
+        );
+      }
       if (spec.control === DEVICE_TYPE_CONTROL) {
         return (
           <FormField label={label} description={hint}>
@@ -270,6 +284,8 @@ const CLEARABLE_ENUMS: readonly string[] = ['compareTo', 'energySymbol'];
 
 const DEVICE_TYPE_CONTROL = 'device-type';
 const DEVICE_TYPE_KIND: EntityKind = 'deviceType';
+const BUILDING_CONTROL = 'building-token';
+const BUILDING_KIND: EntityKind = 'buildingPlan';
 
 // The stored rows, read defensively: a hand-edited bag may hold anything, and a row that is not
 // an object is shown as an empty row rather than crashing the panel.

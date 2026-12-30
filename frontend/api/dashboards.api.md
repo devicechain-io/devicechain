@@ -555,6 +555,53 @@ export interface BroadcastState {
 }
 ```
 
+## `.:BuildingRead`
+
+```ts
+export type BuildingRead = {
+    status: 'ready';
+    view: BuildingView;
+    areaNames: ReadonlyMap<string, string>;
+    deviceNames: ReadonlyMap<string, string>;
+} | {
+    status: 'unavailable' | 'off' | 'forbidden' | 'unsupported';
+};
+```
+
+## `.:BuildingRoomView`
+
+```ts
+export interface BuildingRoomView {
+    key: string;
+    areaToken: string | null;
+    outline: {
+        x: number;
+        y: number;
+    }[];
+    devices: {
+        token: string;
+        position: {
+            x: number;
+            y: number;
+            z: number;
+        } | null;
+    }[];
+}
+```
+
+## `.:BuildingView`
+
+```ts
+export interface BuildingView {
+    name: string;
+    positionWithheld: boolean;
+    floors: {
+        number: number;
+        rooms: BuildingRoomView[];
+    }[];
+}
+```
+
 ## `.:BuiltinWidgetId`
 
 ```ts
@@ -1076,6 +1123,7 @@ export declare class DashboardHub implements WidgetDataSource, WidgetActions {
     private readonly fleetReader;
     fleetLatest(request: FleetLatestRequest, options?: FleetReadOptions): Promise<FleetLatestOutcome>;
     readLocationHistory(deviceToken: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<LocationHistory>;
+    readBuilding(token: string): Promise<BuildingRead>;
     latestMeasurements(deviceToken: string, measurements: readonly string[], bounds?: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<MeasurementSample[]>;
     rawMeasurementValues(deviceToken: string, name: string, bounds: Pick<HistoryWindow, 'startTime' | 'endTime'>): Promise<{
         values: number[];
@@ -1717,7 +1765,8 @@ export declare const HOST_OPTION_CONTROLS: readonly [
     'command-vocabulary',
     'slot-target',
     'basemap',
-    'device-type'
+    'device-type',
+    'building-token'
 ];
 ```
 
@@ -3312,7 +3361,8 @@ export declare const WIDGET_TYPES: readonly [
     'history-table',
     'scada-symbol',
     'status-grid',
-    'state-timeline'
+    'state-timeline',
+    'building'
 ];
 ```
 
@@ -3377,6 +3427,7 @@ export interface WidgetDataSource {
     subscribeLocations(subscription: LocationSubscription, sink: LocationStreamSink): () => void;
     readMapEntityLocations?(): Promise<MapEntityLocations>;
     readMapGeofences?(tokens: readonly string[]): Promise<readonly MapGeofence[]>;
+    readBuilding?(token: string): Promise<BuildingRead>;
     isDatasourceAvailable(datasource: DatasourceSelector | undefined): Promise<boolean>;
     loadedDeviceName?(deviceToken: string): string | undefined;
     isDatasourceSupported?(datasource: DatasourceSelector | undefined): Promise<boolean>;

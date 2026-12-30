@@ -20,6 +20,7 @@ import { isAvailableAfterUpgrade } from '@/lib/api/rolling-upgrade';
 import { useQuery } from '@/lib/hooks/use-query';
 import { recordName } from '@/lib/record-name';
 import '@/i18n/lazy/buildings';
+import { floorsOf, placementsOf } from '../../../../../packages/widgets/src/building/room-view';
 import { FloorPicker } from './FloorPicker';
 import { settled, toDevice, toFloor, toRoom, type FloorSelection } from './floor-selection';
 import { inBatches, useDeviceNames, useRefresh } from './live';
@@ -65,22 +66,8 @@ function Rooms({ view, session }: { view: BuildingView; session: Session }) {
 
 function Floors({ view, areas, session }: { view: BuildingView; areas: AreaNames; session: Session }) {
   const { t } = useTranslation('buildings');
-  const floors = useMemo(() => view.floors.map(({ number, rooms }) => {
-    const name = t('viewFloor', { number });
-    const areaOf = rooms.map(({ areaToken }) => areas.get(areaToken ?? ''));
-    return {
-      key: String(number), name, short: name, order: number, z: number,
-      rooms: rooms.map(({ key, outline }, i) => {
-        const area = areaOf[i];
-        const alike = areaOf.filter((other) => other === area).length > 1;
-        const nth = areaOf.slice(0, i + 1).filter((other) => other === area).length;
-        return { key, polygon: outline, name: !area ? t('roomNumber', { number: i + 1 }) : alike ? `${area} (${nth})` : area };
-      }),
-    };
-  }), [view, areas, t]);
-  const placements = useMemo(() => view.floors.flatMap(({ number, rooms }) => rooms.flatMap((room) => room.devices.map(({ token, position }) => ({
-    deviceToken: token, floorKey: String(number), roomKey: room.key, point: view.positionWithheld ? null : position,
-  })))), [view]);
+  const floors = useMemo(() => floorsOf(view, areas, { floor: (number) => t('viewFloor', { number }), room: (number) => t('roomNumber', { number }) }), [view, areas, t]);
+  const placements = useMemo(() => placementsOf(view), [view]);
   const several = floors.length > 1;
   const [wanted, choose] = useState<FloorSelection | null>(null);
   const spots = useMemo(() => placements.map(({ deviceToken, floorKey, roomKey }) => ({ token: deviceToken, floor: floorKey, room: roomKey })), [placements]);

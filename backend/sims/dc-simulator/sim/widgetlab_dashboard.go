@@ -448,6 +448,7 @@ func buildWidgetlabGallery(devices []DeviceInstance) (string, error) {
 	def.Widgets = append(def.Widgets, widgetlabScadaSymbols(onSensor())...)
 	def.Widgets = append(def.Widgets, widgetlabStateViews(onZone, onSensor(WidgetlabTemperatureKey))...)
 	def.Widgets = append(def.Widgets, widgetlabFleetTotal()...)
+	def.Widgets = append(def.Widgets, widgetlabBuilding())
 
 	raw, err := json.Marshal(def)
 	if err != nil {
@@ -911,6 +912,15 @@ func widgetlabFleetTotal() []dashboardWidget {
 			},
 			Options: map[string]any{"title": "Sensor temperatures, summed", "stat": "sum", "precision": 1},
 		},
+	}
+}
+
+// widgetlabBuilding places the building widget beside the fleet total. The scenario creates no
+// building, so on a live board the tile says that this one is not available.
+func widgetlabBuilding() dashboardWidget {
+	return dashboardWidget{
+		Id: "wl-building", Type: "building", Layout: box{3, 6, widgetlabFleetTotalRow, 3}.layout(),
+		Options: map[string]any{"title": "Building", "buildingToken": "wl-building"},
 	}
 }
 
