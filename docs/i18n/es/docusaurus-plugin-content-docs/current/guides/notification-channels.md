@@ -33,6 +33,8 @@ En una **actualización**, el campo `secret` se comporta así:
 
 Si tu cliente enlaza una variable por campo, una variable no suministrada llega como un `null` explícito y **borra el secreto**. En un canal webhook que declara `bearer` o `header`, ese mismo `null` hace fallar la actualización entera, incluso una que solo pretendía renombrar el canal. Envía la solicitud completa como una sola variable y deja fuera la clave `secret`.
 
+Si hay una credencial almacenada y cambias el tipo de canal, el host/puerto/seguridad SMTP o la región de PagerDuty, también debes incluir `secret` en la misma solicitud. Vuelve a enviar la credencial o bórrala con `secret: null`. Si la omites, se devuelve `SECRET_RESUPPLY_REQUIRED` antes de escribir nada.
+
 ### Crear un canal SMTP
 
 ```graphql
@@ -66,6 +68,8 @@ Un canal webhook realiza un POST de la notificación renderizada a una URL. Cré
 | `header` | El secreto en el encabezado indicado por `authHeader`, precedido por `authScheme` y un espacio si lo configuras. Por ejemplo, `"authHeader":"X-API-Key"` envía el token tal cual, y `"authHeader":"Authorization","authScheme":"Token"` envía `Authorization: Token <secret>`. | Obligatorio |
 
 `authHeader` y `authScheme` solo se leen con `header`. Con `none` o `bearer`, omítelos: un canal que los configura se rechaza en lugar de ignorarlos en silencio.
+
+Si hay una credencial almacenada y cambias cualquier parte de la `url` de un webhook, o `auth`, `authHeader` o `authScheme`, debes incluir `secret` en la misma actualización. Si la omites, se devuelve `SECRET_RESUPPLY_REQUIRED`. Los cambios de nombre, cabeceras personalizadas (`headers`) y URL base de enlaces (`linkBaseUrl`) conservan la credencial.
 
 Un canal cuyo `auth` y `secret` no concuerdan se rechaza al guardarlo, no cuando se dispara una alarma. Eso incluye que falte `auth`, `bearer` o `header` sin secreto, y `none` con secreto. Para convertir un canal `bearer` en anónimo, envía `auth` `none` y `secret: null` en la misma actualización. Una actualización que solo renombra, describe o desactiva un canal no se comprueba, así que siempre puedes desactivar un canal mal configurado; activarlo sí se comprueba.
 
@@ -378,5 +382,3 @@ Tres propiedades a tener en cuenta:
 5. **Lee el registro de entregas.** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` lista cada intento de la alarma con su resultado. Un registro `FAILED` o `REFUSED` lleva `errorCode` y el `errorMessage` del proveedor; consulta [Registro de entregas](#delivery-ledger).
 
 Reconocer o despejar la alarma detiene el escalado adicional. El registro de estado guarda `acknowledgedAt`/`clearedAt` junto con el historial de notificaciones. Si la alarma se despeja y su condición vuelve a darse, la plataforma reabre la misma alarma y su registro de estado empieza de nuevo para el nuevo ciclo: el escalado vuelve a funcionar hasta que ese ciclo se reconozca o se despeje.
-
-Cambiar el tipo de canal, la URL o autenticación del webhook, el host/puerto/seguridad SMTP o la región de PagerDuty requiere `secret` en la misma solicitud si hay una credencial almacenada. Omitirlo devuelve `SECRET_RESUPPLY_REQUIRED` sin escribir nada: vuelve a enviar la credencial o bórrala con `secret: null`. Los cambios de nombre, cabeceras personalizadas y URL base de enlaces conservan la credencial.
