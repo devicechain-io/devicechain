@@ -377,12 +377,14 @@ func verifyRolePrivileges(ctx context.Context, db *gorm.DB, area string, manifes
 		}
 		var executable bool
 		if err := db.Raw(`SELECT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-			WHERE n.nspname = ? AND has_function_privilege(?::oid, p.oid, 'EXECUTE'))`, area, who.Oid).
+			WHERE (n.nspname = ? OR (p.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+			       AND n.nspname NOT LIKE 'pg\_toast%'))
+			  AND has_function_privilege(?::oid, p.oid, 'EXECUTE'))`, area, who.Oid).
 			Row().Scan(&executable); err != nil {
 			return nil, fmt.Errorf("%s: checking routine access: %w", area, err)
 		}
 		if executable {
-			refuse(8, "the auxiliary login can execute routines in %q", area)
+			refuse(8, "the auxiliary login can execute a routine in %q or a SECURITY DEFINER routine outside system schemas", area)
 		}
 	}
 	missingUsage := len(ownUsage) == 1 && !ownUsage[0] && (withDML || grantsApplied(cat.Stamp))
@@ -486,21 +488,26 @@ func verifyRolePrivileges(ctx context.Context, db *gorm.DB, area string, manifes
 	}
 
 	// 12.
-	defaults, err := dangerousDefaultPrivileges(db, area, who.Oid, auxiliaryRole != "" || grantsApplied(cat.Stamp))
+	auxiliary := auxiliaryRole != ""
+	defaults, err := dangerousDefaultPrivileges(db, area, who.Oid, auxiliary || grantsApplied(cat.Stamp), auxiliary)
 	if err != nil {
 		return nil, fmt.Errorf("%s: check 12: %w", area, err)
 	}
-	if len(defaults) > 0 {
+	if auxiliary && len(defaults) > 0 {
+		refuse(12, "default privileges would give the auxiliary login extra rights: %s", joinLimited(defaults, 5))
+	} else if len(defaults) > 0 {
 		refuse(12, "default privileges would grant on objects a migration creates in %q (run the "+
 			"area's migration job, which resets its owner's): %s", area, joinLimited(defaults, 5))
 	}
 
 	// 13.
-	largeObjects, err := heldLargeObjectPrivileges(db, who.Oid)
+	largeObjects, err := heldLargeObjectPrivileges(db, who.Oid, auxiliary)
 	if err != nil {
 		return nil, fmt.Errorf("%s: check 13: %w", area, err)
 	}
-	if len(largeObjects) > 0 {
+	if auxiliary && len(largeObjects) > 0 {
+		refuse(13, "the auxiliary login has large object access: %s", joinLimited(largeObjects, 5))
+	} else if len(largeObjects) > 0 {
 		refuse(13, "the login can write large objects or hand their privileges on: %s",
 			joinLimited(largeObjects, 5))
 	}
@@ -1033,25 +1040,34 @@ func ownerExecutedCode(db *gorm.DB, role uint32) ([]string, error) {
 // the schema's owner set for every schema. Types are left out — USAGE on a type reads and writes
 // nothing, and every type grants it to PUBLIC by default.
 //
+// For an auxiliary login, direct grants count for every creator, schema and object type.
+//
 // applied adds the owner's EFFECTIVE routine default: with no default privilege of its own for
 // routines, PostgreSQL gives PUBLIC EXECUTE on every new one, which the migration job withdraws.
 // It is asked only once a job has applied grants, so a pod that starts before an area's first job
 // waits for it rather than refusing.
-func dangerousDefaultPrivileges(db *gorm.DB, area string, role uint32, applied bool) ([]string, error) {
+func dangerousDefaultPrivileges(db *gorm.DB, area string, role uint32, applied, auxiliary bool) ([]string, error) {
+	schemaName, direct := "s.nspname", ""
+	args := []any{area, role}
+	if auxiliary {
+		schemaName = "(SELECT nspname FROM pg_namespace WHERE oid = d.defaclnamespace)"
+		direct = " OR a.grantee = ?::oid"
+		args = append(args, role)
+	}
 	var held []string
 	if err := db.Raw(`SELECT format('%s created by %s %s: %s to %s%s',
 			CASE d.defaclobjtype WHEN 'r' THEN 'tables' WHEN 'S' THEN 'sequences' WHEN 'f' THEN 'routines'
 			                     WHEN 'n' THEN 'schemas' ELSE d.defaclobjtype::text END,
 			pg_get_userbyid(d.defaclrole),
-			CASE WHEN d.defaclnamespace = 0 THEN 'in every schema' ELSE format('in %I', s.nspname) END,
+			CASE WHEN d.defaclnamespace = 0 THEN 'in every schema' ELSE format('in %I', `+schemaName+`) END,
 			a.privilege_type,
 			CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE 'the login' END,
 			CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
 		FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) a
 		JOIN pg_namespace s ON s.nspname = ?
 		WHERE a.grantee IN (?::oid, 0) AND d.defaclobjtype <> 'T'
-		  AND (d.defaclnamespace = s.oid OR (d.defaclnamespace = 0 AND d.defaclrole = s.nspowner))
-		ORDER BY 1`, area, role).Scan(&held).Error; err != nil {
+		  AND (d.defaclnamespace = s.oid OR (d.defaclnamespace = 0 AND d.defaclrole = s.nspowner))`+direct+`
+		ORDER BY 1`, args...).Scan(&held).Error; err != nil {
 		return nil, err
 	}
 	if !applied {
@@ -1072,15 +1088,20 @@ func dangerousDefaultPrivileges(db *gorm.DB, area string, role uint32, applied b
 
 // heldLargeObjectPrivileges lists the large objects role or PUBLIC may write (UPDATE: lo_put,
 // lo_truncate, lowrite) or holds any privilege on WITH GRANT OPTION, at most 20 of them, and
-// whether lo_compat_privileges switches the checks off. pg_largeobject_metadata is readable by
+// whether lo_compat_privileges switches the checks off. Auxiliary logins also refuse SELECT.
+// pg_largeobject_metadata is readable by
 // every role; the data in pg_largeobject is not.
-func heldLargeObjectPrivileges(db *gorm.DB, role uint32) ([]string, error) {
+func heldLargeObjectPrivileges(db *gorm.DB, role uint32, auxiliary bool) ([]string, error) {
+	read := ""
+	if auxiliary {
+		read = " OR a.privilege_type = 'SELECT'"
+	}
 	var held []string
 	if err := db.Raw(`SELECT format('large object %s %s to %s%s', l.oid, a.privilege_type,
 			CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE 'the login' END,
 			CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
 		FROM pg_largeobject_metadata l CROSS JOIN LATERAL aclexplode(l.lomacl) a
-		WHERE a.grantee IN (?::oid, 0) AND (a.privilege_type = 'UPDATE' OR a.is_grantable)
+		WHERE a.grantee IN (?::oid, 0) AND (a.privilege_type = 'UPDATE' OR a.is_grantable`+read+`)
 		ORDER BY l.oid, a.privilege_type LIMIT 20`, role).Scan(&held).Error; err != nil {
 		return nil, err
 	}

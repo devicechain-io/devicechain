@@ -90,6 +90,36 @@ func TestRegistrationRefusesBlindUpsert(t *testing.T) {
 	require.Equal(t, "other", project)
 }
 
+func TestRegistrationAddRequiresClaim(t *testing.T) {
+	g, q := registrationFixture(t)
+	ctx := t.Context()
+	require.NoError(t, g.Finalize(ctx, "admin", "inc1.original"))
+	require.NoError(t, g.DB.Exec("UPDATE provider_clusters SET project_id = 'other'").Error)
+	q.Operation, q.ClusterID = "add", "west"
+	_, err := g.RegisterCluster(ctx, q)
+	require.ErrorIs(t, err, ErrRegistration)
+
+	// A refused request can retry once the legacy owner claims and removes.
+	require.NoError(t, g.DB.Exec("UPDATE provider_clusters SET project_id = 'first'").Error)
+	r, err := g.RegisterCluster(ctx, RegistrationRequest{"claim-01", "east", "uid", "claim", ""})
+	require.NoError(t, err)
+	_, err = g.RegisterCluster(ctx, RegistrationRequest{"remove-1", "east", "uid", "remove", r.Generation})
+	require.NoError(t, err)
+	_, err = g.RegisterCluster(ctx, q)
+	require.NoError(t, err)
+}
+
+func TestRegistrationReAddRequiresClaim(t *testing.T) {
+	g, q := registrationFixture(t)
+	ctx := t.Context()
+	require.NoError(t, g.Finalize(ctx, "admin", "inc1.original"))
+	require.NoError(t, g.DB.Exec(`INSERT INTO provider_clusters(id,project_id,registered_enrollment_uid,registration_state,registration_generation)
+		VALUES ('west','first','uid','removed','old')`).Error)
+	q.Operation, q.ClusterID = "add", "west"
+	_, err := g.RegisterCluster(ctx, q)
+	require.ErrorIs(t, err, ErrRegistration)
+}
+
 func TestRegistrationReplayAfterRemoval(t *testing.T) {
 	g, q := registrationFixture(t)
 	ctx := t.Context()

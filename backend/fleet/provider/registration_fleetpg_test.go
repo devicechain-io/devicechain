@@ -30,8 +30,17 @@ func TestFleetPGRegistrationRace(t *testing.T) {
 	require.NoError(t, g.Finalize(ctx, "admin", "inc1.original"))
 	require.NoError(t, db.Exec("INSERT INTO provider_clusters(id,project_id,registered_enrollment_uid) VALUES ('east','first','uid')").Error)
 	step := registrationStep(t)
-	require.NoError(t, db.Transaction(func(tx *gorm.DB) error { return step.Migrate(tx) }))
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.Exec("SET LOCAL lock_timeout = '7s'").Error)
+		require.NoError(t, step.Migrate(tx))
+		var timeout string
+		require.NoError(t, tx.Raw("SHOW lock_timeout").Row().Scan(&timeout))
+		require.Equal(t, "7s", timeout)
+		return nil
+	}))
 	require.NoError(t, step.Migrate(db))
+	_, err := g.RegisterCluster(ctx, RegistrationRequest{"legacy-1", "west", "uid", "add", ""})
+	require.ErrorIs(t, err, ErrRegistration)
 	results := make(chan error, 2)
 	for _, q := range []RegistrationRequest{{"request-1", "east", "uid", "claim", ""}, {"request-2", "west", "uid", "add", ""}} {
 		go func() {
@@ -53,7 +62,7 @@ func TestFleetPGRegistrationRace(t *testing.T) {
 	var connected bool
 	require.NoError(t, db.Raw("SELECT connected FROM provider_clusters WHERE id = ?", r.ClusterID).Scan(&connected).Error)
 	require.True(t, connected)
-	_, err := g.RegisterCluster(ctx, RegistrationRequest{"remove-1", r.ClusterID, "uid", "remove", r.Generation})
+	_, err = g.RegisterCluster(ctx, RegistrationRequest{"remove-1", r.ClusterID, "uid", "remove", r.Generation})
 	require.NoError(t, err)
 	poll(now.Add(time.Hour))
 	require.NoError(t, db.Raw("SELECT connected FROM provider_clusters WHERE id = ?", r.ClusterID).Scan(&connected).Error)

@@ -113,7 +113,26 @@ func (r *providerRegistration) reserve(tx *gorm.DB) error {
 	var row providerCluster
 	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("id = ?", q.ClusterID).Take(&row).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) && q.Operation == "add" && q.ExpectedGeneration == "" {
+	missing := errors.Is(err, gorm.ErrRecordNotFound)
+	if err != nil && !missing {
+		return err
+	}
+	// The unique index covers only preparing and active registrations.
+	// A legacy enrollment in any project requires an explicit claim first.
+	add := q.Operation == "add" && q.ExpectedGeneration == ""
+	if add && (missing || row.RegistrationState == "removed") {
+		var legacy providerCluster
+		found := tx.Clauses(clause.Locking{Strength: "SHARE"}).
+			Where("registered_enrollment_uid = ? AND registration_state = '' AND id <> ?", q.EnrollmentUID, q.ClusterID).
+			Limit(1).Find(&legacy)
+		if found.Error != nil {
+			return found.Error
+		}
+		if found.RowsAffected != 0 {
+			return ErrRegistration
+		}
+	}
+	if missing && add {
 		if err := tx.Exec(`INSERT INTO provider_clusters
 			(id, project_id, registered_enrollment_uid, registration_generation, registration_state)
 			VALUES (?,?,?,?,?)`, q.ClusterID, r.ProjectID, q.EnrollmentUID, r.Generation, r.State).Error; err != nil {
@@ -121,23 +140,17 @@ func (r *providerRegistration) reserve(tx *gorm.DB) error {
 		}
 		return tx.Create(r).Error
 	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrRegistration
-	}
-	if err != nil {
-		return err
-	}
-	if row.ProjectID != r.ProjectID || row.RegisteredEnrollmentUID != q.EnrollmentUID {
+	if missing || row.ProjectID != r.ProjectID || row.RegisteredEnrollmentUID != q.EnrollmentUID {
 		return ErrRegistration
 	}
 	current := Registration{row.RegistrationGeneration, row.RegistrationState}
 	target := tx.Model(&row).Where("id = ? AND project_id = ? AND registration_generation = ?", q.ClusterID, r.ProjectID, current.Generation)
 	switch {
-	case q.Operation == "add" && q.ExpectedGeneration == "" && current.State == "active":
+	case add && current.State == "active":
 		r.Registration = current
 		return tx.Create(r).Error
 	case q.Operation == "claim" && current == (Registration{}) && q.ExpectedGeneration == "":
-	case q.Operation == "add" && current.State == "removed" && q.ExpectedGeneration == "":
+	case add && current.State == "removed":
 	case q.Operation == "renew" && current.State == "active" && q.ExpectedGeneration == current.Generation:
 	case q.Operation == "remove" && (current.State == "active" || current.State == "preparing") && q.ExpectedGeneration == current.Generation:
 		r.State = "removed"

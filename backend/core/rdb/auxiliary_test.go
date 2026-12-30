@@ -110,6 +110,59 @@ func TestAuxiliaryPreservesStamp(t *testing.T) {
 	require.Error(t, VerifyAuxiliaryPrivileges(context.Background(), nil, "fleet", "reader", bad))
 }
 
+// Run the serving queries' predicates on small catalog fixtures. PostgreSQL
+// integration tests cover the real ACL expansion and effective EXECUTE.
+func TestAuxiliaryCatalogScope(t *testing.T) {
+	var trace grantTrace
+	require.NoError(t, VerifyAuxiliaryPrivileges(t.Context(), trace.open(t), "fleet", "reader", readerGrants))
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { pool.Close() })
+	check := func(t *testing.T, catalog, rows string, want bool, args ...any) {
+		t.Helper()
+		for _, q := range trace.sql {
+			_, from, match := strings.Cut(q, catalog)
+			if !match {
+				continue
+			}
+			_, predicate, ok := strings.Cut(from, "WHERE ")
+			require.True(t, ok)
+			predicate, _, _ = strings.Cut(predicate, "ORDER BY")
+			if strings.HasPrefix(q, "SELECT EXISTS") {
+				predicate = strings.TrimSuffix(predicate, ")")
+			}
+			predicate = strings.ReplaceAll(predicate, "?::oid", "?")
+			predicate = strings.ReplaceAll(predicate, "has_function_privilege(?, p.oid, 'EXECUTE')", "?")
+			var got bool
+			stmt := "SELECT EXISTS (SELECT 1 FROM " + rows + " WHERE " + predicate + ")"
+			require.NoError(t, pool.QueryRowContext(t.Context(), stmt, args...).Scan(&got))
+			require.Equal(t, want, got)
+			return
+		}
+		t.Fatal("missing catalog query", catalog)
+	}
+	t.Run("outside definer", func(t *testing.T) {
+		const catalog = "SELECT EXISTS (SELECT FROM pg_proc"
+		const rows = "(SELECT 'dc_rollout_fence' AS nspname) n, (SELECT true AS prosecdef) p"
+		check(t, catalog, rows, true, "fleet", true)
+		check(t, catalog, rows, false, "fleet", false)
+	})
+	t.Run("outside defaults", func(t *testing.T) {
+		const rows = "(SELECT 1 AS oid, 2 AS nspowner) s, (SELECT 3 AS defaclnamespace, 4 AS defaclrole, 'r' AS defaclobjtype) d, "
+		const catalog = "FROM pg_default_acl d CROSS JOIN"
+		check(t, catalog, rows+"(SELECT 42 AS grantee) a", true, 42, 42)
+		check(t, catalog, rows+"(SELECT 0 AS grantee) a", false, 42, 42)
+	})
+	t.Run("large object read", func(t *testing.T) {
+		for _, grantee := range []int{42, 0, 43} {
+			check(t, "FROM pg_largeobject_metadata l CROSS JOIN",
+				"(SELECT ? AS grantee, 'SELECT' AS privilege_type, false AS is_grantable) a", grantee != 43, grantee, 42)
+		}
+	})
+}
+
 func TestAuxiliaryInheritedRight(t *testing.T) {
 	trace := grantTrace{membership: true}
 	err := VerifyAuxiliaryPrivileges(context.Background(), trace.open(t), "fleet", "reader", readerGrants)

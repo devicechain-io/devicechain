@@ -203,6 +203,15 @@ var rawAllowCore = rawAreaAllowList{
 				"Schema and role OID are bound, and neither query reads a tenant row",
 		},
 		{
+			Path: "backend/core/rdb/privcheck.go", Func: "dangerousDefaultPrivileges", Count: 1,
+			Why: "reads only default ACLs and schema names. The auxiliary branch selects the actual " +
+				"namespace and includes direct grants using fixed SQL and a bound login OID",
+		},
+		{
+			Path: "backend/core/rdb/privcheck.go", Func: "heldLargeObjectPrivileges", Count: 1,
+			Why: "reads only large object ACLs. The optional fragment includes SELECT for auxiliary logins",
+		},
+		{
 			Path: "backend/core/rdb/mode.go", Func: "chainMissing", Count: 1,
 			Why: "reads the ids of the area's gormigrate bookkeeping table, whose schema-qualified name is " +
 				"formatted in with QuoteIdentifier because an identifier cannot be bound; the table has no " +
