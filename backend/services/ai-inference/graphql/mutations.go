@@ -159,11 +159,13 @@ func (r *SchemaResolver) InferSolutionCandidate(ctx context.Context, args struct
 // function token would be a client-settable entitlement surface, letting a caller shop across
 // functions for whichever one its tenant pointed at the most capable model.
 func (r *SchemaResolver) infer(ctx context.Context, function string, req InferenceRequestInput, maxOutputTokens int) (*InferenceResultResolver, error) {
-	return r.inferWith(ctx, r.Inference, function, req, maxOutputTokens)
+	return r.inferWith(ctx, r.Inference, function, req, maxOutputTokens, nil)
 }
 
 // inferWith is infer over a named resolver: the assistant's carries its own provider connection.
-func (r *SchemaResolver) inferWith(ctx context.Context, res *inference.Resolver, function string, req InferenceRequestInput, maxOutputTokens int) (*InferenceResultResolver, error) {
+// admit, when given, is asked last, after every gate and before the provider, so a call that no
+// gate would let through costs nothing. Its error is served as it is.
+func (r *SchemaResolver) inferWith(ctx context.Context, res *inference.Resolver, function string, req InferenceRequestInput, maxOutputTokens int, admit func(context.Context) error) (*InferenceResultResolver, error) {
 	if res == nil {
 		return nil, fmt.Errorf("inference is not configured")
 	}
@@ -180,6 +182,12 @@ func (r *SchemaResolver) inferWith(ctx context.Context, res *inference.Resolver,
 	if err != nil {
 		r.Metrics.recordCall(outcomeFor(err))
 		return nil, tenantSafeError(err)
+	}
+	if admit != nil {
+		if err := admit(ctx); err != nil {
+			r.Metrics.recordCall(outcomeFor(err))
+			return nil, err
+		}
 	}
 	// The usage receipt: an in-memory admission, written later off this path and counted as
 	// lost if it cannot be (usagereceipt.Batcher). It can never delay or fail the call.

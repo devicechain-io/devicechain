@@ -37,6 +37,7 @@ type assistantRig struct {
 	facts  *wireFacts
 	calls  int            // provider calls
 	sent   map[string]any // the last provider request
+	fail   error          // what the provider call ends in, after it was sent
 	claims *auth.Claims
 }
 
@@ -77,6 +78,10 @@ func newAssistantRig(t *testing.T) *assistantRig {
 	assistant, err := drafts.WithAssistantClient(&http.Client{Transport: wireTransport(func(req *http.Request) (*http.Response, error) {
 		rig.calls++
 		require.NoError(t, json.NewDecoder(req.Body).Decode(&rig.sent))
+		require.Equal(t, rig.calls, rig.turns(t), "the turn is taken before the provider is called")
+		if rig.fail != nil {
+			return nil, rig.fail
+		}
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(
 			`{"model":"m","content":[{"type":"text","text":"{}"}]}`))}, nil
 	})})
@@ -102,6 +107,41 @@ func (rig *assistantRig) ask() error {
 	return err
 }
 
+// turns is how many turns of the tenant are taken, on whatever day.
+func (rig *assistantRig) turns(t *testing.T) int {
+	t.Helper()
+	var n int
+	require.NoError(t, rig.api.RDB.Database.WithContext(core.WithSystemContext(context.Background())).
+		Raw("SELECT COALESCE(SUM(turns), 0) FROM ai_assistant_daily_turns WHERE tenant_id = ?", "wire-tenant").Scan(&n).Error)
+	return n
+}
+
+// The hundred-and-first question of a day is refused with its own message, and reaches no
+// provider. Drafting has no part in the count.
+func TestAssistantStopsAtTheDailyAllowance(t *testing.T) {
+	rig := newAssistantRig(t)
+	for range model.AssistantTurnsPerDay {
+		require.NoError(t, rig.ask())
+	}
+	err := rig.ask()
+	require.ErrorIs(t, err, errAssistantDaySpent)
+	require.Equal(t, outcomeRateLimited, outcomeFor(err))
+	require.Equal(t, model.AssistantTurnsPerDay, rig.calls)
+	require.Equal(t, model.AssistantTurnsPerDay, rig.turns(t))
+}
+
+// A call that was sent and then failed may have been answered and charged for, so its turn stays
+// taken.
+func TestAnUncertainAssistantCallKeepsItsTurn(t *testing.T) {
+	for name, fail := range map[string]error{"lost answer": io.ErrUnexpectedEOF, "timeout": context.DeadlineExceeded, "cancelled": context.Canceled} {
+		rig := newAssistantRig(t)
+		rig.fail = fail
+		require.Error(t, rig.ask(), name)
+		require.Equal(t, 1, rig.calls, name)
+		require.Equal(t, 1, rig.turns(t), name)
+	}
+}
+
 func TestAssistantGatesReachNoProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -117,6 +157,9 @@ func TestAssistantGatesReachNoProvider(t *testing.T) {
 		{"the tenant opted out again", func(t *testing.T, r *assistantRig) { r.setEnabled(t, false) }, errAssistantNotEnabled},
 		{"the opt-in cannot be read", func(t *testing.T, r *assistantRig) {
 			require.NoError(t, r.api.RDB.Database.Migrator().DropTable("ai_assistant_opt_ins"))
+		}, inference.ErrUnavailable},
+		{"the daily count cannot be read", func(t *testing.T, r *assistantRig) {
+			require.NoError(t, r.api.RDB.Database.Migrator().DropTable("ai_assistant_daily_turns"))
 		}, inference.ErrUnavailable},
 		{"no external routing consent", func(_ *testing.T, r *assistantRig) { r.facts.consent = false }, inference.ErrConsentRequired},
 		{"the model was revoked from the tier", func(t *testing.T, r *assistantRig) {
@@ -141,6 +184,9 @@ func TestAssistantGatesReachNoProvider(t *testing.T) {
 			tc.close(t, rig)
 			require.ErrorIs(t, rig.ask(), tc.want)
 			require.Zero(t, rig.calls, "a provider was called")
+			if rig.api.RDB.Database.Migrator().HasTable("ai_assistant_daily_turns") {
+				require.Zero(t, rig.turns(t), "a refused question took a turn")
+			}
 		})
 	}
 }

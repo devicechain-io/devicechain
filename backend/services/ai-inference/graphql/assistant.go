@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -27,6 +28,8 @@ var (
 	// errAssistantNotEnabled is separate from errAssistantOff because a tenant administrator, not
 	// the operator, is who changes it.
 	errAssistantNotEnabled = aiwire.New(aiwire.CodeNotAllowed, "the Console assistant is not turned on for this tenant")
+	errAssistantDaySpent   = aiwire.New(aiwire.CodeRateLimited, fmt.Sprintf(
+		"this tenant has used its %d assistant questions for today; the count starts again at 00:00 UTC", model.AssistantTurnsPerDay))
 )
 
 // assistantCaller admits a person acting in their own Console session, and returns their claims.
@@ -122,8 +125,8 @@ func (q assistantQuestion) request() (InferenceRequestInput, error) {
 }
 
 // askAssistantModel is the assistant's only way to a provider: one person's question, after every
-// gate, over the assistant's own guarded connection. No operation serves it yet; the operation
-// that does must reserve the tenant's daily allowance first.
+// gate, over the assistant's own guarded connection. It takes one of the tenant's turns of the day
+// right before the provider is called, and never gives one back. No operation serves it yet.
 //
 // A tier's default model answers which model serves the call. It never answers whether the tenant
 // agreed to the assistant: only the tenant's own switch does.
@@ -149,5 +152,19 @@ func (r *SchemaResolver) askAssistantModel(ctx context.Context, question assista
 	if err != nil {
 		return nil, err
 	}
-	return r.inferWith(ctx, r.Assistant, model.FunctionConsoleAssistant, req, assistantOutputTokens)
+	return r.inferWith(ctx, r.Assistant, model.FunctionConsoleAssistant, req, assistantOutputTokens, reserveAssistantTurn)
+}
+
+// reserveAssistantTurn takes a turn of the tenant's day, or refuses. A count that cannot be kept
+// refuses like a day that is spent.
+func reserveAssistantTurn(ctx context.Context) error {
+	ok, err := apiFrom(ctx).ReserveAssistantTurn(ctx)
+	if err != nil {
+		log.Warn().Err(err).Msg("The assistant's daily count could not be kept; the question is refused.")
+		return inference.ErrUnavailable
+	}
+	if !ok {
+		return errAssistantDaySpent
+	}
+	return nil
 }

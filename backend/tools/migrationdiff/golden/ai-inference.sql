@@ -4,6 +4,8 @@ ALTER SEQUENCE "ai-inference".ai_provider_tier_grants_id_seq OWNED BY "ai-infere
 ALTER SEQUENCE "ai-inference".ai_providers_id_seq OWNED BY "ai-inference".ai_providers.id;
 ALTER SEQUENCE "ai-inference".audit_events_id_seq OWNED BY "ai-inference".audit_events.id;
 ALTER SEQUENCE "ai-inference".secrets_id_seq OWNED BY "ai-inference".secrets.id;
+ALTER TABLE ONLY "ai-inference".ai_assistant_daily_turns
+ ADD CONSTRAINT ai_assistant_daily_turns_pkey PRIMARY KEY (tenant_id, day);
 ALTER TABLE ONLY "ai-inference".ai_assistant_opt_ins
  ADD CONSTRAINT ai_assistant_opt_ins_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "ai-inference".ai_function_assignments
@@ -87,6 +89,11 @@ CREATE SEQUENCE "ai-inference".secrets_id_seq
  NO MINVALUE
  NO MAXVALUE
  CACHE 1;
+CREATE TABLE "ai-inference".ai_assistant_daily_turns (
+ tenant_id character varying(128) NOT NULL,
+ day character varying(10) NOT NULL,
+ turns bigint NOT NULL
+);
 CREATE TABLE "ai-inference".ai_assistant_opt_ins (
  tenant_id character varying(128) NOT NULL,
  enabled boolean NOT NULL,

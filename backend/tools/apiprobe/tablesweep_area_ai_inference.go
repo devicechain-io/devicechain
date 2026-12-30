@@ -5,6 +5,8 @@ package main
 
 var tableSweepExemptionsAiInference = tableSweepArea{
 	exemptions: map[string]string{
+		"ai-inference.ai_assistant_daily_turns": "created only by a question to the Console assistant, which no " +
+			"operation serves yet. The purge coverage gate proves the table's tenant column.",
 		"ai-inference.ai_assistant_opt_ins": "created only when a tenant administrator turns the Console " +
 			"assistant on or off, which needs a person's own sign-in session and the instance's Preview " +
 			"switch. The probe leaves both off. The purge coverage gate proves the table's tenant column.",
