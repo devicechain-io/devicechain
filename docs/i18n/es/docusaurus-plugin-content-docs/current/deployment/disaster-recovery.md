@@ -734,9 +734,12 @@ restauración de la base de datos por sí sola devuelve un catálogo cuyo conten
   (`blobStorage.persistence.annotations` del chart la lleva hasta el claim).
 - **Un bucket compatible con S3.** El bucket es tuyo, así que la plataforma no lo copia. Activa el
   versionado y la replicación, o usa el servicio de copia de seguridad de tu proveedor.
-- **Haz la copia después de la copia base de la base de datos con la que va.** Los objetos se
-  escriben una sola vez, así que una copia más reciente que la base de datos contiene algunos
-  objetos que esta no conoce, lo cual no causa daño. Una copia más antigua que la base de datos deja
+- **Haz la copia después de la copia base de la base de datos con la que va.** En Edificios (vista previa),
+  suspende toda edición de edificios desde el punto de corte de la base de datos hasta que termine la
+  copia de objetos, porque la limpieza puede borrar una imagen de planta sustituida en un borrador
+  antes de que se copie. Si falta una imagen de planta tras la restauración, vuelve a subir el mismo
+  archivo al mismo edificio.
+  Una copia más antigua que la base de datos deja
   artefactos que la base de datos lista como disponibles sin contenido detrás. Un dispositivo al que
   se le envíe uno no puede descargarlo. Retira el artefacto y vuelve a declararlo con el mismo
   archivo; asigna de nuevo cualquier actualización que usara el retirado.

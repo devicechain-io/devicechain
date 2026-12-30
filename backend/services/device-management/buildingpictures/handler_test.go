@@ -40,6 +40,13 @@ func (s *captureStore) Put(_ context.Context, key blob.Key, r io.Reader, opts bl
 	return blob.Ref{Backend: "filesystem", Key: "inst/" + key.Tenant + "/" + key.Purpose + "/" + key.ID}, err
 }
 
+func (s *captureStore) Stat(_ context.Context, ref blob.Ref) (blob.Info, error) {
+	if s.data == nil {
+		return blob.Info{}, blob.ErrNotFound
+	}
+	return blob.Info{Key: ref.Key, Size: int64(len(s.data))}, nil
+}
+
 func uploadFixture(t *testing.T, scoped bool) (*Handler, *http.Request, *captureStore) {
 	t.Helper()
 	return tenantUpload(t, "acme", scoped)
@@ -174,6 +181,14 @@ func TestPicturePut(t *testing.T) {
 	require.Equal(t, pic.Bytes, store.data)
 	require.Contains(t, w.Body.String(), pic.SHA256)
 	require.NotContains(t, w.Body.String(), "blob://")
+
+	// A database-only restore keeps the token that the floor plan names.
+	store.data = nil
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	retry := putPicture(h, r)
+	require.Equal(t, 200, retry.Code)
+	require.JSONEq(t, w.Body.String(), retry.Body.String())
+	require.Equal(t, pic.Bytes, store.data)
 }
 
 // stalledBody sends nothing until released, and says when it is first read.
