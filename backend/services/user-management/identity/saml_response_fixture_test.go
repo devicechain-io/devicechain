@@ -43,7 +43,7 @@ func newSamlAnswer(t *testing.T) *samlAnswer {
 }
 
 func samlTrusted(c SamlCert) iam.SamlCertificate {
-	return iam.SamlCertificate{Certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Cert.Raw}))}
+	return iam.SamlCertificate{State: iam.SamlCertificateActive, Certificate: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Cert.Raw}))}
 }
 
 func (a *samlAnswer) at(offset time.Duration) string {

@@ -15,8 +15,8 @@ import (
 
 func TestASamlAnswerIsReadFromItsSignedAssertion(t *testing.T) {
 	a := newSamlAnswer(t)
-	want := &samlAssertion{ResponseID: "_response-1", ID: "_assertion-1", Subject: "person-1", AuthnContext: "urn:mfa",
-		AuthnInstant: a.want.Now.Add(-time.Hour), SessionEnds: a.want.Now.Add(8 * time.Hour), ReplayUntil: a.want.Now.Add(time.Hour + samlSkew)}
+	want := &samlAssertion{ID: "_assertion-1", Subject: "person-1", AuthnContext: "urn:mfa",
+		AuthnInstant: a.want.Now.Add(-time.Hour), SessionEnds: a.want.Now.Add(8 * time.Hour), ReplayUntil: a.want.Now.Add(5*time.Minute + samlSkew)}
 	accept := func(name, doc string) {
 		t.Helper()
 		got, err := a.check(doc)
@@ -66,7 +66,7 @@ func TestASamlSignatureCountsOnlyFromAConfirmedCertificate(t *testing.T) {
 	a.keyInfo = ""
 
 	for name, trusted := range map[string][]iam.SamlCertificate{
-		"nothing confirmed": nil, "unreadable": {{Certificate: "x"}}, "another": {samlTrusted(NewSamlCert(t, nil))},
+		"nothing confirmed": nil, "unreadable": {{State: iam.SamlCertificateActive, Certificate: "x"}}, "another": {samlTrusted(NewSamlCert(t, nil))},
 	} {
 		b := *a
 		b.want.Trusted = trusted
@@ -107,7 +107,8 @@ func TestASamlSignatureCannotBeWrapped(t *testing.T) {
 		"original inside the signature":    {head + inEvil(strings.Replace(sig, "</ds:Signature>", "<ds:Object>"+strings.Replace(signed, sig, "", 1)+"</ds:Object></ds:Signature>", 1)) + tail, "not expected there"},
 		"original inside the evil one":     {head + strings.Replace(evil, "</saml:Assertion>", "<saml:Advice>"+signed+"</saml:Advice></saml:Assertion>", 1) + tail, "not signed exactly once"},
 		"original in an extension":         {head + "<samlp:Extensions>" + signed + "</samlp:Extensions>" + evil + tail, "not expected there"},
-		"original inside the status":       {strings.Replace(head, "</samlp:Status>", "<samlp:StatusDetail>"+signed+"</samlp:StatusDetail></samlp:Status>", 1) + inEvil(strings.ReplaceAll(sig, "#_assertion-1", "#_evil")) + tail, "another place"},
+		"original inside the status":       {strings.Replace(head, "</samlp:Status>", "<samlp:StatusDetail>"+signed+"</samlp:StatusDetail></samlp:Status>", 1) + inEvil(strings.ReplaceAll(sig, "#_assertion-1", "#_evil")) + tail, "Status has an element"},
+		"original inside the key info":     {head + inEvil(strings.NewReplacer("#_assertion-1", "#_evil", "</ds:Signature>", "<ds:KeyInfo>"+strings.Replace(signed, sig, "", 1)+"</ds:KeyInfo></ds:Signature>").Replace(sig)) + tail, "another place"},
 		"the same ID twice":                {head + inEvil(sig)[:0] + strings.Replace(inEvil(sig), `"_evil"`, `"_assertion-1"`, 1) + strings.Replace(signed, sig, "", 1) + tail, "ID is repeated"},
 		"a second ID in a namespace":       {head + strings.Replace(signed, ` ID="_assertion-1"`, ` xmlns:x="urn:x" x:ID="_assertion-1" ID="_evil"`, 1) + tail, "ID is repeated"},
 		"an ID in lower case":              {strings.Replace(head, `<samlp:Status>`, `<samlp:Status id="_assertion-1">`, 1) + signed + tail, "ID is repeated"},
@@ -119,6 +120,7 @@ func TestASamlSignatureCannotBeWrapped(t *testing.T) {
 		"response as the root of another":  {`<x>` + good + `</x>`, "not a Response"},
 		"encrypted assertion":              {head + `<saml:EncryptedAssertion xmlns:saml="` + samlAssertionNS + `"></saml:EncryptedAssertion>` + tail, "encrypted"},
 		"encrypted data":                   {head + `<e:EncryptedData xmlns:e="` + xmlEncNS + `"></e:EncryptedData>` + tail, "encrypted"},
+		"more in the signature's value":    {strings.Replace(good, "</ds:SignatureValue>", "<x></x></ds:SignatureValue>", 1), "SignatureValue has an element"},
 		"undeclared prefix":                {strings.Replace(good, "<samlp:Status>", "<samlp:Status y:a=\"b\">", 1), "undeclared"},
 	} {
 		a.refused(c.doc, c.reason, name)
@@ -152,6 +154,8 @@ func TestASamlSignatureOfAnotherKindIsRefused(t *testing.T) {
 		"a namespaced algorithm": {[]string{`<ds:SignatureMethod Algorithm`, `<ds:SignatureMethod xmlns:x="urn:x" x:Algorithm="` + sha1 + `" Algorithm`}, "foreign attribute"},
 		"a truncated output":     {[]string{`<ds:SignatureMethod Algorithm="` + xmlRsaSha256 + `">`, `<ds:SignatureMethod Algorithm="` + xmlRsaSha256 + `"><ds:HMACOutputLength>1</ds:HMACOutputLength>`}, "not expected there"},
 		"prefixes on SignedInfo": {[]string{`<ds:CanonicalizationMethod Algorithm="` + xmlExcC14N + `">`, `<ds:CanonicalizationMethod Algorithm="` + xmlExcC14N + `"><ec:InclusiveNamespaces xmlns:ec="` + xmlExcC14N + `" PrefixList="x"></ec:InclusiveNamespaces>`}, "InclusiveNamespaces"},
+		"more in the digest":     {[]string{`</ds:DigestValue>`, `<x></x></ds:DigestValue>`}, "DigestValue has an element"},
+		"more in the prefixes":   {[]string{transform(xmlExcC14N), `<ds:Transform Algorithm="` + xmlExcC14N + `"><ec:InclusiveNamespaces xmlns:ec="` + xmlExcC14N + `" PrefixList="xs"><x></x></ec:InclusiveNamespaces></ds:Transform>`}, "InclusiveNamespaces has an element"},
 	} {
 		a := newSamlAnswer(t)
 		a.signedInfo = c.edits
@@ -164,6 +168,63 @@ func TestASamlSignatureOfAnotherKindIsRefused(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A namespace declaration nothing uses is not signed, so anybody can add one to a genuine answer,
+// and the library would read one of these names as the attribute.
+func TestASamlAnswerDeclaresNoPrefixWithTheNameOfAnAttribute(t *testing.T) {
+	a := newSamlAnswer(t)
+	good := a.doc()
+	add := func(at, name string) string { return edit(t, good, []string{at, at + " xmlns:" + name + `="urn:x"`}) }
+	_, err := a.check(add("<ds:Reference", "harmless"))
+	require.NoError(t, err, "the control: the signature does not cover it")
+	for at, names := range map[string][]string{
+		"<ds:SignatureMethod": {"Algorithm", "algorithm"}, "<ds:Reference": {"URI", "Type"}, "<ds:Transforms": {"PrefixList"},
+		"<saml:Assertion": {"ID", "Id", "id", "iD"}, "<samlp:Response": {"ID"},
+	} {
+		for _, name := range names {
+			a.refused(add(at, name), "namespace prefix", at+" "+name)
+		}
+	}
+}
+
+// What is staged or retired does not count, even if a caller passes every certificate there is.
+func TestASamlSignatureCountsOnlyFromAnActiveCertificate(t *testing.T) {
+	a := newSamlAnswer(t)
+	good := a.doc()
+	for _, state := range []iam.SamlCertificateState{iam.SamlCertificateStaged, iam.SamlCertificateRetired, ""} {
+		a.want.Trusted[0].State = state
+		a.refused(good, "confirmed certificate", string(state))
+	}
+	a.want.Trusted[0].State = iam.SamlCertificateActive
+	_, err := a.check(good)
+	require.NoError(t, err)
+	for len(a.want.Trusted) < maxSamlCertificates {
+		a.want.Trusted = append(a.want.Trusted, a.want.Trusted[0])
+	}
+	_, err = a.check(good)
+	require.NoError(t, err)
+	a.want.Trusted = append(a.want.Trusted, a.want.Trusted[0])
+	a.refused(good, "nothing to check it against", "too many")
+}
+
+// The ID is remembered until the first of the two ends has passed, never a moment less.
+func TestASamlAssertionIsRememberedUntilItEnds(t *testing.T) {
+	a := newSamlAnswer(t)
+	for name, c := range map[string]struct {
+		edits []string
+		want  time.Duration
+	}{
+		"the confirmation ends first": {nil, 5 * time.Minute},
+		"the conditions end first":    {[]string{a.at(5 * time.Minute), "9999-12-31T23:59:59Z", a.at(time.Hour), a.at(2 * time.Minute)}, 2 * time.Minute},
+		"within a second":             {[]string{a.at(5 * time.Minute), strings.Replace(a.at(5*time.Minute), "Z", ".000000001Z", 1)}, 5*time.Minute + time.Second},
+	} {
+		b := *a
+		b.assertion = c.edits
+		got, err := b.check(b.doc())
+		require.NoError(t, err, name)
+		require.Equal(t, a.want.Now.Add(c.want+samlSkew), got.ReplayUntil, name)
+	}
+}
+
 // Every statement around the assertion must fit the sign-in, signed or not.
 func TestASamlResponseMustAnswerThisSignIn(t *testing.T) {
 	for _, signed := range []bool{false, true} {
@@ -173,22 +234,24 @@ func TestASamlResponseMustAnswerThisSignIn(t *testing.T) {
 			edits  []string
 			reason string
 		}{
-			"another address":          {[]string{`Destination="` + a.want.AcsURL, `Destination="` + a.want.AcsURL + "/"}, "another address"},
-			"no address":               {[]string{` Destination="` + a.want.AcsURL + `"`, ""}, "another address"},
-			"another request":          {[]string{`InResponseTo="_request-1`, `InResponseTo="_request-2`}, "does not answer"},
-			"nobody asked":             {[]string{` InResponseTo="_request-1"`, ""}, "does not answer"},
-			"another issuer":           {[]string{">" + a.want.Issuer + "<", ">https://evil.example<"}, "issuer"},
-			"another issuer format":    {[]string{`<saml:Issuer xmlns:saml="` + samlAssertionNS + `">`, `<saml:Issuer xmlns:saml="` + samlAssertionNS + `" Format="urn:x">`}, "issuer"},
-			"another version":          {[]string{`Version="2.0"`, `Version="1.1"`}, "version"},
-			"old":                      {[]string{`IssueInstant="` + a.at(0), `IssueInstant="` + a.at(-maxSamlAge-samlSkew-time.Second)}, "just now"},
-			"from the future":          {[]string{`IssueInstant="` + a.at(0), `IssueInstant="` + a.at(samlSkew+time.Second)}, "just now"},
-			"no time":                  {[]string{` IssueInstant="` + a.at(0) + `"`, ""}, "not a time"},
-			"no ID":                    {[]string{` ID="_response-1"`, ""}, "no ID"},
-			"an ID that is no name":    {[]string{`ID="_response-1"`, `ID="1 2"`}, "malformed"},
-			"refused by the provider":  {[]string{"status:Success", "status:Responder"}, "did not sign the person in"},
-			"success under a refusal":  {[]string{`<samlp:StatusCode Value="` + samlStatusSuccess + `">`, `<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"><samlp:StatusCode Value="` + samlStatusSuccess + `"></samlp:StatusCode>`}, "did not sign the person in"},
-			"no status":                {[]string{`<samlp:Status><samlp:StatusCode Value="` + samlStatusSuccess + `"></samlp:StatusCode></samlp:Status>`, ""}, "one Status"},
-			"another protocol version": {[]string{samlProtocolNS, "urn:oasis:names:tc:SAML:1.0:protocol"}, "not a Response"},
+			"another address":            {[]string{`Destination="` + a.want.AcsURL, `Destination="` + a.want.AcsURL + "/"}, "another address"},
+			"no address":                 {[]string{` Destination="` + a.want.AcsURL + `"`, ""}, "another address"},
+			"another request":            {[]string{`InResponseTo="_request-1`, `InResponseTo="_request-2`}, "does not answer"},
+			"nobody asked":               {[]string{` InResponseTo="_request-1"`, ""}, "does not answer"},
+			"another issuer":             {[]string{">" + a.want.Issuer + "<", ">https://evil.example<"}, "issuer"},
+			"another issuer format":      {[]string{`<saml:Issuer xmlns:saml="` + samlAssertionNS + `">`, `<saml:Issuer xmlns:saml="` + samlAssertionNS + `" Format="urn:x">`}, "issuer"},
+			"another version":            {[]string{`Version="2.0"`, `Version="1.1"`}, "version"},
+			"old":                        {[]string{`IssueInstant="` + a.at(0), `IssueInstant="` + a.at(-maxSamlAge-samlSkew-time.Second)}, "just now"},
+			"from the future":            {[]string{`IssueInstant="` + a.at(0), `IssueInstant="` + a.at(samlSkew+time.Second)}, "just now"},
+			"no time":                    {[]string{` IssueInstant="` + a.at(0) + `"`, ""}, "not a time"},
+			"no ID":                      {[]string{` ID="_response-1"`, ""}, "no ID"},
+			"an ID that is no name":      {[]string{`ID="_response-1"`, `ID="1 2"`}, "malformed"},
+			"refused by the provider":    {[]string{"status:Success", "status:Responder"}, "did not sign the person in"},
+			"success under a refusal":    {[]string{`<samlp:StatusCode Value="` + samlStatusSuccess + `">`, `<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Responder"><samlp:StatusCode Value="` + samlStatusSuccess + `"></samlp:StatusCode>`}, "did not sign the person in"},
+			"success with more under it": {[]string{`"></samlp:StatusCode>`, `"><samlp:StatusCode Value="x"></samlp:StatusCode></samlp:StatusCode>`}, "StatusCode has an element"},
+			"more in the status":         {[]string{`</samlp:Status>`, `<samlp:StatusDetail></samlp:StatusDetail></samlp:Status>`}, "Status has an element"},
+			"no status":                  {[]string{`<samlp:Status><samlp:StatusCode Value="` + samlStatusSuccess + `"></samlp:StatusCode></samlp:Status>`, ""}, "one Status"},
+			"another protocol version":   {[]string{samlProtocolNS, "urn:oasis:names:tc:SAML:1.0:protocol"}, "not a Response"},
 		} {
 			if signed && name == "no ID" || signed && name == "an ID that is no name" {
 				continue // its signature would have nothing to name
@@ -230,7 +293,7 @@ func TestASamlAssertionMustBeForThisServiceAndThisMoment(t *testing.T) {
 		"confirmed for nobody":       {[]string{` InResponseTo="_request-1"`, ""}, "does not answer"},
 		"confirmation over":          {[]string{a.at(5 * time.Minute), a.at(-samlSkew)}, "SubjectConfirmationData is not valid now"},
 		"confirmation without end":   {[]string{` NotOnOrAfter="` + a.at(5*time.Minute) + `"`, ""}, "NotOnOrAfter is not a time"},
-		"confirmation not yet":       {[]string{`<saml:SubjectConfirmationData InResponseTo="_request-1"`, `<saml:SubjectConfirmationData InResponseTo="_request-1" NotBefore="` + a.at(samlSkew+time.Second) + `"`}, "SubjectConfirmationData is not valid now"},
+		"confirmation with a start":  {[]string{`<saml:SubjectConfirmationData InResponseTo="_request-1"`, `<saml:SubjectConfirmationData InResponseTo="_request-1" NotBefore="` + a.at(-time.Minute) + `"`}, "has a NotBefore"},
 		"holder of key":              {[]string{samlBearer, "urn:oasis:names:tc:SAML:2.0:cm:holder-of-key"}, "bearer"},
 		"two confirmations":          {[]string{confirmation, `<saml:SubjectConfirmation Method="x"></saml:SubjectConfirmation>` + confirmation}, "2 SubjectConfirmation"},
 		"a transient subject":        {[]string{"nameid-format:persistent", "nameid-format:transient"}, "persistent"},
@@ -247,6 +310,9 @@ func TestASamlAssertionMustBeForThisServiceAndThisMoment(t *testing.T) {
 		"authenticated tomorrow":     {[]string{`AuthnInstant="` + a.at(-time.Hour), `AuthnInstant="` + a.at(samlSkew+time.Second)}, "not yet"},
 		"the session ended":          {[]string{a.at(8 * time.Hour), a.at(0)}, "session has ended"},
 		"no authentication":          {[]string{`<saml:AuthnContext><saml:AuthnContextClassRef>urn:mfa</saml:AuthnContextClassRef></saml:AuthnContext>`, ""}, "0 AuthnContext"},
+		"an unnamed way":             {[]string{">urn:mfa<", "><"}, "way the person authenticated"},
+		"a way with a space":         {[]string{">urn:mfa<", ">urn:mfa urn:x<"}, "way the person authenticated"},
+		"a long way":                 {[]string{">urn:mfa<", ">" + strings.Repeat("m", maxSamlAuthnContext+1) + "<"}, "way the person authenticated"},
 		"an unknown statement":       {[]string{`<saml:AttributeStatement>`, `<saml:AuthzDecisionStatement></saml:AuthzDecisionStatement><saml:AttributeStatement>`}, "not expected there"},
 	} {
 		b := *a
@@ -326,8 +392,6 @@ func TestNoChangedByteChangesWhatASamlAnswerSays(t *testing.T) {
 				continue
 			}
 			accepted++
-			// Of the unsigned response only its own ID is reported.
-			got.ResponseID = want.ResponseID
 			require.Equal(t, want, got, "byte %d as %q", i, to)
 		}
 	}

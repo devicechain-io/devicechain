@@ -21,6 +21,7 @@ import (
 const (
 	maxSamlResponseForm = 400 << 10
 	maxSamlNameID       = 256
+	maxSamlAuthnContext = 256
 	samlSkew            = time.Minute
 	maxSamlAge          = 5 * time.Minute
 	maxSamlConditions   = 24 * time.Hour
@@ -61,13 +62,13 @@ type samlExpected struct {
 
 func (w *samlExpected) complete() bool {
 	return w.Issuer != "" && w.Audience != "" && w.AcsURL != "" && w.RequestID != "" &&
-		len(w.Trusted) > 0 && !w.Now.IsZero() && w.MaxAuthnAge > 0
+		len(w.Trusted) > 0 && len(w.Trusted) <= maxSamlCertificates && !w.Now.IsZero() && w.MaxAuthnAge > 0
 }
 
-// samlAssertion is what a verified answer says. Nothing here has been looked up: that the ID was
+// samlAssertion is what a verified answer says, all of it from the signed assertion. Nothing here has been looked up: that the ID was
 // not used before, and whom the subject is linked to, are the caller's to decide.
 type samlAssertion struct {
-	ResponseID, ID string
+	ID string
 	// Subject is the persistent NameID.
 	Subject      string
 	AuthnContext string
@@ -128,13 +129,13 @@ func verifySamlResponse(form string, want samlExpected) (*samlAssertion, error) 
 	if err := checkSamlEnvelope(response, &want); err != nil {
 		return nil, err
 	}
-	out, err := readSamlAssertion(signed, &want)
-	if err != nil {
-		return nil, err
-	}
-	out.ResponseID, _ = response.attr("ID")
-	return out, nil
+	return readSamlAssertion(signed, &want)
 }
+
+// samlReservedPrefixes are no names for a namespace prefix here. The signature library and its
+// XML tree look attributes up by their local name, so they take xmlns:Algorithm for Algorithm;
+// and a declaration nothing uses is not part of what was signed, so anybody can add one.
+var samlReservedPrefixes = []string{"Algorithm", "URI", "PrefixList", "Type", "ID"}
 
 // samlTree is an element with its names resolved. Text is everything between the tags with the
 // comments left out, which is what an exclusive canonicalization without comments signs: a comment
@@ -152,6 +153,11 @@ func samlTree(el *etree.Element) (*xmlNode, error) {
 				continue
 			}
 		case "xmlns":
+			for _, reserved := range samlReservedPrefixes {
+				if strings.EqualFold(a.Key, reserved) {
+					return nil, samlRefused("it declares a namespace prefix with the name of an attribute")
+				}
+			}
 			continue
 		case "xml":
 			name.Space = xmlNamespaceNS
@@ -298,7 +304,10 @@ func (n *xmlNode) checkStatus() error {
 	if code, _ := codes[0].attr("Value"); code != samlStatusSuccess {
 		return samlRefused("the provider did not sign the person in")
 	}
-	return nil
+	if err := codes[0].expect(); err != nil {
+		return err
+	}
+	return status[0].expect(childRule{samlProtocolNS, "StatusCode", 1, 1}, childRule{samlProtocolNS, "StatusMessage", 0, 1})
 }
 
 // checkSamlEnvelope checks the response around the assertion. Without a signature of its own
@@ -407,11 +416,17 @@ func readSamlAssertion(a *xmlNode, want *samlExpected) (*samlAssertion, error) {
 	if err != nil {
 		return nil, err
 	}
-	if confirmed.After(conditions) {
-		conditions = confirmed
+	// Both have to hold, so the assertion is over with the first that ends. Up to a whole second,
+	// so that no column it is stored in can cut it short.
+	ends := conditions
+	if confirmed.Before(ends) {
+		ends = confirmed
 	}
-	out.ReplayUntil = conditions.Add(samlSkew)
-	return out, out.readAuthn(a.first(samlAssertionNS, "AuthnStatement"), want)
+	out.ReplayUntil = ends.Add(samlSkew + time.Second - time.Nanosecond).Truncate(time.Second)
+	if err := out.readAuthn(a.first(samlAssertionNS, "AuthnStatement"), want); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // readSubject reads who it is about and checks that the answer was meant for this sign-in. It
@@ -458,6 +473,10 @@ func (out *samlAssertion) readSubject(s *xmlNode, want *samlExpected) (time.Time
 	}
 	if err := data.answers(want); err != nil {
 		return none, err
+	}
+	// The bearer profile forbids a start here.
+	if _, ok := data.attr("NotBefore"); ok {
+		return none, samlRefused("the subject's confirmation has a NotBefore")
 	}
 	_, until, err := data.within(want.Now, false)
 	return until, err
@@ -517,6 +536,11 @@ func (out *samlAssertion) readAuthn(s *xmlNode, want *samlExpected) (err error) 
 	if err := c.expect(childRule{samlAssertionNS, "AuthnContextClassRef", 1, 1}, childRule{samlAssertionNS, "AuthenticatingAuthority", 0, 10}); err != nil {
 		return err
 	}
-	out.AuthnContext, err = c.first(samlAssertionNS, "AuthnContextClassRef").leaf()
-	return err
+	if out.AuthnContext, err = c.first(samlAssertionNS, "AuthnContextClassRef").leaf(); err != nil {
+		return err
+	}
+	if out.AuthnContext == "" || len(out.AuthnContext) > maxSamlAuthnContext || strings.ContainsFunc(out.AuthnContext, notInIdentifier) {
+		return samlRefused("the way the person authenticated is empty, too long or has spaces")
+	}
+	return nil
 }

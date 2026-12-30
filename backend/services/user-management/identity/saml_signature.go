@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 
 	"github.com/devicechain-io/dc-microservice/x509trust"
+	"github.com/devicechain-io/dc-user-management/iam"
 	dsig "github.com/russellhaering/goxmldsig"
 	"github.com/russellhaering/goxmldsig/etreeutils"
 )
@@ -27,6 +28,9 @@ func checkSamlSignature(sig *xmlNode, id string) error {
 	if err := sig.expect(one("SignedInfo"), one("SignatureValue"), childRule{xmlDsigNS, "KeyInfo", 0, 1}); err != nil {
 		return err
 	}
+	if _, err := sig.first(xmlDsigNS, "SignatureValue").leaf(); err != nil {
+		return err
+	}
 	info := sig.first(xmlDsigNS, "SignedInfo")
 	if err := info.walk(func(n *xmlNode) error {
 		for _, a := range n.attrs {
@@ -43,6 +47,9 @@ func checkSamlSignature(sig *xmlNode, id string) error {
 	}
 	ref := info.first(xmlDsigNS, "Reference")
 	if err := ref.expect(one("Transforms"), one("DigestMethod"), one("DigestValue")); err != nil {
+		return err
+	}
+	if _, err := ref.first(xmlDsigNS, "DigestValue").leaf(); err != nil {
 		return err
 	}
 	if uri, _ := ref.attr("URI"); uri != "#"+id {
@@ -73,6 +80,11 @@ func checkSamlSignature(sig *xmlNode, id string) error {
 		if err := m.n.expect(childRule{xmlExcC14N, "InclusiveNamespaces", 0, allowed}); err != nil {
 			return err
 		}
+		for _, prefixes := range m.n.children {
+			if _, err := prefixes.leaf(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -98,6 +110,10 @@ func verifySamlSignature(n *xmlNode, want *samlExpected) (*xmlNode, error) {
 		}
 	}
 	for _, c := range want.Trusted {
+		// Trusted holds nothing else, unless a caller takes the wrong list.
+		if c.State != iam.SamlCertificateActive {
+			continue
+		}
 		_, certs, err := x509trust.ParseCertificates(c.Certificate)
 		if err != nil || len(certs) != 1 {
 			continue
