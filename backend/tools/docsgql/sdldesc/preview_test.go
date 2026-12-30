@@ -21,7 +21,7 @@ func TestPreviewSurfaceDescriptionsAreComplete(t *testing.T) {
 			"Query.buildingReportedPositions", "BuildingReportedPosition", "BuildingReportedPositionStatus",
 			"BuildingPlan.roomFences", "RoomFence", "RoomFenceRequest", "RoomFenceChange",
 			"Query.previewBuildingPublication", "Mutation.bindRoomFence", "Mutation.retireRoomFence",
-			"Mutation.publishBuilding",
+			"Mutation.publishBuilding", "Mutation.refreshBuildingFrame",
 			"Query.previewDelegatedAlarmAck", "Query.delegatedAlarmAckReceipt",
 			"Query.delegatedAlarmAckReceipts", "Query.delegatedAlarmAckForReview",
 			"Mutation.submitDelegatedAlarmAck", "Mutation.approveDelegatedAlarmAck",

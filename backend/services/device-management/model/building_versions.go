@@ -54,13 +54,20 @@ func publicationPlan(tx *gorm.DB, raw []byte) (*buildingPlan, error) {
 	return plan, nil
 }
 
-func lockPlanReferences(tx *gorm.DB, b *Building, plan *buildingPlan) error {
+func lockPlanFrame(tx *gorm.DB, b *Building, plan *buildingPlan) (*LocalFrame, error) {
 	frame, err := rdb.LockPinned[LocalFrame](tx, b.FrameId, "SHARE")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if plan.Frame.ID != fmt.Sprint(frame.ID) || plan.Frame.Token != frame.Token {
-		return ErrBuildingConflict
+		return nil, ErrBuildingConflict
+	}
+	return frame, nil
+}
+
+func lockPlanReferences(tx *gorm.DB, b *Building, plan *buildingPlan) error {
+	if _, err := lockPlanFrame(tx, b, plan); err != nil {
+		return err
 	}
 	if err := lockBuildingAreas(tx, plan); err != nil {
 		return err

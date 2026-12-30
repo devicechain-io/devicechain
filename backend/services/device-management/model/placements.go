@@ -228,7 +228,7 @@ func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Buil
 		}
 		if !p.fits(plan) {
 			lost = append(lost, p.ID)
-		} else if p.InferredAt == nil || prior.Z == plan.floor(p.FloorKey).Z {
+		} else if p.InferredAt == nil || (old.Frame == plan.Frame && prior.Z == plan.floor(p.FloorKey).Z) {
 			continue
 		}
 		if p.InferredAt != nil {

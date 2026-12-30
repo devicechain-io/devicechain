@@ -117,6 +117,35 @@ func TestRoomFenceStepUpWire(t *testing.T) {
 	})
 }
 
+const refreshFrame = `mutation($ts:String!){refreshBuildingFrame(token:"hq",expectedUpdatedAt:$ts){updatedAt}}`
+
+func TestRefreshBuildingFrameScope(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		b, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		c, _ := auth.ClaimsFromContext(ctx)
+		c.ScopeAnchors = []string{"customer:west"}
+		e := onlyError(t, execServed(t, ctx, refreshFrame, map[string]any{"ts": *gql.FormatTime(b.UpdatedAt)}))
+		require.Equal(t, "SCOPE_UNSUPPORTED", e.Extensions["reason"])
+	})
+}
+
+func TestRefreshBuildingFrameWithoutFences(t *testing.T) {
+	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
+		t.Setenv("DC_BUILDINGS_ROOM_FENCES", "false")
+		b, err := api.BuildingByToken(ctx, "hq")
+		require.NoError(t, err)
+		_, err = api.UpdateLocalFrame(ctx, "site", &model.LocalFrameUpdateRequest{Latitude: gql.OptionalFloat64{Set: true, Value: new(48.0)}})
+		require.NoError(t, err)
+		vars := map[string]any{"ts": *gql.FormatTime(b.UpdatedAt)}
+		writer := auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Username: "editor", Tenant: "acme", Authorities: []string{"device:write"}})
+		res := serve(t, writer, refreshFrame, vars)
+		requireServed(t, res, "refresh")
+		require.NotEqual(t, vars["ts"], res.data["refreshBuildingFrame"].(map[string]any)["updatedAt"])
+		require.Equal(t, "STALE_WRITE", onlyError(t, execServed(t, writer, refreshFrame, vars)).Extensions["code"])
+	})
+}
+
 func TestRoomFencePublication(t *testing.T) {
 	roomWire(t, func(t *testing.T, ctx context.Context, api *model.Api) {
 		keys := []string{"a", "b"}
@@ -140,6 +169,25 @@ func TestRoomFencePublication(t *testing.T) {
 			require.Equal(t, keys[i], a["roomKey"])
 			require.Equal(t, tokens[i], a["fenceToken"])
 			require.Equal(t, model.GeoFenceGeometryHash([]byte(a["geometry"].(string))), a["geometryDigest"])
+			delete(a, "roomKey")
+			delete(a, "geometry")
+		}
+		_, err = api.UpdateLocalFrame(ctx, "site", &model.LocalFrameUpdateRequest{Latitude: gql.OptionalFloat64{Set: true, Value: new(48.0)}})
+		require.NoError(t, err)
+		require.Contains(t, onlyError(t, execServed(t, ctx, previewRooms, vars)).Message, "refreshBuildingFrame")
+		refreshed := serve(t, ctx, refreshFrame, vars)
+		requireServed(t, refreshed, "refresh")
+		vars["ts"] = refreshed.data["refreshBuildingFrame"].(map[string]any)["updatedAt"]
+		vars["a"] = rows
+		require.Contains(t, onlyError(t, execServed(t, ctx, publishRooms, vars)).Message, "previewBuildingPublication")
+		res = serve(t, ctx, previewRooms, vars)
+		requireServed(t, res, "review moved rooms")
+		rows = res.data["previewBuildingPublication"].([]any)
+		require.Len(t, rows, 2)
+		for i, row := range rows {
+			a := row.(map[string]any)
+			require.Equal(t, tokens[i], a["fenceToken"])
+			require.EqualValues(t, 2, a["frameRevision"])
 			delete(a, "roomKey")
 			delete(a, "geometry")
 		}
