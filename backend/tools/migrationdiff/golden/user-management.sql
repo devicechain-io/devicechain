@@ -1104,8 +1104,8 @@ CREATE TABLE "user-management".iam_saml_certificates (
  fingerprint character varying(64) NOT NULL,
  key_digest character varying(64) NOT NULL,
  certificate text NOT NULL,
- not_before timestamp with time zone,
- not_after timestamp with time zone,
+ not_before timestamp with time zone NOT NULL,
+ not_after timestamp with time zone NOT NULL,
  state character varying(16) NOT NULL,
  staged_at timestamp with time zone NOT NULL,
  staged_by character varying(256) NOT NULL,
@@ -1127,7 +1127,8 @@ CREATE TABLE "user-management".iam_saml_connections (
  pending_sso_url character varying(2048) DEFAULT ''::character varying NOT NULL,
  enabled boolean DEFAULT false NOT NULL,
  trust_revision bigint DEFAULT 1 NOT NULL,
- CONSTRAINT chk_iam_saml_connections_enabled CHECK (((NOT enabled) OR (((sso_url)::text <> ''::text) AND (sso_url_approved_at IS NOT NULL))))
+ CONSTRAINT chk_iam_saml_connections_enabled CHECK (((NOT enabled) OR ((sso_url)::text <> ''::text))),
+ CONSTRAINT chk_iam_saml_connections_sso_url CHECK ((((sso_url)::text = ''::text) OR ((sso_url_approved_at IS NOT NULL) AND ((sso_url_approved_by)::text <> ''::text))))
 );
 CREATE TABLE "user-management".iam_service_account_roles (
  service_account_id bigint NOT NULL,
