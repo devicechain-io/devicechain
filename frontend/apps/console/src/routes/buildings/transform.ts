@@ -74,8 +74,14 @@ export function scaleBar(pixelsPerMetre: number, room: number): { metres: number
   return { metres, width: metres * pixelsPerMetre };
 }
 
-/** To the millimetre, as places are stored. */
-export const mm = (metres: number) => Math.round(metres * 1000) / 1000 + 0;
+/** To the millimetre, as the server stores places: by the digits of the number, and a half goes away from zero. */
+export function mm(metres: number): number {
+  const text = String(Math.abs(metres));
+  // Written with a power only when it is less than a thousandth of a millimetre, or no length at all.
+  if (text.includes('e')) return Math.abs(metres) < 1 ? 0 : metres;
+  const [whole, parts = ''] = text.split('.');
+  return Math.sign(metres) * (Number(whole + parts.slice(0, 3).padEnd(3, '0')) + (parts[3] >= '5' ? 1 : 0)) / 1000 + 0;
+}
 
 /** Undoes toPixels, to the millimetre. */
 export function toMetres({ originX, originY, metresPerPixel, turnDegrees }: Backdrop, [px, py]: Point): Point {

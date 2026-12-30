@@ -16,7 +16,7 @@ import { equipmentAt, footprint, isDrawable } from './equipment';
 import type { FloorSelection } from './floor-selection';
 import { spokenEquipment, type LiveEquipment } from './live-equipment';
 import { EquipmentSymbol, Footprint } from './PlanEquipment';
-import { boundsOf, hasPlace, labelWidth, placeSymbols, tagTexts, weight } from './plan-symbols';
+import { boundsOf, covers, hasPlace, labelWidth, placeSymbols, tagTexts, weight } from './plan-symbols';
 import { Picture, Room, RoomName, ScaleBar, nameRect } from './PlanParts';
 import { readingText, shownReading, spokenDevice, type PlanDevice } from './plan-device';
 import { NO_PICTURE, areaOf, fitted, fromScreen, toMetres, toPixels, toScreen, type Backdrop, type Point } from './transform';
@@ -107,8 +107,11 @@ export function PlanView({ rooms, label: heading, devices, equipment = NONE, pic
 
   function onRoomClick(event: MouseEvent<SVGElement>, room: string) {
     const edge = event.currentTarget.ownerSVGElement?.getBoundingClientRect();
-    const point = toMetres(lie, fromScreen(view, [event.clientX - (edge?.left ?? 0), event.clientY - (edge?.top ?? 0)]));
-    const body = onEquipment && equipmentAt(bodies.map((one) => one.body), point, REACH / pixelsPerMetre);
+    const [x, y] = [event.clientX - (edge?.left ?? 0), event.clientY - (edge?.top ?? 0)];
+    const point = toMetres(lie, fromScreen(view, [x, y]));
+    // A small sign lets the click through to here. What it stands for goes before the outline under it.
+    const signed = bodies.find(({ body: { key } }) => covers(symbols.get(key), x, y))?.body;
+    const body = onEquipment && (signed ?? equipmentAt(bodies.map((one) => one.body), point, REACH / pixelsPerMetre));
     if (body) onEquipment(body);
     else onRoom(room);
   }

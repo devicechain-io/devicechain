@@ -81,9 +81,12 @@ export const NEW_LIMIT: Limit = { value: NaN, level: 'warning' };
 /** Seconds after which a reading no longer speaks for now. */
 export const STALE = [60, 86_400] as const;
 
+/** Whether the server takes this name: it counts characters, not their parts. */
+export const isMetric = (key: string) => [...key].length <= 128 && !key.includes('\0');
+
 export type BindingProblem = 'metric' | 'scale' | 'onAt' | 'stale' | 'limits';
 export function bindingProblem(kind: Kind | 'pipe', { device, metricKey, onAt, thresholds, staleAfterSeconds: stale, min, max }: Binding): BindingProblem | null {
-  if (device && !metricKey.trim()) return 'metric';
+  if ((device && !metricKey.trim()) || !isMetric(metricKey)) return 'metric';
   if (kind === 'tank' && (device || min !== undefined || max !== undefined) && !(min! < max!)) return 'scale';
   if (onAt !== undefined && !Number.isFinite(onAt)) return 'onAt';
   if (!(Number.isInteger(stale) && stale >= STALE[0] && stale <= STALE[1])) return 'stale';
@@ -93,10 +96,16 @@ export function bindingProblem(kind: Kind | 'pipe', { device, metricKey, onAt, t
 /** Another device has other metrics: which one counts is asked again. */
 export const linkedTo = (binding: Binding, device: NonNullable<Binding['device']>): Binding => (binding.device?.id === device.id ? binding : { ...binding, device, metricKey: '' });
 
-/** Without its device. The settings stay for the next one, unless the server would refuse them as they are. */
-export function unlinked(kind: Kind | 'pipe', { device: _, ...binding }: Binding): Binding {
-  const left = { ...binding, metricKey: '' };
-  return bindingProblem(kind, left) ? NO_BINDING : left;
+/**
+ * Without its device. The settings stay for the next one. Only what the server would refuse goes, each on its
+ * own: without a device there is no field to put it right. One end of a scale says nothing without the other.
+ */
+export function unlinked(kind: Kind | 'pipe', { device: _, min, max, ...binding }: Binding): Binding {
+  let left: Binding = { ...binding, metricKey: '', ...(min! < max! && { min, max }) };
+  const thresholds = left.thresholds.filter(({ value }, i, all) => Number.isFinite(value) && all.findIndex((other) => other.value === value) === i);
+  left = { ...left, thresholds };
+  if (bindingProblem(kind, left) === 'onAt') left = { ...left, onAt: NO_BINDING.onAt };
+  return bindingProblem(kind, left) === 'stale' ? { ...left, staleAfterSeconds: NO_BINDING.staleAfterSeconds } : left;
 }
 
 /** As the server wants it: its limits in rising order. */
@@ -165,17 +174,18 @@ export function footprint(body: Shape): { ring: Point[]; front: Point } {
 
 function turned({ base: [x, y], yawDegrees }: Shape, right: number, ahead: number): Point {
   const turn = (yawDegrees * Math.PI) / 180;
-  return [x + right * Math.cos(turn) + ahead * Math.sin(turn), y - right * Math.sin(turn) + ahead * Math.cos(turn)];
+  return [x + (right * Math.cos(turn) + ahead * Math.sin(turn)), y + (ahead * Math.cos(turn) - right * Math.sin(turn))];
 }
 
 const THROUGH: Record<Port, Metres3> = { in: [0, -0.5, 0.5], out: [0, 0.5, 0.5] };
 /** Parts of width, depth and height from the middle of the underside. The same table as the server's `equipmentPorts`. */
 const PORT_PLACES: Record<Kind, Record<Port, Metres3>> = { pump: THROUGH, fan: THROUGH, valve: THROUGH, tank: { in: [0, 0, 1], out: THROUGH.out } };
 
-export function portPlace(body: Equipment, port: Port): Metres3 {
-  const [right, ahead, up] = PORT_PLACES[body.kind][port];
-  const [width, depth, height] = body.size;
-  return mm3([...turned(body, right * width, ahead * depth), body.base[2] + up * height]);
+/** To the millimetre, from what the server stores: it rounds place and size first and the port after that. */
+export function portPlace({ kind, yawDegrees, ...body }: Equipment, port: Port): Metres3 {
+  const [right, ahead, up] = PORT_PLACES[kind][port];
+  const [base, size] = [mm3(body.base), mm3(body.size)];
+  return mm3([...turned({ base, size, yawDegrees }, right * size[0], ahead * size[1]), base[2] + up * size[2]]);
 }
 
 /** Whether there is an outline to draw. */
@@ -198,6 +208,8 @@ export const MAX_BENDS = 14;
 export const MAX_PIECES = 1000;
 /** Metres. */
 export const DIAMETER = [0.01, 1] as const;
+/** From the zero point, in metres. */
+const FARTHEST = 10_000;
 export const piecesOf = (pipes: readonly Pipe[]) => pipes.reduce((sum, { bends }) => sum + bends.length + 1, 0);
 
 /** Without ends: where it starts and where it goes is for someone to say. */
@@ -229,18 +241,18 @@ export function pipeProblem(pipe: Pipe, floor: Floor, bodies: readonly Equipment
   if (!pipe.bends.every(isPlace3)) return 'pipe_bend';
   const way = [from, ...pipe.bends.map(mm3), to];
   const { origin: [originX, originY], ...picture } = floor.backdrop;
-  if (reachesOutside(way.map(([x, y]) => [x, y]), { originX, originY, ...picture }, picture)) return 'pipe_outside';
+  if (way.some(([x, y]) => Math.hypot(x, y) > FARTHEST) || reachesOutside(way.map(([x, y]) => [x, y]), { originX, originY, ...picture }, picture)) return 'pipe_outside';
   if (way.some(([, , up]) => up < 0 || up > mm(floor.height))) return 'pipe_height';
   if (way.some((place, i) => i > 0 && place.every((n, axis) => n === way[i - 1][axis]))) return 'pipe_twice';
   const problem = bindingProblem('pipe', pipe.binding);
   return problem && `equipment_${problem}`;
 }
 
-/** The nearest port of these: a point beside all of them still means one. */
-export function portAt(bodies: readonly Equipment[], [x, y]: Point): PipeEnd | undefined {
+/** The nearest port of these within reach. */
+export function portAt(bodies: readonly Equipment[], [x, y]: Point, reach: number): PipeEnd | undefined {
   const far = ([px, py]: Metres3) => Math.hypot(px - x, py - y);
   return bodies.filter(isDrawable).flatMap((body) => PORTS.map((port) => ({ equipmentKey: body.key, port, far: far(portPlace(body, port)) })))
-    .sort((a, b) => a.far - b.far).map(({ equipmentKey, port }) => ({ equipmentKey, port }))[0];
+    .filter(({ far: beside }) => beside <= reach).sort((a, b) => a.far - b.far).map(({ equipmentKey, port }) => ({ equipmentKey, port }))[0];
 }
 
 /** The pipe that passes nearest to a point, within reach. */
@@ -254,8 +266,12 @@ export function pipeAt(pipes: readonly Pipe[], bodies: readonly Equipment[], [x,
   return pipes.map((pipe) => ({ pipe, beside: far(pipe) - pipe.diameter / 2 })).filter(({ beside }) => beside <= reach).sort((a, b) => a.beside - b.beside)[0]?.pipe;
 }
 
+/** What a click means: what is right under it, and only then what is near. A thin pipe is drawn wider than it is. */
+export const pieceAt = (bodies: readonly Equipment[], pipes: readonly Pipe[], point: Point, reach: number): Equipment | Pipe | undefined =>
+  equipmentAt(bodies, point, 0) ?? pipeAt(pipes, bodies, point, reach / 4) ?? equipmentAt(bodies, point, reach) ?? pipeAt(pipes, bodies, point, reach);
+
 /**
- * Changes what stands in the building and nothing else. A plan with equipment has version 3. When the last of
+ * Changes what stands in the building and nothing else. A pipe goes with its floor and with what it starts or ends at. A plan with equipment has version 3. When the last of
  * it goes from a plan the server does not have as version 3 yet, the plan is again what it was.
  */
 export function withEquipment(work: PlanWork, change: (equipment: Equipment[]) => Equipment[]): PlanWork {
@@ -263,7 +279,7 @@ export function withEquipment(work: PlanWork, change: (equipment: Equipment[]) =
   const equipment = change(before);
   const there = new Set(equipment.map(({ key }) => key));
   // An end that is still to be chosen is not one that lost its equipment.
-  const left = pipes?.filter((pipe) => [pipe.from, pipe.to].every(({ equipmentKey: key }) => key === '' || there.has(key)));
+  const left = pipes?.filter((pipe) => rest.floors.some(({ key }) => key === pipe.floorKey) && [pipe.from, pipe.to].every(({ equipmentKey: key }) => key === '' || there.has(key)));
   if (equipment.length === 0 && work.saved.schemaVersion !== 3) return { ...work, plan: { ...rest, schemaVersion: rest.floors.length === 1 ? 1 : 2 } };
   return { ...work, plan: { ...rest, schemaVersion: 3, equipment, ...(left && { pipes: left }) } };
 }
