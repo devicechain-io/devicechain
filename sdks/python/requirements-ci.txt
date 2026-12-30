@@ -1,0 +1,14 @@
+# Copyright The DeviceChain Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# What the python-device-sdk CI job installs before the SDK itself, with
+# --require-hashes: the SDK's build backend and its runtime dependency. The ranges
+# users get are in pyproject.toml; `pip check` in the job fails if a pin here no
+# longer satisfies them. To bump a version, replace its hashes with every
+# `urls[].digests.sha256` from https://pypi.org/pypi/<name>/<version>/json.
+paho-mqtt==2.1.0 \
+    --hash=sha256:12d6e7511d4137555a3f6ea167ae846af2c7357b10bc6fa4f7c3968fc1723834 \
+    --hash=sha256:6db9ba9b34ed5bc6b6e3812718c7e06e2fd7444540df2455d2c51bd58808feee
+setuptools==84.2.1 \
+    --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2

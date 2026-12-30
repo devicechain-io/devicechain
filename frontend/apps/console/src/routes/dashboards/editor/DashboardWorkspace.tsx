@@ -1531,7 +1531,7 @@ export function DashboardWorkspace({
       fullBleed
     >
       {viewportWidth !== undefined && (
-        <div role="status" aria-live="polite" className="shrink-0 border-b border-border px-6 py-2 text-sm">
+        <div role="status" aria-live="polite" className="max-h-[30dvh] shrink-0 overflow-y-auto border-b border-border px-6 py-2 text-sm">
           <p className="font-medium">{t('workspaceViewportFindings', { width: viewportWidth })}</p>
           {viewportFindings.length === 0 ? <p>{t('workspaceViewportNoFindings')}</p> : (
             <ul className="list-inside list-disc">

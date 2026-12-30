@@ -63,6 +63,7 @@ import { recordName } from '@/lib/record-name';
 
 // The change-review panel and its catalog load only when the tab is opened, so the profile page's
 // first download does not carry a Preview feature most visits never open.
+const OutcomeLimitsPanel = lazy(() => import('./outcome/OutcomeLimitsPanel').then((m) => ({ default: m.OutcomeLimitsPanel })));
 const AutomationReviewPanel = lazy(() =>
   import('@/routes/automation-reviews/AutomationReviewPanel').then((m) => ({ default: m.AutomationReviewPanel })),
 );
@@ -341,6 +342,15 @@ export const deviceProfileResource: RegistryResource<DeviceProfile> = {
       // Keyed by token: the panel also refuses to show another profile's decoder while a new one
       // loads, but a remount is what resets the editor's own state (test input, vectors, unsaved edits).
       render: (p) => <DecoderPanel key={p.token} profileToken={p.token} activeVersion={p.activeVersion ?? null} />,
+    },
+    {
+      value: 'outcome-limits',
+      label: 'entities:deviceProfileOutcomeTab',
+      render: (p) => (
+        <Suspense fallback={null}>
+          <OutcomeLimitsPanel key={p.token} profileToken={p.token} activeVersion={p.activeVersion ?? null} />
+        </Suspense>
+      ),
     },
     {
       value: 'detection-rules',

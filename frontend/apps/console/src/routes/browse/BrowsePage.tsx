@@ -470,7 +470,7 @@ function SavedGroups({ family, version }: { family: string; version: number }) {
                     <Badge variant="secondary">{t('dynamicBadge')}</Badge>
                   </RecordCell>
                 </DataTableCell>
-                <DataTableCell className="max-w-xs truncate font-mono text-xs text-muted-foreground">
+                <DataTableCell long className="font-mono text-xs text-muted-foreground">
                   {g.selector ?? '—'}
                 </DataTableCell>
                 <DataTableCell className="text-right">

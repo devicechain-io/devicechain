@@ -191,9 +191,9 @@ const fieldResolver: GraphQLFieldResolver<FixtureRecord, FixtureContext> = (sour
   };
 };
 
-export function sessionToken(tenant = 'harbor-operations', authorities = ['*']) {
+export function sessionToken(tenant = 'harbor-operations', authorities = ['*'], more: object = {}) {
   // A local display fixture. Every network request is handled by Playwright.
-  const claims = { tenant, username: 'operator@example.test', roles: ['operator'], authorities, typ: 'access', exp: 2_100_000_000 };
+  const claims = { tenant, username: 'operator@example.test', roles: ['operator'], authorities, typ: 'access', exp: 2_100_000_000, ...more };
   return `fixture.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
 }
 
@@ -220,7 +220,7 @@ export async function navigateReview(page: Page, requested: string, inApp: boole
   }
 }
 
-export async function prepareReview(page: Page, initialRoute: string, state: ReviewState, language: string, theme: string, baseURL: string, authorities?: string[]) {
+export async function prepareReview(page: Page, initialRoute: string, state: ReviewState, language: string, theme: string, baseURL: string, authorities?: string[], claims?: object) {
   let route = initialRoute;
   const api: { operation: string; errors: string[] }[] = [];
   const errors: string[] = [];
@@ -270,7 +270,7 @@ export async function prepareReview(page: Page, initialRoute: string, state: Rev
     if (route === '/login/sso/complete' && state !== 'empty') {
       sessionStorage.setItem('dc-sso-pending', JSON.stringify({ verifier: 'local-review-fixture' }));
     }
-  }, { admin: route.startsWith('/admin'), anonymous: publicRoutes.has(route), language, theme, token: sessionToken(undefined, authorities), route, state });
+  }, { admin: route.startsWith('/admin'), anonymous: publicRoutes.has(route), language, theme, token: sessionToken(undefined, authorities, claims), route, state });
   return {
     api, errors, quiet: () => pending.size === 0 && Date.now() - lastResponse > 140,
     begin(nextRoute: string) {
