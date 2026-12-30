@@ -148,6 +148,9 @@ type Agent struct {
 	// in prod, so forwards go to the real uplink.
 	publishOverride func(topic string, payload []byte) error
 
+	// deliveryOverride substitutes the spool delivery in virtual-time tests.
+	deliveryOverride func(*nats.Msg) spoolDelivery
+
 	// metrics is the E3 observability surface (loopback Prometheus /metrics + /healthz).
 	// nil until Run starts it, and nil for the whole life of an agent whose configured
 	// metricsPort is 0 (disabled).
@@ -358,18 +361,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		filter,
 		forwarderDurable,
 		nats.BindStream(captureStream),
-		// Unlimited redelivery: a multi-day outage must never exhaust delivery
-		// attempts and silently drop a buffered event. (No Nak anywhere — redelivery
-		// comes from AckWait lapsing, never from a Nak fuse.)
+		// Both an expired delivery and a delayed NAK can return on a
+		// later pull. An outage must never exhaust delivery attempts.
 		nats.MaxDeliver(-1),
-		// AckWait bounds how long a delivered-but-un-acked message waits before
-		// redelivery. It is a recovery-latency knob, not a correctness bound: a pull
-		// consumer only redelivers in response to a Fetch, and this single-threaded
-		// drain acks every message in a batch before it issues the next Fetch, so a
-		// message can never be concurrently redelivered while still in flight — even if
-		// a slow batch outlives AckWait. Sized above a single publish's worst case so
-		// the redelivery latency after a mid-batch drop stays small.
 		nats.AckWait(a.ackWait()),
+		nats.MaxAckPending(a.forwarderPending()),
 	)
 	if err != nil {
 		return fmt.Errorf("bind durable consumer: %w", err)
@@ -598,6 +594,18 @@ func (a *Agent) connect() error {
 	return nil
 }
 
+// JetStream keeps its own in-memory record even for a delayed NAK.
+// Half the standard reader limit leaves room under 64 MiB for both
+// the broker and the agent (TestSpoolPendingHeap).
+const acceptWindow = messaging.ReaderMaxAckPending / 2
+
+func (a *Agent) forwarderPending() int {
+	if a.retireOnAccept() {
+		return acceptWindow
+	}
+	return messaging.ReaderMaxAckPending
+}
+
 // ackWait sizes the consumer's redelivery timeout above a single publish's worst-case
 // duration (the uplink's connect timeout doubles as its publish timeout), so a
 // slow-but-succeeding forward is acked before AckWait could redeliver it.
@@ -638,13 +646,14 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 	// The ack wait follows the retire mode, so a box that switches modes keeps its backlog and
 	// its delivery bookkeeping instead of failing to bind.
 	filterOk := ci.Config.FilterSubject == subject && len(ci.Config.FilterSubjects) == 0
-	if filterOk && ci.Config.AckWait == a.ackWait() {
+	if filterOk && ci.Config.AckWait == a.ackWait() && ci.Config.MaxAckPending == a.forwarderPending() {
 		return nil
 	}
 	cfg := ci.Config
 	cfg.FilterSubject = subject
 	cfg.FilterSubjects = nil
 	cfg.AckWait = a.ackWait()
+	cfg.MaxAckPending = a.forwarderPending()
 	if _, err := a.js.UpdateConsumer(captureStream, &cfg); err != nil {
 		return err
 	}
@@ -679,12 +688,13 @@ func (a *Agent) alignConsumerFilter(subject string) error {
 // UpdateStream diff; shrinking below current usage evicts immediately.
 func ensureStream(js nats.JetStreamContext, subject, storeDir string, maxBytes int64) (string, error) {
 	cfg := &nats.StreamConfig{
-		Name:      captureStream,
-		Subjects:  []string{subject},
-		Storage:   nats.FileStorage,
-		Retention: nats.WorkQueuePolicy,
-		MaxBytes:  maxBytes,
-		Discard:   nats.DiscardOld,
+		Name:        captureStream,
+		Subjects:    []string{subject},
+		Storage:     nats.FileStorage,
+		Retention:   nats.WorkQueuePolicy,
+		MaxBytes:    maxBytes,
+		Discard:     nats.DiscardOld,
+		AllowDirect: true,
 	}
 	if _, err := js.StreamInfo(captureStream); err != nil {
 		if !errors.Is(err, nats.ErrStreamNotFound) {
@@ -771,6 +781,7 @@ func (a *Agent) hardenStoreDirPerms() {
 // publishes in flight never exceed the window and a box's drain rate is about window/RTT
 // rather than 1/RTT.
 func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
+	var spill spillCursor
 	for {
 		if ctx.Err() != nil {
 			return
@@ -791,6 +802,9 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 			// A fetch that finds nothing before MaxWait returns ErrTimeout — that is
 			// the idle case, not a fault.
 			if errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+				if a.retireOnAccept() {
+					a.offerOverflow(ctx, &spill)
+				}
 				continue
 			}
 			if ctx.Err() != nil {
@@ -799,7 +813,15 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 			a.log.Warn("drain fetch failed", "err", err)
 			continue
 		}
-		a.forwardBatch(ctx, msgs)
+		batch := make([]*spoolMessage, len(msgs))
+		for i, m := range msgs {
+			batch[i] = &spoolMessage{Msg: m}
+		}
+		a.forwardBatch(ctx, batch)
+		// Redeliveries can keep the pull busy even with no free slots.
+		if a.retireOnAccept() && a.received.Load() >= acceptWindow {
+			a.offerOverflow(ctx, &spill)
+		}
 	}
 }
 
@@ -808,7 +830,7 @@ func (a *Agent) drain(ctx context.Context, sub *nats.Subscription) {
 // message whose publish failed or timed out stays un-acked and is redelivered after
 // AckWait with the same minted key. A failure stops the batch from starting any more
 // publishes (the uplink is likely down; the Connected() gate in drain pauses the pull).
-func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
+func (a *Agent) forwardBatch(ctx context.Context, msgs []*spoolMessage) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for _, msg := range msgs {
@@ -825,6 +847,14 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 			a.forwardErrors.Add(1)
 			a.log.Warn("forward failed — leaving event buffered for redelivery", "subject", msg.Subject, "err", err)
 			return
+		}
+		// Return a paced delivery before registering it as sent. The durable owns
+		// the wait, so neither a sibling nor shutdown waits for this child.
+		if a.retireOnAccept() {
+			if delay := a.pending.delay(ev.child); delay > 0 {
+				a.retryLater(msg, delay)
+				continue
+			}
 		}
 		// Held BEFORE the publish: a notice can arrive before this goroutine is scheduled
 		// again, and a refusal that finds nothing held is a refusal whose payload was lost.
@@ -843,7 +873,7 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 		}
 		a.inflight.Add(1)
 		wg.Add(1)
-		go func(msg *nats.Msg, wait func() error) {
+		go func(msg *spoolMessage, wait func() error) {
 			defer wg.Done()
 			defer a.inflight.Add(-1)
 			if err := wait(); err != nil {
@@ -885,8 +915,14 @@ func (a *Agent) forwardBatch(ctx context.Context, msgs []*nats.Msg) {
 // removals and clamping a real eviction into invisibility (an UNDER-report, the one
 // direction the drop metric must never take). AckSync ties the count to a confirmed
 // removal; its round-trip is negligible on the in-process pipe against the SyncAlways fsync.
-func (a *Agent) ackAndCount(msg *nats.Msg) {
-	if err := msg.AckSync(); err != nil {
+func (a *Agent) ackAndCount(msg *spoolMessage) {
+	var err error
+	if msg.direct != 0 {
+		err = a.js.DeleteMsg(captureStream, msg.direct)
+	} else {
+		err = a.delivery(msg.Msg).AckSync()
+	}
+	if err != nil {
 		a.log.Warn("ack not confirmed; event will be redelivered", "err", err)
 		return
 	}
@@ -904,7 +940,7 @@ func (a *Agent) ackAndCount(msg *nats.Msg) {
 // (malformed), and an event the cloud could only refuse (the gateway's own token, or a token
 // the platform's grammar cannot hold) is counted as refused and written to the dead-letter
 // file, where an operator can read it.
-func (a *Agent) prepare(msg *nats.Msg) (ev *sentEvent, handled bool, err error) {
+func (a *Agent) prepare(msg *spoolMessage) (ev *sentEvent, handled bool, err error) {
 	// A well-formed device-events subject has no '/'. A device that put a '.' inside a
 	// golden-MQTT topic level lands here as a subject with a '/' in a token
 	// (SubjectToMqttTopic's documented precondition), which would round-trip to a mangled

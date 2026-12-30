@@ -339,6 +339,8 @@ type Api struct {
 	// repairs a miss). Injected at wiring time and may be nil — in tests, or before wiring —
 	// which disables delivery without disabling the revision.
 	DeviceDesiredPublisher DeviceDesiredPublisher
+	GatewayDesiredInstance string
+	GatewayReply           func(subject string, body []byte) error
 
 	// GeoFenceSetPublisher emits the MANIFEST of each newly-minted fence-set version
 	// (ADR-078) — which fences it holds and the content address of each one's geometry —

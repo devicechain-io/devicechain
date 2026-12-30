@@ -165,6 +165,8 @@ A prism has `points` of two numbers, with `minZ` and `maxZ` in place of the radi
 
 Saving one is off until an operator sets `zones3dPreview.enabled: true` in the instance values, after every pod runs the new release. Turned off again, stored zones stay in force and can be deleted, but not edited.
 
+While it is on, the page of a geofence also has a **Heat map**: how long up to eight devices were in each square of the frame.
+
 ## Spherical containment {#the-maths-is-spherical}
 
 Containment is computed on a sphere, not on a flat map, and that is not a refinement. Treating longitude and latitude as `x` and `y` gives wrong answers in two places real fences sit:

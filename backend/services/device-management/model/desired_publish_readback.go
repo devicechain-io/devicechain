@@ -84,6 +84,14 @@ func readDesiredPublishProof(ctx context.Context, js jetstream.JetStream, instan
 	defer cancel()
 	name := messaging.StreamName(instance, streams.DeviceDesired)
 	subject := messaging.DeviceScopedSubject(instance, row.TenantId, streams.DeviceDesired, row.DeviceToken)
+	if row.GatewaySubject != "" || row.FrameHash != "" {
+		gateway, _, ok := messaging.ParseGatewayChildSubject(row.GatewaySubject, messaging.SegmentDesired)
+		if !ok || row.FrameHash == "" || !messaging.MatchesGatewayDesiredSubject(row.GatewaySubject, instance, row.TenantId, gateway, row.DeviceToken) {
+			return false, errControlDeferred
+		}
+		name = messaging.StreamName(instance, streams.GatewayDesired)
+		subject = row.GatewaySubject
+	}
 	stream, err := js.Stream(ctx, name)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		return false, nil
@@ -109,6 +117,14 @@ func readDesiredPublishProof(ctx context.Context, js jetstream.JetStream, instan
 			return false, errControlDeferred
 		}
 		if msg.Header.Get(messaging.HeaderCorrelationID) == row.AttemptID {
+			if row.GatewaySubject != "" {
+				if ConfigurationDigest(msg.Data) == row.FrameHash {
+					route, _, err := ota.DecodeGatewayDesired(msg.Data)
+					return err == nil && route.AttemptID == row.AttemptID, nil
+				}
+				seq = msg.Sequence + 1
+				continue
+			}
 			frame, err := ota.DecodeConfigRevision(msg.Data)
 			if err != nil {
 				return false, nil

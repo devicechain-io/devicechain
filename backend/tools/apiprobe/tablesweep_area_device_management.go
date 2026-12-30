@@ -10,6 +10,7 @@ const (
 		"be published before its picture is uploaded, which no door does yet. Piece 12 replaces this exemption with the create, " +
 		"publish, placement and picture probe."
 )
+const packagesPreviewOff = "The probe leaves DC_AUTOMATION_PACKAGES_PREVIEW off, so export, plan and apply are forbidden and no package receipt is written."
 
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{
@@ -268,6 +269,7 @@ var tableSweepExemptionsDeviceManagement = tableSweepArea{
 			"The probe signs in with a password only and nothing is offered. The Postgres permit tests write and close them.",
 		"device-management.intent_permit_devices": "the reviewed devices of an open permit, written with intent_permits and " +
 			"deleted when it closes. The drill opens no permit.",
+		"device-management.package_receipts": packagesPreviewOff,
 		"device-management.solution_receipts": "one row per solution setup, written only by stageSolutionDevices " +
 			"with the profile and device type it creates. The seed creates its profiles and types through their own " +
 			"mutations and sets up no solution. The model tests prove the write, the replay and the rollback, and " +
