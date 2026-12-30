@@ -25,6 +25,7 @@ import '@/i18n/lazy/buildings';
 import { mayEditBuildings, mayReadBuildings } from './BuildingsPage';
 import { FloorPicker } from './FloorPicker';
 import { byElevation, settled, toDevice, toFloor, toRoom, type FloorSelection } from './floor-selection';
+import { useLiveEquipment, type PublishedEquipment } from './live-equipment';
 import { MAX_READ, deviceState, useActiveAlarms, useDeviceNames, useReadings, useRefresh, type DeviceState } from './live';
 import { PlanView } from './PlanView';
 import { RoomDeviceList } from './RoomDeviceList';
@@ -64,6 +65,10 @@ function Building({ token }: { token: string }) {
   );
 }
 
+/** The server does not send the equipment of a live plan yet. Until it does there is none, here and in every view. */
+const NONE: readonly PublishedEquipment[] = [];
+const equipmentOf = (plan: BuildingPlan & { equipment?: readonly PublishedEquipment[] }) => plan.equipment ?? NONE;
+
 function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; session: Session }) {
   const { t } = useTranslation('buildings');
   const { claims } = useAuth();
@@ -72,7 +77,8 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
   const several = floors.length > 1;
   const [wanted, choose] = useState<FloorSelection | null>(null);
   const spots = useMemo(() => placements.map(({ deviceToken, floorKey, roomKey }) => ({ token: deviceToken, floor: floorKey, room: roomKey })), [placements]);
-  const chosen = settled(wanted, floors, spots);
+  const equipment = equipmentOf(plan);
+  const chosen = settled(wanted, floors, spots, equipment);
   const floor = floors.find(({ key }) => key === chosen.floor)!;
   const [pictureOn, setPictureOn] = useState(true);
   const [view, show] = useState<Shown>(FLAT);
@@ -82,15 +88,19 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
 
   const mayReadState = hasAuthority(claims, 'state:read');
   const mayReadAlarms = hasAuthority(claims, 'alarm:read');
-  const crowded = placements.length > MAX_READ;
-  const here = placements.filter((p) => p.floorKey === chosen.floor);
-  const crowdedFloor = crowded && (!several || here.length > MAX_READ);
-  const asked = !crowded ? placements : crowdedFloor ? here.filter((p) => p.roomKey === chosen.room) : here;
-  const askedTokens = asked.map((p) => p.deviceToken).sort();
+  // A device is read once, also when it is on the plan and linked to equipment.
+  const sources = useMemo(() => [...placements, ...equipment.flatMap(({ binding, floorKey, roomKey }) => (binding.device ? [{ deviceToken: binding.device.token, floorKey, roomKey }] : []))], [placements, equipment]);
+  const many = (of: readonly { deviceToken: string }[]) => new Set(of.map((p) => p.deviceToken)).size > MAX_READ;
+  const crowded = many(sources);
+  const here = sources.filter((p) => p.floorKey === chosen.floor);
+  const crowdedFloor = crowded && (!several || many(here));
+  const asked = !crowded ? sources : crowdedFloor ? here.filter((p) => p.roomKey === chosen.room) : here;
+  const askedTokens = [...new Set(asked.map((p) => p.deviceToken))].sort();
   const readings = useReadings(askedTokens, mayReadState, session);
   const alarms = useActiveAlarms(mayReadAlarms, session);
 
-  const names = useDeviceNames(plan);
+  const names = useDeviceNames({ floors: plan.floors, placements: sources });
+  const live = useLiveEquipment(equipment, readings, mayReadState, alarms.data?.of);
 
   const askedKey = askedTokens.join('\n');
   const devices = useMemo<PlanDevice[]>(() => {
@@ -138,7 +148,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
             )}
           >
             {several && <FloorPicker floors={floors} value={floor.key} onChange={(key) => choose(toFloor(key))} alarms={alarmsOn} />}
-            <PlanViews shown={view} onShow={show} floors={plan.floors} devices={devices} chosen={chosen} onSelect={choose}>
+            <PlanViews shown={view} onShow={show} floors={plan.floors} devices={devices} equipment={live} chosen={chosen} onSelect={choose}>
               {floor.picture && picture === 'failed' && <Notice role="status" className="mb-3">{t('pictureFailed')}</Notice>}
               {floor.rooms.length === 0 ? <EmptyState description={t('floorNoRooms')} /> : (
                 <PlanView
@@ -154,7 +164,7 @@ function Plan({ plan, stale, session }: { plan: BuildingPlan; stale: boolean; se
             </PlanViews>
           </SectionPanel>
         </div>
-        <RoomDeviceList floors={floors} devices={devices} chosen={chosen} onChoose={chooseInList} />
+        <RoomDeviceList floors={floors} devices={devices} equipment={live} names={names} chosen={chosen} onChoose={chooseInList} />
       </div>
     </div>
   );
