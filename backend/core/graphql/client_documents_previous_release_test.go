@@ -95,6 +95,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "refusedAsUnserved",
 		Why:    "A read. An older pod's refusal, recognised by exactly the missing field, hides everything about rooms in alarm rules, and the building pages work without it.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RoomOwner": {
+		Probe:  "frontend/apps/console/src/routes/geofences/resource.tsx",
+		Symbol: "roomOwnerOf",
+		Why:    "A read beside the geofence's own. Any refusal, an older pod's too, leaves the geofence on its page as an ordinary one, and the server still refuses a change of it.",
+	},
 	"frontend/apps/console/src/gql/buildings/graphql.ts#PreviewBuildingPublication": {
 		Probe:  "frontend/apps/console/src/lib/api/room-fences.ts",
 		Symbol: "refusedAsUnserved",

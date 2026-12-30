@@ -13,12 +13,12 @@ import '@/i18n/lazy/buildings';
 import ZoneView from './ZoneView';
 import { zoneOf } from './zone';
 
-export default function RoomFenceView({ fence, owner: { building, room } }: { fence: GeoFence; owner: RoomOwner }) {
+export default function RoomFenceView({ fence, owner }: { fence: GeoFence; owner: RoomOwner }) {
   const { t } = useTranslation('buildings');
   const zone = zoneOf(fence.geometry);
   return (
     <div className="space-y-4">
-      <Notice title={t('fenceOwned', { room, building: recordName(building) })} action={<Button size="sm" variant="outline" asChild><Link to={`/buildings/${encodeURIComponent(building.token)}`}>{t('fenceToBuilding')}</Link></Button>}>{t('fenceOwnedText')}</Notice>
+      <Notice title={t('fenceOwned', { room: owner.roomName, floor: owner.floorName, building: recordName({ token: owner.buildingToken, name: owner.buildingName }) })} action={<Button size="sm" variant="outline" asChild><Link to={`/buildings/${encodeURIComponent(owner.buildingToken)}`}>{t('fenceToBuilding')}</Link></Button>}>{t('fenceOwnedText')}</Notice>
       {zone && <ZoneView zone={zone} />}
     </div>
   );

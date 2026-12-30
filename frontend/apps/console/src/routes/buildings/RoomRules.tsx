@@ -16,7 +16,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { Notice } from '@/components/ui/notice';
 import { SectionPanel } from '@/components/ui/section-panel';
 import type { Session } from '@/lib/api/buildings';
-import { bindRoom, isUnexplained, retireRoom, type RoomFence, type RuleFloor, type RuleRoom, type RuleRooms } from '@/lib/api/room-fences';
+import { bindRoom, isSwitchedOff, isUnexplained, retireRoom, type RoomFence, type RuleFloor, type RuleRoom, type RuleRooms } from '@/lib/api/room-fences';
 import { confirmationOf, reviewZone } from '@/lib/api/zones';
 import { useQuery, type QueryState } from '@/lib/hooks/use-query';
 import { StepUpPrompt } from '@/routes/approvals/shared';
@@ -34,7 +34,7 @@ export const prismOf = (frame: string, { z, height }: RuleFloor, { polygon }: Ru
 });
 
 /** The name of a live room, with its floor where there are several: two floors may each have a “Room 1”. Two alike on one floor are told apart by their keys. */
-export function roomLabel({ floors }: RuleRooms, key: string): string | undefined {
+export function roomLabel({ floors }: Pick<RuleRooms, 'floors'>, key: string): string | undefined {
   const all = floors.flatMap((floor) => floor.rooms.map((room) => ({ key: room.key, label: floors.length > 1 ? `${room.name}, ${floor.name}` : room.name })));
   const label = all.find((room) => room.key === key)?.label;
   return label && all.filter((room) => room.label === label).length > 1 ? `${label} (${key})` : label;
@@ -48,14 +48,18 @@ interface Row {
   fence?: RoomFence;
 }
 
-export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDone }: {
+export function RoomRules({ building, session, plan, floor, rooms, takesRooms, mayUse, onOff, onDone }: {
   building: string;
   session: Session;
   /** The draft. A room it no longer has still keeps its geofence. */
   plan: PlanDocument;
   floor: Floor;
   rooms: QueryState<RuleRooms | null>;
+  /** False: rooms are only given up here. */
+  takesRooms: boolean;
   mayUse: boolean;
+  /** The server refused a room because this is switched off. */
+  onOff: () => void;
   onDone: (said: string) => void;
 }) {
   const { t } = useTranslation('buildings');
@@ -68,11 +72,12 @@ export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDon
   if (!data) return rooms.error ? <Notice role="status" className="mt-4" action={<Button size="sm" variant="outline" onClick={rooms.refetch}>{t('common:retry')}</Button>}>{t('rulesUnread')}</Notice> : null;
   const drawn = new Set(plan.floors.flatMap((of) => of.rooms.map(({ key }) => key)));
   const fenceOf = new Map(data.fences.map((fence) => [fence.roomKey, fence]));
-  const rows = data.floors.flatMap((of) => of.rooms.map((room) => ({ name: roomLabel(data, room.key)!, room, floor: of, fence: fenceOf.get(room.key) })))
+  const all = data.floors.flatMap((of) => of.rooms.map((room) => ({ name: roomLabel(data, room.key)!, room, floor: of, fence: fenceOf.get(room.key) })))
     .filter(({ room, floor: of, fence }) => (drawn.has(room.key) ? of.key === floor.key : fence));
-  if (rows.length === 0) return null;
+  const rows = takesRooms ? all : all.filter(({ fence }) => fence);
   // Looked up in the newest answer. A room that someone else gave a geofence, or took it from, asks nothing any more.
-  const row = asked && rows.find(({ room, fence }) => room.key === asked.room && !!fence === asked.stop);
+  const row = asked && all.find(({ room, fence }) => room.key === asked.room && !!fence === asked.stop);
+  if (rows.length === 0 && !row) return null;
   /** Back to the button that asked, or, where its row goes, to the next one that stays. */
   const land = (event: Event) => {
     const buttons = [...list.current?.querySelectorAll('button') ?? []];
@@ -83,7 +88,7 @@ export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDon
     (others[Math.min(asked!.at, others.length - 1)] ?? document.querySelector<HTMLElement>('[role=tab][aria-selected=true]'))?.focus();
   };
   return (
-    <SectionPanel className="mt-4" title={t('rulesTitle')} description={t('rulesHelp')}>
+    <SectionPanel className="mt-4" title={t('rulesTitle')} description={t(takesRooms ? 'rulesHelp' : 'rulesOff')}>
       {!mayUse && <p id={why} className="mb-2 text-sm">{t('rulesNoRight')}</p>}
       {rooms.refreshError && !row && <Notice role="status" action={<Button size="sm" variant="outline" onClick={rooms.refetch}>{t('common:retry')}</Button>}>{t('rulesUnread')}</Notice>}
       <ul ref={list} aria-label={t('rulesTitle')} className="divide-y">
@@ -111,7 +116,8 @@ export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDon
           onClose={() => ask(null)}
           onClosed={land}
           onRefresh={rooms.refetch}
-          onDone={() => { leaving.current = !drawn.has(row.room.key); ask(null); rooms.refetch(); onDone(t(row.fence ? 'ruleStopped' : 'ruleUsed', { name: row.name })); }}
+          onOff={onOff}
+          onDone={() => { leaving.current = !drawn.has(row.room.key) || !takesRooms; ask(null); rooms.refetch(); onDone(t(row.fence ? 'ruleStopped' : 'ruleUsed', { name: row.name })); }}
         />
       )}
     </SectionPanel>
@@ -119,7 +125,7 @@ export function RoomRules({ building, session, plan, floor, rooms, mayUse, onDon
 }
 
 /** What the server would keep or give up, in its own answer, and the person's yes to exactly that. */
-function RuleDialog({ fresh, trouble, building, version, session, frame, name, room, floor, fence, onClose, onClosed, onRefresh, onDone }: Row & {
+function RuleDialog({ fresh, trouble, building, version, session, frame, name, room, floor, fence, onClose, onClosed, onRefresh, onOff, onDone }: Row & {
   /** Whether the room is as the server last said. Without that nothing can be confirmed. */
   fresh: boolean;
   trouble: string | null;
@@ -130,6 +136,7 @@ function RuleDialog({ fresh, trouble, building, version, session, frame, name, r
   onClose: () => void;
   onClosed: (event: Event) => void;
   onRefresh: () => void;
+  onOff: () => void;
   onDone: () => void;
 }) {
   const { t } = useTranslation(['buildings', 'zones', 'common']);
@@ -148,7 +155,9 @@ function RuleDialog({ fresh, trouble, building, version, session, frame, name, r
     try {
       await (fence ? retireRoom : bindRoom)(request, session);
     } catch (err) {
-      if (isStaleWrite(err) || isUnexplained(err)) throw new Error(t(fence ? 'ruleStopRefused' : 'ruleUseRefused'));
+      // Giving up is served all the same, but not for a room that was given up meanwhile.
+      if (!fence && isSwitchedOff(err)) { onOff(); throw new Error(t('ruleUseOff')); }
+      if (isStaleWrite(err) || isUnexplained(err) || isSwitchedOff(err)) throw new Error(t(fence ? 'ruleStopRefused' : 'ruleUseRefused'));
       throw err;
     }
     onDone();

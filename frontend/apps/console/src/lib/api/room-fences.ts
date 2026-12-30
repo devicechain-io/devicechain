@@ -6,9 +6,10 @@
 // plan must still be read.
 import { GraphQLRequestError, gql, isForbiddenError } from '@devicechain/client';
 import { graphql } from '@/gql/buildings';
-import type { PreviewBuildingPublicationQuery, RoomFenceRequest, RuleRoomsQuery, ZoneConfirmation } from '@/gql/buildings/graphql';
+import type { PreviewBuildingPublicationQuery, RoomFenceRequest, RoomOwnerQuery, RuleRoomsQuery, ZoneConfirmation } from '@/gql/buildings/graphql';
 import { serverErrorCode } from '@/i18n/signInError';
-import { listBuildings, thisSession, type Building, type Session } from './buildings';
+import { thisSession, type Building, type Session } from './buildings';
+import { getGeoFenceKinds } from './geofences';
 import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
 
 type RulePlan = NonNullable<RuleRoomsQuery['publishedBuilding']>;
@@ -21,7 +22,10 @@ export interface RuleRooms {
   version: number;
   floors: RuleFloor[];
   fences: RoomFence[];
+  /** False: switched off here. Rooms already used in rules are still listed, and can only be given up. */
+  takesRooms: boolean;
 }
+export type RoomOwner = NonNullable<RoomOwnerQuery['geoFencesByToken'][number]['roomOwner']>;
 
 const RULE_ROOMS = graphql(`
   query RuleRooms($token: String!) {
@@ -90,6 +94,23 @@ const PUBLISH_ROOMS = graphql(`
   }
 `);
 
+// Apart from the geofence itself, which an older server must still show.
+const ROOM_OWNER = graphql(`
+  query RoomOwner($token: String!) {
+    geoFencesByToken(tokens: [$token]) {
+      roomOwner {
+        buildingToken
+        buildingName
+        roomName
+        floorName
+      }
+    }
+  }
+`);
+
+/** Rooms are not taken into rules here, though buildings are on. */
+export const isSwitchedOff = (err: unknown) => serverErrorCode(err) === 'FEATURE_SWITCHED_OFF';
+
 /** A refusal whose reason the server keeps to itself. A geofence that moved on, or a rule that still names it, is one. */
 export const isUnexplained = (err: unknown) => err instanceof GraphQLRequestError && err.errors?.[0]?.message === 'building change failed' && !serverErrorCode(err);
 
@@ -97,7 +118,10 @@ export const isUnexplained = (err: unknown) => err instanceof GraphQLRequestErro
 export async function readRuleRooms(token: string, session: Session): Promise<RuleRooms | null> {
   try {
     const plan = (await gql('device-management', RULE_ROOMS, { token }, session)).publishedBuilding;
-    return plan && { version: plan.building.publishedVersion!, floors: plan.floors, fences: plan.roomFences };
+    if (!plan) return null;
+    // A list without a room is only served where rooms are taken. With one, only the kinds of zones tell, and only of their own switch.
+    const takesRooms = plan.roomFences.length === 0 || await getGeoFenceKinds().then((kinds) => kinds.includes('PRISM_3D'), () => true);
+    return { version: plan.building.publishedVersion!, floors: plan.floors, fences: plan.roomFences, takesRooms };
   } catch (err) {
     if (['FEATURE_SWITCHED_OFF', 'NOT_FOUND'].includes(serverErrorCode(err) ?? '') || isForbiddenError(err)
       || refusedAsUnserved(err, [unservedField('BuildingPlan', 'roomFences'), unservedField('Query', 'publishedBuilding')])) return null;
@@ -120,28 +144,6 @@ const confirmationOf = ({ roomKey: _, geometry: __, ...confirmation }: RoomChang
 export const publishRooms = async ({ token, updatedAt }: Building, placementEpoch: string, changes: RoomChange[], session: Session) =>
   (await gql('device-management', PUBLISH_ROOMS, { token, expectedUpdatedAt: updatedAt, expectedEpoch: placementEpoch, roomConfirmations: changes.map(confirmationOf) }, session)).publishBuilding.version;
 
-export interface RoomOwner {
-  building: Pick<Building, 'token' | 'name'>;
-  room: string;
-}
-
-/** The building room that owns a geofence, or null. The geofence itself does not say, so the buildings are asked. */
-export async function roomOwnerOf(fence: string): Promise<RoomOwner | null> {
-  const session = thisSession();
-  for (let pageNumber = 1, seen = 0; ; pageNumber++) {
-    const page = await listBuildings({ pageNumber, pageSize: 100 }, session).catch((err: unknown) => {
-      if (isForbiddenError(err)) return null;
-      throw err;
-    });
-    if (!page || typeof page === 'string') return null;
-    for (const building of page.results) {
-      if (building.publishedVersion === null) continue;
-      const rooms = await readRuleRooms(building.token, session);
-      if (!rooms) return null;
-      const owned = rooms.fences.find(({ fenceToken }) => fenceToken === fence);
-      if (owned) return { building, room: owned.roomName };
-    }
-    seen += page.results.length;
-    if (page.results.length === 0 || seen >= (page.pagination.totalRecords ?? 0)) return null;
-  }
-}
+/** The published room that owns a geofence, or null: nobody does, or this person is not told. Older servers refuse the question. */
+export const roomOwnerOf = async (token: string): Promise<RoomOwner | null> =>
+  (await gql('device-management', ROOM_OWNER, { token }, thisSession())).geoFencesByToken[0]?.roomOwner ?? null;

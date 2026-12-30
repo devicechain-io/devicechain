@@ -53,7 +53,6 @@ beforeEach(() => {
   fences = [{ roomKey: 'cold', roomName: 'Cold store', fenceToken: COLD }];
   let { building } = plan();
   on = {
-    Buildings: () => ({ buildings: { results: [{ ...building, token: 'annex', publishedVersion: null }, building], pagination: { pageStart: 1, pageEnd: 2, totalRecords: 2 } } }),
     BuildingsOn: () => ({ buildingsByToken: [] }),
     BuildingByToken: () => ({ buildingsByToken: [building] }),
     BuildingDraft: () => ({ buildingDraft: { document: JSON.stringify(draftNow), updatedAt: building.updatedAt, severalFloors: false, equipmentWrites: true } }),
@@ -83,6 +82,7 @@ beforeEach(() => {
     PublishBuilding: () => { building = { ...building, publishedVersion: 4 }; return { publishBuilding: { version: 4 } }; },
     GeoFenceKinds: () => ({ geoFenceKinds: ['PRISM_3D'] }),
     GeoFenceByToken: ({ tokens }) => ({ geoFencesByToken: [{ id: '1', token: tokens[0], name: null, description: null, kind: 'PRISM_3D', geometry: zone(live, 'cold') }] }),
+    RoomOwner: ({ token }) => ({ geoFencesByToken: [{ roomOwner: token === COLD ? { buildingToken: 'hq', buildingName: 'Juniper House', roomName: 'Cold store', floorName: 'Ground floor' } : null }] }),
     LocalFrames: () => ({ localFrames: { results: [], pagination: { pageStart: 0, pageEnd: 0, totalRecords: 0 } } }),
   };
   setAuthTokenGetter(async () => 'ann');
@@ -368,9 +368,70 @@ it('the way out of a missing room is the earlier version, and the source is the 
   for (const key of ['rulesHelp', 'ruleUseText', 'ruleUseRefused']) expect(de[key]).toMatch(/veröffentlicht/);
 });
 
+/** Buildings are on, and rooms in rules or 3D zones are not. The server lists, reviews and gives up what there is. */
+const switchedOff = (which: string) => {
+  if (which === '3D zones') on.GeoFenceKinds = () => ({ geoFenceKinds: ['POLYGON_2D'] });
+  on.BindRoomFence = off;
+  on.PublishBuildingRooms = off;
+};
+
+it('with 3D zones off a room can still be given up, and none can be taken', async () => {
+  switchedOff('3D zones');
+  show();
+  const stop = await button('Stop using Cold store in rules');
+  expect(screen.getByText(/Using more rooms in alarm rules is switched off/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^Use .* in rules/ })).toBeNull();
+  expect(screen.getAllByRole('listitem').filter((row) => row.closest('[aria-label="Rooms in alarm rules"]'))).toHaveLength(1);
+  on.RetireRoomFence = () => { fences = []; on.RuleRooms = off; return { retireRoomFence: true }; };
+  fireEvent.click(stop);
+  await inDialog('Stop using');
+  expect(await screen.findByText('“Cold store” is no longer used in alarm rules.')).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Rooms in alarm rules' })).toBeNull());
+});
+
+it('with rooms in rules off, which the server only says to who tries, that is said in plain words and not offered again', async () => {
+  switchedOff('rooms in rules');
+  show();
+  fireEvent.click(await button('Use Plant room in rules'));
+  await inDialog('Use in rules');
+  const dialog = within(await screen.findByRole('dialog'));
+  expect(await dialog.findByText('Nothing was changed. Using rooms in alarm rules is switched off on this installation.')).toBeTruthy();
+  fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }));
+  expect((await button('Stop using Cold store in rules')).disabled).toBe(false);
+  expect(screen.queryByRole('button', { name: /^Use .* in rules/ })).toBeNull();
+});
+
+it.each(['3D zones', 'rooms in rules'])('with %s off a plan that changes a room in rules is not published, and the way out is named', async (which) => {
+  switchedOff(which);
+  reshape();
+  show();
+  if (which === '3D zones') {
+    await screen.findByRole('list', { name: 'Rooms in alarm rules' });
+    fireEvent.click(await button('Publish'));
+  } else {
+    const dialog = await look();
+    dialog.getAllByRole('checkbox').forEach((box) => fireEvent.click(box));
+    await inDialog('Publish');
+  }
+  expect(await screen.findByText(/^Nothing was published\. The draft changes a room used in alarm rules, and that is switched off/)).toBeTruthy();
+  expect(calls('PublishBuildingRooms')).toHaveLength(which === '3D zones' ? 0 : 1);
+  expect(screen.queryByText(/Buildings are not switched on/)).toBeNull();
+  expect(await button('Stop using Cold store in rules')).toBeTruthy();
+});
+
+it('a plan whose rooms could not be asked about, and which the server refuses for one of them, says so too', async () => {
+  show();
+  await screen.findByRole('list', { name: 'Rooms in alarm rules' });
+  on.RuleRooms = () => refusal({}, 'internal error');
+  on.PublishBuilding = off;
+  fireEvent.click(await button('Publish'));
+  await inDialog('Publish');
+  expect(await screen.findByText(/^Nothing was published\. The draft changes a room/)).toBeTruthy();
+});
+
 it('the geofence of a room names its building and offers no change', async () => {
   show(`/geofences/${COLD}`);
-  expect(await screen.findByText('This geofence belongs to “Cold store” in Juniper House')).toBeTruthy();
+  expect(await screen.findByText('This geofence belongs to “Cold store, Ground floor” in Juniper House')).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Open the building' }).getAttribute('href')).toBe('/buildings/hq');
   expect(screen.queryByRole('button', { name: /Delete|Save|Review/ })).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();

@@ -58,13 +58,13 @@ describe('the owner of a geofence', () => {
     h.answers = {
       GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token }] }),
       BuildingsOn: () => ({ buildingsByToken: [] }),
-      Buildings: () => ({ buildings: { results: [{ token: 'hq', name: 'HQ', publishedVersion: 1 }], pagination: { totalRecords: 1 } } }),
-      RuleRooms: () => ({ publishedBuilding: { building: { publishedVersion: 1 }, floors: [], roomFences: [{ fenceToken: token, roomName: 'Store' }] } }),
+      RoomOwner: () => ({ geoFencesByToken: [{ roomOwner: { buildingToken: 'hq', buildingName: 'HQ', roomName: 'Store', floorName: 'Ground floor' } }] }),
     };
   });
 
   it('is the room of a building where there are buildings', async () => {
-    expect(await load(token)).toMatchObject({ id: '1', owner: { room: 'Store', building: { token: 'hq' } } });
+    expect(await load(token)).toMatchObject({ id: '1', owner: { buildingToken: 'hq', roomName: 'Store', floorName: 'Ground floor' } });
+    expect(h.asked.sort()).toEqual(['BuildingsOn', 'GeoFenceByToken', 'RoomOwner']);
   });
 
   it.each([
@@ -82,10 +82,15 @@ describe('the owner of a geofence', () => {
     expect(h.asked).toEqual(['GeoFenceByToken']);
   });
 
-  it.each(['Buildings', 'RuleRooms'])('leaves the geofence on its page when %s fails', async (operation) => {
-    h.answers[operation] = refuse('internal');
+  it.each([
+    ['is refused by an older server', refuse('Cannot query field "roomOwner" on type "GeoFence".')],
+    ['fails', refuse('internal')],
+    ['names nobody', () => ({ geoFencesByToken: [{ roomOwner: null }] })],
+    ['finds no geofence any more', () => ({ geoFencesByToken: [] })],
+  ])('leaves the geofence on its page, as an ordinary one, when the question %s', async (_why, answer) => {
+    h.answers.RoomOwner = answer;
     expect(await load(token)).toMatchObject({ id: '1', owner: null });
-    expect(h.asked).toContain(operation);
+    expect(h.asked).toContain('RoomOwner');
   });
 
   it('does not hide that the geofence itself could not be read', async () => {

@@ -96,8 +96,10 @@ const prism = (polygon: unknown) => JSON.stringify({ kind: 'PRISM_3D', geometry:
 const digest = createHash('sha256').update('room').digest('hex');
 const approval = { geometryDigest: digest, frameToken: 'site', frameId: '7', frameRevision: 2, fenceSetVersion: 14 };
 const inRules = [['store', 'Store', 'room-00000000000000aa'], ['plant', 'Plant room', 'room-00000000000000bb']];
+/** 3D zones off. It also leaves out the heat map, whose tab makes the strip of tabs of a geofence scroll on a phone. */
+const flatOnly = () => ({ geoFenceKinds: ['POLYGON_2D'] });
 const ruled: typeof answers = {
-  Buildings: () => ({ buildings: pages([building]) }),
+  RoomOwner: () => ({ geoFencesByToken: [{ roomOwner: { buildingToken: building.token, buildingName: building.name, roomName: inRules[0][1], floorName: 'Ground floor' } }] }),
   RuleRooms: () => ({ publishedBuilding: {
     building, roomFences: inRules.map(([roomKey, roomName, fenceToken]) => ({ roomKey, roomName, fenceToken })),
     floors: plan().publishedBuilding.floors,
@@ -105,8 +107,7 @@ const ruled: typeof answers = {
   ReviewZone: ({ geometry }) => ({ reviewZone: { ...approval, geometry: prism(geometry ? JSON.parse(geometry as string).zone.points : box(0, 12, 15, 20)), frameId: geometry ? '7' : null } }),
   PreviewBuildingPublication: () => ({ previewBuildingPublication: inRules.map(([roomKey, , fenceToken]) => ({ roomKey, fenceToken, ...approval, geometry: prism(reshaped.floors[0].rooms.find(({ key }) => key === roomKey)!.polygon) })) }),
   PublishBuildingRooms: () => refused('STALE_WRITE'),
-  // Without the heat map, whose tab makes the strip of tabs scroll on a phone.
-  GeoFenceKinds: () => ({ geoFenceKinds: ['POLYGON_2D'] }),
+  GeoFenceKinds: () => ({ geoFenceKinds: ['POLYGON_2D', 'PRISM_3D'] }),
   GeoFenceByToken: () => ({ geoFencesByToken: [{ id: '1', token: inRules[0][2], name: null, description: null, metadata: null, createdAt: building.updatedAt, kind: 'PRISM_3D', geometry: prism(box(0, 12, 15, 20)) }] }),
 };
 const linkedTo = (id: string, token: string) => () => drafted({ ...draft, floors: [{ ...draft.floors[0], rooms: draft.floors[0].rooms.map((room) => (room.key === 'stairs' ? { ...room, area: { id, token } } : room)) }] });
@@ -297,7 +298,8 @@ const cases: { name: string; over?: typeof answers; pictureStatus?: number; go: 
     await page.getByRole('dialog').getByRole('button', { name: 'Publish' }).click();
   }, says: /may have changed since you looked/ },
   { name: 'rules-floors', over: { ...ruled, ...missing }, go: async (page) => { await edit(page, 'Rooms'); await page.getByRole('button', { name: 'Publish' }).click(); }, says: /or restore the earlier version/ },
-  { name: 'rules-geofence', over: ruled, go: async (page) => { await page.goto(`/geofences/${inRules[0][2]}`); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /This geofence belongs to/ },
+  { name: 'rules-off', over: { ...ruled, GeoFenceKinds: flatOnly }, go: async (page) => { await edit(page, 'Rooms'); await expect(page.getByRole('button', { name: /^Stop using .* in rules/ })).toHaveCount(2); await expect(page.getByRole('button', { name: /^Use .* in rules/ })).toHaveCount(0); }, says: /Using more rooms in alarm rules is switched off/ },
+  { name: 'rules-geofence', over: { ...ruled, GeoFenceKinds: flatOnly }, go: async (page) => { await page.goto(`/geofences/${inRules[0][2]}`); await expect(page.getByTestId('zone-plan')).toBeVisible(); }, says: /This geofence belongs to/ },
   { name: 'edit-half-drawn', go: async (page) => {
     await edit(page, 'Rooms');
     await page.getByRole('button', { name: 'Draw a room' }).click();
@@ -567,8 +569,9 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 400]) t
 const wordsOf = (language: string) => JSON.parse(readFileSync(new URL(`../src/i18n/locales/${language}/buildings.json`, import.meta.url), 'utf8')) as Record<string, string>;
 for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) test(`rooms in rules in ${language}, ${width}`, async ({ page, baseURL }) => {
   const words = wordsOf(language);
+  let off = false;
   const shot = async (name: string) => { await fullPageShot(page, shots, `rules-${name}-${language}-${width}`); expect(await faults(page)).toEqual([]); };
-  await serve(page, baseURL!, 'light', width, language, { ...ruled, BuildingDraft: () => drafted(reshaped) });
+  await serve(page, baseURL!, 'light', width, language, { ...ruled, BuildingDraft: () => drafted(reshaped), GeoFenceKinds: () => (off ? flatOnly() : ruled.GeoFenceKinds({})) });
   await page.goto(`${PLAN}/edit`);
   await page.getByRole('tab', { name: words.rooms }).click();
   await expect(page.getByText(words.ruleOn).first()).toBeVisible();
@@ -576,6 +579,11 @@ for (const language of ['de', 'es', 'zh-CN']) for (const width of [1440, 390]) t
   await page.getByRole('button', { name: words.publish, exact: true }).click();
   await expect(page.getByRole('dialog').getByRole('checkbox')).toHaveCount(2);
   await shot('publish');
+  off = true;
+  await page.goto(`${PLAN}/edit`);
+  await page.getByRole('tab', { name: words.rooms }).click();
+  await expect(page.getByText(words.rulesOff)).toBeVisible();
+  await shot('off');
   await page.goto(`/geofences/${inRules[0][2]}`);
   await expect(page.getByText(words.fenceOwnedText)).toBeVisible();
   await expect(page.getByTestId('zone-plan')).toBeVisible();

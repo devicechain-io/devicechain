@@ -125,6 +125,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
   const [outdated, setOutdated] = useState(false);
   /** What is asked before a plan goes live that changes rooms used in rules. */
   const [reviewing, setReviewing] = useState<{ rooms: RuleRooms; changes: RoomChange[]; epoch: string; text: ReactNode } | null>(null);
+  /** The server said that rooms are not taken into rules here. */
+  const [roomsOff, setRoomsOff] = useState(false);
   const publishButton = useRef<HTMLButtonElement>(null);
   /** What publishing just read of the rooms in rules, for the list to show without asking again. */
   const found = useRef<RuleRooms | null>(null);
@@ -296,9 +298,18 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     await run(async () => {
       const { done, problem } = { done: undefined, ...await publishBuilding(building, placementEpoch, session) };
       if (problem?.is === 'refused' && read.unread && session.ownsSession()) return setFailed(read.unread);
+      // Buildings were on a moment ago: what is off is changing a room that rules use.
+      if (problem?.is === 'off' && (read.rooms || read.unread)) return refuseRooms();
       await settle(done, problem);
     });
   };
+  /** The draft changes a room used in rules, which is switched off here. The list below has the way out. */
+  function refuseRooms(): undefined {
+    if (!session.ownsSession()) return;
+    setRoomsOff(true);
+    setTab('rooms');
+    setFailed(t('roomsOff'));
+  }
   /** Says what came of a publishing, from the building as it is afterwards. */
   async function settle(done?: number, problem?: WriteProblem, rooms = false) {
     if (!session.ownsSession()) return;
@@ -328,7 +339,8 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
     const gone = rooms.fences.find(({ roomKey }) => !drawn.has(roomKey));
     if (gone) { setTab('rooms'); return void setFailed(t('roomStillUsed', { name: roomLabel(rooms, gone.roomKey) ?? gone.roomName })); }
     try {
-      return { rooms, changes: await previewRooms(building, session) };
+      const changes = await previewRooms(building, session);
+      return changes.length > 0 && (roomsOff || !rooms.takesRooms) ? refuseRooms() : { rooms, changes };
     } catch (err) {
       const { is } = writeProblem(err);
       if (!session.ownsSession() || is === 'unknown') throw err;
@@ -355,7 +367,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
       if (problem.is === 'refused' && !isUnexplained(err)) throw err;
     }
     setReviewing(null);
-    await run(() => settle(done, problem, true));
+    await run(async () => (problem?.is === 'off' ? refuseRooms() : settle(done, problem, true)));
   };
 
   const takeVersion = async (version: number) => {
@@ -472,7 +484,7 @@ function Editor({ session, start }: { session: Session; start: PlanWork }) {
           {picker}
           {newPicture && <Notice className="mb-4">{t('oldPicture')}</Notice>}
           <RoomTracer key={floor.key} {...paper} under={under} rooms={floor.rooms} refused={refused} outline={outline} onOutline={(outline) => begin({ outline })} onChange={(rooms) => change({ rooms })} />
-          <RoomRules building={token} session={session} plan={plan} floor={floor} rooms={rules} mayUse={mayChangeRules} onDone={setNote} />
+          <RoomRules building={token} session={session} plan={plan} floor={floor} rooms={rules} takesRooms={!!rules.data?.takesRooms && !roomsOff} mayUse={mayChangeRules} onOff={() => setRoomsOff(true)} onDone={setNote} />
         </TabsContent>
         {mayEquip && (
           <TabsContent value="equipment">
