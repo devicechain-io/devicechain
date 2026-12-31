@@ -68,7 +68,7 @@ var rawAllowEventManagement = rawAreaAllowList{
 				"(usage_integration_test.go) reuses one device token across tenants to prove it",
 		},
 		{
-			Path: "backend/services/event-management/model/parquet.go", Func: "Api.SetParquetExport", Count: 1,
+			Path: "backend/services/event-management/model/parquet.go", Func: "Api.changeParquetPage", Count: 1,
 			Why: "a fixed LOCK TABLE statement that reads and writes no rows. A first enrollment has no row to lock yet, " +
 				"so the table lock makes the erasure sweep wait. The epoch read and the insert after it stay tenant scoped.",
 		},
