@@ -4,7 +4,7 @@ title: Read and change intents
 
 # Read and change intents
 
-Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Intents are managed through GraphQL and `dcctl`, command line only. These commands require the automation area to be enabled. Intents observe and report what they would change. A Preview, off by default, lets a tenant administrator allow [one approved intent to act](#acting-intents). A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
+Read intents with `dcctl intent list`, `get TOKEN` and `versions TOKEN`, and change them with `create`, `edit`, `publish`, `rollback`, `suspend`, `resume` and `retire`. Configuration intents are managed through GraphQL and `dcctl`, command line only. Outcome intents (Preview) have their own Console page, **Operate > Outcome intents**. These commands require the automation area to be enabled. Intents observe and report what they would change. A Preview, off by default, lets a tenant administrator allow [one approved intent to act](#acting-intents). A published intent is evaluated, and what it would change is served as its [status, plans and shadow report](#shadow-evaluation). To run the area they live in, see [Running the automation area](../deployment/automation-area.md).
 
 ## What an intent is, and is not {#what-an-intent-is}
 
