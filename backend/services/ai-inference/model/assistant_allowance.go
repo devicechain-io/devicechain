@@ -9,7 +9,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -19,6 +18,7 @@ import (
 const AssistantTurnsPerDay = 100
 
 const (
+	// The hourly sweep (PruneAssistantTurns) deletes a day's count once it is this old.
 	assistantTurnRetentionDays = 35
 	assistantReserveTimeout    = 2 * time.Second
 )
@@ -69,11 +69,6 @@ func (api *Api) reserveAssistantTurn(ctx context.Context, clock func(*gorm.DB) (
 	}).Create(&AssistantDailyTurns{TenantId: tenant, Day: now.UTC().Format(time.DateOnly), Turns: 1})
 	if result.Error != nil || result.RowsAffected != 1 {
 		return false, result.Error
-	}
-	// The tenant scope limits the delete to this tenant. Old days are housekeeping: failing to delete them does not take the turn away.
-	oldest := now.UTC().AddDate(0, 0, -assistantTurnRetentionDays).Format(time.DateOnly)
-	if err := db.Where("day < ?", oldest).Delete(&AssistantDailyTurns{}).Error; err != nil {
-		log.Warn().Err(err).Msg("Old assistant turn counts could not be deleted")
 	}
 	return true, nil
 }

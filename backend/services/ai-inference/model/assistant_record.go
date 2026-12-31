@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -52,20 +53,31 @@ func (api *Api) RecordAssistantTurn(ctx context.Context, askedBy, outcome string
 	return db.Create(&AssistantTurnRecord{Id: rand.Text(), TenantId: tenant, AskedBy: askedBy, EndedAt: now.UTC(), Outcome: outcome}).Error
 }
 
-// PruneAssistantTurns deletes the records past their retention, of every tenant: one that asks
-// nothing any more, or has turned the assistant off, keeps none either.
+// PruneAssistantTurns deletes the records and the daily counts past their retention, of every
+// tenant: one that asks nothing any more, or has turned the assistant off, keeps none either.
 func (api *Api) PruneAssistantTurns(ctx context.Context) error {
-	now, err := rdb.WallNow(api.RDB.DB(ctx), time.Now)
+	return api.pruneAssistantTurns(ctx, func(db *gorm.DB) (time.Time, error) { return rdb.WallNow(db, time.Now) })
+}
+
+func (api *Api) pruneAssistantTurns(ctx context.Context, clock func(*gorm.DB) (time.Time, error)) error {
+	now, err := clock(api.RDB.DB(ctx))
 	if err != nil {
 		return err
 	}
-	old := func(db *gorm.DB) *gorm.DB { return db.Where("ended_at < ?", now.UTC().Add(-AssistantRecordRetention)) }
-	tenants, err := api.RDB.TenantsWithMatching(ctx, &AssistantTurnRecord{}, old)
-	if err != nil {
+	now = now.UTC()
+	prune := func(model any, expired string, limit any) error {
+		old := func(db *gorm.DB) *gorm.DB { return db.Where(expired, limit) }
+		tenants, err := api.RDB.TenantsWithMatching(ctx, model, old)
+		if err != nil {
+			return err
+		}
+		_, err = core.ForEachTenant(ctx, tenants, func(ctx context.Context, _ string) error {
+			return old(api.RDB.DB(ctx)).Delete(model).Error
+		})
 		return err
 	}
-	_, err = core.ForEachTenant(ctx, tenants, func(ctx context.Context, _ string) error {
-		return old(api.RDB.DB(ctx)).Delete(&AssistantTurnRecord{}).Error
-	})
-	return err
+	// One that fails does not keep the other.
+	return errors.Join(
+		prune(&AssistantTurnRecord{}, "ended_at < ?", now.Add(-AssistantRecordRetention)),
+		prune(&AssistantDailyTurns{}, "day <= ?", now.AddDate(0, 0, -assistantTurnRetentionDays).Format(time.DateOnly)))
 }

@@ -43,7 +43,7 @@ var (
 	Api               *model.Api
 	InferenceResolver *inference.Resolver
 	AssistantResolver *inference.Resolver // nil unless the Preview is on
-	// AssistantPrune deletes old assistant records. It runs with the Preview off too.
+	// AssistantPrune deletes old assistant records and daily counts. It runs with the Preview off too.
 	AssistantPrune *core.PeriodicTask
 	// Receipts is the process's best-effort usage-receipt batcher and ReceiptStore what it
 	// writes through: the receipt pools, never the live pool (usagereceipt.Pools).

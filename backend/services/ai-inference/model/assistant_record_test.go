@@ -21,6 +21,7 @@ func checkRecords(t *testing.T, db *gorm.DB) {
 	system := core.WithSystemContext(context.Background())
 	for range 2 { // and its replay
 		require.NoError(t, schema.NewAssistantTurnRecordsMigration().Migrate(db.WithContext(system)))
+		require.NoError(t, schema.NewAssistantDailyTurnsMigration().Migrate(db.WithContext(system)))
 	}
 	api := replica(db)
 	acme := core.WithTenant(context.Background(), "acme")

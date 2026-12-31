@@ -17,8 +17,8 @@ import { errMessage, useReload } from '@/routes/common';
 
 /**
  * The tenant's own switch for the assistant, with what leaves the tenant when it is on. Where the
- * instance does not offer the assistant there is nothing to switch: the panel is left out, or says
- * so when it is all the page has (`alone`).
+ * instance does not offer the assistant there is only a switch to turn off, for a tenant that had it
+ * on. Otherwise the panel is left out, or says so when it is all the page has (`alone`).
  */
 export function AssistantSetting({ alone }: { alone: boolean }) {
   const { t } = useTranslation('assistant');
@@ -33,7 +33,7 @@ export function AssistantSetting({ alone }: { alone: boolean }) {
 
   if (!status && loadError) return <ErrorState description={loadError} onRetry={refetch} />;
   if (!status && loading) return null;
-  if (!status?.instanceEnabled) return alone ? <p className="text-sm text-muted-foreground">{t('settingNotOffered')}</p> : null;
+  if (!status || (!status.instanceEnabled && !status.tenantEnabled)) return alone ? <p className="text-sm text-muted-foreground">{t('settingNotOffered')}</p> : null;
 
   const change = async (next: boolean) => {
     setError(null);
@@ -54,7 +54,7 @@ export function AssistantSetting({ alone }: { alone: boolean }) {
     <>
       {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
       <SectionPanel title={t('settingTitle')}>
-        <CheckboxField label={t('settingLabel')} hint={t('settingHint')} checked={status.tenantEnabled} disabled={busy || loading} onChange={(v) => void change(v)} />
+        <CheckboxField label={t('settingLabel')} hint={t(status.instanceEnabled ? 'settingHint' : 'settingNotOffered')} checked={status.tenantEnabled} disabled={busy || loading} onChange={(v) => void change(v)} />
         <p className="mt-4 text-sm">{t('settingDisclosure')}</p>
         <p className="mt-2 text-sm text-muted-foreground">{t('settingExternal')}</p>
       </SectionPanel>

@@ -55,6 +55,19 @@ describe('the tenant switch for the assistant', () => {
     expect(screen.getByRole('checkbox', { name: LABEL }).getAttribute('aria-checked')).toBe('true');
   });
 
+  it('can still be turned off, and not on again, when the instance no longer offers it', async () => {
+    h.status.mockResolvedValue({ instanceEnabled: false, tenantEnabled: true });
+    mount();
+    const box = await screen.findByRole('checkbox', { name: LABEL });
+    expect(box.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('This instance does not offer the assistant.')).toBeTruthy();
+    h.set.mockResolvedValue({});
+    h.status.mockResolvedValue({ instanceEnabled: false, tenantEnabled: false });
+    fireEvent.click(box);
+    await waitFor(() => expect(screen.queryByRole('checkbox')).toBeNull());
+    expect(h.set.mock.calls).toEqual([[false]]);
+  });
+
   it('is its own grant beside the sign-in requirement', async () => {
     mount();
     await screen.findByRole('checkbox', { name: LABEL });
@@ -69,7 +82,7 @@ describe('the tenant switch for the assistant', () => {
     expect(h.status).not.toHaveBeenCalled();
   });
 
-  it.each([['the instance does not offer it', () => h.status.mockResolvedValue({ instanceEnabled: false, tenantEnabled: true })],
+  it.each([['the instance does not offer it', () => h.status.mockResolvedValue({ instanceEnabled: false, tenantEnabled: false })],
     ['the area is not deployed', () => { h.present = false; }]])('is not shown when %s', async (_, close) => {
     close();
     mount();

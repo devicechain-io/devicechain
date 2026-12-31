@@ -107,17 +107,16 @@ func checkAllowance(t *testing.T, db *gorm.DB) {
 	require.True(t, ok)
 	require.Equal(t, 41, turnsOn(t, db, "acme", tomorrow))
 
-	// Counts are kept 35 days, and only the asking tenant's old ones are deleted.
-	ok, err = replica(db).reserveAssistantTurn(acme, at("2026-12-06T12:00:00Z"))
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Equal(t, AssistantTurnsPerDay, turnsOn(t, db, "acme", today), "35 days old is kept")
-	ok, err = replica(db).reserveAssistantTurn(acme, at("2026-12-07T12:00:00Z"))
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Zero(t, turnsOn(t, db, "acme", today))
+	// The hourly sweep deletes a count once it is 35 days old. Nobody asks again: "other" has been
+	// idle since its one question.
+	require.NoError(t, schema.NewAssistantTurnRecordsMigration().Migrate(db.WithContext(core.WithSystemContext(context.Background()))))
+	require.NoError(t, replica(db).pruneAssistantTurns(context.Background(), at("2026-12-05T23:59:59Z")))
+	require.Equal(t, AssistantTurnsPerDay, turnsOn(t, db, "acme", today), "34 days old is kept")
+	require.Equal(t, 1, turnsOn(t, db, "other", today), "34 days old is kept")
+	require.NoError(t, replica(db).pruneAssistantTurns(context.Background(), at("2026-12-06T00:00:00Z")))
+	require.Zero(t, turnsOn(t, db, "acme", today), "35 days old is deleted")
+	require.Zero(t, turnsOn(t, db, "other", today), "an idle tenant's count is deleted")
 	require.Equal(t, 41, turnsOn(t, db, "acme", tomorrow))
-	require.Equal(t, 1, turnsOn(t, db, "other", today))
 }
 
 func TestAssistantAllowanceIsHardAcrossReplicasRestartAndMidnight(t *testing.T) {
