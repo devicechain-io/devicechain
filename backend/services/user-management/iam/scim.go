@@ -176,7 +176,7 @@ func (s *Store) IssueScimToken(ctx context.Context, keys secrets.SecretStore, di
 
 func (s *Store) RevokeScimToken(ctx context.Context, directoryID, tokenID uint) error {
 	db := s.sys(ctx)
-	return oneRow(db.Model(&ScimToken{}).Where("directory_id = ? AND id = ? AND revoked_at IS NULL", directoryID, tokenID).
+	return oneRow(db.Model(&ScimToken{ID: tokenID}).Where("directory_id = ? AND id = ? AND revoked_at IS NULL", directoryID, tokenID).
 		Update("revoked_at", rdb.WallNowExpr(db, time.Now)))
 }
 
