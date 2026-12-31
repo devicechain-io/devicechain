@@ -161,7 +161,7 @@ Qué debes saber al usar uno:
 
 - **Una conexión con un directorio no sirve a un segundo inquilino.** Añadirlo se rechaza. Usa otra conexión para otros inquilinos.
 - **`revokeScimToken` detiene al proveedor de inmediato.** Lo que el directorio ya dio se mantiene.
-- **`deleteScimDirectory` elimina el directorio con sus tokens, usuarios y grupos**, y no se puede deshacer. Se confirma con el identificador o el nombre de la conexión. Si los grupos del directorio decidían los roles, el acceso que dieron se desactiva. La conexión conserva sus vínculos con cuentas y, en SAML, sus certificados. Las cuentas de DeviceChain de las personas se conservan.
+- **`deleteScimDirectory` elimina el directorio con sus tokens, usuarios y grupos**, y no se puede deshacer. Se confirma con el identificador o el nombre de la conexión. Lo que ocurre con las membresías depende de `setScimGrants`. Si los grupos del directorio decidían los roles, se desactivan todas las membresías que esta conexión gestiona en el inquilino. Si no, las membresías proceden de los inicios de sesión y quedan como están. Las membresías creadas a mano por un operador se conservan en ambos casos. La conexión conserva sus vínculos con cuentas y, en SAML, sus certificados. Las cuentas de DeviceChain de las personas se conservan.
 - **En una conexión OpenID Connect, después vuelven a decidir los roles los inicios de sesión.** Una persona a la que el proveedor todavía deja iniciar sesión puede recuperar el acceso, también si el directorio la había quitado.
 - **Quitar el inquilino de una conexión OpenID Connect, o eliminar una conexión, también elimina su directorio.**
 - **Revocar un token y eliminar un directorio funcionan también con SCIM desactivado**, así que siempre puedes cerrar el acceso.
