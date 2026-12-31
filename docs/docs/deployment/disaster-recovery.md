@@ -20,7 +20,7 @@ separate operations, not one:
 | What | Tenants, identities, devices, profiles, detection rules, dashboards, connectors, last-known state and core service secrets | Measurements, event history, rollups and encrypted Parquet destination credentials |
 | Size | Megabytes; it grows with your fleet's *configuration* | The volume tier; it grows with time |
 | Losing it | The instance cannot be rebuilt | History is gone; the instance still runs |
-| Needs the root key | **Yes** | Yes, for saved Parquet credentials |
+| Needs the root key | **Yes** | No. Bootstrap deletes saved Parquet credentials |
 
 This split is not a policy imposed on one database; it is how the platform already stores things:
 
@@ -61,10 +61,7 @@ Plan around two consequences:
 
 You can read measurements without the root key. TimescaleDB also stores the bucket credentials
 for [Parquet export](./parquet-export.md#restore), encrypted under the instance root key.
-Keep the matching escrow artifact with your recovery records even if delivery is off.
-When Parquet is enabled, `event-management` checks the key at startup and refuses to start if
-it cannot decrypt a stored credential. After recovery, save and test the credentials again
-before starting a new export.
+On restore, bootstrap deletes the saved Parquet credentials. Save and test them again before starting a new export.
 
 ## Why the root key needs its own procedure {#root-key}
 
@@ -278,9 +275,7 @@ deleted. The event backup can still contain encrypted Parquet credentials. To re
 stores with their original key, recover the whole cluster as described above.
 
 With the relational database gone, bootstrap refuses `--restore-root-key` and mints a new root
-key. If the event backup contains Parquet credentials, review the
-[limits on replacing the key](#replace-root-key-losses) before destroying the instance.
-Move the instance's old escrow artifact aside first, since bootstrap will not overwrite one (see
+key. Move the instance's old escrow artifact aside first, since bootstrap will not overwrite one (see
 [`--restore-root-key`](./bootstrap.md#useful-flags)), and keep it: it is still the only key to the
 relational backups taken before the destroy (see [After `dcctl destroy`](#after-destroy)).
 
@@ -529,10 +524,7 @@ Dashboards can be exported from the console and imported into the new instance, 
 imported from a CSV file ([Importing devices](../guides/importing-devices.md)). Everything else
 is created again.
 
-You can carry event history across a key change. If the backup contains Parquet credentials,
-**leave Parquet disabled**. Bootstrap blocks use of the saved credentials but leaves their ciphertext
-in TimescaleDB. The new key cannot open it, so enabling Parquet can prevent `event-management`
-from starting before you can enter replacement credentials.
+You can carry event history across a key change. Bootstrap deletes the restored Parquet bucket credentials before services start. [Save and test new credentials](./parquet-export.md#restore) before exporting again.
 
 Destroy with `--keep-backups` and bootstrap with `--restore-tsdb-from`, as in
 [Recovering an instance](#recover). History is stored against tenant and device tokens. Reconcile the registry and retirement history

@@ -42,7 +42,7 @@ tests:
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#parquetdeliveryblocked
               summary: "Parquet delivery is blocked"
-              description: "An export is on hold or more than two hours late. Check the destination, permissions and retry status before resuming delivery."
+              description: "An export is on hold or more than two hours late. Check the destination and permissions. For a held run, fix the cause and use PAUSE then RESUME. If draining, ABANDON discards pending work."
       - {eval_time: 42m, alertname: ParquetDeliveryBlocked, exp_alerts: []}
       - eval_time: 50m
         alertname: ParquetDeliveryBlocked
@@ -51,7 +51,7 @@ tests:
             exp_annotations:
               runbook_url: https://docs.devicechain.io/deployment/alert-runbook#parquetdeliveryblocked
               summary: "Parquet delivery is blocked"
-              description: "An export is on hold or more than two hours late. Check the destination, permissions and retry status before resuming delivery."
+              description: "An export is on hold or more than two hours late. Check the destination and permissions. For a held run, fix the cause and use PAUSE then RESUME. If draining, ABANDON discards pending work."
       - {eval_time: 60m, alertname: ParquetDeliveryBlocked, exp_alerts: []}
 
   - name: Paused markers with retention and storage pressure with retention off

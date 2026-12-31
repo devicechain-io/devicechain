@@ -169,7 +169,7 @@ func (n *parquetRun) Published() float64 {
 
 func (n *parquetRun) RootKey() *string {
 	if n.r.State == model.ParquetRunPublished {
-		return n.r.RootKey
+		return n.parent.s.Export.ManifestKey(n.r.DestinationID, n.r.RootKey)
 	}
 	return nil
 }

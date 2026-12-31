@@ -55,10 +55,21 @@ type ParquetStatus struct {
 	Hold     *string
 }
 
+// A closed export can outlive a change of destination. Use the destination
+// pinned by the published run, even after the job has been deleted.
+func (e ParquetExport) ManifestKey(destinationID string, relative *string) *string {
+	if relative == nil || destinationID == "" || e.Token == "" {
+		return nil
+	}
+	key := parquetPrefix(destinationID) + e.Token + "/" + *relative
+	return &key
+}
+
 type ParquetPublication struct {
-	FinishedAt *time.Time
-	RootKey    *string
-	RootSHA256 []byte `gorm:"column:root_sha256"`
+	DestinationID string
+	FinishedAt    *time.Time
+	RootKey       *string
+	RootSHA256    []byte `gorm:"column:root_sha256"`
 }
 
 func (e ParquetExport) runs(q *gorm.DB) *gorm.DB {
@@ -86,7 +97,7 @@ func (a *Api) ParquetStatus(ctx context.Context) (*ParquetStatus, error) {
 			return err
 		}
 		s.Expected = ParquetExpected{epoch.UTC(), s.Export.Revision, d.Generation}
-		s.Target, s.Prefix, s.Ready = d.ParquetTarget, d.Prefix, d.CredentialRef != ""
+		s.Target, s.Prefix, s.Ready = d.ParquetTarget, d.Prefix, d.DestinationID != "" && d.CredentialRef == d.credentialName()
 		s.Tested = d.ProbedAt != nil && d.Generation > 0 && d.ProbedGeneration == d.Generation
 		if s.Export.Token == "" {
 			return nil
@@ -108,10 +119,11 @@ func (a *Api) ParquetStatus(ctx context.Context) (*ParquetStatus, error) {
 			s.Pending += count
 		}
 		published := e.runs(tx.Model(&ParquetRun{})).Where("state = ?", ParquetRunPublished).Session(&gorm.Session{})
-		if err := published.Select("finished_at, root_key, root_sha256").
+		if err := published.Select("finished_at, destination_id, root_key, root_sha256").
 			Order(ParquetRun{}.DefaultOrder()).Limit(1).Find(&s.Last).Error; err != nil {
 			return err
 		}
+		s.Last.RootKey = e.ManifestKey(s.Last.DestinationID, s.Last.RootKey)
 		if err := published.Select("COALESCE(SUM(missing), 0)").Find(&s.Missing).Error; err != nil {
 			return err
 		}
@@ -144,7 +156,7 @@ type runPosition struct {
 func (a *Api) ParquetRuns(ctx context.Context, e ParquetExport, page rdb.KeysetPage) ([]ParquetHistory, *string, error) {
 	page.Feed, page.Filters, page.Empty = "parquet-runs", e.Token, e.Token == ""
 	rows, pag, cursor, err := rdb.FindKeysetPage(ctx, a.RDB, ParquetRun{}, func(q *gorm.DB) *gorm.DB {
-		return e.runs(q).Select("tenant_id, run_id, cycle, part, state, new_rows, already_published, missing, finished_at, root_key")
+		return e.runs(q).Select("tenant_id, run_id, destination_id, cycle, part, state, new_rows, already_published, missing, finished_at, root_key")
 	}, page, func(r ParquetHistory) runPosition {
 		return runPosition{r.Cycle, r.Part}
 	}, func(q *gorm.DB, k runPosition) *gorm.DB {

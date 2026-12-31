@@ -21,7 +21,7 @@ restáuralos como dos operaciones separadas, no como una:
 | Qué | Inquilinos, identidades, dispositivos, perfiles, reglas de detección, cuadros de mando, conectores, último estado conocido y secretos de los servicios del núcleo | Mediciones, histórico de eventos, agregados y credenciales cifradas de los destinos de Parquet |
 | Tamaño | Megabytes; crece con la *configuración* de tu flota | El nivel de volumen; crece con el tiempo |
 | Perderlos | La instancia no se puede reconstruir | Se pierde el histórico; la instancia sigue funcionando |
-| Necesita la clave raíz | **Sí** | Sí, para las credenciales guardadas de Parquet |
+| Necesita la clave raíz | **Sí** | No. El arranque inicial borra las credenciales de Parquet |
 
 Esta división no es una política impuesta sobre una única base de datos: es como la plataforma ya
 almacena las cosas.
@@ -70,9 +70,7 @@ Planifica en torno a dos consecuencias:
 Puedes leer las mediciones sin la clave raíz. TimescaleDB también guarda las credenciales del
 bucket de [exportación a Parquet](./parquet-export.md#restore), cifradas con la clave raíz de la
 instancia. Conserva el artefacto de depósito correspondiente aunque desactives los envíos.
-Si activas Parquet, `event-management` comprueba la clave al arrancar. Si no puede descifrar una
-credencial guardada, no arranca. Tras la recuperación, vuelve a guardar las credenciales y prueba
-la conexión antes de iniciar otra exportación.
+Al restaurar, bootstrap borra las credenciales de Parquet. Vuelve a guardarlas y prueba la conexión antes de iniciar otra exportación.
 
 ## Por qué la clave raíz necesita su propio procedimiento {#root-key}
 
@@ -297,9 +295,7 @@ cifradas de Parquet. Para recuperar ambos almacenes con la clave original, recup
 completo como se describe arriba.
 
 Al faltar la base de datos relacional, el arranque inicial rechaza `--restore-root-key` y genera
-una clave raíz nueva. Si la copia de eventos contiene credenciales de Parquet, consulta las
-[limitaciones del cambio de clave](#replace-root-key-losses) antes de destruir la instancia.
-Aparta antes el artefacto de depósito antiguo de la instancia, porque el arranque
+una clave raíz nueva. Aparta antes el artefacto de depósito antiguo de la instancia, porque el arranque
 inicial no sobrescribe ninguno (consulta [`--restore-root-key`](./bootstrap.md#useful-flags)), y
 consérvalo: sigue siendo la única clave de las copias de seguridad relacionales tomadas antes del
 destroy (consulta [Después de `dcctl destroy`](#after-destroy)).
@@ -561,11 +557,7 @@ desde la consola e importar en la instancia nueva, y los dispositivos se pueden 
 archivo CSV ([Importar dispositivos](../guides/importing-devices.md)). Todo lo demás se vuelve a
 crear.
 
-Puedes conservar el historial de eventos al cambiar de clave. Si la copia contiene credenciales
-de Parquet, **deja Parquet desactivado**. El arranque inicial bloquea el uso de las credenciales
-guardadas, pero los datos cifrados siguen en TimescaleDB. La clave nueva no puede descifrarlos.
-Si activas Parquet, `event-management` puede fallar al arrancar antes de que puedas introducir
-otras credenciales.
+Puedes conservar el historial de eventos al cambiar de clave. El arranque inicial elimina las credenciales restauradas del bucket de Parquet antes de iniciar los servicios. [Guarda y prueba las nuevas credenciales](./parquet-export.md#restore) antes de volver a exportar.
 
 Destruye la instancia con `--keep-backups` y ejecuta bootstrap con `--restore-tsdb-from`, como en
 [Recuperar una instancia](#recover). El historial se

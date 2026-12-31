@@ -36,8 +36,10 @@ func parquetError(err error) error {
 		return parquetUnavailable{busy: true}
 	case errors.Is(err, model.ErrParquetRevision):
 		return rdb.NewStaleWriteError("Parquet export")
-	case errors.Is(err, model.ErrParquetState), errors.Is(err, model.ErrDestination):
-		return integrity.NewRefusal(integrity.ClassInvalid, "invalid Parquet destination, credential or transition")
+	case errors.Is(err, model.ErrParquetState):
+		return integrity.NewRefusal(integrity.ClassInvalid, "invalid Parquet transition. RESUME requires PAUSED. ABANDON requires a held run or RESTORE_HOLD")
+	case errors.Is(err, model.ErrDestination):
+		return integrity.NewRefusal(integrity.ClassInvalid, "invalid Parquet destination or credential")
 	default:
 		log.Error().Err(err).Msg("Parquet export request failed.")
 		return parquetUnavailable{}
@@ -88,8 +90,6 @@ func (r *SchemaResolver) SaveParquetDestination(ctx context.Context, a struct {
 	return r.refreshed(ctx, err)
 }
 
-const confirmRestore = "CONFIRM_RESTORE"
-
 func (r *SchemaResolver) SetParquetExport(ctx context.Context, a struct {
 	Expected, Action string
 	Schedule         *string
@@ -99,19 +99,19 @@ func (r *SchemaResolver) SetParquetExport(ctx context.Context, a struct {
 		return nil, err
 	}
 	switch a.Action {
-	case "ENABLE", "PAUSE", "RESUME", "STOP", confirmRestore:
+	case "ENABLE", "PAUSE", "RESUME", "STOP", "ABANDON":
 	default:
 		return nil, parquetError(model.ErrParquetState)
 	}
-	opt := model.ParquetOptions{Action: a.Action, Reviewed: p.Generation, Paused: a.Action == "PAUSE",
-		ConfirmRestore: a.Action == confirmRestore}
+	opt := model.ParquetOptions{Action: a.Action, Reviewed: p.Generation, Paused: a.Action == "PAUSE"}
 	if a.Schedule != nil {
 		if a.Action != "ENABLE" || (*a.Schedule != model.ParquetHourly && *a.Schedule != model.ParquetDaily) {
 			return nil, parquetError(model.ErrParquetState)
 		}
 		opt.Schedule = *a.Schedule
 	}
-	_, err = r.GetApi(ctx).SetParquetExport(ctx, p.Incarnation, p.Revision, a.Action != "STOP" && a.Action != confirmRestore, opt)
+	enabled := a.Action != "STOP" && a.Action != "ABANDON"
+	_, err = r.GetApi(ctx).SetParquetExport(ctx, p.Incarnation, p.Revision, enabled, opt)
 	return r.refreshed(ctx, err)
 }
 

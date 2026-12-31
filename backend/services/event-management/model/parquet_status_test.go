@@ -16,6 +16,26 @@ func TestParquetDestinationProjection(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, d.Prefix, got.Prefix)
 	require.True(t, got.Ready)
+	require.NoError(t, store.DB.Model(&d).Update("generation", d.Generation+1).Error)
+	got, err = api.ParquetStatus(store.DB.Statement.Context)
+	require.NoError(t, err)
+	require.False(t, got.Ready)
+}
+
+func TestParquetPublishedManifestKey(t *testing.T) {
+	api, claims, run := unscannedFixture(t, 1)
+	require.NoError(t, NewParquetDestinationSchema().Migrate(api.RDB.Database))
+	ctx := claims.DB.Statement.Context
+	got, err := api.ParquetStatus(ctx)
+	require.NoError(t, err)
+	require.Nil(t, got.Last.RootKey)
+	require.NoError(t, claims.DB.Model(&run).Updates(map[string]any{
+		"state": ParquetRunPublished, "root_key": "manifests/verified.manifest",
+	}).Error)
+	got, err = api.ParquetStatus(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, got.Last.RootKey)
+	require.Equal(t, "exports/dest/x/manifests/verified.manifest", *got.Last.RootKey)
 }
 
 func TestParquetSummarySnapshot(t *testing.T) {
