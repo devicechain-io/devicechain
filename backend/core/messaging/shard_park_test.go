@@ -192,7 +192,7 @@ func TestForwardingPublishersDoNotRefuseFetchedMessages(t *testing.T) {
 					}
 				}
 			case "round":
-				w, err := m.NewRoundPublisher(streams.InboundEvents)
+				w, err := m.NewRoundPublisher(streams.InboundEvents, WriterCapture)
 				require.NoError(t, err)
 				publish = func() error {
 					_, err := w.Publish(n1Context("tenant-b"), Message{Value: []byte("forward")})
@@ -240,7 +240,7 @@ func TestShardedForwardingWriterConstructionGuard(t *testing.T) {
 					require.NoError(t, err)
 					w.Close()
 				}
-				_, err = m.NewRoundPublisher(streams.InboundEvents)
+				_, err = m.NewRoundPublisher(streams.InboundEvents, WriterCapture)
 				if enabled && area == "device-state" {
 					require.ErrorContains(t, err, "must declare forwarding")
 				} else if area == "event-sources" {
