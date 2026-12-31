@@ -1379,6 +1379,13 @@ automationPackagesPreview:
 consoleAssistantPreview:
   enabled: false
 
+# Preview. Let a member propose acknowledging an alarm from an answer of the Console assistant. A
+# different person approves it before anything happens. Turn it on in an upgrade of its own, only
+# after every user-management and device-management pod runs a release that has it. Off, the
+# assistant still answers questions.
+consoleAssistantProposalsPreview:
+  enabled: false
+
 # Preview. Publish this instance's sealed daily usage per tenant (events, registered devices,
 # accepted commands) for a provider to collect. On, event-management runs under a dedicated
 # ServiceAccount that may only get and patch 62 ConfigMaps, dc-<instance.id>-usage-00 to -61,

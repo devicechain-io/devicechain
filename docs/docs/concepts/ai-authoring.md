@@ -58,7 +58,7 @@ Users do **not** pick a model per task. Model choice is operator configuration, 
 
 ## The assistant (Preview) {#assistant}
 
-The assistant answers questions about your tenant in a side panel of the console, such as *"which alarms are active?"* or *"how is the device pump-1?"*. It changes nothing and proposes nothing.
+The assistant answers questions about your tenant in a side panel of the console, such as *"which alarms are active?"* or *"how is the device pump-1?"*. It changes nothing. Where an operator allows it, you can [propose acknowledging an alarm](#assistant-propose) from an answer, and another person decides.
 
 **What it can look up:** one device with its connection, latest readings and active alarms; devices by a part of their name or ID, or by type; active alarms; and detection rules as drafted. It cannot yet answer "which devices are offline?", and it has no history, trends or advice. Each question stands alone.
 
@@ -80,6 +80,23 @@ The assistant answers questions about your tenant in a side panel of the console
 **Limits:** the members of a tenant can together ask 100 questions a day, counted from 00:00 UTC. A question counts once it is accepted, even if no answer comes back. The tenant's rate per minute is shared with rule and solution drafting.
 
 **What is kept:** questions and answers stay in the browser tab. They are cleared when you sign out, change tenant, reload the page or do not use the assistant for 15 minutes. For an accepted question the platform tries to record who asked, when it ended and the outcome, never the question or the answer. An hourly cleanup removes these records after 30 days and the tenant's daily totals after 35 days. What your model provider keeps is up to your agreement with it.
+
+### Propose acknowledging an alarm {#assistant-propose}
+
+An active alarm in an answer that nobody has acknowledged can carry a **Propose acknowledging** button. It checks the alarm again and shows the alarm, its device, when it was raised, its severity and how many approvals are needed. Nothing is stored until you select **Propose**.
+
+- **It only proposes.** The proposal waits under **Approvals**, and another person must approve it. You can never approve what you proposed through the assistant, even where the agent policy lets people confirm their own agents' proposals.
+- **What approval does:** the alarm is acknowledged and its escalation stops. What caused it can stay active.
+- **If the reply is lost,** select **Try again**. The same proposal is sent, so there is never a second one.
+- **If the alarm changed after the check,** the proposal is not accepted. Check it again.
+
+The model provider receives nothing of this: not the click, the alarm or the device's name.
+
+**Turning it on** takes, besides the assistant itself:
+
+1. An operator sets `consoleAssistantProposalsPreview.enabled`, in an upgrade of its own and only after every user-management and device-management pod runs a release that has it. Until then proposals stay off and answers work.
+2. Agent actions are on for the instance and the tenant, and the tenant's published agent policy allows acknowledging alarms for the client `devicechain-console-assistant`.
+3. The member has `alarm:read` and `alarm:write` besides `ai:assistant`, and somebody else may approve.
 
 ## Limits and boundaries {#limits-and-boundaries}
 
