@@ -1307,7 +1307,7 @@ Fail-open MQTT capture accounting is uncovered
 
 MQTT capture sequence gap suspected
 
-**What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
+**What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
 
 ### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
 

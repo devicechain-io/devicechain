@@ -211,8 +211,8 @@ func NewEventResolver(workerId int, api model.DeviceManagementApi, authMode stri
 // (type, token) anchors (ADR-013/044). An empty anchor set yields an anchorless
 // event — the device is unassigned — which still persists and projects, keyed on
 // the device, rather than being dropped (ADR-013 addendum 2026-07-01). The source
-// device travels as its token (ADR-044): the numeric row id stays inside
-// device-management and never reaches event-management / device-state.
+// device travels as its token (ADR-044) and its row ID (DeviceIncarnation), so
+// consumers can distinguish a deleted device from one created with the same token.
 func (rez *EventResolver) MergeToResolveEvent(device *model.Device, anchors []resolvedevent.ResolvedAnchor,
 	memberships []resolvedevent.GroupRef, event *esmodel.UnresolvedEvent, rezPayload interface{}, scope *model.ProfileScope) *EventResolutionResults {
 	externalId := ""

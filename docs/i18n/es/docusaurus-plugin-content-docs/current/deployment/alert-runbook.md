@@ -661,9 +661,9 @@ device-state is discarding events it could not apply to live device state
 
 **Gravedad:** `critical` · **Grupo de reglas:** `devicechain.device-state`
 
-Device-state affinity relay found missing source work on ‹value›
+El retransmisor de afinidad de device-state detectó que falta un evento en el flujo de origen ‹stream›
 
-**Qué significa y qué hacer.** Dormant: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+**Qué significa y qué hacer.** Esta alerta solo existe en instancias con la afinidad de device-state activada. En esta versión, esas instancias no pueden prestar servicio, así que mantén projection.deviceAffinity desactivada. Con la afinidad activada, la alerta indica que un evento resuelto desapareció del flujo de origen por la política de retención o por una purga antes de que el retransmisor registrara su avance. Ningún borrado de inquilino registrado explica la pérdida. El retransmisor detiene la lectura de ese flujo para evitar saltarse un evento que nunca entregó. Por eso, device-state deja de actualizar el estado de los dispositivos de ese flujo. Comprueba los límites de retención y almacenamiento del flujo de origen y si se ha purgado.
 
 ## `devicechain.edge`
 
@@ -1307,7 +1307,7 @@ La contabilidad de captura MQTT en modo fail-open ha perdido la cobertura
 
 Posible brecha en las secuencias de captura MQTT
 
-**Qué significa y qué hacer.** La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Durante la actualización gradual, la alerta acepta los recuentos de los pods v1.12 y los límites inferiores de los incidentes registrados por los pods v1.13. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
+**Qué significa y qué hacer.** La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
 
 ### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
 
