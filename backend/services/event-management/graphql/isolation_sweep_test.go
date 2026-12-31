@@ -81,7 +81,7 @@ func TestIsolationSweep(t *testing.T) {
 		}
 	}
 
-	authorities := []string{string(auth.EventRead), string(auth.LocationRead)}
+	authorities := []string{string(auth.EventExport), string(auth.EventRead), string(auth.LocationRead)}
 	// Use the live hub, rather than comparing two identical dependency refusals.
 	stream := startStreamFixture(t)
 	withNats := func(ctx context.Context) context.Context {
