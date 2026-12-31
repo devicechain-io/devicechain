@@ -22,10 +22,12 @@ const liveAveragesValue = "liveAveragesPreview.enabled"
 const firstLiveAveragesRelease = "v2.2.0"
 
 // liveAveragesStream carries the averages from event-processing to the services that store and
-// show them. liveAveragesStreamCap is the most it reserves on a broker server.
+// show them. liveAveragesStreamCap is the most it reserves on a broker server. It is a hot stream:
+// at the partition limit, about 1,200 averages a second of an estimated 600 bytes, 1 GiB holds
+// about 25 minutes, so a restart of event-management leaves no hole in a chart.
 const (
 	liveAveragesStream    = "calculated-averages"
-	liveAveragesStreamCap = 32 << 20
+	liveAveragesStreamCap = 1 << 30
 )
 
 // liveAveragesOn is whether this run's values turn the switch on.
@@ -35,7 +37,8 @@ func liveAveragesOn(st *State) bool {
 }
 
 // liveAveragesReservation is what the stream reserves on one broker server: nothing while the
-// switch is off, because the stream then does not exist.
+// switch is off, because no release creates the stream yet. Once one does, a stream that exists
+// must be counted with the switch off too: averages already published keep running.
 //
 // 🔴 THIS IS THE PLACE OF THE OPTIONAL STREAM. The services do not declare it yet. Once it is in
 // the streams table, tied to this switch, jetStreamReservation counts it and this answers zero;
@@ -44,7 +47,7 @@ func liveAveragesReservation(st *State, n *config.NatsConfiguration) int64 {
 	if !liveAveragesOn(st) || slices.Contains(streams.Suffixes(), liveAveragesStream) {
 		return 0
 	}
-	return min(liveAveragesStreamCap, n.StreamMaxBytesCold)
+	return min(liveAveragesStreamCap, n.StreamMaxBytes)
 }
 
 func liveAveragesNoRoom(need, ceiling int64, source string) error {

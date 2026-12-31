@@ -109,7 +109,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
 | `automationPackagesPreview.enabled` | 是否允许将已发布配置文件的告警规则导出为文件，并将该文件应用到另一个配置文件（预览），默认关闭。请在所有 Pod 都运行包含该功能的版本后启用 |
 | `gatewayConfigPreview.enabled` | device-management 是否通过设备所分配的网关下发该设备的配置（预览），默认关闭。在所有 Pod 和所有参与的边缘代理都运行包含该功能的版本之前，请保持关闭。之后通过一次独立升级启用，再在边缘代理上设置 `childConfiguration` |
-| `liveAveragesPreview.enabled` | 是否可以发布其计算指标按时间窗口求平均值的配置文件（预览），默认关闭。在尚不能计算此类平均值的版本中，该设置不起作用。请在所有 Pod 都运行 v2.2 或更高版本后，通过一次单独的升级启用：只要仍有旧版本 Pod 在运行，或消息代理的存储卷容纳不下它预留的 32 MiB，`dcctl upgrade` 就会拒绝启用。关闭后会拒绝下一次发布；已发布的平均值继续运行 |
+| `liveAveragesPreview.enabled` | 是否可以发布其计算指标按时间窗口求平均值的配置文件（预览），默认关闭。在尚不能计算此类平均值的版本中，该设置不起作用。请在所有 Pod 都运行 v2.2 或更高版本后，通过一次单独的升级启用：只要仍有旧版本 Pod 在运行，或消息代理的存储卷容纳不下它新增的流（最多 1 GiB），`dcctl upgrade` 就会拒绝启用。关闭后会拒绝下一次发布；已发布的平均值继续运行 |
 | `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
 | `eventSources.deviceHttps` | 供[带客户端证书的设备](../guides/device-x509.md#https)使用的 HTTPS 地址（预览）：开启它的 TLS Secret，以及其负载均衡器的注解和允许的来源范围。默认关闭 |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |
