@@ -4,6 +4,7 @@
 package parquet
 
 import (
+	"context"
 	"crypto/sha256"
 	"strings"
 	"testing"
@@ -157,7 +158,16 @@ func TestReplayRegeneratesAcrossSkippedRows(t *testing.T) {
 	var frozen model.ParquetPart
 	require.NoError(t, db.Where("state = 'FROZEN'").Take(&frozen).Error)
 	require.EqualValues(t, 4, frozen.RowCount)
+	reads, before := 0, 0
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:reads", func(tx *gorm.DB) {
+		if tx.Statement.Table == "measurement_events" {
+			reads++
+		} else if tx.Statement.Table == "parquet_parts" && reads > 0 && before == 0 {
+			before = reads
+		}
+	}))
 	require.NoError(t, w.RunOnce(t.Context()))
+	require.Equal(t, 2, before) // sizes and values of one page: skipped rows cost no page each
 	var p model.ParquetProgress
 	require.NoError(t, db.Where("cycle = ?", day.Add(time.Hour)).Take(&p).Error)
 	require.EqualValues(t, 4, p.NewRows)
@@ -173,4 +183,32 @@ func TestReplayPageChanged(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, left, 1)
 	require.Len(t, replay.Skipped, 1)
+}
+
+// The page whose history walk was saved is now too slow to read whole.
+func TestReplaySavedPageTimesOut(t *testing.T) {
+	w, db := replayFixture(t, 0)
+	require.NoError(t, db.Exec("UPDATE parquet_markers SET latest = ?, count = 2", day.Add(time.Hour)).Error)
+	id := append(make([]byte, 31), 7)
+	require.NoError(t, db.Exec(`INSERT INTO measurement_events
+		(tenant_id, occurred_time, payload_id, event_id, event_type, device_token, name, batch_id)
+		VALUES ('t', ?, ?, ?, 1, 'd', 'x', 2)`, day.Add(time.Hour), id, id).Error)
+	sys := w.api.RDB.DB(core.WithSystemContext(t.Context()))
+	require.NoError(t, w.pod.Next(sys, "first", func(turn *Turn, pin model.ParquetRun) error {
+		x := export{Turn: turn, api: w.api, pin: pin}
+		x.DB = w.api.RDB.DB(turn.ctx)
+		require.NoError(t, x.SaveReplay(pin, nil, model.ParquetReplay{
+			Window: model.ChunkRange{Start: day, End: day.Add(time.Hour + time.Microsecond)}, Source: [32]byte{1},
+			After: model.PartCursor{Ordinal: 1, RunID: "z"}, Matches: []byte{0, 0}}))
+		return x.Release(pin)
+	}))
+	slow := true
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:timeout", func(tx *gorm.DB) {
+		if slow && tx.Statement.Table == "measurement_events" {
+			slow = false
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	replayRoot(t, w, db, 1)
+	require.False(t, slow)
 }

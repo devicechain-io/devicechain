@@ -295,7 +295,10 @@ func (x *export) scan(p model.ParquetProgress) error {
 	}
 	for {
 		part, counts, err := x.encode(win, after, nil)
-		if x.replay.Matches == nil && errors.Is(err, model.ErrMeasurementTimeout) {
+		if errors.Is(err, model.ErrMeasurementTimeout) {
+			// A saved history walk fits only the whole page. Split the slow
+			// read and walk the history again for the smaller one.
+			x.replay = model.ParquetReplay{}
 			if left, _, ok := win.Halve(after); ok {
 				win = left
 				continue
@@ -340,10 +343,11 @@ func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey
 		for {
 			limit := 2000
 			if frozen != nil {
-				limit = min(limit, int(frozen.RowCount)-len(batches))
-				if limit == 0 {
+				left := int(frozen.RowCount) - len(batches)
+				if left == 0 {
 					return
 				}
+				limit = min(limit, left+len(skipped))
 			} else if len(batches) > 0 && time.Until(deadline) < partReserve {
 				return
 			}
