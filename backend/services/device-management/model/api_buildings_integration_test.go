@@ -223,6 +223,51 @@ func TestPlacementDuringSurveyPostgres(t *testing.T) {
 	require.Equal(t, want, storedInstallation(t, f.api, f.ctx, edit.DeviceId))
 }
 
+// Publishing a plan without the room clears the pin. While a survey holds the
+// device it is refused whole; a survey that waits behind it stays.
+func TestPlacementPublishAgainstSurveyPostgres(t *testing.T) {
+	setup := func(t *testing.T) (*pgFixture, PlacementEdit, func() error) {
+		f, edit, point := placementPgFixture(t)
+		epoch, err := f.api.PlaceDevice(f.ctx, edit, point)
+		require.NoError(t, err)
+		b, err := f.api.BuildingByToken(f.ctx, "hq")
+		require.NoError(t, err)
+		saved, err := f.api.SaveBuildingDraft(f.ctx, "hq", buildingStamp(b), draftWithoutRoom(t, b))
+		require.NoError(t, err)
+		return f, edit, func() error {
+			_, err := f.api.PublishBuilding(f.ctx, "hq", buildingStamp(saved), epoch, "editor")
+			return err
+		}
+	}
+	pins := func(t *testing.T, f *pgFixture) []Placement {
+		live, err := f.api.PublishedBuilding(f.ctx, "hq")
+		require.NoError(t, err)
+		require.Len(t, live.Placements, 1)
+		return live.Placements
+	}
+	t.Run("survey first", func(t *testing.T) {
+		f, edit, publish := setup(t)
+		var refused error
+		duringSurvey(t, f, edit.DeviceId, func() { refused = publish() })
+		require.ErrorIs(t, refused, ErrBuildingConflict)
+		require.NotNil(t, pins(t, f)[0].SpaceKey)
+		want := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+		require.NoError(t, publish())
+		require.Nil(t, pins(t, f)[0].SpaceKey)
+		require.Equal(t, want, storedInstallation(t, f.api, f.ctx, edit.DeviceId))
+	})
+	t.Run("publish first", func(t *testing.T) {
+		f, edit, publish := setup(t)
+		var done <-chan error
+		duringDeviceUpdate(t, f, func(tx *gorm.DB) { done = surveyBehind(t, f, tx, edit.DeviceToken) })
+		require.NoError(t, publish())
+		require.NoError(t, <-done)
+		require.Nil(t, pins(t, f)[0].SpaceKey)
+		got := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+		require.Equal(t, InstalledSourceSurvey, derefString(got.InstalledSource))
+	})
+}
+
 // The lease clock and the draft and history lookups have PostgreSQL text of
 // their own. The loser of a takeover removes only its own object, and a
 // picture the draft or a published version names is never removed.
@@ -331,6 +376,47 @@ func TestBuildingPictureWaitLetsOtherPurgePostgres(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, <-done)
+}
+
+func TestBuildingFloorChangeAgainstSurveyPostgres(t *testing.T) {
+	enableBuildingV2(t)
+	for _, first := range []string{"survey", "publish"} {
+		t.Run(first, func(t *testing.T) {
+			f, edit, point := placementPgFixture(t)
+			b, err := f.api.BuildingByToken(f.ctx, "hq")
+			require.NoError(t, err)
+			plan := twoFloors(t, string(b.Draft))
+			publish := func(z float64) error {
+				plan.Floors[1].Z = z
+				stamp := storePlan(t, f.api, f.ctx, b, plan)
+				v, err := f.api.PublishBuilding(f.ctx, "hq", stamp, edit.Target.Epoch, "author")
+				if err == nil {
+					edit.Target.Version = v.Version
+				}
+				return err
+			}
+			require.NoError(t, publish(3))
+			point.FloorKey, point.SpaceKey = "upper", "b"
+			edit.Target.Epoch, err = f.api.PlaceDevice(f.ctx, edit, point)
+			require.NoError(t, err)
+			if first == "survey" {
+				var refused error
+				duringSurvey(t, f, edit.DeviceId, func() { refused = publish(5) })
+				require.ErrorIs(t, refused, ErrBuildingConflict)
+				live, err := f.api.PublishedBuilding(f.ctx, "hq")
+				require.NoError(t, err)
+				require.EqualValues(t, 2, live.Version.Version)
+				require.NoError(t, publish(5))
+			} else {
+				var done <-chan error
+				duringDeviceUpdate(t, f, func(tx *gorm.DB) { done = surveyBehind(t, f, tx, edit.DeviceToken) })
+				require.NoError(t, publish(5))
+				require.NoError(t, <-done)
+			}
+			got := storedInstallation(t, f.api, f.ctx, edit.DeviceId)
+			require.Equal(t, InstalledSourceSurvey, derefString(got.InstalledSource))
+		})
+	}
 }
 
 func TestRoomIndexPostgresAbort(t *testing.T) {

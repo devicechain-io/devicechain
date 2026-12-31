@@ -277,6 +277,22 @@ func TestBuildingV2PublishDisabled(t *testing.T) {
 	require.EqualError(t, err, "writing building plan v2 is disabled")
 }
 
+func TestBuildingV2RollbackDisabled(t *testing.T) {
+	api, ctx, edit, _ := floorFixture(t)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "false")
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	require.Len(t, live.Rooms, 2)
+	_, err = api.RollbackBuilding(ctx, "hq", 2, buildingStamp(b))
+	require.EqualError(t, err, "writing building plan v2 is disabled")
+	saved, err := api.RollbackBuilding(ctx, "hq", 1, buildingStamp(b))
+	require.NoError(t, err)
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), edit.Target.Epoch, "editor")
+	require.NoError(t, err)
+}
+
 func TestBuildingGroundKeyOnUpgrade(t *testing.T) {
 	enableBuildingV2(t)
 	api, ctx, b := readyBuilding(t)

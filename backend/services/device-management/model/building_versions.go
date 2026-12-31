@@ -111,6 +111,7 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		return nil, err
 	}
 	var v BuildingVersion
+	var changes positionChanges
 	db := api.RDB.DB(ctx)
 	err := db.Transaction(func(tx *gorm.DB) error {
 		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
@@ -148,6 +149,9 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		if err := replaceBuildingSpaces(tx, &v, plan.Floors); err != nil {
 			return err
 		}
+		if err := changes.reconcileBuildingPlacements(tx, b, previous.Document, plan, publishedBy); err != nil {
+			return err
+		}
 		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict); err != nil {
 			return err
 		}
@@ -156,6 +160,7 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 	if err != nil {
 		return nil, err
 	}
+	changes.evict(api, ctx)
 	return &v, nil
 }
 

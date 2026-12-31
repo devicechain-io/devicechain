@@ -214,6 +214,53 @@ func advancePlacementEpoch(tx *gorm.DB, id uint) error {
 		UpdateColumn("placement_epoch", gorm.Expr("placement_epoch + 1")).Error
 }
 
+func (changes *positionChanges) reconcileBuildingPlacements(tx *gorm.DB, b *Building, previous []byte, plan *buildingPlan, actor string) error {
+	var pins []Placement
+	if err := tx.Where("building_id = ? AND space_key IS NOT NULL", b.ID).Find(&pins).Error; err != nil {
+		return err
+	}
+	if len(pins) == 0 {
+		_, err := plan.bindingDevices(tx, requireLive, nil)
+		return err
+	}
+	old, _, err := readBuildingDocument(previous, true)
+	if err != nil {
+		return err
+	}
+	var lost []uint
+	affected := make(map[uint]Placement)
+	for _, p := range pins {
+		prior := old.floor(p.FloorKey)
+		if prior == nil {
+			return ErrBuildingConflict
+		}
+		if !p.fits(plan) {
+			lost = append(lost, p.ID)
+		} else if p.InferredAt == nil || (old.Frame == plan.Frame && prior.Z == plan.floor(p.FloorKey).Z) {
+			continue
+		}
+		if p.InferredAt != nil {
+			affected[p.DeviceId] = p
+		}
+	}
+	if err := changes.reconcilePositions(tx, affected, old, plan); err != nil {
+		return err
+	}
+	if len(lost) == 0 && len(affected) == 0 {
+		return nil
+	}
+	ground := plan.ground()
+	err = rdb.ForEachKeyBatch(lost, func(ids []uint) error {
+		return tx.Model(&Placement{}).Where("id IN ?", ids).Updates(map[string]any{
+			"floor_key": ground.Key, "space_key": nil, "x_mm": nil, "y_mm": nil, "z_mm": nil, "inferred_at": nil, "updated_by": actor,
+		}).Error
+	})
+	if err != nil {
+		return err
+	}
+	return advancePlacementEpoch(tx, b.ID)
+}
+
 // Discover the parent before the device lock. A concurrent first pin or
 // transfer to a different parent forces the existing delete retry to start over.
 func lockPlacementParent(tx *gorm.DB, id uint) (uint, error) {

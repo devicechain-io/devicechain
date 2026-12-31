@@ -116,6 +116,43 @@ func TestPlacementDeleteDevice(t *testing.T) {
 	require.EqualValues(t, 2, b.PlacementEpoch)
 }
 
+func TestPlacementReconcile(t *testing.T) {
+	for name, change := range map[string][2]string{
+		"removed": {`"key":"a"`, `"key":"c"`},
+		"shrink":  {"[4,0],[4,4]", "[2,0],[2,4]"},
+		"lower":   {`"height":3`, `"height":0.5`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, ctx, edit, point := placementFixture(t)
+			_, err := api.PlaceDevice(ctx, edit, point)
+			require.NoError(t, err)
+			b, err := api.BuildingByToken(ctx, "hq")
+			require.NoError(t, err)
+			saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), strings.Replace(string(b.Draft), change[0], change[1], 1))
+			require.NoError(t, err)
+			_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), 1, "editor")
+			require.NoError(t, err)
+			for i := range 2 {
+				live, err := api.PublishedBuilding(ctx, "hq")
+				require.NoError(t, err)
+				require.Len(t, live.Placements, 1)
+				p := live.Placements[0]
+				require.Nil(t, p.SpaceKey)
+				require.Nil(t, p.XMm)
+				require.Nil(t, p.YMm)
+				require.Nil(t, p.ZMm)
+				require.EqualValues(t, 2, live.Building.PlacementEpoch)
+				if i == 0 {
+					restored, err := api.RollbackBuilding(ctx, "hq", 1, buildingStamp(live.Building))
+					require.NoError(t, err)
+					_, err = api.PublishBuilding(ctx, "hq", buildingStamp(restored), 2, "editor")
+					require.NoError(t, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPlacementConcurrent(t *testing.T) {
 	api, ctx, edit, point := placementFixture(t)
 	// One SQLite connection serializes the two requests at transaction entry.
