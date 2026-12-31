@@ -46,18 +46,23 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, erro
 	return data, nil
 }
 
-func (rt route) resourceRequest(w http.ResponseWriter, r *http.Request) error {
+func (rt route) resourceRequest(w http.ResponseWriter, r *http.Request, s session) error {
+	var match string
+	var err error
 	if rt.id != "" && r.Method != "GET" {
 		if values := r.Header.Values("If-Match"); len(values) > 0 {
 			if len(values) != 1 || values[0] == "" {
 				return scim.ErrSyntax
 			}
-			if _, err := scim.ReadIfMatch(values[0]); err != nil {
+			if match, err = scim.ReadIfMatch(values[0]); err != nil {
 				return err
 			}
 		}
 	}
 	if r.Method == "GET" || r.Method == "DELETE" {
+		if rt.resource == "Users" && s.StoreService != nil {
+			return s.user(w, r, rt.id, match, nil)
+		}
 		return scim.ErrUnsupported
 	}
 	limit := int64(identity.MaxSmallBodyBytes)
@@ -71,7 +76,7 @@ func (rt route) resourceRequest(w http.ResponseWriter, r *http.Request) error {
 	if rt.resource == "Groups" {
 		return rt.group(r.Method, body)
 	}
-	return rt.user(r.Method, body)
+	return s.user(w, r, rt.id, match, body)
 }
 
 func (rt route) group(method string, body []byte) error {
@@ -80,22 +85,6 @@ func (rt route) group(method string, body []byte) error {
 		_, err = scim.ReadGroupPatch(body, rt.id)
 	} else {
 		_, err = scim.ReadGroup(body, rt.id)
-	}
-	if err != nil {
-		return err
-	}
-	return scim.ErrUnsupported
-}
-
-func (rt route) user(method string, body []byte) error {
-	var err error
-	if method == "PATCH" {
-		_, err = scim.ReadPatch(body)
-	} else {
-		if !json.Valid(body) {
-			return scim.ErrSyntax
-		}
-		_, err = scim.ReadUser(body)
 	}
 	if err != nil {
 		return err

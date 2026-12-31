@@ -189,9 +189,38 @@ func enterpriseFields(v any) bool {
 }
 
 func ReadUser(body []byte) (User, error) {
-	m := attributes(read(body), userFields...)
+	return readUser(attributes(read(body), userFields...), false)
+}
+
+// ReadUserWrite validates server-owned echoes. PUT may omit the immutable subject.
+func ReadUserWrite(body []byte, id string) (User, error) {
+	m := read(body)
+	if m == nil || m["schemas"] == nil {
+		return User{}, ErrSyntax
+	}
+	if err := checkID(m, id); err != nil {
+		return User{}, err
+	}
+	if groups, present := m["groups"]; present {
+		if list, ok := groups.([]any); !ok || len(list) != 0 {
+			return User{}, ErrValue
+		}
+		delete(m, "groups")
+	}
+	m = attributes(m, userFields...)
+	u, err := readUser(m, id != "")
+	if err == nil && id != "" && u.Active == nil {
+		return User{}, ErrValue
+	}
+	return u, err
+}
+
+func readUser(m object, replace bool) (User, error) {
 	u := User{ExternalID: m.text("externalid"), UserName: m.text("username"), DisplayName: m.text("displayname")}
-	if !m.optionalString("displayname") || strings.TrimSpace(u.ExternalID) == "" || strings.TrimSpace(u.UserName) == "" || !schemas(m["schemas"], core) {
+	if !m.optionalString("displayname") || strings.TrimSpace(u.UserName) == "" || !schemas(m["schemas"], core) {
+		return User{}, ErrValue
+	}
+	if (!replace || m["externalid"] != nil) && strings.TrimSpace(u.ExternalID) == "" {
 		return User{}, ErrValue
 	}
 	if ext := m[strings.ToLower(enterprise)]; ext != nil && !enterpriseFields(ext) {
@@ -277,7 +306,7 @@ func ReadPatch(body []byte) ([]Change, error) {
 			return nil, ErrValue
 		}
 		if o["path"] == nil {
-			values = attributes(o["value"], "name", "active", "displayname")
+			values = attributes(o["value"], "name", "active", "displayname", "username", "externalid", "id")
 			if len(values) == 0 || op == "remove" {
 				return nil, ErrValue
 			}
@@ -293,7 +322,10 @@ func ReadPatch(body []byte) ([]Change, error) {
 			}
 		}
 		for key, value := range values {
-			if !slices.Contains([]string{"active", "displayname", "name.formatted", "name.givenname", "name.familyname"}, key) {
+			if op == "remove" && (key == "externalid" || key == "username" || key == "id") {
+				return nil, ErrMutability
+			}
+			if !slices.Contains([]string{"id", "username", "externalid", "active", "displayname", "name.formatted", "name.givenname", "name.familyname"}, key) {
 				return nil, ErrValue
 			}
 			if op != "remove" {
@@ -392,6 +424,14 @@ func (p Projection) Apply(doc object) object {
 		}
 	}
 	return doc
+}
+
+// ApplyList projects each resource while retaining the page metadata.
+func (p Projection) ApplyList(list object) object {
+	for _, doc := range list["Resources"].([]object) {
+		p.Apply(doc)
+	}
+	return list
 }
 
 func Page(start, count int) (int, int) {
