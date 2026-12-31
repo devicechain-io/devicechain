@@ -1974,7 +1974,7 @@ func otherWrites() int {
 	return len(seen)
 }
 
-const tenantCreateMutations = 41
+const tenantCreateMutations = 42
 
 // unprobedCreates names the create mutations the table deliberately has NO row for, and why.
 // The count above still includes them, so the coverage message keeps saying "N of 41" and the
@@ -1982,6 +1982,7 @@ const tenantCreateMutations = 41
 // gap from a forgotten row. An entry here is a claim that a row CANNOT be seeded, not that it
 // is inconvenient.
 var unprobedCreates = map[string]string{
+	"createBuilding": buildingsPreviewOff,
 	"createDashboardShareLink": "public share links are off unless the dashboard-management pods list the " +
 		"tenant in DC_DASHBOARD_SHARE_LINK_TENANTS (an environment setting of the deployment, not tenant data), so on " +
 		"an instance the drill seeds the mutation is refused by design; it also needs a published version, a customer " +

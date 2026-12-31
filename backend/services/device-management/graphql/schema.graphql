@@ -7926,6 +7926,17 @@ alarms, entity groups, geofences and the rest of device management. A field's de
 authority it needs.
 """
 type Query {
+    """Preview. Page building summaries. Requires tenant-wide device:read."""
+    buildings("""Page to return.""" criteria: PaginationInput!): BuildingSearchResults!
+    """Preview. Find building summaries, omitting unknown tokens. Requires tenant-wide device:read."""
+    buildingsByToken("""Building tokens.""" tokens: [String!]!): [Building!]!
+    """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
+    buildingDraft("""Building token.""" token: String!): BuildingDraft
+    """Preview. Publication history, newest first. Requires tenant-wide device:read."""
+    buildingVersions("""Building token.""" token: String!, """Page bounds.""" criteria: BuildingVersionCriteria): [BuildingVersion!]!
+    """Preview. One published document as JSON without placements. Requires tenant-wide device:write."""
+    buildingVersion("""Building token.""" token: String!, """Publication number.""" version: Int!): String
+
     """(Preview: may change in a minor release.) Export published alarm rules or check their portability. Requires a person's unscoped device:read session."""
     exportAutomationPackage(
         """(Preview: may change in a minor release.) Source profile token.""" profileToken: String!
@@ -9780,6 +9791,31 @@ The writes of the tenant data plane. A field's description names the authority i
 applies to the caller's tenant only.
 """
 type Mutation {
+    """Preview. Create a draft. Requires a person with tenant-wide device:write."""
+    createBuilding("""Building and initial plan.""" request: BuildingCreateRequest!): Building!
+    """Delete a never-published building and its pictures, even when buildingsPreview is off, so its local frame can be removed. Requires a person with tenant-wide device:write and a confirmed single-release pod inventory. Returns false if absent."""
+    deleteBuilding(
+        """Building token.""" token: String!
+        """Revision returned with the draft.""" expectedUpdatedAt: String!
+    ): Boolean!
+    """Preview. Save a draft without publishing. Requires a person with tenant-wide device:write."""
+    saveBuildingDraft(
+        """Building token.""" token: String!
+        """Last observed draft revision.""" expectedUpdatedAt: String!
+        """Complete plan JSON.""" document: String!
+    ): Building!
+    """Preview: may change in a minor release. Copy the current local frame placement into the draft. Requires the same rights as saveBuildingDraft. Review changed room fences again before publishing."""
+    refreshBuildingFrame(
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
+    ): Building!
+    """Preview. Copy a publication into the draft. Requires a person with tenant-wide device:write."""
+    rollbackBuilding(
+        """Building token.""" token: String!
+        """Version to copy.""" version: Int!
+        """Last observed draft revision.""" expectedUpdatedAt: String!
+    ): Building!
+
     """(Preview: may change in a minor release.) Save one enabled rule in a protected draft. Review and publish before staging another. Requires a person's unscoped device:read, device:write and event:read session."""
     applyAutomationPackageRule(
         """(Preview: may change in a minor release.) Unique request identifier to reuse when retrying a lost response.""" requestId: String!
@@ -11837,6 +11873,49 @@ schema {
     query: Query
     mutation: Mutation
     subscription: Subscription
+}
+
+"""Preview. One saved draft and its edit timestamp from the same row."""
+type BuildingDraft {
+    """Complete plan JSON without placements.""" document: String!
+    """Revision to echo on edits.""" updatedAt: String!
+    """Whether a plan with several floors can be saved now.""" severalFloors: Boolean!
+    """Whether a plan with equipment can be saved now.""" equipmentWrites: Boolean!
+}
+
+"""Preview. A building in this tenant."""
+type Building {
+    """Stable building token.""" token: String!
+    """Display name.""" name: String!
+    """Draft revision to echo on edits.""" updatedAt: String!
+    """Live version, null before first publication.""" publishedVersion: Int
+    """Revision of the current device placements.""" placementEpoch: ID!
+}
+
+"""Preview. A page of buildings, newest first."""
+type BuildingSearchResults {
+    """Summaries without documents.""" results: [Building!]!
+    """Page bounds and total.""" pagination: SearchResultsPagination!
+}
+
+"""Preview. Publication metadata without the document or device positions."""
+type BuildingVersion {
+    """Version number within this building.""" version: Int!
+    """Publication time.""" publishedAt: String!
+    """Sign-in name of the publisher.""" publishedBy: String!
+}
+
+"""Preview. Page through publication history."""
+input BuildingVersionCriteria {
+    """Maximum entries, capped at 1000.""" limit: Int
+    """Entries to skip, newest first.""" offset: Int
+}
+
+"""Preview. A new building with a complete draft."""
+input BuildingCreateRequest {
+    """Unique building token.""" token: String!
+    """Display name.""" name: String!
+    """Plan JSON including the selected frame ID, token and revision.""" document: String!
 }
 
 # Fleet target snapshots
