@@ -6,6 +6,7 @@ package scimhttp
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"testing"
@@ -76,4 +77,39 @@ func (c *storeClient) call(method, path, body, match string, status int) *httpte
 	w := serve(New(&StoreService{Store: c.store, Keys: c.keys}, base, nil), r)
 	require.Equal(c.t, status, w.Code, "%s %s: %s", method, path, w.Body)
 	return w
+}
+
+// Somebody deletes the row after the request has read it and before it holds the lock. That is a
+// changed resource, not an outage the provider should wait out.
+func TestARowDeletedDuringTheRequestIsAChange(t *testing.T) {
+	const patch = `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[%s]}`
+	for kind, c := range map[string]struct{ table, create, edit, gone string }{
+		"Groups": {"iam_scim_groups", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"Ops"}`,
+			`{"op":"replace","path":"displayName","value":"New"}`, "DELETE FROM iam_scim_groups"},
+		"Users": {"iam_scim_users", `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"externalId":"nia","userName":"nia@example.com","active":true}`,
+			`{"op":"replace","path":"active","value":false}`, "UPDATE iam_scim_users SET deleted_at = CURRENT_TIMESTAMP, active = false, version = version + 1"},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			f := storeFixture(t, kind)
+			var made struct{ ID string }
+			require.NoError(t, json.Unmarshal(f.call("POST", "", c.create, "", 201).Body.Bytes(), &made))
+			writing, raced := false, 0
+			require.NoError(t, f.db.Callback().Query().Before("gorm:query").Register("test:gone", func(db *gorm.DB) {
+				// The deletion rolls back with the refused write, so each request meets it anew.
+				// Only a write's lookup locks the row (a group) or also finds a deleted one (a user).
+				_, locks := db.Statement.Clauses["FOR"]
+				if db.Statement.Table == c.table && (locks || db.Statement.Unscoped) && !writing {
+					writing = true
+					raced++
+					require.NoError(t, db.Session(&gorm.Session{NewDB: true}).Exec(c.gone).Error)
+				}
+			}))
+			for match, status := range map[string]int{`W/"1"`: 412, "": 409} {
+				writing = false
+				w := f.call("PATCH", "/"+made.ID, fmt.Sprintf(patch, c.edit), match, status)
+				require.Empty(t, w.Header().Get("Retry-After"))
+			}
+			require.Equal(t, 2, raced)
+		})
+	}
 }

@@ -59,7 +59,7 @@ func TestScimGroupIsolation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.ScimGroupByID(ctx, b, a.ID)
 	require.ErrorIs(t, err, ErrScimNotFound)
-	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, token, a.ID, a.Version), ErrScimNotFound)
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, token, a.ID, a.Version), ErrScimVersion)
 	g, _, err := s.CreateScimGroup(ctx, keys, token, name, nil)
 	require.NoError(t, err)
 	_, err = s.ChangeScimGroupMembers(ctx, keys, token, g.ID, g.Version, ScimMemberChanges{Add: []string{u.ID}})
@@ -290,4 +290,18 @@ func TestScimAnEditBetweenPagesDoesNotStopADeletion(t *testing.T) {
 	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version))
 	require.Zero(t, count(t, s, &scimGroupMember{}))
 	require.Zero(t, count(t, s, &ScimGroup{}))
+}
+
+// Somebody else can finish a deletion between two of its pages. The group is gone, as asked.
+func TestScimADeletionFinishedBySomebodyElseSucceeds(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, _ := scimWriter(t)
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, nil)
+	require.NoError(t, err)
+	fillScimGroup(t, s, d, g, maxScimMembers+1)
+	require.NoError(t, s.sys(ctx).Exec(`CREATE TRIGGER finish_group AFTER UPDATE ON iam_scim_groups
+		BEGIN DELETE FROM iam_scim_groups WHERE id = NEW.id; END`).Error)
+	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version))
+	require.Zero(t, count(t, s, &ScimGroup{}))
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), ErrScimVersion, "a first page")
 }

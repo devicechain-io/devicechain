@@ -62,6 +62,15 @@ func findScimUser(q *gorm.DB) (*ScimUser, error) {
 	return &u, nil
 }
 
+// goneIsMoved is for the row of a write, which its caller has read before: if it is missing under
+// the lock, somebody else deleted it in between, and the caller has to read again.
+func goneIsMoved(err error) error {
+	if errors.Is(err, ErrScimNotFound) {
+		return ErrScimVersion
+	}
+	return err
+}
+
 func (s *Store) ScimUserByID(ctx context.Context, d *ScimDirectory, id string) (*ScimUser, error) {
 	return findScimUser(scimUsers(s.sys(ctx), d).Where("id = ?", id))
 }
@@ -190,10 +199,10 @@ func (s *Store) UpdateScimUser(ctx context.Context, keys secrets.SecretStore, ra
 	return s.writeScimUser(ctx, keys, raw, in, func(tx *Store, d *ScimDirectory, in ScimUserInput) (*ScimUser, error) {
 		u, err := findScimUser(scimUsers(tx.sys(ctx), d).Unscoped().Where("id = ?", id))
 		if err != nil {
-			return nil, err
+			return nil, goneIsMoved(err)
 		}
 		if u.DeletedAt.Valid && !in.Active {
-			return nil, ErrScimNotFound
+			return nil, ErrScimVersion
 		}
 		if !in.Active && in == u.ScimUserInput && version == u.Version-1 {
 			return u, nil // retry after a lost deactivation response
@@ -219,7 +228,7 @@ func (s *Store) DeleteScimUser(ctx context.Context, keys secrets.SecretStore, ra
 		}
 		u, err := findScimUser(scimUsers(tx.sys(ctx), d).Unscoped().Where("id = ?", id))
 		if err != nil || u.DeletedAt.Valid {
-			return err
+			return goneIsMoved(err)
 		}
 		if u.Version != version {
 			return ErrScimVersion

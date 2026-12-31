@@ -204,7 +204,7 @@ func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw
 		db := tx.sys(ctx)
 		g = ScimGroup{}
 		if err := scimGroups(db, d).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&g).Error; err != nil {
-			return err
+			return goneIsMoved(err)
 		}
 		if version != nil && g.Version != *version {
 			return ErrScimVersion
@@ -301,6 +301,9 @@ func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, r
 			}
 			return false, oneRow(scimGroups(db, d).Where("id = ?", id).Delete(g))
 		})
+		if expected == nil && errors.Is(err, ErrScimVersion) {
+			return nil // between two pages somebody else finished the deletion
+		}
 		if err != nil || !more {
 			return err
 		}

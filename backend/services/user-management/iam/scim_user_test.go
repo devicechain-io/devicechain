@@ -123,7 +123,7 @@ func TestScimDirectoryIsolation(t *testing.T) {
 	require.ErrorIs(t, err, ErrScimNotFound)
 	in.DisplayName = "crossed"
 	_, err = s.UpdateScimUser(ctx, keys, bearer, u.ID, u.Version, in)
-	require.ErrorIs(t, err, ErrScimNotFound)
+	require.ErrorIs(t, err, ErrScimVersion)
 	_, total, err := s.PageScimUsers(ctx, b, 1, 100)
 	require.NoError(t, err)
 	require.Zero(t, total)
