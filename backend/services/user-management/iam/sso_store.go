@@ -5,6 +5,7 @@ package iam
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -736,7 +737,9 @@ var ErrRoleMappingsStale error = rdb.NewStaleWriteError("list of group mappings"
 // ReplaceIdpRoleMappingsSeen is ReplaceIdpRoleMappings for a caller that says which set it
 // replaces. A nil seen says nothing, and the last write wins.
 func (s *Store) ReplaceIdpRoleMappingsSeen(ctx context.Context, connectionID uint, tenant string, seen map[RoleMappingKey]bool, mappings []IdpRoleMapping) error {
-	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+	// Read committed: whoever waited for the lock compares with what the one before wrote.
+	return s.InTransactionAt(ctx, sql.LevelReadCommitted, func(store *Store) error {
+		tx := store.sys(ctx)
 		// Serialize replacements on the served tenant, even when there are
 		// no mapping rows to lock. A waiting DELETE sees the prior commit.
 		err := lockMappingTenant(tx, connectionID, tenant)
@@ -747,19 +750,22 @@ func (s *Store) ReplaceIdpRoleMappingsSeen(ctx context.Context, connectionID uin
 			return err
 		}
 		if seen != nil {
-			var now []RoleMappingKey
-			if err := tx.Model(&IdpRoleMapping{}).Joins("JOIN iam_roles ON iam_roles.id = iam_idp_role_mappings.role_id").
-				Where("iam_idp_role_mappings.connection_id = ? AND iam_idp_role_mappings.tenant_id = ?", connectionID, tenant).
-				Select(`iam_idp_role_mappings.group_value AS "group", iam_roles.token AS role`).Scan(&now).Error; err != nil {
+			now, err := store.ListIdpRoleMappings(ctx, connectionID)
+			if err != nil {
 				return err
 			}
-			if len(now) != len(seen) {
-				return ErrRoleMappingsStale
-			}
-			for _, k := range now {
-				if !seen[k] {
+			same := 0
+			for _, v := range now {
+				if v.Mapping.TenantId != tenant {
+					continue
+				}
+				if !seen[RoleMappingKey{Group: v.Mapping.GroupValue, Role: v.Role.Token}] {
 					return ErrRoleMappingsStale
 				}
+				same++
+			}
+			if same != len(seen) {
+				return ErrRoleMappingsStale
 			}
 		}
 		if err := tx.Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).
