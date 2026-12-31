@@ -136,9 +136,24 @@ A late reading may already be close to expiry when it arrives.
 
 ## Restore a backup {#restore}
 
-As the operator, hold delivery during recovery. Confirm the restore before allowing delivery. Then start a new export.
-Use a full dump and restore. Never load just the data into a running database with ordinary
-inserts. That can send restored history again or lose the record of what was sent.
+For the first recovery bootstrap, use the `dcctl` from the release that supports Parquet export.
+Before the services start, `dcctl bootstrap` automatically puts every open export in
+`RESTORE_HOLD`, including paused and draining exports. This stops capture and delivery.
+Bootstrap also invalidates every saved destination credential and its last test result.
+
+As a tenant administrator with `event:export`, review `parquetExport` and use its latest `expected`
+value for each change.
+
+1. For an export in `RESTORE_HOLD`, call `setParquetExport` with action `CONFIRM_RESTORE`.
+   Confirmation closes the export and abandons all pending deliveries. Files already written
+   stay in the bucket and [published manifests](#files) remain valid. If the request times out,
+   check the state and retry if it still says `RESTORE_HOLD`.
+2. To export again, re-enter the bucket credentials with `saveParquetDestination` and run
+   `testParquetDestination`. Once the test succeeds, use `ENABLE` to start a new export.
+   It writes to a new folder and covers only readings stored from that point on.
+
+Use a full dump and restore. Loading only data into a running database with ordinary inserts can
+resend history or lose the record of what was sent.
 
 ## Delete a tenant {#delete}
 

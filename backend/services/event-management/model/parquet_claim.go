@@ -197,6 +197,9 @@ func (c ParquetClaims) Assign(pin ParquetRun) (done bool, err error) {
 		done, err = c.pageInto(tx, job, run, now)
 		return err
 	})
+	if err == nil && !done {
+		err = c.Renew(pin)
+	}
 	return done && err == nil, err
 }
 
@@ -253,12 +256,18 @@ func (c ParquetClaims) pageInto(tx *gorm.DB, job ParquetJob, run *ParquetRun, no
 		if err := rdb.CreateChunked(tx, links).Error; err != nil {
 			return false, err
 		}
-		res := pending.Where("batch_id IN ?", batch).UpdateColumn("assigned", true)
-		if res.Error != nil {
-			return false, res.Error
-		}
-		if res.RowsAffected != int64(len(batch)) {
-			return false, ErrParquetLeaseLost
+		err := rdb.ForEachKeyBatch(batch, func(keys []int64) error {
+			res := ParquetBatchKeys(pending.Session(&gorm.Session{}), keys).UpdateColumn("assigned", true)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != int64(len(keys)) {
+				return ErrParquetLeaseLost
+			}
+			return nil
+		})
+		if err != nil {
+			return false, err
 		}
 	}
 	if len(ids) <= size {

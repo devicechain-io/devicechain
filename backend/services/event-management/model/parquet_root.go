@@ -77,54 +77,16 @@ func rootInputs(tx *gorm.DB, pin ParquetRun, progress ParquetProgress, emptyEnco
 
 func rootBatches(tx *gorm.DB, pin ParquetRun, r *pm.Run) error {
 	var after int64
-	var used int64
-	for {
-		var links []ParquetResult
-		q := tx.Where("tenant_id = ? AND export_id = ? AND run_id = ? AND batch_id > ?", pin.TenantId, pin.ExportID, pin.RunID, after)
-		if err := q.Order("batch_id").Limit(rdb.KeyBatchSize).Find(&links).Error; err != nil {
-			return err
-		}
-		if len(links) == 0 {
-			break
-		}
-		ids := make([]int64, len(links))
-		for i, l := range links {
-			ids[i] = l.BatchID
-		}
-		var markers []ParquetMarker
-		var gaps []ParquetGap
-		m := tx.Where("tenant_id = ? AND export_id = ?", pin.TenantId, pin.ExportID).Order("batch_id")
-		if err := rdb.FindByKeys(m, &markers, "batch_id", ids); err != nil {
-			return err
-		}
-		if len(markers) != len(ids) {
-			return ErrParquetBalanceConflict
-		}
-		g := tx.Where("tenant_id = ? AND run_id = ?", pin.TenantId, pin.RunID)
-		if err := rdb.FindByKeys(g, &gaps, "batch_id", ids); err != nil {
-			return err
-		}
-		saved := make(map[int64]ParquetGap, len(gaps))
-		for _, gap := range gaps {
-			saved[gap.BatchID] = gap
-		}
-		for i, link := range links {
-			marker := markers[i]
-			gap, present := saved[link.BatchID]
-			if link.ExportID != pin.ExportID || marker.BatchID != link.BatchID || marker.Count <= 0 ||
-				link.Found < 0 || link.Found > marker.Count || link.NewRows < 0 || link.NewRows > link.Found ||
-				link.AlreadyPublished != link.Found-link.NewRows || marker.Count > math.MaxInt64-int64(r.Expected) {
+	return checkedParquetPages(tx, pin, &after, func(page parquetBalancePage) error {
+		for i, link := range page.results {
+			marker := page.markers[i]
+			if marker.Count > math.MaxInt64-int64(r.Expected) {
 				return ErrParquetBalanceConflict
 			}
+			gap, present := page.saved[link.BatchID]
 			missing := marker.Count - link.Found
-			if missing != gap.Missing || present && (missing == 0 || gap.Reason != parquetSourceMissing ||
-				gap.Expected != marker.Count || gap.NewRows != link.NewRows || gap.AlreadyPublished != link.AlreadyPublished ||
-				!gap.Earliest.Equal(marker.Earliest) || !gap.Latest.Equal(marker.Latest)) {
-				return ErrParquetBalanceConflict
-			}
 			b := pm.Batch{ID: pm.Int(link.BatchID)}
 			if present {
-				used++
 				b.Gap = &pm.Gap{Earliest: manifestTime(gap.Earliest), Latest: manifestTime(gap.Latest),
 					Expected: pm.Int(gap.Expected), New: pm.Int(gap.NewRows), Already: pm.Int(gap.AlreadyPublished),
 					Missing: pm.Int(missing), Reason: 1}
@@ -134,11 +96,46 @@ func rootBatches(tx *gorm.DB, pin ParquetRun, r *pm.Run) error {
 			r.New += pm.Int(link.NewRows)
 			r.Already += pm.Int(link.AlreadyPublished)
 			r.Missing += pm.Int(missing)
-			after = link.BatchID
 		}
-		if len(links) < rdb.KeyBatchSize {
+		return nil
+	})
+}
+
+// Root construction and settlement must accept exactly the same evidence
+// for each batch. Both callers hold the job lock throughout the walk.
+func checkedParquetPages(tx *gorm.DB, pin ParquetRun, after *int64, visit func(parquetBalancePage) error) error {
+	var used int64
+	for {
+		var page parquetBalancePage
+		if err := page.load(tx, pin, after); err != nil {
+			return err
+		}
+		if len(page.ids) == 0 { // the page before was the last one, and full
 			break
 		}
+		for i, link := range page.results {
+			marker := page.markers[i]
+			gap, present := page.saved[link.BatchID]
+			if link.ExportID != pin.ExportID || marker.BatchID != link.BatchID || marker.Count <= 0 ||
+				link.Found < 0 || link.Found > marker.Count || link.NewRows < 0 || link.NewRows > link.Found ||
+				link.AlreadyPublished != link.Found-link.NewRows {
+				return ErrParquetBalanceConflict
+			}
+			missing := marker.Count - link.Found
+			if missing != gap.Missing || present && (missing == 0 || gap.Reason != parquetSourceMissing ||
+				gap.Expected != marker.Count || gap.NewRows != link.NewRows || gap.AlreadyPublished != link.AlreadyPublished ||
+				!gap.Earliest.Equal(marker.Earliest) || !gap.Latest.Equal(marker.Latest)) {
+				return ErrParquetBalanceConflict
+			}
+		}
+		used += int64(len(page.saved))
+		if err := visit(page); err != nil {
+			return err
+		}
+		if len(page.ids) < rdb.KeyBatchSize {
+			break
+		}
+		after = &page.ids[len(page.ids)-1]
 	}
 	var total int64
 	if err := tx.Model(&ParquetGap{}).Where("tenant_id = ? AND run_id = ?", pin.TenantId, pin.RunID).Count(&total).Error; err != nil {
