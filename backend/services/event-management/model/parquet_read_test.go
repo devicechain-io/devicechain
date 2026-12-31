@@ -40,11 +40,11 @@ func TestParquetSparseChunks(t *testing.T) {
 		require.Equal(t, want, got[i].ChunkRange)
 	}
 	require.Equal(t, []int64{3}, got[2].batches())
-	left, right, ok := got[1].Halve()
+	left, right, ok := got[1].Halve(nil)
 	require.True(t, ok)
 	require.Equal(t, left.End, right.Start)
 	require.Equal(t, []int64{3}, right.batches())
-	_, _, ok = got[4].Halve()
+	_, _, ok = got[4].Halve(nil)
 	require.False(t, ok)
 }
 
@@ -176,4 +176,27 @@ func TestParquetPayloadFailure(t *testing.T) {
 	require.ErrorIs(t, err, ErrMeasurementTimeout)
 	require.Nil(t, page)
 	require.Equal(t, []byte{1}, after.PayloadID)
+}
+
+func TestParquetSplitSeekTie(t *testing.T) {
+	api, w := parquetFixture(t)
+	ctx := core.WithTenant(t.Context(), "t")
+	at := w.Start
+	w.Start = at.Add(-3 * time.Second)
+	require.NoError(t, api.RDB.Database.Exec("UPDATE measurement_events SET occurred_time = ? WHERE batch_id = 9001", at.Add(500*time.Millisecond)).Error)
+	w.markers = append(w.markers, ParquetMarker{BatchID: 9001, Earliest: at.Add(500 * time.Millisecond), Latest: at.Add(500 * time.Millisecond)})
+	first, err := api.ReadMeasurementPage(ctx, w, nil, 1, 1024)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	after := &first[0].MeasurementKey
+	left, right, ok := w.Halve(after)
+	require.True(t, ok)
+	page, err := api.ReadMeasurementPage(ctx, left, after, 10, 1024)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, []byte{2}, page[0].PayloadID)
+	page, err = api.ReadMeasurementPage(ctx, right, nil, 10, 1024)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, []byte{3}, page[0].PayloadID)
 }

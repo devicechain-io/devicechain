@@ -20,12 +20,6 @@ var (
 
 const parquetSourceMissing = "SOURCE_MISSING"
 
-// ParquetBatchCounts splits the committed source prefix before replay filtering.
-type ParquetBatchCounts struct {
-	NewRows          int64
-	AlreadyPublished int64
-}
-
 // ParquetGap preserves the original inclusive marker interval and both
 // verified survivor counts through source loss and lease takeover.
 type ParquetGap struct {
@@ -43,12 +37,11 @@ type ParquetGap struct {
 
 func (ParquetGap) AuditExempt() bool { return true }
 
-// BalanceParquet requires frozen membership, a completed scan and no unresolved
-// part. Counts include each verified prefix exactly once. Omitted batches found
-// zero rows. The caller supplies the renewal loop and schedules transient retries.
-func (api *Api) BalanceParquet(ctx context.Context, pin ParquetRun, counts map[int64]ParquetBatchCounts) error {
+// BalanceParquet reconciles the completed scan's committed counters.
+// A successor validates saved gaps and rechecks only outstanding deficits.
+func (api *Api) BalanceParquet(ctx context.Context, pin ParquetRun) error {
 	claims := ParquetClaims{DB: api.RDB.DB(ctx)}
-	err := api.balanceMarkers(ctx, claims, pin, counts)
+	err := api.balanceMarkers(ctx, claims, pin)
 	if errors.Is(err, ErrParquetBalanceConflict) {
 		err = claims.Transition(pin, ParquetRunHold, nil, "CONFLICT")
 		if err == nil {
@@ -56,7 +49,7 @@ func (api *Api) BalanceParquet(ctx context.Context, pin ParquetRun, counts map[i
 		}
 	}
 	switch {
-	case err == nil, errors.Is(err, ErrParquetLeaseLost), errors.Is(err, core.ErrNoTenant):
+	case err == nil, errors.Is(err, ErrParquetPart), errors.Is(err, ErrParquetLeaseLost), errors.Is(err, core.ErrNoTenant):
 		return err
 	case errors.Is(err, ErrMeasurementTimeout):
 		return errors.Join(ErrParquetBalanceRetry, ErrMeasurementTimeout)
@@ -66,7 +59,7 @@ func (api *Api) BalanceParquet(ctx context.Context, pin ParquetRun, counts map[i
 }
 
 type parquetBalancePage struct {
-	ids     []int64
+	results []ParquetResult
 	markers []ParquetMarker
 	saved   []ParquetGap
 }
@@ -74,53 +67,56 @@ type parquetBalancePage struct {
 // Membership is fixed, so a batch key suffices for an internal seek. Release
 // the job and connection before opening any measurement snapshots.
 func (c ParquetClaims) loadBalancePage(pin ParquetRun, after *int64, page *parquetBalancePage) error {
-	return c.locked(&pin, func(tx *gorm.DB, _ ParquetJob, _ *ParquetRun, _ time.Time) error {
-		q := tx.Model(&ParquetRunMarker{}).
-			Where("tenant_id = ? AND run_id = ? AND export_id = ?", pin.TenantId, pin.RunID, pin.ExportID)
+	return c.partTxn(pin, func(tx *gorm.DB, progress *ParquetProgress) error {
+		if !progress.ScanComplete {
+			return ErrParquetPart
+		}
+		if err := progress.noFrozenPart(tx); err != nil {
+			return err
+		}
+		q := tx.Where("tenant_id = ? AND run_id = ?", pin.TenantId, pin.RunID)
 		if after != nil {
 			q = q.Where("batch_id > ?", *after)
 		}
-		if err := q.Order("batch_id").Limit(rdb.KeyBatchSize).Pluck("batch_id", &page.ids).Error; err != nil || len(page.ids) == 0 {
+		if err := q.Order("batch_id").Limit(rdb.KeyBatchSize).Find(&page.results).Error; err != nil || len(page.results) == 0 {
 			return err
 		}
-		markers := tx.Where("tenant_id = ? AND export_id = ?", pin.TenantId, pin.ExportID)
-		if err := rdb.FindByKeys(markers, &page.markers, "batch_id", page.ids); err != nil {
+		ids := make([]int64, len(page.results))
+		for i, result := range page.results {
+			ids[i] = result.BatchID
+		}
+		markers := tx.Where("tenant_id = ? AND export_id = ?", pin.TenantId, pin.ExportID).Order("batch_id")
+		if err := rdb.FindByKeys(markers, &page.markers, "batch_id", ids); err != nil {
 			return err
 		}
 		gaps := tx.Where("tenant_id = ? AND run_id = ?", pin.TenantId, pin.RunID)
-		return rdb.FindByKeys(gaps, &page.saved, "batch_id", page.ids)
+		return rdb.FindByKeys(gaps, &page.saved, "batch_id", ids)
 	})
 }
 
-func (api *Api) balanceMarkers(ctx context.Context, c ParquetClaims, pin ParquetRun, counts map[int64]ParquetBatchCounts) error {
-	seen := 0
+func (api *Api) balanceMarkers(ctx context.Context, c ParquetClaims, pin ParquetRun) error {
 	var after *int64
 	for {
 		var page parquetBalancePage
 		if err := c.loadBalancePage(pin, after, &page); err != nil {
 			return err
 		}
-		ids, markers, saved := page.ids, page.markers, page.saved
-		if len(markers) != len(ids) || after == nil && len(ids) == 0 {
+		results, markers, saved := page.results, page.markers, page.saved
+		if len(markers) != len(results) || after == nil && len(results) == 0 {
 			return ErrParquetBalanceConflict
 		}
 		existing := make(map[int64]ParquetGap, len(saved))
 		for _, g := range saved {
 			existing[g.BatchID] = g
 		}
-		var deficits []ParquetMarker
-		var gaps []ParquetGap
-		for _, m := range markers {
-			n, ok := counts[m.BatchID]
-			if ok {
-				seen++
-			}
-			// Subtract separately so even a corrupt bigint cannot wrap a sum.
-			if m.Count <= 0 || m.Latest.Before(m.Earliest) || n.NewRows < 0 || n.AlreadyPublished < 0 ||
-				n.NewRows > m.Count || n.AlreadyPublished > m.Count-n.NewRows {
+		for i, m := range markers {
+			n := results[i]
+			if n.ExportID != pin.ExportID || n.BatchID != m.BatchID || m.Count <= 0 || m.Latest.Before(m.Earliest) ||
+				n.Found < 0 || n.Found > m.Count || n.NewRows < 0 || n.NewRows > n.Found ||
+				n.AlreadyPublished != n.Found-n.NewRows {
 				return ErrParquetBalanceConflict
 			}
-			missing := m.Count - n.NewRows - n.AlreadyPublished
+			missing := m.Count - n.Found
 			if g, ok := existing[m.BatchID]; ok {
 				if g.Expected != m.Count || !g.Earliest.Equal(m.Earliest) || !g.Latest.Equal(m.Latest) ||
 					g.NewRows != n.NewRows || g.AlreadyPublished != n.AlreadyPublished ||
@@ -129,64 +125,54 @@ func (api *Api) balanceMarkers(ctx context.Context, c ParquetClaims, pin Parquet
 				}
 				continue
 			}
-			if missing > 0 {
-				deficits = append(deficits, m)
-				gaps = append(gaps, ParquetGap{
-					TenantId: pin.TenantId, RunID: pin.RunID, BatchID: m.BatchID,
-					Earliest: m.Earliest, Latest: m.Latest, Expected: m.Count,
-					NewRows: n.NewRows, AlreadyPublished: n.AlreadyPublished,
-					Missing: missing, Reason: parquetSourceMissing,
-				})
+			if missing == 0 {
+				continue
 			}
-		}
-		if len(ids) < rdb.KeyBatchSize && seen != len(counts) {
-			return ErrParquetBalanceConflict
-		}
-		if len(gaps) > 0 {
-			if err := api.confirmParquetGaps(ctx, deficits, counts); err != nil {
+			// Even one page can contain a thousand disjoint primary reads.
+			// Commit each marker before risking the next read on this lease.
+			if err := api.confirmParquetGap(ctx, m, n.Found); err != nil {
 				return err
 			}
-			if err := c.saveParquetGaps(pin, gaps); err != nil {
+			gap := ParquetGap{
+				TenantId: pin.TenantId, RunID: pin.RunID, BatchID: m.BatchID,
+				Earliest: m.Earliest, Latest: m.Latest, Expected: m.Count,
+				NewRows: n.NewRows, AlreadyPublished: n.AlreadyPublished,
+				Missing: missing, Reason: parquetSourceMissing,
+			}
+			if err := c.saveParquetGap(pin, gap); err != nil {
 				return err
 			}
 		}
-		if len(ids) < rdb.KeyBatchSize {
+		if len(results) < rdb.KeyBatchSize {
 			return nil
 		}
-		after = &ids[len(ids)-1]
+		after = &results[len(results)-1].BatchID
 	}
 }
 
 // The primary can lose more rows to retention after the part checkpoint.
 // A surviving row beyond that checkpoint's counts needs investigation.
-// PlanWindows coalesces overlapping markers, so enforce each row's own bounds.
-func (api *Api) confirmParquetGaps(ctx context.Context, deficits []ParquetMarker, counts map[int64]ParquetBatchCounts) error {
-	// A missing or invisible chunk catalog must never stand in for a
-	// successful primary read. Cover the full marker intervals, even when
-	// all their chunks have gone. PlanWindows splits at UTC day boundaries.
-	span := ChunkRange{deficits[0].Earliest, deficits[0].Latest}
-	byID := make(map[int64]ParquetMarker, len(deficits))
-	remaining := make(map[int64]int64, len(deficits))
-	for _, m := range deficits {
-		if m.Earliest.Before(span.Start) {
-			span.Start = m.Earliest
-		}
-		if m.Latest.After(span.End) {
-			span.End = m.Latest
-		}
-		byID[m.BatchID] = m
-		n := counts[m.BatchID]
-		remaining[m.BatchID] = n.NewRows + n.AlreadyPublished
-	}
-	span.End = span.End.Add(time.Microsecond)
-	windows, err := PlanWindows(deficits, []ChunkRange{span})
+func (api *Api) confirmParquetGap(ctx context.Context, m ParquetMarker, remaining int64) error {
+	// Cover the inclusive interval even when the chunk catalog is empty.
+	span := ChunkRange{m.Earliest, m.Latest.Add(time.Microsecond)}
+	windows, err := PlanWindows([]ParquetMarker{m}, []ChunkRange{span})
 	if err != nil {
 		return ErrParquetBalanceConflict
 	}
-	for _, w := range windows {
+	for i := 0; i < len(windows); i++ {
+		w := windows[i]
 		var after *MeasurementKey
 		for {
 			page, err := api.ReadMeasurementPage(ctx, w, after, rdb.KeyBatchSize, 8<<20)
+			// The deficit is per marker, so disjoint suffixes can run in
+			// any order. Only the left side retains this page's strict seek.
+			if errors.Is(err, ErrMeasurementTimeout) && ctx.Err() == nil {
+				if left, right, ok := w.Halve(after); ok {
+					w = left
+					windows = append(windows, right)
+					continue
+				}
+			}
 			if err != nil {
 				var large *MeasurementTooLarge
 				if errors.As(err, &large) || errors.Is(err, errMeasurementChanged) {
@@ -198,13 +184,12 @@ func (api *Api) confirmParquetGaps(ctx context.Context, deficits []ParquetMarker
 				break
 			}
 			for _, row := range page {
-				m, ok := byID[row.BatchID]
-				if !ok || row.TenantID != m.TenantId || row.OccurredTime.Before(m.Earliest) ||
+				if row.BatchID != m.BatchID || row.TenantID != m.TenantId || row.OccurredTime.Before(m.Earliest) ||
 					row.OccurredTime.After(m.Latest) || len(row.PayloadID) == 0 ||
-					len(row.EventID) == 0 || remaining[row.BatchID] <= 0 {
+					len(row.EventID) == 0 || remaining <= 0 {
 					return ErrParquetBalanceConflict
 				}
-				remaining[row.BatchID]--
+				remaining--
 			}
 			after = &page[len(page)-1].MeasurementKey
 		}
@@ -212,8 +197,8 @@ func (api *Api) confirmParquetGaps(ctx context.Context, deficits []ParquetMarker
 	return nil
 }
 
-func (c ParquetClaims) saveParquetGaps(pin ParquetRun, gaps []ParquetGap) error {
-	return c.locked(&pin, func(tx *gorm.DB, _ ParquetJob, _ *ParquetRun, _ time.Time) error {
-		return rdb.CreateChunked(tx, &gaps).Error
+func (c ParquetClaims) saveParquetGap(pin ParquetRun, gap ParquetGap) error {
+	return c.partTxn(pin, func(tx *gorm.DB, _ *ParquetProgress) error {
+		return wroteOne(tx.Create(&gap))
 	})
 }
