@@ -3,7 +3,7 @@
 
 import {
   broadcastAlarmPriority, broadcastAlarmScopes, broadcastFrame, createBroadcastDirector,
-  type AlarmRow, type BroadcastAlarm, type BroadcastShow,
+  formatUnit, type AlarmRow, type BroadcastAlarm, type BroadcastShow,
 } from '@devicechain/dashboards';
 import { useHubConnectionState } from '@devicechain/widget-sdk';
 import { memo, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from 'react';
@@ -302,7 +302,7 @@ export default function BroadcastPlayer({
                 <div><dt>{t('device')}</dt><dd>{row.originatorName || hub.loadedDeviceName?.(row.originatorToken ?? '') || row.originatorToken || t('unknown')}</dd></div>
                 <div><dt>{t('raised')}</dt><dd>{raisedClock.format(cut.raised)}</dd></div>
                 <div><dt>{t('reading')}</dt><dd>{row.lastValue !== null && Number.isFinite(row.lastValue)
-                  ? `${number.format(row.lastValue)}${row.unit ? ` ${row.unit}` : ''}` : t('unknown')}</dd></div>
+                  ? `${number.format(row.lastValue)}${row.unit ? ` ${formatUnit(row.unit)}` : ''}` : t('unknown')}</dd></div>
               </dl>
             </div>
           ) : (
