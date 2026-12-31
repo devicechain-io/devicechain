@@ -15,6 +15,10 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// MaxSamlCertificates is how many certificates one metadata document may name, and how many a
+// connection may trust. A sign-in that would have to be checked against more is refused.
+const MaxSamlCertificates = 10
+
 var (
 	// ErrSamlEntityID refuses metadata of another provider.
 	ErrSamlEntityID = errors.New("the metadata names another entity ID than this connection; another provider needs a new connection")
@@ -24,6 +28,8 @@ var (
 	ErrSamlNotStaged = errors.New("no certificate with this fingerprint is waiting to be confirmed")
 	// ErrSamlCertificateNotCurrent refuses confirming a certificate outside its validity.
 	ErrSamlCertificateNotCurrent = errors.New("the certificate is expired or not valid yet")
+	// ErrSamlCertificateLimit refuses trusting more certificates than a sign-in is checked against.
+	ErrSamlCertificateLimit = fmt.Errorf("the connection has %d confirmed certificates already; retire one that is no longer used first", MaxSamlCertificates)
 	// ErrSamlNoSuchCertificate refuses retiring a certificate the connection does not have.
 	ErrSamlNoSuchCertificate = rdb.NewNotFound("the connection has no certificate with this fingerprint")
 	// ErrSamlEndpoint refuses approving an address other than the proposed one.
@@ -250,6 +256,17 @@ func (s *Store) ConfirmSamlCertificate(ctx context.Context, connectionID uint, f
 		}
 		if !c.currentAt(t.now) {
 			return false, ErrSamlCertificateNotCurrent
+		}
+		// One that is not valid now counts as well, or validity alone could take the connection past
+		// what a sign-in accepts, with nobody deciding anything.
+		active := 0
+		for _, have := range t.certs {
+			if have.State == SamlCertificateActive {
+				active++
+			}
+		}
+		if active >= MaxSamlCertificates {
+			return false, ErrSamlCertificateLimit
 		}
 		return true, oneRow(tx.Model(c).Updates(map[string]any{
 			"state": SamlCertificateActive, "confirmed_at": t.now, "confirmed_by": by,

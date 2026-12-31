@@ -369,3 +369,29 @@ func TestSamlOperationsLeaveOidcConnectionsAloneAndAreAudited(t *testing.T) {
 		"acme-saml certificate retired: " + fp, "acme-saml deleted",
 	}, labels)
 }
+
+// A sign-in is checked against at most ten certificates, so an eleventh is not trusted: it would
+// lock everybody out of a connection that still looks usable. Each document alone is within the limit.
+func TestASamlConnectionTrustsAtMostTenCertificates(t *testing.T) {
+	e := newSamlEnv(t)
+	first := e.idp.Certs[0]
+	for len(e.idp.Certs) < iam.MaxSamlCertificates {
+		e.idp.Certs = append(e.idp.Certs, NewSamlCert(t, first.Key))
+	}
+	require.NoError(t, e.importAll())
+	for _, c := range e.idp.Certs {
+		require.NoError(t, e.confirm(c))
+	}
+	e.approve()
+	next := NewSamlCert(t, nil)
+	e.idp.Certs = []SamlCert{next}
+	require.NoError(t, e.importAll())
+	require.ErrorIs(t, e.confirm(next), iam.ErrSamlCertificateLimit)
+	// One outside its validity can be back inside it, or be read by a clock that differs.
+	require.NoError(t, e.sysDB().Model(&iam.SamlCertificate{}).Where("fingerprint = ?", first.Fingerprint()).Update("not_after", time.Now().Add(-time.Minute)).Error)
+	require.ErrorIs(t, e.confirm(next), iam.ErrSamlCertificateLimit)
+	require.Len(t, e.trusted(), iam.MaxSamlCertificates-1)
+	e.retire(first)
+	require.NoError(t, e.confirm(next))
+	require.Len(t, e.trusted(), iam.MaxSamlCertificates)
+}

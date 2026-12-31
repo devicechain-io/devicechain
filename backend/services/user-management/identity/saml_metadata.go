@@ -30,7 +30,7 @@ const (
 	maxSamlMetadataBytes = 256 << 10
 	maxSamlMetadataDepth = 32
 	maxSamlMetadataNodes = 5000 // elements and attributes
-	maxSamlCertificates  = 10
+	maxSamlCertificates  = iam.MaxSamlCertificates
 	maxSamlEntityID      = 512
 	maxSamlSsoURL        = 2048
 	minSamlRsaBits       = 2048
