@@ -30,10 +30,14 @@ type Admission struct {
 	UpperSeq         uint64
 	MaxScan, MaxRead int
 	AppliedGuard     bool
+	// prepare also gets the readings of other versions, which are never shown: live averages include them.
+	prepare func(msg messaging.Message, ev *resolvedevent.ResolvedEvent, admitted, shown bool) (*resolvedevent.ResolvedEvent, Stop)
 }
 type Counts struct {
 	Read, Scanned, Corrupt, Disabled int
 	FirstSeq, LastSeq                uint64
+	FirstTime                        time.Time
+	AverageGap                       string
 }
 type Stop string
 
@@ -75,6 +79,9 @@ func Scan(ctx context.Context, reader messaging.ReplayReader, adm Admission, vis
 				return c, StopDeadline, nil
 			}
 			return c, "", e
+		}
+		if adm.prepare != nil && c.Read == maxRead {
+			return c, StopReadCap, nil
 		}
 		msg, e := reader.Read(ctx)
 		if errors.Is(e, io.EOF) {
@@ -119,27 +126,36 @@ func Scan(ctx context.Context, reader messaging.ReplayReader, adm Admission, vis
 				c.Corrupt++
 				continue
 			}
-			if ev.SourceDeviceDisabled {
-				c.Disabled++
-				continue
-			}
-			if adm.AdmitVersion != nil && !adm.AdmitVersion(ev.ProfileVersionToken) {
-				continue
-			}
 			if adm.Devices != nil && !adm.Devices[ev.SourceDeviceToken] {
 				continue
 			}
+			// As live: an event repeated after a publish, or after its device was disabled, was applied once.
 			if guard != nil {
 				if id, e := runtime.EventIdentity(adm.Tenant, ev); e == nil && !guard.Admit(msg.AppendTime, id) {
 					continue
 				}
 			}
-			first, last := occurredSpan(ev)
-			if last.Before(adm.Span.Start) || first.After(adm.Span.End) {
+			if ev.SourceDeviceDisabled {
+				c.Disabled++
 				continue
 			}
-			if c.Scanned >= maxScan {
+			admitted := adm.AdmitVersion == nil || adm.AdmitVersion(ev.ProfileVersionToken)
+			if !admitted && adm.prepare == nil {
+				continue
+			}
+			first, last := occurredSpan(ev)
+			shown := admitted && !last.Before(adm.Span.Start) && !first.After(adm.Span.End)
+			if shown && c.Scanned >= maxScan {
 				return c, StopScanCap, nil
+			}
+			if adm.prepare != nil {
+				ev, stop = adm.prepare(msg, ev, admitted, shown)
+				if stop != "" {
+					return c, stop, nil
+				}
+			}
+			if !shown {
+				continue
 			}
 			c.Scanned++
 			visit(msg, ev, enveloped)
