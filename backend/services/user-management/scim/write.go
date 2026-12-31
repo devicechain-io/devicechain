@@ -22,9 +22,11 @@ type Resource struct {
 	Version                               uint64
 }
 
+func (u Resource) ETag() string { return fmt.Sprintf(`W/"%d"`, u.Version) }
+
 func (u Resource) meta(kind string) object {
 	return object{
-		"resourceType": kind, "location": u.Location, "version": fmt.Sprintf(`W/"%d"`, u.Version),
+		"resourceType": kind, "location": u.Location, "version": u.ETag(),
 		"created": u.Created.UTC(), "lastModified": u.LastModified.UTC(),
 	}
 }

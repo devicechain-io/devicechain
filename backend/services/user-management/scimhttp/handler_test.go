@@ -137,7 +137,7 @@ func TestDirectoryLimits(t *testing.T) {
 	h := newHandler(new(directory), base, nil, sourcelimit.WithClock(fixedClock))
 	for method, burst := range map[string]int{"GET": 60, "POST": 20} {
 		for i := 0; i <= burst; i++ {
-			r := request(method, root+"/Users", `{"userName":"u","externalId":"x"}`)
+			r := request(method, root+"/Users", userBody)
 			r.RemoteAddr = fmt.Sprintf("192.0.2.%d:12", i)
 			w := serve(h, r)
 			if i == burst {
