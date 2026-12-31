@@ -275,7 +275,7 @@ func (f *samlPg) members(t *testing.T, g *ScimGroup) (version int64, ids []strin
 	return now.Version, ids
 }
 
-// Deleting an identity holds the person and then, in the user's trigger, the groups; a change of
+// Deleting an identity holds the person and then the groups; a change of
 // the members holds the group first. Whichever PostgreSQL ends runs again: the deletion always
 // succeeds, and the change succeeds or finds the group at another version.
 func TestScimPgMemberChangeAgainstDeletingTheUser(t *testing.T) {
@@ -322,6 +322,22 @@ func memberChangeAgainstDeletingTheUser(t *testing.T, grants bool) {
 		require.Equal(t, []string{f.users[1].ID}, ids)
 		require.Equal(t, f.g.Version+1, version)
 	})
+	// The deletion counts a membership that was still being written when it began.
+	t.Run("addition first", func(t *testing.T) {
+		f := setup(t)
+		require.NoError(t, remove(f, f.s))
+		commit := f.hold(t, func(tx *Store) error {
+			_, err := tx.ChangeScimGroupMembers(ctx, f.sec, f.raw, f.g.ID, f.g.Version+1, ScimMemberChanges{Add: []string{f.users[0].ID}})
+			return err
+		})
+		dropped := async(func() error { return drop(f, f.s) })
+		requireWaiting(t, dropped, "the deletion")
+		require.NoError(t, commit())
+		require.NoError(t, receive(t, dropped))
+		version, ids := f.members(t, f.g)
+		require.Equal(t, []string{f.users[1].ID}, ids)
+		require.Equal(t, f.g.Version+3, version)
+	})
 	t.Run("deletion first", func(t *testing.T) {
 		f := setup(t)
 		commit := f.hold(t, func(tx *Store) error { return drop(f, tx) })
@@ -355,7 +371,7 @@ func memberChangeAgainstDeletingTheUser(t *testing.T, grants bool) {
 		_, err := f.s.IdentityByID(ctx, f.users[0].IdentityID)
 		require.ErrorIs(t, err, ErrScimNotFound)
 	})
-	// The deletion holds the user and is stopped before its trigger reaches the group.
+	// The deletion holds the user and is stopped before it reaches the group.
 	t.Run("deletion half way", func(t *testing.T) {
 		f := setup(t)
 		blocker := f.db.Begin()
@@ -408,8 +424,10 @@ func TestScimPgUsersOfTheSameGroupsDeletedTogether(t *testing.T) {
 	start, results := make(chan struct{}), make(chan error, people)
 	for _, u := range users {
 		go func() {
+			var id Identity
+			id.ID = u.IdentityID
 			<-start
-			results <- f.s.sys(context.Background()).Unscoped().Where("id = ?", u.IdentityID).Delete(&Identity{}).Error
+			results <- f.s.deleteIdentity(context.Background(), f.sec, &id)
 		}()
 	}
 	close(start)

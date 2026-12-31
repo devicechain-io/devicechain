@@ -410,6 +410,9 @@ func (s *Store) deleteIdentity(ctx context.Context, store secrets.SecretStore, i
 		if err := tx.Where("email = ?", id.Email).Delete(&SsoLinkRequest{}).Error; err != nil {
 			return err
 		}
+		if err := versionScimGroupsOf(tx, id.ID); err != nil {
+			return err
+		}
 		return tx.Unscoped().Delete(id).Error
 	})
 }

@@ -56,3 +56,18 @@ func TestProviderTablesAreDedicated(t *testing.T) {
 		require.True(t, db.Migrator().HasTable(name), name)
 	}
 }
+
+// A database login that can make a table's owner run code is refused, and the console's login may
+// write identities, which much of the schema hangs off. So no table whose rows go or change with
+// another table's has a trigger.
+// The full check needs PostgreSQL: TestProviderPublicationPostgres in dcctl.
+func TestNoTriggerSitsBehindAReferentialAction(t *testing.T) {
+	db := sqlitetest.OpenMemory(t, nil)
+	for _, migration := range Migrations {
+		require.NoError(t, migration.Migrate(db), migration.ID)
+	}
+	var triggers []string
+	require.NoError(t, db.Raw(`SELECT name || ' on ' || tbl_name FROM sqlite_master WHERE type = 'trigger' AND EXISTS
+		(SELECT 1 FROM pragma_foreign_key_list(tbl_name) WHERE on_delete NOT IN ('NO ACTION', 'RESTRICT') OR on_update NOT IN ('NO ACTION', 'RESTRICT'))`).Scan(&triggers).Error)
+	require.Empty(t, triggers)
+}

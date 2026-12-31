@@ -454,14 +454,6 @@ CREATE FUNCTION "user-management".refuse_control_signer_key_removal() RETURNS tr
  RAISE EXCEPTION 'activation verification keys are retained' USING ERRCODE = '23514';
  END;
  $$;
-CREATE FUNCTION "user-management".scim_user_removal() RETURNS trigger
- LANGUAGE plpgsql
- AS $$ BEGIN
- -- In one order, or two users of the same groups deleted at once deadlock.
- PERFORM 1 FROM iam_scim_groups WHERE id IN (SELECT group_id FROM iam_scim_group_members WHERE user_id = OLD.id)
- ORDER BY id FOR NO KEY UPDATE;
- UPDATE iam_scim_groups SET version = version + 1, updated_at = CURRENT_TIMESTAMP
- WHERE id IN (SELECT group_id FROM iam_scim_group_members WHERE user_id = OLD.id); RETURN OLD; END; $$;
 CREATE INDEX "idx_user-management_secrets_deleted_at" ON "user-management".secrets USING btree (deleted_at);
 CREATE INDEX "idx_user-management_secrets_name" ON "user-management".secrets USING btree (name);
 CREATE INDEX "idx_user-management_secrets_scope" ON "user-management".secrets USING btree (scope);
@@ -1437,7 +1429,6 @@ CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, pub
 CREATE TRIGGER retain_control_signer_table BEFORE TRUNCATE ON "user-management".iam_control_activation_signing_keys FOR EACH STATEMENT EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
 CREATE TRIGGER retain_tenant_token BEFORE DELETE OR UPDATE OF token ON "user-management".iam_tenant_purges FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
 CREATE TRIGGER retain_tenant_token_reservation BEFORE DELETE OR UPDATE OF token ON "user-management".iam_tenant_token_reservations FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
-CREATE TRIGGER scim_user_removal BEFORE DELETE ON "user-management".iam_scim_users FOR EACH ROW EXECUTE FUNCTION "user-management".scim_user_removal();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);

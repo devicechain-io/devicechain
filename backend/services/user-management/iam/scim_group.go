@@ -128,8 +128,29 @@ func (s *Store) lockScimGroupWriter(ctx context.Context, keys secrets.SecretStor
 	return d, lockMappingTenant(s.sys(ctx), d.ConnectionID, d.TenantId)
 }
 
+// versionScimGroupsOf advances the groups an identity is in, before its deletion takes the
+// memberships with it, so that a provider which read a group before cannot write over the change.
+// It is not a trigger: the deletion cascades as the tables' owner, and a database login that can
+// make an owner run code is refused (rdb.VerifyRuntimePrivileges), the provider console's too.
+func versionScimGroupsOf(tx *gorm.DB, identityID uint) error {
+	// The people first, deleted ones too: from here on nobody can put them into another group.
+	var users, groups []string
+	if err := tx.Unscoped().Model(&ScimUser{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("identity_id = ?", identityID).Order("id").Pluck("id", &users).Error; err != nil || len(users) == 0 {
+		return err
+	}
+	// In one order, or two people of the same groups deleted at once deadlock.
+	in := tx.Model(&scimGroupMember{}).Select("group_id").Where("user_id IN (?)",
+		tx.Unscoped().Model(&ScimUser{}).Select("id").Where("identity_id = ?", identityID))
+	if err := tx.Model(&ScimGroup{}).Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
+		Where("id IN (?)", in).Order("id").Pluck("id", &groups).Error; err != nil || len(groups) == 0 {
+		return err
+	}
+	return tx.Model(&ScimGroup{}).Where("id IN (?)", in).Update("version", gorm.Expr("version + 1")).Error
+}
+
 // scimWrite is one write of a directory's users or groups. A group's holds the group and then
-// people, while deleting an identity holds the person and then, by a trigger, the groups; a
+// people, while deleting an identity holds the person and then the groups; a
 // replacement also takes people page by page, and a leaver's groups are taken in no order. So
 // PostgreSQL may end either side, and the write runs again.
 func (s *Store) scimWrite(ctx context.Context, write func(tx *Store) error) error {

@@ -73,7 +73,7 @@ func NewScimGroupMigration() *gormigrate.Migration {
 						return err
 					}
 				}
-				return versionScimUserRemoval(tx)
+				return nil
 			}
 			if _, open := db.Statement.ConnPool.(gorm.TxCommitter); db.Dialector.Name() != "postgres" || open {
 				return db.Transaction(create)
@@ -85,26 +85,4 @@ func NewScimGroupMigration() *gormigrate.Migration {
 			}, create)
 		},
 	}
-}
-
-// Identity deletion also removes the SCIM user. Advance surviving groups
-// before the foreign key cascades erase the membership evidence.
-func versionScimUserRemoval(tx *gorm.DB) error {
-	const bump = `UPDATE iam_scim_groups SET version = version + 1, updated_at = CURRENT_TIMESTAMP
-		WHERE id IN (SELECT group_id FROM iam_scim_group_members WHERE user_id = OLD.id);`
-	if tx.Dialector.Name() == "sqlite" {
-		return tx.Exec(`CREATE TRIGGER IF NOT EXISTS scim_user_removal BEFORE DELETE ON iam_scim_users
-			FOR EACH ROW BEGIN ` + bump + ` END`).Error
-	}
-	if err := tx.Exec(`CREATE OR REPLACE FUNCTION "user-management".scim_user_removal()
-		RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, "user-management", pg_temp
-		AS $$ BEGIN
-			-- In one order, or two users of the same groups deleted at once deadlock.
-			PERFORM 1 FROM iam_scim_groups WHERE id IN (SELECT group_id FROM iam_scim_group_members WHERE user_id = OLD.id)
-				ORDER BY id FOR NO KEY UPDATE;
-			` + bump + ` RETURN OLD; END; $$`).Error; err != nil {
-		return err
-	}
-	return tx.Exec(`CREATE OR REPLACE TRIGGER scim_user_removal BEFORE DELETE ON "user-management".iam_scim_users
-		FOR EACH ROW EXECUTE FUNCTION "user-management".scim_user_removal()`).Error
 }
