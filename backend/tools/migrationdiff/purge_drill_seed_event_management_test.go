@@ -20,6 +20,15 @@ func seedTenantEventManagement(t *testing.T, db *gorm.DB, tenant string, base in
 	mustExec(t, db, `INSERT INTO "event-management".parquet_markers
 		(tenant_id, export_id, batch_id, earliest, latest, count)
 		VALUES (?, 'drill', ?, now(), now(), 1)`, tenant, base+1)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_jobs
+		(tenant_id, incarnation, export_id, revision, destination_id, schedule, next_cycle)
+		VALUES (?, '0001-01-01 UTC', 'drill', 1, 'dest', 'HOURLY', now())`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_runs
+		(tenant_id, run_id, incarnation, export_id, revision, destination_id, cycle, part, state,
+		 lease_owner, epoch, lease_until, error_class, created_at)
+		VALUES (?, 'run', '0001-01-01 UTC', 'drill', 1, 'dest', now(), 0, 'ACTIVE', 'pod', 1, now(), '', now())`, tenant)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_run_markers
+		(tenant_id, export_id, batch_id, run_id) VALUES (?, 'drill', ?, 'run')`, tenant, base+1)
 	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_dimensions (tenant_id, day, kind, epoch, count)
 		VALUES (?, '2026-11-01', 'registered_devices', now(), 7),
 		       (?, '2026-11-01', 'commands_accepted', now(), 11)`, tenant, tenant)
