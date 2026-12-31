@@ -3,9 +3,9 @@
 
 // The automation area (Preview): the home of the intent layer. In this release it is a service on
 // core/service with a relational store and a GraphQL plane and no broker connection. It serves
-// automationInfo and the intent resource (Preview), runs the SHADOW reconciler that observes
-// published intents and acts on nothing (reconcile.go), and reads user-management and
-// device-management with area-bound service tokens.
+// automationInfo and the intent resource (Preview). The reconciler evaluates published intents
+// in SHADOW mode. A separate task rechecks approval before asking device-management to run
+// the next wave or stop an execution that a person started (reconcile.go).
 //
 // Its one contact with the broker is the anonymous boundary probe (boundary.go): the area refuses
 // to start on a broker that admits a client presenting nothing (serving its metrics, unready, long
