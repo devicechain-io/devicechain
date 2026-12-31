@@ -103,6 +103,8 @@ rules:
 
 配置文件还可以包含 `outcome` 部分，即结果意图的限制。包中没有该部分时，已存储的限制保持不变；`outcome: null` 会将其删除。
 
+要更改或删除限制，请在运行 `apply` 之前，在目标实例上[开启 `outcomeIntentsPreview.enabled`](../deployment/tuning-an-instance.md)，使用 `--no-publish` 时也是如此。否则 `apply` 会在该步骤停止，之前的步骤保持已完成，已存储的限制不会改变。
+
 ### 仪表板
 
 仪表板文件是 JSON。其定义就是控制台编辑的同一份不透明文档。
