@@ -1648,6 +1648,17 @@ type SamlCertificate {
 }
 
 """
+(Preview: may change in a minor release.) Which Previews of single sign-on are switched on for this
+instance. They are switched where the instance is deployed, not here.
+"""
+type SsoPreviews {
+    """(Preview: may change in a minor release.) Whether SAML connections can be created and gain trust."""
+    saml: Boolean!
+    """(Preview: may change in a minor release.) Whether SCIM directories are served, and can be created and opened."""
+    scim: Boolean!
+}
+
+"""
 (Preview: may change in a minor release.) A connection's SCIM directory: the people and groups of the connection's one tenant, as the
 identity provider keeps them up to date.
 """
@@ -2018,6 +2029,11 @@ type Query {
     # List the OAuth 2.1 client registry (requires client:read).
     oauthClients: [AdminOAuthClient!]!
 
+    """
+    (Preview: may change in a minor release.) Says which Previews of single sign-on are switched on for
+    this instance. Requires user:read.
+    """
+    ssoPreviews: SsoPreviews!
     """
     (Preview: may change in a minor release.) Returns the SCIM directory of a connection of either
     protocol, or null if it has none or there is no such connection. Works when SCIM is switched

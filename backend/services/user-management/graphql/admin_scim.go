@@ -63,6 +63,22 @@ func (r *IssuedScimTokenResolver) Value() string { return r.value }
 
 func scimTokenID(id uint) gql.ID { return gql.ID(strconv.FormatUint(uint64(id), 10)) }
 
+// SsoPreviewsResolver resolves the SsoPreviews type.
+type SsoPreviewsResolver struct{ saml, scim bool }
+
+func (r *SsoPreviewsResolver) Saml() bool { return r.saml }
+func (r *SsoPreviewsResolver) Scim() bool { return r.scim }
+
+// SsoPreviews says what the operator switched on, so that a page can explain what it cannot
+// offer instead of offering it (requires user:read).
+func (r *AdminResolver) SsoPreviews(ctx context.Context) (*SsoPreviewsResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserRead); err != nil {
+		return nil, err
+	}
+	m := r.sso(ctx)
+	return &SsoPreviewsResolver{saml: m.SamlPreview(), scim: m.ScimPreview()}, nil
+}
+
 // ScimDirectory returns a connection's directory or null (requires user:read).
 func (r *AdminResolver) ScimDirectory(ctx context.Context, args struct{ Token string }) (*ScimDirectoryResolver, error) {
 	if err := auth.Authorize(ctx, auth.UserRead); err != nil {
