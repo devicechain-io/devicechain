@@ -2,6 +2,7 @@ ALTER SEQUENCE "user-management".audit_events_id_seq OWNED BY "user-management".
 ALTER SEQUENCE "user-management".dead_letters_id_seq OWNED BY "user-management".dead_letters.id;
 ALTER SEQUENCE "user-management".iam_agent_policies_id_seq OWNED BY "user-management".iam_agent_policies.id;
 ALTER SEQUENCE "user-management".iam_agent_policy_versions_id_seq OWNED BY "user-management".iam_agent_policy_versions.id;
+ALTER SEQUENCE "user-management".iam_favourites_id_seq OWNED BY "user-management".iam_favourites.id;
 ALTER SEQUENCE "user-management".iam_identities_id_seq OWNED BY "user-management".iam_identities.id;
 ALTER SEQUENCE "user-management".iam_identity_links_id_seq OWNED BY "user-management".iam_identity_links.id;
 ALTER SEQUENCE "user-management".iam_idp_connection_domains_id_seq OWNED BY "user-management".iam_idp_connection_domains.id;
@@ -12,6 +13,7 @@ ALTER SEQUENCE "user-management".iam_memberships_id_seq OWNED BY "user-managemen
 ALTER SEQUENCE "user-management".iam_mfa_factors_id_seq OWNED BY "user-management".iam_mfa_factors.id;
 ALTER SEQUENCE "user-management".iam_mfa_recovery_codes_id_seq OWNED BY "user-management".iam_mfa_recovery_codes.id;
 ALTER SEQUENCE "user-management".iam_oauth_clients_id_seq OWNED BY "user-management".iam_oauth_clients.id;
+ALTER SEQUENCE "user-management".iam_report_permissions_id_seq OWNED BY "user-management".iam_report_permissions.id;
 ALTER SEQUENCE "user-management".iam_roles_id_seq OWNED BY "user-management".iam_roles.id;
 ALTER SEQUENCE "user-management".iam_service_account_secrets_id_seq OWNED BY "user-management".iam_service_account_secrets.id;
 ALTER SEQUENCE "user-management".iam_service_accounts_id_seq OWNED BY "user-management".iam_service_accounts.id;
@@ -66,6 +68,11 @@ ALTER TABLE ONLY "user-management".iam_control_return_confirmations
  ADD CONSTRAINT iam_control_return_confirmations_pkey PRIMARY KEY (tenant_id, incarnation, request_id, claim_generation);
 ALTER TABLE ONLY "user-management".iam_control_shadow_receipts
  ADD CONSTRAINT iam_control_shadow_receipts_pkey PRIMARY KEY (tenant_id, incarnation, request_id);
+ALTER TABLE ONLY "user-management".iam_favourites
+ ADD CONSTRAINT fk_iam_favourites_membership FOREIGN KEY (membership_id) REFERENCES "user-management".iam_memberships(id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_favourites
+ ADD CONSTRAINT iam_favourites_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "user-management".iam_favourites ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_favourites_id_seq'::regclass);
 ALTER TABLE ONLY "user-management".iam_identities
  ADD CONSTRAINT iam_identities_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_identities ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_identities_id_seq'::regclass);
@@ -138,6 +145,11 @@ ALTER TABLE ONLY "user-management".iam_oauth_clients
 ALTER TABLE ONLY "user-management".iam_oauth_clients ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_oauth_clients_id_seq'::regclass);
 ALTER TABLE ONLY "user-management".iam_partition_config
  ADD CONSTRAINT iam_partition_config_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "user-management".iam_report_permissions
+ ADD CONSTRAINT fk_iam_report_permissions_membership FOREIGN KEY (membership_id) REFERENCES "user-management".iam_memberships(id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_report_permissions
+ ADD CONSTRAINT iam_report_permissions_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "user-management".iam_report_permissions ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_report_permissions_id_seq'::regclass);
 ALTER TABLE ONLY "user-management".iam_roles
  ADD CONSTRAINT iam_roles_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_roles ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_roles_id_seq'::regclass);
@@ -411,6 +423,7 @@ CREATE INDEX idx_audit_tenant_time ON "user-management".audit_events USING btree
 CREATE INDEX idx_dead_letters_kind_time ON "user-management".dead_letters USING btree (kind, occurred_time DESC);
 CREATE INDEX idx_dead_letters_tenant_time ON "user-management".dead_letters USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_dead_letters_time ON "user-management".dead_letters USING btree (occurred_time DESC);
+CREATE INDEX idx_iam_favourites_tenant_id ON "user-management".iam_favourites USING btree (tenant_id);
 CREATE INDEX idx_iam_identities_deleted_at ON "user-management".iam_identities USING btree (deleted_at);
 CREATE INDEX idx_iam_idp_connection_domains_connection ON "user-management".iam_idp_connection_domains USING btree (connection_id);
 CREATE INDEX idx_iam_invitations_invited_by ON "user-management".iam_invitations USING btree (invited_by);
@@ -420,6 +433,8 @@ CREATE INDEX idx_iam_memberships_deleted_at ON "user-management".iam_memberships
 CREATE INDEX idx_iam_memberships_managed_by ON "user-management".iam_memberships USING btree (managed_by);
 CREATE INDEX idx_iam_mfa_source_failures_updated_at ON "user-management".iam_mfa_source_failures USING btree (updated_at);
 CREATE INDEX idx_iam_oauth_clients_deleted_at ON "user-management".iam_oauth_clients USING btree (deleted_at);
+CREATE INDEX idx_iam_report_permissions_membership ON "user-management".iam_report_permissions USING btree (membership_id);
+CREATE INDEX idx_iam_report_permissions_tenant ON "user-management".iam_report_permissions USING btree (tenant_id);
 CREATE INDEX idx_iam_roles_deleted_at ON "user-management".iam_roles USING btree (deleted_at);
 CREATE INDEX idx_iam_service_account_secrets_account ON "user-management".iam_service_account_secrets USING btree (service_account_id);
 CREATE INDEX idx_iam_tenant_purges_completed_at ON "user-management".iam_tenant_purges USING btree (completed_at);
@@ -449,6 +464,12 @@ CREATE SEQUENCE "user-management".iam_agent_policies_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "user-management".iam_agent_policy_versions_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "user-management".iam_favourites_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -509,6 +530,12 @@ CREATE SEQUENCE "user-management".iam_mfa_recovery_codes_id_seq
  NO MAXVALUE
  CACHE 1;
 CREATE SEQUENCE "user-management".iam_oauth_clients_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "user-management".iam_report_permissions_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -870,6 +897,14 @@ CREATE TABLE "user-management".iam_control_shadow_receipts (
  CONSTRAINT iam_control_shadow_receipts_revision_check CHECK ((revision > 0)),
  CONSTRAINT iam_control_shadow_receipts_tenant_id_check CHECK (((tenant_id)::text <> ''::text))
 );
+CREATE TABLE "user-management".iam_favourites (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ membership_id bigint NOT NULL,
+ kind character varying(16) NOT NULL,
+ page_key character varying(64) NOT NULL,
+ record_id bigint NOT NULL
+);
 CREATE TABLE "user-management".iam_identities (
  id bigint NOT NULL,
  created_at timestamp with time zone,
@@ -1015,6 +1050,21 @@ CREATE TABLE "user-management".iam_partition_config (
  CONSTRAINT chk_iam_partition_config_generation CHECK ((generation >= 0)),
  CONSTRAINT chk_iam_partition_config_p CHECK (((p >= 1) AND (p <= 1024))),
  CONSTRAINT chk_iam_partition_config_singleton CHECK ((id = 1))
+);
+CREATE TABLE "user-management".iam_report_permissions (
+ id bigint NOT NULL,
+ created_at timestamp with time zone,
+ token character varying(36) NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ membership_id bigint NOT NULL,
+ scope jsonb,
+ identity_incarnation character varying(128) NOT NULL,
+ sign_in_method character varying(16) NOT NULL,
+ second_factor boolean DEFAULT false NOT NULL,
+ connection_id bigint DEFAULT 0 NOT NULL,
+ link_id bigint DEFAULT 0 NOT NULL,
+ expires_at timestamp with time zone NOT NULL,
+ revoked_at timestamp with time zone
 );
 CREATE TABLE "user-management".iam_roles (
  id bigint NOT NULL,
@@ -1219,6 +1269,7 @@ CREATE TRIGGER retain_tenant_token_reservation BEFORE DELETE OR UPDATE OF token 
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);
+CREATE UNIQUE INDEX idx_iam_favourite_target ON "user-management".iam_favourites USING btree (membership_id, kind, page_key, record_id);
 CREATE UNIQUE INDEX idx_iam_identities_email ON "user-management".iam_identities USING btree (email);
 CREATE UNIQUE INDEX idx_iam_identity_links_connection_identity ON "user-management".iam_identity_links USING btree (connection_id, identity_id);
 CREATE UNIQUE INDEX idx_iam_identity_links_connection_subject ON "user-management".iam_identity_links USING btree (connection_id, subject);
@@ -1230,6 +1281,7 @@ CREATE UNIQUE INDEX idx_iam_membership_identity_tenant ON "user-management".iam_
 CREATE UNIQUE INDEX idx_iam_mfa_factors_identity_kind ON "user-management".iam_mfa_factors USING btree (identity_id, kind);
 CREATE UNIQUE INDEX idx_iam_mfa_recovery_codes_identity_digest ON "user-management".iam_mfa_recovery_codes USING btree (identity_id, digest);
 CREATE UNIQUE INDEX idx_iam_oauth_clients_client_id ON "user-management".iam_oauth_clients USING btree (client_id);
+CREATE UNIQUE INDEX idx_iam_report_permissions_token ON "user-management".iam_report_permissions USING btree (token);
 CREATE UNIQUE INDEX idx_iam_roles_catalogue_token ON "user-management".iam_roles USING btree (scope, token) WHERE (tenant_id IS NULL);
 CREATE UNIQUE INDEX idx_iam_roles_owned_token ON "user-management".iam_roles USING btree (scope, tenant_id, token) WHERE (tenant_id IS NOT NULL);
 CREATE UNIQUE INDEX idx_iam_service_accounts_client_id ON "user-management".iam_service_accounts USING btree (client_id);

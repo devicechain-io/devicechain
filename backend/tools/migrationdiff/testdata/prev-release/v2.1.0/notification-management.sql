@@ -1,4 +1,8 @@
 ALTER SEQUENCE "notification-management".audit_events_id_seq OWNED BY "notification-management".audit_events.id;
+ALTER SEQUENCE "notification-management".board_report_deliveries_id_seq OWNED BY "notification-management".board_report_deliveries.id;
+ALTER SEQUENCE "notification-management".board_report_recipients_id_seq OWNED BY "notification-management".board_report_recipients.id;
+ALTER SEQUENCE "notification-management".board_report_runs_id_seq OWNED BY "notification-management".board_report_runs.id;
+ALTER SEQUENCE "notification-management".board_reports_id_seq OWNED BY "notification-management".board_reports.id;
 ALTER SEQUENCE "notification-management".notification_attempts_id_seq OWNED BY "notification-management".notification_attempts.id;
 ALTER SEQUENCE "notification-management".notification_channels_id_seq OWNED BY "notification-management".notification_channels.id;
 ALTER SEQUENCE "notification-management".notification_deferrals_id_seq OWNED BY "notification-management".notification_deferrals.id;
@@ -9,6 +13,18 @@ ALTER SEQUENCE "notification-management".secrets_id_seq OWNED BY "notification-m
 ALTER TABLE ONLY "notification-management".audit_events
  ADD CONSTRAINT audit_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "notification-management".audit_events ALTER COLUMN id SET DEFAULT nextval('"notification-management".audit_events_id_seq'::regclass);
+ALTER TABLE ONLY "notification-management".board_report_deliveries
+ ADD CONSTRAINT board_report_deliveries_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "notification-management".board_report_deliveries ALTER COLUMN id SET DEFAULT nextval('"notification-management".board_report_deliveries_id_seq'::regclass);
+ALTER TABLE ONLY "notification-management".board_report_recipients
+ ADD CONSTRAINT board_report_recipients_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "notification-management".board_report_recipients ALTER COLUMN id SET DEFAULT nextval('"notification-management".board_report_recipients_id_seq'::regclass);
+ALTER TABLE ONLY "notification-management".board_report_runs
+ ADD CONSTRAINT board_report_runs_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "notification-management".board_report_runs ALTER COLUMN id SET DEFAULT nextval('"notification-management".board_report_runs_id_seq'::regclass);
+ALTER TABLE ONLY "notification-management".board_reports
+ ADD CONSTRAINT board_reports_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY "notification-management".board_reports ALTER COLUMN id SET DEFAULT nextval('"notification-management".board_reports_id_seq'::regclass);
 ALTER TABLE ONLY "notification-management".notification_attempts
  ADD CONSTRAINT notification_attempts_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "notification-management".notification_attempts ALTER COLUMN id SET DEFAULT nextval('"notification-management".notification_attempts_id_seq'::regclass);
@@ -82,12 +98,37 @@ CREATE INDEX "idx_notification-management_secrets_name" ON "notification-managem
 CREATE INDEX "idx_notification-management_secrets_scope" ON "notification-management".secrets USING btree (scope);
 CREATE INDEX "idx_notification-management_secrets_tenant_id" ON "notification-management".secrets USING btree (tenant_id);
 CREATE INDEX idx_audit_tenant_time ON "notification-management".audit_events USING btree (tenant_id, occurred_time DESC);
+CREATE INDEX idx_board_report_runs_due ON "notification-management".board_report_runs USING btree (tenant_id, next_attempt_at) WHERE (next_attempt_at IS NOT NULL);
 CREATE INDEX ix_notification_attempts_tenant_alarm ON "notification-management".notification_attempts USING btree (tenant_id, alarm_token, created_at DESC, id DESC);
 CREATE INDEX ix_notification_attempts_tenant_channel ON "notification-management".notification_attempts USING btree (tenant_id, channel_token, status, created_at DESC, id DESC);
 CREATE INDEX ix_notification_attempts_tenant_time ON "notification-management".notification_attempts USING btree (tenant_id, created_at DESC, id DESC);
 CREATE INDEX ix_notification_policies_device_type_token_v2 ON "notification-management".notification_policies USING btree (device_type_token_v2) WHERE (device_type_token_v2 IS NOT NULL);
 CREATE SCHEMA "notification-management";
 CREATE SEQUENCE "notification-management".audit_events_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "notification-management".board_report_deliveries_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "notification-management".board_report_recipients_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "notification-management".board_report_runs_id_seq
+ START WITH 1
+ INCREMENT BY 1
+ NO MINVALUE
+ NO MAXVALUE
+ CACHE 1;
+CREATE SEQUENCE "notification-management".board_reports_id_seq
  START WITH 1
  INCREMENT BY 1
  NO MINVALUE
@@ -150,6 +191,59 @@ CREATE TABLE "notification-management".audit_events (
  session_id text,
  on_behalf_of text,
  proposal text
+);
+CREATE TABLE "notification-management".board_report_deliveries (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ run_id bigint NOT NULL,
+ email character varying(320) NOT NULL,
+ status character varying(16) NOT NULL,
+ reason character varying(32),
+ message_id character varying(64) NOT NULL,
+ attempted_at timestamp with time zone
+);
+CREATE TABLE "notification-management".board_report_recipients (
+ id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ report_id bigint NOT NULL,
+ email character varying(320) NOT NULL,
+ stopped_at timestamp with time zone,
+ removed_at timestamp with time zone
+);
+CREATE TABLE "notification-management".board_report_runs (
+ id bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ report_id bigint NOT NULL,
+ scheduled_for timestamp with time zone NOT NULL,
+ status character varying(16) NOT NULL,
+ reason character varying(32),
+ attempts smallint DEFAULT 0 NOT NULL,
+ next_attempt_at timestamp with time zone,
+ finished_at timestamp with time zone
+);
+CREATE TABLE "notification-management".board_reports (
+ id bigint NOT NULL,
+ created_at timestamp with time zone NOT NULL,
+ updated_at timestamp with time zone NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ token character varying(128) NOT NULL,
+ slot smallint NOT NULL,
+ name character varying(256) NOT NULL,
+ dashboard_id bigint NOT NULL,
+ dashboard_token character varying(128) NOT NULL,
+ channel_id bigint NOT NULL,
+ owner character varying(320) NOT NULL,
+ permission character varying(36) NOT NULL,
+ permission_expires_at timestamp with time zone NOT NULL,
+ cron character varying(128) NOT NULL,
+ time_zone character varying(64) NOT NULL,
+ window_days smallint NOT NULL,
+ paused_at timestamp with time zone,
+ pause_reason character varying(32),
+ test_window timestamp with time zone,
+ test_count smallint DEFAULT 0 NOT NULL,
+ next_fire_at timestamp with time zone
 );
 CREATE TABLE "notification-management".notification_attempts (
  id bigint NOT NULL,
@@ -296,6 +390,11 @@ CREATE TABLE "notification-management".secrets (
  alg character varying(32) NOT NULL
 );
 CREATE TRIGGER sync_policy_device_type_token BEFORE INSERT OR UPDATE OF device_type_token, device_type_token_v2 ON "notification-management".notification_policies FOR EACH ROW EXECUTE FUNCTION "notification-management".sync_policy_device_type_token();
+CREATE UNIQUE INDEX uix_board_report_deliveries_run_email ON "notification-management".board_report_deliveries USING btree (tenant_id, run_id, email);
+CREATE UNIQUE INDEX uix_board_report_recipients_report_email ON "notification-management".board_report_recipients USING btree (tenant_id, report_id, email);
+CREATE UNIQUE INDEX uix_board_report_runs_firing ON "notification-management".board_report_runs USING btree (tenant_id, report_id, scheduled_for);
+CREATE UNIQUE INDEX uix_board_reports_tenant_slot ON "notification-management".board_reports USING btree (tenant_id, slot);
+CREATE UNIQUE INDEX uix_board_reports_tenant_token ON "notification-management".board_reports USING btree (tenant_id, token);
 CREATE UNIQUE INDEX uix_notification_channels_tenant_token ON "notification-management".notification_channels USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
 CREATE UNIQUE INDEX uix_notification_deferrals_tenant_alarm_policy ON "notification-management".notification_deferrals USING btree (tenant_id, alarm_token, policy_id);
 CREATE UNIQUE INDEX uix_notification_policies_tenant_token ON "notification-management".notification_policies USING btree (tenant_id, token) WHERE (deleted_at IS NULL);
