@@ -11,6 +11,7 @@
 export * from './broadcast';
 export * from './broadcast-director';
 export * from './dashboard-states';
+export { formatUnit } from './format-unit';
 
 export type {
   DashboardDefinition,
