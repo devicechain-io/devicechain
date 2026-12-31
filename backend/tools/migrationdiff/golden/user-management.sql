@@ -1205,7 +1205,8 @@ CREATE TABLE "user-management".iam_scim_directories (
  tenant_incarnation bigint NOT NULL,
  active boolean DEFAULT false NOT NULL,
  created_at timestamp with time zone,
- updated_at timestamp with time zone
+ updated_at timestamp with time zone,
+ grants_from_scim boolean DEFAULT false NOT NULL
 );
 CREATE TABLE "user-management".iam_scim_group_members (
  group_id character varying(36) NOT NULL,
