@@ -294,6 +294,7 @@ describe('the option-read scan', () => {
       'widgets/flow-diagram.tsx',
       'widgets/event-log.tsx',
       'widgets/incident-widgets.tsx',
+      'widgets/building.tsx',
     ];
     expect(sorted(found)).toEqual(sorted(listed));
   });
