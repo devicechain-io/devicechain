@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"mime"
 	"net/http"
 	"slices"
 	"time"
@@ -86,11 +85,9 @@ func SamlAcsHandler(m *Manager) http.Handler {
 }
 
 // samlForm reads the two fields from the body of a form post, each of which must be there once.
-// What stands in the address is not looked at. Any status but 200 is a refusal.
+// What stands in the address is not looked at, and a
+// body of another type leaves PostForm empty. Any status but 200 is a refusal.
 func samlForm(r *http.Request) (response, relayState string, status int) {
-	if kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || kind != "application/x-www-form-urlencoded" {
-		return "", "", http.StatusBadRequest
-	}
 	if err := r.ParseForm(); err != nil {
 		if tooLong := (*http.MaxBytesError)(nil); errors.As(err, &tooLong) {
 			return "", "", http.StatusRequestEntityTooLarge

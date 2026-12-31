@@ -397,6 +397,28 @@ func (b brokenKV) Create(key string, value []byte) (uint64, error) {
 	return b.KeyValue.Create(key, value)
 }
 
+// racedKV has another pod take the record between the read and the delete.
+type racedKV struct{ nats.KeyValue }
+
+func (r racedKV) Get(key string) (nats.KeyValueEntry, error) {
+	entry, err := r.KeyValue.Get(key)
+	if err == nil {
+		err = r.KeyValue.Delete(key)
+	}
+	return entry, err
+}
+
+// The pod that loses the record stops there, before the answer is looked at.
+func TestASamlSignInAnotherPodTookIsNotJudged(t *testing.T) {
+	e := newOpenSamlEnv(t)
+	v := e.visit()
+	e.m.ssoStateKV = racedKV{e.m.ssoStateKV}
+	require.Equal(t, http.StatusBadRequest, e.post("acme-saml", v.form()).Status)
+	require.Equal(t, 1, e.metrics.count("acme-saml", SsoOutcomeStateInvalid))
+	require.Zero(t, e.used())
+	require.Zero(t, e.codes())
+}
+
 func TestASamlSignInFailsClosedWithItsStores(t *testing.T) {
 	failing := func(e *samlEnv, table string, write bool) {
 		fail := func(q *gorm.DB) {
