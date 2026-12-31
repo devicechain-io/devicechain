@@ -19,7 +19,7 @@ type captureInsert struct{}
 
 // InstallExportCapture keeps ColumnTable's actual SQL, array bindings, tenant
 // checks, placement and purge fence. Wrap only the marked measurement Exec.
-func InstallExportCapture(db *gorm.DB) error {
+func InstallExportCapture(db *gorm.DB, marker bool) error {
 	raw := db.Callback().Raw()
 	exec := raw.Get("gorm:raw")
 	return raw.Replace("gorm:raw", func(q *gorm.DB) {
@@ -30,6 +30,15 @@ func InstallExportCapture(db *gorm.DB) error {
 		}
 		if !strings.HasPrefix(s.SQL.String(), `INSERT INTO "event-management"."measurement_events" `) {
 			q.AddError(gorm.ErrInvalidData)
+			return
+		}
+		if marker {
+			sql, err := markerStatement(s.SQL.String())
+			if err != nil {
+				q.AddError(err)
+				return
+			}
+			q.AddError(s.ConnPool.QueryRowContext(s.Context, sql, s.Vars...).Scan(&q.RowsAffected))
 			return
 		}
 		sql := "WITH fresh AS (" + s.SQL.String() + ` RETURNING *),
@@ -94,4 +103,36 @@ func captureMeasurements(db *gorm.DB, rows []*MeasurementEvent) (int64, error) {
 		}
 	}
 	return measurementColumns.Insert(db.WithContext(context.WithValue(ctx, captureInsert{}, true)), rows)
+}
+
+func configureExportCost(db *gorm.DB, mode string) error {
+	ExportCostEnabled = mode == "on" || mode == "marker"
+	if !ExportCostEnabled {
+		return nil
+	}
+	return InstallExportCapture(db, mode == "marker")
+}
+
+// ColumnTable emits a SELECT list of lockstep unnests, optionally followed by
+// ON CONFLICT. A scalar subquery reads the same sequence value for every row.
+// A missing enrollment gives NULL tags. A conflict-only pass has no batch
+// in totals, so the join writes nothing and Go still receives zero.
+func markerStatement(insert string) (string, error) {
+	head, values, ok := strings.Cut(insert, ") SELECT $1::text, ")
+	if !ok {
+		return "", gorm.ErrInvalidData
+	}
+	arrays, conflict, retry := strings.Cut(values, " ON CONFLICT ")
+	if retry {
+		conflict = " ON CONFLICT " + conflict
+	}
+	return `WITH batch AS (
+		SELECT nextval('export_batch_seq') AS batch_id, export_id FROM export_enrollment WHERE tenant_id = $1
+	), fresh AS (` + head + `,"batch_id") SELECT $1::text, ` + arrays + `, (SELECT batch_id FROM batch)` + conflict + ` RETURNING batch_id, occurred_time),
+	totals AS (SELECT min(batch_id) AS batch_id, min(occurred_time) AS lo, max(occurred_time) AS hi,
+		count(*)::int AS n FROM fresh),
+	marked AS (
+		INSERT INTO export_markers (tenant_id, export_id, batch_id, lo, hi, n)
+		SELECT $1::text, export_id, batch_id, lo, hi, n FROM totals JOIN batch USING (batch_id)
+	) SELECT n FROM totals`, nil
 }

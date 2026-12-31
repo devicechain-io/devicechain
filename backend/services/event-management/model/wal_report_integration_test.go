@@ -37,6 +37,21 @@ import (
 // it is after any checkpoint, and the continuous aggregate is refreshed over the written
 // range at the end so its WAL is counted.
 func BenchmarkWalPerEventReport(b *testing.B) {
+	benchExportWAL(b, false)
+}
+
+// BenchmarkMarkerCleanup deletes one tenant's markers immediately after real ingestion.
+// Use -benchtime=1x. Only DELETE and its commit are inside the cleanup interval.
+func BenchmarkMarkerCleanup(b *testing.B) {
+	b.Setenv("DC_EXPORT_COST", "marker")
+	b.Setenv("DC_WAL_EVENTS", "100000")
+	benchExportWAL(b, true)
+}
+
+func benchExportWAL(b *testing.B, cleanup bool) {
+	if cleanup {
+		b.StopTimer()
+	}
 	t := testing.TB(b)
 	events := atoiEnv(t, "DC_WAL_EVENTS", 100000)
 	batch := atoiEnv(t, "DC_WAL_BATCH", 23)
@@ -67,6 +82,9 @@ func BenchmarkWalPerEventReport(b *testing.B) {
 		require.NoError(t, sys.Exec(create).Error)
 	}
 	check := SetupExportCost(b, mgr.Database, tenant, os.Getenv("DC_EXPORT_COST"))
+	if os.Getenv("DC_EXPORT_COST") != "" {
+		require.NoError(t, sys.Exec("CREATE EXTENSION IF NOT EXISTS pg_walinspect").Error)
+	}
 	require.NoError(t, sys.Exec("CHECKPOINT").Error)
 	lsn := func() string {
 		var s string
@@ -117,12 +135,35 @@ func BenchmarkWalPerEventReport(b *testing.B) {
 	inserted := lsn()
 	elapsed := time.Since(began)
 	check(events)
+	if cleanup {
+		before := lsn()
+		b.StartTimer()
+		deleted := sys.Exec("DELETE FROM export_markers WHERE tenant_id = ?", tenant)
+		b.StopTimer()
+		after := lsn()
+		require.NoError(t, deleted.Error)
+		require.Equal(t, int64((events+batch-1)/batch), deleted.RowsAffected)
+		cost := diff(before, after) / float64(events)
+		b.ReportMetric(cost, "delete-B/reading")
+		b.Logf("cleanup batch=%d markers=%d bytes/reading=%.3f", batch, deleted.RowsAffected, cost)
+		return
+	}
 	b.ReportMetric(diff(first, inserted)/float64(events), "insert-B/reading")
 	b.ReportMetric(float64(events)/elapsed.Seconds(), "events/s")
 	require.NoError(t, sys.Exec(fmt.Sprintf(
 		`CALL refresh_continuous_aggregate('event-management.measurement_rollups', '%s', '%s')`,
 		start.Add(-time.Hour).Format(time.RFC3339), start.Add(time.Hour*3).Format(time.RFC3339))).Error)
 	refreshed := lsn()
+	if os.Getenv("DC_EXPORT_COST") != "" {
+		var records, images, imageBytes int64
+		require.NoError(t, sys.Raw(`SELECT sum(count), sum(fpi_size) FROM pg_get_wal_stats(?::pg_lsn, ?::pg_lsn)`,
+			first, inserted).Row().Scan(&records, &imageBytes))
+		require.NoError(t, sys.Raw(`SELECT count(*) FROM pg_get_wal_block_info(?::pg_lsn, ?::pg_lsn, false)
+			WHERE block_fpi_length > 0`, first, inserted).Scan(&images).Error)
+		b.ReportMetric(float64(records), "insert-records")
+		b.ReportMetric(float64(images), "insert-FPIs")
+		b.ReportMetric(float64(imageBytes)/float64(events), "insert-FPI-B/reading")
+	}
 
 	t.Logf("WAL_REPORT index=%s plain=%v events=%d batch=%d: inserts %.1f B/event, +cagg refresh %.1f B/event "+
 		"(total %.1f MB, %.0f events/s)",
