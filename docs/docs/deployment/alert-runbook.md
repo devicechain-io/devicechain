@@ -1385,6 +1385,32 @@ Notification escalation and clear pickup passes are failing
 
 **What it means and what to do.** For 10 minutes, the notification scheduler has reported hard failures while re-paging alarms or delivering pending clear notifications. Clear notifications may be delayed even though escalation already stopped. Check notification-management logs for announcing pending clears failed, channel reachability and credentials, and database errors. Partial passes that deliver clears and leave a backlog for the next tick do not trigger this alert.
 
+## `devicechain.parquet`
+
+### ParquetBacklogAtRisk {#parquetbacklogatrisk}
+
+**Severity:** `warning` · **Rule group:** `devicechain.parquet`
+
+Parquet backlog threatens retention or storage
+
+**What it means and what to do.** Pending readings are within a day of deletion or export markers occupy over 1 GiB with retention off. Check paused exports and free space.
+
+### ParquetDeliveryBlocked {#parquetdeliveryblocked}
+
+**Severity:** `warning` · **Rule group:** `devicechain.parquet`
+
+Parquet delivery is blocked
+
+**What it means and what to do.** An export is on hold or more than two hours late. Check the destination, permissions and retry status before resuming delivery.
+
+### ParquetPublishedLoss {#parquetpublishedloss}
+
+**Severity:** `warning` · **Rule group:** `devicechain.parquet`
+
+Parquet export published a gap
+
+**What it means and what to do.** Some readings were missing at publication. Check the published gaps and compare export delays with retention.
+
 ## `devicechain.payload-decoder`
 
 ### PayloadDecoderFailuresHigh {#payloaddecoderfailureshigh}

@@ -93,6 +93,7 @@ var (
 	BackfillMetrics *backfill.Metrics
 	BackfillWorker  *backfill.Worker
 	ParquetWorker   *parquet.Worker
+	ParquetMetrics  *parquet.Metrics
 	// RollupTail keeps the measurement rollup's history older than its refresh policy's reach
 	// correct, for readings the platform accepted dated that far back. It runs whether or not the
 	// calculated-metric backfill does.
@@ -154,6 +155,9 @@ func buildMetrics() {
 	PersistMetrics = processor.NewPersistMetrics(Microservice)
 	BackfillMetrics = backfill.NewMetrics(Microservice)
 	FailedEventMetrics = processor.NewFailedEventMetrics(Microservice)
+	if Configuration.ParquetExport.Enabled {
+		ParquetMetrics = parquet.NewMetrics(Microservice, RdbManager, Configuration.Lifecycle.RetentionDays)
+	}
 }
 
 // newEventPersistenceProcessor assembles the persistence processor from this service's
@@ -641,6 +645,10 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					return stats.MaxOpenConnections > 0 && stats.InUse+config.PoolHeadroom >= stats.MaxOpenConnections
 				}
 				ParquetWorker = parquet.NewWorker(Microservice, Api, pressure, Configuration.ParquetExport.Hosts, vault)
+				ParquetWorker.SetMetrics(ParquetMetrics)
+				if err := ParquetMetrics.Initialize(ctx); err != nil {
+					return err
+				}
 				if err := ParquetWorker.Initialize(ctx); err != nil {
 					return err
 				}
@@ -770,6 +778,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	}
 
 	if ParquetWorker != nil {
+		if err := ParquetMetrics.Start(ctx); err != nil {
+			return err
+		}
 		if err := ParquetWorker.Start(ctx); err != nil {
 			return err
 		}
@@ -828,6 +839,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		}
 	}
 	if ParquetWorker != nil {
+		if err := ParquetMetrics.Stop(ctx); err != nil {
+			return err
+		}
 		if err := ParquetWorker.StopAndJoin(ctx); err != nil {
 			return err
 		}

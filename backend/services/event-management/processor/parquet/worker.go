@@ -67,8 +67,11 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 	if !w.api.ParquetExportEnabled {
 		return nil
 	}
+	// Discovery spans tenants. Next switches to the claimed tenant before running the turn.
 	sys := w.api.RDB.DB(core.WithSystemContext(ctx))
+	claimed := false
 	err := w.pod.Next(sys, core.RandomHexToken(), func(t *Turn, pin model.ParquetRun) error {
+		claimed = true
 		x := &export{Turn: t, api: w.api, pin: pin, store: w.store}
 		x.DB = w.api.RDB.DB(t.ctx)
 		err := x.resume(w)
@@ -83,6 +86,7 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 		}
 		return x.park(err)
 	})
+	w.pod.metrics.recordTurn(err, claimed)
 	switch {
 	case err == nil, errors.Is(err, ErrYield), errors.Is(err, model.ErrParquetLeaseLost):
 		return nil
@@ -117,7 +121,7 @@ func (x *export) park(cause error) error {
 		return err
 	}
 	// Epoch also counts healthy turns, so it cannot serve as a failure step.
-	retry := now.Add(RetryDelay(retryStep, rand.Float64()))
+	retry := now.UTC().Add(RetryDelay(retryStep, rand.Float64()))
 	if err := x.Transition(x.pin, model.ParquetRunActive, &retry, "TRANSIENT"); err != nil {
 		return err
 	}
@@ -329,6 +333,7 @@ func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey
 				yield(nil, err)
 				return
 			}
+			x.pod.metrics.recordRows(len(rows))
 			for i, r := range rows {
 				if frozen != nil && r.OccurredTime.Equal(frozen.Last.OccurredTime) && bytes.Compare(r.PayloadID, frozen.Last.PayloadID) > 0 {
 					rows = rows[:i]

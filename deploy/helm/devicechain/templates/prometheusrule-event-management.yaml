@@ -116,4 +116,56 @@ spec:
               the event store's volume, so keep the DatabaseVolumeFillingUp alerts for the dc-tsdb claim in view. Row counts are on the
               append_only_table_rows_estimate series and the size on append_only_table_bytes, both exported by event-management as table
               entity_deletion_watermarks.
+{{- $area := index (.Values.functionalAreas | default dict) "event-management" | default dict }}
+{{- if ($area.parquetExport | default dict).enabled }}
+    - name: devicechain.parquet
+      rules:
+        - alert: ParquetPublishedLoss
+          expr: >-
+            max(devicechain_eventmanagement_parquet_last_loss_timestamp_seconds{namespace="{{ $ns }}"}) > time() - 900
+            and max(devicechain_eventmanagement_parquet_last_loss_timestamp_seconds{namespace="{{ $ns }}"}) > 0
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#parquetpublishedloss"
+            summary: "Parquet export published a gap"
+            description: "Some readings were missing at publication. Check the published gaps and compare export delays with retention."
+            # runbook_summary_es: La exportación Parquet publicó datos incompletos
+            # runbook_description_es: Faltaban lecturas al publicar. Revisa las lagunas publicadas y compara los retrasos de exportación con el plazo de retención.
+            # runbook_summary_zh-CN: Parquet 导出发布的数据不完整
+            # runbook_description_zh-CN: 发布时部分读数已缺失。请检查已发布的缺口记录，并将导出延迟与保留期限进行比较。
+        - alert: ParquetDeliveryBlocked
+          expr: >-
+            max(devicechain_eventmanagement_parquet_held_runs{namespace="{{ $ns }}",state=~"ACTIVE|DRAINING"}) > 0
+            or max(devicechain_eventmanagement_parquet_oldest_overdue_seconds{namespace="{{ $ns }}"}) > 7200
+          for: 10m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#parquetdeliveryblocked"
+            summary: "Parquet delivery is blocked"
+            description: "An export is on hold or more than two hours late. Check the destination, permissions and retry status before resuming delivery."
+            # runbook_summary_es: La entrega de Parquet está bloqueada
+            # runbook_description_es: Una exportación está retenida o lleva más de dos horas de retraso. Comprueba el destino, los permisos y los reintentos antes de reanudar la entrega.
+            # runbook_summary_zh-CN: Parquet 交付受阻
+            # runbook_description_zh-CN: 导出已挂起或延迟超过两小时。请检查目标、权限和重试状态后再恢复交付。
+        - alert: ParquetBacklogAtRisk
+          expr: >-
+            max(devicechain_eventmanagement_parquet_retention_margin_seconds{namespace="{{ $ns }}"}) < 86400
+            or max(devicechain_eventmanagement_parquet_marker_storage_bytes{namespace="{{ $ns }}"}) > 1073741824
+          for: 5m
+          labels:
+            severity: warning
+            devicechain_instance: {{ $id }}
+          annotations:
+            runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#parquetbacklogatrisk"
+            summary: "Parquet backlog threatens retention or storage"
+            description: "Pending readings are within a day of deletion or export markers occupy over 1 GiB with retention off. Check paused exports and free space."
+            # runbook_summary_es: La acumulación de Parquet pone en riesgo los datos o el almacenamiento
+            # runbook_description_es: Queda menos de un día para el borrado de lecturas pendientes o los marcadores ocupan más de 1 GiB sin caducidad. Revisa las exportaciones en pausa y el espacio libre.
+            # runbook_summary_zh-CN: Parquet 积压可能导致数据丢失或存储空间不足
+            # runbook_description_zh-CN: 待导出的读数将在一天内到期，或未启用清理策略且导出标记已占用超过 1 GiB。请检查暂停的导出和可用空间。
+{{- end }}
 {{- end }}
