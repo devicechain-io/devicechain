@@ -33,6 +33,9 @@ type ScimDirectory struct {
 	UpdatedAt         time.Time
 }
 
+// ErrScimOneTenant refuses a second tenant for a connection with a SCIM directory.
+var ErrScimOneTenant = errors.New("this connection has a SCIM directory and serves only its tenant; use another connection for other tenants, or remove the tenant first, which also removes the directory")
+
 func (ScimDirectory) TableName() string { return "iam_scim_directories" }
 
 type ScimToken struct {
@@ -221,40 +224,61 @@ func (s *Store) AuthenticateScim(ctx context.Context, keys secrets.SecretStore, 
 		return err
 	})
 	if err != nil {
-		return nil, ErrScimDenied
+		return nil, err
 	}
 	return d, nil
 }
 
 // LockScim repeats admission on the Store supplied by InTransaction, holding
 // the tenant, directory and token through the caller's write.
+//
+// ErrScimDenied is a refusal of the bearer. Any other error is the store's and says nothing about
+// the bearer: a provider that takes it for "not found" may drop its people.
 func (s *Store) LockScim(ctx context.Context, keys secrets.SecretStore, raw string) (*ScimDirectory, error) {
 	prefix, suffix, ok := strings.Cut(raw, ".")
-	id, err := strconv.ParseUint(prefix, 10, 64)
+	id, err := strconv.ParseUint(prefix, 10, 63)
 	if !ok || err != nil || id == 0 || len(suffix) != base64.RawURLEncoding.EncodedLen(32) {
 		return nil, ErrScimDenied
 	}
 	d, err := s.lockScimDirectory(ctx, uint(id), "SHARE")
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrScimDenied
+	}
+	if err != nil {
+		return nil, err
 	}
 	db := s.sys(ctx)
 	store, err := secrets.BindTx(keys, db)
 	if err != nil {
-		return nil, ErrScimDenied
+		return nil, err
 	}
 	digest, keyID, err := d.digest(ctx, store, raw, false)
+	if errors.Is(err, secrets.ErrSecretNotFound) {
+		// The first token makes the key. Without tokens nobody holds one; with them it was lost.
+		var issued int64
+		if err := db.Model(&ScimToken{}).Where("directory_id = ?", d.ID).Count(&issued).Error; err != nil {
+			return nil, err
+		}
+		if issued == 0 {
+			return nil, ErrScimDenied
+		}
+	}
 	if err != nil {
-		return nil, ErrScimDenied
+		return nil, err
 	}
 	var token ScimToken
 	if err := db.Clauses(clause.Locking{Strength: "SHARE"}).
 		Where("directory_id = ? AND tenant_id = ? AND digest = ? AND key_id = ?", d.ID, d.TenantId, digest, keyID).
-		First(&token).Error; err != nil {
+		First(&token).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrScimDenied
+	} else if err != nil {
+		return nil, err
 	}
 	now, err := rdb.WallNow(db, time.Now)
-	if err != nil || token.RevokedAt != nil || !now.Before(token.ExpiresAt) {
+	if err != nil {
+		return nil, err
+	}
+	if token.RevokedAt != nil || !now.Before(token.ExpiresAt) {
 		return nil, ErrScimDenied
 	}
 	return d, nil

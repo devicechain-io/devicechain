@@ -29,6 +29,7 @@ import (
 // Service returns the authenticated directory. Resource operations must repeat
 // authorization inside their snapshot or write transaction after upload.
 // Return wrapped scim.Error values for known failures and ErrDenied on revocation.
+// ErrDenied alone answers "not found"; an outage must never be returned as one.
 type Service interface {
 	Authenticate(ctx context.Context, raw string) (uint, error)
 }
@@ -128,6 +129,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admitted, err := h.service.Authenticate(r.Context(), raw)
+	if err != nil && !errors.Is(err, ErrDenied) {
+		// Nothing was decided. "Not found" could make a provider drop its people.
+		logFailure(w, err)
+		w.Header().Set("Retry-After", "5")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil || strconv.FormatUint(uint64(admitted), 10) != directory {
 		w.WriteHeader(http.StatusNotFound)
 		return

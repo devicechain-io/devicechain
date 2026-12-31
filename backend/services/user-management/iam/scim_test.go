@@ -5,7 +5,9 @@ package iam
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
@@ -121,7 +124,7 @@ func TestScimTenantBoundary(t *testing.T) {
 	_, err = s.AuthenticateScim(ctx, keys, fmt.Sprintf("%d.%s", other.ID, secret))
 	require.ErrorIs(t, err, ErrScimDenied)
 	_, err = s.LockScim(ctx, keys, raw)
-	require.ErrorIs(t, err, ErrScimDenied)
+	require.ErrorIs(t, err, gorm.ErrInvalidTransaction, "admitted with nothing to hold the locks")
 	require.NoError(t, s.InTransaction(ctx, func(tx *Store) error {
 		got, err := tx.LockScim(ctx, keys, raw)
 		require.NoError(t, err)
@@ -197,4 +200,91 @@ func TestScimDisabledOidc(t *testing.T) {
 		_, _, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, nil)
 		require.ErrorIs(t, err, ErrScimDenied, col)
 	}
+}
+
+// A provider that is told "not found" may take it that its people are gone. So only a refusal is a
+// refusal, and a store that does not answer is an error of its own.
+func TestScimAStoreThatFailsIsNotARefusal(t *testing.T) {
+	for _, table := range []string{"iam_idp_connections", "iam_idp_connection_tenants", "iam_tenants", "iam_scim_directories", "secrets", "iam_scim_tokens"} {
+		t.Run(table, func(t *testing.T) {
+			ctx := t.Context()
+			s, keys, d := scimFixture(t)
+			_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
+			require.NoError(t, err)
+			down := errors.New("the store is down")
+			require.NoError(t, s.sys(ctx).Callback().Query().Before("gorm:query").Register("test:down", func(q *gorm.DB) {
+				if q.Statement.Table == table {
+					_ = q.AddError(down)
+				}
+			}))
+			_, err = s.AuthenticateScim(ctx, keys, raw)
+			require.ErrorIs(t, err, down)
+			require.NotErrorIs(t, err, ErrScimDenied)
+			err = s.WithScimRead(ctx, keys, raw, d.ID, func(context.Context, *ScimDirectory) error { return nil })
+			require.ErrorIs(t, err, down)
+			require.NotErrorIs(t, err, ErrScimDenied)
+		})
+	}
+	ctx := t.Context()
+	s, keys, d := scimFixture(t)
+	secret := strings.Repeat("A", 43)
+	for _, raw := range []string{"", "x", "0." + secret, "99." + secret, fmt.Sprintf("%d.%s", d.ID, secret), "18446744073709551615." + secret} {
+		_, err := s.AuthenticateScim(ctx, keys, raw)
+		require.ErrorIs(t, err, ErrScimDenied, raw)
+	}
+	// Losing the key all digests use is not the caller's doing.
+	_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
+	require.NoError(t, err)
+	require.NoError(t, s.sys(ctx).Exec("DELETE FROM secrets").Error)
+	_, err = s.AuthenticateScim(ctx, keys, raw)
+	require.ErrorIs(t, err, secrets.ErrSecretNotFound)
+	require.NotErrorIs(t, err, ErrScimDenied)
+}
+
+// A second tenant would leave what the directory gave in the first with nobody who can take it
+// away. Giving the tenant up takes everything along, and is how a directory is retired.
+func TestScimAConnectionWithADirectoryServesItsTenantOnly(t *testing.T) {
+	ctx := t.Context()
+	s, keys := newSsoFixture(t)
+	ssoTenant(t, s, "acme")
+	ssoTenant(t, s, "other")
+	c := ssoConnection(t, s, "oidc", IdpKindTenant)
+	set := func(tenants ...string) error { return s.ReplaceConnectionTenants(ctx, c, tenants) }
+	require.NoError(t, set("acme", "other"))
+	require.NoError(t, set("acme"))
+	_, err := s.AddIdpDomain(ctx, c.ID, "example.com", "op")
+	require.NoError(t, err)
+	approveScimOidc(t, s, c)
+	for _, next := range [][]string{{}, {"other"}} {
+		require.NoError(t, set("acme"))
+		d, err := s.CreateScimDirectory(ctx, c.ID)
+		require.NoError(t, err)
+		_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
+		require.NoError(t, err)
+		r := Role{Token: fmt.Sprint("crew", len(next)), Scope: ScopeTenant}
+		require.NoError(t, s.CreateRole(ctx, &r))
+		require.NoError(t, s.ReplaceIdpRoleMappings(ctx, c.ID, "acme", []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
+		name := fmt.Sprint("user", len(next))
+		u, _, err := s.CreateScimUser(ctx, keys, raw, ScimUserInput{ExternalID: name, UserName: name + "@example.com", Active: true})
+		require.NoError(t, err)
+		_, _, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, []string{u.ID})
+		require.NoError(t, err)
+		require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+
+		err = set("acme", "other")
+		require.ErrorIs(t, err, ErrScimOneTenant)
+		require.NoError(t, set("acme"))
+		_, err = s.AuthenticateScim(ctx, keys, raw)
+		require.NoError(t, err)
+
+		require.NoError(t, set(next...))
+		m, err := s.MembershipByIdentityTenant(ctx, u.IdentityID, "acme")
+		require.NoError(t, err)
+		require.False(t, m.Enabled)
+		require.Zero(t, count(t, s, &ScimDirectory{}))
+		require.Zero(t, count(t, s, &ScimToken{}))
+		_, err = s.AuthenticateScim(ctx, keys, raw)
+		require.ErrorIs(t, err, ErrScimDenied)
+	}
+	require.NoError(t, set("acme", "other"))
 }

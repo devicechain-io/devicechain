@@ -28,7 +28,10 @@ func (s *Store) WithScimRead(ctx context.Context, keys secrets.SecretStore, raw 
 	defer cancel()
 	return s.InTransactionAt(ctx, sql.LevelRepeatableRead, func(tx *Store) error {
 		d, err := tx.LockScim(ctx, keys, raw)
-		if err != nil || d.ID != directoryID {
+		if err != nil {
+			return err
+		}
+		if d.ID != directoryID {
 			return ErrScimDenied
 		}
 		return fn(context.WithValue(ctx, snapshotKey{}, tx.sys(ctx)), d)

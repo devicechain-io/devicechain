@@ -274,3 +274,20 @@ func TestScimADeletionStopsWhenTheTokenIsRevoked(t *testing.T) {
 	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), ErrScimDenied)
 	require.EqualValues(t, maxScimMembers+1, count(t, s, &scimGroupMember{}))
 }
+
+// The caller read the version once. An edit that comes between two pages of the deletion does not
+// leave the rest of the members in a group somebody asked to have removed.
+func TestScimAnEditBetweenPagesDoesNotStopADeletion(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, _ := scimWriter(t)
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, nil)
+	require.NoError(t, err)
+	fillScimGroup(t, s, d, g, maxScimMembers+1)
+	require.NoError(t, s.sys(ctx).Exec(`CREATE TRIGGER rename_group AFTER UPDATE ON iam_scim_groups
+		BEGIN UPDATE iam_scim_groups SET version = version + 1, display_name = 'renamed' WHERE id = NEW.id; END`).Error)
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version+1), ErrScimVersion)
+	require.EqualValues(t, maxScimMembers+1, count(t, s, &scimGroupMember{}))
+	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version))
+	require.Zero(t, count(t, s, &scimGroupMember{}))
+	require.Zero(t, count(t, s, &ScimGroup{}))
+}

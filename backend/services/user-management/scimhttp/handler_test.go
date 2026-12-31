@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -39,7 +40,10 @@ func (d *directory) Authenticate(ctx context.Context, raw string) (uint, error) 
 	if raw == "7.other" {
 		return 8, nil
 	}
-	return 0, errors.New("refused")
+	if raw == "7.down" {
+		return 0, fmt.Errorf("private: %w", new(net.OpError))
+	}
+	return 0, fmt.Errorf("private: %w", ErrDenied)
 }
 
 func request(method, path, body string) *http.Request {
@@ -227,17 +231,40 @@ func TestStreamLimit(t *testing.T) {
 	}
 }
 
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	logs, old := new(bytes.Buffer), slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return logs
+}
+
+// A provider may take "not found" for "the person is gone", so an outage never looks like it.
+func TestAnOutageIsNotARefusal(t *testing.T) {
+	logs := captureLogs(t)
+	r := request("GET", root+"/Users", "")
+	r.Header.Set("Authorization", "Bearer 7.down")
+	w := serve(New(new(directory), base, nil), r)
+	require.Equal(t, 503, w.Code)
+	require.Empty(t, w.Body.String())
+	require.NotEmpty(t, w.Header().Get("Retry-After"))
+	id := w.Header().Get("X-Request-Id")
+	require.NotEmpty(t, id)
+	require.Contains(t, logs.String(), "request_id="+id)
+	require.Contains(t, logs.String(), "*net.OpError")
+	require.NotContains(t, logs.String(), "private")
+}
+
 func TestInternalErrorPrivacy(t *testing.T) {
-	var logs bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer slog.SetDefault(old)
+	logs := captureLogs(t)
 	w := httptest.NewRecorder()
 	writeError(w, errors.New("SQL secret@example.test"), false)
 	require.Equal(t, 500, w.Code)
 	require.JSONEq(t, `{"schemas":["urn:ietf:params:scim:api:messages:2.0:Error"],"status":"500","detail":"Internal server error."}`, w.Body.String())
 	require.NotContains(t, logs.String(), "secret")
-	require.Contains(t, logs.String(), "request_id=")
+	require.NotEmpty(t, w.Header().Get("X-Request-Id"))
+	require.Contains(t, logs.String(), "request_id="+w.Header().Get("X-Request-Id"))
+	require.Contains(t, logs.String(), "*errors.errorString")
 }
 
 func TestErrorMapping(t *testing.T) {

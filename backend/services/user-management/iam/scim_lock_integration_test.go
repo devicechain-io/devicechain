@@ -866,9 +866,9 @@ func TestScimPgDeletingALargeGroupGoesOnWhereItStopped(t *testing.T) {
 func TestScimPgASignInWaitsForOnePageOfADeletion(t *testing.T) {
 	g := newGranting(t)
 	ctx := context.Background()
-	g.crowd(t, 3*maxScimMembers)
+	g.crowd(t, 2*maxScimMembers)
 	_, ids := g.members(t, g.ops)
-	// Somebody on the first page and somebody on the last are held, so the deletion stops twice.
+	// The first of the first page and the first of the second are held, so the deletion stops in each.
 	person := func(id string) *ScimUser {
 		u, err := g.s.ScimUserByID(ctx, g.d, id)
 		require.NoError(t, err)
@@ -881,17 +881,58 @@ func TestScimPgASignInWaitsForOnePageOfADeletion(t *testing.T) {
 		require.NoError(t, tx.Exec(`SELECT 1 FROM "user-management".iam_identities WHERE id = ? FOR UPDATE`, u.IdentityID).Error)
 		return func() { require.NoError(t, tx.Commit().Error) }
 	}
-	first, last := hold(person(ids[0])), hold(person(ids[len(ids)-1]))
+	first, second := hold(person(ids[0])), hold(person(ids[maxScimMembers]))
 	link, err := g.s.LinkBySubject(ctx, g.conn.ID, person(ids[1]).ExternalID)
 	require.NoError(t, err)
 	deleted := async(func() error { return g.s.DeleteScimGroup(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version) })
 	requireWaiting(t, deleted, "the deletion")
 	signed := async(func() error { return g.s.SyncScimLogin(ctx, g.d.ID, link) })
-	requireWaiting(t, signed, "the sign-in")
+	require.Eventually(t, func() bool {
+		var waiting int64
+		require.NoError(t, g.db.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND query LIKE '%iam_idp_connection_tenants%FOR UPDATE%'`).Scan(&waiting).Error)
+		return waiting == 1
+	}, 10*time.Second, 20*time.Millisecond, "the sign-in does not wait for the page")
 	first()
 	require.NoError(t, receive(t, signed))
 	requireWaiting(t, deleted, "the deletion")
-	last()
+	second()
 	require.NoError(t, receive(t, deleted))
 	require.Zero(t, g.enabled(t))
+}
+
+// A directory and a second tenant for its connection, whichever is first: never both.
+func TestScimPgADirectoryAgainstASecondTenant(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*samlPg, *IdpConnection) {
+		f := newSamlPg(t)
+		tier, err := f.s.TenantTierByToken(ctx, "silver")
+		require.NoError(t, err)
+		require.NoError(t, f.s.CreateTenant(ctx, &Tenant{Token: "other", Enabled: true, TierID: tier.ID, PurgeState: PurgeActive}))
+		c := &IdpConnection{Token: "oidc", Name: "oidc", Kind: IdpKindTenant, Protocol: IdpProtocolOidc, Issuer: "https://idp.example", ClientID: "dc"}
+		require.NoError(t, f.s.CreateIdpConnection(ctx, c))
+		require.NoError(t, f.s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
+		require.NoError(t, f.db.Model(c).Updates(map[string]any{"enabled": true, "discovery_approved_at": time.Now()}).Error)
+		return f, c
+	}
+	attach := func(s *Store, c *IdpConnection) error { _, err := s.CreateScimDirectory(ctx, c.ID); return err }
+	widen := func(s *Store, c *IdpConnection) error {
+		return s.ReplaceConnectionTenants(ctx, c, []string{"acme", "other"})
+	}
+	t.Run("directory first", func(t *testing.T) {
+		f, c := setup(t)
+		commit := f.hold(t, func(tx *Store) error { return attach(tx, c) })
+		widened := async(func() error { return widen(f.s, c) })
+		requireWaiting(t, widened, "the second tenant")
+		require.NoError(t, commit())
+		require.ErrorIs(t, receive(t, widened), ErrScimOneTenant)
+	})
+	t.Run("tenant first", func(t *testing.T) {
+		f, c := setup(t)
+		commit := f.hold(t, func(tx *Store) error { return widen(tx, c) })
+		attached := async(func() error { return attach(f.s, c) })
+		requireWaiting(t, attached, "the directory")
+		require.NoError(t, commit())
+		require.ErrorIs(t, receive(t, attached), ErrScimDenied)
+	})
 }

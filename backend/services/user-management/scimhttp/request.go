@@ -6,6 +6,7 @@ package scimhttp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -104,6 +105,17 @@ func (rt route) user(method string, body []byte) error {
 
 const errMethod = scim.Error("method")
 
+// logFailure logs what kind of error it was and never its text, which can hold a person's data. The
+// caller gets the id the line is found by.
+func logFailure(w http.ResponseWriter, err error) {
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	id := uuid.NewString()
+	w.Header().Set("X-Request-Id", id)
+	slog.Error("SCIM request failed", "request_id", id, "error_type", fmt.Sprintf("%T", err))
+}
+
 func writeError(w http.ResponseWriter, err error, conditional bool) {
 	if errors.Is(err, ErrDenied) {
 		w.WriteHeader(http.StatusNotFound)
@@ -122,7 +134,9 @@ func writeError(w http.ResponseWriter, err error, conditional bool) {
 	case kind == scim.ErrThrottled:
 		w.Header().Set("Retry-After", "1")
 	case doc["status"] == "500":
-		slog.Error("SCIM request failed", "request_id", uuid.NewString())
+		logFailure(w, err)
+	case doc["status"] == "503":
+		w.Header().Set("Retry-After", "5")
 	}
 	status, _ := strconv.Atoi(doc["status"].(string))
 	w.WriteHeader(status)

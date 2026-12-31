@@ -500,6 +500,7 @@ IN_MODULE = {
     ("backend/services/event-processing", "internal/rules"): "\"../../etc/passwd\" and ../replayinput are fixtures/in-module",
     ("backend/services/event-processing", "processor"): "suppression_isolation_test.go walks \"..\", its own module root",
     ("backend/services/user-management", "identity"): "\"../\" is a refused-redirect fixture",
+    ("backend/services/user-management", "scim"): "\"../Users/u2\" is a relative $ref in a SCIM body; it reads no files",
     ("backend/sims/dc-simulator", "cmd/nightshift-capture"): "a generator run by hand, never by a test",
     ("backend/sims/dc-simulator", "scenariosink"): "\"..\" is SMTP dot-stuffing in a DATA line; it reads no files",
     ("backend/tools/migrationdiff", "chaincheck"): "\"..\" is the git revision-range operator (base..head); it reads no files outside the module",

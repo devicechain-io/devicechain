@@ -82,6 +82,7 @@ func (s *Store) SetScimGrants(ctx context.Context, id uint, on bool) error {
 		return err
 	}
 	var after uint
+	draining := false
 	for {
 		more := false
 		err := s.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *Store) error {
@@ -96,7 +97,9 @@ func (s *Store) SetScimGrants(ctx context.Context, id uint, on bool) error {
 			if err := lockMappingTenant(db, d.ConnectionID, d.TenantId); err != nil {
 				return err
 			}
-			if on && !d.GrantsFromScim {
+			// Asked before anybody loses anything. A group that goes later leaves a mapping that
+			// grants nothing, and stopping there would leave people without either writer's roles.
+			if on && !d.GrantsFromScim && !draining {
 				var missing []IdpRoleMapping
 				keys := scimGrantKeys(db, d)
 				if err := db.Where("connection_id = ? AND tenant_id = ? AND group_value NOT IN (?)",
@@ -122,7 +125,7 @@ func (s *Store) SetScimGrants(ctx context.Context, id uint, on bool) error {
 					}
 				}
 				if len(ids) > 0 {
-					more = true
+					more, draining = true, true
 					return nil
 				}
 				if err := oneRow(db.Model(d).Update("grants_from_scim", on)); err != nil {

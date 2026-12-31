@@ -260,3 +260,30 @@ func TestScimGrantsAreHandedBackWithoutAUsableConnection(t *testing.T) {
 	require.NoError(t, s.sys(ctx).Model(&Tenant{}).Where("token = ?", "acme").Update("enabled", false).Error)
 	require.ErrorIs(t, s.SetScimGrants(ctx, d.ID, false), ErrScimDenied)
 }
+
+// Once people have lost what the assertion gave them, the switch goes through. A group that is
+// deleted meanwhile leaves a mapping that gives nobody anything.
+func TestScimTheSwitchFinishesWhenAGroupGoesMeanwhile(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, _ := scimWriter(t)
+	r := Role{Token: "crew", Scope: ScopeTenant}
+	require.NoError(t, s.CreateRole(ctx, &r))
+	require.NoError(t, s.ReplaceIdpRoleMappings(ctx, d.ConnectionID, d.TenantId, []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, nil)
+	require.NoError(t, err)
+	fillScimGroup(t, s, d, g, maxScimMembers+1)
+	db := s.sys(ctx)
+	var users []ScimUser
+	require.NoError(t, db.Find(&users).Error)
+	for _, u := range users {
+		require.NoError(t, db.Create(&Membership{IdentityID: u.IdentityID, TenantId: d.TenantId, Enabled: true, ManagedBy: &d.ConnectionID, TenantRoles: []Role{r}}).Error)
+	}
+	require.NoError(t, db.Exec(`CREATE TRIGGER lose_group AFTER UPDATE ON iam_memberships BEGIN DELETE FROM iam_scim_groups; END`).Error)
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	writer, err := s.ScimGrantDirectory(ctx, d.ConnectionID)
+	require.NoError(t, err)
+	require.Equal(t, d.ID, writer)
+	var live int64
+	require.NoError(t, db.Model(&Membership{}).Where("enabled = ?", true).Count(&live).Error)
+	require.Zero(t, live)
+}

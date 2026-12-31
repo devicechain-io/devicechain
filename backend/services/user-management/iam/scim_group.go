@@ -192,7 +192,8 @@ func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, r
 	return &g, created, nil
 }
 
-func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64,
+// editScimGroup makes one change of the group at version, or at whatever version it has if nil.
+func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version *int64,
 	change func(context.Context, *Store, *ScimDirectory, *ScimGroup) (bool, error)) (*ScimGroup, error) {
 	var g ScimGroup
 	err := s.scimWrite(ctx, func(tx *Store) error {
@@ -205,7 +206,7 @@ func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw
 		if err := scimGroups(db, d).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&g).Error; err != nil {
 			return err
 		}
-		if g.Version != version {
+		if version != nil && g.Version != *version {
 			return ErrScimVersion
 		}
 		changed, err := change(ctx, tx, d, &g)
@@ -232,7 +233,7 @@ type ScimGroupOperation struct {
 }
 
 func (s *Store) ApplyScimGroupEdit(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, ops []ScimGroupOperation) (*ScimGroup, error) {
-	return s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
+	return s.editScimGroup(ctx, keys, raw, id, &version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
 		if len(ops) == 0 {
 			return false, ErrScimInvalid
 		}
@@ -278,12 +279,14 @@ func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, r
 // waits for more than a page of a large one.
 //
 // A deletion that is cut off leaves a smaller group. That errs in the direction the caller asked
-// for, and deleting the group again goes on from there. version is what the caller read; each
-// further page goes on from what the page before it wrote, and asks again whether the caller may.
+// for, and deleting the group again goes on from there. version is what the caller read, and holds
+// for the first page. An edit that comes between two pages does not stop the rest, but each page
+// asks again whether the caller may.
 func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64) error {
+	expected := &version
 	for {
 		more := false
-		g, err := s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
+		_, err := s.editScimGroup(ctx, keys, raw, id, expected, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
 			db := tx.sys(ctx)
 			members := db.Where("group_id = ?", g.ID)
 			if _, err := tx.removeScimPage(ctx, d, g, members); err != nil {
@@ -301,7 +304,7 @@ func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, r
 		if err != nil || !more {
 			return err
 		}
-		version = g.Version
+		expected = nil
 	}
 }
 
