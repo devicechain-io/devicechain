@@ -110,6 +110,10 @@ control.
   La guía de [Autenticación en dos pasos](/guides/two-factor-authentication#require) explica qué obliga
   y qué no obliga el requisito.
 
+Si el operador ofrece el asistente de la consola (Preview), la página tiene también un panel **Asistente
+(vista previa)** para los miembros con permiso para gestionarlo. Indica qué sale del inquilino al
+activarlo; consulta [El asistente](../concepts/ai-authoring.md#assistant).
+
 ### Cambiar el acceso de un miembro {#changing-access}
 
 Selecciona un miembro para abrir su página. Tiene su propia dirección, así que puedes enviar un enlace a otro

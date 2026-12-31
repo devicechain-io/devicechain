@@ -59,6 +59,7 @@ How to choose:
 | pay for one bcrypt compare after an identity password attempt has already been refused | `credential.Checker.CompareDummyIdentityPassword` | `backend/core/credential` |
 | prove a failed device publish has left the NATS reconnect buffer | `messaging.DevicePublishBarrier`, `messaging.PublishBarrier.Clear` | `backend/core/messaging` |
 | read a stored dashboard definition in Go | `boarddef.Parse`, `boarddef.Widget.Device`, `boarddef.Present` | `backend/core/boarddef` |
+| read another area's GraphQL under the caller's own token, never a service token | `callerread.Post`, `callerread.NewHTTPClient`, `callerread.AreaURL`, `callerread.Devices`, `callerread.DeviceList`, `callerread.DeviceStates` | `backend/core/callerread` |
 | read or lock an internally generated set of ids or tokens that may exceed the driver's 65,535-parameter limit | `rdb.ForEachKeyBatch`, `rdb.LoadByKeyBatches`, `rdb.KeyBatchSize`, `rdb.MaxLookupKeys` | `backend/core/rdb` |
 | read several statements that must agree, or a page together with its total | `rdb.RdbManager.ReadSnapshot`, `rdb.ReadSnapshotDB`, `rdb.RdbManager.FindPage`, `rdb.SnapshotOptions`, `rdb.SnapshotTimeoutForCaller` | `backend/core/rdb` |
 | read the ids (and optionally incarnation creation times) of a set of device tokens from device-management without acting on an answer you did not ask for or cannot read | `deviceidentity.Lookup`, `deviceidentity.ParseID`, `deviceidentity.ValidateID` | `backend/core/deviceidentity` |
@@ -96,6 +97,14 @@ How to choose:
 - **Example:** backend/services/dashboard-management/model/share_payload.go compileSharePayload parses the pinned version, and shareSelector turns a Problem into its own refusal
 - **Not for:** storing or versioning a definition, which stays opaque JSON
 - **Tags:** dashboard, widget, definition, share link, report
+
+### read another area's GraphQL under the caller's own token, never a service token
+
+- **Use:** `callerread.Post`, `callerread.NewHTTPClient`, `callerread.AreaURL`, `callerread.Devices`, `callerread.DeviceList`, `callerread.DeviceStates` (`backend/core/callerread`)
+- **Replaces:** a hand-written GraphQL POST that forwards a user's bearer, or a second copy of a device read's document
+- **Example:** backend/services/mcp/server/graphql.go GraphQLClient.Query sends every tool's document through Post
+- **Not for:** a service's own reads of a peer, which use core/svcclient and a service token
+- **Tags:** bearer, confused deputy, assistant, MCP
 
 ### confirm a live dispatch for one transport attempt
 

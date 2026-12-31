@@ -183,16 +183,30 @@ const config: CodegenConfig = {
     //
     // It generates from the service's ADMIN schema and rides the identity lane, not
     // the tenant data-plane lane — the ADR-065 correction. The service's data-plane
-    // schema is deliberately absent: its only mutation is called by
-    // event-processing's service token, so the console has nothing to generate from
-    // it, and pointing at it here is what let the provider screen be built on the
-    // wrong plane in the first place.
+    // schema serves only the Console assistant to a person (its own clients, below); pointing
+    // at it here is what let the provider screen be built on the wrong plane in the first place.
     './src/gql/ai-inference-admin/': {
       schema: '../../../backend/services/ai-inference/graphql/admin_schema.graphql',
       documents: ['src/lib/api/ai-inference-admin.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
+    },
+    // The Console assistant (Preview), in modules of its own so nothing of it is in the first
+    // download: the question's document is large and few open the panel.
+    './src/gql/assistant/': {
+      schema: '../../../backend/services/ai-inference/graphql/schema.graphql',
+      documents: ['src/lib/api/assistant.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    './src/gql/assistant-status/': {
+      schema: '../../../backend/services/ai-inference/graphql/schema.graphql',
+      documents: ['src/lib/api/assistant-status.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
     },
     // The opt-in OTA area, served by update-management: the artifact catalogue, the
     // signer registry, signatures and update assignments. One schema, one client; the

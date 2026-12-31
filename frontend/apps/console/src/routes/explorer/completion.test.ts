@@ -55,8 +55,7 @@ describe('every published schema the console ships', () => {
     for (const [path, sdl] of Object.entries(PUBLISHED)) {
       expect(() => buildSchema(sdl), path).not.toThrow();
     }
-    // The service plane is not mirrored: no console session holds that token.
-    expect(names).not.toContain('ai-inference.graphql');
+    expect(names).toContain('ai-inference.graphql');
     expect(names).toContain('user-management-admin.graphql');
   });
 });

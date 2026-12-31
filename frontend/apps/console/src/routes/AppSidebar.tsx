@@ -78,6 +78,7 @@ import { useCurrentTenant } from '@/auth/TenantProvider';
 import { useBrandingLogoSrc } from '@/lib/useBrandingLogo';
 import { eligibleSources } from '@/routes/approvals/inbox/eligibility';
 import { bulkAccess } from '@/routes/bulk-changes/access';
+import { ASSISTANT_POLICY } from '@/routes/assistant/access';
 import { outcomeAccess } from '@/routes/outcome-intents/access';
 import { useFavourites } from '@/routes/favourites/useFavourites';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
@@ -344,6 +345,8 @@ function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boo
   if (leaf.href === '/outcome-intents') return outcomeAccess(claims).page;
   if (isScoped(claims) && !leaf.scoped) return false;
   if (leaf.href === '/approvals' && approverVisible) return true;
+  // The tenant's switch for the assistant is on the same page, with a grant of its own.
+  if (leaf.href === '/tenant-security' && hasAuthority(claims, ASSISTANT_POLICY)) return true;
   if (leaf.gate === 'updates' && !updatesVisible) return false;
   return !leaf.requires || hasAuthority(claims, leaf.requires);
 }

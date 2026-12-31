@@ -12,6 +12,7 @@ import (
 
 	"github.com/devicechain-io/dc-ai-inference/inference"
 	"github.com/devicechain-io/dc-microservice/aiwire"
+	"github.com/devicechain-io/dc-microservice/egress"
 	gql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,4 +63,11 @@ func TestRefusalsAreServedWithTheirCodes(t *testing.T) {
 			assert.Equal(t, tc.code, body.Errors[0].Extensions.Code, "%s", raw)
 		})
 	}
+}
+
+func TestAssistantBlockIsTenantSafe(t *testing.T) {
+	client := inference.NewAssistantClient(egress.NewGuard(nil))
+	_, err := client.Get("http://127.0.0.1:1")
+	require.ErrorIs(t, err, egress.ErrBlocked)
+	require.Same(t, inference.ErrUnavailable, tenantSafeError(err))
 }

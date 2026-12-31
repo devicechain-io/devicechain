@@ -4,27 +4,15 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
-	"time"
 
-	"github.com/devicechain-io/dc-microservice/httptransport"
+	"github.com/devicechain-io/dc-microservice/callerread"
 )
-
-// graphqlPort is the shared data-plane port every service serves /graphql on.
-const graphqlPort = 8080
-
-// maxGraphQLResponseBytes caps a downstream GraphQL response so a pathological
-// query result cannot exhaust memory. Decoding, provenance marking and the SDK's
-// structured/text representations multiply these bytes; limitMessages also bounds
-// concurrent messages through response serialization.
-const maxGraphQLResponseBytes = 256 << 10 // 256 KiB
 
 // GraphQLClient calls the per-area DeviceChain GraphQL endpoints on behalf of the
 // MCP caller (ADR-047). It forwards the CALLER'S validated access token as the
@@ -41,44 +29,20 @@ type GraphQLClient struct {
 	baseURL func(area string) string
 }
 
-// graphqlTransport is the one connection pool every GraphQLClient in this process shares.
-// It is httptransport.New, not http.DefaultTransport: the default honours HTTP_PROXY and
-// HTTPS_PROXY from the environment, and every request this client sends carries the
-// caller's bearer token, so a proxy set in the pod's environment would receive that token
-// for every tool call. An in-cluster Service address has no reason to leave the cluster.
-var graphqlTransport = httptransport.New()
-
-// noFollowRedirect refuses to follow a redirect. Go re-sends the Authorization header on
-// a redirect to the same host, so following one would forward the caller's token to
-// whatever path the peer named; a GraphQL endpoint has no reason to redirect, and the
-// 3xx is reported as the non-2xx status it is.
-func noFollowRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-
 // NewGraphQLClient builds a client that reaches services by in-cluster Service DNS
 // (http://<area>:8080/graphql) — not through the external ingress, and never through an
 // environment-configured proxy.
 func NewGraphQLClient() *GraphQLClient {
 	return &GraphQLClient{
-		http:    &http.Client{Timeout: 30 * time.Second, Transport: graphqlTransport, CheckRedirect: noFollowRedirect},
-		baseURL: func(area string) string { return fmt.Sprintf("http://%s:%d/graphql", area, graphqlPort) },
+		http:    callerread.NewHTTPClient(),
+		baseURL: callerread.AreaURL,
 	}
-}
-
-// gqlError is one entry of a GraphQL response's errors array.
-type gqlError struct {
-	Message   string `json:"message"`
-	Locations []struct {
-		Line   int `json:"line"`
-		Column int `json:"column"`
-	} `json:"locations"`
-	Path       []any          `json:"path"`
-	Extensions map[string]any `json:"extensions"`
 }
 
 // graphqlResponseError preserves the wire signals without exposing unmarked peer text.
 type graphqlResponseError struct {
 	area       string
-	errors     []gqlError
+	errors     []callerread.GraphQLError
 	validation bool
 }
 
@@ -89,29 +53,6 @@ func (e *graphqlResponseError) Error() string {
 func isGraphQLValidationError(err error) bool {
 	var response *graphqlResponseError
 	return errors.As(err, &response) && response.validation
-}
-
-// graphql-go does not serialize QueryError.Rule. Request validation errors have
-// locations, no execution path, and no data. Prefer an explicit extension code
-// when present (including peers that encode data:null); an auth/resolver error
-// must not be called an old-server response.
-func validationResponse(data json.RawMessage, errs []gqlError) bool {
-	if len(errs) == 0 || (len(data) != 0 && !bytes.Equal(bytes.TrimSpace(data), []byte("null"))) {
-		return false
-	}
-	for _, e := range errs {
-		if code, ok := e.Extensions["code"].(string); ok {
-			if code != "GRAPHQL_VALIDATION_FAILED" && code != "VALIDATION" {
-				return false
-			}
-		} else if len(data) != 0 || len(e.Locations) == 0 {
-			return false
-		}
-		if len(e.Path) != 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // document is one GraphQL document MCP sends, together with the area that serves it.
@@ -182,56 +123,10 @@ func markedErrorText(msg string) string {
 // failure, a non-2xx status, or any GraphQL `errors` entry is returned as an error
 // (the tool surfaces it to the model as a failed call).
 func (c *GraphQLClient) Query(ctx context.Context, doc document, token string, variables map[string]any, out any) error {
-	area := doc.area
-	body, err := json.Marshal(map[string]any{"query": doc.text, "variables": variables})
-	if err != nil {
-		return fmt.Errorf("marshaling query: %w", err)
+	err := callerread.Post(ctx, c.http, doc.area, c.baseURL(doc.area), token, doc.text, variables, out)
+	var refused *callerread.ResponseError
+	if errors.As(err, &refused) {
+		return &graphqlResponseError{area: refused.Area, errors: refused.Errors, validation: refused.Validation}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(area), bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("building request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("calling %s graphql: %w", area, err)
-	}
-	defer resp.Body.Close()
-
-	// Read one byte past the cap so that outgrowing it is DETECTED rather than inferred.
-	// io.LimitReader stops silently at its limit, so without the extra byte an oversized
-	// response arrives as half a JSON document and is reported as a decoding failure —
-	// which sends the model, and whoever is reading its output, after a peer that is
-	// working correctly. Status is still decided first: a large error page is a failing
-	// peer, not a request that asked for too much.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGraphQLResponseBytes+1))
-	if err != nil {
-		return fmt.Errorf("reading %s graphql response: %w", area, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("%s graphql returned HTTP %d", area, resp.StatusCode)
-	}
-	if len(raw) > maxGraphQLResponseBytes {
-		return fmt.Errorf("the %s response exceeded %d bytes; narrow the request (fewer tokens, "+
-			"a smaller page, or a shorter time range) and try again", area, maxGraphQLResponseBytes)
-	}
-
-	var envelope struct {
-		Data   json.RawMessage `json:"data"`
-		Errors []gqlError      `json:"errors"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return fmt.Errorf("decoding %s graphql response: %w", area, err)
-	}
-	if len(envelope.Errors) > 0 {
-		return &graphqlResponseError{area: area, errors: envelope.Errors, validation: validationResponse(envelope.Data, envelope.Errors)}
-	}
-	if out != nil && len(envelope.Data) > 0 {
-		if err := json.Unmarshal(envelope.Data, out); err != nil {
-			return fmt.Errorf("unmarshaling %s graphql data: %w", area, err)
-		}
-	}
-	return nil
+	return err
 }
