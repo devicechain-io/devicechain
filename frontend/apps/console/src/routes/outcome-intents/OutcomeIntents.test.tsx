@@ -14,7 +14,7 @@ vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({
   claims: { typ: 'access', tenant: 'acme', username: 'cat@example.com', authorities: h.authorities, scopeAnchors: [], actingAsSuperuser: h.superuser },
   identityToken: 'session', logout: vi.fn(), stepUp: vi.fn(),
 }) }));
-import { active, approved, DIGEST, minutes, publication, run, SPEC, TERMS, trial } from './fixtures';
+import { active, approval, approved, DIGEST, minutes, publication, run, SPEC, TERMS, trial } from './fixtures';
 import type { OutcomeDeliveryStatus } from '@/gql/outcome-runs/graphql';
 import OutcomeIntentPage from './OutcomeIntentPage';
 import OutcomeIntentsPage from './OutcomeIntentsPage';
@@ -23,6 +23,7 @@ const ALL = ['intent:read', 'intent:write', 'intent:actuation-policy', 'device:r
 type Handler = (variables: Record<string, unknown>) => unknown;
 let answers: Record<string, Handler>;
 const refuse = (message: string, code?: string) => () => { throw new GraphQLRequestError(message, 200, [{ message, ...code && { extensions: { code } } }]); };
+const unserved = refuse('the observation seam query is not served');
 const sent = (operation: string) => h.gql.mock.calls.filter(([, document]) => String(document).includes(operation));
 const rows = (...list: unknown[]) => () => ({ outcomeIntents: { rows: list, nextCursor: null } });
 const runs = (...list: ReturnType<typeof run>[]) => () => ({ outcomeExecutions: { rows: list, nextCursor: null } });
@@ -70,6 +71,18 @@ describe('Stop', () => {
     // Nothing this person may not read was asked for.
     expect(sent('query OutcomeIntents(')).toHaveLength(0);
     expect(sent('query OutcomeExecutions(')).toHaveLength(0);
+  });
+
+  it('stays on the page of an intent when the Preview is off and the permission has ended', async () => {
+    answers['query CheckOutcomeIntent('] = unserved;
+    answers['query OutcomeExecutions('] = runs(active({ confirmedUntil: minutes(-9), state: 'EXPIRED' }));
+    answers['query OutcomeStopTargets('] = targets(target);
+    show();
+    expect((await button('Stop room-201-comfort, version 3')).disabled).toBe(false);
+    await screen.findByText(/The permission ended and cannot be renewed/);
+    expect(screen.queryByText('May change the setting')).toBeNull();
+    // Still there once everything the page asks for has answered.
+    await button('Stop room-201-comfort, version 3');
   });
 
   it('works while the automation service does not answer', async () => {
@@ -145,13 +158,112 @@ describe('the list', () => {
 });
 
 describe('one outcome intent', () => {
-  it('retires exactly the version it shows', async () => {
+  it('lists what the trial still lacks and offers no review', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ trial: trial({ since: minutes(-600), coveredMinutes: 590, longestGapMinutes: 850, counts: false }) }));
     show();
-    const retire = await button('Retire');
-    await waitFor(() => expect(retire.disabled).toBe(false));
-    fireEvent.click(retire); await confirmWith('Retire');
-    await waitFor(() => expect(sent('mutation RetireOutcomeIntent(')[0]?.[2]).toEqual({ token: 'room-201-comfort', version: 3 }));
+    await screen.findByText(/A full 24 hours/);
+    screen.getByText(/At least 1,296 minutes .* So far: 590/); screen.getByText(/The longest now is 850/);
+    screen.getByText(/records what it would do and changes nothing/);
+    expect(screen.queryByRole('button', { name: 'Ask for a review' })).toBeNull();
   });
+
+  it('asks for a review of exactly the trial it shows', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ evidenceDigest: 'outcome:sha256:shown' }));
+    show();
+    fireEvent.click(await button('Ask for a review'));
+    await waitFor(() => expect(sent('mutation RequestOutcomeReview(')).toHaveLength(1));
+    expect(sent('mutation RequestOutcomeReview(')[0][2]).toEqual({ token: 'room-201-comfort', version: 3, digest: 'outcome:sha256:shown' });
+  });
+
+  it('does not suggest that an approval runs anything', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+    show();
+    await screen.findByText(/The approval alone changes nothing/);
+    screen.getAllByText('Approved, not started');
+    fireEvent.click(await button('Set the terms'));
+    await waitFor(() => expect(sent('mutation PrepareOutcomeExecution(')).toHaveLength(1));
+  });
+
+  it.each([['approved', []], ['offered', [run()]]])('says that nothing can be started yet, and offers no Start to anyone, when %s', async (_, list) => {
+    answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+    answers['query OutcomeExecutions('] = runs(...list);
+    for (const superuser of [false, true]) {
+      h.superuser = superuser;
+      show();
+      await screen.findByText(/Starting is not available yet, for any equipment/);
+      await button('Withdraw this review');
+      expect(screen.queryByRole('button', { name: /^Start/ })).toBeNull();
+      expect(screen.queryByRole('checkbox')).toBeNull();
+      expect(screen.queryByText(/can be started/)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('calls it unknown when the service says only that it is not served, and still reads, tries and retires', async () => {
+    answers['query CheckOutcomeIntent('] = unserved;
+    answers['mutation RequestOutcomeReview('] = unserved;
+    answers['query OutcomeIntents('] = rows(publication({ evidenceDigest: 'outcome:x' }));
+    show();
+    await screen.findByText(/It is not known whether this instance takes outcome intents/);
+    fireEvent.click(await button('Ask for a review'));
+    await screen.findByText(/may be switched off on this instance, or the device service may not be connected/);
+    expect(screen.queryByText(/are switched off on this instance/)).toBeNull();
+    fireEvent.click(await button('Retire')); await confirmWith('Retire');
+    await waitFor(() => expect(sent('mutation RetireOutcomeIntent(')).toHaveLength(1));
+  });
+
+  it('points to the inbox only where the Preview is known to be on', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ approval: approval(), reviewedEvidence: trial() }));
+    show();
+    await screen.findByRole('link', { name: /approvals/i });
+    cleanup();
+    answers['query CheckOutcomeIntent('] = unserved;
+    show();
+    await screen.findByText(/It is not known whether this instance takes outcome intents/);
+    expect(screen.queryByRole('link', { name: /approvals/i })).toBeNull();
+    await button('Withdraw this review');
+  });
+
+  it('keeps a refused trial ended after its counts were forgotten, and names the cause', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ trial: trial({ refusal: 'IMPLAUSIBLE', counts: false }) }));
+    show();
+    const cause = await screen.findByText(/It ended for good/);
+    expect(cause.textContent).toMatch(/publish again\. \S/);
+    expect(screen.queryByText('Still missing')).toBeNull();
+    expect(screen.queryByText(/is being tried out/)).toBeNull();
+  });
+
+  it('shows an expired permit as ended, never as acting', async () => {
+    answers['query OutcomeExecutions('] = runs(active({ state: 'EXPIRED', confirmedUntil: minutes(-1) }));
+    show();
+    expect((await screen.findAllByText('Permission ended')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('May change the setting')).toBeNull();
+    expect(screen.queryByText(/may change the setting on the device by itself/)).toBeNull();
+  });
+
+  it('calls the confirmation due, not the permission ended, when only the clock of this computer says so', async () => {
+    answers['query OutcomeExecutions('] = runs(active({ confirmedUntil: minutes(-1) }));
+    show();
+    await screen.findByText(/does not say that the permission ended/);
+    expect(screen.getAllByText('Confirmation due').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Permission ended')).toBeNull();
+    expect(screen.queryByText(/changes nothing any more/)).toBeNull();
+  });
+
+  it.each([['does not answer', refuse('no answer'), /The device service did not answer/],
+    ['answers only in part', () => ({ outcomeExecutions: { rows: [], nextCursor: 'more' } }), /Only part of the history was read/]])(
+    'says only that it is not known when the device service %s', async (_, answer, words) => {
+      answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+      answers['query OutcomeExecutions('] = answer;
+      show();
+      await screen.findByText(/It is not known whether this version is started/);
+      expect(screen.getAllByText('Not known if it runs').length).toBeGreaterThan(0);
+      expect(screen.getAllByText(words).length).toBeGreaterThan(0);
+      expect(screen.queryByText('Approved, not started')).toBeNull();
+      expect(screen.queryByText(/The approval alone changes nothing/)).toBeNull();
+      expect(screen.queryByText(/Retiring ends the trial/)).toBeNull();
+      expect(screen.queryByText(/No offer or run is listed/)).toBeNull();
+    });
 
   it('does not go back to an older answer while it asks again after a failure', async () => {
     answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
@@ -177,8 +289,17 @@ describe('one outcome intent', () => {
     cleanup();
     answers['query OutcomeExecutions('] = runs(active({ state: 'CLOSED', stoppedAt: minutes(-1) }));
     show();
-    await screen.findByText(/A trial changes nothing on the device/);
+    await screen.findByText(/records what it would do/);
     expect(screen.queryByText(/still started/)).toBeNull();
+  });
+
+  it('asks for new evidence when the review it gets back was withdrawn', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ evidenceDigest: 'outcome:x', approval: approval({ state: 'REVOKED', revokedAt: minutes(-1) }), reviewedEvidence: trial() }));
+    answers['mutation RequestOutcomeReview('] = () => ({ requestIntentActivation: { digest: 'outcome:x', state: 'REVOKED' } });
+    show();
+    fireEvent.click(await button('Ask for a review'));
+    await screen.findByText(/New evidence is needed first/);
+    expect(screen.queryByText(/Someone else has to approve it/)).toBeNull();
   });
 
   it('shows every part of a time limit and a very small one exactly', async () => {
@@ -194,7 +315,8 @@ describe('one outcome intent', () => {
       ? { outcomeIntents: { rows: version === 1 ? [publication({ version: 1, retired: true, trial: null, publisher: 'first@example.com' })] : [], nextCursor: null } }
       : { outcomeIntents: { rows: [publication({ version: 101 })], nextCursor: 'more' } };
     show('/outcome-intents/room-201-comfort?version=1');
-    await screen.findByText(/first@example.com/);
+    await screen.findByText(/This version was retired or replaced/);
+    screen.getByText(/first@example.com/);
     expect(sent('query OutcomeIntents(').slice(-1)[0][2]).toMatchObject({ token: 'room-201-comfort', version: 1 });
     cleanup();
     show('/outcome-intents/room-201-comfort?version=0');
@@ -205,9 +327,16 @@ describe('one outcome intent', () => {
   it('says why a run ended and that its last change may still apply', async () => {
     answers['query OutcomeExecutions('] = runs(active({ state: 'CLOSED', stoppedAt: minutes(-5), stopCode: 'OVERSHOOT', deliveryStatus: 'HANDED' }));
     show();
-    expect((await screen.findAllByText(/crossed the whole wanted range/)).length).toBe(1);
+    expect((await screen.findAllByText(/crossed the whole wanted range/)).length).toBe(2);
     screen.getByText(/It may still apply, also after Stop/);
     screen.getByText('OVERSHOOT');
+  });
+
+  it('shows the frozen evidence of a review apart from the live trial', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ approval: approval(), reviewedEvidence: trial({ coveredMinutes: 1300 }) }));
+    show();
+    await screen.findByText(/1,300 of 1,440 minutes/); screen.getByText(/1,432 of 1,440 minutes/);
+    screen.getByText(/0 of 1 approvals/);
   });
 
   it.each<[OutcomeDeliveryStatus, RegExp]>([['UNKNOWN', /not known whether the last change reached the device/], ['REPORTED', /has not confirmed that it applied it/], ['APPLIED', /confirmed as applied/]])(
@@ -217,4 +346,68 @@ describe('one outcome intent', () => {
       await screen.findByText(words);
       screen.getByText('Not kept any more');
     });
+
+  describe('Withdraw', () => {
+    const A = `sha256:${'a'.repeat(64)}`, B = `sha256:${'b'.repeat(64)}`;
+    const REVOKE = 'mutation RevokeIntentApproval(';
+    const first = () => approval({ ...approved(), digest: `outcome:${A}` }), second = () => approval({ digest: `outcome:${B}`, round: 2 });
+    const withdrawn = () => approval({ ...first(), state: 'REVOKED', revokedAt: minutes(-1) });
+    /** The page gets the latest review, a question about one review gets that one. */
+    const reviews = (latest: () => object, asked: () => object) => ({ reviewDigest }: Record<string, unknown>) =>
+      ({ outcomeIntents: { rows: [publication({ approval: (reviewDigest ? asked() : latest()) as never, reviewedEvidence: trial() })], nextCursor: null } });
+
+    it('sends the digest of the review that failed again, not that of a newer one', async () => {
+      answers['query OutcomeIntents('] = reviews(first, withdrawn);
+      answers[REVOKE] = refuse('timeout');
+      show();
+      fireEvent.click(await button('Withdraw this review'));
+      // A newer review takes its place by the time the page reads again.
+      answers['query OutcomeIntents('] = reviews(second, withdrawn);
+      await confirmWith('Withdraw this review');
+      await screen.findByText(/not known whether the review was withdrawn everywhere/);
+      await screen.findByText(`outcome:${B}`);
+      answers[REVOKE] = () => ({ revokeIntentReview: true });
+      fireEvent.click(await button('Withdraw it again')); await confirmWith('Withdraw it again');
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Withdraw it again' })).toBeNull());
+      expect(sent(REVOKE).map(call => call[2].digest)).toEqual([`outcome:${A}`, `outcome:${A}`]);
+      await button('Withdraw this review');
+    });
+
+    it('finds a withdrawal the device service has not confirmed beside a newer review', async () => {
+      answers['query OutcomeIntents('] = reviews(second, withdrawn);
+      answers['query OutcomeExecutions('] = runs(run({ reviewDigest: A }));
+      answers[REVOKE] = () => ({ revokeIntentReview: true });
+      show();
+      await screen.findByText(/device service has not confirmed it/);
+      expect(sent('query OutcomeIntents(').filter(call => call[2].reviewDigest).map(call => call[2].reviewDigest)).toEqual([`outcome:${A}`]);
+      fireEvent.click(await button('Withdraw it again')); await confirmWith('Withdraw it again');
+      await waitFor(() => expect(sent(REVOKE).map(call => call[2].digest)).toEqual([`outcome:${A}`]));
+    });
+
+    it('is not offered for a review that ended with nothing held for it', async () => {
+      answers['query OutcomeIntents('] = reviews(withdrawn, withdrawn);
+      show();
+      await screen.findByText(/No offer or run is listed/);
+      expect(screen.queryByRole('button', { name: /Withdraw/ })).toBeNull();
+    });
+  });
+
+  it('puts a refusal of the device service in words, without its address', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+    answers['mutation PrepareOutcomeExecution('] = refuse('device-management refused offerOutcomeExecution: svcclient: http://dm:8080/graphql: EVIDENCE_UNAVAILABLE');
+    show();
+    fireEvent.click(await button('Set the terms'));
+    await screen.findByText(/current readings of the device could not be read.*EVIDENCE_UNAVAILABLE/);
+    expect(screen.queryByText(/svcclient/)).toBeNull();
+  });
+
+  it('calls an older device service an upgrade, not a switched-off Preview', async () => {
+    answers['query OutcomeIntents('] = rows(publication({ approval: approved(), reviewedEvidence: trial() }));
+    answers['mutation PrepareOutcomeExecution('] = refuse('device-management does not serve offerOutcomeExecution');
+    show();
+    fireEvent.click(await button('Set the terms'));
+    await screen.findByText(/upgrade/);
+    expect(screen.queryByText(/switched off on this instance/)).toBeNull();
+  });
+
 });

@@ -20,10 +20,12 @@ import { listOutcomeIntents, retireOutcomeIntent, type OutcomePublication } from
 import { formatDateTime } from '@/lib/format';
 import { useQuery } from '@/lib/hooks/use-query';
 import { outcomeAccess } from './access';
-import { useOutcomeAction, usePolledReload, useRuns } from './action';
+import { useOutcomeAction, usePolledReload, usePreviewState, useRuns } from './action';
+import { NextStep } from './NextStep';
 import { RuleSummary, SafetyWarning, StageBadge, TrialFacts } from './parts';
 import { RunHistory } from './RunHistory';
 import { isOpen, runState, stageOf } from './state';
+import { Review } from './Review';
 import { StopPanel } from './StopPanel';
 
 export default function OutcomeIntentPage() {
@@ -38,7 +40,8 @@ function OutcomeIntent({ token }: { token: string }) {
   const [params] = useSearchParams();
   const [tick, reload] = usePolledReload();
   const list = useQuery(() => access.read ? listOutcomeIntents({ token, first: 100 }) : Promise.resolve(null), [tick], [token, access.read]);
-  const { runs, complete, refetch } = useRuns(access.runs, tick, token);
+  const { runs, complete, settled, refetch } = useRuns(access.runs, tick, token);
+  const preview = usePreviewState(access.create);
   const newest = list.data?.rows ?? [];
   const wanted = params.get('version');
   const listed = wanted ? newest.find(r => String(r.version) === wanted) : newest[0];
@@ -64,8 +67,11 @@ function OutcomeIntent({ token }: { token: string }) {
       {!access.read ? <p className="text-sm text-muted-foreground">{t('stopOnly')}</p>
         : row && runs && stage ? <>
           {replaced.map(run => <Notice key={run.reviewDigest}><p>{t('replacedOpen', { version: run.version })}</p><StageBadge stage={runState(run)} /></Notice>)}
+          <NextStep key={row.version} row={row} stage={stage} runs={own} runsFailed={!!runs.failure} settled={answered && settled}
+            preview={preview} onDone={reload} />
           <SectionPanel title={t('rule')}><div className="space-y-4"><SafetyWarning /><RuleSummary spec={row.spec} /></div></SectionPanel>
           {row.trial && <SectionPanel title={t('trial')} description={t('trialHelp')}><TrialFacts trial={row.trial} spec={row.spec} /></SectionPanel>}
+          <Review key={`review-${row.version}`} row={row} runs={own} onDone={reload} />
           {runs.failure && <ErrorState description={t('runsFailed', { reason: runs.failure })} onRetry={refetch} />}
           {!runs.failure && <RunHistory runs={runs.rows} limited={runs.limited} />}
           <Versions rows={rows} shown={row} more={!!list.data?.nextCursor} />
