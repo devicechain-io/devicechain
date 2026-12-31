@@ -1,15 +1,15 @@
 ---
-section: before-upgrade
+section: whats-new
 ---
 
 ## en
 
-- **JetStream storage.** The new `gateway-desired` stream reserves one Cold stream per replica (128 MiB by default, 16 MiB with `--compact`). Check the available reservation before upgrading a custom-sized broker. At 10,000 events/s with a 15-minute runway, the minimum volume rises from 22Gi to 23Gi, or from 25Gi to 26Gi with fail-closed MQTT.
+- **JetStream storage for configuration through a gateway.** `gatewayConfigPreview.enabled` adds the `gateway-desired` stream, which reserves one Cold stream per replica (128 MiB by default, 16 MiB with `--compact`). While the setting is off, the stream is not created and the broker needs no more storage than in v2.1. Before you turn it on, check the size of the broker volume. At 10,000 events/s with a 15-minute runway, the minimum rises from 22Gi to 23Gi, or from 25Gi to 26Gi with fail-closed MQTT. If you turn it off again, the stream and its reservation stay.
 
 ## es
 
-- **Almacenamiento de JetStream.** El nuevo flujo `gateway-desired` reserva por réplica el espacio de un flujo Cold (128 MiB por defecto, 16 MiB con `--compact`). Si has personalizado el tamaño del broker, comprueba el espacio disponible antes de actualizar. Con 10 000 eventos/s y un margen de 15 minutos, el volumen mínimo pasa de 22Gi a 23Gi, o de 25Gi a 26Gi con MQTT en modo de cierre ante fallos.
+- **Almacenamiento de JetStream para la configuración a través de una pasarela.** `gatewayConfigPreview.enabled` añade el flujo `gateway-desired`, que reserva por réplica el espacio de un flujo Cold (128 MiB por defecto, 16 MiB con `--compact`). Mientras el ajuste está desactivado, el flujo no se crea y el broker no necesita más almacenamiento que en v2.1. Antes de activarlo, comprueba el tamaño del volumen del broker. Con 10 000 eventos/s y un margen de 15 minutos, el mínimo pasa de 22Gi a 23Gi, o de 25Gi a 26Gi con MQTT en modo de cierre ante fallos. Si lo desactivas de nuevo, el flujo y su reserva permanecen.
 
 ## zh-CN
 
-- **JetStream 存储。** 新增的 `gateway-desired` 流为每个副本预留一个 Cold 流的空间（默认 128 MiB，使用 `--compact` 时为 16 MiB）。如果自定义了代理的存储容量，请在升级前检查可供预留的空间。按每秒 10,000 个事件和 15 分钟的缓冲时间计算，最小卷容量从 22Gi 增至 23Gi，启用 MQTT 故障关闭模式时从 25Gi 增至 26Gi。
+- **经网关下发配置所需的 JetStream 存储。** `gatewayConfigPreview.enabled` 会新增 `gateway-desired` 流，它为每个副本预留一个 Cold 流的空间（默认 128 MiB，使用 `--compact` 时为 16 MiB）。该设置关闭时不会创建此流，代理所需的存储与 v2.1 相同。启用之前，请检查代理卷的大小。按每秒 10,000 个事件和 15 分钟的缓冲时间计算，最小卷容量从 22Gi 增至 23Gi，启用 MQTT 故障关闭模式时从 25Gi 增至 26Gi。再次关闭后，该流及其预留会保留。
