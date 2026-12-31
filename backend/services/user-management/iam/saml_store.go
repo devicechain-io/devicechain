@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
@@ -54,17 +55,28 @@ func (c *SamlCertificate) currentAt(t time.Time) bool {
 	return !t.Before(c.NotBefore) && !t.After(c.NotAfter)
 }
 
-// keyRetired is whether a key was withdrawn and nothing trusted still uses it. A provider that
+func (t *samlTrust) keyRetired(digest string) bool { return samlKeyRetired(t.certs, digest, t.now) }
+
+// KeyStands is whether a sign-in that a signing key vouched for may go on at ReadAt: the
+// connection knows the key, and it was not withdrawn. No operation deletes the row of a
+// certificate that was ever confirmed, so a key without one is a state nobody made on purpose, and
+// it ends the sign-in too.
+func (d *SamlDetail) KeyStands(digest string) bool {
+	known := slices.ContainsFunc(d.Certificates, func(c SamlCertificate) bool { return c.KeyDigest == digest })
+	return known && !samlKeyRetired(d.Certificates, digest, d.ReadAt)
+}
+
+// samlKeyRetired is whether a key was withdrawn and nothing trusted still uses it. A provider that
 // renews its certificate around the same key keeps it: its new certificate is confirmed before
 // the old one is retired. A confirmed certificate that ran out is not trusted, so it does not
 // keep its key either.
-func (t *samlTrust) keyRetired(digest string) bool {
+func samlKeyRetired(certs []SamlCertificate, digest string, at time.Time) bool {
 	retired := false
-	for _, c := range t.certs {
+	for _, c := range certs {
 		if c.KeyDigest != digest {
 			continue
 		}
-		if c.State == SamlCertificateActive && c.currentAt(t.now) {
+		if c.State == SamlCertificateActive && c.currentAt(at) {
 			return false
 		}
 		retired = retired || c.State == SamlCertificateRetired

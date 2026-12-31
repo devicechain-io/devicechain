@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -29,6 +30,9 @@ var ErrSamlOff = errors.New("SAML connections are not switched on for this insta
 // its administration can still change or delete it: a tenant change made there removes the
 // connection's whole SAML trust. Pods of this release refuse those operations (ErrIdpNotOidc).
 func (m *Manager) SetSamlPreview(on bool) { m.samlPreview = on }
+
+// SamlPreview is whether the instance opted in to SAML connections.
+func (m *Manager) SamlPreview() bool { return m.samlPreview }
 
 // samlWritable is the gate every operation that adds SAML state or trust passes first.
 func (m *Manager) samlWritable() error {
@@ -147,7 +151,8 @@ func (m *Manager) ConfirmSamlCertificate(ctx context.Context, token, fingerprint
 }
 
 // RetireSamlCertificate withdraws a certificate for good. It works with the Preview switched
-// off as well, like DeleteSamlConnection: nothing may stand in the way of withdrawing trust.
+// off as well: nothing may stand in the way of withdrawing trust, not even that this was the
+// last way into a tenant that requires single sign-on. A superuser gets in there regardless.
 func (m *Manager) RetireSamlCertificate(ctx context.Context, token, fingerprint string) (*iam.SamlDetail, error) {
 	fp, err := samlFingerprint(fingerprint)
 	if err != nil {
@@ -158,13 +163,69 @@ func (m *Manager) RetireSamlCertificate(ctx context.Context, token, fingerprint 
 	})
 }
 
+// maxSamlAuthnContexts bounds how many ways of authenticating a connection accepts.
+const maxSamlAuthnContexts = 16
+
+// SetSamlAuthnContexts replaces the ways of authenticating at the provider that count here. An
+// empty list is refused: it would let nobody in while the connection still looks switched on.
+func (m *Manager) SetSamlAuthnContexts(ctx context.Context, token string, contexts []string, revision int64) (*iam.SamlDetail, error) {
+	if err := m.samlWritable(); err != nil {
+		return nil, err
+	}
+	var kept []string
+	for _, c := range contexts {
+		if c == "" || len(c) > maxSamlAuthnContext || strings.ContainsFunc(c, notInIdentifier) {
+			return nil, invalid("a way of authenticating is an identifier of up to %d characters, without spaces", maxSamlAuthnContext)
+		}
+		if !slices.Contains(kept, c) {
+			kept = append(kept, c)
+		}
+	}
+	if len(kept) == 0 || len(kept) > maxSamlAuthnContexts {
+		return nil, invalid("between 1 and %d ways of authenticating are required", maxSamlAuthnContexts)
+	}
+	return m.changeSaml(ctx, token, "ways of authenticating set: "+strings.Join(kept, " "), func(id uint) (*iam.SamlDetail, bool, error) {
+		return m.iam.SetSamlAuthnContexts(ctx, id, kept, revision)
+	})
+}
+
+// EnableSamlConnection lets people sign in through the connection.
+func (m *Manager) EnableSamlConnection(ctx context.Context, token string, revision int64) (*iam.SamlDetail, error) {
+	if err := m.samlWritable(); err != nil {
+		return nil, err
+	}
+	return m.changeSaml(ctx, token, "enabled", func(id uint) (*iam.SamlDetail, bool, error) {
+		return m.iam.EnableSaml(ctx, id, revision)
+	})
+}
+
+// DisableSamlConnection stops sign-ins through the connection and ends the ones it let in at
+// their next exchange. Refused while it is the only way into a tenant that requires single
+// sign-on, as for an OpenID Connect connection.
+func (m *Manager) DisableSamlConnection(ctx context.Context, token string) (*iam.SamlDetail, error) {
+	d, err := m.SamlConnection(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.refuseStrandingEnforcedTenants(ctx, &d.Connection, nil); err != nil {
+		return nil, err
+	}
+	return m.changeSaml(ctx, token, "disabled", func(id uint) (*iam.SamlDetail, bool, error) {
+		return m.iam.DisableSaml(ctx, id)
+	})
+}
+
 // DeleteSamlConnection removes a SAML connection and everything attached to it. Idempotent.
+// Refused on the same ground as DisableSamlConnection.
 func (m *Manager) DeleteSamlConnection(ctx context.Context, token string) (bool, error) {
 	d, err := m.SamlConnection(ctx, token)
 	if errors.Is(err, ErrIdpNotFound) {
 		return false, nil
 	}
 	if err != nil {
+		return false, err
+	}
+	if err := m.refuseStrandingEnforcedTenants(ctx, &d.Connection, nil); err != nil {
 		return false, err
 	}
 	if err := m.iam.DeleteIdpConnection(ctx, m.secrets, &d.Connection); err != nil {
@@ -175,6 +236,69 @@ func (m *Manager) DeleteSamlConnection(ctx context.Context, token string) (bool,
 	}
 	m.auditSaml(ctx, d, "deleted")
 	return true, nil
+}
+
+// AddSamlDomain has people with an address in domain sent to this connection when they sign in by
+// address. It admits nobody: whom a sign-in reaches is decided by the links alone.
+func (m *Manager) AddSamlDomain(ctx context.Context, token, domain string) (*iam.SamlDetail, error) {
+	if err := m.samlWritable(); err != nil {
+		return nil, err
+	}
+	d, err := m.SamlConnection(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	normal, err := m.assertDomain(ctx, &d.Connection, domain)
+	if err != nil {
+		return nil, err
+	}
+	m.auditSaml(ctx, d, "domain added: "+normal)
+	return d, nil
+}
+
+// RemoveSamlDomain takes a domain from the connection. Idempotent.
+func (m *Manager) RemoveSamlDomain(ctx context.Context, token, domain string) (*iam.SamlDetail, error) {
+	d, err := m.SamlConnection(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	normal, removed, err := m.withdrawDomain(ctx, &d.Connection, domain)
+	if err != nil {
+		return nil, err
+	}
+	if removed {
+		m.auditSaml(ctx, d, "domain removed: "+normal)
+	}
+	return d, nil
+}
+
+// SetSamlRoleMappings replaces the roles the directory's groups grant in the connection's tenant.
+// Only a directory names groups to a SAML connection: those an assertion lists are not read.
+func (m *Manager) SetSamlRoleMappings(ctx context.Context, token string, mappings []RoleMappingInput, acknowledgeFullAuthority bool) (*iam.SamlDetail, error) {
+	if err := m.samlWritable(); err != nil {
+		return nil, err
+	}
+	d, err := m.SamlConnection(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if d.Settings == nil {
+		return nil, invalid("the connection's tenant is gone, so the connection can only be deleted")
+	}
+	if err := m.replaceRoleMappings(ctx, &d.Connection, d.Settings.TenantId, mappings, acknowledgeFullAuthority); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// SamlDomains returns a connection's domains, sorted.
+func (m *Manager) SamlDomains(ctx context.Context, connectionID uint) ([]iam.IdpConnectionDomain, error) {
+	return m.iam.ListIdpDomains(ctx, connectionID)
+}
+
+// SamlRoleMappings returns a connection's group-to-role mappings.
+func (m *Manager) SamlRoleMappings(ctx context.Context, connectionID uint) ([]IdpRoleMappingDetail, error) {
+	return m.roleMappingDetails(ctx, connectionID)
 }
 
 // samlURLLabel names an approved address in the journal without its query, which may carry

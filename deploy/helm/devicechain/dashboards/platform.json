@@ -1335,7 +1335,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "round(sum(increase(devicechain_usermanagement_sso_logins_total{namespace=\"$namespace\", outcome=~\"refused_unverified_email|refused_unverified_domain|refused_required_claim|refused_system_role_identity\"}[$__range]))) or (0 * max(up{namespace=\"$namespace\", job=\"user-management\"} == 1))",
+          "expr": "round(sum(increase(devicechain_usermanagement_sso_logins_total{namespace=\"$namespace\", outcome=~\"refused_unverified_email|refused_unverified_domain|refused_required_claim|refused_assertion_replayed|refused_system_role_identity\"}[$__range]))) or (0 * max(up{namespace=\"$namespace\", job=\"user-management\"} == 1))",
           "legendFormat": "__auto",
           "instant": true
         }

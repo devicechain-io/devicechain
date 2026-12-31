@@ -6,6 +6,7 @@ package identity
 import (
 	"context"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -109,7 +110,6 @@ func TestOidcAdministrationDoesNotTouchASamlConnection(t *testing.T) {
 		"approve":   func() error { _, err := e.m.ApproveIdpDiscovery(ctx, "acme-saml", "x"); return err },
 		"tenants":   func() error { _, err := e.m.SetIdpConnectionTenants(ctx, "acme-saml", nil); return err },
 		"provision": func() error { _, err := e.m.SetIdpJit(ctx, "acme-saml", true, nil, false); return err },
-		"link":      func() error { return e.m.LinkIdentity(ctx, linkedEmail, "acme-saml", "s") },
 		"secret":    func() error { return e.m.SetIdpConnectionSecret(ctx, "acme-saml", "s") },
 	} {
 		require.ErrorIs(t, call(), ErrIdpNotFound, name)
@@ -182,4 +182,43 @@ func TestALinkRequestIsNotApprovedOnASamlConnection(t *testing.T) {
 	require.ErrorIs(t, e.m.ApproveSsoLinkRequestFor(e.ctx, request.ID, DispositionConvert, nil), ErrIdpNotOidc)
 	_, err := e.m.iam.LinkBySubject(e.ctx, conn.ID, request.Subject)
 	require.Error(t, err)
+}
+
+// An operator links an account on a SAML connection, by the identifier the provider sends, and
+// can take the link away again.
+func TestAnOperatorLinksAnAccountOnASamlConnection(t *testing.T) {
+	e := newSamlEnv(t)
+	e.open()
+	e.mux.Handle(SamlAcsPattern, SamlAcsHandler(e.m))
+	e.ssoIdentity(t, samlPerson, "", "", "acme")
+
+	for name, subject := range map[string]string{
+		"nothing": "", "too long": strings.Repeat("a", maxSamlNameID+1), "a space": "person 1", "a line": "person-1\n", "hidden": "person\u200b-1",
+	} {
+		require.ErrorIs(t, e.m.LinkIdentity(e.ctx, samlPerson, "acme-saml", subject), ErrIdpInvalid, name)
+	}
+	e.ssoIdentity(t, "op@"+samlTestDomain, "", "", "acme")
+	e.grantSuperuser(t, "op@"+samlTestDomain)
+	require.ErrorIs(t, e.m.LinkIdentity(e.ctx, "op@"+samlTestDomain, "acme-saml", "person-9"), ErrIdpInvalid)
+	e.m.SetSamlPreview(false)
+	require.ErrorIs(t, e.m.LinkIdentity(e.ctx, samlPerson, "acme-saml", "person-1"), ErrSamlOff)
+	e.m.SetSamlPreview(true)
+	require.Equal(t, "link_required", e.post("acme-saml", e.visit().form()).Error)
+
+	require.NoError(t, e.m.LinkIdentity(e.ctx, samlPerson, "acme-saml", "person-1"))
+	v := e.visit()
+	got, err := e.m.CompleteSso(e.ctx, e.answered(v), v.verifier)
+	require.NoError(t, err)
+	pair, err := e.m.SelectTenant(e.ctx, got.IdentityToken, "acme")
+	require.NoError(t, err)
+
+	// Taking it away is never refused because the Preview is off.
+	e.m.SetSamlPreview(false)
+	removed, err := e.m.UnlinkIdentity(e.ctx, samlPerson, "acme-saml")
+	require.NoError(t, err)
+	require.True(t, removed)
+	e.m.SetSamlPreview(true)
+	_, err = e.m.Refresh(e.ctx, pair.RefreshToken)
+	require.ErrorIs(t, err, ErrInvalidToken)
+	require.Equal(t, "link_required", e.post("acme-saml", e.visit().form()).Error)
 }

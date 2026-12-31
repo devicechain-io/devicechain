@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,7 +44,14 @@ func valid(s string) bool {
 
 // Decode before binding fields so even ignored metadata obeys the structural limits.
 func read(body []byte) object {
-	if len(body) > 64<<10 || !utf8.Valid(body) {
+	if len(body) > 64<<10 {
+		return nil
+	}
+	return decode(body)
+}
+
+func decode(body []byte) object {
+	if !utf8.Valid(body) {
 		return nil
 	}
 	d := json.NewDecoder(bytes.NewReader(body))
@@ -72,7 +80,7 @@ func token(d *json.Decoder, depth int, parent string) any {
 		}
 		isObject := v == json.Delim('{')
 		fields := object{}
-		var list []any
+		list := []any{}
 		for d.More() {
 			var key string
 			if isObject {
@@ -87,8 +95,8 @@ func token(d *json.Decoder, depth int, parent string) any {
 			if item == nil {
 				return nil
 			}
-			if item == (null{}) {
-				if !(depth == 0 && slices.Contains(optionalFields, key) ||
+			if item == (null{}) && key != "members" {
+				if !(key == "$ref" || depth == 0 && slices.Contains(optionalFields, key) ||
 					depth == 1 && parent == "name" && slices.Contains(nameParts, key)) {
 					return nil
 				}
@@ -150,8 +158,8 @@ func (m object) optionalString(k string) bool {
 	return ok || m[k] == nil
 }
 
-func nameFields(v any) object {
-	n := attributes(v, nameParts...)
+func stringFields(v any, fields ...string) object {
+	n := attributes(v, fields...)
 	for key := range n {
 		if !n.optionalString(key) {
 			return nil
@@ -160,13 +168,33 @@ func nameFields(v any) object {
 	return n
 }
 
+// Enterprise attributes are accepted only as profile echoes, never provisioned.
+func enterpriseFields(v any) bool {
+	m := attributes(v, "employeenumber", "costcenter", "organization", "division", "department", "manager")
+	if m == nil {
+		return false
+	}
+	if manager := m["manager"]; !m.optionalString("manager") {
+		if stringFields(manager, "value", "$ref", "displayname") == nil {
+			return false
+		}
+		delete(m, "manager")
+	}
+	for key := range m {
+		if !m.optionalString(key) {
+			return false
+		}
+	}
+	return true
+}
+
 func ReadUser(body []byte) (User, error) {
 	m := attributes(read(body), userFields...)
 	u := User{ExternalID: m.text("externalid"), UserName: m.text("username"), DisplayName: m.text("displayname")}
 	if !m.optionalString("displayname") || strings.TrimSpace(u.ExternalID) == "" || strings.TrimSpace(u.UserName) == "" || !schemas(m["schemas"], core) {
 		return User{}, ErrValue
 	}
-	if ext := m[strings.ToLower(enterprise)]; ext != nil && attributes(ext) == nil {
+	if ext := m[strings.ToLower(enterprise)]; ext != nil && !enterpriseFields(ext) {
 		return User{}, ErrValue
 	}
 	if v := m["active"]; v != nil {
@@ -177,7 +205,7 @@ func ReadUser(body []byte) (User, error) {
 		u.Active = &b
 	}
 	if v := m["name"]; v != nil {
-		n := nameFields(v)
+		n := stringFields(v, nameParts...)
 		if n == nil {
 			return User{}, ErrValue
 		}
@@ -255,7 +283,7 @@ func ReadPatch(body []byte) ([]Change, error) {
 			}
 		}
 		if v := values["name"]; v != nil && o["path"] == nil {
-			n := nameFields(v)
+			n := stringFields(v, nameParts...)
 			if len(n) == 0 {
 				return nil, ErrValue
 			}
@@ -280,18 +308,90 @@ func ReadPatch(body []byte) ([]Change, error) {
 	return changes, nil
 }
 
+const quoted = `"(?:[^"\\]|\\.)*"`
+
 var (
-	filter = regexp.MustCompile(`(?i)^ *(username|externalid) +eq +(".*") *$`)
+	filter = regexp.MustCompile(`(?i)^ *([a-z]+) +eq +(` + quoted + `)(.*)$`)
 	tag    = regexp.MustCompile(`^[ \t]*(?:W/)?"([!#-~]+)"[ \t]*$`)
 )
 
-func ReadFilter(s string) (string, string, error) {
-	var value string
-	match := filter.FindStringSubmatch(s)
-	if match == nil || !utf8.ValidString(s) || json.Unmarshal([]byte(match[2]), &value) != nil || !valid(value) {
-		return "", "", ErrFilter
+type Predicate struct{ Field, Value string }
+
+// ReadFilter preserves opaque values and repeated fields for intersection before paging.
+func ReadFilter(resource, s string) ([]Predicate, error) {
+	if len(s) > 4096 || !utf8.ValidString(s) {
+		return nil, ErrFilter
 	}
-	return strings.ToLower(match[1]), value, nil
+	var predicates []Predicate
+	for {
+		match := filter.FindStringSubmatch(s)
+		if match == nil {
+			return nil, ErrFilter
+		}
+		field := strings.ToLower(match[1])
+		var value string
+		if !(field == "id" || field == "externalid" || resource == "User" && field == "username" ||
+			resource == "Group" && field == "displayname") || json.Unmarshal([]byte(match[2]), &value) != nil || !valid(value) {
+			return nil, ErrFilter
+		}
+		predicates = append(predicates, Predicate{field, value})
+		rest := strings.Trim(match[3], " ")
+		if rest == "" {
+			return predicates, nil
+		}
+		if len(predicates) == 2 || match[3][0] != ' ' || !strings.HasPrefix(strings.ToLower(rest), "and ") {
+			return nil, ErrFilter
+		}
+		s = rest[4:]
+	}
+}
+
+type Projection map[string]bool
+
+func ReadProjection(resource string, q url.Values) (Projection, error) {
+	fields := []string{"externalid", "displayname", "meta"}
+	switch resource {
+	case "Group":
+		fields = append(fields, "members")
+	case "User":
+		fields = append(fields, "username", "active", "emails")
+	default:
+		return nil, ErrValue
+	}
+	p := Projection{"id": true, "schemas": true}
+	include, exclude := q.Has("attributes"), q.Has("excludedAttributes")
+	for _, key := range fields {
+		p[key] = !include
+	}
+	for _, key := range []string{"attributes", "excludedAttributes"} {
+		if !q.Has(key) {
+			continue
+		}
+		if include && exclude || len(q[key]) != 1 || len(q.Get(key)) > 1024 {
+			return nil, ErrValue
+		}
+		for part := range strings.SplitSeq(q.Get(key), ",") {
+			name := strings.ToLower(strings.TrimSpace(part))
+			if _, ok := p[name]; !ok {
+				return nil, ErrValue
+			}
+			p[name] = include || name == "schemas" || name == "id"
+		}
+	}
+	return p, nil
+}
+
+// Includes lets the caller skip reading members before building a Group.
+func (p Projection) Includes(name string) bool { return p[strings.ToLower(name)] }
+
+// Apply projects a single resource in place, before list wrapping.
+func (p Projection) Apply(doc object) object {
+	for key := range doc {
+		if !p.Includes(key) {
+			delete(doc, key)
+		}
+	}
+	return doc
 }
 
 func Page(start, count int) (int, int) {
@@ -299,9 +399,13 @@ func Page(start, count int) (int, int) {
 }
 
 // ReadIfMatch returns the opaque tag without quotes or weakness prefix.
+// Empty means absent. Reserve * for the unquoted wildcard.
 func ReadIfMatch(s string) (string, error) {
-	if m := tag.FindStringSubmatch(s); m != nil && valid(m[1]) {
+	if s == "" || strings.Trim(s, " \t") == "*" {
+		return strings.Trim(s, " \t"), nil
+	}
+	if m := tag.FindStringSubmatch(s); m != nil && m[1] != "*" && valid(m[1]) {
 		return m[1], nil
 	}
-	return "", ErrValue
+	return "", ErrSyntax
 }

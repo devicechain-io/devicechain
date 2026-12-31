@@ -9,17 +9,19 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
 // SamlAcsPattern is the address a provider has the browser post its answer to, one per connection.
-//
-// 🔴 NOTHING SERVES IT YET. It is registered together with the switch that turns a connection on.
+// It is served only on an instance that opted in to SAML.
 const SamlAcsPattern = "POST " + samlPathPrefix + "{connectionToken}" + samlAcsSuffix
 
 const (
@@ -33,11 +35,12 @@ const (
 )
 
 // samlCode is what a login code carries of a SAML sign-in: the tenant and the trust it was judged
-// under, which must still be the same when the code is redeemed, and when the provider's own
-// session ends.
+// under, which must still be the same when the code is redeemed, the key that signed for it, and
+// when the provider's own session ends.
 type samlCode struct {
 	TenantIncarnation uint       `json:"tenant_incarnation"`
 	TrustRevision     int64      `json:"trust_revision"`
+	KeyDigest         string     `json:"key_digest"`
 	SessionEnds       *time.Time `json:"session_ends,omitempty"`
 }
 
@@ -50,8 +53,12 @@ func samlUnchanged(d *iam.SamlDetail, incarnation uint, revision int64) bool {
 // answers as SsoCallbackHandler does. No cookie is read or set: a browser sends none of ours with
 // a post from another site, and the code in the redirect can only be redeemed by the browser that
 // began.
+//
+// 🔴 ANYBODY MAY POST HERE, AND MANY BYTES. So a source over its allowance is refused before its
+// body is read, and a body is never buffered from the budget all endpoints share: held open here,
+// it would have the token endpoint refuse everybody else. A body costs only what has arrived of it.
 func SamlAcsHandler(m *Manager) http.Handler {
-	return BoundRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return RequestDeadlines(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if r.Method != http.MethodPost {
@@ -59,12 +66,11 @@ func SamlAcsHandler(m *Manager) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !m.samlLimiter.allow(gqlcore.RequestSourceAddr(r)) {
+		if !m.samlLimiter.allowSource(gqlcore.RequestSourceAddr(r)) {
 			m.countSso("unknown", SsoOutcomeRateLimited)
-			http.Error(w, "Too many sign-in attempts. Try again shortly.", http.StatusTooManyRequests)
+			samlTooMany(w)
 			return
 		}
-		// BoundRequests hands on a body that is too long, cut one byte past the bound.
 		r.Body = http.MaxBytesReader(w, r.Body, maxSamlAcsBody)
 		response, relayState, status := samlForm(r)
 		if status != http.StatusOK {
@@ -76,12 +82,18 @@ func SamlAcsHandler(m *Manager) http.Handler {
 		case res.Location != "":
 			// 303: what follows is a GET, and the answer is not posted on.
 			http.Redirect(w, r, res.Location, http.StatusSeeOther)
+		case res.Outcome == SsoOutcomeRateLimited:
+			samlTooMany(w)
 		case res.Outcome == SsoOutcomeServerError:
 			http.Error(w, "Sign-in is unavailable right now. Go back and try again in a moment.", http.StatusServiceUnavailable)
 		default:
 			http.Error(w, "This sign-in is not valid or has already been used. Start the sign-in again.", http.StatusBadRequest)
 		}
-	}), maxSamlAcsBody)
+	}))
+}
+
+func samlTooMany(w http.ResponseWriter) {
+	http.Error(w, "Too many sign-in attempts. Try again shortly.", http.StatusTooManyRequests)
 }
 
 // samlForm reads the two fields from the body of a form post, each of which must be there once.
@@ -105,7 +117,9 @@ func samlForm(r *http.Request) (response, relayState string, status int) {
 // connectionToken's address. Both are untrusted in their entirety.
 //
 // The record is consumed BEFORE the answer is looked at. So one begun sign-in buys one check of a
-// signature, whoever posts, and a refused answer cannot be followed by a better one.
+// signature, whoever posts, and a refused answer cannot be followed by a better one. What comes
+// before it is only whether the record is this address's at all: posted anywhere else, it stays
+// for the sign-in it belongs to.
 func (m *Manager) HandleSamlResponse(ctx context.Context, connectionToken, response, relayState string) SsoCallbackResult {
 	refuse := func(connection, outcome string) SsoCallbackResult {
 		m.countSso(connection, outcome)
@@ -114,7 +128,7 @@ func (m *Manager) HandleSamlResponse(ctx context.Context, connectionToken, respo
 	if !m.SsoReady() || !m.samlPreview {
 		return refuse("unknown", SsoOutcomeStateInvalid)
 	}
-	entry, ok, err := peekKV(m.ssoStateKV, relayState)
+	entry, ok, err := m.peekSamlState(relayState)
 	if err != nil {
 		log.Error().Err(err).Msg("The single sign-on state store could not be read.")
 		return refuse("unknown", SsoOutcomeServerError)
@@ -133,9 +147,18 @@ func (m *Manager) HandleSamlResponse(ctx context.Context, connectionToken, respo
 		log.Error().Err(err).Msg("A SAML answer's connection could not be loaded.")
 		return refuse("unknown", SsoOutcomeServerError)
 	}
-	label := "unknown"
-	if err == nil {
-		label = conn.Token
+	if err != nil {
+		return refuse("unknown", SsoOutcomeStateInvalid)
+	}
+	label := conn.Token
+	// The connection that was asked is the one whose address this is, as HandleSsoCallback says.
+	if st.ConnectionID != conn.ID {
+		return refuse(label, SsoOutcomeStateInvalid)
+	}
+	// Charged only now, so that nobody can use up everybody's allowance without a begun sign-in
+	// for every charge. The record stays, and the same answer can be posted again.
+	if !m.samlLimiter.allowGlobal() {
+		return refuse(label, SsoOutcomeRateLimited)
 	}
 	if consumed, err := consumeEntry(m.ssoStateKV, entry); err != nil {
 		log.Error().Err(err).Msg("The single sign-on state store could not be written.")
@@ -143,21 +166,23 @@ func (m *Manager) HandleSamlResponse(ctx context.Context, connectionToken, respo
 	} else if !consumed {
 		return refuse(label, SsoOutcomeStateInvalid)
 	}
-	// The connection that was asked is the one whose address this is, as HandleSsoCallback says.
-	returnTo, returnErr := m.samlReturnTo(&st)
-	if conn == nil || st.ConnectionID != conn.ID || returnErr != nil || time.Since(st.BeganAt) > SsoStateTTL {
+	returnTo, err := m.samlReturnTo(&st)
+	if err != nil || m.clock().Sub(st.BeganAt) > SsoStateTTL {
 		return refuse(label, SsoOutcomeStateInvalid)
 	}
-	finish := func(outcome, email string) SsoCallbackResult {
-		return m.ssoRefusal(ctx, conn, outcome, email, returnTo, nil)
+	// Until the signature holds, a refusal says only what a stranger posted. It is counted and
+	// logged, and nothing is written about it that a stranger could fill the journal with.
+	finish := func(outcome string) SsoCallbackResult {
+		return m.ssoRefusedLanding(conn, outcome, returnTo, nil)
 	}
 	d, err := m.samlForSignIn(ctx, conn.ID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		log.Error().Err(err).Str("connection", conn.Token).Msg("A SAML connection could not be read.")
-		return finish(SsoOutcomeServerError, "")
+		return finish(SsoOutcomeServerError)
 	}
 	if err != nil || !samlUnchanged(d, st.TenantIncarnation, st.TrustRevision) {
-		return finish(SsoOutcomeRefusedConnectionUnusable, "")
+		log.Warn().Str("connection", conn.Token).Msg("A SAML sign-in came back to a connection that is off or was changed since it began.")
+		return finish(SsoOutcomeRefusedConnectionUnusable)
 	}
 	// The certificates and the time come from the one read.
 	said, err := verifySamlResponse(response, samlExpected{
@@ -167,9 +192,24 @@ func (m *Manager) HandleSamlResponse(ctx context.Context, connectionToken, respo
 	if err != nil {
 		log.Warn().Err(err).Str("connection", conn.Token).Msg("A SAML answer was refused.")
 		if errors.Is(err, errSamlDeclined) {
-			return finish(SsoOutcomeIdpError, "")
+			return finish(SsoOutcomeIdpError)
 		}
-		return finish(SsoOutcomeRefusedTokenInvalid, "")
+		return finish(SsoOutcomeRefusedTokenInvalid)
+	}
+	return m.judgeSamlAssertion(ctx, conn, d, &st, said, returnTo)
+}
+
+// judgeSamlAssertion decides whether what the provider says signs anybody in. The signature holds,
+// so every refusal from here on is about a person of this tenant and goes to the journal.
+func (m *Manager) judgeSamlAssertion(ctx context.Context, conn *iam.IdpConnection, d *iam.SamlDetail, st *samlState, said *samlAssertion, returnTo string) SsoCallbackResult {
+	finish := func(outcome, email string) SsoCallbackResult {
+		if strings.HasPrefix(outcome, "refused_") {
+			if email == "" {
+				email = m.samlPerson(ctx, conn, said.Subject)
+			}
+			m.recordAuthLabeled(ctx, rdb.AuditOpSsoRefused, email, d.Settings.TenantId, conn.Token+" "+outcome)
+		}
+		return m.ssoRefusedLanding(conn, outcome, returnTo, nil)
 	}
 	if !slices.Contains(d.Settings.AllowedAuthnContexts, said.AuthnContext) {
 		log.Warn().Str("connection", conn.Token).Str("authnContext", said.AuthnContext).
@@ -183,7 +223,31 @@ func (m *Manager) HandleSamlResponse(ctx context.Context, connectionToken, respo
 		log.Error().Err(err).Str("connection", conn.Token).Msg("A SAML assertion could not be recorded.")
 		return finish(SsoOutcomeServerError, "")
 	}
-	return m.finishSaml(ctx, conn, &st, said, returnTo, finish)
+	return m.finishSaml(ctx, conn, st, said, returnTo, finish)
+}
+
+// samlPerson is the address of the identity a subject is linked to, for the journal, or empty.
+func (m *Manager) samlPerson(ctx context.Context, conn *iam.IdpConnection, subject string) string {
+	link, err := m.iam.LinkBySubject(ctx, conn.ID, subject)
+	if err == nil {
+		var id *iam.Identity
+		if id, err = m.iam.IdentityByID(ctx, link.IdentityID); err == nil {
+			return id.Email
+		}
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		log.Warn().Err(err).Str("connection", conn.Token).Msg("Whom a refused SAML sign-in was about could not be read.")
+	}
+	return ""
+}
+
+// peekSamlState reads the record of a begun sign-in without spending it, from the bucket's leader:
+// the answer can be here before a follower has applied the write.
+func (m *Manager) peekSamlState(key string) (nats.KeyValueEntry, bool, error) {
+	if !ssoKeyShape.MatchString(key) {
+		return nil, false, nil
+	}
+	return leaderEntry(m.ssoStateKV, key)
 }
 
 // samlReturnTo is where the browser goes next, by the record alone.
@@ -233,8 +297,8 @@ func (m *Manager) finishSaml(ctx context.Context, conn *iam.IdpConnection, st *s
 	}
 	rec := ssoCode{
 		Kind: st.Purpose, ConnectionID: conn.ID, Email: id.Email, LinkID: link.ID, Epoch: id.SessionEpoch,
-		CodeChallenge: st.CodeChallenge, Anchor: time.Now().UTC(), Authorize: st.Authorize,
-		Saml: &samlCode{TenantIncarnation: st.TenantIncarnation, TrustRevision: st.TrustRevision},
+		CodeChallenge: st.CodeChallenge, Anchor: m.clock().UTC(), Authorize: st.Authorize,
+		Saml: &samlCode{TenantIncarnation: st.TenantIncarnation, TrustRevision: st.TrustRevision, KeyDigest: said.KeyDigest},
 	}
 	if !said.SessionEnds.IsZero() {
 		rec.Saml.SessionEnds = &said.SessionEnds

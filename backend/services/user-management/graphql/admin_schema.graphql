@@ -1584,7 +1584,7 @@ type IdpCaCertificate {
 
 """
 (Preview: may change in a minor release.) A SAML identity provider connection. It
-serves one tenant. Signing in through it is not available yet.
+serves one tenant.
 """
 type SamlConnection {
     """(Preview: may change in a minor release.) Short unique token of the connection."""
@@ -1603,8 +1603,16 @@ type SamlConnection {
     ssoUrlApprovedAt: String
     """(Preview: may change in a minor release.) A sign-in address the provider's metadata proposed and nobody has approved. It is not used until approveSamlEndpoint."""
     pendingSsoUrl: String
-    """(Preview: may change in a minor release.) Changes with everything that is trusted or proposed. Pass the value you reviewed to approveSamlEndpoint and confirmSamlCertificate."""
+    """(Preview: may change in a minor release.) Changes with everything that is trusted, proposed or accepted. Pass the value you reviewed to approveSamlEndpoint, confirmSamlCertificate, setSamlAuthnContexts and enableSamlConnection. A sign-in that began before the change has to begin again."""
     trustRevision: Int!
+    """(Preview: may change in a minor release.) Whether the connection is switched on. People can sign in through it only while a certificate is trusted, too."""
+    enabled: Boolean!
+    """(Preview: may change in a minor release.) The ways of authenticating at the provider that are accepted, as SAML authentication context identifiers. Empty until setSamlAuthnContexts."""
+    authnContexts: [String!]!
+    """(Preview: may change in a minor release.) The email domains whose people are sent to this connection when they sign in by address."""
+    domains: [IdpDomain!]!
+    """(Preview: may change in a minor release.) The tenant roles that the groups of the tenant's directory grant. Groups an assertion lists are not read."""
+    roleMappings: [IdpRoleMapping!]!
     """(Preview: may change in a minor release.) The provider's signing certificates, retired ones included."""
     certificates: [SamlCertificate!]!
     """(Preview: may change in a minor release.) When the connection was created."""
@@ -2695,6 +2703,7 @@ type Mutation {
     (Preview: may change in a minor release.) Approves the proposed sign-in address of
     a SAML connection and returns the connection. Fails with the code STALE_WRITE if anything
     changed since the revision you reviewed. Requires user:write.
+    The caller must hold every authority the connection's roles grant.
     """
     approveSamlEndpoint(
         """(Preview: may change in a minor release.) Token of the connection."""
@@ -2710,6 +2719,7 @@ type Mutation {
     gave you another way. Fails if the certificate is not waiting to be confirmed, is outside its
     validity period or uses a retired key, and with the code STALE_WRITE if anything changed since
     the revision you reviewed. Requires user:write.
+    The caller must hold every authority the connection's roles grant.
     """
     confirmSamlCertificate(
         """(Preview: may change in a minor release.) Token of the connection."""
@@ -2722,8 +2732,10 @@ type Mutation {
     """
     (Preview: may change in a minor release.) Stops trusting one signing certificate,
     for good, and returns the connection. Neither it nor a new certificate with the same key can
-    be confirmed again, unless another confirmed certificate still uses that key. Works when SAML
-    connections are switched off, too. Requires user:write.
+    be confirmed again, unless another confirmed certificate still uses that key. Every sign-in
+    that key vouched for ends at its next exchange. Works when SAML connections are switched off,
+    too, and even if nobody can sign in to a tenant that requires single sign-on afterwards.
+    Requires user:write.
     """
     retireSamlCertificate(
         """(Preview: may change in a minor release.) Token of the connection."""
@@ -2732,9 +2744,89 @@ type Mutation {
         fingerprintSha256: String!
     ): SamlConnection!
     """
+    (Preview: may change in a minor release.) Sets which ways of authenticating at the
+    provider are accepted, and returns the connection. A sign-in is refused if the provider says it
+    was made in another way, so this is where a second factor can be required. It is asked at each
+    sign-in: shortening the list does not end sessions that are already open. Fails if the list is
+    empty, and with the code STALE_WRITE if anything changed since the revision you reviewed.
+    Requires user:write.
+    The caller must hold every authority the connection's roles grant.
+    """
+    setSamlAuthnContexts(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) SAML authentication context identifiers, exactly as the provider sends them, 1 to 16 of them."""
+        authnContexts: [String!]!
+        """(Preview: may change in a minor release.) The connection's trustRevision when you reviewed it."""
+        trustRevision: Int!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Switches a SAML connection on and returns it. Fails
+    if its sign-in address is not approved, no certificate is trusted, no way of authenticating is
+    accepted or SAML connections are not switched on for this instance, and with the code
+    STALE_WRITE if anything changed since the revision you reviewed. Requires user:write.
+    The caller must hold every authority the connection's roles grant.
+    """
+    enableSamlConnection(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The connection's trustRevision when you reviewed it."""
+        trustRevision: Int!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Switches a SAML connection off and returns it. The
+    sign-ins made through it end at their next exchange. Works when SAML connections are switched
+    off, too. Fails with the code SSO_ENFORCED_TENANT_STRANDED if it is the last way into a tenant
+    that requires single sign-on. Requires user:write.
+    """
+    disableSamlConnection(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Sends people whose address is in a domain to
+    this connection when they sign in by address, and returns the connection. It lets nobody in:
+    each account still has to be linked with linkIdentity. The domain is recorded as verified by
+    you. Public mail and public suffix domains are refused, and one domain belongs to one
+    connection of any kind. Requires user:write.
+    """
+    addSamlDomain(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The domain, for example example.com."""
+        domain: String!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Removes a domain from a SAML connection and
+    returns the connection. Nothing happens if the domain was not there. Works when SAML
+    connections are switched off, too. Requires user:write.
+    """
+    removeSamlDomain(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The domain."""
+        domain: String!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Replaces the tenant roles that the groups of the
+    tenant's directory grant, and returns the connection. A change takes effect for each person at
+    the directory's next change to them or at their next sign-in. A role with full authority needs
+    acknowledgeFullAuthority. Requires user:write.
+    The caller must hold every authority the roles before and after the change grant.
+    """
+    setSamlRoleMappings(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The complete list: a mapping that is not in it is removed."""
+        mappings: [IdpRoleMappingInput!]!
+        """(Preview: may change in a minor release.) Confirms that a role with full authority over the tenant may be granted by a group."""
+        acknowledgeFullAuthority: Boolean
+    ): SamlConnection!
+    """
     (Preview: may change in a minor release.) Deletes a SAML connection with everything
     it trusts. Works when SAML connections are switched off, too. Returns true if it was deleted
-    and false if there was no such connection. Requires user:write.
+    and false if there was no such connection. Fails with the code SSO_ENFORCED_TENANT_STRANDED if
+    it is the last way into a tenant that requires single sign-on. Requires user:write.
     """
     deleteSamlConnection(
         """(Preview: may change in a minor release.) Token of the connection."""
@@ -2873,7 +2965,8 @@ type Mutation {
     ): IdpConnection!
     """
     Links an external account to an identity: signing in at the provider as this subject signs in
-    as this identity. This is how an instance connection reaches an identity. A tenant connection
+    as this identity. This is how an instance connection reaches an identity, and the only way a
+    SAML connection does. A tenant connection
     refuses an identity that holds a system role. Fails if the identity or connection does not
     exist, or either side is already linked. Requires user:write.
     The caller must hold every authority granted by the identity's current system roles.
@@ -2883,7 +2976,7 @@ type Mutation {
         email: String!
         """Token of the connection."""
         connection: String!
-        """The external account's subject at the provider."""
+        """The external account's subject at the provider. For a SAML connection, the persistent NameID it sends: up to 256 characters, without spaces."""
         subject: String!
     ): Boolean!
     """

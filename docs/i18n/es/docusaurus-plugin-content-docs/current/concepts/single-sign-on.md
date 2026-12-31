@@ -9,7 +9,7 @@ Las personas pueden iniciar sesión en DeviceChain a través del proveedor de id
 Esta página explica cómo se comporta la función y dónde están sus límites. Para configurarla, consulta [Configurar el inicio de sesión único](../guides/configuring-sso.md).
 
 :::note Estado
-El inicio de sesión único habla **OpenID Connect**. SAML no es compatible. Las recetas para Microsoft Entra ID, Okta y Google Workspace siguen el comportamiento documentado de cada proveedor, pero **aún no se han probado contra inquilinos reales de esos proveedores**; el flujo se prueba de extremo a extremo contra un proveedor OpenID Connect de sustitución.
+El inicio de sesión único habla **OpenID Connect**. SAML 2.0 está disponible como Preview, desactivado de forma predeterminada: consulta [Conexiones SAML](../guides/configuring-sso.md#saml-preview). El resto de esta página describe OpenID Connect. Las recetas para Microsoft Entra ID, Okta y Google Workspace siguen el comportamiento documentado de cada proveedor, pero **aún no se han probado contra inquilinos reales de esos proveedores**; el flujo se prueba de extremo a extremo contra un proveedor OpenID Connect de sustitución.
 :::
 
 ## Conexiones {#connections}

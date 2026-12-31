@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -92,6 +93,10 @@ func (m *Manager) samlSigningKey(ctx context.Context, conn *iam.IdpConnection) (
 	pair, err := tls.X509KeyPair(text, text)
 	if err != nil {
 		return nil, errors.New("the connection's signing key could not be read")
+	}
+	// Everything that names the algorithm of our signature says RSA.
+	if _, ok := pair.PrivateKey.(*rsa.PrivateKey); !ok {
+		return nil, errors.New("the connection's signing key is not an RSA key")
 	}
 	return &pair, nil
 }
@@ -203,7 +208,7 @@ func (m *Manager) beginSaml(ctx context.Context, conn *iam.IdpConnection, st sso
 	}
 	rec := samlState{ssoState: st, Purpose: st.Kind, RequestID: "_" + id,
 		TenantIncarnation: d.Settings.TenantIncarnation, TrustRevision: d.Settings.TrustRevision}
-	rec.Kind, rec.ConnectionID, rec.BeganAt = ssoKindSaml, conn.ID, time.Now().UTC()
+	rec.Kind, rec.ConnectionID, rec.BeganAt = ssoKindSaml, conn.ID, m.clock().UTC()
 	key, err := m.samlSigningKey(ctx, conn)
 	if err != nil {
 		return fail(err, "A SAML connection's signing key could not be opened.")

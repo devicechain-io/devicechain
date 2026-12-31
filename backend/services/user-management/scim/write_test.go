@@ -50,6 +50,14 @@ func TestListResponse(t *testing.T) {
 
 func TestErrorResponse(t *testing.T) {
 	for kind, fields := range map[Error]string{
+		ErrSyntax:       `"status":"400","scimType":"invalidSyntax","detail":"Invalid syntax."`,
+		ErrPath:         `"status":"400","scimType":"invalidPath","detail":"Invalid path."`,
+		ErrNoTarget:     `"status":"400","scimType":"noTarget","detail":"Target not found."`,
+		ErrTooLarge:     `"status":"413","detail":"Request too large."`,
+		ErrMedia:        `"status":"415","detail":"Unsupported media type."`,
+		ErrThrottled:    `"status":"429","detail":"Too many requests."`,
+		ErrUnsupported:  `"status":"501","detail":"Not implemented."`,
+		ErrUnavailable:  `"status":"503","detail":"Service unavailable."`,
 		ErrFilter:       `"status":"400","scimType":"invalidFilter","detail":"Invalid filter."`,
 		ErrValue:        `"status":"400","scimType":"invalidValue","detail":"Invalid attribute value."`,
 		ErrUniqueness:   `"status":"409","scimType":"uniqueness","detail":"Value already in use."`,
@@ -71,14 +79,16 @@ func TestDiscovery(t *testing.T) {
 		"changePassword":{"supported":false},"authenticationSchemes":[{"type":"oauthbearertoken",
 		"name":"OAuth Bearer Token","description":"OAuth 2.0 bearer token","primary":true}]}`)
 	golden(t, ResourceTypes(), `{"schemas":["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
-		"totalResults":1,"startIndex":1,"itemsPerPage":1,"Resources":[{
+		"totalResults":2,"startIndex":1,"itemsPerPage":2,"Resources":[{
 		"schemas":["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],"id":"User","name":"User",
-		"endpoint":"/Users","schema":"urn:ietf:params:scim:schemas:core:2.0:User"}]}`)
+		"endpoint":"/Users","schema":"urn:ietf:params:scim:schemas:core:2.0:User"},
+		{"schemas":["urn:ietf:params:scim:schemas:core:2.0:ResourceType"],"id":"Group","name":"Group",
+		"endpoint":"/Groups","schema":"urn:ietf:params:scim:schemas:core:2.0:Group"}]}`)
 }
 
 func TestSchemasMatchReader(t *testing.T) {
 	body := golden(t, Schemas(), `{"schemas":["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
-		"totalResults":1,"startIndex":1,"itemsPerPage":1,"Resources":[{
+		"totalResults":2,"startIndex":1,"itemsPerPage":2,"Resources":[{
 		"schemas":["urn:ietf:params:scim:schemas:core:2.0:Schema"],"id":"urn:ietf:params:scim:schemas:core:2.0:User",
 		"name":"User","attributes":[
 		{"name":"externalId","type":"string","multiValued":false,"required":true,"caseExact":true,"mutability":"immutable","returned":"default","uniqueness":"server"},
@@ -94,6 +104,12 @@ func TestSchemasMatchReader(t *testing.T) {
 			{"name":"primary","type":"boolean","multiValued":false,"required":false,"mutability":"readOnly","returned":"default","uniqueness":"none"},
 			{"name":"type","type":"string","multiValued":false,"required":false,"caseExact":false,"mutability":"readOnly","returned":"default","uniqueness":"none"},
 			{"name":"display","type":"string","multiValued":false,"required":false,"caseExact":false,"mutability":"readOnly","returned":"never","uniqueness":"none"}]}
+		]},{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Schema"],"id":"urn:ietf:params:scim:schemas:core:2.0:Group",
+		"name":"Group","attributes":[
+		{"name":"externalId","type":"string","multiValued":false,"required":false,"caseExact":true,"mutability":"immutable","returned":"default","uniqueness":"server"},
+		{"name":"displayName","type":"string","multiValued":false,"required":true,"caseExact":false,"mutability":"readWrite","returned":"default","uniqueness":"none"},
+		{"name":"members","type":"complex","multiValued":true,"required":false,"mutability":"readWrite","returned":"default","uniqueness":"none","subAttributes":[
+			{"name":"value","type":"string","multiValued":false,"required":true,"caseExact":true,"mutability":"immutable","returned":"default","uniqueness":"none"}]}
 		]}]}`)
 	var list struct {
 		Resources []struct {
@@ -104,7 +120,7 @@ func TestSchemasMatchReader(t *testing.T) {
 		}
 	}
 	require.NoError(t, json.Unmarshal(body, &list))
-	// Common attributes and the tolerated empty extension are outside the User schema.
+	// Common attributes and the ignored enterprise extension are outside the User schema.
 	names := []string{"schemas", "id", "meta", strings.ToLower(enterprise)}
 	for _, a := range list.Resources[0].Attributes {
 		names = append(names, strings.ToLower(a.Name))

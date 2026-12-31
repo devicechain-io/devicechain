@@ -79,6 +79,8 @@ type samlAssertion struct {
 	AuthnInstant time.Time
 	// SessionEnds is when the provider ends its session, or zero if it does not say.
 	SessionEnds time.Time
+	// KeyDigest names the confirmed key that signed the assertion.
+	KeyDigest string
 	// ReplayUntil is the moment after which these checks refuse the assertion by themselves. Its
 	// ID has to be remembered until then.
 	ReplayUntil time.Time
@@ -120,20 +122,25 @@ func verifySamlResponse(form string, want samlExpected) (*samlAssertion, error) 
 	if err != nil {
 		return nil, err
 	}
-	signed, err := verifySamlSignature(assertion, &want)
+	signed, key, err := verifySamlSignature(assertion, &want)
 	if err != nil {
 		return nil, err
 	}
 	// Signing the response as well is the provider's choice, but then it must hold.
 	if len(response.all(xmlDsigNS, "Signature")) > 0 {
-		if response, err = verifySamlSignature(response, &want); err != nil {
+		if response, _, err = verifySamlSignature(response, &want); err != nil {
 			return nil, err
 		}
 	}
 	if err := checkSamlEnvelope(response, &want); err != nil {
 		return nil, err
 	}
-	return readSamlAssertion(signed, &want)
+	said, err := readSamlAssertion(signed, &want)
+	if err != nil {
+		return nil, err
+	}
+	said.KeyDigest = key
+	return said, nil
 }
 
 // samlReservedPrefixes are no names for a namespace prefix here. The signature library and its
@@ -448,7 +455,7 @@ func (out *samlAssertion) readSubject(s *xmlNode, want *samlExpected) (time.Time
 	if format, _ := id.attr("Format"); format != samlFormatPersisted {
 		return none, samlRefused("the subject is not a persistent identifier")
 	}
-	if name == "" || len(name) > maxSamlNameID || strings.ContainsFunc(name, notInIdentifier) {
+	if !validSamlSubject(name) {
 		return none, samlRefused("the subject is empty, too long or has spaces")
 	}
 	for qualifier, ours := range map[string]string{"NameQualifier": want.Issuer, "SPNameQualifier": want.Audience} {
@@ -547,4 +554,9 @@ func (out *samlAssertion) readAuthn(s *xmlNode, want *samlExpected) (err error) 
 		return samlRefused("the way the person authenticated is empty, too long or has spaces")
 	}
 	return nil
+}
+
+// validSamlSubject is whether a persistent NameID is one an account can be linked by.
+func validSamlSubject(name string) bool {
+	return name != "" && len(name) <= maxSamlNameID && !strings.ContainsFunc(name, notInIdentifier)
 }

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -217,6 +218,9 @@ func samlStillValid(n *xmlNode, now time.Time) error {
 	return nil
 }
 
+// samlQueryFields are the fields of the HTTP-Redirect binding.
+var samlQueryFields = []string{"SAMLRequest", "SAMLResponse", "SAMLEncoding", "RelayState", "SigAlg", "Signature"}
+
 func samlSsoURL(role *xmlNode) (string, error) {
 	var found []string
 	for _, s := range role.all(samlMetadataNS, "SingleSignOnService") {
@@ -235,6 +239,17 @@ func samlSsoURL(role *xmlNode) (string, error) {
 	}
 	if err := checkScheme(u); err != nil {
 		return "", invalid("the sign-in address in the metadata %v", err)
+	}
+	// The request is added to the query, and of two fields of one name the provider would read
+	// one or the other.
+	fields, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", invalid("the query of the sign-in address in the metadata cannot be read")
+	}
+	for field := range fields {
+		if slices.ContainsFunc(samlQueryFields, func(ours string) bool { return strings.EqualFold(ours, field) }) {
+			return "", invalid("the sign-in address in the metadata already carries the field %s, which belongs to the request", field)
+		}
 	}
 	return found[0], nil
 }

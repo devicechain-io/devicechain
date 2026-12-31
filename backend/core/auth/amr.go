@@ -74,6 +74,13 @@ func WithMfaTime(at time.Time) MintOption {
 	}
 }
 
+// WithNotAfter keeps a token from living past a moment, as when the sign-in it descends from must
+// end then. It only ever shortens: a token whose own lifetime ends earlier keeps it. A zero time
+// bounds nothing.
+func WithNotAfter(at time.Time) MintOption {
+	return func(s *tokenSpec) { s.notAfter = at }
+}
+
 // StepUp is what a sensitive mutation demands of the caller's second factor.
 type StepUp struct {
 	// MaxAge is how recently the factor must have been verified.

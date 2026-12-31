@@ -15,7 +15,7 @@ import (
 
 func TestASamlAnswerIsReadFromItsSignedAssertion(t *testing.T) {
 	a := newSamlAnswer(t)
-	want := &samlAssertion{ID: "_assertion-1", Subject: "person-1", AuthnContext: "urn:mfa",
+	want := &samlAssertion{ID: "_assertion-1", Subject: "person-1", AuthnContext: "urn:mfa", KeyDigest: a.want.Trusted[0].KeyDigest,
 		AuthnInstant: a.want.Now.Add(-time.Hour), SessionEnds: a.want.Now.Add(8 * time.Hour), ReplayUntil: a.want.Now.Add(5*time.Minute + samlSkew)}
 	accept := func(name, doc string) {
 		t.Helper()

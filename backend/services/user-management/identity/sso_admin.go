@@ -149,15 +149,21 @@ var ErrIdpNotOidc = fmt.Errorf("%w: it is a SAML connection", ErrIdpNotFound)
 
 // loadConnection resolves the OpenID Connect connection an administrator named.
 func (m *Manager) loadConnection(ctx context.Context, token string) (*iam.IdpConnection, error) {
+	conn, err := m.loadAnyConnection(ctx, token)
+	if err == nil && conn.Protocol != iam.IdpProtocolOidc {
+		return nil, ErrIdpNotOidc
+	}
+	return conn, err
+}
+
+// loadAnyConnection resolves the connection an administrator named, whichever protocol it speaks.
+func (m *Manager) loadAnyConnection(ctx context.Context, token string) (*iam.IdpConnection, error) {
 	conn, err := m.iam.IdpConnectionByToken(ctx, token)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrIdpNotFound
 		}
 		return nil, err
-	}
-	if conn.Protocol != iam.IdpProtocolOidc {
-		return nil, ErrIdpNotOidc
 	}
 	return conn, nil
 }
@@ -559,14 +565,18 @@ func (m *Manager) AddIdpDomain(ctx context.Context, token, domain string) (*IdpC
 	if err != nil {
 		return nil, err
 	}
-	normal, err := ValidateDomain(domain)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := m.iam.AddIdpDomain(ctx, conn.ID, normal, actor(ctx)); err != nil {
+	if _, err := m.assertDomain(ctx, conn, domain); err != nil {
 		return nil, err
 	}
 	return m.IdpConnection(ctx, token)
+}
+
+func (m *Manager) assertDomain(ctx context.Context, conn *iam.IdpConnection, domain string) (normal string, err error) {
+	if normal, err = ValidateDomain(domain); err != nil {
+		return "", err
+	}
+	_, err = m.iam.AddIdpDomain(ctx, conn.ID, normal, actor(ctx))
+	return normal, err
 }
 
 // RemoveIdpDomain removes a connection's domain.
@@ -575,14 +585,18 @@ func (m *Manager) RemoveIdpDomain(ctx context.Context, token, domain string) (*I
 	if err != nil {
 		return nil, err
 	}
-	normal, err := NormalizeDomain(domain)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := m.iam.RemoveIdpDomain(ctx, conn.ID, normal); err != nil {
+	if _, _, err := m.withdrawDomain(ctx, conn, domain); err != nil {
 		return nil, err
 	}
 	return m.IdpConnection(ctx, token)
+}
+
+func (m *Manager) withdrawDomain(ctx context.Context, conn *iam.IdpConnection, domain string) (normal string, removed bool, err error) {
+	if normal, err = NormalizeDomain(domain); err != nil {
+		return "", false, err
+	}
+	removed, err = m.iam.RemoveIdpDomain(ctx, conn.ID, normal)
+	return normal, removed, err
 }
 
 // RefreshIdpDiscovery fetches the provider's discovery document again. A document that names
@@ -633,10 +647,25 @@ func (m *Manager) ApproveIdpDiscovery(ctx context.Context, token, fingerprint st
 // LinkIdentity binds an external subject on a connection to the identity with email. This
 // is the only way an INSTANCE connection reaches an identity (besides approving a request).
 // A tenant connection refuses an identity that holds a system role.
+//
+// It is also the only way a SAML connection reaches an identity. The subject there is the
+// persistent NameID, and one that the reader of an answer would refuse is refused here.
 func (m *Manager) LinkIdentity(ctx context.Context, email, connectionToken, subject string) error {
-	conn, err := m.loadConnection(ctx, connectionToken)
+	conn, err := m.loadAnyConnection(ctx, connectionToken)
 	if err != nil {
 		return err
+	}
+	switch conn.Protocol {
+	case iam.IdpProtocolOidc:
+	case iam.IdpProtocolSaml:
+		if err := m.samlWritable(); err != nil {
+			return err
+		}
+		if !validSamlSubject(subject) {
+			return invalid("the subject is the persistent NameID the provider sends: up to %d characters, without spaces", maxSamlNameID)
+		}
+	default:
+		return ErrIdpNotOidc
 	}
 	if subject == "" || len(subject) > 512 {
 		return invalid("a subject of up to 512 characters is required")
@@ -674,7 +703,7 @@ func (m *Manager) createLink(ctx context.Context, conn *iam.IdpConnection, id *i
 // closes one route in, not the identity, so password sign-ins, other connections' sign-ins
 // and approvals bound to the identity's incarnation all stand.
 func (m *Manager) UnlinkIdentity(ctx context.Context, email, connectionToken string) (bool, error) {
-	conn, err := m.loadConnection(ctx, connectionToken)
+	conn, err := m.loadAnyConnection(ctx, connectionToken)
 	if err != nil {
 		return false, err
 	}

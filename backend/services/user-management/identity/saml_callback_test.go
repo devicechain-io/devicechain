@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -30,7 +33,6 @@ func newOpenSamlEnv(t *testing.T) *samlEnv {
 	t.Helper()
 	e := newSamlEnv(t)
 	e.open()
-	e.exec(`UPDATE iam_saml_connections SET allowed_authn_contexts = '["urn:mfa"]'`)
 	e.link(samlPerson, "acme-saml", "person-1")
 	e.mux.Handle(SamlAcsPattern, SamlAcsHandler(e.m))
 	return e
@@ -200,6 +202,23 @@ func TestASamlAnswerThatDoesNotFitSignsNobodyIn(t *testing.T) {
 			links := int64(0)
 			require.NoError(t, e.db().Model(&iam.SsoLinkRequest{}).Count(&links).Error)
 			require.Zero(t, links, "a refused answer left something behind")
+
+			// The journal names the connection, the tenant and the person, once the signature held.
+			var rows []rdb.AuditEvent
+			require.NoError(t, e.db().WithContext(core.WithSystemContext(e.ctx)).Where("operation = ?", rdb.AuditOpSsoRefused).Find(&rows).Error)
+			switch c.outcome {
+			case SsoOutcomeRefusedTokenInvalid, SsoOutcomeRefusedConnectionUnusable, SsoOutcomeIdpError:
+				require.Empty(t, rows, "what a stranger can post reached the journal")
+				return
+			}
+			require.Len(t, rows, 1)
+			require.Equal(t, "acme-saml "+c.outcome, rows[0].EntityLabel)
+			require.Equal(t, "acme", rows[0].TenantId)
+			if c.outcome == SsoOutcomeRefusedLinkRequired {
+				require.Empty(t, rows[0].Actor)
+			} else {
+				require.Equal(t, samlPerson, rows[0].Actor)
+			}
 		})
 	}
 }
@@ -225,9 +244,11 @@ func TestASamlSignInIsAnsweredOnceAndAtItsOwnAddress(t *testing.T) {
 	_, err := e.m.CreateSamlConnection(e.ctx, SamlConnectionInput{Token: "other", Name: "O", Tenant: "acme", Metadata: e.idp.Metadata()})
 	require.NoError(t, err)
 	for _, at := range []string{"other", "nobody", "acme-idp"} {
+		// Posted there it is not spent, so nobody can end a sign-in by posting it elsewhere.
 		v = e.visit()
 		invalid(e, at, v.form(), at)
-		invalid(e, "acme-saml", v.form(), "after "+at)
+		require.Contains(t, e.begun(), v.relayState, at)
+		e.answered(v)
 	}
 
 	// A record that is too old, or that says to go elsewhere, however it came to.
@@ -249,7 +270,7 @@ func TestASamlSignInIsAnsweredOnceAndAtItsOwnAddress(t *testing.T) {
 			require.Nil(t, l.Location, name)
 		}
 	}
-	require.Equal(t, 1, e.codes())
+	require.Equal(t, 4, e.codes())
 
 	// Another protocol's sign-in is not this address's to spend.
 	_, challenge := verifierPair()
@@ -361,11 +382,73 @@ func TestTheSamlAddressTakesOnlyAProvidersFormPost(t *testing.T) {
 	require.Contains(t, e.begun(), v.relayState)
 	require.True(t, e.m.ssoLimiter.allow(source))
 
+	// What everybody shares is charged only for a sign-in that was begun here, which stays.
+	for range ssoBeginGlobalBurst + 1 {
+		require.Equal(t, http.StatusBadRequest, e.postRaw("acme-saml", form, "RelayState=x&SAMLResponse=x", e.source()).Code)
+		require.Equal(t, http.StatusBadRequest, e.postRaw("acme-idp", form, good.Encode(), e.source()).Code)
+	}
+	limits := e.m.samlLimiter
+	for limits.allowGlobal() {
+	}
+	require.Equal(t, http.StatusTooManyRequests, e.post("acme-saml", good).Status)
+	require.Contains(t, e.begun(), v.relayState)
+	e.m.samlLimiter = newBeginLimiter()
+
 	e.m.SetSamlPreview(false)
 	require.Equal(t, http.StatusBadRequest, e.post("acme-saml", good).Status)
 	require.Contains(t, e.begun(), v.relayState)
 	e.m.SetSamlPreview(true)
 	e.answered(v)
+}
+
+// stalledBody is a body of which nothing arrives until it is released.
+type stalledBody struct {
+	reading func()
+	release <-chan struct{}
+}
+
+func (b stalledBody) Read([]byte) (int, error) {
+	b.reading()
+	<-b.release
+	return 0, io.EOF
+}
+
+// Bodies that never come, however many, leave the other endpoints alone, and one from a source
+// over its allowance is not waited for.
+func TestStalledSamlAnswersDoNotStopTheTokenEndpoint(t *testing.T) {
+	e := newOpenSamlEnv(t)
+	release := make(chan struct{})
+	var posts, reading sync.WaitGroup
+	post := func(source string, arrived func()) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, samlPathPrefix+"acme-saml"+samlAcsSuffix, stalledBody{arrived, release})
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.RemoteAddr = source + ":1000"
+		rec := httptest.NewRecorder()
+		e.mux.ServeHTTP(rec, req)
+		return rec
+	}
+	const stalled = core.BodyBufferBudget/maxSamlAcsBody + 1
+	reading.Add(stalled)
+	for range stalled {
+		source, arrived := e.source(), sync.OnceFunc(reading.Done)
+		posts.Go(func() {
+			post(source, arrived)
+			arrived() // A post that was refused is not waited for.
+		})
+	}
+	defer posts.Wait()
+	defer close(release)
+	reading.Wait()
+
+	req := httptest.NewRequest(http.MethodPost, TokenPath, strings.NewReader("a=b"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	newTestHandler(nil, nil).ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	for e.m.samlLimiter.allowSource("192.0.2.77") {
+	}
+	require.Equal(t, http.StatusTooManyRequests, post("192.0.2.77", func() { t.Error("the body was read") }).Code)
 }
 
 // brokenKV fails the calls named.
@@ -376,11 +459,11 @@ type brokenKV struct {
 
 var errBroken = errors.New("the store is down")
 
-func (b brokenKV) Get(key string) (nats.KeyValueEntry, error) {
+func (b brokenKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
 	if b.get {
 		return nil, errBroken
 	}
-	return b.KeyValue.Get(key)
+	return leaderGetOf(b.KeyValue, key)
 }
 
 func (b brokenKV) Delete(key string, opts ...nats.DeleteOpt) error {
@@ -400,8 +483,8 @@ func (b brokenKV) Create(key string, value []byte) (uint64, error) {
 // racedKV has another pod take the record between the read and the delete.
 type racedKV struct{ nats.KeyValue }
 
-func (r racedKV) Get(key string) (nats.KeyValueEntry, error) {
-	entry, err := r.KeyValue.Get(key)
+func (r racedKV) LeaderGet(key string) (nats.KeyValueEntry, error) {
+	entry, err := leaderGetOf(r.KeyValue, key)
 	if err == nil {
 		err = r.KeyValue.Delete(key)
 	}
@@ -417,6 +500,16 @@ func TestASamlSignInAnotherPodTookIsNotJudged(t *testing.T) {
 	require.Equal(t, 1, e.metrics.count("acme-saml", SsoOutcomeStateInvalid))
 	require.Zero(t, e.used())
 	require.Zero(t, e.codes())
+}
+
+// A provider the person is already signed in at answers at once, so a replica that has not applied
+// the record yet must not make a stranger of them.
+func TestASamlAnswerFindsItsSignInPastALaggingReplica(t *testing.T) {
+	e := newOpenSamlEnv(t)
+	v := e.visit()
+	e.m.ssoStateKV = laggingCodesKV{e.m.ssoStateKV}
+	require.Equal(t, http.StatusSeeOther, e.post("acme-saml", v.form()).Status)
+	require.Equal(t, 1, e.codes())
 }
 
 func TestASamlSignInFailsClosedWithItsStores(t *testing.T) {
@@ -537,6 +630,29 @@ func TestASamlSessionEndsWithWhatItRestsOn(t *testing.T) {
 			require.NoError(t, e.importAll())
 			require.NoError(t, e.confirm(next))
 		}, false},
+		// It is around the same key, so the old certificate's retirement withdraws nothing.
+		"its certificate was renewed": {func(e *samlEnv) {
+			old := e.idp.Certs[0]
+			next := NewSamlCert(t, old.Key)
+			e.idp.Certs = append(e.idp.Certs, next)
+			require.NoError(t, e.importAll())
+			require.NoError(t, e.confirm(next))
+			e.retire(old)
+		}, false},
+		"its key was withdrawn beside another": {func(e *samlEnv) {
+			old := e.idp.Certs[0]
+			next := e.idp.AddCert(t)
+			require.NoError(t, e.importAll())
+			require.NoError(t, e.confirm(next))
+			e.retire(old)
+		}, true},
+		"its key is not known any more": {func(e *samlEnv) {
+			old := e.idp.Certs[0]
+			next := e.idp.AddCert(t)
+			require.NoError(t, e.importAll())
+			require.NoError(t, e.confirm(next))
+			e.exec("DELETE FROM iam_saml_certificates WHERE fingerprint = ?", old.Fingerprint())
+		}, true},
 		"the last key is gone":   {func(e *samlEnv) { e.retire(e.idp.Certs[0]) }, true},
 		"switched off":           {func(e *samlEnv) { e.exec("UPDATE iam_saml_connections SET enabled = false") }, true},
 		"the Preview is off":     {func(e *samlEnv) { e.m.SetSamlPreview(false) }, true},
@@ -555,11 +671,29 @@ func TestASamlSessionEndsWithWhatItRestsOn(t *testing.T) {
 			require.NoError(t, err, name)
 		}
 	}
-	// A provider that does not say leaves it to the connection's own ceiling.
+	// No token of any kind is good for longer than the provider's session.
 	e := newOpenSamlEnv(t)
+	soon := time.Now().UTC().Truncate(time.Second).Add(40 * time.Second)
+	v := e.visit()
+	v.answer.assertion = []string{(&samlAnswer{want: v.answer.want}).at(8 * time.Hour), soon.Format(time.RFC3339)}
+	got, err := e.m.CompleteSso(e.ctx, e.answered(v), v.verifier)
+	require.NoError(t, err)
+	require.True(t, soon.Equal(got.ExpiresAt), "%v", got.ExpiresAt)
+	short, err := e.m.SelectTenant(e.ctx, got.IdentityToken, "acme")
+	require.NoError(t, err)
+	agent := e.oauthSession(t, got.IdentityToken)
+	for _, raw := range []string{short.AccessToken, short.RefreshToken, agent.AccessToken, agent.RefreshToken} {
+		var claims jwt.RegisteredClaims
+		_, _, err := jwt.NewParser().ParseUnverified(raw, &claims)
+		require.NoError(t, err)
+		require.True(t, soon.Equal(claims.ExpiresAt.Time), "%v", claims.ExpiresAt)
+	}
+
+	// A provider that does not say leaves it to the connection's own ceiling.
+	e = newOpenSamlEnv(t)
 	pair := signedIn(e, ` SessionNotOnOrAfter="`+(&samlAnswer{want: samlExpected{Now: time.Now().UTC().Truncate(time.Second)}}).at(8*time.Hour)+`"`, "")
 	e.m.now = func() time.Time { return time.Now().Add(9 * time.Hour) }
-	_, err := e.m.Refresh(e.ctx, pair.RefreshToken)
+	_, err = e.m.Refresh(e.ctx, pair.RefreshToken)
 	require.NoError(t, err)
 }
 

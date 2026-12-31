@@ -90,19 +90,19 @@ func checkSamlSignature(sig *xmlNode, id string) error {
 }
 
 // verifySamlSignature checks the signature that stands in n, whose shape checkSamlSignature has
-// accepted, and returns n as it was signed.
+// accepted, and returns n as it was signed and the digest of the key that signed it.
 //
 // A certificate inside the document is not even read: it says who claims to have signed. The
 // confirmed ones are tried instead, one after the other.
-func verifySamlSignature(n *xmlNode, want *samlExpected) (*xmlNode, error) {
+func verifySamlSignature(n *xmlNode, want *samlExpected) (*xmlNode, string, error) {
 	bad := samlRefused("the signature on the %s is not one of a confirmed certificate", n.name.Local)
 	scope, err := etreeutils.NSBuildParentContext(n.el)
 	if err != nil {
-		return nil, bad
+		return nil, "", bad
 	}
 	el, err := etreeutils.NSDetatch(scope, n.el)
 	if err != nil {
-		return nil, bad
+		return nil, "", bad
 	}
 	for _, sig := range el.SelectElements("Signature") {
 		for _, key := range sig.SelectElements("KeyInfo") {
@@ -126,13 +126,13 @@ func verifySamlSignature(n *xmlNode, want *samlExpected) (*xmlNode, error) {
 		}
 		out, err := samlTree(verified)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		was, _ := n.attr("ID")
 		if is, _ := out.attr("ID"); out.name != n.name || is != was {
-			return nil, bad
+			return nil, "", bad
 		}
-		return out, nil
+		return out, c.KeyDigest, nil
 	}
-	return nil, bad
+	return nil, "", bad
 }

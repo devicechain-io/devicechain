@@ -601,7 +601,13 @@ func (m *Manager) HandleSsoCallback(ctx context.Context, connectionToken string,
 		}
 	}
 	var st ssoState
-	if err := json.Unmarshal(entry.Value(), &st); err != nil || time.Since(st.BeganAt) > SsoStateTTL {
+	err = json.Unmarshal(entry.Value(), &st)
+	if err == nil && st.Kind == ssoKindSaml {
+		// A SAML sign-in's record is left alone: it is not this address's to spend.
+		m.countSso("unknown", SsoOutcomeStateInvalid)
+		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
+	}
+	if err != nil || time.Since(st.BeganAt) > SsoStateTTL {
 		spend()
 		m.countSso("unknown", SsoOutcomeStateInvalid)
 		return SsoCallbackResult{Outcome: SsoOutcomeStateInvalid}
@@ -760,13 +766,19 @@ func (m *Manager) connectionSecret(ctx context.Context, conn *iam.IdpConnection)
 // address carrying only a coarse error class: the person is told what to do next, never
 // which check failed.
 func (m *Manager) ssoRefusal(ctx context.Context, conn *iam.IdpConnection, outcome, email, returnTo string, params url.Values) SsoCallbackResult {
-	m.countSso(conn.Token, outcome)
-	if strings.HasPrefix(outcome, "refused_") {
+	// An answer that names the wrong issuer is refused before anything in it was verified.
+	if strings.HasPrefix(outcome, "refused_") && outcome != SsoOutcomeRefusedIssuerMismatch {
 		// The actor is the address the provider asserted, which is exactly why it is worth
 		// recording; nothing else about the token is. (A link's return in the wrong browser has
 		// no assertion: its actor is the identity the link was begun for.)
 		m.recordAuth(ctx, rdb.AuditOpSsoRefused, email, "")
 	}
+	return m.ssoRefusedLanding(conn, outcome, returnTo, params)
+}
+
+// ssoRefusedLanding is ssoRefusal without the journal.
+func (m *Manager) ssoRefusedLanding(conn *iam.IdpConnection, outcome, returnTo string, params url.Values) SsoCallbackResult {
+	m.countSso(conn.Token, outcome)
 	class := "refused"
 	switch outcome {
 	case SsoOutcomeRefusedLinkRequired:
@@ -987,11 +999,7 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 		m.countSso(conn.Token, SsoOutcomeRefusedSystemRole)
 		return nil, ErrSsoCodeInvalid
 	}
-	var ends *time.Time
-	if rec.Saml != nil {
-		ends = rec.Saml.SessionEnds
-	}
-	sid, err := m.startSsoSession(id.Email, id.SessionEpoch, conn, link, rec.Anchor, ends)
+	sid, err := m.startSsoSession(id.Email, id.SessionEpoch, conn, link, rec.Anchor, rec.Saml)
 	if err != nil {
 		return nil, err
 	}
@@ -1014,7 +1022,11 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 		return nil, ErrSsoCodeInvalid
 	}
 	id = now
-	tok, err := m.issueFederatedIdentity(id, conn, sid)
+	facts := &signIn{}
+	if rec.Saml != nil {
+		facts.ends = rec.Saml.SessionEnds
+	}
+	tok, err := m.issueFederatedIdentity(id, conn, sid, facts)
 	if err != nil {
 		m.discardSession(id.Email, sid)
 		if errors.Is(err, auth.ErrNoSessionEpoch) {
@@ -1047,26 +1059,26 @@ func (m *Manager) completeSsoRecord(ctx context.Context, rec ssoCode) (*Identity
 // reach the admin plane, whatever identity it resolved to. An INSTANCE connection mints
 // with the identity's system authorities, which is its whole purpose and is reachable only
 // by an identity a superuser linked on purpose.
-func (m *Manager) issueFederatedIdentity(id *iam.Identity, conn *iam.IdpConnection, sid auth.SessionID) (auth.IssuedToken, error) {
+func (m *Manager) issueFederatedIdentity(id *iam.Identity, conn *iam.IdpConnection, sid auth.SessionID, facts *signIn) (auth.IssuedToken, error) {
 	switch conn.Kind {
 	case iam.IdpKindTenant:
-		return m.issueTenantFederatedIdentity(id.Email, auth.SessionEpoch(id.SessionEpoch), sid)
+		return m.issueTenantFederatedIdentity(id.Email, auth.SessionEpoch(id.SessionEpoch), sid, facts)
 	case iam.IdpKindInstance:
 		m.mu.RLock()
 		issuer := m.issuer
 		m.mu.RUnlock()
 		return issuer.IssueIdentity(id.Email, auth.SessionEpoch(id.SessionEpoch), sid,
-			roleTokens(id.SystemRoles), id.SystemAuthorities(), uuid.NewString())
+			roleTokens(id.SystemRoles), id.SystemAuthorities(), uuid.NewString(), facts.options()...)
 	}
 	return auth.IssuedToken{}, fmt.Errorf("unknown connection kind %q", conn.Kind)
 }
 
 // issueTenantFederatedIdentity is the structural half of the guarantee above.
-func (m *Manager) issueTenantFederatedIdentity(email string, epoch auth.SessionEpoch, sid auth.SessionID) (auth.IssuedToken, error) {
+func (m *Manager) issueTenantFederatedIdentity(email string, epoch auth.SessionEpoch, sid auth.SessionID, facts *signIn) (auth.IssuedToken, error) {
 	m.mu.RLock()
 	issuer := m.issuer
 	m.mu.RUnlock()
-	return issuer.IssueIdentity(email, epoch, sid, nil, nil, uuid.NewString())
+	return issuer.IssueIdentity(email, epoch, sid, nil, nil, uuid.NewString(), facts.options()...)
 }
 
 // claimsDigest is a short fingerprint of what a refused sign-in asserted, kept on a link

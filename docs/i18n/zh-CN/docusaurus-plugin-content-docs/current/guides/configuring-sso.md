@@ -122,18 +122,37 @@ user-management 的 `auth.issuerUrl` 必须是其 API 可从外部访问的地�
 
 ### SAML 连接（Preview） {#saml-preview}
 
-SAML 连接是 Preview 功能，默认关闭。目前可以通过管理 API 准备 SAML 连接，但还没有人能通过它登录。在 user-management 上将环境变量 `DC_SAML_PREVIEW` 设为 `true` 即可开启。
+SAML 连接是 Preview 功能，默认关闭。SAML 连接通过管理 API 设置，并且与所有单点登录一样，需要实例的公开地址（见[部署](#deployment)）。在 user-management 上将环境变量 `DC_SAML_PREVIEW` 设为 `true` 即可开启。
 
 :::caution 请先完成升级
 只有在**所有** user-management Pod 都运行包含 SAML 连接的版本之后，才能开启它。旧版本的 Pod 无法让任何人通过 SAML 连接登录，但会把它显示为已禁用的 OpenID Connect 连接，并允许管理员更改或删除它。在旧版本 Pod 上更改其租户会删除已确认的证书。
 :::
+
+通过管理 API 准备一个连接：
+
+1. 使用租户和提供商的元数据调用 `createSamlConnection`。元数据只是提议，其中的任何内容此时都不受信任。租户和提供商的实体 ID 之后不能更改。
+2. `samlServiceProvider` 返回需要在提供商处填写的内容。提供商必须以持久标识符作为主体，并对断言签名。
+3. 用 `approveSamlEndpoint` 批准登录地址，并用 `confirmSamlCertificate` 确认每个签名证书。请将 SHA-256 指纹与提供商通过元数据文件以外的途径给你的指纹进行比对。
+4. 用 `setSamlAuthnContexts` 设置你接受的身份验证方式，写法与提供商发送的完全一致。要求第二因素就在这里设置。
+5. 用 `addSamlDomain` 添加邮箱域名，这些域名的用户会被引导到该提供商。
+6. 用 `linkIdentity` 为每个人建立关联，使用提供商作为主体发送的标识符。SAML 登录从不按邮箱地址匹配账户，也不会创建账户。
+7. 调用 `enableSamlConnection`。
+
+使用时需要了解：
+
+- **轮换提供商的证书不会让任何人退出登录。** 导入新的元数据，确认新证书，等提供商不再使用旧证书后再将其停用。但停用一个密钥会结束由它担保的所有登录，在各会话下一次交换令牌时生效；因此密钥一旦泄露，请立即停用。
+- **导入元数据，或对连接所信任或接受的内容做任何其他更改，都会取消正在进行的登录。** 这些用户需要重新开始。
+- **减少接受的身份验证方式不会结束已打开的会话。** 它在下一次登录时才检查。如需结束会话，请禁用该连接，或让该用户在所有位置退出登录。
+- **撤销访问权限后，访问最多可能还会持续约 15 分钟**，直到已签发的访问令牌过期。任何令牌的有效期都不会超过提供商为其自身会话设定的结束时间。
+- **自有代理必须放行应答。** 提供商的应答是浏览器提交到 `/api/user-management/sso/saml/<connection>/acs` 的表单。自带的 ingress 会放行它；如果其前面还有其他代理限制请求体大小，请在那里允许 512 KiB。
+- **最后的登录途径受到保护。** 如果某个连接是进入一个要求单点登录的租户的唯一途径，则不能禁用或删除它。停用它的最后一个证书不会被拒绝，因为撤销信任必须始终可行；超级用户仍可用密码进入该租户。
 
 ### 告警 {#alerts}
 
 | 告警 | 严重级别 | 含义 | 处理办法 |
 | --- | --- | --- | --- |
 | `SsoIdpUnreachable` | warning | user-management 已连续十分钟无法访问某个提供商的令牌端点或签名密钥，因此通过它登录的用户会被拒绝。密码登录不受影响。 | 检查提供商是否在线、能否从集群内解析，出口允许列表是否放行了本地部署的地址范围；如果提供商迁移了端点，请刷新并批准发现快照。 |
-| `SsoUnverifiedIdentityRefused` | warning | 某次登录虽然得到提供商担保，但仍被拒绝：`refused_unverified_email`、`refused_unverified_domain`、`refused_required_claim` 或 `refused_system_role_identity`（`outcome` 标签）。没有任何人被登录。 | 通常是连接配置有误，或有人在探测。请查看审计日志中提供商断言的地址，以及提供商自己的登录日志。 |
+| `SsoUnverifiedIdentityRefused` | warning | 某次登录虽然得到提供商担保，但仍被拒绝：`refused_unverified_email`、`refused_unverified_domain`、`refused_required_claim`、`refused_assertion_replayed`（同一 SAML 断言被再次提交）或 `refused_system_role_identity`（`outcome` 标签）。没有任何人被登录。 | 通常是连接配置有误，或有人在探测。请查看审计日志中提供商断言的地址，以及提供商自己的登录日志。 |
 | `SsoStateStoreFull` | critical | 保存已发起登录的存储已满，因此在已发起的登录过期之前（即洪流停止十分钟后），任何提供商都无法发起单点登录。密码登录不受影响。 | 很可能有人在循环调用公开的登录发起入口：在 ingress 日志中找到来源，并在上游封禁。如果流量是合法的，请调大 `instance.config.infrastructure.nats.kvStateMaxBytes`。 |
 
 它们背后的指标是 `devicechain_usermanagement_sso_logins_total{connection,outcome}` 和 `devicechain_usermanagement_sso_idp_fetch_failures_total{connection}`。第一个指标中你还可能看到这些结果：`state_invalid`（已过期、被重放或不匹配的登录）、`idp_error`、`rate_limited`、`refused_link_required`、`refused_groups_overage`、`refused_token_invalid`、`refused_issuer_mismatch`。

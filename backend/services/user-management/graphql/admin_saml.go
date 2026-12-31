@@ -16,13 +16,23 @@ import (
 )
 
 // SamlConnectionResolver resolves the SamlConnection type.
-type SamlConnectionResolver struct{ d iam.SamlDetail }
+type SamlConnectionResolver struct {
+	d        iam.SamlDetail
+	domains  []iam.IdpConnectionDomain
+	mappings []identity.IdpRoleMappingDetail
+}
 
-func wrapSaml(d *iam.SamlDetail, err error) (*SamlConnectionResolver, error) {
+// wrapSaml reads what an administrator sees beside the connection.
+func (r *AdminResolver) wrapSaml(ctx context.Context, d *iam.SamlDetail, err error) (*SamlConnectionResolver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &SamlConnectionResolver{d: *d}, nil
+	out := &SamlConnectionResolver{d: *d}
+	if out.domains, err = r.sso(ctx).SamlDomains(ctx, d.Connection.ID); err != nil {
+		return nil, err
+	}
+	out.mappings, err = r.sso(ctx).SamlRoleMappings(ctx, d.Connection.ID)
+	return out, err
 }
 
 // settings is the connection's own settings, or empty ones once its tenant is gone.
@@ -53,8 +63,30 @@ func (r *SamlConnectionResolver) SsoUrlApprovedAt() *string {
 }
 func (r *SamlConnectionResolver) PendingSsoUrl() *string { return optional(r.settings().PendingSsoURL) }
 func (r *SamlConnectionResolver) TrustRevision() int32   { return int32(r.settings().TrustRevision) }
+func (r *SamlConnectionResolver) Enabled() bool          { return r.settings().Enabled }
+func (r *SamlConnectionResolver) AuthnContexts() []string {
+	return nonNil(r.settings().AllowedAuthnContexts)
+}
 func (r *SamlConnectionResolver) CreatedAt() *string {
 	return gqlcore.FormatTime(r.d.Connection.CreatedAt)
+}
+
+// Domains are the domains whose people are sent here.
+func (r *SamlConnectionResolver) Domains() []*IdpDomainResolver {
+	out := make([]*IdpDomainResolver, 0, len(r.domains))
+	for _, d := range r.domains {
+		out = append(out, &IdpDomainResolver{d: d})
+	}
+	return out
+}
+
+// RoleMappings are the roles the directory's groups grant.
+func (r *SamlConnectionResolver) RoleMappings() []*IdpRoleMappingResolver {
+	out := make([]*IdpRoleMappingResolver, 0, len(r.mappings))
+	for _, d := range r.mappings {
+		out = append(out, &IdpRoleMappingResolver{d: d})
+	}
+	return out
 }
 
 func (r *SamlConnectionResolver) Certificates() ([]*SamlCertificateResolver, error) {
@@ -107,7 +139,11 @@ func (r *AdminResolver) SamlConnections(ctx context.Context) ([]*SamlConnectionR
 	}
 	out := make([]*SamlConnectionResolver, 0, len(details))
 	for i := range details {
-		out = append(out, &SamlConnectionResolver{d: details[i]})
+		one, err := r.wrapSaml(ctx, &details[i], nil)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, one)
 	}
 	return out, nil
 }
@@ -121,7 +157,7 @@ func (r *AdminResolver) SamlConnection(ctx context.Context, args struct{ Token s
 	if errors.Is(err, identity.ErrIdpNotFound) {
 		return nil, nil
 	}
-	return wrapSaml(d, err)
+	return r.wrapSaml(ctx, d, err)
 }
 
 // SamlServiceProviderResolver resolves the SamlServiceProvider type.
@@ -153,7 +189,8 @@ func (r *AdminResolver) CreateSamlConnection(ctx context.Context, args struct {
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return nil, err
 	}
-	return wrapSaml(r.sso(ctx).CreateSamlConnection(ctx, identity.SamlConnectionInput(args.Request)))
+	d, err := r.sso(ctx).CreateSamlConnection(ctx, identity.SamlConnectionInput(args.Request))
+	return r.wrapSaml(ctx, d, err)
 }
 
 // ImportSamlMetadata stages what new metadata proposes (requires user:write).
@@ -161,7 +198,8 @@ func (r *AdminResolver) ImportSamlMetadata(ctx context.Context, args struct{ Tok
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return nil, err
 	}
-	return wrapSaml(r.sso(ctx).ImportSamlMetadata(ctx, args.Token, args.Metadata))
+	d, err := r.sso(ctx).ImportSamlMetadata(ctx, args.Token, args.Metadata)
+	return r.wrapSaml(ctx, d, err)
 }
 
 // ApproveSamlEndpoint approves the reviewed sign-in address (requires user:write).
@@ -172,10 +210,15 @@ func (r *AdminResolver) ApproveSamlEndpoint(ctx context.Context, args struct {
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return nil, err
 	}
-	return wrapSaml(r.sso(ctx).ApproveSamlEndpoint(ctx, args.Token, args.SsoUrl, int64(args.TrustRevision)))
+	if err := r.getAdminService(ctx).CheckAdminConnectionGrants(ctx, args.Token); err != nil {
+		return nil, err
+	}
+	d, err := r.sso(ctx).ApproveSamlEndpoint(ctx, args.Token, args.SsoUrl, int64(args.TrustRevision))
+	return r.wrapSaml(ctx, d, err)
 }
 
-// ConfirmSamlCertificate trusts a staged certificate (requires user:write).
+// ConfirmSamlCertificate trusts a staged certificate (requires user:write, and every authority
+// the connection grants: whoever is trusted here says who signs in with them).
 func (r *AdminResolver) ConfirmSamlCertificate(ctx context.Context, args struct {
 	Token, FingerprintSha256 string
 	TrustRevision            int32
@@ -183,7 +226,11 @@ func (r *AdminResolver) ConfirmSamlCertificate(ctx context.Context, args struct 
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return nil, err
 	}
-	return wrapSaml(r.sso(ctx).ConfirmSamlCertificate(ctx, args.Token, args.FingerprintSha256, int64(args.TrustRevision)))
+	if err := r.getAdminService(ctx).CheckAdminConnectionGrants(ctx, args.Token); err != nil {
+		return nil, err
+	}
+	d, err := r.sso(ctx).ConfirmSamlCertificate(ctx, args.Token, args.FingerprintSha256, int64(args.TrustRevision))
+	return r.wrapSaml(ctx, d, err)
 }
 
 // RetireSamlCertificate withdraws a certificate for good (requires user:write).
@@ -191,7 +238,48 @@ func (r *AdminResolver) RetireSamlCertificate(ctx context.Context, args struct{ 
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return nil, err
 	}
-	return wrapSaml(r.sso(ctx).RetireSamlCertificate(ctx, args.Token, args.FingerprintSha256))
+	d, err := r.sso(ctx).RetireSamlCertificate(ctx, args.Token, args.FingerprintSha256)
+	return r.wrapSaml(ctx, d, err)
+}
+
+// SetSamlAuthnContexts sets which ways of authenticating count (requires user:write).
+func (r *AdminResolver) SetSamlAuthnContexts(ctx context.Context, args struct {
+	Token         string
+	AuthnContexts []string
+	TrustRevision int32
+}) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	if err := r.getAdminService(ctx).CheckAdminConnectionGrants(ctx, args.Token); err != nil {
+		return nil, err
+	}
+	d, err := r.sso(ctx).SetSamlAuthnContexts(ctx, args.Token, args.AuthnContexts, int64(args.TrustRevision))
+	return r.wrapSaml(ctx, d, err)
+}
+
+// EnableSamlConnection switches a connection on (requires user:write).
+func (r *AdminResolver) EnableSamlConnection(ctx context.Context, args struct {
+	Token         string
+	TrustRevision int32
+}) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	if err := r.getAdminService(ctx).CheckAdminConnectionGrants(ctx, args.Token); err != nil {
+		return nil, err
+	}
+	d, err := r.sso(ctx).EnableSamlConnection(ctx, args.Token, int64(args.TrustRevision))
+	return r.wrapSaml(ctx, d, err)
+}
+
+// DisableSamlConnection switches a connection off (requires user:write).
+func (r *AdminResolver) DisableSamlConnection(ctx context.Context, args struct{ Token string }) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	d, err := r.sso(ctx).DisableSamlConnection(ctx, args.Token)
+	return r.wrapSaml(ctx, d, err)
 }
 
 // DeleteSamlConnection deletes a SAML connection (requires user:write).
@@ -200,4 +288,52 @@ func (r *AdminResolver) DeleteSamlConnection(ctx context.Context, args struct{ T
 		return false, err
 	}
 	return r.sso(ctx).DeleteSamlConnection(ctx, args.Token)
+}
+
+// AddSamlDomain sends a domain's people to a connection (requires user:write).
+func (r *AdminResolver) AddSamlDomain(ctx context.Context, args struct{ Token, Domain string }) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	d, err := r.sso(ctx).AddSamlDomain(ctx, args.Token, args.Domain)
+	return r.wrapSaml(ctx, d, err)
+}
+
+// RemoveSamlDomain stops that (requires user:write).
+func (r *AdminResolver) RemoveSamlDomain(ctx context.Context, args struct{ Token, Domain string }) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	d, err := r.sso(ctx).RemoveSamlDomain(ctx, args.Token, args.Domain)
+	return r.wrapSaml(ctx, d, err)
+}
+
+// SetSamlRoleMappings replaces what the directory's groups grant (requires user:write, and every
+// authority granted before and after).
+func (r *AdminResolver) SetSamlRoleMappings(ctx context.Context, args struct {
+	Token                    string
+	Mappings                 []idpRoleMappingInput
+	AcknowledgeFullAuthority *bool
+}) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	in := make([]identity.RoleMappingInput, 0, len(args.Mappings))
+	tokens := make([]string, 0, len(args.Mappings))
+	for _, m := range args.Mappings {
+		in = append(in, identity.RoleMappingInput{Group: m.Group, Role: m.Role})
+		tokens = append(tokens, m.Role)
+	}
+	d, err := r.sso(ctx).SamlConnection(ctx, args.Token)
+	if err != nil {
+		return nil, err
+	}
+	if d.Settings != nil {
+		if err := r.getAdminService(ctx).CheckAdminIdpRoleMappings(ctx, args.Token, d.Settings.TenantId, tokens); err != nil {
+			return nil, err
+		}
+	}
+	ack := args.AcknowledgeFullAuthority != nil && *args.AcknowledgeFullAuthority
+	d, err = r.sso(ctx).SetSamlRoleMappings(ctx, args.Token, in, ack)
+	return r.wrapSaml(ctx, d, err)
 }

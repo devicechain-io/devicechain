@@ -13,7 +13,7 @@ const (
 	schemasCore = "urn:ietf:params:scim:schemas:core:2.0:"
 )
 
-// Resource is the stored User projection, including the full location URI.
+// Resource holds the common fields and User projection, including the full location URI.
 type Resource struct {
 	ID, ExternalID, UserName, DisplayName string
 	Active                                bool
@@ -22,20 +22,52 @@ type Resource struct {
 	Version                               uint64
 }
 
+func (u Resource) meta(kind string) object {
+	return object{
+		"resourceType": kind, "location": u.Location, "version": fmt.Sprintf(`W/"%d"`, u.Version),
+		"created": u.Created.UTC(), "lastModified": u.LastModified.UTC(),
+	}
+}
+
 func WriteUser(u Resource) object {
 	doc := object{
 		"schemas": []string{core}, "id": u.ID, "externalId": u.ExternalID,
 		"userName": u.UserName, "active": u.Active,
 		"emails": []object{{"value": u.UserName, "primary": true, "type": "work"}},
-		"meta": object{
-			"resourceType": "User", "location": u.Location, "version": fmt.Sprintf(`W/"%d"`, u.Version),
-			"created": u.Created.UTC(), "lastModified": u.LastModified.UTC(),
-		},
 	}
+	doc["meta"] = u.meta("User")
 	if u.DisplayName != "" {
 		doc["displayName"] = u.DisplayName
 	}
 	return doc
+}
+
+type GroupResource struct {
+	Resource
+	Members []string
+}
+
+func WriteGroup(g GroupResource) object {
+	members := make([]object, 0, len(g.Members))
+	for _, id := range g.Members {
+		members = append(members, object{"value": id})
+	}
+	doc := object{
+		"schemas": []string{groupSchema}, "id": g.ID, "displayName": g.DisplayName,
+		"members": members, "meta": g.meta("Group"),
+	}
+	if g.ExternalID != "" {
+		doc["externalId"] = g.ExternalID
+	}
+	return doc
+}
+
+func WriteGroupList(total, start int, groups []GroupResource) object {
+	resources := make([]object, 0, len(groups))
+	for _, g := range groups {
+		resources = append(resources, WriteGroup(g))
+	}
+	return listResponse(total, start, resources)
 }
 
 func listResponse(total, start int, resources []object) object {
@@ -55,6 +87,14 @@ func WriteList(total, start int, users []Resource) object {
 }
 
 const (
+	ErrSyntax       Error = "invalidSyntax"
+	ErrPath         Error = "invalidPath"
+	ErrNoTarget     Error = "noTarget"
+	ErrTooLarge     Error = "TooLarge"
+	ErrMedia        Error = "Media"
+	ErrThrottled    Error = "Throttled"
+	ErrUnsupported  Error = "Unsupported"
+	ErrUnavailable  Error = "Unavailable"
 	ErrUniqueness   Error = "uniqueness"
 	ErrMutability   Error = "mutability"
 	ErrNotFound     Error = "notFound"
@@ -68,6 +108,22 @@ func WriteError(kind Error) object {
 	status, detail := 500, "Internal server error."
 	doc := object{"schemas": []string{messages + "Error"}}
 	switch kind {
+	case ErrSyntax:
+		status, detail = 400, "Invalid syntax."
+	case ErrPath:
+		status, detail = 400, "Invalid path."
+	case ErrNoTarget:
+		status, detail = 400, "Target not found."
+	case ErrTooLarge:
+		status, detail = 413, "Request too large."
+	case ErrMedia:
+		status, detail = 415, "Unsupported media type."
+	case ErrThrottled:
+		status, detail = 429, "Too many requests."
+	case ErrUnsupported:
+		status, detail = 501, "Not implemented."
+	case ErrUnavailable:
+		status, detail = 503, "Service unavailable."
 	case ErrFilter:
 		status, detail = 400, "Invalid filter."
 	case ErrValue:
@@ -86,7 +142,7 @@ func WriteError(kind Error) object {
 		status, detail = 403, "Access denied."
 	}
 	switch kind {
-	case ErrFilter, ErrValue, ErrUniqueness, ErrMutability:
+	case ErrSyntax, ErrPath, ErrNoTarget, ErrFilter, ErrValue, ErrUniqueness, ErrMutability:
 		doc["scimType"] = string(kind)
 	}
 	doc["status"] = fmt.Sprint(status)
@@ -111,9 +167,12 @@ func ServiceProviderConfig() object {
 }
 
 func ResourceTypes() object {
-	return listResponse(1, 1, []object{{
+	return listResponse(2, 1, []object{{
 		"schemas": []string{schemasCore + "ResourceType"}, "id": "User",
 		"name": "User", "endpoint": "/Users", "schema": core,
+	}, {
+		"schemas": []string{schemasCore + "ResourceType"}, "id": "Group",
+		"name": "Group", "endpoint": "/Groups", "schema": groupSchema,
 	}})
 }
 
@@ -146,7 +205,15 @@ func Schemas() object {
 		attribute("type", "string", "readOnly", "default"),
 		attribute("display", "string", "readOnly", "never"))
 	emails["multiValued"] = true
-	return listResponse(1, 1, []object{{
+	groupExternal := attribute("externalId", "string", "immutable", "default")
+	groupExternal["caseExact"], groupExternal["uniqueness"] = true, "server"
+	display := attribute("displayName", "string", "readWrite", "default")
+	display["required"] = true
+	member := attribute("value", "string", "immutable", "default")
+	member["caseExact"], member["required"] = true, true
+	members := attribute("members", "complex", "readWrite", "default", member)
+	members["multiValued"] = true
+	return listResponse(2, 1, []object{{
 		"schemas": []string{schemasCore + "Schema"}, "id": core, "name": "User",
 		"attributes": []object{
 			external, username,
@@ -157,6 +224,11 @@ func Schemas() object {
 				attribute("givenName", "string", "readWrite", "never"),
 				attribute("familyName", "string", "readWrite", "never")),
 			emails,
+		},
+	}, {
+		"schemas": []string{schemasCore + "Schema"}, "id": groupSchema, "name": "Group",
+		"attributes": []object{
+			groupExternal, display, members,
 		},
 	}})
 }

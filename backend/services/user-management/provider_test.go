@@ -157,7 +157,7 @@ func TestProviderRoutes(t *testing.T) {
 	h, err := providerHandler(t.Context(), nil, nil)
 	require.NoError(t, err)
 	for _, path := range []string{
-		"/graphql", "/admin/graphql", "/settings/graphql", "/sso/callback/tenant", "/branding/logo",
+		"/graphql", "/admin/graphql", "/settings/graphql", "/sso/callback/tenant", "/sso/saml/tenant/acs", "/branding/logo",
 		"/provider/enroll", "/invitations", "/.well-known/oauth-authorization-server", "/metrics", "/readyz", auth.JWKSPath,
 		auth.AreaServiceTokenPath, auth.ServiceTokenPath, identity.OpenIDPath, identity.AuthorizePath, identity.TokenPath, identity.UserinfoPath,
 	} {

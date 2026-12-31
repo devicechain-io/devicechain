@@ -27,7 +27,10 @@ func patch(ops string) string {
 
 func TestUser(t *testing.T) {
 	for _, tc := range []struct{ body, id, email string }{
-		{entra, "42", "lee@example.org"}, {okta, "7", "jo@example.org"},
+		{entra, "42", "lee@example.org"},
+		{strings.Replace(entra, "{}", `{"department":"Lab","manager":{"value":"u7","displayName":"Bo"}}`, 1), "42", "lee@example.org"},
+		{strings.Replace(entra, "{}", `{"department":"Lab","manager":"Bo"}`, 1), "42", "lee@example.org"},
+		{okta, "7", "jo@example.org"},
 		{okta + strings.Repeat(" ", 65536-len(okta)), "7", "jo@example.org"},
 	} {
 		u, err := ReadUser([]byte(tc.body))
@@ -57,11 +60,12 @@ func TestRejectUser(t *testing.T) {
 		"Missing":       `{"userName":"jo"}`,
 		"Nested":        prefix + `"name":{"middleName":"J"}}`,
 		"Duplicate":     prefix + `"meta":{"a":1,"\u0061":2}}`,
-		"Enterprise":    strings.Replace(entra, "{}", `{"manager":"jo"}`, 1),
+		"Enterprise":    strings.Replace(entra, "{}", `{"manager":{"roles":[]}}`, 1),
+		"ExtensionRole": strings.Replace(entra, "{}", `{"roles":[]}`, 1),
 		"Ambiguous":     strings.Replace(entra, "true}", "false}", 1),
 		"TwoPrimary":    strings.Replace(entra, `{"value":"other`, `{"primary":true,"value":"other`, 1),
 		"Trailing":      okta + "{}",
-		"Long":          strings.Replace(okta, "jo", strings.Repeat("ü", 257), 1),
+		"Long":          strings.Replace(okta, "jo", strings.Repeat("\u00fc", 257), 1),
 		"Control":       prefix + `"displayName":"a\nb"}`,
 		"Deep":          prefix + `"meta":[[[[[[[[]]]]]]]]}`,
 		"NullExternal":  `{"userName":"jo","externalId":null}`,
@@ -128,9 +132,10 @@ func TestRejectPatch(t *testing.T) {
 }
 
 func TestQuery(t *testing.T) {
-	for filter, want := range map[string]string{`USERname EQ "Jo\"y"`: `Jo"y`, `externalId eq "7"`: "7", `id eq "7"`: "", `username eq "a" or "b"`: "", `userName ne "jo"`: ""} {
-		if _, value, err := ReadFilter(filter); value != want || (want == "") != errors.Is(err, ErrFilter) {
-			t.Error(filter, value, err)
+	for filter, want := range map[string]string{`USERname EQ "Jo\"y"`: `Jo"y`, `externalId eq "7"`: "7", `id eq "7"`: "7", `username eq "a" or "b"`: "", `userName ne "jo"`: ""} {
+		got, err := ReadFilter("User", filter)
+		if want == "" && !errors.Is(err, ErrFilter) || want != "" && (err != nil || len(got) != 1 || got[0].Value != want) {
+			t.Error(filter, got, err)
 		}
 	}
 	if start, count := Page(-2, -1); start != 1 || count != 0 {
@@ -139,8 +144,8 @@ func TestQuery(t *testing.T) {
 	if start, count := Page(3, 101); start != 3 || count != 100 {
 		t.Fatal(start, count)
 	}
-	for tag, want := range map[string]string{`W/"42"`: "42", `"42"`: "42", "*": "", `"a","b"`: "", "42": ""} {
-		if got, err := ReadIfMatch(tag); got != want || (err == nil) != (want != "") {
+	for tag, want := range map[string]string{`W/"42"`: "42", `"42"`: "42", "*": "*", "": "", `"*"`: "", `"a","b"`: "", "42": ""} {
+		if got, err := ReadIfMatch(tag); got != want || (err == nil) != (want != "" || tag == "") {
 			t.Error(tag, got, err)
 		}
 	}
@@ -153,7 +158,12 @@ func FuzzReaders(f *testing.F) {
 	f.Fuzz(func(t *testing.T, s string) {
 		u, ue := ReadUser([]byte(s))
 		ops, pe := ReadPatch([]byte(s))
-		_, v, _ := ReadFilter(s)
+		predicates, _ := ReadFilter("User", s)
+		for _, p := range predicates {
+			if utf8.RuneCountInString(p.Value) > 256 {
+				t.Fatal("filter length")
+			}
+		}
 		tag, _ := ReadIfMatch(s)
 		if len(s) > 65536 && (ue == nil || pe == nil) || len(ops) > 20 || ue == nil && u.ExternalID == "" {
 			t.Fatal("request limits")
@@ -163,7 +173,7 @@ func FuzzReaders(f *testing.F) {
 				t.Fatal("patch length")
 			}
 		}
-		for _, str := range []string{u.ExternalID, u.UserName, u.DisplayName, u.Email, u.Name.Formatted, u.Name.GivenName, u.Name.FamilyName, v, tag} {
+		for _, str := range []string{u.ExternalID, u.UserName, u.DisplayName, u.Email, u.Name.Formatted, u.Name.GivenName, u.Name.FamilyName, tag} {
 			if utf8.RuneCountInString(str) > 256 {
 				t.Fatal("value length")
 			}
