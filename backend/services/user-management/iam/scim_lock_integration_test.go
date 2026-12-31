@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +91,9 @@ func TestScimPgIssuersTogetherLeaveTwoLiveTokens(t *testing.T) {
 		require.Equal(t, 2, live)
 	}
 	require.EqualValues(t, 4, count(t, f.s, &ScimToken{}))
+	// A directory no database could hold is refused like any other that is not there.
+	_, err := f.s.AuthenticateScim(context.Background(), f.sec, "18446744073709551615."+strings.Repeat("A", 43))
+	require.ErrorIs(t, err, ErrScimDenied)
 }
 
 // A revocation that has returned is final: a write admitted before it has committed, and one
