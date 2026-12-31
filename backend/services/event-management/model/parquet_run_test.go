@@ -33,6 +33,7 @@ func requireParquetConflict(t *testing.T, db *gorm.DB, err error) {
 
 func checkParquetRunReplay(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	require.NoError(t, createParquetTables(db))
 	m := NewParquetRunsSchema()
 	require.NoError(t, m.Migrate(db))
 	cycle := time.Now().UTC().Truncate(time.Hour)
@@ -121,6 +122,7 @@ func checkParquetRunPurge(t *testing.T, db *gorm.DB, plan *tenantpurge.Plan) {
 func parquetRunDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := sqlitetest.OpenMemory(t, nil)
+	require.NoError(t, createParquetTables(db))
 	require.NoError(t, NewParquetRunsSchema().Migrate(db))
 	return db
 }
