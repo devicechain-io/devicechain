@@ -109,3 +109,18 @@ func TestOnlyTheInputsAFormulaReadsAreSlotted(t *testing.T) {
 	assert.Empty(t, got)
 	assert.Equal(t, []string{"power:invalid_input"}, obs.skipped)
 }
+
+func TestAverageRequiresTheMeasuredInput(t *testing.T) {
+	defs := calcTestDefs()
+	defs[2].Expression.String = `window.avg(voltage, "15m") * current`
+	r := NewProfileResolution(ProfileScope{ProfileVersionToken: "meter@2"}, defs)
+	got, obs := evaluate(r, map[string]string{"voltage": "2", "current": "3"})
+	require.Empty(t, got)
+	require.Empty(t, obs.skipped, "a deferred average must never reach single-sample evaluation")
+	payload := &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{
+		{Entries: []resolvedevent.ResolvedMeasurementEntry{{Name: "current", Value: "3"}}},
+	}}
+	require.Empty(t, r.WindowAverages(payload))
+	payload.Entries[0].Entries[0].Name = "voltage"
+	require.Len(t, r.WindowAverages(payload), 1)
+}
