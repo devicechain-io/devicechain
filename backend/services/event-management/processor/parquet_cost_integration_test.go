@@ -193,6 +193,11 @@ func BenchmarkParquetCapture(b *testing.B) {
 		// The chunk of the day exists before the clock starts.
 		proc.handOff(context.Background(), msgs[events])
 		wait(1)
+		var timed bool
+		scan(&timed, "SELECT current_setting('track_functions') = 'pl'")
+		if timed {
+			exec("SELECT pg_stat_reset()")
+		}
 		exec("CHECKPOINT")
 		var from, to string
 		var wal float64
@@ -209,6 +214,21 @@ func BenchmarkParquetCapture(b *testing.B) {
 		_, commits1 := histogramOf(reg, "persist_batch_size")
 		if err := proc.ExecuteStop(context.Background()); err != nil {
 			b.Fatal(err)
+		}
+
+		// Only with track_functions=pl. A backend reports about once a second, so the last
+		// part of a second can be missing: read time per call, not totals.
+		if timed {
+			var fns []struct {
+				Funcname string
+				Calls    int64
+				Us       float64
+			}
+			scan(&fns, `SELECT funcname, calls, 1000 * total_time / calls AS us FROM pg_stat_user_functions
+				WHERE schemaname = 'event-management' AND funcname LIKE 'parquet_%' ORDER BY funcname`)
+			for _, f := range fns {
+				fmt.Fprintf(os.Stderr, "FN shape=%s arm=%c fn=%s calls=%d us_per_call=%.2f\n", shape, label, f.Funcname, f.Calls, f.Us)
+			}
 		}
 
 		// The arm did what its name says, or its numbers mean nothing.
