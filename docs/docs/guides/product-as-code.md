@@ -126,6 +126,10 @@ within the profile.
 A profile may also have an `outcome` section, the limits for outcome intents. A bundle without
 that section leaves the stored limits alone; `outcome: null` removes them.
 
+To change or remove limits, [turn on `outcomeIntentsPreview.enabled`](../deployment/tuning-an-instance.md) on the
+instance you apply to before you run `apply`, also with `--no-publish`. Otherwise `apply` stops at that
+step, the earlier steps stay done, and the stored limits are not changed.
+
 ### Dashboards
 
 A dashboard file is JSON. The definition is the same opaque document the console edits.

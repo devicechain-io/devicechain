@@ -19,7 +19,7 @@ func newFrameApi(t *testing.T) (*Api, context.Context) {
 	t.Helper()
 	api := newGeoFenceTestApi(t)
 	ctx := core.WithTenant(context.Background(), "acme")
-	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&LocalFrame{}, &LocalFrameRevision{}))
+	require.NoError(t, api.RDB.DB(ctx).AutoMigrate(&LocalFrame{}, &LocalFrameRevision{}, &Building{}))
 	api.Areas3D = true
 	return api, ctx
 }
