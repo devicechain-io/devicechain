@@ -6,6 +6,7 @@ package scimhttp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -62,6 +63,27 @@ func TestUserPatchKeepsInactive(t *testing.T) {
 	w := call("GET", path, "", "", 200)
 	require.Contains(t, w.Body.String(), `"active":false`)
 	require.Contains(t, w.Body.String(), `"displayName":"B"`)
+}
+
+// Providers send name parts beside what they mean to change. They are accepted and not stored, as
+// in a POST or a PUT, and the change beside them is made.
+func TestUserPatchAcceptsNameParts(t *testing.T) {
+	call, _ := userFixture(t)
+	path := createdUser(t, call)
+	const parts = `"givenName":"Ann","familyName":"Lee","formatted":"Ann Lee"`
+	for version, ops := range []string{
+		`{"op":"replace","value":{"name":{` + parts + `},"displayName":"V2"}}`,
+		`{"op":"replace","value":{"name.givenName":"Ann","displayName":"V3"}}`,
+		`{"op":"replace","path":"name.givenName","value":"Ann"},{"op":"add","path":"name.familyName","value":"Lee"},
+			{"op":"remove","path":"name.formatted"},{"op":"replace","path":"displayName","value":"V4"}`,
+	} {
+		w := call("PATCH", path, patchBody+ops+`]}`, "", 200)
+		require.Contains(t, w.Body.String(), fmt.Sprintf(`"displayName":"V%d"`, version+2), ops)
+		require.NotContains(t, w.Body.String(), "Ann")
+	}
+	// Alone they change nothing, so neither does the version.
+	w := call("PATCH", path, patchBody+`{"op":"replace","path":"name.formatted","value":"Ann Lee"}]}`, "", 200)
+	require.Equal(t, `W/"4"`, w.Header().Get("ETag"))
 }
 
 func TestUserImmutable(t *testing.T) {

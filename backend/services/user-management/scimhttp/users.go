@@ -148,6 +148,8 @@ func desiredUser(u *iam.ScimUser, p scim.User, changes []scim.Change) (iam.ScimU
 			if change.Value != u.ID {
 				return in, scim.ErrMutability
 			}
+		case "name.formatted", "name.givenname", "name.familyname":
+			// Accepted and not stored, as in a POST or a PUT. The schema says they are never returned.
 		default:
 			return in, scim.ErrPath
 		}

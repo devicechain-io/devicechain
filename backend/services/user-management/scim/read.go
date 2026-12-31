@@ -306,7 +306,9 @@ func ReadPatch(body []byte) ([]Change, error) {
 			return nil, ErrValue
 		}
 		if o["path"] == nil {
-			values = attributes(o["value"], "name", "active", "displayname", "username", "externalid", "id")
+			// Some providers write the parts of a name as "name.givenName" here, too.
+			values = attributes(o["value"], "name", "active", "displayname", "username", "externalid", "id",
+				"name.formatted", "name.givenname", "name.familyname")
 			if len(values) == 0 || op == "remove" {
 				return nil, ErrValue
 			}
