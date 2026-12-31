@@ -96,6 +96,37 @@ func TestScimPgIssuersTogetherLeaveTwoLiveTokens(t *testing.T) {
 	require.ErrorIs(t, err, ErrScimDenied)
 }
 
+// The same where the database's default is repeatable read: an issuer that waited must not count
+// what was there before it waited.
+func TestScimPgIssuersTogetherUnderRepeatableRead(t *testing.T) {
+	ctx := context.Background()
+	f := newSamlPg(t)
+	d := f.directory(t, f.conn)
+	_, _, err := f.issue(d)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Exec(`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET default_transaction_isolation = %L', current_database(), 'repeatable read'); END $$`).Error)
+	pool, err := f.db.DB()
+	require.NoError(t, err)
+	pool.SetMaxIdleConns(0) // the default reaches new sessions only
+	var level string
+	require.NoError(t, f.db.Raw("SHOW transaction_isolation").Scan(&level).Error)
+	require.Equal(t, "repeatable read", level)
+
+	commit := f.hold(t, func(tx *Store) error { _, err := tx.lockScimDirectory(ctx, d.ID, "UPDATE"); return err })
+	issue := func() error { _, _, err := f.issue(d); return err }
+	first, second := async(issue), async(issue)
+	requireWaiting(t, first, "the first issuer")
+	requireWaiting(t, second, "the second issuer")
+	require.NoError(t, commit())
+	one, two := receive(t, first), receive(t, second)
+	if one != nil {
+		one, two = two, one
+	}
+	require.NoError(t, one)
+	require.ErrorIs(t, two, ErrScimTokenLimit)
+	require.EqualValues(t, 2, count(t, f.s, &ScimToken{}))
+}
+
 // A revocation that has returned is final: a write admitted before it has committed, and one
 // that comes after it is refused.
 func TestScimPgRevokeAgainstAnAdmittedWrite(t *testing.T) {

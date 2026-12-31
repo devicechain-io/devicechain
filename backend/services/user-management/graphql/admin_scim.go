@@ -149,9 +149,11 @@ func (r *AdminResolver) RevokeScimToken(ctx context.Context, args struct {
 	return r.sso(ctx).RevokeScimToken(ctx, args.Token, uint(id))
 }
 
-// DeleteScimDirectory deletes a connection's directory (requires user:write).
+// DeleteScimDirectory deletes a connection's directory (requires user:write and what the connection
+// grants: like switching the grants off, it can hand the roles back to the sign-ins, also those of
+// people the directory had removed).
 func (r *AdminResolver) DeleteScimDirectory(ctx context.Context, args struct{ Token, Confirm string }) (bool, error) {
-	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+	if err := r.authorizeScim(ctx, args.Token); err != nil {
 		return false, err
 	}
 	return r.sso(ctx).DeleteScimDirectory(ctx, args.Token, args.Confirm)

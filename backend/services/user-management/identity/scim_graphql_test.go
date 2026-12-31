@@ -73,7 +73,7 @@ func TestScimDirectoriesOverTheWire(t *testing.T) {
 	var mapped any
 	post(t, s.admin, `mutation($c:String!){setIdpRoleMappings(connection:$c,tenant:"acme",mappings:[{group:"ops",role:"boss"}]){token}}`,
 		vars, su, "", "").field(t, "setIdpRoleMappings", &mapped)
-	for _, name := range []string{"createScimDirectory", "issueScimToken", "setScimGrants"} {
+	for _, name := range []string{"createScimDirectory", "issueScimToken", "setScimGrants", "deleteScimDirectory"} {
 		require.Equal(t, "ESCALATION", call(name, writer).code(t), name)
 	}
 

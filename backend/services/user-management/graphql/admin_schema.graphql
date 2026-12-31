@@ -2955,9 +2955,11 @@ type Mutation {
     """
     (Preview: may change in a minor release.) Deletes a connection's SCIM directory for good, with its
     tokens, users and groups. If the directory's groups decided the roles, the access they gave in
-    the tenant is switched off, and on an OpenID Connect connection the sign-ins decide again. The
+    the tenant is switched off, and on an OpenID Connect connection the sign-ins decide again. An
+    access token already issued runs until it expires (15 minutes by default). The
     connection keeps its account links and everything it trusts. Works when SCIM is switched off, too. Returns true if
-    it was deleted and false if the connection has none. Requires user:write.
+    it was deleted and false if the connection has none. Requires user:write. Requires holding every
+    authority the connection grants.
     """
     deleteScimDirectory(
         """(Preview: may change in a minor release.) Token of the connection."""

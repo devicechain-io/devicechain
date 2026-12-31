@@ -6,6 +6,7 @@ package iam
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -172,7 +173,8 @@ func (s *Store) IssueScimToken(ctx context.Context, keys secrets.SecretStore, di
 	}
 	var token ScimToken
 	var raw string
-	err := s.InTransaction(ctx, func(tx *Store) error {
+	// Whoever waited for the directory must count what the one before issued.
+	err := s.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *Store) error {
 		d, err := tx.lockScimDirectory(ctx, directoryID, "UPDATE")
 		if err != nil {
 			return err
