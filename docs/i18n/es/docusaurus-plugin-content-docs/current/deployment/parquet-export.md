@@ -148,10 +148,26 @@ más larga que preveas. Una lectura tardía puede estar a punto de caducar cuand
 
 ## Restaura una copia de seguridad {#restore}
 
-Como operador, mantén los envíos en espera durante la recuperación. Confirma la restauración antes
-de permitir los envíos. Después inicia otra exportación. Haz un volcado completo y restáuralo.
-Nunca cargues solo los datos con inserciones normales en una base de datos en marcha. Podrías
-volver a enviar el historial restaurado o perder el registro de lo que ya se envió.
+Para el primer arranque de recuperación, usa el `dcctl` de la versión que admite la exportación
+a Parquet. Antes de iniciar los servicios, `dcctl bootstrap` pone automáticamente en `RESTORE_HOLD`
+todas las exportaciones abiertas, incluidas las que estaban en pausa o terminando de enviar lecturas.
+Todas dejan de recoger y enviar lecturas. También se invalidan las credenciales guardadas de cada
+destino y el resultado de la prueba de conexión.
+
+Como administrador del inquilino con el permiso `event:export`, consulta `parquetExport` y usa el
+valor más reciente de `expected` para cada cambio.
+
+1. Si la exportación está en `RESTORE_HOLD`, llama a `setParquetExport` con la acción
+   `CONFIRM_RESTORE`. Al confirmar, cierras la exportación y renuncias a enviar las lecturas
+   pendientes. Los archivos ya escritos se quedan en el bucket y los
+   [manifiestos publicados](#files) siguen siendo válidos. Si se agota el tiempo de espera,
+   consulta el estado y vuelve a intentarlo si sigue en `RESTORE_HOLD`.
+2. Para volver a exportar, introduce de nuevo las credenciales del bucket con `saveParquetDestination`
+   y ejecuta `testParquetDestination`. Si la prueba tiene éxito, usa `ENABLE` para iniciar otra exportación en una
+   carpeta nueva. Solo incluirá las lecturas que se guarden a partir de ese momento.
+
+Haz un volcado completo y restáuralo. Si cargas solo los datos con inserciones normales en una
+base de datos en marcha, puedes reenviar el historial o perder el registro de lo que ya enviaste.
 
 ## Elimina un inquilino {#delete}
 
