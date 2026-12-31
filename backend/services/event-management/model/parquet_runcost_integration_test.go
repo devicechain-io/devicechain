@@ -103,8 +103,8 @@ func runCost(b *testing.B, n int, state string) {
 		counts[int64(1+i*(n/2000))] = 1
 	}
 	progress := ParquetProgress{TenantId: "a", RunID: pin.RunID}
-	timed("part: membership check", func() error { return progress.batches(c.DB, pin.ExportID, counts, false) })
-	timed("part: apply counts", func() error { return progress.batches(c.DB, pin.ExportID, counts, true) })
+	timed("part: membership check", func() error { return progress.batches(c.DB, pin.ExportID, counts, "") })
+	timed("part: apply counts", func() error { return progress.batches(c.DB, pin.ExportID, counts, "new_rows") })
 
 	// Every hundredth batch lost its reading, the rest is already published.
 	exec(`UPDATE parquet_run_markers SET new_rows=0, found=(batch_id%100<>0)::int, already_published=(batch_id%100<>0)::int`)
