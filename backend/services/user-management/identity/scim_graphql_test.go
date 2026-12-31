@@ -4,12 +4,11 @@
 package identity_test
 
 import (
-	"bytes"
 	"net/http"
 	"strings"
 	"testing"
 
-	"github.com/rs/zerolog/log"
+	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,11 +38,7 @@ const readScim = `query($c:String!){scimDirectory(token:$c)` + scimFields + `}`
 // The whole of a directory's life over the admin wire: who may take each step, what still works
 // with the switch off, and where a token's value may be seen.
 func TestScimDirectoriesOverTheWire(t *testing.T) {
-	var logged bytes.Buffer
-	prev := log.Logger
-	log.Logger = log.Output(&logged)
-	t.Cleanup(func() { log.Logger = prev })
-
+	logged := identity.CaptureLogs(t)
 	s := newSsoServed(t)
 	s.s.MigrateScim()
 	s.s.Manager.SetScimPreview(true)

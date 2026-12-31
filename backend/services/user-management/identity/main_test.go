@@ -19,6 +19,9 @@ import (
 // the global logger is safe.
 var logSink *dctest.LogSink
 
+// CaptureLogs is logSink.Capture for the tests in package identity_test.
+func CaptureLogs(t *testing.T) *dctest.LogSink { return logSink.Capture(t) }
+
 func TestMain(m *testing.M) {
 	logSink = dctest.InstallLogSink()
 	code := m.Run()

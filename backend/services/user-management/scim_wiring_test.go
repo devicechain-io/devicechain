@@ -4,7 +4,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
@@ -22,8 +21,6 @@ import (
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/devicechain-io/dc-user-management/schema"
-	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -138,12 +135,10 @@ func TestScimWarnsWhenAllCallersShareOneLimit(t *testing.T) {
 		ms := newUserManagementForRoutes(t, scimIssuer)
 		ms.InstanceConfiguration.Infrastructure.Http.TrustedProxies = c.proxies
 		switchScim(t, c.value)
-		var out bytes.Buffer
-		prev := log.Logger
-		log.Logger = zerolog.New(&out)
-		err := registerScimHandlerIfEnabled(nil)
-		log.Logger = prev
-		require.NoError(t, err)
-		require.Equal(t, c.warned, strings.Contains(out.String(), "infrastructure.http.trustedProxies"), "%+v: %s", c, out.String())
+		t.Run(fmt.Sprintf("%s %v", c.value, c.proxies), func(t *testing.T) {
+			logs := logSink.Capture(t)
+			require.NoError(t, registerScimHandlerIfEnabled(nil))
+			require.Equal(t, c.warned, strings.Contains(logs.String(), "infrastructure.http.trustedProxies"), logs.String())
+		})
 	}
 }
