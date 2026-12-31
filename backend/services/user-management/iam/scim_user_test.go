@@ -137,10 +137,6 @@ func TestScimRefusedChanges(t *testing.T) {
 	in.UserName = "new@example.com"
 	_, err = s.UpdateScimUser(ctx, keys, raw, u.ID, u.Version, in)
 	require.ErrorIs(t, err, ErrScimInvalid)
-	in.UserName, in.Active = u.UserName, false
-	_, err = s.UpdateScimUser(ctx, keys, raw, u.ID, u.Version, in)
-	require.ErrorIs(t, err, ErrScimUnsupported)
-	require.ErrorIs(t, s.DeleteScimUser(ctx, keys, raw, u.ID), ErrScimUnsupported)
 	got, err = s.ScimUserByExternalID(ctx, d, in.ExternalID)
 	require.NoError(t, err)
 	require.Equal(t, u.ScimUserInput, got.ScimUserInput)
@@ -194,4 +190,134 @@ func TestScimSubjectOfAnUnlinkedUserIsAConflict(t *testing.T) {
 	require.Equal(t, ErrScimConflict, err)
 	require.EqualValues(t, 1, count(t, s, &ScimUser{}))
 	require.EqualValues(t, 1, count(t, s, &Identity{}), "the refused creation left an identity behind")
+}
+
+func TestScimDeleteTwice(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	_, err = s.AddMembership(ctx, u.IdentityID, d.TenantId, nil)
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID))
+		_, err = s.ScimUserByID(ctx, d, u.ID)
+		require.ErrorIs(t, err, ErrScimNotFound)
+		_, err = s.ScimUserByExternalID(ctx, d, in.ExternalID)
+		require.ErrorIs(t, err, ErrScimNotFound)
+		_, err = s.ScimUserByUserName(ctx, d, in.UserName)
+		require.ErrorIs(t, err, ErrScimNotFound)
+		_, total, err := s.PageScimUsers(ctx, d, 1, 10)
+		require.NoError(t, err)
+		require.Zero(t, total)
+	}
+	id, err := s.IdentityByID(ctx, u.IdentityID)
+	require.NoError(t, err)
+	require.True(t, id.Enabled, "deleted the person's global access")
+	mem, err := s.MembershipByIdentityTenant(ctx, id.ID, d.TenantId)
+	require.NoError(t, err)
+	require.True(t, mem.Enabled, "manual membership disabled")
+	in.UserName = "another@example.com"
+	_, err = s.CreateScimUser(ctx, keys, raw, in)
+	require.ErrorIs(t, err, ErrScimConflict)
+	require.EqualValues(t, 1, count(t, s, &Identity{}))
+	require.ErrorIs(t, s.CreateIdentityLink(ctx, &IdentityLink{
+		IdentityID: id.ID, ConnectionID: d.ConnectionID, Subject: in.ExternalID,
+	}), ErrSubjectLinked)
+}
+
+func TestScimLeaverGroups(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	r := Role{Token: "crew", Scope: ScopeTenant}
+	require.NoError(t, s.CreateRole(ctx, &r))
+	require.NoError(t, s.ReplaceIdpRoleMappings(ctx, d.ConnectionID, d.TenantId, []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
+	check := func(enabled bool) {
+		m, err := s.MembershipByIdentityTenant(ctx, u.IdentityID, d.TenantId)
+		require.NoError(t, err)
+		require.Equal(t, enabled, m.Enabled)
+		require.Equal(t, enabled, len(m.TenantRoles) > 0)
+	}
+	check(true)
+	in.Active = false
+	off, err := s.UpdateScimUser(ctx, keys, raw, u.ID, u.Version, in)
+	require.NoError(t, err)
+	check(false)
+	again, err := s.UpdateScimUser(ctx, keys, raw, u.ID, u.Version, in)
+	require.NoError(t, err)
+	require.Equal(t, off.Version, again.Version)
+	on, err := s.UpdateScimUser(ctx, keys, raw, u.ID, off.Version, u.ScimUserInput)
+	require.NoError(t, err)
+	check(false)
+	current, err := s.ScimGroupByID(ctx, d, g.ID)
+	require.NoError(t, err)
+	require.Greater(t, current.Version, g.Version)
+	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, current.Version, ScimMemberChanges{Add: []string{on.ID}})
+	require.NoError(t, err)
+	check(true)
+	require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID))
+	check(false)
+	_, err = s.UpdateScimUser(ctx, keys, raw, u.ID, on.Version, u.ScimUserInput)
+	require.ErrorIs(t, err, ErrScimVersion)
+	on, err = s.UpdateScimUser(ctx, keys, raw, u.ID, on.Version+1, u.ScimUserInput)
+	require.NoError(t, err)
+	check(false)
+	ids, _, err := s.ScimGroupMembers(ctx, d, g.ID, "", 10)
+	require.NoError(t, err)
+	require.Empty(t, ids, "deleted user's edges survived")
+
+	// An edge assigned while inactive is current, but grants nothing until activation.
+	off, err = s.UpdateScimUser(ctx, keys, raw, u.ID, on.Version, in)
+	require.NoError(t, err)
+	current, err = s.ScimGroupByID(ctx, d, g.ID)
+	require.NoError(t, err)
+	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, current.Version, ScimMemberChanges{Add: []string{u.ID}})
+	require.NoError(t, err)
+	check(false)
+	_, err = s.UpdateScimUser(ctx, keys, raw, u.ID, off.Version, u.ScimUserInput)
+	require.NoError(t, err)
+	check(true)
+}
+
+func TestScimLeaverRollbackAndIsolation(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	other := ssoConnection(t, s, "other", IdpKindTenant)
+	require.NoError(t, s.ReplaceConnectionTenants(ctx, other, []string{d.TenantId}))
+	link := &IdentityLink{IdentityID: u.IdentityID, ConnectionID: other.ID, Subject: u.ExternalID}
+	require.NoError(t, s.CreateIdentityLink(ctx, link))
+	ssoTenant(t, s, "second")
+	for _, tenant := range []string{d.TenantId, "second"} {
+		_, err := s.AddMembership(ctx, u.IdentityID, tenant, nil)
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.MarkMembershipsManagedBy(ctx, u.IdentityID, []string{d.TenantId}, other.ID))
+	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
+	db := s.sys(ctx)
+	require.NoError(t, db.Exec("CREATE TRIGGER refuse_unlink BEFORE DELETE ON iam_identity_links BEGIN SELECT RAISE(ABORT, 'refused'); END").Error)
+	require.ErrorContains(t, s.DeleteScimUser(ctx, keys, raw, u.ID), "refused")
+	got, err := s.ScimUserByID(ctx, d, u.ID)
+	require.NoError(t, err)
+	require.True(t, got.Active)
+	ids, _, err := s.ScimGroupMembers(ctx, d, g.ID, "", 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{u.ID}, ids)
+	require.NoError(t, db.Exec("DROP TRIGGER refuse_unlink").Error)
+	require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID))
+	stands, err := s.IdentityLinkStands(ctx, link.ID, u.IdentityID, other.ID)
+	require.NoError(t, err)
+	require.True(t, stands)
+	for _, tenant := range []string{d.TenantId, "second"} {
+		m, err := s.MembershipByIdentityTenant(ctx, u.IdentityID, tenant)
+		require.NoError(t, err)
+		require.True(t, m.Enabled)
+	}
 }

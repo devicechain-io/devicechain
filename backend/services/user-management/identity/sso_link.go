@@ -225,6 +225,9 @@ func (m *Manager) resolveSsoIdentity(ctx context.Context, conn *iam.IdpConnectio
 			if perr == nil {
 				return m.linkedSsoIdentity(ctx, conn, link)
 			}
+			if errors.Is(perr, iam.ErrSubjectLinked) {
+				return nil, nil, SsoOutcomeRefusedLinkRequired, nil
+			}
 			// Two first sign-ins of one person can race: the loser finds the winner's link and
 			// is held to the same rules as any link, so it is not let past a disable or a
 			// system role granted in between. If another route took the address meanwhile,

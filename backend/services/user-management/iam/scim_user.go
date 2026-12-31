@@ -5,6 +5,7 @@ package iam
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/conflict"
 	"github.com/devicechain-io/dc-microservice/emailaddr"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -25,7 +27,7 @@ var (
 	ErrScimVersion     = errors.New("SCIM version mismatch")
 	ErrScimDomain      = errors.New("domain refused for this connection")
 	ErrScimInvalid     = errors.New("invalid or immutable SCIM value")
-	ErrScimUnsupported = errors.New("SCIM deactivation and deletion are not supported yet")
+	ErrScimUnsupported = errors.New("creating inactive SCIM users is unsupported")
 )
 
 type ScimUserInput struct {
@@ -44,6 +46,7 @@ type ScimUser struct {
 	Version   int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	DeletedAt gorm.DeletedAt
 }
 
 func (ScimUser) TableName() string { return "iam_scim_users" }
@@ -97,13 +100,10 @@ func pageScim[T ScimUser | ScimGroup](ctx context.Context, s *Store, d *ScimDire
 func (s *Store) writeScimUser(ctx context.Context, keys secrets.SecretStore, raw string, in ScimUserInput,
 	write func(*Store, *ScimDirectory, ScimUserInput) (*ScimUser, error)) (*ScimUser, error) {
 	var u *ScimUser
-	err := s.InTransaction(ctx, func(tx *Store) error {
-		d, err := tx.LockScim(ctx, keys, raw)
+	err := s.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *Store) error {
+		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
 			return err
-		}
-		if !in.Active {
-			return ErrScimUnsupported
 		}
 		in.UserName, err = emailaddr.Canonical(in.UserName)
 		if err != nil || len(in.UserName) > 256 || strings.TrimSpace(in.ExternalID) == "" || len(in.ExternalID) > 512 ||
@@ -123,6 +123,16 @@ func (s *Store) writeScimUser(ctx context.Context, keys secrets.SecretStore, raw
 func (s *Store) CreateScimUser(ctx context.Context, keys secrets.SecretStore, raw string, in ScimUserInput) (*ScimUser, error) {
 	return s.writeScimUser(ctx, keys, raw, in, func(tx *Store, d *ScimDirectory, in ScimUserInput) (*ScimUser, error) {
 		db := tx.sys(ctx)
+		if !in.Active {
+			return nil, ErrScimUnsupported
+		}
+		var reserved int64
+		if err := scimUsers(db, d).Unscoped().Where("external_id = ? AND active = ?", in.ExternalID, false).Count(&reserved).Error; err != nil {
+			return nil, err
+		}
+		if reserved != 0 {
+			return nil, ErrScimConflict
+		}
 		// Hold the assertion through provisioning, even if an admin removes it concurrently.
 		err := db.Clauses(clause.Locking{Strength: "SHARE"}).
 			Where("connection_id = ? AND domain = ?", d.ConnectionID, emailaddr.Domain(in.UserName)).Take(&IdpConnectionDomain{}).Error
@@ -164,13 +174,19 @@ func (s *Store) CreateScimUser(ctx context.Context, keys secrets.SecretStore, ra
 	})
 }
 
-// UpdateScimUser takes the complete desired state. Only displayName may change.
+// UpdateScimUser takes the complete desired state. Only an explicit active
+// transition at the current version can restore a previously removed link.
 func (s *Store) UpdateScimUser(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, in ScimUserInput) (*ScimUser, error) {
 	return s.writeScimUser(ctx, keys, raw, in, func(tx *Store, d *ScimDirectory, in ScimUserInput) (*ScimUser, error) {
-		db := tx.sys(ctx)
-		u, err := findScimUser(scimUsers(db, d).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id))
+		u, err := findScimUser(scimUsers(tx.sys(ctx), d).Unscoped().Where("id = ?", id))
 		if err != nil {
 			return nil, err
+		}
+		if u.DeletedAt.Valid && !in.Active {
+			return nil, ErrScimNotFound
+		}
+		if !in.Active && in == u.ScimUserInput && version == u.Version-1 {
+			return u, nil // retry after a lost deactivation response
 		}
 		if u.Version != version {
 			return nil, ErrScimVersion
@@ -178,26 +194,87 @@ func (s *Store) UpdateScimUser(ctx context.Context, keys secrets.SecretStore, ra
 		if in.ExternalID != u.ExternalID || in.UserName != u.UserName {
 			return nil, ErrScimInvalid
 		}
-		if in.DisplayName == u.DisplayName {
+		if in == u.ScimUserInput {
 			return u, nil
 		}
-		u.DisplayName = in.DisplayName
-		u.Version++
-		err = oneRow(scimUsers(db, d).Where("id = ?", id).Select("DisplayName", "Version", "UpdatedAt").Updates(u))
-		return u, err
+		return u, tx.changeScimUser(ctx, d, u, in, false)
 	})
 }
 
-// DeleteScimUser must refuse deletion until it can revoke sessions atomically.
 func (s *Store) DeleteScimUser(ctx context.Context, keys secrets.SecretStore, raw, id string) error {
-	return s.InTransaction(ctx, func(tx *Store) error {
-		d, err := tx.LockScim(ctx, keys, raw)
+	return s.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *Store) error {
+		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ScimUserByID(ctx, d, id); err != nil {
+		u, err := findScimUser(scimUsers(tx.sys(ctx), d).Unscoped().Where("id = ?", id))
+		if err != nil || u.DeletedAt.Valid {
 			return err
 		}
-		return ErrScimUnsupported
+		in := u.ScimUserInput
+		in.Active = false
+		return tx.changeScimUser(ctx, d, u, in, true)
 	})
+}
+
+// The mapping parent already serializes directory writes. As in SyncScimLogin,
+// take the identity, roles and membership before touching the exact link last.
+func (tx *Store) changeScimUser(ctx context.Context, d *ScimDirectory, u *ScimUser, in ScimUserInput, deleting bool) error {
+	db := tx.sys(ctx)
+	transition := u.Active != in.Active || deleting
+	u.ScimUserInput = in
+	if transition {
+		// An inactive user has no grants even under the assertion writer.
+		if err := tx.syncScimGrants(ctx, d, []ScimUser{*u}); err != nil {
+			return err
+		}
+		if !u.Active {
+			edges := db.Model(&scimGroupMember{}).Where("directory_id = ? AND tenant_id = ? AND user_id = ?", d.ID, d.TenantId, u.ID)
+			if err := scimGroups(db, d).Where("id IN (?)", edges.Session(&gorm.Session{}).Select("group_id")).
+				Update("version", gorm.Expr("version + 1")).Error; err != nil {
+				return err
+			}
+			if err := edges.Delete(&scimGroupMember{}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	u.DeletedAt = gorm.DeletedAt{}
+	if deleting {
+		now, err := rdb.WallNow(db, time.Now)
+		if err != nil {
+			return err
+		}
+		u.DeletedAt = gorm.DeletedAt{Time: now, Valid: true}
+	}
+	u.Version++
+	err := oneRow(scimUsers(db, d).Unscoped().Where("id = ?", u.ID).
+		Select("DisplayName", "Active", "DeletedAt", "Version", "UpdatedAt").Updates(u))
+	if err != nil || !transition {
+		return err
+	}
+	if !u.Active {
+		return db.Where("connection_id = ? AND subject = ? AND identity_id = ?", d.ConnectionID, u.ExternalID, u.IdentityID).Delete(&IdentityLink{}).Error
+	}
+	return db.Create(&IdentityLink{ConnectionID: d.ConnectionID, Subject: u.ExternalID, IdentityID: u.IdentityID, CreatedBy: "scim"}).Error
+}
+
+// checkScimSubject keeps JIT and explicit linking from adopting a directory
+// subject even when directory writes and SCIM grants are both off.
+func checkScimSubject(db *gorm.DB, link *IdentityLink) error {
+	var d ScimDirectory
+	if err := db.Where("connection_id = ?", link.ConnectionID).Find(&d).Error; err != nil || d.ID == 0 {
+		return err
+	}
+	u, err := findScimUser(scimUsers(db, &d).Unscoped().Where("external_id = ?", link.Subject))
+	if errors.Is(err, ErrScimNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !u.Active || u.IdentityID != link.IdentityID {
+		return ErrSubjectLinked
+	}
+	return nil
 }

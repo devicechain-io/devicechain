@@ -33,7 +33,7 @@ func TestScimGroupAtomicRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{u.ID}, ids)
 	require.ErrorIs(t, bad, ErrScimInvalid)
-	require.NoError(t, s.sys(ctx).Where("id = ?", u.ID).Delete(&ScimUser{}).Error)
+	require.NoError(t, s.sys(ctx).Unscoped().Where("id = ?", u.ID).Delete(&ScimUser{}).Error)
 	require.Zero(t, count(t, s, &scimGroupMember{}))
 	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), ErrScimVersion)
 }

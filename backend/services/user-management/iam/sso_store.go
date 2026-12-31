@@ -522,7 +522,24 @@ func createIdentityLinkIn(tx *gorm.DB, l *IdentityLink) error {
 	if n > 0 {
 		return ErrIdentityAlreadyLinked
 	}
-	return tx.Create(l).Error
+	return insertSsoLink(tx, l)
+}
+
+// Check after claiming the unique subject. An insert that waited for a
+// concurrent unlink must see the committed reservation or roll back.
+func insertSsoLink(tx *gorm.DB, l *IdentityLink) error {
+	if err := tx.Create(l).Error; err != nil {
+		return err
+	}
+	// Only tenant connections can have directory-owned subjects.
+	var tenant int64
+	if err := tx.Model(&IdpConnection{}).Where("id = ? AND kind = ?", l.ConnectionID, IdpKindTenant).Count(&tenant).Error; err != nil {
+		return err
+	}
+	if tenant == 0 {
+		return nil
+	}
+	return checkScimSubject(tx, l)
 }
 
 // DeleteIdentityLink removes an identity's link on a connection, reporting whether there
@@ -772,6 +789,9 @@ func (s *Store) createProvisionedIdentity(ctx context.Context, id *Identity, l *
 			return err
 		}
 		l.IdentityID = id.ID
+		if jit {
+			return insertSsoLink(tx, l)
+		}
 		return tx.Create(l).Error
 	})
 }

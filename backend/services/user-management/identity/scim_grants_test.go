@@ -21,6 +21,7 @@ func scimLogin(t *testing.T) (*ssoEnv, *iam.ScimDirectory, string, *iam.ScimUser
 	require.NoError(t, db.AutoMigrate(&iam.ScimDirectory{}, &iam.ScimToken{}))
 	require.NoError(t, schema.NewScimUserMigration().Migrate(db))
 	require.NoError(t, schema.NewScimGroupMigration().Migrate(db))
+	require.NoError(t, schema.NewScimLeaverMigration().Migrate(db))
 	e.tenantRole(t, "reader", "device:read")
 	e.tenantRole(t, "writer", "device:write")
 	e.mapping(t, "acme-idp", "acme", "ext", "reader", "ops", "writer")
@@ -121,4 +122,92 @@ func TestScimStoreFailureDuringLoginIsAServerError(t *testing.T) {
 		require.Empty(t, l.Code, table)
 		require.Equal(t, 1, e.metrics.count("acme-idp", SsoOutcomeServerError), "%s: %v", table, e.metrics.logins)
 	}
+}
+
+func TestScimDeleteDuringSignIn(t *testing.T) {
+	e, _, raw, u := scimLogin(t)
+	ctx := t.Context()
+	landing, verifier, _, _ := e.signIn(t, "acme-idp", "nia", newcomer)
+	require.NotEmpty(t, landing.Code)
+	// Commit after redemption read the exact link, before it records the session.
+	deleted := false
+	require.NoError(t, e.db().Callback().Query().After("gorm:query").Register("test:leaver", func(db *gorm.DB) {
+		if !deleted && db.Statement.Table == "iam_identity_links" {
+			deleted = true
+			require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID))
+		}
+	}))
+	got, err := e.m.CompleteSso(ctx, landing.Code, verifier)
+	require.True(t, deleted)
+	require.Error(t, err)
+	require.Nil(t, got)
+	require.False(t, e.membership(t, newcomer, "acme").Enabled)
+}
+
+func TestScimDeleteBeforeRedemption(t *testing.T) {
+	e, d, raw, u := scimLogin(t)
+	ctx := t.Context()
+	l, verifier, _, _ := e.signIn(t, "acme-idp", "nia", newcomer)
+	require.NotEmpty(t, l.Code)
+	require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID))
+	_, err := e.m.CompleteSso(ctx, l.Code, verifier)
+	require.ErrorIs(t, err, ErrSsoCodeInvalid)
+	// Neither turning off directory writes nor a changed address permits JIT reuse.
+	require.NoError(t, e.sysDB().Model(d).Update("active", false).Error)
+	l, _, _, _ = e.signIn(t, "acme-idp", "nia", linkedEmail)
+	require.Empty(t, l.Code)
+	_, err = e.store.IdentityByEmail(ctx, linkedEmail)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestScimLeaverManualAccess(t *testing.T) {
+	e, d, raw, u := scimLogin(t)
+	ctx := t.Context()
+	_, err := e.admin.SetPassword(ctx, newcomer, "pw-1")
+	require.NoError(t, err)
+	_, err = e.admin.AddMembership(ctx, newcomer, "acme", nil)
+	require.NoError(t, err)
+	_, password := e.login(t, newcomer, "pw-1")
+	got, _ := e.signInOK(t, "acme-idp", "nia", newcomer)
+	pair, err := e.m.SelectTenant(ctx, got.IdentityToken, "acme")
+	require.NoError(t, err)
+	oauth := e.oauthSession(t, got.IdentityToken)
+	_, old := e.sessionOf(t, got.IdentityToken)
+	in := u.ScimUserInput
+	in.Active = false
+	off, err := e.store.UpdateScimUser(ctx, e.m.secrets, raw, u.ID, u.Version, in)
+	require.NoError(t, err)
+	require.True(t, e.membership(t, newcomer, "acme").Enabled, "manual membership disabled")
+	_, err = e.m.Refresh(ctx, password.RefreshToken)
+	require.NoError(t, err)
+	_, err = e.m.Refresh(ctx, pair.RefreshToken)
+	require.ErrorIs(t, err, ErrInvalidToken, "refresh ignored revoked link")
+	_, err = e.refreshOAuth(oauth.RefreshToken)
+	assertOAuthErrorCode(t, err, "invalid_grant")
+	_, err = e.store.UpdateScimUser(ctx, e.m.secrets, raw, u.ID, off.Version, u.ScimUserInput)
+	require.NoError(t, err)
+	link, err := e.store.LinkBySubject(ctx, d.ConnectionID, u.ExternalID)
+	require.NoError(t, err)
+	require.NotEqual(t, old.LinkID, link.ID, "reactivation reused link")
+	_, err = e.m.SelectTenant(ctx, got.IdentityToken, "acme")
+	require.ErrorIs(t, err, ErrInvalidToken)
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+}
+
+func TestScimDeleteAfterResolution(t *testing.T) {
+	e, _, raw, u := scimLogin(t)
+	ctx := t.Context()
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+	require.True(t, e.membership(t, newcomer, "acme").Enabled)
+	deleted := false
+	require.NoError(t, e.db().Callback().Query().After("gorm:query").Register("test:resolved", func(db *gorm.DB) {
+		if !deleted && db.Statement.Table == "iam_identity_links" {
+			deleted = true
+			require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID))
+		}
+	}))
+	l, _, _, _ := e.signIn(t, "acme-idp", "nia", newcomer)
+	require.True(t, deleted)
+	require.Empty(t, l.Code)
+	require.False(t, e.membership(t, newcomer, "acme").Enabled)
 }
