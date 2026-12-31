@@ -15,6 +15,7 @@ import { formatDateTime, formatNumber } from '@/lib/format';
 import { presenceKind } from '@/lib/presence';
 import { AlarmSeverityBadge, AlarmStatusBadge } from '@/routes/alarms/badges';
 import { Revealed } from '@/routes/approvals/UntrustedText';
+import { AckOffer } from './AckProposals';
 
 // Three things look different on purpose: UNKNOWN (it could not be read) is a dashed box with a
 // question mark, ABSENT (no such record for this person) and EMPTY (read, and there is none) are
@@ -146,6 +147,7 @@ function Alarms({ alarms, devices }: { alarms: AssistantAlarms | null; devices?:
             <p className="text-xs text-muted-foreground">{t('raised', { time: formatDateTime(alarm.raisedTime) })}</p>
             {!alarm.holdKnown ? <p className="text-xs">{t('holdUnknown')}</p>
               : alarm.heldUntil && <p className="text-xs">{t('heldUntil', { time: formatDateTime(alarm.heldUntil) })}</p>}
+            <AckOffer alarm={alarm} />
           </>
         )}
       </List>

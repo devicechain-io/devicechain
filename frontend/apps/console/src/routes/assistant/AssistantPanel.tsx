@@ -12,6 +12,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { serverErrorCode } from '@/i18n/signInError';
 import { isAvailableAfterUpgrade } from '@/lib/api/rolling-upgrade';
+import { AckProposals } from './AckProposals';
 import { Answer } from './Answer';
 import type { Conversation, Turn } from './useConversation';
 
@@ -80,14 +81,14 @@ export default function AssistantPanel({ conversation, close }: { conversation: 
               </ul>
             </div>
           ) : (
-            <ol className="space-y-6">
+            <AckProposals conversation={conversation}><ol className="space-y-6">
               {turns.map((turn) => (
                 <li key={turn.id} ref={turn === last ? latest : undefined} className="space-y-3">
                   <p className="ms-8 rounded-md bg-muted px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere"><span className="sr-only">{t('youAsked')} </span>{turn.question}</p>
                   <Reply turn={turn} />
                 </li>
               ))}
-            </ol>
+            </ol></AckProposals>
           )}
         </div>
         <p role="status" className="sr-only">{last?.state === 'asking' ? t('asking') : last?.state === 'answered' ? t('answerReady') : ''}</p>
