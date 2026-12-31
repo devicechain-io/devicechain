@@ -592,6 +592,9 @@ func (m *Manager) AgentActuationDecision(ctx context.Context, claims *auth.Claim
 	if !holdsProposalAuthority(claims) {
 		return agentpolicy.Decision{}, fmt.Errorf("%w: agentActuationDecision answers only an agent's token", auth.ErrForbidden)
 	}
+	if claims.ClientId == auth.ConsoleAssistantClientID && req.Kind != agentpolicy.KindAlarmAck {
+		return agentpolicy.Decision{}, auth.ErrForbidden
+	}
 	var result agentpolicy.Decision
 	err := m.iam.ReadSnapshot(ctx, func(ctx context.Context) error {
 		req.Client = claims.ClientId
