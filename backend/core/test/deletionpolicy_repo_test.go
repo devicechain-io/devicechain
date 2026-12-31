@@ -87,6 +87,8 @@ var repositoryDeletionPolicies = map[string]deletionPolicy{
 		deletionHistory, "Write-time state-change payload records OccurredTime and event/payload identity; DataLifecyclePolicy retention bounds history when enabled. A read by a reused token returns only rows whose stored parent was received at or after its latest recorded deletion."},
 	"backend/services/event-management/model/failed_events.go:FailedEventRecord": {
 		deletionHistory, "Failure index records occurrence-time diagnostics rather than current device state; DataLifecyclePolicy.FailedEventRetentionDays always ages these out, including history for a reused token."},
+	"backend/services/event-management/model/parquet_read.go:ParquetMeasurement": {
+		deletionHistory, "Parquet reads historical MeasurementEvent rows under their retention policy even after device deletion. Balance stores only marker counts and time bounds in parquet_gaps. Tenant purge erases those rows directly by tenant_id."},
 	"backend/services/event-management/model/scope_rules.go:eventAnchorKey": {
 		deletionPurge, "Read shape of the event_anchors table; EntityAnchorReconciler and DeleteAnchorsForEntity remove the underlying EventAnchor rows strictly before DeletedTime, with an orphan sweep for missing entities."},
 	"backend/services/event-management/model/usage.go:tenantUsageDeviceRow": {

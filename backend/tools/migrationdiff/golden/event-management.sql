@@ -19,6 +19,8 @@ ALTER TABLE ONLY "event-management".events
  ADD CONSTRAINT events_pkey PRIMARY KEY (tenant_id, occurred_time, event_id);
 ALTER TABLE ONLY "event-management".parquet_exports
  ADD CONSTRAINT parquet_exports_pkey PRIMARY KEY (tenant_id);
+ALTER TABLE ONLY "event-management".parquet_gaps
+ ADD CONSTRAINT parquet_gaps_pkey PRIMARY KEY (tenant_id, run_id, batch_id);
 ALTER TABLE ONLY "event-management".parquet_jobs
  ADD CONSTRAINT parquet_jobs_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "event-management".parquet_markers
@@ -299,6 +301,19 @@ CREATE TABLE "event-management".parquet_exports (
  coverage_start timestamp with time zone NOT NULL,
  revision bigint NOT NULL,
  incarnation timestamp with time zone NOT NULL
+);
+CREATE TABLE "event-management".parquet_gaps (
+ tenant_id character varying(128) NOT NULL,
+ run_id text NOT NULL,
+ batch_id bigint NOT NULL,
+ earliest timestamp with time zone NOT NULL,
+ latest timestamp with time zone NOT NULL,
+ expected bigint NOT NULL,
+ new_rows bigint NOT NULL,
+ already_published bigint NOT NULL,
+ missing bigint NOT NULL,
+ reason text NOT NULL,
+ CONSTRAINT parquet_gaps_reason CHECK ((reason = 'SOURCE_MISSING'::text))
 );
 CREATE TABLE "event-management".parquet_jobs (
  tenant_id character varying(128) NOT NULL,
