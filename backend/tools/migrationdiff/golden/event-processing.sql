@@ -70,7 +70,8 @@ CREATE TABLE "event-processing".detect_snapshots (
  watermark timestamp with time zone NOT NULL,
  payload bytea NOT NULL,
  updated_at timestamp with time zone,
- fall_floors bytea
+ fall_floors bytea,
+ averages bytea
 );
 CREATE TABLE "event-processing".detect_stream_topology (
  id character varying(32) NOT NULL,

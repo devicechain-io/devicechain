@@ -295,6 +295,11 @@ func (rp *ResolvedEventsProcessor) applyTenantPurge(tenant string) tenantPurgeRe
 		rp.dirty = true
 		n += int64(evicted)
 	}
+	// The averaged readings are serialized with the engine, so they too need the checkpoint.
+	if windows := rp.averages.RemoveTenant(tenant); windows > 0 {
+		rp.dirty = true
+		n += int64(windows)
+	}
 
 	if rp.armer != nil {
 		n += int64(rp.armer.RemoveTenant(tenant))

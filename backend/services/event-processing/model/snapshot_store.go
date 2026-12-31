@@ -126,6 +126,7 @@ func (s *SnapshotStore) Save(ctx context.Context, snap *DetectSnapshot) error {
 				// refused above must not move the floors either, and a writer that commits must
 				// leave the two describing one engine.
 				"fall_floors": snap.FallFloors,
+				"averages":    snap.Averages,
 			}).Error
 	})
 }
