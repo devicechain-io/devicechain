@@ -1,3 +1,12 @@
 {
-  "title": "Gebäude"
+  "title": "Gebäude",
+  "floors": "Stockwerke",
+  "notRead": "Nicht gelesen",
+  "state_alarm": "Alarm",
+  "state_warning": "Warnung",
+  "state_reporting": "Sendet",
+  "state_silent": "Kein Messwert",
+  "place": "{{right}} m rechts, {{ahead}} m voraus",
+  "placePixels": "{{right}} Pixel von links, {{ahead}} von unten",
+  "device": "Gerät"
 }

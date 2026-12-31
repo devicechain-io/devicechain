@@ -1,3 +1,12 @@
 {
-  "title": "建筑"
+  "title": "建筑",
+  "floors": "楼层",
+  "notRead": "未读取",
+  "state_alarm": "告警",
+  "state_warning": "警告",
+  "state_reporting": "有数据",
+  "state_silent": "无读数",
+  "place": "右 {{right}} 米，前 {{ahead}} 米",
+  "placePixels": "距左侧 {{right}} 像素，距底部 {{ahead}} 像素",
+  "device": "设备"
 }
