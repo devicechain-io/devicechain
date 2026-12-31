@@ -620,7 +620,10 @@ func configureIntentPreviews(api *model.Api) error {
 	if api.IntentActing, err = config.IntentExecutionPreviewEnabled(os.Getenv); err != nil {
 		return err
 	}
-	api.OutcomePreview, err = outcome.PreviewEnabled()
+	if api.OutcomePreview, err = outcome.PreviewEnabled(); err != nil {
+		return err
+	}
+	api.LiveAverages, err = config.LiveAveragesPreviewEnabled(os.Getenv)
 	return err
 }
 
@@ -661,6 +664,18 @@ func buildApis(nmgr *messaging.NatsManager, rdbm *rdb.RdbManager, key *credentia
 		return nil, nil, err
 	}
 	if api.Areas3D, err = model.Areas3DPreviewEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingsPreviewEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingV2WritesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingV3WritesEnabled(os.Getenv); err != nil {
+		return nil, nil, err
+	}
+	if _, err = model.BuildingRoomFencesEnabled(os.Getenv); err != nil {
 		return nil, nil, err
 	}
 	if err := api.ConfigureZones3D(os.Getenv); err != nil {
@@ -809,7 +824,7 @@ func createPublishWriters(nmgr *messaging.NatsManager) error {
 
 	ResolvedRoundPublisher = nil
 	if resolvedEnvelopesOn() {
-		rounds, err := nmgr.NewRoundPublisher(streams.ResolvedEvents)
+		rounds, err := nmgr.NewRoundPublisher(streams.ResolvedEvents, messaging.WriterResolution)
 		if err != nil {
 			return err
 		}
@@ -1550,6 +1565,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 		GovernanceRefreshes: true,
 		Rdb: &service.RdbSpec{
 			AppendOnly: []any{&model.GeoFenceSetVersion{}, &model.GeoFenceGeometryBlob{},
+				&model.BuildingVersion{},
 				&model.DeviceProfileVersion{}, &model.DeviceProfileActivation{}, &model.EntityGroupVersion{}, &model.AssetTypeVersion{},
 				&model.DeviceConfigurationRevision{}, &model.DeviceConfigurationReport{},
 				&model.FleetOperation{}, &model.FleetOperationRuntime{}, &model.FleetOperationContract{}, &model.FleetOperationLine{}, &model.FleetOperationEvent{},
@@ -1722,6 +1738,8 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err = wireRevocation(Api, Configuration, Microservice, Microservice.InstanceConfiguration.Infrastructure); err != nil {
 				return err
 			}
+			wireBuildingPictures(ctx, Api, Microservice)
+			wireReportedPositions(Api, Microservice.InstanceConfiguration.Infrastructure.DeviceState.Endpoint())
 			Api.GeoFenceCapRefusals = processor.NewGeoFenceCapRefusalCounter(
 				Microservice.NewCounterVec(
 					"geofence_cap_refusals_total",

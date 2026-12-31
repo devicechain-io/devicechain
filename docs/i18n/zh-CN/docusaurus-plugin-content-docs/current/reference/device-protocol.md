@@ -71,16 +71,19 @@ Schema 表达不了的内容：
 | 网关后设备的[事件](#device-event) | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/events` |
 | 发往网关后设备的[命令](#command-delivery) | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/agent-commands` |
 | 该设备的[命令应答](#command-response) | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/responses` |
+| 发往该设备的[配置](../guides/connecting-a-device.md#reserved-device-topics)，封装在网关信封中（预览） | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/desired` |
+| 该设备的配置上报，封装在网关信封中（预览） | 网关 → 平台 | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/reports` |
 | 事件被拒绝的通知 | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/notices` |
 | 平台已持有事件的接受确认 | 平台 → 网关 | `{instanceId}/{tenant}/gateways/{gatewayToken}/accepts` |
 
 - 网关命名空间中的命令就是普通的[命令交付](#command-delivery)，另有供网关使用的可选字段：`expiresAt` 表示命令何时结束；`storeId` 是命令所属的网关自身存储，存储不同的网关不得交付它；`deviceIncarnation` 是十进制字符串，当令牌转给另一台设备时会增大；`repeated` 在重发的命令上为 `true`。相同的 `dispatchNonce` 出现两次即为同一条命令：网关不得再次把它交给设备。只有当网关的 `edge.status` 报告声明了 `commandsEnabled` 并给出其 `storeId` 之后，才会向它发送命令。（预览）
-- 网关只被授权在**自己的**令牌下发布（`devices/` 之后可以是任意子设备令牌），并且只订阅自己的通知和接受确认。它不能在其他网关或其他租户的命名空间中发布，也不能在子设备自己的主题上发布。无论网关代表多少台设备，授权的大小都相同，并且每台设备都持有该授权，因此给网关分配第一台设备不需要重连。
+- 网关只被授权在**自己的**令牌下发布（`devices/` 之后可以是任意子设备令牌），并且只订阅自己的通知和接受确认，以及自己令牌下的 `agent-commands` 和 `desired` 主题。它不能在其他网关或其他租户的命名空间中发布，也不能在子设备自己的主题上发布。无论网关代表多少台设备，授权的大小都相同，并且每台设备都持有该授权，因此给网关分配第一台设备不需要重连。
 - 只有当主题中指明的设备存在、**已分配给该网关**，并且网关已启用时，平台才接受事件。否则平台以原因 `NotGatewayChild`（见[下文](#rejections-after-acceptance)）拒绝事件，并向网关发送通知。无论哪种情况，消息代理都会确认该发布，因为 MQTT 3.1.1 无法拒绝发布。
 - 身份由主题加分配决定，正文不携带身份：此命名空间上携带 `credentialType`、`credentialId` 或 `credentialSecret` 的事件会被拒绝，正文 `device` 指向其他设备的事件也会被拒绝。事件归属于子设备，已解析的事件还会携带网关的令牌。
 - 通知为 `{"altId", "device", "reason"}`。除 `not_gateway_child` 外，原因 `over_ceiling` 表示平台收到了事件，但因租户超过摄取上限而丢弃；该事件未被存储，可以放心重发。接受确认为 `{"altIds": [...]}`：已持久保存在平台流上的事件的幂等键，批量发送。两者都是尽力而为，不带载荷。网关删除已缓冲的事件时，应依据接受确认，而不是消息代理的确认；从未收到接受确认的网关会以同一 `altId` 重发该事件，平台只会存储一次。
 - 通知是一个 JSON 对象：`{"altId": "...", "device": "...", "reason": "not_gateway_child"}`。它不带载荷，也不存储，因此发送时离线的网关收不到。拒绝的记录是 `failed-events` 流。
-- 授权还覆盖该命名空间下的 `responses` 和 `reports`，以及订阅 `commands` 和 `desired`，但目前没有任何组件读取或发送它们。请只发布**事件**。
+- `desired` 和 `reports` 上的载荷不是设备自己的消息，而是网关信封：一个包含 `v`、`sessionId`、`assignmentId`、`attemptId` 和 `message`（base64 编码的设备消息）的 JSON 对象。[边缘代理](../deployment/edge-services.md#gateway-identity)负责处理它；其后面的设备使用普通的设备主题。
+- 授权还覆盖订阅该命名空间下的 `commands`，但不会向那里发送任何内容。
 
 ## eSIM 清单 {#esim-inventory}
 
@@ -160,7 +163,7 @@ Schema 表达不了的内容：
 
 #### Location {#location-payload}
 
-每个位置字段都是 JSON **字符串**，包括数值字段。每个值都必须能解析为其范围内的有限数值。
+每个位置字段都是 JSON **字符串**，包括数值字段。除 `verticalAccuracy` 外，每个值都必须能解析为其范围内的有限数值；`verticalAccuracy` 不满足时会被忽略。
 
 | 字段 | 类型 | 必填 | 含义 | 范围 |
 | --- | --- | --- | --- | --- |
@@ -169,6 +172,7 @@ Schema 表达不了的内容：
 | `entries[].longitude` | string | 是 | WGS84 十进制度 | −180 到 180 |
 | `entries[].elevation` | string | 否 | 高于 WGS84 **椭球面**的米数，而非高于平均海平面 | 绝对值 ≤ 99999999 |
 | `entries[].accuracy` | string | 否 | 水平精度，米 | 0 到 99999999 |
+| `entries[].verticalAccuracy` | string | 否 | `elevation` 的误差，米。只随最后已知位置保存，不进入位置历史 | 0 到 99999999；其他任何值视为未上报，定位点仍会保留 |
 | `entries[].speed` | string | 否 | 米每秒 | 0 到 99999999 |
 | `entries[].heading` | string | 否 | 自真北起顺时针的度数 | 0 到 360（不含 360）；359.99995 及以上会被拒绝 |
 | `entries[].occurredTime` | string，RFC 3339 | 否 | 该定位点的时刻 | |

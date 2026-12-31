@@ -68,7 +68,7 @@ func TestPubAckDuplicateNamesTheOriginalOnAClusteredStream(t *testing.T) {
 		if got.err != nil || !got.ack.Duplicate || got.ack.Sequence != original {
 			t.Fatalf("a publisher on server %d: %+v, want a duplicate naming sequence %d", i, got, original)
 		}
-		rp, err := nmgr.NewRoundPublisher(streams.ResolvedEvents)
+		rp, err := nmgr.NewRoundPublisher(streams.ResolvedEvents, WriterResolution)
 		if err != nil {
 			t.Fatal(err)
 		}

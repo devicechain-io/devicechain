@@ -825,6 +825,7 @@
   "boardFromProfileSummaryCommands_one": "{{count}} command button",
   "boardFromProfileSummaryCommands_other": "{{count}} command buttons",
   "boardFromProfileMeasurementsLeftOut": "Showing {{shown}} of {{total}} measurements. Add the rest in the editor.",
+  "boardFromProfileHistoryOnlyLeftOut": "Left out because they only work on stored readings so far (Preview): {{keys}}.",
   "boardFromProfileCommandsLeftOut_one": "{{count}} command was left out because sending it from a board is not safe (it is disruptive or its impact is unknown).",
   "boardFromProfileCommandsLeftOut_other": "{{count}} commands were left out because sending them from a board is not safe (they are disruptive or their impact is unknown).",
   "boardFromProfileNoDevice": "This type has no devices yet, so the selector starts unbound.",

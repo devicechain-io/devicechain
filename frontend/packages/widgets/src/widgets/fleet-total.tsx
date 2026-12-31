@@ -34,7 +34,7 @@ import {
   type AggregateStreamState,
   type WidgetProps,
 } from '@devicechain/widget-sdk';
-import type { WidgetInstance } from '@devicechain/dashboards';
+import { formatUnit, type WidgetInstance } from '@devicechain/dashboards';
 
 import { fleetFigure, fleetStat, formatFleetFigure, type FleetCardState } from '../fleet-total-model';
 import { coverageLine, fleetTotalStrings } from '../fleet-total-strings';
@@ -109,7 +109,7 @@ export function FleetTotal({ widget, state }: { widget: WidgetInstance; state: F
             {figure.kind === 'value' ? (
               <LevelReadout
                 text={formatFleetFigure(figure.value, stat === 'count' ? 0 : precision, locale)}
-                unit={figure.unit ?? undefined}
+                unit={formatUnit(figure.unit) || undefined}
                 color={levelColor(severity, band?.level)}
                 size={{ width: size.width, height: Math.round(size.height * 0.4) }}
                 scale={scale}

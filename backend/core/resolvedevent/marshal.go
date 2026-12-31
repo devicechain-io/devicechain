@@ -137,14 +137,15 @@ func MarshalPayloadForLocationsEvent(payload *ResolvedLocationsPayload, format e
 	for _, entry := range payload.Entries {
 		nanos, text := marshalEntryTime(entry.OccurredTime, format)
 		pbentry := &PResolvedLocationEntry{
-			Latitude:     entry.Latitude,
-			Longitude:    entry.Longitude,
-			Elevation:    entry.Elevation,
-			Accuracy:     entry.Accuracy,
-			Speed:        entry.Speed,
-			Heading:      entry.Heading,
-			Occurred:     nanos,
-			OccurredTime: text,
+			Latitude:         entry.Latitude,
+			Longitude:        entry.Longitude,
+			Elevation:        entry.Elevation,
+			Accuracy:         entry.Accuracy,
+			Speed:            entry.Speed,
+			Heading:          entry.Heading,
+			Occurred:         nanos,
+			OccurredTime:     text,
+			VerticalAccuracy: entry.VerticalAccuracy,
 		}
 		pbpayload.Entries = append(pbpayload.Entries, pbentry)
 	}
@@ -218,13 +219,14 @@ func UnmarshalPayloadForLocationsEvent(encoded []byte, envelope time.Time) (*Res
 			return nil, terr
 		}
 		entry := ResolvedLocationEntry{
-			Latitude:     pbentry.Latitude,
-			Longitude:    pbentry.Longitude,
-			Elevation:    pbentry.Elevation,
-			Accuracy:     pbentry.Accuracy,
-			Speed:        pbentry.Speed,
-			Heading:      pbentry.Heading,
-			OccurredTime: occurred,
+			Latitude:         pbentry.Latitude,
+			Longitude:        pbentry.Longitude,
+			Elevation:        pbentry.Elevation,
+			Accuracy:         pbentry.Accuracy,
+			Speed:            pbentry.Speed,
+			Heading:          pbentry.Heading,
+			OccurredTime:     occurred,
+			VerticalAccuracy: pbentry.VerticalAccuracy,
 		}
 		entries = append(entries, entry)
 	}
@@ -456,6 +458,8 @@ func resolvedFromWire(pbevent *PResolvedEvent, deviceTypeToken, profileVersionTo
 		SourceDeviceToken:    pbevent.SourceDeviceToken,
 		DeviceIncarnation:    pbevent.DeviceIncarnation,
 		UnitGeneration:       pbevent.UnitGeneration,
+		Averages:             pbevent.Averages,
+		AverageOf:            pbevent.AverageOf,
 		RecoverySource:       pbevent.RecoverySource,
 		SenderPrincipalKind:  pbevent.SenderPrincipalKind,
 		SenderPrincipalId:    pbevent.SenderPrincipalId,

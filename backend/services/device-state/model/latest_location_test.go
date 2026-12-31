@@ -61,13 +61,14 @@ func TestLatestLocationRoundTripsEveryField(t *testing.T) {
 	t0 := time.Date(2026, 8, 9, 14, 32, 17, 0, time.UTC)
 
 	if err := api.MergeLatestLocations(ctx, "dozer-01", []LatestLocationInput{{
-		Latitude:     nf(41.87231954),
-		Longitude:    nf(-87.62819473),
-		Elevation:    nf(179.6231),
-		Accuracy:     nf(3.8417),
-		Speed:        nf(12.9053),
-		Heading:      nf(217.6384),
-		OccurredTime: t0,
+		Latitude:         nf(41.87231954),
+		Longitude:        nf(-87.62819473),
+		Elevation:        nf(179.6231),
+		Accuracy:         nf(3.8417),
+		VerticalAccuracy: nf(0.3562),
+		Speed:            nf(12.9053),
+		Heading:          nf(217.6384),
+		OccurredTime:     t0,
 	}}); err != nil {
 		t.Fatalf("merge: %v", err)
 	}
@@ -82,6 +83,7 @@ func TestLatestLocationRoundTripsEveryField(t *testing.T) {
 		{"longitude", got.Longitude, -87.62819473},
 		{"elevation", got.Elevation, 179.6231},
 		{"accuracy", got.Accuracy, 3.8417},
+		{"vertical accuracy", got.ReportedVerticalAccuracy(), 0.3562},
 		{"speed", got.Speed, 12.9053},
 		{"heading", got.Heading, 217.6384},
 	} {
@@ -212,6 +214,7 @@ func TestLatestLocationNullOptionalsStayNull(t *testing.T) {
 	}{
 		{"elevation", got.Elevation},
 		{"accuracy", got.Accuracy},
+		{"vertical accuracy", got.VerticalAccuracy},
 		{"speed", got.Speed},
 		{"heading", got.Heading},
 	} {
@@ -301,5 +304,24 @@ func TestLatestLocationsByDeviceTokenOmitsNeverLocated(t *testing.T) {
 	}
 	if len(found) != 1 || found[0].DeviceToken != "located-1" {
 		t.Fatalf("expected only the located device, got %d rows: %+v", len(found), found)
+	}
+}
+
+// The stored range of heights covers the reported one after both columns round to four decimals.
+func TestStoredVerticalAccuracyNeverShrinks(t *testing.T) {
+	for _, tc := range []struct{ elevation, vertical, want float64 }{
+		{0.1, 0.10004, 0.1001}, {0.1, 0.1, 0.1}, {3, 0.35, 0.35}, {3, 0, 0}, {3, 0.0007, 0.0007},
+		{0.10004, 0.1, 0.1001}, {0.09996, 0.1, 0.1001}, {-0.10004, 0.1, 0.1001}, {0.10004, 0, 0.0001},
+		{0.10005, 0.10005, 0.1001}, {0.10005, 0.10006, 0.1002}, {-99999999, 99999999, 99999999},
+	} {
+		if got := storedVerticalAccuracy(nf(tc.vertical), nf(tc.elevation)); got != nf(tc.want) {
+			t.Errorf("elevation %v, error %v: stored %v, want %v", tc.elevation, tc.vertical, got, tc.want)
+		}
+	}
+	if got := storedVerticalAccuracy(nf(0.10004), sql.NullFloat64{}); got != nf(0.1001) {
+		t.Errorf("no elevation: %v", got)
+	}
+	if got := storedVerticalAccuracy(sql.NullFloat64{}, nf(0.10004)); got.Valid {
+		t.Errorf("no error reported: %v", got)
 	}
 }

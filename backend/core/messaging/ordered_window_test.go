@@ -299,3 +299,35 @@ func TestWritersOnOneSuffixCountUnderTheirOwnLabel(t *testing.T) {
 		t.Fatalf("the resolution writer published nothing and was charged %v duplicates", got)
 	}
 }
+
+func TestRoundPublisherDuplicateByWriter(t *testing.T) {
+	for _, tc := range []struct {
+		suffix string
+		writer PublishWriter
+		other  PublishWriter
+	}{
+		{streams.InboundEvents, WriterCapture, WriterResolution},
+		{streams.ResolvedEvents, WriterResolution, WriterCapture},
+	} {
+		t.Run(string(tc.writer), func(t *testing.T) {
+			nmgr, _ := metricsManager(t, startEmbeddedServer(t))
+			rp, err := nmgr.NewRoundPublisher(tc.suffix, tc.writer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := Message{Value: []byte("a"), DedupID: EnvelopeDedupID("G", orderedTenant, 7, 1)}
+			for _, duplicate := range []bool{false, true} {
+				ack, err := rp.Publish(orderedCtx(), msg)
+				if err != nil || ack.Duplicate != duplicate {
+					t.Fatalf("round 1 publish: %+v, %v, want duplicate=%t", ack, err, duplicate)
+				}
+			}
+			count := func(w PublishWriter) float64 {
+				return testutil.ToFloat64(nmgr.metrics.publishDuplicates.WithLabelValues(tc.suffix, string(w)))
+			}
+			if count(tc.writer) != 1 || count(tc.other) != 0 {
+				t.Fatalf("%s duplicates = %v, %s duplicates = %v, want 1 and 0", tc.writer, count(tc.writer), tc.other, count(tc.other))
+			}
+		})
+	}
+}

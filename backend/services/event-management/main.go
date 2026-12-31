@@ -30,10 +30,16 @@ import (
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
 	"github.com/devicechain-io/dc-microservice/usagefeed"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 )
 
 var (
+	stopAverages   context.CancelFunc
+	averagesDone   chan struct{}
+	missingParents prometheus.Counter
+	averagesHold   *storehold.Holder
+
 	failedReplay     *processor.FailedReplay
 	stopFailedReplay context.CancelFunc
 	replayBroker     *messaging.NatsManager
@@ -146,6 +152,8 @@ func parseConfiguration() error {
 // registry panics. Initialize is where the process's own singletons are made, which is
 // what makes this the safe half; messaging.NewNatsManager carries the reasoning.
 func buildMetrics() {
+	missingParents = Microservice.NewCounter("average_parent_missing_total",
+		"Averages dropped because their reading was never stored although event persistence had passed it.")
 	graphql.InitLiveSubscriptionMetrics(Microservice)
 	AnalyticsMetrics = model.NewAnalyticsMetrics(Microservice)
 	PersistMetrics = processor.NewPersistMetrics(Microservice)
@@ -304,6 +312,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		return err
 	}
 	FailedEventsReader = fevread
+	averagesHold = storehold.New(Microservice, "calculated-averages", storehold.RDBProbe(RdbManager))
 	FailedEventsIndexer = newFailedEventsIndexer(FailedEventsReader)
 	return FailedEventsIndexer.Initialize(context.Background())
 }
@@ -778,11 +787,27 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}
 	}
 
+	work, cancel := context.WithCancel(context.Background())
+	stopAverages = cancel
+	done := make(chan struct{})
+	averagesDone = done
+	go func() {
+		defer close(done)
+		processor.RunAverages(work, NatsManager, Api, averagesHold, missingParents)
+	}()
 	return nil
 }
 
 // Called before microservice has been stopped.
 func beforeMicroserviceStopped(ctx context.Context) error {
+	if stopAverages != nil {
+		stopAverages()
+		select {
+		case <-averagesDone:
+		case <-ctx.Done():
+			log.Warn().Msg("Calculated averages reader still stopping")
+		}
+	}
 	if shareReaderServer != nil {
 		if err := shareReaderServer.Shutdown(ctx); err != nil {
 			return err

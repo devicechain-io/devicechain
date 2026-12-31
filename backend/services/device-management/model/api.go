@@ -87,6 +87,10 @@ type GeoFenceCapRefusalCounter interface {
 }
 
 type Api struct {
+	BuildingPictureStorage PictureStorage
+	// ReportedPositions reads latest fixes from device-state as the caller. Nil: unavailable.
+	ReportedPositions ReportedPositionReader
+
 	OwnerTransport  *controljournal.OwnerTransport
 	PlacementMirror controljournal.PlacementMirror
 	holds           holdCoordinator
@@ -151,6 +155,10 @@ type Api struct {
 	IntentActing    bool
 	OutcomePreview  bool
 	OutcomeProfiles []string
+	// LiveAverages is this process's opt-in to making a profile version with an average over a time
+	// window active. Off, the next publish or rollback to one is refused; a version that is already
+	// active keeps its averages.
+	LiveAverages    bool
 	OutcomeObserver func(context.Context, outcome.Batch) outcome.Answer
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool

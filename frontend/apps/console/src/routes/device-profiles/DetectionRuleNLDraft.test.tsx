@@ -10,7 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { draft } = vi.hoisted(() => ({ draft: vi.fn() }));
 vi.mock('@/lib/api/event-processing', () => ({ draftDetectionRuleFromText: draft }));
-vi.mock('@/lib/api/device-management', () => ({ listMetricDefinitions: () => Promise.resolve([]) }));
+vi.mock('@/lib/api/device-management', () => ({ listMetricDefinitions: () => Promise.resolve([
+  { metricKey: 'temp', dataType: 'DOUBLE' }, { metricKey: 'mean', dataType: 'DOUBLE', calculated: true, historyOnly: true },
+]) }));
 
 import { DetectionRuleNLDraft } from './DetectionRuleNLDraft';
 
@@ -55,4 +57,16 @@ describe('the unavailable notice', () => {
     await submitDescription();
     expect(screen.queryByTestId('nl-unavailable-detail')).toBeNull();
   });
+});
+
+it('does not offer the model a metric that only works on stored readings', async () => {
+  draft.mockResolvedValue(unavailable(null));
+  render(<DetectionRuleNLDraft profileToken="p" onDrafted={vi.fn()} />);
+  await new Promise((r) => setTimeout(r, 0)); // the metric list lands
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'alert when hot' } });
+  fireEvent.click(screen.getByRole('button', { name: /draft rule/i }));
+  await waitFor(() => expect(draft).toHaveBeenCalled());
+  const sent = JSON.stringify(draft.mock.calls[0]);
+  expect(sent).toContain('"temp"');
+  expect(sent).not.toContain('"mean"');
 });

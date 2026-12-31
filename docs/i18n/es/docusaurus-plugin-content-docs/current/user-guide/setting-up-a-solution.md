@@ -3,6 +3,8 @@ title: Configurar una solución
 sidebar_position: 3.9
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Configurar una solución
 
 **Configurar una solución** crea de una sola vez un perfil de dispositivo, un tipo de dispositivo,
@@ -20,6 +22,8 @@ para modificar dispositivos y paneles (`device:write` y `dashboard:write`).
 | **Cámara frigorífica** | Temperatura y batería, una alarma si la cámara permanece demasiado caliente, una alarma de batería baja y un panel de vista general. |
 | **Detalle del dispositivo** | Temperatura y humedad, una alarma si permanece demasiado caliente y un panel que muestra un dispositivo de cerca. |
 | **Vigilancia de alarmas** | Temperatura y si la máquina está en marcha, alarmas de sobrecalentamiento y de parada, y un panel con todas las alarmas activas. |
+
+<GuideShot id="solution-setup-choose" alt="La página Configurar una solución. La elección del punto de partida ofrece tres tarjetas, cada una con una vista previa de su panel: cámara frigorífica, detalle del dispositivo y vigilancia de alarmas, con una línea sobre para qué sirve cada una." />
 
 ### O descríbela {#describe}
 
@@ -61,6 +65,8 @@ probándolo y aprobándolo.
 Si el ID ya está en uso, elige otro. Vuelve atrás para cambiar cualquier cosa; el plan se prueba
 entonces de nuevo.
 
+<GuideShot id="solution-setup-review" alt="La revisión de la configuración de una cámara frigorífica. Lo que se creará enumera el perfil de dispositivo, las lecturas de temperatura y de batería, las alarmas por exceso de temperatura y por batería baja con sus límites, el tipo de dispositivo y el panel, con la opción de mostrar el contenido exacto. El comportamiento de las alarmas enumera lo que ocurrió con un valor a cada lado de cada límite, cada línea con una marca verde." />
+
 ## 4. Aprueba y crea {#create}
 
 **Aprobar y crear** crea lo que has visto y nada más. El perfil de dispositivo y el panel son
@@ -92,6 +98,9 @@ y está desactivada hasta que un operador [la active](../deployment/tuning-an-in
 
 ### Exportar {#export}
 
+Necesitas permiso para leer dispositivos (`device:read`) en todo el inquilino. Sin él, la acción no se
+ofrece.
+
 1. Abre el perfil de dispositivo, después **Versiones**, y elige **Exportar reglas de alarma** junto
    a una versión publicada.
 2. Selecciona hasta ocho reglas. Si una regla no se puede exportar, se indica el motivo. Un archivo
@@ -105,7 +114,9 @@ y está desactivada hasta que un operador [la active](../deployment/tuning-an-in
 
 Necesitas permiso para leer y modificar dispositivos y para leer eventos (`device:read`,
 `device:write` y `event:read`) en todo el inquilino. El perfil de destino debe estar publicado y
-[exigir una revisión de cambios aprobada](../concepts/automation-change-review.md).
+[exigir una revisión de cambios aprobada](../concepts/automation-change-review.md). Además, su borrador debe
+coincidir con la versión activa ahora y no puede haber pendiente ningún cambio de su protección: antes
+publica o deshaz tus propios cambios.
 
 1. Abre **Dispositivos**, después **Configurar una solución** e **Importar desde un archivo**, y
    elige el archivo.
@@ -113,9 +124,9 @@ Necesitas permiso para leer y modificar dispositivos y para leer eventos (`devic
    archivo. Solo se rellena sola la que tiene la misma clave, el mismo tipo y la misma unidad. Las
    unidades nunca se convierten.
 3. **Comparar con este perfil** no cambia nada. Para cada alarma muestra el límite, el tiempo de
-   espera, la gravedad, cómo se comportó en la prueba y si es nueva, ya está presente o entra en
-   conflicto con una regla que ya tienes. La regla existente se muestra junto a la del archivo; una
-   importación nunca la cambia.
+   espera, la gravedad y si es nueva, ya está presente o entra en conflicto con una regla que ya tienes.
+   Una regla que nada bloquea muestra además cómo se comportó en la prueba; una bloqueada muestra el
+   motivo. La regla existente se muestra junto a la del archivo; una importación nunca la cambia.
 4. **Añadir al borrador** añade una regla. Se guarda habilitada, pero no hace nada hasta que se
    publique el borrador. A partir de entonces, sus alarmas pueden activar las
    [notificaciones](./notification-policies.md) propias del inquilino.

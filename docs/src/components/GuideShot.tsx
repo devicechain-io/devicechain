@@ -6,22 +6,24 @@ import {translate} from '@docusaurus/Translate';
 import styles from './GuideShot.module.css';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
-// Written by scripts/fetch-guide-assets.mjs from the pinned guide-assets commit.
-// A missing file fails the webpack build, which is the point.
-import manifestJson from '@site/static/img/guide/manifest.json';
+import {useDocsVersion} from '@docusaurus/plugin-content-docs/client';
+// Written by scripts/fetch-guide-assets.mjs from the guide-assets commit pinned for each
+// docs version. A missing file fails the webpack build, which is the point.
+import indexJson from '@site/static/img/guide/index.json';
 
 interface Shot {
   locales: string[];
   width: number;
   height: number;
 }
-interface Manifest {
-  schemaVersion: number;
-  consoleVersion: string;
-  shots: Record<string, Shot>;
+interface Index {
+  /** Docs version ("current", "2.0") to the folder of its pictures. */
+  versions: Record<string, string>;
+  /** Folder to its shots. */
+  shots: Record<string, Record<string, Shot>>;
 }
 
-const manifest = manifestJson as unknown as Manifest;
+const index = indexJson as unknown as Index;
 const FALLBACK_LOCALE = 'en';
 
 export interface GuideShotProps {
@@ -32,15 +34,18 @@ export interface GuideShotProps {
 }
 
 /**
- * A console screenshot from the guide-assets set. Uses the current locale's
+ * A console screenshot from the guide-assets set of the page's docs version. Uses the current locale's
  * capture, or English when that locale has none (zh-CN always does today).
  * An unknown id throws, which fails the docs build.
  */
 export default function GuideShot({id, alt}: GuideShotProps): React.JSX.Element {
   const {i18n} = useDocusaurusContext();
-  const shot = Object.prototype.hasOwnProperty.call(manifest.shots, id) ? manifest.shots[id] : undefined;
+  const {version} = useDocsVersion();
+  const folder = index.versions[version];
+  const shots = index.shots[folder];
+  const shot = shots && Object.prototype.hasOwnProperty.call(shots, id) ? shots[id] : undefined;
   if (!shot) {
-    throw new Error(`GuideShot: unknown id "${id}" (not in the guide-assets manifest)`);
+    throw new Error(`GuideShot: unknown id "${id}" (not in the guide-assets manifest of docs version ${version})`);
   }
   if (!alt || !alt.trim()) {
     throw new Error(`GuideShot: "${id}" needs alt text`);
@@ -49,7 +54,7 @@ export default function GuideShot({id, alt}: GuideShotProps): React.JSX.Element 
   if (!shot.locales.includes(locale)) {
     throw new Error(`GuideShot: "${id}" has no "${locale}" capture`);
   }
-  const src = useBaseUrl(`/img/guide/${id}.${locale}.webp`);
+  const src = useBaseUrl(`/img/guide/${folder}/${id}.${locale}.webp`);
   return <Zoomable src={src} alt={alt} width={shot.width} height={shot.height} />;
 }
 

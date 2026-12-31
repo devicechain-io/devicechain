@@ -64,7 +64,8 @@ export function DetectionRuleNLDraft({
         if (!live) return;
         setMetrics(
           defs
-            .filter((d) => d.metricKey)
+            // A historyOnly metric has no live values, so a rule on it could never fire.
+            .filter((d) => d.metricKey && !d.historyOnly)
             .map((d) => ({
               key: d.metricKey,
               dataType: d.dataType ?? undefined,

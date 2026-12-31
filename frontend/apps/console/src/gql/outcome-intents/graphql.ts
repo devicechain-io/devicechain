@@ -13,7 +13,7 @@ export type OutcomeIntentsQueryVariables = Exact<{
 }>;
 
 
-export type OutcomeIntentsQuery = { outcomeIntents: { nextCursor: string | null, rows: Array<{ token: string, version: number, spec: string, specDigest: string, publisher: string, publishedAt: string, retired: boolean, evidenceDigest: string | null, trial: { since: string, firstAt: string | null, lastAt: string | null, coveredMinutes: number, longestGapMinutes: number, counts: boolean, fresh: boolean, ownerQualified: boolean | null, resetReason: string | null, decisionsDigest: string, baseline: string, requiredApprovals: number, actions: Array<{ code: string, count: number }>, reasons: Array<{ code: string, count: number }> } | null, approval: { digest: string, version: number, round: number, state: string, requestedBy: string, requestedAt: string, reviewBy: string, expiresAt: string | null, revokedAt: string | null, reviewers: Array<string> } | null, reviewedEvidence: { since: string, firstAt: string | null, lastAt: string | null, coveredMinutes: number, longestGapMinutes: number, counts: boolean, fresh: boolean, ownerQualified: boolean | null, resetReason: string | null, decisionsDigest: string, baseline: string, requiredApprovals: number, actions: Array<{ code: string, count: number }>, reasons: Array<{ code: string, count: number }> } | null }> } };
+export type OutcomeIntentsQuery = { outcomeIntents: { nextCursor: string | null, rows: Array<{ token: string, version: number, spec: string, specDigest: string, publisher: string, publishedAt: string, retired: boolean, evidenceDigest: string | null, trial: { since: string, firstAt: string | null, lastAt: string | null, coveredMinutes: number, longestGapMinutes: number, counts: boolean, fresh: boolean, ownerQualified: boolean | null, resetReason: string | null, refusal: string | null, decisionsDigest: string, baseline: string, requiredApprovals: number, actions: Array<{ code: string, count: number }>, reasons: Array<{ code: string, count: number }> } | null, approval: { digest: string, version: number, round: number, state: string, requestedBy: string, requestedAt: string, reviewBy: string, expiresAt: string | null, revokedAt: string | null, reviewers: Array<string> } | null, reviewedEvidence: { since: string, firstAt: string | null, lastAt: string | null, coveredMinutes: number, longestGapMinutes: number, counts: boolean, fresh: boolean, ownerQualified: boolean | null, resetReason: string | null, refusal: string | null, decisionsDigest: string, baseline: string, requiredApprovals: number, actions: Array<{ code: string, count: number }>, reasons: Array<{ code: string, count: number }> } | null }> } };
 
 export type CheckOutcomeIntentQueryVariables = Exact<{
   token: string;
@@ -134,6 +134,7 @@ export const OutcomeIntentsDocument = new TypedDocumentString(`
           count
         }
         resetReason
+        refusal
         decisionsDigest
         baseline
         requiredApprovals
@@ -168,6 +169,7 @@ export const OutcomeIntentsDocument = new TypedDocumentString(`
           count
         }
         resetReason
+        refusal
         decisionsDigest
         baseline
         requiredApprovals

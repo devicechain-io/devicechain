@@ -591,6 +591,15 @@ type CalculatedEventsResult {
     skipped: [CalculatedSkipCount!]!
     """How many decimal places stored inputs keep."""
     inputDecimalPlaces: Int!
+    """
+    Preview: may change in a minor release. Explains why a window average is an estimate.
+    Readings are ordered by event time and may include repairs. These points are
+    left out and are not counted in skipped: those without a full window of history in the
+    read, those where the averaged metric is missing or not a valid value, and those whose
+    window held more than 1,024 readings (the text says when that happened). Null for a formula
+    without a window.
+    """
+    windowEstimate: String
 }
 
 """
@@ -717,7 +726,8 @@ input CalculatedMetricBackfillInput {
     The calculated metrics to fill. Omit to fill the metrics that are new in the version, those
     its previous published version did not calculate; a version with none then needs them named.
     A metric whose formula changed since an earlier version may be named, and is flagged in
-    warnings.
+    warnings. Naming a metric that uses a window average refuses the request. The default
+    selection skips these metrics with a warning and requires at least one metric it can fill.
     """
     metricKeys: [String!]
     """Start of the range, an RFC 3339 timestamp. Not older than retention allows."""
@@ -1053,7 +1063,8 @@ type Query {
     full-precision reading. Only the inputs the formula reads are fetched and returned, so an
     event holding none of them is not a sample. The range must be longer than zero and at most
     7 days; a range holding more than 50,000 samples, or more than 250,000 input values, is
-    refused with LIMIT_EXCEEDED rather than truncated. Nothing is stored. Requires event:read. A member whose
+    refused with LIMIT_EXCEEDED rather than truncated. For a window average (Preview) these limits include
+    up to one window before the range. Nothing is stored. Requires event:read. A member whose
     access is limited to some customers sees only events recorded while the device belonged to
     one of them.
     """

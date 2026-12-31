@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # 故障排查与日常运维 {#troubleshooting}
 
 先在下表查找症状。如果已有触发的告警，请查阅[告警手册](./alert-runbook.md)，

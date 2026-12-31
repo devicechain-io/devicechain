@@ -114,7 +114,10 @@ func unroutedWriteConstructors() []struct {
 			}
 			return err
 		}},
-		{"NewRoundPublisher", func(m *NatsManager, s string) error { _, err := m.NewRoundPublisher(s); return err }},
+		{"NewRoundPublisher", func(m *NatsManager, s string) error {
+			_, err := m.NewRoundPublisher(s, WriterCapture)
+			return err
+		}},
 	}
 }
 

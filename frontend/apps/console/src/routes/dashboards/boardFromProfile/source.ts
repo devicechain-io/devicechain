@@ -27,6 +27,8 @@ export interface BoardSource {
   commands: BoardCommand[];
   defaultDevice: string | null;
   basis: 'published' | 'draft';
+  /** Draft metrics left out because no widget could show them: they have no live values yet. */
+  historyOnly: string[];
 }
 
 export async function loadBoardSource(typeToken: string, profileToken: string): Promise<BoardSource> {
@@ -39,6 +41,7 @@ export async function loadBoardSource(typeToken: string, profileToken: string): 
   if (published) {
     return {
       basis: 'published',
+      historyOnly: [],
       defaultDevice,
       metrics: published.metrics.map((m) => ({
         key: m.metricKey,
@@ -62,8 +65,9 @@ export async function loadBoardSource(typeToken: string, profileToken: string): 
   ]);
   return {
     basis: 'draft',
+    historyOnly: draftMetrics.filter((m) => m.historyOnly).map((m) => m.metricKey),
     defaultDevice,
-    metrics: draftMetrics.map((m) => ({
+    metrics: draftMetrics.filter((m) => !m.historyOnly).map((m) => ({
       key: m.metricKey,
       dataType: m.dataType,
       unit: m.unit,

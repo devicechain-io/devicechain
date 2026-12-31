@@ -46,6 +46,12 @@ func TestBackupPolicyRejectsMissingAndUnknownClasses(t *testing.T) {
 	}
 }
 
+func TestObjectStoreInventoryNamesBuildingPlans(t *testing.T) {
+	if !strings.Contains(objectStore.Why, "building plans") {
+		t.Errorf("object store inventory omits building plans: %s", objectStore.Why)
+	}
+}
+
 func TestCheckpointPolicyPreservesAcceptedWork(t *testing.T) {
 	// Section B's initial coordinated checkpoint includes every nonempty platform
 	// stream and its consumers, including unsaved diagnostics and deletion fan-out.
@@ -80,6 +86,6 @@ func TestCheckpointPolicyPreservesAcceptedWork(t *testing.T) {
 		}
 	}
 	if objectStore.BackupClass != durability.BackupRequired {
-		t.Error("object store must preserve OTA artifacts and branding content")
+		t.Error("object store must preserve OTA artifacts, branding content and building plans")
 	}
 }

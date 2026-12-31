@@ -149,6 +149,15 @@ func (r *MetricDefinitionResolver) Calculated() bool {
 	return r.M.Calculated()
 }
 
+// HistoryOnly is null for a measured metric, which has no formula.
+func (r *MetricDefinitionResolver) HistoryOnly() *bool {
+	if !r.M.Calculated() {
+		return nil
+	}
+	v := r.S.GetApi(r.C).HistoryOnly(&r.M)
+	return &v
+}
+
 // MetricFormulaTestResolver resolves the result of testMetricFormula.
 type MetricFormulaTestResolver struct {
 	M model.MetricFormulaTestResult

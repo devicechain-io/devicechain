@@ -4,6 +4,17 @@ import { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
 /** Internal type. DO NOT USE DIRECTLY. */
 export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
+/** Preview: may change in a minor release. Strongest stored evidence for the posted setting, including later revisions that carry it. */
+export type OutcomeDeliveryStatus =
+  /** Preview: may change in a minor release. The device reported application or the bulk change confirmed the setting. */
+  | 'APPLIED'
+  /** Preview: may change in a minor release. The broker accepted the change. It may still arrive after Stop. */
+  | 'HANDED'
+  /** Preview: may change in a minor release. The device reported the revision as received or rejected. */
+  | 'REPORTED'
+  /** Preview: may change in a minor release. Delivery is uncertain, even after Stop or a lost broker reply. */
+  | 'UNKNOWN';
+
 export type ProfileOutcomeQueryVariables = Exact<{
   tokens: Array<string> | string;
 }>;
@@ -39,6 +50,30 @@ export type OutcomeGroupMembersQueryVariables = Exact<{
 
 
 export type OutcomeGroupMembersQuery = { entityGroupsByToken: Array<{ token: string, members: { results: Array<{ token: string }> } }> };
+
+export type OutcomeExecutionsQueryVariables = Exact<{
+  token?: string | null | undefined;
+  after?: string | null | undefined;
+  first: number;
+}>;
+
+
+export type OutcomeExecutionsQuery = { outcomeExecutions: { nextCursor: string | null, rows: Array<{ token: string, version: number, reviewDigest: string, termsDigest: string, spec: string, state: string, expiresAt: string, startedBy: string | null, startedAt: string | null, confirmedUntil: string | null, stoppedAt: string | null, stopCode: string | null, lastBulkChange: string | null, deliveryStatus: OutcomeDeliveryStatus | null }> } };
+
+export type OutcomeStopTargetsQueryVariables = Exact<{
+  after?: string | null | undefined;
+  first: number;
+}>;
+
+
+export type OutcomeStopTargetsQuery = { outcomeStopTargets: { nextCursor: string | null, rows: Array<{ token: string, version: number, reviewDigest: string }> } };
+
+export type StopOutcomeExecutionMutationVariables = Exact<{
+  reviewDigest: string;
+}>;
+
+
+export type StopOutcomeExecutionMutation = { stopOutcomeExecution: boolean };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -118,3 +153,43 @@ export const OutcomeGroupMembersDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<OutcomeGroupMembersQuery, OutcomeGroupMembersQueryVariables>;
+export const OutcomeExecutionsDocument = new TypedDocumentString(`
+    query OutcomeExecutions($token: String, $after: String, $first: Int!) {
+  outcomeExecutions(token: $token, after: $after, first: $first) {
+    rows {
+      token
+      version
+      reviewDigest
+      termsDigest
+      spec
+      state
+      expiresAt
+      startedBy
+      startedAt
+      confirmedUntil
+      stoppedAt
+      stopCode
+      lastBulkChange
+      deliveryStatus
+    }
+    nextCursor
+  }
+}
+    `) as unknown as TypedDocumentString<OutcomeExecutionsQuery, OutcomeExecutionsQueryVariables>;
+export const OutcomeStopTargetsDocument = new TypedDocumentString(`
+    query OutcomeStopTargets($after: String, $first: Int!) {
+  outcomeStopTargets(after: $after, first: $first) {
+    rows {
+      token
+      version
+      reviewDigest
+    }
+    nextCursor
+  }
+}
+    `) as unknown as TypedDocumentString<OutcomeStopTargetsQuery, OutcomeStopTargetsQueryVariables>;
+export const StopOutcomeExecutionDocument = new TypedDocumentString(`
+    mutation StopOutcomeExecution($reviewDigest: String!) {
+  stopOutcomeExecution(reviewDigest: $reviewDigest)
+}
+    `) as unknown as TypedDocumentString<StopOutcomeExecutionMutation, StopOutcomeExecutionMutationVariables>;

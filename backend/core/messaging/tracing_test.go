@@ -53,7 +53,7 @@ func TestOneTraceAcrossNATSPublishRoutes(t *testing.T) {
 	defer ow.Close()
 	aw := newAsync(t, nmgr, 4, false)
 	defer aw.Close()
-	rp, err := nmgr.NewRoundPublisher(streams.ResolvedEvents)
+	rp, err := nmgr.NewRoundPublisher(streams.ResolvedEvents, WriterResolution)
 	if err != nil {
 		t.Fatal(err)
 	}

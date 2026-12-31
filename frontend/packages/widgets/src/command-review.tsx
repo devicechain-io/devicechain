@@ -3,7 +3,7 @@
 
 import { Button } from './controls/base';
 import { Modal } from './controls/modal';
-import type { CommandParameter, WidgetActions, WidgetInstance } from '@devicechain/dashboards';
+import { formatUnit, type CommandParameter, type WidgetActions, type WidgetInstance } from '@devicechain/dashboards';
 import { css, fontVar, spaceVar } from '@devicechain/widget-sdk';
 import { useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 
@@ -127,7 +127,7 @@ function CommandReviewDialog({
         <dt>{strings.values}</dt>
         <dd style={{ whiteSpace: 'pre-wrap' }}>
           {values.length === 0 ? strings.noValues : values.map(([name, value]) => {
-            const unit = parameters.find((p) => p.name === name)?.unit;
+            const unit = formatUnit(parameters.find((p) => p.name === name)?.unit);
             return <div key={name}>{name}: {JSON.stringify(value)}{unit ? ` ${unit}` : ''}</div>;
           })}
         </dd>

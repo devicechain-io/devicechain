@@ -295,19 +295,28 @@ func (b *Broker) AdminNatsConfiguration() config.NatsConfiguration {
 }
 
 // Reconcile runs the broker administrator over this broker for the given areas, exactly as the
-// hook Job does, and returns what it did. The test fails if it cannot.
+// hook Job does with every optional stream on, and returns what it did. The test fails if it cannot.
 func (b *Broker) Reconcile(t testing.TB, areas ...string) *messaging.ReconcileReport {
 	t.Helper()
 	ms := &core.Microservice{InstanceId: b.instance}
 	ms.UseMetricsRegistry(prometheus.NewRegistry())
 	ms.InstanceConfiguration.Infrastructure.Nats = b.AdminNatsConfiguration()
 	admin := messaging.NewBrokerAdmin(ms)
+	var optional []string
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := admin.ExecuteInitialize(ctx); err != nil {
 		t.Fatalf("connecting the broker administrator: %v", err)
 	}
 	defer admin.Close()
+	for _, s := range streams.All {
+		if s.Switch != "" {
+			optional = append(optional, s.Suffix)
+		}
+	}
+	if err := admin.EnableOptionalStreams(optional...); err != nil {
+		t.Fatal(err)
+	}
 	report, err := admin.ReconcileBroker(ctx, areas)
 	if err != nil {
 		t.Fatalf("the broker administrator could not reconcile the broker under its generated permissions: %v", err)

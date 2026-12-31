@@ -178,8 +178,9 @@ so BI tools and `psql` can read it through a read-only analytics schema
 ([SQL and BI access](https://docs.devicechain.io/guides/sql-and-bi-access)). An optional
 [MCP server](https://docs.devicechain.io/concepts/mcp) lets AI assistants read a tenant's data under
 the signed-in user's own token. In Preview, and off by default, an assistant can also propose
-acknowledging or clearing alarms, or sending one command to one device, and a person approves it
-in the console.
+acknowledging or clearing alarms, or sending one command to one device. From v2.1 it can also
+propose a bulk change to a list of devices, or a new automation intent. A person approves each
+proposal in the console.
 
 ## How it runs
 

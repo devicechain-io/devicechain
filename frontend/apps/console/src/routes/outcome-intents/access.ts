@@ -21,7 +21,6 @@ export function outcomeAccess(claims: DecodedClaims | null) {
     write: can('intent:write', 'device:read'),
     retire: can('intent:write'),
     prepare: can('intent:actuation-policy'),
-    start: can('intent:actuation-policy', 'device:write', 'fleet:operate'),
   };
   return { ...access, page: access.read || access.stop };
 }

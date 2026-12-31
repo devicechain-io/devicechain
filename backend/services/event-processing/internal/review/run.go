@@ -324,7 +324,6 @@ func readWindow(ctx context.Context, p Params, w Window, lead time.Duration, dev
 	coverage := map[string]*DeviceCoverage{}
 	for _, dev := range devices {
 		set[dev] = true
-		coverage[dev] = &DeviceCoverage{Device: dev, Readings: map[string]int{}, MetricTypes: map[string][]string{}, LeadInReadings: map[string]int{}, Versions: map[string]int{}}
 	}
 	budget := p.WindowBudget
 	if budget == 0 {
@@ -332,14 +331,6 @@ func readWindow(ctx context.Context, p Params, w Window, lead time.Duration, dev
 	}
 	wc, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	reader, first, err := p.Source.NewReplayReaderFromTime(p.Suffix, wr.LeadInStart)
-	if err != nil {
-		return wr, nil, err
-	}
-	defer reader.Close()
-	if !first.IsZero() && first.After(wr.LeadInStart) {
-		addReason(&wr.Degraded, "history before the earliest retained event has aged out; lead-in is incomplete")
-	}
 	var bound *Bounds
 	for i := range p.StreamBounds {
 		if p.StreamBounds[i].Role == w.Role {
@@ -351,7 +342,7 @@ func readWindow(ctx context.Context, p Params, w Window, lead time.Duration, dev
 		upper = bound.LastSeq
 	}
 	var events []evaluate.Event
-	counts, stop, err := replayinput.Scan(wc, reader, replayinput.Admission{Tenant: p.Tenant, AdmitVersion: func(v string) bool {
+	history := replayinput.History{Source: p.Source, Suffix: p.Suffix, Admission: replayinput.Admission{Tenant: p.Tenant, AdmitVersion: func(v string) bool {
 		tail, ok := strings.CutPrefix(v, p.ProfileToken+"@")
 		if !ok {
 			return false
@@ -363,7 +354,13 @@ func readWindow(ctx context.Context, p Params, w Window, lead time.Duration, dev
 		}
 		n, e := strconv.ParseUint(tail, 10, 64)
 		return e == nil && n > 0
-	}, Devices: set, Span: replayinput.TimeRange{Start: wr.LeadInStart, End: w.End}, UpperSeq: upper, MaxScan: p.MaxScan, MaxRead: p.MaxRead, AppliedGuard: p.AppliedGuard}, func(_ messaging.Message, ev *resolvedevent.ResolvedEvent, _ bool) {
+	}, Devices: set, Span: replayinput.TimeRange{Start: wr.LeadInStart, End: w.End}, UpperSeq: upper, MaxScan: p.MaxScan, MaxRead: p.MaxRead, AppliedGuard: p.AppliedGuard}}
+	counts, stop, err := history.Replay(wc, func() {
+		events = nil
+		for _, dev := range devices {
+			coverage[dev] = &DeviceCoverage{Device: dev, Readings: map[string]int{}, MetricTypes: map[string][]string{}, LeadInReadings: map[string]int{}, Versions: map[string]int{}}
+		}
+	}, func(_ messaging.Message, ev *resolvedevent.ResolvedEvent, _ bool) {
 		payload, ok := ev.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
 		if !ok {
 			return
@@ -414,6 +411,12 @@ func readWindow(ctx context.Context, p Params, w Window, lead time.Duration, dev
 	})
 	if err != nil {
 		return wr, nil, err
+	}
+	if counts.FirstTime.After(wr.LeadInStart) {
+		addReason(&wr.Degraded, "history before the earliest retained event has aged out; lead-in is incomplete")
+	}
+	if counts.AverageGap != "" {
+		addReason(&wr.Degraded, counts.AverageGap)
 	}
 	if bound != nil && counts.FirstSeq > bound.FirstSeq {
 		addReason(&wr.Degraded, "recorded history has aged out before the first recorded sequence")

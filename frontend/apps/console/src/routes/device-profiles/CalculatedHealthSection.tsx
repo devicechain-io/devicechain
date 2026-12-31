@@ -14,6 +14,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { hasAuthority, isScoped } from '@devicechain/client';
+import { formatUnit } from '@devicechain/dashboards';
 import { useAuth } from '@/auth/AuthProvider';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -146,6 +147,7 @@ export function CalculatedHealthSection({
             constants={asked.constants}
             skipLabel={(reason) => skipLabel(t, reason)}
             inputTypes={asked.inputTypes}
+            timeWindow={asked.expression.includes('window.avg(')}
           />
         )}
       </FormDrawer>
@@ -162,7 +164,7 @@ function MetricRow({ metric, hours, onWhy }: { metric: MetricHealth; hours: Heal
     <DataTableRow data-testid={`calc-health-row-${metric.key}`}>
       <DataTableCell>
         <span className="font-medium">{metric.key}</span>
-        {metric.unit && <span className="ml-1 text-xs text-muted-foreground">{metric.unit}</span>}
+        {metric.unit && <span className="ml-1 text-xs text-muted-foreground">{formatUnit(metric.unit)}</span>}
       </DataTableCell>
       <DataTableCell>
         <Badge variant={variant} data-testid="calc-health-status" data-status={status}>

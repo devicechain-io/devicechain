@@ -52,13 +52,19 @@ func checkBytes(what, value string, max int) error {
 // returned unwrapped.
 type InvalidArgumentError struct {
 	Msg string
+	// Reason lets a client act on one particular refusal. Usually empty.
+	Reason string
 }
 
 func (e *InvalidArgumentError) Error() string { return e.Msg }
 
 // Extensions gives the refusal its wire code.
 func (e *InvalidArgumentError) Extensions() map[string]any {
-	return map[string]any{"code": "INVALID_VALUE"}
+	ext := map[string]any{"code": "INVALID_VALUE"}
+	if e.Reason != "" {
+		ext["reason"] = e.Reason
+	}
+	return ext
 }
 
 // VersionListArgs are the optional paging arguments of a version-history read. Absent, a

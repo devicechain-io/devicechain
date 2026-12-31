@@ -19,6 +19,7 @@ import { FormRow } from '@/components/ui/form-row';
 import { HintText } from '@/components/ui/hint-text';
 import { errMessage } from '@/routes/common';
 import { testMetricFormula, type MetricFormulaTest } from '@/lib/api/device-management';
+import { AverageForm, AverageNotice, withAverage } from './FormulaAverage';
 import { FormulaHistory } from './FormulaHistory';
 import { optNum } from '@/lib/utils';
 import '@/i18n/lazy/deviceProfiles';
@@ -45,6 +46,12 @@ const SKIP_REASONS = [
   'unstorable',
   'eval_error',
 ];
+
+/** The server's reason for a formula that only stored readings can try, as one with an average over time. */
+const HISTORY_ONLY = 'history_only';
+
+/** How the server's own English note on such a formula starts; the Notice below says it translated. */
+const PREVIEW_NOTE = 'Preview: ';
 
 export function FormulaEditor({
   profileToken,
@@ -130,6 +137,8 @@ export function FormulaEditor({
   const sampleInputs = result?.compileError ? [] : result?.measuredInputs?.length ? result.measuredInputs : inputs;
   const constantNames = result?.compileError ? [] : (result?.constants ?? []);
   const cost = result?.estimatedCost ?? null;
+  // An average over a time window (Preview): one typed sample cannot show it, stored readings can.
+  const historyOnly = result?.skippedReason === HISTORY_ONLY;
 
   return (
     <div className="space-y-3">
@@ -146,6 +155,16 @@ export function FormulaEditor({
           spellCheck={false}
         />
       </FormField>
+
+      <AverageForm
+        profileToken={profileToken}
+        onInsert={(call) => {
+          const box = document.getElementById('m-expression') as HTMLTextAreaElement | null;
+          const end = expression.length;
+          onChange(withAverage(expression, call, box?.selectionStart ?? end, box?.selectionEnd ?? end));
+          box?.focus();
+        }}
+      />
 
       {tooLong && (
         <p role="alert" className="text-sm text-destructive">
@@ -174,11 +193,14 @@ export function FormulaEditor({
               </span>
             )}
           </p>
-          {result.warnings.map((w) => (
-            <p key={w} className="text-sm text-warning">
-              {w}
-            </p>
-          ))}
+          {historyOnly && <AverageNotice />}
+          {result.warnings
+            .filter((w) => !historyOnly || !w.startsWith(PREVIEW_NOTE))
+            .map((w) => (
+              <p key={w} className="text-sm text-warning">
+                {w}
+              </p>
+            ))}
           {chain.length > 0 && (
             <div className="space-y-1" data-testid="formula-chain">
               <p className="text-sm font-medium">{t('formulaChainTitle')}</p>
@@ -188,20 +210,24 @@ export function FormulaEditor({
           )}
           {inputs.length > 0 && (
             <div className="space-y-2">
-              <p className="text-sm font-medium">{t('formulaSampleTitle')}</p>
-              <HintText size="md">{t('formulaSampleHint')}</HintText>
-              <FormRow cols={3}>
-                {sampleInputs.map((key) => (
-                  <FormField key={key} label={key} htmlFor={`m-sample-${key}`}>
-                    <Input
-                      id={`m-sample-${key}`}
-                      value={sample[key] ?? ''}
-                      onChange={(e) => setSample((s) => ({ ...s, [key]: e.target.value }))}
-                      inputMode="decimal"
-                    />
-                  </FormField>
-                ))}
-              </FormRow>
+              {!historyOnly && (
+                <>
+                  <p className="text-sm font-medium">{t('formulaSampleTitle')}</p>
+                  <HintText size="md">{t('formulaSampleHint')}</HintText>
+                  <FormRow cols={3}>
+                    {sampleInputs.map((key) => (
+                      <FormField key={key} label={key} htmlFor={`m-sample-${key}`}>
+                        <Input
+                          id={`m-sample-${key}`}
+                          value={sample[key] ?? ''}
+                          onChange={(e) => setSample((s) => ({ ...s, [key]: e.target.value }))}
+                          inputMode="decimal"
+                        />
+                      </FormField>
+                    ))}
+                  </FormRow>
+                </>
+              )}
               {constantNames.length > 0 && (
                 <div className="space-y-2" data-testid="formula-constants">
                   <p className="text-sm font-medium">{t('formulaConstantsTitle')}</p>
@@ -220,13 +246,15 @@ export function FormulaEditor({
                   </FormRow>
                 </div>
               )}
-              <p className="text-sm" data-testid="formula-outcome">
-                {result.value != null
-                  ? t('formulaValue', { value: result.value })
-                  : result.skippedReason != null
-                    ? t('formulaSkipped', { reason: skipLabel(t, result.skippedReason) })
-                    : null}
-              </p>
+              {!historyOnly && (
+                <p className="text-sm" data-testid="formula-outcome">
+                  {result.value != null
+                    ? t('formulaValue', { value: result.value })
+                    : result.skippedReason != null
+                      ? t('formulaSkipped', { reason: skipLabel(t, result.skippedReason) })
+                      : null}
+                </p>
+              )}
               <FormulaHistory
                 profileToken={profileToken}
                 expression={trimmed}
@@ -236,6 +264,7 @@ export function FormulaEditor({
                 inputs={inputs}
                 constants={constantNames}
                 skipLabel={(reason) => skipLabel(t, reason)}
+                timeWindow={historyOnly}
               />
             </div>
           )}

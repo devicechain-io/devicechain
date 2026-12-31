@@ -8,8 +8,10 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -48,7 +50,7 @@ import (
 
 // upsertChunk is the most rows one dropped_measurements insert carries (the column-array
 // upserts bind arrays and need no chunking). 500 rows of the widest row
-// (latest_locations, twelve columns) is 6000 parameters, far below either database's limit.
+// (latest_locations, fourteen columns) is 7000 parameters, far below either database's limit.
 const upsertChunk = 500
 
 // deviceStateKey is device_states' conflict key: the columns every one of the batch's
@@ -232,14 +234,16 @@ func coalesceLocations(deviceToken string, inputs []LatestLocationInput) *Latest
 			continue
 		}
 		row = &LatestLocation{
-			DeviceToken:  deviceToken,
-			Latitude:     in.Latitude,
-			Longitude:    in.Longitude,
-			Elevation:    in.Elevation,
-			Accuracy:     in.Accuracy,
-			Speed:        in.Speed,
-			Heading:      in.Heading,
-			OccurredTime: at,
+			DeviceToken:        deviceToken,
+			Latitude:           in.Latitude,
+			Longitude:          in.Longitude,
+			Elevation:          in.Elevation,
+			Accuracy:           in.Accuracy,
+			Speed:              in.Speed,
+			Heading:            in.Heading,
+			OccurredTime:       at,
+			VerticalAccuracy:   storedVerticalAccuracy(in.VerticalAccuracy, in.Elevation),
+			VerticalAccuracyAt: sql.NullTime{Time: at, Valid: in.VerticalAccuracy.Valid},
 		}
 	}
 	return row
@@ -332,7 +336,11 @@ func (api *Api) MergeLatestLocations(ctx context.Context, deviceToken string, in
 
 // ProjectionUpdate is everything one resolved event contributes to the projection.
 type ProjectionUpdate struct {
-	Incarnation  uint64
+	Incarnation uint64
+	LatestOnly  bool // a delayed calculation contributes children without a heartbeat
+	// Waiting is set for a LatestOnly update alone. The merge writes to it whether the update was left
+	// out because the device's row is not known to be this incarnation's.
+	Waiting      *bool
 	Tenant       string
 	DeviceToken  string
 	OccurredAt   time.Time
@@ -506,7 +514,7 @@ func mergeTenantBatch(tdb *gorm.DB, devices map[string][]int, updates []Projecti
 			if updates[i].Incarnation != updates[idx[0]].Incarnation {
 				claims = true // mixed incarnations must fold in arrival order
 			}
-			if updates[i].Presence != nil {
+			if updates[i].Presence != nil || updates[i].LatestOnly {
 				claims = true
 			}
 		}
@@ -670,6 +678,16 @@ func foldIncarnations(tdb *gorm.DB, row *DeviceState, devices map[string][]int, 
 		if staleIncarnation(row.Incarnation, u.Incarnation) {
 			continue
 		}
+		if u.LatestOnly {
+			// The independent stream may beat the first report after a replacement: that report
+			// resets the live view first. A row without an incarnation may still be the previous
+			// device's, with its owners, until a report or the orphan sweep settles whose it is.
+			*u.Waiting = row.Incarnation != eventIncarnation(u.Incarnation)
+			if !*u.Waiting {
+				accepted = append(accepted, i)
+			}
+			continue
+		}
 		if row.Incarnation.Valid && u.Incarnation > uint64(row.Incarnation.Int64) {
 			// A late event after deletion can create a row stamped 17. An
 			// event stamped 23 resets it even if its clock is older. IDs are
@@ -807,4 +825,38 @@ func foldSkipped(tdb *gorm.DB, tokens []string, devices map[string][]int, update
 		return nil, err
 	}
 	return writeLockedStates(tdb, skipped, devices, updates, fresh)
+}
+
+// storedVerticalAccuracy is the vertical error a row states. The columns keep four decimals:
+// the error is rounded up to them and first takes in how far rounding moves the elevation, so
+// the stored range always covers the reported one.
+func storedVerticalAccuracy(vertical, elevation sql.NullFloat64) sql.NullFloat64 {
+	if !vertical.Valid {
+		return vertical
+	}
+	units := func(v float64) *big.Rat { // Exact from the decimal spelling, as numeric reads it.
+		r, ok := new(big.Rat).SetString(strconv.FormatFloat(v, 'f', -1, 64))
+		if !ok {
+			return new(big.Rat) // Not reached: the decoder refuses what is not finite.
+		}
+		return r.Mul(r, big.NewRat(10_000, 1))
+	}
+	floor := func(r *big.Rat) *big.Rat { return new(big.Rat).SetInt(new(big.Int).Div(r.Num(), r.Denom())) }
+
+	total := units(vertical.Float64)
+	if elevation.Valid {
+		// The distance to the nearest unit; which way a half goes does not matter.
+		e := units(elevation.Float64)
+		moved := e.Sub(e, floor(e))
+		if other := new(big.Rat).Sub(big.NewRat(1, 1), moved); other.Cmp(moved) < 0 {
+			moved = other
+		}
+		total.Add(total, moved)
+	}
+	up := floor(total)
+	if up.Cmp(total) < 0 {
+		up.Add(up, big.NewRat(1, 1))
+	}
+	stored, _ := up.Quo(up, big.NewRat(10_000, 1)).Float64()
+	return sql.NullFloat64{Float64: stored, Valid: true}
 }

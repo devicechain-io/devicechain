@@ -5,6 +5,14 @@ package main
 
 var purgeCoverageDeviceManagement = purgeCoverageArea{
 	seeds: []seededLocation{
+		{"device-management.buildings", `"device-management".buildings`, "tenant_id = ?", 1},
+		{"device-management.building_versions", `"device-management".building_versions`, "tenant_id = ?", 1},
+		{"device-management.building_spaces", `"device-management".building_spaces`, "tenant_id = ?", 1},
+		{"device-management.room_fences", `"device-management".room_fences`, "tenant_id = ?", 1},
+		{"device-management.geo_fences", `"device-management".geo_fences`, "tenant_id = ?", 1},
+		{"device-management.placements", `"device-management".placements`, "tenant_id = ?", 1},
+		{"device-management.building_picture_deletions", `"device-management".building_picture_deletions`, "tenant_id = ?", 1},
+		{"device-management.building_pictures", `"device-management".building_pictures`, "tenant_id = ?", 1},
 		{"device-management.tenant_usage_inventory", `"device-management".tenant_usage_inventory`, "tenant_id = ?", 1},
 		{"device-management.unit_replacements", `"device-management".unit_replacements`, "tenant_id = ?", 1},
 		{"device-management.asset_types", `"device-management".asset_types`, "tenant_id = ?", 1},
@@ -113,7 +121,6 @@ var purgeCoverageDeviceManagement = purgeCoverageArea{
 		"device-management.fleet_target_snapshot_members":        representedTenantPredicate,
 		"device-management.fleet_target_snapshots":               representedTenantPredicate,
 		"device-management.geo_fence_geometry_blobs":             representedTenantPredicate,
-		"device-management.geo_fences":                           representedTenantPredicate,
 		"device-management.integration_device_types":             representedTenantPredicate,
 		"device-management.integration_unregistered_devices":     representedTenantPredicate,
 		"device-management.integrations":                         representedTenantPredicate,
