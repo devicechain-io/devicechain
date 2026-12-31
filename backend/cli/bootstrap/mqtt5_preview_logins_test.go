@@ -251,10 +251,10 @@ func TestMQTT5PreviewReservesFourLanesAndTheHeartbeatBucket(t *testing.T) {
 
 	n := &config.NatsConfiguration{}
 	platform := jetStreamReservation(n)
-	require.NoError(t, checkJetStreamReservationWithPreview(n, 0, platform, "test", true))
-	err := checkJetStreamReservationWithPreview(n, want, platform+want-1, "test", true)
+	require.NoError(t, checkJetStreamReservationWithPreview(n, nil, 0, platform, "test", true))
+	err := checkJetStreamReservationWithPreview(n, nil, want, platform+want-1, "test", true)
 	require.ErrorContains(t, err, "MQTT 5 Preview reserves")
-	require.NoError(t, checkJetStreamReservationWithPreview(n, want, platform+want, "test", true))
+	require.NoError(t, checkJetStreamReservationWithPreview(n, nil, want, platform+want, "test", true))
 }
 
 // renderDocsAndHooks is renderDocs with the chart's hooks, where the broker-admin Job lives.

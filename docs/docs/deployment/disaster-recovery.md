@@ -558,7 +558,7 @@ If you think the root key may have been exposed:
 Anyone who holds an escrow artifact and its passphrase holds that instance's root key, so store the
 two apart.
 
-In-place rotation is planned for after the first stable release.
+In-place rotation of the root key is not available yet.
 
 ## What else is stored outside the databases {#other-state}
 
@@ -583,6 +583,7 @@ outbound connector deliveries, and the object store. Everything else comes back 
 | `integration-uplinks` | stream | transient | raw decoder input already accepted from an integration and not yet decoded; an in-flight buffer |
 | `resolved-events` | stream | transient | events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost |
 | `derived-events` | stream | transient | events derived by detection and not yet consumed; an in-flight buffer |
+| `calculated-averages` | stream | transient | in-flight averages awaiting persistence alongside the stored parent event |
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
@@ -631,7 +632,7 @@ outbound connector deliveries, and the object store. Everything else comes back 
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
 
 This table is generated from the platform's own declarations, so it lists what the running services
@@ -657,7 +658,7 @@ On a clustered broker, `dcctl backup` retries the refusals `500 failed to get co
 
 `backup inspect --verify` requires `--verify` and uses no cluster access or writes. It validates the manifest and the size and SHA-256 of every listed snapshot; errors return a nonzero status. Success proves only that listed bytes match: it does not authenticate the manifest, inspect native archive internals, prove inventory completeness or checkpoint consistency.
 
-`restore` requires `--from` and exactly one of `--plan` or `--apply`. `--plan` changes nothing. `--apply --only object-store` restores the object store (below); **stream restore is experimental and unsupported in v1.13**: it runs only with `--only streams` and `DCCTL_EXPERIMENTAL_STREAM_RESTORE=1`, and the supported apply procedure is the object store alone. Otherwise `--apply` without `--only object-store` is refused. `restore --plan` verifies local bytes, instance/tenant identity, required inventory coverage and usable snapshot metadata before connecting, then reads target stream state and object bytes and prints create/replace/skip actions without applying them. Legacy manifests without identity are inspectable but cannot be planned. Missing preserved entries, unknown entries or wrong policies are refused. Omission of `$MQTT_msgs` is allowed only if explicitly recorded in `absent_gateway_streams` and also absent on the target. On a sharded instance the plan lists every group stream, and a backup is planned only into an instance with the same shard-group layout (the same `count` and suffixes) whose broker holds no group stream that layout does not declare. A backup of a sharded instance taken with an earlier dcctl records no layout and does not contain the group streams, so it is refused for a sharded target.
+`restore` requires `--from` and exactly one of `--plan` or `--apply`. `--plan` changes nothing. `--apply --only object-store` restores the object store (below); **stream restore is experimental and unsupported**: it runs only with `--only streams` and `DCCTL_EXPERIMENTAL_STREAM_RESTORE=1`, and the supported apply procedure is the object store alone. Otherwise `--apply` without `--only object-store` is refused. `restore --plan` verifies local bytes, instance/tenant identity, required inventory coverage and usable snapshot metadata before connecting, then reads target stream state and object bytes and prints create/replace/skip actions without applying them. Legacy manifests without identity are inspectable but cannot be planned. Missing preserved entries, unknown entries or wrong policies are refused. Omission of `$MQTT_msgs` is allowed only if explicitly recorded in `absent_gateway_streams` and also absent on the target. On a sharded instance the plan lists every group stream, and a backup is planned only into an instance with the same shard-group layout (the same `count` and suffixes) whose broker holds no group stream that layout does not declare. A backup of a sharded instance taken with an earlier dcctl records no layout and does not contain the group streams, so it is refused for a sharded target.
 
 For a nonempty target stream, missing last-message time, a newer timestamp, a higher sequence number or more messages causes refusal. Extra or divergent target objects, including a different backend, also cause refusal; matching objects are skipped and an identical subset may be completed. Missing/unreadable target storage is an error. With `--plan`, `--force-foreign` allows a different instance or tenant identity. Coverage and loss checks still apply. The flag performs no subject, tenant, blob-reference or backend migration. Freeze target writers while planning; the output is an observation, not a lock or a reservation for a later apply.
 
@@ -684,7 +685,8 @@ Restore the database the objects belong with as described above, and freeze uplo
 
 ### The object store {#object-store-backup}
 
-The object store holds update artifact content and tenant branding images. The database holds only
+The object store holds update artifact content, tenant branding images and the floor pictures of
+building plans. The plans themselves are in the database. For an object, the database holds only
 each object's size and digest, so a database restore on its own brings back a catalogue whose
 contents may be missing.
 
@@ -693,9 +695,11 @@ contents may be missing.
   carries one onto the claim).
 - **An S3-compatible bucket.** The bucket is yours, so the platform does not copy it. Turn on
   versioning and replication, or use your provider's backup service.
-- **Take the copy after the database base backup it belongs with.** Objects are written once, so a
-  copy that is newer than the database holds a few objects the database does not know about, which
-  does no harm. A copy that is older than the database leaves artifacts the database lists as
+- **Take the copy after the database base backup it belongs with.** For Buildings (Preview),
+  pause all building edits from the database cutoff until the object copy finishes, because cleanup
+  can delete a floor picture replaced in a draft before the newer copy captures it. If a floor picture
+  is missing after a restore, upload the same file again to that building.
+  A copy that is older than the database leaves artifacts the database lists as
   available with no content behind them. A device that is sent one cannot download it. Retire the
   artifact and declare it again with the same file; assign again any update that used the retired one.
 

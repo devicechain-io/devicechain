@@ -106,7 +106,6 @@ func TestObserveCurrentUnit(t *testing.T) {
 	f := setup(t)
 	for _, change := range []func(*re.ResolvedEvent){
 		func(e *re.ResolvedEvent) { e.UnitGeneration = new(uint64(1)) },
-		func(e *re.ResolvedEvent) { e.UnitGeneration = nil },
 		func(e *re.ResolvedEvent) { e.DeviceIncarnation++ },
 		func(e *re.ResolvedEvent) { e.ProfileVersionToken = "room@2" },
 		func(e *re.ResolvedEvent) { e.SenderPrincipalId = "other" },

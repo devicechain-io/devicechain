@@ -32,6 +32,7 @@ import { startCalculatedMetricBackfill } from '@/lib/api/event-management';
 import {
   BACKFILL_MAX_DAYS,
   BACKFILL_MAX_DEVICES,
+  backfillable,
   backfillRangeProblem,
   defaultBackfillRange,
   parseDeviceTokens,
@@ -93,7 +94,7 @@ export function BackfillDrawer({
   // `current` is the plan of THIS version only (never the previous version's, nor one that failed):
   // its keys and range are what a backfill starts with.
   const current = plan.current ?? null;
-  const calculated = useMemo(() => current?.calculated ?? [], [current]);
+  const calculated = useMemo(() => backfillable(current?.calculated ?? []), [current]);
 
   // The defaults follow the plan of the chosen version: the keys that are new in it, and a range
   // ending where the live path took over.
@@ -102,7 +103,7 @@ export function BackfillDrawer({
     const r = defaultBackfillRange(current.activeSince, new Date());
     setFrom(toLocalInput(r.from));
     setTo(toLocalInput(r.to));
-    setPicked(new Set(current.calculated.filter((m) => m.newInVersion).map((m) => m.key)));
+    setPicked(new Set(backfillable(current.calculated).filter((m) => m.newInVersion).map((m) => m.key)));
   }, [current]);
 
   const [fromInvalid, setFromInvalid] = useState(false);

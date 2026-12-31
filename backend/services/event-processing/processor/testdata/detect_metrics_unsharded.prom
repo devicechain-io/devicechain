@@ -24,6 +24,14 @@ devicechain_eventprocessing_detect_barrier_wait_seconds_bucket{le="10"} 0
 devicechain_eventprocessing_detect_barrier_wait_seconds_bucket{le="+Inf"} 0
 devicechain_eventprocessing_detect_barrier_wait_seconds_sum 0
 devicechain_eventprocessing_detect_barrier_wait_seconds_count 0
+# HELP devicechain_eventprocessing_detect_calculated_averages_early_checkpoints_total Checkpoints made early because the averages waiting to be published reached their size limit.
+# TYPE devicechain_eventprocessing_detect_calculated_averages_early_checkpoints_total counter
+devicechain_eventprocessing_detect_calculated_averages_early_checkpoints_total 0
+# HELP devicechain_eventprocessing_detect_calculated_averages_total Events whose time window averages were published for history and live state (published), dropped because the calculated averages stream does not exist (no_stream), or dropped because they could not be encoded (unreadable). Rules use the averages in every case.
+# TYPE devicechain_eventprocessing_detect_calculated_averages_total counter
+devicechain_eventprocessing_detect_calculated_averages_total{outcome="no_stream"} 0
+devicechain_eventprocessing_detect_calculated_averages_total{outcome="published"} 0
+devicechain_eventprocessing_detect_calculated_averages_total{outcome="unreadable"} 0
 # HELP devicechain_eventprocessing_detect_checkpoint_duration_seconds Wall-clock cost of each committed snapshot (serialize plus store), as a distribution. detect_checkpoint_seconds keeps only the last one.
 # TYPE devicechain_eventprocessing_detect_checkpoint_duration_seconds histogram
 devicechain_eventprocessing_detect_checkpoint_duration_seconds_bucket{le="0.001"} 0

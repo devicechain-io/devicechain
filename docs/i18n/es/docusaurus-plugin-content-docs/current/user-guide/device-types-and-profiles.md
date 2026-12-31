@@ -45,7 +45,7 @@ ventana. Déjala vacía para enviarlos de inmediato. Las ventanas de mantenimien
 
 **Identidad** registra el **Fabricante** y el **Modelo** del dispositivo físico.
 
-<GuideShot id="device-type-identity" alt="La página del tipo de dispositivo Building Pulse Thermostat, ID bp-thermostat, con las pestañas Básico, Identidad, Apariencia y Perfil. La pestaña Identidad está abierta. Su explicación dice que el fabricante y el modelo son facetas de descubrimiento para filtrar y agrupar. Debajo están los campos Fabricante y Modelo vacíos, con los ejemplos Acme Corp y TS-100, y un botón Guardar identidad desactivado." />
+<GuideShot id="device-type-identity" alt="La página del tipo de dispositivo Building Pulse Thermostat, ID bp-thermostat, con las pestañas Básico, Identidad, Apariencia y Perfil. La pestaña Identidad está abierta. Su explicación dice que el fabricante y el modelo son facetas de descubrimiento para filtrar y agrupar. Debajo están los campos Fabricante y Modelo, ambos rellenados, y un botón Guardar identidad desactivado porque no ha cambiado nada." />
 
 Los dos sirven para filtrar y agrupar dispositivos, así que los campos sugieren valores que ya se
 usan. Elige un valor existente siempre que puedas, para mantenerlos coherentes, o escribe uno
@@ -66,7 +66,7 @@ muestra el resultado sobre la marcha. Para quitar el icono, vuelve a seleccionar
 
 **Perfil** muestra qué perfil de dispositivo usa el tipo.
 
-<GuideShot id="device-type-profile" alt="La pestaña Perfil. Su explicación dice que un perfil es el contrato de capacidades reutilizable (métricas, comandos y reglas de alarma) que adopta el tipo, y que aquí se elige cuál usa. Una tarjeta muestra el perfil vinculado, Building Pulse Thermostat Profile, token bp-thermostat-profile, de categoría sensor, con los botones Cambiar y Desvincular y un enlace Editar este perfil." />
+<GuideShot id="device-type-profile" alt="La pestaña Perfil. Su explicación dice que un perfil es el contrato de capacidades reutilizable (métricas, comandos, reglas de detección y declaraciones de configuración y posición) que adopta el tipo, y que aquí se elige cuál usa. Una tarjeta muestra el perfil vinculado, Building Pulse Thermostat Profile, con ID bp-thermostat-profile, de categoría sensor, con los botones Cambiar y Desvincular, un enlace para editar este perfil y un botón Crear panel." />
 
 - **Editar este perfil** abre el perfil, donde lo modificas.
 - **Cambiar** te permite vincular otro perfil.
@@ -102,7 +102,7 @@ llega a los dispositivos cuando publicas el perfil. Consulta
 
 **Métricas** enumera las mediciones tipadas que envía un dispositivo de este perfil.
 
-<GuideShot id="profile-metrics" alt="La página del perfil Building Pulse Thermostat Profile, ID bp-thermostat-profile, con las pestañas Básico, Métricas, Comandos, Configuración, Reglas de detección, Estado de reglas y Versiones. La pestaña Métricas está abierta con un botón Nueva métrica. Una tabla enumera co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) y temperature (DOUBLE, C), cada una con botones para editar y eliminar." />
+<GuideShot id="profile-metrics" alt="La página del perfil Building Pulse Thermostat Profile, ID bp-thermostat-profile, con las pestañas Básico, Métricas, Comandos, Configuración, Decodificador, Reglas de detección, Estado de reglas, Versiones y Revisión de cambios. La pestaña Métricas está abierta con un botón Nueva métrica. Una tabla enumera co2 (DOUBLE, ppm), setpoint (DOUBLE, C), humidity (DOUBLE, %) y temperature (DOUBLE, C), cada una con botones para editar y eliminar." />
 
 Elige **Nueva métrica** para añadir una, o edita una fila para cambiarla. Una métrica tiene:
 
@@ -121,11 +121,11 @@ por el dispositivo. Consulta [Métricas calculadas](calculated-metrics.md).
 **Comandos** enumera los comandos que acepta un dispositivo de este perfil. Son los comandos que se
 ofrecen en la [pestaña Comandos](./devices.md#commands) de un dispositivo.
 
-<GuideShot id="profile-commands" alt="La pestaña Comandos. Un recuadro arriba ofrece añadir los comandos estándar de LwM2M para dispositivos LwM2M. Debajo, un botón Nuevo comando y una tabla con las columnas Clave, Nombre, Impacto, Parámetros y Acciones que enumera identify (Flash the display, Normal, declarado) y set-setpoint (Set temperature setpoint, Normal, declarado)." />
+<GuideShot id="profile-commands" alt="La pestaña Comandos. Dos recuadros arriba ofrecen añadir los comandos estándar de LwM2M, para dispositivos LwM2M, y los de Sparkplug, para dispositivos Sparkplug. Debajo, un botón Nuevo comando y una tabla con las columnas Clave, Nombre, Impacto, Parámetros y Acciones que enumera identify (Flash the display, Normal, declarado) y set-setpoint (Set temperature setpoint, Normal, declarado)." />
 
 Elige **Nuevo comando** para añadir uno.
 
-<GuideShot id="profile-command-new" alt="El panel Nuevo comando. Tiene un campo Clave del comando con el ejemplo set_point, un campo ID con un botón para regenerarlo, los campos Nombre y Descripción, un selector Impacto con el valor Normal y una indicación de que los comandos disruptivos y destructivos esperan la ventana de mantenimiento del tipo, un cuadro Esquema de parámetros con un ejemplo de arreglo JSON y un botón Crear comando." />
+<GuideShot id="profile-command-new" alt="El panel Nuevo comando. Tiene un campo Clave del comando con el ejemplo set_point, un campo Nombre, un campo ID con un botón para regenerarlo, un campo Descripción, un selector Impacto con el valor Normal y una indicación de que los comandos disruptivos y destructivos esperan la ventana de mantenimiento del tipo, un cuadro Esquema de parámetros con un ejemplo de arreglo JSON y un botón Crear comando." />
 
 - **Clave del comando**: el comando que acepta el dispositivo, como `set_point`.
 - **ID**, **Nombre** y **Descripción**.
@@ -172,7 +172,7 @@ el contrato de entrada y los límites.
 **Versiones** enumera todas las versiones publicadas del perfil, de la más reciente a la más
 antigua, e indica cuál está activa.
 
-<GuideShot id="profile-versions" alt="La pestaña Versiones. Dice 'Versión activa: 2' y explica que publicar toma una instantánea del borrador en una nueva versión y que los dispositivos resuelven la versión activa. Arriba a la derecha hay un botón Publicar. Una tabla con las columnas Versión, Etiqueta, Publicada, Por y Acciones enumera la versión 2 (activa, 'Remote setpoint') y la versión 1 ('Building Pulse Thermostat Profile'), ambas publicadas por dana.okafor@acme-properties.example. Cada fila tiene un botón de descarga Thing Model de WoT y un botón Revertir; el Revertir de la versión activa está atenuado." />
+<GuideShot id="profile-versions" alt="La pestaña Versiones. Dice 'Versión activa: 3' y explica que publicar toma una instantánea del borrador en una nueva versión y que los dispositivos resuelven la versión activa. Arriba a la derecha hay un botón Publicar. Una tabla con las columnas Versión, Etiqueta, Publicada, Por y Acciones enumera la versión 3 (activa, 'Building Pulse Thermostat Profile'), la versión 2 ('Remote setpoint') y la versión 1 ('Building Pulse Thermostat Profile'), todas publicadas por dana.okafor@acme-properties.example. Cada fila tiene un botón de descarga Thing Model de WoT y un botón Revertir; el Revertir de la versión activa está atenuado. Bajo la tabla, la sección para rellenar el historial dice que esta versión no tiene métricas calculadas." />
 
 Para publicar tu borrador, elige **Publicar**.
 
@@ -192,7 +192,7 @@ pestaña dice «Aún no publicada». Publícalo al menos una vez.
 Si una versión nueva da problemas, puedes volver a activar una anterior. Elige **Revertir** en la
 fila de esa versión y confirma.
 
-<GuideShot id="profile-version-rollback" alt="Un cuadro de confirmación titulado 'Revertir' sobre la pestaña Versiones. Pregunta si hacer que la versión 1 sea la versión activa que resuelven los dispositivos y aclara que el borrador no se modifica, con los botones Cancelar y Revertir." />
+<GuideShot id="profile-version-rollback" alt="Un cuadro de confirmación titulado 'Revertir' sobre la pestaña Versiones. Pregunta si hacer que la versión 2 sea la versión activa que resuelven los dispositivos y aclara que el borrador no se modifica, con los botones Cancelar y Revertir." />
 
 Revertir solo cambia qué versión está activa. No toca tu borrador, así que los cambios en los que
 estabas trabajando siguen ahí. El botón **Revertir** de la versión activa está atenuado, porque ya

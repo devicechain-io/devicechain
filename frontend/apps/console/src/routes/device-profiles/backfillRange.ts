@@ -16,6 +16,14 @@ export const BACKFILL_MAX_DEVICES = 1000;
 const DAY_MS = 86_400_000;
 
 /**
+ * The metrics a backfill can fill. The server refuses a time window average: it needs the order in
+ * which readings arrived, which stored readings do not have.
+ */
+export function backfillable<T extends { expression: string }>(calculated: readonly T[]): T[] {
+  return calculated.filter((m) => !/\bwindow\s*\.\s*avg\s*\(/.test(m.expression));
+}
+
+/**
  * The default [from, to): `to` is when the version became active (what the live path already
  * covers from then on), or now for a version that is not active; `from` is 30 days before it.
  */

@@ -126,6 +126,10 @@ within the profile.
 A profile may also have an `outcome` section, the limits for outcome intents. A bundle without
 that section leaves the stored limits alone; `outcome: null` removes them.
 
+To change or remove limits, [turn on `outcomeIntentsPreview.enabled`](../deployment/tuning-an-instance.md) on the
+instance you apply to before you run `apply`, also with `--no-publish`. Otherwise `apply` stops at that
+step, the earlier steps stay done, and the stored limits are not changed.
+
 ### Dashboards
 
 A dashboard file is JSON. The definition is the same opaque document the console edits.
@@ -214,6 +218,10 @@ then updates, then creates, so a key freed by a removal can be reused.
 - **Things that cannot change.** An integration's type, and whether a metric is measured or
   calculated, are fixed when it is created. A bundle that disagrees with the tenant on either is a
   blocker, and `apply` refuses the whole plan before writing anything.
+- **Averages over a time window (Preview).** A profile with a calculated metric that uses
+  `window.avg` can be published only where the operator turned `liveAveragesPreview.enabled` on.
+  Elsewhere `plan` shows a blocker and `apply` refuses before writing anything. `--no-publish` still
+  saves the draft.
 
 ## Concurrent edits {#concurrency}
 

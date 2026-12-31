@@ -45,6 +45,7 @@
   "targetKind_SNAPSHOT": "快照",
   "targetCount": "目标数",
   "createdAt": "创建时间",
+  "byIntent": "此更改由意图创建，由意图自行启动，无法手动启动或恢复。暂停或中止它也会停止该意图。",
   "initiator": "创建者",
   "executor": "执行器状态",
   "executor_IDLE": "空闲",

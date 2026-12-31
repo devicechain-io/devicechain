@@ -413,6 +413,26 @@ spec:
             - name: DC_GATEWAY_DESIRED_PREVIEW
               value: "true"
             {{- end }}
+            {{- if and (has $area (list "device-management" "event-processing")) (($root.Values.liveAveragesPreview | default dict).enabled) }}
+            - name: DC_LIVE_AVERAGES_PREVIEW
+              value: "true"
+            {{- end }}
+            {{- if and (eq $area "device-management") (include "devicechain.buildingsPreview" $root) }}
+            - name: DC_BUILDINGS_PREVIEW
+              value: "true"
+            {{- if $root.Values.buildingsPreview.v2Writes }}
+            - name: DC_BUILDINGS_V2_WRITES
+              value: "true"
+            {{- end }}
+            {{- if $root.Values.buildingsPreview.v3Writes }}
+            - name: DC_BUILDINGS_V3_WRITES
+              value: "true"
+            {{- end }}
+            {{- if $root.Values.buildingsPreview.roomFences }}
+            - name: DC_BUILDINGS_ROOM_FENCES
+              value: "true"
+            {{- end }}
+            {{- end }}
             {{- if $usageReports }}
             - name: DC_USAGE_REPORTS
               value: "true"
@@ -660,6 +680,9 @@ spec:
             {{- range $e := get $areaCfg "extraEnv" | default list }}
             {{- if eq (get $e "name") "DC_OUTCOME_INTENTS_PREVIEW" }}
             {{- fail "Use outcomeIntentsPreview.enabled to set DC_OUTCOME_INTENTS_PREVIEW. Remove it from extraEnv." }}
+            {{- end }}
+            {{- if eq (get $e "name") "DC_LIVE_AVERAGES_PREVIEW" }}
+            {{- fail "Use liveAveragesPreview.enabled to set DC_LIVE_AVERAGES_PREVIEW. Remove it from extraEnv." }}
             {{- end }}
             {{- if and (eq $area "device-management") (has (get $e "name") (list "DC_FLEET_OTA_ADMISSION" "DC_FLEET_OTA_PEER_URL" "DC_FLEET_COMMANDS_PEER_URL")) }}
             {{- fail "device-management extraEnv cannot replace the bulk change peer wiring" }}

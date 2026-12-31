@@ -53,7 +53,7 @@ func TestCalculatedEventsIsScopedAndAuthorized(t *testing.T) {
 		resp := schema.Exec(ctx, `query { calculatedEvents(deviceToken: "`+device+`", expression: "temp * 2.0",
 			dataType: "DOUBLE", inputs: [{key: "temp", dataType: "DOUBLE"}],
 			from: "2026-09-01T00:00:00Z", to: "2026-09-02T00:00:00Z") {
-			samples { value } inputDecimalPlaces } }`, "", nil)
+			samples { value } inputDecimalPlaces windowEstimate } }`, "", nil)
 		var codes []string
 		for _, e := range resp.Errors {
 			if c, ok := e.Extensions["code"].(string); ok {
@@ -66,6 +66,7 @@ func TestCalculatedEventsIsScopedAndAuthorized(t *testing.T) {
 			CalculatedEvents struct {
 				Samples            []struct{ Value *string }
 				InputDecimalPlaces int
+				WindowEstimate     *string
 			}
 		}
 		if len(resp.Data) > 0 && string(resp.Data) != "null" {
@@ -74,6 +75,7 @@ func TestCalculatedEventsIsScopedAndAuthorized(t *testing.T) {
 		if len(data.CalculatedEvents.Samples) == 1 {
 			assert.Equal(t, "43", *data.CalculatedEvents.Samples[0].Value)
 			assert.Equal(t, 8, data.CalculatedEvents.InputDecimalPlaces)
+			assert.Nil(t, data.CalculatedEvents.WindowEstimate)
 		}
 		return len(data.CalculatedEvents.Samples), codes
 	}
@@ -81,6 +83,16 @@ func TestCalculatedEventsIsScopedAndAuthorized(t *testing.T) {
 	read := string(auth.EventRead)
 	scoped := scopedCtx(api, tenant, []string{"customer:acme"}, read)
 	unscoped := scopedCtx(api, tenant, nil, read)
+
+	t.Run("window estimate", func(t *testing.T) {
+		resp := schema.Exec(scoped, `query { calculatedEvents(deviceToken: "acme-pump",
+			expression: "window.avg(temp, \"15m\")", dataType: "DOUBLE",
+			inputs: [{key: "temp", dataType: "DOUBLE"}],
+			from: "2026-09-01T00:00:00Z", to: "2026-09-02T00:00:00Z") {
+			windowEstimate } }`, "", nil)
+		require.Empty(t, resp.Errors)
+		assert.Contains(t, string(resp.Data), "an estimate")
+	})
 
 	n, codes := query(scoped, "acme-pump")
 	assert.Equal(t, 1, n, "acme's member must evaluate acme's readings: %v", codes)

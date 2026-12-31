@@ -354,44 +354,54 @@ func mutateInstanceAnnotations(ctx context.Context, dyn dynamic.Interface, insta
 
 // probeStreamsForEnvelopes reads the hot streams through a port-forward to a broker pod, as the
 // operator: each stream's first and last sequence, and a sample of message headers.
-func probeStreamsForEnvelopes(ctx context.Context, instanceId, kubeContext string) (envelopeProbeResult, error) {
+func probeStreamsForEnvelopes(ctx context.Context, instanceId, kubeContext string) (found envelopeProbeResult, err error) {
+	err = withInstanceBroker(ctx, instanceId, kubeContext, func(ctx context.Context, nc *nats.Conn) error {
+		js, err := nc.JetStream(nats.Context(ctx))
+		if err != nil {
+			return err
+		}
+		found, err = sampleStreams(ctx, js, instanceId)
+		return err
+	})
+	return found, err
+}
+
+// withInstanceBroker runs read on a connection to a running instance's broker, through a
+// port-forward and as the operator. The whole of it is bounded.
+func withInstanceBroker(ctx context.Context, instanceId, kubeContext string, read func(context.Context, *nats.Conn) error) error {
 	restCfg, err := RestConfig(kubeContext)
 	if err != nil {
-		return envelopeProbeResult{}, err
+		return err
 	}
 	typed, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
-		return envelopeProbeResult{}, err
+		return err
 	}
 	cfg, err := deployedInstanceConfigWithLogins(ctx, typed, instanceId)
 	if err != nil {
-		return envelopeProbeResult{}, err
+		return err
 	}
 	ns := InstanceNamespace(instanceId)
 	pods, err := natsPods(ctx, typed, ns)
 	if err != nil {
-		return envelopeProbeResult{}, err
+		return err
 	}
 	if len(pods) == 0 {
-		return envelopeProbeResult{}, fmt.Errorf("no broker pod matched %q in namespace %s", natsPodSelector, ns)
+		return fmt.Errorf("no broker pod matched %q in namespace %s", natsPodSelector, ns)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	local, stop, err := forwardPortCtx(ctx, restCfg, ns, pods[0].Name, int(cfg.Infrastructure.Nats.Port))
 	if err != nil {
-		return envelopeProbeResult{}, err
+		return err
 	}
 	defer stop()
 	nc, err := dialBrokerCtx(ctx, fmt.Sprintf("nats://127.0.0.1:%d", local), cfg.Infrastructure.Nats)
 	if err != nil {
-		return envelopeProbeResult{}, err
+		return err
 	}
 	defer nc.Close()
-	js, err := nc.JetStream(nats.Context(ctx))
-	if err != nil {
-		return envelopeProbeResult{}, err
-	}
-	return sampleStreams(ctx, js, instanceId)
+	return read(ctx, nc)
 }
 
 // streamReader is the part of JetStream the probe uses.

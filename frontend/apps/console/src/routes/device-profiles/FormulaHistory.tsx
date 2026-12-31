@@ -20,7 +20,7 @@ import { HintText } from '@/components/ui/hint-text';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { errMessage } from '@/routes/common';
 import { getDevice, listMetricDefinitions } from '@/lib/api/device-management';
-import { calculatedEvents, type CalculatedEventsResult } from '@/lib/api/event-management';
+import { calculatedEvents, calculatedWindowEvents, type CalculatedEventsResult, type CalculatedWindowEventsResult } from '@/lib/api/event-management';
 import { optNum } from '@/lib/utils';
 import { formatDateTime, formatNumber } from '@/lib/format';
 import { absentInputs } from './calcHealth';
@@ -29,16 +29,21 @@ import '@/i18n/lazy/deviceProfiles';
 /** The most samples the server evaluates in one request (it refuses above this). */
 export const HISTORY_SAMPLE_CAP = 50_000;
 
+/** The most readings one average may hold; the server leaves out a point whose window has more. */
+const WINDOW_SAMPLE_CAP = 1024;
+
 /** How many of the newest samples are listed; the tally covers all of them. */
 export const HISTORY_ROWS_SHOWN = 50;
 
 // Window presets, in hours back from now. Plain data, so the lint reads no literal text here.
 const WINDOWS: { hours: number }[] = [{ hours: 1 }, { hours: 24 }, { hours: 168 }];
 
+type HistoryResult = CalculatedEventsResult | CalculatedWindowEventsResult;
+
 type State =
   | { status: 'idle' }
   | { status: 'running' }
-  | { status: 'done'; result: CalculatedEventsResult; missingConstants: string[]; sent: string[] }
+  | { status: 'done'; result: HistoryResult; missingConstants: string[]; sent: string[] }
   | { status: 'error'; message: string };
 
 export function FormulaHistory({
@@ -51,6 +56,7 @@ export function FormulaHistory({
   constants,
   skipLabel,
   inputTypes,
+  timeWindow = false,
 }: {
   profileToken: string;
   expression: string;
@@ -68,6 +74,8 @@ export function FormulaHistory({
    * the draft formula being written and wrong for a published one the draft has diverged from.
    */
   inputTypes?: Record<string, string>;
+  /** The formula averages over a time window, so its values are an estimate with its own gaps. */
+  timeWindow?: boolean;
 }) {
   const { t } = useTranslation('deviceProfiles');
   const [deviceToken, setDeviceToken] = useState('');
@@ -99,7 +107,7 @@ export function FormulaHistory({
       const sent = inputs.filter((k) => types.has(k));
       const to = new Date();
       const from = new Date(to.getTime() - hours * 3_600_000);
-      const result = await calculatedEvents({
+      const result = await (timeWindow ? calculatedWindowEvents : calculatedEvents)({
         deviceToken: deviceToken.trim(),
         expression,
         dataType,
@@ -199,22 +207,26 @@ function HistoryOutcome({
   inputs,
   missingConstants,
 }: {
-  result: CalculatedEventsResult;
+  result: HistoryResult;
   skipLabel: (reason: string) => string;
   inputs: string[];
   missingConstants: string[];
 }) {
   const { t } = useTranslation('deviceProfiles');
   const total = result.samples.length;
+  const estimate = 'windowEstimate' in result && result.windowEstimate != null;
   // Newest first, and only the newest few: a chart-length history is summarized by the tally.
   const shown = result.samples.slice(-HISTORY_ROWS_SHOWN).reverse();
   return (
     <div className="space-y-2" data-testid="formula-history-result">
-      <p className="text-xs text-warning" data-testid="formula-history-caveat">
-        {t('formulaHistoryCaveat', { places: result.inputDecimalPlaces })}
+      {/* The caveat compares with the value stored when a reading arrives; no average is stored yet. */}
+      <p className="text-xs text-warning" data-testid={estimate ? 'formula-history-estimate' : 'formula-history-caveat'}>
+        {estimate
+          ? t('formulaHistoryEstimate', { max: formatNumber(WINDOW_SAMPLE_CAP) })
+          : t('formulaHistoryCaveat', { places: result.inputDecimalPlaces })}
       </p>
       {total === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('formulaHistoryEmpty')}</p>
+        <p className="text-sm text-muted-foreground">{estimate ? t('formulaHistoryNoAverage', { max: formatNumber(WINDOW_SAMPLE_CAP) }) : t('formulaHistoryEmpty')}</p>
       ) : (
         <>
           <p className="text-sm" data-testid="formula-history-tally">

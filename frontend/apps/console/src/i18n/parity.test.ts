@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import i18n, { DEFAULT_LOCALE, NAMESPACES, SUPPORTED_LOCALES } from './config';
+import { DEFERRED } from './catalogLoaders';
 import esCatalogs from './locales/es';
 
 // The locale JSON as it sits ON DISK, which is what a translator edits and what a reviewer
@@ -138,6 +139,7 @@ describe('the shipped registries carry every namespace', () => {
     approvalsInbox: () => import('@/i18n/lazy/approvalsInbox'),
     automationPackages: () => import('@/i18n/lazy/automationPackages'),
     automationReview: () => import('@/i18n/lazy/automationReview'),
+    buildings: () => import('@/i18n/lazy/buildings'),
     bulkChanges: () => import('@/i18n/lazy/bulkChanges'),
     outcomeIntents: () => import('@/i18n/lazy/outcomeIntents'),
     commandBatches: () => import('@/i18n/lazy/commandBatches'),
@@ -175,11 +177,20 @@ describe('the shipped registries carry every namespace', () => {
   });
 
   it('the Spanish chunk carries exactly the namespaces, each wired to its own file', () => {
-    expect(sorted(Object.keys(esCatalogs))).toEqual(sorted(NAMESPACES));
-    for (const ns of NAMESPACES) {
+    const startup = NAMESPACES.filter((ns) => !(ns in DEFERRED));
+    expect(sorted(Object.keys(esCatalogs))).toEqual(sorted(startup));
+    for (const ns of startup) {
       expect((esCatalogs as Record<string, unknown>)[ns], `es/${ns} is wired to another file`).toEqual(
         bundle('es', ns),
       );
+    }
+  });
+
+  it('a deferred namespace has a loader for every other locale, each for its own file', async () => {
+    expect(Object.keys(DEFERRED)).toEqual(['buildings']);
+    for (const [ns, loaders] of Object.entries(DEFERRED)) {
+      expect(sorted(Object.keys(loaders))).toEqual(sorted([...SUPPORTED_LOCALES.map(({ code }) => code).filter((code) => code !== DEFAULT_LOCALE), 'zh']));
+      for (const [code, load] of Object.entries(loaders)) expect((await load())!.default, `${code}/${ns}`).toEqual(bundle(code === 'zh' ? 'zh-CN' : code, ns));
     }
   });
 });

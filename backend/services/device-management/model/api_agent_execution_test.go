@@ -85,6 +85,130 @@ func TestExecutionAuditNamesBothPrincipals(t *testing.T) {
 	require.Nil(t, control.Proposal)
 }
 
+func TestAlarmProposalRepeatedRaiseTime(t *testing.T) {
+	for _, action := range []AlarmProposalAction{AlarmProposalAck, AlarmProposalClear} {
+		t.Run(string(action), func(t *testing.T) {
+			api, _ := newCycleTestApi(t)
+			db := api.RDB.Database
+			require.NoError(t, db.AutoMigrate(&AgentProposal{}, &AgentActuationFence{}, &AgentEffectOutbox{}))
+			api.AgentDecider = &fakeDecider{act: approveOne(), exec: execApprove(1, "boss")}
+			api.KillFeed = NewKillFeed(0, nil)
+			api.KillFeed.Beat(api.KillFeed.Now())
+			person := approver("boss", time.Now())
+			ctx := auth.WithBearer(auth.WithClaims(tenantCtx(rigTenant), person.Claims), "human-bearer")
+			raiseEdge(t, api, ctx, "hot", "first", "MAJOR", 10)
+			before := loadAlarm(t, api, ctx, "hot")
+			req := AlarmProposalRequest{Action: action, AlarmTokens: []string{before.Token}, RequestId: "cycle", DryRun: true}
+			dry, err := api.ProposeAlarmAction(ctx, rigAgent, req)
+			require.NoError(t, err)
+			req.DryRun, req.ExpectedDigest = false, &dry.Digest
+			submitted, err := api.ProposeAlarmAction(ctx, rigAgent, req)
+			require.NoError(t, err)
+
+			resolveEdge(t, api, ctx, "hot", "first", 20)
+			require.Equal(t, string(AlarmStateCleared), loadAlarm(t, api, ctx, "hot").State)
+			// A delayed edge from a different rule reuses the original event time.
+			raiseEdge(t, api, ctx, "hot", "late", "MAJOR", 10)
+			after := loadAlarm(t, api, ctx, "hot")
+			require.Equal(t, before.ID, after.ID)
+			require.True(t, before.RaisedTime.Equal(after.RaisedTime))
+			require.Equal(t, before.State, after.State)
+			require.Equal(t, before.Acknowledged, after.Acknowledged)
+			require.Greater(t, after.ContributorVersion, before.ContributorVersion)
+
+			req.RequestId = "stale"
+			_, err = api.ProposeAlarmAction(ctx, rigAgent, req)
+			require.True(t, actiongate.IsCode(err, actiongate.ReasonDependencyChanged), "%v", err)
+			got, err := api.ApproveAgentProposal(ctx, person, submitted.Proposal.Token, dry.Digest)
+			require.NoError(t, err)
+			require.Equal(t, string(actiongate.StateRefused), got.State)
+			require.JSONEq(t, `["DEPENDENCY_CHANGED"]`, string(got.Reasons))
+			require.Empty(t, effectRows(t, api, ctx))
+			require.Equal(t, after, loadAlarm(t, api, ctx, "hot"))
+		})
+	}
+}
+
+func TestAlarmPreviewBindsEveryTarget(t *testing.T) {
+	for field, value := range map[string]any{
+		"id": 90, "contributor_version": 1, "state": string(AlarmStateActive), "acknowledged": true, "raised_time": tsec(100),
+	} {
+		t.Run(field, func(t *testing.T) {
+			r := newProposalRig(t)
+			req := clearReq("batch", "a2", "a1")
+			req.DryRun = true
+			digest := r.propose(t, rigAgent, req).Digest
+			ctx := tenantCtx(rigTenant)
+			require.NoError(t, r.db.WithContext(ctx).Model(&Alarm{}).Where("token = ?", "a2").Update(field, value).Error)
+			req.DryRun, req.ExpectedDigest = false, &digest
+			_, err := r.api.ProposeAlarmAction(ctx, rigAgent, req)
+			require.True(t, actiongate.IsCode(err, actiongate.ReasonDependencyChanged), "%v", err)
+			var count int64
+			require.NoError(t, r.db.WithContext(ctx).Model(&AgentProposal{}).Count(&count).Error)
+			require.Zero(t, count)
+		})
+	}
+}
+
+func TestAlarmExecutionBindsEveryTarget(t *testing.T) {
+	for field, value := range map[string]any{
+		"id": 90, "contributor_version": 1, "state": string(AlarmStateActive), "acknowledged": true,
+	} {
+		t.Run(field, func(t *testing.T) {
+			r, p, ctx, person := executionSetup(t, AlarmProposalClear, "a1", "a2")
+			require.NoError(t, r.db.WithContext(ctx).Model(&Alarm{}).Where("token = ?", "a2").Update(field, value).Error)
+			got, err := r.api.ApproveAgentProposal(ctx, person, p.Token, p.Digest)
+			require.NoError(t, err)
+			require.Equal(t, string(actiongate.StateRefused), got.State)
+			require.JSONEq(t, `["DEPENDENCY_CHANGED"]`, string(got.Reasons))
+			require.Empty(t, effectRows(t, r.api, ctx))
+			alarms, err := r.api.AlarmsByToken(ctx, []string{"a1"})
+			require.NoError(t, err)
+			require.Equal(t, string(AlarmStateActive), alarms[0].State)
+		})
+	}
+}
+
+func TestAlarmOccurrenceAtLock(t *testing.T) {
+	r, p, ctx, person := executionSetup(t, AlarmProposalAck, "a1")
+	// SQLite ignores FOR UPDATE. Inject the winning writer just as the locking
+	// query starts, so any earlier read still saw the proposal's occurrence.
+	fired := false
+	require.NoError(t, r.db.Callback().Query().Before("gorm:query").Register("cycle_at_lock", func(tx *gorm.DB) {
+		if _, locking := tx.Statement.Clauses["FOR"]; !fired && locking && tx.Statement.Table == "alarms" {
+			fired = true
+			writer := tx.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
+			require.NoError(t, writer.Model(&Alarm{}).Where("token = ?", "a1").Update("contributor_version", 1).Error)
+		}
+	}))
+	got, err := r.api.ApproveAgentProposal(ctx, person, p.Token, p.Digest)
+	require.NoError(t, err)
+	require.True(t, fired)
+	require.Equal(t, string(actiongate.StateRefused), got.State)
+	require.Empty(t, effectRows(t, r.api, ctx))
+	alarms, err := r.api.AlarmsByToken(ctx, []string{"a1"})
+	require.NoError(t, err)
+	require.False(t, alarms[0].Acknowledged)
+}
+
+func TestLegacyAlarmProposalRefuses(t *testing.T) {
+	r, p, ctx, person := executionSetup(t, AlarmProposalAck, "a1")
+	legacy := datatypes.JSON(`{"action":"ACK","alarms":["a1"]}`)
+	digest := actiongate.Digest(actiongate.KindAlarmAck, legacy, p.TargetSet)
+	require.NoError(t, r.db.WithContext(ctx).Model(&AgentProposal{}).Where("token = ?", p.Token).
+		Updates(map[string]any{"payload": legacy, "digest": digest}).Error)
+	require.JSONEq(t, string(legacy), string(r.stored(t, p.Token).Payload))
+	require.NoError(t, r.db.WithContext(ctx).Model(&Alarm{}).Where("token = ?", "a1").Update("contributor_version", 1).Error)
+	got, err := r.api.ApproveAgentProposal(ctx, person, p.Token, digest)
+	require.NoError(t, err)
+	require.Equal(t, string(actiongate.StateRefused), got.State)
+	require.JSONEq(t, `["DEPENDENCY_CHANGED"]`, string(got.Reasons))
+	require.Empty(t, effectRows(t, r.api, ctx))
+	alarms, err := r.api.AlarmsByToken(ctx, []string{"a1"})
+	require.NoError(t, err)
+	require.False(t, alarms[0].Acknowledged)
+}
+
 func TestChangedAlarmCycleRefusesExecution(t *testing.T) {
 	for _, mode := range []string{"raised", "deleted", "second"} {
 		t.Run(mode, func(t *testing.T) {
@@ -257,7 +381,7 @@ func TestAgentExecutionPolicyTightensAtCommitPoint(t *testing.T) {
 	require.Zero(t, r.stored(t, p.Token).Revision)
 }
 
-func TestAgentExecutionAlreadyAcknowledgedIsConsumedWithoutEvent(t *testing.T) {
+func TestAgentExecutionAcknowledgementChangedRefuses(t *testing.T) {
 	r, p, ctx, person := executionSetup(t, AlarmProposalAck, "a1")
 	_, err := r.api.AcknowledgeAlarm(ctx, "a1", &person.Principal)
 	require.NoError(t, err)
@@ -265,7 +389,7 @@ func TestAgentExecutionAlreadyAcknowledgedIsConsumedWithoutEvent(t *testing.T) {
 	r.api.AlarmPublisher = pub
 	got, err := r.api.ApproveAgentProposal(ctx, person, p.Token, p.Digest)
 	require.NoError(t, err)
-	require.Equal(t, string(actiongate.StateExecuted), got.State)
+	require.Equal(t, string(actiongate.StateRefused), got.State)
 	require.Empty(t, pub.events)
 	require.Empty(t, effectRows(t, r.api, ctx))
 }

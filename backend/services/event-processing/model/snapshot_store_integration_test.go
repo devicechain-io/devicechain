@@ -199,18 +199,21 @@ func TestSnapshotLockReadOnPostgres(t *testing.T) {
 	}
 
 	// 4. Reset's compare-and-swap reads the same floor.
-	if err := store.Reset(ctx, "singleton", 100, wm); !errors.Is(err, ErrResetRaced) {
+	if err := store.Reset(ctx, &DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, 100, wm); !errors.Is(err, ErrResetRaced) {
 		t.Fatalf("Reset against a moved row on Postgres: got %v, want ErrResetRaced", err)
 	}
-	if err := store.Reset(ctx, "singleton", 101, wm); err != nil {
+	if err := store.Reset(ctx, &DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, 101, wm); err != nil {
 		t.Fatalf("Reset against the row it read on Postgres: %v", err)
 	}
-	if _, ok, err := store.Load(ctx, "singleton"); err != nil || ok {
-		t.Fatalf("the row survived its own reset: ok=%v err=%v", ok, err)
-	}
+	wantEmptyRow(t, store, "singleton")
 }
 
-// BenchmarkSnapshotSavePostgres times Save against a real server at three previous-payload
+// The migrated column takes, replaces and clears the averages on the real server.
+func TestSnapshotAveragesOnPostgres(t *testing.T) {
+	averagesRoundTrip(t, newPostgresSnapshotStore(t))
+}
+
+// BenchmarkSnapshotSavePostgres times Save against a real server at several previous-payload
 // sizes. The payload is random bytes so TOAST cannot compress it away; real engine state is
 // JSON and compresses, so these are an upper end for a given size. Over loopback, so the
 // transfer half of the cost is a floor of what a pod network pays.
@@ -222,12 +225,12 @@ func BenchmarkSnapshotSavePostgres(b *testing.B) {
 	for _, sz := range []struct {
 		name string
 		n    int
-	}{{"64KiB", 64 << 10}, {"1MiB", 1 << 20}, {"8MiB", 8 << 20}} {
+	}{{"64KiB", 64 << 10}, {"1MiB", 1 << 20}, {"4MiB", 4 << 20}, {"8MiB", 8 << 20}, {"16MiB", 16 << 20}, {"32MiB", 32 << 20}} {
 		b.Run(sz.name, func(b *testing.B) {
 			payload := make([]byte, sz.n)
 			rng.Read(payload)
 			floor := mustCommittedFloor(b, store)
-			if err := store.Reset(ctx, "singleton", floor.StreamSeq, floor.Watermark); err != nil {
+			if err := store.Reset(ctx, &DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, floor.StreamSeq, floor.Watermark); err != nil {
 				b.Fatalf("clear: %v", err)
 			}
 			if err := store.Save(ctx, &DetectSnapshot{PartitionId: "singleton", StreamSeq: 1, Watermark: wm, Payload: payload}); err != nil {
@@ -260,7 +263,7 @@ func BenchmarkSnapshotLockReadPostgres(b *testing.B) {
 			payload := make([]byte, sz.n)
 			rng.Read(payload)
 			floor := mustCommittedFloor(b, store)
-			if err := store.Reset(ctx, "singleton", floor.StreamSeq, floor.Watermark); err != nil {
+			if err := store.Reset(ctx, &DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, floor.StreamSeq, floor.Watermark); err != nil {
 				b.Fatalf("clear: %v", err)
 			}
 			if err := store.Save(ctx, &DetectSnapshot{PartitionId: "singleton", StreamSeq: 1, Watermark: wm, Payload: payload}); err != nil {

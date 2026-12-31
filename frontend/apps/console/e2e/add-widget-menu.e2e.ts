@@ -20,6 +20,9 @@ test('the last widget of the Add widget menu can be reached with the mouse at 14
   const menu = page.getByRole('menu');
   const last = menu.getByRole('menuitem').last();
   await expect(last).not.toBeInViewport();
+  // Measured once the menu has finished growing into place: while it is still scaled down it looks
+  // smaller than it is, and hides an edge that ends up off the screen.
+  await menu.evaluate((el) => Promise.all(el.getAnimations().map((animation) => animation.finished)));
   await expect.poll(async () => {
     const box = (await menu.boundingBox())!;
     return box.y >= 0 && box.y + box.height <= 900;

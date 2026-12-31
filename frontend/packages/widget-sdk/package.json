@@ -34,6 +34,10 @@
       "types": "./dist/empty-state.d.ts",
       "import": "./dist/empty-state.js"
     },
+    "./thresholds": {
+      "types": "./dist/thresholds.d.ts",
+      "import": "./dist/thresholds.js"
+    },
     "./strict-csp": {
       "types": "./dist/strict-csp.d.ts",
       "import": "./dist/strict-csp.js"

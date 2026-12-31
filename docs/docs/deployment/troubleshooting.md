@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # Troubleshooting and routine operations {#troubleshooting}
 
 Start with the symptom below. If you already have a firing alert, use the

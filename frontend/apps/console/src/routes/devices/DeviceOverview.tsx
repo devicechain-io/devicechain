@@ -7,6 +7,7 @@ import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { useTranslation } from 'react-i18next';
 import { ArrowRight, MapPin } from 'lucide-react';
 import { hasAuthority, isScoped } from '@devicechain/client';
+import { formatUnit } from '@devicechain/dashboards';
 import { Sparkline, type TrendPoint } from '@devicechain/widgets';
 import { useAuth } from '@/auth/AuthProvider';
 import { EventTypeLabel } from '@/components/EventTypeLabel';
@@ -221,7 +222,7 @@ export default function DeviceOverview({
                     <span className="wrap-anywhere text-xl font-semibold tabular-nums">
                       {reading.textValue ?? (reading.value != null ? formatNumber(reading.value) : t('overviewUnknown'))}
                     </span>
-                    {metric?.unit && <span className="wrap-anywhere text-sm text-muted-foreground">{metric.unit}</span>}
+                    {metric?.unit && <span className="wrap-anywhere text-sm text-muted-foreground">{formatUnit(metric.unit)}</span>}
                   </div>
                   <Timestamp value={reading.occurredTime ?? undefined} className="text-xs text-muted-foreground">
                     {r(reading.occurredTime) ?? t('overviewUnknownAge')}

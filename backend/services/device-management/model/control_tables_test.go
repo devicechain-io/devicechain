@@ -18,7 +18,7 @@ func init() { sqlitetest.Prepare = controlTables }
 func controlTables(t testing.TB, db *gorm.DB) {
 	t.Helper()
 	controltest.Tables(t, db)
-	if err := db.AutoMigrate(&DeviceRouteExclusion{}, &holdIntent{}); err != nil {
+	if err := db.AutoMigrate(&DeviceRouteExclusion{}, &holdIntent{}, &Placement{}); err != nil {
 		t.Fatalf("control tables: %v", err)
 	}
 }

@@ -276,7 +276,7 @@ func TestKillBetweenRoundZeroPubAckAndAckLosesAndDuplicatesNothing(t *testing.T)
 				return dying
 			}
 			a := startResolvePipeline(t, specA)
-			rounds, err := a.nmgr.NewRoundPublisher(streams.ResolvedEvents)
+			rounds, err := a.nmgr.NewRoundPublisher(streams.ResolvedEvents, messaging.WriterResolution)
 			require.NoError(t, err)
 			WithResolvedEnvelopes(true, rounds)(a.iproc)
 
@@ -317,7 +317,7 @@ func TestKillBetweenRoundZeroPubAckAndAckLosesAndDuplicatesNothing(t *testing.T)
 			// The replacement pod: same durable, same instance, nothing new published.
 			specB := spec
 			b := startResolvePipeline(t, specB)
-			rounds, err = b.nmgr.NewRoundPublisher(streams.ResolvedEvents)
+			rounds, err = b.nmgr.NewRoundPublisher(streams.ResolvedEvents, messaging.WriterResolution)
 			require.NoError(t, err)
 			WithResolvedEnvelopes(true, rounds)(b.iproc)
 			require.NoError(t, b.iproc.Start(context.Background()))

@@ -100,7 +100,8 @@ This list is here so that you find these things out before you adopt DeviceChain
 - **A mobile app.** DeviceChain has a web console and dashboards that adapt to a phone screen, and
   client libraries for [JavaScript](./reference/npm-packages.md) and, in the repository's
   [`sdks/`](https://github.com/devicechain-io/devicechain/tree/main/sdks) directory, .NET and Unity.
-  It has no native mobile application.
+  A [Python device SDK](./reference/python-sdk.md) is in Preview and is installed from the
+  repository, not from a package index. DeviceChain has no native mobile application.
 - **eSIM profiles.** DeviceChain records eSIM inventory, including the reported active profile.
   Provisioning or switching eSIM profiles requires separate tooling.
 - **Over-the-air update limits.** Managed updates require a regular MQTT device connection.
@@ -116,7 +117,9 @@ This list is here so that you find these things out before you adopt DeviceChain
   links open a read-only view of the saved dashboard version. See
   [Public dashboard share links](./user-guide/dashboards.md#public-dashboard-share-links).
 - **MCP actions.** The optional [MCP server](./concepts/mcp.md) has read tools and Preview tools for
-  proposing alarm actions and commands. Those proposals require human approval before execution.
+  proposing alarm actions, commands, [bulk changes](./concepts/mcp.md#proposing-changes) and
+  [new intents](./concepts/mcp.md#proposing-an-intent). Those proposals require human approval
+  before execution.
 - **Fleet provider console.** The console is in Preview, and the optional provider is installed
   separately. Users with the required project grants can view inventory and accept plans for
   observation. Once the instance's owner allows it, they can also

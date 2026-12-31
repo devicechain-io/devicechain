@@ -90,6 +90,7 @@ type fenceWrite struct {
 	geometry  string
 	positions int
 	zone      bool
+	retiring  bool
 	approval  *ZoneConfirmation
 	person    actiongate.Approver
 }
@@ -116,10 +117,12 @@ func (api *Api) prepareFence(ctx context.Context, raw string) (fenceWrite, error
 	return w, err
 }
 
+var errZonesOff = errors.New("prism and corridor writes require the v2.2 zones Preview")
+
 // zoneWriter returns the person a zone write acts for, or the refusal every such write gets.
 func zoneWriter(ctx context.Context, enabled bool) (actiongate.Approver, error) {
 	if !enabled {
-		return actiongate.Approver{}, errors.New("prism and corridor writes require the v2.2 zones Preview")
+		return actiongate.Approver{}, errZonesOff
 	}
 	person, err := policyPerson(ctx)
 	if err != nil {
@@ -153,7 +156,7 @@ type ZoneReview struct {
 // geometry reviews the zone stored under the token. It writes and locks nothing: the
 // write checks every value again under its own locks.
 func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *string) (*ZoneReview, error) {
-	if _, err := zoneWriter(ctx, api.Zones3D); err != nil {
+	if _, err := zoneWriter(ctx, api.Zones3D || geometry == nil && BuildingsPreview() && generatedRoomToken.MatchString(fenceToken)); err != nil {
 		return nil, err
 	}
 	if geometry != nil && len(*geometry) > maxGeoFenceRequestBytes {
@@ -164,6 +167,16 @@ func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *str
 		var raw string
 		var placement *geo.BoxFrameDocument
 		if geometry == nil {
+			if !api.Zones3D {
+				var owner roomFence
+				err := tx.Where("token = ? AND fence_id IS NOT NULL", fenceToken).Take(&owner).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return errZonesOff
+				}
+				if err != nil {
+					return err
+				}
+			}
 			var stored GeoFence
 			if err := tx.Where("token = ?", fenceToken).First(&stored).Error; err != nil {
 				return err
@@ -171,9 +184,14 @@ func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *str
 			raw = string(stored.Geometry)
 		} else {
 			raw = *geometry
-			// Only the name is read here. The decoder below checks the whole document.
+			// Only the name and revision are read here. The decoder below checks the whole document.
 			var named struct {
-				Zone struct{ Frame struct{ Token string } }
+				Zone struct {
+					Frame struct {
+						Token    string
+						Revision int32
+					}
+				}
 			}
 			if err := json.Unmarshal([]byte(raw), &named); err != nil {
 				return errors.New("invalid zone JSON")
@@ -181,6 +199,9 @@ func (api *Api) ReviewZone(ctx context.Context, fenceToken string, geometry *str
 			var frame LocalFrame
 			if err := tx.Where("token = ?", named.Zone.Frame.Token).First(&frame).Error; err != nil {
 				return err
+			}
+			if r := named.Zone.Frame.Revision; r > 0 && r != frame.Revision {
+				return errZoneFrameMoved
 			}
 			live, id := frame.frozenPlacement(), fmt.Sprint(frame.ID)
 			placement, review.FrameId = &live, &id
@@ -218,7 +239,7 @@ func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFe
 	if a == nil || a.FenceToken != token {
 		return errors.New("confirm the exact fence token")
 	}
-	if err := checkZoneToken(tx, tenant, token); err != nil {
+	if err := checkZoneToken(tx, tenant, token, w.retiring); err != nil {
 		return err
 	}
 	raw, placement, err := w.confirmFrame(tx, a, old)
@@ -242,16 +263,19 @@ func (w *fenceWrite) confirm(tx *gorm.DB, enabled bool, token string, old *GeoFe
 	return nil
 }
 
+var errZoneFrameMoved = &InvalidArgumentError{Msg: "the zone names a different frame or revision", Reason: "FRAME_MOVED"}
+
+var errZoneFrameChanged = errors.New("the confirmed frame has changed")
+
 // confirmFrame returns the zone document under review and the placement it must use.
 // A new zone needs the live frame, locked. A zone already stored keeps the placement
 // frozen in it (nil), so moving or deleting its frame blocks no other edit: there is
 // then no live row, and the frame id is not compared.
 func (w *fenceWrite) confirmFrame(tx *gorm.DB, a *ZoneConfirmation, old *GeoFence) (string, *geo.BoxFrameDocument, error) {
-	changed := errors.New("the confirmed frame has changed")
 	if !w.zone {
 		stored, err := geo.DecodeZone(old.Geometry, nil)
 		if err == nil && (stored.Zone.Frame.Token != a.FrameToken || stored.Zone.Frame.Revision != a.FrameRevision) {
-			err = changed
+			err = errZoneFrameChanged
 		}
 		return string(old.Geometry), nil, err
 	}
@@ -260,7 +284,7 @@ func (w *fenceWrite) confirmFrame(tx *gorm.DB, a *ZoneConfirmation, old *GeoFenc
 		return "", nil, err
 	}
 	if fmt.Sprint(frame.ID) != a.FrameId || frame.Revision != a.FrameRevision {
-		return "", nil, changed
+		return "", nil, errZoneFrameChanged
 	}
 	placement := frame.frozenPlacement()
 	return w.geometry, &placement, nil

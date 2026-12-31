@@ -30,7 +30,7 @@ beforeEach(() => {
     releaseEs = resolve;
   });
   vi.doMock('./i18n/catalogLoaders', () => ({
-    LOADERS: { es: () => gate.then(() => import('./i18n/locales/es')) },
+    LOADERS: { es: () => gate.then(() => import('./i18n/locales/es')) }, DEFERRED: {},
   }));
   vi.doMock('./App', async () => {
     const { useTranslation } = await import('react-i18next');

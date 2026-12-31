@@ -15,6 +15,27 @@ import (
 	"github.com/devicechain-io/dc-microservice/ruletest"
 )
 
+func TestReviewSeesRecordedAverage(t *testing.T) {
+	p := fixture(t)
+	s := p.Source.(*source)
+	for i := range s.msgs {
+		ev, err := resolvedevent.UnmarshalResolvedEvent(s.msgs[i].Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev.Averages = []*resolvedevent.PWindowAverage{{Key: "mean", Expression: `window.avg(temp, "15m")`, DataType: "DOUBLE",
+			Inputs: []*resolvedevent.PWindowAverage_Input{{Key: "temp", DataType: "DOUBLE"}}}}
+		s.msgs[i].Value, err = resolvedevent.MarshalResolvedEvent(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := run(t, p).Windows[0]
+	if w.Devices[0].Readings["mean"] != 1 || w.Devices[0].LeadInReadings["mean"] != 1 {
+		t.Fatalf("recorded inputs lack averages: %+v", w.Devices)
+	}
+}
+
 func TestReplayEarlierVersionBatchAndCoverage(t *testing.T) {
 	p := fixture(t)
 	s := p.Source.(*source)

@@ -73,13 +73,14 @@ func resolveLocations(t *testing.T, entries ...esmodel.UnresolvedLocationEntry) 
 func TestResolveLocationsCarriesEveryField(t *testing.T) {
 	occurred := atTime(t, "2026-08-09T14:32:07.125Z")
 	entry := esmodel.UnresolvedLocationEntry{
-		Latitude:     strptr("33.749"),
-		Longitude:    strptr("-84.388"),
-		Elevation:    strptr("320.5"),
-		Accuracy:     strptr("4.2"),
-		Speed:        strptr("1.75"),
-		Heading:      strptr("271.5"),
-		OccurredTime: occurred,
+		Latitude:         strptr("33.749"),
+		Longitude:        strptr("-84.388"),
+		Elevation:        strptr("320.5"),
+		Accuracy:         strptr("4.2"),
+		VerticalAccuracy: strptr("0.35"),
+		Speed:            strptr("1.75"),
+		Heading:          strptr("271.5"),
+		OccurredTime:     occurred,
 	}
 
 	payload := resolveLocations(t, entry)
@@ -94,6 +95,7 @@ func TestResolveLocationsCarriesEveryField(t *testing.T) {
 	assert.Equal(t, "320.5", *got.Elevation)
 	require.NotNil(t, got.Accuracy, "accuracy was dropped in resolution")
 	assert.Equal(t, "4.2", *got.Accuracy)
+	assert.Equal(t, strptr("0.35"), got.VerticalAccuracy, "vertical accuracy was dropped in resolution")
 	require.NotNil(t, got.Speed, "speed was dropped in resolution")
 	assert.Equal(t, "1.75", *got.Speed)
 	require.NotNil(t, got.Heading, "heading was dropped in resolution")
@@ -121,6 +123,7 @@ func TestResolveLocationsLeavesUnsetFieldsNil(t *testing.T) {
 	assert.Equal(t, "-87.6298", *got.Longitude)
 	assert.Nil(t, got.Elevation, "unset elevation must stay nil, not become an empty string")
 	assert.Nil(t, got.Accuracy, "unset accuracy must stay nil, not become an empty string")
+	assert.Nil(t, got.VerticalAccuracy)
 	assert.Nil(t, got.Speed, "unset speed must stay nil, not become an empty string")
 	assert.Nil(t, got.Heading, "unset heading must stay nil, not become an empty string")
 	// A fix that reported no time of its own is stamped with the MESSAGE's time — the

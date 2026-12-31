@@ -118,19 +118,25 @@ func (s *SnapshotStore) Save(ctx context.Context, snap *DetectSnapshot) error {
 		// Force every field (a map, not the struct, so a legitimate StreamSeq==0 after
 		// an engine reset is not skipped as a zero value); gorm sets updated_at.
 		return tx.Model(&DetectSnapshot{}).Where("partition_id = ?", snap.PartitionId).
-			Updates(map[string]interface{}{
-				"stream_seq": snap.StreamSeq,
-				"watermark":  snap.Watermark,
-				"payload":    snap.Payload,
-				// In the same statement as the payload, behind the same guards: a writer that is
-				// refused above must not move the floors either, and a writer that commits must
-				// leave the two describing one engine.
-				"fall_floors": snap.FallFloors,
-			}).Error
+			Updates(snapshotColumns(snap)).Error
 	})
 }
 
-// Reset deletes a partition's checkpoint so the next Save starts fresh, COMPARE-AND-SWAP
+// snapshotColumns is everything a write of the row sets.
+func snapshotColumns(snap *DetectSnapshot) map[string]interface{} {
+	return map[string]interface{}{
+		"stream_seq": snap.StreamSeq,
+		"watermark":  snap.Watermark,
+		"payload":    snap.Payload,
+		// In the same statement as the payload, behind the same guards: a writer that is
+		// refused above must not move the floors either, and a writer that commits must
+		// leave the two describing one engine.
+		"fall_floors": snap.FallFloors,
+		"averages":    snap.Averages,
+	}
+}
+
+// Reset replaces a partition's checkpoint by empty, at sequence 0, COMPARE-AND-SWAP
 // against the row the caller actually read. It is the deliberate backward move Save
 // refuses: used only when the stream is found to be behind the snapshot (a re-created or
 // truncated stream), where the stale row must be cleared rather than preserved by the
@@ -138,7 +144,7 @@ func (s *SnapshotStore) Save(ctx context.Context, snap *DetectSnapshot) error {
 //
 // observedSeq and observedWatermark are the values loaded from the row the caller restored
 // from — the state its whole decision was made against. If either value now differs, a
-// later owner has committed since, the caller's premise is gone, and the delete is refused
+// later owner has committed since, the caller's premise is gone, and the write is refused
 // with ErrResetRaced rather than applied.
 //
 // 🔴 WITHOUT THE COMPARE THIS IS THE ONE UNGUARDED WRITE IN THE STORE, and a warm standby
@@ -164,14 +170,13 @@ func (s *SnapshotStore) Save(ctx context.Context, snap *DetectSnapshot) error {
 // The successor holds that state in memory and re-Creates the row on its next checkpoint;
 // what is briefly lost is the monotonic floor, not the state. Closing that too would mean
 // a write at term start, which is the trade described above.
-func (s *SnapshotStore) Reset(ctx context.Context, partitionId string, observedSeq int64, observedWatermark time.Time) error {
+func (s *SnapshotStore) Reset(ctx context.Context, empty *DetectSnapshot, observedSeq int64, observedWatermark time.Time) error {
+	partitionId := empty.PartitionId
 	return s.rdb.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		existing, err := lockSnapshotFloor(tx, partitionId)
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
-			// Nothing to clear. Idempotent rather than an error: replayToHead can reach this
-			// after a peer cleared the same stale row for the same reason.
-			return nil
+			return tx.Create(empty).Error
 		case err != nil:
 			return err
 		}
@@ -182,8 +187,8 @@ func (s *SnapshotStore) Reset(ctx context.Context, partitionId string, observedS
 				Msg("Refusing to reset a DETECT checkpoint that has moved since it was read; another owner has committed to this partition.")
 			return ErrResetRaced
 		}
-		return tx.Where("partition_id = ? AND stream_seq = ?", partitionId, observedSeq).
-			Delete(&DetectSnapshot{}).Error
+		return tx.Model(&DetectSnapshot{}).Where("partition_id = ? AND stream_seq = ?", partitionId, observedSeq).
+			Updates(snapshotColumns(empty)).Error
 	})
 }
 

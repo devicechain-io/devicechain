@@ -148,11 +148,11 @@ query {
 
 该记录目前还不是 GraphQL API 的字段。要了解收集到了多少证据，请查看[指标参考](../deployment/metrics-reference.md#command-delivery)中的 `control_evidence_devices_total{path, outcome}`：升级完成后 `unavailable` 的占比如果持续存在，说明命令投递无法读取设备管理的回答；`shortcircuit` 统计未经询问而记录的设备数。
 
-## v1.13 影子模式日志 {#shadow-journal}
+## 影子模式日志 {#shadow-journal}
 
-v1.13 的所有租户均使用 `SHADOW`。同一优先级的保留会为人员发起的批量操作记录 `WOULD_REFUSE / CONTROL_HOLD`，包括保留发起人自己的命令批次和重试。命令是否入队仍由现有检查决定。
+本节描述处于 `SHADOW` 的租户。除非平台运维人员已为某个租户[开启强制执行](./enforcing-control-holds.md)，否则所有租户都处于该模式。同一优先级的保留会为人员发起的批量操作记录 `WOULD_REFUSE / CONTROL_HOLD`，包括保留发起人自己的命令批次和重试。命令是否入队仍由现有检查决定。
 
-平台运维人员可以在管理 GraphQL 端点使用 `tenantControlAdmissionPolicy` 查看请求模式、生效模式和修订号。`setTenantControlAdmissionPolicy` 接受 `INHERIT` 或 `SHADOW`，以及当前修订号和变更原因。证据处理进程会在处理观察结果时刷新本地策略副本。
+平台运维人员可以在管理 GraphQL 端点使用 `tenantControlAdmissionPolicy` 查看请求模式、生效模式和修订号。`setTenantControlAdmissionPolicy` 接受 `INHERIT` 或 `SHADOW`，以及当前修订号和变更原因。它不能开启强制执行，并且在租户强制执行期间会被拒绝：请改用[强制执行请求](./enforcing-control-holds.md#enforce)。证据处理进程会在处理观察结果时刷新本地策略副本。
 
 日志分别记录控制决策和命令入队或属性提交的实际结果。仅在读到世代号或命中两秒入队缓存时才记录该值。超时记录为 `UNKNOWN / TIMEOUT`。控制声明存储不可用时记录为 `UNKNOWN / CLAIM_STORE_UNAVAILABLE`。日志覆盖命令入队和现有的属性提交后观察。旧版本的 Pod 不会留下条目，进程崩溃或长时间中断也可能造成缺失。每小时的属性计数和命令入队摘要仍然可用。
 

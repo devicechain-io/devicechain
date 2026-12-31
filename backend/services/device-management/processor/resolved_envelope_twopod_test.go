@@ -107,7 +107,7 @@ func TestTwoPodsSharingTheDurableLoseAndDuplicateNothing(t *testing.T) {
 	require.NoError(t, bproc.Initialize(context.Background()))
 	b := &resolvePipeline{nmgr: a.nmgr, iproc: bproc, js: a.js, inboundStream: a.inboundStream, resolvedStream: a.resolvedStream}
 	for _, p := range []*resolvePipeline{a, b} {
-		rp, err := p.nmgr.NewRoundPublisher(streams.ResolvedEvents)
+		rp, err := p.nmgr.NewRoundPublisher(streams.ResolvedEvents, messaging.WriterResolution)
 		require.NoError(t, err)
 		c := &countingRounds{RoundPublisher: rp}
 		counts = append(counts, c)

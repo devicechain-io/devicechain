@@ -141,6 +141,17 @@ describe('the preset picker', () => {
     expect(input('dr-cond-metric').value).toBe('temp');
   });
 
+  it('is never handed a metric that only works on stored readings: a rule on it could not fire', async () => {
+    vi.mocked(listMetricDefinitions).mockResolvedValue([
+      { metricKey: 'mean', dataType: 'DOUBLE', calculated: true, historyOnly: true },
+      { metricKey: 'temp', dataType: 'DOUBLE', historyOnly: null },
+    ] as never);
+    await openNew();
+    fireEvent.click(await screen.findByRole('button', { name: 'Above threshold for a duration' }));
+    await waitFor(() => expect(input('dr-hold').value).toBe('10m'));
+    expect(input('dr-cond-metric').value).toBe('temp'); // the one candidate left
+  });
+
   it('is not offered when editing an existing rule', () => {
     const entity = {
       token: 'r',

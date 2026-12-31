@@ -6,7 +6,11 @@ title: 舰队管理器
 
 舰队管理器运行在一个**管理集群**上，与运行 DeviceChain 实例的集群分开。在本版本中它**只做观察**：
 它记录集群上存在一个舰队管理器，并运行一个观察该记录的观察者。它不持有任何凭据，不写入任何内容，
-也不会创建、更改或删除任何实例。注册实例集群以及在其上执行操作将在后续版本中提供。
+也不会创建、更改或删除任何实例。
+
+更改实例需要另外的预览功能组件，本次安装不会启用它们。你可以用[集群内执行器](./kubernetes-operator.md#in-cluster-executor)
+注册实例集群。之后，在实例所有者允许后，可选的舰队提供方的控制台可以
+[升级实例或更改其功能领域](./kubernetes-operator.md#provider-changes)。提供方不能创建实例。
 
 [版本策略](./versioning-policy.md#compatibility-surfaces)涵盖观察者、其 chart 的配置值，以及
 `dcctl fleet-manager install` 和 `uninstall` 命令。可选的舰队提供方及其设置和命令仍处于预览阶段。

@@ -327,7 +327,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 
 持有托管文件及其口令的人就持有该实例的根密钥，因此请将两者分开存放。
 
-原地轮换计划在首个稳定版本之后提供。
+根密钥的原地轮换目前尚不可用。
 
 ## 数据库之外还存放了什么 {#other-state}
 
@@ -346,6 +346,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 | `integration-uplinks` | stream | transient | raw decoder input already accepted from an integration and not yet decoded; an in-flight buffer |
 | `resolved-events` | stream | transient | events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost |
 | `derived-events` | stream | transient | events derived by detection and not yet consumed; an in-flight buffer |
+| `calculated-averages` | stream | transient | in-flight averages awaiting persistence alongside the stored parent event |
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
@@ -394,7 +395,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
 
 此表由平台自身的声明生成，因此它列出的是运行中的服务所创建的内容。没有分类，就无法添加消息流或存储桶。
@@ -419,7 +420,7 @@ dcctl restore devicechain --from ./backup-set --plan --blob-directory /mnt/targe
 
 `backup inspect --verify` 必须带 `--verify`，不访问集群，也不写入。它验证清单及每个已列出快照的大小和 SHA-256；出错时返回非零状态。成功仅证明所列字节与清单一致：不验证清单真实性，不检查原生归档内部，也不证明清单完整或检查点一致。
 
-`restore` 必须带 `--from`，并且 `--plan` 与 `--apply` 二选一。`--plan` 不做任何更改。`--apply --only object-store` 恢复对象存储（见下文）；**流恢复属于实验性功能，v1.13 不受支持**：仅在带 `--only streams` 且设置 `DCCTL_EXPERIMENTAL_STREAM_RESTORE=1` 时运行，受支持的 apply 流程仅限对象存储。不带 `--only object-store` 的 `--apply` 会被拒绝。`restore --plan` 连接前先验证本地字节、实例/租户身份、必需清单覆盖范围及可用快照元数据，然后读取目标流状态和对象字节，输出 create/replace/skip 操作而不执行。缺少身份的旧清单可检查，但不能用于规划。缺失需保留的条目、未知条目或错误策略均被拒绝。仅当 `absent_gateway_streams` 中显式记录且目标也不存在时，才允许省略 `$MQTT_msgs`。在分片实例上，计划会列出每个分片组流，且备份只能规划到分片布局相同（`count` 和后缀均相同）、且其代理上没有该布局未声明的分片组流的实例。使用较早版本 dcctl 为分片实例创建的备份不记录布局，也不包含分片组流，因此对分片目标会被拒绝。
+`restore` 必须带 `--from`，并且 `--plan` 与 `--apply` 二选一。`--plan` 不做任何更改。`--apply --only object-store` 恢复对象存储（见下文）；**流恢复属于实验性功能，不受支持**：仅在带 `--only streams` 且设置 `DCCTL_EXPERIMENTAL_STREAM_RESTORE=1` 时运行，受支持的 apply 流程仅限对象存储。不带 `--only object-store` 的 `--apply` 会被拒绝。`restore --plan` 连接前先验证本地字节、实例/租户身份、必需清单覆盖范围及可用快照元数据，然后读取目标流状态和对象字节，输出 create/replace/skip 操作而不执行。缺少身份的旧清单可检查，但不能用于规划。缺失需保留的条目、未知条目或错误策略均被拒绝。仅当 `absent_gateway_streams` 中显式记录且目标也不存在时，才允许省略 `$MQTT_msgs`。在分片实例上，计划会列出每个分片组流，且备份只能规划到分片布局相同（`count` 和后缀均相同）、且其代理上没有该布局未声明的分片组流的实例。使用较早版本 dcctl 为分片实例创建的备份不记录布局，也不包含分片组流，因此对分片目标会被拒绝。
 
 对于非空目标流，缺少最后消息时间、时间戳更新、序列号更高或消息更多都会导致拒绝。目标对象有额外内容或内容不同（包括后端不同）也会拒绝；匹配对象会跳过，相同内容的子集可补齐。目标存储缺失或不可读属于错误。使用 `--plan` 生成计划时，`--force-foreign` 允许实例或租户身份不匹配。系统仍会检查备份覆盖范围和数据丢失风险。该选项不会迁移 subject、租户、blob 引用或后端。规划期间请冻结目标写入；输出只是一次观察，不是锁，也不为后续执行预留状态。
 
@@ -446,11 +447,11 @@ dcctl restore devicechain --from ./backup-set --apply --only object-store --blob
 
 ### 对象存储 {#object-store-backup}
 
-对象存储保存更新制品的内容和租户的品牌图片。数据库只保存每个对象的大小和摘要，所以单独恢复数据库会带回一个内容可能缺失的目录。
+对象存储保存更新制品的内容、租户的品牌图片以及建筑平面图的楼层图片。平面图本身保存在数据库中。对于每个对象，数据库只保存其大小和摘要，所以单独恢复数据库会带回一个内容可能缺失的目录。
 
 - **卷（默认）。** 使用集群的卷快照，或存储类提供的备份策略为该卷创建快照（chart 的 `blobStorage.persistence.annotations` 会把它带到卷声明上）。
 - **兼容 S3 的存储桶。** 存储桶归您所有，因此平台不会复制它。请开启版本控制和复制，或使用云服务商的备份服务。
-- **在与之配套的数据库基础备份之后再做副本。** 对象只写入一次，所以比数据库更新的副本会多出数据库不知道的几个对象，这不会造成危害。比数据库更旧的副本，会让数据库列为可用的制品背后没有内容。收到这种制品的设备无法下载它。请停用该制品，并用同一文件重新声明；凡使用过被停用制品的更新，都要重新分配。
+- **在与之配套的数据库基础备份之后再做副本。** 对于建筑平面图（预览），从数据库备份的截止时刻到对象复制完成，须暂停所有建筑编辑，因为草稿中被替换的楼层图片可能在复制前被清理。如果恢复后缺少楼层图片，请将原文件重新上传到同一建筑。比数据库更旧的副本，会让数据库列为可用的制品背后没有内容。收到这种制品的设备无法下载它。请停用该制品，并用同一文件重新声明；凡使用过被停用制品的更新，都要重新分配。
 
 ### 分区租约与单写入者区域 {#restore-fence}
 

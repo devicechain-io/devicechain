@@ -87,6 +87,8 @@ func (r *CalculatedEventsResultResolver) Samples() []*CalculatedSampleResolver {
 
 func (r *CalculatedEventsResultResolver) Computed() int32 { return int32(r.M.Computed) }
 
+func (r *CalculatedEventsResultResolver) WindowEstimate() *string { return r.M.WindowEstimate }
+
 func (r *CalculatedEventsResultResolver) Skipped() []*CalculatedSkipCountResolver {
 	out := make([]*CalculatedSkipCountResolver, len(r.M.Skipped))
 	for i := range r.M.Skipped {

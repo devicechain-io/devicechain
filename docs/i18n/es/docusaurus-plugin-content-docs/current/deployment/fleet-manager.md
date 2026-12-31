@@ -7,8 +7,14 @@ title: Gestor de flota
 El gestor de flota se ejecuta en un **clúster de gestión**, distinto de los clústeres que ejecutan
 tus instancias de DeviceChain. En esta versión es **solo de observación**: registra que existe un
 gestor de flota en el clúster y ejecuta un observador de ese registro. No guarda credenciales, no
-escribe nada y no crea, cambia ni elimina ninguna instancia. La inscripción de clústeres de
-instancias y la ejecución de operaciones sobre ellos llegarán en versiones posteriores.
+escribe nada y no crea, cambia ni elimina ninguna instancia.
+
+Para cambiar instancias hacen falta otras piezas en vista previa que esta instalación no activa.
+Inscribes un clúster de instancias con el
+[ejecutor dentro del clúster](./kubernetes-operator.md#in-cluster-executor). Después, la consola
+del proveedor de flota opcional puede
+[actualizar una instancia o cambiar sus áreas](./kubernetes-operator.md#provider-changes), cuando
+el propietario de la instancia lo permite. El proveedor no puede crear instancias.
 
 El observador, sus valores del chart y los comandos `dcctl fleet-manager install` y `uninstall`
 están cubiertos por la [política de versiones](./versioning-policy.md#compatibility-surfaces).

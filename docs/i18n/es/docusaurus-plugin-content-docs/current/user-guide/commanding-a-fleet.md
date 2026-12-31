@@ -78,9 +78,6 @@ La página de detalle de un lote tiene tres partes: un **Resumen**, los **Rechaz
 que creó el lote. Las insignias bajo el nombre muestran el tipo de destino y si se permitía el envío
 parcial (**Envío parcial permitido**) o no (**Todo o nada**).
 
-En la consola en español, la barra superior de las páginas de lotes y el enlace de vuelta aparecen
-en inglés (*Command Batches*).
-
 <GuideShot id="batch-detail-completed" alt="La página de detalle del lote identify, batch-identify-rooftop, con las insignias Lista de dispositivos y Todo o nada y los botones Reintentar… y Cancelar lote. El Resumen muestra la hora de lanzamiento, Resueltos 2, Aceptados 2, Rechazados 0, la línea resueltos = aceptados + rechazados — 2 = 2 + 0, que 0 de 2 esperaban una ventana de mantenimiento, y la carga útil. La sección Rechazos indica que todos los dispositivos fueron aceptados. Debajo empieza la sección Comandos." />
 
 El **Resumen** registra el momento en que se lanzó el lote: a cuántos dispositivos resolvió el

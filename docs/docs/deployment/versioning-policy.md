@@ -122,10 +122,10 @@ operations (`agentPolicy`, `agentPolicyVersions`, `saveAgentPolicyDraft`, `publi
 `ServiceAccount.roles`; and the agent proposal operations (`proposeAlarmAction`, `approveAgentProposal`,
 `rejectAgentProposal`, `agentProposals`, `agentProposal`) and command-delivery's `proposeCommand`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` and `agentProposal`
-(see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **targeted for v2.1, after approvals move to a common approval model**.
+(see [Agent actions](../concepts/mcp.md#agent-actions)); promotion: **in a later minor, after approvals move to a common approval model**.
 When enabled, MCP serves the Preview proposal tools `propose_alarm_action`, `propose_command`
 (which calls `proposeCommand`), `propose_bulk_change` (which calls `proposeBulkChange`) and `propose_intent` (which calls `proposeIntent`), plus `get_proposal` and `list_my_proposals` for reading proposals.
-Their promotion condition is **targeted for v2.1, after approvals move to a common approval model**. People approve in the
+They are promoted **in a later minor, after approvals move to a common approval model**. People approve in the
 console; MCP offers no approval, rejection or execution tool. The ordinary MCP read tools remain
 in the not-covered catalog above.
 
@@ -145,13 +145,17 @@ Automation review: device-management's `automationReviewPolicy`, `automationRevi
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,
 `approveAutomationReview` and `rejectAutomationReview`, and event-processing's `compareRuleVersions`
 (service-identity only; see [Automation Change Review](../concepts/automation-change-review.md));
-promotion: **targeted for v2.1, after approvals move to a common approval model**.
+promotion: **in a later minor, after approvals move to a common approval model**.
 
 **Delegated alarm acknowledgement (Preview).** The user-management queries `delegatedAlarmAckProposalAuthority` and
 `delegatedAlarmAckReviewAuthority` return null unless enabled. In device-management, proposers use
 `previewDelegatedAlarmAck` and `submitDelegatedAlarmAck`, then read their submissions with
 `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. Reviewers use `delegatedAlarmAckForReview`,
-`approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow is **targeted for v2.1, after approvals move to a common approval model**.
+`approveDelegatedAlarmAck` and `rejectDelegatedAlarmAck`. The entire workflow is promoted **in a later minor, after approvals move to a common approval model**.
+
+Two npm entry points are in Preview: `@devicechain/widgets/scada`, which turns a reading into the state of a process symbol,
+and `@devicechain/widget-sdk/thresholds`, which finds the severity band of a value without React. Promotion: the default
+two-minor rule. The other [entry points](../reference/npm-packages.md) of both packages stay covered.
 
 The GraphQL preview surfaces include their dedicated input and result types, fields, arguments and
 enum values, under the same promotion condition as their operations. The `ServiceAccount.agent`
@@ -268,7 +272,7 @@ In **v1.17** the fleet manager joins the preview tier: the `FleetManager` kind
 `dcctl fleet-manager install` and `dcctl fleet-manager uninstall` commands with their flags and output.
 In this release the fleet manager is observation-only. Covered from **v2.0**, the first release after the default two minors. See [Fleet manager](./fleet-manager.md).
 
-**Still in Preview in v2.0.** The four approval surfaces above (agent actions with the MCP proposal tools, automation review, and delegated alarm acknowledgement) and opt-in `config.set` execution against a snapshot are targeted for v2.1: approvals when they use the common model, snapshot execution once it has passed qualification. Neither is covered before then. The remaining bulk-change kinds and tier limits in the table above, the fleet provider, intent activation, pending control holds and enforcement, and rollout-fence writes stay in Preview and are reviewed for promotion in v2.2. `dcctl usage export --include-admissions` also stays in Preview.
+**Still in Preview in v2.0.** The four approval surfaces above (agent actions with the MCP proposal tools, automation review, and delegated alarm acknowledgement) and opt-in `config.set` execution against a snapshot are targeted for a later minor: approvals when they use the common model, snapshot execution once it has passed qualification. Neither is covered before then. The remaining bulk-change kinds and tier limits in the table above, the fleet provider, intent activation, pending control holds and enforcement, and rollout-fence writes stay in Preview and are reviewed for promotion in v2.2. `dcctl usage export --include-admissions` also stays in Preview.
 
 ## Supported upgrade paths {#upgrade-paths}
 

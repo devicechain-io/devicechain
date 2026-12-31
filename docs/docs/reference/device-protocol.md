@@ -71,16 +71,19 @@ A gateway (the [edge agent](../deployment/edge-services.md#gateway-identity) is 
 | [Event](#device-event) for a device behind the gateway | gateway → platform | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/events` |
 | [Command](#command-delivery) for a device behind the gateway | platform → gateway | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/agent-commands` |
 | [Command response](#command-response) of that device | gateway → platform | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/responses` |
+| [Configuration](../guides/connecting-a-device.md#reserved-device-topics) for that device, in a gateway envelope (Preview) | platform → gateway | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/desired` |
+| Configuration reports of that device, in a gateway envelope (Preview) | gateway → platform | `{instanceId}/{tenant}/gateways/{gatewayToken}/devices/{deviceToken}/reports` |
 | Notice that an event was refused | platform → gateway | `{instanceId}/{tenant}/gateways/{gatewayToken}/notices` |
 | Acceptance of events the platform now holds | platform → gateway | `{instanceId}/{tenant}/gateways/{gatewayToken}/accepts` |
 
 - A command in the gateway namespace is the ordinary [command delivery](#command-delivery) with optional fields for the gateway: `expiresAt`, when the command ends; `storeId`, the gateway's own store the command belongs to, and a gateway with another store must not hand it over; `deviceIncarnation`, a decimal string that grows when the token passes to another device; and `repeated`, `true` on a command sent again. The same `dispatchNonce` twice is the same command: a gateway must not hand it to the device again. A gateway is sent commands only after its `edge.status` report has said `commandsEnabled` and named its `storeId`. (Preview)
-- A gateway is authorized to publish only under its **own** token, with any child token after `devices/`, and to subscribe only to its own notices and acceptances. It cannot publish in another gateway's or another tenant's namespace, or on a child's own topic. The grant is the same size however many devices the gateway fronts, and every device holds it, so assigning a first device to a gateway needs no reconnect.
+- A gateway is authorized to publish only under its **own** token, with any child token after `devices/`, and to subscribe only to its own notices and acceptances, and to the `agent-commands` and `desired` topics under its own token. It cannot publish in another gateway's or another tenant's namespace, or on a child's own topic. The grant is the same size however many devices the gateway fronts, and every device holds it, so assigning a first device to a gateway needs no reconnect.
 - The platform accepts an event only if the device named in the topic exists, is **assigned to that gateway**, and the gateway is enabled. Otherwise it refuses the event with the reason `NotGatewayChild` ([below](#rejections-after-acceptance)) and sends the gateway a notice. The broker acknowledges the publish either way, because MQTT 3.1.1 cannot refuse one.
 - A notice is `{"altId", "device", "reason"}`. Besides `not_gateway_child`, the reason `over_ceiling` means the platform received the event and shed it because the tenant was over its ingest ceiling; the event was not stored and is safe to send again. An acceptance is `{"altIds": [...]}`: the idempotency keys of events now durably held on a platform stream, batched. Both are best effort and carry no payload. A gateway that deletes a buffered event should do so on the acceptance, not on the broker's acknowledgement; one that never receives it re-sends the event under the same `altId`, and the platform stores it once.
 - Identity is the topic plus the assignment. The body carries none: an event on this namespace that carries `credentialType`, `credentialId` or `credentialSecret` is refused, and so is a body `device` that names another device. The event is attributed to the child, and the resolved event carries the gateway's token as well.
 - A notice is a JSON object, `{"altId": "...", "device": "...", "reason": "not_gateway_child"}`. It carries no payload and is not stored, so a gateway that was offline when it was sent misses it. The record of a refusal is the `failed-events` stream.
-- The grant also covers `responses` and `reports` under the namespace and subscribing to `commands` and `desired`, but nothing reads or sends them yet. Publish **events** only.
+- The payload on `desired` and `reports` is not the device's own message but a gateway envelope: a JSON object with `v`, `sessionId`, `assignmentId`, `attemptId` and `message`, the device's message in base64. The [edge agent](../deployment/edge-services.md#gateway-identity) handles it; the devices behind it use the ordinary device topics.
+- The grant also covers subscribing to `commands` under the namespace, but nothing is sent there.
 
 ## eSIM inventory {#esim-inventory}
 
@@ -160,7 +163,7 @@ One event carries **at most 256 readings**, on both transports. A reading is one
 
 #### Location {#location-payload}
 
-Every location field is a JSON **string**, including the numeric ones. Each must parse as a finite number inside its range.
+Every location field is a JSON **string**, including the numeric ones. Each must parse as a finite number inside its range, except `verticalAccuracy`, which is ignored when it does not.
 
 | Field | Type | Required | Meaning | Range |
 | --- | --- | --- | --- | --- |
@@ -169,6 +172,7 @@ Every location field is a JSON **string**, including the numeric ones. Each must
 | `entries[].longitude` | string | yes | WGS84 decimal degrees | −180 to 180 |
 | `entries[].elevation` | string | no | Metres above the WGS84 **ellipsoid**, not above mean sea level | magnitude ≤ 99999999 |
 | `entries[].accuracy` | string | no | Horizontal accuracy, metres | 0 to 99999999 |
+| `entries[].verticalAccuracy` | string | no | Error of `elevation`, metres. Kept with the last known position only, not in the location history | 0 to 99999999; any other value counts as not reported and the fix is kept |
 | `entries[].speed` | string | no | Metres per second | 0 to 99999999 |
 | `entries[].heading` | string | no | Degrees clockwise from true north | 0 up to but not including 360; 359.99995 and above is refused |
 | `entries[].occurredTime` | string, RFC 3339 | no | This fix's instant | |

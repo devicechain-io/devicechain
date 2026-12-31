@@ -15,10 +15,12 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 	"math/rand"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -86,6 +88,7 @@ func messageBacklog(writers, maxBatch int) int {
 type StateProcessor struct {
 	Microservice         *core.Microservice
 	ResolvedEventsReader messaging.MessageReader
+	averages             optionalConsumer
 	Api                  model.DeviceStateApi
 
 	// The merge loop's instrumentation (E13): per-message RED metrics, batch size and
@@ -278,6 +281,19 @@ type StateProcessorOption func(*StateProcessor)
 func WithoutInactivityMonitor() StateProcessorOption {
 	return func(sp *StateProcessor) {
 		sp.withoutInactivityMonitor = true
+	}
+}
+
+// optionalConsumer is messaging.NatsManager's RunOptionalConsumer.
+type optionalConsumer interface {
+	RunOptionalConsumer(ctx context.Context, suffix string, handle func([]messaging.Message) []messaging.Message)
+}
+
+// WithAverages makes this processor merge the calculated averages. Their stream is not sharded, so
+// one processor in each pod takes it.
+func WithAverages(consumer optionalConsumer) StateProcessorOption {
+	return func(sp *StateProcessor) {
+		sp.averages = consumer
 	}
 }
 
@@ -598,6 +614,11 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 		return pendingMerge{}, false
 	}
 
+	if strings.HasSuffix(msg.Subject, "."+streams.CalculatedAverages) != (event.AverageOf != nil) {
+		msg.Ack()
+		done(core.ResultInvalid)
+		return pendingMerge{}, false
+	}
 	update, err := ProjectionUpdateForEvent(tenant, event)
 	if err != nil {
 		log.Warn().Err(err).Str("correlation", msg.CorrelationID()).Msg(fmt.Sprintf("Skipping unmappable resolved event for device %s", event.SourceDeviceToken))
@@ -632,6 +653,23 @@ func ProjectionUpdateForEvent(tenant string, event *resolvedevent.ResolvedEvent)
 		Presence:    pt,
 		Identity: model.DeviceIdentity{ExternalId: event.ExternalId, Source: event.Source,
 			Owners: ownersOf(event)},
+	}
+	if ref := event.AverageOf; ref != nil {
+		payload, ok := event.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
+		if !ok || event.EventType != eventtype.Measurement || len(ref.EventId) == 0 || ref.StreamSeq == 0 ||
+			event.DeviceIncarnation == 0 {
+			return model.ProjectionUpdate{}, errors.New("invalid average event")
+		}
+		for _, sample := range payload.Entries {
+			for _, reading := range sample.Entries {
+				if !reading.Derived {
+					return model.ProjectionUpdate{}, errors.New("non-derived average reading")
+				}
+			}
+		}
+		update.LatestOnly, update.Waiting = true, new(bool)
+		update.Measurements = measurementInputs(event)
+		return update, nil
 	}
 	// A measurement event also advances the per-key latest-value projection, and a location
 	// event the last-known position — IN ADDITION TO the device state, not instead of it: a
@@ -676,12 +714,14 @@ func (sp *StateProcessor) mergeBatch(ctx context.Context, batch []pendingMerge) 
 			}
 			// After COMMIT, never inside the transaction.
 			for _, p := range batch {
-				p.msg.Ack()
-				p.done(core.ResultOK)
+				p.applied()
 			}
 			return
 		}
-		if sp.projection.CoalesceWindowMillis > 0 && ctx.Err() != nil {
+		for _, p := range batch {
+			p.rolledBack()
+		}
+		if ctx.Err() != nil {
 			leaveUnacked(batch)
 			return
 		}
@@ -697,13 +737,9 @@ func (sp *StateProcessor) mergeBatch(ctx context.Context, batch []pendingMerge) 
 			log.Warn().Err(err).Int("events", len(batch)).
 				Msg("A device state batch lost a transaction conflict; running it again")
 			delay := time.Duration(5+rand.Intn(21)) * time.Millisecond
-			if sp.projection.CoalesceWindowMillis > 0 {
-				if !waitForMergeRetry(ctx, delay) {
-					leaveUnacked(batch)
-					return
-				}
-			} else {
-				time.Sleep(delay)
+			if !waitForMergeRetry(ctx, delay) {
+				leaveUnacked(batch)
+				return
 			}
 			continue
 		}
@@ -759,14 +795,15 @@ func (sp *StateProcessor) mergeOne(ctx context.Context, msg messaging.Message) {
 // mergeAdmitted retries an individual event with the same atomic parent and child
 // merge used for a batch. The incarnation guard covers every write on a retry.
 func (sp *StateProcessor) mergeAdmitted(p pendingMerge) {
-	if sp.projection.CoalesceWindowMillis > 0 && p.ctx.Err() != nil {
+	if p.ctx.Err() != nil {
 		p.done(core.ResultRetry)
 		return
 	}
 	if err := sp.retryOnConflict(p.ctx, func() error {
 		return sp.Api.MergeProjectionEvent(p.ctx, p.update)
 	}); err != nil {
-		if p.ctx.Err() != nil && sp.projection.CoalesceWindowMillis > 0 {
+		p.rolledBack()
+		if p.ctx.Err() != nil {
 			p.done(core.ResultRetry)
 			return
 		}
@@ -777,9 +814,27 @@ func (sp *StateProcessor) mergeAdmitted(p pendingMerge) {
 	if sp.projection.CoalesceWindowMillis > 0 {
 		sp.metrics.folded([]pendingMerge{p})
 	}
+	p.applied()
+}
+
+// applied settles a message whose update was committed. An average that waits for its device's row is
+// not settled: mergeAverages holds it.
+func (p pendingMerge) applied() {
+	if p.waiting() {
+		return
+	}
 	p.msg.Ack()
 	p.done(core.ResultOK)
 }
+
+// rolledBack forgets what a merge that did not commit said about waiting: a failure is not a wait.
+func (p pendingMerge) rolledBack() {
+	if p.update.Waiting != nil {
+		*p.update.Waiting = false
+	}
+}
+
+func (p pendingMerge) waiting() bool { return p.update.Waiting != nil && *p.update.Waiting }
 
 // dispose applies the platform's failure disposition (messaging.Dispose) to p after a
 // projection write failed with err: erased work is settled immediately and
@@ -946,13 +1001,14 @@ func locationInputs(event *resolvedevent.ResolvedEvent) []model.LatestLocationIn
 	inputs := make([]model.LatestLocationInput, 0, len(payload.Entries))
 	for _, entry := range payload.Entries {
 		in := model.LatestLocationInput{
-			Latitude:     nullableFloat(entry.Latitude),
-			Longitude:    nullableFloat(entry.Longitude),
-			Elevation:    nullableFloat(entry.Elevation),
-			Accuracy:     nullableFloat(entry.Accuracy),
-			Speed:        nullableFloat(entry.Speed),
-			Heading:      nullableFloat(entry.Heading),
-			OccurredTime: entry.OccurredTime,
+			Latitude:         nullableFloat(entry.Latitude),
+			Longitude:        nullableFloat(entry.Longitude),
+			Elevation:        nullableFloat(entry.Elevation),
+			Accuracy:         nullableFloat(entry.Accuracy),
+			Speed:            nullableFloat(entry.Speed),
+			Heading:          nullableFloat(entry.Heading),
+			OccurredTime:     entry.OccurredTime,
+			VerticalAccuracy: nullableFloat(entry.VerticalAccuracy),
 		}
 		if !in.Latitude.Valid && !in.Longitude.Valid {
 			continue
@@ -964,6 +1020,14 @@ func locationInputs(event *resolvedevent.ResolvedEvent) []model.LatestLocationIn
 
 // Lifecycle callback that runs startup logic.
 func (sp *StateProcessor) ExecuteStart(ctx context.Context) error {
+	if sp.averages != nil {
+		// Independent of the writers below: no shared handoff, batch or retry budget.
+		sp.readerWG.Go(func() {
+			sp.averages.RunOptionalConsumer(sp.procCtx, streams.CalculatedAverages, func(msgs []messaging.Message) []messaging.Message {
+				return sp.mergeAverages(sp.procCtx, msgs)
+			})
+		})
+	}
 	// Read loop for inbound resolved events. Runs under the cancelable context so
 	// ExecuteStop can stop it before the channel it feeds is closed.
 	sp.readerWG.Add(1)
@@ -987,6 +1051,30 @@ func (sp *StateProcessor) ExecuteStart(ctx context.Context) error {
 		}()
 	}
 	return nil
+}
+
+// mergeAverages merges a batch of averages and returns those to hold: the ones whose device has no row
+// of their incarnation yet. Waiting for it is not a failure, so it uses up no delivery. After five
+// failed deliveries a latest value is given up; the metric's next average repairs it, and
+// event-management stores the history on its own.
+func (sp *StateProcessor) mergeAverages(ctx context.Context, msgs []messaging.Message) (held []messaging.Message) {
+	var batch []pendingMerge
+	for _, msg := range msgs {
+		if p, ok := sp.admit(ctx, msg); ok {
+			batch = append(batch, p)
+			continue
+		}
+		msg.Release()
+	}
+	sp.mergeBatch(ctx, batch)
+	for _, p := range batch {
+		if p.waiting() {
+			held = append(held, p.msg)
+			continue
+		}
+		p.msg.Release()
+	}
+	return held
 }
 
 // runInactivityMonitor periodically flips devices that have gone quiet to inactive. The

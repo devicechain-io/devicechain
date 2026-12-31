@@ -83,6 +83,35 @@ func NewBrokerAdmin(ms *core.Microservice) *NatsManager {
 // that otherwise protects unread events; dc-broker-admin sets it from --allow-ceiling-shrink.
 func (nmgr *NatsManager) AllowCeilingShrink() { nmgr.allowCeilingShrink = true }
 
+// EnableOptionalStreams names the optional streams (streams.Stream.Switch) whose feature is on, so
+// that ReconcileBroker creates them. dc-broker-admin sets it from --optional-streams.
+func (nmgr *NatsManager) EnableOptionalStreams(suffixes ...string) error {
+	for _, suffix := range suffixes {
+		if streams.SwitchFor(suffix) == "" {
+			return fmt.Errorf("messaging: %q is not an optional stream", suffix)
+		}
+	}
+	nmgr.optionalStreams = suffixes
+	return nil
+}
+
+// OptionalStreamsPresent returns the optional streams the broker behind nc holds for an instance,
+// whether or not their switches are on. It only lists names, which the administrator's login of an
+// earlier release may do too: that broker would leave a question about one stream unanswered.
+func OptionalStreamsPresent(ctx context.Context, nc *nats.Conn, instanceId string) ([]string, error) {
+	names, err := streamNamesStrict(ctx, nc)
+	if err != nil {
+		return nil, err
+	}
+	var present []string
+	for _, s := range streams.All {
+		if s.Switch != "" && slices.Contains(names, StreamName(instanceId, s.Suffix)) {
+			present = append(present, s.Suffix)
+		}
+	}
+	return present, nil
+}
+
 // Close ends the administrator's connection as an orderly close, which the liveness handlers do
 // not mistake for a death.
 func (nmgr *NatsManager) Close() { nmgr.closeConn() }
@@ -307,7 +336,7 @@ func (nmgr *NatsManager) verifyKvBucket(js nats.JetStreamContext, logical, bucke
 // areas are the functional areas the installation deploys. A stream is reconciled when a deployed
 // area opens it (writes it or consumes it), which is the set the services' own starts used to
 // create; a stream nobody deployed opens is not created, so an installation with fewer areas has
-// fewer streams, as before.
+// fewer streams, as before. An optional stream is created only when EnableOptionalStreams named it.
 func (nmgr *NatsManager) ReconcileBroker(ctx context.Context, areas []string) (*ReconcileReport, error) {
 	// The report is never nil, refusals included: a caller prints what was done before it looks
 	// at the error, and an empty report is what "nothing was done" reads as.
@@ -373,8 +402,21 @@ func (nmgr *NatsManager) ReconcileBroker(ctx context.Context, areas []string) (*
 		}
 	}
 
+	// An optional stream left from when its switch was on is still reconciled, so its replicas and
+	// ceiling follow the instance. It is never deleted.
+	var optional []string
+	if err := core.RetryInfraConnect(nmgr.opContext(), "nats jetstream", func(ctx context.Context) (err error) {
+		optional, err = OptionalStreamsPresent(ctx, nmgr.nc, nmgr.Microservice.InstanceId)
+		return err
+	}); err != nil {
+		return report, fmt.Errorf("listing the broker's streams: %w", err)
+	}
+	optional = append(optional, nmgr.optionalStreams...)
 	for _, st := range streams.All {
 		if st.Dormant || !opened(streams.AdminsOf(st.Suffix)) {
+			continue
+		}
+		if st.Switch != "" && !slices.Contains(optional, st.Suffix) {
 			continue
 		}
 		if _, err := nmgr.ensureStream(st.Suffix); err != nil {
