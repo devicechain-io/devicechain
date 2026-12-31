@@ -19,7 +19,7 @@ import (
 func zoneWriteFixture(t *testing.T) (*Api, context.Context, *GeoFenceCreateRequest, *ZoneConfirmation) {
 	t.Helper()
 	api := newPublishEmitTestApi(t)
-	require.NoError(t, api.RDB.Database.AutoMigrate(&GeoFence{}, &GeoFenceSetVersion{}, &GeoFenceGeometryBlob{}, &Area{}, &LocalFrame{}, &LocalFrameRevision{}))
+	require.NoError(t, api.RDB.Database.AutoMigrate(&GeoFence{}, &GeoFenceSetVersion{}, &GeoFenceGeometryBlob{}, &Area{}, &LocalFrame{}, &LocalFrameRevision{}, &Building{}))
 	api.Zones3D = true
 	ctx := ruleActionClaims(auth.LocationRead, auth.CommandWrite)
 	c, _ := auth.ClaimsFromContext(ctx)

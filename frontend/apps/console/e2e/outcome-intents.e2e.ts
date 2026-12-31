@@ -7,7 +7,7 @@
 // OUTCOME_SHOTS names a directory to also save a picture of every case.
 
 import { expect, test, type Page } from '@playwright/test';
-import { active, approved, DECLARATION, DIGEST, minutes, publication, SPEC, TERMS, trial } from '../src/routes/outcome-intents/fixtures';
+import { active, approval, approved, DECLARATION, DIGEST, minutes, publication, run, SPEC, TERMS, trial } from '../src/routes/outcome-intents/fixtures';
 import { faults, fullPageShot } from './page-checks';
 import { prepareReview } from './review-fixtures';
 
@@ -26,11 +26,22 @@ const checked = (change: object = {}) => ({ checkOutcomeIntent: { canonicalSpec:
   actingAvailable: false, reasons: ['PROFILE_NOT_APPROVED'], ...change } });
 const REFUSED = (message: string, code?: string) => ({ errors: [{ message, ...code && { extensions: { code } } }] });
 
+// The bulk change an intent made to set one device, paused: it can be aborted here, not resumed.
+const change = { token: 'intent-change-7', name: 'Supply setpoint', kind: 'config.set', dispatch: 'PAUSED', evidence: 'OPEN', createdAt: minutes(-20), expiresAt: minutes(40),
+  initiator: `intent:${token}`, targetKind: 'DEVICE_LIST', targetCount: 1, executor: 'IDLE', pauseReason: null, holdCode: null, holdSince: null, lastProgressAt: null, lastErrorCode: null, lastErrorAt: null,
+  reversalOf: null, safety: { effectivePostsPerSecond: 1, effectiveFailureThreshold: 1, effectiveAmbiguityThreshold: 1 }, contractVersion: 1, contractDigest: DIGEST,
+  contract: JSON.stringify({ v: 1, kind: 'config.set', planDigest: TERMS, intent: { key: 'supply-setpoint', valueType: 'LONG', value: '185', unset: false }, safety: { maxPostsPerSecond: 1, failureThreshold: 1, ambiguityThreshold: 1, settleDeadlineSeconds: 600 } }),
+  progress: { planned: 1, retrying: 0, posted: 0, refused: 0, skipped: 0, cancelled: 0, confirmed: 0, serverApplied: 0, failed: 0, superseded: 0, ambiguous: 0, resolved: 0, awaitingEvidence: 0 } };
+
 const usual: Answers = {
+  BulkChange: { bulkChange: change }, BulkChangeContract: { bulkChange: change }, BulkChangeLines: { bulkChangeLines: pages([]) },
   OutcomeIntents: { outcomeIntents: rows(publication()) }, OutcomeExecutions: { outcomeExecutions: rows() }, OutcomeStopTargets: { outcomeStopTargets: rows() },
+  OutcomeReviewPolicy: { intentActuationPolicy: { enabled: true } },
   CheckOutcomeIntent: checked(), OutcomeDevice: device(DECLARATION), OutcomeGroupMembers: members('ahu-201'),
   DeviceGroupTargets: { entityGroups: pages([{ token: 'room-201-unit', name: 'Room 201 unit', membershipMode: 'dynamic', activeVersion: 2 }]) },
   ProfileOutcome: profile(), MetricDefinitions: { metricDefinitions: pages([metric('room-temperature'), metric('supply-setpoint-actual')]) },
+  IntentApprovalsWaiting: { intentApprovalsWaiting: { limited: false, reviews: [] } }, AutomationApprovalsWaiting: { automationApprovalsWaiting: { limited: false, policyChanges: [], reviews: [] } },
+  OutcomeReviewsWaiting: { intentApprovalsWaiting: { outcomes: { limited: false, reviews: [{ token, requiredApprovals: 1, approval: approval() }] } } },
 };
 const reviewed = { approval: approved(), reviewedEvidence: trial() };
 const shown = (row: object, more: Answers = {}): Answers => ({ OutcomeIntents: { outcomeIntents: rows(publication(row)) }, ...more });
@@ -45,12 +56,22 @@ const cases: Case[] = [
     publication({ token: 'lab-humidity', version: 1, evidenceDigest: `outcome:${DIGEST}` }), publication({ token: 'lobby-comfort', version: 2, trial: trial({ coveredMinutes: 410, longestGapMinutes: 12, counts: false }) }),
     publication({ token: 'lobby-comfort', version: 1, retired: true, trial: null })) } } },
   { name: 'list-empty', answers: { OutcomeIntents: { outcomeIntents: rows() } }, expected: /No outcome intent has been published yet/ },
+  { name: 'list-stop-only', authorities: ['device:write'], answers: running(), expected: /You can stop what is running/ },
   { name: 'list-not-known', answers: { OutcomeExecutions: null, OutcomeStopTargets: null }, expected: /something may be running/ },
   { name: 'list-superuser', claims: { sudo: true }, answers: running(), expected: /acting in this tenant as a superuser/ },
-  { name: 'trial-running', path: one, answers: shown({ trial: trial({ since: minutes(-600), firstAt: minutes(-590), coveredMinutes: 580, longestGapMinutes: 860, counts: false }) }), expected: /A trial changes nothing on the device/ },
-  { name: 'active', path: one, answers: running(), expected: /The last change is confirmed as applied/ },
+  { name: 'trial-running', path: one, answers: shown({ trial: trial({ since: minutes(-600), firstAt: minutes(-590), coveredMinutes: 580, longestGapMinutes: 860, counts: false }) }), expected: /Still missing/ },
+  { name: 'trial-complete', path: one, answers: shown({ evidenceDigest: `outcome:${DIGEST}` }), expected: /The trial is complete/ },
+  { name: 'trial-refused', path: one, answers: shown({ trial: trial({ counts: false, refusal: 'IMPLAUSIBLE' }) }), expected: /The trial ended/ },
+  { name: 'in-review', path: one, answers: shown({ approval: approval(), reviewedEvidence: trial({ coveredMinutes: 1390 }) }), expected: /Waiting for someone else to approve/ },
+  { name: 'approved', path: one, answers: shown(reviewed), expected: /The approval alone changes nothing/ },
+  { name: 'offered', path: one, answers: shown(reviewed, { OutcomeExecutions: { outcomeExecutions: rows(run()) } }), expected: /Starting is not available yet/ },
+  { name: 'withdrawal-unconfirmed', path: one, answers: shown({ ...reviewed, approval: approval({ state: 'REVOKED', revokedAt: minutes(-3) }) }, { OutcomeExecutions: { outcomeExecutions: rows(run()) } }), expected: /has not confirmed it/ },
+  { name: 'awaiting', path: one, answers: running({ state: 'AWAITING_CONFIRMATION', confirmedUntil: null, lastBulkChange: null }), expected: /Someone started it/ },
+  { name: 'active', path: one, answers: running(), expected: /may change the setting on the device by itself/ },
+  { name: 'permission-ended', path: one, answers: running({ state: 'EXPIRED', confirmedUntil: minutes(-8) }), expected: /cannot be renewed/ },
   { name: 'stopped', path: one, answers: shown(reviewed, { OutcomeExecutions: { outcomeExecutions: rows(active({ state: 'CLOSED', stoppedAt: minutes(-6), stopCode: 'PROGRESS', deliveryStatus: 'HANDED' })) } }), expected: /did not improve enough/ },
   { name: 'stop-asks', path: one, answers: running(), expected: /This cannot be undone/, act: page => page.getByRole('button', { name: `Stop ${token}, version 3` }).click() },
+  { name: 'preview-unknown', path: one, answers: shown({ approval: approval(), reviewedEvidence: trial() }, { CheckOutcomeIntent: REFUSED('the observation seam query is not served') }), expected: /It is not known whether this instance takes outcome intents/ },
   { name: 'create-empty', path: '/outcome-intents/new', expected: /Checking changes nothing/ },
   { name: 'create-filled', path: create, expected: /It keeps room-temperature/ },
   { name: 'create-checked', path: create, act: check, expected: /This can be published as version 4/ },
@@ -64,6 +85,10 @@ const cases: Case[] = [
     await page.getByRole('button', { name: 'Save to the draft' }).click();
   } },
   { name: 'profile-limits-empty', path: '/device-profiles/air-handler?tab=outcome-limits', answers: { ProfileOutcome: profile({ outcome: null, activeProfileVersion: null }) }, expected: /Not declared/ },
+  { name: 'bulk-change', path: '/bulk-changes/intent-change-7', expected: /cannot be started or resumed by hand/ },
+  { name: 'inbox', path: '/approvals', expected: new RegExp(token) },
+  { name: 'inbox-open', path: `/approvals?kind=outcome-review&id=${encodeURIComponent(JSON.stringify([token, 3, approval().digest]))}`,
+    answers: shown({ approval: approval(), reviewedEvidence: trial() }), expected: /Trial under review/ },
 ];
 
 async function visit(page: Page, baseURL: string, item: Case, theme: string, width: number, language = 'en') {

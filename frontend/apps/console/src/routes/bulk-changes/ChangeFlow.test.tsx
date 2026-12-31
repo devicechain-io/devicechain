@@ -262,6 +262,18 @@ it('keeps pause and abort after losing fleet:operate', async () => {
   expect(server.abortBulkChange.mock.calls[0][0]).toEqual({ token: 'meters' });
 });
 
+it.each(['READY', 'PAUSED'])('offers no Start or Resume for a change an intent made, in %s, and keeps Abort', async dispatch => {
+  server.bulkChange.mockReturnValue({ ...sealed, dispatch, initiator: 'intent:keep-cool' });
+  visit();
+  await screen.findByText(/An intent made this change/);
+  for (const label of ['Start change', 'Preview resume', 'Resume']) {
+    expect(screen.queryByRole('button', { name: label })).toBeNull();
+  }
+  await click('Abort');
+  await click('Abort permanently');
+  expect(server.abortBulkChange.mock.calls[0][0]).toEqual({ token: 'meters' });
+});
+
 it.each(['DRAFT', 'PLANNING', 'DISPATCHED', 'ABORTED'])('limits controls in %s', async dispatch => {
   server.bulkChange.mockReturnValue({ ...sealed, dispatch, reversalOf: { token: 'original' } });
   visit();
