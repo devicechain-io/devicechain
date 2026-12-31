@@ -229,18 +229,26 @@ func (s *Store) AuthenticateScim(ctx context.Context, keys secrets.SecretStore, 
 	return d, nil
 }
 
+// ScimTokenDirectory reads the directory a token names, and false for text no token can have. It
+// asks nobody: the token of an existing shape may still be one that was never issued.
+func ScimTokenDirectory(raw string) (uint, bool) {
+	prefix, suffix, ok := strings.Cut(raw, ".")
+	id, err := strconv.ParseUint(prefix, 10, 63)
+	secret, bad := base64.RawURLEncoding.DecodeString(suffix)
+	return uint(id), ok && err == nil && id != 0 && bad == nil && len(secret) == 32
+}
+
 // LockScim repeats admission on the Store supplied by InTransaction, holding
 // the tenant, directory and token through the caller's write.
 //
 // ErrScimDenied is a refusal of the bearer. Any other error is the store's and says nothing about
 // the bearer: a provider that takes it for "not found" may drop its people.
 func (s *Store) LockScim(ctx context.Context, keys secrets.SecretStore, raw string) (*ScimDirectory, error) {
-	prefix, suffix, ok := strings.Cut(raw, ".")
-	id, err := strconv.ParseUint(prefix, 10, 63)
-	if !ok || err != nil || id == 0 || len(suffix) != base64.RawURLEncoding.EncodedLen(32) {
+	id, ok := ScimTokenDirectory(raw)
+	if !ok {
 		return nil, ErrScimDenied
 	}
-	d, err := s.lockScimDirectory(ctx, uint(id), "SHARE")
+	d, err := s.lockScimDirectory(ctx, id, "SHARE")
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrScimDenied
 	}

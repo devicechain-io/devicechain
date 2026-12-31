@@ -6,67 +6,11 @@ package scimhttp
 import (
 	"encoding/json"
 	"net/http"
-	"net/url"
-	"strconv"
 
 	"github.com/devicechain-io/dc-microservice/emailaddr"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/scim"
 )
-
-type userQuery struct {
-	projection scim.Projection
-	filter     iam.ScimFilter
-	start      int
-	count      int
-}
-
-func readUserQuery(r *http.Request, list bool) (userQuery, error) {
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		return userQuery{}, scim.ErrValue
-	}
-	p, err := scim.ReadProjection("User", q)
-	if err != nil {
-		return userQuery{}, err
-	}
-	out := userQuery{projection: p, start: 1, count: 100}
-	for key, values := range q {
-		if len(values) != 1 {
-			return userQuery{}, scim.ErrValue
-		}
-		if key == "attributes" || key == "excludedAttributes" {
-			continue
-		}
-		if !list {
-			return userQuery{}, scim.ErrValue
-		}
-		switch key {
-		case "filter":
-			terms, err := scim.ReadFilter("User", values[0])
-			if err != nil {
-				return userQuery{}, err
-			}
-			for _, term := range terms {
-				out.filter = append(out.filter, iam.ScimPredicate{Attribute: term.Field, Value: term.Value})
-			}
-		case "startIndex", "count":
-			n, err := strconv.Atoi(values[0])
-			if err != nil {
-				return userQuery{}, scim.ErrValue
-			}
-			if key == "startIndex" {
-				out.start = n
-			} else {
-				out.count = n
-			}
-		default:
-			return userQuery{}, scim.ErrValue
-		}
-	}
-	out.start, out.count = scim.Page(out.start, out.count)
-	return out, nil
-}
 
 func userResource(u iam.ScimUser, base string) scim.Resource {
 	return scim.Resource{
@@ -77,25 +21,13 @@ func userResource(u iam.ScimUser, base string) scim.Resource {
 
 func (s session) user(w http.ResponseWriter, r *http.Request, id, match string, body []byte) error {
 	ctx := r.Context()
-	q, err := readUserQuery(r, id == "" && r.Method == "GET")
+	q, err := readQuery(r, "User", id == "" && r.Method == "GET")
 	if err != nil {
 		return err
 	}
 	var profile scim.User
 	var changes []scim.Change
 	switch r.Method {
-	case "GET":
-		if id == "" {
-			rows, total, err := s.users(ctx, q)
-			if err != nil {
-				return err
-			}
-			page := make([]scim.Resource, 0, len(rows))
-			for _, row := range rows {
-				page = append(page, userResource(row, s.base))
-			}
-			return json.NewEncoder(w).Encode(q.projection.ApplyList(scim.WriteList(int(total), q.start, page)))
-		}
 	case "POST", "PUT":
 		profile, err = scim.ReadUserWrite(body, id)
 	case "PATCH":
@@ -107,6 +39,17 @@ func (s session) user(w http.ResponseWriter, r *http.Request, id, match string, 
 
 	if s.StoreService == nil {
 		return scim.ErrUnsupported
+	}
+	if r.Method == "GET" && id == "" {
+		rows, total, err := s.users(ctx, q)
+		if err != nil {
+			return err
+		}
+		page := make([]scim.Resource, 0, len(rows))
+		for _, row := range rows {
+			page = append(page, userResource(row, s.base))
+		}
+		return json.NewEncoder(w).Encode(q.projection.ApplyList(scim.WriteList(int(total), q.start, page)))
 	}
 
 	status := http.StatusOK

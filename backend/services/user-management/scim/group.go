@@ -20,6 +20,7 @@ const (
 
 type Group struct {
 	DisplayName, ExternalID string
+	ExternalIDSet           bool
 	Members                 []string
 }
 
@@ -56,6 +57,7 @@ func ReadGroup(body []byte, id string) (Group, error) {
 		return Group{}, err
 	}
 	g := Group{DisplayName: m.text("displayname"), ExternalID: m.text("externalid")}
+	_, g.ExternalIDSet = m["externalid"]
 	if strings.TrimSpace(g.DisplayName) == "" || !m.optionalString("externalid") {
 		return Group{}, ErrValue
 	}
@@ -129,6 +131,9 @@ func ReadGroupPatch(body []byte, id string) ([]GroupChange, error) {
 		if op != "add" && op != "replace" && op != "remove" {
 			return nil, ErrSyntax
 		}
+		if strings.EqualFold(path, "externalId") {
+			return nil, ErrMutability
+		}
 		if op == "remove" && value == nil {
 			if strings.EqualFold(path, "members") {
 				changes = append(changes, GroupChange{Op: "clear"})
@@ -148,6 +153,9 @@ func ReadGroupPatch(body []byte, id string) ([]GroupChange, error) {
 		}
 		fields := object{strings.ToLower(path): value}
 		if o["path"] == nil && op == "replace" {
+			if obj, ok := value.(object); ok && obj["externalid"] != nil {
+				return nil, ErrMutability
+			}
 			fields = attributes(value, "id", "displayname", "members")
 			if err := checkID(fields, id); err != nil {
 				return nil, err

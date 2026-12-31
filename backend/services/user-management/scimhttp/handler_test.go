@@ -26,21 +26,23 @@ import (
 const (
 	base   = "https://public.example/api/user-management"
 	root   = "/scim/v2/7"
-	bearer = "Bearer 7.test"
+	bearer = "Bearer 7.test" + filler
 	media  = "application/scim+json"
+	// filler completes a four-letter word to the length of a token's secret.
+	filler = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
 
 type directory struct{ calls int }
 
 func (d *directory) Authenticate(ctx context.Context, raw string) (uint, error) {
 	d.calls++
-	if raw == "7.test" {
+	if raw == "7.test"+filler {
 		return 7, nil
 	}
-	if raw == "7.other" {
+	if raw == "7.othe"+filler {
 		return 8, nil
 	}
-	if raw == "7.down" {
+	if raw == "7.down"+filler {
 		return 0, fmt.Errorf("private: %w", new(net.OpError))
 	}
 	return 0, fmt.Errorf("private: %w", ErrDenied)
@@ -66,10 +68,18 @@ func hidden(t *testing.T, w *httptest.ResponseRecorder) {
 	require.Equal(t, http.Header{"Cache-Control": {"no-store"}}, w.Header())
 }
 
+// throttled is the answer of a limit that is asked before anybody is looked up.
+func throttled(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, 429, w.Code)
+	require.Empty(t, w.Body.String())
+	require.Equal(t, http.Header{"Cache-Control": {"no-store"}, "Retry-After": {"1"}}, w.Header())
+}
+
 func TestConcealedAdmission(t *testing.T) {
 	d := new(directory)
 	h := New(d, base, nil)
-	for _, header := range []string{"", "Basic 7.test", "Bearer 8.test", bearer + ", " + bearer, bearer + " another", "Bearer 7."} {
+	for _, header := range []string{"", "Basic 7.test" + filler, "Bearer 8.test" + filler, bearer + ", " + bearer, bearer + " another", "Bearer 7."} {
 		r := request("POST", root+"/Users", "secret")
 		r.Header.Set("Authorization", header)
 		hidden(t, serve(h, r))
@@ -82,7 +92,7 @@ func TestConcealedAdmission(t *testing.T) {
 	}
 	require.Zero(t, d.calls)
 	hidden(t, serve(New(nil, base, nil), request("GET", root, "")))
-	for _, token := range []string{"Bearer 7.bad", "Bearer 7.other"} {
+	for _, token := range []string{"Bearer 7.none" + filler, "Bearer 7.othe" + filler} {
 		r := request("OPTIONS", root+"/Schemas", "")
 		r.Header.Set("Authorization", token)
 		hidden(t, serve(h, r))
@@ -92,7 +102,7 @@ func TestConcealedAdmission(t *testing.T) {
 
 func TestAdmissionBeforeBody(t *testing.T) {
 	r := request("POST", root+"/Users", "secret")
-	r.Header.Set("Authorization", "Bearer 7.bad")
+	r.Header.Set("Authorization", "Bearer 7.none"+filler)
 	r.Header.Set("Expect", "100-continue")
 	body := bytes.NewBufferString("secret")
 	r.Body = io.NopCloser(body)
@@ -120,17 +130,40 @@ func TestLimitsBeforeAdmission(t *testing.T) {
 		r.Header.Set("X-Forwarded-For", strconv.Itoa(i))
 		if i == 40 {
 			r.RemoteAddr = "192.0.2.1:100"
-			hidden(t, serve(h, r))
+			throttled(t, serve(h, r))
 			require.Equal(t, 40, d.calls)
 			r.RemoteAddr = "192.0.2.2:100"
 		}
 		if i == 200 {
-			hidden(t, serve(h, r))
+			throttled(t, serve(h, r))
 		} else {
 			serve(h, r)
 		}
 	}
 	require.Equal(t, 200, d.calls)
+}
+
+// Text that cannot be a token is refused before it costs anybody a share or a lookup.
+func TestMalformedTokensCostNothing(t *testing.T) {
+	d := new(directory)
+	h := newHandler(d, base, nil, sourcelimit.WithClock(fixedClock))
+	secret := "test" + filler
+	for _, token := range []string{
+		"7." + secret[1:], "7." + secret + "A", "7.test" + strings.Repeat("!", len(filler)), "7" + secret,
+		"07." + secret, "+7." + secret, "9223372036854775808." + secret,
+	} {
+		for range sourceBurst + globalBurst {
+			path := root
+			if strings.HasPrefix(token, "9") {
+				path = "/scim/v2/9223372036854775808"
+			}
+			r := request("GET", path+"/Schemas", "")
+			r.Header.Set("Authorization", "Bearer "+token)
+			hidden(t, serve(h, r))
+		}
+	}
+	require.Zero(t, d.calls)
+	require.Equal(t, 200, serve(h, request("GET", root+"/Schemas", "")).Code)
 }
 
 func TestDirectoryLimits(t *testing.T) {
@@ -193,6 +226,22 @@ func TestRoutes(t *testing.T) {
 	require.Equal(t, 404, serve(h, request("GET", root+"/Schemas/missing", "")).Code)
 }
 
+// A service that can only admit has no people to serve. It says so, and nothing is "not found".
+func TestWithoutAStoreNothingIsStored(t *testing.T) {
+	h := New(new(directory), base, nil)
+	const group = `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"g","members":[]}`
+	const put = `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"userName":"a@example.com","active":true}`
+	for _, c := range [][3]string{
+		{"GET", "/Users", ""}, {"POST", "/Users", userBody}, {"GET", "/Users/id", ""}, {"PUT", "/Users/id", put},
+		{"PATCH", "/Users/id", patchBody + `{"op":"replace","path":"active","value":false}]}`}, {"DELETE", "/Users/id", ""},
+		{"GET", "/Groups", ""}, {"POST", "/Groups", group}, {"GET", "/Groups/id", ""}, {"PUT", "/Groups/id", group},
+		{"PATCH", "/Groups/id", patchBody + `{"op":"remove","path":"members"}]}`}, {"DELETE", "/Groups/id", ""},
+	} {
+		w := serve(h, request(c[0], root+c[1], c[2]))
+		require.Equal(t, 501, w.Code, "%s %s: %s", c[0], c[1], w.Body)
+	}
+}
+
 func TestInput(t *testing.T) {
 	h := New(new(directory), base, nil)
 	for _, tc := range []struct {
@@ -243,7 +292,7 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 func TestAnOutageIsNotARefusal(t *testing.T) {
 	logs := captureLogs(t)
 	r := request("GET", root+"/Users", "")
-	r.Header.Set("Authorization", "Bearer 7.down")
+	r.Header.Set("Authorization", "Bearer 7.down"+filler)
 	w := serve(New(new(directory), base, nil), r)
 	require.Equal(t, 503, w.Code)
 	require.Empty(t, w.Body.String())

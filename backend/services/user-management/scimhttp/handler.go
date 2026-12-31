@@ -22,6 +22,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/sourcelimit"
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/devicechain-io/dc-user-management/scim"
 )
@@ -35,9 +36,8 @@ type Service interface {
 }
 
 var (
-	ErrDenied   = errors.New("admission refused")
-	ErrVersion  = errors.New("version changed")
-	ErrConflict = errors.New("concurrent change")
+	ErrDenied  = errors.New("admission refused")
+	ErrVersion = errors.New("version changed")
 )
 
 const (
@@ -121,11 +121,17 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	rt, ok := parseRoute(r.URL)
 	raw, bearer := auth.BearerToken(r.Header)
-	directory, secret, _ := strings.Cut(raw, ".")
+	_, shaped := iam.ScimTokenDirectory(raw)
 	if !ok || h.service == nil || !bearer || len(r.Header.Values("Authorization")) != 1 ||
-		directory != rt.directory || secret == "" || strings.ContainsAny(secret, ", \t\r\n") ||
-		!h.source.Allow(sourcelimit.SourceKey(graphql.TrustedSourceAddr(r, h.trusted))) || !h.global.Allow("") {
+		!shaped || !strings.HasPrefix(raw, rt.directory+".") {
 		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	// Decided before any lookup, so it says nothing about a directory. Never "not found": a
+	// provider could take that for "the person is gone", and any caller can fill these buckets.
+	if !h.source.Allow(sourcelimit.SourceKey(graphql.TrustedSourceAddr(r, h.trusted))) || !h.global.Allow("") {
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
 	admitted, err := h.service.Authenticate(r.Context(), raw)
@@ -136,7 +142,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	if err != nil || strconv.FormatUint(uint64(admitted), 10) != directory {
+	if err != nil || strconv.FormatUint(uint64(admitted), 10) != rt.directory {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -145,7 +151,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		limit = h.reads
 	}
-	if !limit.Allow(directory) {
+	if !limit.Allow(rt.directory) {
 		writeError(w, scim.ErrThrottled, false)
 		return
 	}
@@ -154,8 +160,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errMethod, false)
 		return
 	}
-	store, _ := h.service.(*StoreService)
-	if err := rt.dispatch(w, r, session{store, raw, admitted, h.base + directory}); err != nil {
+	// Without a store, session.StoreService stays nil and the stored resources answer 501.
+	s := session{raw: raw, directory: admitted, base: h.base + rt.directory}
+	if store, ok := h.service.(*StoreService); ok {
+		s.StoreService = store
+	}
+	if err := rt.dispatch(w, r, s); err != nil {
 		writeError(w, err, r.Header.Get("If-Match") != "")
 	}
 }

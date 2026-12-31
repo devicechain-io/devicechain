@@ -4,11 +4,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +22,8 @@ import (
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/devicechain-io/dc-user-management/schema"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -108,6 +112,11 @@ func TestScimAsksTheIdentityStore(t *testing.T) {
 	}
 	w := get()
 	require.Equal(t, http.StatusOK, w.Code)
+	people := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/scim/v2/%d/Users", d.ID), nil)
+	r.Header.Set("Authorization", "Bearer "+raw)
+	ms.Mux().ServeHTTP(people, r)
+	require.Equal(t, http.StatusOK, people.Code, "the handler has the store: %s", people.Body)
 	require.Contains(t, w.Body.String(), scimIssuer+path)
 
 	require.NoError(t, store.RevokeScimToken(ctx, d.ID, id))
@@ -117,4 +126,24 @@ func TestScimAsksTheIdentityStore(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, conn.Close())
 	require.Equal(t, http.StatusServiceUnavailable, get().Code)
+}
+
+// Behind an ingress nobody named, all callers are one source and share its limit. The operator is told.
+func TestScimWarnsWhenAllCallersShareOneLimit(t *testing.T) {
+	for _, c := range []struct {
+		value   string
+		proxies []string
+		warned  bool
+	}{{"true", nil, true}, {"true", []string{"10.0.0.0/8"}, false}, {"", nil, false}} {
+		ms := newUserManagementForRoutes(t, scimIssuer)
+		ms.InstanceConfiguration.Infrastructure.Http.TrustedProxies = c.proxies
+		switchScim(t, c.value)
+		var out bytes.Buffer
+		prev := log.Logger
+		log.Logger = zerolog.New(&out)
+		err := registerScimHandlerIfEnabled(nil)
+		log.Logger = prev
+		require.NoError(t, err)
+		require.Equal(t, c.warned, strings.Contains(out.String(), "infrastructure.http.trustedProxies"), "%+v: %s", c, out.String())
+	}
 }

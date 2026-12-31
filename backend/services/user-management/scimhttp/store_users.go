@@ -44,9 +44,24 @@ func storeError(err error) error {
 		return scim.ErrValue
 	case errors.Is(err, iam.ErrScimUnsupported):
 		return scim.ErrUnsupported
+	case errors.Is(err, iam.ErrScimTooManyMembers):
+		return scim.ErrTooLarge
 	default:
-		return scim.ErrUnavailable
+		return outage{err}
 	}
+}
+
+// outage answers "unavailable" and keeps the cause, so that the log can say what kind it was.
+type outage struct{ error }
+
+func (o outage) Unwrap() error { return o.error }
+
+func (outage) As(target any) bool {
+	kind, ok := target.(*scim.Error)
+	if ok {
+		*kind = scim.ErrUnavailable
+	}
+	return ok
 }
 
 type session struct {
@@ -56,7 +71,7 @@ type session struct {
 	base      string
 }
 
-func (s session) users(ctx context.Context, q userQuery) ([]iam.ScimUser, int64, error) {
+func (s session) users(ctx context.Context, q query) ([]iam.ScimUser, int64, error) {
 	var rows []iam.ScimUser
 	var total int64
 	err := s.Store.WithScimRead(ctx, s.Keys, s.raw, s.directory, func(ctx context.Context, d *iam.ScimDirectory) error {

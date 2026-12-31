@@ -5,24 +5,14 @@ package scimhttp
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/devicechain-io/dc-microservice/config"
 	"github.com/devicechain-io/dc-microservice/core"
-	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
-	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-user-management/iam"
-	"github.com/devicechain-io/dc-user-management/internal/iamtest"
-	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -35,47 +25,8 @@ const (
 type userClient func(method, path, body, match string, status int) *httptest.ResponseRecorder
 
 func userFixture(t *testing.T) (userClient, *gorm.DB) {
-	t.Helper()
-	ctx := t.Context()
-	db := sqlitetest.OpenMemory(t, nil, "_pragma=foreign_keys(1)")
-	iamtest.Tables(t, db)
-	for _, m := range schema.Migrations {
-		require.NoError(t, m.Migrate(db), m.ID)
-	}
-	require.NoError(t, secrets.NewSecretStoreSchema().Migrate(db))
-	var tier iam.TenantTier
-	require.NoError(t, db.First(&tier).Error)
-	require.NoError(t, rdb.RegisterTenantScoping(db))
-	require.NoError(t, rdb.RegisterTokenGrammar(db))
-	key := make([]byte, 32)
-	_, err := rand.Read(key)
-	require.NoError(t, err)
-	keys, err := secrets.NewFromConfig(ctx, config.SecretsConfiguration{RootKey: base64.StdEncoding.EncodeToString(key)}, db)
-	require.NoError(t, err)
-	s := iam.NewStore(&rdb.RdbManager{Database: db})
-	require.NoError(t, s.CreateTenant(ctx, &iam.Tenant{Token: "acme", TierID: tier.ID, Enabled: true}))
-	c := &iam.IdpConnection{Token: "oidc", Name: "oidc", Kind: iam.IdpKindTenant, Issuer: "https://idp.example", ClientID: "cid"}
-	require.NoError(t, s.CreateIdpConnection(ctx, c))
-	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
-	require.NoError(t, db.WithContext(core.WithSystemContext(ctx)).Model(c).Updates(map[string]any{"enabled": true, "discovery_approved_at": time.Now()}).Error)
-	d, err := s.CreateScimDirectory(ctx, c.ID)
-	require.NoError(t, err)
-	_, err = s.AddIdpDomain(ctx, c.ID, "example.com", "admin")
-	require.NoError(t, err)
-	_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "admin")
-	require.NoError(t, err)
-	h := New(&StoreService{Store: s, Keys: keys}, base, nil)
-	return func(method, path, body, match string, status int) *httptest.ResponseRecorder {
-		t.Helper()
-		r := request(method, fmt.Sprintf("/scim/v2/%d/Users%s", d.ID, path), body)
-		r.Header.Set("Authorization", "Bearer "+raw)
-		if match != "" {
-			r.Header.Set("If-Match", match)
-		}
-		w := serve(h, r)
-		require.Equal(t, status, w.Code, "%s %s: %s", method, path, w.Body)
-		return w
-	}, db
+	c := storeFixture(t, "Users")
+	return c.call, c.db
 }
 
 func createdUser(t *testing.T, call userClient) string {
@@ -161,7 +112,10 @@ func TestUserStoreOutage(t *testing.T) {
 			_ = q.AddError(context.DeadlineExceeded)
 		}
 	}))
+	logs := captureLogs(t)
 	w := call("GET", "/missing", "", "", 503)
+	require.Contains(t, logs.String(), "request_id="+w.Header().Get("X-Request-Id"))
+	require.Contains(t, logs.String(), "context.deadlineExceededError")
 	require.Contains(t, w.Body.String(), `"status":"503"`)
 	require.NotEmpty(t, w.Header().Get("Retry-After"))
 }

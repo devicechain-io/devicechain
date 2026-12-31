@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/devicechain-io/dc-user-management/scim"
 	"github.com/google/uuid"
@@ -59,37 +61,74 @@ func (rt route) resourceRequest(w http.ResponseWriter, r *http.Request, s sessio
 			}
 		}
 	}
-	if r.Method == "GET" || r.Method == "DELETE" {
-		if rt.resource == "Users" && s.StoreService != nil {
-			return s.user(w, r, rt.id, match, nil)
+	var body []byte
+	if r.Method != "GET" && r.Method != "DELETE" {
+		limit := int64(identity.MaxSmallBodyBytes)
+		if rt.resource == "Groups" {
+			limit = scim.MaxGroupBody
 		}
-		return scim.ErrUnsupported
-	}
-	limit := int64(identity.MaxSmallBodyBytes)
-	if rt.resource == "Groups" {
-		limit = scim.MaxGroupBody
-	}
-	body, err := readBody(w, r, limit)
-	if err != nil {
-		return err
+		if body, err = readBody(w, r, limit); err != nil {
+			return err
+		}
 	}
 	if rt.resource == "Groups" {
-		return rt.group(r.Method, body)
+		return s.group(w, r, rt.id, match, body)
 	}
 	return s.user(w, r, rt.id, match, body)
 }
 
-func (rt route) group(method string, body []byte) error {
-	var err error
-	if method == "PATCH" {
-		_, err = scim.ReadGroupPatch(body, rt.id)
-	} else {
-		_, err = scim.ReadGroup(body, rt.id)
-	}
+// query is what the address asks for: attributes on every request, the rest on a list.
+type query struct {
+	projection   scim.Projection
+	filter       iam.ScimFilter
+	start, count int
+}
+
+func readQuery(r *http.Request, kind string, list bool) (query, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return err
+		return query{}, scim.ErrValue
 	}
-	return scim.ErrUnsupported
+	p, err := scim.ReadProjection(kind, q)
+	if err != nil {
+		return query{}, err
+	}
+	out := query{projection: p, start: 1, count: 100}
+	for key, values := range q {
+		if len(values) != 1 {
+			return query{}, scim.ErrValue
+		}
+		if key == "attributes" || key == "excludedAttributes" {
+			continue
+		}
+		if !list {
+			return query{}, scim.ErrValue
+		}
+		switch key {
+		case "filter":
+			terms, err := scim.ReadFilter(kind, values[0])
+			if err != nil {
+				return query{}, err
+			}
+			for _, term := range terms {
+				out.filter = append(out.filter, iam.ScimPredicate{Attribute: term.Field, Value: term.Value})
+			}
+		case "startIndex", "count":
+			n, err := strconv.Atoi(values[0])
+			if err != nil {
+				return query{}, scim.ErrValue
+			}
+			if key == "startIndex" {
+				out.start = n
+			} else {
+				out.count = n
+			}
+		default:
+			return query{}, scim.ErrValue
+		}
+	}
+	out.start, out.count = scim.Page(out.start, out.count)
+	return out, nil
 }
 
 const errMethod = scim.Error("method")
@@ -107,6 +146,8 @@ func logFailure(w http.ResponseWriter, err error) {
 
 func writeError(w http.ResponseWriter, err error, conditional bool) {
 	if errors.Is(err, ErrDenied) {
+		// The same answer as every other refusal of a bearer.
+		w.Header().Del("Content-Type")
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
@@ -118,13 +159,14 @@ func writeError(w http.ResponseWriter, err error, conditional bool) {
 		doc["status"], doc["detail"] = "405", "Method not allowed."
 	case errors.Is(err, ErrVersion) && conditional:
 		doc = scim.WriteError(scim.ErrPrecondition)
-	case errors.Is(err, ErrVersion), errors.Is(err, ErrConflict):
+	case errors.Is(err, ErrVersion):
 		doc["status"], doc["detail"] = "409", "Resource changed."
 	case kind == scim.ErrThrottled:
 		w.Header().Set("Retry-After", "1")
 	case doc["status"] == "500":
 		logFailure(w, err)
 	case doc["status"] == "503":
+		logFailure(w, err)
 		w.Header().Set("Retry-After", "5")
 	}
 	status, _ := strconv.Atoi(doc["status"].(string))

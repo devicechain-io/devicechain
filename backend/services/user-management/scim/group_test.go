@@ -115,7 +115,7 @@ func TestGroupResponse(t *testing.T) {
 		"created":"2026-01-02T02:04:05Z","lastModified":"2026-01-03T00:00:00Z","location":"https://example.org/Groups/g1"}}`
 	group, err := ReadGroup(golden(t, WriteGroup(g), want), "g1")
 	require.NoError(t, err)
-	require.Equal(t, Group{"Lab", "7", []string{"u1"}}, group)
+	require.Equal(t, Group{DisplayName: "Lab", ExternalID: "7", ExternalIDSet: true, Members: []string{"u1"}}, group)
 	golden(t, WriteGroupList(3, 2, []GroupResource{g}), `{"schemas":["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
 		"totalResults":3,"startIndex":2,"itemsPerPage":1,"Resources":[`+want+`]}`)
 	g.Members = nil
