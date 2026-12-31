@@ -34,6 +34,13 @@ func partFixture(t *testing.T, db *gorm.DB) (ParquetClaims, ParquetRun, PartInpu
 	}
 }
 
+func TestParquetPartPinnedExport(t *testing.T) {
+	c, pin, in := partFixture(t, claimDB(t))
+	require.NoError(t, c.DB.Model(&ParquetRunMarker{}).Where("run_id = ?", pin.RunID).Update("export_id", "other").Error)
+	_, err := c.FreezePart(pin, in)
+	require.ErrorIs(t, err, ErrParquetPart)
+}
+
 func checkPartOwners(t *testing.T, db *gorm.DB) {
 	c, old, in := partFixture(t, db)
 	require.NoError(t, db.Model(&old).Update("lease_until", old.Cycle).Error)

@@ -120,6 +120,137 @@ func published(t *testing.T, w *Worker, files int, rows, missing int64) {
 
 func TestWorkerTwoDays(t *testing.T) { published(t, fixture(t), 2, 2, 0) }
 
+func TestWorker1001Markers(t *testing.T) {
+	w := fixture(t)
+	db := w.api.RDB.DB(core.WithTenant(t.Context(), "t"))
+	var m model.ParquetMarker
+	require.NoError(t, db.Take(&m).Error)
+	m.Latest, m.Count = day, 1
+	var extra []model.ParquetMarker
+	for i := 2; i <= 1001; i++ {
+		m.BatchID = int64(i)
+		extra = append(extra, m)
+	}
+	require.NoError(t, rdb.CreateChunked(db, extra).Error)
+	require.NoError(t, db.Exec(`INSERT INTO measurement_events
+		(tenant_id, occurred_time, payload_id, event_id, event_type, device_token, name, batch_id)
+		SELECT tenant_id, earliest, CAST(printf('%032d',batch_id) AS blob), zeroblob(32), 1, 'd', 'x', batch_id
+		FROM parquet_markers WHERE tenant_id = 't' AND batch_id > 1`).Error)
+	published(t, w, 2, 1002, 0)
+}
+
+func TestWorkerFreshPartSingleRead(t *testing.T) {
+	w := fixture(t)
+	reads := 0
+	require.NoError(t, w.api.RDB.Database.Callback().Query().After("gorm:query").Register("test:pages", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]model.ParquetMeasurement); ok {
+			reads++
+		}
+	}))
+	published(t, w, 2, 2, 0)
+	require.Equal(t, 2, reads)
+}
+
+func TestWorkerSlowPageResumesWindow(t *testing.T) {
+	w := fixture(t)
+	db := w.api.RDB.DB(core.WithTenant(t.Context(), "t"))
+	at := day.Add(time.Hour)
+	require.NoError(t, db.Exec("UPDATE measurement_events SET occurred_time = ? WHERE occurred_time > ?", at, day).Error)
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:short_page", func(tx *gorm.DB) {
+		if tx.Statement.Table == "measurement_events" {
+			tx.Limit(1)
+		}
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 34*time.Second)
+	defer cancel()
+	require.NoError(t, w.RunOnce(ctx))
+	var p model.ParquetProgress
+	require.NoError(t, db.Take(&p).Error)
+	require.Equal(t, append(make([]byte, 31), 1), p.Seek.PayloadID)
+	require.True(t, p.WindowEnd.After(at))
+	require.False(t, p.ScanComplete)
+	published(t, w, 2, 2, 0)
+}
+
+func TestWorkerExpiredPageYields(t *testing.T) {
+	w := fixture(t)
+	db := w.api.RDB.DB(core.WithTenant(t.Context(), "t"))
+	var marker model.ParquetMarker
+	require.NoError(t, db.Take(&marker).Error)
+	ctx, cancel := turnContext(db.Statement.Context)
+	defer cancel()
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:expired", func(tx *gorm.DB) {
+		if tx.Statement.Table == "measurement_events" {
+			cancel()
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	x := export{Turn: w.pod.turn(ctx, "t"), api: w.api}
+	windows, err := model.PlanWindows([]model.ParquetMarker{marker}, []model.ChunkRange{{Start: day, End: day.Add(time.Hour)}})
+	require.NoError(t, err)
+	_, _, err = x.encode(windows[0], nil, nil)
+	require.ErrorIs(t, err, ErrYield)
+}
+
+func TestWorkerFrozenTimeoutInOrder(t *testing.T) {
+	w := fixture(t)
+	db := w.api.RDB.DB(core.WithTenant(t.Context(), "t"))
+	require.NoError(t, db.Exec("UPDATE measurement_events SET occurred_time = ? WHERE occurred_time > ?", day.Add(time.Hour), day).Error)
+	store := w.store.(*localStore)
+	store.fail = parquetstore.ErrUnreachable
+	require.Error(t, w.RunOnce(t.Context()))
+	var part model.ParquetPart
+	require.NoError(t, db.Take(&part).Error)
+	require.EqualValues(t, 2, part.RowCount)
+	require.NoError(t, db.Model(&model.ParquetRun{}).Where("run_id = ?", part.RunID).Update("next_retry", day).Error)
+	store.fail = nil
+	timeout := true
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:timeout", func(tx *gorm.DB) {
+		if timeout && tx.Statement.Table == "measurement_events" {
+			timeout = false
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	published(t, w, 1, 2, 0)
+	require.False(t, timeout)
+	sum := sha256.Sum256(store.files[strings.Repeat("a", 32)+"/"+part.ObjectKey])
+	require.Equal(t, part.SHA256, sum[:])
+}
+
+func TestWorkerSettlementConflictHolds(t *testing.T) {
+	w := fixture(t)
+	db := w.api.RDB.DB(core.WithTenant(t.Context(), "t"))
+	require.NoError(t, db.Exec(`CREATE TRIGGER change_after_freeze AFTER UPDATE OF root_key ON parquet_runs
+		BEGIN UPDATE parquet_markers SET count = count + 1 WHERE tenant_id = NEW.tenant_id; END`).Error)
+	require.ErrorIs(t, w.RunOnce(t.Context()), ErrHold)
+	var run model.ParquetRun
+	require.NoError(t, db.Take(&run).Error)
+	require.Equal(t, model.ParquetRunHold, run.State)
+	require.Empty(t, run.LeaseOwner)
+}
+
+func TestWorkerResumeGated(t *testing.T) {
+	w := fixture(t)
+	db := w.api.RDB.DB(core.WithTenant(t.Context(), "t"))
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:gate", func(tx *gorm.DB) {
+		if _, inTransaction := tx.Statement.ConnPool.(gorm.TxCommitter); inTransaction {
+			return // Only check direct reads in resume.
+		}
+		if !w.pod.read.TryLock() {
+			return
+		}
+		w.pod.read.Unlock()
+		switch tx.Statement.Dest.(type) {
+		case *model.ParquetDestination, *model.ParquetProgress, *model.ParquetPart, *[]int64, *[]model.ParquetMarker:
+			if w.pod.state.TryLock() {
+				w.pod.state.Unlock()
+				t.Errorf("ungated %T", tx.Statement.Dest)
+			}
+		}
+	}))
+	require.NoError(t, w.RunOnce(t.Context()))
+}
+
 func TestWorkerUnreachable(t *testing.T) {
 	w := fixture(t)
 	w.store.(*localStore).fail = parquetstore.ErrUnreachable

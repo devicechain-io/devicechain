@@ -68,6 +68,9 @@ func (p *Pod) claim(ctx context.Context, db *gorm.DB, owner string) (*model.Parq
 	return (model.ParquetClaims{DB: db.WithContext(tenant)}).Claim(owner)
 }
 
+// Leave time to close the encoder, freeze the part and verify delivery.
+const partReserve = 35 * time.Second
+
 func turnContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, model.ParquetTurn)
 }
@@ -123,6 +126,12 @@ func (t *Turn) checkout(slot *sync.Mutex, fn func(context.Context) error) error 
 	return fn(t.ctx)
 }
 
+// Caller holds send. This check never consumes a reservation.
+func (t *Turn) fits(requests int, sendBytes, receiveBytes int64) bool {
+	return t.requests <= 60-requests && sendBytes >= 0 && receiveBytes >= 0 &&
+		sendBytes <= t.remaining && receiveBytes <= t.remaining-sendBytes
+}
+
 // Attempt reserves both payload bounds before a single transport attempt.
 // Include probes, retries and verification. Disable transparent retries and
 // redirects, enforce the response cap and consume/close it inside send.
@@ -135,8 +144,7 @@ func (t *Turn) Attempt(sendBytes, receiveBytes int64, send func(context.Context)
 	if err := t.ready(); err != nil {
 		return err
 	}
-	if t.requests >= 60 || sendBytes < 0 || receiveBytes < 0 ||
-		sendBytes > t.remaining || receiveBytes > t.remaining-sendBytes {
+	if !t.fits(1, sendBytes, receiveBytes) {
 		return ErrYield
 	}
 	if !t.limiter.Allow(t.tenant) {

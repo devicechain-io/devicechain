@@ -139,23 +139,34 @@ func (x *export) resume(w *Worker) error {
 		}
 	}
 	var d model.ParquetDestination
-	var err error
-	if err := x.DB.Where("tenant_id = ? AND destination_id = ? AND incarnation = ?", x.tenant, x.pin.DestinationID, x.pin.Incarnation).Take(&d).Error; err != nil {
-		return err
-	}
-	if x.store == nil {
-		x.store, err = w.open(model.ParquetDestinations{DB: x.DB}, d)
-		if err != nil {
+	if err := x.State(func(context.Context) error {
+		q := x.DB.Where("tenant_id = ? AND destination_id = ? AND incarnation = ?", x.tenant, x.pin.DestinationID, x.pin.Incarnation)
+		if err := q.Take(&d).Error; err != nil {
 			return err
 		}
+		if x.store == nil {
+			var err error
+			x.store, err = w.open(model.ParquetDestinations{DB: x.DB}, d)
+			return err
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	x.prefix = d.Prefix + x.pin.ExportID + "/"
 	for {
-		if err := x.State(func(context.Context) error { return x.Renew(x.pin) }); err != nil {
-			return err
-		}
 		var p model.ParquetProgress
-		if err := x.runDB().Take(&p).Error; err != nil {
+		var part model.ParquetPart
+		err := x.State(func(context.Context) error {
+			if err := x.Renew(x.pin); err != nil {
+				return err
+			}
+			if err := x.runDB().Take(&p).Error; err != nil || p.ScanComplete {
+				return err
+			}
+			return x.runDB().Where("kind = 'DATA' AND state = 'FROZEN'").Limit(1).Find(&part).Error
+		})
+		if err != nil {
 			return err
 		}
 		if p.ScanComplete {
@@ -165,30 +176,43 @@ func (x *export) resume(w *Worker) error {
 			return errRetry
 		}
 		if x.markers == nil {
-			var ids []int64
-			if err := x.runDB().Model(&model.ParquetRunMarker{}).Pluck("batch_id", &ids).Error; err != nil {
+			if err := x.loadMarkers(); err != nil {
 				return err
 			}
-			q := x.DB.Where("tenant_id = ? AND export_id = ?", x.tenant, x.pin.ExportID)
-			if err := rdb.FindByKeys(q, &x.markers, "batch_id", ids); err != nil {
-				return err
-			}
-			if len(x.markers) != len(ids) || len(ids) == 0 {
-				return ErrHold
-			}
-		}
-		var part model.ParquetPart
-		if err := x.runDB().Where("kind = 'DATA' AND state = 'FROZEN'").Limit(1).Find(&part).Error; err != nil {
-			return err
 		}
 		if part.State == "FROZEN" {
-			if err := x.deliverPart(part); err != nil {
+			if err := x.deliverPart(part, nil); err != nil {
 				return err
 			}
 		} else if err := x.scan(p); err != nil {
 			return err
 		}
 	}
+}
+
+func (x *export) loadMarkers() error {
+	var ids []int64
+	err := x.State(func(context.Context) error {
+		return x.runDB().Model(&model.ParquetRunMarker{}).Where("export_id = ?", x.pin.ExportID).Pluck("batch_id", &ids).Error
+	})
+	if err != nil {
+		return err
+	}
+	x.markers, err = rdb.LoadByKeyBatches(ids, func(batch []int64) ([]model.ParquetMarker, error) {
+		var markers []model.ParquetMarker
+		err := x.State(func(context.Context) error {
+			q := x.DB.Where("tenant_id = ? AND export_id = ?", x.tenant, x.pin.ExportID)
+			return rdb.FindByKeys(q, &markers, "batch_id", batch)
+		})
+		return markers, err
+	})
+	if err != nil {
+		return err
+	}
+	if len(x.markers) != len(ids) || len(ids) == 0 {
+		return ErrHold
+	}
+	return nil
 }
 
 func (x *export) runDB() *gorm.DB {
@@ -248,12 +272,22 @@ func (x *export) scan(p model.ParquetProgress) error {
 		if part.Count == 0 {
 			return x.CheckpointEmpty(x.pin, win.ChunkRange, after, false)
 		}
-		_, err = x.FreezePart(x.pin, model.PartInput{
+		intent, err := x.FreezePart(x.pin, model.PartInput{
 			Window: win.ChunkRange, After: after, First: part.First, Last: part.Last,
 			EncoderVersion: strconv.Itoa(parquetfile.EncoderVersion), Length: int64(len(part.Data)),
 			Digest: sha256.Sum256(part.Data), Counts: counts,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		if err := x.deliverPart(*intent, part.Data); err != nil {
+			return err
+		}
+		deadline, _ := x.ctx.Deadline()
+		if time.Until(deadline) < partReserve {
+			return ErrYield
+		}
+		return nil
 	}
 }
 
@@ -261,7 +295,9 @@ func (x *export) scan(p model.ParquetProgress) error {
 // reports the accepted prefix, which may end in the middle of a page.
 func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey, frozen *model.ParquetPart) (parquetfile.Part, map[int64]int64, error) {
 	var batches []int64
+	deadline, _ := x.ctx.Deadline()
 	part, err := parquetfile.EncodePart(func(yield func([]model.ParquetMeasurement, error) bool) {
+		var pending []model.MeasurementWindow
 		for {
 			limit := 2000
 			if frozen != nil {
@@ -269,12 +305,26 @@ func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey
 				if limit == 0 {
 					return
 				}
+			} else if len(batches) > 0 && time.Until(deadline) < partReserve {
+				return
 			}
 			var rows []model.ParquetMeasurement
 			err := x.Read(func(ctx context.Context) (err error) {
 				rows, err = x.api.ReadMeasurementPage(ctx, win, after, limit, parquetfile.MaxPartBytes)
 				return err
 			})
+			if x.ctx.Err() != nil || time.Until(deadline) <= 0 {
+				err = ErrYield
+			}
+			if frozen != nil && errors.Is(err, model.ErrMeasurementTimeout) {
+				// Replay both halves into one encoder, left first, preserving
+				// the strict seek only on the unread left edge.
+				if left, right, ok := win.Halve(after); ok {
+					pending = append(pending, right)
+					win = left
+					continue
+				}
+			}
 			if err != nil {
 				yield(nil, err)
 				return
@@ -286,7 +336,16 @@ func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey
 				}
 				batches = append(batches, r.BatchID)
 			}
-			if len(rows) == 0 || !yield(rows, nil) {
+			if len(rows) == 0 {
+				if len(pending) == 0 {
+					return
+				}
+				last := len(pending) - 1
+				win, after = pending[last], nil
+				pending = pending[:last]
+				continue
+			}
+			if !yield(rows, nil) {
 				return
 			}
 			after = &rows[len(rows)-1].MeasurementKey
@@ -302,11 +361,14 @@ func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey
 	return part, counts, nil
 }
 
-func (x *export) deliverPart(p model.ParquetPart) error {
+func (x *export) deliverPart(p model.ParquetPart, data []byte) error {
 	if p.RowCount <= 0 || p.EncoderVersion != strconv.Itoa(parquetfile.EncoderVersion) {
 		return errRetry
 	}
 	err := x.Deliver(x.store, x.prefix+p.ObjectKey, p.Length, p.SHA256, func(context.Context) ([]byte, bool, error) {
+		if data != nil {
+			return data, false, nil
+		}
 		bounds := model.ChunkRange{Start: p.WindowStart, End: p.Last.OccurredTime.Add(time.Microsecond)}
 		windows, err := model.PlanWindows(x.markers, []model.ChunkRange{bounds})
 		if err != nil || len(windows) != 1 {
@@ -336,6 +398,9 @@ func (x *export) publish(p model.ParquetProgress) error {
 	}
 	for {
 		root, index, err := x.FreezeRoot(x.pin, parquetfile.EncoderVersion)
+		if errors.Is(err, model.ErrParquetBalanceConflict) {
+			return ErrHold
+		}
 		if err != nil {
 			return err
 		}
@@ -345,7 +410,11 @@ func (x *export) publish(p model.ParquetProgress) error {
 			if err != nil {
 				return err
 			}
-			return x.Settle(x.pin, root.RootKey, sha256.Sum256(root.RootBytes), root.RootLength)
+			err = x.Settle(x.pin, root.RootKey, sha256.Sum256(root.RootBytes), root.RootLength)
+			if errors.Is(err, model.ErrParquetBalanceConflict) {
+				return ErrHold
+			}
+			return err
 		}
 		sum := sha256.Sum256(index.Data)
 		if err := x.Deliver(x.store, x.prefix+index.Key, int64(len(index.Data)), sum[:],

@@ -124,7 +124,7 @@ func (r ParquetProgress) retireMarkers(tx *gorm.DB, export string) error {
 	if markers.Error != nil {
 		return markers.Error
 	}
-	links := tx.Where("tenant_id = ? AND run_id = ?", r.TenantId, r.RunID).Delete(&ParquetRunMarker{})
+	links := tx.Where("tenant_id = ? AND export_id = ? AND run_id = ?", r.TenantId, export, r.RunID).Delete(&ParquetRunMarker{})
 	if links.Error != nil {
 		return links.Error
 	}
