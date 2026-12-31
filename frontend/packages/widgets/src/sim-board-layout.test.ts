@@ -28,15 +28,20 @@ import {
   type LayoutLintOptions,
   type WidgetInstance,
 } from '@devicechain/dashboards';
+import { createWidgetRegistry } from '@devicechain/widget-sdk';
 import { describe, expect, it } from 'vitest';
 
-import { builtinWidgetDescriptors } from './builtin-descriptors';
+import { builtinWidgetDefinitions } from './builtin-registry';
+import { fleetHeatmapWidget, flowDiagramWidget } from './widgets/distribution-registration';
+
+// The two widgets of the campus water board that every host registers beside the built-ins.
+const catalog = createWidgetRegistry([...builtinWidgetDefinitions, fleetHeatmapWidget, flowDiagramWidget]).catalog;
 
 function options(columns: number): LayoutLintOptions {
   return {
     columns,
     spanLimitsOf: (w: WidgetInstance) =>
-      spanLimitsOfLayout(builtinWidgetDescriptors[w.type as keyof typeof builtinWidgetDescriptors]?.layout),
+      spanLimitsOfLayout(catalog.get(w.type)?.layout),
   };
 }
 
@@ -52,7 +57,7 @@ function boards(): string[] {
 }
 
 function load(token: string): DashboardDefinition {
-  return parseDashboardDefinition(JSON.parse(readFileSync(join(FIXTURES, `${token}.json`), 'utf8')));
+  return parseDashboardDefinition(JSON.parse(readFileSync(join(FIXTURES, `${token}.json`), 'utf8')), { catalog });
 }
 
 // Known failures: `board|widget|code[|breakpoint]`. A RATCHET, not a waiver. The test fails on a
@@ -67,19 +72,19 @@ const key = (board: string, f: LayoutFinding) =>
 
 describe('the committed sim boards', () => {
   it('include buildingpulse, harborpulse, widgetlab and towerpulse, not only sitepulse', () => {
-    expect(boards()).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'cp-night-desk', 'cp-water', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
+    expect(boards()).toEqual(['ap-dashboard', 'bp-dashboard', 'cp-dashboard', 'cp-night-desk', 'cp-water', 'hp-dashboard', 'hp-lofts-dashboard', 'op-dashboard', 'sp-dashboard', 'sp-haul-truck', 'tp-annex-dashboard', 'tp-dashboard', 'wl-gallery', 'wl-stress']);
   });
 
   it('are written in the current format, so nothing about them is converted on load', () => {
     for (const token of boards()) expect(load(token).convertedFrom, token).toBeUndefined();
   });
 
-  it('use only widget types the built-in descriptors describe', () => {
+  it('use only widget types the catalog describes', () => {
     // A type missing from them would lint as an info finding and pass: the descriptors must be
     // complete or the lint silently covers less than it appears to.
     for (const token of boards()) {
       for (const w of load(token).widgets) {
-        expect(builtinWidgetDescriptors, `${token}: ${w.id} is a ${w.type}`).toHaveProperty(w.type);
+        expect(catalog.get(w.type), `${token}: ${w.id} is a ${w.type}`).toBeDefined();
       }
     }
   });

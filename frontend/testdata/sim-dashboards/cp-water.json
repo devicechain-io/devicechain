@@ -346,7 +346,7 @@
         "previousPeriodDelta": true,
         "sparkline": true,
         "stat": "sum",
-        "title": "Water used in one campus day (24 minutes)",
+        "title": "Water supplied in one campus day (24 minutes)",
         "unit": "L"
       },
       "type": "stat-card"
@@ -414,6 +414,125 @@
         "unit": "L/h"
       },
       "type": "timeseries-chart"
+    },
+    {
+      "id": "water-balance",
+      "layout": {
+        "base": {
+          "col": 0,
+          "cols": 8,
+          "mode": "grid",
+          "row": 10,
+          "rows": 7
+        }
+      },
+      "options": {
+        "entries": [
+          {
+            "deviceToken": "cp-water-main",
+            "measurement": "water_used",
+            "name": "Water main",
+            "reads": "amount"
+          },
+          {
+            "deviceToken": "cp-library",
+            "measurement": "water_used",
+            "name": "Library",
+            "parent": "Water main",
+            "reads": "amount"
+          },
+          {
+            "deviceToken": "cp-labs",
+            "measurement": "water_used",
+            "name": "Science labs",
+            "parent": "Water main",
+            "reads": "amount"
+          },
+          {
+            "deviceToken": "cp-dining",
+            "measurement": "water_used",
+            "name": "Dining hall",
+            "parent": "Water main",
+            "reads": "amount"
+          },
+          {
+            "deviceToken": "cp-workshop",
+            "measurement": "water_used",
+            "name": "Workshop",
+            "parent": "Water main",
+            "reads": "amount"
+          },
+          {
+            "deviceToken": "cp-arts",
+            "measurement": "water_used",
+            "name": "Arts centre",
+            "parent": "Water main",
+            "reads": "amount"
+          },
+          {
+            "deviceToken": "cp-residence",
+            "measurement": "water_used",
+            "name": "Residence",
+            "parent": "Water main",
+            "reads": "amount"
+          },
+          {
+            "deviceToken": "cp-pool",
+            "measurement": "water_used",
+            "name": "Pool",
+            "parent": "Water main",
+            "reads": "amount"
+          },
+          {
+            "deviceToken": "cp-teaching",
+            "measurement": "water_used",
+            "name": "Teaching hall",
+            "parent": "Water main",
+            "reads": "amount"
+          }
+        ],
+        "precision": 0,
+        "title": "Where the water went",
+        "unit": "L"
+      },
+      "type": "devicechain/flow-diagram",
+      "widget": {
+        "optionsVersion": 1,
+        "sdkApiVersion": 1,
+        "version": "1.0.0"
+      }
+    },
+    {
+      "datasource": {
+        "kind": "slot",
+        "measurements": [
+          "water_flow"
+        ],
+        "slot": "campus"
+      },
+      "id": "water-heat",
+      "layout": {
+        "base": {
+          "col": 8,
+          "cols": 10,
+          "mode": "grid",
+          "row": 10,
+          "rows": 7
+        }
+      },
+      "options": {
+        "bucketStatistic": "avg",
+        "measurement": "water_flow",
+        "precision": 0,
+        "title": "Water by building, through the day",
+        "unit": "L/h"
+      },
+      "type": "devicechain/fleet-heatmap",
+      "widget": {
+        "optionsVersion": 1,
+        "sdkApiVersion": 1,
+        "version": "1.0.0"
+      }
     }
   ]
 }

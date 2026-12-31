@@ -68,13 +68,20 @@ func TestCampuspulseStories(t *testing.T) {
 
 func TestCampuspulseMeterBalanceAndBattery(t *testing.T) {
 	var energy [24]float64
+	var supplied, delivered float64
 	for second := int64(0); second < 24*60; second += 5 {
 		at := time.Unix(second, 0)
 		readings := campusReadings(1, at, officeIntervalHours(5*time.Second))
 		var demand, water float64
 		for _, b := range campusBuildings() {
 			v := readings[b.token]
-			water += v[campusWaterKey]
+			// Five wall seconds are five campus minutes. Check each meter
+			// independently so distribution loss cannot migrate into a building.
+			amount := v[campusWaterUsedKey]
+			if math.Abs(amount-v[campusWaterKey]/12) > 1e-9 {
+				t.Fatalf("%s reports %g L for %g L/h over five minutes", b.name, amount, v[campusWaterKey])
+			}
+			water += amount
 			demand += v[campusLoadKey]
 			if v[campusHeatKey] <= 0 || v[campusWaterKey] < 0 || v[campusLoadKey] <= 0 {
 				t.Fatalf("%s has an invalid reading at %s: %v", b.name, at, v)
@@ -85,13 +92,20 @@ func TestCampuspulseMeterBalanceAndBattery(t *testing.T) {
 			summary[campusSolarShare] != round1(100*readings[campusSolar][campusSolarOutput]/demand) {
 			t.Fatalf("meter summary disagrees with the buildings or roof at %s", at)
 		}
-		if used := readings[campusWaterMain][campusWaterUsedKey]; math.Abs(used-water/12) > 0.0051 {
-			t.Fatalf("the main meter says %.2f L at %s, the buildings %.2f", used, at, water/12)
+		used := readings[campusWaterMain][campusWaterUsedKey]
+		if math.Abs(used-water-2) > 1e-9 {
+			t.Fatalf("main %.3f L, buildings %.3f L at %s, want 2 L lost before the buildings", used, water, at)
 		}
+		supplied += used
+		delivered += water
 		energy[second/60] += summary[campusEnergyKey]
 		if charge := readings[campusBattery][campusChargeKey]; charge < 20 || charge > 85 {
 			t.Fatalf("battery charge %.1f%% is outside its dispatch band", charge)
 		}
+	}
+	loss := supplied - delivered
+	if share := loss / supplied; math.Abs(loss-576) > 1e-8 || share < 0.03 || share > 0.06 {
+		t.Errorf("campus day: main %.3f L, buildings %.3f L, loss %.3f L (%.2f%%)", supplied, delivered, loss, 100*share)
 	}
 	if energy[8] <= 2*energy[3] {
 		t.Errorf("opening demand does not stand out against the night: %.0f vs %.0f kWh", energy[8], energy[3])

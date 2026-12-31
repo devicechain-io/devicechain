@@ -41,6 +41,9 @@ const (
 	CampusLeakRule     = "cp-night-water"
 	CampusPeakRule     = "cp-morning-demand"
 	CampusInverterRule = "cp-inverter-trip"
+
+	// A constant distribution loss upstream of the building meters, in L per campus hour.
+	campusMainLossLPH = 24
 )
 
 type campusBuilding struct {
@@ -130,14 +133,17 @@ func campusReadings(seed int64, at time.Time, dt float64) map[string]map[string]
 		inverterLoss = expected - output
 	}
 	readings := make(map[string]map[string]float64)
-	var demand, water float64
+	var demand, buildingLitres float64
 	for _, b := range campusBuildings() {
 		values := b.readings(seed, h, bucket, inverterLoss)
 		readings[b.token] = values
 		demand += values[campusLoadKey]
-		water += values[campusWaterKey]
+		// A campus hour lasts one minute. Give the diagram amounts to sum so
+		// it never integrates campus rates over wall-clock hours.
+		values[campusWaterUsedKey] = values[campusWaterKey] * dt
+		buildingLitres += values[campusWaterUsedKey]
 	}
-	readings[campusWaterMain] = map[string]float64{campusWaterUsedKey: math.Round(water*dt*100) / 100}
+	readings[campusWaterMain] = map[string]float64{campusWaterUsedKey: buildingLitres + campusMainLossLPH*dt}
 	readings[campusSummary] = map[string]float64{
 		campusEnergyKey:  math.Round(demand*dt*100) / 100,
 		campusSolarShare: round1(100 * output / demand),
@@ -194,6 +200,7 @@ func (s *campuspulse) Manifest() SimManifest {
 	add(campusMeterType, "Building meters", meters, []MetricSpec{
 		metric(campusLoadKey, "Demand", "kW"), metric(campusLimitKey, "Agreed limit", "kW"),
 		metric(campusHeatKey, "Heat", "kW"), metric(campusWaterKey, "Water flow", "L/h"),
+		metric(campusWaterUsedKey, "Water used", "L"),
 		metric(campusLeakKey, "After-hours water flow", "L/h"), metric(campusExcessKey, "Demand above limit", "kW"),
 		metric(campusFaultKey, "Solar output lost", "kW"), metric(campusStatusKey, "Building status", ""),
 	},
