@@ -60,6 +60,9 @@ func fixture(t *testing.T) *Worker {
 	require.NoError(t, db.AutoMigrate(&model.ParquetExport{}, &model.ParquetMarker{}))
 	require.NoError(t, model.NewParquetRunsSchema().Migrate(db))
 	require.NoError(t, model.NewParquetPartsSchema().Migrate(db))
+	for range 2 {
+		require.NoError(t, model.NewParquetReplaySchema().Migrate(db))
+	}
 	require.NoError(t, model.NewParquetGapsSchema().Migrate(db))
 	require.NoError(t, model.NewParquetDestinationSchema().Migrate(db))
 	require.NoError(t, model.NewParquetLifecycleSchema().Migrate(db))

@@ -46,6 +46,6 @@ func (c ParquetClaims) PublishedParts(pin ParquetRun, first, last MeasurementKey
 }
 
 // CompareKey uses the source seek order for the historical merge.
-func (m ParquetMeasurement) CompareKey(k MeasurementKey) int {
+func (m MeasurementKey) CompareKey(k MeasurementKey) int {
 	return m.compare(k)
 }

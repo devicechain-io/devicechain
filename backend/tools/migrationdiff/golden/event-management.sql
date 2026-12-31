@@ -434,6 +434,7 @@ CREATE TABLE "event-management".parquet_runs (
  new_rows bigint,
  already_published bigint,
  missing bigint,
+ replay bytea,
  CONSTRAINT parquet_runs_state CHECK ((state = ANY (ARRAY['ACTIVE'::text, 'HOLD'::text, 'PUBLISHED'::text])))
 );
 CREATE TABLE "event-management".purged_tenants (

@@ -56,23 +56,20 @@ func TestReceiptChangedValue(t *testing.T) {
 	rows[3].EventID = []byte{0, 254}
 	var page receiptPage
 	require.NoError(t, x.receipts(rows, &page))
-	require.Equal(t, different, page.Matches[1])
-	require.Equal(t, different, page.Matches[2])
-	require.Equal(t, different, page.Matches[3])
-	require.Equal(t, same, page.Matches[0])
-	require.Equal(t, same, page.Matches[1999])
+	require.NotContains(t, page.Matches, unknown) // the first export stands
 	require.Equal(t, 1, x.requests)
 }
 
-func TestReceiptConflictSurvivesLaterMatch(t *testing.T) {
+// A file between two late readings overlaps the page and holds neither.
+func TestReceiptSkipsFileBetweenReadings(t *testing.T) {
 	x, rows := receiptFixture(t)
-	saveReceipt(t, x, 1, rows[:1], "before")
-	rows[0].Value = nil
-	saveReceipt(t, x, 2, rows[:1], "after")
+	saveReceipt(t, x, 1, rows[5:9], "between")
+	saveReceipt(t, x, 2, rows[9:10], "holds one")
+	late := []model.ParquetMeasurement{rows[0], rows[9]}
 	var page receiptPage
-	require.NoError(t, x.receipts(rows[:1], &page))
-	require.Equal(t, []receipt{different}, page.Matches)
-	require.Equal(t, 2, x.requests)
+	require.NoError(t, x.receipts(late, &page))
+	require.Equal(t, []byte{unknown, exported}, page.Matches)
+	require.Equal(t, 1, x.requests)
 }
 
 func TestReceiptNoOverlap(t *testing.T) {
@@ -86,7 +83,7 @@ func TestReceiptNoOverlap(t *testing.T) {
 	require.NoError(t, x.receipts(rows, &page))
 	require.Equal(t, 1, queries)
 	require.Zero(t, x.requests)
-	require.Equal(t, make([]receipt, len(rows)), page.Matches)
+	require.Equal(t, make([]byte, len(rows)), page.Matches)
 }
 
 func TestReceiptMissing(t *testing.T) {
@@ -134,8 +131,8 @@ func TestReceiptResume(t *testing.T) {
 	delete(x.store.(*localStore).files, "x/one")
 	x.Turn = NewPod(func() bool { return false }).turn(x.ctx, "t")
 	require.NoError(t, x.receipts(rows, &page))
-	require.Equal(t, same, page.Matches[0])
+	require.Equal(t, exported, page.Matches[0])
 	require.Equal(t, unknown, page.Matches[1])
-	require.Equal(t, same, page.Matches[2])
+	require.Equal(t, exported, page.Matches[2])
 	require.Equal(t, 1, x.requests)
 }

@@ -29,6 +29,7 @@ type ParquetProgress struct {
 	EncoderVersion                     string
 	RootKey                            string
 	RootBytes                          []byte
+	Replay                             []byte
 	RootSHA256                         []byte `gorm:"column:root_sha256"`
 	RootLength, MarkerCount            int64
 	NewRows, AlreadyPublished, Missing int64
@@ -50,6 +51,7 @@ type PartInput struct {
 	Length         int64
 	Digest         [sha256.Size]byte
 	Counts         map[int64]int64
+	Skipped        []PublishedReading
 }
 
 type ParquetPart struct {
@@ -131,7 +133,7 @@ func (r ParquetProgress) noFrozenPart(tx *gorm.DB) error {
 
 // Check membership before freezing. Group equal increments
 // (usually one) so a page spanning many batches needs bounded statements.
-func (r ParquetProgress) batches(tx *gorm.DB, export string, counts map[int64]int64, apply bool) error {
+func (r ParquetProgress) batches(tx *gorm.DB, export string, counts map[int64]int64, column string) error {
 	groups := make(map[int64][]int64)
 	for id, n := range counts {
 		groups[n] = append(groups[n], id)
@@ -140,8 +142,8 @@ func (r ParquetProgress) batches(tx *gorm.DB, export string, counts map[int64]in
 		err := rdb.ForEachKeyBatch(ids, func(batch []int64) error {
 			q := tx.Model(&ParquetResult{}).Where("tenant_id = ? AND export_id = ? AND run_id = ? AND batch_id IN ?", r.TenantId, export, r.RunID, batch)
 			var affected int64
-			if apply {
-				res := q.Updates(map[string]any{"found": gorm.Expr("found + ?", n), "new_rows": gorm.Expr("new_rows + ?", n)})
+			if column != "" {
+				res := q.Updates(map[string]any{"found": gorm.Expr("found + ?", n), column: gorm.Expr(column+" + ?", n)})
 				if res.Error != nil {
 					return res.Error
 				}
@@ -186,7 +188,7 @@ func (c ParquetClaims) FreezePart(pin ParquetRun, in PartInput) (*ParquetPart, e
 			}
 			rows += n
 		}
-		if err := r.batches(tx, pin.ExportID, in.Counts, false); err != nil {
+		if err := r.batches(tx, pin.ExportID, in.Counts, ""); err != nil {
 			return err
 		}
 		deltas, err := json.Marshal(in.Counts)
@@ -201,7 +203,14 @@ func (c ParquetClaims) FreezePart(pin ParquetRun, in PartInput) (*ParquetPart, e
 		if err := wroteOne(tx.Create(&p)); err != nil {
 			return err
 		}
-		return r.saveProgress(tx, map[string]any{"next_ordinal": r.NextOrdinal, "encoder_version": p.EncoderVersion})
+		values := map[string]any{"next_ordinal": r.NextOrdinal, "encoder_version": p.EncoderVersion}
+		if len(in.Skipped) > 0 || len(r.Replay) > 0 {
+			values["replay"], err = json.Marshal(ParquetReplay{Skipped: in.Skipped})
+			if err != nil {
+				return err
+			}
+		}
+		return r.saveProgress(tx, values)
 	})
 	if err != nil {
 		return nil, err
@@ -236,16 +245,26 @@ func (c ParquetClaims) finishPart(pin ParquetRun, part ParquetPart, state string
 		if r.ScanComplete || p.State != "FROZEN" || p.Ordinal != r.NextOrdinal {
 			return ErrParquetPart
 		}
+		var replay ParquetReplay
+		if len(r.Replay) > 0 {
+			if json.Unmarshal(r.Replay, &replay) != nil || replay.Matches != nil {
+				return ErrParquetPart
+			}
+			if state != "VERIFIED" {
+				if err := r.saveProgress(tx, map[string]any{"replay": nil}); err != nil {
+					return err
+				}
+			}
+		}
 		if state == "VERIFIED" {
 			var counts map[int64]int64
 			if json.Unmarshal(p.Deltas, &counts) != nil || len(counts) == 0 {
 				return ErrParquetPart
 			}
-			if err := r.batches(tx, pin.ExportID, counts, true); err != nil {
+			if err := r.batches(tx, pin.ExportID, counts, "new_rows"); err != nil {
 				return err
 			}
-			if err := r.saveProgress(tx, map[string]any{"window_start": p.WindowStart, "window_end": p.WindowEnd,
-				"seek_occurred_time": p.Last.OccurredTime, "seek_payload_id": p.Last.PayloadID}); err != nil {
+			if err := r.advancePage(tx, pin.ExportID, ChunkRange{p.WindowStart, p.WindowEnd}, p.Last, replay.Skipped); err != nil {
 				return err
 			}
 		}
@@ -259,7 +278,11 @@ func (c ParquetClaims) CheckpointEmpty(pin ParquetRun, window ChunkRange, after 
 		if err := r.canRead(tx, window, after); err != nil {
 			return err
 		}
-		return r.saveProgress(tx, map[string]any{"window_start": window.Start, "window_end": window.End,
-			"seek_occurred_time": nil, "seek_payload_id": nil, "scan_complete": done})
+		values := map[string]any{"window_start": window.Start, "window_end": window.End,
+			"seek_occurred_time": nil, "seek_payload_id": nil, "scan_complete": done}
+		if len(r.Replay) > 0 { // retention emptied the page it was about
+			values["replay"] = nil
+		}
+		return r.saveProgress(tx, values)
 	})
 }

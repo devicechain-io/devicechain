@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"time"
 
@@ -109,6 +111,7 @@ type export struct {
 	store   objectStore
 	prefix  string
 	markers []model.ParquetMarker
+	replay  model.ParquetReplay
 }
 
 func (x *export) park(cause error) error {
@@ -188,6 +191,10 @@ func (x *export) resume(w *Worker) error {
 				return err
 			}
 		}
+		x.replay = model.ParquetReplay{}
+		if len(p.Replay) > 0 && json.Unmarshal(p.Replay, &x.replay) != nil {
+			return ErrHold
+		}
 		if part.State == "FROZEN" {
 			if err := x.deliverPart(part, nil); err != nil {
 				return err
@@ -265,8 +272,13 @@ func (x *export) scan(p model.ParquetProgress) error {
 	for len(windows) > 0 && !windows[0].End.After(start) {
 		windows = windows[1:]
 	}
-	if after != nil {
-		windows, err = model.PlanWindows(x.markers, []model.ChunkRange{{Start: start, End: p.WindowEnd}})
+	if after != nil || x.replay.Matches != nil {
+		bounds := model.ChunkRange{Start: start, End: p.WindowEnd}
+		if x.replay.Matches != nil {
+			bounds = x.replay.Window
+			start = bounds.Start
+		}
+		windows, err = model.PlanWindows(x.markers, []model.ChunkRange{bounds})
 		if err != nil || len(windows) != 1 {
 			return ErrHold
 		}
@@ -283,7 +295,7 @@ func (x *export) scan(p model.ParquetProgress) error {
 	}
 	for {
 		part, counts, err := x.encode(win, after, nil)
-		if errors.Is(err, model.ErrMeasurementTimeout) {
+		if x.replay.Matches == nil && errors.Is(err, model.ErrMeasurementTimeout) {
 			if left, _, ok := win.Halve(after); ok {
 				win = left
 				continue
@@ -292,13 +304,16 @@ func (x *export) scan(p model.ParquetProgress) error {
 		if err != nil {
 			return err
 		}
+		if part.Count == 0 && len(x.replay.Skipped) > 0 {
+			return x.CheckpointPublished(x.pin, win.ChunkRange, after, x.replay.Skipped)
+		}
 		if part.Count == 0 {
 			return x.CheckpointEmpty(x.pin, win.ChunkRange, after, false)
 		}
 		intent, err := x.FreezePart(x.pin, model.PartInput{
 			Window: win.ChunkRange, After: after, First: part.First, Last: part.Last,
 			EncoderVersion: strconv.Itoa(parquetfile.EncoderVersion), Length: int64(len(part.Data)),
-			Digest: sha256.Sum256(part.Data), Counts: counts,
+			Digest: sha256.Sum256(part.Data), Counts: counts, Skipped: x.replay.Skipped,
 		})
 		if err != nil {
 			return err
@@ -318,6 +333,7 @@ func (x *export) scan(p model.ParquetProgress) error {
 // reports the accepted prefix, which may end in the middle of a page.
 func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey, frozen *model.ParquetPart) (parquetfile.Part, map[int64]int64, error) {
 	var batches []int64
+	skipped := x.replay.Skipped
 	deadline, _ := x.ctx.Deadline()
 	part, err := parquetfile.EncodePart(func(yield func([]model.ParquetMeasurement, error) bool) {
 		var pending []model.MeasurementWindow
@@ -353,6 +369,31 @@ func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey
 				return
 			}
 			x.pod.metrics.recordRows(len(rows))
+			// The next page starts after the last row read, kept or skipped.
+			var end model.MeasurementKey
+			if len(rows) > 0 {
+				end = rows[len(rows)-1].MeasurementKey
+			}
+			if frozen == nil {
+				// A page that skipped rows closes this part, so the list of
+				// skipped rows stays bounded by one page.
+				rows, err = x.filterPage(rows, win.ChunkRange, after, &x.replay, len(batches) > 0)
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+			} else {
+				rows = slices.DeleteFunc(rows, func(row model.ParquetMeasurement) bool {
+					for len(skipped) > 0 && row.CompareKey(skipped[0].MeasurementKey) > 0 {
+						skipped = skipped[1:]
+					}
+					return len(skipped) > 0 && row.CompareKey(skipped[0].MeasurementKey) == 0
+				})
+				if len(end.PayloadID) > 0 && len(rows) == 0 {
+					after = &end
+					continue
+				}
+			}
 			for i, r := range rows {
 				if frozen != nil && r.OccurredTime.Equal(frozen.Last.OccurredTime) && bytes.Compare(r.PayloadID, frozen.Last.PayloadID) > 0 {
 					rows = rows[:i]
@@ -369,14 +410,19 @@ func (x *export) encode(win model.MeasurementWindow, after *model.MeasurementKey
 				pending = pending[:last]
 				continue
 			}
-			if !yield(rows, nil) {
+			if !yield(rows, nil) || frozen == nil && len(x.replay.Skipped) > 0 {
 				return
 			}
-			after = &rows[len(rows)-1].MeasurementKey
+			after = &end
 		}
 	})
 	if err != nil {
 		return part, nil, err
+	}
+	if frozen == nil && part.Count > 0 && part.Count < len(batches) {
+		x.replay.Skipped = slices.DeleteFunc(x.replay.Skipped, func(row model.PublishedReading) bool {
+			return row.CompareKey(part.Last) > 0
+		})
 	}
 	counts := make(map[int64]int64)
 	for _, id := range batches[:part.Count] {
