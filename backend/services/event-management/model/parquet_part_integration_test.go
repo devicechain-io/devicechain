@@ -26,6 +26,5 @@ func TestIntegrationParquetPartOwners(t *testing.T) {
 }
 
 func TestIntegrationParquetPartReplay(t *testing.T) {
-	m := NewParquetPartsSchema()
-	checkPartReplay(t, systemDB(newPostgresManagerWith(t, freshInstance(t, "itfreeze"), migrationsBefore(t, m.ID))))
+	checkPartReplay(t, systemDB(newPostgresManager(t, freshInstance(t, "itfreeze"))))
 }
