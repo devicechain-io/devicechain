@@ -23,8 +23,9 @@ import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-li
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { authorities, scope, area, access } = vi.hoisted(() => ({
+const { authorities, scope, area, access, probe } = vi.hoisted(() => ({
   access: vi.fn(),
+  probe: vi.fn(),
   authorities: { value: [] as string[] },
   // The membership's scope anchors (the `scp` claim); empty means the whole tenant.
   scope: { value: [] as string[] },
@@ -32,6 +33,7 @@ const { authorities, scope, area, access } = vi.hoisted(() => ({
   area: { status: 'unknown' as 'available' | 'absent' | 'unknown' },
 }));
 
+vi.mock('@/lib/api/parquet', () => ({ parquetAvailable: probe }));
 vi.mock('@/lib/api/agent-policy', () => ({ getAgentApprovalAccess: access }));
 
 vi.mock('@/auth/AuthProvider', () => ({
@@ -67,6 +69,7 @@ beforeEach(() => {
   authorities.value = [];
   scope.value = [];
   area.status = 'unknown';
+  probe.mockReset().mockResolvedValue(false);
   access.mockReset();
   access.mockResolvedValue({ instanceEnabled: true, canApprove: false });
 });
@@ -144,6 +147,19 @@ function openEverything() {
 }
 
 describe('the Settings group', () => {
+  it('offers Parquet only to an exporter after the instance answers yes', async () => {
+    probe.mockResolvedValueOnce(false).mockResolvedValue(true);
+    renderWith(['event:read'], '/branding');
+    expect(probe).not.toHaveBeenCalled();
+    cleanup();
+    renderWith(['event:export'], '/parquet-export');
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+    expect(entry('Parquet export')).toBeNull();
+    cleanup();
+    renderWith(['event:export'], '/parquet-export');
+    await screen.findByText('Parquet export');
+  });
+
   it('shows every child to someone holding all three authorities', () => {
     renderWith(['branding:write', 'basemap:write', 'locale:write'], '/branding');
 

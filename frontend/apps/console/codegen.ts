@@ -125,7 +125,7 @@ const config: CodegenConfig = {
     },
     './src/gql/event-management/': {
       schema: '../../../backend/services/event-management/graphql/schema.graphql',
-      documents: ['src/lib/api/event-management.ts', 'src/lib/api/ingest-failures.ts', 'src/lib/api/local-dwell.ts'],
+      documents: ['src/lib/api/event-management.ts', 'src/lib/api/ingest-failures.ts', 'src/lib/api/local-dwell.ts', 'src/lib/api/parquet.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },

@@ -59,6 +59,31 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/event-management/graphql.ts#ParquetAvailable": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "The sidebar hides the link when an older pod refuses the availability check.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#ParquetExport": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod refuses the page read. The Console offers no controls during the upgrade.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#SaveParquetDestination": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod refuses the mutation before execution. The Console reports the upgrade and never repeats the write.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#TestParquetDestination": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod refuses the mutation before execution. The Console reports the upgrade and never repeats the write.",
+	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#SetParquetExport": {
+		Probe:  "frontend/apps/console/src/lib/api/parquet.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "An older pod refuses the mutation before execution. The Console reports the upgrade and never repeats the write.",
+	},
 	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
 		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
 		Symbol: "packagesOffered",
