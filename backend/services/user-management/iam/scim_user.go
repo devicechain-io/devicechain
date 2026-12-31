@@ -78,16 +78,20 @@ func (s *Store) ScimUserByUserName(ctx context.Context, d *ScimDirectory, name s
 
 // PageScimUsers takes a one-based startIndex, including offsets between page boundaries.
 func (s *Store) PageScimUsers(ctx context.Context, d *ScimDirectory, startIndex, count int) ([]ScimUser, int64, error) {
-	var users []ScimUser
+	return pageScim[ScimUser](ctx, s, d, startIndex, count)
+}
+
+func pageScim[T ScimUser | ScimGroup](ctx context.Context, s *Store, d *ScimDirectory, startIndex, count int) ([]T, int64, error) {
+	var rows []T
 	var total int64
 	err := s.readPageSnapshot(ctx, func(ctx context.Context) error {
-		q := scimUsers(s.sys(ctx), d)
+		q := s.sys(ctx).Model(new(T)).Where("directory_id = ? AND tenant_id = ?", d.ID, d.TenantId)
 		if err := q.Count(&total).Error; err != nil || count <= 0 {
 			return err
 		}
-		return q.Order("id").Offset(max(startIndex, 1) - 1).Limit(min(count, 100)).Find(&users).Error
+		return q.Order("id").Offset(max(startIndex, 1) - 1).Limit(min(count, 100)).Find(&rows).Error
 	})
-	return users, total, err
+	return rows, total, err
 }
 
 func (s *Store) writeScimUser(ctx context.Context, keys secrets.SecretStore, raw string, in ScimUserInput,

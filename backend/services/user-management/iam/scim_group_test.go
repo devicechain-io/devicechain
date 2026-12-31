@@ -1,0 +1,136 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package iam
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestScimGroupAtomicRetry(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	input := ScimGroupInput{ExternalID: "sub", DisplayName: "Ops"}
+	g, err := s.CreateScimGroup(ctx, keys, raw, input, []string{u.ID})
+	require.NoError(t, err)
+	again, err := s.CreateScimGroup(ctx, keys, raw, input, []string{u.ID})
+	require.NoError(t, err)
+	require.Equal(t, g.ID, again.ID)
+	require.EqualValues(t, 1, count(t, s, &ScimGroup{}))
+	_, err = s.CreateScimGroup(ctx, keys, raw, input, nil)
+	require.ErrorIs(t, err, ErrScimConflict)
+	_, bad := s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, ScimMemberChanges{Remove: []string{u.ID}, Add: []string{"unknown"}})
+	got, err := s.ScimGroupByID(ctx, d, g.ID)
+	require.NoError(t, err)
+	require.Equal(t, g.Version, got.Version)
+	ids, _, err := s.ScimGroupMembers(ctx, d, g.ID, "", 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{u.ID}, ids)
+	require.ErrorIs(t, bad, ErrScimInvalid)
+	require.NoError(t, s.sys(ctx).Where("id = ?", u.ID).Delete(&ScimUser{}).Error)
+	require.Zero(t, count(t, s, &scimGroupMember{}))
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), ErrScimVersion)
+}
+
+func TestScimGroupIsolation(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	name := ScimGroupInput{DisplayName: "Ops"}
+	a, err := s.CreateScimGroup(ctx, keys, raw, name, nil)
+	require.NoError(t, err)
+	c, _ := samlConnectionFor(t, s, "second", d.TenantId)
+	b, err := s.CreateScimDirectory(ctx, c.ID)
+	require.NoError(t, err)
+	_, token, err := s.IssueScimToken(ctx, keys, b.ID, time.Hour, "admin")
+	require.NoError(t, err)
+	_, err = s.ScimGroupByID(ctx, b, a.ID)
+	require.ErrorIs(t, err, ErrScimNotFound)
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, token, a.ID, a.Version), ErrScimNotFound)
+	g, err := s.CreateScimGroup(ctx, keys, token, name, nil)
+	require.NoError(t, err)
+	_, err = s.ChangeScimGroupMembers(ctx, keys, token, g.ID, g.Version, ScimMemberChanges{Add: []string{u.ID}})
+	require.ErrorIs(t, err, ErrScimInvalid)
+	require.Error(t, s.sys(ctx).Create(&scimGroupMember{g.ID, u.ID, b.ID, b.TenantId}).Error)
+	require.Zero(t, count(t, s, &scimGroupMember{}))
+}
+
+func TestScimGroupVersionAndLimit(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "Ops"}, nil)
+	require.NoError(t, err)
+	v, err := s.RenameScimGroup(ctx, keys, raw, g.ID, g.Version, "ops")
+	require.NoError(t, err)
+	require.Greater(t, v.Version, g.Version)
+	add := ScimMemberChanges{Add: []string{u.ID}}
+	many := make([]string, 101)
+	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, v.Version, ScimMemberChanges{Add: many})
+	require.ErrorIs(t, err, ErrScimTooManyMembers)
+	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, add)
+	require.ErrorIs(t, err, ErrScimVersion)
+	w, err := s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, v.Version, add)
+	require.NoError(t, err)
+	require.Greater(t, w.Version, v.Version)
+	same, err := s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, w.Version, add)
+	require.NoError(t, err)
+	require.Equal(t, w.Version, same.Version)
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, v.Version), ErrScimVersion)
+	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, w.Version))
+	require.Zero(t, count(t, s, &scimGroupMember{}))
+	_, err = s.ScimUserByID(ctx, d, u.ID)
+	require.NoError(t, err)
+}
+
+func TestScimGroupPaging(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	var users, groups []string
+	for _, name := range []string{"z", "a", "b"} {
+		in.ExternalID, in.UserName = name, name+"@example.com"
+		u, err := s.CreateScimUser(ctx, keys, raw, in)
+		require.NoError(t, err)
+		users = append(users, u.ID)
+		g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: name}, nil)
+		require.NoError(t, err)
+		groups = append(groups, g.ID)
+	}
+	slices.Sort(groups)
+	slices.Sort(users)
+	head, _, err := s.PageScimGroups(ctx, d, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, head, 1)
+	rows, total, err := s.PageScimGroups(ctx, d, 2, 2)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, total)
+	require.Len(t, rows, 2)
+	require.Equal(t, groups, []string{head[0].ID, rows[0].ID, rows[1].ID})
+	g, err := s.ScimGroupByDisplayName(ctx, d, "a")
+	require.NoError(t, err)
+	v, err := s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, ScimMemberChanges{Replace: true, Add: users})
+	require.NoError(t, err)
+	first, next, err := s.ScimGroupMembers(ctx, d, g.ID, "", 2)
+	require.NoError(t, err)
+	require.NotNil(t, next)
+	last, end, err := s.ScimGroupMembers(ctx, d, g.ID, *next, 2)
+	require.NoError(t, err)
+	require.Nil(t, end)
+	require.Equal(t, users, append(first, last...))
+	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, v.Version, ScimMemberChanges{Remove: users[:1]})
+	require.NoError(t, err)
+	ids, _, err := s.ScimGroupMembers(ctx, d, g.ID, "", 10)
+	require.NoError(t, err)
+	require.Equal(t, users[1:], ids)
+	require.NoError(t, s.sys(ctx).Where("connection_id = ?", d.ConnectionID).Delete(&IdpConnectionTenant{}).Error)
+	require.Zero(t, count(t, s, &ScimGroup{}))
+	require.Zero(t, count(t, s, &scimGroupMember{}))
+}

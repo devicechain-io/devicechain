@@ -22,6 +22,16 @@ func TestScimMigrationResumes(t *testing.T) {
 	}
 }
 
+func TestScimGroupMigrationResumes(t *testing.T) {
+	db := newFKMigratedDBBefore(t, "20270622000203")
+	m := NewScimGroupMigration()
+	require.Equal(t, "20270622000203", m.ID)
+	require.NoError(t, m.Migrate(db))
+	require.NoError(t, m.Migrate(db))
+	require.True(t, db.Migrator().HasTable("iam_scim_groups"))
+	require.True(t, db.Migrator().HasTable("iam_scim_group_members"))
+}
+
 func TestScimUserMigrationResumes(t *testing.T) {
 	db := newFKMigratedDBBefore(t, "20270622000202")
 	m := NewScimUserMigration()
