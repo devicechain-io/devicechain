@@ -66,12 +66,13 @@ export function useConfirm(): ConfirmFn {
 }
 
 interface PendingRequest {
-  options: ConfirmOptions;
   resolve: (confirmed: boolean) => void;
 }
 
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [pending, setPending] = React.useState<PendingRequest | null>(null);
+  const [open, setOpen] = React.useState(false);
+  // Kept after the answer: the closing animation still shows the question and its labels.
+  const [options, setOptions] = React.useState<ConfirmOptions>({ title: '' });
   // Mirror the pending request in a ref so confirm()/settle() resolve the promise
   // OUTSIDE a state updater (updaters must stay pure — a resolve inside one is
   // double-invoked under StrictMode) and without stale closures.
@@ -83,7 +84,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     const request = pendingRef.current;
     if (!request) return;
     pendingRef.current = null;
-    setPending(null);
+    setOpen(false);
     request.resolve(confirmed);
   }, []);
 
@@ -94,10 +95,11 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
         // A second confirm() while one is still open supersedes it — resolve the
         // superseded request false so its awaiter never hangs.
         pendingRef.current?.resolve(false);
-        const request: PendingRequest = { options, resolve };
+        const request: PendingRequest = { resolve };
         pendingRef.current = request;
         returnFocus.current = options.returnFocusTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-        setPending(request);
+        setOptions(options);
+        setOpen(true);
         options.signal?.addEventListener('abort', () => { if (pendingRef.current === request) settle(false); }, { once: true });
       }),
     [settle],
@@ -112,7 +114,6 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   }, [settle]);
 
   const { t } = useTranslation('common');
-  const options = pending?.options;
   // The confirm/cancel labels default to the shared `common` atoms so a caller
   // that omits them (most delete flows pass only their own destructive verb, or
   // nothing) gets a localized button rather than a hardcoded English one. A
@@ -123,16 +124,16 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     confirmLabel = t('delete'),
     cancelLabel = t('cancel'),
     destructive = true,
-  } = options ?? { title: '' };
+  } = options;
 
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
       <DialogPrimitive.Root
-        open={pending != null}
-        onOpenChange={(open) => {
+        open={open}
+        onOpenChange={(next) => {
           // Any dismissal (Esc, outside click, close) counts as a cancel.
-          if (!open) settle(false);
+          if (!next) settle(false);
         }}
       >
         <DialogPrimitive.Portal>

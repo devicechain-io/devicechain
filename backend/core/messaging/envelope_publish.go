@@ -106,18 +106,23 @@ type RoundPublisher interface {
 type roundPublisher struct {
 	nmgr   *NatsManager
 	suffix string
+	writer PublishWriter
 	gate   *gateState
 }
 
 // NewRoundPublisher builds the RoundPublisher for suffix; the stream is created if needed.
+// Pass the first round's writer so later duplicate PubAcks count under the same label.
 // A selected sharded suffix requires a declared forwarding reader in this area. Like the
 // ordered writer, a round publisher forwards already-fetched messages without refusing.
-func (nmgr *NatsManager) NewRoundPublisher(suffix string) (RoundPublisher, error) {
+func (nmgr *NatsManager) NewRoundPublisher(suffix string, writer PublishWriter) (RoundPublisher, error) {
 	nmgr.freezeStreamRouting()
 	if err := nmgr.refuseUnroutedWrite(suffix); err != nil {
 		return nil, err
 	}
 	if err := nmgr.requireForwarder(suffix); err != nil {
+		return nil, err
+	}
+	if err := refuseUnknownWriter(writer); err != nil {
 		return nil, err
 	}
 	if err := nmgr.requireWriter(suffix); err != nil {
@@ -139,7 +144,7 @@ func (nmgr *NatsManager) NewRoundPublisher(suffix string) (RoundPublisher, error
 	// backpressure volume as the ordered writer, so these rounds are not invisible to the
 	// instruments that watch the stream.
 	nmgr.initRoutedPublish(suffix, publishModeSync)
-	return &roundPublisher{nmgr: nmgr, suffix: suffix, gate: nmgr.registerWriterBackpressure(suffix)}, nil
+	return &roundPublisher{nmgr: nmgr, suffix: suffix, writer: writer, gate: nmgr.registerWriterBackpressure(suffix)}, nil
 }
 
 func (r *roundPublisher) Publish(ctx context.Context, msg Message) (out PubAckInfo, resultErr error) {
@@ -164,7 +169,7 @@ func (r *roundPublisher) Publish(ctx context.Context, msg Message) (out PubAckIn
 		r.nmgr.metrics.observePublish(r.nmgr.publishMetricSuffix(subject, r.suffix), publishModeSync, time.Since(start))
 		if err == nil {
 			if ack.Duplicate {
-				r.nmgr.metrics.countDuplicate(r.suffix, string(WriterResolution))
+				r.nmgr.metrics.countDuplicate(r.suffix, string(r.writer))
 			}
 			r.nmgr.noteRoutedPublish(ctx, r.suffix, wireSize(nm))
 			return PubAckInfo{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil

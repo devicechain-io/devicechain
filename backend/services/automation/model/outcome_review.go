@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/intent"
 	o "github.com/devicechain-io/dc-microservice/outcome"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
@@ -479,10 +480,17 @@ func (api *Api) revokeOutcomeApproval(ctx context.Context, digest, actor string,
 	if err != nil {
 		return err
 	}
-	// Local withdrawal stands even if the reply is lost. Retrying repeats the same revoke.
-	seam, ok := api.Seam.(outcomeOffers)
-	if !ok {
-		return ErrSeamUnserved
+	// The local withdrawal stands, so whatever went wrong from here leaves only the other side
+	// open. That includes a coded refusal: device-management records an unknown digest as
+	// withdrawn and refuses only what it could not carry out. Retrying repeats the same revoke.
+	err = ErrSeamUnserved
+	if seam, ok := api.Seam.(outcomeOffers); ok {
+		err = seam.RevokeOutcomeOffer(ctx, digest)
 	}
-	return seam.RevokeOutcomeOffer(ctx, digest)
+	if err != nil {
+		tenant, _ := core.TenantFromContext(ctx)
+		log.Warn().Err(err).Str("tenant", tenant).Str("review", digest).Msg("The review is withdrawn, but device-management has not confirmed it")
+		return refuse(CodeWithdrawalUnconfirmed, "the review is withdrawn here, but it is not confirmed that device-management stopped; repeat it")
+	}
+	return nil
 }

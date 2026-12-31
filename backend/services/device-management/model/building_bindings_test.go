@@ -71,6 +71,49 @@ func TestBindingOtherTenant(t *testing.T) {
 	require.NotContains(t, err.Error(), "other")
 }
 
+func TestBindingReusedToken(t *testing.T) {
+	enableBuildingV3(t)
+	api, ctx, doc := buildingFixture(t)
+	motor := bindingDevice(t, api, ctx, "motor")
+	raw := bindingDoc(doc, motor, bindingDevice(t, api, ctx, "meter"))
+	ok, err := api.DeleteDevice(ctx, "motor")
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotEqual(t, motor, bindingDevice(t, api, ctx, "motor"))
+	_, err = api.CreateBuilding(ctx, "hq", "HQ", raw)
+	requireBadBinding(t, err, "p1")
+}
+
+func TestBindingPublishedAndRollback(t *testing.T) {
+	enableBuildingV3(t)
+	api, ctx, doc := buildingFixture(t)
+	b := seedReadyBuilding(t, api, ctx, bindingDoc(doc, bindingDevice(t, api, ctx, "motor"), bindingDevice(t, api, ctx, "meter")))
+	v, err := api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "author")
+	require.NoError(t, err)
+	_, err = api.DeleteDevice(ctx, "motor")
+	require.NoError(t, err)
+	bindingDevice(t, api, ctx, "motor")
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "false")
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	require.NotContains(t, string(live.Version.Document), `"motor"`)
+	require.Contains(t, string(live.Version.Document), `"meter"`)
+	history, err := api.BuildingVersion(ctx, "hq", 1)
+	require.NoError(t, err)
+	require.JSONEq(t, string(v.Document), string(history.Document))
+	enableBuildingV3(t)
+	_, err = api.DeleteDevice(ctx, "meter")
+	require.NoError(t, err)
+	current, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	saved, err := api.RollbackBuilding(ctx, "hq", 1, buildingStamp(current))
+	require.NoError(t, err)
+	require.NotContains(t, string(saved.Draft), `"device"`)
+	require.Contains(t, string(saved.Draft), `"rpm.avg"`)
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), 0, "author")
+	require.NoError(t, err)
+}
+
 const unboundBinding = `"binding":{"metricKey":"","thresholds":[],"staleAfterSeconds":180,"onAt":1}`
 
 func unboundDoc(kind, binding string) string {

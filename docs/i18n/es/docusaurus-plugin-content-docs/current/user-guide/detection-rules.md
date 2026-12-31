@@ -144,11 +144,11 @@ termostato del vestíbulo se mantenga por encima de 28 grados durante diez minut
 **Redactar regla**. Un modelo de IA redacta la regla, el compilador la comprueba y el borrador se abre
 en el formulario para que lo revises y lo guardes. No se guarda nada hasta que tú lo hagas.
 
-<GuideShot id="rule-describe" alt="El panel Nueva regla de detección en modo Describir. Se ha escrito una descripción en el cuadro de texto y se ha pulsado Redactar regla. Debajo, un aviso amarillo dice, en inglés: NL rule drafting is not enabled on this deployment." />
+<GuideShot id="rule-describe" alt="El panel Nueva regla de detección en modo Describir. Se ha escrito una descripción en el cuadro de texto y se ha pulsado Redactar regla. Debajo, un aviso amarillo dice que la redacción en lenguaje natural no está disponible porque este inquilino no tiene habilitado ningún proveedor de inferencia." />
 
 Describir necesita el servicio de IA de la instancia, y el inquilino debe tener permiso para usarlo.
 Cuando no está disponible, como en la instancia de la captura, el panel muestra un aviso y puedes
-seguir usando el formulario o el lienzo. El aviso lo envía el servidor, por eso aparece en inglés.
+seguir usando el formulario o el lienzo. El detalle que añade el servidor aparece en inglés.
 Si un borrador no compila tras varios intentos, la consola lo indica y muestra lo que intentó la IA,
 para que puedas afinar la descripción. Consulta
 [Autoría asistida por IA](../concepts/ai-authoring.md) para saber cómo funciona la redacción y
@@ -160,7 +160,7 @@ Antes de publicar una regla puedes ver qué habría hecho. **Vista previa contra
 reproduce la telemetría registrada del perfil a través de la regla y enumera las alarmas que habría
 generado y resuelto. No se publica nada y no se crea ninguna alarma.
 
-<GuideShot id="rule-replay-preview" alt="El panel Vista previa contra el historial bajo el lienzo, con la ventana de las últimas 24 h seleccionada. Indica 157 disparos en las últimas 24 horas, 1620 eventos escaneados y 75 ms, un aviso de que el historial anterior al evento más antiguo conservado no está disponible y una lista de filas GENERAR y RESOLVER para los termostatos bp-therm-003 a bp-therm-007 con sus horas." />
+<GuideShot id="rule-replay-preview" alt="El panel Vista previa contra el historial bajo el lienzo, con la ventana de las últimas 24 h seleccionada. Indica el número de disparos en las últimas 24 horas, los eventos escaneados y el tiempo empleado, un aviso de que el historial anterior al evento más antiguo conservado no está disponible y una lista de filas GENERAR y RESOLVER para los termostatos del edificio con sus horas." />
 
 1. Elige una ventana: **Últimas 1 h**, **Últimas 6 h** o **Últimas 24 h**.
 2. Elige **Ejecutar vista previa**.
@@ -185,7 +185,7 @@ consulta [Probar tus reglas](../guides/testing-your-rules.md).
 La pestaña **Estado de reglas** responde a «¿funciona mi regla?» para la versión activa publicada del
 perfil.
 
-<GuideShot id="rule-health" alt="La pestaña Estado de reglas del perfil Building Pulse Thermostat Profile. Una tabla muestra la regla Building Pulse over-temperature con estado Activa, sin último disparo y 0 disparos. Debajo, una sección Detecciones en vivo, marcada en vivo, dice: Esperando detecciones… los disparos aparecerán aquí a medida que se activen las reglas." />
+<GuideShot id="rule-health" alt="La pestaña Estado de reglas del perfil Building Pulse Thermostat Profile. Una tabla muestra las reglas Early heat warning y Building Pulse over-temperature, ambas con estado Activa, cuándo se disparó cada una por última vez y cuántas veces se ha disparado. Debajo, una sección Detecciones en vivo, marcada en vivo, donde aparecen los disparos a medida que se activan las reglas." />
 
 - La tabla muestra cada regla habilitada de la versión publicada activa con su **Estado**, cuándo fue su **Último disparo** y
   cuántos **Disparos** acumula. La cifra es aproximada: se escribe de forma asíncrona, así que un fallo, una sobrecarga o una escritura fallida pueden perder cuentas, y una reproducción puede contar de nuevo una detección republicada. **Activa** significa que la regla se está ejecutando. **Error de

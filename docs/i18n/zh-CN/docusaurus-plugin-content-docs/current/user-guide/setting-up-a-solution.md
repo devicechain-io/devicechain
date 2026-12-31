@@ -3,6 +3,8 @@ title: 设置解决方案
 sidebar_position: 3.9
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # 设置解决方案
 
 **设置解决方案**一次性创建设备配置文件、设备类型、告警和仪表板，让一类新设备可以直接接入。你从模板或自己的文字描述开始，修改不合适的内容，查看每个告警的测试结果，然后批准将要创建的确切内容。此页面为 Preview：可能在次要版本中发生变化。
@@ -16,6 +18,8 @@ sidebar_position: 3.9
 | **冷库** | 温度和电量、冷库持续过热时的告警、电量低告警，以及概览仪表板。 |
 | **设备详情** | 温度和湿度、持续过热时的告警，以及细看一台设备的仪表板。 |
 | **告警监视** | 温度和机器是否运行、过热和停机告警，以及显示所有活动告警的仪表板。 |
+
+<GuideShot id="solution-setup-choose" alt="Set up a solution 页面。Choose a starting point 提供三张卡片，各有其仪表板预览：Cold room、Device detail 和 Alarm watch，并各用一行说明用途。" />
 
 ### 或者用文字描述 {#describe}
 
@@ -41,6 +45,8 @@ sidebar_position: 3.9
 - 使用虚构示例值绘制的仪表板。
 
 如果 ID 已被使用，请选择其他 ID。可以返回修改任何内容，之后方案会重新测试。
+
+<GuideShot id="solution-setup-review" alt="Cold room 设置的审核。What will be created 列出设备配置文件、读数 Temperature 和 Battery、告警 Too warm 和 Low battery 及其限值、设备类型和仪表板，下方有 Show the exact content。How the alarms behaved 列出每个限值两侧取值时的结果，每行都带有绿色对勾。" />
 
 ## 4. 批准并创建 {#create}
 

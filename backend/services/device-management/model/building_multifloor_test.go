@@ -11,6 +11,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/geo"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 )
 
 func twoFloors(t *testing.T, raw string) buildingPlan {
@@ -147,6 +148,34 @@ func largeBuildingDraft(t *testing.T, doc string) []byte {
 	return raw
 }
 
+func TestBuildingStoredSpacing(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	original := string(b.Draft)
+	raw := largeBuildingDraft(t, original)
+	_, compact, err := decodeBuildingPlan(t.Context(), raw, false)
+	require.NoError(t, err)
+	spaced := strings.NewReplacer(",", ", ", ":", ": ").Replace(string(compact))
+	require.Greater(t, len(spaced), 1<<20)
+	require.NoError(t, api.RDB.DB(ctx).Model(b).Update("draft", datatypes.JSON(spaced)).Error)
+	stored, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	require.Greater(t, len(stored.Draft), 1<<20)
+	_, again, err := readBuildingDocument(stored.Draft, true)
+	require.NoError(t, err)
+	require.Equal(t, compact, again)
+
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(stored), 0, "author")
+	require.NoError(t, err)
+	live, err := api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	_, err = live.Floor()
+	require.NoError(t, err)
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(live.Building), original)
+	require.NoError(t, err)
+	_, err = api.RollbackBuilding(ctx, "hq", 1, buildingStamp(saved))
+	require.NoError(t, err)
+}
+
 func TestBuildingElevationBounds(t *testing.T) {
 	const limit = geo.MaxBoxDistanceM
 	p := twoFloors(t, planDraft)
@@ -240,6 +269,14 @@ func TestBuildingV2NeedsPreview(t *testing.T) {
 	require.EqualError(t, err, "writing building plan v2 is disabled")
 }
 
+func TestBuildingV2PublishDisabled(t *testing.T) {
+	api, ctx, b := readyBuilding(t)
+	stamp := storePlan(t, api, ctx, b, twoFloors(t, string(b.Draft)))
+	t.Setenv("DC_BUILDINGS_V2_WRITES", "false")
+	_, err := api.PublishBuilding(ctx, "hq", stamp, 0, "author")
+	require.EqualError(t, err, "writing building plan v2 is disabled")
+}
+
 func TestBuildingGroundKeyOnUpgrade(t *testing.T) {
 	enableBuildingV2(t)
 	api, ctx, b := readyBuilding(t)
@@ -252,6 +289,28 @@ func TestBuildingGroundKeyOnUpgrade(t *testing.T) {
 	p.Floors[0], p.Floors[1] = p.Floors[1], p.Floors[0]
 	_, err = api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(planBytes(t, p)))
 	require.NoError(t, err)
+}
+
+func TestBuildingDowngrade(t *testing.T) {
+	enableBuildingV2(t)
+	api, ctx, doc := buildingFixture(t)
+	p := twoFloors(t, doc)
+	b := seedReadyBuilding(t, api, ctx, string(planBytes(t, p)))
+	p.SchemaVersion = 1
+	for _, floors := range [][]planFloor{p.Floors, p.Floors[1:], p.Floors[:1]} {
+		bad := p
+		bad.Floors = append([]planFloor{}, floors...)
+		if len(floors) == 1 && floors[0].Order == 0 {
+			bad.Floors[0].Z = 1
+		}
+		_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), string(planBytes(t, bad)))
+		require.ErrorContains(t, err, "elevation 0")
+	}
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), doc)
+	require.NoError(t, err)
+	v, err := api.PublishBuilding(ctx, "hq", buildingStamp(saved), 0, "editor")
+	require.NoError(t, err)
+	require.Equal(t, string(saved.Draft), string(v.Document))
 }
 
 func TestBuildingWriteOrderBounds(t *testing.T) {

@@ -55,7 +55,7 @@ every family:
   hyphens and underscores, and must start with a letter or digit.
 - **Name** and **Description**: free text.
 
-<GuideShot id="assets-new" alt="The New asset drawer, with an Asset type picker, an ID field with a button to generate an ID, Name and Description fields, and a Create asset button." />
+<GuideShot id="assets-new" alt="The New asset drawer, with a Name field, an Asset type picker, an ID field with a button to generate an ID, a Description field, and a Create asset button." />
 
 Click **Create asset** to save. The button stays disabled until you have chosen a type and entered an
 ID.
@@ -75,7 +75,7 @@ them. Choose a different ID for the new customer.
 The **Basic** tab holds the same form you used to create the instance. You can change the type,
 name and description, then click **Save changes**. The ID is shown but cannot be edited.
 
-<GuideShot id="asset-detail-basic" alt="The detail page of HVAC Unit 1, on the Basic tab: Asset type HVAC Unit, a read-only ID with the note that the asset id cannot change, Name, Description and a Save changes button. Tabs for Facets, Hierarchy, Properties and Devices sit beside Basic." />
+<GuideShot id="asset-detail-basic" alt="The detail page of HVAC Unit 1, on the Basic tab: Asset type HVAC Unit, a read-only ID with the note that it was set at creation and cannot be changed, Name, Description and a Save changes button. Tabs for Facets, Hierarchy, Properties and Devices sit beside Basic." />
 
 Every asset, customer and area also has a **Facets** tab, described [below](#facets). Assets have
 three more tabs: Hierarchy, Properties and Devices. Customers have two: Devices and Users.
@@ -107,7 +107,7 @@ The **Devices** tab lists the devices assigned to this asset, which is the rever
 assignment. Click a device to open it. To assign a device to an asset, see
 [managing assignments](/guides/managing-assignments).
 
-<GuideShot id="asset-detail-devices" alt="The Devices tab of HVAC Unit 1, with a single device, bp-therm-001." />
+<GuideShot id="asset-detail-devices" alt="The Devices tab of HVAC Unit 1, with a single device, Lobby thermostat, ID bp-therm-001." />
 
 ### Devices and Users (customers) {#customer-devices-and-users}
 

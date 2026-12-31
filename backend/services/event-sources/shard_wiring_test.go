@@ -102,7 +102,7 @@ func TestShardGroupServiceWiring(t *testing.T) {
 			ordered, err := newGatewayWriter(nmgr)
 			require.NoError(t, err)
 			defer ordered.Close()
-			rounds, err := nmgr.NewRoundPublisher(streams.InboundEvents)
+			rounds, err := nmgr.NewRoundPublisher(streams.InboundEvents, messaging.WriterCapture)
 			require.NoError(t, err)
 			publishers := []func(context.Context, messaging.Message) error{
 				func(ctx context.Context, msg messaging.Message) error {

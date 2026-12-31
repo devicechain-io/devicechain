@@ -51,7 +51,7 @@ func TestShardedWritersCheckRoutedBackpressure(t *testing.T) {
 						return await(func(done func(error)) { w.Submit(ctx, []Message{{Value: []byte("value")}}, done) })
 					}
 				case "round":
-					w, err := m.NewRoundPublisher(suffix)
+					w, err := m.NewRoundPublisher(suffix, WriterResolution)
 					require.NoError(t, err)
 					publish = func(ctx context.Context) error { _, err := w.Publish(ctx, Message{Value: []byte("value")}); return err }
 				}
@@ -203,7 +203,10 @@ func TestEnableStreamShardingRefusesAfterFirstHandle(t *testing.T) {
 			require.NoError(t, err)
 			w.Close()
 		},
-		"round": func(m *NatsManager) { _, err := m.NewRoundPublisher(streams.InboundEvents); require.NoError(t, err) },
+		"round": func(m *NatsManager) {
+			_, err := m.NewRoundPublisher(streams.InboundEvents, WriterCapture)
+			require.NoError(t, err)
+		},
 		"reader": func(m *NatsManager) {
 			_, err := m.NewReader(streams.InboundEvents)
 			require.NoError(t, err)

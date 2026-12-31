@@ -22,8 +22,8 @@ import (
 // CodeApprovalNotCurrent refuses terms whose review is not approved, or no longer covers the intent.
 const CodeApprovalNotCurrent = "APPROVAL_NOT_CURRENT"
 
-// CodeWithdrawalUnconfirmed: review is off, but device-management did not confirm that every acting
-// intent stopped. Turning review off again repeats the withdrawal.
+// CodeWithdrawalUnconfirmed: review is off, or one review is withdrawn, but device-management did not
+// confirm that what acted under it stopped. Repeating the same call repeats the withdrawal.
 const CodeWithdrawalUnconfirmed = "WITHDRAWAL_UNCONFIRMED"
 
 // Why the approval behind a permit no longer stands. device-management closes the permit with it.
