@@ -18,6 +18,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/tracing"
 	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sync/singleflight"
 )
 
 // RoundEngine publishes the events of a SEQUENCED source (a stream the producer consumes, whose
@@ -210,6 +211,8 @@ type RoundEngine struct {
 	cfg RoundEngineConfig
 	sem chan struct{}
 	wg  sync.WaitGroup
+
+	reads singleflight.Group
 
 	mu    sync.Mutex
 	hw    map[RoundKey]uint32
@@ -774,13 +777,28 @@ func (e *RoundEngine) heldOf(ctx context.Context, k RoundKey, round uint32, seq 
 	if s, ok := e.lookup(k, round); ok {
 		return s, nil
 	}
-	e.Probes.Add(1)
-	s, err := e.Carried(ctx, k.Tenant, seq, e.roundID(k, round))
+	// All walks share the engine context. Share only the verified membership,
+	// never the outcome for a particular walk's members. A sequence alone can
+	// name a different round after a placement move.
+	id := e.roundID(k, round)
+	key := id + ":" + strconv.FormatUint(seq, 10)
+	held, err, _ := e.reads.Do(key, func() (any, error) {
+		// A previous read may have finished between lookup and Do.
+		if s, ok := e.lookup(k, round); ok {
+			return s, nil
+		}
+		e.Probes.Add(1)
+		s, err := e.Carried(ctx, k.Tenant, seq, id)
+		if err != nil {
+			return nil, err
+		}
+		e.remember(k, round, s)
+		return s, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	e.remember(k, round, s)
-	return s, nil
+	return held.(map[uint32]struct{}), nil
 }
 
 // errNotAnEnvelope marks a stored message under an envelope id that is neither an envelope nor

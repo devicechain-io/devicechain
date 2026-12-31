@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -537,4 +538,85 @@ func TestRoundEngineShutdownDuringDuplicateRecoveryIsErrRoundWalkStopped(t *test
 			require.ErrorIs(t, o.errs[2], ErrRoundWalkStopped)
 		})
 	}
+}
+
+// Hold the first stored round open until both walks have reached the read.
+type pausedRoundRead struct {
+	fakeRoundPub
+	release chan struct{}
+	reads   atomic.Int32
+	err     error
+}
+
+func (r *pausedRoundRead) Get(ctx context.Context, tenant string, seq uint64) (StoredMessage, error) {
+	if seq == 1 {
+		r.reads.Add(1)
+		<-r.release
+		if r.err != nil {
+			return StoredMessage{}, r.err
+		}
+	}
+	return r.fakeRoundPub.Get(ctx, tenant, seq)
+}
+
+func TestRoundEngineConcurrentCollisionsShareVerifiedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newFakeBroker()
+		k, _, _ := RoundKeyOf("acme", 515, time.Time{})
+		first := newRoundOutcomes()
+		newTestEngine(t, b).Publish(t.Context(), k, []RoundMember{first.member(1, false), first.member(2, false)})
+
+		e := newTestEngine(t, b)
+		r := &pausedRoundRead{fakeRoundPub: fakeRoundPub{b}, release: make(chan struct{})}
+		e.cfg.Rounds = r
+		o := newRoundOutcomes()
+		e.Publish(t.Context(), k, []RoundMember{o.member(1, true), o.member(3, true), o.member(4, true)})
+		e.Publish(t.Context(), k, []RoundMember{o.member(2, true), o.member(5, true), o.member(6, true)})
+		synctest.Wait()
+		close(r.release)
+		e.Wait()
+
+		require.Equal(t, int32(1), r.reads.Load())
+		var stored []uint32
+		for seq := range b.bySeq {
+			stored = append(stored, storedIndexes(t, b, seq)...)
+		}
+		require.ElementsMatch(t, []uint32{1, 2, 3, 4, 5, 6}, stored)
+		for i := uint32(1); i <= 6; i++ {
+			require.Equal(t, 1, o.n[i])
+			require.NoError(t, o.errs[i])
+		}
+	})
+}
+
+func TestRoundEngineFailedSharedReadIsRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newFakeBroker()
+		k, _, _ := RoundKeyOf("acme", 515, time.Time{})
+		newTestEngine(t, b).Publish(t.Context(), k, []RoundMember{newRoundOutcomes().member(1, false)})
+		e := newTestEngine(t, b)
+		r := &pausedRoundRead{fakeRoundPub: fakeRoundPub{b}, release: make(chan struct{}), err: errors.New("read failed")}
+		e.cfg.Rounds = r
+		o := newRoundOutcomes()
+		e.Publish(t.Context(), k, []RoundMember{o.member(1, true)})
+		e.Publish(t.Context(), k, []RoundMember{o.member(2, true)})
+		synctest.Wait()
+		close(r.release)
+		e.Wait()
+
+		require.ErrorIs(t, o.errs[1], r.err)
+		require.ErrorIs(t, o.errs[2], r.err)
+		require.Len(t, b.bySeq, 1)
+		require.Equal(t, int32(1), r.reads.Load())
+
+		r.err = nil
+		retry := newRoundOutcomes()
+		e.Publish(t.Context(), k, []RoundMember{retry.member(1, true), retry.member(2, true)})
+		e.Wait()
+		require.Equal(t, int32(2), r.reads.Load())
+		require.NoError(t, retry.errs[1])
+		require.NoError(t, retry.errs[2])
+		require.Len(t, b.bySeq, 2)
+		require.Equal(t, "2", b.bySeq[2].Headers[HeaderMemberIndex])
+	})
 }

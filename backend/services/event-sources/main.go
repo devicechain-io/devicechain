@@ -1972,7 +1972,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		}
 		GatewaySource.SetWriter(pipeline)
 		if envelopesInbound() {
-			rounds, err := nmgr.NewRoundPublisher(streams.InboundEvents)
+			rounds, err := nmgr.NewRoundPublisher(streams.InboundEvents, messaging.WriterCapture)
 			if err != nil {
 				return err
 			}
