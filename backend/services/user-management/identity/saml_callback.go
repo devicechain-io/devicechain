@@ -219,6 +219,18 @@ func (m *Manager) finishSaml(ctx context.Context, conn *iam.IdpConnection, st *s
 	if outcome != "" {
 		return finish(outcome, "")
 	}
+	// Where the directory's groups decide the roles, a sign-in brings them up to date.
+	directory, err := m.iam.ScimGrantDirectory(ctx, conn.ID)
+	if err == nil && directory != 0 {
+		err = m.iam.SyncScimLogin(ctx, directory, link)
+	}
+	if errors.Is(err, iam.ErrScimDenied) {
+		return finish(SsoOutcomeRefusedConnectionUnusable, id.Email)
+	}
+	if err != nil {
+		log.Error().Err(err).Str("connection", conn.Token).Msg("A SAML sign-in could not apply the directory's groups.")
+		return finish(SsoOutcomeServerError, id.Email)
+	}
 	rec := ssoCode{
 		Kind: st.Purpose, ConnectionID: conn.ID, Email: id.Email, LinkID: link.ID, Epoch: id.SessionEpoch,
 		CodeChallenge: st.CodeChallenge, Anchor: time.Now().UTC(), Authorize: st.Authorize,

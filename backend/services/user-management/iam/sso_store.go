@@ -809,17 +809,39 @@ func lockLoginConnection(tx *gorm.DB, connectionID uint) error {
 	}
 	// Disabling a connection, or withdrawing its approval, writes this row, so under the
 	// shared lock what is read here is what stands until this commits.
-	if conn.Protocol != IdpProtocolOidc || !conn.Enabled || conn.DiscoveryApprovedAt == nil {
-		return ErrConnectionUnusable
+	switch conn.Protocol {
+	case IdpProtocolOidc:
+		if conn.Enabled && conn.DiscoveryApprovedAt != nil {
+			return nil
+		}
+	case IdpProtocolSaml:
+		// Every decision about its trust and its switch takes the same row.
+		now, err := rdb.WallNow(tx, time.Now)
+		if err != nil {
+			return err
+		}
+		if d, err := readSamlDetail(tx, connectionID, now); err != nil {
+			return err
+		} else if d.on() {
+			return nil
+		}
 	}
-	return nil
+	return ErrConnectionUnusable
 }
 
 // An assertion already in flight when the operator switches writers
-// must neither provision an identity nor restore an old grant.
+// must neither provision an identity nor restore an old grant. A SAML assertion
+// never decides either.
 func lockAssertionWriter(tx *gorm.DB, connectionID uint) error {
 	if err := lockLoginConnection(tx, connectionID); err != nil {
 		return err
+	}
+	var oidc int64
+	if err := tx.Model(&IdpConnection{}).Where("id = ? AND protocol = ?", connectionID, IdpProtocolOidc).Count(&oidc).Error; err != nil {
+		return err
+	}
+	if oidc == 0 {
+		return ErrConnectionUnusable
 	}
 	id, err := scimGrantDirectory(tx, connectionID)
 	if id != 0 {

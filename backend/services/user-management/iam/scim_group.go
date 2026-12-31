@@ -119,18 +119,19 @@ func (s *Store) lockScimGroupWriter(ctx context.Context, keys secrets.SecretStor
 	return d, lockMappingTenant(s.sys(ctx), d.ConnectionID, d.TenantId)
 }
 
-// scimGroupWrite is one group write. It holds the group and then people, while deleting an
-// identity holds the person and then, by a trigger, the groups; a replacement also takes people
-// page by page. So PostgreSQL may end either side, and the write runs again.
-func (s *Store) scimGroupWrite(ctx context.Context, write func(tx *Store) error) error {
-	return retryOnConflict(ctx, "A SCIM group write", func() error {
+// scimWrite is one write of a directory's users or groups. A group's holds the group and then
+// people, while deleting an identity holds the person and then, by a trigger, the groups; a
+// replacement also takes people page by page, and a leaver's groups are taken in no order. So
+// PostgreSQL may end either side, and the write runs again.
+func (s *Store) scimWrite(ctx context.Context, write func(tx *Store) error) error {
+	return retryOnConflict(ctx, "A SCIM write", func() error {
 		return s.InTransactionAt(ctx, sql.LevelReadCommitted, write)
 	})
 }
 
 func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, raw string, in ScimGroupInput, ids []string) (*ScimGroup, error) {
 	var g ScimGroup
-	err := s.scimGroupWrite(ctx, func(tx *Store) error {
+	err := s.scimWrite(ctx, func(tx *Store) error {
 		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
 			return err
@@ -182,7 +183,7 @@ func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, r
 func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64,
 	change func(context.Context, *Store, *ScimDirectory, *ScimGroup) (bool, error)) (*ScimGroup, error) {
 	var g ScimGroup
-	err := s.scimGroupWrite(ctx, func(tx *Store) error {
+	err := s.scimWrite(ctx, func(tx *Store) error {
 		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
 			return err

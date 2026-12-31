@@ -141,3 +141,34 @@ func TestScimReadsGroupsUnderLock(t *testing.T) {
 	require.NoError(t, s.SyncScimLogin(ctx, d.ID, link))
 	require.True(t, read)
 }
+
+// A SAML connection's own switch and trust decide whether a sign-in may change a membership, and
+// what an assertion says never does.
+func TestScimLoginFollowsTheSamlConnection(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	link, err := s.LinkBySubject(ctx, d.ConnectionID, u.ExternalID)
+	require.NoError(t, err)
+	db := s.sys(ctx)
+	set := func(cols map[string]any) {
+		require.NoError(t, db.Model(&SamlConnection{ConnectionID: d.ConnectionID}).Updates(cols).Error)
+	}
+	require.ErrorIs(t, s.SyncScimLogin(ctx, d.ID, link), ErrScimDenied, "never switched on")
+	now := time.Now()
+	set(map[string]any{"enabled": true, "sso_url": "https://idp.example/sso", "sso_url_approved_at": now, "sso_url_approved_by": "op"})
+	require.ErrorIs(t, s.SyncScimLogin(ctx, d.ID, link), ErrScimDenied, "nothing is trusted")
+	cert := SamlCertificate{ConnectionID: d.ConnectionID, TenantId: d.TenantId, Fingerprint: "f", KeyDigest: "k", Certificate: "c",
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), State: SamlCertificateActive, StagedAt: now, StagedBy: "op", ConfirmedAt: &now, ConfirmedBy: "op"}
+	require.NoError(t, db.Create(&cert).Error)
+	require.NoError(t, s.SyncScimLogin(ctx, d.ID, link))
+	set(map[string]any{"enabled": false})
+	require.ErrorIs(t, s.SyncScimLogin(ctx, d.ID, link), ErrScimDenied, "switched off")
+
+	set(map[string]any{"enabled": true})
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, false))
+	_, err = s.SyncManagedMembership(ctx, u.IdentityID, d.TenantId, d.ConnectionID, link.ID, nil)
+	require.ErrorIs(t, err, ErrConnectionUnusable, "a SAML assertion decided a membership")
+}

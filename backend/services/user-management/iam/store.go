@@ -357,7 +357,7 @@ func (s *Store) ReplaceSystemRoles(ctx context.Context, id *Identity, roles []Ro
 // store is the secret store the identity's second-factor seed is sealed in (see RemoveMfa).
 //
 // A write that holds a group of the identity's directory can meet this one in the opposite order
-// (scimGroupWrite). If PostgreSQL ends this side it runs again, and if that does not help it is
+// (scimWrite). If PostgreSQL ends this side it runs again, and if that does not help it is
 // refused as stale: nothing was deleted and the same call can succeed.
 func (s *Store) DeleteIdentity(ctx context.Context, store secrets.SecretStore, id *Identity) error {
 	err := retryOnConflict(ctx, "An identity's deletion", func() error { return s.deleteIdentity(ctx, store, id) })

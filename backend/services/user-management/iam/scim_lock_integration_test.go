@@ -449,6 +449,17 @@ func (g *granting) leave(s *Store) error {
 	return err
 }
 
+func (g *granting) deactivate(s *Store) error {
+	in := g.users[0].ScimUserInput
+	in.Active = false
+	_, err := s.UpdateScimUser(context.Background(), g.sec, g.raw, g.users[0].ID, g.users[0].Version, in)
+	return err
+}
+
+func (g *granting) delete(s *Store) error {
+	return s.DeleteScimUser(context.Background(), g.sec, g.raw, g.users[0].ID)
+}
+
 // A sign-in and whatever takes the person's roles away: in either order the second waits, and the
 // sign-in brings nothing back.
 func TestScimPgSignInAgainstLosingTheRole(t *testing.T) {
@@ -465,6 +476,8 @@ func TestScimPgSignInAgainstLosingTheRole(t *testing.T) {
 		"leaving the last group": {take: (*granting).leave},
 		"replacing the mappings": {take: (*granting).unmap, late: true},
 		"switching off":          {take: func(g *granting, s *Store) error { return s.SetScimGrants(ctx, g.d.ID, false) }, denied: true},
+		"deactivating":           {take: (*granting).deactivate, denied: true},
+		"deleting":               {take: (*granting).delete, denied: true},
 		"unlinking": {take: func(g *granting, s *Store) error {
 			_, err := s.DeleteIdentityLink(ctx, g.users[0].IdentityID, g.conn.ID)
 			return err
@@ -553,4 +566,100 @@ func TestScimPgGroupEditsSideBySide(t *testing.T) {
 	require.Equal(t, []string{"crew"}, g.roles(t))
 	require.NoError(t, edit(ScimMemberChanges{Replace: true})())
 	require.Empty(t, g.roles(t))
+}
+
+// The same where the assertion decides the roles: a sign-in already judged gives a leaver nothing.
+func TestScimPgAssertionSignInAgainstLeaving(t *testing.T) {
+	ctx := context.Background()
+	for name, take := range map[string]func(*granting, *Store) error{"deactivating": (*granting).deactivate, "deleting": (*granting).delete} {
+		setup := func(t *testing.T) (*granting, func(s *Store) error) {
+			g := newGranting(t)
+			require.NoError(t, g.s.SetScimGrants(ctx, g.d.ID, false))
+			l := g.link(t)
+			return g, func(s *Store) error {
+				_, err := s.SyncManagedMembership(ctx, l.IdentityID, "acme", g.conn.ID, l.ID, []Role{*g.crew})
+				return err
+			}
+		}
+		t.Run(name+"/sign-in first", func(t *testing.T) {
+			g, login := setup(t)
+			commit := g.hold(t, login)
+			left := async(func() error { return take(g, g.s) })
+			requireWaiting(t, left, name)
+			require.NoError(t, commit())
+			require.NoError(t, receive(t, left))
+			require.Empty(t, g.roles(t))
+		})
+		t.Run(name+"/sign-in second", func(t *testing.T) {
+			g, login := setup(t)
+			commit := g.hold(t, func(tx *Store) error { return take(g, tx) })
+			signed := async(func() error { return login(g.s) })
+			requireWaiting(t, signed, "the sign-in")
+			require.NoError(t, commit())
+			require.ErrorIs(t, receive(t, signed), ErrIdentityLinkGone)
+			require.Empty(t, g.roles(t))
+		})
+	}
+}
+
+// Somebody who leaves while the members of their group change is in no group afterwards and has
+// no role, whichever is first.
+func TestScimPgLeavingAgainstAGroupChange(t *testing.T) {
+	for name, take := range map[string]func(*granting, *Store) error{"deactivating": (*granting).deactivate, "deleting": (*granting).delete} {
+		replace := func(g *granting, s *Store) error {
+			_, err := s.ChangeScimGroupMembers(context.Background(), g.sec, g.raw, g.ops.ID, g.ops.Version,
+				ScimMemberChanges{Replace: true, Add: []string{g.users[0].ID}})
+			return err
+		}
+		after := func(t *testing.T, g *granting, others ...string) {
+			_, ids := g.members(t, g.ops)
+			require.Equal(t, others, ids)
+			require.Empty(t, g.roles(t))
+			var links int64
+			require.NoError(t, g.db.Model(&IdentityLink{}).Where("identity_id = ?", g.users[0].IdentityID).Count(&links).Error)
+			require.Zero(t, links)
+		}
+		t.Run(name+"/change first", func(t *testing.T) {
+			g := newGranting(t)
+			commit := g.hold(t, func(tx *Store) error { return replace(g, tx) })
+			left := async(func() error { return take(g, g.s) })
+			requireWaiting(t, left, name)
+			require.NoError(t, commit())
+			require.NoError(t, receive(t, left))
+			after(t, g, []string{}...)
+		})
+		t.Run(name+"/change second", func(t *testing.T) {
+			g := newGranting(t)
+			commit := g.hold(t, func(tx *Store) error { return take(g, tx) })
+			changed := async(func() error { return replace(g, g.s) })
+			requireWaiting(t, changed, "the change")
+			require.NoError(t, commit())
+			require.ErrorIs(t, receive(t, changed), ErrScimVersion)
+			after(t, g, g.users[1].ID)
+		})
+	}
+}
+
+// Somebody who leaves takes their groups in the order PostgreSQL finds them, which can be the
+// opposite of another writer's. It is ended for one of the two orders, and runs again.
+func TestScimPgLeavingAgainstAnotherOrderOfTheGroups(t *testing.T) {
+	for i := range 2 {
+		g := newGranting(t)
+		var ids []string
+		require.NoError(t, g.db.Model(&ScimGroup{}).Order("id").Pluck("id", &ids).Error)
+		require.Len(t, ids, 2)
+		other := g.db.Begin()
+		require.NoError(t, other.Error)
+		defer other.Rollback()
+		lock := func(id string) error {
+			return other.Exec(`SELECT 1 FROM "user-management".iam_scim_groups WHERE id = ? FOR UPDATE`, id).Error
+		}
+		require.NoError(t, lock(ids[i]))
+		left := async(func() error { return g.delete(g.s) })
+		requireWaiting(t, left, "leaving")
+		require.NoError(t, lock(ids[1-i]))
+		require.NoError(t, other.Commit().Error)
+		require.NoError(t, receive(t, left))
+		require.Empty(t, g.roles(t))
+	}
 }

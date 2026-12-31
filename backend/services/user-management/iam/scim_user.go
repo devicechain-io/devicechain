@@ -5,7 +5,6 @@ package iam
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -100,7 +99,7 @@ func pageScim[T ScimUser | ScimGroup](ctx context.Context, s *Store, d *ScimDire
 func (s *Store) writeScimUser(ctx context.Context, keys secrets.SecretStore, raw string, in ScimUserInput,
 	write func(*Store, *ScimDirectory, ScimUserInput) (*ScimUser, error)) (*ScimUser, error) {
 	var u *ScimUser
-	err := s.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *Store) error {
+	err := s.scimWrite(ctx, func(tx *Store) error {
 		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
 			return err
@@ -202,7 +201,7 @@ func (s *Store) UpdateScimUser(ctx context.Context, keys secrets.SecretStore, ra
 }
 
 func (s *Store) DeleteScimUser(ctx context.Context, keys secrets.SecretStore, raw, id string) error {
-	return s.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *Store) error {
+	return s.scimWrite(ctx, func(tx *Store) error {
 		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
 			return err

@@ -303,6 +303,11 @@ func (d *SamlDetail) Trusted() []SamlCertificate {
 	return out
 }
 
+// on is whether people may sign in through the connection at ReadAt: switched on, and trusted.
+func (d *SamlDetail) on() bool {
+	return d.Settings != nil && d.Settings.Enabled && len(d.Trusted()) > 0
+}
+
 // SamlConnections reads the SAML connections, or the one named, from one state of the database,
 // so a revision and the certificates shown beside it belong together.
 func (s *Store) SamlConnections(ctx context.Context, token string) ([]SamlDetail, error) {
@@ -346,7 +351,7 @@ func (s *Store) SamlForSignIn(ctx context.Context, connectionID uint) (*SamlDeta
 		if d, err = readSamlDetail(s.sys(ctx), connectionID, now); err != nil {
 			return err
 		}
-		if d.Connection.Protocol != IdpProtocolSaml || d.Settings == nil || !d.Settings.Enabled || len(d.Trusted()) == 0 {
+		if d.Connection.Protocol != IdpProtocolSaml || !d.on() {
 			return gorm.ErrRecordNotFound
 		}
 		return s.sys(ctx).Select("id").Where("id = ? AND token = ? AND purge_state = ? AND enabled",
