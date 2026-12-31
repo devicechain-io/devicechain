@@ -26,15 +26,15 @@ type scimUserIdentity struct{ ID uint }
 func (scimUserIdentity) TableName() string { return "iam_identities" }
 
 type scimUser struct {
-	ID          string             `gorm:"primaryKey;size:36"`
-	DirectoryID uint               `gorm:"not null;uniqueIndex:idx_iam_scim_subject,priority:1"`
-	TenantId    string             `gorm:"not null;size:128;index"`
-	ExternalID  string             `gorm:"not null;size:512;uniqueIndex:idx_iam_scim_subject,priority:2"`
-	IdentityID  uint               `gorm:"not null;uniqueIndex"`
-	UserName    string             `gorm:"not null;size:256;uniqueIndex"`
-	DisplayName string             `gorm:"not null;size:256"`
-	Active      bool               `gorm:"not null"`
-	Version     int64              `gorm:"not null"`
+	ID          string `gorm:"primaryKey;size:36"`
+	DirectoryID uint   `gorm:"not null;uniqueIndex:idx_iam_scim_subject,priority:1"`
+	TenantId    string `gorm:"not null;size:128;index"`
+	ExternalID  string `gorm:"not null;size:512;uniqueIndex:idx_iam_scim_subject,priority:2"`
+	IdentityID  uint   `gorm:"not null;uniqueIndex"`
+	UserName    string `gorm:"not null;size:256;uniqueIndex"`
+	DisplayName string `gorm:"not null;size:256"`
+	Active      bool   `gorm:"not null"`
+	Version     int64  `gorm:"not null"`
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	Directory   *scimUserDirectory `gorm:"foreignKey:DirectoryID,TenantId;references:ID,TenantId;constraint:OnDelete:CASCADE"`

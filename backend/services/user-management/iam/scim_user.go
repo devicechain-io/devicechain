@@ -36,14 +36,14 @@ type ScimUserInput struct {
 }
 
 type ScimUser struct {
-	ID            string
-	DirectoryID   uint
-	TenantId      string
-	IdentityID    uint
+	ID          string
+	DirectoryID uint
+	TenantId    string
+	IdentityID  uint
 	ScimUserInput
-	Version       int64
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	Version   int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 func (ScimUser) TableName() string { return "iam_scim_users" }

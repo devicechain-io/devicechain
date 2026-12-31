@@ -38,7 +38,7 @@ SOURCE, TARGET = "v2.0.0", "v2.1.0"
 REGISTRY, PUBLISHED = f"localhost:{PORT}", "ghcr.io/devicechain-io"
 SCHEMAS = ROOT/"backend/cli/bootstrap/provider_upgrade_database.go"
 LAST = "20270601000111"  # the fleet migration the planted pair omits
-ADDED = {"rig-provider-identity": ("user_management_migrations", ["20270601000151", "20270601000201", "20270622000101", "20270622000102", "20270622000201"]),
+ADDED = {"rig-provider-identity": ("user_management_migrations", ["20270601000151", "20270601000201", "20270622000101", "20270622000102", "20270622000201", "20270622000202"]),
          "rig-provider-fleet": ("fleet_migrations", ["20270601000101", "20270601000102", "20270601000103", LAST])}
 MODULES = {"operator": ("backend/k8s", "./", {}), "user-management": ("backend/services/user-management", "./", {}),
            "fleet-provider": ("backend/fleet", "./provider/cmd/fleet-provider", {}),
