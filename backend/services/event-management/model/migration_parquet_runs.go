@@ -4,8 +4,10 @@
 package model
 
 import (
+	"context"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -20,6 +22,7 @@ type parquetJobSnapshot struct {
 	DestinationID string    `gorm:"not null"`
 	Schedule      string    `gorm:"not null;check:parquet_jobs_schedule,schedule IN ('HOURLY','DAILY')"`
 	NextCycle     time.Time `gorm:"not null"`
+	LastTurn      *time.Time
 }
 
 type parquetRunSnapshot struct {
@@ -66,6 +69,27 @@ func NewParquetRunsSchema() *gormigrate.Migration {
 						return err
 					}
 				}
+			}
+			// Capture omits assigned. NULL is the pending projection of absent
+			// membership, maintained in the assignment transaction.
+			if db.Dialector.Name() == "postgres" {
+				const markers = `"event-management".parquet_markers`
+				ctx, cancel := context.WithTimeout(db.Statement.Context, time.Minute)
+				defer cancel()
+				if err := rdb.AlterBusyTables(ctx, db, rdb.AccessExclusive, []string{markers}, func(tx *gorm.DB) error {
+					return tx.Exec("ALTER TABLE " + markers + " ADD COLUMN IF NOT EXISTS assigned boolean").Error
+				}); err != nil {
+					return err
+				}
+			} else if !db.Migrator().HasColumn("parquet_markers", "assigned") {
+				if err := db.Exec("ALTER TABLE parquet_markers ADD COLUMN assigned boolean").Error; err != nil {
+					return err
+				}
+			}
+			if err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_parquet_markers_pending
+				ON ? (tenant_id, export_id, batch_id) WHERE assigned IS NULL`,
+				clause.Table{Name: db.NamingStrategy.TableName("parquet_markers")}).Error; err != nil {
+				return err
 			}
 			// Replay indexes independently if startup stopped after CREATE TABLE.
 			runs := clause.Table{Name: db.NamingStrategy.TableName("parquet_runs")}

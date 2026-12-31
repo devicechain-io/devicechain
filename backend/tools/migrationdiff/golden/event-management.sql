@@ -100,6 +100,7 @@ CREATE INDEX idx_events_tenant_device_time ON "event-management".events USING bt
 CREATE INDEX idx_failed_event_records_device ON "event-management".failed_event_records USING btree (tenant_id, device_token, reason, occurred_time DESC);
 CREATE INDEX idx_failed_event_records_tenant_time ON "event-management".failed_event_records USING btree (tenant_id, occurred_time DESC);
 CREATE INDEX idx_measurement_tenant_device_name_time ON "event-management".measurement_events USING btree (tenant_id, device_token, name, occurred_time DESC);
+CREATE INDEX idx_parquet_markers_pending ON "event-management".parquet_markers USING btree (tenant_id, export_id, batch_id) WHERE (assigned IS NULL);
 CREATE INDEX idx_parquet_run_markers_run ON "event-management".parquet_run_markers USING btree (tenant_id, run_id);
 CREATE INDEX idx_replay_coverage_proofs_stream ON "event-management".replay_coverage_proofs USING btree (tenant_id, stream);
 CREATE INDEX idx_replay_coverage_replica_routes_route ON "event-management".replay_coverage_replica_routes USING btree (tenant_id, owner, route_key);
@@ -307,6 +308,7 @@ CREATE TABLE "event-management".parquet_jobs (
  destination_id text NOT NULL,
  schedule text NOT NULL,
  next_cycle timestamp with time zone NOT NULL,
+ last_turn timestamp with time zone,
  CONSTRAINT parquet_jobs_schedule CHECK ((schedule = ANY (ARRAY['HOURLY'::text, 'DAILY'::text])))
 );
 CREATE TABLE "event-management".parquet_markers (
@@ -316,6 +318,7 @@ CREATE TABLE "event-management".parquet_markers (
  earliest timestamp with time zone NOT NULL,
  latest timestamp with time zone NOT NULL,
  count bigint NOT NULL,
+ assigned boolean,
  CONSTRAINT parquet_markers_positive CHECK ((count > 0))
 );
 CREATE TABLE "event-management".parquet_run_markers (
