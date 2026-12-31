@@ -26,6 +26,8 @@ ALTER TABLE ONLY "event-management".parquet_jobs
  ADD CONSTRAINT parquet_jobs_pkey PRIMARY KEY (tenant_id);
 ALTER TABLE ONLY "event-management".parquet_markers
  ADD CONSTRAINT parquet_markers_pkey PRIMARY KEY (tenant_id, export_id, batch_id);
+ALTER TABLE ONLY "event-management".parquet_parts
+ ADD CONSTRAINT parquet_parts_pkey PRIMARY KEY (tenant_id, run_id, kind, ordinal);
 ALTER TABLE ONLY "event-management".parquet_run_markers
  ADD CONSTRAINT parquet_run_markers_pkey PRIMARY KEY (tenant_id, export_id, batch_id);
 ALTER TABLE ONLY "event-management".parquet_runs
@@ -350,11 +352,39 @@ CREATE TABLE "event-management".parquet_markers (
  assigned boolean,
  CONSTRAINT parquet_markers_positive CHECK ((count > 0))
 );
+CREATE TABLE "event-management".parquet_parts (
+ tenant_id character varying(128) NOT NULL,
+ run_id text NOT NULL,
+ kind text NOT NULL,
+ ordinal bigint NOT NULL,
+ state text NOT NULL,
+ day date NOT NULL,
+ window_start timestamp with time zone NOT NULL,
+ window_end timestamp with time zone NOT NULL,
+ after_occurred_time timestamp with time zone,
+ after_payload_id bytea,
+ first_occurred_time timestamp with time zone NOT NULL,
+ first_payload_id bytea NOT NULL,
+ last_occurred_time timestamp with time zone NOT NULL,
+ last_payload_id bytea NOT NULL,
+ encoder_version text NOT NULL,
+ object_key text NOT NULL,
+ length bigint NOT NULL,
+ sha256 bytea NOT NULL,
+ row_count bigint NOT NULL,
+ deltas bytea,
+ CONSTRAINT parquet_parts_state CHECK ((state = ANY (ARRAY['FROZEN'::text, 'VERIFIED'::text, 'ABANDONED'::text])))
+);
 CREATE TABLE "event-management".parquet_run_markers (
  tenant_id character varying(128) NOT NULL,
  export_id text NOT NULL,
  batch_id bigint NOT NULL,
- run_id text NOT NULL
+ run_id text NOT NULL,
+ found bigint DEFAULT 0 NOT NULL,
+ new_rows bigint DEFAULT 0 NOT NULL,
+ already_published bigint DEFAULT 0 NOT NULL,
+ gap_reason text,
+ confirmed_at timestamp with time zone
 );
 CREATE TABLE "event-management".parquet_runs (
  tenant_id character varying(128) NOT NULL,
@@ -373,6 +403,22 @@ CREATE TABLE "event-management".parquet_runs (
  error_class character varying(64) NOT NULL,
  created_at timestamp with time zone NOT NULL,
  finished_at timestamp with time zone,
+ window_start timestamp with time zone,
+ window_end timestamp with time zone,
+ seek_occurred_time timestamp with time zone,
+ seek_payload_id bytea,
+ scan_complete boolean DEFAULT false NOT NULL,
+ next_ordinal bigint DEFAULT 0 NOT NULL,
+ encoder_version text,
+ root_key text,
+ root_bytes bytea,
+ root_sha256 bytea,
+ root_length bigint,
+ marker_count bigint,
+ new_rows bigint,
+ already_published bigint,
+ missing bigint,
+ gap_summary bytea,
  CONSTRAINT parquet_runs_state CHECK ((state = ANY (ARRAY['ACTIVE'::text, 'HOLD'::text, 'PUBLISHED'::text])))
 );
 CREATE TABLE "event-management".purged_tenants (
@@ -613,6 +659,7 @@ CREATE TABLE "event-management".tenant_usage_state (
 CREATE UNIQUE INDEX idx_events_tenant_device_alt_id ON "event-management".events USING btree (tenant_id, device_token, alt_id, occurred_time) WHERE (alt_id IS NOT NULL);
 CREATE UNIQUE INDEX uix_calculated_backfills_tenant_active ON "event-management".calculated_backfills USING btree (tenant_id) WHERE (status = ANY (ARRAY['QUEUED'::text, 'RUNNING'::text]));
 CREATE UNIQUE INDEX uix_calculated_backfills_tenant_token ON "event-management".calculated_backfills USING btree (tenant_id, token);
+CREATE UNIQUE INDEX uix_parquet_parts_frozen ON "event-management".parquet_parts USING btree (tenant_id, run_id) WHERE (state = 'FROZEN'::text);
 CREATE UNIQUE INDEX uix_parquet_runs_active ON "event-management".parquet_runs USING btree (tenant_id) WHERE (state <> 'PUBLISHED'::text);
 CREATE UNIQUE INDEX uix_parquet_runs_cycle ON "event-management".parquet_runs USING btree (tenant_id, export_id, cycle, part);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "event-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
