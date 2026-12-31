@@ -985,6 +985,16 @@ func TestScimPgDeletingADirectoryAgainstAWrite(t *testing.T) {
 		require.Zero(t, given(t, f))
 		require.Zero(t, count(t, f.s, &ScimUser{}))
 	})
+	// Dropping the tenant holds the connection, then memberships, then the directory. The deletion
+	// queues at the connection too, or the two would end each other.
+	t.Run("the connection first", func(t *testing.T) {
+		f, _, _ := setup(t)
+		commit := f.hold(t, func(tx *Store) error { return tx.LockIdpConnectionForUpdate(ctx, f.conn.ID) })
+		dropped := async(func() error { return drop(f.s, f) })
+		requireWaiting(t, dropped, "the deletion")
+		require.NoError(t, commit())
+		require.NoError(t, receive(t, dropped))
+	})
 	t.Run("deletion first", func(t *testing.T) {
 		f, _, raw := setup(t)
 		commit := f.hold(t, func(tx *Store) error { return drop(tx, f) })
