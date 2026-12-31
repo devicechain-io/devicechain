@@ -825,6 +825,7 @@
   "boardFromProfileSummaryCommands_one": "{{count}} 个命令按钮",
   "boardFromProfileSummaryCommands_other": "{{count}} 个命令按钮",
   "boardFromProfileMeasurementsLeftOut": "显示 {{total}} 个测量项中的 {{shown}} 个。其余测量项可在编辑器中添加。",
+  "boardFromProfileHistoryOnlyLeftOut": "以下指标目前仅适用于已存储的读数（预览），已省略：{{keys}}。",
   "boardFromProfileCommandsLeftOut_one": "已省略 {{count}} 条不适合从仪表板发送的命令（具有破坏性或影响未知）。",
   "boardFromProfileCommandsLeftOut_other": "已省略 {{count}} 条不适合从仪表板发送的命令（具有破坏性或影响未知）。",
   "boardFromProfileNoDevice": "此类型暂无设备，选择器将以未绑定状态开始。",

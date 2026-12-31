@@ -4,7 +4,10 @@
 package bootstrap
 
 import (
+	"context"
+	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -136,8 +139,10 @@ func TestTheReservationIsCheckedBeforeTheDeclarationIsWritten(t *testing.T) {
 }
 
 // The published sizing table (observability: JetStream sizing) names the volume that fits each
-// design rate. The 5,000 events/s row has under 100 MiB to spare, so even a Cold stream at its
-// default ceiling can make the documented volume too small. Holds with fail-closed MQTT off (the table) and on.
+// design rate. A stream added to the catalogue must not move a row: an instance sized by the table
+// would be refused its next upgrade. A stream for an optional feature is declared with a Switch, which
+// leaves it out of the table; gatewayConfigPreview's then needs one GiB more at 10,000 events/s.
+// Holds with fail-closed MQTT off (the table) and on.
 func TestThePublishedSizingTableRowsHold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -146,7 +151,7 @@ func TestThePublishedSizingTableRowsHold(t *testing.T) {
 	}{
 		{1_000, 14, 15},
 		{5_000, 16, 18},
-		{10_000, 23, 26},
+		{10_000, 22, 25},
 		{20_000, 34, 40},
 	} {
 		for failClosed, want := range map[bool]int64{false: tc.off, true: tc.on} {
@@ -158,6 +163,99 @@ func TestThePublishedSizingTableRowsHold(t *testing.T) {
 			if got := requiredVolumeGi(jetStreamReservation(n)); got != want {
 				t.Errorf("%d events/s, fail-closed %v: the reservation needs a %dGi volume, the published table says %dGi", tc.rate, failClosed, got, want)
 			}
+			withGateway := want
+			if tc.rate == 10_000 {
+				withGateway++
+			}
+			if got := requiredVolumeGi(jetStreamReservation(n, streams.GatewayDesired)); got != withGateway {
+				t.Errorf("%d events/s, fail-closed %v, gateway configuration on: the reservation needs a %dGi volume, want %dGi", tc.rate, failClosed, got, withGateway)
+			}
 		}
+	}
+}
+
+// Every optional stream is created by the hook and counted by the precheck when its switch is on,
+// and neither when it is off. The switch is one an operator can set.
+func TestAnOptionalStreamIsCreatedAndReservedOnlyWithItsSwitch(t *testing.T) {
+	prev := optionalStreamProbe
+	t.Cleanup(func() { optionalStreamProbe = prev })
+	unreadable := errors.New("no route to the broker")
+	broker := func(err error, present ...string) {
+		optionalStreamProbe = func(context.Context, *State) ([]string, error) { return present, err }
+	}
+	ch := chartForTest(t)
+	args := func(overlay map[string]interface{}) string {
+		t.Helper()
+		vals := acmeValues(t, "default")
+		mergeOverlay(vals, overlay)
+		job, _, err := brokerAdminHookObjects(renderRelease(t, vals), "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(job.Spec.Template.Spec.Containers[0].Args, " ")
+	}
+	if got := args(nil); strings.Contains(got, "optional-streams") {
+		t.Fatalf("the default values turn an optional stream on: %s", got)
+	}
+	seen := 0
+	for _, s := range streams.All {
+		if s.Switch == "" {
+			continue
+		}
+		seen++
+		if !slices.Contains(tunableValues, s.Switch) {
+			t.Errorf("%s: %s is not a value an operator can set", s.Suffix, s.Switch)
+		}
+		key, _, _ := strings.Cut(s.Switch, ".")
+		overlay := map[string]interface{}{key: map[string]interface{}{"enabled": true}}
+		if got := args(overlay); !strings.Contains(got+" ", "--optional-streams="+s.Suffix+" ") {
+			t.Errorf("%s on: the hook creates the wrong streams: %s", s.Switch, got)
+		}
+		if on := optionalStreamsOn(ch, overlay); !slices.Equal(on, []string{s.Suffix}) {
+			t.Errorf("%s on: the precheck counts %v", s.Switch, on)
+		}
+
+		// The volume holds exactly what the instance reserves with the feature off.
+		st := reservationState(false, "16Gi", "", nil)
+		raw, err := renderInstanceConfigDocument(t.Context(), ch, renderOnlyAuthoring(st))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := loadInstanceConfigDocument(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.LiveMaxFileStore = strconv.FormatInt(jetStreamReservation(&doc.Infrastructure.Nats), 10)
+		broker(nil)
+		if err := precheckJetStreamReservation(t.Context(), st); err != nil {
+			t.Errorf("%s off: refused on the volume it had: %v", s.Switch, err)
+		}
+		st.ValuesOverlay = overlay
+		if err := precheckJetStreamReservation(t.Context(), st); err == nil || !strings.Contains(err.Error(), s.Switch) {
+			t.Errorf("%s on: the refusal does not name the switch: %v", s.Switch, err)
+		}
+
+		// Turned off again: the stream on the broker still takes its room. An unreadable broker
+		// is judged by the values this run replaces.
+		st.ValuesOverlay = nil
+		broker(nil, s.Suffix)
+		if err := precheckJetStreamReservation(t.Context(), st); err == nil {
+			t.Errorf("%s turned off: the stream the broker holds is not counted", s.Switch)
+		}
+		broker(unreadable)
+		if err := precheckJetStreamReservation(t.Context(), st); err != nil {
+			t.Errorf("%s never on, broker unreadable: %v", s.Switch, err)
+		}
+		st.ValuesOverlayRecorded = overlay
+		if err := precheckJetStreamReservation(t.Context(), st); err == nil {
+			t.Errorf("%s recorded on, broker unreadable: the stream is not counted", s.Switch)
+		}
+		st.ValuesOverlayRecorded, st.deployedReleaseValues = nil, overlay
+		if err := precheckJetStreamReservation(t.Context(), st); err == nil {
+			t.Errorf("%s on in the deployed release, broker unreadable: the stream is not counted", s.Switch)
+		}
+	}
+	if seen == 0 {
+		t.Fatal("no optional stream is declared")
 	}
 }

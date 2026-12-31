@@ -22,7 +22,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dcctl/dcdir"
+	"github.com/fatih/color"
 	tfjson "github.com/hashicorp/terraform-json"
+	"github.com/nats-io/nats.go"
+	"helm.sh/helm/v3/pkg/chart"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
@@ -116,9 +119,14 @@ func liveMaxFileStore(state *tfjson.State) string {
 // others. Summing every group's copy against one server's volume refused a three-group install on
 // the very volume each of its three servers had. See shardCopiesPerServer for when a group counts
 // as pinned; anything else is counted as if it could join the busiest server.
-func jetStreamReservation(n *config.NatsConfiguration) int64 {
+//
+// An optional stream counts only when on names it (countedOptionalStreams).
+func jetStreamReservation(n *config.NatsConfiguration, on ...string) int64 {
 	var reserved int64
 	for _, s := range streams.Suffixes() {
+		if streams.SwitchFor(s) != "" && !slices.Contains(on, s) {
+			continue
+		}
 		copies := 1
 		if n.ShardGroups != nil && slices.Contains(n.ShardGroups.Suffixes, s) {
 			copies = shardCopiesPerServer(n.ShardGroups)
@@ -126,6 +134,58 @@ func jetStreamReservation(n *config.NatsConfiguration) int64 {
 		reserved += int64(copies) * n.StreamMaxBytesFor(s)
 	}
 	return reserved + n.MqttStoreReservation() + n.KvReservation()
+}
+
+// optionalStreamsOn is the optional streams whose switch these values, over the chart's defaults,
+// turn on.
+func optionalStreamsOn(ch *chart.Chart, vals map[string]interface{}) []string {
+	var on []string
+	for _, s := range streams.All {
+		if s.Switch == "" {
+			continue
+		}
+		path := strings.Split(s.Switch, ".")
+		v, stated := lookupPath(vals, path)
+		if !stated {
+			v, _ = lookupPath(ch.Values, path)
+		}
+		if v == true {
+			on = append(on, s.Suffix)
+		}
+	}
+	return on
+}
+
+// optionalStreamProbe reads which optional streams the instance's broker holds. A test replaces it.
+var optionalStreamProbe = func(ctx context.Context, st *State) (present []string, err error) {
+	err = withInstanceBroker(ctx, st.Instance, st.KubeContext, func(ctx context.Context, nc *nats.Conn) (err error) {
+		present, err = messaging.OptionalStreamsPresent(ctx, nc, st.Instance)
+		return err
+	})
+	return present, err
+}
+
+// countedOptionalStreams is the optional streams that take room on the broker once this run is
+// done: those whose switch is on, and those it already holds, because turning a switch off never
+// deletes a stream. When the broker cannot be read, the values recorded for the instance and its
+// deployed release stand in for it. They miss a stream whose switch was turned off in an earlier
+// upgrade.
+func countedOptionalStreams(ctx context.Context, st *State, ch *chart.Chart, vals map[string]interface{}) []string {
+	counted := optionalStreamsOn(ch, vals)
+	present, err := optionalStreamProbe(ctx, st)
+	if err != nil {
+		present = append(optionalStreamsOn(ch, st.ValuesOverlayRecorded), optionalStreamsOn(ch, st.deployedReleaseValues)...)
+		if st.Evolving {
+			out(ctx).printf("  %s the broker's streams could not be read (%v), so optional streams are counted by the recorded values\n",
+				color.YellowString("note:"), err)
+		}
+	}
+	for _, s := range present {
+		if !slices.Contains(counted, s) {
+			counted = append(counted, s)
+		}
+	}
+	return counted
 }
 
 // natsServerTagRe is the one placement tag that selects exactly one broker server: the
@@ -169,18 +229,19 @@ func requiredVolumeGi(reserved int64) int64 {
 // derived is true when the ceiling is 90% of a volume (so the volume that would hold the
 // reservation can be named), false when an operator set max_file_store by hand.
 func checkJetStreamReservation(n *config.NatsConfiguration, ceiling int64, source string, derived bool, projection ...bool) error {
-	return checkJetStreamReservationWithPreview(n, 0, ceiling, source, derived, projection...)
+	return checkJetStreamReservationWithPreview(n, nil, 0, ceiling, source, derived, projection...)
 }
 
 // checkJetStreamReservationWithPreview is checkJetStreamReservation with the MQTT 5 Preview's
 // topology counted beside the platform streams (mqtt5PreviewReservation). It is reserved on the same
 // servers from the same max_file_store, so a broker that fits the platform but not the Preview would
 // refuse the hook's queue creation, and the Preview would never become ready. Zero while it is off.
-func checkJetStreamReservationWithPreview(n *config.NatsConfiguration, preview, ceiling int64, source string, derived bool, projection ...bool) error {
+// optional names the optional streams to count.
+func checkJetStreamReservationWithPreview(n *config.NatsConfiguration, optional []string, preview, ceiling int64, source string, derived bool, projection ...bool) error {
 	if err := n.ShardGroups.Validate(); err != nil {
 		return err
 	}
-	reserved := jetStreamReservation(n) + preview
+	reserved := jetStreamReservation(n, optional...) + preview
 	var projectionBytes int64
 	if len(projection) > 0 && projection[0] {
 		bucketBytes := messaging.ProjectionBucketMaxBytes(n.StreamMaxBytesFor(streams.ResolvedEvents), n.StreamMaxMsgSize)
@@ -205,6 +266,10 @@ func checkJetStreamReservationWithPreview(n *config.NatsConfiguration, preview, 
 			"`dcctl upgrade <provider> <instance> --values <file>` sets them under instance.config.infrastructure.nats). %s "+
 			"Or lower the design rate or the runway.",
 			extra>>20, n.StreamDesignRate, n.StreamRunwayMinutes, grow)
+	}
+	for _, s := range optional {
+		remedy += fmt.Sprintf(" %d MiB of it is the %s stream, which `%s` adds. If that setting has never been on, leave it off; "+
+			"once the stream exists it stays.", n.StreamMaxBytesFor(s)>>20, s, streams.SwitchFor(s))
 	}
 	if n.MqttFailClosed {
 		remedy += " `--mqtt-fail-closed=false` is the way back: it is the setting that raises the " +
@@ -278,7 +343,8 @@ func precheckJetStreamReservation(ctx context.Context, st *State) error {
 	if err != nil {
 		return fmt.Errorf("loading the chart to check the JetStream reservation: %w", err)
 	}
-	raw, err := renderInstanceConfigDocument(ctx, ch, renderOnlyAuthoring(st))
+	vals := renderOnlyAuthoring(st)
+	raw, err := renderInstanceConfigDocument(ctx, ch, vals)
 	if err != nil {
 		return fmt.Errorf("composing the instance configuration to check its JetStream reservation: %w", err)
 	}
@@ -297,7 +363,14 @@ func precheckJetStreamReservation(ctx context.Context, st *State) error {
 		}
 		affinity = slices.Contains(areas, functionalarea.DeviceState)
 	}
-	return checkJetStreamReservationWithPreview(&doc.Infrastructure.Nats, mqtt5PreviewReservation(st), ceiling, source, maxStore == "", affinity)
+	check := func(optional []string) error {
+		return checkJetStreamReservationWithPreview(&doc.Infrastructure.Nats, optional, mqtt5PreviewReservation(st), ceiling, source, maxStore == "", affinity)
+	}
+	// Most brokers hold every optional stream too, and then which ones exist does not matter.
+	if check(slices.DeleteFunc(streams.Suffixes(), func(s string) bool { return streams.SwitchFor(s) == "" })) == nil {
+		return nil
+	}
+	return check(countedOptionalStreams(ctx, st, ch, vals))
 }
 
 // operatorStatedValue reads the value an operator states for an instance-root variable, from

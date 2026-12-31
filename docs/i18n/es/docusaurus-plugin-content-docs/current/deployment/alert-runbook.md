@@ -663,7 +663,7 @@ device-state is discarding events it could not apply to live device state
 
 Device-state affinity relay found missing source work on ‹value›
 
-**Qué significa y qué hacer.** Dormant in v1.13: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+**Qué significa y qué hacer.** Dormant: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
 
 ## `devicechain.edge`
 
@@ -798,6 +798,14 @@ el broker denegó la comprobación del resolvedor de repetición de eventos fall
 **Qué significa y qué hacer.** El broker rechaza la credencial que usa la reproducción de eventos fallidos, así que las reproducciones esperan y no se escribe ninguna. Los eventos en vivo no se ven afectados. Ejecuta dcctl upgrade en esta instancia sin --skip-infrastructure, que vuelve a escribir los permisos, o desactiva la reproducción con --failed-event-replay=false.
 
 ## `devicechain.event-processing`
+
+### DetectAveragePartitionFull {#detectaveragepartitionfull}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.event-processing`
+
+A live average partition has reached its limit
+
+**Qué significa y qué hacer.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
 
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 

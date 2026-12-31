@@ -1364,6 +1364,13 @@ buildingsPreview:
 gatewayConfigPreview:
   enabled: false
 
+# Preview. Publish profiles whose calculated metrics average over a time window, as
+# window.avg(temp, "15m") does. Turn it on in an upgrade of its own, after every pod
+# runs v2.2 or later; dcctl checks that, and that the broker has room for the stream it adds.
+# Turning it off refuses the next publish; averages that are already published keep running.
+liveAveragesPreview:
+  enabled: false
+
 # Preview. Let approved intents change the reviewed devices, once a tenant administrator also
 # allows it for the tenant. Turn it on in an upgrade of its own, after every device-management
 # and automation pod runs v2.1 or later. Off, an intent only observes.

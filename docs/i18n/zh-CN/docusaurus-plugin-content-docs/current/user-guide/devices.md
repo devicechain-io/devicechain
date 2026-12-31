@@ -15,13 +15,14 @@ import GuideShot from '@site/src/components/GuideShot';
 
 在侧边栏中打开 **Devices**（设备），再打开其下的 **Devices**。
 
-<GuideShot id="devices-list" alt="Devices 页面。右上角的按钮依次为 Export CSV、Import、Bulk create 和 New device。下方的表格包含 Status、Name、Type、Description 和 Created 列。十二行显示 Online，第一行 Boiler room thermostat 的状态显示为短横线。每一行的类型都是 Building Pulse Thermostat。页脚显示“Showing 1–13 of 13 results”，并带有 Prev 和 Next 按钮。" />
+<GuideShot id="devices-list" alt="Devices 页面。右上角的按钮依次为 Export CSV、Import、Bulk create 和 New device。下方是搜索框、Status 和 Device type 筛选器以及 More filters 按钮，再往下的表格包含 Status、Name、Type、Description、Provisioning 和 Created 列。第一行 Boiler room thermostat 的状态显示为短横线，其下各行显示 Online。每一行的类型都是 Building Pulse Thermostat。" />
 
 列表每页显示 20 台设备。选择某一行即可打开该设备的页面。各列含义如下：
 
 - **Status**（状态）：设备当前是否已连接。**Online**（在线）表示它已连接或最近有上报。**Disconnected**（已断开）表示它的连接报告自己已断开。**Offline**（离线）表示已经有一段时间没有收到它的消息。短横线表示目前还不知道其状态：设备从未上报，或者你无权查看其状态。
 - **Name**（名称）：便于阅读的名称，下方是设备的 **ID**。ID 在此租户中唯一，不可更改。API 和 `dcctl` 称之为 `token`，是同一个值。被禁用的设备在名称旁带有 **Disabled**（已禁用）徽章。
 - **Type**（类型）：设备类型，以该类型设置的颜色和图标显示。
+- **Provisioning**（预配）：设备自行注册时所用的配置文件（如有）。
 - **Description**（描述）和 **Created**（创建时间）。
 
 DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concepts/device-presence)。
@@ -40,7 +41,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 选择 **New device**（新建设备）。
 
-<GuideShot id="devices-new" alt="设备列表上方打开的 New device 面板。包含显示“Select a device type…”的 Device type 选择器、带重新生成按钮的 ID 输入框、Name 输入框、Description 输入框，以及 Create device 按钮。" />
+<GuideShot id="devices-new" alt="设备列表上方打开的 New device 面板。包含 Name 输入框、显示“Select a device type…”的 Device type 选择器、带重新生成按钮的 ID 输入框、Description 输入框、设为 None 的 Expected provisioning profile 选择器、带 Add alias 按钮的 Aliases 部分，以及 Create device 按钮。" />
 
 1. 选择 **Device type**（设备类型）。
 2. 输入 **Name**，也可以填写 **Description**。
@@ -157,7 +158,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 ## 设备页面 {#the-device-page}
 
-在列表中选择一台设备即可打开其页面。页眉显示设备名称、ID（带复制按钮）、类型，以及被禁用时的 **Disabled** 徽章。右侧是 **Disable**（或 **Enable**）和 **Delete**（删除）。删除设备无法撤销。
+在列表中选择一台设备即可打开其页面。页眉显示设备名称、ID（带复制按钮）、类型，以及被禁用时的 **Disabled** 徽章，还显示设备是否在线及起始时间、最近一次上报、所属客户和区域。星形按钮会把设备加入收藏夹。右侧是 **Start maintenance**（开始维护）、**Disable**（或 **Enable**）和 **Delete**（删除）。删除设备无法撤销。
 
 页面有六个选项卡。含有多个部分的选项卡会将它们依次排列：选择某个部分的标题即可打开或关闭它。每个部分在首次打开时加载，关闭后仍保留你输入的内容。
 
@@ -178,6 +179,8 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 概览初始显示四条读数和最多六条近期活动。每一部分都有链接通向相应的选项卡，可查看更多详情。拥有 `alarm:read` 时，可以查看活动告警。另有 `alarm:write` 时，可以对尚未确认的告警选择**确认**。
 
+<GuideShot id="device-detail-overview" alt="Lobby thermostat 的 Overview 选项卡。Current readings 以卡片显示 co2、humidity、setpoint 和 temperature，每张卡片都有数值、距今时间和最近 6 小时的趋势线。旁边的 Active alarms 显示 No active alarms，Pending work 列出一项等待确认的配置和一项已排队的固件更新。下方是 Location（Building 1）以及列出最新测量的 Recent activity。" />
+
 #### 此设备为什么没有上报？ {#device-silence}
 
 当设备离线或从未上报时，**概览**顶部会显示**此设备为什么没有上报？**。它沿着读数从设备到存储值的路径依次检查，遇到第一个问题即停止，并给出解决该问题的链接：
@@ -190,11 +193,13 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 已连接的设备只有在十分钟内没有存储读数且事件被拒绝时才显示此部分。如果设备在最近十分钟内有活动，但从未存储过读数（例如只发送位置的追踪器），则不显示。凭据缺失或过期只是可能的原因，因为可能由集成代设备发送，所以后面的检查仍会进行。控制台无法完成的检查会标明**未检查**及原因。例如，网关后面的设备使用网关的凭据；不通知断开的连接也无法判定为已断开。凭据和被拒绝事件的检查需要 `device:write`。如果在能够进行的检查中没有发现问题，此部分会列出无法检查的项目，并为读取失败的项目提供**重试**。这时请检查设备一侧：电源、网络或它发送的目标地址。
 
+<GuideShot id="device-silence" alt="从未上报过数据的 Boiler room thermostat 的 Overview 选项卡。Why is this device silent? 列出五项检查：设备已启用；有有效凭据；无法检查其连接；过去 24 小时内没有事件被拒绝；无法检查其指标键。结论建议检查设备的电源、网络和发送地址，并链接到 How to send data。" />
+
 ### Basic {#basic}
 
 **Basic**（基本信息）包含设备的类型、ID、名称和描述。
 
-<GuideShot id="device-detail-basic" alt="设备 Lobby thermostat 的页面，ID bp-therm-001，类型为 Building Pulse Thermostat。右上角是 Disable 和 Delete 按钮。选项卡依次为 Overview、Readings and events、Alarms、Commands、Connection 和 Details。Details 中的 Basic 部分已打开，显示 Device type、灰色的 ID 输入框（提示“The device id; it cannot change.”）、Name 和 Description，以及 Save changes 按钮。" />
+<GuideShot id="device-detail-basic" alt="设备 Lobby thermostat 的页面，ID bp-therm-001，类型为 Building Pulse Thermostat。页眉显示设备为 Online 及其起始时间、上次上报时间、所属客户和区域。右上角是实心星标以及 Start maintenance、Disable 和 Delete 按钮。选项卡依次为 Overview、Readings and events、Alarms、Commands、Connection 和 Details。Details 中的 Basic 部分已打开，显示 Name、Device type、灰色的 ID 输入框、Description、Aliases 和 Save changes 按钮。" />
 
 你可以修改类型、名称和描述，然后选择 **Save changes**（保存更改）。ID 不可更改。
 
@@ -227,7 +232,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 **Connectivity**（连接状态）显示设备是否已连接，以及它最近的读数。
 
-<GuideShot id="device-detail-connectivity" alt="Connectivity 部分。Connectivity 部分显示 Online 徽章、Presence source 为“Inferred from activity”，以及 Last connect、Last activity 和 Last disconnect 行，截图中隐藏了时间。Latest readings 部分列出测量值 co2、humidity、setpoint 和 temperature，其值和更新时间已隐藏。" />
+<GuideShot id="device-detail-connectivity" alt="Connectivity 部分。显示 Online 徽章、Presence source 为“Inferred from activity”，以及 Last presence report、Last connect、Last activity 和 Last disconnect 行，截图中隐藏了时间。Presence timeline 显示“No connect or disconnect has been reported for this device.”。Latest readings 列出测量值 co2、humidity、setpoint 和 temperature，其值和更新时间已隐藏。" />
 
 - 徽章显示 **Online**、**Disconnected** 或 **Offline**。
 - **Presence source**（状态来源）说明状态是如何得知的。**Reported by the transport**（由传输层报告）表示连接本身告知了 DeviceChain。**Inferred from activity**（根据活动推断）表示 DeviceChain 根据设备最近一次发送数据的时间做出判断。
@@ -248,7 +253,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 各页读取至你选定时间范围的那一刻，因此翻页时新事件不会使行发生移动。选择 **Refresh**（刷新）可包含之后到达的事件。更改任何筛选条件都会回到第一页。
 
-<GuideShot id="device-detail-events" alt="Readings and events 选项卡：一张表格，列为 Occurred、Type 和 Source。十行的类型都是 Measurement，来源都是 http1，截图中隐藏了时间。表格下方写着“Showing the 10 most recent events.”。" />
+<GuideShot id="device-detail-events" alt="Readings and events 选项卡。顶部是时间范围（已选 All time）和 Refresh 按钮，其下是事件类型（已选 All types）以及设为 Anything 的 Recorded against 筛选器。下方的表格列为 Occurred、Type 和 Source。每行的类型都是 Measurement，来源都是 http1，截图中隐藏了时间。" />
 
 每一行显示事件发生的时间、类型（如 **Measurement**）以及事件到达时使用的来源。**Monitor → Event history**（事件历史）以相同方式在你可读取的所有设备中搜索，并可按单个设备筛选。
 
@@ -260,15 +265,15 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 **Commands**（命令）用于向这一台设备发送命令，并跟踪已发给它的命令。
 
-<GuideShot id="device-detail-commands" alt="Commands 选项卡。Command 选择器显示“Select a command”，提示为“The commands this device's published profile declares.”，Issue command 按钮不可用。下方的表格列为 Queued、Name、Status 和 Result，显示一条命令 set-setpoint，状态为 SENT，尚无结果。" />
+<GuideShot id="device-detail-commands" alt="Commands 选项卡中的 Commands 部分，其下的 Configuration 和 Updates 处于收起状态。Command 选择器显示“Select a command”，提示为“The commands this device's published profile declares.”，Issue command 按钮不可用。下方的表格列为 Queued、Name、Status 和 Result，显示一条命令 set-setpoint，状态为 Sent，尚无结果。" />
 
 **Command** 选择器会列出设备配置文件声明的命令。选择一条后，控制台会显示其参数表单。
 
-<GuideShot id="device-commands-parameter-form" alt="已选择“Set temperature setpoint (set-setpoint)”的 Commands 选项卡。出现两个参数字段：标记为必填的 setpoint，提示为“Target temperature · in Cel · 10–30”；以及显示“Select a value”的 mode 选择器，提示为“Operating mode”。Issue command 按钮现在可用。" />
+<GuideShot id="device-commands-parameter-form" alt="已选择“Set temperature setpoint (set-setpoint)”的 Commands 部分。出现两个参数字段：标记为必填的 setpoint，提示为“Target temperature · in Cel · 10–30”；以及显示“Select a value”的 mode 选择器，提示为“Operating mode”。Issue command 按钮现在可用。" />
 
 填写参数并选择 **Issue command**（下发命令）。表单会在发送之前按配置文件检查每个值，例如允许的范围。如果配置文件没有声明任何命令，你可以改为输入任意命令名称和可选的载荷。
 
-下方的表格列出设备的命令及其状态（如 **QUEUED**、**SENT** 或 **SUCCESSFUL**）和设备上报的结果。尚未到达设备的命令（**QUEUED**、**HELD** 或 **PARKED**）带有 **Cancel**（取消）按钮。已经发出的命令无法取消。
+下方的表格列出设备的命令及其状态（如 **Queued**（已排队）、**Sent**（已发送）或 **Successful**（成功））和设备上报的结果。尚未到达设备的命令（**Queued**、**Held**（已挂起）或 **Parked**（已暂存））带有 **Cancel**（取消）按钮。已经发出的命令无法取消。
 
 各状态的含义参见[命令](/concepts/commands#command-lifecycle)，发送和跟踪命令的方法参见[发送命令](/guides/sending-commands)。若要一次向多台设备发送命令，请使用命令批次。
 
@@ -276,7 +281,7 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 **Configuration**（配置）显示 DeviceChain 为设备保存、供其应用的设置，以及设备是否已应用。
 
-<GuideShot id="device-detail-configuration" alt="Configuration 部分。一个 Pending 徽章和文字“Revision #3 is waiting to be applied; the device has not reported a revision.”。下方是带 sha256 摘要的 Desired revision #3、显示“Never reported”的 Reported revision，以及 Report status、Reported 和 Last synchronized 的短横线。Declared keys 表列出 setpoint（DOUBLE）、schedule（STRING）和 reportIntervalSeconds（LONG）及其说明。“Undeclared shared attributes”显示 floor 和 zone。底部是 Desired document，一行包含 schedule 和 setpoint 的 JSON。" />
+<GuideShot id="device-detail-configuration" alt="Configuration 部分。一个 Pending 徽章和文字“Revision #3 is waiting to be applied; the device has not reported a revision.”。下方是带 sha256 摘要的 Desired revision #3、显示“Never reported”的 Reported revision，以及 Report status、Reported 和 Last synchronized 的短横线。Declared keys 表列出 setpoint（DOUBLE）、schedule（STRING）和 reportIntervalSeconds（LONG）及其说明。“Undeclared shared attributes”显示 floor 和 zone。接着是 Desired document（一行包含 schedule 和 setpoint 的 JSON）、Copy from another device 选择器和 Revision history。" />
 
 设备的配置是由其共享属性构成的一个小型文档，只包含其配置文件声明的键。每次变更都会生成一个带编号的**修订版本**，并发送给设备。
 
@@ -309,19 +314,19 @@ DeviceChain 如何判断设备是否在线，参见[设备在线状态](/concept
 
 **Credentials** 保存设备连接时用来证明自身身份的凭据。
 
-<GuideShot id="device-detail-credentials" alt="设备 Rooftop AHU 2 return air 的 Credentials 部分。顶部是一个表单，包含设为 ACCESS_TOKEN 的 Type 选择器、带 Generate 按钮的 Access token 输入框和 Add credential 按钮。下方的表格列出两条凭据：ID 为 rooftop-ahu-2 的 MQTT_BASIC，附带说明“Password is set. It cannot be shown.”，已启用，带 Set new password 和 Delete 按钮；以及 ACCESS_TOKEN，截图中隐藏了其 ID，已启用，带 Delete 按钮。" />
+<GuideShot id="device-detail-credentials" alt="设备 Rooftop AHU 2 return air 的 Credentials 部分。顶部是一个表单，包含设为 Access token 的 Type 选择器、带 Generate 按钮的 Access token 输入框和 Add credential 按钮。下方的表格列出两条已启用的凭据：ID 为 rooftop-ahu-2 的 MQTT password，附带说明“Password is set. It cannot be shown.”，带 Set new password 和 Delete 按钮；以及 Access token，附带说明“Access token is set. It cannot be shown.”，带 Set new token 和 Delete 按钮。" />
 
 有三种类型：
 
-- **ACCESS_TOKEN**：设备出示一个令牌。可以粘贴自己的令牌，或选择 **Generate**（生成）。
-- **MQTT_BASIC**：设备使用用户名和密码连接。
-- **X509_CERTIFICATE**：设备出示客户端证书。你登记证书并指明它必须链接到的信任锚（参见[预配与信任锚](./provisioning-and-trust-anchors.md)）。
+- **Access token**（访问令牌，API 中为 `ACCESS_TOKEN`）：设备出示一个令牌。可以粘贴自己的令牌，或选择 **Generate**（生成）。之后可用 **Set new token**（设置新令牌）更换。
+- **MQTT password**（MQTT 密码，`MQTT_BASIC`）：设备使用用户名和密码连接。
+- **X.509 certificate**（X.509 证书，`X509_CERTIFICATE`）：设备出示客户端证书。你登记证书并指明它必须链接到的信任锚（参见[预配与信任锚](./provisioning-and-trust-anchors.md)）。
 
 选择 **Type**（类型），填写字段，然后选择 **Add credential**（添加凭据）。一台设备可以有多个凭据。**Delete** 会移除其中一个，此后设备无法再用它进行认证。
 
 MQTT 密码只显示一次：在你添加凭据之后，或选择 **Set new password**（设置新密码）更改之后。平台只保存单向摘要，因此永远无法再次显示该密码。
 
-<GuideShot id="device-credentials-shown-once" alt="Credentials 部分，其中有一个高亮框，标题为“New password set”。内容写着“Copy it now. You won't see this password again; the old one no longer works.”，随后显示用户名 rooftop-ahu-2 和带复制按钮的新密码，以及 Done 按钮。" />
+<GuideShot id="device-credentials-shown-once" alt="Credentials 部分，其中有一个高亮框，标题为“New password set”。内容写着“Copy it now. You won't see this password again; the old one no longer works.”，随后显示用户名 rooftop-ahu-2 和带复制按钮的新密码（截图中已隐藏），以及 Done 按钮。" />
 
 复制密码并交给设备，然后选择 **Done**（完成）。设置新密码后，旧密码在保存的那一刻就会失效。
 

@@ -42,7 +42,7 @@ export function StartReady({ change, refresh, action }: Props) {
   </div>;
 }
 
-export function ChangeControls({ change, refresh, action, operate }: Props & { operate: boolean }) {
+export function ChangeControls({ change, refresh, action, operate, byIntent = false }: Props & { operate: boolean; byIntent?: boolean }) {
   const { t } = useTranslation('bulkChanges');
   const { token, dispatch } = change;
   const [aborting, setAborting] = useState(false);
@@ -73,7 +73,7 @@ export function ChangeControls({ change, refresh, action, operate }: Props & { o
     </div>}
     {dispatch === 'PAUSED' && canaryFailed && <p>{t('canaryFailed')}</p>}
     {dispatch === 'PAUSED' && canaryAmbiguous && <p>{t('canaryAmbiguous')}</p>}
-    {dispatch === 'PAUSED' && !canaryFailed && operate && !aborting && <Resume change={change} refresh={refresh} action={action} />}
+    {dispatch === 'PAUSED' && !canaryFailed && operate && !byIntent && !aborting && <Resume change={change} refresh={refresh} action={action} />}
   </div>;
 }
 

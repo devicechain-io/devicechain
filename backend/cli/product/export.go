@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"sigs.k8s.io/yaml"
 )
@@ -83,6 +84,11 @@ func PlanBundle(ctx context.Context, c Client, ep Endpoints, b *Bundle, o Option
 	for _, p := range b.Profiles {
 		if l.OutcomeUnserved && p.Outcome != nil {
 			return nil, fmt.Errorf("profile %q has an outcome section, which this instance does not serve: upgrade it, or remove the section from the bundle", p.Token)
+		}
+	}
+	if !o.NoPublish && slices.ContainsFunc(b.Profiles, func(p Profile) bool { return len(windowAverages(p)) > 0 }) {
+		if l.LiveAverages, err = liveAverages(ctx, c, ep); err != nil {
+			return nil, fmt.Errorf("reading the tenant: %w", err)
 		}
 	}
 	return BuildPlan(b, l, c, ep, o), nil

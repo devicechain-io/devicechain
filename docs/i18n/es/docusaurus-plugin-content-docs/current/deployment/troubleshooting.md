@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # Solución de problemas y operaciones habituales {#troubleshooting}
 
 Empieza por el síntoma de la tabla. Si ya tienes una alerta activa, consulta su

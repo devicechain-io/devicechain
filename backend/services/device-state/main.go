@@ -202,6 +202,8 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		// The inactivity sweep spans all tenants, so only group 0 runs it.
 		if group > 0 {
 			opts = append(opts, processor.WithoutInactivityMonitor())
+		} else {
+			opts = append(opts, processor.WithAverages(nmgr))
 		}
 		sp := newStateProcessor(reader, opts...)
 		if err := sp.Initialize(context.Background()); err != nil {

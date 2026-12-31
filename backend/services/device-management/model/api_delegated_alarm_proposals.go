@@ -55,16 +55,24 @@ type DelegatedAlarmACKRequest struct {
 	Rationale   string
 }
 
-type delegatedAlarmTarget struct {
-	AlarmToken string    `json:"alarmToken"`
-	AlarmID    uint      `json:"alarmId"`
-	RaisedAt   time.Time `json:"raisedAt"`
+type alarmCycle struct {
+	AlarmID  uint      `json:"alarmId"`
+	RaisedAt time.Time `json:"raisedAt"`
 	// ContributorVersion advances on every change to the alarm's contributor set, a
 	// reactivation included. RaisedAt alone can repeat: a delayed raise from another rule
 	// can open a fresh cycle on the same row with the same event time.
-	ContributorVersion uint   `json:"contributorVersion"`
-	DeviceToken        string `json:"deviceToken"`
-	DeviceID           uint   `json:"deviceId"` // Device recreation always allocates a new row ID.
+	ContributorVersion uint `json:"contributorVersion"`
+}
+
+func cycleOfAlarm(a *Alarm) alarmCycle {
+	return alarmCycle{AlarmID: a.ID, RaisedAt: a.RaisedTime.UTC(), ContributorVersion: a.ContributorVersion}
+}
+
+type delegatedAlarmTarget struct {
+	AlarmToken string `json:"alarmToken"`
+	alarmCycle
+	DeviceToken string `json:"deviceToken"`
+	DeviceID    uint   `json:"deviceId"` // Device recreation always allocates a new row ID.
 }
 
 type delegatedAlarmTerms struct {
@@ -321,7 +329,7 @@ func visibleDelegatedAlarmChunk(tx *gorm.DB, ctx context.Context, caller delegat
 			continue
 		}
 		visible[alarm.Token] = delegatedAlarmTarget{
-			AlarmToken: alarm.Token, AlarmID: alarm.ID, RaisedAt: alarm.RaisedTime.UTC(), ContributorVersion: alarm.ContributorVersion,
+			AlarmToken: alarm.Token, alarmCycle: cycleOfAlarm(&alarm.Alarm),
 			DeviceToken: alarm.DeviceToken, DeviceID: alarm.OriginatorId,
 		}
 	}

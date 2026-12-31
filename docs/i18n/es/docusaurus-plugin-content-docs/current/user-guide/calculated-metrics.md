@@ -23,7 +23,9 @@ de tu instancia puede cambiar ese número para el nivel de tu inquilino, o desac
   juntos en una sola medición, otras métricas **calculadas** del mismo perfil (consulta [Encadenar
   métricas calculadas](#chaining-calculated-metrics)) y, opcionalmente, números que lleva el
   **propio dispositivo**, como un factor de calibración (consulta [Constantes del
-  dispositivo](#device-constants)). Nunca lee una lectura anterior, otro dispositivo ni el reloj.
+  dispositivo](#device-constants)). Nunca lee una lectura anterior, otro dispositivo ni el reloj. La
+  única excepción es una vista previa que solo funciona con lecturas almacenadas: consulta
+  [Promedios en una ventana de tiempo](#time-window-averages).
 - Una **lectura** (una muestra) son todas las mediciones que un mensaje trae para el mismo instante,
   sin importar cómo las haya dividido el dispositivo en entradas. Un dispositivo que envía una
   métrica por entrada, como los dispositivos Sparkplug y LwM2M, también obtiene el cálculo de una
@@ -146,7 +148,9 @@ problemas a la vez. Se rechaza un perfil cuando:
 - el Mín. de una métrica calculada es mayor que su Máx., declara valores permitidos, o su tipo de
   datos no es Double, Integer ni Boolean;
 - una clave está declarada dos veces;
-- el perfil tiene más métricas calculadas de las que permite el nivel de tu inquilino.
+- el perfil tiene más métricas calculadas de las que permite el nivel de tu inquilino;
+- una fórmula calcula un promedio [en una ventana de tiempo](#time-window-averages), una vista previa
+  que todavía no se puede publicar.
 
 ## Métricas calculadas en la vista previa de una regla
 
@@ -287,6 +291,55 @@ metadatos del dispositivo como un número JSON con el mismo nombre, mediante el 
 - Cada dispositivo tiene sus propias constantes, así que dos dispositivos del mismo tipo pueden
   tener valores distintos, y la misma fórmula da a cada uno su propio resultado.
 
+### Promedios en una ventana de tiempo (vista previa) {#time-window-averages}
+
+:::note Vista previa
+Puedes escribir una fórmula así, guardarla como borrador y probarla con lecturas almacenadas. Un
+perfil que la tenga **todavía no se puede publicar**, así que no se ejecuta con las lecturas que
+llegan, y las reglas, las alarmas y los gráficos en vivo no pueden usarla. Esto puede cambiar en una
+versión menor.
+:::
+
+`window.avg(temp, "15m")` es el promedio de `temp` en los 15 minutos que terminan en la lectura
+actual, incluida esta. Todas las lecturas cuentan igual. Una lectura con exactamente 15 minutos de
+antigüedad ya no cuenta:
+
+| Hora | `temp` | `window.avg(temp, "15m")` |
+| --- | --- | --- |
+| 10:00 | 20 | 20 |
+| 10:05 | 40 | 30 |
+| 10:10 | 30 | 30 |
+| 10:15 | 50 | 40 |
+
+A las 10:15 la lectura de las 10:00 ya salió de la ventana, así que el promedio es el de 40, 30 y 50.
+
+- El primer argumento es **un número medido** del perfil. Para una clave que no es un identificador
+  simple, escribe `window.avg(m["flow-rate"], "1h")`.
+- El segundo es una duración en minutos u horas enteros, de `"1m"` a `"24h"`.
+- Puedes hacer cálculos con el resultado, como en `temp - window.avg(temp, "1h")`. El resultado es un
+  double.
+- Una fórmula tiene como máximo un promedio y no lee [constantes del dispositivo](#device-constants)
+  junto a él. Ninguna otra métrica calculada puede leer una métrica que lo use. Un perfil tiene como
+  máximo 8 ventanas distintas.
+
+Para probarla, usa «Probar con el historial reciente», como se explica en [Probar una fórmula con el
+historial reciente](#probar-una-fórmula-con-el-historial-reciente). No hay muestra escrita a mano,
+porque una sola muestra no tiene lecturas anteriores. El panel lee hasta una ventana antes del
+intervalo elegido, para que los primeros puntos tengan su promedio completo, y esas lecturas cuentan
+para sus límites. Los promedios son una **estimación**: las lecturas se toman en el orden en que
+ocurrieron y pueden incluir lecturas reparadas después. El panel deja fuera un punto, sin contarlo
+como omitido, cuando:
+
+- el historial leído no cubre la ventana completa anterior, como al principio de un intervalo de 168
+  horas;
+- la métrica promediada falta en esa lectura o no tiene un valor válido;
+- su ventana contiene más de 1024 lecturas. Usa una ventana más corta para un dispositivo que envía
+  lecturas con frecuencia.
+
+Una métrica guardada lleva la insignia **Solo historial** en la lista de métricas.
+**Crear panel** y las sugerencias de reglas la dejan fuera, un [relleno](#backfilling-history) nunca
+la rellena y `dcctl product apply` [rechaza publicarla](../guides/product-as-code.md#apply).
+
 ### Tipos {#types}
 
 Una fórmula se comprueba contra el tipo de datos de la métrica, y las comprobaciones son estrictas:
@@ -304,8 +357,9 @@ Una fórmula se comprueba contra el tipo de datos de la métrica, y las comproba
 
 ### No disponible
 
-Cadenas de texto (salvo como clave en `m["clave"]`), listas, mapas, tiempo y duraciones,
-aleatoriedad, comprensiones, expresiones regulares y cualquier cosa que mire fuera de la lectura.
+Cadenas de texto (salvo como clave en `m["clave"]` y como duración de una ventana de tiempo),
+listas, mapas, tiempo y duraciones, aleatoriedad, comprensiones, expresiones regulares y cualquier
+otra cosa que mire fuera de la lectura.
 
 ## Cuando una fórmula no produce valor {#when-a-formula-produces-no-value}
 

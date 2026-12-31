@@ -79,9 +79,11 @@ import { useCurrentTenant } from '@/auth/TenantProvider';
 import { useBrandingLogoSrc } from '@/lib/useBrandingLogo';
 import { eligibleSources } from '@/routes/approvals/inbox/eligibility';
 import { bulkAccess } from '@/routes/bulk-changes/access';
+import { outcomeAccess } from '@/routes/outcome-intents/access';
 import { useFavourites } from '@/routes/favourites/useFavourites';
 import { hasAuthority, isScoped, type DecodedClaims } from '@devicechain/client';
 import { NavUser } from '@/routes/NavUser';
+import { AREA, useAreaStatus } from '@/lib/capabilities';
 import { useUpdateAccess } from '@/lib/updateAuthority';
 import { useBuildingsHere } from '@/lib/buildings-here';
 import { lazyRetry } from '@/lib/lazyRetry';
@@ -184,6 +186,7 @@ export const NAV: NavNode[] = [
     icon: Wrench,
     items: [
       { labelKey: 'bulkChanges', href: '/bulk-changes', icon: ScrollText, requires: 'device:read' },
+      { labelKey: 'outcomeIntents', href: '/outcome-intents', icon: SlidersHorizontal },
       // A command batch is a fleet WRITE — one command fanned out to many devices —
       // so it stands beside the other ways to act on many.
       // command:read is command-delivery's own authority, not device:read: an
@@ -339,8 +342,10 @@ export function navLeaves(nodes: readonly NavNode[] = NAV): NavLeaf[] {
 const WaitingCount = lazy(() => import('@/routes/approvals/inbox/WaitingCount'));
 const Favourites = lazyRetry(() => import('@/routes/favourites/Favourites'));
 
-function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean, buildingsVisible: boolean): boolean {
+function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boolean, approverVisible: boolean, hidden?: string, buildingsVisible?: boolean): boolean {
+  if (leaf.href === hidden) return false;
   if (leaf.href === '/bulk-changes') return bulkAccess(claims).read;
+  if (leaf.href === '/outcome-intents') return outcomeAccess(claims).page;
   if (isScoped(claims) && !leaf.scoped) return false;
   if (leaf.href === '/approvals' && approverVisible) return true;
   if (leaf.gate === 'updates' && !updatesVisible) return false;
@@ -351,12 +356,12 @@ function canSee(leaf: NavLeaf, claims: DecodedClaims | null, updatesVisible: boo
 // Drop nav the user can't use: leaves they lack the authority for, then any sub-group and any
 // section left with nothing visible. Pages stay fail-closed server-side regardless; this just
 // avoids advertising what would only return "forbidden".
-export function visibleNav(claims: DecodedClaims | null, updatesVisible: boolean, approverVisible = false, buildingsVisible = false): NavNode[] {
+export function visibleNav(claims: DecodedClaims | null, updatesVisible: boolean, approverVisible = false, hidden?: string, buildingsVisible = false): NavNode[] {
   return NAV.flatMap<NavNode>((node) => {
-    if (isLeaf(node)) return canSee(node, claims, updatesVisible, approverVisible, buildingsVisible) ? [node] : [];
+    if (isLeaf(node)) return canSee(node, claims, updatesVisible, approverVisible, hidden, buildingsVisible) ? [node] : [];
     const items = node.items.flatMap<NavItem>((item) => {
-      if (isLeaf(item)) return canSee(item, claims, updatesVisible, approverVisible, buildingsVisible) ? [item] : [];
-      const children = item.children.filter((c) => canSee(c, claims, updatesVisible, approverVisible, buildingsVisible));
+      if (isLeaf(item)) return canSee(item, claims, updatesVisible, approverVisible, hidden, buildingsVisible) ? [item] : [];
+      const children = item.children.filter((c) => canSee(c, claims, updatesVisible, approverVisible, hidden, buildingsVisible));
       return children.length > 0 ? [{ ...item, children }] : [];
     });
     return items.length > 0 ? [{ ...node, items }] : [];
@@ -399,7 +404,9 @@ export function useVisibleNav() {
   // Agent proposals wait on the instance and the policy; everything else in the inbox only on what this person may decide.
   const decides = eligibleSources(claims, area => area === 'update-management' && !updates.present)
     .some(source => !['alarms', 'commands', 'intentProposals'].includes(source));
-  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)), buildings === 'on');
+  // Offered unless the instance is known to run no automation. Its address works either way, for Stop.
+  const automation = useAreaStatus(AREA.automation);
+  return visibleNav(claims, updates.canRead, decides || !!approvalAccess.current?.instanceEnabled && (approvalAccess.current.canApprove || readsWithoutStanding(claims)), automation === 'absent' ? '/outcome-intents' : undefined, buildings === 'on');
 }
 
 export function AppSidebar({ nav }: { nav: NavNode[] }) {
@@ -564,7 +571,7 @@ function NavLeafLink({ leaf, pathname }: { leaf: NavLeaf; pathname: string }) {
           // The count takes the badge's place: German and Spanish do not fit both on one line.
           <ErrorBoundary fallback={() => preview}><Suspense fallback={preview}><WaitingCount>{preview}</WaitingCount></Suspense></ErrorBoundary>
         )}
-        {leaf.labelKey === 'solutionSetup' && preview}
+        {(leaf.labelKey === 'solutionSetup' || leaf.labelKey === 'outcomeIntents') && preview}
       </Link>
     </SidebarMenuSubButton>
   );

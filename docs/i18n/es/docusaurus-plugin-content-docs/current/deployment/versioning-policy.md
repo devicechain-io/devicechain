@@ -123,10 +123,10 @@ servicio de agentes (`ServiceAccountCreateRequest.agent`) y los permisos de sus 
 `ServiceAccount.roles`; y las operaciones de propuestas de agentes (`proposeAlarmAction`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals`, `agentProposal`) y `proposeCommand`,
 `approveAgentProposal`, `rejectAgentProposal`, `agentProposals` y `agentProposal` de command-delivery
-(consulta [Acciones de agentes](../concepts/mcp.md#agent-actions)); promoción: **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
+(consulta [Acciones de agentes](../concepts/mcp.md#agent-actions)); promoción: **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Cuando están habilitadas, MCP ofrece las herramientas de propuesta en vista previa `propose_alarm_action`
 `propose_command` (que llama a `proposeCommand`), `propose_bulk_change` (que llama a `proposeBulkChange`) y `propose_intent` (que llama a `proposeIntent`), además de `get_proposal` y `list_my_proposals` para leer propuestas.
-Su condición de promoción es **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
+Se promoverán **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 Las personas aprueban en la consola; MCP no ofrece herramientas de aprobación, rechazo ni ejecución.
 Las herramientas MCP de lectura ordinarias siguen en el catálogo no cubierto anterior.
 
@@ -146,14 +146,14 @@ La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBre
 `approveAutomationReviewPolicyChange`, `cancelAutomationReviewPolicyChange`, `runAutomationReview`,
 `approveAutomationReview` y `rejectAutomationReview` de device-management, y `compareRuleVersions`
 de event-processing (solo para la identidad de servicio; consulta [Revisión de cambios de automatización](../concepts/automation-change-review.md));
-promoción: **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
+promoción: **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
 **Reconocimiento delegado de alarmas (Preview).** Las consultas `delegatedAlarmAckProposalAuthority` y
 `delegatedAlarmAckReviewAuthority` de user-management devuelven null a menos que estén habilitadas.
 En device-management, quien propone usa `previewDelegatedAlarmAck` y `submitDelegatedAlarmAck`, y
 consulta sus comprobantes con `delegatedAlarmAckReceipt` o `delegatedAlarmAckReceipts`. Quien revisa
 usa `delegatedAlarmAckForReview`, `approveDelegatedAlarmAck` y `rejectDelegatedAlarmAck`.
-Todo el flujo queda **previsto para v2.1, después de que las aprobaciones pasen a un modelo común de aprobación**.
+Todo el flujo se promoverá **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
 **Planos de edificios (vista previa).** En device-management: las consultas `buildings`, `buildingsByToken`, `publishedBuilding`,
 `buildingView`, `buildingReportedPositions`, `buildingVersions`, `buildingVersion` y `buildingDraft`; las mutaciones `createBuilding`, `saveBuildingDraft`, `refreshBuildingFrame`,
@@ -294,7 +294,7 @@ En **v1.17** el gestor de flota entra en vista previa: el tipo `FleetManager`
 `dcctl fleet-manager install` y `dcctl fleet-manager uninstall` con sus opciones y su salida.
 En esta versión el gestor de flota es solo de observación. La cobertura se aplica desde **v2.0**, la primera versión después de las dos versiones menores predeterminadas. Consulta [Gestor de flota](./fleet-manager.md).
 
-**Siguen en vista previa en v2.0.** Las cuatro superficies de aprobación anteriores (acciones de agentes con las herramientas de propuesta de MCP, revisión de automatización y confirmación delegada de alarmas) y la ejecución opcional de `config.set` contra una instantánea tienen como objetivo v2.1: las aprobaciones cuando usen el modelo común y la ejecución sobre instantáneas cuando supere su calificación. Hasta entonces ninguna está cubierta. Los demás tipos de cambios masivos y límites de nivel de la tabla anterior, el proveedor de flota, la activación de intenciones, las retenciones de control pendientes y su aplicación, y las escrituras del cerco de despliegue siguen en vista previa y se revisan para su promoción en v2.2. `dcctl usage export --include-admissions` también sigue en vista previa.
+**Siguen en vista previa en v2.0.** Las cuatro superficies de aprobación anteriores (acciones de agentes con las herramientas de propuesta de MCP, revisión de automatización y confirmación delegada de alarmas) y la ejecución opcional de `config.set` contra una instantánea tienen como objetivo una versión menor posterior: las aprobaciones cuando usen el modelo común y la ejecución sobre instantáneas cuando supere su calificación. Hasta entonces ninguna está cubierta. Los demás tipos de cambios masivos y límites de nivel de la tabla anterior, el proveedor de flota, la activación de intenciones, las retenciones de control pendientes y su aplicación, y las escrituras del cerco de despliegue siguen en vista previa y se revisan para su promoción en v2.2. `dcctl usage export --include-admissions` también sigue en vista previa.
 
 ## Rutas de actualización admitidas {#upgrade-paths}
 

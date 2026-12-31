@@ -40,10 +40,11 @@ type allowlist struct {
 	refs    map[int]struct{}
 	guarded map[int]struct{}
 	// crefs and cguarded are the same for the device's constants, by name.
-	crefs    map[string]struct{}
-	cguarded map[string]struct{}
-	window   WindowAverage
-	errs     []string
+	crefs      map[string]struct{}
+	cguarded   map[string]struct{}
+	window     WindowAverage
+	windowCall celast.Expr
+	errs       []string
 }
 
 // walked is what the allowlist walk derives from an admitted expression: the input
@@ -139,7 +140,7 @@ func (w *allowlist) expr(e celast.Expr, conv Type) {
 		}
 		w.mAccess(sel.FieldName(), sel.IsTestOnly(), conv)
 	case celast.CallKind:
-		w.call(e.AsCall(), conv)
+		w.call(e, conv)
 	case celast.ListKind:
 		w.fail("lists are not allowed")
 	case celast.MapKind:
@@ -154,7 +155,8 @@ func (w *allowlist) expr(e celast.Expr, conv Type) {
 }
 
 // call checks one function call.
-func (w *allowlist) call(call celast.CallExpr, conv Type) {
+func (w *allowlist) call(e celast.Expr, conv Type) {
+	call := e.AsCall()
 	fn := call.FunctionName()
 	args := call.Args()
 	if call.IsMemberFunction() {
@@ -163,6 +165,7 @@ func (w *allowlist) call(call celast.CallExpr, conv Type) {
 	}
 	switch fn {
 	case "window.avg":
+		w.windowCall = e
 		w.average(args)
 		return
 	case operators.Index:

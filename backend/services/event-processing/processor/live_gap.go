@@ -196,8 +196,10 @@ func (rp *ResolvedEventsProcessor) fillRange(from, to uint64) (err error) {
 
 	var sinceCheckpoint uint64
 	last := from - 1
+	loseEvicted := rp.loseEvicted(reader)
 	for {
 		m, err := reader.Read(rp.pctx())
+		loseEvicted()
 		if errors.Is(err, io.EOF) {
 			break
 		}

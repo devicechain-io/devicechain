@@ -340,6 +340,11 @@ func Upgrade(ctx context.Context, provider Provider, opts UpgradeOptions) (err e
 		return err
 	}
 
+	// Averages over a time window need every reader of a reading at v2.2. See liveaverages.go.
+	if err := precheckLiveAverages(ctx, typed, st); err != nil {
+		return err
+	}
+
 	// Asked before the first write: a cluster whose Alertmanager reads no Secret of ours has
 	// nothing for the alert flags to change, and finding that out after the services moved
 	// would leave an upgrade that did half of what was asked.

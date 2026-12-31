@@ -40,7 +40,7 @@
   "result": "Ergebnis",
   "executedResult": "Aktion ausgeführt: {{action}} ({{count}} Alarme).",
   "refused": "Die Aktion wurde abgelehnt. Es wurde nichts geändert; keine Alarme wurden quittiert oder zurückgesetzt.",
-  "dependencyChanged": "Die Alarme haben sich seit der Erstellung dieses Vorschlags geändert (DEPENDENCY_CHANGED). Prüfen Sie die Alarme und fordern Sie bei Bedarf einen neuen Vorschlag an.",
+  "dependencyChanged": "Ein Alarm ist nicht mehr so wie bei der Erstellung dieses Vorschlags (DEPENDENCY_CHANGED): Er wurde erneut ausgelöst, bestätigt oder zurückgesetzt, oder eine weitere Regel hat ihn ebenfalls ausgelöst oder löst ihn nicht mehr aus. Es wurde nichts ausgeführt. Prüfen Sie die Alarme und fordern Sie bei Bedarf einen neuen Vorschlag an.",
   "refusalReason": "Eine Ausführungsprüfung hat die Aktion abgelehnt: {{reason}}.",
   "actionsOffReason": "Agentenaktionen sind ausgeschaltet ({{reason}}).",
   "suspendedReason": "Der Betreiber hat Agentenaktionen ausgesetzt ({{reason}}).",

@@ -656,7 +656,7 @@ func inputWarnings(p Params, scoped []runtime.ScopedRule, res *Result) []string 
 		}
 		if !any {
 			res.Warnings = append(res.Warnings, fmt.Sprintf(
-				"rule %q watches %s, which no supplied event carries, so it cannot fire", token, strings.Join(watched, ", ")))
+				"rule %q watches %s, which no supplied event carries, so it cannot fire; evaluation does not calculate window averages from supplied readings", token, strings.Join(watched, ", ")))
 		}
 	}
 	return attrRules

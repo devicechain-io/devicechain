@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-device-management/model"
 	esmodel "github.com/devicechain-io/dc-event-sources/model"
 	"github.com/devicechain-io/dc-microservice/calcfield"
@@ -310,4 +311,52 @@ func TestCalculatedMetricsWithNoMetricsWired(t *testing.T) {
 	profile := meterResolution(calculatedDef(5, "power_kw", model.MetricDouble, "", "voltage * current"))
 	got := resolveSamples(t, profile, nil, map[string]string{"voltage": "2", "power_kw": "1"})
 	assert.Equal(t, []string{"voltage"}, names(got.Entries[0].Entries))
+}
+
+func TestResolverCarriesAverageOnlyWithItsMetric(t *testing.T) {
+	api := stampTestApi(t, 0)
+	avg := calculatedDef(9, "warm", model.MetricDouble, "Cel", `window.avg(temp, "15m") + offset`)
+	avg.MinValue = sql.NullFloat64{Valid: true}
+	avg.MaxValue = sql.NullFloat64{Float64: 80, Valid: true}
+	api.MetricDefsResult = []*model.MetricDefinition{
+		measured(1, "temp", model.MetricDouble, "Cel"),
+		measured(2, "offset", model.MetricDouble, "Cel"), avg,
+		calculatedDef(10, "twice", model.MetricDouble, "Cel", "offset * 2.0"),
+	}
+	sample := &esmodel.UnresolvedMeasurementsPayload{Entries: []esmodel.UnresolvedMeasurementsEntry{
+		{Measurements: map[string]string{"offset": "3"}},
+	}}
+	event := &esmodel.UnresolvedEvent{Device: "TEST-123", EventType: eventtype.Measurement, Payload: sample}
+	require.Empty(t, resolveOne(t, api, event).Averages)
+	sample.Entries = append(sample.Entries, esmodel.UnresolvedMeasurementsEntry{Measurements: map[string]string{"temp": "22"}})
+	got := resolveOne(t, api, event)
+	require.Len(t, got.Averages, 1)
+	a := got.Averages[0]
+	require.Equal(t, "warm", a.Key)
+	require.Equal(t, avg.Expression.String, a.Expression)
+	require.Equal(t, "DOUBLE", a.DataType)
+	require.EqualValues(t, 9, a.Classifier)
+	require.Equal(t, "Cel", *a.Unit)
+	require.Equal(t, "Cel", *a.MetricUnit)
+	require.Equal(t, 0.0, *a.Min)
+	require.Equal(t, 80.0, *a.Max)
+	require.Len(t, a.Inputs, 2)
+	require.Equal(t, "temp", a.Inputs[0].Key)
+	require.Equal(t, "DOUBLE", a.Inputs[0].DataType)
+	require.Equal(t, "offset", a.Inputs[1].Key)
+	require.Nil(t, a.FutureSkewSeconds, "no more than the default")
+
+	rez := NewEventResolver(1, api, config.AuthModeOptional, EventTimePolicy{MaxFutureSkew: 10 * time.Minute}, nil, nil, nil, nil, nil, nil)
+	device := deviceWithToken("TEST-123")
+	device.DeviceTypeId = 77
+	wide, _, err := rez.HandleStandardEvent(context.Background(), device, event)
+	require.NoError(t, err)
+	require.EqualValues(t, 600, wide[0].Resolved.Averages[0].GetFutureSkewSeconds())
+	require.Equal(t, "DOUBLE", a.Inputs[1].DataType)
+	require.Nil(t, got.AverageOf)
+	var all []string
+	for _, entry := range got.Payload.(*resolvedevent.ResolvedMeasurementsPayload).Entries {
+		all = append(all, names(entry.Entries)...)
+	}
+	require.ElementsMatch(t, []string{"temp", "offset", "twice*"}, all)
 }

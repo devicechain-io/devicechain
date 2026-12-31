@@ -308,7 +308,9 @@ type ResolvedEvent struct {
 	Payload       interface{}
 
 	// UnitGeneration pins the authenticated source unit. Nil is unknown, zero is the original unit.
-	UnitGeneration *uint64 `json:",omitempty"`
+	UnitGeneration *uint64           `json:",omitempty"`
+	Averages       []*PWindowAverage `json:",omitempty"`
+	AverageOf      *PAverageOf       `json:",omitempty"`
 }
 
 // GroupRef is one rule-scoped dynamic-group version an event is stamped as belonging

@@ -765,12 +765,12 @@ desactivado:
 | --- | --- | --- | --- | --- | --- |
 | 1000 o menos | 1 GiB | 1 GiB | 1 GiB | 16Gi (el valor por defecto) | 16Gi |
 | 5000 | 1,6 GiB | 1,6 GiB | 1,9 GiB | 16Gi | 16Gi |
-| 10 000 | 3,2 GiB | 3,2 GiB | 3,8 GiB | 23Gi | 24Gi |
+| 10 000 | 3,2 GiB | 3,2 GiB | 3,8 GiB | 22Gi | 24Gi |
 | 20 000 | 6,4 GiB | 6,4 GiB | 7,5 GiB | 34Gi | 36Gi |
 
 «Volumen que cabe» es el menor volumen cuyo `max_file_store` aloja la reserva, junto con los demás
-flujos, los almacenes de la pasarela MQTT y los cubos clave-valor (unos 8,9 GiB en conjunto con los
-valores por defecto); la fila de 5 000 lo supera por menos de 100 MiB. Usa la cifra mayor, que deja
+flujos, los almacenes de la pasarela MQTT y los cubos clave-valor (unos 8,8 GiB en conjunto con los
+valores por defecto); la fila de 10 000 lo supera por menos de 100 MiB. Usa la cifra mayor, que deja
 espacio para los flujos y cubos que añadan versiones posteriores. `dcctl` no tiene ninguna opción para
 el volumen de JetStream. La reclamación de volumen de un StatefulSet no se puede cambiar en el sitio,
 así que ampliarlo es un paso manual:
@@ -1476,7 +1476,7 @@ confirma, incluido el tiempo, hasta `projection.lingerMillis`, que espera a que 
 | --- | --- | --- |
 | `projection.writers` | `4` | Escritores en paralelo, cada uno con una conexión a la base de datos mientras fusiona. Debe ser menor que `rdbConfiguration.maxOpenConnections` (20 si no se indica). |
 | `projection.coalesceWindowMillis` | `0` | Ventana máxima para fusionar entre lotes eventos repetidos del mismo inquilino y dispositivo en una réplica. Admite de `0` a `500` ms. Usa `150` para una ventana breve o `0` para el procesamiento por lotes habitual. |
-| `projection.deviceAffinity` | `off` | Ajuste de arranque. Déjalo en `off`: la versión 1.13 sigue negándose a dar servicio con `on`, porque los escritores por dispositivo no están en esta compilación. Omite la clave durante una actualización gradual desde la versión 1.11. |
+| `projection.deviceAffinity` | `off` | Ajuste de arranque. Déjalo en `off`: esta versión sigue negándose a dar servicio con `on`, porque los escritores por dispositivo no están en esta compilación. |
 | `projection.maxBatch` | `64` | Máximo de entregas recogidas por lote de entrada, de `1` a `64`. `1` recoge una entrega cada vez. La fusión entre lotes puede combinar miembros de varios lotes de entrada. |
 | `projection.lingerMillis` | `10` | Cuánto espera un escritor a más eventos antes de fusionar un lote incompleto, hasta `1000`. Los escritores se turnan para recibir un lote, así que la espera llena un solo lote al ritmo total de la réplica. Un escritor que encuentra eventos esperando no espera. `0` fusiona lo que ya está esperando. |
 
@@ -1523,8 +1523,8 @@ base de datos y, en el registro de `device-state`, `Giving up on`, que indica la
 dispositivo.
 
 `ProjectionRelaySourceDataLoss` (critical) solo existe en una instancia con la afinidad de
-device-state activada (`projection.deviceAffinity`, desactivada de forma predeterminada; en la
-versión 1.13 no puede dar servicio, así que esta alerta está inactiva en esta compilación). Salta cuando un evento resuelto que el retransmisor de afinidad aún no
+device-state activada (`projection.deviceAffinity`, desactivada de forma predeterminada; en esta
+versión no puede dar servicio, así que esta alerta está inactiva). Salta cuando un evento resuelto que el retransmisor de afinidad aún no
 había guardado como avance desaparece de su flujo de origen, por retención o por una purga, y ningún
 borrado de inquilino registrado lo explica. El retransmisor detiene ese origen en lugar de saltarse
 trabajo que nunca entregó. Revisa los límites de retención y de almacenamiento del flujo de origen, y

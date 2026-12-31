@@ -19,6 +19,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
 	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dc-microservice/transport"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -184,6 +185,34 @@ func stopped(out []Observation) error {
 	return ErrIncomplete
 }
 
+// currentUnit matches the reading to the physical unit the target is pinned to. An
+// ordinary MQTT connection never marks its unit, so an unmarked reading belongs to
+// the original unit. It never counts for a device that was replaced: its generation is
+// the replacement's journal ID. A pending replacement is refused by OutcomeFacts.
+func currentUnit(e *resolvedevent.ResolvedEvent, generation uint64) bool {
+	if e.UnitGeneration == nil {
+		return generation == 0
+	}
+	return *e.UnitGeneration == generation
+}
+
+// fromDevice accepts a reading whose message carried the device's own credential, or
+// one from a connection this platform authenticated as the device. Sparkplug and LwM2M
+// share the second kind but always stamp a minted source, so the source tells them
+// apart. The resolver records no principal ID for that kind.
+func fromDevice(e *resolvedevent.ResolvedEvent) bool {
+	if e.SenderPrincipalKind == nil {
+		return false
+	}
+	switch *e.SenderPrincipalKind {
+	case resolvedevent.PrincipalKind_DEVICE_DIRECT:
+		return e.SenderPrincipalId == e.SourceDeviceToken
+	case resolvedevent.PrincipalKind_BROKER_TOPIC_ASSERTED:
+		return e.SenderPrincipalId == "" && e.Source != "" && !transport.IsMinted(transport.Of(e.Source))
+	}
+	return false
+}
+
 func collect(ctx context.Context, tenant string, targets map[string]Target, pos Position, member uint32, e *resolvedevent.ResolvedEvent, out *[]Observation) bool {
 	if ctx.Err() != nil {
 		return false
@@ -191,10 +220,8 @@ func collect(ctx context.Context, tenant string, targets map[string]Target, pos 
 	p, ok := e.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
 	target, found := targets[e.SourceDeviceToken]
 	if !ok || !found || e.SourceDeviceDisabled || e.DeviceIncarnation == 0 || e.DeviceIncarnation != target.Incarnation ||
-		e.UnitGeneration == nil || *e.UnitGeneration != target.UnitGeneration ||
-		e.ProfileVersionToken == "" || e.ProfileVersionToken != target.Profile ||
-		e.SenderPrincipalKind == nil || *e.SenderPrincipalKind != resolvedevent.PrincipalKind_DEVICE_DIRECT ||
-		e.SenderPrincipalId != e.SourceDeviceToken {
+		!currentUnit(e, target.UnitGeneration) || !fromDevice(e) ||
+		e.ProfileVersionToken == "" || e.ProfileVersionToken != target.Profile {
 		return true
 	}
 	id, err := eventid.OfResolved(tenant, e)
@@ -217,7 +244,7 @@ func collect(ctx context.Context, tenant string, targets map[string]Target, pos 
 			*out = append(*out, Observation{
 				Position: pos, ResolvedMeasurementEntry: m, Device: e.SourceDeviceToken,
 				Profile: e.ProfileVersionToken, Source: e.Source, Principal: e.SenderPrincipalId,
-				Incarnation: e.DeviceIncarnation, UnitGeneration: *e.UnitGeneration,
+				Incarnation: e.DeviceIncarnation, UnitGeneration: target.UnitGeneration,
 				EventID: id, Member: member, Entry: i, At: sample.OccurredTime, Received: e.ProcessedTime,
 			})
 		}

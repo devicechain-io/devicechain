@@ -663,7 +663,7 @@ device-state is discarding events it could not apply to live device state
 
 Device-state affinity relay found missing source work on ‹value›
 
-**含义与处理方式.** Dormant in v1.13: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+**含义与处理方式.** Dormant: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
 
 ## `devicechain.edge`
 
@@ -798,6 +798,14 @@ the table that remembers deleted entities is over 1 GiB
 **含义与处理方式.** 消息代理拒绝了失败事件重放所用的登录，因此重放会等待，不会写入任何事件。实时事件不受影响。请对该实例运行 dcctl upgrade（不带 --skip-infrastructure）以重新写入权限，或使用 --failed-event-replay=false 关闭重放。
 
 ## `devicechain.event-processing`
+
+### DetectAveragePartitionFull {#detectaveragepartitionfull}
+
+**严重程度:** `warning` · **规则组:** `devicechain.event-processing`
+
+A live average partition has reached its limit
+
+**含义与处理方式.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
 
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 

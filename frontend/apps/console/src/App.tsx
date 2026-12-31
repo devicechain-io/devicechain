@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { bulkAccess } from '@/routes/bulk-changes/access';
+import { outcomeAccess } from '@/routes/outcome-intents/access';
 import { lazyRetry as lazy } from '@/lib/lazyRetry';
 import { withTexts } from '@/i18n/lazyEnglish';
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
@@ -33,6 +34,9 @@ const BuildingPage = lazy(() => withTexts('buildings', () => import('@/routes/bu
 const BuildingEditorPage = lazy(() => withTexts('buildings', () => import('@/routes/buildings/BuildingEditorPage')));
 const BulkChangesPage = lazy(() => import('@/routes/bulk-changes/BulkChangesPage'));
 const BulkChangeDetailPage = lazy(() => import('@/routes/bulk-changes/BulkChangeDetailPage'));
+const OutcomeIntentsPage = lazy(() => import('@/routes/outcome-intents/OutcomeIntentsPage'));
+const OutcomeIntentCreatePage = lazy(() => import('@/routes/outcome-intents/OutcomeIntentCreatePage'));
+const OutcomeIntentPage = lazy(() => import('@/routes/outcome-intents/OutcomeIntentPage'));
 const ProvisioningProfilesPage = lazy(() => import('@/routes/provisioning/ProvisioningProfilesPage'));
 const ProvisioningProfileDetailPage = lazy(() => import('@/routes/provisioning/ProvisioningProfileDetailPage'));
 const TrustAnchorsPage = lazy(() => import('@/routes/trust-anchors/TrustAnchorsPage'));
@@ -130,6 +134,11 @@ function BulkChangesGate() {
   return bulkAccess(claims).read ? <Outlet /> : <Navigate to="/" replace />;
 }
 
+function OutcomeIntentsGate() {
+  const { claims } = useAuth();
+  return outcomeAccess(claims).page ? <Outlet /> : <Navigate to="/" replace />;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -159,6 +168,11 @@ export default function App() {
           <Route element={<BulkChangesGate />}>
             <Route path="bulk-changes" element={<BulkChangesPage />} />
             <Route path="bulk-changes/:token" element={<BulkChangeDetailPage />} />
+          </Route>
+          <Route element={<OutcomeIntentsGate />}>
+            <Route path="outcome-intents" element={<OutcomeIntentsPage />} />
+            <Route path="outcome-intents/new" element={<OutcomeIntentCreatePage />} />
+            <Route path="outcome-intents/:token" element={<OutcomeIntentPage />} />
           </Route>
           <Route path="provisioning-profiles" element={<ProvisioningProfilesPage />} />
           <Route path="provisioning-profiles/:token" element={<ProvisioningProfileDetailPage />} />

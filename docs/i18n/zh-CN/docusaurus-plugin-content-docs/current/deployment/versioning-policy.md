@@ -90,17 +90,17 @@ v2.0 不会移除 `spec.grafanaSSO`、`spec.compact` 和 `InstanceConfiguration`
 规则测试包括 event-processing API 的 `evaluateRules` 操作、场景文件和测试文件的格式，以及读取它们的 `dcctl test` 命令（参见[测试你的规则](../guides/testing-your-rules.md)）。
 产品即代码包括 `dcctl product export`、`plan` 和 `apply` 命令及其包格式（参见[产品即代码](../guides/product-as-code.md)）；这两类接口均在 v1.3 进入预览。
 
-其他预览接口包括代理操作：`act:*` OAuth 作用域及其派生的提议权限；代理策略操作（`agentPolicy`、`agentPolicyVersions`、`saveAgentPolicyDraft`、`publishAgentPolicy`、`rollbackAgentPolicy`、`setAgentActuation`）及其文档（格式 `v1alpha1`）；`agentActuationDecision` 和 `agentExecutionDecision` 查询；运维人员的按租户控制（`tenantAgentActuation`、`setTenantAgentActuationSuspended`）；代理服务账户的创建（`ServiceAccountCreateRequest.agent`）和 `ServiceAccount.roles` 中描述的代理令牌权限；以及代理提议操作（`proposeAlarmAction`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`）和 command-delivery 的 `proposeCommand`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`（参见[代理操作](../concepts/mcp.md#agent-actions)）；提升条件：**目标为 v2.1，须待审批采用通用审批模型之后**。
+其他预览接口包括代理操作：`act:*` OAuth 作用域及其派生的提议权限；代理策略操作（`agentPolicy`、`agentPolicyVersions`、`saveAgentPolicyDraft`、`publishAgentPolicy`、`rollbackAgentPolicy`、`setAgentActuation`）及其文档（格式 `v1alpha1`）；`agentActuationDecision` 和 `agentExecutionDecision` 查询；运维人员的按租户控制（`tenantAgentActuation`、`setTenantAgentActuationSuspended`）；代理服务账户的创建（`ServiceAccountCreateRequest.agent`）和 `ServiceAccount.roles` 中描述的代理令牌权限；以及代理提议操作（`proposeAlarmAction`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`）和 command-delivery 的 `proposeCommand`、`approveAgentProposal`、`rejectAgentProposal`、`agentProposals`、`agentProposal`（参见[代理操作](../concepts/mcp.md#agent-actions)）；提升条件：**在后续的某个次版本中，须待审批采用通用审批模型之后**。
 启用后，MCP 提供预览提议工具 `propose_alarm_action`、`propose_command`（调用 `proposeCommand`）、`propose_bulk_change`（调用 `proposeBulkChange`）和 `propose_intent`（调用 `proposeIntent`），以及读取提议的 `get_proposal` 和 `list_my_proposals`。
-它们的提升条件为**目标 v2.1，须待审批采用通用审批模型之后**。由人在控制台批准；MCP 不提供批准、拒绝或执行工具。普通 MCP 读取工具仍属于上述不受保障的工具目录。
+它们将**在后续的某个次版本中提升，须待审批采用通用审批模型之后**。由人在控制台批准；MCP 不提供批准、拒绝或执行工具。普通 MCP 读取工具仍属于上述不受保障的工具目录。
 
 在 **v2.1** 中，MCP [视图](../concepts/mcp.md#views)进入预览层级：`ui://devicechain/telemetry-chart` 资源、`aggregate_measurements` 指向它的链接，以及该工具的 `window`、`units` 和 `unitsUnavailable` 结果字段；还有 `get_device_status` 工具及其 `ui://devicechain/device-status` 资源；以及 `ui://devicechain/proposal-review` 和提议工具的 `submit`、`reviewUrl` 结果字段，以及它们的 `expectedDigest` 参数和 `AgentAlarmProposalInput`、`AgentCommandProposalInput`、`AgentBulkChangeProposalInput`、`AgentIntentProposalInput` 上同名的 GraphQL 输入字段。提升条件：默认的两个次版本规则。
 
 在 **v2.1** 中，收藏夹进入预览层级：user-management 的 `myFavourites` 查询和 `setFavourite` 变更，以及 `Favourite`、`FavouriteTarget` 和 `FavouriteKind`；dashboard-management 的 `DashboardSearchCriteria` 中的 `ids` 和 `PublishedDashboard` 的 `id`；以及控制台的[收藏夹](../user-guide/console-at-a-glance.md#favourites)列表。提升条件：默认的两个次版本规则。
 
-自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**目标为 v2.1，须待审批采用通用审批模型之后**。
+自动化审查：device-management 的 `automationReviewPolicy`、`automationReviewBreakGlass`、`automationReview`、`automationReviews`、`setAutomationReviewPolicy`、`approveAutomationReviewPolicyChange`、`cancelAutomationReviewPolicyChange`、`runAutomationReview`、`approveAutomationReview`、`rejectAutomationReview`，以及 event-processing 的 `compareRuleVersions`（仅限服务身份；参见[自动化变更审查](../concepts/automation-change-review.md)）；提升条件：**在后续的某个次版本中，须待审批采用通用审批模型之后**。
 
-**委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程**目标为 v2.1，须待审批采用通用审批模型之后**。
+**委派告警确认（Preview）。** user-management 的 `delegatedAlarmAckProposalAuthority` 和 `delegatedAlarmAckReviewAuthority` 查询在未启用时返回 null。在 device-management 中，提案人通过 `previewDelegatedAlarmAck` 和 `submitDelegatedAlarmAck` 预览并提交提案，通过 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。审核人使用 `delegatedAlarmAckForReview`、`approveDelegatedAlarmAck` 和 `rejectDelegatedAlarmAck`。整个流程将**在后续的某个次版本中提升，须待审批采用通用审批模型之后**。
 
 **建筑平面图（预览）。** 在 device-management 中：`buildings`、`buildingsByToken`、`publishedBuilding`、`buildingView`、`buildingReportedPositions`、`buildingVersions`、`buildingVersion` 和 `buildingDraft` 查询；`createBuilding`、`saveBuildingDraft`、`refreshBuildingFrame`、`publishBuilding`、`rollbackBuilding`、`deleteBuilding`、`placeDevice` 和 `unplaceDevice` 变更；它们传输的平面图文档（`schemaVersion` 1 至 3）；存储和读取楼层图片的地址；以及控制台的[建筑](../user-guide/buildings.md)页面。提升条件：默认的两个次版本规则。
 
@@ -185,7 +185,7 @@ GraphQL 预览接口包括其专用的输入和结果类型、字段、参数及
 命令及其标志和输出。在本版本中舰队管理器只做观察。自 **v2.0** 起受兼容性保障，这是默认的两个次版本之后的第一个版本。
 参见[舰队管理器](./fleet-manager.md)。
 
-**在 v2.0 中仍为预览。** 上述四类审批接口（代理操作及 MCP 提议工具、自动化审查、委派告警确认）以及针对快照的可选 `config.set` 执行，目标为 v2.1：审批在采用通用审批模型之后，快照执行在通过资格验证之后。在此之前两者都不受保障。上表中其余的批量变更类型和层级限制、舰队提供方、意图激活、待处理的控制保持及其强制执行，以及发布围栏的写入，继续保持预览，并在 v2.2 评审是否提升。`dcctl usage export --include-admissions` 也继续保持预览。
+**在 v2.0 中仍为预览。** 上述四类审批接口（代理操作及 MCP 提议工具、自动化审查、委派告警确认）以及针对快照的可选 `config.set` 执行，目标为后续的某个次版本：审批在采用通用审批模型之后，快照执行在通过资格验证之后。在此之前两者都不受保障。上表中其余的批量变更类型和层级限制、舰队提供方、意图激活、待处理的控制保持及其强制执行，以及发布围栏的写入，继续保持预览，并在 v2.2 评审是否提升。`dcctl usage export --include-admissions` 也继续保持预览。
 
 ## 支持的升级路径 {#upgrade-paths}
 

@@ -821,7 +821,7 @@ func createPublishWriters(nmgr *messaging.NatsManager) error {
 
 	ResolvedRoundPublisher = nil
 	if resolvedEnvelopesOn() {
-		rounds, err := nmgr.NewRoundPublisher(streams.ResolvedEvents)
+		rounds, err := nmgr.NewRoundPublisher(streams.ResolvedEvents, messaging.WriterResolution)
 		if err != nil {
 			return err
 		}

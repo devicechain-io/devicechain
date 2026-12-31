@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -93,7 +94,7 @@ func (api *Api) agentBook() actiongate.Book[AgentProposal, *AgentProposal] {
 }
 
 // normalizeAlarmProposal validates and normalizes a request: tokens deduplicated and sorted, so
-// the canonical form, and with it the digest, depends only on what is asked.
+// permutations of the same target set bind the same occurrences.
 func normalizeAlarmProposal(req AlarmProposalRequest) (actiongate.Kind, []string, error) {
 	kind := req.Action.kind()
 	if kind == "" {
@@ -127,6 +128,22 @@ func printable(s string) bool {
 	return utf8.ValidString(s)
 }
 
+type alarmOccurrence struct {
+	alarmCycle
+	State        string `json:"state"`
+	Acknowledged bool   `json:"acknowledged"`
+}
+
+func occurrenceOfAlarm(a *Alarm) alarmOccurrence {
+	return alarmOccurrence{alarmCycle: cycleOfAlarm(a), State: a.State, Acknowledged: a.Acknowledged}
+}
+
+type alarmProposalPayload struct {
+	Action      AlarmProposalAction        `json:"action"`
+	Alarms      []string                   `json:"alarms"`
+	Occurrences map[string]alarmOccurrence `json:"occurrences"`
+}
+
 // alarmProposalForm is the canonical action and target set of an alarm proposal.
 type alarmProposalForm struct {
 	payload, targets, dependencies []byte
@@ -148,8 +165,8 @@ func (api *Api) buildAlarmProposal(ctx context.Context, kind actiongate.Kind, ac
 		byToken[a.Token] = a
 	}
 	f := &alarmProposalForm{}
-	// What the action's MEANING depends on: the alarm CYCLE it was asked about. An acknowledge
-	// approved for one cycle must not land on the next one.
+	occurrences := make(map[string]alarmOccurrence, len(tokens))
+	// Keep raisedTimes for overlapping executors that only understand that check.
 	raised := map[string]string{}
 	for _, t := range tokens {
 		a, ok := byToken[t]
@@ -157,13 +174,14 @@ func (api *Api) buildAlarmProposal(ctx context.Context, kind actiongate.Kind, ac
 			f.missing = append(f.missing, t)
 			continue
 		}
-		raised[t] = a.RaisedTime.UTC().Format(time.RFC3339Nano)
+		occurrences[t] = occurrenceOfAlarm(a)
+		raised[t] = occurrences[t].RaisedAt.Format(time.RFC3339Nano)
 		f.preview = append(f.preview, AlarmProposalPreview{
 			AlarmToken: t, State: a.State, Acknowledged: a.Acknowledged,
 			HidesLiveCondition: action == AlarmProposalClear && a.State == string(AlarmStateActive),
 		})
 	}
-	if f.payload, err = actiongate.Canonical(map[string]any{"action": string(action), "alarms": tokens}); err != nil {
+	if f.payload, err = actiongate.Canonical(alarmProposalPayload{Action: action, Alarms: tokens, Occurrences: occurrences}); err != nil {
 		return nil, err
 	}
 	if f.targets, err = actiongate.Canonical(tokens); err != nil {
@@ -196,6 +214,14 @@ func (api *Api) ProposeAlarmAction(ctx context.Context, proposer actiongate.Prop
 	ask := actiongate.Ask[AgentProposal]{Kind: kind, RequestId: req.RequestId, Rationale: req.Rationale, DryRun: req.DryRun,
 		Impact: ProposalImpactNormal, Payload: form.payload, Targets: form.targets, Dependencies: form.dependencies,
 		Digest: form.digest, ExpectedDigest: req.ExpectedDigest, TargetCount: len(tokens)}
+	// A retry can arrive after the effect itself changed the alarm. Compare the
+	// caller's request to the receipt, independent of the current occurrence.
+	ask.Same = func(prior *AgentProposal) bool {
+		var stored []string
+		return prior.Kind == string(kind) && json.Unmarshal(prior.TargetSet, &stored) == nil &&
+			slices.Equal(stored, tokens) &&
+			actiongate.CheckExpectedDigest(req.ExpectedDigest, prior.Digest) == nil
+	}
 	if len(form.missing) > 0 {
 		ask.Refusals = []string{ReasonAlarmNotFound}
 	}

@@ -188,6 +188,8 @@ está bloqueado dentro de una llamada.
 | `detect_derived_publish_stale_outcomes_total` | Resultados de publicación rechazados porque no correspondían a ninguna publicación que el punto de control actual estuviera esperando. Siempre cero salvo que algo vaya mal. |
 | `detect_derived_events_published_total` | Eventos de señal derivados publicados. |
 | `detect_derived_events_rejected_total{reason}` | Detecciones descartadas antes de publicarse, por motivo (enumeración acotada). |
+| `detect_calculated_averages_total{outcome}` | Eventos cuyos promedios de ventana de tiempo se publicaron (`published`) para el historial y el estado en vivo, o se descartaron: `no_stream` porque el stream de promedios calculados no existe, `unreadable` porque no se pudieron codificar. Las reglas usan los promedios en todos los casos. |
+| `detect_calculated_averages_early_checkpoints_total` | Puntos de control adelantados porque los promedios pendientes de publicar alcanzaron su límite de tamaño. |
 | `detect_events_applied_total` | Eventos resueltos alimentados al motor DETECT. |
 | `detect_fact_persist_retries_total` | Reintentos de una escritura de proyección de hechos (reglas, censo, atributos, eliminaciones) que falló con un error no terminal. El hecho sigue sin confirmar y este consumidor queda bloqueado tras él hasta que un reintento se confirma. |
 | `detect_fall_floors` | Horas conservadas de las últimas resoluciones: una por cada regla y dispositivo que se resolvió, conservada sin caducidad para que una lectura anterior a la resolución nunca deje una regla activada sobre una alarma resuelta. No se cuentan como claves vivas. |

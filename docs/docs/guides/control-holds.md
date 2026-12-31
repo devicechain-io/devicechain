@@ -148,11 +148,11 @@ A tenant with a live hold normally incurs one evidence request to device-managem
 
 The record is not yet a field of the GraphQL API. To see how much evidence is being gathered, read `control_evidence_devices_total{path, outcome}` in the [metrics reference](../deployment/metrics-reference.md#command-delivery): a standing `unavailable` share after the upgrade has finished means command delivery cannot read device management's answers, and `shortcircuit` counts the devices recorded without asking.
 
-## Shadow journal in v1.13 {#shadow-journal}
+## Shadow journal {#shadow-journal}
 
-All tenants use `SHADOW` in v1.13. An equal-class hold records `WOULD_REFUSE / CONTROL_HOLD` for a person's bulk effects, including the placer’s own command batch and retry. Existing checks still determine whether those commands are queued.
+This section describes a tenant in `SHADOW`. Every tenant is in that mode unless a platform operator has [switched enforcement on](./enforcing-control-holds.md) for it. An equal-class hold records `WOULD_REFUSE / CONTROL_HOLD` for a person's bulk effects, including the placer’s own command batch and retry. Existing checks still determine whether those commands are queued.
 
-Platform operators can read the requested mode, effective mode, and revision with `tenantControlAdmissionPolicy` on the admin GraphQL endpoint. `setTenantControlAdmissionPolicy` accepts `INHERIT` or `SHADOW` with the current revision and a reason. The evidence workers refresh their local policy copies while processing observations.
+Platform operators can read the requested mode, effective mode, and revision with `tenantControlAdmissionPolicy` on the admin GraphQL endpoint. `setTenantControlAdmissionPolicy` accepts `INHERIT` or `SHADOW` with the current revision and a reason. It cannot switch enforcement on, and it is refused while a tenant enforces: use the [enforcement requests](./enforcing-control-holds.md#enforce) instead. The evidence workers refresh their local policy copies while processing observations.
 
 The journal records the claim decision and the actual enqueue or committed attribute outcome separately. Each observation records the generation only if the reader obtained it or reused the two-second enqueue cache. A timeout records `UNKNOWN / TIMEOUT`. An unavailable claim store records `UNKNOWN / CLAIM_STORE_UNAVAILABLE`. Journals cover enqueues and the existing post-commit attribute observer. A pod from an earlier release leaves no journal entry, and a process crash or an extended outage can leave gaps. The hourly attribute counts and command enqueue summaries remain available.
 

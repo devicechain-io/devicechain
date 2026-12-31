@@ -181,6 +181,8 @@ it is stale while `detect_is_leader` and `detect_live` both read 1, the loop is 
 | `detect_derived_publish_stale_outcomes_total` | Publish outcomes refused because they did not belong to a publish the current checkpoint was waiting for. Always zero unless something is wrong. |
 | `detect_derived_events_published_total` | Derived signal events published. |
 | `detect_derived_events_rejected_total{reason}` | Detections dropped before publish, by reason (bounded enum). |
+| `detect_calculated_averages_total{outcome}` | Events whose time window averages were `published` for history and live state, or dropped: `no_stream` because the calculated averages stream does not exist, `unreadable` because they could not be encoded. Rules use the averages in every case. |
+| `detect_calculated_averages_early_checkpoints_total` | Checkpoints made early because the averages waiting to be published reached their size limit. |
 | `detect_events_applied_total` | Resolved events fed into the DETECT engine. |
 | `detect_fact_persist_retries_total` | Retries of a fact projection write (rules, roster, attributes, deletions) that failed with a non-terminal error. The fact stays unacked and this consumer is blocked behind it until a retry commits. |
 | `detect_fall_floors` | Retained times of last clears: one per rule and device that has cleared, kept without expiry so that a reading older than the clear can never leave a rule raised over a cleared alarm. Not counted as live keys. |

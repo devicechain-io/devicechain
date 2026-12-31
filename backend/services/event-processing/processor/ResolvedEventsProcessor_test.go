@@ -632,9 +632,9 @@ func TestReplayResetsWhenStreamBehindSnapshot(t *testing.T) {
 	if p2.engine.LastSeq() != 0 {
 		t.Fatalf("engine not reset: lastSeq = %d, want 0", p2.engine.LastSeq())
 	}
-	// The stale row is cleared so the next checkpoint starts fresh.
-	if _, ok, _ := store.Load(ctx, "singleton"); ok {
-		t.Fatal("stale snapshot row should have been reset/deleted")
+	// The stale row is emptied so the next checkpoint starts fresh.
+	if row, ok, _ := store.Load(ctx, "singleton"); !ok || row.StreamSeq != 0 {
+		t.Fatalf("stale snapshot row should have been emptied: %+v", row)
 	}
 }
 
@@ -734,8 +734,8 @@ func TestTermBuildResetComparesTheLoadedWatermark(t *testing.T) {
 				t.Errorf("unchanged row reset failed: %v", err)
 			}
 			got, ok, err := store.Load(ctx, "singleton")
-			if err != nil || ok != advanced {
-				t.Fatalf("checkpoint after reset: ok=%v err=%v, want present=%v", ok, err, advanced)
+			if err != nil || !ok || (got.StreamSeq != 0) != advanced {
+				t.Fatalf("checkpoint after reset: %+v ok=%v err=%v, want emptied=%v", got, ok, err, !advanced)
 			}
 			if advanced && (got.StreamSeq != snap.StreamSeq || !got.Watermark.Equal(snap.Watermark) || !bytes.Equal(got.Payload, snap.Payload)) {
 				t.Fatalf("successor checkpoint mutated: %+v", got)
@@ -777,8 +777,8 @@ func TestALostTermDoesNotClearTheCheckpointItStillMatches(t *testing.T) {
 	if err := p2.replayToHead(); err == nil {
 		t.Fatal("a replica that lost its partition mid-build cleared the checkpoint anyway")
 	}
-	if _, ok, _ := store.Load(ctx, "singleton"); !ok {
-		t.Fatal("the checkpoint was deleted by a replica holding no term; the successor is " +
+	if row, ok, _ := store.Load(ctx, "singleton"); !ok || row.StreamSeq != 5 {
+		t.Fatal("the checkpoint was replaced by a replica holding no term; the successor is " +
 			"leading from that row")
 	}
 
@@ -788,7 +788,7 @@ func TestALostTermDoesNotClearTheCheckpointItStillMatches(t *testing.T) {
 	if err := p2.replayToHead(); err != nil {
 		t.Fatalf("the term holder could not reset a snapshot ahead of its stream: %v", err)
 	}
-	if _, ok, _ := store.Load(ctx, "singleton"); ok {
+	if row, ok, _ := store.Load(ctx, "singleton"); !ok || row.StreamSeq != 0 {
 		t.Fatal("the term holder's reset did not clear the stale row")
 	}
 }

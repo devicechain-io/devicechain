@@ -59,6 +59,22 @@ inside the cluster only.
 {{- end -}}
 {{- end }}
 
+{{/*
+devicechain.optionalStreams: the comma-joined streams that exist only while a feature is on, for the
+features this release has on. Each entry maps a stream to its values key; core/streams declares the
+same pair (Stream.Switch) and a test holds the two together.
+*/}}
+{{- define "devicechain.optionalStreams" -}}
+  {{- $on := list -}}
+  {{- range $stream, $key := dict
+      "calculated-averages" "liveAveragesPreview"
+      "gateway-desired" "gatewayConfigPreview"
+  -}}
+    {{- if (index $.Values $key | default dict).enabled -}}{{- $on = append $on $stream -}}{{- end -}}
+  {{- end -}}
+  {{- join "," $on -}}
+{{- end }}
+
 {{- define "devicechain.enabledAreas" -}}
   {{- $standard := list "user-management" "device-management" "event-sources" "event-management" "device-state" "dashboard-management" "command-delivery" "notification-management" "event-processing" "update-management" -}}
   {{- $profiles := dict
