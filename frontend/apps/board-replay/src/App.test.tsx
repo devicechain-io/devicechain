@@ -45,12 +45,6 @@ vi.mock('@devicechain/dashboards', async (importOriginal) => {
 });
 const { RecordedDataSource } = dashboards;
 
-// jsdom has no WebGL: a recording WITH positions (the showcase) draws its map through the
-// widget's own fallback panel, the one it shows when the renderer cannot be loaded.
-vi.mock('maplibre-gl', () => {
-  throw new Error('jsdom: no WebGL for the map renderer');
-});
-
 const canvasText = (globalThis as unknown as { __canvasText: string[] }).__canvasText;
 
 // The gauge prints its number as DOM text over the dial (it used to be canvas text, which the

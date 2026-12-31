@@ -10,17 +10,21 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  isBuiltinWidget,
   parseDashboardDefinition,
   UNKNOWN_WIDGET_TYPE,
   WIDGET_TYPES,
-  type KnownWidgetInstance,
+  type ResolvedWidgetInstance,
   type WidgetType,
 } from '@devicechain/dashboards';
+import { createWidgetRegistry } from '@devicechain/widget-sdk';
 import { describe, expect, it } from 'vitest';
 
 import { validateDefinitionOptions } from './definition-options';
-import { builtinWidgetDescriptors } from './builtin-descriptors';
+import { builtinWidgetDefinitions } from './builtin-registry';
+import { fleetHeatmapWidget, flowDiagramWidget } from './widgets/distribution-registration';
+
+// The two widgets of the campus water board that every host registers beside the built-ins.
+const catalog = createWidgetRegistry([...builtinWidgetDefinitions, fleetHeatmapWidget, flowDiagramWidget]).catalog;
 
 // ---- The cross-workspace gate --------------------------------------------------
 //
@@ -81,13 +85,12 @@ function raw(token: string): Record<string, unknown> {
 // a type this build renders. A placeholder here is a misspelled or unregistered type
 // in a Go builder, and it fails every test that reads the board, not one.
 function parsed(token: string) {
-  const def = parseDashboardDefinition(raw(token));
-  const widgets: KnownWidgetInstance[] = [];
+  const def = parseDashboardDefinition(raw(token), { catalog });
+  const widgets: ResolvedWidgetInstance[] = [];
   for (const widget of def.widgets) {
     if (widget.type === UNKNOWN_WIDGET_TYPE) {
       throw new Error(`${token}: ${widget.id} has a widget type this build does not know: ${JSON.stringify(widget.raw.type)}`);
     }
-    if (!isBuiltinWidget(widget)) throw new Error(`${token}: ${widget.id} is not a built-in widget`);
     widgets.push(widget);
   }
   return { ...def, widgets };
@@ -335,7 +338,7 @@ describe('the parsed sim boards', () => {
       // console and silently miss the sim — while a comment on the function named this
       // fixture gate as one of the two producers held to it.
       it('authors only options the widgets read, at the types they read them', () => {
-        const issues = validateDefinitionOptions(parsed(token)).map(
+        const issues = validateDefinitionOptions(parsed(token), { catalog }).map(
           (issue) => `${issue.widgetId} (${issue.widgetType}): ${issue.code} on ${issue.key} — ${issue.message}`,
         );
         expect(issues).toEqual([]);
@@ -351,7 +354,7 @@ describe('the parsed sim boards', () => {
       // entity-selector legitimately carry none. The descriptor declares the policy per widget type.
       it('gives a datasource to every widget type that binds one, and none to the rest', () => {
         for (const widget of parsed(token).widgets) {
-          if (builtinWidgetDescriptors[widget.type].datasource.mode !== 'none') {
+          if (catalog.get(widget.type)!.datasource.mode !== 'none') {
             expect(
               widget.datasource,
               `${widget.id} (${widget.type}) binds no datasource; it renders its frame and ` +
@@ -369,7 +372,7 @@ describe('the parsed sim boards', () => {
 
       it('gives a selection widget the slot it drives', () => {
         for (const widget of parsed(token).widgets) {
-          if (builtinWidgetDescriptors[widget.type].channel !== 'selection') continue;
+          if (catalog.get(widget.type)!.channel !== 'selection') continue;
           expect(widget.options?.selectionTarget, `${widget.id} drives no slot`).toBeTruthy();
         }
       });
@@ -408,7 +411,7 @@ describe('the towerpulse annex board', () => {
 
   it('carries no command widget, so it offers a read-only member no write affordance', () => {
     for (const widget of def().widgets) {
-      expect(builtinWidgetDescriptors[widget.type].channel, `${widget.id} (${widget.type}) is a control (command) widget`).not.toBe('control');
+      expect(catalog.get(widget.type)!.channel, `${widget.id} (${widget.type}) is a control (command) widget`).not.toBe('control');
       expect(widget.options?.commandName, `${widget.id} carries a command`).toBeUndefined();
     }
   });
