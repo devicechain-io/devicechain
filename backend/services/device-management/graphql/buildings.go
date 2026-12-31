@@ -80,11 +80,13 @@ func (r *SchemaResolver) BuildingsByToken(ctx context.Context, a struct{ Tokens 
 }
 
 type buildingPlan struct {
-	b        *building
-	floor    *buildingFloor
-	floors   []*buildingFloor
-	pins     []*placement
-	withheld bool
+	b         *building
+	floor     *buildingFloor
+	floors    []*buildingFloor
+	pins      []*placement
+	equipment []*buildingEquipment
+	pipes     []*buildingPipe
+	withheld  bool
 }
 
 type buildingRoom struct {
@@ -141,6 +143,7 @@ func (r *SchemaResolver) PublishedBuilding(ctx context.Context, a struct{ Token 
 		return nil, errors.New("invalid published floor")
 	}
 	out := &buildingPlan{b: &building{live.Building}, withheld: positionWithheld(ctx)}
+	out.addEquipment(live)
 	rooms := make(map[string]*buildingRoom)
 	for _, f := range floors {
 		level := &buildingFloor{key: f.Key, name: f.Name, short: f.Short, order: f.Order, z: f.Z, height: f.Height}
