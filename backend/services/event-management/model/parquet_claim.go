@@ -16,7 +16,8 @@ import (
 
 var ErrParquetLeaseLost = errors.New("Parquet lease lost")
 
-const parquetLease = time.Minute
+// ParquetTurn is a fixed lease including assignment and commit time.
+const ParquetTurn = time.Minute
 
 // Use a system handle for discovery only. All other calls require tenant scope.
 type ParquetClaims struct {
@@ -130,12 +131,16 @@ func (c ParquetClaims) Claim(owner string) (*ParquetRun, error) {
 	}
 	var claimed *ParquetRun
 	err := c.locked(nil, func(tx *gorm.DB, job ParquetJob, run *ParquetRun, now time.Time) error {
+		now, free, err := parquetSlot(tx)
+		if err != nil || !free {
+			return err
+		}
 		if run.RunID != "" {
 			if run.State != ParquetRunActive || now.Before(run.LeaseUntil) || (run.NextRetry != nil && now.Before(*run.NextRetry)) {
 				return nil
 			}
 			run.Epoch++
-			run.LeaseOwner, run.LeaseUntil, run.NextRetry = owner, now.Add(parquetLease), nil
+			run.LeaseOwner, run.LeaseUntil, run.NextRetry = owner, now.Add(ParquetTurn), nil
 			if err := tx.Model(run).Select("epoch", "lease_owner", "lease_until", "next_retry").Updates(run).Error; err != nil {
 				return err
 			}
@@ -145,7 +150,7 @@ func (c ParquetClaims) Claim(owner string) (*ParquetRun, error) {
 			}
 			*run = ParquetRun{TenantId: job.TenantId, Incarnation: job.Incarnation, ExportID: job.ExportID, Revision: job.Revision,
 				DestinationID: job.DestinationID, Cycle: job.NextCycle, State: ParquetRunActive,
-				LeaseOwner: owner, Epoch: 1, LeaseUntil: now.Add(parquetLease), CreatedAt: now}
+				LeaseOwner: owner, Epoch: 1, LeaseUntil: now.Add(ParquetTurn), CreatedAt: now}
 			if _, err := c.pageInto(tx, job, run, now); err != nil {
 				return err
 			}
@@ -260,9 +265,10 @@ func nextParquetCycle(kind string, now time.Time) (time.Time, error) {
 	return cycles[0].At, nil
 }
 
+// Renew checks authority without extending the turn. Resume through Due and Claim.
 func (c ParquetClaims) Renew(pin ParquetRun) error {
-	return c.locked(&pin, func(tx *gorm.DB, _ ParquetJob, run *ParquetRun, now time.Time) error {
-		return tx.Model(run).Update("lease_until", now.Add(parquetLease)).Error
+	return c.locked(&pin, func(*gorm.DB, ParquetJob, *ParquetRun, time.Time) error {
+		return nil
 	})
 }
 
