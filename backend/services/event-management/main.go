@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-event-management/processor"
 	"github.com/devicechain-io/dc-event-management/processor/backfill"
+	"github.com/devicechain-io/dc-event-management/processor/parquet"
 	"github.com/devicechain-io/dc-event-management/usagepublish"
 	"github.com/devicechain-io/dc-microservice/auth"
 	mscfg "github.com/devicechain-io/dc-microservice/config"
@@ -24,6 +25,7 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-microservice/service"
 	"github.com/devicechain-io/dc-microservice/shardgroups"
 	"github.com/devicechain-io/dc-microservice/storehold"
@@ -90,6 +92,7 @@ var (
 	// BackfillWorker is the calculated-metric backfill worker, nil when it is switched off.
 	BackfillMetrics *backfill.Metrics
 	BackfillWorker  *backfill.Worker
+	ParquetWorker   *parquet.Worker
 	// RollupTail keeps the measurement rollup's history older than its refresh policy's reach
 	// correct, for readings the platform accepted dated that far back. It runs whether or not the
 	// calculated-metric backfill does.
@@ -624,6 +627,25 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := wireAnchorSweep(ctx, peers); err != nil {
 				return err
 			}
+			if Api.ParquetExportEnabled {
+				vault, err := secrets.NewFromConfig(ctx, infra.Secrets, RdbManager.Database)
+				if err != nil {
+					return errors.New("Parquet secret store unavailable")
+				}
+				pool, err := RdbManager.Database.DB()
+				if err != nil {
+					return errors.New("Parquet pool unavailable")
+				}
+				pressure := func() bool {
+					stats := pool.Stats()
+					return stats.MaxOpenConnections > 0 && stats.InUse+config.PoolHeadroom >= stats.MaxOpenConnections
+				}
+				// Rollout supplies the operator-approved authorities. Empty denies all.
+				ParquetWorker = parquet.NewWorker(Microservice, Api, pressure, nil, vault)
+				if err := ParquetWorker.Initialize(ctx); err != nil {
+					return err
+				}
+			}
 			if err := wireBackfill(ctx, peers); err != nil {
 				return err
 			}
@@ -748,6 +770,11 @@ func afterMicroserviceStarted(ctx context.Context) error {
 		}()
 	}
 
+	if ParquetWorker != nil {
+		if err := ParquetWorker.Start(ctx); err != nil {
+			return err
+		}
+	}
 	// Start the backfill worker, if it is on.
 	if BackfillWorker != nil {
 		if err := BackfillWorker.Start(ctx); err != nil {
@@ -799,6 +826,11 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		case <-failedReplayDone:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+	}
+	if ParquetWorker != nil {
+		if err := ParquetWorker.StopAndJoin(ctx); err != nil {
+			return err
 		}
 	}
 	// Stop the backfill worker first: it holds a pooled connection and an advisory lock, and

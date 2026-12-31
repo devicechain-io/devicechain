@@ -302,6 +302,15 @@ func (c ParquetClaims) Renew(pin ParquetRun) error {
 	})
 }
 
+// Release ends a turn that made progress. The run is due again at once,
+// behind every tenant whose last turn is older.
+func (c ParquetClaims) Release(pin ParquetRun) error {
+	return c.locked(&pin, func(tx *gorm.DB, _ ParquetJob, run *ParquetRun, now time.Time) error {
+		return tx.Model(run).Updates(map[string]any{"next_retry": nil, "error_class": "",
+			"lease_owner": "", "lease_until": now}).Error
+	})
+}
+
 // Transition releases the lease. ACTIVE is a scheduled retry of this same run.
 func (c ParquetClaims) Transition(pin ParquetRun, state string, retry *time.Time, class string) error {
 	if (state != ParquetRunHold && state != ParquetRunActive) || (state == ParquetRunActive) != (retry != nil) ||
