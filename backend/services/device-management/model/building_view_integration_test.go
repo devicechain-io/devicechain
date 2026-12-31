@@ -70,3 +70,9 @@ func TestBuildingViewSnapshotPostgres(t *testing.T) {
 	require.True(t, changed)
 	f.miss(t, f.member, "hq")
 }
+
+func TestBuildingDevicesPostgres(t *testing.T) {
+	f := seedOverlay(t, postgresView(t))
+	checkOverlayCustomers(t, f)
+	checkOverlayAccess(t, f)
+}
