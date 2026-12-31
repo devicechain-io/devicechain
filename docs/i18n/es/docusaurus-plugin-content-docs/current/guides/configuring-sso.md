@@ -165,7 +165,7 @@ Qué debes saber al usar uno:
 - **En una conexión OpenID Connect, después vuelven a decidir los roles los inicios de sesión.** Una persona a la que el proveedor todavía deja iniciar sesión puede recuperar el acceso, también si el directorio la había quitado.
 - **Quitar el inquilino de una conexión OpenID Connect, o eliminar una conexión, también elimina su directorio.**
 - **Revocar un token y eliminar un directorio funcionan también con SCIM desactivado**, así que siempre puedes cerrar el acceso.
-- **Cuando el proveedor desactiva o elimina a una persona, el acceso que le dio la conexión se desactiva de inmediato.** Una membresía creada a mano por un operador permanece. Un token que ya tenga funciona hasta que caduca, 15 minutos por defecto.
+- **Cuando el proveedor desactiva o elimina a una persona, el acceso que le dio la conexión se desactiva de inmediato.** Una membresía creada a mano por un operador permanece. Un token que ya tenga funciona hasta que caduca, 15 minutos por defecto. También saca a la persona de sus grupos, así que alguien reactivado no tiene roles hasta que el proveedor vuelva a enviar su pertenencia a los grupos.
 - **Un cambio en la asignación de roles llega a una persona en su siguiente inicio de sesión, o cuando el proveedor cambie a esa persona o uno de sus grupos.**
 - **`setScimGrants` recorre a las personas paso a paso.** Si se interrumpe, llámala de nuevo con el mismo valor.
 - **Para quitar a una sola persona, desactívala en el directorio del proveedor.** Eliminar a mano el vínculo de la cuenta no la quita del directorio.
