@@ -119,9 +119,18 @@ func (s *Store) lockScimGroupWriter(ctx context.Context, keys secrets.SecretStor
 	return d, lockMappingTenant(s.sys(ctx), d.ConnectionID, d.TenantId)
 }
 
+// scimGroupWrite is one group write. It holds the group and then people, while deleting an
+// identity holds the person and then, by a trigger, the groups; a replacement also takes people
+// page by page. So PostgreSQL may end either side, and the write runs again.
+func (s *Store) scimGroupWrite(ctx context.Context, write func(tx *Store) error) error {
+	return retryOnConflict(ctx, "A SCIM group write", func() error {
+		return s.InTransactionAt(ctx, sql.LevelReadCommitted, write)
+	})
+}
+
 func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, raw string, in ScimGroupInput, ids []string) (*ScimGroup, error) {
 	var g ScimGroup
-	err := s.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *Store) error {
+	err := s.scimGroupWrite(ctx, func(tx *Store) error {
 		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
 			return err
@@ -136,11 +145,7 @@ func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, r
 			return result.Error
 		}
 		if result.RowsAffected == 1 {
-			add := ScimMemberChanges{Add: ids}
-			if err := add.lock(ctx, tx, d, g.ID); err != nil {
-				return err
-			}
-			_, err = add.apply(ctx, tx, d, &g)
+			_, err = ScimMemberChanges{Add: ids}.apply(ctx, tx, d, &g)
 			return err
 		}
 		if len(ids) > maxScimMembers {
@@ -174,20 +179,13 @@ func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, r
 	return &g, nil
 }
 
-// editScimGroup holds the group through change. first, if given, takes the locks that come before
-// the group's (lockScimMembers).
 func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64,
-	first func(context.Context, *Store, *ScimDirectory, string) error, change func(context.Context, *Store, *ScimDirectory, *ScimGroup) (bool, error)) (*ScimGroup, error) {
+	change func(context.Context, *Store, *ScimDirectory, *ScimGroup) (bool, error)) (*ScimGroup, error) {
 	var g ScimGroup
-	err := s.InTransactionAt(ctx, sql.LevelReadCommitted, func(tx *Store) error {
+	err := s.scimGroupWrite(ctx, func(tx *Store) error {
 		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
 			return err
-		}
-		if first != nil {
-			if err := first(ctx, tx, d, id); err != nil {
-				return err
-			}
 		}
 		db := tx.sys(ctx)
 		if err := scimGroups(db, d).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&g).Error; err != nil {
@@ -213,7 +211,7 @@ func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw
 }
 
 func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, name string) (*ScimGroup, error) {
-	return s.editScimGroup(ctx, keys, raw, id, version, nil, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
+	return s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
 		old := g.DisplayName
 		changed := old != name
 		g.DisplayName = name
@@ -224,7 +222,10 @@ func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, r
 			var n int64
 			err := tx.sys(ctx).Model(&IdpRoleMapping{}).Where("connection_id = ? AND tenant_id = ? AND group_value IN ?",
 				d.ConnectionID, d.TenantId, []string{old, name}).Count(&n).Error
-			if err != nil || n > 0 {
+			if err != nil {
+				return false, err
+			}
+			if n > 0 {
 				return false, ErrScimConflict
 			}
 		}
@@ -234,20 +235,10 @@ func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, r
 
 func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64) error {
 	for {
-		more := false
-		first := func(ctx context.Context, tx *Store, d *ScimDirectory, id string) error {
-			if !d.GrantsFromScim {
-				return nil
-			}
-			ids, err := scimMemberPage(tx.sys(ctx).Where("group_id = ?", id))
-			if err != nil {
-				return err
-			}
-			_, err = tx.lockScimMembers(ctx, d, ids)
-			return err
-		}
-		g, err := s.editScimGroup(ctx, keys, raw, id, version, first, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
+		var more bool
+		g, err := s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
 			db := tx.sys(ctx)
+			more = false
 			if d.GrantsFromScim {
 				n, err := tx.removeScimPage(ctx, d, g, db.Where("group_id = ?", id))
 				more = n == maxScimMembers
@@ -267,46 +258,12 @@ func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, r
 // Deletion commits one page at a time. Replace drains the same pages
 // inside the atomic edit. The remaining edges are the durable cursor.
 func (tx *Store) removeScimPage(ctx context.Context, d *ScimDirectory, g *ScimGroup, q *gorm.DB) (int64, error) {
-	ids, err := scimMemberPage(q)
+	var ids []string
+	err := q.Session(&gorm.Session{}).Model(&scimGroupMember{}).Order("user_id").Limit(maxScimMembers).Pluck("user_id", &ids).Error
 	if err == nil && len(ids) > 0 {
 		_, err = (ScimMemberChanges{Remove: ids}).apply(ctx, tx, d, g)
 	}
 	return int64(len(ids)), err
-}
-
-func scimMemberPage(q *gorm.DB) (ids []string, err error) {
-	err = q.Session(&gorm.Session{}).Model(&scimGroupMember{}).Order("user_id").Limit(maxScimMembers).Pluck("user_id", &ids).Error
-	return ids, err
-}
-
-// lockScimMembers holds the users a change decides on, BEFORE their group, and in a directory
-// that grants roles their identities before that. Deleting an identity takes the three in this
-// order: the identity, by its foreign key the user, and by the user's trigger the groups. In any
-// other order the two deadlock. It returns the users that are the directory's.
-func (s *Store) lockScimMembers(ctx context.Context, d *ScimDirectory, ids []string) (map[string]bool, error) {
-	if d.GrantsFromScim {
-		var users []ScimUser
-		if err := rdb.FindByKeys(scimUsers(s.sys(ctx), d).Select("identity_id"), &users, "id", ids); err != nil {
-			return nil, err
-		}
-		identities := make([]uint, len(users))
-		for i, u := range users {
-			identities[i] = u.IdentityID
-		}
-		slices.Sort(identities)
-		if _, err := s.LockIdentitiesForMembership(ctx, identities); err != nil {
-			return nil, err
-		}
-	}
-	var held []ScimUser
-	if err := rdb.FindByKeys(scimUsers(s.sys(ctx), d).Select("id").Clauses(clause.Locking{Strength: "KEY SHARE"}), &held, "id", ids); err != nil {
-		return nil, err
-	}
-	known := make(map[string]bool, len(held))
-	for _, u := range held {
-		known[u.ID] = true
-	}
-	return known, nil
 }
 
 // Replace makes Add the complete desired set, including an empty set.
@@ -316,48 +273,25 @@ type ScimMemberChanges struct {
 }
 
 func (s *Store) ChangeScimGroupMembers(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, changes ScimMemberChanges) (*ScimGroup, error) {
-	return s.editScimGroup(ctx, keys, raw, id, version, changes.lock, changes.apply)
+	return s.editScimGroup(ctx, keys, raw, id, version, changes.apply)
 }
 
-// lock checks the change and holds everybody whose membership it changes.
-func (c ScimMemberChanges) lock(ctx context.Context, tx *Store, d *ScimDirectory, group string) error {
+func (c ScimMemberChanges) apply(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
+	db := tx.sys(ctx)
 	if len(c.Add)+len(c.Remove) > maxScimMembers {
-		return ErrScimTooManyMembers
+		return false, ErrScimTooManyMembers
 	}
 	ids := slices.Concat(c.Add, c.Remove)
 	slices.Sort(ids)
 	if (c.Replace && len(c.Remove) > 0) || len(slices.Compact(ids)) != len(ids) {
-		return ErrScimInvalid
+		return false, ErrScimInvalid
 	}
-	held := ids
-	if c.Replace && d.GrantsFromScim {
-		// The members that go lose roles. Only group writers add members, and they are held off.
-		var present []string
-		if err := tx.sys(ctx).Model(&scimGroupMember{}).Where("group_id = ?", group).Pluck("user_id", &present).Error; err != nil {
-			return err
-		}
-		held = slices.Concat(ids, present)
-		slices.Sort(held)
-		held = slices.Compact(held)
-	}
-	users, err := tx.lockScimMembers(ctx, d, held)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if !users[id] {
-			return ErrScimInvalid
-		}
-	}
-	return nil
-}
-
-// apply runs with everything it changes held by lock.
-func (c ScimMemberChanges) apply(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
-	db := tx.sys(ctx)
 	var users []ScimUser
-	if err := rdb.FindByKeys(scimUsers(db, d), &users, "id", slices.Concat(c.Add, c.Remove)); err != nil {
+	if err := rdb.FindByKeys(scimUsers(db, d).Order("identity_id").Clauses(clause.Locking{Strength: "KEY SHARE"}), &users, "id", ids); err != nil {
 		return false, err
+	}
+	if len(users) != len(ids) {
+		return false, ErrScimInvalid
 	}
 	var affected int64
 	if c.Replace || len(c.Remove) > 0 {

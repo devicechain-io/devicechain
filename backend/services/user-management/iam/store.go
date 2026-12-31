@@ -355,7 +355,21 @@ func (s *Store) ReplaceSystemRoles(ctx context.Context, id *Identity, roles []Ro
 // so the old person's refresh tokens (keyed by email) do not come back with it.
 //
 // store is the secret store the identity's second-factor seed is sealed in (see RemoveMfa).
+//
+// A write that holds a group of the identity's directory can meet this one in the opposite order
+// (scimGroupWrite). If PostgreSQL ends this side it runs again, and if that does not help it is
+// refused as stale: nothing was deleted and the same call can succeed.
 func (s *Store) DeleteIdentity(ctx context.Context, store secrets.SecretStore, id *Identity) error {
+	err := retryOnConflict(ctx, "An identity's deletion", func() error { return s.deleteIdentity(ctx, store, id) })
+	if rdb.IsTransactionConflict(err) {
+		return errIdentityBusy
+	}
+	return err
+}
+
+var errIdentityBusy = rdb.NewStaleWriteError("identity")
+
+func (s *Store) deleteIdentity(ctx context.Context, store secrets.SecretStore, id *Identity) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// The second factor's sealed seed lives in the secrets table, which no foreign key
 		// reaches, so it is removed here, in this transaction. store may be nil only for an

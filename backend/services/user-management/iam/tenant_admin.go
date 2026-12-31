@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -48,6 +50,27 @@ func (s *Store) InTransactionAt(ctx context.Context, level sql.IsolationLevel, f
 	return db.Transaction(func(db *gorm.DB) error {
 		return fn(&Store{db: &rdb.RdbManager{Database: db}})
 	}, opts...)
+}
+
+const conflictAttempts = 3
+
+// retryOnConflict runs write, and again up to conflictAttempts times in all, while PostgreSQL
+// ends it for another transaction (rdb.IsTransactionConflict). write is one whole transaction
+// and starts its results anew, so an attempt that was ended left nothing behind. A conflict that
+// persists is returned.
+func retryOnConflict(ctx context.Context, what string, write func() error) error {
+	err := write()
+	for attempt := 1; attempt < conflictAttempts && rdb.IsTransactionConflict(err); attempt++ {
+		log.Warn().Err(err).Int("attempt", attempt).Msgf("%s was ended for a concurrent write; nothing was changed, trying again.", what)
+		// Jittered, so two writers that collided do not collide again in step.
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(5+rand.IntN(20)) * time.Millisecond):
+		}
+		err = write()
+	}
+	return err
 }
 
 // LockTenant reads a tenant row FOR UPDATE, serializing every caller that takes the same

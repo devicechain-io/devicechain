@@ -230,8 +230,9 @@ func (f *samlPg) members(t *testing.T, g *ScimGroup) (version int64, ids []strin
 	return now.Version, ids
 }
 
-// Deleting a user locks the user and then, in its trigger, the user's groups. A change of the
-// members must take the same order: each side waits for the other, and neither is a deadlock.
+// Deleting an identity holds the person and then, in the user's trigger, the groups; a change of
+// the members holds the group first. Whichever PostgreSQL ends runs again: the deletion always
+// succeeds, and the change succeeds or finds the group at another version.
 func TestScimPgMemberChangeAgainstDeletingTheUser(t *testing.T) {
 	for name, grants := range map[string]bool{"groups only": false, "groups give roles": true} {
 		t.Run(name, func(t *testing.T) { memberChangeAgainstDeletingTheUser(t, grants) })
@@ -255,7 +256,11 @@ func memberChangeAgainstDeletingTheUser(t *testing.T, grants bool) {
 		return &fixture{f, raw, users, groups[0]}
 	}
 	drop := func(f *fixture, s *Store) error {
-		return s.sys(ctx).Unscoped().Where("id = ?", f.users[0].IdentityID).Delete(&Identity{}).Error
+		id, err := s.IdentityByID(ctx, f.users[0].IdentityID)
+		if err != nil {
+			return err
+		}
+		return s.DeleteIdentity(ctx, f.sec, id)
 	}
 	remove := func(f *fixture, s *Store) error {
 		_, err := s.ChangeScimGroupMembers(ctx, f.sec, f.raw, f.g.ID, f.g.Version, ScimMemberChanges{Remove: []string{f.users[0].ID}})
@@ -278,12 +283,13 @@ func memberChangeAgainstDeletingTheUser(t *testing.T, grants bool) {
 		changed := async(func() error { return remove(f, f.s) })
 		requireWaiting(t, changed, "the change")
 		require.NoError(t, commit())
-		require.ErrorIs(t, receive(t, changed), ErrScimInvalid)
+		require.ErrorIs(t, receive(t, changed), ErrScimVersion)
 		version, ids := f.members(t, f.g)
 		require.Equal(t, []string{f.users[1].ID}, ids)
 		require.Equal(t, f.g.Version+1, version, "the group did not notice that a member went")
 	})
-	// The change holds the people and is stopped before the group.
+	// Both wait for the group, the change first: it gets the group and then needs the person the
+	// deletion holds. PostgreSQL ends one of them.
 	t.Run("change half way", func(t *testing.T) {
 		f := setup(t)
 		blocker := f.db.Begin()
@@ -295,8 +301,14 @@ func memberChangeAgainstDeletingTheUser(t *testing.T, grants bool) {
 		dropped := async(func() error { return drop(f, f.s) })
 		requireWaiting(t, dropped, "the deletion")
 		require.NoError(t, blocker.Commit().Error)
-		require.NoError(t, receive(t, changed))
+		if err := receive(t, changed); err != nil {
+			require.ErrorIs(t, err, ErrScimVersion)
+		}
 		require.NoError(t, receive(t, dropped))
+		_, ids := f.members(t, f.g)
+		require.Equal(t, []string{f.users[1].ID}, ids)
+		_, err := f.s.IdentityByID(ctx, f.users[0].IdentityID)
+		require.ErrorIs(t, err, ErrScimNotFound)
 	})
 	// The deletion holds the user and is stopped before its trigger reaches the group.
 	t.Run("deletion half way", func(t *testing.T) {
@@ -311,8 +323,36 @@ func memberChangeAgainstDeletingTheUser(t *testing.T, grants bool) {
 		requireWaiting(t, changed, "the change")
 		require.NoError(t, blocker.Commit().Error)
 		require.NoError(t, receive(t, dropped))
-		require.ErrorIs(t, receive(t, changed), ErrScimInvalid)
+		require.ErrorIs(t, receive(t, changed), ErrScimVersion)
 	})
+}
+
+// A replacement takes the people who go before those who come, so it can meet another tenant's
+// change of the same two people in the opposite order. It is ended and runs again.
+func TestScimPgReplacementAgainstAnotherTenantsRoleChange(t *testing.T) {
+	g := newGranting(t)
+	ctx := context.Background()
+	require.NoError(t, g.leave(g.s))
+	low, high := g.users[0], g.users[1]
+	require.Less(t, low.IdentityID, high.IdentityID)
+	other := g.db.Begin()
+	require.NoError(t, other.Error)
+	defer other.Rollback()
+	lock := func(u *ScimUser) error {
+		return other.Exec(`SELECT 1 FROM "user-management".iam_identities WHERE id = ? FOR UPDATE`, u.IdentityID).Error
+	}
+	require.NoError(t, lock(low))
+	replaced := async(func() error {
+		_, err := g.s.ChangeScimGroupMembers(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version+1, ScimMemberChanges{Replace: true, Add: []string{low.ID}})
+		return err
+	})
+	requireWaiting(t, replaced, "the replacement")
+	require.NoError(t, lock(high))
+	require.NoError(t, other.Commit().Error)
+	require.NoError(t, receive(t, replaced))
+	require.Equal(t, []string{"crew"}, g.roles(t))
+	_, ids := g.members(t, g.ops)
+	require.Equal(t, []string{low.ID}, ids)
 }
 
 // Users of the same groups that are deleted at once, however often, never deadlock.
