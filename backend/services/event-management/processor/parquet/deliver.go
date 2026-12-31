@@ -74,6 +74,16 @@ func (t *Turn) Deliver(store objectStore, key string, length int64, digest []byt
 	if err := t.ready(); err != nil {
 		return err
 	}
+	// The miss already consumed its reservation. Check PUT and GET together
+	// before doing source work, then charge each actual attempt as usual.
+	if !t.send.TryLock() {
+		return ErrYield
+	}
+	fits := t.fits(2, length, length)
+	t.send.Unlock()
+	if !fits {
+		return ErrYield
+	}
 	data, lost, err := regenerate(t.ctx)
 	if err != nil {
 		switch {

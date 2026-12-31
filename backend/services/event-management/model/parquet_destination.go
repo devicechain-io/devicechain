@@ -153,6 +153,12 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 		if res.RowsAffected == 0 {
 			return tx.Create(&d).Error
 		}
+		// Like PAUSE, fence the current owner under the job lock. A successor
+		// can reclaim the same ACTIVE run with the new credential immediately.
+		if err := tx.Model(&ParquetRun{}).Where("tenant_id = ? AND destination_id = ? AND state = ?", tenant, d.DestinationID, ParquetRunActive).
+			Updates(map[string]any{"epoch": gorm.Expr("epoch + 1"), "lease_owner": "", "lease_until": time.Unix(0, 0).UTC()}).Error; err != nil {
+			return err
+		}
 		if err := store.Delete(ctx, old); err != nil {
 			return err
 		}

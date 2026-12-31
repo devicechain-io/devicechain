@@ -74,7 +74,7 @@ func (c ParquetClaims) loadBalancePage(pin ParquetRun, after *int64, page *parqu
 		if err := progress.noFrozenPart(tx); err != nil {
 			return err
 		}
-		q := tx.Where("tenant_id = ? AND run_id = ?", pin.TenantId, pin.RunID)
+		q := tx.Where("tenant_id = ? AND export_id = ? AND run_id = ?", pin.TenantId, pin.ExportID, pin.RunID)
 		if after != nil {
 			q = q.Where("batch_id > ?", *after)
 		}

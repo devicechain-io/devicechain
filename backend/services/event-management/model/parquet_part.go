@@ -131,14 +131,14 @@ func (r ParquetProgress) noFrozenPart(tx *gorm.DB) error {
 
 // Check membership before freezing. Group equal increments
 // (usually one) so a page spanning many batches needs bounded statements.
-func (r ParquetProgress) batches(tx *gorm.DB, counts map[int64]int64, apply bool) error {
+func (r ParquetProgress) batches(tx *gorm.DB, export string, counts map[int64]int64, apply bool) error {
 	groups := make(map[int64][]int64)
 	for id, n := range counts {
 		groups[n] = append(groups[n], id)
 	}
 	for n, ids := range groups {
 		err := rdb.ForEachKeyBatch(ids, func(batch []int64) error {
-			q := tx.Model(&ParquetResult{}).Where("tenant_id = ? AND run_id = ? AND batch_id IN ?", r.TenantId, r.RunID, batch)
+			q := tx.Model(&ParquetResult{}).Where("tenant_id = ? AND export_id = ? AND run_id = ? AND batch_id IN ?", r.TenantId, export, r.RunID, batch)
 			var affected int64
 			if apply {
 				res := q.Updates(map[string]any{"found": gorm.Expr("found + ?", n), "new_rows": gorm.Expr("new_rows + ?", n)})
@@ -186,7 +186,7 @@ func (c ParquetClaims) FreezePart(pin ParquetRun, in PartInput) (*ParquetPart, e
 			}
 			rows += n
 		}
-		if err := r.batches(tx, in.Counts, false); err != nil {
+		if err := r.batches(tx, pin.ExportID, in.Counts, false); err != nil {
 			return err
 		}
 		deltas, err := json.Marshal(in.Counts)
@@ -241,7 +241,7 @@ func (c ParquetClaims) finishPart(pin ParquetRun, part ParquetPart, state string
 			if json.Unmarshal(p.Deltas, &counts) != nil || len(counts) == 0 {
 				return ErrParquetPart
 			}
-			if err := r.batches(tx, counts, true); err != nil {
+			if err := r.batches(tx, pin.ExportID, counts, true); err != nil {
 				return err
 			}
 			if err := r.saveProgress(tx, map[string]any{"window_start": p.WindowStart, "window_end": p.WindowEnd,

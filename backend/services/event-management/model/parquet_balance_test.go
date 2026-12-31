@@ -42,6 +42,14 @@ func balanceFixture(t *testing.T, ids ...int64) (*Api, ParquetClaims, ParquetRun
 	return api, c, pin
 }
 
+func TestParquetBalancePinnedExport(t *testing.T) {
+	_, c, pin := balanceFixture(t, 1)
+	require.NoError(t, c.DB.Create(&ParquetRunMarker{TenantId: pin.TenantId, ExportID: "old", BatchID: 2, RunID: pin.RunID}).Error)
+	var page parquetBalancePage
+	require.NoError(t, c.loadBalancePage(pin, nil, &page))
+	require.Len(t, page.results, 1)
+}
+
 func TestParquetBalanceUnreadMarker(t *testing.T) {
 	api, c, pin := balanceFixture(t, 1)
 	// Batch 1 still exists on the primary, but no verified prefix found it.

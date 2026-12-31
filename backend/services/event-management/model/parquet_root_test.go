@@ -4,7 +4,9 @@
 package model
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -38,6 +40,55 @@ func rootFixture(t *testing.T, db *gorm.DB) (ParquetClaims, ParquetRun) {
 	return c, r
 }
 
+// Rotate after the input transaction releases the job, before the commit
+// transaction acquires it. Both transactions use the real database locks.
+type rotatePool struct {
+	*sql.DB
+	begins int
+	rotate func()
+}
+
+func (p *rotatePool) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+	p.begins++
+	if p.begins == 2 {
+		p.rotate()
+	}
+	return p.DB.BeginTx(ctx, opts)
+}
+
+func checkRootRotation(t *testing.T, db *gorm.DB) {
+	c, old := rootFixture(t, db)
+	s := destinations(t, db, old.TenantId)
+	d := ParquetDestination{TenantId: old.TenantId, DestinationID: old.DestinationID, Generation: 7,
+		ParquetTarget: target, CredentialRef: "parquet/dest/7"}
+	require.NoError(t, s.DB.Model(&d).Updates(&d).Error)
+	require.NoError(t, s.Store.Put(s.DB.Statement.Context, d.ref(), []byte("first")))
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	former := ParquetClaims{DB: c.DB.WithContext(c.DB.Statement.Context)}
+	former.DB.Statement.ConnPool = &rotatePool{DB: sqlDB, rotate: func() {
+		_, err := s.SaveDestination(d.Incarnation, 7, target, []byte("next"))
+		require.NoError(t, err)
+	}}
+	_, _, err = former.FreezeRoot(old, 1)
+	require.ErrorIs(t, err, ErrParquetLeaseLost)
+	var fenced ParquetRun
+	require.NoError(t, c.DB.Take(&fenced).Error)
+	require.Equal(t, old.Epoch+1, fenced.Epoch)
+	require.Empty(t, fenced.LeaseOwner)
+	require.Equal(t, ParquetRunActive, fenced.State)
+	next := firstClaim(t, c)
+	require.Equal(t, old.RunID, next.RunID)
+	root, _, err := c.FreezeRoot(next, 1)
+	require.NoError(t, err)
+	got, err := parquetmanifest.Decode(root.RootBytes, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 8, got.Generation)
+	require.NoError(t, c.Settle(next, root.RootKey, sha256.Sum256(root.RootBytes), root.RootLength))
+}
+
+func TestParquetRootRotation(t *testing.T) { checkRootRotation(t, claimDB(t)) }
+
 func checkRootReplay(t *testing.T, db *gorm.DB) {
 	c, r := rootFixture(t, db)
 	root, page, err := c.FreezeRoot(r, 1)
@@ -69,6 +120,14 @@ func checkRootReplay(t *testing.T, db *gorm.DB) {
 }
 
 func TestParquetRootReplay(t *testing.T) { checkRootReplay(t, claimDB(t)) }
+
+func TestParquetRootPinnedExport(t *testing.T) {
+	c, pin := rootFixture(t, claimDB(t))
+	require.NoError(t, c.DB.Create(&ParquetRunMarker{TenantId: pin.TenantId, ExportID: "old", BatchID: 3, RunID: pin.RunID}).Error)
+	root, _, err := c.FreezeRoot(pin, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, root.MarkerCount)
+}
 
 func TestParquetRootFormerOwner(t *testing.T) {
 	c, old := rootFixture(t, claimDB(t))

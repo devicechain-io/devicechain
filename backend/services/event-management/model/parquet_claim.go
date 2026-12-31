@@ -213,7 +213,7 @@ func (c ParquetClaims) pageInto(tx *gorm.DB, job ParquetJob, run *ParquetRun, no
 			return true, nil
 		}
 		var used int64
-		if err := tx.Model(&ParquetRunMarker{}).Where("tenant_id = ? AND run_id = ?", job.TenantId, run.RunID).Count(&used).Error; err != nil {
+		if err := tx.Model(&ParquetRunMarker{}).Where("tenant_id = ? AND export_id = ? AND run_id = ?", job.TenantId, job.ExportID, run.RunID).Count(&used).Error; err != nil {
 			return false, err
 		}
 		capacity -= int(used)
