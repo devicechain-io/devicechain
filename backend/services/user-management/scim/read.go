@@ -25,9 +25,17 @@ const (
 	core       = "urn:ietf:params:scim:schemas:core:2.0:User"
 	enterprise = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
 	patchOp    = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
+	maxResults = 100
 )
 
 type object map[string]any
+
+var (
+	optionalFields = []string{"displayname", "active", "name", "emails", strings.ToLower(enterprise)}
+	userFields     = append([]string{"schemas", "externalid", "username", "id", "meta"}, optionalFields...)
+	nameParts      = []string{"formatted", "givenname", "familyname"}
+	emailFields    = []string{"value", "primary", "type", "display"}
+)
 
 func valid(s string) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= 256 && strings.IndexFunc(s, unicode.IsControl) < 0
@@ -40,19 +48,24 @@ func read(body []byte) object {
 	}
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.UseNumber()
-	root, _ := token(d, 0).(object)
+	root, _ := token(d, 0, "").(object)
 	if _, err := d.Token(); err != io.EOF {
 		return nil
 	}
 	return root
 }
 
-func token(d *json.Decoder, depth int) any {
+// Keep an explicit null distinct from a failed decode until its key is known.
+type null struct{}
+
+func token(d *json.Decoder, depth int, parent string) any {
 	v, err := d.Token()
-	if err != nil || v == nil {
+	if err != nil {
 		return nil
 	}
 	switch v {
+	case nil:
+		return null{}
 	case json.Delim('{'), json.Delim('['):
 		if depth >= 8 {
 			return nil
@@ -66,13 +79,20 @@ func token(d *json.Decoder, depth int) any {
 				name, err := d.Token()
 				s, ok := name.(string)
 				key = strings.ToLower(s)
-				if err != nil || !ok || !valid(s) || fields[key] != nil {
+				if _, duplicate := fields[key]; err != nil || !ok || !valid(s) || duplicate {
 					return nil
 				}
 			}
-			item := token(d, depth+1)
+			item := token(d, depth+1, key)
 			if item == nil {
 				return nil
+			}
+			if item == (null{}) {
+				if !(depth == 0 && slices.Contains(optionalFields, key) ||
+					depth == 1 && parent == "name" && slices.Contains(nameParts, key)) {
+					return nil
+				}
+				item = nil
 			}
 			if isObject {
 				fields[key] = item
@@ -131,9 +151,9 @@ func (m object) optionalString(k string) bool {
 }
 
 func nameFields(v any) object {
-	n := attributes(v, "formatted", "givenname", "familyname")
-	for _, value := range n {
-		if _, ok := value.(string); !ok {
+	n := attributes(v, nameParts...)
+	for key := range n {
+		if !n.optionalString(key) {
 			return nil
 		}
 	}
@@ -141,7 +161,7 @@ func nameFields(v any) object {
 }
 
 func ReadUser(body []byte) (User, error) {
-	m := attributes(read(body), "schemas", "externalid", "username", "displayname", "emails", "active", "name", "id", "meta", strings.ToLower(enterprise))
+	m := attributes(read(body), userFields...)
 	u := User{ExternalID: m.text("externalid"), UserName: m.text("username"), DisplayName: m.text("displayname")}
 	if !m.optionalString("displayname") || strings.TrimSpace(u.ExternalID) == "" || strings.TrimSpace(u.UserName) == "" || !schemas(m["schemas"], core) {
 		return User{}, ErrValue
@@ -166,7 +186,7 @@ func ReadUser(body []byte) (User, error) {
 	if v := m["emails"]; v != nil {
 		list, _ := v.([]any)
 		for _, item := range list {
-			e := attributes(item, "value", "primary", "type", "display")
+			e := attributes(item, emailFields...)
 			address := e.text("value")
 			primary, ok := e["primary"].(bool)
 			if !e.optionalString("type") || !e.optionalString("display") || strings.TrimSpace(address) == "" || !ok && e["primary"] != nil {
@@ -275,7 +295,7 @@ func ReadFilter(s string) (string, string, error) {
 }
 
 func Page(start, count int) (int, int) {
-	return max(1, start), min(100, max(0, count))
+	return max(1, start), min(maxResults, max(0, count))
 }
 
 // ReadIfMatch returns the opaque tag without quotes or weakness prefix.

@@ -37,6 +37,18 @@ func TestUser(t *testing.T) {
 	}
 }
 
+func TestOptionalNull(t *testing.T) {
+	for _, fields := range []string{
+		`"displayName":null,"name":null,"emails":null,"active":null,"` + enterprise + `":null`,
+		`"name":{"formatted":null,"givenName":null,"familyName":null}`,
+	} {
+		u, err := ReadUser([]byte(prefix + fields + "}"))
+		if err != nil || u != (User{ExternalID: "7", UserName: "jo"}) {
+			t.Errorf("%s: %+v %v", fields, u, err)
+		}
+	}
+}
+
 func TestRejectUser(t *testing.T) {
 	for name, body := range map[string]string{
 		"DuplicateCase": prefix + `"USERNAME":"other"}`,
@@ -52,7 +64,13 @@ func TestRejectUser(t *testing.T) {
 		"Long":          strings.Replace(okta, "jo", strings.Repeat("ü", 257), 1),
 		"Control":       prefix + `"displayName":"a\nb"}`,
 		"Deep":          prefix + `"meta":[[[[[[[[]]]]]]]]}`,
-		"Null":          prefix + `"active":null}`,
+		"NullExternal":  `{"userName":"jo","externalId":null}`,
+		"NullUserName":  `{"userName":null,"externalId":"7"}`,
+		"NullItem":      prefix + `"emails":[{"value":"jo"},null]}`,
+		"NullAddress":   prefix + `"emails":[{"value":null}]}`,
+		"NullUnknown":   prefix + `"name":{"middleName":null}}`,
+		"NullDuplicate": prefix + `"active":null,"ACTIVE":true}`,
+		"NullTwice":     prefix + `"name":{"givenName":null,"GivenName":null}}`,
 		"Password":      prefix + `"password":"secret"}`,
 		"Roles":         prefix + `"roles":[]}`,
 		"Entitlements":  prefix + `"entitlements":[]}`,
@@ -97,6 +115,9 @@ func TestRejectPatch(t *testing.T) {
 		"Path":      `{"op":"remove","path":"name.middleName"}`,
 		"Duplicate": `{"op":"remove","path":"active","PATH":"displayName"}`,
 		"Size":      deactivate + strings.Repeat(" ", 65536),
+		"NullAdd":   `{"op":"add","path":"active","value":null}`,
+		"NullValue": `{"op":"replace","path":"displayName","value":null}`,
+		"NullPart":  `{"op":"replace","value":{"name":{"formatted":null}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got, err := ReadPatch([]byte(patch(ops))); err == nil || got != nil {
