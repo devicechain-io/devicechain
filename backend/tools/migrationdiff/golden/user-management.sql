@@ -174,6 +174,16 @@ ALTER TABLE ONLY "user-management".iam_scim_directories
 ALTER TABLE ONLY "user-management".iam_scim_directories
  ADD CONSTRAINT iam_scim_directories_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_scim_directories ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_scim_directories_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_scim_group_members
+ ADD CONSTRAINT fk_iam_scim_group_members_group FOREIGN KEY (group_id, directory_id, tenant_id) REFERENCES "user-management".iam_scim_groups(id, directory_id, tenant_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_scim_group_members
+ ADD CONSTRAINT fk_iam_scim_group_members_user FOREIGN KEY (user_id, directory_id, tenant_id) REFERENCES "user-management".iam_scim_users(id, directory_id, tenant_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_scim_group_members
+ ADD CONSTRAINT iam_scim_group_members_pkey PRIMARY KEY (group_id, user_id);
+ALTER TABLE ONLY "user-management".iam_scim_groups
+ ADD CONSTRAINT fk_iam_scim_groups_directory FOREIGN KEY (directory_id, tenant_id) REFERENCES "user-management".iam_scim_directories(id, tenant_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_scim_groups
+ ADD CONSTRAINT iam_scim_groups_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_scim_tokens
  ADD CONSTRAINT fk_iam_scim_directories_tokens FOREIGN KEY (directory_id, tenant_id) REFERENCES "user-management".iam_scim_directories(id, tenant_id) ON DELETE CASCADE;
 ALTER TABLE ONLY "user-management".iam_scim_tokens
@@ -444,6 +454,14 @@ CREATE FUNCTION "user-management".refuse_control_signer_key_removal() RETURNS tr
  RAISE EXCEPTION 'activation verification keys are retained' USING ERRCODE = '23514';
  END;
  $$;
+CREATE FUNCTION "user-management".scim_user_removal() RETURNS trigger
+ LANGUAGE plpgsql
+ AS $$ BEGIN
+ -- In one order, or two users of the same groups deleted at once deadlock.
+ PERFORM 1 FROM iam_scim_groups WHERE id IN (SELECT group_id FROM iam_scim_group_members WHERE user_id = OLD.id)
+ ORDER BY id FOR NO KEY UPDATE;
+ UPDATE iam_scim_groups SET version = version + 1, updated_at = CURRENT_TIMESTAMP
+ WHERE id IN (SELECT group_id FROM iam_scim_group_members WHERE user_id = OLD.id); RETURN OLD; END; $$;
 CREATE INDEX "idx_user-management_secrets_deleted_at" ON "user-management".secrets USING btree (deleted_at);
 CREATE INDEX "idx_user-management_secrets_name" ON "user-management".secrets USING btree (name);
 CREATE INDEX "idx_user-management_secrets_scope" ON "user-management".secrets USING btree (scope);
@@ -472,6 +490,9 @@ CREATE INDEX idx_iam_saml_assertions_expires ON "user-management".iam_saml_asser
 CREATE INDEX idx_iam_saml_assertions_tenant_id ON "user-management".iam_saml_assertions USING btree (tenant_id);
 CREATE INDEX idx_iam_saml_certificates_tenant_id ON "user-management".iam_saml_certificates USING btree (tenant_id);
 CREATE INDEX idx_iam_scim_directories_tenant_id ON "user-management".iam_scim_directories USING btree (tenant_id);
+CREATE INDEX idx_iam_scim_group_members_tenant_id ON "user-management".iam_scim_group_members USING btree (tenant_id);
+CREATE INDEX idx_iam_scim_group_members_user_id ON "user-management".iam_scim_group_members USING btree (user_id);
+CREATE INDEX idx_iam_scim_groups_tenant_id ON "user-management".iam_scim_groups USING btree (tenant_id);
 CREATE INDEX idx_iam_scim_live ON "user-management".iam_scim_tokens USING btree (directory_id, revoked_at, expires_at);
 CREATE INDEX idx_iam_scim_tokens_tenant_id ON "user-management".iam_scim_tokens USING btree (tenant_id);
 CREATE INDEX idx_iam_scim_users_tenant_id ON "user-management".iam_scim_users USING btree (tenant_id);
@@ -1186,6 +1207,22 @@ CREATE TABLE "user-management".iam_scim_directories (
  created_at timestamp with time zone,
  updated_at timestamp with time zone
 );
+CREATE TABLE "user-management".iam_scim_group_members (
+ group_id character varying(36) NOT NULL,
+ user_id character varying(36) NOT NULL,
+ directory_id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL
+);
+CREATE TABLE "user-management".iam_scim_groups (
+ id character varying(36) NOT NULL,
+ directory_id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ display_name character varying(256) NOT NULL,
+ external_id character varying(512) NOT NULL,
+ version bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone
+);
 CREATE TABLE "user-management".iam_scim_tokens (
  id bigint NOT NULL,
  directory_id bigint NOT NULL,
@@ -1398,6 +1435,7 @@ CREATE TRIGGER retain_control_signer_keys BEFORE DELETE OR UPDATE OF key_id, pub
 CREATE TRIGGER retain_control_signer_table BEFORE TRUNCATE ON "user-management".iam_control_activation_signing_keys FOR EACH STATEMENT EXECUTE FUNCTION "user-management".refuse_control_signer_key_removal();
 CREATE TRIGGER retain_tenant_token BEFORE DELETE OR UPDATE OF token ON "user-management".iam_tenant_purges FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
 CREATE TRIGGER retain_tenant_token_reservation BEFORE DELETE OR UPDATE OF token ON "user-management".iam_tenant_token_reservations FOR EACH ROW EXECUTE FUNCTION "user-management".guard_tenant_token();
+CREATE TRIGGER scim_user_removal BEFORE DELETE ON "user-management".iam_scim_users FOR EACH ROW EXECUTE FUNCTION "user-management".scim_user_removal();
 CREATE UNIQUE INDEX idx_dead_letters_stream_seq ON "user-management".dead_letters USING btree (stream_seq, append_time);
 CREATE UNIQUE INDEX idx_iam_agent_policies_tenant ON "user-management".iam_agent_policies USING btree (tenant_id);
 CREATE UNIQUE INDEX idx_iam_agent_policy_versions_tenant_version ON "user-management".iam_agent_policy_versions USING btree (tenant_id, version);
@@ -1429,6 +1467,10 @@ CREATE UNIQUE INDEX idx_iam_service_accounts_tenant_token ON "user-management".i
 CREATE UNIQUE INDEX idx_iam_sso_link_requests_connection_subject ON "user-management".iam_sso_link_requests USING btree (connection_id, subject);
 CREATE UNIQUE INDEX idx_iam_tenant_tiers_token ON "user-management".iam_tenant_tiers USING btree (token);
 CREATE UNIQUE INDEX idx_iam_tenants_token ON "user-management".iam_tenants USING btree (token);
+CREATE UNIQUE INDEX idx_scim_group_ext ON "user-management".iam_scim_groups USING btree (directory_id, external_id) WHERE ((external_id)::text <> ''::text);
+CREATE UNIQUE INDEX idx_scim_group_name ON "user-management".iam_scim_groups USING btree (directory_id, display_name);
+CREATE UNIQUE INDEX idx_scim_group_scope ON "user-management".iam_scim_groups USING btree (id, directory_id, tenant_id);
+CREATE UNIQUE INDEX idx_scim_user_scope ON "user-management".iam_scim_users USING btree (id, directory_id, tenant_id);
 CREATE UNIQUE INDEX idx_tenant_purge_stores_purge_store ON "user-management".iam_tenant_purge_stores USING btree (tenant_purge_id, store);
 CREATE UNIQUE INDEX idx_tenant_purges_token_epoch ON "user-management".iam_tenant_purges USING btree (token, epoch);
 CREATE UNIQUE INDEX uix_secrets_tenant_scope_name ON "user-management".secrets USING btree (tenant_id, scope, name) WHERE (deleted_at IS NULL);
