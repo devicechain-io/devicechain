@@ -49,7 +49,7 @@ openssl verify -CAfile ca.crt -purpose sslclient device.crt
 
 最后一条命令必须输出 `device.crt: OK`。请妥善保管 `ca.key` 和 `device.key`。只有 `ca.crt` 和 `device.crt` 会交给平台。
 
-平台接受 2,048 至 8,192 位的 RSA 密钥、P-256 或 P-384 的 ECDSA，以及 Ed25519，并拒绝证书链中任何位置的 SHA-1 签名。90 天的有效期是有意为之：平台没有吊销列表，短有效期就是让不需要的证书自行消失的方式。
+平台接受 2,048 至 8,192 位的 RSA 密钥、P-256 或 P-384 的 ECDSA，以及 Ed25519，并拒绝证书链中任何位置的 SHA-1 签名。90 天的有效期是有意为之：即使没有吊销列表列出不需要的证书，短有效期也会让它自行失效。
 
 ## 将 CA 添加为信任锚 {#trust-anchor}
 
