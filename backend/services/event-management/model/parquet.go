@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type ParquetExport struct {
@@ -20,6 +21,8 @@ type ParquetExport struct {
 	CoverageStart time.Time
 	Revision      int64
 	Incarnation   time.Time
+	Delivery      string
+	Generation    int64 // enrollment revision, pinned by the job and its runs
 }
 
 type ParquetMarker struct {
@@ -39,74 +42,77 @@ var (
 	ErrParquetRevision = errors.New("stale Parquet export revision or tenant incarnation")
 )
 
+type ParquetOptions struct {
+	Schedule string // used only on enrollment
+	Paused   bool
+}
+
 // SetParquetExport excludes a purge and other changes by the table lock, and inserts
 // by the lock the statement trigger shares. Writers read the committed state
 // after taking that lock, even when the INSERT started before enrollment.
 // Coverage starts at commit. The timestamp labels that boundary for display.
 // Only tagged membership can establish coverage of late or historical rows.
-func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revision int64, enabled bool) (ParquetExport, error) {
+func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revision int64, enabled bool, options ...ParquetOptions) (ParquetExport, error) {
+	delivery, schedule := ParquetDraining, ParquetHourly
+	if len(options) > 1 || (!enabled && len(options) == 1 && options[0].Paused) {
+		return ParquetExport{}, ErrParquetState
+	}
+	if enabled {
+		delivery = ParquetActive
+		if len(options) == 1 {
+			if options[0].Schedule != "" {
+				schedule = options[0].Schedule
+			}
+			if options[0].Paused {
+				delivery = ParquetPaused
+			}
+		}
+	}
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || tenant == "" {
+	if !ok || tenant == "" || core.IsSystemContext(ctx) {
 		return ParquetExport{}, core.ErrNoTenant
 	}
-	if enabled && !a.ParquetExportEnabled {
+	if delivery == ParquetActive && !a.ParquetExportEnabled {
 		return ParquetExport{}, ErrParquetDisabled
 	}
 	ctx, cancel := context.WithTimeout(core.WithoutSystemContext(ctx), 5*time.Second)
 	defer cancel()
-	var export ParquetExport
+	export := ParquetExport{TenantId: tenant, Incarnation: incarnation, Delivery: ParquetClosed}
 	err := a.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`LOCK TABLE "event-management".parquet_exports IN SHARE ROW EXCLUSIVE MODE`).Error; err != nil {
-			return err
+		// SQLite fixtures exercise the state transaction without the PostgreSQL triggers.
+		if tx.Dialector.Name() != "sqlite" {
+			if err := tx.Exec(`LOCK TABLE "event-management".parquet_exports IN SHARE ROW EXCLUSIVE MODE`).Error; err != nil {
+				return err
+			}
+			if err := lockParquetWriters(tx); err != nil {
+				return err
+			}
 		}
-		if err := lockParquetWriters(tx); err != nil {
-			return err
-		}
-		if enabled {
+		if delivery == ParquetActive && tx.Dialector.Name() != "sqlite" {
 			if err := requireParquetCapture(tx); err != nil {
 				return err
 			}
 		}
-		result := tx.Where("tenant_id = ?", tenant).Limit(1).Find(&export)
+		result := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}).Where("tenant_id = ?", tenant).Find(&export)
 		if result.Error != nil {
 			return result.Error
 		}
-		if revision != export.Revision || (result.RowsAffected != 0 && !export.Incarnation.Equal(incarnation)) {
-			return ErrParquetRevision
-		}
-		epoch, err := usageTenantEpoch(tx, tenant)
+		fresh, _ := rdb.ObserveFreshTenantIncarnation(ctx)
+		epoch, err := usageTenantEpoch(tx.WithContext(fresh), tenant)
 		if err != nil {
 			return err
 		}
-		if !epoch.Equal(incarnation) {
+		if !epoch.Equal(incarnation) || !export.Incarnation.Equal(epoch) {
+			export = ParquetExport{}
 			return ErrParquetRevision
 		}
-		if export.Enabled == enabled {
-			return nil
-		}
-		export.Enabled = enabled
-		export.Revision++
-		if enabled {
-			export.Token = core.RandomHexToken() + core.RandomHexToken()
-			export.CoverageStart, err = rdb.WallNow(tx, time.Now)
-			if err != nil {
-				return err
-			}
-		}
-		if result.RowsAffected == 0 {
-			export.TenantId = tenant
-			export.Incarnation = epoch
-			return tx.Create(&export).Error
-		}
-		update := tx.Model(&export).Where("revision = ?", revision).
-			Select("enabled", "token", "coverage_start", "revision").Updates(&export)
-		if update.Error == nil && update.RowsAffected != 1 {
+		if revision != export.Revision {
 			return ErrParquetRevision
 		}
-		return update.Error
+		return export.change(tx, delivery, schedule)
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrParquetRevision) && !errors.Is(err, ErrParquetState) {
 		return ParquetExport{}, err
 	}
-	return export, nil
+	return export, err
 }

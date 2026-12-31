@@ -36,10 +36,11 @@ func (c ParquetClaims) Due(now time.Time, limit int) ([]string, error) {
 	}
 	var tenants []string
 	err := c.DB.Model(&ParquetJob{}).Joins(`JOIN parquet_exports e
-		ON e.tenant_id=parquet_jobs.tenant_id AND e.enabled AND e.token=parquet_jobs.export_id
-		AND e.revision=parquet_jobs.revision AND e.incarnation=parquet_jobs.incarnation
+		ON e.tenant_id=parquet_jobs.tenant_id AND e.token=parquet_jobs.export_id
+		AND e.generation=parquet_jobs.revision AND e.incarnation=parquet_jobs.incarnation
 		LEFT JOIN parquet_runs r ON r.tenant_id=parquet_jobs.tenant_id AND r.state <> 'PUBLISHED'`).
-		Where(`(r.run_id IS NULL AND parquet_jobs.next_cycle <= ?)
+		Where(`((e.delivery = 'ACTIVE' AND e.enabled) OR (e.delivery = 'DRAINING' AND NOT e.enabled))`).
+		Where(`(r.run_id IS NULL AND (e.delivery = 'DRAINING' OR parquet_jobs.next_cycle <= ?))
 		OR (r.state='ACTIVE' AND r.export_id=parquet_jobs.export_id AND r.revision=parquet_jobs.revision
 			AND r.incarnation=parquet_jobs.incarnation AND r.destination_id=parquet_jobs.destination_id
 			AND r.lease_until <= ? AND (r.next_retry IS NULL OR r.next_retry <= ?))`, now.UTC(), now.UTC(), now.UTC()).
@@ -68,12 +69,13 @@ func (c ParquetClaims) locked(pin *ParquetRun, fn func(*gorm.DB, ParquetJob, *Pa
 		}
 		var export ParquetExport
 		res = tx.Clauses(clause.Locking{Strength: "SHARE", Options: "NOWAIT"}).
-			Where("tenant_id = ? AND enabled AND token = ? AND revision = ? AND incarnation = ?",
+			Where("tenant_id = ? AND token = ? AND generation = ? AND incarnation = ?",
 				tenant, job.ExportID, job.Revision, job.Incarnation).Find(&export)
 		if res.Error != nil {
 			return res.Error
 		}
-		if res.RowsAffected == 0 {
+		draining := export.Delivery == ParquetDraining && !export.Enabled
+		if !draining && !(export.Enabled && export.Delivery == ParquetActive) {
 			return ErrParquetLeaseLost
 		}
 		fresh, _ := rdb.ObserveFreshTenantIncarnation(ctx)
@@ -100,6 +102,24 @@ func (c ParquetClaims) locked(pin *ParquetRun, fn func(*gorm.DB, ParquetJob, *Pa
 			!pin.Incarnation.Equal(job.Incarnation) || pin.Revision != job.Revision || pin.DestinationID != job.DestinationID ||
 			pin.LeaseOwner != run.LeaseOwner || pin.Epoch != run.Epoch || run.State != ParquetRunActive || !now.Before(run.LeaseUntil)) {
 			return ErrParquetLeaseLost
+		}
+		if draining && pin == nil && run.RunID == "" {
+			var pending ParquetMarker
+			read := tx.Where("tenant_id = ? AND export_id = ? AND assigned IS NULL", tenant, job.ExportID).
+				Limit(1).Find(&pending)
+			if read.Error != nil {
+				return read.Error
+			}
+			if read.RowsAffected == 0 {
+				return closeParquetDrain(tx, job)
+			}
+			// Bring a future cycle forward once, before the first assignment.
+			if job.NextCycle.After(now) {
+				job.NextCycle = now.UTC()
+				if err := tx.Model(&job).UpdateColumn("next_cycle", job.NextCycle).Error; err != nil {
+					return err
+				}
+			}
 		}
 		// A blocked marker update must not outlive the authority that began it.
 		epochBefore, until := run.Epoch, run.LeaseUntil

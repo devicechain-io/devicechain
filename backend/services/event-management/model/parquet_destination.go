@@ -77,10 +77,13 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 		return ParquetDestination{}, ErrDestination
 	}
 	var d ParquetDestination
+	var current int64
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
-		// Claims serialize on the job before creating a run. Lifecycle must
-		// take these locks in the same order when installing a new job.
 		lock := clause.Locking{Strength: "UPDATE"}
+		var export ParquetExport
+		if err := tx.Clauses(lock).Where("tenant_id = ?", tenant).Find(&export).Error; err != nil {
+			return err
+		}
 		var job ParquetJob
 		if err := tx.Clauses(lock).Where("tenant_id = ?", tenant).Find(&job).Error; err != nil {
 			return err
@@ -94,11 +97,35 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 		if err != nil {
 			return err
 		}
-		if !epoch.Equal(incarnation) || generation != d.Generation || (res.RowsAffected != 0 && !d.Incarnation.Equal(epoch)) {
+		if !epoch.Equal(incarnation) || (res.RowsAffected != 0 && !d.Incarnation.Equal(epoch)) {
+			return ErrParquetRevision
+		}
+		if generation != d.Generation {
+			current = d.Generation
 			return ErrParquetRevision
 		}
 		old := d.ref()
+		if export.TenantId != "" {
+			if !export.Incarnation.Equal(epoch) {
+				return ErrParquetRevision
+			}
+			if export.Enabled || export.Delivery != ParquetClosed {
+				if d.ParquetTarget != target || job.DestinationID != d.DestinationID || job.ExportID != export.Token {
+					return ErrDestination
+				}
+			}
+			if err := tx.Model(&export).UpdateColumn("revision", export.Revision+1).Error; err != nil {
+				return err
+			}
+		}
 		if d.ParquetTarget != target {
+			// On first enrollment there may have been no export or job to
+			// lock. Recheck the pin after waiting for the destination.
+			var pin ParquetJob
+			check := tx.Where("tenant_id = ?", tenant).Find(&pin)
+			if check.Error != nil || check.RowsAffected != 0 {
+				return ErrDestination
+			}
 			var run ParquetRun
 			open := tx.Where("tenant_id = ? AND state <> ?", tenant, ParquetRunPublished).Limit(1).Find(&run)
 			if open.Error != nil || open.RowsAffected > 0 {
@@ -131,7 +158,7 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 	})
 	if err != nil {
 		if errors.Is(err, ErrParquetRevision) {
-			return ParquetDestination{}, ErrParquetRevision
+			return ParquetDestination{Generation: current}, ErrParquetRevision
 		}
 		return ParquetDestination{}, ErrDestination
 	}

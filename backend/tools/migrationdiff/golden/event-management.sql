@@ -331,7 +331,9 @@ CREATE TABLE "event-management".parquet_exports (
  enabled boolean NOT NULL,
  coverage_start timestamp with time zone NOT NULL,
  revision bigint NOT NULL,
- incarnation timestamp with time zone NOT NULL
+ incarnation timestamp with time zone NOT NULL,
+ generation bigint DEFAULT 0 NOT NULL,
+ delivery text DEFAULT 'CLOSED'::text NOT NULL
 );
 CREATE TABLE "event-management".parquet_gaps (
  tenant_id character varying(128) NOT NULL,
