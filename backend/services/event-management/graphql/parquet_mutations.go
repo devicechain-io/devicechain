@@ -37,7 +37,7 @@ func parquetError(err error) error {
 	case errors.Is(err, model.ErrParquetRevision):
 		return rdb.NewStaleWriteError("Parquet export")
 	case errors.Is(err, model.ErrParquetState):
-		return integrity.NewRefusal(integrity.ClassInvalid, "invalid Parquet transition. RESUME requires PAUSED. ABANDON requires a held run or RESTORE_HOLD")
+		return integrity.NewRefusal(integrity.ClassInvalid, "invalid Parquet transition. RESUME requires PAUSED or a held run. ABANDON requires a held run or RESTORE_HOLD")
 	case errors.Is(err, model.ErrDestination):
 		return integrity.NewRefusal(integrity.ClassInvalid, "invalid Parquet destination or credential")
 	default:

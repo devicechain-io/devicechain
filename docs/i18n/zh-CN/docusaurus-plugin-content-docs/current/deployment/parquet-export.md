@@ -115,8 +115,11 @@ print([prefix + f["key"] for f in files], int(m["missing"]))
 
 ## 处理重复读数 {#duplicates}
 
-如果保留策略已经清除了某条读数，而设备又重发了它，导出文件中就可能出现两份相同的读数。
-在同一租户内，用 `(occurred_time, payload_id)` 这对字段去重，确保每条读数只计一次。
+如果保留策略已经清除了某条读数，而设备又重发了它，同一次导出会跳过它，并保留最先发布的值。
+为此，导出需要读取之前发布的文件，因此请勿移动或删除这些文件。如果缺少某个文件，交付会挂起。
+
+新导出不知道之前的导出发布过什么。合并同一租户的多次导出时，请用 `(occurred_time, payload_id)`
+这对字段去重，确保每条读数只计一次。
 
 ## 暂停、恢复或停止导出 {#pause}
 
@@ -130,7 +133,7 @@ print([prefix + f["key"] for f in files], int(m["missing"]))
 
 如果任务处于 `HOLD`，请检查 `holdReason`、冲突的对象和源读数。每次调用 `setParquetExport` 时，都要使用 `parquetExport` 返回的最新 `expected`。
 
-- 排除故障后，如果导出仍在运行，请先执行 `PAUSE`，然后用 `RESUME` 重试同一任务。若问题仍在，任务会再次挂起。
+- 排除故障后，用 `RESUME` 重试同一任务。导出正在停止时也可以这样做。若问题仍在，任务会再次挂起。
 - 如需放弃待发送的数据，可在 `ACTIVE`、`PAUSED` 或 `DRAINING` 状态下执行 `ABANDON`。系统立即停止收集，保留已发布的文件及回执。若请求超时且状态为 `RESTORE_HOLD`，请重试。关闭后可用 `ENABLE` 导出新读数。
 
 ## 检查缺失的读数 {#gaps}

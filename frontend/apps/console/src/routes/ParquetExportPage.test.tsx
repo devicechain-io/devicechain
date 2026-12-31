@@ -80,27 +80,38 @@ it('reloads when a mutation reply is incomplete', async () => {
 it.each([
   ['NONE', 'ENABLE', 'HOURLY'], ['CLOSED', 'ENABLE', 'DAILY'],
   ['ACTIVE', 'PAUSE'], ['ACTIVE', 'STOP'], ['PAUSED', 'RESUME'], ['PAUSED', 'STOP'],
-  ['RESTORE_HOLD', 'CONFIRM_RESTORE'], ['DRAINING', ''],
+  ['RESTORE_HOLD', 'ABANDON'], ['DRAINING', ''],
 ])('offers only valid actions in %s and sends %s', async (state, action, schedule?: string) => {
   show({ state });
   await screen.findByText(t(state));
-  for (const name of ['ENABLE', 'PAUSE', 'RESUME', 'STOP', 'CONFIRM_RESTORE']) {
+  for (const name of ['ENABLE', 'PAUSE', 'RESUME', 'STOP', 'ABANDON']) {
     const allowed: Record<string, string[]> = { NONE: ['ENABLE'], CLOSED: ['ENABLE'], ACTIVE: ['PAUSE', 'STOP'],
-      PAUSED: ['RESUME', 'STOP'], RESTORE_HOLD: ['CONFIRM_RESTORE'], DRAINING: [] };
+      PAUSED: ['RESUME', 'STOP'], RESTORE_HOLD: ['ABANDON'], DRAINING: [] };
     expect(!!screen.queryByRole('button', { name: t(name) })).toBe(allowed[state].includes(name));
   }
   if (!action) return;
   if (schedule === 'DAILY') fireEvent.click(screen.getByRole('radio', { name: t('DAILY') }));
   h.gql.mockResolvedValueOnce({ setParquetExport: { expected: 'new' } });
   fireEvent.click(button(action));
-  if (action === 'STOP' || action === 'CONFIRM_RESTORE') {
+  if (action === 'STOP' || action === 'ABANDON') {
     const dialog = await screen.findByRole('dialog');
     expect(h.gql).toHaveBeenCalledTimes(1);
-    if (action === 'CONFIRM_RESTORE') expect(dialog.textContent).toContain(t('restoreWarning'));
+    if (action === 'ABANDON') expect(dialog.textContent).toContain(t('abandonWarning'));
     fireEvent.click(within(dialog).getByRole('button', { name: t(action) }));
   }
   await waitFor(() => expect(h.gql).toHaveBeenCalledTimes(3));
   expect(h.gql.mock.calls[1][2]).toEqual({ expected, action, ...(schedule && { schedule }) });
+});
+
+it.each(['ACTIVE', 'PAUSED', 'DRAINING'])('offers a held run in %s only another try or giving up', async state => {
+  show({ state, holdReason: 'CONFLICT' });
+  await screen.findByText(t('held'));
+  for (const name of ['PAUSE', 'RESUME', 'STOP']) expect(screen.queryByRole('button', { name: t(name) })).toBeNull();
+  expect(button('ABANDON')).toBeTruthy();
+  h.gql.mockResolvedValueOnce({ setParquetExport: { expected: 'new' } });
+  fireEvent.click(button('retry'));
+  await waitFor(() => expect(h.gql).toHaveBeenCalledTimes(3));
+  expect(h.gql.mock.calls[1][2]).toEqual({ expected, action: 'RESUME' });
 });
 
 it.each([true, false])('sends both key parts and clears them after save (success %s)', async success => {

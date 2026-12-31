@@ -120,6 +120,33 @@ func TestParquetPauseFencesOwner(t *testing.T) {
 	require.NoError(t, c.Transition(*run, ParquetRunHold, nil, "CONFLICT"))
 }
 
+func TestParquetRetryHeldRun(t *testing.T) {
+	for _, delivery := range []string{ParquetActive, ParquetDraining} {
+		t.Run(delivery, func(t *testing.T) {
+			api, s, _ := lifecycleDB(t)
+			e := changeDelivery(t, api, s, 0, ParquetActive)
+			c := ParquetClaims{DB: s.DB}
+			require.NoError(t, s.DB.Create(&ParquetMarker{TenantId: e.TenantId, ExportID: e.Token, BatchID: 1, Count: 1}).Error)
+			require.NoError(t, s.DB.Model(&ParquetJob{}).Where("export_id = ?", e.Token).Update("next_cycle", e.CoverageStart).Error)
+			run := firstClaim(t, c)
+			if delivery == ParquetDraining {
+				e = changeDelivery(t, api, s, 1, delivery)
+			}
+			retry := func() (ParquetExport, error) {
+				return api.SetParquetExport(s.DB.Statement.Context, e.Incarnation, e.Revision, true, ParquetOptions{Action: "RESUME"})
+			}
+			_, err := retry()
+			require.ErrorIs(t, err, ErrParquetState, "nothing is held")
+			require.NoError(t, c.Transition(run, ParquetRunHold, nil, "CONFLICT"))
+			got, err := retry()
+			require.NoError(t, err)
+			require.Equal(t, delivery, got.Delivery)
+			require.Equal(t, e.Enabled, got.Enabled)
+			require.Equal(t, run.RunID, firstClaim(t, c).RunID)
+		})
+	}
+}
+
 func stoppedExport(t *testing.T) (*Api, ParquetDestinations, ParquetExport) {
 	t.Helper()
 	api, s, _ := lifecycleDB(t)

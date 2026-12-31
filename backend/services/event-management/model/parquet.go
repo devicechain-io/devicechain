@@ -136,7 +136,7 @@ func (a *Api) changeParquetPage(ctx context.Context, tenant string, incarnation 
 			return ErrParquetRevision
 		}
 		if option.Action == "ENABLE" && export.Delivery != ParquetClosed ||
-			option.Action == "RESUME" && export.Delivery != ParquetPaused {
+			option.Action == "RESUME" && export.Delivery == ParquetClosed {
 			return ErrParquetState
 		}
 		export.action = option.Action

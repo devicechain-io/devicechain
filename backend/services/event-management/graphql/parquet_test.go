@@ -309,7 +309,6 @@ func TestParquetAbandonAfterRestore(t *testing.T) {
 	f.run(probeTarget, f.expected(), "", "")
 	f.set("ENABLE", f.expected(), "")
 	f.set("ABANDON", f.expected(), "INVALID_VALUE")
-	f.set("ABANDON", f.expected(), "INVALID_VALUE")
 	require.NoError(t, f.api.RDB.DB(f.ctx).Model(&model.ParquetExport{}).Where("tenant_id = ?", "a").
 		Updates(map[string]any{"enabled": false, "delivery": model.ParquetRestoreHold}).Error)
 	f.set("STOP", f.expected(), "INVALID_VALUE")
@@ -321,6 +320,5 @@ func TestParquetAbandonAfterRestore(t *testing.T) {
 	require.NoError(t, f.api.RDB.DB(f.ctx).Create(&model.ParquetRun{TenantId: "a", ExportID: s.Export.Token,
 		Revision: s.Export.Generation, DestinationID: s.Job.DestinationID, State: model.ParquetRunHold}).Error)
 	f.set("PAUSE", f.expected(), "")
-	f.set("ABANDON", f.expected(), "INVALID_VALUE")
 	require.Contains(t, f.set("ABANDON", f.expected(), ""), "CLOSED")
 }

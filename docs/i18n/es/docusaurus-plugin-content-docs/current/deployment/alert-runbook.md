@@ -1401,7 +1401,7 @@ La acumulación de Parquet pone en riesgo los datos o el almacenamiento
 
 La entrega de Parquet está bloqueada
 
-**Qué significa y qué hacer.** Una exportación está retenida o lleva más de dos horas de retraso. Comprueba el destino y los permisos. Si hay un envío retenido, corrige la causa y usa PAUSE y RESUME. En DRAINING, ABANDON descarta los envíos pendientes.
+**Qué significa y qué hacer.** Una exportación está retenida o lleva más de dos horas de retraso. Comprueba el destino y los permisos. Si hay un envío retenido, corrige la causa y usa RESUME. ABANDON descarta los envíos pendientes.
 
 ### ParquetPublishedLoss {#parquetpublishedloss}
 

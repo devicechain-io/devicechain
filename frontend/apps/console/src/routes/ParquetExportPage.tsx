@@ -133,14 +133,15 @@ function Destination({ status: { expected, target, state }, write }: Controls) {
   </SectionPanel>;
 }
 
-function Delivery({ status: { expected, state, target, schedule }, write }: Controls) {
+function Delivery({ status: { expected, state, target, schedule, holdReason }, write }: Controls) {
   const { t } = useTranslation('parquet');
   const confirm = useConfirm();
   const [cadence, setCadence] = useState<ParquetSchedule>('HOURLY');
   const start = state === 'NONE' || state === 'CLOSED';
+  const held = state !== 'RESTORE_HOLD' && holdReason != null;
   const change = async (action: ParquetAction) => {
-    if (action === 'STOP' || action === 'CONFIRM_RESTORE') {
-      const description = t(action === 'STOP' ? 'stopWarning' : 'restoreWarning');
+    if (action === 'STOP' || action === 'ABANDON') {
+      const description = t(action === 'STOP' ? 'stopWarning' : 'abandonWarning');
       if (!await confirm({ title: t(action), description, confirmLabel: t(action) })) return;
     }
     await write(() => setExport({ expected, action, ...(action === 'ENABLE' && { schedule: cadence }) }), 'updated');
@@ -152,14 +153,17 @@ function Delivery({ status: { expected, state, target, schedule }, write }: Cont
           options={[{ value: 'HOURLY', label: t('HOURLY') }, { value: 'DAILY', label: t('DAILY') }]} />
         <Button onClick={() => change('ENABLE')}>{t('ENABLE')}</Button>
       </> : <p>{t('testFirst')}</p>)}
-      {state === 'ACTIVE' && <Button onClick={() => change('PAUSE')}>{t('PAUSE')}</Button>}
-      {state === 'PAUSED' && <Button onClick={() => change('RESUME')}>{t('RESUME')}</Button>}
-      {(state === 'ACTIVE' || state === 'PAUSED') &&
-        <Button variant="outline" onClick={() => change('STOP')}>{t('STOP')}</Button>}
-      {state === 'RESTORE_HOLD' && <>
-        <p>{t('restoreWarning')}</p>
-        <Button variant="destructive" onClick={() => change('CONFIRM_RESTORE')}>{t('CONFIRM_RESTORE')}</Button>
+      {held && <>
+        <p>{t('held')}</p>
+        <Button onClick={() => change('RESUME')}>{t('retry')}</Button>
       </>}
+      {!held && state === 'ACTIVE' && <Button onClick={() => change('PAUSE')}>{t('PAUSE')}</Button>}
+      {!held && state === 'PAUSED' && <Button onClick={() => change('RESUME')}>{t('RESUME')}</Button>}
+      {!held && (state === 'ACTIVE' || state === 'PAUSED') &&
+        <Button variant="outline" onClick={() => change('STOP')}>{t('STOP')}</Button>}
+      {state === 'RESTORE_HOLD' && <p>{t('abandonWarning')}</p>}
+      {(held || state === 'RESTORE_HOLD') &&
+        <Button variant="destructive" onClick={() => change('ABANDON')}>{t('ABANDON')}</Button>}
     </div>
   </SectionPanel>;
 }

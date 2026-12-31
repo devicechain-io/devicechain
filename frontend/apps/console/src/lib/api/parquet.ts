@@ -21,7 +21,7 @@ export async function parquetAvailable() {
 const STATUS = graphql(`
   query ParquetExport($after: String, $withGaps: Boolean!, $gapAfter: String) {
     parquetExport {
-      available expected state schedule
+      available expected state schedule holdReason
       target { endpoint region bucket credentialConfigured tested }
       runs(first: 1, after: $after) {
         nodes {

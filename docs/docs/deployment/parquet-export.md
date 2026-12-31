@@ -113,8 +113,12 @@ have missing readings. The second result gives their count.
 
 ## Handle repeated readings {#duplicates}
 
-If a device sends a reading again after retention removed its stored copy, the export can contain
-it twice. Within one tenant, use the pair `(occurred_time, payload_id)` to count each reading once.
+If a device sends a reading again after retention removed its stored copy, the same export leaves it
+out and keeps the value it published first. To check this it reads the files it published earlier, so
+keep them where they are. If one is missing, delivery goes on hold.
+
+A new export does not know what an earlier one published. When you combine exports of one tenant, use
+the pair `(occurred_time, payload_id)` to count each reading once.
 
 ## Pause, resume or stop {#pause}
 
@@ -129,7 +133,7 @@ uses a new folder. Readings stored between stop and the next start fall outside 
 If a run shows `HOLD`, check `holdReason`, the conflicting object and the source readings.
 Use the latest `expected` from `parquetExport` for each `setParquetExport` call.
 
-- After fixing the cause, use `PAUSE` if active, then `RESUME` to retry the same run. A persistent problem puts it back on hold.
+- After fixing the cause, use `RESUME` to retry the same run. This also works while an export is stopping. A persistent problem puts it back on hold.
 - To discard pending deliveries, use `ABANDON` in `ACTIVE`, `PAUSED` or `DRAINING`. Capture stops immediately. Published files and receipts stay. After a timeout, retry if the state is `RESTORE_HOLD`. Once closed, use `ENABLE` for new readings.
 
 ## Check for missing readings {#gaps}

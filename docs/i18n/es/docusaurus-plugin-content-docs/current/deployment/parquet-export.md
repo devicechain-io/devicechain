@@ -123,8 +123,11 @@ Aunque estén todos los archivos, pueden faltar lecturas. El segundo resultado i
 ## Trata las lecturas repetidas {#duplicates}
 
 Si un dispositivo reenvía una lectura cuando la política de retención ya ha eliminado la copia
-guardada, la lectura puede aparecer dos veces. Dentro de cada inquilino, usa el par
-`(occurred_time, payload_id)` para contar cada lectura una sola vez.
+guardada, la misma exportación la omite y conserva el valor que publicó primero. Para comprobarlo lee
+los archivos que publicó antes, así que déjalos en su sitio. Si falta alguno, el envío queda retenido.
+
+Una exportación nueva no sabe qué publicó la anterior. Si combinas varias exportaciones de un mismo
+inquilino, usa el par `(occurred_time, payload_id)` para contar cada lectura una sola vez.
 
 ## Pausa, reanuda o detén la exportación {#pause}
 
@@ -140,7 +143,7 @@ la parada y el nuevo inicio quedan fuera de ambas exportaciones.
 Si un envío está en `HOLD`, revisa `holdReason`, el objeto en conflicto y las lecturas originales.
 Usa el último valor de `expected` de `parquetExport` en cada llamada a `setParquetExport`.
 
-- Tras corregir la causa, usa `PAUSE` si la exportación está activa y luego `RESUME` para reintentar el mismo envío. Si el problema persiste, volverá a quedar retenido.
+- Tras corregir la causa, usa `RESUME` para reintentar el mismo envío. También funciona mientras la exportación se está deteniendo. Si el problema persiste, volverá a quedar retenido.
 - Para descartar los envíos pendientes, usa `ABANDON` en `ACTIVE`, `PAUSED` o `DRAINING`. La captura cesa de inmediato. Se conservan los archivos publicados y sus comprobantes. Si se agota el tiempo, reintenta si el estado es `RESTORE_HOLD`. Al cerrarse, usa `ENABLE` para las nuevas lecturas.
 
 ## Comprueba si faltan lecturas {#gaps}

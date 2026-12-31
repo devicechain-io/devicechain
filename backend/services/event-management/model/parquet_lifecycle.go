@@ -34,7 +34,9 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string, option Pa
 	}
 	var held ParquetRun
 	abandon := delivery == ParquetClosed && option.Action == "ABANDON" && e.Delivery != ParquetRestoreHold
-	if abandon || (e.Delivery == ParquetPaused && delivery == ParquetActive) {
+	retry := delivery == ParquetActive && (e.Delivery == ParquetPaused ||
+		option.Action == "RESUME" && (e.Delivery == ParquetActive || e.Delivery == ParquetDraining))
+	if abandon || retry {
 		res := tx.Clauses(lock).Where("tenant_id = ? AND state = ?", e.TenantId, ParquetRunHold).Find(&held)
 		if res.Error != nil {
 			return res.Error
@@ -58,6 +60,12 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string, option Pa
 		// through every page so a lost response can be retried.
 		e.Enabled, e.Delivery = false, ParquetRestoreHold
 		return tx.Model(e).Select("enabled", "delivery").Updates(e).Error
+	case retry && e.Delivery != ParquetPaused:
+		// Try a held run again. A running export keeps running, a stopped one keeps draining.
+		if held.RunID == "" || !e.ownsJob(job) {
+			return ErrParquetState
+		}
+		delivery = e.Delivery
 	case e.Delivery == ParquetRestoreHold:
 		if delivery != ParquetClosed || e.Enabled || job.ExportID == "" || !e.ownsJob(job) {
 			return ErrParquetState
@@ -75,14 +83,6 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string, option Pa
 		if delivery == ParquetDraining {
 			e.Enabled = false
 		}
-		if delivery == ParquetActive && held.RunID != "" {
-			// HOLD released the lease. Keep the run, pinned evidence and membership.
-			if err := tx.Model(&held).Updates(map[string]any{
-				"state": ParquetRunActive, "next_retry": nil, "error_class": "",
-			}).Error; err != nil {
-				return err
-			}
-		}
 		if delivery == ParquetPaused {
 			// Fence even a quick resume by the same pod. Preserve HOLD, retry,
 			// frozen objects and the exact membership of the unfinished run.
@@ -93,6 +93,14 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string, option Pa
 		}
 	default:
 		return ErrParquetState
+	}
+	if retry && held.RunID != "" {
+		// HOLD released the lease. Keep the run, pinned evidence and membership.
+		if err := tx.Model(&held).Updates(map[string]any{
+			"state": ParquetRunActive, "next_retry": nil, "error_class": "",
+		}).Error; err != nil {
+			return err
+		}
 	}
 	e.Delivery = delivery
 	e.Revision++

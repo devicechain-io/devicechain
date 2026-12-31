@@ -1543,9 +1543,9 @@ enum ParquetAction {
     ENABLE
     """Preview: may change in a minor release. Suspend delivery while capturing readings."""
     PAUSE
-    """Preview: may change in a minor release. Resume paused delivery and retry a held run immediately."""
+    """Preview: may change in a minor release. Resume paused delivery, or retry a held run at once in ACTIVE, PAUSED or DRAINING."""
     RESUME
-    """Preview: may change in a minor release. End coverage and drain pending readings. A held run blocks draining."""
+    """Preview: may change in a minor release. End coverage and drain pending readings. A held run blocks draining until RESUME or ABANDON."""
     STOP
     """Preview: may change in a minor release. Stop capture and discard pending work after restore or when a run is on HOLD in ACTIVE, PAUSED or DRAINING. Published files and receipts remain."""
     ABANDON
