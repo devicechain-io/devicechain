@@ -177,8 +177,37 @@ valor más reciente de `expected` para cada cambio.
    y ejecuta `testParquetDestination`. Si la prueba tiene éxito, usa `ENABLE` para iniciar otra exportación en una
    carpeta nueva. Solo incluirá las lecturas que se guarden a partir de ese momento.
 
-Haz un volcado completo y restáuralo. Si cargas solo los datos con inserciones normales en una
-base de datos en marcha, puedes reenviar el historial o perder el registro de lo que ya enviaste.
+Siempre que puedas, haz un volcado completo y restáuralo. Si cargas solo los datos con inserciones
+normales, puedes reenviar el historial o perder el registro de lo que ya enviaste.
+
+Si solo puedes cargar las lecturas:
+
+1. Comprueba que no haya ninguna exportación a Parquet abierta en la base de datos de destino. Si hay
+   alguna, ciérrala con `ABANDON`.
+2. No copies ninguna tabla `parquet_*`.
+3. Copia `measurement_events` con una lista de columnas que no incluya `batch_id`. En una instancia
+   con la exportación a Parquet activada, se rechazan las filas que traen un `batch_id`.
+
+   ```sql
+   COPY "event-management".measurement_events
+     (tenant_id, event_id, payload_id, device_token, event_type, occurred_time,
+      name, value, classifier, unit, data_type, text_value)
+   FROM STDIN;
+   ```
+
+4. Vuelve a calcular el resumen por minutos del periodo que cargaste y después el resumen por horas,
+   que se obtiene del primero. Necesitas `force` porque una actualización normal puede omitir un
+   periodo que ya se había actualizado. `<from>` y `<to>` deben ser horas en punto.
+
+   ```sql
+   CALL refresh_continuous_aggregate('"event-management".measurement_rollups',
+     '<from>', '<to>', force => true);
+   CALL refresh_continuous_aggregate('"event-management".measurement_rollups_1h',
+     '<from>', '<to>', force => true);
+   ```
+
+5. Guarda y prueba el destino y después usa `ENABLE` para iniciar una exportación nueva. Solo incluirá
+   las lecturas que se guarden a partir de ese momento, no el historial que cargaste.
 
 ## Elimina un inquilino {#delete}
 

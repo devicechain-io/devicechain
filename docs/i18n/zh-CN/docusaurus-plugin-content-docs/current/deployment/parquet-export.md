@@ -160,7 +160,33 @@ print([prefix + f["key"] for f in files], int(m["missing"]))
    `testParquetDestination` 测试连接。测试通过后，使用 `ENABLE` 启动新的导出。
    系统会使用新目录，只导出从此时起存入的读数。
 
-请完整转储并恢复数据库。仅用普通插入操作将数据加载到运行中的数据库，可能会导致系统重复发送历史数据或丢失发送记录。
+请尽可能完整转储并恢复数据库。如果仅用普通插入操作加载数据，可能会导致系统重复发送历史数据或丢失发送记录。
+
+如果只能加载读数，请按以下步骤操作：
+
+1. 确认目标数据库中没有尚未关闭的 Parquet 导出。如果有，请用 `ABANDON` 将其关闭。
+2. 不要复制任何 `parquet_*` 表。
+3. 复制 `measurement_events` 时，请明确列出各列，并去掉 `batch_id`。在已启用 Parquet 导出的实例上，
+   带有 `batch_id` 的行会被拒绝。
+
+   ```sql
+   COPY "event-management".measurement_events
+     (tenant_id, event_id, payload_id, device_token, event_type, occurred_time,
+      name, value, classifier, unit, data_type, text_value)
+   FROM STDIN;
+   ```
+
+4. 先重新计算所加载时间段的分钟汇总，再重新计算由它生成的小时汇总。必须使用 `force`，
+   因为普通刷新可能会跳过之前已刷新的时间段。`<from>` 和 `<to>` 必须是整点。
+
+   ```sql
+   CALL refresh_continuous_aggregate('"event-management".measurement_rollups',
+     '<from>', '<to>', force => true);
+   CALL refresh_continuous_aggregate('"event-management".measurement_rollups_1h',
+     '<from>', '<to>', force => true);
+   ```
+
+5. 保存并测试目标，然后使用 `ENABLE` 启动新的导出。新的导出只包含从此时起存入的读数，不包含之前加载的历史数据。
 
 ## 删除租户 {#delete}
 

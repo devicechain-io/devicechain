@@ -295,12 +295,12 @@ func TestIntegrationParquetCapture(t *testing.T) {
 
 	// The Go paths neither bind batch_id nor mix tenants within a statement.
 	require.NoError(t, db.Exec(`INSERT INTO "event-management".measurement_events
-		(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value,batch_id)
-		SELECT tenant,'\x01',decode(id,'hex'),'d',1,'2025-05-01 01:00Z','temp',1,-99
+		(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value)
+		SELECT tenant,'\x01',decode(id,'hex'),'d',1,'2025-05-01 01:00Z','temp',1
 		FROM (VALUES ('acme','41'),('beta','42'),('other','43'),('beta','44')) v(tenant,id)`).Error)
 	var bad int
 	require.NoError(t, db.Raw(`SELECT count(*) FROM "event-management".measurement_events
-		WHERE batch_id=-99 OR (tenant_id='other' AND batch_id IS NOT NULL)`).Scan(&bad).Error)
+		WHERE tenant_id='other' AND batch_id IS NOT NULL`).Scan(&bad).Error)
 	require.Zero(t, bad)
 	require.NoError(t, db.Exec(`SELECT compress_chunk(c, if_not_compressed=>true, recompress=>true)
 		FROM show_chunks('"event-management".measurement_events') c`).Error)
@@ -326,7 +326,7 @@ func TestIntegrationParquetCapture(t *testing.T) {
 }
 
 // One statement with many tenants, few or all of them exporting: every reading of an exporting
-// tenant has its batch and marker, nobody else's has, and a batch_id from the caller is erased.
+// tenant has its batch and marker, nobody else's has, and a batch_id from the caller is refused.
 func TestIntegrationParquetCaptureTenants(t *testing.T) {
 	api := newPostgresApi(t, freshInstance(t, "ittenants"))
 	db := systemDB(api.RDB)
@@ -343,13 +343,13 @@ func TestIntegrationParquetCaptureTenants(t *testing.T) {
 		// t1 begins t10, t begins them all and 1 ends t1: none may match the other's entry.
 		for _, load := range []string{
 			`INSERT INTO "event-management".measurement_events
-				(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value,batch_id)`,
+				(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value)`,
 			`COPY`,
 		} {
 			day++
 			require.NoError(t, db.Exec(`DELETE FROM "event-management".parquet_markers`).Error)
 			rows := fmt.Sprintf(`SELECT v, '\x01'::bytea, convert_to(v || '/%d/' || n, 'UTF8'), 'd', 1,
-				'2025-06-01 01:00Z'::timestamptz + %d * interval '1 day', 'temp', 1::float8, CASE WHEN v < 't3' THEN -99 END
+				'2025-06-01 01:00Z'::timestamptz + %d * interval '1 day', 'temp', 1::float8
 				FROM (SELECT 't' || i FROM generate_series(1, 70) i UNION ALL VALUES ('t'), ('1'), ('other')) s(v), generate_series(1, 2) n`, day, day)
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 				if load == "COPY" {
@@ -358,7 +358,7 @@ func TestIntegrationParquetCaptureTenants(t *testing.T) {
 						return err
 					}
 					load = `COPY "event-management".measurement_events
-						(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value,batch_id) FROM '` + file + "'"
+						(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value) FROM '` + file + "'"
 					rows = ""
 				}
 				if err := tx.Exec(load + " " + rows).Error; err != nil {
@@ -371,7 +371,7 @@ func TestIntegrationParquetCaptureTenants(t *testing.T) {
 			}))
 			var got struct{ Stored, Tagged, Wrong, Unmarked, Markers int }
 			require.NoError(t, db.Raw(`SELECT count(*) AS stored, count(m.batch_id) AS tagged,
-				count(*) FILTER (WHERE (m.batch_id IS NOT NULL) <> (e.tenant_id IS NOT NULL) OR m.batch_id < 0) AS wrong,
+				count(*) FILTER (WHERE (m.batch_id IS NOT NULL) <> (e.tenant_id IS NOT NULL)) AS wrong,
 				count(*) FILTER (WHERE e.tenant_id IS NOT NULL AND k.count IS DISTINCT FROM 2) AS unmarked,
 				(SELECT count(*) FROM "event-management".parquet_markers) AS markers
 				FROM "event-management".measurement_events m
@@ -386,6 +386,18 @@ func TestIntegrationParquetCaptureTenants(t *testing.T) {
 	check(1, "*")
 	enable(2, 70)
 	check(70, "*")
+
+	// A copied batch_id is refused whether or not the tenant exports, and the statement stores nothing.
+	for _, tenant := range []string{"t1", "other"} {
+		require.ErrorContains(t, db.Exec(`INSERT INTO "event-management".measurement_events
+			(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value,batch_id)
+			VALUES ('t2','\x01','\x7801','d',1,'2025-06-01 01:00Z','temp',1,NULL),
+			       (?,'\x01','\x7802','d',1,'2025-06-01 01:00Z','temp',1,-99)`, tenant).Error, "never by a writer")
+	}
+	var copied int
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "event-management".measurement_events
+		WHERE payload_id IN ('\x7801','\x7802')`).Scan(&copied).Error)
+	require.Zero(t, copied)
 
 	// Without the statement trigger an exporting tenant's reading is refused, not lost.
 	var chunk string

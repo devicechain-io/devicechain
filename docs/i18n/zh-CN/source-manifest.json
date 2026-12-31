@@ -175,8 +175,8 @@
       "translationSha256": "2da19e4540437499165d4d1706e87e796672578cea1077623c70e87dd3f8d874"
     },
     "deployment/parquet-export.md": {
-      "sourceSha256": "c4ff97199fc3a44ab1095176178166c2f5f483528101ce6b83e2ef2138e1266f",
-      "translationSha256": "acaf496aee39076d25da499e007e87ac4c8e7ae6e176597e235b3e52dbddd749"
+      "sourceSha256": "c1b7f86ddc5418733fa5c8c3bbf1c98c01c17ac2c4a6f7ed35b85610c0a6e647",
+      "translationSha256": "52d9a9058426dfe9bdd7a604275b205b9d77da8946c9e2f4adcb952e8f00593c"
     },
     "deployment/production-hardening.md": {
       "sourceSha256": "40d658697b27f89ba4800916af7ebdea4cfa7c46d5978bf3630184feee9ea1f9",

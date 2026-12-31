@@ -209,7 +209,9 @@ func (api *Api) ReadMeasurementPage(ctx context.Context, w MeasurementWindow, af
 				Where("tenant_id = ?", tenant).Where("batch_id IN ?", ids).
 				Where("occurred_time >= ? AND occurred_time < ?", w.Start, w.End)
 			if after != nil {
-				q = q.Where("(occurred_time, payload_id) > (?, ?)", after.OccurredTime, after.PayloadID)
+				// The plain bound lets the planner skip chunks; the row comparison alone does not.
+				q = q.Where("occurred_time >= ?", after.OccurredTime).
+					Where("(occurred_time, payload_id) > (?, ?)", after.OccurredTime, after.PayloadID)
 			}
 			if through != nil {
 				q = q.Where("(occurred_time, payload_id) <= (?, ?)", through.OccurredTime, through.PayloadID)
