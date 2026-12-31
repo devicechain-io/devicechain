@@ -34,6 +34,10 @@ func (c ParquetClaims) Due(now time.Time, limit int) ([]string, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
+	// A stalled sweep can leave a fenced job at the head indefinitely.
+	// Filter before LIMIT. Claim still checks the fence under the job lock.
+	fence := c.DB.Model(&rdb.PurgedTenant{}).Select("1").
+		Where("token = parquet_jobs.tenant_id AND completed_at IS NULL")
 	var tenants []string
 	err := c.DB.Model(&ParquetJob{}).Joins(`JOIN parquet_exports e
 		ON e.tenant_id=parquet_jobs.tenant_id AND e.token=parquet_jobs.export_id
@@ -44,6 +48,7 @@ func (c ParquetClaims) Due(now time.Time, limit int) ([]string, error) {
 		OR (r.state='ACTIVE' AND r.export_id=parquet_jobs.export_id AND r.revision=parquet_jobs.revision
 			AND r.incarnation=parquet_jobs.incarnation AND r.destination_id=parquet_jobs.destination_id
 			AND r.lease_until <= ? AND (r.next_retry IS NULL OR r.next_retry <= ?))`, now.UTC(), now.UTC(), now.UTC()).
+		Where("NOT EXISTS (?)", fence).
 		Order("parquet_jobs.last_turn NULLS FIRST, parquet_jobs.tenant_id").Limit(limit).
 		Pluck("parquet_jobs.tenant_id", &tenants).Error
 	return tenants, err
@@ -258,6 +263,11 @@ func (c ParquetClaims) pageInto(tx *gorm.DB, job ParquetJob, run *ParquetRun, no
 		}
 	}
 	if len(ids) <= size {
+		// NextCycle > Cycle seals membership across retries, even if the
+		// database clock moved back between pages.
+		if run.Cycle.After(now) {
+			now = run.Cycle
+		}
 		next, err := nextParquetCycle(job.Schedule, now)
 		if err != nil {
 			return false, err

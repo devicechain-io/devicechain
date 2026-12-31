@@ -19,6 +19,7 @@ func claimDB(t *testing.T) *gorm.DB {
 	require.NoError(t, db.Migrator().CreateTable(&rdb.PurgedTenant{}))
 	require.NoError(t, createParquetTables(db))
 	require.NoError(t, NewParquetRunsSchema().Migrate(db))
+	require.NoError(t, NewParquetLifecycleSchema().Migrate(db))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTenantFence(db))
 	return db.WithContext(core.WithSystemContext(t.Context()))
@@ -27,7 +28,8 @@ func claimDB(t *testing.T) *gorm.DB {
 func seedClaim(t *testing.T, db *gorm.DB, tenant string, ids ...int64) ParquetClaims {
 	t.Helper()
 	cycle := time.Now().UTC().Truncate(time.Hour).Add(-500 * 24 * time.Hour)
-	require.NoError(t, db.Create(&ParquetExport{TenantId: tenant, Token: "x", Enabled: true, Revision: 1}).Error)
+	require.NoError(t, db.Create(&ParquetExport{TenantId: tenant, Token: "x", Enabled: true, Revision: 1,
+		Generation: 1, Delivery: ParquetActive}).Error)
 	require.NoError(t, db.Create(&ParquetJob{TenantId: tenant, ExportID: "x", Revision: 1,
 		DestinationID: "dest", Schedule: ParquetHourly, NextCycle: cycle}).Error)
 	for _, id := range ids {
@@ -83,6 +85,82 @@ func checkParquetParts(t *testing.T, db *gorm.DB) {
 }
 
 func TestParquetSameCycleParts(t *testing.T) { checkParquetParts(t, claimDB(t)) }
+
+func TestParquetAssignClockRollback(t *testing.T) {
+	db := claimDB(t)
+	c := seedClaim(t, db, "a", 1, 2)
+	c.capacity = 3
+	pin := firstClaim(t, c)
+	// Step the clock just before the boundary on the final page.
+	err := c.locked(&pin, func(tx *gorm.DB, job ParquetJob, run *ParquetRun, _ time.Time) error {
+		done, err := c.pageInto(tx, job, run, run.Cycle.Add(-time.Second))
+		require.NoError(t, err)
+		require.True(t, done)
+		return nil
+	})
+	require.NoError(t, err)
+	// Replay after losing the response. A late commit belongs to another run.
+	require.NoError(t, db.Create(&ParquetMarker{TenantId: "a", ExportID: "x", BatchID: 3, Count: 1}).Error)
+	done, err := c.Assign(pin)
+	require.NoError(t, err)
+	require.True(t, done)
+	var ids []int64
+	require.NoError(t, db.Model(&ParquetRunMarker{}).Where("run_id = ?", pin.RunID).Order("batch_id").Pluck("batch_id", &ids).Error)
+	require.Equal(t, []int64{1, 2}, ids)
+	var job ParquetJob
+	require.NoError(t, db.First(&job).Error)
+	require.True(t, job.NextCycle.Equal(pin.Cycle.Add(time.Hour)))
+}
+
+func TestParquetDueSkipsFencedTenant(t *testing.T) {
+	db := claimDB(t)
+	sys := ParquetClaims{DB: db}
+	a := seedClaim(t, db, "a", 1)
+	b := seedClaim(t, db, "b", 1)
+	due, err := sys.Due(time.Now(), 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a"}, due)
+	now := time.Now().UTC()
+	require.NoError(t, db.Create(&rdb.PurgedTenant{Token: "a", Epoch: now, PlantedAt: now}).Error)
+	for range 2 {
+		_, err = a.Claim("one")
+		require.ErrorIs(t, err, rdb.ErrTenantPurged)
+		due, err = sys.Due(now, 1)
+		require.NoError(t, err)
+		require.Equal(t, []string{"b"}, due)
+	}
+	require.Equal(t, "b", firstClaim(t, b).TenantId)
+}
+
+func TestParquetDueAfterFailedClaim(t *testing.T) {
+	db := claimDB(t)
+	sys := ParquetClaims{DB: db}
+	c := seedClaim(t, db, "a", 1)
+	// A completed purge is history for a successor using the same token.
+	epoch := time.Now().UTC().Add(-time.Hour)
+	now := time.Now().UTC()
+	require.NoError(t, db.Create(&rdb.PurgedTenant{Token: "a", Epoch: epoch, PlantedAt: epoch, CompletedAt: &now}).Error)
+	for _, row := range []any{&ParquetExport{}, &ParquetJob{}} {
+		require.NoError(t, db.Model(row).Where("tenant_id = ?", "a").Update("incarnation", epoch).Error)
+	}
+	due, err := sys.Due(now, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a"}, due)
+	// Fail the first grant after discovery, before last_turn can advance.
+	fail := true
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("fail_once", func(tx *gorm.DB) {
+		if fail && tx.Statement.Table == "parquet_runs" {
+			fail = false
+			tx.AddError(gorm.ErrInvalidTransaction)
+		}
+	}))
+	_, err = c.Claim("one")
+	require.ErrorIs(t, err, gorm.ErrInvalidTransaction)
+	due, err = sys.Due(now, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a"}, due)
+	require.True(t, firstClaim(t, c).Incarnation.Equal(epoch))
+}
 
 func TestParquetTwoOwners(t *testing.T) {
 	c := seedClaim(t, claimDB(t), "a", 1, 2)

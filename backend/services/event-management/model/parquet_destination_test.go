@@ -104,16 +104,21 @@ func TestDestinationAllowedHosts(t *testing.T) {
 }
 
 func TestDestinationPins(t *testing.T) {
-	s := destinationDB(t)
-	d := initialDestination(t, s)
+	api, s, d := lifecycleDB(t)
+	require.NoError(t, NewParquetPartsSchema().Migrate(s.DB))
+	require.NoError(t, NewParquetGapsSchema().Migrate(s.DB))
 	changed := target
 	changed.Bucket = "elsewhere"
 	_, err := s.SaveDestination(time.Now(), 1, changed, []byte("new"))
 	require.ErrorIs(t, err, ErrParquetRevision)
 	_, err = s.SaveDestination(d.Incarnation, 0, changed, []byte("new"))
 	require.ErrorIs(t, err, ErrParquetRevision)
-	seedClaim(t, s.DB.WithContext(core.WithSystemContext(t.Context())), "acme", 1)
-	run := firstClaim(t, ParquetClaims{DB: s.DB})
+	e := changeDelivery(t, api, s, 0, ParquetActive)
+	require.NoError(t, s.DB.Create(&ParquetMarker{TenantId: e.TenantId, ExportID: e.Token, BatchID: 1, Count: 1}).Error)
+	require.NoError(t, s.DB.Model(&ParquetJob{}).Where("export_id = ?", e.Token).Update("next_cycle", e.CoverageStart).Error)
+	c := ParquetClaims{DB: s.DB}
+	run := firstClaim(t, c)
+	require.Equal(t, d.DestinationID, run.DestinationID)
 	for _, state := range []string{ParquetRunActive, ParquetRunHold} {
 		require.NoError(t, s.DB.Model(&run).Update("state", state).Error)
 		_, err = s.SaveDestination(d.Incarnation, 1, changed, []byte("new"))
@@ -121,7 +126,12 @@ func TestDestinationPins(t *testing.T) {
 	}
 	_, err = s.SaveDestination(d.Incarnation, 1, target, []byte("rotated"))
 	require.NoError(t, err)
-	require.NoError(t, s.DB.Model(&run).Update("state", ParquetRunPublished).Error)
+	changeDelivery(t, api, s, e.Revision+1, ParquetDraining)
+	require.NoError(t, s.DB.Model(&run).Update("state", ParquetRunActive).Error)
+	settleSingleMarker(t, c, run)
+	_, err = s.SaveDestination(d.Incarnation, 2, changed, []byte("new"))
+	require.ErrorIs(t, err, ErrDestination)
+	closeEmptyDrain(t, c)
 	next, err := s.SaveDestination(d.Incarnation, 2, changed, []byte("new"))
 	require.NoError(t, err)
 	require.NotEqual(t, d.DestinationID, next.DestinationID)

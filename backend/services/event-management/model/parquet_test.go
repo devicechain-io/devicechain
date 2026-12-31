@@ -30,6 +30,7 @@ func TestParquetMigrationReplay(t *testing.T) {
 func TestParquetTenantPurge(t *testing.T) {
 	db := sqlitetest.OpenMemory(t, nil)
 	require.NoError(t, createParquetTables(db))
+	require.NoError(t, NewParquetLifecycleSchema().Migrate(db))
 	for _, tenant := range []string{"gone", "kept"} {
 		require.NoError(t, db.Create(&ParquetExport{TenantId: tenant, Token: "x"}).Error)
 		require.NoError(t, db.Create(&ParquetMarker{TenantId: tenant, ExportID: "x", BatchID: 1, Count: 1}).Error)
@@ -82,7 +83,11 @@ func TestParquetEnrollmentRequiresCapture(t *testing.T) {
 		if installed {
 			mock.ExpectQuery("FROM .*parquet_exports").WillReturnRows(sqlmock.NewRows([]string{"tenant_id"}))
 			mock.ExpectQuery("FROM .*purged_tenants").WillReturnRows(sqlmock.NewRows([]string{"token"}))
+			mock.ExpectQuery("FROM .*parquet_jobs").WillReturnRows(sqlmock.NewRows([]string{"tenant_id"}))
+			mock.ExpectQuery("FROM .*parquet_destinations").WillReturnRows(sqlmock.NewRows(
+				[]string{"destination_id", "generation", "probed_generation"}).AddRow("dest", 1, 1))
 			mock.ExpectQuery("clock_timestamp").WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(time.Now()))
+			mock.ExpectExec("INSERT INTO .*parquet_jobs").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectExec("INSERT INTO .*parquet_exports").WillReturnResult(sqlmock.NewResult(0, 1))
 			mock.ExpectCommit()
 		} else {

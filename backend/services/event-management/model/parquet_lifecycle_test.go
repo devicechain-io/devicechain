@@ -145,12 +145,18 @@ func TestParquetDrainClaim(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, c.Renew(run))
 	require.NoError(t, s.DB.Model(&run).Update("state", ParquetRunPublished).Error)
+	closed := closeEmptyDrain(t, c)
+	next := changeDelivery(t, api, s, closed.Revision, ParquetActive)
+	require.NotEqual(t, stop.Token, next.Token)
+}
+
+func closeEmptyDrain(t *testing.T, c ParquetClaims) ParquetExport {
+	t.Helper()
 	empty, err := c.Claim("other")
 	require.NoError(t, err)
 	require.Nil(t, empty)
 	var closed ParquetExport
-	require.NoError(t, s.DB.First(&closed).Error)
+	require.NoError(t, c.DB.First(&closed).Error)
 	require.Equal(t, ParquetClosed, closed.Delivery)
-	next := changeDelivery(t, api, s, closed.Revision, ParquetActive)
-	require.NotEqual(t, stop.Token, next.Token)
+	return closed
 }

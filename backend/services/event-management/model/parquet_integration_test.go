@@ -47,6 +47,7 @@ func TestIntegrationParquetWriterBarrier(t *testing.T) {
 	api.ParquetExportEnabled = true
 	db := systemDB(api.RDB)
 	require.NoError(t, reconcileParquetCapture(db, true))
+	probedDestination(t, db, "acme")
 	observer := connectInstance(t, instance)
 	ctx := core.WithTenant(t.Context(), "acme")
 	writer := db.Begin()
@@ -92,10 +93,18 @@ func TestIntegrationParquetWriterBarrier(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, off.Enabled)
 	require.EqualValues(t, 2, off.Revision)
-	next, err := api.SetParquetExport(ctx, off.Incarnation, off.Revision, true)
+	_, err = api.SetParquetExport(ctx, off.Incarnation, off.Revision, true)
+	require.ErrorIs(t, err, ErrParquetState)
+	c := ParquetClaims{DB: api.RDB.DB(ctx)}
+	run := firstClaim(t, c)
+	require.Equal(t, first.Token, run.ExportID)
+	settleSingleMarker(t, c, run)
+	closed := closeEmptyDrain(t, c)
+	require.EqualValues(t, 3, closed.Revision)
+	next, err := api.SetParquetExport(ctx, off.Incarnation, closed.Revision, true)
 	require.NoError(t, err)
 	require.NotEqual(t, first.Token, next.Token)
-	require.EqualValues(t, 3, next.Revision)
+	require.EqualValues(t, 4, next.Revision)
 }
 
 func TestIntegrationParquetOpposingWriters(t *testing.T) {
@@ -106,6 +115,7 @@ func TestIntegrationParquetOpposingWriters(t *testing.T) {
 	require.NoError(t, reconcileParquetCapture(db, true))
 	api.ParquetExportEnabled = true
 	for _, tenant := range []string{"acme", "beta"} {
+		probedDestination(t, db, tenant)
 		_, err := api.SetParquetExport(core.WithTenant(t.Context(), tenant), time.Time{}, 0, true)
 		require.NoError(t, err)
 	}
@@ -155,6 +165,7 @@ func TestIntegrationParquetPurgeBesideInsert(t *testing.T) {
 	require.NoError(t, reconcileParquetCapture(db, true))
 	api.ParquetExportEnabled = true
 	for _, tenant := range []string{"acme", "gone"} {
+		probedDestination(t, db, tenant)
 		_, err := api.SetParquetExport(core.WithTenant(t.Context(), tenant), time.Time{}, 0, true)
 		require.NoError(t, err)
 	}
@@ -185,6 +196,7 @@ func TestIntegrationParquetInstallation(t *testing.T) {
 	db := systemDB(api.RDB)
 	ctx := core.WithTenant(t.Context(), "acme")
 	api.ParquetExportEnabled = true
+	probedDestination(t, db, "acme")
 	enroll := func() error {
 		_, err := api.SetParquetExport(ctx, time.Time{}, 0, true)
 		return err
@@ -223,6 +235,8 @@ func TestIntegrationParquetCapture(t *testing.T) {
 	compressAllBut(t, db, "measurement_events", 0)
 	require.NoError(t, reconcileParquetCapture(db, true))
 	api.ParquetExportEnabled = true
+	probedDestination(t, db, "acme")
+	probedDestination(t, db, "beta")
 	first, err := api.SetParquetExport(ctx, time.Time{}, 0, true)
 	require.NoError(t, err)
 	beta, err := api.SetParquetExport(core.WithTenant(t.Context(), "beta"), time.Time{}, 0, true)

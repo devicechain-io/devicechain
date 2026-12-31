@@ -25,6 +25,17 @@ func freezeSettlement(t *testing.T, c ParquetClaims, pin ParquetRun, markers, fr
 	return r
 }
 
+// Stand in for the verified root of a single captured row.
+func settleSingleMarker(t *testing.T, c ParquetClaims, run ParquetRun) {
+	t.Helper()
+	var marker ParquetMarker
+	require.NoError(t, c.DB.Where("export_id = ?", run.ExportID).First(&marker).Error)
+	require.EqualValues(t, 1, marker.Count)
+	balanceCounts(t, c, marker.BatchID, 0, 1)
+	root := freezeSettlement(t, c, run, 1, 0, 1, 0)
+	require.NoError(t, c.Settle(run, root.RootKey, settlementDigest, root.RootLength))
+}
+
 func settlementFixture(t *testing.T, db *gorm.DB) (ParquetClaims, ParquetRun, ParquetProgress) {
 	t.Helper()
 	c, pin, in := partFixture(t, db)

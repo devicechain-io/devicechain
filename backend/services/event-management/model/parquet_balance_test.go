@@ -21,6 +21,7 @@ func unscannedFixture(t *testing.T, ids ...int64) (*Api, ParquetClaims, ParquetR
 	require.NoError(t, db.Migrator().CreateTable(&rdb.PurgedTenant{}))
 	require.NoError(t, createParquetTables(db))
 	require.NoError(t, NewParquetRunsSchema().Migrate(db))
+	require.NoError(t, NewParquetLifecycleSchema().Migrate(db))
 	require.NoError(t, NewParquetPartsSchema().Migrate(db))
 	require.NoError(t, NewParquetGapsSchema().Migrate(db))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
