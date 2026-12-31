@@ -1,0 +1,143 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package iam
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+func TestScimPreservesManual(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	r := Role{Token: "crew", Scope: ScopeTenant}
+	require.NoError(t, s.CreateRole(ctx, &r))
+	require.NoError(t, s.ReplaceIdpRoleMappings(ctx, d.ConnectionID, d.TenantId, []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
+	mem, err := s.AddScopedMembership(ctx, u.IdentityID, d.TenantId, nil, nil, true)
+	require.NoError(t, err)
+	check := func() {
+		got, err := s.MembershipByIdentityTenant(ctx, u.IdentityID, d.TenantId)
+		require.NoError(t, err)
+		require.Equal(t, mem.ID, got.ID)
+		require.Nil(t, got.ManagedBy)
+		require.True(t, got.Enabled)
+		require.Empty(t, got.TenantRoles)
+	}
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	check()
+	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
+	check()
+	_, err = s.RenameScimGroup(ctx, keys, raw, g.ID, g.Version, "new")
+	require.ErrorIs(t, err, ErrScimConflict)
+	g, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, ScimMemberChanges{Replace: true})
+	require.NoError(t, err)
+	check()
+	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version))
+	check()
+}
+
+func TestScimOnlyApprovedTenantRoles(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	for _, role := range []Role{
+		{Token: "system", Scope: ScopeSystem},
+		{Token: "full", Scope: ScopeTenant, Authorities: []string{"*"}},
+		{Token: "owned", Scope: ScopeTenant, TenantID: &d.TenantId},
+		{Token: "unmapped", Scope: ScopeTenant},
+	} {
+		require.NoError(t, s.CreateRole(ctx, &role))
+		if role.Token != "unmapped" {
+			require.NoError(t, s.ReplaceIdpRoleMappings(ctx, d.ConnectionID, d.TenantId, []IdpRoleMapping{{GroupValue: role.Token, RoleID: role.ID}}))
+		}
+		_, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: role.Token}, []string{u.ID})
+		require.NoError(t, err)
+		require.Zero(t, count(t, s, &Membership{}), role.Token)
+	}
+}
+
+func TestScimSwitchIsolatesDirectory(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	ssoTenant(t, s, "other")
+	c, _ := samlConnectionFor(t, s, "other-idp", "other")
+	other, err := s.CreateScimDirectory(ctx, c.ID)
+	require.NoError(t, err)
+	// This empty directory must never even lock acme's only identity.
+	foreign := false
+	require.NoError(t, s.sys(ctx).Callback().Query().Before("gorm:query").Register("test:foreign", func(db *gorm.DB) {
+		foreign = foreign || db.Statement.Table == "iam_identities"
+	}))
+	require.NoError(t, s.SetScimGrants(ctx, other.ID, true))
+	require.False(t, foreign, "recomputed a member from another directory")
+	r := Role{Token: "crew", Scope: ScopeTenant}
+	require.NoError(t, s.CreateRole(ctx, &r))
+	require.NoError(t, s.ReplaceIdpRoleMappings(ctx, d.ConnectionID, d.TenantId, []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
+	// Cross a page boundary in both directions.
+	ids := []string{u.ID}
+	for i := range maxScimMembers {
+		in.ExternalID = fmt.Sprint(i)
+		in.UserName = in.ExternalID + "@example.com"
+		next, err := s.CreateScimUser(ctx, keys, raw, in)
+		require.NoError(t, err)
+		ids = append(ids, next.ID)
+	}
+	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, ids[:maxScimMembers])
+	require.NoError(t, err)
+	g, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, ScimMemberChanges{Add: ids[maxScimMembers:]})
+	require.NoError(t, err)
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	require.EqualValues(t, len(ids), count(t, s, &Membership{}))
+	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version))
+	var live int64
+	require.NoError(t, s.sys(ctx).Model(&Membership{}).Where("enabled = ?", true).Count(&live).Error)
+	require.Zero(t, live)
+}
+
+func TestScimReadsGroupsUnderLock(t *testing.T) {
+	ctx := t.Context()
+	s := newSsoStore(t)
+	ssoTenant(t, s, "acme")
+	c := ssoConnection(t, s, "oidc", IdpKindTenant)
+	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
+	db := s.sys(ctx)
+	require.NoError(t, db.Model(c).Updates(map[string]any{"enabled": true, "discovery_approved_at": time.Now()}).Error)
+	d, err := s.CreateScimDirectory(ctx, c.ID)
+	require.NoError(t, err)
+	id := ssoIdentity(t, s, "user@example.com")
+	link := &IdentityLink{IdentityID: id.ID, ConnectionID: c.ID, Subject: "user"}
+	require.NoError(t, s.CreateIdentityLink(ctx, link))
+	require.NoError(t, db.Create(&ScimUser{ID: "u", DirectoryID: d.ID, TenantId: d.TenantId, IdentityID: id.ID,
+		ScimUserInput: ScimUserInput{ExternalID: link.Subject, UserName: id.Email, Active: true}}).Error)
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	var held gorm.ConnPool
+	read := false
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:order", func(db *gorm.DB) {
+		st := db.Statement
+		lock, _ := st.Clauses["FOR"].Expression.(clause.Locking)
+		if st.Table == "iam_idp_connection_tenants" && lock.Strength == "UPDATE" {
+			held = st.ConnPool
+		}
+		if st.Table == "iam_scim_groups" || st.Table == "iam_scim_group_members" {
+			read = true
+			require.NotNil(t, held, "group read before writer lock")
+			require.Same(t, held, st.ConnPool)
+		}
+	}))
+	require.NoError(t, s.SyncScimLogin(ctx, d.ID, link))
+	require.True(t, read)
+}

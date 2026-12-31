@@ -687,6 +687,11 @@ func (s *Store) ListIdpRoleMappings(ctx context.Context, connectionID uint) ([]I
 	return out, nil
 }
 
+func lockMappingTenant(tx *gorm.DB, connectionID uint, tenant string) error {
+	return tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).Take(&IdpConnectionTenant{}).Error
+}
+
 // ReplaceIdpRoleMappings makes the given mappings the whole set for (connection, tenant),
 // replacing what was there, in one transaction. The tenant must be one the connection serves.
 // The mappings' ConnectionID and TenantId are set here, never taken from the caller.
@@ -694,8 +699,7 @@ func (s *Store) ReplaceIdpRoleMappings(ctx context.Context, connectionID uint, t
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// Serialize replacements on the served tenant, even when there are
 		// no mapping rows to lock. A waiting DELETE sees the prior commit.
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).Take(&IdpConnectionTenant{}).Error
+		err := lockMappingTenant(tx, connectionID, tenant)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("%w: %q", ErrTenantNotServed, tenant)
 		}
@@ -744,10 +748,19 @@ func (s *Store) CountConnectionsDefaultingToRole(ctx context.Context, token stri
 // identity is refused (ErrEmailTaken) if the email is already an identity's: provisioning
 // never adopts an existing one.
 func (s *Store) CreateProvisionedIdentity(ctx context.Context, id *Identity, l *IdentityLink) error {
+	return s.createProvisionedIdentity(ctx, id, l, true)
+}
+
+func (s *Store) createProvisionedIdentity(ctx context.Context, id *Identity, l *IdentityLink, jit bool) error {
 	if err := requireCanonicalEmail(id.Email); err != nil {
 		return err
 	}
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
+		if jit {
+			if err := lockAssertionWriter(tx, l.ConnectionID); err != nil {
+				return err
+			}
+		}
 		var n int64
 		if err := tx.Model(&Identity{}).Where("email = ?", id.Email).Count(&n).Error; err != nil {
 			return err
@@ -765,6 +778,35 @@ func (s *Store) CreateProvisionedIdentity(ctx context.Context, id *Identity, l *
 
 // ErrEmailTaken refuses provisioning an identity for an address that already has one.
 var ErrEmailTaken = errors.New("an identity with that email already exists")
+
+func lockLoginConnection(tx *gorm.DB, connectionID uint) error {
+	conn, err := lockConnection(tx, connectionID, "SHARE")
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrIdentityLinkGone
+		}
+		return err
+	}
+	// Disabling a connection, or withdrawing its approval, writes this row, so under the
+	// shared lock what is read here is what stands until this commits.
+	if conn.Protocol != IdpProtocolOidc || !conn.Enabled || conn.DiscoveryApprovedAt == nil {
+		return ErrConnectionUnusable
+	}
+	return nil
+}
+
+// An assertion already in flight when the operator switches writers
+// must neither provision an identity nor restore an old grant.
+func lockAssertionWriter(tx *gorm.DB, connectionID uint) error {
+	if err := lockLoginConnection(tx, connectionID); err != nil {
+		return err
+	}
+	id, err := scimGrantDirectory(tx, connectionID)
+	if id != 0 {
+		return ErrConnectionUnusable
+	}
+	return err
+}
 
 // SyncManagedMembership makes the membership connectionID manages for (identity, tenant)
 // match roles, in one transaction:
@@ -792,17 +834,8 @@ var ErrEmailTaken = errors.New("an identity with that email already exists")
 func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tenant string, connectionID, linkID uint, roles []Role) (bool, error) {
 	changed := false
 	err := s.sys(ctx).Transaction(func(tx *gorm.DB) error {
-		conn, err := lockConnection(tx, connectionID, "SHARE")
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrIdentityLinkGone
-			}
+		if err := lockAssertionWriter(tx, connectionID); err != nil {
 			return err
-		}
-		// Disabling a connection, or withdrawing its approval, writes this row, so under the
-		// shared lock what is read here is what stands until this commits.
-		if conn.Protocol != IdpProtocolOidc || !conn.Enabled || conn.DiscoveryApprovedAt == nil {
-			return ErrConnectionUnusable
 		}
 		var served int64
 		if err := tx.Model(&IdpConnectionTenant{}).
@@ -815,7 +848,7 @@ func (s *Store) SyncManagedMembership(ctx context.Context, identityID uint, tena
 		// Provisioning checked the tenant before this transaction. Hold it
 		// through the membership write so a purge cannot pass its zero count
 		// in between. Concurrent sign-ins may share the lock.
-		err = tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+		err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
 			Where("token = ? AND purge_state = ?", tenant, PurgeActive).First(&Tenant{}).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil

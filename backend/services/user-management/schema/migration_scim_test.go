@@ -40,3 +40,11 @@ func TestScimUserMigrationResumes(t *testing.T) {
 	require.NoError(t, m.Migrate(db))
 	require.True(t, db.Migrator().HasTable("iam_scim_users"))
 }
+
+func TestScimGrantsMigrationResumes(t *testing.T) {
+	db := newFKMigratedDBBefore(t, "20270622000204")
+	m := NewScimGrantsMigration()
+	require.NoError(t, m.Migrate(db))
+	require.NoError(t, m.Migrate(db))
+	require.True(t, db.Migrator().HasColumn(&scimGrantsDirectory{}, "grants_from_scim"))
+}

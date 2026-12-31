@@ -104,7 +104,7 @@ func newMintTestEnv(t *testing.T) *mintTestEnv {
 	require.NoError(t, rdb.RegisterTokenGrammar(db))
 	require.NoError(t, db.AutoMigrate(
 		&iam.TenantTier{}, &iam.Tenant{}, &iam.Role{}, &iam.Identity{}, &iam.Membership{}, &iam.IdentityLink{},
-		&iam.IdpConnection{}, &iam.SamlConnection{}, &iam.SamlCertificate{}, &iam.SamlAssertion{}, &iam.IdpConnectionTenant{}, &iam.IdpConnectionDomain{}, &iam.IdpRoleMapping{}, &iam.SsoLinkRequest{},
+		&iam.IdpConnection{}, &iam.ScimDirectory{}, &iam.SamlConnection{}, &iam.SamlCertificate{}, &iam.SamlAssertion{}, &iam.IdpConnectionTenant{}, &iam.IdpConnectionDomain{}, &iam.IdpRoleMapping{}, &iam.SsoLinkRequest{},
 		&iam.OAuthClient{}, &rdb.AuditEvent{}, &iam.ServiceAccount{}, &iam.ServiceAccountSecret{}, &iam.AgentPolicy{}, &iam.AgentPolicyVersion{},
 		&iam.MfaFactor{}, &iam.MfaSourceFailure{}, &iam.MfaRecoveryCode{}, &iam.ReportPermission{},
 	))

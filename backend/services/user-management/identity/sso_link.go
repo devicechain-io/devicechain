@@ -193,13 +193,17 @@ func linkErrorClass(outcome string) string {
 // resolveSsoIdentity applies rule C to a login-kind sign-in. It returns the identity to sign
 // in and the link it was reached through, or a refusal outcome, or an error for a store
 // failure. Exactly one of the three is set.
-func (m *Manager) resolveSsoIdentity(ctx context.Context, conn *iam.IdpConnection, c *ssoClaims) (*iam.Identity, *iam.IdentityLink, string, error) {
+func (m *Manager) resolveSsoIdentity(ctx context.Context, conn *iam.IdpConnection, c *ssoClaims, scim bool) (*iam.Identity, *iam.IdentityLink, string, error) {
 	link, err := m.iam.LinkBySubject(ctx, conn.ID, c.Subject)
 	switch {
 	case err == nil:
 		return m.linkedSsoIdentity(ctx, conn, link)
 	case !errors.Is(err, gorm.ErrRecordNotFound):
 		return nil, nil, "", err
+	}
+
+	if scim {
+		return nil, nil, SsoOutcomeRefusedConnectionUnusable, nil
 	}
 
 	// C.2: no link. The provider must vouch for the address, and the address must be in a

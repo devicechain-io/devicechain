@@ -223,7 +223,7 @@ func (s *Store) CatalogueRolesByScopeTokens(ctx context.Context, scope RoleScope
 		return nil, nil
 	}
 	var roles []Role
-	if err := s.sys(ctx).Where("scope = ? AND token IN ? AND tenant_id IS NULL", scope, uniq).Find(&roles).Error; err != nil {
+	if err := catalogueRoles(s.sys(ctx), scope).Where("token IN ?", uniq).Find(&roles).Error; err != nil {
 		return nil, err
 	}
 	if len(roles) != len(uniq) {
@@ -238,6 +238,10 @@ func (s *Store) CatalogueRolesByScopeTokens(ctx context.Context, scope RoleScope
 		}
 	}
 	return roles, nil
+}
+
+func catalogueRoles(db *gorm.DB, scope RoleScope) *gorm.DB {
+	return db.Where("scope = ? AND tenant_id IS NULL", scope)
 }
 
 // SetIdentityEnabled flips an identity's enabled flag in place.

@@ -28,6 +28,7 @@ type ScimDirectory struct {
 	TenantId          string
 	TenantIncarnation uint
 	Active            bool
+	GrantsFromScim    bool
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
 }
@@ -53,11 +54,17 @@ func (ScimToken) TableName() string { return "iam_scim_tokens" }
 func (s *Store) scimTenant(ctx context.Context, connectionID uint) (string, uint, error) {
 	tx := s.sys(ctx)
 	c, err := rdb.LockPinned[IdpConnection](tx, connectionID, "SHARE")
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", 0, err
+	}
 	if err != nil || c.Kind != IdpKindTenant || (c.Protocol != IdpProtocolOidc && c.Protocol != IdpProtocolSaml) {
 		return "", 0, ErrScimDenied
 	}
 	served, err := s.ConnectionTenants(ctx, connectionID)
-	if err != nil || len(served) != 1 {
+	if err != nil {
+		return "", 0, err
+	}
+	if len(served) != 1 {
 		return "", 0, ErrScimDenied
 	}
 	id, err := holdLiveTenant(tx.Where("enabled = ?", true), served[0])
@@ -104,7 +111,10 @@ func (s *Store) lockScimDirectory(ctx context.Context, id uint, strength string)
 		return nil, err
 	}
 	d, err := rdb.LockPinned[ScimDirectory](tx, id, strength)
-	if err != nil || !d.Active || d.ConnectionID != pinned.ConnectionID || tenant != d.TenantId || incarnation != d.TenantIncarnation {
+	if err != nil {
+		return nil, err
+	}
+	if !d.Active || d.ConnectionID != pinned.ConnectionID || tenant != d.TenantId || incarnation != d.TenantIncarnation {
 		return nil, ErrScimDenied
 	}
 	return d, nil

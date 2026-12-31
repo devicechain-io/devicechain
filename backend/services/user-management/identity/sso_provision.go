@@ -11,7 +11,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/rs/zerolog/log"
@@ -178,18 +177,6 @@ func (m *Manager) syncSsoMemberships(ctx context.Context, conn *iam.IdpConnectio
 	return nil
 }
 
-// grantsFullAuthority reports whether a role carries the super-authority. Within a tenant
-// that is every tenant-tier authority, so mapping a group to it is giving the group the
-// tenant.
-func grantsFullAuthority(r iam.Role) bool {
-	for _, a := range r.Authorities {
-		if a == string(auth.AuthorityAll) {
-			return true
-		}
-	}
-	return false
-}
-
 // ---- administration ---------------------------------------------------------------------
 
 // ErrFullAuthorityNotAcknowledged refuses granting a full-authority role from a claim
@@ -226,7 +213,7 @@ func (m *Manager) roleMappingDetails(ctx context.Context, connID uint) ([]IdpRol
 	for _, v := range views {
 		out = append(out, IdpRoleMappingDetail{
 			Tenant: v.Mapping.TenantId, Group: v.Mapping.GroupValue, Role: v.Role.Token,
-			FullAuthority: grantsFullAuthority(v.Role),
+			FullAuthority: v.Role.GrantsFullAuthority(),
 		})
 	}
 	return out, nil
@@ -266,7 +253,7 @@ func (m *Manager) SetIdpRoleMappings(ctx context.Context, token, tenant string, 
 	seen := map[string]struct{}{}
 	for _, mp := range mappings {
 		role := byToken[mp.Role]
-		if grantsFullAuthority(role) && !acknowledgeFullAuthority {
+		if role.GrantsFullAuthority() && !acknowledgeFullAuthority {
 			return nil, ErrFullAuthorityNotAcknowledged
 		}
 		key := fmt.Sprintf("%s\x00%d", mp.Group, role.ID)
@@ -321,7 +308,7 @@ func (m *Manager) SetIdpJit(ctx context.Context, token string, enabled bool, def
 			if err != nil {
 				return err
 			}
-			if grantsFullAuthority(*current) && !acknowledgeFullAuthority {
+			if current.GrantsFullAuthority() && !acknowledgeFullAuthority {
 				return ErrFullAuthorityNotAcknowledged
 			}
 			tokens = append(tokens, current.Token)

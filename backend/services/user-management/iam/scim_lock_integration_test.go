@@ -11,10 +11,12 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -231,6 +233,12 @@ func (f *samlPg) members(t *testing.T, g *ScimGroup) (version int64, ids []strin
 // Deleting a user locks the user and then, in its trigger, the user's groups. A change of the
 // members must take the same order: each side waits for the other, and neither is a deadlock.
 func TestScimPgMemberChangeAgainstDeletingTheUser(t *testing.T) {
+	for name, grants := range map[string]bool{"groups only": false, "groups give roles": true} {
+		t.Run(name, func(t *testing.T) { memberChangeAgainstDeletingTheUser(t, grants) })
+	}
+}
+
+func memberChangeAgainstDeletingTheUser(t *testing.T, grants bool) {
 	ctx := context.Background()
 	type fixture struct {
 		*samlPg
@@ -241,6 +249,9 @@ func TestScimPgMemberChangeAgainstDeletingTheUser(t *testing.T) {
 	setup := func(t *testing.T) *fixture {
 		f := newSamlPg(t)
 		raw, users, groups := f.grouped(t, 2)
+		if grants {
+			require.NoError(t, f.s.SetScimGrants(ctx, groups[0].DirectoryID, true))
+		}
 		return &fixture{f, raw, users, groups[0]}
 	}
 	drop := func(f *fixture, s *Store) error {
@@ -310,4 +321,181 @@ func TestScimPgUsersOfTheSameGroupsDeletedTogether(t *testing.T) {
 		require.Empty(t, ids)
 		require.Equal(t, g.Version+people, version)
 	}
+}
+
+// granting is a directory whose group Ops gives its two members the role crew, on a connection a
+// person can sign in through.
+type granting struct {
+	*samlPg
+	raw   string
+	d     *ScimDirectory
+	users []*ScimUser
+	ops   *ScimGroup
+	crew  *Role
+}
+
+func newGranting(t *testing.T) *granting {
+	t.Helper()
+	ctx := context.Background()
+	f := newSamlPg(t)
+	c := &IdpConnection{Token: "oidc", Name: "oidc", Kind: IdpKindTenant, Protocol: IdpProtocolOidc, Issuer: "https://idp.example", ClientID: "dc"}
+	require.NoError(t, f.s.CreateIdpConnection(ctx, c))
+	require.NoError(t, f.s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
+	require.NoError(t, f.db.Model(c).Updates(map[string]any{"enabled": true, "discovery_approved_at": time.Now()}).Error)
+	f.conn = c
+	g := &granting{samlPg: f, crew: &Role{Token: "crew", Scope: ScopeTenant, Authorities: []string{"device:read"}}}
+	require.NoError(t, f.s.CreateRole(ctx, g.crew))
+	raw, users, groups := f.grouped(t, 2)
+	g.raw, g.users, g.ops = raw, users, groups[0]
+	var err error
+	g.d, err = f.s.readDirectory(ctx, g.ops.DirectoryID)
+	require.NoError(t, err)
+	require.NoError(t, g.mapCrew(f.s))
+	require.NoError(t, f.s.SetScimGrants(ctx, g.d.ID, true))
+	require.Equal(t, []string{"crew"}, g.roles(t))
+	return g
+}
+
+func (s *Store) readDirectory(ctx context.Context, id uint) (*ScimDirectory, error) {
+	var d ScimDirectory
+	return &d, s.sys(ctx).Take(&d, id).Error
+}
+
+func (g *granting) mapCrew(s *Store) error {
+	return s.ReplaceIdpRoleMappings(context.Background(), g.conn.ID, "acme", []IdpRoleMapping{{GroupValue: "Ops", RoleID: g.crew.ID}})
+}
+
+func (g *granting) unmap(s *Store) error {
+	return s.ReplaceIdpRoleMappings(context.Background(), g.conn.ID, "acme", nil)
+}
+
+// roles is what the first user holds in the tenant, nothing if the membership is not enabled.
+func (g *granting) roles(t *testing.T) (tokens []string) {
+	t.Helper()
+	m, err := g.s.MembershipByIdentityTenant(context.Background(), g.users[0].IdentityID, "acme")
+	require.NoError(t, err)
+	for _, r := range m.TenantRoles {
+		if m.Enabled {
+			tokens = append(tokens, r.Token)
+		}
+	}
+	return tokens
+}
+
+func (g *granting) link(t *testing.T) *IdentityLink {
+	t.Helper()
+	l, err := g.s.LinkBySubject(context.Background(), g.conn.ID, g.users[0].ExternalID)
+	require.NoError(t, err)
+	return l
+}
+
+func (g *granting) leave(s *Store) error {
+	_, err := s.ChangeScimGroupMembers(context.Background(), g.sec, g.raw, g.ops.ID, g.ops.Version, ScimMemberChanges{Remove: []string{g.users[0].ID}})
+	return err
+}
+
+// A sign-in and whatever takes the person's roles away: in either order the second waits, and the
+// sign-in brings nothing back.
+func TestScimPgSignInAgainstLosingTheRole(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		take func(g *granting, s *Store) error
+		// denied is that the sign-in after it is refused.
+		denied bool
+		// late is that the roles go only with the next sign-in or change.
+		late bool
+		// ended is what is left: an unlinked person keeps the membership and cannot sign in to it.
+		ended []string
+	}{
+		"leaving the last group": {take: (*granting).leave},
+		"replacing the mappings": {take: (*granting).unmap, late: true},
+		"switching off":          {take: func(g *granting, s *Store) error { return s.SetScimGrants(ctx, g.d.ID, false) }, denied: true},
+		"unlinking": {take: func(g *granting, s *Store) error {
+			_, err := s.DeleteIdentityLink(ctx, g.users[0].IdentityID, g.conn.ID)
+			return err
+		}, denied: true, ended: []string{"crew"}},
+	} {
+		login := func(g *granting, l *IdentityLink, s *Store) error { return s.SyncScimLogin(ctx, g.d.ID, l) }
+		t.Run(name+"/sign-in first", func(t *testing.T) {
+			g := newGranting(t)
+			l := g.link(t)
+			commit := g.hold(t, func(tx *Store) error { return login(g, l, tx) })
+			taken := async(func() error { return c.take(g, g.s) })
+			requireWaiting(t, taken, name)
+			require.NoError(t, commit())
+			require.NoError(t, receive(t, taken))
+			if c.late {
+				require.NoError(t, login(g, l, g.s))
+			}
+			require.Equal(t, c.ended, g.roles(t))
+		})
+		t.Run(name+"/sign-in second", func(t *testing.T) {
+			g := newGranting(t)
+			l := g.link(t)
+			commit := g.hold(t, func(tx *Store) error { return c.take(g, tx) })
+			signed := async(func() error { return login(g, l, g.s) })
+			requireWaiting(t, signed, "the sign-in")
+			require.NoError(t, commit())
+			if err := receive(t, signed); c.denied {
+				require.ErrorIs(t, err, ErrScimDenied)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, c.ended, g.roles(t))
+		})
+	}
+}
+
+// Everything that decides on the same people, side by side and many times, without a deadlock or
+// any answer but a stale version, and with the roles the groups give at the end.
+func TestScimPgGroupEditsSideBySide(t *testing.T) {
+	g := newGranting(t)
+	ctx := context.Background()
+	l := g.link(t)
+	const rounds = 15
+	edit := func(changes ScimMemberChanges) func() error {
+		return func() error {
+			now, err := g.s.ScimGroupByID(ctx, g.d, g.ops.ID)
+			if err != nil {
+				return err
+			}
+			_, err = g.s.ChangeScimGroupMembers(ctx, g.sec, g.raw, now.ID, now.Version, changes)
+			if errors.Is(err, ErrScimVersion) {
+				return nil
+			}
+			return err
+		}
+	}
+	both, first := []string{g.users[1].ID, g.users[0].ID}, []string{g.users[0].ID}
+	var running []<-chan error
+	for _, work := range []func() error{
+		edit(ScimMemberChanges{Replace: true, Add: both}), edit(ScimMemberChanges{Replace: true}),
+		edit(ScimMemberChanges{Remove: first}), edit(ScimMemberChanges{Add: first}),
+		func() error { return g.mapCrew(g.s) },
+		func() error { return g.s.SetScimGrants(ctx, g.d.ID, true) },
+		func() error { return g.s.SyncScimLogin(ctx, g.d.ID, l) },
+		func() error {
+			other, err := g.s.CreateScimGroup(ctx, g.sec, g.raw, ScimGroupInput{DisplayName: uuid.NewString()}, both)
+			if err != nil {
+				return err
+			}
+			return g.s.DeleteScimGroup(ctx, g.sec, g.raw, other.ID, other.Version)
+		},
+	} {
+		running = append(running, async(func() error {
+			for range rounds {
+				if err := work(); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+	}
+	for _, r := range running {
+		require.NoError(t, receive(t, r))
+	}
+	require.NoError(t, edit(ScimMemberChanges{Replace: true, Add: both})())
+	require.Equal(t, []string{"crew"}, g.roles(t))
+	require.NoError(t, edit(ScimMemberChanges{Replace: true})())
+	require.Empty(t, g.roles(t))
 }

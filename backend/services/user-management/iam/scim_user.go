@@ -134,7 +134,7 @@ func (s *Store) CreateScimUser(ctx context.Context, keys secrets.SecretStore, ra
 		}
 		id := &Identity{Email: in.UserName, Enabled: true}
 		link := &IdentityLink{ConnectionID: d.ConnectionID, Subject: in.ExternalID, CreatedBy: "scim"}
-		err = tx.CreateProvisionedIdentity(ctx, id, link)
+		err = tx.createProvisionedIdentity(ctx, id, link, false)
 		if errors.Is(err, ErrEmailTaken) || conflict.Is(err) {
 			// The provisioning savepoint rolled back. Only a committed SCIM row
 			// for this subject can prove a retry, including a concurrent winner.

@@ -799,10 +799,18 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 	// Rule E reads the person's groups BEFORE an identity is resolved, so a token whose group
 	// list cannot be trusted refuses the sign-in without provisioning anyone.
 	var (
-		groups   map[string]struct{}
-		mappings []iam.IdpRoleMappingView
+		groups    map[string]struct{}
+		mappings  []iam.IdpRoleMappingView
+		directory uint
 	)
 	if conn.Kind == iam.IdpKindTenant {
+		var err error
+		if directory, err = m.iam.ScimGrantDirectory(ctx, conn.ID); err != nil {
+			log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not read the connection's directory.")
+			return finish(SsoOutcomeServerError, claims.Email, nil)
+		}
+	}
+	if conn.Kind == iam.IdpKindTenant && directory == 0 {
 		var err error
 		if mappings, err = m.iam.ListIdpRoleMappings(ctx, conn.ID); err != nil {
 			log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not read the connection's role mappings.")
@@ -814,7 +822,7 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 			return finish(refused, claims.Email, nil)
 		}
 	}
-	id, resolved, outcome, err := m.resolveSsoIdentity(ctx, conn, claims)
+	id, resolved, outcome, err := m.resolveSsoIdentity(ctx, conn, claims, directory != 0)
 	if err != nil {
 		log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not resolve an identity.")
 		return finish(SsoOutcomeServerError, claims.Email, nil)
@@ -830,6 +838,9 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 			log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not read the identity's link.")
 			return SsoOutcomeServerError
 		}
+		if !stands && directory != 0 {
+			return SsoOutcomeRefusedConnectionUnusable
+		}
 		if !stands {
 			return SsoOutcomeRefusedLinkRequired
 		}
@@ -838,8 +849,14 @@ func (m *Manager) finishLogin(ctx context.Context, conn *iam.IdpConnection, st s
 	if outcome := linkStands(); outcome != "" {
 		return finish(outcome, claims.Email, nil)
 	}
-	// Rule E: the managed memberships follow the provider's groups at every sign-in.
-	if conn.Kind == iam.IdpKindTenant {
+	if directory != 0 {
+		if err := m.iam.SyncScimLogin(ctx, directory, resolved); errors.Is(err, iam.ErrScimDenied) {
+			return finish(SsoOutcomeRefusedConnectionUnusable, claims.Email, nil)
+		} else if err != nil {
+			log.Error().Err(err).Str("connection", conn.Token).Msg("Single sign-on could not apply the directory's groups.")
+			return finish(SsoOutcomeServerError, claims.Email, nil)
+		}
+	} else if conn.Kind == iam.IdpKindTenant {
 		if err := m.syncSsoMemberships(ctx, conn, id, resolved, groups, mappings); err != nil {
 			if errors.Is(err, iam.ErrIdentityLinkGone) {
 				return finish(SsoOutcomeRefusedLinkRequired, claims.Email, nil)

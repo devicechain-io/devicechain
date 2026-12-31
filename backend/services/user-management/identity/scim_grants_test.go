@@ -1,0 +1,124 @@
+// Copyright The DeviceChain Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package identity
+
+import (
+	"testing"
+	"time"
+
+	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/schema"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+func scimLogin(t *testing.T) (*ssoEnv, *iam.ScimDirectory, string, *iam.ScimUser) {
+	t.Helper()
+	ctx := t.Context()
+	e := newSsoEnv(t)
+	db := e.sysDB()
+	require.NoError(t, db.AutoMigrate(&iam.ScimDirectory{}, &iam.ScimToken{}))
+	require.NoError(t, schema.NewScimUserMigration().Migrate(db))
+	require.NoError(t, schema.NewScimGroupMigration().Migrate(db))
+	e.tenantRole(t, "reader", "device:read")
+	e.tenantRole(t, "writer", "device:write")
+	e.mapping(t, "acme-idp", "acme", "ext", "reader", "ops", "writer")
+	e.jit(t, "acme-idp", true, "writer")
+	e.idpGroups("ops")
+	d, err := e.store.CreateScimDirectory(ctx, e.reloadConn(t, "acme-idp").ID)
+	require.NoError(t, err)
+	_, raw, err := e.store.IssueScimToken(ctx, e.m.secrets, d.ID, time.Hour, "admin")
+	require.NoError(t, err)
+	u, err := e.store.CreateScimUser(ctx, e.m.secrets, raw, iam.ScimUserInput{ExternalID: "nia", UserName: newcomer, Active: true})
+	require.NoError(t, err)
+	return e, d, raw, u
+}
+
+func TestScimIgnoresAssertion(t *testing.T) {
+	e, d, raw, u := scimLogin(t)
+	ctx := t.Context()
+	_, err := e.store.CreateScimGroup(ctx, e.m.secrets, raw, iam.ScimGroupInput{ExternalID: "ext", DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
+	require.Nil(t, e.membership(t, newcomer, "acme"))
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+	require.Equal(t, []string{"writer"}, roleTokensOf(e.membership(t, newcomer, "acme")))
+	require.NoError(t, e.store.SetScimGrants(t.Context(), d.ID, true))
+	require.Equal(t, []string{"reader"}, roleTokensOf(e.membership(t, newcomer, "acme")))
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+	require.Equal(t, []string{"reader"}, roleTokensOf(e.membership(t, newcomer, "acme")))
+	e.mapping(t, "acme-idp", "acme", "ops", "writer")
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+	require.False(t, e.membership(t, newcomer, "acme").Enabled)
+	require.NoError(t, e.store.SetScimGrants(ctx, d.ID, false))
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+	require.Equal(t, []string{"writer"}, roleTokensOf(e.membership(t, newcomer, "acme")))
+}
+
+func TestScimRequiresExactActiveUser(t *testing.T) {
+	e, d, _, u := scimLogin(t)
+	require.NoError(t, e.store.SetScimGrants(t.Context(), d.ID, true))
+	check := func(sub, email string) {
+		l, _, _, _ := e.signIn(t, "acme-idp", sub, email)
+		require.Equal(t, "refused", l.Error)
+		require.Empty(t, l.Code)
+	}
+	check("unknown", linkedEmail)
+	_, err := e.store.IdentityByEmail(t.Context(), linkedEmail)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	require.NoError(t, e.sysDB().Model(u).Update("external_id", "other").Error)
+	check("nia", newcomer)
+	require.NoError(t, e.sysDB().Model(u).Updates(map[string]any{"external_id": "nia", "active": false}).Error)
+	check("nia", newcomer)
+}
+
+func TestScimFinalRoleDuringLogin(t *testing.T) {
+	e, d, raw, u := scimLogin(t)
+	ctx := t.Context()
+	require.NoError(t, e.store.SetScimGrants(t.Context(), d.ID, true))
+	g, err := e.store.CreateScimGroup(ctx, e.m.secrets, raw, iam.ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
+	got, _ := e.signInOK(t, "acme-idp", "nia", newcomer)
+	pair, err := e.m.SelectTenant(ctx, got.IdentityToken, "acme")
+	require.NoError(t, err)
+
+	// Commit removal between the callback's subject lookup and its grant decision.
+	removed := false
+	require.NoError(t, e.db().Callback().Query().After("gorm:query").Register("test:remove", func(db *gorm.DB) {
+		if !removed && db.Statement.Table == "iam_identity_links" {
+			removed = true
+			_, err := e.store.ChangeScimGroupMembers(ctx, e.m.secrets, raw, g.ID, g.Version, iam.ScimMemberChanges{Remove: []string{u.ID}})
+			require.NoError(t, err)
+			_, err = e.m.Refresh(ctx, pair.RefreshToken)
+			require.ErrorIs(t, err, ErrInvalidToken, "old tenant session survived")
+		}
+	}))
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+	require.True(t, removed)
+	mem := e.membership(t, newcomer, "acme")
+	require.False(t, mem.Enabled)
+	require.Empty(t, mem.TenantRoles)
+}
+
+// A store that fails while the groups are applied is not a refusal: nobody is told that the
+// connection cannot be used, and nobody is signed in.
+func TestScimStoreFailureDuringLoginIsAServerError(t *testing.T) {
+	for _, table := range []string{"iam_scim_directories", "iam_scim_users", "iam_roles", "iam_idp_connections", "iam_idp_connection_tenants", "iam_tenants"} {
+		e, d, raw, u := scimLogin(t)
+		require.NoError(t, e.store.SetScimGrants(t.Context(), d.ID, true))
+		_, err := e.store.CreateScimGroup(t.Context(), e.m.secrets, raw, iam.ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+		require.NoError(t, err)
+		armed := false
+		require.NoError(t, e.db().Callback().Query().Before("gorm:query").Register("test:broken", func(db *gorm.DB) {
+			_, open := db.Statement.ConnPool.(gorm.TxCommitter)
+			if open && !db.DryRun && db.Statement.Table == table {
+				armed = true
+				_ = db.AddError(errBroken)
+			}
+		}))
+		l, _, _, _ := e.signIn(t, "acme-idp", "nia", newcomer)
+		require.True(t, armed, table)
+		require.Empty(t, l.Code, table)
+		require.Equal(t, 1, e.metrics.count("acme-idp", SsoOutcomeServerError), "%s: %v", table, e.metrics.logins)
+	}
+}
