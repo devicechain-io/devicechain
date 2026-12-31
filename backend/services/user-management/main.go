@@ -325,7 +325,13 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// only the first and neither redeemer can be handed the other's record.
 	var ssoStateKV, ssoCodesKV nats.KeyValue
 	if Configuration.OAuthEnabled() {
-		ssoStateKV, err = NatsManager.KeyValueStore(kv.BucketSsoState, kv.BucketSsoState, identity.SsoStateTTL)
+		stateBucket, err := NatsManager.KeyValueStore(kv.BucketSsoState, kv.BucketSsoState, identity.SsoStateTTL)
+		if err != nil {
+			return err
+		}
+		// A SAML answer reads its record from the leader: a provider the person is already signed
+		// in at answers at once.
+		ssoStateKV, err = NatsManager.KeyValueLeaderReads(kv.BucketSsoState, stateBucket)
 		if err != nil {
 			return err
 		}
@@ -843,11 +849,17 @@ func registerOAuthHandlersIfEnabled() {
 // registerSsoHandlersIfEnabled serves the single sign-on callback when the instance has a
 // public issuer URL, and registers nothing otherwise (fail closed). It is a named function
 // for the reason registerOAuthHandlersIfEnabled is: so a test can drive the gate itself.
+//
+// The address SAML providers answer at needs the instance's opt-in to SAML as well, which is
+// read before this runs (configureSaml).
 func registerSsoHandlersIfEnabled() {
 	if !Configuration.OAuthEnabled() {
 		return
 	}
 	Microservice.Mux().Handle(identity.SsoCallbackPattern, identity.SsoCallbackHandler(IdentityManager))
+	if IdentityManager.SamlPreview() {
+		Microservice.Mux().Handle(identity.SamlAcsPattern, identity.SamlAcsHandler(IdentityManager))
+	}
 }
 
 func registerOAuthHandlers() {

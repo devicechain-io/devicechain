@@ -9,7 +9,7 @@ People can sign in to DeviceChain through their organization's own identity prov
 This page explains how the feature behaves and where its limits are. To set it up, see [Configure single sign-on](../guides/configuring-sso.md).
 
 :::note Status
-Single sign-on speaks **OpenID Connect**. SAML is not supported. The recipes for Microsoft Entra ID, Okta and Google Workspace follow each provider's documented behavior but have **not yet been tested against live tenants of those providers**; the flow is tested end to end against a stand-in OpenID Connect provider.
+Single sign-on speaks **OpenID Connect**. SAML 2.0 is available as a Preview, off by default: see [SAML connections](../guides/configuring-sso.md#saml-preview). The rest of this page describes OpenID Connect. The recipes for Microsoft Entra ID, Okta and Google Workspace follow each provider's documented behavior but have **not yet been tested against live tenants of those providers**; the flow is tested end to end against a stand-in OpenID Connect provider.
 :::
 
 ## Connections {#connections}

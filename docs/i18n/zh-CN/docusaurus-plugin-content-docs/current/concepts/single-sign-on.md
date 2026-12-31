@@ -9,7 +9,7 @@ title: 单点登录
 本页说明该功能的行为和限制。如需配置，请参阅[配置单点登录](../guides/configuring-sso.md)。
 
 :::note 状态
-单点登录使用 **OpenID Connect**，不支持 SAML。Microsoft Entra ID、Okta 和 Google Workspace 的配置方案依据各提供商文档记载的行为编写，但**尚未针对这些提供商的真实租户测试**；整个流程已针对一个替身 OpenID Connect 提供商完成端到端测试。
+单点登录使用 **OpenID Connect**。SAML 2.0 作为 Preview 功能提供，默认关闭：参见 [SAML 连接](../guides/configuring-sso.md#saml-preview)。本页其余内容描述的是 OpenID Connect。Microsoft Entra ID、Okta 和 Google Workspace 的配置方案依据各提供商文档记载的行为编写，但**尚未针对这些提供商的真实租户测试**；整个流程已针对一个替身 OpenID Connect 提供商完成端到端测试。
 :::
 
 ## 连接 {#connections}

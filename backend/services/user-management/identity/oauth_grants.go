@@ -241,21 +241,27 @@ func (m *Manager) saveCode(code string, rec AuthorizationCode) error {
 	return err
 }
 
+// leaderEntry reads a record as the bucket's leader holds it; ok is false when there is none.
+func leaderEntry(kv nats.KeyValue, key string) (entry nats.KeyValueEntry, ok bool, err error) {
+	store, ok := kv.(leaderReader)
+	if !ok {
+		return nil, false, errNoLeaderRead
+	}
+	entry, err = store.LeaderGet(key)
+	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, nats.ErrInvalidKey) {
+		return nil, false, nil
+	}
+	return entry, err == nil, err
+}
+
 // claimKV takes a single-use record out of the code bucket, so exactly one caller holds it;
 // ok is false when there is no such record or another caller took it first.
 //
 // It reads from the bucket's leader. The browser or client comes back within milliseconds of
 // the write, and a follower that has not applied it yet would answer that it does not exist.
 func claimKV(kv nats.KeyValue, key string) (data []byte, ok bool, err error) {
-	store, ok := kv.(leaderReader)
-	if !ok {
-		return nil, false, errNoLeaderRead
-	}
-	entry, err := store.LeaderGet(key)
-	if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, nats.ErrInvalidKey) {
-		return nil, false, nil
-	}
-	if err != nil {
+	entry, ok, err := leaderEntry(kv, key)
+	if err != nil || !ok {
 		return nil, false, err
 	}
 	if ok, err := consumeEntry(kv, entry); err != nil || !ok {

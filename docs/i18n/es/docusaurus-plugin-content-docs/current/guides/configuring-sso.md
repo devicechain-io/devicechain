@@ -122,7 +122,7 @@ Conserva la dirección del cliente (`externalTrafficPolicy: Local` o protocolo p
 
 ### Conexiones SAML (Preview) {#saml-preview}
 
-Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se pueden preparar mediante la API de administración, pero todavía nadie puede iniciar sesión a través de una. Se activan al asignar `true` a la variable de entorno `DC_SAML_PREVIEW` en user-management.
+Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se configuran mediante la API de administración y, como todo inicio de sesión único, necesitan la dirección pública de la instancia (véase [Despliegue](#deployment)). Se activan al asignar `true` a la variable de entorno `DC_SAML_PREVIEW` en user-management.
 
 :::caution Termina antes la actualización
 Activa las conexiones SAML solo cuando **todos** los pods de user-management ejecuten una versión que las incluya. Un pod de una versión anterior no puede iniciar la sesión de nadie a través de una conexión SAML, pero la muestra como una conexión OpenID Connect deshabilitada y permite que un administrador la cambie o la elimine. Cambiar allí sus inquilinos elimina sus certificados confirmados.
@@ -144,6 +144,7 @@ Qué debes saber al usar una:
 - **Importar metadatos, o cualquier otro cambio en lo que la conexión acepta o en lo que confía, cancela los inicios de sesión en curso.** Esas personas empiezan de nuevo.
 - **Aceptar menos formas de autenticación no termina las sesiones ya abiertas.** Se comprueba en el siguiente inicio de sesión. Para terminarlas, deshabilita la conexión o cierra la sesión de la persona en todas partes.
 - **El acceso puede durar hasta unos 15 minutos después de retirarlo**, hasta que caduque el token de acceso ya emitido. Ningún token dura más que el final que el proveedor dio a su propia sesión.
+- **Un proxy propio debe dejar pasar la respuesta.** La respuesta del proveedor es un formulario que el navegador envía a `/api/user-management/sso/saml/<connection>/acs`. El ingress incluido la deja pasar; si otro proxy delante de él limita el cuerpo de las solicitudes, permite allí 512 KiB.
 - **La última vía de entrada está protegida.** Una conexión que es la única entrada a un inquilino que exige inicio de sesión único no se puede deshabilitar ni eliminar. Retirar su último certificado no se rechaza, porque retirar la confianza debe funcionar siempre; un superusuario todavía puede entrar en el inquilino con contraseña.
 
 ### Alertas {#alerts}

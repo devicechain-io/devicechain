@@ -15,13 +15,13 @@ import (
 	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/nats-io/nats.go"
 	"github.com/rs/zerolog/log"
 	"gorm.io/gorm"
 )
 
 // SamlAcsPattern is the address a provider has the browser post its answer to, one per connection.
-//
-// 🔴 NOTHING SERVES IT YET. It is registered together with the switch that turns a connection on.
+// It is served only on an instance that opted in to SAML.
 const SamlAcsPattern = "POST " + samlPathPrefix + "{connectionToken}" + samlAcsSuffix
 
 const (
@@ -128,7 +128,7 @@ func (m *Manager) HandleSamlResponse(ctx context.Context, connectionToken, respo
 	if !m.SsoReady() || !m.samlPreview {
 		return refuse("unknown", SsoOutcomeStateInvalid)
 	}
-	entry, ok, err := peekKV(m.ssoStateKV, relayState)
+	entry, ok, err := m.peekSamlState(relayState)
 	if err != nil {
 		log.Error().Err(err).Msg("The single sign-on state store could not be read.")
 		return refuse("unknown", SsoOutcomeServerError)
@@ -239,6 +239,15 @@ func (m *Manager) samlPerson(ctx context.Context, conn *iam.IdpConnection, subje
 		log.Warn().Err(err).Str("connection", conn.Token).Msg("Whom a refused SAML sign-in was about could not be read.")
 	}
 	return ""
+}
+
+// peekSamlState reads the record of a begun sign-in without spending it, from the bucket's leader:
+// the answer can be here before a follower has applied the write.
+func (m *Manager) peekSamlState(key string) (nats.KeyValueEntry, bool, error) {
+	if !ssoKeyShape.MatchString(key) {
+		return nil, false, nil
+	}
+	return leaderEntry(m.ssoStateKV, key)
 }
 
 // samlReturnTo is where the browser goes next, by the record alone.

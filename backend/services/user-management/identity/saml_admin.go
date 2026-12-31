@@ -31,6 +31,9 @@ var ErrSamlOff = errors.New("SAML connections are not switched on for this insta
 // connection's whole SAML trust. Pods of this release refuse those operations (ErrIdpNotOidc).
 func (m *Manager) SetSamlPreview(on bool) { m.samlPreview = on }
 
+// SamlPreview is whether the instance opted in to SAML connections.
+func (m *Manager) SamlPreview() bool { return m.samlPreview }
+
 // samlWritable is the gate every operation that adds SAML state or trust passes first.
 func (m *Manager) samlWritable() error {
 	if !m.samlPreview {

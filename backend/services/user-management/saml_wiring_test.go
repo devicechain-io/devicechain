@@ -31,22 +31,41 @@ func TestInitializerEnablesSamlOnlyOnExplicitOptIn(t *testing.T) {
 	}
 }
 
-// The address a provider answers at is built and served by nothing, whatever is switched on.
-func TestTheSamlAnswerAddressIsNotServedYet(t *testing.T) {
-	ms := newUserManagementForRoutes(t, "https://iot.example.com/api/user-management")
-	IdentityManager.SetSamlPreview(true)
-	registerKeyHandlers()
-	registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
-	registerOAuthHandlersIfEnabled()
-	registerSsoHandlersIfEnabled()
-	registerAdminHandler()
-	registerSettingsHandler()
-	for _, mux := range []*http.ServeMux{ms.Mux(), internalAuthMux()} {
-		_, pattern := mux.Handler(httptest.NewRequest(http.MethodPost, "/sso/saml/acme-saml/acs", nil))
-		require.Empty(t, pattern)
+// The address a provider answers at is served on an instance that has a public address and opted
+// in to SAML, on the public side only, and to a post only.
+func TestTheSamlAnswerAddressIsServedOnlyWhereSamlIsOn(t *testing.T) {
+	const address = "/sso/saml/acme-saml/acs"
+	for _, c := range []struct {
+		issuer string
+		on     bool
+		want   string
+	}{
+		{"https://iot.example.com/api/user-management", true, identity.SamlAcsPattern},
+		{"https://iot.example.com/api/user-management", false, ""},
+		{"", true, ""},
+	} {
+		ms := newUserManagementForRoutes(t, c.issuer)
+		IdentityManager.SetSamlPreview(c.on)
+		registerKeyHandlers()
+		registerServiceTokenHandler(identity.ServiceTokenCeilingObserve)
+		registerOAuthHandlersIfEnabled()
+		registerSsoHandlersIfEnabled()
+		registerAdminHandler()
+		registerSettingsHandler()
+		served := func(mux *http.ServeMux, method string) string {
+			_, pattern := mux.Handler(httptest.NewRequest(method, address, nil))
+			return pattern
+		}
+		require.Equal(t, c.want, served(ms.Mux(), http.MethodPost), "%+v", c)
+		require.Empty(t, served(ms.Mux(), http.MethodGet), "%+v", c)
+		require.Empty(t, served(internalAuthMux(), http.MethodPost), "%+v", c)
+		if c.want == "" {
+			continue
+		}
+		// What stands there is the handler. This Manager was built with no allowance for anybody.
+		w := httptest.NewRecorder()
+		ms.Mux().ServeHTTP(w, httptest.NewRequest(http.MethodPost, address, nil))
+		require.Equal(t, http.StatusTooManyRequests, w.Code)
+		require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
 	}
-	// With the handler registered, the same question is answered.
-	ms.Mux().Handle(identity.SamlAcsPattern, identity.SamlAcsHandler(IdentityManager))
-	_, pattern := ms.Mux().Handler(httptest.NewRequest(http.MethodPost, "/sso/saml/acme-saml/acs", nil))
-	require.Equal(t, identity.SamlAcsPattern, pattern)
 }

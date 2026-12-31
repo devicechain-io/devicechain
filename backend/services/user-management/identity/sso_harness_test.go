@@ -23,6 +23,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
+	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/golang-jwt/jwt/v5"
@@ -309,7 +310,9 @@ func newSsoEnv(t *testing.T) *ssoEnv {
 	base := newSessionEnv(t)
 	e := &ssoEnv{sessionEnv: base, op: newStubOP(t), metrics: &recMetrics{}}
 	e.js = jetStream(t)
-	state := identityTestBucket(t, e.js, nats.KeyValueConfig{Bucket: "sso-state", TTL: SsoStateTTL})
+	// Wrapped as the service wraps it.
+	state, err := messaging.NewLeaderReadKV(e.js, identityTestBucket(t, e.js, nats.KeyValueConfig{Bucket: "sso-state", TTL: SsoStateTTL}))
+	require.NoError(t, err)
 	codes := identityTestBucket(t, e.js, nats.KeyValueConfig{Bucket: "sso-codes", TTL: SsoCodeTTL})
 
 	m := base.m

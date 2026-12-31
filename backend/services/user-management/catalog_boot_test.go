@@ -45,7 +45,7 @@ func TestInitializerPassesTheLeaderReadStoreToIdentity(t *testing.T) {
 		return ok && id.Name == receiver && s.Sel.Name == member
 	}
 	wrapped := map[string]*ast.Object{}
-	var initialized bool
+	var initialized, ssoStores bool
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "afterMicroserviceInitialized" {
@@ -59,11 +59,17 @@ func TestInitializerPassesTheLeaderReadStoreToIdentity(t *testing.T) {
 					out, isIdent := n.Lhs[0].(*ast.Ident)
 					if isCall && isIdent && selector(call.Fun, "NatsManager", "KeyValueLeaderReads") {
 						name, ok := call.Args[0].(*ast.SelectorExpr)
-						require.True(t, ok && selector(name, "identity", name.Sel.Name))
+						require.True(t, ok && (selector(name, "identity", name.Sel.Name) || selector(name, "kv", name.Sel.Name)))
 						wrapped[name.Sel.Name] = out.Obj
 					}
 				}
 			case *ast.CallExpr:
+				if selector(n.Fun, "IdentityManager", "SetSsoStores") {
+					store, ok := n.Args[0].(*ast.Ident)
+					require.True(t, ok && wrapped["BucketSsoState"] != nil && store.Obj == wrapped["BucketSsoState"],
+						"the production initializer must pass the wrapped single sign-on state store to identity")
+					ssoStores = true
+				}
 				if selector(n.Fun, "IdentityManager", "Initialize") {
 					for i, bucket := range []string{"RefreshBucket", "AuthCodeBucket"} {
 						store, ok := n.Args[i+1].(*ast.Ident)
@@ -77,6 +83,7 @@ func TestInitializerPassesTheLeaderReadStoreToIdentity(t *testing.T) {
 		})
 	}
 	require.True(t, initialized, "the production initializer did not initialize identity")
+	require.True(t, ssoStores, "the production initializer did not install the single sign-on stores")
 }
 
 func startCatalogBootNats(t *testing.T) (string, uint32) {
