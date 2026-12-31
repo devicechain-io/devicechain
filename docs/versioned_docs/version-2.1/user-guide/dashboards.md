@@ -240,6 +240,8 @@ limited to some customers cannot read a device group, so the map tells them they
 use an anchor or a customer for them. A public link cannot show a fleet heat map, and a viewer on an older release shows it as an
 unsupported widget.
 
+<GuideShot id="dashboards-fleet-heat-map" alt="The Water by building, through the day fleet heat map for Alderbank Campus: one row for each of eight buildings and one column a minute, with a color scale from 9 to 829 L/h. Three busier periods show across the rows, and the Pool row has a short run of much stronger cells." />
+
 A **correlation chart** plots one measurement against another, such as flow against pressure. Set the
 two measurements in the widget's settings, or select exactly two on the data source: the first is
 horizontal, the second vertical. The text under the chart always says how the two values of a point
@@ -310,6 +312,8 @@ parent measured, the diagram says by how much; it never scales a figure to make 
 Each entry costs one history read. The entries name their devices, so a slot does not re-point them. A public
 link cannot show a flow diagram, and a viewer on an older release shows it as an unsupported widget.
 
+<GuideShot id="dashboards-flow-diagram" alt="The Where the water went flow diagram: the Water main divides into eight buildings, each with its litres and its share, the Pool the widest, and a hatched Unaccounted flow for what no building meter explains. Below are a hint for reading a flow and a Show as table button." />
+
 A map can play back the trip of one device. Turn on **Trip playback** for a map that is bound to one
 device, and the map draws the path that device took over the board's time range, up to 31 days. A control
 under the map plays the path from start to end in about 30 seconds, or four times as fast, and the slider
@@ -322,6 +326,8 @@ drag the slider or press **Play** to look back. A marker in the past has no stat
 label, because those describe the present. A map bound to several devices says that playback needs one
 device and shows their current positions. A viewer on an older release shows the map without the path, and a
 public link cannot show a map.
+
+<GuideShot id="dashboards-trip-playback" alt="The Route map of the haul truck sp-hauler-01 with trip playback: the path along the haul road drawn as a closed loop with a marker on it, and under the map a Play button, a Speed 1× button, a time slider, and the time and speed at the marker." />
 
 ### Time-series styles and comparisons {#time-series-styles}
 
