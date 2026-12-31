@@ -69,6 +69,9 @@ func ReadGroup(body []byte, id string) (Group, error) {
 	return g, nil
 }
 
+// memberIDs reads members by their value alone. A client echoes back the address we gave in $ref,
+// so a string there is accepted and not looked at: the value is resolved to a user of this
+// directory whatever the address says. A member that says it is a group is refused.
 func memberIDs(value any, remaining *int) ([]string, error) {
 	list, ok := value.([]any)
 	if !ok {
@@ -82,7 +85,7 @@ func memberIDs(value any, remaining *int) ([]string, error) {
 	for _, item := range list {
 		m := attributes(item, "value", "type", "display", "$ref")
 		id := m.text("value")
-		if strings.TrimSpace(id) == "" || !m.optionalString("display") || m["$ref"] != nil ||
+		if strings.TrimSpace(id) == "" || !m.optionalString("display") || !m.optionalString("$ref") ||
 			m["type"] != nil && !strings.EqualFold(m.text("type"), "User") {
 			return nil, ErrValue
 		}

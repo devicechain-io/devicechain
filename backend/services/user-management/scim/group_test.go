@@ -13,7 +13,7 @@ import (
 
 const (
 	team     = `{"schemas":["urn:ietf:params:scim:schemas:core:2.0:Group"],"displayName":"Lab"`
-	add      = `{"op":"Add","path":"Members","value":[{"value":"u2","display":"Min","$ref":null,"type":"User"}]}`
+	add      = `{"op":"Add","path":"Members","value":[{"value":"u2","display":"Min","$ref":"../Users/u2","type":"User"}]}`
 	remove   = `{"op":"Remove","path":"members","value":[{"value":"u1"}]}`
 	filtered = `{"op":"remove","path":"members[value eq \"u1\"]"}`
 	clearAll = `{"op":"remove","path":"members"}`
@@ -32,7 +32,10 @@ func TestGroupReplacement(t *testing.T) {
 		{`,"members":[]`, "g1", []string{}, nil},
 		{`,"members":[{"value":"u1","type":"Group"}]`, "", nil, ErrValue},
 		{`,"members":[{"value":"u1","type":"Device"}]`, "", nil, ErrValue},
-		{`,"members":[{"value":"u1","$ref":"/Groups/g2"}]`, "", nil, ErrValue},
+		{`,"members":[{"value":"u1","$ref":"https://dc.example/scim/v2/Users/u1"}]`, "", []string{"u1"}, nil},
+		{`,"members":[{"value":"u1","$ref":"/Groups/g2"}]`, "", []string{"u1"}, nil},
+		{`,"members":[{"value":"u1","$ref":"/Groups/g2","type":"Group"}]`, "", nil, ErrValue},
+		{`,"members":[{"value":"u1","$ref":7}]`, "", nil, ErrValue},
 		{`,"members":[],"MEMBERS":[]`, "", nil, ErrSyntax},
 		{`,"members":[],"id":"g2"`, "g1", nil, ErrMutability},
 		{`,"members":[{"value":"u1","display":"Jo","$ref":null,"type":"User"}],"id":"g1"`, "g1", []string{"u1"}, nil},
