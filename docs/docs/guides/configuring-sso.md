@@ -128,12 +128,30 @@ SAML connections are a Preview and off by default. They can be prepared through 
 Switch SAML connections on only after **every** user-management pod runs a release that has them. A pod of an earlier release cannot sign anybody in through a SAML connection, but it lists it as a disabled OpenID Connect connection and lets an administrator change or delete it. Changing its tenants there removes its confirmed certificates.
 :::
 
+To prepare a connection, in the admin API:
+
+1. `createSamlConnection` with the tenant and the provider's metadata. The metadata is only a proposal: nothing in it is trusted yet. The tenant and the provider's entity ID cannot be changed later.
+2. `samlServiceProvider` returns what to enter at the provider. The provider must send a persistent identifier as the subject and sign the assertion.
+3. `approveSamlEndpoint` for the sign-in address, and `confirmSamlCertificate` for each signing certificate. Compare the SHA-256 fingerprint with one the provider gives you by another way than the metadata file.
+4. `setSamlAuthnContexts` with the ways of authenticating you accept, as the provider sends them. This is where you require a second factor.
+5. `addSamlDomain` for the email domains whose people should be sent to this provider.
+6. `linkIdentity` for each person, with the identifier the provider sends as the subject. A SAML sign-in never matches an account by email address and never creates one.
+7. `enableSamlConnection`.
+
+What to know when you run one:
+
+- **Rotating the provider's certificate signs nobody out.** Import the new metadata, confirm the new certificate, and retire the old one when the provider has stopped using it. Retiring a key does end every sign-in it vouched for, at that session's next exchange, so do it at once if a key was exposed.
+- **Importing metadata, or any other change to what the connection trusts or accepts, cancels sign-ins that are under way.** Those people start again.
+- **Accepting fewer ways of authenticating does not end sessions that are already open.** It is asked at the next sign-in. To end them, disable the connection or sign the person out everywhere.
+- **Access can last up to about 15 minutes after it is removed**, until the access token that was already issued expires. No token lasts longer than the end the provider gave its own session.
+- **The last way in is protected.** A connection that is the only way into a tenant that requires single sign-on cannot be disabled or deleted. Retiring its last certificate is not refused, because withdrawing trust must always work; a superuser can still sign in to the tenant with a password.
+
 ### Alerts {#alerts}
 
 | Alert | Severity | Meaning | What to do |
 | --- | --- | --- | --- |
 | `SsoIdpUnreachable` | warning | For ten minutes user-management has failed to reach a provider's token endpoint or signing keys, so people who sign in through it are refused. Password sign-in is unaffected. | Check the provider is up and resolves from the cluster, that the egress allow list permits an on-premises range, and, if the provider moved an endpoint, refresh and approve the discovery snapshot. |
-| `SsoUnverifiedIdentityRefused` | warning | A sign-in was refused although the provider vouched for it: `refused_unverified_email`, `refused_unverified_domain`, `refused_required_claim` or `refused_system_role_identity` (the `outcome` label). Nobody was signed in. | Usually a misconfigured connection or someone probing one. Read the audit journal for the asserted address and the provider's own sign-in log. |
+| `SsoUnverifiedIdentityRefused` | warning | A sign-in was refused although the provider vouched for it: `refused_unverified_email`, `refused_unverified_domain`, `refused_required_claim`, `refused_assertion_replayed` (a SAML assertion presented a second time) or `refused_system_role_identity` (the `outcome` label). Nobody was signed in. | Usually a misconfigured connection or someone probing one. Read the audit journal for the asserted address and the provider's own sign-in log. |
 | `SsoStateStoreFull` | critical | The store holding begun sign-ins is full, so no single sign-on can begin through any provider until begun sign-ins expire, ten minutes after the flood of them stops. Password sign-in is unaffected. | Someone is likely calling the public sign-in start in a loop: find them in the ingress logs and block upstream. If the volume is legitimate, raise `instance.config.infrastructure.nats.kvStateMaxBytes`. |
 
 The metrics behind them are `devicechain_usermanagement_sso_logins_total{connection,outcome}` and `devicechain_usermanagement_sso_idp_fetch_failures_total{connection}`. Other outcomes you may see in the first one: `state_invalid` (an expired, replayed or mismatched sign-in), `idp_error`, `rate_limited`, `refused_link_required`, `refused_groups_overage`, `refused_token_invalid`, `refused_issuer_mismatch`.

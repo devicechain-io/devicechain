@@ -128,12 +128,30 @@ Las conexiones SAML son una Preview y están desactivadas de forma predeterminad
 Activa las conexiones SAML solo cuando **todos** los pods de user-management ejecuten una versión que las incluya. Un pod de una versión anterior no puede iniciar la sesión de nadie a través de una conexión SAML, pero la muestra como una conexión OpenID Connect deshabilitada y permite que un administrador la cambie o la elimine. Cambiar allí sus inquilinos elimina sus certificados confirmados.
 :::
 
+Para preparar una conexión, en la API de administración:
+
+1. `createSamlConnection` con el inquilino y los metadatos del proveedor. Los metadatos son solo una propuesta: todavía no se confía en nada de lo que contienen. El inquilino y el identificador de entidad del proveedor no se pueden cambiar después.
+2. `samlServiceProvider` devuelve lo que hay que introducir en el proveedor. El proveedor debe enviar un identificador persistente como sujeto y firmar la aserción.
+3. `approveSamlEndpoint` para la dirección de inicio de sesión y `confirmSamlCertificate` para cada certificado de firma. Compara la huella digital SHA-256 con una que el proveedor te dé por otra vía que no sea el archivo de metadatos.
+4. `setSamlAuthnContexts` con las formas de autenticación que aceptas, tal como las envía el proveedor. Aquí es donde exiges un segundo factor.
+5. `addSamlDomain` para los dominios de correo cuyas personas deben enviarse a este proveedor.
+6. `linkIdentity` para cada persona, con el identificador que el proveedor envía como sujeto. Un inicio de sesión SAML nunca busca una cuenta por su dirección de correo ni crea ninguna.
+7. `enableSamlConnection`.
+
+Qué debes saber al usar una:
+
+- **Rotar el certificado del proveedor no cierra la sesión de nadie.** Importa los metadatos nuevos, confirma el certificado nuevo y retira el antiguo cuando el proveedor haya dejado de usarlo. Retirar una clave sí termina todos los inicios de sesión que avaló, en el siguiente intercambio de cada sesión, así que hazlo de inmediato si una clave quedó expuesta.
+- **Importar metadatos, o cualquier otro cambio en lo que la conexión acepta o en lo que confía, cancela los inicios de sesión en curso.** Esas personas empiezan de nuevo.
+- **Aceptar menos formas de autenticación no termina las sesiones ya abiertas.** Se comprueba en el siguiente inicio de sesión. Para terminarlas, deshabilita la conexión o cierra la sesión de la persona en todas partes.
+- **El acceso puede durar hasta unos 15 minutos después de retirarlo**, hasta que caduque el token de acceso ya emitido. Ningún token dura más que el final que el proveedor dio a su propia sesión.
+- **La última vía de entrada está protegida.** Una conexión que es la única entrada a un inquilino que exige inicio de sesión único no se puede deshabilitar ni eliminar. Retirar su último certificado no se rechaza, porque retirar la confianza debe funcionar siempre; un superusuario todavía puede entrar en el inquilino con contraseña.
+
 ### Alertas {#alerts}
 
 | Alerta | Gravedad | Significado | Qué hacer |
 | --- | --- | --- | --- |
 | `SsoIdpUnreachable` | warning | Durante diez minutos user-management no ha podido llegar al endpoint de token ni a las claves de firma de un proveedor, así que se rechaza a quienes inician sesión por él. El inicio de sesión con contraseña no se ve afectado. | Comprueba que el proveedor esté activo y se resuelva desde el clúster, que la lista de permitidos de salida permita un rango local y, si el proveedor movió un endpoint, actualiza y aprueba la instantánea de descubrimiento. |
-| `SsoUnverifiedIdentityRefused` | warning | Se rechazó un inicio de sesión aunque el proveedor lo avalaba: `refused_unverified_email`, `refused_unverified_domain`, `refused_required_claim` o `refused_system_role_identity` (la etiqueta `outcome`). Nadie inició sesión. | Normalmente es una conexión mal configurada o alguien que la sondea. Lee el diario de auditoría para ver la dirección afirmada y el registro de inicios de sesión del propio proveedor. |
+| `SsoUnverifiedIdentityRefused` | warning | Se rechazó un inicio de sesión aunque el proveedor lo avalaba: `refused_unverified_email`, `refused_unverified_domain`, `refused_required_claim`, `refused_assertion_replayed` (una aserción SAML presentada por segunda vez) o `refused_system_role_identity` (la etiqueta `outcome`). Nadie inició sesión. | Normalmente es una conexión mal configurada o alguien que la sondea. Lee el diario de auditoría para ver la dirección afirmada y el registro de inicios de sesión del propio proveedor. |
 | `SsoStateStoreFull` | critical | El almacén que guarda los inicios de sesión comenzados está lleno, así que no puede comenzar ningún inicio de sesión único por ningún proveedor hasta que caduquen los inicios de sesión comenzados, diez minutos después de que cese la avalancha. El inicio de sesión con contraseña no se ve afectado. | Probablemente alguien llama en bucle al inicio público del inicio de sesión: encuéntralo en los registros del ingress y bloquéalo aguas arriba. Si el volumen es legítimo, aumenta `instance.config.infrastructure.nats.kvStateMaxBytes`. |
 
 Las métricas detrás de ellas son `devicechain_usermanagement_sso_logins_total{connection,outcome}` y `devicechain_usermanagement_sso_idp_fetch_failures_total{connection}`. Otros resultados que puedes ver en la primera: `state_invalid` (un inicio de sesión caducado, repetido o que no coincide), `idp_error`, `rate_limited`, `refused_link_required`, `refused_groups_overage`, `refused_token_invalid`, `refused_issuer_mismatch`.
