@@ -7,11 +7,15 @@ import (
 	"compress/flate"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"net/url"
 	"strings"
@@ -175,6 +179,15 @@ func TestASamlSignInDoesNotBeginUnlessEverythingStands(t *testing.T) {
 		"its key is another thing": func(e *samlEnv) {
 			require.NoError(e.t, e.m.secrets.Put(e.ctx, iam.IdpConnectionSecretRef(2), []byte("x")))
 		},
+		"its key is not RSA": func(e *samlEnv) {
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			require.NoError(e.t, err)
+			der, err := x509.MarshalPKCS8PrivateKey(key)
+			require.NoError(e.t, err)
+			text := append(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE" + " KEY", Bytes: der}),
+				pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: NewSamlCert(e.t, key).Cert.Raw})...)
+			require.NoError(e.t, e.m.secrets.Put(e.ctx, iam.IdpConnectionSecretRef(2), text))
+		},
 	} {
 		e := newSamlEnv(t)
 		e.open()
@@ -226,7 +239,14 @@ func TestTheOidcCallbackRefusesASamlSignIn(t *testing.T) {
 	l := e.callback(t, "acme-saml", url.Values{"state": {relayState}, "code": {"x"}})
 	require.Nil(t, l.Location)
 	require.Equal(t, 1, e.metrics.count("unknown", SsoOutcomeStateInvalid))
-	require.Empty(t, e.begun())
+	require.Contains(t, e.begun(), relayState, "the other protocol's sign-in is not the callback's to spend")
+
+	// Not when it is out of date either.
+	st := e.begun()[relayState]
+	st.BeganAt = time.Now().Add(-SsoStateTTL - time.Second)
+	e.rewrite(relayState, st)
+	e.callback(t, "acme-idp", url.Values{"state": {relayState}, "code": {"x"}})
+	require.Contains(t, e.begun(), relayState)
 }
 
 // Each connection signs with a key of its own, which is sealed, and goes when it goes.

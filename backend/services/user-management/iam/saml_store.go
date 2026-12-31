@@ -54,17 +54,24 @@ func (c *SamlCertificate) currentAt(t time.Time) bool {
 	return !t.Before(c.NotBefore) && !t.After(c.NotAfter)
 }
 
-// keyRetired is whether a key was withdrawn and nothing trusted still uses it. A provider that
+func (t *samlTrust) keyRetired(digest string) bool { return samlKeyRetired(t.certs, digest, t.now) }
+
+// KeyRetired is whether a signing key was withdrawn at ReadAt. A sign-in it vouched for ends.
+func (d *SamlDetail) KeyRetired(digest string) bool {
+	return samlKeyRetired(d.Certificates, digest, d.ReadAt)
+}
+
+// samlKeyRetired is whether a key was withdrawn and nothing trusted still uses it. A provider that
 // renews its certificate around the same key keeps it: its new certificate is confirmed before
 // the old one is retired. A confirmed certificate that ran out is not trusted, so it does not
 // keep its key either.
-func (t *samlTrust) keyRetired(digest string) bool {
+func samlKeyRetired(certs []SamlCertificate, digest string, at time.Time) bool {
 	retired := false
-	for _, c := range t.certs {
+	for _, c := range certs {
 		if c.KeyDigest != digest {
 			continue
 		}
-		if c.State == SamlCertificateActive && c.currentAt(t.now) {
+		if c.State == SamlCertificateActive && c.currentAt(at) {
 			return false
 		}
 		retired = retired || c.State == SamlCertificateRetired

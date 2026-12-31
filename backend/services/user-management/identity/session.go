@@ -96,8 +96,12 @@ type sessionRecord struct {
 	// upgrading to v1.15 and start its v1.16 rollout while such a session is still live.
 	LinkID uint      `json:"link_id,omitempty"`
 	Anchor time.Time `json:"anchor"`
-	// Ends is when a SAML provider said that its own session ends. Ours does not outlive it.
+	// Ends is when a SAML provider said that its own session ends. Nothing is exchanged for
+	// this session after it, and no token minted from it expires later (signIn).
 	Ends *time.Time `json:"ends,omitempty"`
+	// SamlKey is the digest of the key that signed the assertion a SAML sign-in rests on. The
+	// session ends when that key is retired, whatever other keys the connection trusts.
+	SamlKey string `json:"saml_key,omitempty"`
 	// Amr is how a PASSWORD sign-in proved who the person is (auth.AmrPasswordOnly,
 	// AmrPasswordOTP, AmrPasswordRecovery). Written by startSession and advanced by StepUp,
 	// every token minted from this sign-in takes its "amr" claim from HERE and nowhere else: never
@@ -119,6 +123,16 @@ type signIn struct {
 	amr    []string
 	mfaAt  *time.Time
 	anchor time.Time
+	// ends is when the provider ends its session, nil if it did not say.
+	ends *time.Time
+}
+
+// bound keeps a token from outliving the provider's session.
+func (s *signIn) bound() []auth.MintOption {
+	if s.ends == nil {
+		return nil
+	}
+	return []auth.MintOption{auth.WithNotAfter(*s.ends)}
 }
 
 // options are the mint options that stamp the sign-in's facts on a token.
@@ -126,14 +140,15 @@ func (s *signIn) options() []auth.MintOption {
 	if s == nil {
 		return nil
 	}
-	opts := amrOptions(s.amr)
+	opts := append(amrOptions(s.amr), s.bound()...)
 	if s.mfaAt != nil && slices.Contains(s.amr, auth.AmrMFA) {
 		opts = append(opts, auth.WithMfaTime(*s.mfaAt))
 	}
 	return opts
 }
 
-// oauthOptions are the sign-in facts an OAuth (third-party client) token carries: the amr only.
+// oauthOptions are the sign-in facts an OAuth (third-party client) token carries: the amr, and
+// the moment past which it may not live.
 //
 // 🔴 NEVER mfa_time. When the person last presented a second factor is a fact about the person's
 // own console session; a token handed to a third-party client must not carry it, and a step-up
@@ -142,11 +157,11 @@ func (s *signIn) oauthOptions() []auth.MintOption {
 	if s == nil {
 		return nil
 	}
-	return amrOptions(s.amr)
+	return append(amrOptions(s.amr), s.bound()...)
 }
 
 func (r *sessionRecord) signIn() *signIn {
-	return &signIn{amr: r.Amr, mfaAt: r.MfaAt, anchor: r.Anchor}
+	return &signIn{amr: r.Amr, mfaAt: r.MfaAt, anchor: r.Anchor, ends: r.Ends}
 }
 
 // secondFactor reports whether the sign-in passed a second factor.
@@ -165,13 +180,17 @@ func (m *Manager) startSession(email string, epoch string, amr []string) (auth.S
 }
 
 // startSsoSession records a new single sign-on for email through conn and the link it rests
-// on, anchored at the moment the callback accepted it. ends is when the provider ends its own
-// session, nil if it did not say.
-func (m *Manager) startSsoSession(email string, epoch string, conn *iam.IdpConnection, link *iam.IdentityLink, anchor time.Time, ends *time.Time) (auth.SessionID, error) {
-	return m.putSession(sessionRecord{
+// on, anchored at the moment the callback accepted it. saml is what a SAML sign-in rests on
+// besides, nil for any other.
+func (m *Manager) startSsoSession(email string, epoch string, conn *iam.IdpConnection, link *iam.IdentityLink, anchor time.Time, saml *samlCode) (auth.SessionID, error) {
+	rec := sessionRecord{
 		Email: email, Epoch: epoch, Method: SessionMethodSso,
-		ConnectionID: conn.ID, ConnectionKind: conn.Kind, LinkID: link.ID, Anchor: anchor.UTC(), Ends: ends,
-	})
+		ConnectionID: conn.ID, ConnectionKind: conn.Kind, LinkID: link.ID, Anchor: anchor.UTC(),
+	}
+	if saml != nil {
+		rec.Ends, rec.SamlKey = saml.SessionEnds, saml.KeyDigest
+	}
+	return m.putSession(rec)
 }
 
 // discardSession removes a session record this request just wrote and its index entry, for a
@@ -345,8 +364,8 @@ func (m *Manager) admitTenantRecord(ctx context.Context, rec *sessionRecord, id 
 		}
 		return rec.signIn(), nil
 	}
-	// A single sign-on records no amr; its facts are only its anchor.
-	sso := &signIn{anchor: rec.Anchor}
+	// A single sign-on records no amr; its facts are only when it began and must end.
+	sso := &signIn{anchor: rec.Anchor, ends: rec.Ends}
 	conn, err := m.admitSsoSession(ctx, rec, id)
 	if err != nil {
 		return nil, err
@@ -506,12 +525,18 @@ func (m *Manager) admitSsoSession(ctx context.Context, rec *sessionRecord, id *i
 			return nil, errSessionEnded
 		}
 	case iam.IdpProtocolSaml:
-		// The trust may have changed since, as when the provider takes a new key, but it must be
-		// there: withdrawing the last certificate ends what it let in.
-		if _, err := m.samlForSignIn(ctx, conn.ID); errors.Is(err, gorm.ErrRecordNotFound) {
+		// The trust may have changed since, as when the provider takes a new key. But there must
+		// be some, and the key that vouched for this sign-in must not have been withdrawn: it may
+		// have been somebody else's by then.
+		d, err := m.samlForSignIn(ctx, conn.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errSessionEnded
-		} else if err != nil {
+		}
+		if err != nil {
 			return nil, err
+		}
+		if rec.SamlKey == "" || d.KeyRetired(rec.SamlKey) {
+			return nil, errSessionEnded
 		}
 	default:
 		return nil, errSessionEnded
