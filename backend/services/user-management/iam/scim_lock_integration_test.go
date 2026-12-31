@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -671,4 +672,188 @@ func TestScimPgLeavingAgainstAnotherOrderOfTheGroups(t *testing.T) {
 		require.NoError(t, receive(t, left))
 		require.Empty(t, g.roles(t))
 	}
+}
+
+// A connection that is switched off, or loses what it trusts, is off for its directory too: a
+// write admitted before is finished first, and one that comes after is refused.
+func TestScimPgAWriteAgainstLosingTheConnection(t *testing.T) {
+	ctx := context.Background()
+	oidc := func(column string, value any) func(*samlPg, *Store) error {
+		return func(f *samlPg, s *Store) error {
+			if err := s.LockIdpConnectionForUpdate(ctx, f.conn.ID); err != nil {
+				return err
+			}
+			return s.sys(ctx).Model(f.conn).Update(column, value).Error
+		}
+	}
+	for name, c := range map[string]struct {
+		saml bool
+		lose func(*samlPg, *Store) error
+	}{
+		"disabling":                {lose: oidc("enabled", false)},
+		"withdrawing the approval": {lose: oidc("discovery_approved_at", nil)},
+		"disabling saml": {saml: true, lose: func(f *samlPg, s *Store) error {
+			_, _, err := s.DisableSaml(ctx, f.conn.ID)
+			return err
+		}},
+		"retiring the certificates": {saml: true, lose: func(f *samlPg, s *Store) error {
+			for print := range f.states(t) {
+				if _, _, err := s.RetireSamlCertificate(ctx, f.conn.ID, print, "op"); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+	} {
+		setup := func(t *testing.T) (*samlPg, func(*Store) error, *ScimGroup) {
+			var f *samlPg
+			var raw string
+			var g *ScimGroup
+			var users []*ScimUser
+			if c.saml {
+				f = newSamlPg(t)
+				var groups []*ScimGroup
+				raw, users, groups = f.grouped(t, 2)
+				g = groups[0]
+			} else {
+				made := newGranting(t)
+				f, raw, users, g = made.samlPg, made.raw, made.users, made.ops
+			}
+			return f, func(s *Store) error {
+				_, err := s.ChangeScimGroupMembers(ctx, f.sec, raw, g.ID, g.Version, ScimMemberChanges{Remove: []string{users[0].ID}})
+				return err
+			}, g
+		}
+		t.Run(name+"/write first", func(t *testing.T) {
+			f, write, g := setup(t)
+			commit := f.hold(t, write)
+			lost := async(func() error { return f.s.InTransaction(ctx, func(tx *Store) error { return c.lose(f, tx) }) })
+			requireWaiting(t, lost, name)
+			require.NoError(t, commit())
+			require.NoError(t, receive(t, lost))
+			_, ids := f.members(t, g)
+			require.Len(t, ids, 1)
+			require.ErrorIs(t, write(f.s), ErrScimDenied)
+		})
+		t.Run(name+"/write second", func(t *testing.T) {
+			f, write, g := setup(t)
+			commit := f.hold(t, func(tx *Store) error { return c.lose(f, tx) })
+			written := async(func() error { return write(f.s) })
+			requireWaiting(t, written, "the write")
+			require.NoError(t, commit())
+			require.ErrorIs(t, receive(t, written), ErrScimDenied)
+			version, ids := f.members(t, g)
+			require.Equal(t, g.Version, version)
+			require.Len(t, ids, 2)
+			require.NoError(t, f.s.SetScimGrants(ctx, g.DirectoryID, false))
+		})
+	}
+}
+
+func TestScimPgGroupCreationsTogetherMakeOneGroup(t *testing.T) {
+	g := newGranting(t)
+	ids := []string{g.users[0].ID, g.users[1].ID}
+	type made struct {
+		id      string
+		created bool
+		err     error
+	}
+	const creations = 5
+	start, results := make(chan struct{}), make(chan made, creations)
+	for range creations {
+		go func() {
+			<-start
+			g, created, err := g.s.CreateScimGroup(context.Background(), g.sec, g.raw, ScimGroupInput{ExternalID: "new", DisplayName: "new"}, ids)
+			if err != nil {
+				g = &ScimGroup{}
+			}
+			results <- made{g.ID, created, err}
+		}()
+	}
+	close(start)
+	created, seen := 0, map[string]bool{}
+	for range creations {
+		got := <-results
+		require.NoError(t, got.err)
+		seen[got.id] = true
+		if got.created {
+			created++
+		}
+	}
+	require.Equal(t, 1, created)
+	require.Len(t, seen, 1)
+}
+
+// Of several edits of what one reader saw, one is made.
+func TestScimPgEditsOfOneVersionTogether(t *testing.T) {
+	g := newGranting(t)
+	const edits = 5
+	start, results := make(chan struct{}), make(chan error, edits)
+	for i := range edits {
+		go func() {
+			<-start
+			name := fmt.Sprint("name ", i)
+			_, err := g.s.ApplyScimGroupEdit(context.Background(), g.sec, g.raw, g.ops.ID, g.ops.Version, []ScimGroupOperation{
+				{Rename: &name}, {Members: ScimMemberChanges{Remove: []string{g.users[i%2].ID}}},
+			})
+			results <- err
+		}()
+	}
+	close(start)
+	won := 0
+	for range edits {
+		if err := <-results; err == nil {
+			won++
+		} else {
+			require.ErrorIs(t, err, ErrScimVersion)
+		}
+	}
+	require.Equal(t, 1, won)
+	version, ids := g.members(t, g.ops)
+	require.Equal(t, g.ops.Version+1, version)
+	require.Len(t, ids, 1)
+}
+
+// crowd puts more people into Ops.
+func (g *granting) crowd(t *testing.T, people int) {
+	t.Helper()
+	ctx := context.Background()
+	in := g.users[0].ScimUserInput
+	var ids []string
+	for i := range people {
+		in.ExternalID, in.UserName = fmt.Sprint("crowd-", i), fmt.Sprintf("crowd%d@example.com", i)
+		u, _, err := g.s.CreateScimUser(ctx, g.sec, g.raw, in)
+		require.NoError(t, err)
+		ids = append(ids, u.ID)
+	}
+	for ids := range slices.Chunk(ids, maxScimMembers) {
+		now, err := g.s.ChangeScimGroupMembers(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version, ScimMemberChanges{Add: ids})
+		require.NoError(t, err)
+		g.ops = now
+	}
+}
+
+func (g *granting) enabled(t *testing.T) (n int64) {
+	t.Helper()
+	require.NoError(t, g.db.Model(&Membership{}).Where("tenant_id = ? AND enabled = ?", "acme", true).Count(&n).Error)
+	return n
+}
+
+// A deletion that fails after its first page of members leaves everything as it was.
+func TestScimPgDeletingAGroupIsAllOrNothing(t *testing.T) {
+	g := newGranting(t)
+	ctx := context.Background()
+	const people = maxScimMembers + 20
+	g.crowd(t, people)
+	require.EqualValues(t, people+2, g.enabled(t))
+	require.NoError(t, g.db.Exec(`CREATE FUNCTION "user-management".stop_scim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$`).Error)
+	require.NoError(t, g.db.Exec(`CREATE TRIGGER stop_scim BEFORE DELETE ON "user-management".iam_scim_groups FOR EACH ROW EXECUTE FUNCTION "user-management".stop_scim()`).Error)
+	require.ErrorContains(t, g.s.DeleteScimGroup(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version), "interrupted")
+	version, ids := g.members(t, g.ops)
+	require.Equal(t, g.ops.Version, version)
+	require.Len(t, ids, people+2)
+	require.EqualValues(t, people+2, g.enabled(t))
+	require.NoError(t, g.db.Exec(`DROP TRIGGER stop_scim ON "user-management".iam_scim_groups`).Error)
+	require.NoError(t, g.s.DeleteScimGroup(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version))
+	require.Zero(t, g.enabled(t))
 }
