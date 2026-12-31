@@ -60,6 +60,8 @@ type ServedSso struct {
 	EnsureRole func(scope, token string, authorities ...string)
 	// GrantSystemRole gives an existing identity the (already ensured) system role.
 	GrantSystemRole func(email, role string)
+	// MapGroup has a group grant a tenant role on a connection.
+	MapGroup func(connection, tenant, group, role string)
 	// CreateMember creates a password identity with a membership in acme.
 	CreateMember func(email, password string)
 	// CreateIdentity creates a password identity with no membership at all.
@@ -86,6 +88,14 @@ func NewServedSsoManager(t *testing.T) *ServedSso {
 		EnsureRole: func(scope, token string, authorities ...string) {
 			t.Helper()
 			require.NoError(t, e.store.EnsureRole(context.Background(), iam.RoleScope(scope), token, token, authorities))
+		},
+		MapGroup: func(connection, tenant, group, role string) {
+			t.Helper()
+			conn, err := e.store.IdpConnectionByToken(context.Background(), connection)
+			require.NoError(t, err)
+			roles, err := e.store.CatalogueRolesByScopeTokens(context.Background(), iam.ScopeTenant, []string{role})
+			require.NoError(t, err)
+			require.NoError(t, e.store.ReplaceIdpRoleMappings(context.Background(), conn.ID, tenant, []iam.IdpRoleMapping{{GroupValue: group, RoleID: roles[0].ID}}))
 		},
 		GrantSystemRole: func(email, role string) {
 			t.Helper()

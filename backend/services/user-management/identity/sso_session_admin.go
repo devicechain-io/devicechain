@@ -94,7 +94,16 @@ var (
 func (m *Manager) refuseStrandingEnforcedTenants(ctx context.Context, conn *iam.IdpConnection, keep []string) error {
 	// A disabled or instance connection is not a way into any tenant today, so losing it
 	// strands nobody.
-	if conn.Kind != iam.IdpKindTenant || !conn.Enabled {
+	if conn.Kind != iam.IdpKindTenant {
+		return nil
+	}
+	if conn.Protocol == iam.IdpProtocolSaml {
+		if _, err := m.samlForSignIn(ctx, conn.ID); errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	} else if !conn.Enabled {
 		return nil
 	}
 	served, err := m.iam.ConnectionTenants(ctx, conn.ID)
@@ -120,7 +129,7 @@ func (m *Manager) refuseStrandingEnforcedTenants(ctx context.Context, conn *iam.
 		if !t.SsoEnforced || t.PurgeState.Deleted() {
 			continue
 		}
-		n, err := m.iam.CountEnabledConnectionsServing(ctx, tenant, conn.ID)
+		n, err := m.waysInto(ctx, tenant, conn.ID)
 		if err != nil {
 			return err
 		}
@@ -136,6 +145,16 @@ func (m *Manager) refuseStrandingEnforcedTenants(ctx context.Context, conn *iam.
 		return &SsoLockoutError{Code: base.Code, Message: base.Message, Tenants: stranded}
 	}
 	return nil
+}
+
+// waysInto counts the connections people can sign in to tenant through, leaving out except.
+func (m *Manager) waysInto(ctx context.Context, tenant string, except uint) (int64, error) {
+	n, err := m.iam.CountEnabledConnectionsServing(ctx, tenant, except)
+	if err != nil || !m.samlPreview {
+		return n, err
+	}
+	saml, err := m.iam.CountSamlConnectionsServing(ctx, tenant, except)
+	return n + saml, err
 }
 
 // SetTenantSsoEnforced requires (or stops requiring) that a tenant's people sign in through
@@ -155,7 +174,7 @@ func (m *Manager) SetTenantSsoEnforced(ctx context.Context, tenant string, enfor
 		if t.PurgeState.Deleted() {
 			return nil, ErrTenantNotFound
 		}
-		n, err := m.iam.CountEnabledConnectionsServing(ctx, tenant, 0)
+		n, err := m.waysInto(ctx, tenant, 0)
 		if err != nil {
 			return nil, err
 		}

@@ -53,6 +53,10 @@ func (r *SamlConnectionResolver) SsoUrlApprovedAt() *string {
 }
 func (r *SamlConnectionResolver) PendingSsoUrl() *string { return optional(r.settings().PendingSsoURL) }
 func (r *SamlConnectionResolver) TrustRevision() int32   { return int32(r.settings().TrustRevision) }
+func (r *SamlConnectionResolver) Enabled() bool          { return r.settings().Enabled }
+func (r *SamlConnectionResolver) AuthnContexts() []string {
+	return nonNil(r.settings().AllowedAuthnContexts)
+}
 func (r *SamlConnectionResolver) CreatedAt() *string {
 	return gqlcore.FormatTime(r.d.Connection.CreatedAt)
 }
@@ -172,15 +176,22 @@ func (r *AdminResolver) ApproveSamlEndpoint(ctx context.Context, args struct {
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return nil, err
 	}
+	if err := r.getAdminService(ctx).CheckAdminConnectionGrants(ctx, args.Token); err != nil {
+		return nil, err
+	}
 	return wrapSaml(r.sso(ctx).ApproveSamlEndpoint(ctx, args.Token, args.SsoUrl, int64(args.TrustRevision)))
 }
 
-// ConfirmSamlCertificate trusts a staged certificate (requires user:write).
+// ConfirmSamlCertificate trusts a staged certificate (requires user:write, and every authority
+// the connection grants: whoever is trusted here says who signs in with them).
 func (r *AdminResolver) ConfirmSamlCertificate(ctx context.Context, args struct {
 	Token, FingerprintSha256 string
 	TrustRevision            int32
 }) (*SamlConnectionResolver, error) {
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	if err := r.getAdminService(ctx).CheckAdminConnectionGrants(ctx, args.Token); err != nil {
 		return nil, err
 	}
 	return wrapSaml(r.sso(ctx).ConfirmSamlCertificate(ctx, args.Token, args.FingerprintSha256, int64(args.TrustRevision)))
@@ -192,6 +203,43 @@ func (r *AdminResolver) RetireSamlCertificate(ctx context.Context, args struct{ 
 		return nil, err
 	}
 	return wrapSaml(r.sso(ctx).RetireSamlCertificate(ctx, args.Token, args.FingerprintSha256))
+}
+
+// SetSamlAuthnContexts sets which ways of authenticating count (requires user:write).
+func (r *AdminResolver) SetSamlAuthnContexts(ctx context.Context, args struct {
+	Token         string
+	AuthnContexts []string
+	TrustRevision int32
+}) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	if err := r.getAdminService(ctx).CheckAdminConnectionGrants(ctx, args.Token); err != nil {
+		return nil, err
+	}
+	return wrapSaml(r.sso(ctx).SetSamlAuthnContexts(ctx, args.Token, args.AuthnContexts, int64(args.TrustRevision)))
+}
+
+// EnableSamlConnection switches a connection on (requires user:write).
+func (r *AdminResolver) EnableSamlConnection(ctx context.Context, args struct {
+	Token         string
+	TrustRevision int32
+}) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	if err := r.getAdminService(ctx).CheckAdminConnectionGrants(ctx, args.Token); err != nil {
+		return nil, err
+	}
+	return wrapSaml(r.sso(ctx).EnableSamlConnection(ctx, args.Token, int64(args.TrustRevision)))
+}
+
+// DisableSamlConnection switches a connection off (requires user:write).
+func (r *AdminResolver) DisableSamlConnection(ctx context.Context, args struct{ Token string }) (*SamlConnectionResolver, error) {
+	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
+		return nil, err
+	}
+	return wrapSaml(r.sso(ctx).DisableSamlConnection(ctx, args.Token))
 }
 
 // DeleteSamlConnection deletes a SAML connection (requires user:write).

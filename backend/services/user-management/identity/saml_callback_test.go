@@ -33,7 +33,6 @@ func newOpenSamlEnv(t *testing.T) *samlEnv {
 	t.Helper()
 	e := newSamlEnv(t)
 	e.open()
-	e.exec(`UPDATE iam_saml_connections SET allowed_authn_contexts = '["urn:mfa"]'`)
 	e.link(samlPerson, "acme-saml", "person-1")
 	e.mux.Handle(SamlAcsPattern, SamlAcsHandler(e.m))
 	return e

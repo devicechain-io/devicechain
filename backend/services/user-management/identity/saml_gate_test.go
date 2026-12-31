@@ -189,7 +189,6 @@ func TestALinkRequestIsNotApprovedOnASamlConnection(t *testing.T) {
 func TestAnOperatorLinksAnAccountOnASamlConnection(t *testing.T) {
 	e := newSamlEnv(t)
 	e.open()
-	e.exec(`UPDATE iam_saml_connections SET allowed_authn_contexts = '["urn:mfa"]'`)
 	e.mux.Handle(SamlAcsPattern, SamlAcsHandler(e.m))
 	e.ssoIdentity(t, samlPerson, "", "", "acme")
 

@@ -29,15 +29,16 @@ import (
 
 const samlTestDomain = "saml.acme.com"
 
-// open makes the connection one people can sign in through: trusted, reached by an e-mail domain
-// and switched on. No operation does the last two yet, so the store is written directly.
+// open makes the connection one people can sign in through with a second factor: trusted, reached
+// by an e-mail domain and switched on.
 func (e *samlEnv) open() {
 	e.t.Helper()
 	e.approve()
 	require.NoError(e.t, e.confirm(e.idp.Certs[0]))
 	_, err := e.store.AddIdpDomain(e.ctx, e.detail().Connection.ID, samlTestDomain, "admin")
 	require.NoError(e.t, err)
-	e.exec("UPDATE iam_saml_connections SET enabled = true")
+	require.NoError(e.t, e.accept("urn:mfa"))
+	require.NoError(e.t, e.enable())
 }
 
 func (e *samlEnv) exec(sql string, args ...any) {

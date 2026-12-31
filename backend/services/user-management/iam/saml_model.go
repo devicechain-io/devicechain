@@ -40,10 +40,10 @@ type SamlConnection struct {
 	SsoURLApprovedBy string
 	PendingSsoURL    string
 	// Enabled is this connection's own switch. The one on the IdpConnection row stays off for
-	// good, because that is the one an earlier pod reads. Nothing sets this one yet.
+	// good, because that is the one an earlier pod reads.
 	Enabled bool
 	// AllowedAuthnContexts are the ways of authenticating at the provider that count here. An
-	// empty list allows none. Nothing sets it yet.
+	// empty list allows none.
 	AllowedAuthnContexts []string `gorm:"serializer:json;not null;default:'[]'"`
 	// TrustRevision moves with every change to what is trusted or proposed.
 	TrustRevision int64

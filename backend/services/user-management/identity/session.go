@@ -778,7 +778,7 @@ func (m *Manager) ClearPassword(ctx context.Context, email string) (*iam.Identit
 		if err != nil {
 			return err
 		}
-		ok, err := hasSsoWayIn(ctx, tx, locked)
+		ok, err := m.hasSsoWayIn(ctx, tx, locked)
 		if err != nil {
 			return err
 		}
@@ -808,7 +808,7 @@ func (m *Manager) ClearPassword(ctx context.Context, email string) (*iam.Identit
 
 // hasSsoWayIn reports whether the identity is linked to a usable connection that would
 // let it sign in.
-func hasSsoWayIn(ctx context.Context, tx *iam.Store, id *iam.Identity) (bool, error) {
+func (m *Manager) hasSsoWayIn(ctx context.Context, tx *iam.Store, id *iam.Identity) (bool, error) {
 	links, err := tx.LinksForIdentity(ctx, id.ID)
 	if err != nil {
 		return false, err
@@ -823,7 +823,15 @@ func hasSsoWayIn(ctx context.Context, tx *iam.Store, id *iam.Identity) (bool, er
 		}
 		// The same test a sign-in's start applies: a connection that cannot begin one is
 		// no way in, whether it is disabled or its discovery approval was withdrawn.
-		if !usableConnection(conn) {
+		usable := usableConnection(conn)
+		if conn.Protocol == iam.IdpProtocolSaml && m.samlPreview {
+			_, err := tx.SamlForSignIn(ctx, conn.ID)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return false, err
+			}
+			usable = err == nil
+		}
+		if !usable {
 			continue
 		}
 		if conn.Kind == iam.IdpKindInstance || (conn.Kind == iam.IdpKindTenant && len(id.SystemRoles) == 0) {
