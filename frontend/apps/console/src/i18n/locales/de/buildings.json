@@ -47,6 +47,7 @@
   "zoomIn": "Vergrößern",
   "zoomOut": "Verkleinern",
   "zoomAll": "Ganzes Bild zeigen",
+  "view": "Ansicht",
   "place": "{{right}} m rechts, {{ahead}} m voraus",
   "placePixels": "{{right}} Pixel von links, {{ahead}} von unten",
   "corners": "Ecken",
@@ -124,5 +125,10 @@
   "areaKept": "Mit dem Bereich {{token}} verknüpft. Sie dürfen Bereiche nicht lesen, deshalb bleibt die Verknüpfung, wie sie ist.",
   "areaFailed": "Die Bereiche konnten nicht gelesen werden. Der Raum behält seine Verknüpfung.",
   "areaUnlink": "Verknüpfung entfernen",
-  "problem_area": "Der verknüpfte Bereich {{token}} wurde gelöscht oder hat eine andere ID. Wählen Sie einen anderen Bereich, oder entfernen Sie die Verknüpfung."
+  "problem_area": "Der verknüpfte Bereich {{token}} wurde gelöscht oder hat eine andere ID. Wählen Sie einen anderen Bereich, oder entfernen Sie die Verknüpfung.",
+  "viewFloor": "Etage {{number}}",
+  "roomsApart": "Jeder Raum ist für sich gezeichnet. Die Reihenfolge sagt nichts darüber, wo die Räume im Gebäude liegen.",
+  "viewWithheld": "Sie sehen, in welchem Raum ein Gerät ist, aber nicht seine genaue Stelle. Dafür brauchen Sie das Recht, Einbaupositionen zu lesen.",
+  "notAvailable": "Dieses Gebäude ist nicht verfügbar.",
+  "viewFailed": "Das Gebäude konnte nicht gelesen werden. Versuchen Sie es erneut."
 }

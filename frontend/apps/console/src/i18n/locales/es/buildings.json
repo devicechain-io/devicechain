@@ -47,6 +47,7 @@
   "zoomIn": "Acercar",
   "zoomOut": "Alejar",
   "zoomAll": "Mostrar toda la imagen",
+  "view": "Vista",
   "place": "{{right}} m a la derecha, {{ahead}} m adelante",
   "placePixels": "{{right}} píxeles desde la izquierda, {{ahead}} desde abajo",
   "corners": "Esquinas",
@@ -124,5 +125,10 @@
   "areaKept": "Vinculada al área {{token}}. No tienes permiso para leer áreas, así que el vínculo se mantiene como está.",
   "areaFailed": "No se pudieron leer las áreas. La sala conserva su vínculo.",
   "areaUnlink": "Quitar vínculo",
-  "problem_area": "El área vinculada {{token}} se eliminó o cambió de ID. Elige otra área o quita el vínculo."
+  "problem_area": "El área vinculada {{token}} se eliminó o cambió de ID. Elige otra área o quita el vínculo.",
+  "viewFloor": "Planta {{number}}",
+  "roomsApart": "Cada sala está dibujada por separado. El orden no indica dónde están en el edificio.",
+  "viewWithheld": "Ves en qué sala está cada dispositivo, pero no su lugar exacto. Para eso necesitas permiso para leer las posiciones de instalación.",
+  "notAvailable": "Este edificio no está disponible.",
+  "viewFailed": "No se pudo leer el edificio. Inténtalo de nuevo."
 }

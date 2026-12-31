@@ -47,6 +47,7 @@
   "zoomIn": "Zoom in",
   "zoomOut": "Zoom out",
   "zoomAll": "Show the whole picture",
+  "view": "View",
   "place": "{{right}} m right, {{ahead}} m ahead",
   "placePixels": "{{right}} pixels from the left, {{ahead}} from the bottom",
   "corners": "Corners",
@@ -124,5 +125,10 @@
   "areaKept": "Linked to the area {{token}}. You may not read areas, so the link stays as it is.",
   "areaFailed": "The areas could not be read. The room keeps its link.",
   "areaUnlink": "Remove link",
-  "problem_area": "The linked area {{token}} was deleted or changed its ID. Choose another area or remove the link."
+  "problem_area": "The linked area {{token}} was deleted or changed its ID. Choose another area or remove the link.",
+  "viewFloor": "Floor {{number}}",
+  "roomsApart": "Each room is drawn by itself. Their order says nothing about where they are in the building.",
+  "viewWithheld": "You see which room a device is in, but not where it stands. That needs the right to read installed positions.",
+  "notAvailable": "This building is not available.",
+  "viewFailed": "The building could not be read. Try again."
 }
