@@ -5,6 +5,7 @@ package calcfield
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"time"
 
@@ -65,11 +66,21 @@ func (f *Formula) EvalWindow(s *Sample, at time.Time, w *AverageWindow) (Result,
 	default:
 		return Result{}, false
 	}
-	mean, emit := w.Add(at, value)
+	// History groups rows before calling. Equal readings can be distinct events.
+	mean, emit := w.add(at, value, false)
 	if !emit {
 		return Result{}, false
 	}
-	return f.eval(s, averageInput{s, types.Double(mean)}), true
+	return f.EvalMean(s, mean), true
+}
+
+// EvalMean evaluates with the mean emitted by Add. Call Add once per shared
+// WindowAverage, then pass its result to each formula reading that window.
+func (f *Formula) EvalMean(s *Sample, mean float64) Result {
+	if _, ok := f.Window(); !ok || math.IsNaN(mean) || math.IsInf(mean, 0) {
+		return Result{Skip: SkipEvalError}
+	}
+	return f.eval(s, averageInput{s, types.Double(mean)})
 }
 
 // Only whole minutes or hours, as in window.avg(temp, "15m").

@@ -1048,6 +1048,9 @@ func (rez *EventResolver) finishStandardEvent(ctx context.Context, api model.Dev
 
 	// Denormalize the rule-scoping identity (ADR-051) onto the event.
 	result := rez.MergeToResolveEvent(device, anchors, memberships, event, resolved, &scope)
+	if payload, ok := resolved.(*resolvedevent.ResolvedMeasurementsPayload); ok {
+		result.Resolved.Averages = res.WindowAverages(payload)
+	}
 	return []EventResolutionResults{*result}, 0, nil
 }
 

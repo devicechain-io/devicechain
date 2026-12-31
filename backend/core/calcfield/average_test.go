@@ -4,9 +4,11 @@
 package calcfield
 
 import (
+	"fmt"
 	"math"
 	"math/big"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -76,8 +78,13 @@ func TestAverageShuffledAgainstBruteForce(t *testing.T) {
 		minute := i/4 - r.IntN(26)
 		at := time.Unix(int64(minute)*60, 0)
 		value := values[r.IntN(len(values))]
-		history = append(history, WindowSample{at, value})
+		duplicate := slices.Contains(history, WindowSample{at, value}) && minute > high-minutes
 		got, emit := w.Add(at, value)
+		if duplicate {
+			require.False(t, emit)
+			continue
+		}
+		history = append(history, WindowSample{at, value})
 		require.Equal(t, minute >= high, emit, "input %d", i)
 		if minute < high {
 			if minute <= high-minutes {
@@ -106,7 +113,9 @@ func TestAverageShuffledAgainstBruteForce(t *testing.T) {
 
 func TestAverageExactEviction(t *testing.T) {
 	w := NewAverageWindow(2 * time.Minute)
-	checkAverage(t, w, 0, math.MaxFloat64, math.MaxFloat64, true)
+	mean, emit := w.Add(time.Unix(0, -1), math.MaxFloat64)
+	require.True(t, emit)
+	require.Equal(t, math.MaxFloat64, mean)
 	checkAverage(t, w, 0, math.MaxFloat64, math.MaxFloat64, true)
 	checkAverage(t, w, 1, 1, math.MaxFloat64/1.5, true)
 	restored, err := w.Snapshot().Restore()
@@ -131,9 +140,9 @@ func TestAverageInvalidSnapshot(t *testing.T) {
 
 func TestAverageOverflowRecovery(t *testing.T) {
 	w := NewAverageWindow(10 * time.Minute)
-	checkAverage(t, w, 0, 2, 2, true)
-	for range 1023 {
-		checkAverage(t, w, 5, 2, 2, true)
+	checkAverage(t, w, 0, 1, 1, true)
+	for i := range 1023 {
+		checkAverage(t, w, 5, float64(i+2), float64(i+3)/2, true)
 	}
 	checkAverage(t, w, 6, 4, 0, false)  // lose :00
 	checkAverage(t, w, 3, 99, 0, false) // lose :03, extending the gap
@@ -159,10 +168,170 @@ func TestAverageOverflowRecovery(t *testing.T) {
 
 func TestAverageOverflowLateRecovery(t *testing.T) {
 	w := NewAverageWindow(10 * time.Minute)
-	for range 1024 {
-		checkAverage(t, w, 5, 2, 2, true)
+	for i := range 1024 {
+		checkAverage(t, w, 5, float64(i+2), 2+float64(i)/2, true)
 	}
 	checkAverage(t, w, 3, 99, 0, false)
 	checkAverage(t, w, 13, 1027, 0, false) // still full, now lose a :05
 	checkAverage(t, w, 15, 1, 514, true)
+}
+
+func TestAverageDuplicate(t *testing.T) {
+	w := NewAverageWindow(5 * time.Minute)
+	checkAverage(t, w, 0, 1, 1, true)
+	checkAverage(t, w, 0, 3, 2, true)
+	before := w.Snapshot()
+	checkAverage(t, w, 0, 1, 0, false)
+	checkAverage(t, w, 1, 8, 4, true)
+	checkAverage(t, w, 0, 3, 0, false)
+	after := w.Snapshot()
+	require.Equal(t, before.Late, after.Late)
+	require.Equal(t, uint64(2), after.Duplicates)
+	require.Len(t, after.Samples, 3)
+}
+
+func TestHistoryWindowCountsDistinctRows(t *testing.T) {
+	p, err := NewPlan(planMeasured, []Definition{def("mean", `window.avg(voltage, "1m")`, Double)})
+	require.NoError(t, err)
+	w := NewAverageWindow(time.Minute)
+	for _, v := range []string{"1", "1", "4"} {
+		s := fill(t, p, map[string]string{"voltage": v})
+		r, ok := p.Step(0).Formula.EvalWindow(s, time.Unix(0, 0), w)
+		s.Release()
+		require.True(t, ok)
+		if v == "4" {
+			require.Equal(t, "2", r.Value)
+		}
+	}
+}
+
+func TestSharedWindowMean(t *testing.T) {
+	p, err := NewPlan(planMeasured, []Definition{
+		def("mean", `window.avg(voltage, "5m")`, Double),
+		def("delta", `voltage - window.avg(voltage, "5m")`, Double),
+	})
+	require.NoError(t, err)
+	require.Empty(t, p.Problems())
+	w := NewAverageWindow(5 * time.Minute)
+	var history []WindowSample
+	for i, minute := range []int{0, 2, 1, 2, 5, 6} {
+		at := time.Unix(int64(minute)*60, 0)
+		value := float64(2 * (i + 1))
+		history = append(history, WindowSample{at, value})
+		mean, emit := w.Add(at, value)
+		require.Equal(t, minute != 1, emit)
+		if emit {
+			var sum, count float64
+			for _, x := range history {
+				if at.Sub(x.Time) < 5*time.Minute {
+					sum += x.Value
+					count++
+				}
+			}
+			want := sum / count
+			require.Equal(t, want, mean)
+			s := fill(t, p, map[string]string{"voltage": fmt.Sprint(value)})
+			for j, expected := range []float64{value - want, want} {
+				got := p.Step(j).Formula.EvalMean(s, mean)
+				require.Equal(t, fmt.Sprint(expected), got.Value)
+			}
+			s.Release()
+		}
+		require.Len(t, w.Snapshot().Samples, min(i+1, 4))
+		if i == 2 {
+			data, err := w.MarshalBinary()
+			require.NoError(t, err)
+			w, err = RestoreAverageWindow(data, MaxWindowSamples)
+			require.NoError(t, err)
+		}
+	}
+}
+
+func TestAverageRestoreLoss(t *testing.T) {
+	w, err := NewAverageWindowWithLimit(10*time.Minute, 2)
+	require.NoError(t, err)
+	checkAverage(t, w, 0, 1, 1, true)
+	checkAverage(t, w, 4, 3, 2, true)
+	checkAverage(t, w, 5, 5, 0, false)
+	checkAverage(t, w, 2, 9, 0, false)
+	checkAverage(t, w, -5, 9, 0, false)
+	data, err := w.MarshalBinary()
+	require.NoError(t, err)
+	r, err := RestoreAverageWindow(data, 4)
+	require.NoError(t, err)
+	checkAverage(t, r, 11, 7, 0, false)
+	checkAverage(t, r, 12, 9, 6, true)
+	require.Equal(t, uint64(1), r.Snapshot().Late)
+	require.Equal(t, uint64(1), r.Snapshot().TooOld)
+	require.Equal(t, uint64(2), r.Snapshot().OverLimit)
+}
+
+func TestAverageLowerLimit(t *testing.T) {
+	w := NewAverageWindow(5 * time.Minute)
+	for i := range 4 {
+		checkAverage(t, w, i, float64(i), float64(i)/2, true)
+	}
+	data, err := w.MarshalBinary()
+	require.NoError(t, err)
+	for _, bad := range []int{0, MaxWindowSamples + 1} {
+		_, err := RestoreAverageWindow(data, bad)
+		require.Error(t, err)
+	}
+	r, err := RestoreAverageWindow(data, 2)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), r.Snapshot().OverLimit)
+	require.Len(t, r.Snapshot().Samples, 2)
+	data, err = r.MarshalBinary()
+	require.NoError(t, err)
+	// Leave room so another overflow cannot mask the original loss at :01.
+	r, err = RestoreAverageWindow(data, 4)
+	require.NoError(t, err)
+	checkAverage(t, r, 5, 4, 0, false)
+	checkAverage(t, r, 6, 7, 4, true)
+}
+
+func TestAverageStrictDecode(t *testing.T) {
+	w := NewAverageWindow(time.Minute)
+	require.Zero(t, cap(w.samples))
+	for i := range 3 {
+		w.Add(time.Unix(int64(i), 0), float64(i))
+	}
+	data, err := w.MarshalBinary()
+	require.NoError(t, err)
+	require.Len(t, data, 65+3*16)
+	for i := range data {
+		_, err := RestoreAverageWindow(data[:i], 3)
+		require.Error(t, err)
+	}
+	for _, field := range [][2]int{{0, 1}, {3, 5}, {len(data) - 16, len(data) - 8}, {len(data) - 8, len(data)}} {
+		b := slices.Clone(data)
+		for i := field[0]; i < field[1]; i++ {
+			b[i] = 0xff
+		}
+		_, err := RestoreAverageWindow(b, 3)
+		require.Error(t, err)
+	}
+	_, err = RestoreAverageWindow(append(data, 0), 3)
+	require.Error(t, err)
+}
+
+func FuzzRestoreAverageWindow(f *testing.F) {
+	w := NewAverageWindow(time.Minute)
+	for _, v := range []float64{1, 2} {
+		w.Add(time.Date(1500, 1, 1, 0, 0, int(v), 0, time.UTC), v)
+	}
+	data, err := w.MarshalBinary()
+	require.NoError(f, err)
+	f.Add(data)
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		r, err := RestoreAverageWindow(b, MaxWindowSamples)
+		if err == nil {
+			back, err := r.MarshalBinary()
+			require.NoError(t, err)
+			again, err := RestoreAverageWindow(back, MaxWindowSamples)
+			require.NoError(t, err)
+			require.Equal(t, r.Snapshot(), again.Snapshot())
+		}
+	})
 }
