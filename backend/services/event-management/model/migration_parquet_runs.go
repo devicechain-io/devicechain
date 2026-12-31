@@ -11,6 +11,7 @@ import (
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/schema"
 )
 
 // Frozen at 20270622000402. Keep tenant_id first for direct tenant erasure.
@@ -51,25 +52,20 @@ type parquetRunMarkerSnapshot struct {
 	RunID    string `gorm:"not null"`
 }
 
+func (parquetJobSnapshot) TableName(n schema.Namer) string { return n.TableName("parquet_jobs") }
+func (parquetRunSnapshot) TableName(n schema.Namer) string { return n.TableName("parquet_runs") }
+func (parquetRunMarkerSnapshot) TableName(n schema.Namer) string {
+	return n.TableName("parquet_run_markers")
+}
+
 func NewParquetRunsSchema() *gormigrate.Migration {
 	return &gormigrate.Migration{
 		ID: "20270622000402",
 		Migrate: func(db *gorm.DB) error {
-			for _, table := range []struct {
-				name  string
-				shape any
-			}{
-				{"parquet_jobs", &parquetJobSnapshot{}},
-				{"parquet_runs", &parquetRunSnapshot{}},
-				{"parquet_run_markers", &parquetRunMarkerSnapshot{}},
-			} {
-				name := db.NamingStrategy.TableName(table.name)
-				if !db.Migrator().HasTable(name) {
-					if err := db.Table(name).Migrator().CreateTable(table.shape); err != nil {
-						return err
-					}
-				}
+			if err := createMissingTables(db, &parquetJobSnapshot{}, &parquetRunSnapshot{}, &parquetRunMarkerSnapshot{}); err != nil {
+				return err
 			}
+
 			// Capture omits assigned. NULL is the pending projection of absent
 			// membership, maintained in the assignment transaction.
 			if db.Dialector.Name() == "postgres" {

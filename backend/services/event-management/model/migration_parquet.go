@@ -10,6 +10,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	gormigrate "github.com/go-gormigrate/gormigrate/v2"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 // Frozen shapes. The leading varchar tenant keys also register both tables
@@ -32,17 +33,17 @@ type parquetMarkerSnapshot struct {
 	Count    int64     `gorm:"not null;check:parquet_markers_positive,count > 0"`
 }
 
+func (parquetExportSnapshot) TableName(n schema.Namer) string { return n.TableName("parquet_exports") }
+func (parquetMarkerSnapshot) TableName(n schema.Namer) string { return n.TableName("parquet_markers") }
+
 func createParquetTables(db *gorm.DB) error {
-	for _, table := range []struct {
-		name  string
-		shape any
-	}{
-		{"parquet_exports", &parquetExportSnapshot{}},
-		{"parquet_markers", &parquetMarkerSnapshot{}},
-	} {
-		name := db.NamingStrategy.TableName(table.name)
-		if !db.Migrator().HasTable(name) {
-			if err := db.Table(name).Migrator().CreateTable(table.shape); err != nil {
+	return createMissingTables(db, &parquetExportSnapshot{}, &parquetMarkerSnapshot{})
+}
+
+func createMissingTables(db *gorm.DB, shapes ...any) error {
+	for _, shape := range shapes {
+		if !db.Migrator().HasTable(shape) {
+			if err := db.Migrator().CreateTable(shape); err != nil {
 				return err
 			}
 		}
