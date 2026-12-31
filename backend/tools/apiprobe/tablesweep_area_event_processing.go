@@ -12,6 +12,7 @@ var tableSweepExemptionsEventProcessing = tableSweepArea{
 		// the entire argument for having that bucket — a wrong exemption failed exactly as
 		// loudly as a missing one. event-processing.device_attribute_deletions left the same way:
 		// the seed now deletes a throwaway device, and its attributes' removal lands there.
+		"event-processing.average_usage": "Only the live averages leader writes usage. The probe publishes no window averages and the Preview is off.",
 		"event-processing.rule_stats": "written only by RuleStatStore.RecordFire, i.e. when a rule actually " +
 			"FIRES. The reading's profile has no rules to fire.",
 		"event-processing.rule_stat_sweeps": "written only by the hourly stranded rule-stat sweep, in the " +
