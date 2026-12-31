@@ -3343,6 +3343,11 @@ export type MetricDefinitionsLegacyQueryVariables = Exact<{
 
 export type MetricDefinitionsLegacyQuery = { metricDefinitions: { results: Array<{ id: string, token: string, name: string | null, description: string | null, metricKey: string, dataType: string, unit: string | null, minValue: number | null, maxValue: number | null, enum: string | null, descriptor: string | null, metadata: string | null, expression: string | null, calculated: boolean }>, pagination: { pageStart: number | null, pageEnd: number | null, totalRecords: number | null } } };
 
+export type LiveAveragesEnabledQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type LiveAveragesEnabledQuery = { liveAveragesEnabled: boolean | null };
+
 export type CreateMetricDefinitionMutationVariables = Exact<{
   request?: MetricDefinitionCreateRequest | null | undefined;
 }>;
@@ -6333,6 +6338,11 @@ export const MetricDefinitionsLegacyDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<MetricDefinitionsLegacyQuery, MetricDefinitionsLegacyQueryVariables>;
+export const LiveAveragesEnabledDocument = new TypedDocumentString(`
+    query LiveAveragesEnabled {
+  liveAveragesEnabled
+}
+    `) as unknown as TypedDocumentString<LiveAveragesEnabledQuery, LiveAveragesEnabledQueryVariables>;
 export const CreateMetricDefinitionDocument = new TypedDocumentString(`
     mutation CreateMetricDefinition($request: MetricDefinitionCreateRequest) {
   createMetricDefinition(request: $request) {

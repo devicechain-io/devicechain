@@ -1515,6 +1515,22 @@ export async function listMetricDefinitions(profileToken: string): Promise<Metri
   })).results;
 }
 
+const LIVE_AVERAGES_ENABLED = graphql(`
+  query LiveAveragesEnabled {
+    liveAveragesEnabled
+  }
+`);
+
+/** Whether a profile with an average over a time window can be published; an older service cannot. */
+export async function liveAveragesEnabled(): Promise<boolean> {
+  try {
+    return (await gql('device-management', LIVE_AVERAGES_ENABLED)).liveAveragesEnabled === true;
+  } catch (err) {
+    if (refusedAsUnserved(err, [unservedField('Query', 'liveAveragesEnabled')])) return false;
+    throw err;
+  }
+}
+
 const CREATE_METRIC_DEFINITION = graphql(`
   mutation CreateMetricDefinition($request: MetricDefinitionCreateRequest) {
     createMetricDefinition(request: $request) {

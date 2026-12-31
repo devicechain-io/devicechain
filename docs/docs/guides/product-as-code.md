@@ -219,8 +219,9 @@ then updates, then creates, so a key freed by a removal can be reused.
   calculated, are fixed when it is created. A bundle that disagrees with the tenant on either is a
   blocker, and `apply` refuses the whole plan before writing anything.
 - **Averages over a time window (Preview).** A profile with a calculated metric that uses
-  `window.avg` cannot be published yet, so `plan` shows a blocker and `apply` refuses before writing
-  anything. `--no-publish` still saves the draft.
+  `window.avg` can be published only where the operator turned `liveAveragesPreview.enabled` on.
+  Elsewhere `plan` shows a blocker and `apply` refuses before writing anything. `--no-publish` still
+  saves the draft.
 
 ## Concurrent edits {#concurrency}
 

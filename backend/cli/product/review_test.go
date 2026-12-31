@@ -6,10 +6,13 @@ package product
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 // These tests pin the failure modes an independent review of the first cut found. Each one
@@ -111,6 +114,58 @@ func TestAWindowAverageIsRefusedBeforeAnyWriteUnlessDraftsOnly(t *testing.T) {
 		t.Fatalf("--no-publish published version %v", got)
 	}
 	refused("apply again, with the draft already in place")
+}
+
+// refusesAverages answers liveAveragesEnabled with err.
+type refusesAverages struct {
+	*fakeTenant
+	err error
+}
+
+func (r refusesAverages) Query(ctx context.Context, endpoint, query string, vars map[string]any, out any) error {
+	if strings.Contains(query, "liveAveragesEnabled") {
+		return r.err
+	}
+	return r.fakeTenant.Query(ctx, endpoint, query, vars, out)
+}
+
+// Only a plain yes from the instance lets the plan publish an average: an instance that does not
+// know the question, or answers null or no, is planned as one that would refuse.
+func TestAWindowAverageIsPublishedWhereTheInstanceSaysSo(t *testing.T) {
+	f, dir := seeded(t)
+	editBundle(t, dir, func(b *Bundle) {
+		b.Profiles[1].CalculatedMetrics[0].Expression = `window.avg(m["temp-c"], "15m")`
+	})
+	b, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := func(c Client) (bool, error) {
+		p, err := PlanBundle(context.Background(), c, ep(), b, env(defaultEnv))
+		return err == nil && strings.Contains(planText(p), "blocked: "), err
+	}
+	yes, no := true, false
+	for name, answer := range map[string]*bool{"null": nil, "no": &no} {
+		f.liveAverages = answer
+		if got, err := blocked(f); !got || err != nil {
+			t.Errorf("%s: blocked=%t, %v", name, got, err)
+		}
+	}
+	unserved := &userclient.GraphQLError{Messages: []string{`Cannot query field "liveAveragesEnabled" on type "Query".`}}
+	if got, err := blocked(refusesAverages{f, unserved}); !got || err != nil {
+		t.Errorf("an instance before the field: blocked=%t, %v", got, err)
+	}
+	if _, err := blocked(refusesAverages{f, errors.New("connection reset")}); err == nil {
+		t.Error("a failed read was taken for an answer")
+	}
+	f.liveAverages = &yes
+	if got, err := blocked(f); got || err != nil {
+		t.Fatalf("yes: blocked=%t, %v", got, err)
+	}
+	apply(t, f, dir, env(defaultEnv))
+	if last := f.log[len(f.log)-1]; !strings.HasPrefix(last, "ProductPublishProfile") {
+		t.Fatalf("the profile was not published: %v", f.log)
+	}
 }
 
 func TestSwappingTwoDefinitionsKeysIsBlockedNotAnEndlessFailure(t *testing.T) {

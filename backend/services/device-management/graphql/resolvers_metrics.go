@@ -154,7 +154,7 @@ func (r *MetricDefinitionResolver) HistoryOnly() *bool {
 	if !r.M.Calculated() {
 		return nil
 	}
-	v := r.M.HistoryOnly()
+	v := r.S.GetApi(r.C).HistoryOnly(&r.M)
 	return &v
 }
 

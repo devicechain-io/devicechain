@@ -8273,6 +8273,13 @@ type Query {
         criteria: MetricDefinitionSearchCriteria!
     ): MetricDefinitionSearchResults!
     """
+    Preview: may change in a minor release. Whether a profile whose formula averages over a time
+    window, as `window.avg(temp, "15m")` does, can be published on this instance. When it is not
+    true, publishing such a profile or rolling back to such a version is refused; the formula can
+    still be saved as a draft and tried on stored readings. Requires device:read.
+    """
+    liveAveragesEnabled: Boolean
+    """
     Checks a calculated-metric formula against a profile's draft measured metrics and
     evaluates it for a sample you type, with the same evaluator that computes a published
     calculated metric from each reading. Nothing is stored. A sample of more than 256 values
