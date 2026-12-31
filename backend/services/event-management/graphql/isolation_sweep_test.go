@@ -106,6 +106,11 @@ func TestIsolationSweep(t *testing.T) {
 			},
 		},
 	})
+	for _, name := range []string{"saveParquetDestination", "testParquetDestination", "setParquetExport"} {
+		outcome, found := isolationsweep.OutcomeOf(out, "mutation "+name)
+		require.True(t, found)
+		require.Equal(t, []string{"FORBIDDEN"}, outcome.Codes)
+	}
 	// measurementStream is judged on its live answer, not on a refusal to subscribe. Its
 	// "(all arguments)" document fills deviceToken AND deviceTokens, which the resolver
 	// refuses as a combination before it reaches the hub. The named subsets exercise

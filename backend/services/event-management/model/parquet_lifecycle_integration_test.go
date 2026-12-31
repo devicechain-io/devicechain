@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -40,4 +41,35 @@ func TestIntegrationParquetLifecycle(t *testing.T) {
 	require.Equal(t, pause.Token, markers[0].ExportID)
 	require.NoError(t, NewParquetLifecycleSchema().Migrate(db))
 	firstClaim(t, ParquetClaims{DB: s.DB})
+}
+
+func TestIntegrationParquetAdminLocks(t *testing.T) {
+	api := newPostgresApi(t, freshInstance(t, "itparquetadmin"))
+	db := systemDB(api.RDB)
+	api.ParquetExportEnabled = true
+	require.NoError(t, reconcileParquetCapture(db, true))
+	s := destinations(t, db, "acme")
+	d := initialDestination(t, s)
+	require.NoError(t, s.RecordProbe(d))
+	block := db.Begin()
+	defer block.Rollback()
+	require.NoError(t, block.Exec(`SELECT * FROM "event-management".parquet_destinations WHERE tenant_id = ? FOR UPDATE`, d.TenantId).Error)
+	_, err := s.SaveDestination(d.Incarnation, d.Generation, target, []byte("rotation"))
+	require.True(t, rdb.IsLockNotAvailable(err), "%v", err)
+	require.True(t, rdb.IsLockNotAvailable(s.RecordProbe(d)))
+	require.NoError(t, block.Rollback().Error)
+
+	writer := db.Begin()
+	defer writer.Rollback()
+	require.NoError(t, writer.Exec("SELECT pg_advisory_xact_lock_shared(?)", parquetWriterKey).Error)
+	_, err = api.SetParquetExport(s.DB.Statement.Context, d.Incarnation, 0, true)
+	require.True(t, rdb.IsLockNotAvailable(err), "%v", err)
+	require.NoError(t, writer.Rollback().Error)
+	rotated, err := s.SaveDestination(d.Incarnation, d.Generation, target, []byte("rotation"))
+	require.NoError(t, err)
+	require.ErrorIs(t, s.RecordProbe(d), ErrParquetRevision)
+	require.NoError(t, s.RecordProbe(rotated))
+	_, err = api.SetParquetExport(s.DB.Statement.Context, d.Incarnation, 0, true, ParquetOptions{Action: "ENABLE", Reviewed: d.Generation})
+	require.ErrorIs(t, err, ErrParquetRevision)
+	changeDelivery(t, api, s, 0, ParquetActive)
 }

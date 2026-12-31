@@ -77,6 +77,7 @@ func turnContext(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 type Turn struct {
+	probe     bool
 	pod       *Pod
 	ctx       context.Context
 	tenant    string
@@ -148,7 +149,11 @@ func (t *Turn) Attempt(sendBytes, receiveBytes int64, send func(context.Context)
 	if !t.fits(1, sendBytes, receiveBytes) {
 		return ErrYield
 	}
-	if !t.limiter.Allow(t.tenant) {
+	if t.probe {
+		if err := t.limiter.Wait(t.ctx, t.tenant); err != nil {
+			return ErrYield
+		}
+	} else if !t.limiter.Allow(t.tenant) {
 		return ErrPaced
 	}
 	t.requests++

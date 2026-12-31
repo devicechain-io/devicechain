@@ -75,7 +75,7 @@ func TestParquetRestoreConfirmation(t *testing.T) {
 	_, err = api.SetParquetExport(ctx, pin.Incarnation, 2, true)
 	require.ErrorIs(t, err, ErrParquetState)
 	// Lose the request after a full page. A retry of that revision finishes.
-	held, err := api.changeParquetPage(ctx, pin.TenantId, pin.Incarnation, 2, ParquetClosed, "")
+	held, err := api.changeParquetPage(ctx, pin.TenantId, pin.Incarnation, 2, ParquetClosed, "", confirm)
 	require.NoError(t, err)
 	var neighbor ParquetMarker
 	require.NoError(t, db.Where("tenant_id = ? AND export_id = ? AND batch_id = ?", other.TenantId, other.ExportID, 1).

@@ -43,6 +43,14 @@ type ParquetDestination struct {
 	ProbedAt         *time.Time
 }
 
+func (d ParquetDestination) AuditLabel() string {
+	action := "SAVE"
+	if d.ProbedGeneration == d.Generation {
+		action = "TEST"
+	}
+	return fmt.Sprintf("%s generation=%d tested=%d", action, d.Generation, d.ProbedGeneration)
+}
+
 func (s ParquetDestinations) allowed(target ParquetTarget) bool {
 	u, err := url.Parse(target.Endpoint)
 	return err == nil && u.Hostname() != "" && target.Endpoint == "https://"+u.Host &&
@@ -85,6 +93,9 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 	var d ParquetDestination
 	var current int64
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := parquetLockTimeout(tx); err != nil {
+			return err
+		}
 		lock := clause.Locking{Strength: "UPDATE"}
 		var export ParquetExport
 		if err := tx.Clauses(lock).Where("tenant_id = ?", tenant).Find(&export).Error; err != nil {
@@ -129,12 +140,18 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 			// lock. Recheck the pin after waiting for the destination.
 			var pin ParquetJob
 			check := tx.Where("tenant_id = ?", tenant).Find(&pin)
-			if check.Error != nil || check.RowsAffected != 0 {
+			if check.Error != nil {
+				return check.Error
+			}
+			if check.RowsAffected != 0 {
 				return ErrDestination
 			}
 			var run ParquetRun
 			open := tx.Where("tenant_id = ? AND state <> ?", tenant, ParquetRunPublished).Limit(1).Find(&run)
-			if open.Error != nil || open.RowsAffected > 0 {
+			if open.Error != nil {
+				return open.Error
+			}
+			if open.RowsAffected > 0 {
 				return ErrDestination
 			}
 			d = ParquetDestination{TenantId: tenant, Incarnation: epoch, ParquetTarget: target,
@@ -163,12 +180,18 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 			return err
 		}
 		updated := tx.Model(&d).Select("*").Updates(&d)
-		if updated.Error != nil || updated.RowsAffected != 1 {
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected != 1 {
 			return ErrDestination
 		}
 		return nil
 	})
 	if err != nil {
+		if rdb.IsLockNotAvailable(err) {
+			return ParquetDestination{}, err
+		}
 		if errors.Is(err, ErrParquetRevision) {
 			return ParquetDestination{Generation: current}, ErrParquetRevision
 		}
@@ -187,21 +210,27 @@ func (s ParquetDestinations) RecordProbe(pin ParquetDestination) error {
 		return ErrDestination
 	}
 	return s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := parquetLockTimeout(tx); err != nil {
+			return err
+		}
 		var d ParquetDestination
 		res := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenant).Find(&d)
 		if res.Error != nil {
-			return ErrDestination
+			return res.Error
 		}
 		fresh, _ := rdb.ObserveFreshTenantIncarnation(ctx)
 		epoch, err := usageTenantEpoch(tx.WithContext(fresh), tenant)
-		if err != nil || res.RowsAffected != 1 || !epoch.Equal(pin.Incarnation) || !d.Incarnation.Equal(epoch) ||
+		if err != nil {
+			return err
+		}
+		if res.RowsAffected != 1 || !epoch.Equal(pin.Incarnation) || !d.Incarnation.Equal(epoch) ||
 			d.DestinationID != pin.DestinationID || d.Generation != pin.Generation || d.CredentialRef != d.credentialName() {
 			return ErrParquetRevision
 		}
 		if err := tx.Model(&d).Updates(map[string]any{
 			"probed_generation": pin.Generation, "probed_at": rdb.WallNowExpr(tx, time.Now),
 		}).Error; err != nil {
-			return ErrDestination
+			return err
 		}
 		return nil
 	})
