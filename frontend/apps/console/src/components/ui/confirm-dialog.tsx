@@ -49,6 +49,8 @@ export interface ConfirmOptions {
   destructive?: boolean;
   /** Focus destination when the opener itself closes, for example a menu item. */
   returnFocusTo?: HTMLElement | null;
+  /** Answers no and closes the dialog, for a question whose page is gone. */
+  signal?: AbortSignal;
 }
 
 type ConfirmFn = (options: ConfirmOptions) => Promise<boolean>;
@@ -76,20 +78,6 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
   const pendingRef = React.useRef<PendingRequest | null>(null);
   const returnFocus = React.useRef<HTMLElement | null>(null);
 
-  const confirm = React.useCallback<ConfirmFn>(
-    (options) =>
-      new Promise<boolean>((resolve) => {
-        // A second confirm() while one is still open supersedes it — resolve the
-        // superseded request false so its awaiter never hangs.
-        pendingRef.current?.resolve(false);
-        const request: PendingRequest = { options, resolve };
-        pendingRef.current = request;
-        returnFocus.current = options.returnFocusTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-        setPending(request);
-      }),
-    [],
-  );
-
   // settle resolves the outstanding promise once and clears the dialog.
   const settle = React.useCallback((confirmed: boolean) => {
     const request = pendingRef.current;
@@ -98,6 +86,22 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     setPending(null);
     request.resolve(confirmed);
   }, []);
+
+  const confirm = React.useCallback<ConfirmFn>(
+    (options) =>
+      new Promise<boolean>((resolve) => {
+        if (options.signal?.aborted) return resolve(false);
+        // A second confirm() while one is still open supersedes it — resolve the
+        // superseded request false so its awaiter never hangs.
+        pendingRef.current?.resolve(false);
+        const request: PendingRequest = { options, resolve };
+        pendingRef.current = request;
+        returnFocus.current = options.returnFocusTo ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+        setPending(request);
+        options.signal?.addEventListener('abort', () => { if (pendingRef.current === request) settle(false); }, { once: true });
+      }),
+    [settle],
+  );
 
   // The dialog sits above the router and outlives a tenant switch, but the answer would then act
   // in the new tenant: a change of tenant or session answers no.
@@ -156,7 +160,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
             className={cn(
               'fixed left-1/2 top-1/2 z-50 grid w-[calc(100%_-_2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 gap-4',
               'rounded-lg border bg-background p-6 shadow-lg',
-              'max-sm:max-h-[calc(100dvh-2rem)] max-sm:overflow-y-auto max-sm:overscroll-y-contain max-sm:wrap-anywhere',
+              'max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-y-contain wrap-anywhere',
               'data-[state=open]:animate-in data-[state=closed]:animate-out',
               'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
               'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',

@@ -24,7 +24,7 @@ import GuideShot from '@site/src/components/GuideShot';
 | Target | 发生变更的记录的标签，通常是其 ID。 |
 | Rows | 该变更影响的记录数。 |
 
-<GuideShot id="audit-journal" alt="按 Create 操作和某个执行者过滤后的 Audit 界面。每行显示时间、执行者的电子邮件地址、绿色的 Create 徽章、表名（如 device_replacements、device_credentials、devices、entity_relationships 或 assets）、目标，以及 1 row。" />
+<GuideShot id="audit-journal" alt="按 Create 操作和某个执行者过滤后的 Audit 界面。每行显示时间、执行者的电子邮件地址、绿色的 Create 徽章、表名（如 device_credentials、devices、entity_relationships、assets 或 device_profile_versions）、目标，以及 1 row。" />
 
 并非每一行都对应有人保存的表单。例如，确认告警是对 `alarms` 表的一次更新，以确认者的身份执行。
 

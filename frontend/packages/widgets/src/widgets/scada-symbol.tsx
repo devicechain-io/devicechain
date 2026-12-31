@@ -10,7 +10,7 @@
 // symbols re-points at another site with a binding manifest, like any other widget), `measurement`
 // names the signal, `onAt` says what counts as on, and the threshold bands say what is a fault.
 // What the symbol is doing is ALSO printed as text under it, so colour and motion are never the only
-// cue. See scada-model.ts for the rules.
+// cue. See scada-model.ts for the rules; scada.ts is how they are read.
 
 import { DeviceDrill } from '../device-drill';
 
@@ -30,7 +30,7 @@ import {
 
 import { emptyReason, useLevelReading, type LevelReading } from '../level-reading';
 import { LevelEmptyFor } from '../no-reading';
-import { isContinuous, isEnergySymbol, isScadaSymbol, readSymbol, type ScadaSymbol } from '../scada-model';
+import { isContinuous, isEnergySymbol, isScadaSymbol, readScadaSymbol, type ScadaSymbol } from '../scada';
 import { scadaStrings } from '../scada-strings';
 import { SymbolArt } from '../scada-symbols';
 import { readRange } from '../value-scale';
@@ -79,7 +79,7 @@ function SymbolBody({ symbol, reading: r, onAt, vertical, scale: ws }: { symbol:
   const reason = symbol === 'tank' ? emptyReason(r) : undefined;
   if (reason !== undefined) return <LevelEmptyFor reading={r} reason={reason} />;
 
-  const { state, flow } = readSymbol(symbol, r.value, onAt, r.band);
+  const { state, flow } = readScadaSymbol(symbol, r.value, { onAt, thresholds: r.thresholds });
   const name = words.symbols[symbol];
   const stateWord = words.states[symbol][state];
   // What is printed under the symbol: the value of a tank or sensor, the state of a switching one.

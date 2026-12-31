@@ -129,6 +129,10 @@ medición, y es única dentro del perfil.
 Un perfil también puede tener una sección `outcome`, con los límites para las intenciones de resultado.
 Un paquete sin esa sección no modifica los límites guardados; `outcome: null` los elimina.
 
+Para cambiar o eliminar límites, [activa `outcomeIntentsPreview.enabled`](../deployment/tuning-an-instance.md)
+en la instancia de destino antes de ejecutar `apply`, también con `--no-publish`. Si no, `apply` se detiene
+en ese paso, los pasos anteriores quedan hechos y los límites guardados no cambian.
+
 ### Paneles
 
 Un archivo de panel es JSON. La definición es el mismo documento opaco que edita la consola.
@@ -221,6 +225,9 @@ eliminación pueda reutilizarse.
 - **Lo que no puede cambiar.** El tipo de una integración, y si una métrica es medida o calculada, se
   fijan al crearlos. Un paquete que discrepa del tenant en cualquiera de los dos es un bloqueo, y
   `apply` rechaza todo el plan antes de escribir nada.
+- **Promedios en una ventana de tiempo (Preview).** Un perfil con una métrica calculada que usa
+  `window.avg` todavía no se puede publicar, así que `plan` muestra un bloqueo y `apply` lo rechaza
+  antes de escribir nada. `--no-publish` sí guarda el borrador.
 
 ## Ediciones simultáneas {#concurrency}
 

@@ -33,6 +33,10 @@
       "types": "./dist/host-context.d.ts",
       "import": "./dist/host-context.js"
     },
+    "./scada": {
+      "types": "./dist/scada.d.ts",
+      "import": "./dist/scada.js"
+    },
     "./vite": {
       "types": "./dist/vite.d.ts",
       "import": "./dist/vite.js"

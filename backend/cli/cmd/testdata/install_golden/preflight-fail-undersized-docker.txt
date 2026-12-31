@@ -15,9 +15,9 @@ exit: 1
   ✅ docker daemon reachable
   ✅ docker context = default (native engine)
   ❌ engine CPUs: 2
-     ↳ give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact for the small-footprint preset
+     ↳ give Docker >= 7 CPUs and >= 8Gi, or re-run install with --compact for the small-footprint preset
   ❌ engine memory: 4.0Gi
-     ↳ give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact for the small-footprint preset
+     ↳ give Docker >= 7 CPUs and >= 8Gi, or re-run install with --compact for the small-footprint preset
   ✅ storage driver: overlay2
 
 🔌 Ports & registry

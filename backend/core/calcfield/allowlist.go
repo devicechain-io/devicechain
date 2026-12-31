@@ -40,9 +40,11 @@ type allowlist struct {
 	refs    map[int]struct{}
 	guarded map[int]struct{}
 	// crefs and cguarded are the same for the device's constants, by name.
-	crefs    map[string]struct{}
-	cguarded map[string]struct{}
-	errs     []string
+	crefs      map[string]struct{}
+	cguarded   map[string]struct{}
+	window     WindowAverage
+	windowCall celast.Expr
+	errs       []string
 }
 
 // walked is what the allowlist walk derives from an admitted expression: the input
@@ -51,6 +53,7 @@ type allowlist struct {
 type walked struct {
 	inputs, required       []int
 	constants, reqConstant []string
+	window                 WindowAverage
 }
 
 func (w *allowlist) fail(format string, args ...any) {
@@ -66,13 +69,16 @@ func (w *allowlist) check(root celast.Expr) (walked, error) {
 	w.refs, w.guarded = map[int]struct{}{}, map[int]struct{}{}
 	w.crefs, w.cguarded = map[string]struct{}{}, map[string]struct{}{}
 	w.expr(root, 0)
+	if w.window.Length != 0 && len(w.crefs) > 0 {
+		w.fail("a formula with window.avg cannot read device constants")
+	}
 	if len(w.errs) == 0 && len(w.crefs) > MaxConstants {
 		w.fail("the formula reads %d device constants, above the maximum of %d", len(w.crefs), MaxConstants)
 	}
 	if len(w.errs) > 0 {
 		return walked{}, fmt.Errorf("%s", strings.Join(w.errs, "; "))
 	}
-	var out walked
+	out := walked{window: w.window}
 	for i := range w.refs {
 		out.inputs = append(out.inputs, i)
 		if _, ok := w.guarded[i]; !ok {
@@ -134,7 +140,7 @@ func (w *allowlist) expr(e celast.Expr, conv Type) {
 		}
 		w.mAccess(sel.FieldName(), sel.IsTestOnly(), conv)
 	case celast.CallKind:
-		w.call(e.AsCall(), conv)
+		w.call(e, conv)
 	case celast.ListKind:
 		w.fail("lists are not allowed")
 	case celast.MapKind:
@@ -149,7 +155,8 @@ func (w *allowlist) expr(e celast.Expr, conv Type) {
 }
 
 // call checks one function call.
-func (w *allowlist) call(call celast.CallExpr, conv Type) {
+func (w *allowlist) call(e celast.Expr, conv Type) {
+	call := e.AsCall()
 	fn := call.FunctionName()
 	args := call.Args()
 	if call.IsMemberFunction() {
@@ -157,6 +164,10 @@ func (w *allowlist) call(call celast.CallExpr, conv Type) {
 		return
 	}
 	switch fn {
+	case "window.avg":
+		w.windowCall = e
+		w.average(args)
+		return
 	case operators.Index:
 		if len(args) == 2 && isDevice(args[0]) {
 			key, ok := stringLiteral(args[1])

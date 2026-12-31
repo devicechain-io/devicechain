@@ -31,7 +31,7 @@ Las entradas más recientes aparecen primero, 25 por página. Cada fila muestra:
 | Objetivo | Una etiqueta del registro que cambió, normalmente su ID. |
 | Filas | Cuántos registros afectó el cambio. |
 
-<GuideShot id="audit-journal" alt="La pantalla Auditoría filtrada por la operación Crear y un actor. Cada fila muestra la hora, la dirección de correo del actor, una insignia verde Crear, una tabla como device_replacements, device_credentials, devices, entity_relationships o assets, el objetivo y 1 fila." />
+<GuideShot id="audit-journal" alt="La pantalla Auditoría filtrada por la operación Crear y un actor. Cada fila muestra la hora, la dirección de correo del actor, una insignia verde Crear, una tabla como device_credentials, devices, entity_relationships, assets o device_profile_versions, el objetivo y 1 fila." />
 
 No todas las filas corresponden a un formulario que alguien guardó. Reconocer una alarma, por
 ejemplo, es una actualización de la tabla `alarms`, hecha con la identidad de quien la reconoció.

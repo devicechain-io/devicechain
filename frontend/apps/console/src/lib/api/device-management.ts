@@ -6,6 +6,8 @@ import { tenantSession } from '@/auth/tenantSession';
 import { listAll } from './list-all';
 import { refusedAsUnserved, unservedField, unservedInputField } from './rolling-upgrade';
 import { gql, GraphQLRequestError, type RequestOptions } from '@devicechain/client';
+// See the same import in event-management.ts: shared with the hub's own fallbacks, not a public export.
+import { SchemaFallback } from '../../../../../packages/dashboards/src/internal/schema-fallback';
 import { graphql } from '@/gql/device-management';
 import type {
   DevicesQuery,
@@ -1455,6 +1457,7 @@ const METRIC_DEFINITIONS = graphql(`
         metadata
         expression
         calculated
+        historyOnly
       }
       pagination {
         pageStart
@@ -1465,11 +1468,50 @@ const METRIC_DEFINITIONS = graphql(`
   }
 `);
 
+// A service of the previous release does not define historyOnly and knows no such metric.
+const METRIC_DEFINITIONS_LEGACY = graphql(`
+  query MetricDefinitionsLegacy($criteria: MetricDefinitionSearchCriteria!) {
+    metricDefinitions(criteria: $criteria) {
+      results {
+        id
+        token
+        name
+        description
+        metricKey
+        dataType
+        unit
+        minValue
+        maxValue
+        enum
+        descriptor
+        metadata
+        expression
+        calculated
+      }
+      pagination {
+        pageStart
+        pageEnd
+        totalRecords
+      }
+    }
+  }
+`);
+
+const historyOnly = new SchemaFallback();
+const HISTORY_ONLY_REFUSALS = [unservedField('MetricDefinition', 'historyOnly')];
+
 // The vocabulary is rendered whole and supplies pickers; load every page or refuse.
 export async function listMetricDefinitions(profileToken: string): Promise<MetricDefinition[]> {
   return (await listAll(async page => {
-    const data = await gql('device-management', METRIC_DEFINITIONS, { criteria: { ...page, deviceProfile: profileToken } });
-    return data.metricDefinitions;
+    const vars = { criteria: { ...page, deviceProfile: profileToken } };
+    return historyOnly.read(
+      async () => (await gql('device-management', METRIC_DEFINITIONS, vars)).metricDefinitions,
+      async () => {
+        const { results, ...rest } = (await gql('device-management', METRIC_DEFINITIONS_LEGACY, vars)).metricDefinitions;
+        return { ...rest, results: results.map((m) => ({ ...m, historyOnly: null })) };
+      },
+      (err) => refusedAsUnserved(err, HISTORY_ONLY_REFUSALS),
+    );
   })).results;
 }
 

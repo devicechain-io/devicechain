@@ -22,7 +22,7 @@ crear desde la página de inicio de sesión.
 
 La página de inicio de sesión te pide primero el correo electrónico, y solo después lo demás.
 
-<GuideShot id="signin-identify" alt="La página de inicio de sesión de la consola. Bajo el logotipo de DeviceChain y la frase 'Inicia sesión en la consola de gestión' hay una tarjeta con un campo Correo electrónico, un botón Continuar y un botón Iniciar sesión con SSO. Debajo de la tarjeta hay un selector de idioma con English y Español." />
+<GuideShot id="signin-identify" alt="La página de inicio de sesión de la consola. Bajo el logotipo de DeviceChain y la frase 'Inicia sesión en la consola de gestión' hay una tarjeta con un campo Correo electrónico, un botón Continuar y un botón Iniciar sesión con SSO. Debajo de la tarjeta hay un selector de idioma con English, Español, Deutsch y chino simplificado." />
 
 1. Escribe tu correo electrónico y elige **Continuar**.
 2. La consola comprueba si tu organización configuró el inicio de sesión único para el dominio de
@@ -115,7 +115,7 @@ mientras tenías una sesión con contraseña, el aviso lo dice y te pide usar
 Tu nombre y tu correo aparecen al pie de la barra lateral. Selecciónalos para abrir el menú de
 usuario.
 
-<GuideShot id="user-menu" alt="La página de inicio de la consola con el menú de usuario abierto abajo a la izquierda. El menú muestra el nombre y el correo de la persona, un control de tema de tres posiciones con iconos de sol, luna y monitor, un control de idioma con English y Español, y las opciones Editar perfil, Vincular cuenta de inicio de sesión único y Cerrar sesión." />
+<GuideShot id="user-menu" alt="La página de inicio de la consola con el menú de usuario abierto abajo a la izquierda. El menú muestra el nombre y el correo de la persona, un control de tema de tres posiciones con iconos de sol, luna y monitor, un control de idioma con English, Español, Deutsch y 简体中文, con Español seleccionado, y las opciones Editar perfil, Seguridad de la cuenta, Vincular cuenta de inicio de sesión único y Cerrar sesión." />
 
 Desde el menú de usuario puedes:
 
@@ -123,6 +123,7 @@ Desde el menú de usuario puedes:
   configuración de tu equipo.
 - **Cambiar el idioma**, igual que en la página de inicio de sesión.
 - **Editar tu perfil** (ver más abajo).
+- **Abrir Seguridad de la cuenta** para activar la [autenticación en dos pasos](#two-factor).
 - **Vincular tu cuenta al inicio de sesión único.** **Vincular cuenta de inicio de sesión único**
   conecta tu cuenta con el proveedor de identidad de tu organización, para que a partir de
   entonces puedas iniciar sesión a través de él. Necesita un inicio de sesión reciente con

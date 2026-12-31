@@ -64,6 +64,17 @@ it.each([
   expect(withLabel.font).toBe(without.font);
 });
 
+// A small card's unit keeps a readable size while the line has the width for it.
+it.each([
+  ['a two-row card on a phone', 300, 28, '10px'],
+  ['no width to spare', 50, 32, '6px'],
+  ['a desktop card', 300, 80, '24px'],
+])('sizes the unit for %s', (_name, width, height, expected) => {
+  stubSize(width, height);
+  const { getByText } = render(<LatestCard widget={card(false)} data={dataFor(28.7)} />);
+  expect(getByText('°C').style.fontSize).toBe(expected);
+});
+
 it('puts the label under the number when there is room, in place of the timestamp', () => {
   stubSize(300, 80);
   const withLabel = draw(card(true), dataFor(28.7));

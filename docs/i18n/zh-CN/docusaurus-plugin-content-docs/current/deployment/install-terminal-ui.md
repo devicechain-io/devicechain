@@ -91,7 +91,7 @@ hint: run with --ui=auto for the terminal UI (--ui=plain keeps this output and s
 - **Choose another context** 从 kubeconfig 中的名称里选择一个现有集群。
 - 只要有任何检查失败，**Continue 就不可用**，屏幕上也没有绕过的办法。命令行上的 `--skip-preflight` 仍然是跳过检查的唯一方式。
 
-![有两项失败的预检屏幕：引擎内存 6.0Gi 及其修复方法 "give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact"，以及端口 1883 被占用。Continue 显示为不可用。](/img/install-terminal-ui/preflight-fail.svg)
+![有两项失败的预检屏幕：引擎内存 6.0Gi 及其修复方法 "give Docker >= 7 CPUs and >= 8Gi, or re-run install with --compact"，以及端口 1883 被占用。Continue 显示为不可用。](/img/install-terminal-ui/preflight-fail.svg)
 
 修复方法是供你执行的文字：终端界面从不替你安装软件、更改 Docker 设置或停止进程。请在另一个窗口中修复问题，然后选择 **Recheck**。
 

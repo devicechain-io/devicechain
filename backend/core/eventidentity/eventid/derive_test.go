@@ -12,6 +12,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/eventidentity"
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/stretchr/testify/require"
 )
 
 var at = time.Date(2026, 11, 4, 12, 0, 0, 123, time.UTC)
@@ -72,4 +73,28 @@ func TestOfResolvedReadsTheAlternateIdAsStored(t *testing.T) {
 	if bytes.Equal(a, base) {
 		t.Fatal("an alternate id must be part of the identity")
 	}
+}
+
+// Releases that carry a fix's vertical accuracy and releases that drop it resolve the same
+// device report, so it must not change the event's identity.
+func TestVerticalAccuracyIsNotPartOfTheIdentity(t *testing.T) {
+	fix := func(vertical *string) *resolvedevent.ResolvedEvent {
+		ev := measurement(false)
+		ev.EventType = eventtype.Location
+		ev.Payload = &resolvedevent.ResolvedLocationsPayload{Entries: []resolvedevent.ResolvedLocationEntry{{
+			Latitude: new("33.749"), Longitude: new("-84.388"), VerticalAccuracy: vertical, OccurredTime: ev.OccurredTime}}}
+		return ev
+	}
+	without, err := OfResolved("t", fix(nil))
+	require.NoError(t, err)
+	with, err := OfResolved("t", fix(new("0.35")))
+	require.NoError(t, err)
+	require.Equal(t, without, with)
+
+	// The encoding Derive falls back to.
+	plain, err := json.Marshal(fix(nil).Payload)
+	require.NoError(t, err)
+	carrying, err := json.Marshal(fix(new("0.35")).Payload)
+	require.NoError(t, err)
+	require.Equal(t, string(plain), string(carrying))
 }

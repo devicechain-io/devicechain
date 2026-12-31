@@ -41,8 +41,8 @@ npm 7 及更高版本会自动安装这些依赖，因此只需运行上面的�
 | 包 | 入口 |
 | --- | --- |
 | `@devicechain/client`, `@devicechain/dashboards` | 根 API 和 `/package.json` |
-| `@devicechain/widget-sdk` | 根 API、`/echarts`、`/empty-state`、`/strict-csp`、`/package.json` |
-| `@devicechain/widgets` | 根 API、`/host-context`、`/vite`、`/package.json` |
+| `@devicechain/widget-sdk` | 根 API、`/echarts`、`/empty-state`、`/strict-csp`、`/thresholds`（预览）、`/package.json` |
+| `@devicechain/widgets` | 根 API、`/host-context`、`/vite`、`/scada`（预览）、`/package.json` |
 | `@devicechain/brand` | `/tokens.json`、`/tokens`、`/css/brand.css`、`/css/shadcn.css`、`/css/infima.css`；无根 API |
 
 组件 SDK 的根入口不包含图表。其 `/echarts` 入口导出 `EChart`、

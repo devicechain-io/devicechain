@@ -188,18 +188,28 @@ func (api *Api) UpdateLocalFrame(ctx context.Context, token string, request *Loc
 // the placement it was saved with.
 func (api *Api) DeleteLocalFrame(ctx context.Context, token string) (bool, error) {
 	deleted := false
-	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
 		var frame LocalFrame
 		found := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", token).Limit(1).Find(&frame)
 		if found.Error != nil || found.RowsAffected == 0 {
 			return found.Error
+		}
+		// CreateBuilding holds SHARE through insertion. Count in a fresh
+		// statement after UPDATE has waited for any such creator.
+		n, err := countReferencingOnTx(tx, &Building{}, "frame_id", frame.ID)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrEntityInUse
 		}
 		if err := tx.Where("local_frame_id = ?", frame.ID).Delete(&LocalFrameRevision{}).Error; err != nil {
 			return err
 		}
 		deleted = true
 		return tx.Unscoped().Delete(&frame).Error
-	})
+	}, readCommittedTx(db)...)
 	return deleted && err == nil, err
 }
 

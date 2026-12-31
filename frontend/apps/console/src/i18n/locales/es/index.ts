@@ -36,6 +36,7 @@ import esEdgeAgents from './edgeAgents.json';
 import esIntegrations from './integrations.json';
 import esCommandBatches from './commandBatches.json';
 import esBulkChanges from './bulkChanges.json';
+import esOutcomeIntents from './outcomeIntents.json';
 import esIngestFailures from './ingestFailures.json';
 import esUpdateSigners from './updateSigners.json';
 import esBranding from './branding.json';
@@ -89,6 +90,7 @@ const es = {
     integrations: esIntegrations,
     commandBatches: esCommandBatches,
     bulkChanges: esBulkChanges,
+    outcomeIntents: esOutcomeIntents,
     ingestFailures: esIngestFailures,
     updateSigners: esUpdateSigners,
     branding: esBranding,

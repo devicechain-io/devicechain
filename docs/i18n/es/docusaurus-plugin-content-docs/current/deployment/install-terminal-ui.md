@@ -136,7 +136,7 @@ solución sugerida a la vista si la hay.
   en pantalla. `--skip-preflight` en la línea de comandos sigue siendo la única forma de omitir las
   comprobaciones.
 
-![La pantalla de comprobación previa con dos fallos: memoria del motor de 6.0Gi, con su solución "give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact", y el puerto 1883 en uso. Continue se muestra como no disponible.](/img/install-terminal-ui/preflight-fail.svg)
+![La pantalla de comprobación previa con dos fallos: memoria del motor de 6.0Gi, con su solución "give Docker >= 7 CPUs and >= 8Gi, or re-run install with --compact", y el puerto 1883 en uso. Continue se muestra como no disponible.](/img/install-terminal-ui/preflight-fail.svg)
 
 La solución es un texto para que actúes tú: la interfaz de terminal nunca instala software, cambia
 la configuración de Docker ni detiene un proceso por ti. Corrige la causa en otra ventana y después

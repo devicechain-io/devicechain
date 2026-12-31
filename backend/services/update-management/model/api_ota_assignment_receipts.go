@@ -321,7 +321,7 @@ func (api *Api) AssignWithOTAReceipt(ctx context.Context, req OTAAssignmentReque
 		return OTAAssignmentDecision{}, err
 	}
 	if created != nil {
-		api.publishCurrentAssignment(ctx, created, scope)
+		api.offerCommitted(ctx, created, scope)
 	}
 	return decision, nil
 }

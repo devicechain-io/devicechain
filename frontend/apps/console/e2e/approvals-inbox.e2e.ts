@@ -116,7 +116,7 @@ const everything: Answers = {
   BulkChangesWaiting: { bulkChanges: pages([bulk]) }, BulkChange: { bulkChange: bulk }, BulkChangeContract: { bulkChange: bulk }, BulkChangeLines: { bulkChangeLines: pages(lines) },
   UpdateRollouts: { updateRollouts: pages([rollout]) }, UpdateRollout: { updateRollout: rollout }, UpdateRolloutTargets: { updateRolloutTargets: pages(rolloutTargets) },
   IntentApprovalsWaiting: { intentApprovalsWaiting: { limited: false, reviews: [{ token: 'night-setback', cohortSize: 184, requiredApprovals: 2, approval }] } },
-  IntentReview: intentReview,
+  IntentReview: intentReview, OutcomeReviewsWaiting: { intentApprovalsWaiting: { outcomes: { limited: false, reviews: [] } } },
 };
 const nothing: Answers = {
   ...everything, AgentProposals: { agentProposals: pages([]) }, CommandAgentProposals: { agentProposals: pages([]) }, IntentAgentProposals: { agentProposals: pages([]) },

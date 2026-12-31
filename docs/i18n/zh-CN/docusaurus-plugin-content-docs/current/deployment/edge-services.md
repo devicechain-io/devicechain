@@ -482,7 +482,7 @@ topic write spBv1.0/plant-a/DCMD/+/+
 
 ## 边缘代理 {#the-edge-agent}
 
-边缘代理**不是第四条接入路径**。它运行在现场，为本地设备提供普通 MQTT 端点，将发布内容缓冲到本地磁盘，再以[网关](#gateway-identity)身份发布到云端：它是一台有自己身份的普通设备，平台只允许它代表你分配给它的设备发言。平台端没有专门针对代理的服务，云服务中也没有专门针对代理的配置。
+边缘代理**不是第四条接入路径**。它运行在现场，为本地设备提供普通 MQTT 端点，将发布内容缓冲到本地磁盘，再以[网关](#gateway-identity)身份发布到云端：它是一台有自己身份的普通设备，平台只允许它代表你分配给它的设备发言。平台端没有专门针对代理的服务，云服务接收它的事件也不需要任何设置。云服务确实有一些针对代理的功能：[**边缘代理**页面](#agent-status)（预览），以及经网关下发配置（预览）。后者默认关闭。要使用它，先开启 chart 值 `gatewayConfigPreview.enabled`，再在代理的配置中设置 `childConfiguration`。然后重启代理。分配给它的每台设备先在代理上订阅自己的 `device-desired` 主题，再在 `device-reports` 上发送 `sync`，详见[配置下发主题](../guides/connecting-a-device.md#reserved-device-topics)。
 
 **它不是 chart 功能领域。** 不出现在领域列表或部署配置中，不能像服务一样启用。它作为静态二进制和容器镜像发布，由你自行部署，例如现场网关 systemd 单元、容器或边缘手写 Kubernetes 清单。
 

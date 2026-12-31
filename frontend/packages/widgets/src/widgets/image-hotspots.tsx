@@ -28,6 +28,7 @@ import { IMAGE_HOTSPOT_LIMIT } from '../builtin-descriptors';
 import {
   DEFAULT_HOTSPOT_HANDLER, DefaultImageHotspotActions, ImageHotspotActions, type ImageHotspotAction,
 } from '../image-hotspot-actions';
+import type { LabelRect } from '../image-layout';
 import { hotspotBandName, levelStrings } from '../level-strings';
 import { newestActual, useExactSeed } from '../reading-feeds';
 import { WidgetDataSourceContext } from '../widget-data-source';
@@ -115,20 +116,13 @@ export function useHotspotActivation(selectionTarget: string | undefined, openBo
   };
 }
 
-export interface HotspotLabelRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
 interface MarkerProps {
   hotspot: ImageHotspot;
   left: number;
   top: number;
   visible: boolean;
   activate?: () => void;
-  caption?: HotspotLabelRect;
+  caption?: LabelRect;
 }
 
 export function HotspotMarker(props: MarkerProps) {

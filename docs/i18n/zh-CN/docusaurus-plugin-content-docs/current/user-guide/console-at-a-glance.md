@@ -13,9 +13,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 主页 {#the-home-page}
 
-登录后会进入主页。主页会按姓名问候你，并显示租户中有多少台 **Devices**（设备）和多少个 **Device types**（设备类型）。选择任一数字即可打开对应列表。拥有 `state:read` 权限时，还会显示 **Devices online**（在线设备）和 **Devices offline**（离线设备）；从未上报过数据的设备不计入这两项。拥有 `alarm:read` 权限时，**Active alarms by severity**（按严重程度统计的活动告警）会显示每种严重程度的数量；选择其中一项即可打开按该严重程度和活动状态筛选的告警列表。
+登录后会进入主页。主页会按姓名问候你，并显示租户中有多少台 **Devices**（设备）。拥有 `state:read` 权限时，还会显示 **Online**（在线）和 **Offline**（离线）的设备数量；从未上报过数据的设备不计入这两项。拥有 `alarm:read` 权限时，会显示每种严重程度的活动告警数量。选择任一数字即可打开对应列表。
 
-<GuideShot id="console-home" alt="控制台主页。左侧是侧边栏。页眉显示 Home，右上角是租户标识“acme (sim)”。页面标题为“Welcome, Dana Okafor”，显示两张卡片：13 Devices 和 1 Device types。" />
+数字下方依次是 **Active alarms**（活动告警）、**Recent disconnects**（近期断开连接）、**Dashboards**（仪表板）、**Bulk changes in progress**（进行中的批量更改）和 **Update rollouts**（更新发布）面板。你只会看到自己的角色有权读取的面板。
+
+<GuideShot id="console-home" alt="控制台主页。左侧是侧边栏。页眉显示 Home，右上角是租户标识“Acme Properties”。页面标题为“Welcome, Dana Okafor”。一行计数显示 13 台设备、12 台在线、0 台离线以及各严重程度的活动告警数。下方是 Active alarms、Recent disconnects、Dashboards、Bulk changes in progress 和 Update rollouts 面板。" />
 
 侧边栏顶部的 **Home**（主页）始终会带你回到这里。它与 **Dashboards** 不同，后者存放团队创建的仪表板。
 
@@ -39,7 +41,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 左侧的侧边栏是你在控制台中导航的方式。它按固定顺序列出租户的各个功能区。
 
-<GuideShot id="console-sidebar" alt="控制台侧边栏。DeviceChain 徽标和 Management Console 字样下方列出 Home，以及六个可折叠的分区：Monitor、Devices、Connect、Organization、Access 和 Settings。每个分区标题都带有箭头，表示可展开和收起。底部是当前登录用户的姓名和邮箱。" />
+<GuideShot id="console-sidebar" alt="控制台侧边栏。DeviceChain 徽标和 Management Console 字样下方列出 Home 和 Favourites，以及七个可折叠的分区：Monitor、Devices、Operate、Connect、Organization、Access 和 Settings。Monitor、Devices 和 Operate 已展开。每个分区标题都带有箭头，表示可展开和收起。底部是当前登录用户的姓名和邮箱。" />
 
 **Home**（主页）是单个页面，**Favourites**（收藏夹）会打开你自己的列表。其余每个条目都是一个**可折叠分区**，把相关页面归为一组。选择分区标题即可展开或收起，选择其中的页面即可进入该页面。
 
@@ -73,13 +75,15 @@ import GuideShot from '@site/src/components/GuideShot';
 
 此列表只属于你，并且属于你当前登录的租户，在任何浏览器中都相同。设备和仪表板显示其当前名称。如果它已被删除，或不再在你的访问权限范围内，该条目会显示 **Unavailable**（不可用），只能移除；恢复访问权限后，它会重新出现。
 
+<GuideShot id="favourites-list" alt="主页，侧边栏旁打开了 Favourites 列表。其中有仪表板 Lobby climate、带 ID 的设备 Lobby thermostat 和 Alarms 页面，每一项都有类型图标和用于移除的叉号。" />
+
 ## 页眉与租户标识 {#the-page-header-and-the-tenant-chip}
 
 每个页面都有一个页眉栏。左侧显示你所在的位置：分区、列表，以及详情页上当前打开的记录。选择列表名称即可回到该列表。
 
 最右侧的租户标识显示当前租户的名称。点击下方的 ID 即可复制。如果租户没有名称，标识会直接显示可复制的 ID。
 
-<GuideShot id="console-tenant-chip" alt="租户标识：一张小卡片，包含建筑图标、租户名称“acme (sim)”，下方是等宽字体显示的 ID “sim-acme”。" />
+<GuideShot id="console-tenant-chip" alt="租户标识：一张小卡片，包含建筑图标、租户名称“Acme Properties”，下方是等宽字体显示的 ID “sim-acme”和复制图标。" />
 
 如果租户上传了徽标，标识中会用徽标取代建筑图标。如果你的访问权限仅限于租户的部分客户，标识还会显示这些客户和你的角色，例如 **Acme · viewer**。你在控制台中看到和修改的一切都属于这个租户。若要切换到其他租户，请退出登录，再次登录时选择该租户。
 

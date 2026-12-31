@@ -1228,7 +1228,7 @@ func (api *Api) StepRollout(ctx context.Context, id uint) (RolloutStepResult, er
 		api.rolloutTargetAfter.Delete(id)
 	}
 	for _, v := range toPublish {
-		_ = api.publishCurrentAssignment(ctx, v, scope) // logged; a device not told asks when it connects
+		api.offerCommitted(ctx, v, scope) // a device not told asks when it connects
 	}
 	if lookupErr != nil {
 		return res, lookupErr
