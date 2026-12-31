@@ -328,6 +328,16 @@ func (rp *ResolvedEventsProcessor) applyTenantPurge(tenant string) tenantPurgeRe
 		n += int64(rp.publisher.RemoveTenant(tenant))
 	}
 	n += rp.dropTenantBuffers(victim, tenant)
+	// A copy may outlive the windows. Refuse a clean answer until it settles,
+	// without making the event loop wait on a database call.
+	if rp.usage != nil && rp.usage.cancel != nil {
+		rp.usage.cancel()
+		select {
+		case <-rp.usage.done:
+		default:
+			return tenantPurgeResult{evicted: n, err: errors.New("average usage write still in flight")}
+		}
+	}
 	// The rule-health counters hold the tenant's rule ids, and a write of them may be in flight.
 	// The store's erasure fence refuses any write that STARTS after the purge planted it; this
 	// removes what has not started and waits out what has, so the answer below is not sent while

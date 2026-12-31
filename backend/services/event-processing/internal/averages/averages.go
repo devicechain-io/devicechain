@@ -17,6 +17,7 @@ package averages
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -347,6 +348,21 @@ func (s *Set) Usage(id string) Usage {
 		return Usage{}
 	}
 	return Usage{Readings: t.readings, Windows: len(t.windows), Counts: t.counts}
+}
+
+// TenantUsage is a value copy safe to hand to another goroutine.
+type TenantUsage struct {
+	Tenant string
+	Usage
+}
+
+// AllUsage lists tenants by name, including those refused their first window.
+func (s *Set) AllUsage() []TenantUsage {
+	rows := make([]TenantUsage, 0, len(s.tenants))
+	for _, id := range slices.Sorted(maps.Keys(s.tenants)) {
+		rows = append(rows, TenantUsage{id, s.Usage(id)})
+	}
+	return rows
 }
 
 // formula compiles a definition once. The cache is only a cache: clearing it changes no average.

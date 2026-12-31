@@ -714,6 +714,37 @@ tests:
   # ------------------------------------------------------------------
   # Rule-health counter writes failing (swallowed by design; this alert is the only trace).
   # ------------------------------------------------------------------
+  - name: only the full live average partition fires, then clears
+    interval: 1m
+    input_series:
+      - series: 'devicechain_eventprocessing_detect_average_held{namespace="dci-devicechain", partition="singleton", resource="windows"}'
+        values: '10x6 9x2'
+      - series: 'devicechain_eventprocessing_detect_average_limit{namespace="dci-devicechain", partition="singleton", resource="windows"}'
+        values: '10x9'
+      - series: 'devicechain_eventprocessing_detect_average_held{namespace="dci-devicechain", partition="group-1", resource="readings"}'
+        values: '99x9'
+      - series: 'devicechain_eventprocessing_detect_average_limit{namespace="dci-devicechain", partition="group-1", resource="readings"}'
+        values: '100x9'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DetectAveragePartitionFull
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DetectAveragePartitionFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              devicechain_instance: devicechain
+              partition: singleton
+              resource: windows
+            exp_annotations:
+              runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#detectaveragepartitionfull"
+              summary: "A live average partition has reached its limit"
+              description: "A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity."
+      - eval_time: 8m
+        alertname: DetectAveragePartitionFull
+        exp_alerts: []
+
   - name: sustained rule-stat write failures fire DetectRuleStatWriteFailing after 15m
     interval: 1m
     input_series:
