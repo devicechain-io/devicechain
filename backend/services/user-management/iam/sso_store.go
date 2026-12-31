@@ -334,11 +334,11 @@ func (s *Store) ReplaceConnectionTenants(ctx context.Context, c *IdpConnection, 
 		// A directory gives and takes roles in one tenant only. Dropping that tenant disables what
 		// it gave and, by the foreign key, deletes the directory; a second one would strand both.
 		if len(want) > 1 {
-			var attached int64
-			if err := tx.Model(&ScimDirectory{}).Where("connection_id = ? AND tenant_id IN ?", c.ID, want).Count(&attached).Error; err != nil {
+			var d ScimDirectory
+			if err := tx.Select("id", "tenant_id").Where("connection_id = ?", c.ID).Limit(1).Find(&d).Error; err != nil {
 				return err
 			}
-			if attached > 0 {
+			if _, kept := seen[d.TenantId]; kept && d.ID != 0 {
 				return ErrScimOneTenant
 			}
 		}
