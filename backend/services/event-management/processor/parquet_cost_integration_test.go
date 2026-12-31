@@ -32,10 +32,10 @@ import (
 //	A  export switch off, no triggers installed
 //	B  triggers installed by the service's own reconcile, no tenant exporting
 //	C  triggers installed, the writing tenant exporting
-//	D  B without parquet_mark; E  B without parquet_stamp; F  parquet_begin alone
-//	O  50 other tenants exporting, the writing tenant not; X is the same with 100, past the list
-//	M  the writing tenant and 50 others exporting; W is the same with 100, past the list
-//	P  the planted defect: C plus a trigger that copies every reading (the rejected queue)
+//	D  B without parquet_mark; E  B without the row triggers; F  parquet_begin alone
+//	O  50 other tenants exporting, the writing tenant not; X is the same with 100
+//	M  the writing tenant and 50 others exporting; W is the same with 100
+//	P  the planted defect: C plus a trigger that queues every reading twice
 //
 // DC_PQ_ARMS (default ABCCBA), DC_PQ_ROUNDS (2), DC_PQ_EVENTS (40000), DC_PQ_SHAPES as
 // writers:maxBatch:readings[,..]. Run with -benchtime=1x. Read the PQ lines.
@@ -67,14 +67,14 @@ func BenchmarkParquetCapture(b *testing.B) {
 		exec(`TRUNCATE "event-management".parquet_markers, "event-management".parquet_exports`)
 		exec("DROP TRIGGER IF EXISTS pq_planted ON " + me)
 		if arm == 'A' {
-			for _, n := range []string{"parquet_begin", "parquet_stamp", "parquet_mark"} {
+			for _, n := range []string{"parquet_begin", "parquet_lookup", "parquet_stamp", "parquet_mark"} {
 				exec("DROP TRIGGER IF EXISTS " + n + " ON " + me)
 			}
 		} else if err := model.ApplyDataLifecyclePolicies(context.Background(), mgr,
 			model.DataLifecyclePolicy{ParquetExportEnabled: true, ChunkIntervalHours: 24, CompressAfterDays: 7}); err != nil {
 			b.Fatal(err)
 		}
-		for _, n := range map[byte][]string{'D': {"parquet_mark"}, 'E': {"parquet_stamp"}, 'F': {"parquet_mark", "parquet_stamp"}}[arm] {
+		for _, n := range map[byte][]string{'D': {"parquet_mark"}, 'E': {"parquet_lookup", "parquet_stamp"}, 'F': {"parquet_mark", "parquet_lookup", "parquet_stamp"}}[arm] {
 			exec("DROP TRIGGER " + n + " ON " + me)
 		}
 		if others := map[byte]int{'O': 50, 'M': 50, 'X': 100, 'W': 100}[arm]; others > 0 {
@@ -91,13 +91,13 @@ func BenchmarkParquetCapture(b *testing.B) {
 			exec(`CREATE TABLE IF NOT EXISTS "event-management".pq_queue (LIKE ` + me + `)`)
 			exec(`TRUNCATE "event-management".pq_queue`)
 			exec(`CREATE OR REPLACE FUNCTION "event-management".pq_planted() RETURNS trigger LANGUAGE plpgsql AS $$
-				BEGIN INSERT INTO "event-management".pq_queue SELECT * FROM fresh; RETURN NULL; END $$`)
+				BEGIN INSERT INTO "event-management".pq_queue SELECT * FROM fresh UNION ALL SELECT * FROM fresh; RETURN NULL; END $$`)
 			exec("CREATE TRIGGER pq_planted AFTER INSERT ON " + me +
 				` REFERENCING NEW TABLE AS fresh FOR EACH STATEMENT EXECUTE FUNCTION "event-management".pq_planted()`)
 		}
 		var triggers int
 		scan(&triggers, "SELECT count(*) FROM pg_trigger WHERE tgrelid = ?::regclass AND NOT tgisinternal AND tgname LIKE 'parquet_%'", me)
-		if want := 3 - map[byte]int{'A': 3, 'D': 1, 'E': 1, 'F': 2}[arm]; triggers != want {
+		if want := 4 - map[byte]int{'A': 4, 'D': 1, 'E': 2, 'F': 3}[arm]; triggers != want {
 			b.Fatalf("arm %c has %d capture triggers", arm, triggers)
 		}
 	}

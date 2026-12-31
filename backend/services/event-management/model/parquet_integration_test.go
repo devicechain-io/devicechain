@@ -325,11 +325,10 @@ func TestIntegrationParquetCapture(t *testing.T) {
 	require.Equal(t, markers[5].BatchID, markers[6].BatchID)
 }
 
-// The statement trigger lists the exporting tenants up to a bound and marks a longer list
-// '*'. On both sides of the bound every reading of an exporting tenant has its batch and
-// marker, nobody else's has, and a batch_id from the caller is erased.
-func TestIntegrationParquetCaptureList(t *testing.T) {
-	api := newPostgresApi(t, freshInstance(t, "itlist"))
+// One statement with many tenants, few or all of them exporting: every reading of an exporting
+// tenant has its batch and marker, nobody else's has, and a batch_id from the caller is erased.
+func TestIntegrationParquetCaptureTenants(t *testing.T) {
+	api := newPostgresApi(t, freshInstance(t, "ittenants"))
 	db := systemDB(api.RDB)
 	require.NoError(t, reconcileParquetCapture(db, true))
 	enable := func(from, to int) {
@@ -339,9 +338,9 @@ func TestIntegrationParquetCaptureList(t *testing.T) {
 			SELECT 't' || i, 'x' || i, true, now(), 1, '0001-01-01 UTC', 'ACTIVE', 1 FROM generate_series(?::int, ?::int) i`, from, to).Error)
 	}
 	day := 0
-	check := func(exporting int, list string) {
+	check := func(exporting int, known string) {
 		t.Helper()
-		// t1 is a prefix of t10, and 't' of all of them: neither may match the other's entry.
+		// t1 begins t10, t begins them all and 1 ends t1: none may match the other's entry.
 		for _, load := range []string{
 			`INSERT INTO "event-management".measurement_events
 				(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value,batch_id)`,
@@ -349,9 +348,9 @@ func TestIntegrationParquetCaptureList(t *testing.T) {
 		} {
 			day++
 			require.NoError(t, db.Exec(`DELETE FROM "event-management".parquet_markers`).Error)
-			rows := fmt.Sprintf(`SELECT v, '\x01'::bytea, convert_to(v || %d, 'UTF8'), 'd', 1,
+			rows := fmt.Sprintf(`SELECT v, '\x01'::bytea, convert_to(v || '/%d/' || n, 'UTF8'), 'd', 1,
 				'2025-06-01 01:00Z'::timestamptz + %d * interval '1 day', 'temp', 1::float8, CASE WHEN v < 't3' THEN -99 END
-				FROM (SELECT 't' || i FROM generate_series(1, 70) i UNION ALL SELECT 't' UNION ALL SELECT 'other') s(v)`, day, day)
+				FROM (SELECT 't' || i FROM generate_series(1, 70) i UNION ALL VALUES ('t'), ('1'), ('other')) s(v), generate_series(1, 2) n`, day, day)
 			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
 				if load == "COPY" {
 					file := fmt.Sprintf("/tmp/pq-list-%d-%d", time.Now().UnixNano(), day)
@@ -366,29 +365,27 @@ func TestIntegrationParquetCaptureList(t *testing.T) {
 					return err
 				}
 				var set string
-				require.NoError(t, tx.Raw(`SELECT left(current_setting('devicechain.parquet', true), 4)`).Scan(&set).Error)
-				require.Equal(t, list, set)
+				require.NoError(t, tx.Raw(`SELECT left(current_setting('devicechain.parquet', true), 1)`).Scan(&set).Error)
+				require.Equal(t, known, set)
 				return nil
 			}))
 			var got struct{ Stored, Tagged, Wrong, Unmarked, Markers int }
 			require.NoError(t, db.Raw(`SELECT count(*) AS stored, count(m.batch_id) AS tagged,
 				count(*) FILTER (WHERE (m.batch_id IS NOT NULL) <> (e.tenant_id IS NOT NULL) OR m.batch_id < 0) AS wrong,
-				count(*) FILTER (WHERE e.tenant_id IS NOT NULL AND k.count IS DISTINCT FROM 1) AS unmarked,
+				count(*) FILTER (WHERE e.tenant_id IS NOT NULL AND k.count IS DISTINCT FROM 2) AS unmarked,
 				(SELECT count(*) FROM "event-management".parquet_markers) AS markers
 				FROM "event-management".measurement_events m
 				LEFT JOIN "event-management".parquet_exports e ON e.tenant_id = m.tenant_id AND e.enabled
 				LEFT JOIN "event-management".parquet_markers k ON k.tenant_id = m.tenant_id AND k.batch_id = m.batch_id
 				WHERE m.occurred_time = '2025-06-01 01:00Z'::timestamptz + ? * interval '1 day'`, day).Scan(&got).Error)
-			require.Equal(t, struct{ Stored, Tagged, Wrong, Unmarked, Markers int }{72, exporting, 0, 0, exporting}, got, load)
+			require.Equal(t, struct{ Stored, Tagged, Wrong, Unmarked, Markers int }{146, 2 * exporting, 0, 0, exporting}, got, load)
 		}
 	}
 	check(0, "|")
 	enable(1, 1)
-	check(1, "|t1|")
-	enable(2, parquetListed)
-	check(parquetListed, "|t1|")
-	enable(parquetListed+1, parquetListed+1)
-	check(parquetListed+1, "*")
+	check(1, "*")
+	enable(2, 70)
+	check(70, "*")
 
 	// Without the statement trigger an exporting tenant's reading is refused, not lost.
 	var chunk string
@@ -402,6 +399,6 @@ func TestIntegrationParquetCaptureList(t *testing.T) {
 				SELECT ?, '\x01', '\x77', 'd', 1, min(occurred_time), 'temp', 1 FROM `+chunk, tenant).Error
 		})
 	}
-	require.ErrorContains(t, direct("t1"), "currval")
+	require.ErrorContains(t, direct("t1"), "Parquet capture was bypassed")
 	require.NoError(t, direct("other"))
 }
