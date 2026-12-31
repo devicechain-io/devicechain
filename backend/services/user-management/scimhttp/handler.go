@@ -154,12 +154,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errMethod, false)
 		return
 	}
-	if err := rt.dispatch(w, r, h.base+directory); err != nil {
+	if err := rt.dispatch(w, r, h.base+directory, h.service, raw, admitted); err != nil {
 		writeError(w, err, r.Header.Get("If-Match") != "")
 	}
 }
 
-func (rt route) dispatch(w http.ResponseWriter, r *http.Request, base string) error {
+func (rt route) dispatch(w http.ResponseWriter, r *http.Request, base string, service Service, raw string, admitted uint) error {
 	switch rt.resource {
 	case "ServiceProviderConfig":
 		return document(w, scim.ServiceProviderConfig(), base+"/ServiceProviderConfig")
@@ -169,7 +169,7 @@ func (rt route) dispatch(w http.ResponseWriter, r *http.Request, base string) er
 		return discovery(w, scim.ResourceTypes(), rt.id, base+"/ResourceTypes")
 	case "Users", "Groups":
 		if rt.id != ".search" {
-			return rt.resourceRequest(w, r)
+			return rt.resourceRequest(w, r, service, raw, admitted, base+"/"+rt.resource)
 		}
 	}
 	return scim.ErrUnsupported
