@@ -14,6 +14,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-user-management/agentpolicy"
+	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -270,7 +271,11 @@ func (m *Manager) AgentExecutionDecision(ctx context.Context, claims *auth.Claim
 			return err
 		}
 		roles := doc.ApproverRoles()
-		if st.EligibleApprovers, err = m.eligibleApprovers(ctx, tenant, roles, need); err != nil {
+		exclude, err := m.excludedApprover(ctx, req.ProposerClient, req.ProposerPrincipal)
+		if err != nil {
+			return err
+		}
+		if st.EligibleApprovers, err = m.eligibleApprovers(ctx, tenant, roles, need, exclude); err != nil {
 			return err
 		}
 		out.Decision = agentpolicy.Decide(st, preq)
@@ -286,7 +291,7 @@ func (m *Manager) AgentExecutionDecision(ctx context.Context, claims *auth.Claim
 			seen[p] = true
 			ok, err := m.approverStanding(ctx, tenant, p, roles, need)
 			if err == nil && ok {
-				ok, err = m.approverSessionLive(ctx, tenant, p, records[p], recordErrors[p])
+				ok, err = m.approverSessionLive(ctx, tenant, p, records[p], recordErrors[p], exclude)
 			}
 			if err != nil {
 				return err
@@ -300,7 +305,7 @@ func (m *Manager) AgentExecutionDecision(ctx context.Context, claims *auth.Claim
 			impact = agentpolicy.ImpactNormal
 		}
 		out.StepUp = auth.StepUp{MaxAge: doc.StepUpMaxAge(), AcceptRecoveryCodes: doc.AcceptRecoveryCodes()}
-		out.AllowSelfConfirm = doc.SelfConfirmAllowed() && out.RequiredApprovals == 1 && impact == agentpolicy.ImpactNormal
+		out.AllowSelfConfirm = exclude == nil && doc.SelfConfirmAllowed() && out.RequiredApprovals == 1 && impact == agentpolicy.ImpactNormal
 		result = out
 		return nil
 	})
@@ -497,14 +502,14 @@ func (m *Manager) approverStanding(ctx context.Context, tenant, principal string
 // approves again. An approver named with no sign-in (an approval recorded before approvals were
 // bound) never counts. What this cannot see is a role removed and granted back while one sign-in
 // stays open; only a per-principal authorization generation would, and none was built.
-func (m *Manager) approverSessionLive(ctx context.Context, tenant, principal string, rec *sessionRecord, recErr error) (bool, error) {
+func (m *Manager) approverSessionLive(ctx context.Context, tenant, principal string, rec *sessionRecord, recErr error, exclude *iam.Identity) (bool, error) {
 	id, err := m.iam.IdentityByEmail(ctx, principal)
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return false, nil
 	case err != nil:
 		return false, err
-	case !id.Enabled:
+	case !id.Enabled || (exclude != nil && id.ID == exclude.ID):
 		return false, nil
 	}
 	if recErr != nil {

@@ -18,6 +18,87 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func assistantEnv(t *testing.T) *execEnv {
+	t.Helper()
+	x := newExecEnv(t)
+	ctx := context.Background()
+	require.NoError(t, x.store.CreateOAuthClient(ctx, &iam.OAuthClient{
+		ClientId: auth.ConsoleAssistantClientID, Enabled: true, Scopes: []string{auth.ScopeActAlarms},
+		RedirectURIs: []string{"https://example.invalid/cb"},
+	}))
+	x.publish(t, `{"actuation":"enabled","clients":["`+agentClient+`","`+auth.ConsoleAssistantClientID+`"],"approvers":{"roles":["approvers"],"allowSelfConfirm":true}}`)
+
+	// Make the proposer a fully qualified reviewer, even after replacing the membership.
+	id, err := x.store.IdentityByEmail(ctx, agentPerson)
+	require.NoError(t, err)
+	require.NoError(t, x.store.RemoveMembership(ctx, &id.Memberships[0]))
+	_, err = x.store.AddMembership(ctx, id.ID, agentTenant, []iam.Role{*x.role})
+	require.NoError(t, err)
+	x.enrollFactor(t, agentPerson)
+	x.approverSids[agentPerson] = string(x.sidOf(t, agentPerson))
+	require.NotEqual(t, string(x.sid), x.approverSids[agentPerson])
+	return x
+}
+
+func TestAssistantReviewDisablesSelfConfirmation(t *testing.T) {
+	x := assistantEnv(t)
+	req := x.request(agentPerson)
+	req.ProposerClient = auth.ConsoleAssistantClientID
+	req.Kind = agentpolicy.KindAlarmAck
+	d, err := x.m.AgentExecutionDecision(context.Background(), personClaims(agentPerson, string(auth.AlarmWrite)), req)
+	require.NoError(t, err)
+	require.Equal(t, agentpolicy.VerdictApprove, d.Verdict, d.Reasons)
+	require.False(t, d.AllowSelfConfirm)
+}
+
+func TestAssistantExcludesProposerAcrossSignIns(t *testing.T) {
+	x := assistantEnv(t)
+	req := x.request(agentPerson, "boss@example.invalid")
+	req.ProposerClient = auth.ConsoleAssistantClientID
+	req.Kind = agentpolicy.KindAlarmAck
+	d := x.decide(t, req)
+	require.Equal(t, agentpolicy.VerdictApprove, d.Verdict, d.Reasons)
+	require.Equal(t, []string{"boss@example.invalid"}, d.ValidApprovers)
+}
+
+func TestOtherClientCanStillSelfConfirm(t *testing.T) {
+	x := assistantEnv(t)
+	req := x.request(agentPerson)
+	req.Kind = agentpolicy.KindAlarmAck
+	d := x.decide(t, req)
+	require.Equal(t, agentpolicy.VerdictApprove, d.Verdict, d.Reasons)
+	require.True(t, d.AllowSelfConfirm)
+	require.Equal(t, []string{agentPerson}, d.ValidApprovers)
+}
+
+func TestAssistantNeedsAnotherEligibleApprover(t *testing.T) {
+	x := assistantEnv(t)
+	ctx := context.Background()
+	boss, err := x.store.IdentityByEmail(ctx, "boss@example.invalid")
+	require.NoError(t, err)
+	require.NoError(t, x.store.RemoveMembership(ctx, &boss.Memberships[0]))
+
+	agent := &auth.Claims{Tenant: agentTenant, Username: agentPerson, ClientId: auth.ConsoleAssistantClientID,
+		Scope: auth.ScopeActAlarms, Authorities: []string{string(auth.AlarmPropose)}, TokenType: auth.TokenTypeAccess}
+	ask := agentpolicy.Request{Kind: agentpolicy.KindAlarmAck, TargetCount: 1, Client: agentClient}
+	d, err := x.m.AgentActuationDecision(ctx, agent, ask)
+	require.NoError(t, err)
+	require.Equal(t, agentpolicy.VerdictRefuse, d.Verdict)
+	require.Contains(t, d.Reasons, agentpolicy.ReasonTooFewApprovers)
+
+	req := x.request(agentPerson)
+	req.Kind = ask.Kind
+	req.ProposerClient = agent.ClientId
+	final := x.decide(t, req)
+	require.Equal(t, agentpolicy.VerdictRefuse, final.Verdict)
+	require.Contains(t, final.Reasons, agentpolicy.ReasonTooFewApprovers)
+
+	agent.ClientId = agentClient
+	control, err := x.m.AgentActuationDecision(ctx, agent, ask)
+	require.NoError(t, err)
+	require.Equal(t, agentpolicy.VerdictApprove, control.Verdict)
+}
+
 // The proposal-bound decision an owning area asks when a person approves an agent's proposal,
 // driven over the real store, the real session records and the real grant rules.
 
