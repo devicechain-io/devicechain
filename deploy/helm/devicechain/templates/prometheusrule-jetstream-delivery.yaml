@@ -432,11 +432,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#mqttcapturegapsuspected"
             summary: "MQTT capture sequence gap suspected"
-            description: "Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes."
+            description: "Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes."
             # runbook_summary_es: Posible brecha en las secuencias de captura MQTT
-            # runbook_description_es: La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Durante la actualización gradual, la alerta acepta los recuentos de los pods v1.12 y los límites inferiores de los incidentes registrados por los pods v1.13. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
+            # runbook_description_es: La contabilidad de captura MQTT en modo fail-open detectó un déficit conservador de secuencias en los últimos 15 minutos. Abre Ingest para ver el último rango y la cobertura. Revisa el líder y el cuórum de captura, y busca elecciones repetidas o escrituras lentas en los registros, la CPU y el almacenamiento del broker.
             # runbook_summary_zh-CN: 疑似 MQTT 捕获序列缺口
-            # runbook_description_zh-CN: 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。滚动升级期间，告警同时使用 v1.12 Pod 的保守计数和 v1.13 Pod 已提交事件的下界。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
+            # runbook_description_zh-CN: 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
         # A capture incident that ended without an estimate (its recovery never settled, it had no
         # checkpoint before it, the sampler lost its view of leader changes for longer than it can
         # estimate across, its recovery reads fell below its checkpoint by more than the tolerance
