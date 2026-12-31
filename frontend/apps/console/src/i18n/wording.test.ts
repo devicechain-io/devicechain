@@ -41,6 +41,7 @@ const MAY_SAY_TOKEN: Record<string, string> = {
   'facets:importPastePlaceholder': 'CSV column names the import reads',
   'identityProviders:deleteDescription': 'the OAuth token exchange that ends a session',
   'identityProviders:disableDescription': 'the OAuth token exchange that ends a session',
+  'identityProviders:tenantsDescription': 'the bearer tokens a SCIM provider presents',
   'integrations:authFailureHint': 'the bearer token the sender presents',
   'integrations:authFailureBadge': 'the bearer token the sender presented was refused',
   'integrations:healthTokenIssued': 'when the bearer token was generated',

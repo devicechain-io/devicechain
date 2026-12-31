@@ -17,7 +17,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/secrets"
-	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
@@ -27,7 +26,7 @@ const scimIssuer = "https://iot.example.com/api/user-management"
 
 func scimSwitch(t *testing.T, value string) func(string) string {
 	return func(name string) string {
-		require.Equal(t, config.ScimPreviewEnv, name)
+		require.Equal(t, "DC_SCIM_PREVIEW", name, "the chart sets this name")
 		return value
 	}
 }
