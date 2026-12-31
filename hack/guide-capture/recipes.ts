@@ -239,6 +239,7 @@ function boardWidget(
   session: 'campus' | 'site',
   board: string,
   widget: string,
+  viewport: { width: number; height: number },
   // What the widget must show before the shot, inside its own box, and how many of them.
   ready: { selector: string; count: number },
   then: (page: Page) => Promise<void> = async () => {},
@@ -248,9 +249,7 @@ function boardWidget(
     id,
     session,
     route: `/dashboards/${board}`,
-    // Taller than the campus board, which opens full page: its Exit full page button sits at the
-    // bottom of the screen and would otherwise lie over the last row of widgets.
-    viewport: { width: 1440, height: 1500 },
+    viewport,
     setup: async (page) => {
       await page.locator(box).scrollIntoViewIfNeeded({ timeout: 30_000 });
       await page.locator(`${box} ${ready.selector}`).nth(ready.count - 1).waitFor({ state: 'attached', timeout: 60_000 });
@@ -264,6 +263,8 @@ function boardWidget(
     sources: ['routes/dashboards/editor/DashboardWorkspace.tsx'],
   };
 }
+
+const CAMPUS_FRAME = { width: 1440, height: 1600 };
 
 const PROFILE = 'routes/device-profiles/resource.tsx';
 const PROFILE_ROUTE = '/device-profiles/bp-thermostat-profile';
@@ -713,12 +714,14 @@ export const recipes: Recipe[] = [
   galleryBand('dashboard-bar-pie', 'Latest readings'),
   galleryBand('dashboard-fleet-table', 'Sensors in the zone'),
   // The widgets the widgetlab gallery does not carry, from the campuspulse and sitepulse demos.
-  // The main, the eight buildings and the part no meter accounts for.
-  boardWidget('dashboards-flow-diagram', 'campus', 'cp-water', 'water-balance', { selector: 'g[data-flow]', count: 10 }),
-  boardWidget('dashboards-fleet-heat-map', 'campus', 'cp-water', 'water-heat', { selector: 'tbody tr', count: 8 }),
+  // The main, the eight buildings and the part no meter accounts for. The campus board opens full
+  // page: the window is taller than the board, so its Exit full page button lies over no widget.
+  boardWidget('dashboards-flow-diagram', 'campus', 'cp-water', 'water-balance', CAMPUS_FRAME, { selector: 'g[data-flow]', count: 10 }),
+  boardWidget('dashboards-fleet-heat-map', 'campus', 'cp-water', 'water-heat', CAMPUS_FRAME, { selector: 'tbody tr', count: 8 }),
   // Needs the sim started with --play-devices (bringup.sh), and enough time for one round of the
-  // haul road. The marker is moved part of the way along the path.
-  boardWidget('dashboards-trip-playback', 'site', 'sp-haul-truck', 'sp-trip', { selector: '[role="slider"]', count: 1 }, async (page) => {
+  // haul road. The marker is moved part of the way along the path. Shot at the usual frame: the
+  // board is laid out to show the play controls there.
+  boardWidget('dashboards-trip-playback', 'site', 'sp-haul-truck', 'sp-trip', { width: 1440, height: 900 }, { selector: '[role="slider"]', count: 1 }, async (page) => {
     const slider = page.locator('[data-widget="sp-trip"] [role="slider"]');
     const size = await slider.boundingBox();
     if (!size) throw new Error('dashboards-trip-playback: the time slider has no size');
