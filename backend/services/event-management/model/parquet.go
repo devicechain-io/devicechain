@@ -45,6 +45,8 @@ var (
 type ParquetOptions struct {
 	Schedule string // used only on enrollment
 	Paused   bool
+
+	ConfirmRestore bool // explicitly abandon unsent work at the held revision
 }
 
 // SetParquetExport excludes a purge and other changes by the table lock, and inserts
@@ -57,7 +59,12 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 	if len(options) > 1 || (!enabled && len(options) == 1 && options[0].Paused) {
 		return ParquetExport{}, ErrParquetState
 	}
-	if enabled {
+	if len(options) == 1 && options[0].ConfirmRestore {
+		if enabled {
+			return ParquetExport{}, ErrParquetState
+		}
+		delivery = ParquetClosed
+	} else if enabled {
 		delivery = ParquetActive
 		if len(options) == 1 {
 			if options[0].Schedule != "" {
@@ -77,6 +84,18 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 	}
 	ctx, cancel := context.WithTimeout(core.WithoutSystemContext(ctx), 5*time.Second)
 	defer cancel()
+	for {
+		export, err := a.changeParquetPage(ctx, tenant, incarnation, revision, delivery, schedule)
+		if err != nil || export.Delivery != ParquetRestoreHold {
+			return export, err
+		}
+	}
+}
+
+// A large confirmation can outlive the request. Each committed page leaves
+// capture and delivery fenced. A retry rechecks the incarnation and revision
+// before continuing from the first remaining marker.
+func (a *Api) changeParquetPage(ctx context.Context, tenant string, incarnation time.Time, revision int64, delivery, schedule string) (ParquetExport, error) {
 	export := ParquetExport{TenantId: tenant, Incarnation: incarnation, Delivery: ParquetClosed}
 	err := a.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		// SQLite fixtures exercise the state transaction without the PostgreSQL triggers.

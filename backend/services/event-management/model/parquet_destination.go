@@ -49,6 +49,12 @@ func (s ParquetDestinations) allowed(target ParquetTarget) bool {
 		slices.Contains(s.Hosts, u.Host) && target.Region != "" && target.Bucket != ""
 }
 
+// Restore advances the generation while leaving the previous handle for
+// transactional retirement on rotation.
+func (d ParquetDestination) credentialName() string {
+	return fmt.Sprintf("parquet/%s/%d", d.DestinationID, d.Generation)
+}
+
 func (d ParquetDestination) ref() secrets.SecretRef {
 	return secrets.SecretRef{Scope: secrets.ScopeTenant, Tenant: d.TenantId, Name: d.CredentialRef}
 }
@@ -58,7 +64,7 @@ func (d ParquetDestination) ref() secrets.SecretRef {
 func (s ParquetDestinations) Resolve(d ParquetDestination) ([]byte, error) {
 	ctx := s.DB.Statement.Context
 	tenant, ok := core.TenantFromContext(ctx)
-	if !ok || core.IsSystemContext(ctx) || tenant != d.TenantId || !s.allowed(d.ParquetTarget) {
+	if !ok || core.IsSystemContext(ctx) || tenant != d.TenantId || !s.allowed(d.ParquetTarget) || d.CredentialRef != d.credentialName() {
 		return nil, ErrDestination
 	}
 	value, err := s.Store.Resolve(ctx, d.ref())
@@ -136,7 +142,7 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 			d.Prefix = "exports/" + d.DestinationID + "/"
 		}
 		d.Generation = generation + 1
-		d.CredentialRef = fmt.Sprintf("parquet/%s/%d", d.DestinationID, d.Generation)
+		d.CredentialRef = d.credentialName()
 		store, err := secrets.BindTx(s.Store, tx)
 		if err != nil {
 			return err
@@ -183,7 +189,7 @@ func (s ParquetDestinations) RecordProbe(pin ParquetDestination) error {
 		fresh, _ := rdb.ObserveFreshTenantIncarnation(ctx)
 		epoch, err := usageTenantEpoch(tx.WithContext(fresh), tenant)
 		if err != nil || res.RowsAffected != 1 || !epoch.Equal(pin.Incarnation) || !d.Incarnation.Equal(epoch) ||
-			d.DestinationID != pin.DestinationID || d.Generation != pin.Generation {
+			d.DestinationID != pin.DestinationID || d.Generation != pin.Generation || d.CredentialRef != d.credentialName() {
 			return ErrParquetRevision
 		}
 		if err := tx.Model(&d).Updates(map[string]any{

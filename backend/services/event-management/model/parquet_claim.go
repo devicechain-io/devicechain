@@ -99,8 +99,7 @@ func (c ParquetClaims) locked(pin *ParquetRun, fn func(*gorm.DB, ParquetJob, *Pa
 		if err != nil {
 			return err
 		}
-		if run.RunID != "" && (run.ExportID != job.ExportID || !run.Incarnation.Equal(job.Incarnation) ||
-			run.Revision != job.Revision || run.DestinationID != job.DestinationID) {
+		if run.RunID != "" && !job.ownsRun(run) {
 			return ErrParquetLeaseLost
 		}
 		if pin != nil && (pin.State != ParquetRunActive || pin.TenantId != tenant || pin.RunID != run.RunID || pin.ExportID != job.ExportID ||
