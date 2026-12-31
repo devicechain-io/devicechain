@@ -939,7 +939,7 @@ Los dispositivos de la planta se desconectan unos segundos mientras el agente se
 
 El programa que instalaste tú permanece en su sitio y arranca la versión en uso. Para volver atrás a mano, o pasar a otra versión sin la plataforma, instala ese programa y reinicia el agente: sustituye a cualquier versión que haya enviado la plataforma. En un contenedor, eso es una imagen nueva.
 
-### Leer equipos Modbus y OPC UA (versión preliminar) {#read-equipment}
+### Leer equipos Modbus y OPC UA (vista previa) {#read-equipment}
 
 El agente puede leer registros de equipos Modbus TCP y valores de servidores OPC UA de la red de la planta y guardarlos como mediciones de los dispositivos que tiene detrás. Solo lee: nunca escribe en los equipos. Está desactivado por defecto y necesita dos cosas que coincidan: una lista en el archivo del propio agente y un plan de la plataforma.
 
@@ -988,13 +988,13 @@ El ejemplo es para Modbus TCP. [OPC UA](#read-opc-ua) necesita otros ajustes.
 ```
 
 - `address` es el desplazamiento del registro desde cero, no el número 3xxxx o 4xxxx de muchos manuales: 30013 es `input` 12.
-- `type` es `int16`, `uint16`, `int32`, `uint32` o `float32`. `byteOrder` y `wordOrder` son `big` salvo que indiques `little`. El valor guardado es el del registro multiplicado por `scale`, más `offset`.
-- Un plan tiene como máximo 8 equipos (`sources`) y 256 puntos, y puede necesitar como máximo 20 peticiones por segundo en total. Los puntos en registros contiguos comparten una petición.
-- Un plan que pide algo fuera de la lista de la planta se rechaza entero. El estado de configuración del dispositivo indica entonces `REJECTED` y el motivo.
+- `type` es `int16`, `uint16`, `int32`, `uint32` o `float32`. `byteOrder` vale `big` por defecto. Indica `wordOrder` solo para `int32`, `uint32` o `float32`. También vale `big` por defecto. Ambos ajustes admiten `little`. El valor guardado es el del registro multiplicado por `scale`, más `offset`.
+- Un plan tiene como máximo 8 puntos de conexión (`endpoints`) y 256 puntos, y puede necesitar como máximo 20 peticiones por segundo en total. Para la misma unidad y tabla, el agente agrupa los registros contiguos en peticiones de hasta 100 registros cada una.
+- Un plan que pide algo fuera de la lista de la planta se rechaza entero. El estado de configuración del dispositivo indica entonces **Rechazada** y el motivo.
 
-**Qué esperar.** Cada lectura lleva la hora en que terminó y pasa por el mismo [almacén local](#the-spool) que todo lo demás. Una lectura fallida u omitida no guarda nada. Sin la plataforma, el agente sigue leyendo el último plan aceptado durante 24 horas y después se detiene hasta que la plataforma lo envía de nuevo. Si no se puede escribir en el directorio de almacenamiento, se detiene en unos diez minutos. Para detener de inmediato todas las lecturas en la planta, crea un archivo llamado `industrial-reads.stop` en `local.storeDir`; bórralo para reanudarlas.
+**Qué esperar.** Cada lectura lleva la hora en que terminó y pasa por el mismo [almacén local](#the-spool) que todo lo demás. Una lectura fallida u omitida no guarda nada. El agente puede seguir leyendo hasta 24 horas desde la última vez que la plataforma envió el plan aceptado. Después se detiene hasta que la plataforma envía el plan de nuevo. Si no se puede escribir en el directorio de almacenamiento, se detiene en unos diez minutos. Para detener de inmediato todas las lecturas en la planta, crea un archivo llamado `industrial-reads.stop` en `local.storeDir`. Bórralo para permitir que se reanuden las lecturas si el plan sigue vigente y hay espacio en el almacén local.
 
-**Los dispositivos locales tienen prioridad en el almacén.** La lectura se pausa mientras el almacén está lleno al 80 % o más, y se reanuda por debajo del 70 %. Si usas [clases de prioridad](#priority-classes) con un `shedToFraction` inferior a 0.8, se pausa en esa fracción. Durante la pausa no se lee nada, así que en un corte largo los equipos no desplazan los eventos que enviaron los dispositivos locales. El estado de configuración del dispositivo indica entonces `REJECTED` con el motivo «the local spool is nearly full», y de nuevo `APPLIED` cuando la lectura continúa.
+El agente comprueba cada segundo la ocupación del almacén local. Pausa las lecturas de equipos al 80 % y las reanuda por debajo del 70 %. Si usas [clases de prioridad](#priority-classes) con `shedToFraction` inferior a 0.8, las pausa en esa fracción y las reanuda por debajo de siete octavos de ella. Si el almacén se llena entre comprobaciones, las lecturas de equipos pueden desplazar eventos locales más antiguos. El estado de configuración del dispositivo indica entonces **Rechazada** con el motivo «the local spool is nearly full», y de nuevo **Aplicada** cuando la lectura continúa.
 
 Modbus no tiene autenticación ni cifrado. Mantén los equipos en una red a la que solo lleguen el agente y los sistemas de la propia planta. No se admite Modbus serie.
 
@@ -1026,7 +1026,7 @@ Un servidor OPC UA es una entrada de la misma lista `endpoints`, con `opcua` en 
 - Si alguno de los dos certificados ha caducado, el agente no se conecta. Al reemplazar un archivo, la siguiente conexión usa el nuevo.
 - `username` y `passwordFile` son opcionales y van juntos. Sin ellos, el agente inicia sesión de forma anónima. Da al usuario solo acceso de lectura.
 - Solo su propietario debe poder leer el archivo de la clave y el de la contraseña (`chmod 600`), y el propietario debe ser el usuario con el que se ejecuta el agente. Nunca se envían a la plataforma.
-- `nodes` son los únicos nodos que se leen. Escribe el espacio de nombres con su URI, no con su número: los números pueden cambiar cuando el servidor se reinicia, y el agente los busca en cada sesión. `id` es `i=`, `s=`, `g=` o `b=` y el identificador.
+- El agente solo lee mediciones de los nodos de `nodes`. También lee `NamespaceArray` del servidor al iniciar cada sesión y con cada lote. Escribe el espacio de nombres con su URI, no con su número: los números pueden cambiar cuando el servidor se reinicia, y el agente los busca en cada sesión. `id` es `i=`, `s=`, `g=` o `b=` y el identificador.
 - Si la dirección del servidor tiene una ruta, como `/server`, indícala como `path` en `opcua`.
 
 La fuente del plan nombra los mismos nodos:
@@ -1186,7 +1186,7 @@ caída más larga.
 | `update.confirmSeconds` | `600` | Cuánto tiempo tiene una versión nueva para conectarse antes de que arranque de nuevo la anterior, de 60 a 86400. También cuenta el tiempo que necesita para abrir los eventos guardados en el equipo: en un equipo con disco lento, deja el valor predeterminado o uno mayor. |
 | `local.priority.rules` | ninguna | Clases de prioridad por glob de token de dispositivo: `safety`, `standard`, `bulk`. Consulta [descarte por clase de prioridad](#priority-classes). |
 | `local.priority.shedAtFraction` / `local.priority.shedToFraction` | `0.9` / `0.8` | El llenado del spool en el que empieza el descarte y el llenado en el que se detiene. |
-| `industrialReads.enabled` | `false` | Permite que el agente [lea equipos Modbus y OPC UA](#read-equipment) (versión preliminar). |
+| `industrialReads.enabled` | `false` | Permite que el agente [lea equipos Modbus y OPC UA](#read-equipment) (vista previa). |
 | `industrialReads.endpoints` | ninguno | Los equipos, registros o nodos, y dispositivos que se pueden usar, 8 entradas como máximo. |
 
 ## Qué vigilar {#what-to-watch}

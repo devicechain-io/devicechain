@@ -945,13 +945,13 @@ The example is for Modbus TCP. [OPC UA](#read-opc-ua) needs other settings.
 ```
 
 - `address` is the register offset from zero, not the 3xxxx or 4xxxx number in many manuals: 30013 is `input` 12.
-- `type` is `int16`, `uint16`, `int32`, `uint32` or `float32`. `byteOrder` and `wordOrder` are `big` unless you set `little`. The stored value is the register value times `scale`, plus `offset`.
-- A plan has at most 8 endpoints and 256 points, and may need at most 20 requests a second in all. Points in neighboring registers share a request.
-- A plan that asks for anything outside the site's list is refused as a whole. The device's configuration status then says `REJECTED` and why.
+- `type` is `int16`, `uint16`, `int32`, `uint32` or `float32`. `byteOrder` defaults to `big`. Set `wordOrder` only for `int32`, `uint32` or `float32`. It also defaults to `big`. Either setting accepts `little`. The stored value is the register value times `scale`, plus `offset`.
+- A plan has at most 8 endpoints and 256 points, and may need at most 20 requests a second in all. For the same unit and table, the agent groups consecutive registers into requests of up to 100 registers each.
+- A plan that asks for anything outside the site's list is refused as a whole. The device's configuration status then says **Rejected** and why.
 
-**What to expect.** Each reading has the time its read completed and goes through the same [spool](#the-spool) as everything else. A failed or skipped read stores nothing. Without the platform, the agent keeps reading the last accepted plan for 24 hours, then stops until the platform sends it again. If the store directory cannot be written, it stops within about ten minutes. To stop all reading at the site at once, create a file named `industrial-reads.stop` in `local.storeDir`; delete it to start again.
+**What to expect.** Each reading has the time its read completed and goes through the same [spool](#the-spool) as everything else. A failed or skipped read stores nothing. The agent can read for up to 24 hours from the last time the platform sent the accepted plan. After that it stops until the platform sends the plan again. If the store directory cannot be written, it stops within about ten minutes. To stop all reading at the site at once, create a file named `industrial-reads.stop` in `local.storeDir`. Delete it to allow reading again if the plan is still valid and the spool has room.
 
-**Local devices come first in the spool.** Reading pauses while the spool is 80% full or more, and starts again below 70%. If you use [priority classes](#priority-classes) with a `shedToFraction` below 0.8, it pauses at that fraction. Nothing is read while it is paused, so in a long outage equipment does not push out events that local devices sent. The device's configuration status then says `REJECTED` with the reason "the local spool is nearly full", and `APPLIED` again once reading continues.
+The agent checks spool usage once a second. It pauses equipment reads at 80% and resumes below 70%. If you use [priority classes](#priority-classes) with `shedToFraction` below 0.8, it pauses at that fraction and resumes below seven eighths of it. Equipment readings can still evict older local events if the spool fills between checks. The device's configuration status then says **Rejected** with the reason "the local spool is nearly full", and **Applied** again once reading continues.
 
 Modbus has no authentication or encryption. Keep the equipment on a network that only the agent and the plant's own systems can reach. Serial Modbus is not supported.
 
@@ -983,7 +983,7 @@ An OPC UA server is an entry in the same `endpoints` list, with `opcua` in place
 - If either certificate has expired, the agent does not connect. When you replace a file, the next connection uses the new one.
 - `username` and `passwordFile` are optional and go together. Without them the agent logs in anonymously. Give the user read access only.
 - The key file and the password file must be readable by their owner only (`chmod 600`), and the owner must be the user the agent runs as. They are never sent to the platform.
-- `nodes` are the only nodes that are read. Write the namespace as its URI, not its number: numbers can change when the server restarts, and the agent looks them up for each session. `id` is `i=`, `s=`, `g=` or `b=` and the identifier.
+- The agent reads measurements only from `nodes`. It also reads the server’s `NamespaceArray` at session start and with every batch. Write the namespace as its URI, not its number: numbers can change when the server restarts, and the agent looks them up for each session. `id` is `i=`, `s=`, `g=` or `b=` and the identifier.
 - If the server's address has a path, such as `/server`, set it as `path` in `opcua`.
 
 The source in the plan names the same nodes:
