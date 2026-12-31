@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # 生产环境加固 {#production-hardening}
 
 将实例开放到互联网之前，请检查其公共端口提供哪些内容，使用可信 TLS 证书，并限制集群访问。

@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # Endurecimiento de producción {#production-hardening}
 
 Antes de abrir una instancia a Internet, compruebe qué sirve su puerto público, use certificados

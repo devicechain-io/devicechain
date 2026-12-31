@@ -1,6 +1,3 @@
-{/* Copyright The DeviceChain Authors
-    SPDX-License-Identifier: Apache-2.0 */}
-
 # Production hardening {#production-hardening}
 
 Before opening an instance to the internet, check what its public port serves, use trusted TLS
