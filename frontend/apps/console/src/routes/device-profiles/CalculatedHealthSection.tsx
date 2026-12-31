@@ -146,6 +146,7 @@ export function CalculatedHealthSection({
             constants={asked.constants}
             skipLabel={(reason) => skipLabel(t, reason)}
             inputTypes={asked.inputTypes}
+            timeWindow={asked.expression.includes('window.avg(')}
           />
         )}
       </FormDrawer>
