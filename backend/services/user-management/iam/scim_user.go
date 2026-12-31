@@ -83,11 +83,17 @@ func (s *Store) PageScimUsers(ctx context.Context, d *ScimDirectory, startIndex,
 	return pageScim[ScimUser](ctx, s, d, startIndex, count)
 }
 
-func pageScim[T ScimUser | ScimGroup](ctx context.Context, s *Store, d *ScimDirectory, startIndex, count int) ([]T, int64, error) {
+func pageScim[T ScimUser | ScimGroup](ctx context.Context, s *Store, d *ScimDirectory, startIndex, count int, filter ...ScimPredicate) ([]T, int64, error) {
 	var rows []T
 	var total int64
 	err := s.readPageSnapshot(ctx, func(ctx context.Context) error {
-		q := s.sys(ctx).Model(new(T)).Where("directory_id = ? AND tenant_id = ?", d.ID, d.TenantId)
+		model := new(T)
+		_, users := any(model).(*ScimUser)
+		scoped := s.sys(ctx).Model(model).Where("directory_id = ? AND tenant_id = ?", d.ID, d.TenantId)
+		q, err := filterScim(scoped, users, filter)
+		if err != nil {
+			return err
+		}
 		if err := q.Count(&total).Error; err != nil || count <= 0 {
 			return err
 		}
