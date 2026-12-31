@@ -29,6 +29,9 @@ func seedTenantEventManagement(t *testing.T, db *gorm.DB, tenant string, base in
 		VALUES (?, 'run', '0001-01-01 UTC', 'drill', 1, 'dest', now(), 0, 'ACTIVE', 'pod', 1, now(), '', now())`, tenant)
 	mustExec(t, db, `INSERT INTO "event-management".parquet_run_markers
 		(tenant_id, export_id, batch_id, run_id) VALUES (?, 'drill', ?, 'run')`, tenant, base+1)
+	mustExec(t, db, `INSERT INTO "event-management".parquet_gaps
+		(tenant_id, run_id, batch_id, earliest, latest, expected, new_rows, already_published, missing, reason)
+		VALUES (?, 'run', ?, now(), now(), 1, 0, 0, 1, 'SOURCE_MISSING')`, tenant, base+1)
 	mustExec(t, db, `INSERT INTO "event-management".tenant_usage_dimensions (tenant_id, day, kind, epoch, count)
 		VALUES (?, '2026-11-01', 'registered_devices', now(), 7),
 		       (?, '2026-11-01', 'commands_accepted', now(), 11)`, tenant, tenant)
