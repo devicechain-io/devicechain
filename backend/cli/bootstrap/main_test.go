@@ -5,6 +5,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -72,6 +73,8 @@ func TestMain(m *testing.M) {
 	readInstanceCredentialSecret = func(context.Context, string, string) (bool, error) {
 		return false, nil
 	}
+	// No broker. A refused reservation asks which optional streams it holds.
+	optionalStreamProbe = func(context.Context, *State) ([]string, error) { return nil, errors.New("no broker in this test") }
 	// No relational store. The tests that have one use realSettleSchemaOwners.
 	settleSchemaOwners = func(context.Context, *State, ClusterRdb, func(context.Context) error) error { return nil }
 	settleRestoredSchemas = func(context.Context, *State) error { return nil }

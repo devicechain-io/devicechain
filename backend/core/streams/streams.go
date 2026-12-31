@@ -383,6 +383,12 @@ type Stream struct {
 	// flag in the same change; TestDormantStreamsArePinned names the set so that cannot
 	// be forgotten.
 	Dormant bool
+	// Switch names the Helm value that turns on the feature this stream serves. Set, it makes the
+	// stream optional: the broker administrator creates it only while that value is true, so an
+	// instance that never turned the feature on keeps the broker volume it had. Turned off again,
+	// an existing stream is never deleted, and dcctl keeps counting its reservation.
+	// The chart maps each switch to its stream (devicechain.optionalStreams).
+	Switch string
 	// PlatformAuthored declares that every message on this stream is written by the
 	// platform itself, never by a device. Only such a stream's dead letters keep their
 	// payload verbatim; a stream that does not declare it - including one added later and
@@ -963,6 +969,7 @@ var All = []Stream{
 
 	// Preserve the exact direct filter older pods verify and isolate its proof history.
 	{Suffix: GatewayDesired, Shape: ShapeGatewayDesired, DeviceReconnect: RefuseOnReconnect,
+		Switch:  "gatewayConfigPreview.enabled",
 		Writers: []string{"device-management"}, PlatformAuthored: true, DeadLetterKind: kindControlFact,
 		BackupClass: durability.BackupCheckpoint, Durability: durability.Rebuildable,
 		DurabilityWhy:           "device-management holds the current revision and can resend it on a child's next sync",
@@ -1489,6 +1496,10 @@ func IsDeclared(suffix string) bool {
 	_, found := bySuffix[suffix]
 	return found
 }
+
+// SwitchFor returns the Helm value that turns an optional stream on, or "" for a stream every
+// instance has (see Stream.Switch).
+func SwitchFor(suffix string) string { return bySuffix[suffix].Switch }
 
 // Suffixes returns every declared suffix. This is what the disk-budget test sums
 // over, which is the reason the declaration is centralized at all.

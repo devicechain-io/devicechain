@@ -512,3 +512,44 @@ func TestTheAdministratorRefusesToRecreateAStreamNobodyHasDrained(t *testing.T) 
 	require.Equal(t, nats.LimitsPolicy, info.Config.Retention, "an undrained stream was recreated")
 	require.EqualValues(t, 1, info.State.Msgs)
 }
+
+// An optional stream exists only once its feature is on. Off, the rest of the area works without
+// it. On, it is there before its writer starts. Off again, it stays, keeps what it holds and still
+// follows the instance's ceilings.
+func TestAnOptionalStreamFollowsItsSwitch(t *testing.T) {
+	srv := startEmbeddedServer(t)
+	admin := adminOn(t, srv)
+	reconcile := func(on ...string) *ReconcileReport {
+		t.Helper()
+		require.NoError(t, admin.EnableOptionalStreams(on...))
+		report, err := admin.ReconcileBroker(t.Context(), []string{"device-management"})
+		require.NoError(t, err)
+		return report
+	}
+	name := StreamName("test", streams.GatewayDesired)
+
+	reconcile()
+	_, err := admin.js.StreamInfo(name)
+	require.ErrorIs(t, err, nats.ErrStreamNotFound, "the stream was created with its switch off")
+	svc := deployedOn(t, srv, "device-management")
+	_, err = svc.NewWriter(streams.DeviceDesired)
+	require.NoError(t, err)
+	_, err = svc.NewWriter(streams.GatewayDesired)
+	require.Contains(t, drift(t, err).Error(), "does not exist")
+
+	require.Equal(t, 1, reconcile(streams.GatewayDesired).Count("created"))
+	_, err = svc.NewWriter(streams.GatewayDesired)
+	require.NoError(t, err)
+	_, err = admin.js.Publish(GatewayDesiredSubject("test", "acme", "gw", "dev"), []byte("revision"))
+	require.NoError(t, err)
+
+	admin.Microservice.InstanceConfiguration.Infrastructure.Nats.StreamMaxBytesCold *= 2
+	require.Zero(t, reconcile().Count("created"))
+	info, err := admin.js.StreamInfo(name)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, info.State.Msgs)
+	require.EqualValues(t, 8<<20, info.Config.MaxBytes)
+
+	require.Error(t, admin.EnableOptionalStreams(streams.DeviceDesired), "a stream every instance has is not optional")
+	require.Error(t, admin.EnableOptionalStreams("no-such-stream"))
+}

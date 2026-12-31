@@ -378,6 +378,7 @@ func TestOverlappingTargetExecutionsDoNotDeadlock(t *testing.T) {
 		}
 		close(start)
 		wg.Wait()
+		states := make([]string, 0, len(errs))
 		for i, err := range errs {
 			var pgerr *pgconn.PgError
 			if errors.As(err, &pgerr) {
@@ -390,8 +391,10 @@ func TestOverlappingTargetExecutionsDoNotDeadlock(t *testing.T) {
 			require.NoError(t, err)
 			stored, err := api.AgentProposalByToken(ctx, outcomes[i].Proposal.Token, nil)
 			require.NoError(t, err)
-			require.Equal(t, string(actiongate.StateExecuted), stored.State)
+			states = append(states, stored.State)
 		}
+		// The first acknowledgement changes what the other proposal was reviewed against.
+		require.ElementsMatch(t, []string{string(actiongate.StateExecuted), string(actiongate.StateRefused)}, states)
 	}
 }
 

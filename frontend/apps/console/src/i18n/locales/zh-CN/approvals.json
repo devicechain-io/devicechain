@@ -40,7 +40,7 @@
   "result": "结果",
   "executedResult": "已执行操作：{{action}}（{{count}} 条告警）。",
   "refused": "该操作被拒绝。未做任何更改，没有告警被确认或清除。",
-  "dependencyChanged": "自创建此提案以来，相关告警已发生变化（DEPENDENCY_CHANGED）。请检查这些告警，如有需要请重新发起提案。",
+  "dependencyChanged": "有告警已与创建此提案时不同（DEPENDENCY_CHANGED）：它被再次触发、确认或清除，或者另一条规则也触发了它或不再触发它。未执行任何操作。请检查这些告警，如有需要请重新发起提案。",
   "refusalReason": "执行检查拒绝了该操作：{{reason}}。",
   "actionsOffReason": "智能体操作已关闭（{{reason}}）。",
   "suspendedReason": "运营方已暂停智能体操作（{{reason}}）。",

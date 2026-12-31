@@ -139,6 +139,28 @@ resumes from the same checkpoint. It checks both objects in etcd, including
 their spec, status, metadata and UIDs. Run its recorded controls with
 `bash hack/instance-storage-rewrite-rig.sh selftest`.
 
+### Console checks
+
+`hack/ui-check.sh CONFIG CA OUT controls` looks at the candidate's console in a
+real browser, so no person has to: the main pages at phone width, an AI assistant
+(MCP Inspector) from sign-in to an approved command, and a solution from a
+description to a draft. It then plants five faults, and each must turn its own
+check red. The release workflow does not run it. Run it by hand on every release
+candidate, where the cluster's Docker is, against an instance that has:
+
+- the `ai-inference` and `mcp` areas, with agent actuation and command proposals on;
+- a tenant that allows external AI, with a member, an administrator, an approver
+  and the superuser that [the example config](ui-check/config.example.json) names;
+- an OAuth client for `http://127.0.0.1/oauth/callback`, and a published agent
+  policy that puts the command in the config up for approval;
+- a device that reports readings and has an open alarm, a connected device that
+  takes the command, and a dashboard;
+- an Anthropic AI provider without a key, assigned to solution drafting.
+
+The run sends that command to that device. It removes the solution it creates and
+leaves the provider without a key. `OUT` holds `results.json` and the pictures:
+look at them as well. `hack/ui-check.sh selftest` checks the judges offline.
+
 ### Claims evidence
 
 `hack/upgrade-rig.sh claims` runs the SHADOW overlap rehearsal. It checks guard
