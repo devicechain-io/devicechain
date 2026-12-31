@@ -137,7 +137,8 @@ type Config struct {
 	Shards int
 	// RuleHealth bounds the rule-health fire counters' accumulator (internal/rulehealth). The
 	// zero value is rulehealth.DefaultConfig; the service always supplies a validated one.
-	RuleHealth rulehealth.Config
+	RuleHealth       rulehealth.Config
+	AverageReporting *AverageReporting // nil in tests that do not report
 	// Output bounds how many derived events a checkpoint has waiting for the broker at once
 	// (derived_publish.go). The zero value is runtime.DefaultOutputConfig, the serial path; the
 	// service always supplies a validated one.
@@ -503,6 +504,7 @@ type ResolvedEventsProcessor struct {
 	averages averages.Set
 	// waiting is the averages to publish before the next checkpoint (average_publish.go).
 	waiting     waitingAverages
+	usage       *averageReporter
 	pendingAcks []messaging.Message
 	// pendingEvents is how many EVENTS the messages in pendingAcks carry (an event envelope
 	// carries many), and appliedEvents how many the last applyResolved took. The checkpoint
@@ -1833,6 +1835,16 @@ func (rp *ResolvedEventsProcessor) run() {
 	ticker := time.NewTicker(rp.cfg.TickInterval)
 	defer ticker.Stop()
 
+	if m := rp.cfg.AverageReporting; m != nil {
+		w := &model.AverageWriter{DB: m.DB, Partition: rp.partitionID()}
+		rp.usage = &averageReporter{metrics: m, save: w.Refresh}
+		defer func() {
+			rp.usage.stop()
+			m.observe(rp.partitionID(), nil)
+			rp.usage = nil
+		}()
+	}
+
 	rp.phases.start(rp.metrics)
 	defer rp.phases.stop()
 
@@ -1983,6 +1995,7 @@ func (rp *ResolvedEventsProcessor) run() {
 				// by the next checkpoint.
 				rp.flushDetections(rp.pctx())
 			}
+			rp.sampleAverageUsage(now)
 			// Per-tenant state-budget accounting (ADR-023 amendment, slice 6c), sampled on the ticker
 			// on its own cadence — NOT from checkpoint(), whose every call site is activity-gated
 			// (dirty / buffered acks / idle-advance-moved-state). A plain rule upsert changes the rule

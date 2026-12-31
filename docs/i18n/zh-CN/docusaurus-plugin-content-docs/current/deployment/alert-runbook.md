@@ -799,6 +799,14 @@ the table that remembers deleted entities is over 1 GiB
 
 ## `devicechain.event-processing`
 
+### DetectAveragePartitionFull {#detectaveragepartitionfull}
+
+**严重程度:** `warning` · **规则组:** `devicechain.event-processing`
+
+A live average partition has reached its limit
+
+**含义与处理方式.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
+
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 
 **严重程度:** `critical` · **规则组:** `devicechain.event-processing`

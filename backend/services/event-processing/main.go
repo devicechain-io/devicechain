@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	dmconfig "github.com/devicechain-io/dc-device-management/config"
 	"github.com/devicechain-io/dc-event-processing/config"
 	"github.com/devicechain-io/dc-event-processing/graphql"
 	"github.com/devicechain-io/dc-event-processing/internal/geofence"
@@ -61,6 +62,8 @@ var (
 	SnapshotStore        *model.SnapshotStore
 	DetectRuleStore      *model.DetectRuleStore
 	RuleStatStore        *model.RuleStatStore
+	AverageReporting     *processor.AverageReporting
+	AverageUsage         *rdb.RdbManager // nil while averages may not be published
 	Drafter              *nldraft.Drafter
 	SolutionDrafter      *solution.Drafter
 	DeviceRosterStore    *model.DeviceRosterStore
@@ -322,6 +325,7 @@ func createNatsComponents(nmgr *messaging.NatsManager, peers *svcclient.Peers) e
 	// reader) up to the head before consuming live, and applies live rule updates from the
 	// published-rule fact reader on the same loop.
 	cfg := detectProcessorConfig(Configuration)
+	cfg.AverageReporting = AverageReporting
 	// The duplicate-event guard exists for event envelopes and for nothing else: with them off,
 	// DETECT builds, primes and consults none.
 	cfg.AppliedGuard = appliedGuardEnabled()
@@ -780,6 +784,17 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			if err := RuleStatSweep.Initialize(ctx); err != nil {
 				return err
 			}
+			// Usage is measured whatever the switch says, because averages published before it was
+			// turned off keep running. The query answers only while it is on.
+			AverageReporting = processor.NewAverageReporting(Microservice, RdbManager)
+			averagesOn, err := dmconfig.LiveAveragesPreviewEnabled(os.Getenv)
+			if err != nil {
+				return err
+			}
+			AverageUsage = nil
+			if averagesOn {
+				AverageUsage = RdbManager
+			}
 			GateCrossingStore = model.NewGateCrossingStore(RdbManager)
 			GateCrossingSweep = processor.NewGateCrossingSweep(Microservice, GateCrossingStore)
 			if err := GateCrossingSweep.Initialize(ctx); err != nil {
@@ -839,6 +854,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				return &graphql.SchemaResolver{
 					DetectRules:     DetectRuleStore,
 					RuleStats:       RuleStatStore,
+					AverageUsage:    AverageUsage,
 					Crossings:       GateCrossingStore,
 					Profiles:        ProfileActiveStore,
 					PublishedRules:  DeviceManagementFacts,

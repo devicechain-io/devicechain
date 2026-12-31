@@ -202,6 +202,11 @@ export type RuleHealthQueryVariables = Exact<{
 
 export type RuleHealthQuery = { ruleHealth: Array<{ ruleId: string, ruleToken: string, name: string, status: RuleStatus, lastFiredAt: string | null, fireCount: number, lastSignal: string | null, message: string | null, historyRemovedAt: string | null }> };
 
+export type LiveAverageUsageQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type LiveAverageUsageQuery = { liveAverageUsage: { readings: number, readingsAllowed: number, windows: number, windowsAllowed: number, overLimit: number, noRoom: number } | null };
+
 export type GateCrossingsQueryVariables = Exact<{
   gateToken: string;
   startTime: string;
@@ -377,6 +382,18 @@ export const RuleHealthDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<RuleHealthQuery, RuleHealthQueryVariables>;
+export const LiveAverageUsageDocument = new TypedDocumentString(`
+    query LiveAverageUsage {
+  liveAverageUsage {
+    readings
+    readingsAllowed
+    windows
+    windowsAllowed
+    overLimit
+    noRoom
+  }
+}
+    `) as unknown as TypedDocumentString<LiveAverageUsageQuery, LiveAverageUsageQueryVariables>;
 export const GateCrossingsDocument = new TypedDocumentString(`
     query GateCrossings($gateToken: String!, $startTime: String!, $endTime: String!, $pageSize: Int, $after: String) {
   gateCrossings(
