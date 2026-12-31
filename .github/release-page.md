@@ -1,34 +1,31 @@
-## DeviceChain 2.0: run your whole fleet from the Console
+## DeviceChain 2.1: plan changes across your fleet, and approve them in one place
 
-DeviceChain 2.0 is about the daily work of looking after devices. You can see what needs attention, find any device, change settings across many devices safely, and put it all on a screen other people can read.
+DeviceChain 2.1 makes work on many devices easier to plan and safer to approve. Firmware can wait for the right moment, a new kind of device takes minutes to set up, and dashboards answer more questions.
 
-**[See what is new, with pictures](https://devicechain.io/v2/)** · **[Install](https://docs.devicechain.io/deployment/bootstrap)** · **[Upgrade from v1.18]({{upgrade-notes}})**
+**[See what is new and how to upgrade from v2.0]({{upgrade-notes}})** · **[Install](https://docs.devicechain.io/deployment/bootstrap)**
 
 ### Five things to try first
 
-1. **Start your day on Console Home.** Active alarms, recent disconnects, running changes and items waiting for your approval are on one page. Press Ctrl+K (⌘K on a Mac) to find any device, dashboard or page.
-2. **Change many devices at once, with a way back.** Pick the devices, review the change, then follow, pause or abort it. You can also create a reversal for approval.
-3. **Roll out firmware in steps.** Send it to one device first if you like, then continue at the rate you set.
-4. **Build a dashboard from a template.** Choose one of eight starting layouts, run it as a timed show on a wall display, and let a new alarm interrupt the show.
-5. **Share a dashboard with a link.** Once an operator turns sharing on, anyone with the link can view it, read-only, without signing in.
+1. **Roll out firmware in stages.** Update a canary group first, then growing shares of the devices, with an approval in between. Add a maintenance window, in each device's own time zone if you like.
+2. **Set up a new kind of device in one go (Preview).** Choose a template under Devices, change what does not fit, and approve the drafts it creates: a device profile, alarms and a dashboard.
+3. **Open Monitor → Approvals (Preview).** Rollouts, bulk changes, automation reviews and proposals from AI agents wait on one page, the most urgent first.
+4. **Try the new dashboard widgets.** See where water or energy goes with a flow diagram, compare up to 50 devices on a heat map, or play back a trip on a map.
+5. **Let an AI assistant do the preparation (Preview).** Connected over MCP, it can show charts and device status, and propose a command or a bulk change. A person always decides in the Console.
 
-No devices yet? In an empty tenant, start the **live demo** on Console Home: 12 simulated cold storage sensors, a dashboard and an alarm, all in your browser tab.
+### Upgrading from v2.0
 
-### Upgrading from v1.18
-
-This upgrade needs a planned pause. Four things to know:
-
-- **The whole instance stops** while the databases move to v2.0. Telemetry sent during the pause may not be stored.
-- **Back up both databases first**, along with your root key escrow and values file. Without them there is no way back to v1.18.
-- **Use `dcctl upgrade`.** Every instance must already run v1.18.0. An instance installed directly with Helm has no supported in-place upgrade.
-- **Some API clients and custom widgets need changes**, mainly OAuth scopes and widget imports.
+- **No planned pause.** The upgrade is rolling. Run `dcctl install`, then `dcctl upgrade` for each instance, with v2.1's own `dcctl`.
+- **Coming from v1.18?** Upgrade to v2.0.0 first.
+- **Back up both databases first**, along with your root key escrow and values file.
+- **Check your scripts.** CSV exports of devices, alarms and command batches have new column names.
+- **Wait until every pod runs v2.1** before you use the new features, and upgrade the platform before your edge agents.
 
 Follow the **[upgrade notes]({{upgrade-notes}})** from the top before you start.
 
 ### Also in this release
 
-- **Devices:** an overview page for each device, eSIM inventory, safer hardware replacement (off until an operator turns it on), and a Python SDK (Preview).
-- **Dashboards:** fleet totals, fleet maps, detail views, period comparison, and layered or glass looks.
-- **Console:** works on phones and with the keyboard alone, and now covers German under the compatibility policy.
-- **Operations:** a guided terminal installer, and `dcctl doctor` to check an installation.
-- **Still in Preview:** control enforcement, intent promotion review and activation, and the optional Fleet provider.
+- **Console:** six clear sections on a device's page, a new Operate section, favourites (Preview), and an explanation of why a device is silent.
+- **Edge sites:** see your edge agents, send commands to the devices behind them, and upgrade the agents from the platform (Preview).
+- **Certificates:** renew with a new key, fetch revocation lists, and connect over HTTPS or LwM2M with a client certificate (Preview).
+- **Operations:** calculated metrics are on by default, failed events can be replayed (Preview), and three more settings can be changed with `dcctl upgrade --values`.
+- **Still in Preview and off until an operator turns them on:** intents that act on devices, dashboards by email, areas in three dimensions, and usage reports for a provider.
