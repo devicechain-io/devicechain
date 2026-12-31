@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed GraphQL operations against the device-management service.
-import { gql } from '@devicechain/client';
+import { gql, type RequestOptions } from '@devicechain/client';
 import { graphql } from '@/gql/device-management';
 import type {
   AreasQuery,
@@ -113,6 +113,11 @@ const AREA_BY_TOKEN = graphql(`
 export async function getArea(token: string): Promise<Area | null> {
   const data = await gql('device-management', AREA_BY_TOKEN, { tokens: [token] });
   return data.areasByToken[0] ?? null;
+}
+
+/** What these areas are called. One that is gone or that the caller may not read is left out. */
+export async function getAreaNames(tokens: string[], session: RequestOptions): Promise<Pick<Area, 'token' | 'name'>[]> {
+  return (await gql('device-management', AREA_BY_TOKEN, { tokens }, session)).areasByToken;
 }
 
 const CREATE_AREA = graphql(`
