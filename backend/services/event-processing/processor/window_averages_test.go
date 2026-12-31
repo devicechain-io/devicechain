@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/devicechain-io/dc-event-processing/internal/averages"
 	detectcore "github.com/devicechain-io/dc-event-processing/internal/detect/core"
+	"github.com/devicechain-io/dc-event-processing/internal/preview"
 	rules0 "github.com/devicechain-io/dc-event-processing/internal/rules"
 	"github.com/devicechain-io/dc-event-processing/internal/runtime"
 	"github.com/devicechain-io/dc-event-processing/model"
@@ -226,4 +228,46 @@ func TestAPurgeLeavesNoReadingInTheRow(t *testing.T) {
 	rp = averageProcessor(t, store, w)
 	rp.handle(averageMsg(t, 3, "acme", testBase.Add(time.Minute), "20"))
 	require.Equal(t, averages.Usage{Readings: 2, Windows: 1}, rp.averages.Usage("acme"))
+}
+
+type previewHistory struct{ msgs []messaging.Message }
+
+func (h previewHistory) NewReplayReaderFromTime(_ string, _ time.Time) (messaging.ReplayReader, time.Time, error) {
+	return &h, time.Time{}, nil
+}
+
+func (h *previewHistory) Read(context.Context) (messaging.Message, error) {
+	if len(h.msgs) == 0 {
+		return messaging.Message{}, io.EOF
+	}
+	m := h.msgs[0]
+	h.msgs = h.msgs[1:]
+	return m, nil
+}
+
+func (h *previewHistory) Close() error { return nil }
+
+func TestPreviewRaisesAtLiveAverageCrossing(t *testing.T) {
+	msgs := warmDay(t)
+	w := &recordingWriter{}
+	live := averageProcessor(t, newTestStore(t), w)
+	for _, m := range msgs {
+		live.handle(m)
+	}
+	require.True(t, live.checkpoint(context.Background()))
+	require.Equal(t, []string{"raised 16m0s", "resolved 36m0s"}, alarms(t, w))
+	res, err := preview.Run(context.Background(), previewHistory{msgs}, "resolved-events", live.registry,
+		"acme", "p@1", preview.TimeRange{Start: testBase, End: testBase.Add(time.Hour)}, 0, 0, 0, nil, nil)
+	require.NoError(t, err)
+	require.Empty(t, res.Degraded)
+	require.Len(t, res.Firings, 2)
+	var edges []string
+	for _, f := range res.Firings {
+		edge := "resolved"
+		if f.Raise {
+			edge = "raised"
+		}
+		edges = append(edges, fmt.Sprint(edge, " ", f.OccurredAt.Sub(testBase)))
+	}
+	require.Equal(t, alarms(t, w), edges)
 }

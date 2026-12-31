@@ -30,10 +30,13 @@ type Admission struct {
 	UpperSeq         uint64
 	MaxScan, MaxRead int
 	AppliedGuard     bool
+	prepare          func(messaging.Message, *resolvedevent.ResolvedEvent, bool) (*resolvedevent.ResolvedEvent, Stop)
 }
 type Counts struct {
 	Read, Scanned, Corrupt, Disabled int
 	FirstSeq, LastSeq                uint64
+	FirstTime                        time.Time
+	AverageGap                       string
 }
 type Stop string
 
@@ -75,6 +78,9 @@ func Scan(ctx context.Context, reader messaging.ReplayReader, adm Admission, vis
 				return c, StopDeadline, nil
 			}
 			return c, "", e
+		}
+		if adm.prepare != nil && c.Read == maxRead {
+			return c, StopReadCap, nil
 		}
 		msg, e := reader.Read(ctx)
 		if errors.Is(e, io.EOF) {
@@ -135,11 +141,18 @@ func Scan(ctx context.Context, reader messaging.ReplayReader, adm Admission, vis
 				}
 			}
 			first, last := occurredSpan(ev)
-			if last.Before(adm.Span.Start) || first.After(adm.Span.End) {
-				continue
-			}
-			if c.Scanned >= maxScan {
+			shown := !last.Before(adm.Span.Start) && !first.After(adm.Span.End)
+			if shown && c.Scanned >= maxScan {
 				return c, StopScanCap, nil
+			}
+			if adm.prepare != nil {
+				ev, stop = adm.prepare(msg, ev, shown)
+				if stop != "" {
+					return c, stop, nil
+				}
+			}
+			if !shown {
+				continue
 			}
 			c.Scanned++
 			visit(msg, ev, enveloped)

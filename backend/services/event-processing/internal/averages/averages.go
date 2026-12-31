@@ -402,3 +402,17 @@ func compile(def *resolvedevent.PWindowAverage) (*compiled, error) {
 	}
 	return &compiled{f, env}, nil
 }
+
+// ReplayWindow uses the live compiler and cache to size a history scan.
+func (s *Set) ReplayWindow(def *resolvedevent.PWindowAverage) calcfield.WindowAverage {
+	if f := s.formula(def); f != nil {
+		w, _ := f.Window()
+		return w
+	}
+	return calcfield.WindowAverage{}
+}
+
+// ReplayStart includes readings dated ahead of their append time.
+func ReplayStart(start time.Time, length time.Duration) time.Time {
+	return start.Add(-length - futureSkew)
+}
