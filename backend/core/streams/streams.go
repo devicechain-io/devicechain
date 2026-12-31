@@ -947,7 +947,7 @@ var All = []Stream{
 		Durability:              durability.Transient,
 		DurabilityWhy:           "in-flight averages awaiting persistence alongside the stored parent event",
 		Writers:                 []string{"event-processing"},
-		Readers:                 []Reader{{"device-state", ReadDurable}, {"event-management", ReadLive}},
+		Readers:                 []Reader{{"device-state", ReadDurable}, {"event-management", ReadDurable}, {"event-management", ReadLive}},
 		Tier:                    Hot,
 		MaxBytesCap:             1 << 30,
 		Switch:                  "liveAveragesPreview.enabled",
