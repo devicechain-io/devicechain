@@ -62,6 +62,7 @@ func fixture(t *testing.T) *Worker {
 	require.NoError(t, model.NewParquetPartsSchema().Migrate(db))
 	require.NoError(t, model.NewParquetGapsSchema().Migrate(db))
 	require.NoError(t, model.NewParquetDestinationSchema().Migrate(db))
+	require.NoError(t, model.NewParquetLifecycleSchema().Migrate(db))
 	require.NoError(t, rdb.RegisterTenantScoping(db))
 	require.NoError(t, rdb.RegisterTenantFence(db))
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:octets", func(tx *gorm.DB) {
@@ -84,7 +85,8 @@ func seed(t *testing.T, api *model.Api) *Worker {
 	t.Helper()
 	db := api.RDB.DB(core.WithSystemContext(t.Context()))
 	token := strings.Repeat("a", 32)
-	require.NoError(t, db.Create(&model.ParquetExport{TenantId: "t", Enabled: true, Token: token, Revision: 1}).Error)
+	require.NoError(t, db.Create(&model.ParquetExport{TenantId: "t", Enabled: true, Token: token, Revision: 1,
+		Generation: 1, Delivery: model.ParquetActive}).Error)
 	require.NoError(t, db.Create(&model.ParquetJob{TenantId: "t", ExportID: token, Revision: 1,
 		Schedule: model.ParquetHourly, NextCycle: day, DestinationID: "dest"}).Error)
 	require.NoError(t, db.Create(&model.ParquetDestination{TenantId: "t", DestinationID: "dest", Generation: 1}).Error)
