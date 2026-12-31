@@ -60,8 +60,8 @@ const plan = {
     version: 3,
     activeSince: ACTIVE_SINCE,
     calculated: [
-      { key: 'power_kw', unit: 'kW', newInVersion: true, changedSinceEarlier: false },
-      { key: 'energy_kwh', unit: 'kWh', newInVersion: false, changedSinceEarlier: true },
+      { key: 'power_kw', unit: 'kW', expression: 'volts * amps / 1000.0', newInVersion: true, changedSinceEarlier: false },
+      { key: 'energy_kwh', unit: 'kWh', expression: 'pulses / 1000.0', newInVersion: false, changedSinceEarlier: true },
     ],
   },
 };
@@ -190,6 +190,50 @@ describe('the backfill dialog', () => {
     expect(to - from).toBe(30 * DAY);
     // The longest range is stated up front.
     expect(screen.getByText(/At most 90 days per backfill/)).toBeTruthy();
+  });
+
+  it('offers only the metrics that are no average, new or not', async () => {
+    const average = { unit: null, expression: 'volts - window.avg(volts, "15m")', changedSinceEarlier: false };
+    const calls = install({
+      plan: {
+        calculatedMetricPlan: {
+          ...plan.calculatedMetricPlan,
+          calculated: [
+            { ...average, key: 'new_avg', newInVersion: true },
+            { ...average, key: 'old_avg', newInVersion: false },
+            ...plan.calculatedMetricPlan.calculated,
+          ],
+        },
+      },
+    });
+    drawer();
+    await screen.findByRole('checkbox', { name: 'power_kw' });
+    expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+    expect(screen.queryByRole('checkbox', { name: 'new_avg' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'old_avg' })).toBeNull();
+
+    const go = screen.getByRole('button', { name: 'Backfill every device' });
+    await waitFor(() => expect(go).toHaveProperty('disabled', false));
+    fireEvent.click(go);
+    await waitFor(() => expect(startedWith(calls)).toBeDefined());
+    expect(startedWith(calls)!.metricKeys).toEqual(['power_kw']);
+  });
+
+  it('has nothing to start for a version whose only calculated metrics are averages', async () => {
+    install({
+      plan: {
+        calculatedMetricPlan: {
+          ...plan.calculatedMetricPlan,
+          calculated: [
+            { key: 'new_avg', unit: null, expression: 'window.avg(volts, "15m")', newInVersion: true, changedSinceEarlier: false },
+          ],
+        },
+      },
+    });
+    drawer();
+    expect(await screen.findByText('This version has no calculated metrics to fill.')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Backfill every device' })).toHaveProperty('disabled', true);
   });
 
   it('refuses a range longer than 90 days before asking the server', async () => {
