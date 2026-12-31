@@ -47,6 +47,9 @@ func (s *Supervisor) dialer(ctx context.Context, name string) Dial {
 		d.Timeout = dialTimeout
 		conn, err := d.DialContext(dialing, "tcp", e.Address)
 		if err != nil {
+			if ended := may(); ended != nil {
+				return nil, ended // the plan ended while connecting: not a fault of the equipment
+			}
 			return nil, err
 		}
 		if e.Driver == OPCUA {
