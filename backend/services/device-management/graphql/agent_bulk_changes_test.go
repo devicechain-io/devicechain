@@ -110,6 +110,19 @@ func TestAProposalOnlyAgentReadsNothingThroughItsProposal(t *testing.T) {
 	claims.Authorities = []string{string(auth.BulkChangePropose)}
 	agent := auth.WithClaims(ctx, claims)
 
+	t.Run("AssistantBulkChange", func(t *testing.T) {
+		assistant := *claims
+		assistant.ClientId = auth.ConsoleAssistantClientID
+		for _, dryRun := range []bool{true, false} {
+			args := input
+			args.Input.DryRun = &dryRun
+			out, err := r.ProposeBulkChange(auth.WithClaims(ctx, &assistant), args)
+			require.ErrorIs(t, err, auth.ErrForbidden)
+			require.True(t, actiongate.IsCode(err, actiongate.ReasonProposerNotInStanding))
+			require.Nil(t, out)
+		}
+	})
+
 	out, err := r.ProposeBulkChange(agent, input)
 	require.NoError(t, err)
 	require.Equal(t, model.ProposalStatusPending, out.Status())
