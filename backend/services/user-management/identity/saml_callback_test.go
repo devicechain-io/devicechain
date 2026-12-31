@@ -611,9 +611,11 @@ func TestASamlLoginCodeStandsOnlyWithItsConnection(t *testing.T) {
 
 // A session lasts no longer than the provider's own, and no longer than the connection.
 func TestASamlSessionEndsWithWhatItRestsOn(t *testing.T) {
-	signedIn := func(e *samlEnv, change ...string) *TokenPair {
+	signedIn := func(e *samlEnv, change ...func(*samlAnswer)) *TokenPair {
 		v := e.visit()
-		v.answer.assertion = change
+		for _, c := range change {
+			c(v.answer)
+		}
 		got, err := e.m.CompleteSso(e.ctx, e.answered(v), v.verifier)
 		require.NoError(t, err)
 		pair, err := e.m.SelectTenant(e.ctx, got.IdentityToken, "acme")
@@ -691,7 +693,9 @@ func TestASamlSessionEndsWithWhatItRestsOn(t *testing.T) {
 
 	// A provider that does not say leaves it to the connection's own ceiling.
 	e = newOpenSamlEnv(t)
-	pair := signedIn(e, ` SessionNotOnOrAfter="`+(&samlAnswer{want: samlExpected{Now: time.Now().UTC().Truncate(time.Second)}}).at(8*time.Hour)+`"`, "")
+	pair := signedIn(e, func(a *samlAnswer) {
+		a.assertion = []string{` SessionNotOnOrAfter="` + a.at(8*time.Hour) + `"`, ""}
+	})
 	e.m.now = func() time.Time { return time.Now().Add(9 * time.Hour) }
 	_, err = e.m.Refresh(e.ctx, pair.RefreshToken)
 	require.NoError(t, err)
