@@ -141,3 +141,88 @@ func TestTheLastWayInIsNotTakenAwayFromASamlTenant(t *testing.T) {
 	require.ErrorIs(t, enforce(true), ErrSsoEnforceNoConnection)
 	require.NoError(t, remove())
 }
+
+// A domain sends its people to the connection and lets none of them in. It belongs to one
+// connection, whatever protocol that speaks.
+func TestASamlDomainOnlyShowsTheWay(t *testing.T) {
+	e := newOpenSamlEnv(t)
+	domains := func() (out []string) {
+		all, err := e.m.SamlDomains(e.ctx, e.detail().Connection.ID)
+		require.NoError(t, err)
+		for _, d := range all {
+			out = append(out, d.Domain)
+		}
+		return out
+	}
+	e.ssoIdentity(t, "zoe@crew.example", "", "", "acme")
+	_, _, err := e.begin(BeginSsoInput{Email: "zoe@crew.example"})
+	require.NoError(t, err)
+	require.Empty(t, e.begun(), "nobody speaks for the domain yet")
+	_, err = e.m.AddSamlDomain(e.ctx, "acme-saml", " Crew.Example ")
+	require.NoError(t, err)
+	require.Equal(t, []string{"crew.example", samlTestDomain}, domains())
+	b, _, err := e.begin(BeginSsoInput{Email: "zoe@crew.example"})
+	require.NoError(t, err)
+	v := e.arrive(b.AuthorizationURL)
+	v.answer.assertion = []string{">person-1<", ">zoe<", "ada@acme.com", "zoe@crew.example"}
+	require.Equal(t, "link_required", e.post("acme-saml", v.form()).Error)
+
+	_, err = e.m.AddSamlDomain(e.ctx, "acme-saml", "gmail.com")
+	require.ErrorIs(t, err, ErrDomainFreemail)
+	_, err = e.m.AddIdpDomain(e.ctx, "acme-idp", "taken.example")
+	require.NoError(t, err)
+	_, err = e.m.AddSamlDomain(e.ctx, "acme-saml", "taken.example")
+	require.ErrorIs(t, err, iam.ErrDomainTaken)
+	_, err = e.m.AddIdpDomain(e.ctx, "acme-idp", "crew.example")
+	require.ErrorIs(t, err, iam.ErrDomainTaken)
+	_, err = e.m.AddIdpDomain(e.ctx, "acme-saml", "other.example")
+	require.ErrorIs(t, err, ErrIdpNotOidc)
+	_, err = e.m.AddSamlDomain(e.ctx, "acme-idp", "other.example")
+	require.ErrorIs(t, err, ErrIdpNotFound)
+	_, err = e.m.RemoveSamlDomain(e.ctx, "acme-idp", "taken.example")
+	require.ErrorIs(t, err, ErrIdpNotFound)
+
+	e.m.SetSamlPreview(false)
+	_, err = e.m.AddSamlDomain(e.ctx, "acme-saml", "other.example")
+	require.ErrorIs(t, err, ErrSamlOff)
+	for range 2 {
+		_, err = e.m.RemoveSamlDomain(e.ctx, "acme-saml", "CREW.example")
+		require.NoError(t, err)
+	}
+	require.Equal(t, []string{samlTestDomain}, domains())
+}
+
+// The roles of the directory's groups are set for the one tenant the connection serves.
+func TestSamlRoleMappingsAreForItsOwnTenant(t *testing.T) {
+	e := newSamlEnv(t)
+	require.NoError(t, e.store.EnsureRole(e.ctx, iam.ScopeTenant, "crew", "crew", []string{"device:read"}))
+	require.NoError(t, e.store.EnsureRole(e.ctx, iam.ScopeTenant, "owner", "owner", []string{"*"}))
+	require.NoError(t, e.store.EnsureRole(e.ctx, iam.ScopeSystem, "ops-system", "ops-system", []string{"user:read"}))
+	set := func(ack bool, mappings ...RoleMappingInput) error {
+		_, err := e.m.SetSamlRoleMappings(e.ctx, "acme-saml", mappings, ack)
+		return err
+	}
+	list := func() []IdpRoleMappingDetail {
+		out, err := e.m.SamlRoleMappings(e.ctx, e.detail().Connection.ID)
+		require.NoError(t, err)
+		return out
+	}
+	require.NoError(t, set(false, RoleMappingInput{Group: "Ops", Role: "crew"}))
+	want := []IdpRoleMappingDetail{{Tenant: "acme", Group: "Ops", Role: "crew"}}
+	require.Equal(t, want, list())
+	require.ErrorIs(t, set(false, RoleMappingInput{Group: "Ops", Role: "owner"}), ErrFullAuthorityNotAcknowledged)
+	require.ErrorIs(t, set(true, RoleMappingInput{Group: "Ops", Role: "ops-system"}), ErrIdpInvalid)
+	require.ErrorIs(t, set(true, RoleMappingInput{Group: " ", Role: "crew"}), ErrIdpInvalid)
+	require.Equal(t, want, list(), "a refused change was kept")
+	_, err := e.m.SetSamlRoleMappings(e.ctx, "acme-idp", nil, false)
+	require.ErrorIs(t, err, ErrIdpNotFound)
+	_, err = e.m.SetIdpRoleMappings(e.ctx, "acme-saml", "acme", nil, false)
+	require.ErrorIs(t, err, ErrIdpNotOidc)
+	e.m.SetSamlPreview(false)
+	require.ErrorIs(t, set(false), ErrSamlOff)
+	e.m.SetSamlPreview(true)
+	require.NoError(t, set(true, RoleMappingInput{Group: "Ops", Role: "owner"}))
+	require.True(t, list()[0].FullAuthority)
+	require.NoError(t, set(false))
+	require.Empty(t, list())
+}

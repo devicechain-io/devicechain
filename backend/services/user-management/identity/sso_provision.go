@@ -228,22 +228,29 @@ func (m *Manager) SetIdpRoleMappings(ctx context.Context, token, tenant string, 
 	if err != nil {
 		return nil, err
 	}
+	if err := m.replaceRoleMappings(ctx, conn, tenant, mappings, acknowledgeFullAuthority); err != nil {
+		return nil, err
+	}
+	return m.IdpConnection(ctx, token)
+}
+
+func (m *Manager) replaceRoleMappings(ctx context.Context, conn *iam.IdpConnection, tenant string, mappings []RoleMappingInput, acknowledgeFullAuthority bool) error {
 	if conn.Kind != iam.IdpKindTenant {
-		return nil, invalid("an instance connection never maps groups to roles")
+		return invalid("an instance connection never maps groups to roles")
 	}
 	if len(mappings) > maxMappingsPerTenant {
-		return nil, invalid("at most %d mappings per tenant", maxMappingsPerTenant)
+		return invalid("at most %d mappings per tenant", maxMappingsPerTenant)
 	}
 	tokens := make([]string, 0, len(mappings))
 	for _, mp := range mappings {
 		if strings.TrimSpace(mp.Group) == "" || len(mp.Group) > 512 {
-			return nil, invalid("a group value of up to 512 characters is required")
+			return invalid("a group value of up to 512 characters is required")
 		}
 		tokens = append(tokens, mp.Role)
 	}
 	roles, err := m.iam.CatalogueRolesByScopeTokens(ctx, iam.ScopeTenant, tokens)
 	if err != nil {
-		return nil, invalid("%v", err)
+		return invalid("%v", err)
 	}
 	byToken := make(map[string]iam.Role, len(roles))
 	for _, r := range roles {
@@ -254,7 +261,7 @@ func (m *Manager) SetIdpRoleMappings(ctx context.Context, token, tenant string, 
 	for _, mp := range mappings {
 		role := byToken[mp.Role]
 		if role.GrantsFullAuthority() && !acknowledgeFullAuthority {
-			return nil, ErrFullAuthorityNotAcknowledged
+			return ErrFullAuthorityNotAcknowledged
 		}
 		key := fmt.Sprintf("%s\x00%d", mp.Group, role.ID)
 		if _, dup := seen[key]; dup {
@@ -265,12 +272,12 @@ func (m *Manager) SetIdpRoleMappings(ctx context.Context, token, tenant string, 
 	}
 	if err := m.iam.ReplaceIdpRoleMappings(ctx, conn.ID, tenant, rows); err != nil {
 		if errors.Is(err, iam.ErrTenantNotServed) {
-			return nil, invalid("%v", err)
+			return invalid("%v", err)
 		}
-		return nil, err
+		return err
 	}
 	m.recordAuth(ctx, rdb.AuditOpRoleMappingChanged, actor(ctx), tenant)
-	return m.IdpConnection(ctx, token)
+	return nil
 }
 
 // SetIdpJit sets whether a tenant connection creates identities for people it has not seen

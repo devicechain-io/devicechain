@@ -18,6 +18,8 @@ type samlWire struct {
 	TrustRevision                      int
 	Enabled                            bool
 	AuthnContexts                      []string
+	Domains                            []struct{ Domain, VerifiedBy string }
+	RoleMappings                       []struct{ Tenant, Group, Role string }
 	Certificates                       []struct {
 		FingerprintSha256, Subject, State, StagedBy string
 		Trusted                                     bool
@@ -25,7 +27,7 @@ type samlWire struct {
 	}
 }
 
-const samlFields = `{token entityId tenant ssoUrl pendingSsoUrl ssoUrlApprovedBy ssoUrlApprovedAt trustRevision enabled authnContexts createdAt
+const samlFields = `{token entityId tenant ssoUrl pendingSsoUrl ssoUrlApprovedBy ssoUrlApprovedAt trustRevision enabled authnContexts domains{domain verifiedBy} roleMappings{tenant group role} createdAt
 	certificates{fingerprintSha256 subject notBefore notAfter state trusted stagedBy stagedAt confirmedBy confirmedAt retiredBy retiredAt}}`
 
 // The whole of a SAML connection's life over the admin wire, and who may take each step.
@@ -54,6 +56,9 @@ func TestSamlConnectionsOverTheWire(t *testing.T) {
 		"setSamlAuthnContexts":   `mutation($r:Int!){setSamlAuthnContexts(token:"acme-saml",authnContexts:["urn:mfa"],trustRevision:$r)` + samlFields + `}`,
 		"enableSamlConnection":   `mutation($r:Int!){enableSamlConnection(token:"acme-saml",trustRevision:$r)` + samlFields + `}`,
 		"disableSamlConnection":  `mutation{disableSamlConnection(token:"acme-saml")` + samlFields + `}`,
+		"addSamlDomain":          `mutation{addSamlDomain(token:"acme-saml",domain:"crew.example")` + samlFields + `}`,
+		"removeSamlDomain":       `mutation{removeSamlDomain(token:"acme-saml",domain:"crew.example")` + samlFields + `}`,
+		"setSamlRoleMappings":    `mutation{setSamlRoleMappings(token:"acme-saml",mappings:[{group:"ops",role:"boss"}])` + samlFields + `}`,
 		"deleteSamlConnection":   `mutation{deleteSamlConnection(token:"acme-saml")}`,
 	}
 	vars := map[string]any{"m": idp.Metadata(), "u": idp.SsoURL, "r": 1, "f": fp}
@@ -108,7 +113,14 @@ func TestSamlConnectionsOverTheWire(t *testing.T) {
 	s.s.CreateIdentity("writer@example.com", "writer-pass")
 	s.s.GrantSystemRole("writer@example.com", "user-writer")
 	writer := signIn("writer@example.com", "writer-pass")
-	s.s.MapGroup("acme-saml", "acme", "ops", "boss")
+	require.Equal(t, "ESCALATION", post(t, s.admin, docs["setSamlRoleMappings"], vars, writer, "", "").code(t))
+	step("setSamlRoleMappings")
+	require.Equal(t, []struct{ Tenant, Group, Role string }{{"acme", "ops", "boss"}}, c.RoleMappings)
+	require.Equal(t, "ESCALATION", post(t, s.admin, `mutation{setSamlRoleMappings(token:"acme-saml",mappings:[]){token}}`, nil, writer, "", "").code(t), "taking it away")
+	step("addSamlDomain")
+	require.Equal(t, []struct{ Domain, VerifiedBy string }{{"crew.example", s.s.SuperuserEmail}}, c.Domains)
+	step("removeSamlDomain")
+	require.Empty(t, c.Domains)
 	vars["r"] = c.TrustRevision
 	for _, name := range []string{"approveSamlEndpoint", "confirmSamlCertificate", "setSamlAuthnContexts", "enableSamlConnection"} {
 		require.Equal(t, "ESCALATION", post(t, s.admin, docs[name], vars, writer, "", "").code(t), name)

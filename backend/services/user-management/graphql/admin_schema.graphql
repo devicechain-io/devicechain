@@ -1609,6 +1609,10 @@ type SamlConnection {
     enabled: Boolean!
     """(Preview: may change in a minor release.) The ways of authenticating at the provider that are accepted, as SAML authentication context identifiers. Empty until setSamlAuthnContexts."""
     authnContexts: [String!]!
+    """(Preview: may change in a minor release.) The email domains whose people are sent to this connection when they sign in by address."""
+    domains: [IdpDomain!]!
+    """(Preview: may change in a minor release.) The tenant roles that the groups of the tenant's directory grant. Groups an assertion lists are not read."""
+    roleMappings: [IdpRoleMapping!]!
     """(Preview: may change in a minor release.) The provider's signing certificates, retired ones included."""
     certificates: [SamlCertificate!]!
     """(Preview: may change in a minor release.) When the connection was created."""
@@ -2778,6 +2782,45 @@ type Mutation {
     disableSamlConnection(
         """(Preview: may change in a minor release.) Token of the connection."""
         token: String!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Sends people whose address is in a domain to
+    this connection when they sign in by address, and returns the connection. It lets nobody in:
+    each account still has to be linked with linkIdentity. The domain is recorded as verified by
+    you. Public mail and public suffix domains are refused, and one domain belongs to one
+    connection of any kind. Requires user:write.
+    """
+    addSamlDomain(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The domain, for example example.com."""
+        domain: String!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Removes a domain from a SAML connection and
+    returns the connection. Nothing happens if the domain was not there. Works when SAML
+    connections are switched off, too. Requires user:write.
+    """
+    removeSamlDomain(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The domain."""
+        domain: String!
+    ): SamlConnection!
+    """
+    (Preview: may change in a minor release.) Replaces the tenant roles that the groups of the
+    tenant's directory grant, and returns the connection. A change takes effect for each person at
+    the directory's next change to them or at their next sign-in. A role with full authority needs
+    acknowledgeFullAuthority. Requires user:write.
+    The caller must hold every authority the roles before and after the change grant.
+    """
+    setSamlRoleMappings(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The complete list: a mapping that is not in it is removed."""
+        mappings: [IdpRoleMappingInput!]!
+        """(Preview: may change in a minor release.) Confirms that a role with full authority over the tenant may be granted by a group."""
+        acknowledgeFullAuthority: Boolean
     ): SamlConnection!
     """
     (Preview: may change in a minor release.) Deletes a SAML connection with everything

@@ -35,7 +35,7 @@ func (e *samlEnv) open() {
 	e.t.Helper()
 	e.approve()
 	require.NoError(e.t, e.confirm(e.idp.Certs[0]))
-	_, err := e.store.AddIdpDomain(e.ctx, e.detail().Connection.ID, samlTestDomain, "admin")
+	_, err := e.m.AddSamlDomain(e.ctx, "acme-saml", samlTestDomain)
 	require.NoError(e.t, err)
 	require.NoError(e.t, e.accept("urn:mfa"))
 	require.NoError(e.t, e.enable())

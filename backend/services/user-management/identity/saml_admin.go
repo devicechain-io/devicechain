@@ -235,6 +235,69 @@ func (m *Manager) DeleteSamlConnection(ctx context.Context, token string) (bool,
 	return true, nil
 }
 
+// AddSamlDomain has people with an address in domain sent to this connection when they sign in by
+// address. It admits nobody: whom a sign-in reaches is decided by the links alone.
+func (m *Manager) AddSamlDomain(ctx context.Context, token, domain string) (*iam.SamlDetail, error) {
+	if err := m.samlWritable(); err != nil {
+		return nil, err
+	}
+	d, err := m.SamlConnection(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	normal, err := m.assertDomain(ctx, &d.Connection, domain)
+	if err != nil {
+		return nil, err
+	}
+	m.auditSaml(ctx, d, "domain added: "+normal)
+	return d, nil
+}
+
+// RemoveSamlDomain takes a domain from the connection. Idempotent.
+func (m *Manager) RemoveSamlDomain(ctx context.Context, token, domain string) (*iam.SamlDetail, error) {
+	d, err := m.SamlConnection(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	normal, removed, err := m.withdrawDomain(ctx, &d.Connection, domain)
+	if err != nil {
+		return nil, err
+	}
+	if removed {
+		m.auditSaml(ctx, d, "domain removed: "+normal)
+	}
+	return d, nil
+}
+
+// SetSamlRoleMappings replaces the roles the directory's groups grant in the connection's tenant.
+// Only a directory names groups to a SAML connection: those an assertion lists are not read.
+func (m *Manager) SetSamlRoleMappings(ctx context.Context, token string, mappings []RoleMappingInput, acknowledgeFullAuthority bool) (*iam.SamlDetail, error) {
+	if err := m.samlWritable(); err != nil {
+		return nil, err
+	}
+	d, err := m.SamlConnection(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if d.Settings == nil {
+		return nil, invalid("the connection's tenant is gone, so the connection can only be deleted")
+	}
+	if err := m.replaceRoleMappings(ctx, &d.Connection, d.Settings.TenantId, mappings, acknowledgeFullAuthority); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// SamlDomains returns a connection's domains, sorted.
+func (m *Manager) SamlDomains(ctx context.Context, connectionID uint) ([]iam.IdpConnectionDomain, error) {
+	return m.iam.ListIdpDomains(ctx, connectionID)
+}
+
+// SamlRoleMappings returns a connection's group-to-role mappings.
+func (m *Manager) SamlRoleMappings(ctx context.Context, connectionID uint) ([]IdpRoleMappingDetail, error) {
+	return m.roleMappingDetails(ctx, connectionID)
+}
+
 // samlURLLabel names an approved address in the journal without its query, which may carry
 // something of the provider's that not every reader of the journal should see. The digest is of
 // the whole address, so which one was approved can still be proved.
