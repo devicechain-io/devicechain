@@ -55,6 +55,8 @@ const authCodeKind = "oauth"
 // it through sessionIdentity like every other credential exchange — so a code issued
 // just before a password reset, disable or delete cannot be redeemed after it.
 type AuthorizationCode struct {
+	ExpiresAt int64 `json:"exp,omitempty"` // Additional deadline for internal consent codes.
+
 	// Kind says what this record is. Every redeemer of a code-bucket record checks its kind
 	// FIRST, so a record written for another purpose -- a single sign-on login code -- is
 	// refused here even if it somehow reached this bucket, rather than being read as an
@@ -266,7 +268,7 @@ func claimKV(kv nats.KeyValue, key string) (data []byte, ok bool, err error) {
 
 // Both issuers consume before checking the bindings. Each accepts only its
 // own kind, even if a code from another grant reaches the same bucket.
-func (m *Manager) claimAuthorizationCode(kind, code, clientId, redirectURI, codeVerifier string) (*AuthorizationCode, error) {
+func (m *Manager) claimStoredCode(kind, code string) (*AuthorizationCode, error) {
 	if m.codesKV == nil {
 		return nil, errServer("authorization-code store not configured")
 	}
@@ -287,6 +289,14 @@ func (m *Manager) claimAuthorizationCode(kind, code, clientId, redirectURI, code
 	if rec.Kind != kind {
 		return nil, errInvalidGrant("authorization code is invalid or expired")
 	}
+	return &rec, nil
+}
+
+func (m *Manager) claimAuthorizationCode(kind, code, clientId, redirectURI, codeVerifier string) (*AuthorizationCode, error) {
+	rec, err := m.claimStoredCode(kind, code)
+	if err != nil {
+		return nil, err
+	}
 
 	// The token request's client must match the one the code was issued to, and the
 	// redirect_uri must match exactly (RFC 6749 §4.1.3) — both bind the code so a
@@ -304,7 +314,7 @@ func (m *Manager) claimAuthorizationCode(kind, code, clientId, redirectURI, code
 	if !verifyPKCE(codeVerifier, rec.CodeChallenge) {
 		return nil, errInvalidGrant("PKCE verification failed")
 	}
-	return &rec, nil
+	return rec, nil
 }
 
 // RedeemAuthorizationCode implements the authorization_code grant (ADR-047 / RFC
@@ -686,13 +696,7 @@ func (m *Manager) mintScoped(g scopedGrant, audience []string, clientID string) 
 	issuer := m.issuer
 	m.mu.RUnlock()
 
-	var access auth.IssuedToken
-	var err error
-	if g.anchors.IsScoped() && !g.su {
-		access, err = issuer.IssueScopedOAuthAccess(g.tenant, g.email, g.roles, g.accessCapped, g.accessScope, audience, g.anchors, clientID, uuid.NewString(), accessMintOptions(g)...)
-	} else {
-		access, err = issuer.IssueOAuthAccess(g.tenant, g.email, g.roles, g.accessCapped, g.accessScope, audience, g.su, clientID, uuid.NewString(), accessMintOptions(g)...)
-	}
+	access, err := mintScopedAccess(issuer, g, audience, clientID)
 	if err != nil {
 		return nil, errServer(err.Error())
 	}
@@ -710,6 +714,14 @@ func (m *Manager) mintScoped(g scopedGrant, audience []string, clientID string) 
 		Scope:        g.accessScope,
 		ExpiresIn:    expiresInSeconds(access.ExpiresAt, time.Now()),
 	}, nil
+}
+
+// mintScopedAccess is shared with one-shot delegations that must never start a refresh chain.
+func mintScopedAccess(issuer *auth.Issuer, g scopedGrant, audience []string, clientID string) (auth.IssuedToken, error) {
+	if g.anchors.IsScoped() && !g.su {
+		return issuer.IssueScopedOAuthAccess(g.tenant, g.email, g.roles, g.accessCapped, g.accessScope, audience, g.anchors, clientID, uuid.NewString(), accessMintOptions(g)...)
+	}
+	return issuer.IssueOAuthAccess(g.tenant, g.email, g.roles, g.accessCapped, g.accessScope, audience, g.su, clientID, uuid.NewString(), accessMintOptions(g)...)
 }
 
 // accessMintOptions are the claims an OAuth ACCESS token carries beyond its scope: the sign-in's

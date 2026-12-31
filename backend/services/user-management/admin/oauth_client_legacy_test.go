@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/devicechain-io/dc-microservice/auth"
 	dcgraphql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/iam"
@@ -82,4 +83,25 @@ func TestLegacyOAuthClientMaintenance(t *testing.T) {
 	stored, err := s.iam.OAuthClientByClientId(ctx, legacy.ClientId)
 	require.NoError(t, err)
 	require.Equal(t, want, *stored)
+}
+
+func TestAssistantClientImmutable(t *testing.T) {
+	s := newPartialUpdateService(t, &iam.OAuthClient{})
+	ctx := t.Context()
+	const id = auth.ConsoleAssistantClientID
+	require.NoError(t, s.iam.CreateOAuthClient(ctx, &iam.OAuthClient{
+		ClientId: id, Enabled: true, Scopes: []string{auth.ScopeActAlarms},
+		RedirectURIs: []string{"https://example.invalid/callback"},
+	}))
+	_, err := s.UpdateOAuthClient(ctx, id, &OAuthClientUpdateRequest{Scopes: dcgraphql.OptionalStringListOf([]string{auth.ScopeReadOnly})})
+	require.Error(t, err)
+	_, secret, err := s.RotateOAuthClientSecret(ctx, id)
+	require.Error(t, err)
+	require.Empty(t, secret)
+	_, err = s.SetOAuthClientEnabled(ctx, id, false)
+	require.Error(t, err)
+	_, err = s.DeleteOAuthClient(ctx, id)
+	require.Error(t, err)
+	_, err = s.iam.OAuthClientByClientId(ctx, id)
+	require.NoError(t, err)
 }

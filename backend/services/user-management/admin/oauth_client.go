@@ -216,8 +216,8 @@ func (s *Service) SetOAuthClientEnabled(ctx context.Context, clientId string, en
 // DeleteOAuthClient removes a client registration. Idempotent: a missing client
 // returns (false, nil).
 func (s *Service) DeleteOAuthClient(ctx context.Context, clientId string) (bool, error) {
-	c, err := s.iam.OAuthClientByClientId(ctx, clientId)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	c, err := s.loadOAuthClient(ctx, clientId)
+	if errors.Is(err, ErrOAuthClientNotFound) {
 		return false, nil
 	}
 	if err != nil {
@@ -232,6 +232,9 @@ func (s *Service) DeleteOAuthClient(ctx context.Context, clientId string) (bool,
 // loadOAuthClient fetches a client by client_id, translating gorm's not-found into
 // the package sentinel.
 func (s *Service) loadOAuthClient(ctx context.Context, clientId string) (*iam.OAuthClient, error) {
+	if strings.EqualFold(clientId, auth.ConsoleAssistantClientID) {
+		return nil, auth.ErrForbidden
+	}
 	c, err := s.iam.OAuthClientByClientId(ctx, clientId)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrOAuthClientNotFound
@@ -320,6 +323,40 @@ func validateClientScopesFor(scopes []string, actuation bool) error {
 		if !auth.IsSupportedScopeFor(sc, actuation) {
 			return fmt.Errorf("unknown scope %q (supported: %s)", sc, strings.Join(auth.SupportedScopesFor(actuation), ", "))
 		}
+	}
+	return nil
+}
+
+// EnsureConsoleAssistantClient provisions the in-process client on first consent.
+// No redirect is registered and even the service discards the cleartext secret.
+// A registration from before the reservation must never be adopted as a browser client.
+func EnsureConsoleAssistantClient(ctx context.Context, store *iam.Store) error {
+	const id = auth.ConsoleAssistantClientID
+	c, err := store.OAuthClientByClientId(ctx, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		_, hash, err := generateClientSecret()
+		if err != nil {
+			return err
+		}
+		c = &iam.OAuthClient{
+			ClientId: id, Enabled: true, SecretHash: hash, Scopes: []string{auth.ScopeActAlarms},
+		}
+		if err := store.CreateOAuthClient(ctx, c); err != nil {
+			if !rdb.IsUniqueViolation(err) {
+				return err
+			}
+			// A concurrent first consent on another replica won the insert.
+			c, err = store.OAuthClientByClientId(ctx, id)
+			if err != nil {
+				return err
+			}
+		}
+	} else if err != nil {
+		return err
+	}
+	if !c.Enabled || !c.IsConfidential() || len(c.RedirectURIs) != 0 ||
+		len(c.Scopes) != 1 || c.Scopes[0] != auth.ScopeActAlarms {
+		return auth.ErrForbidden
 	}
 	return nil
 }
