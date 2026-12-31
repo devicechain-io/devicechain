@@ -223,7 +223,8 @@ type buildingDraft struct {
 	api *model.Api
 }
 
-func (r *buildingDraft) Document() string  { return string(r.b.Draft) }
+func (r *buildingDraft) Document() (string, error) { return model.CompactPlan(r.b.Draft) }
+
 func (r *buildingDraft) UpdatedAt() string { return *util.FormatTime(r.b.UpdatedAt) }
 
 func (r *buildingDraft) SeveralFloors() bool { return model.BuildingV2Writes() }
@@ -254,7 +255,11 @@ func (r *SchemaResolver) BuildingVersion(ctx context.Context, a struct {
 	if err != nil {
 		return nil, err
 	}
-	return new(string(v.Document)), nil
+	doc, err := model.CompactPlan(v.Document)
+	if err != nil {
+		return nil, err
+	}
+	return &doc, nil
 }
 
 func (r *SchemaResolver) buildingWriter(ctx context.Context, positions bool) (string, error) {

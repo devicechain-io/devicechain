@@ -19,6 +19,7 @@ import (
 	gql "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -347,20 +348,31 @@ func TestBuildingPinReply(t *testing.T) {
 }
 
 func TestBuildingPreview(t *testing.T) {
-	ctx, _ := buildingWire(t)
+	ctx, api := buildingWire(t)
 	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
 	require.NotEmpty(t, s.Exec(ctx, buildingPin, "", nil).Errors)
 	require.Empty(t, s.Exec(ctx, buildingQuery, "", nil).Errors)
-	for _, value := range []string{"", "false", "invalid"} {
-		t.Setenv("DC_BUILDINGS_PREVIEW", value)
-		off := s.Exec(ctx, buildingQuery, "", nil)
-		require.Len(t, off.Errors, 1)
-		require.Equal(t, "FEATURE_SWITCHED_OFF", off.Errors[0].Extensions["code"])
-		// Without the rights the refusal is the same as when the feature is on.
-		denied := s.Exec(auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme"}), buildingQuery, "", nil)
-		require.Len(t, denied.Errors, 1)
-		require.Equal(t, "FORBIDDEN", denied.Errors[0].Extensions["code"])
-	}
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		require.Empty(t, s.Exec(ctx, buildingPin, "", nil).Errors)
+		unpin := `mutation {unplaceDevice(request:{building:"hq",version:1,expectedEpoch:"1",deviceToken:"meter"})}`
+		for _, value := range []string{"", "false", "invalid"} {
+			t.Setenv("DC_BUILDINGS_PREVIEW", value)
+			for _, request := range []string{buildingQuery, buildingPin, unpin} {
+				off := s.Exec(ctx, request, "", nil)
+				require.Len(t, off.Errors, 1, request)
+				require.Equal(t, "FEATURE_SWITCHED_OFF", off.Errors[0].Extensions["code"], request)
+			}
+			// Without the rights the refusal is the same as when the feature is on.
+			denied := s.Exec(auth.WithClaims(ctx, &auth.Claims{TokenType: auth.TokenTypeAccess, Tenant: "acme"}), buildingQuery, "", nil)
+			require.Len(t, denied.Errors, 1)
+			require.Equal(t, "FORBIDDEN", denied.Errors[0].Extensions["code"])
+		}
+		// Nothing moved while it was off, and the switch alone decided it.
+		t.Setenv("DC_BUILDINGS_PREVIEW", "true")
+		require.Empty(t, s.Exec(ctx, unpin, "", nil).Errors)
+	})
 }
 
 func TestBuildingSingleFloorRefusal(t *testing.T) {
@@ -469,6 +481,58 @@ func TestBuildingDraftSingleRead(t *testing.T) {
 	require.NoError(t, json.Unmarshal(res.Data, &reply))
 	require.JSONEq(t, string(b.Draft), reply.BuildingDraft.Document)
 	require.Equal(t, *gql.FormatTime(b.UpdatedAt), reply.BuildingDraft.UpdatedAt)
+}
+
+// PostgreSQL spaces jsonb out, which takes a plan just under 1 MiB over it. What a client reads,
+// from the draft or from a version, must still be accepted when it is saved back unchanged.
+func TestBuildingLargePlanRoundTrip(t *testing.T) {
+	ctx, api := buildingWire(t)
+	const room = `{"key":"a","name":"Lab","kind":"ROOM","polygon":[[0,0],[4,0],[4,4],[0,4]]}`
+	rooms := make([]string, 2000)
+	for i := range rooms {
+		x, y := float64(i%50)+0.125, float64(i/50)+0.125
+		rooms[i] = fmt.Sprintf(`{"key":"r%d","name":"%s","kind":"ROOM","polygon":[[%g,%g],[%g,%g],[%g,%g],[%g,%g],[%g,%g]]}`,
+			i, strings.Repeat("界", 128), x, y, x+0.5, y, x+0.5, y+0.5, x+0.25, y+0.75, x, y+0.5)
+	}
+	doc := strings.Replace(buildingDoc, room, strings.Join(rooms, ","), 1)
+	doc = strings.Replace(doc, `"metresPerPixel":0.1`, `"metresPerPixel":1`, 1)
+	b, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	b, err = api.SaveBuildingDraft(ctx, "hq", *gql.FormatTime(b.UpdatedAt), doc)
+	require.NoError(t, err)
+	compact := string(b.Draft)
+	spaced := strings.NewReplacer(",", ", ", ":", ": ").Replace(compact)
+	require.Less(t, len(compact), 1<<20)
+	require.Greater(t, len(spaced), 1<<20)
+	db := api.RDB.DB(ctx)
+	require.NoError(t, db.Model(b).UpdateColumn("draft", datatypes.JSON(spaced)).Error)
+	require.NoError(t, db.Model(&model.BuildingVersion{}).Where("building_id = ?", b.ID).UpdateColumn("document", datatypes.JSON(spaced)).Error)
+
+	s := gql.MustParseSchema(SchemaContent, &SchemaResolver{})
+	res := s.Exec(ctx, `{buildingDraft(token:"hq"){document updatedAt} buildingVersion(token:"hq",version:1)}`, "", nil)
+	require.Empty(t, res.Errors)
+	var reply struct {
+		BuildingDraft   struct{ Document, UpdatedAt string }
+		BuildingVersion string
+	}
+	require.NoError(t, json.Unmarshal(res.Data, &reply))
+	at := reply.BuildingDraft.UpdatedAt
+	synctest.Test(t, func(t *testing.T) {
+		pods := []model.SnapshotScalePod{{UID: "self", Image: "dm", ImageID: "dm@sha256:one", OptedIn: true}}
+		confirmBuildingPods(t, ctx, api, &pods)
+		for name, read := range map[string]string{"draft": reply.BuildingDraft.Document, "version": reply.BuildingVersion} {
+			res := s.Exec(ctx, `mutation($at:String!,$doc:String!){saveBuildingDraft(token:"hq",expectedUpdatedAt:$at,document:$doc){updatedAt}}`, "", map[string]any{"at": at, "doc": read})
+			require.Empty(t, res.Errors, name)
+			var saved struct {
+				SaveBuildingDraft struct{ UpdatedAt string }
+			}
+			require.NoError(t, json.Unmarshal(res.Data, &saved))
+			at = saved.SaveBuildingDraft.UpdatedAt
+			b, err := api.BuildingByToken(ctx, "hq")
+			require.NoError(t, err)
+			require.Equal(t, compact, string(b.Draft), name)
+		}
+	})
 }
 
 // The editor offers further floors only where a save would be accepted.

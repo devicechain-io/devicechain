@@ -99,6 +99,23 @@ func checkViewScope(t *testing.T, f viewFixture) {
 	f.miss(t, scopedMemberCtx(f.b.TenantId, "customer:neighbor"), "hq")
 	_, err := f.api.PublishedBuilding(f.member, "hq")
 	require.ErrorIs(t, err, auth.ErrScopeUnsupported)
+
+	// A publication that changes only the room this member does not see must not show in
+	// their version. The tenant-wide one advances.
+	ctx := f.db.Statement.Context
+	b, err := f.api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	plan, _, err := readBuildingDocument(b.Draft, true)
+	require.NoError(t, err)
+	hidden := &plan.Floors[0].Rooms[0]
+	require.Equal(t, all.Rooms[0].Key, hidden.Key)
+	hidden.Polygon = []planPoint{{0, 0}, {3, 0}, {3, 3}, {0, 3}}
+	_, err = f.api.PublishBuilding(ctx, "hq", storePlan(t, f.api, ctx, b, *plan), b.PlacementEpoch, "editor")
+	require.NoError(t, err)
+	after := f.read(t, ctx)
+	require.NotEqual(t, all.Rooms[0].OutlineMm, after.Rooms[0].OutlineMm)
+	require.Equal(t, []string{"1", "2"}, []string{all.Version, after.Version})
+	require.Equal(t, got, f.read(t, f.member))
 }
 
 func TestBuildingViewUntracked(t *testing.T) {

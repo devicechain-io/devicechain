@@ -431,6 +431,11 @@ changes such a room cannot be published. Switch it off before, or together with,
 switch it on again. Rooms already used in rules keep raising alarms then too. To end that, take the geofence out of
 the rule and publish the profile.
 
+Before you switch `buildingsPreview.enabled` off, delete the buildings that were never published and that
+you do not want to keep. While building plans are on, deleting a building also removes its pictures. A building that
+stays keeps its local frame and its linked areas in use. To clean up later, switch building plans on again, delete
+those buildings, and switch the plans off.
+
 A backup of the database does not contain the pictures. Back up the
 [object store](../deployment/disaster-recovery.md#object-store-backup) too. For how a values file works,
 see [Tuning an instance](../deployment/tuning-an-instance.md).

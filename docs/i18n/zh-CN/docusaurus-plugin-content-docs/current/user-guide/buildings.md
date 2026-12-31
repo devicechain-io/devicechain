@@ -280,6 +280,8 @@ sidebar_position: 10.5
 
 关闭开关不会删除任何内容。关闭 `buildingsPreview.v2Writes` 后，多楼层平面图仍可查看，也可以在其中放置设备，但无法更改图纸。关闭 `buildingsPreview.roomFences` 后，已用于规则的房间仍会触发告警。你可以停止使用它们，但不能添加其他房间，也无法发布会更改此类房间的平面图。请在关闭 `buildingsPreview.v3Writes` 或 `zones3dPreview.enabled` 之前或同时关闭它。关闭 `buildingsPreview.enabled` 后，在你重新启用之前不会显示任何平面图。即使这样，已在规则中使用的房间仍会继续触发告警。要停止告警，请从规则中移除该地理围栏并发布配置文件。
 
+关闭 `buildingsPreview.enabled` 之前，请删除从未发布且不想保留的建筑。建筑平面图功能启用时，删除建筑也会移除其图片。保留下来的建筑会继续占用其局部坐标系和关联的区域。如需日后清理，请重新启用建筑平面图功能，删除这些建筑，然后再将该功能关闭。
+
 数据库备份不包含图片。请同时备份[对象存储](../deployment/disaster-recovery.md#object-store-backup)。关于 values 文件的用法，参见[调优实例](../deployment/tuning-an-instance.md)。
 
 ## 相关内容

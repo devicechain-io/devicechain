@@ -1340,7 +1340,9 @@ areas3dPreview:
 # building changes are accepted, and the instance object store, which holds the floor pictures:
 # device-management then mounts the same volume as user-management, or uses the same bucket. On a
 # ReadWriteOnce volume the chart refuses unless every pod that mounts it runs on one node. Turn it
-# on in an upgrade of its own, after every device-management pod runs this release.
+# on in an upgrade of its own, after every device-management pod runs this release. Before you turn
+# it off, delete the drafts you do not want, which also removes their pictures; to clean up later,
+# turn it on again.
 buildingsPreview:
   enabled: false
   # Enable separately after every reader and recovery tool supports stacked floors.

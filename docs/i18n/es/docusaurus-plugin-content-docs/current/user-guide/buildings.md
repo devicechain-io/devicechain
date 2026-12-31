@@ -445,6 +445,11 @@ pero no añadir otras, y no se puede publicar un plano que cambie una sala así.
 `buildingsPreview.enabled` no se muestra ningún plano hasta que lo actives de nuevo. Las salas que ya se usan en
 reglas siguen generando alarmas también entonces. Para terminarlo, quita la geocerca de la regla y publica el perfil.
 
+Antes de desactivar `buildingsPreview.enabled`, elimina los edificios que nunca se publicaron y que no quieras
+conservar. Mientras los planos de edificios están activados, al eliminar un edificio también se borran sus imágenes. Un
+edificio que se queda mantiene en uso su marco local y las áreas vinculadas. Para limpiar más tarde, vuelve a activar
+los planos de edificios, elimina esos edificios y desactiva los planos de nuevo.
+
 Una copia de seguridad de la base de datos no contiene las imágenes. Haz también una copia del
 [almacén de objetos](../deployment/disaster-recovery.md#object-store-backup). Para saber cómo funciona un
 archivo de valores, consulta [Ajustar una instancia](../deployment/tuning-an-instance.md).
