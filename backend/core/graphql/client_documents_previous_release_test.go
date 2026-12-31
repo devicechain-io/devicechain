@@ -94,6 +94,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "liveAveragesEnabled",
 		Why:    "An older pod publishes no averages. liveAveragesEnabled recognises its refusal and answers false, so the formula editor says that an average works on stored readings only.",
 	},
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#LiveAverageUsage": {
+		Probe:  "frontend/apps/console/src/lib/api/event-processing.ts",
+		Symbol: "liveAverageUsage",
+		Why:    "An older pod computes no averages. liveAverageUsage recognises its refusal and answers null, and the formula editor shows no usage.",
+	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ReviewZone": {
 		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
 		Symbol: "servedAfterUpgrade",

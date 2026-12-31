@@ -799,6 +799,14 @@ the failed-event replay resolver probe was denied
 
 ## `devicechain.event-processing`
 
+### DetectAveragePartitionFull {#detectaveragepartitionfull}
+
+**Severity:** `warning` · **Rule group:** `devicechain.event-processing`
+
+A live average partition has reached its limit
+
+**What it means and what to do.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
+
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 
 **Severity:** `critical` · **Rule group:** `devicechain.event-processing`

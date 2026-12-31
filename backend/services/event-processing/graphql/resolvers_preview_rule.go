@@ -152,7 +152,7 @@ func (r *SchemaResolver) PreviewRule(ctx context.Context, args struct{ Input pre
 	if cerr != nil {
 		return failedPreview(cerr...), nil
 	}
-	draft, derr := draftResolution(in.DraftMetrics, false)
+	draft, derr := draftResolution(in.DraftMetrics, r.AverageUsage != nil)
 	if derr != nil {
 		return failedPreview(derr...), nil
 	}

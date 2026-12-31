@@ -799,6 +799,14 @@ el broker denegó la comprobación del resolvedor de repetición de eventos fall
 
 ## `devicechain.event-processing`
 
+### DetectAveragePartitionFull {#detectaveragepartitionfull}
+
+**Gravedad:** `warning` · **Grupo de reglas:** `devicechain.event-processing`
+
+A live average partition has reached its limit
+
+**Qué significa y qué hacer.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
+
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 
 **Gravedad:** `critical` · **Grupo de reglas:** `devicechain.event-processing`
