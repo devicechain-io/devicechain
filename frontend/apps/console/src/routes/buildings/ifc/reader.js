@@ -345,7 +345,8 @@ function extract(api, model) {
   }
 
   const text = (value) => (typeof value?.value === 'string' ? [...value.value.slice(0, 2 * MOST_CHARACTERS)].slice(0, MOST_CHARACTERS).join('') : null);
-  const global = (value) => (/^[0-9A-Za-z_$]{22}$/.test(value?.value) ? value.value : null);
+  // 22 digits of 6 bits for 128 bits: the first is 3 at most.
+  const global = (value) => (/^[0-3][0-9A-Za-z_$]{21}$/.test(value?.value) ? value.value : null);
 
   const storeyIds = ids(WebIFC.IFCBUILDINGSTOREY, MOST_STOREYS);
   const spaceIds = ids(WebIFC.IFCSPACE, MOST_SPACES);

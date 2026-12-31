@@ -10,6 +10,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { newPlan } from '../plan-document';
+import { indexOf, plainLandmarks, previewOf, withRooms } from './preview';
 import NOTICE from '../../../../public/building-import/web-ifc-notice.txt?raw';
 import PIN from './web-ifc/web-ifc.json';
 
@@ -68,6 +70,22 @@ describe('the vendored reader', () => {
       spaces: [space('00', 'Hall', 0, 10, 5, 0, 30, 3, box(6, 4)), space('01', 'Ell', 0, 16.92820324, 9, 0, 30, 2.5, ELL),
         space('10', 'Loft', 1, 10.616025404, 5.933012702, 3.2, 30, 2.4, box(3, 2))],
     });
+  });
+
+  it('gives no ID of more than 128 bits, so its room is never taken, the first time or again', async () => {
+    const text = new TextDecoder().decode(sample('mm-rotated'));
+    const over = `4${'0'.repeat(21)}`;
+    expect(text.split('2aaaaaaaaaaaaaaaaaaa01')).toHaveLength(2);
+    const answer = await worker().ask(new TextEncoder().encode(text.replace('2aaaaaaaaaaaaaaaaaaa01', over)));
+    const marks = plainLandmarks([answer.spaces[0].outline]);
+    const plan = newPlan({ id: '91', token: 'site', revision: 2, latitude: 51.1, longitude: -1, elevationMeters: 45.25, yawDegrees: 20 } as Parameters<typeof newPlan>[0], 'Ground');
+    const ell = { space: 1, reason: 'unidentified' };
+
+    const first = previewOf(answer, 0, marks, plan)!;
+    expect(first).toMatchObject({ rooms: [{ space: 0, key: indexOf(answer).keys[0] }], rejected: [ell], unsure: true });
+    const again = previewOf(answer, 0, marks, withRooms(plan, first))!;
+    expect(again).toMatchObject({ rooms: [], rejected: [ell], unchanged: 1, changed: [], missing: [], unresolved: [], unsure: true });
+    expect(answer.spaces[1].id).toBeNull();
   });
 
   it('names no building for a storey when two buildings have one ID, or the storey is in two', async () => {

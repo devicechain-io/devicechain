@@ -43,7 +43,8 @@ function checked(said: unknown): FileAnswer {
     return Array.isArray(value) && value.length <= most && (value as T[]).every(right);
   }
   const nullOr = (value: unknown, right: (value: unknown) => boolean) => value === null || right(value);
-  const id = (value: unknown) => typeof value === 'string' && /^[0-9A-Za-z_$]{22}$/.test(value);
+  // 22 digits of 6 bits for 128 bits: the first is 3 at most.
+  const id = (value: unknown) => typeof value === 'string' && /^[0-3][0-9A-Za-z_$]{21}$/.test(value);
   const name = (value: unknown) => typeof value === 'string' && value.length <= 256 && [...value].length <= 128;
   const number = (value: unknown) => Number.isFinite(value);
   const corner = (value: unknown) => Array.isArray(value) && value.length === 2 && value.every(number);

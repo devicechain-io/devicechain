@@ -162,6 +162,7 @@ describe('readFile', () => {
     ['of a storey carrying something else', storey({ more: 1 })],
     ['of a storey at no height', storey({ elevation: '1' })],
     ['of an id that is not one', space({ id: '<b>' })],
+    ['of an id of more than 128 bits', space({ id: `4${'0'.repeat(21)}` })],
     ['of a name that is not text', space({ name: 1 })],
     ['of a name that is too long', space({ number: 'x'.repeat(257) })],
     ['of a name of 129 characters', space({ number: 'x'.repeat(129) })],
