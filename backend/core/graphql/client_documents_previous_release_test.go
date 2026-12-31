@@ -89,6 +89,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "ssoRequest",
 		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
 	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SetOidcRoleMappings": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves setIdpRoleMappings without expectedMappings. ssoRequest recognises that refusal and the page says the save is available after the upgrade; leaving the argument out could undo another person's change.",
+	},
 	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SamlRoleMappings": {
 		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
 		Symbol: "ssoRequest",

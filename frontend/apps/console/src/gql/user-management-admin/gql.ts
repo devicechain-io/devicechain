@@ -94,16 +94,16 @@ type Documents = {
     "\n  mutation DeleteSamlConnection($token: String!) {\n    deleteSamlConnection(token: $token)\n  }\n": typeof types.DeleteSamlConnectionDocument,
     "\n  mutation LinkIdentity($email: String!, $connection: String!, $subject: String!) {\n    linkIdentity(email: $email, connection: $connection, subject: $subject)\n  }\n": typeof types.LinkIdentityDocument,
     "\n  mutation UnlinkIdentity($email: String!, $connection: String!) {\n    unlinkIdentity(email: $email, connection: $connection)\n  }\n": typeof types.UnlinkIdentityDocument,
-    "\n  query ScimDirectory($token: String!) {\n    scimDirectory(token: $token) {\n      tenant\n      endpoint\n      grantsFromScim\n      userCount\n      groupCount\n      createdAt\n      tokens {\n        id\n        createdAt\n        createdBy\n        expiresAt\n        revokedAt\n      }\n    }\n  }\n": typeof types.ScimDirectoryDocument,
+    "\n  query ScimDirectory($token: String!) {\n    scimDirectory(token: $token) {\n      id\n      tenant\n      endpoint\n      grantsFromScim\n      userCount\n      groupCount\n      createdAt\n      tokens {\n        id\n        createdAt\n        createdBy\n        expiresAt\n        revokedAt\n      }\n    }\n  }\n": typeof types.ScimDirectoryDocument,
     "\n  mutation CreateScimDirectory($token: String!) {\n    createScimDirectory(token: $token) {\n      tenant\n    }\n  }\n": typeof types.CreateScimDirectoryDocument,
-    "\n  mutation IssueScimToken($token: String!, $expiresInDays: Int!) {\n    issueScimToken(token: $token, expiresInDays: $expiresInDays) {\n      value\n    }\n  }\n": typeof types.IssueScimTokenDocument,
+    "\n  mutation IssueScimToken($token: String!, $directory: ID!, $expiresInDays: Int!) {\n    issueScimToken(token: $token, directory: $directory, expiresInDays: $expiresInDays) {\n      id\n      value\n    }\n  }\n": typeof types.IssueScimTokenDocument,
     "\n  mutation RevokeScimToken($token: String!, $tokenId: ID!) {\n    revokeScimToken(token: $token, tokenId: $tokenId)\n  }\n": typeof types.RevokeScimTokenDocument,
-    "\n  mutation SetScimGrants($token: String!, $enabled: Boolean!) {\n    setScimGrants(token: $token, enabled: $enabled) {\n      tenant\n    }\n  }\n": typeof types.SetScimGrantsDocument,
-    "\n  mutation DeleteScimDirectory($token: String!, $confirm: String!) {\n    deleteScimDirectory(token: $token, confirm: $confirm)\n  }\n": typeof types.DeleteScimDirectoryDocument,
+    "\n  mutation SetScimGrants($token: String!, $directory: ID!, $enabled: Boolean!) {\n    setScimGrants(token: $token, directory: $directory, enabled: $enabled) {\n      tenant\n    }\n  }\n": typeof types.SetScimGrantsDocument,
+    "\n  mutation DeleteScimDirectory($token: String!, $directory: ID!, $confirm: String!) {\n    deleteScimDirectory(token: $token, directory: $directory, confirm: $confirm)\n  }\n": typeof types.DeleteScimDirectoryDocument,
     "\n  query OidcRoleMappings($token: String!) {\n    idpConnection(token: $token) {\n      roleMappings {\n        tenant\n        group\n        role\n        fullAuthority\n      }\n    }\n  }\n": typeof types.OidcRoleMappingsDocument,
     "\n  query SamlRoleMappings($token: String!) {\n    samlConnection(token: $token) {\n      roleMappings {\n        tenant\n        group\n        role\n        fullAuthority\n      }\n    }\n  }\n": typeof types.SamlRoleMappingsDocument,
-    "\n  mutation SetOidcRoleMappings($token: String!, $tenant: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {\n    setIdpRoleMappings(connection: $token, tenant: $tenant, mappings: $mappings, acknowledgeFullAuthority: $acknowledgeFullAuthority) {\n      token\n    }\n  }\n": typeof types.SetOidcRoleMappingsDocument,
-    "\n  mutation SetSamlRoleMappings($token: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {\n    setSamlRoleMappings(token: $token, mappings: $mappings, acknowledgeFullAuthority: $acknowledgeFullAuthority) {\n      token\n    }\n  }\n": typeof types.SetSamlRoleMappingsDocument,
+    "\n  mutation SetOidcRoleMappings(\n    $token: String!\n    $tenant: String!\n    $mappings: [IdpRoleMappingInput!]!\n    $expectedMappings: [IdpRoleMappingInput!]!\n    $acknowledgeFullAuthority: Boolean\n  ) {\n    setIdpRoleMappings(\n      connection: $token\n      tenant: $tenant\n      mappings: $mappings\n      expectedMappings: $expectedMappings\n      acknowledgeFullAuthority: $acknowledgeFullAuthority\n    ) {\n      token\n    }\n  }\n": typeof types.SetOidcRoleMappingsDocument,
+    "\n  mutation SetSamlRoleMappings(\n    $token: String!\n    $mappings: [IdpRoleMappingInput!]!\n    $expectedMappings: [IdpRoleMappingInput!]!\n    $acknowledgeFullAuthority: Boolean\n  ) {\n    setSamlRoleMappings(\n      token: $token\n      mappings: $mappings\n      expectedMappings: $expectedMappings\n      acknowledgeFullAuthority: $acknowledgeFullAuthority\n    ) {\n      token\n    }\n  }\n": typeof types.SetSamlRoleMappingsDocument,
 };
 const documents: Documents = {
     "\n  query Identities {\n    identities {\n      id\n      email\n      firstName\n      lastName\n      enabled\n      systemRoles\n      # Whether the identity has two-factor authentication on (a password sign-in asks for a code).\n      mfaEnabled\n      memberships {\n        tenant\n        enabled\n        roles\n      }\n      createdAt\n      updatedAt\n    }\n  }\n": types.IdentitiesDocument,
@@ -185,16 +185,16 @@ const documents: Documents = {
     "\n  mutation DeleteSamlConnection($token: String!) {\n    deleteSamlConnection(token: $token)\n  }\n": types.DeleteSamlConnectionDocument,
     "\n  mutation LinkIdentity($email: String!, $connection: String!, $subject: String!) {\n    linkIdentity(email: $email, connection: $connection, subject: $subject)\n  }\n": types.LinkIdentityDocument,
     "\n  mutation UnlinkIdentity($email: String!, $connection: String!) {\n    unlinkIdentity(email: $email, connection: $connection)\n  }\n": types.UnlinkIdentityDocument,
-    "\n  query ScimDirectory($token: String!) {\n    scimDirectory(token: $token) {\n      tenant\n      endpoint\n      grantsFromScim\n      userCount\n      groupCount\n      createdAt\n      tokens {\n        id\n        createdAt\n        createdBy\n        expiresAt\n        revokedAt\n      }\n    }\n  }\n": types.ScimDirectoryDocument,
+    "\n  query ScimDirectory($token: String!) {\n    scimDirectory(token: $token) {\n      id\n      tenant\n      endpoint\n      grantsFromScim\n      userCount\n      groupCount\n      createdAt\n      tokens {\n        id\n        createdAt\n        createdBy\n        expiresAt\n        revokedAt\n      }\n    }\n  }\n": types.ScimDirectoryDocument,
     "\n  mutation CreateScimDirectory($token: String!) {\n    createScimDirectory(token: $token) {\n      tenant\n    }\n  }\n": types.CreateScimDirectoryDocument,
-    "\n  mutation IssueScimToken($token: String!, $expiresInDays: Int!) {\n    issueScimToken(token: $token, expiresInDays: $expiresInDays) {\n      value\n    }\n  }\n": types.IssueScimTokenDocument,
+    "\n  mutation IssueScimToken($token: String!, $directory: ID!, $expiresInDays: Int!) {\n    issueScimToken(token: $token, directory: $directory, expiresInDays: $expiresInDays) {\n      id\n      value\n    }\n  }\n": types.IssueScimTokenDocument,
     "\n  mutation RevokeScimToken($token: String!, $tokenId: ID!) {\n    revokeScimToken(token: $token, tokenId: $tokenId)\n  }\n": types.RevokeScimTokenDocument,
-    "\n  mutation SetScimGrants($token: String!, $enabled: Boolean!) {\n    setScimGrants(token: $token, enabled: $enabled) {\n      tenant\n    }\n  }\n": types.SetScimGrantsDocument,
-    "\n  mutation DeleteScimDirectory($token: String!, $confirm: String!) {\n    deleteScimDirectory(token: $token, confirm: $confirm)\n  }\n": types.DeleteScimDirectoryDocument,
+    "\n  mutation SetScimGrants($token: String!, $directory: ID!, $enabled: Boolean!) {\n    setScimGrants(token: $token, directory: $directory, enabled: $enabled) {\n      tenant\n    }\n  }\n": types.SetScimGrantsDocument,
+    "\n  mutation DeleteScimDirectory($token: String!, $directory: ID!, $confirm: String!) {\n    deleteScimDirectory(token: $token, directory: $directory, confirm: $confirm)\n  }\n": types.DeleteScimDirectoryDocument,
     "\n  query OidcRoleMappings($token: String!) {\n    idpConnection(token: $token) {\n      roleMappings {\n        tenant\n        group\n        role\n        fullAuthority\n      }\n    }\n  }\n": types.OidcRoleMappingsDocument,
     "\n  query SamlRoleMappings($token: String!) {\n    samlConnection(token: $token) {\n      roleMappings {\n        tenant\n        group\n        role\n        fullAuthority\n      }\n    }\n  }\n": types.SamlRoleMappingsDocument,
-    "\n  mutation SetOidcRoleMappings($token: String!, $tenant: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {\n    setIdpRoleMappings(connection: $token, tenant: $tenant, mappings: $mappings, acknowledgeFullAuthority: $acknowledgeFullAuthority) {\n      token\n    }\n  }\n": types.SetOidcRoleMappingsDocument,
-    "\n  mutation SetSamlRoleMappings($token: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {\n    setSamlRoleMappings(token: $token, mappings: $mappings, acknowledgeFullAuthority: $acknowledgeFullAuthority) {\n      token\n    }\n  }\n": types.SetSamlRoleMappingsDocument,
+    "\n  mutation SetOidcRoleMappings(\n    $token: String!\n    $tenant: String!\n    $mappings: [IdpRoleMappingInput!]!\n    $expectedMappings: [IdpRoleMappingInput!]!\n    $acknowledgeFullAuthority: Boolean\n  ) {\n    setIdpRoleMappings(\n      connection: $token\n      tenant: $tenant\n      mappings: $mappings\n      expectedMappings: $expectedMappings\n      acknowledgeFullAuthority: $acknowledgeFullAuthority\n    ) {\n      token\n    }\n  }\n": types.SetOidcRoleMappingsDocument,
+    "\n  mutation SetSamlRoleMappings(\n    $token: String!\n    $mappings: [IdpRoleMappingInput!]!\n    $expectedMappings: [IdpRoleMappingInput!]!\n    $acknowledgeFullAuthority: Boolean\n  ) {\n    setSamlRoleMappings(\n      token: $token\n      mappings: $mappings\n      expectedMappings: $expectedMappings\n      acknowledgeFullAuthority: $acknowledgeFullAuthority\n    ) {\n      token\n    }\n  }\n": types.SetSamlRoleMappingsDocument,
 };
 
 /**
@@ -516,7 +516,7 @@ export function graphql(source: "\n  mutation UnlinkIdentity($email: String!, $c
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  query ScimDirectory($token: String!) {\n    scimDirectory(token: $token) {\n      tenant\n      endpoint\n      grantsFromScim\n      userCount\n      groupCount\n      createdAt\n      tokens {\n        id\n        createdAt\n        createdBy\n        expiresAt\n        revokedAt\n      }\n    }\n  }\n"): typeof import('./graphql').ScimDirectoryDocument;
+export function graphql(source: "\n  query ScimDirectory($token: String!) {\n    scimDirectory(token: $token) {\n      id\n      tenant\n      endpoint\n      grantsFromScim\n      userCount\n      groupCount\n      createdAt\n      tokens {\n        id\n        createdAt\n        createdBy\n        expiresAt\n        revokedAt\n      }\n    }\n  }\n"): typeof import('./graphql').ScimDirectoryDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
@@ -524,7 +524,7 @@ export function graphql(source: "\n  mutation CreateScimDirectory($token: String
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  mutation IssueScimToken($token: String!, $expiresInDays: Int!) {\n    issueScimToken(token: $token, expiresInDays: $expiresInDays) {\n      value\n    }\n  }\n"): typeof import('./graphql').IssueScimTokenDocument;
+export function graphql(source: "\n  mutation IssueScimToken($token: String!, $directory: ID!, $expiresInDays: Int!) {\n    issueScimToken(token: $token, directory: $directory, expiresInDays: $expiresInDays) {\n      id\n      value\n    }\n  }\n"): typeof import('./graphql').IssueScimTokenDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
@@ -532,11 +532,11 @@ export function graphql(source: "\n  mutation RevokeScimToken($token: String!, $
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  mutation SetScimGrants($token: String!, $enabled: Boolean!) {\n    setScimGrants(token: $token, enabled: $enabled) {\n      tenant\n    }\n  }\n"): typeof import('./graphql').SetScimGrantsDocument;
+export function graphql(source: "\n  mutation SetScimGrants($token: String!, $directory: ID!, $enabled: Boolean!) {\n    setScimGrants(token: $token, directory: $directory, enabled: $enabled) {\n      tenant\n    }\n  }\n"): typeof import('./graphql').SetScimGrantsDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  mutation DeleteScimDirectory($token: String!, $confirm: String!) {\n    deleteScimDirectory(token: $token, confirm: $confirm)\n  }\n"): typeof import('./graphql').DeleteScimDirectoryDocument;
+export function graphql(source: "\n  mutation DeleteScimDirectory($token: String!, $directory: ID!, $confirm: String!) {\n    deleteScimDirectory(token: $token, directory: $directory, confirm: $confirm)\n  }\n"): typeof import('./graphql').DeleteScimDirectoryDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
@@ -548,11 +548,11 @@ export function graphql(source: "\n  query SamlRoleMappings($token: String!) {\n
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  mutation SetOidcRoleMappings($token: String!, $tenant: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {\n    setIdpRoleMappings(connection: $token, tenant: $tenant, mappings: $mappings, acknowledgeFullAuthority: $acknowledgeFullAuthority) {\n      token\n    }\n  }\n"): typeof import('./graphql').SetOidcRoleMappingsDocument;
+export function graphql(source: "\n  mutation SetOidcRoleMappings(\n    $token: String!\n    $tenant: String!\n    $mappings: [IdpRoleMappingInput!]!\n    $expectedMappings: [IdpRoleMappingInput!]!\n    $acknowledgeFullAuthority: Boolean\n  ) {\n    setIdpRoleMappings(\n      connection: $token\n      tenant: $tenant\n      mappings: $mappings\n      expectedMappings: $expectedMappings\n      acknowledgeFullAuthority: $acknowledgeFullAuthority\n    ) {\n      token\n    }\n  }\n"): typeof import('./graphql').SetOidcRoleMappingsDocument;
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
-export function graphql(source: "\n  mutation SetSamlRoleMappings($token: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {\n    setSamlRoleMappings(token: $token, mappings: $mappings, acknowledgeFullAuthority: $acknowledgeFullAuthority) {\n      token\n    }\n  }\n"): typeof import('./graphql').SetSamlRoleMappingsDocument;
+export function graphql(source: "\n  mutation SetSamlRoleMappings(\n    $token: String!\n    $mappings: [IdpRoleMappingInput!]!\n    $expectedMappings: [IdpRoleMappingInput!]!\n    $acknowledgeFullAuthority: Boolean\n  ) {\n    setSamlRoleMappings(\n      token: $token\n      mappings: $mappings\n      expectedMappings: $expectedMappings\n      acknowledgeFullAuthority: $acknowledgeFullAuthority\n    ) {\n      token\n    }\n  }\n"): typeof import('./graphql').SetSamlRoleMappingsDocument;
 
 
 export function graphql(source: string) {

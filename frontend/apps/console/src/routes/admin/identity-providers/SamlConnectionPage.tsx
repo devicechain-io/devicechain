@@ -80,7 +80,7 @@ function Editor({ connection: c, on, query, onChanged }: {
   const confirm = useConfirm();
   const navigate = useNavigate();
   const { run, busy, error, dismiss } = useAction(onChanged);
-  const locked = busy || query.loading;
+  const locked = busy || query.current === undefined;
   const off = on ? null : t('samlOff', { setting: SAML_SWITCH });
   const missing = samlMissing(c);
   const cannotEnable = off ?? (missing.length > 0 ? t('samlNotReady') : null);
@@ -181,7 +181,7 @@ function Editor({ connection: c, on, query, onChanged }: {
             <AccountsPanel {...panel} />
           </TabsContent>
           <TabsContent value="scim" className="pt-4">
-            <ScimPanel protocol={SAML} connection={c} tenants={c.tenant == null ? [] : [c.tenant]} />
+            <ScimPanel protocol={SAML} connection={c} tenants={c.tenant == null ? [] : [c.tenant]} usable={c.enabled && missing.length === 0} />
           </TabsContent>
         </Tabs>
       </div>

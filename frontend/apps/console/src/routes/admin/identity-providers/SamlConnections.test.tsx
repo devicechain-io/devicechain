@@ -34,6 +34,7 @@ const api = vi.hoisted(() => ({
 const toast = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/api/saml-connections', () => api);
+vi.mock('@/lib/api/scim-directories', () => ({ getScimDirectory: () => Promise.resolve(null) }));
 vi.mock('@/lib/api/admin', () => ({ listTenants: () => Promise.resolve([{ token: 'acme', name: 'Acme' }]) }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ isAuthenticated: false, isIdentityAuthenticated: true }) }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast }) }));
@@ -209,6 +210,27 @@ describe('one SAML connection', () => {
     await open(ready({ enabled: true }));
     fireEvent.click(button('Disable'));
     expect(await screen.findByText(/tenants that require single sign-on.*acme/)).toBeTruthy();
+  });
+
+  it('offers a directory once people can sign in', async () => {
+    api.getSsoPreviews.mockResolvedValue({ saml: true, scim: true });
+    for (const [c, off] of [[ready(), true], [connection({ enabled: true }), true], [ready({ enabled: true }), false]] as const) {
+      await open(c, 'Directory (SCIM)');
+      expect(((await screen.findByRole('button', { name: 'Create directory' })) as HTMLButtonElement).disabled).toBe(off);
+      cleanup();
+    }
+  });
+
+  it('writes nothing after a failed re-read until a Retry succeeds', async () => {
+    await open(ready());
+    api.enableSamlConnection.mockRejectedValue(new Error('connection lost'));
+    api.getSamlConnection.mockRejectedValueOnce(new Error('down'));
+    fireEvent.click(button('Enable'));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    expect([button('Enable').disabled, button('Delete').disabled]).toEqual([true, true]);
+    fireEvent.click(retry);
+    await settled();
+    expect(button('Enable').disabled).toBe(false);
   });
 
   it('while SAML is off, adds no trust and still takes access away', async () => {

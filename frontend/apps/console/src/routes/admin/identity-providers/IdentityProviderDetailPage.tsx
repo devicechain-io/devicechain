@@ -197,7 +197,7 @@ function Editor({
             <DomainsPanel key={contentKey} connection={c} reading={reading} onChanged={onChanged} />
           </TabsContent>
           <TabsContent value="scim" className="pt-4">
-            <ScimPanel protocol={OIDC} connection={c} tenants={c.kind === 'instance' ? [] : c.tenants} />
+            <ScimPanel protocol={OIDC} connection={c} tenants={c.kind === 'instance' ? [] : c.tenants} usable={c.enabled && c.discovery.approved} />
           </TabsContent>
         </Tabs>
       </div>

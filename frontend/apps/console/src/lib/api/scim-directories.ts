@@ -3,8 +3,11 @@
 
 // The SCIM directory of a connection of either protocol: what a provider writes a tenant's people
 // and groups into. Also the group mappings of that tenant, which decide what its groups grant.
+//
+// 🔴 A WRITE SAYS WHAT THE PERSON SAW: the directory's ID, or the list of mappings it replaces. The
+// connection can have another directory by now, for another tenant; the server then refuses.
 import { graphql } from '@/gql/user-management-admin';
-import type { IdpRoleMappingInput, ScimDirectoryQuery } from '@/gql/user-management-admin/graphql';
+import type { IdpRoleMappingInput, IssueScimTokenMutation, ScimDirectoryQuery } from '@/gql/user-management-admin/graphql';
 import { ssoRequest } from './sso-request';
 
 export type ScimDirectory = NonNullable<ScimDirectoryQuery['scimDirectory']>;
@@ -15,6 +18,7 @@ export type ConnectionProtocol = 'oidc' | 'saml';
 const SCIM_DIRECTORY = graphql(`
   query ScimDirectory($token: String!) {
     scimDirectory(token: $token) {
+      id
       tenant
       endpoint
       grantsFromScim
@@ -49,16 +53,19 @@ export async function createScimDirectory(token: string): Promise<void> {
 }
 
 const ISSUE_SCIM_TOKEN = graphql(`
-  mutation IssueScimToken($token: String!, $expiresInDays: Int!) {
-    issueScimToken(token: $token, expiresInDays: $expiresInDays) {
+  mutation IssueScimToken($token: String!, $directory: ID!, $expiresInDays: Int!) {
+    issueScimToken(token: $token, directory: $directory, expiresInDays: $expiresInDays) {
+      id
       value
     }
   }
 `);
 
-/** The value, which nothing can read again. */
-export async function issueScimToken(token: string, expiresInDays: number): Promise<string> {
-  return (await ssoRequest(ISSUE_SCIM_TOKEN, { token, expiresInDays })).issueScimToken.value;
+export type IssuedScimToken = IssueScimTokenMutation['issueScimToken'];
+
+/** The ID, as the directory lists it, and the value, which nothing can read again. */
+export async function issueScimToken(token: string, directory: string, expiresInDays: number): Promise<IssuedScimToken> {
+  return (await ssoRequest(ISSUE_SCIM_TOKEN, { token, directory, expiresInDays })).issueScimToken;
 }
 
 const REVOKE_SCIM_TOKEN = graphql(`
@@ -72,26 +79,26 @@ export async function revokeScimToken(token: string, tokenId: string): Promise<v
 }
 
 const SET_SCIM_GRANTS = graphql(`
-  mutation SetScimGrants($token: String!, $enabled: Boolean!) {
-    setScimGrants(token: $token, enabled: $enabled) {
+  mutation SetScimGrants($token: String!, $directory: ID!, $enabled: Boolean!) {
+    setScimGrants(token: $token, directory: $directory, enabled: $enabled) {
       tenant
     }
   }
 `);
 
-export async function setScimGrants(token: string, enabled: boolean): Promise<void> {
-  await ssoRequest(SET_SCIM_GRANTS, { token, enabled });
+export async function setScimGrants(token: string, directory: string, enabled: boolean): Promise<void> {
+  await ssoRequest(SET_SCIM_GRANTS, { token, directory, enabled });
 }
 
 const DELETE_SCIM_DIRECTORY = graphql(`
-  mutation DeleteScimDirectory($token: String!, $confirm: String!) {
-    deleteScimDirectory(token: $token, confirm: $confirm)
+  mutation DeleteScimDirectory($token: String!, $directory: ID!, $confirm: String!) {
+    deleteScimDirectory(token: $token, directory: $directory, confirm: $confirm)
   }
 `);
 
 /** `confirm` is what the person entered: the server compares it with the ID and the name, too. */
-export async function deleteScimDirectory(token: string, confirm: string): Promise<void> {
-  await ssoRequest(DELETE_SCIM_DIRECTORY, { token, confirm });
+export async function deleteScimDirectory(token: string, directory: string, confirm: string): Promise<void> {
+  await ssoRequest(DELETE_SCIM_DIRECTORY, { token, directory, confirm });
 }
 
 const OIDC_ROLE_MAPPINGS = graphql(`
@@ -130,29 +137,52 @@ export async function getRoleMappings(protocol: ConnectionProtocol, token: strin
 }
 
 const SET_OIDC_ROLE_MAPPINGS = graphql(`
-  mutation SetOidcRoleMappings($token: String!, $tenant: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {
-    setIdpRoleMappings(connection: $token, tenant: $tenant, mappings: $mappings, acknowledgeFullAuthority: $acknowledgeFullAuthority) {
+  mutation SetOidcRoleMappings(
+    $token: String!
+    $tenant: String!
+    $mappings: [IdpRoleMappingInput!]!
+    $expectedMappings: [IdpRoleMappingInput!]!
+    $acknowledgeFullAuthority: Boolean
+  ) {
+    setIdpRoleMappings(
+      connection: $token
+      tenant: $tenant
+      mappings: $mappings
+      expectedMappings: $expectedMappings
+      acknowledgeFullAuthority: $acknowledgeFullAuthority
+    ) {
       token
     }
   }
 `);
 
 const SET_SAML_ROLE_MAPPINGS = graphql(`
-  mutation SetSamlRoleMappings($token: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {
-    setSamlRoleMappings(token: $token, mappings: $mappings, acknowledgeFullAuthority: $acknowledgeFullAuthority) {
+  mutation SetSamlRoleMappings(
+    $token: String!
+    $mappings: [IdpRoleMappingInput!]!
+    $expectedMappings: [IdpRoleMappingInput!]!
+    $acknowledgeFullAuthority: Boolean
+  ) {
+    setSamlRoleMappings(
+      token: $token
+      mappings: $mappings
+      expectedMappings: $expectedMappings
+      acknowledgeFullAuthority: $acknowledgeFullAuthority
+    ) {
       token
     }
   }
 `);
 
-/** Replaces the whole list. */
+/** Replaces the whole list, if it still is `expectedMappings`. */
 export async function setRoleMappings(
   protocol: ConnectionProtocol,
   token: string,
   tenant: string,
   mappings: IdpRoleMappingInput[],
+  expectedMappings: IdpRoleMappingInput[],
   acknowledgeFullAuthority: boolean,
 ): Promise<void> {
-  if (protocol === 'saml') await ssoRequest(SET_SAML_ROLE_MAPPINGS, { token, mappings, acknowledgeFullAuthority });
-  else await ssoRequest(SET_OIDC_ROLE_MAPPINGS, { token, tenant, mappings, acknowledgeFullAuthority });
+  if (protocol === 'saml') await ssoRequest(SET_SAML_ROLE_MAPPINGS, { token, mappings, expectedMappings, acknowledgeFullAuthority });
+  else await ssoRequest(SET_OIDC_ROLE_MAPPINGS, { token, tenant, mappings, expectedMappings, acknowledgeFullAuthority });
 }

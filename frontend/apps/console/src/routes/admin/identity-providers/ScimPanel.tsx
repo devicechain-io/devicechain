@@ -7,10 +7,11 @@
 // 🔴 A TOKEN'S VALUE IS HELD ONLY IN THIS PANEL'S STATE, while the dialog that shows it is open.
 // The server keeps a digest, so nothing can read it again.
 //
-// While SCIM is switched off, whatever lets a provider write or gives access is off and says why;
-// revoking and deleting work.
+// While SCIM is switched off, or nobody can sign in through the connection, whatever lets a provider
+// write or gives access is off and says why; revoking and deleting work. After a failed re-read
+// every write waits for a Retry: what is on screen may be long gone.
 
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
 import {
@@ -21,6 +22,7 @@ import {
   revokeScimToken,
   setScimGrants,
   type ConnectionProtocol,
+  type IssuedScimToken,
   type ScimDirectory,
   type ScimToken,
 } from '@/lib/api/scim-directories';
@@ -45,6 +47,7 @@ import { SectionPanel } from '@/components/ui/section-panel';
 import { recordName } from '@/lib/record-name';
 import { formatTime } from '@/lib/utils';
 import { useReload } from '@/routes/common';
+import { SAML_SWITCH } from './SamlConnections';
 import { RoleMappingsPanel } from './RoleMappingsPanel';
 import { useAction, type RunAction } from './useAction';
 import '@/i18n/lazy/identityProviders';
@@ -59,6 +62,8 @@ interface ScimPanelProps {
   connection: { token: string; name?: string | null };
   /** The tenants the connection serves: a directory needs exactly one. */
   tenants: readonly string[];
+  /** Whether people can sign in through it now: a directory is opened only then. */
+  usable: boolean;
 }
 
 export function ScimPanel(props: ScimPanelProps) {
@@ -73,11 +78,11 @@ export function ScimPanel(props: ScimPanelProps) {
   return <Directory {...props} />;
 }
 
-function Directory({ protocol, connection: c }: ScimPanelProps) {
+function Directory({ protocol, connection: c, usable }: ScimPanelProps) {
   const { t } = useTranslation('identityProviders');
   const [version, reload] = useReload();
-  const { data, loading, error: failed, refetch } = useQuery(
-    () => Promise.all([getScimDirectory(c.token), getSsoPreviews()]).then(([directory, previews]) => ({ directory, on: previews.scim })),
+  const { data, current, loading, error: failed, refetch } = useQuery(
+    () => Promise.all([getScimDirectory(c.token), getSsoPreviews()]).then(([directory, previews]) => ({ directory, previews })),
     [c.token, version],
     [c.token],
   );
@@ -85,21 +90,23 @@ function Directory({ protocol, connection: c }: ScimPanelProps) {
   if (!data) return loading ? <LoadingState /> : <ErrorState description={failed ?? ''} onRetry={refetch} />;
 
   const { directory: d } = data;
-  const off = data.on ? null : t('scimOff', { setting: SCIM_SWITCH });
-  const shared = { token: c.token, locked: busy || loading, off, run };
+  const off = data.previews.scim ? null : t('scimOff', { setting: SCIM_SWITCH });
+  const cannotOpen = off ?? (usable ? null : t('scimNotUsable'));
+  const shared = { token: c.token, locked: busy || current === undefined, run };
   return (
     <div className="space-y-4">
       {error && <ErrorBanner message={error} onDismiss={dismiss} />}
-      {failed && <ErrorBanner message={failed} />}
+      {failed && <ErrorState className="h-auto py-3" description={failed} onRetry={refetch} />}
       {off && <Notice title={t('scimOffTitle')}>{off}</Notice>}
+      {!off && cannotOpen && <Notice>{cannotOpen}</Notice>}
       <SectionPanel title={t('scimTitle')} description={t('scimDescription')}>
         {!d ? (
           <EmptyState
             description={t('scimEmpty')}
             action={
               <Button
-                disabled={shared.locked || off != null}
-                disabledReason={off}
+                disabled={shared.locked || cannotOpen != null}
+                disabledReason={cannotOpen}
                 onClick={() => void run(() => createScimDirectory(c.token), t('scimCreatedToast'))}
               >
                 <Plus size={16} /> {t('scimCreateButton')}
@@ -122,12 +129,18 @@ function Directory({ protocol, connection: c }: ScimPanelProps) {
         )}
       </SectionPanel>
       {d && (
-        <>
-          <TokensPanel {...shared} tokens={d.tokens} />
-          <RoleMappingsPanel {...shared} protocol={protocol} tenant={d.tenant} />
-          <GrantsPanel {...shared} protocol={protocol} directory={d} />
-          <DeletePanel {...shared} name={c.name} directory={d} />
-        </>
+        // Another directory is another decision: nothing begun for this one goes on with that one.
+        <Fragment key={d.id}>
+          <TokensPanel {...shared} cannotOpen={cannotOpen} directory={d} />
+          <RoleMappingsPanel
+            {...shared}
+            protocol={protocol}
+            tenant={d.tenant}
+            off={protocol === 'saml' && !data.previews.saml ? t('samlOff', { setting: SAML_SWITCH }) : null}
+          />
+          <GrantsPanel {...shared} off={off} cannotOpen={cannotOpen} protocol={protocol} directory={d} />
+          <DeletePanel {...shared} protocol={protocol} name={c.name} directory={d} />
+        </Fragment>
       )}
     </div>
   );
@@ -136,28 +149,33 @@ function Directory({ protocol, connection: c }: ScimPanelProps) {
 export interface DirectoryPartProps {
   token: string;
   locked: boolean;
-  off: string | null;
   run: RunAction;
+}
+
+interface OpeningProps extends DirectoryPartProps {
+  /** Why nothing can be opened now, or null. */
+  cannotOpen: string | null;
+  directory: ScimDirectory;
 }
 
 const tokenState = (k: ScimToken) =>
   k.revokedAt ? 'revoked' : k.expiresAt && Date.parse(k.expiresAt) <= Date.now() ? 'expired' : 'active';
 
-function TokensPanel({ token, locked, off, run, tokens }: DirectoryPartProps & { tokens: ScimToken[] }) {
+function TokensPanel({ token, locked, cannotOpen, run, directory: { id, tokens } }: OpeningProps) {
   const { t } = useTranslation('identityProviders');
   const confirm = useConfirm();
   const [days, setDays] = useState('180');
-  const [value, setValue] = useState<string | null>(null);
+  const [issued, setIssued] = useState<IssuedScimToken | null>(null);
   const states = { active: t('scimTokenActive'), expired: t('scimTokenExpired'), revoked: t('scimTokenRevoked') };
   const lifetime = /^\d{1,3}$/.test(days.trim()) ? Number(days) : 0;
   const valid = lifetime >= 1 && lifetime <= MAX_DAYS;
   const full = tokens.filter((k) => tokenState(k) === 'active').length >= MAX_WORKING;
-  const cannot = off ?? (full ? t('scimTokensFull') : null);
+  const cannot = cannotOpen ?? (full ? t('scimTokensFull') : null);
 
   const revoke = async (k: ScimToken) => {
     const question = {
       title: t('scimRevokeTitle'),
-      description: t('scimRevokeDescription', { time: formatTime(k.createdAt), who: k.createdBy }),
+      description: t('scimRevokeDescription', { id: k.id, time: formatTime(k.createdAt), who: k.createdBy }),
       confirmLabel: t('scimRevokeButton'),
     };
     if (await confirm(question)) await run(() => revokeScimToken(token, k.id), t('scimRevokedToast'));
@@ -170,6 +188,7 @@ function TokensPanel({ token, locked, off, run, tokens }: DirectoryPartProps & {
         ) : (
           <DataTable>
             <DataTableHead>
+              <DataTableHeaderCell>{t('scimColId')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('scimColIssued')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('scimColIssuedBy')}</DataTableHeaderCell>
               <DataTableHeaderCell>{t('scimColExpires')}</DataTableHeaderCell>
@@ -181,6 +200,7 @@ function TokensPanel({ token, locked, off, run, tokens }: DirectoryPartProps & {
                 const state = tokenState(k);
                 return (
                   <DataTableRow key={k.id}>
+                    <DataTableCell className="font-mono text-xs">{k.id}</DataTableCell>
                     <DataTableCell>{formatTime(k.createdAt)}</DataTableCell>
                     <DataTableCell className="text-muted-foreground">{k.createdBy}</DataTableCell>
                     <DataTableCell className="text-muted-foreground">{formatTime(k.expiresAt)}</DataTableCell>
@@ -189,7 +209,7 @@ function TokensPanel({ token, locked, off, run, tokens }: DirectoryPartProps & {
                     </DataTableCell>
                     <DataTableCell className="text-right">
                       {state !== 'revoked' && (
-                        <Button variant="ghost" size="sm" disabled={locked} aria-label={t('scimRevokeAria', { time: formatTime(k.createdAt) })} onClick={() => void revoke(k)}>
+                        <Button variant="ghost" size="sm" disabled={locked} aria-label={t('scimRevokeAria', { id: k.id, time: formatTime(k.createdAt) })} onClick={() => void revoke(k)}>
                           {t('scimRevokeButton')}
                         </Button>
                       )}
@@ -207,55 +227,92 @@ function TokensPanel({ token, locked, off, run, tokens }: DirectoryPartProps & {
           <Button
             disabled={locked || cannot != null || !valid}
             disabledReason={cannot}
-            onClick={() => void run(async () => setValue(await issueScimToken(token, lifetime)))}
+            onClick={() => void run(async () => setIssued(await issueScimToken(token, id, lifetime)))}
           >
             <Plus size={16} /> {t('scimIssueButton')}
           </Button>
         </div>
       </div>
-      {value != null && (
+      {issued && (
         <RevealOnceDialog
           shot="scim-token"
           title={t('scimRevealTitle')}
-          description={t('scimRevealDescription')}
+          description={t('scimRevealDescription', { id: issued.id })}
           warning={t('scimRevealWarning')}
           doneLabel={t('scimRevealDone')}
-          onDone={() => setValue(null)}
+          onDone={() => setIssued(null)}
         >
-          <CopyField id="scim-token-value" label={t('scimTokenValueLabel')} value={value} copyLabel={t('scimCopyToken')} secret />
+          <CopyField id="scim-token-value" label={t('scimTokenValueLabel')} value={issued.value} copyLabel={t('scimCopyToken')} secret />
         </RevealOnceDialog>
       )}
     </SectionPanel>
   );
 }
 
-function GrantsPanel({ token, locked, off, run, protocol, directory: d }: DirectoryPartProps & { protocol: ConnectionProtocol; directory: ScimDirectory }) {
+/** What decides the access once the directory does not. */
+function useWithoutDirectory(protocol: ConnectionProtocol) {
+  const { t } = useTranslation('identityProviders');
+  return protocol === 'saml' ? t('scimGrantsOffSaml') : t('scimWithoutDirectoryOidc');
+}
+
+// The server switches page by page, and what is done stays done. So the direction of a switch that
+// failed is kept here: the state read afterwards alone would offer only the opposite one, which
+// takes everybody's access away again.
+function GrantsPanel({ token, locked, off, cannotOpen, run, protocol, directory: d }: OpeningProps & { off: string | null; protocol: ConnectionProtocol }) {
   const { t } = useTranslation('identityProviders');
   const confirm = useConfirm();
-  const otherSide = protocol === 'saml' ? t('scimGrantsOffSaml') : t('scimGrantsOffOidc');
+  const [unfinished, setUnfinished] = useState<boolean | null>(null);
+  const next = useWithoutDirectory(protocol);
+  // Handing the roles back works on a connection nobody can sign in through, too.
+  const cannot = (on: boolean) => (on ? cannotOpen : off);
+  const apply = async (on: boolean) => setUnfinished((await run(() => setScimGrants(token, d.id, on), t('scimGrantsSavedToast'))) ? null : on);
   const change = async () => {
     const on = !d.grantsFromScim;
     const question = on
       ? { title: t('scimGrantsOnTitle'), description: t('scimGrantsOnDescription', { users: d.userCount, groups: d.groupCount }), confirmLabel: t('scimGrantsOnButton') }
-      : { title: t('scimGrantsOffTitle'), description: t('scimGrantsOffDescription', { users: d.userCount, next: otherSide }), confirmLabel: t('scimGrantsOffButton') };
-    if (await confirm(question)) await run(() => setScimGrants(token, on), t('scimGrantsSavedToast'));
+      : { title: t('scimGrantsOffTitle'), description: t('scimGrantsOffDescription', { users: d.userCount, next }), confirmLabel: t('scimGrantsOffButton') };
+    if (await confirm(question)) await apply(on);
   };
   return (
     <SectionPanel title={t('scimGrantsTitle')} description={t('scimGrantsPanelDescription')}>
       <div className="space-y-3">
-        <p className="text-sm">{d.grantsFromScim ? t('scimGrantsOnNow') : otherSide}</p>
-        <Button variant="outline" disabled={locked || off != null} disabledReason={off} onClick={() => void change()}>
-          {d.grantsFromScim ? t('scimGrantsOffButton') : t('scimGrantsOnButton')}
-        </Button>
+        <p className="text-sm">{d.grantsFromScim ? t('scimGrantsOnNow') : protocol === 'saml' ? next : t('scimGrantsOffOidc')}</p>
+        {unfinished != null && (
+          <Notice title={t('scimGrantsUnfinishedTitle')} role="status">
+            {unfinished ? t('scimGrantsUnfinishedOn') : t('scimGrantsUnfinishedOff')}
+          </Notice>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {(unfinished ?? true) === d.grantsFromScim && (
+            <Button
+              variant={unfinished != null ? 'default' : 'outline'}
+              disabled={locked || cannot(d.grantsFromScim) != null}
+              disabledReason={cannot(d.grantsFromScim)}
+              onClick={() => void apply(d.grantsFromScim)}
+            >
+              {d.grantsFromScim ? t('scimGrantsRepeatOn') : t('scimGrantsRepeatOff')}
+            </Button>
+          )}
+          <Button variant="outline" disabled={locked || cannot(!d.grantsFromScim) != null} disabledReason={cannot(!d.grantsFromScim)} onClick={() => void change()}>
+            {d.grantsFromScim ? t('scimGrantsOffButton') : t('scimGrantsOnButton')}
+          </Button>
+        </div>
       </div>
     </SectionPanel>
   );
 }
 
-function DeletePanel({ token, locked, run, name, directory: d }: DirectoryPartProps & { name?: string | null; directory: ScimDirectory }) {
+interface DeletePanelProps extends DirectoryPartProps {
+  protocol: ConnectionProtocol;
+  name?: string | null;
+  directory: ScimDirectory;
+}
+
+function DeletePanel({ token, locked, run, protocol, name, directory: d }: DeletePanelProps) {
   const { t } = useTranslation('identityProviders');
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState('');
+  const next = useWithoutDirectory(protocol);
   const entered = typed.trim();
   const matches = entered !== '' && (entered === token || entered === name);
   const change = (next: boolean) => {
@@ -264,7 +321,7 @@ function DeletePanel({ token, locked, run, name, directory: d }: DirectoryPartPr
   };
   const remove = async () => {
     change(false);
-    await run(() => deleteScimDirectory(token, entered), t('scimDeletedToast'));
+    await run(() => deleteScimDirectory(token, d.id, entered), t('scimDeletedToast'));
   };
   return (
     <SectionPanel title={t('scimDeleteTitle')} description={t('scimDeletePanelDescription')}>
@@ -276,7 +333,7 @@ function DeletePanel({ token, locked, run, name, directory: d }: DirectoryPartPr
           <div className="flex flex-col gap-2">
             <DialogTitle className="text-lg font-semibold text-foreground">{t('scimDeleteTitle')}</DialogTitle>
             <DialogDescription className="text-sm text-muted-foreground">
-              {d.grantsFromScim ? t('scimDeleteEndsAccess', { users: d.userCount }) : t('scimDeleteKeepsAccess')}
+              {d.grantsFromScim ? t('scimDeleteEndsAccess', { users: d.userCount, next }) : t('scimDeleteKeepsAccess')}
             </DialogDescription>
           </div>
           <form

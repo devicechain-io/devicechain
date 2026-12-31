@@ -6,6 +6,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const gql = vi.hoisted(() => vi.fn());
 vi.mock('@devicechain/client', async (original) => ({ ...(await original<typeof import('@devicechain/client')>()), gql }));
 
+import { GraphQLRequestError } from '@devicechain/client';
+import { isAvailableAfterUpgrade } from './rolling-upgrade';
 import { getRoleMappings, setRoleMappings } from './scim-directories';
 
 beforeEach(() => {
@@ -27,10 +29,19 @@ it('reads the mappings of one tenant, from the connection of that protocol', asy
 it('writes them with the operation of that protocol', async () => {
   gql.mockResolvedValue({});
   const list = [{ group: 'G1', role: 'viewer' }];
-  await setRoleMappings('oidc', 'c', 'acme', list, true);
-  await setRoleMappings('saml', 'c', 'acme', list, false);
+  const was = [{ group: 'G0', role: 'viewer' }];
+  await setRoleMappings('oidc', 'c', 'acme', list, was, true);
+  await setRoleMappings('saml', 'c', 'acme', list, was, false);
   expect(gql.mock.calls.map(([, doc, vars]) => [/setIdp|setSaml/.exec(String(doc))?.[0], vars])).toEqual([
-    ['setIdp', { token: 'c', tenant: 'acme', mappings: list, acknowledgeFullAuthority: true }],
-    ['setSaml', { token: 'c', mappings: list, acknowledgeFullAuthority: false }],
+    ['setIdp', { token: 'c', tenant: 'acme', mappings: list, expectedMappings: was, acknowledgeFullAuthority: true }],
+    ['setSaml', { token: 'c', mappings: list, expectedMappings: was, acknowledgeFullAuthority: false }],
   ]);
+});
+
+// An older pod serves the mutation without the argument. Saving without it could undo somebody
+// else's change, so the save waits for the upgrade.
+it('does not save the mappings on a pod that cannot compare them', async () => {
+  gql.mockRejectedValueOnce(new GraphQLRequestError('refused', 200, [{ message: 'Unknown argument "expectedMappings" on field "Mutation.setIdpRoleMappings".' }]));
+  await expect(setRoleMappings('oidc', 'c', 'acme', [], [], false)).rejects.toSatisfy(isAvailableAfterUpgrade);
+  expect(gql).toHaveBeenCalledTimes(1);
 });
