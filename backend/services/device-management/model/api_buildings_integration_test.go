@@ -7,10 +7,14 @@ package model
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -89,6 +93,116 @@ func TestBuildingPublishAgainstSavePostgres(t *testing.T) {
 	_, err = f.api.SaveBuildingDraft(f.ctx, "hq", buildingStamp(b), doc)
 	require.NoError(t, err)
 	require.ErrorIs(t, <-done, ErrBuildingConflict)
+}
+
+// The lease clock and the draft and history lookups have PostgreSQL text of
+// their own. The loser of a takeover removes only its own object, and a
+// picture the draft or a published version names is never removed.
+func TestBuildingPicturePostgres(t *testing.T) {
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	require.NoError(t, f.mgr.Database.WithContext(core.WithSystemContext(f.ctx)).AutoMigrate(&rdb.PurgedTenant{}))
+	db := f.api.RDB.DB(f.ctx)
+	store := &pictureStore{}
+	dst, err := f.api.PictureTarget(f.ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
+	require.NoError(t, err)
+	var winner *BuildingPicture
+	store.onPut = func() {
+		store.onPut = nil
+		_, err := dst.Save(pictureInput(), []byte("png"))
+		require.ErrorIs(t, err, ErrPictureBusy)
+		require.NoError(t, db.Model(&BuildingPicture{}).Where("status = 'PENDING'").Update("lease_until", time.Now().Add(-time.Hour)).Error)
+		winner, err = dst.Save(pictureInput(), []byte("png"))
+		require.NoError(t, err)
+	}
+	_, err = dst.Save(pictureInput(), []byte("png"))
+	require.ErrorIs(t, err, ErrPictureBusy)
+	require.Len(t, store.writes, 2)
+	require.Contains(t, store.deletes, store.writes[0])
+	require.NotContains(t, store.deletes, store.writes[1])
+	again, err := dst.Save(pictureInput(), []byte("png"))
+	require.NoError(t, err)
+	require.Equal(t, winner.Token, again.Token)
+
+	_, err = f.api.PublishBuilding(f.ctx, "hq", buildingStamp(b), 0, "editor")
+	require.NoError(t, err)
+	unnamed := pictureInput()
+	unnamed.Token, unnamed.BuildingId = "unnamed", b.ID
+	named := unnamed
+	named.Token = "pic"
+	for _, clear := range []bool{false, true} {
+		if clear { // only the published version still names it
+			draft := strings.Replace(string(b.Draft), `"pic"`, `"other"`, 1)
+			require.NotEqual(t, string(b.Draft), draft)
+			require.NoError(t, db.Model(&Building{}).Where("id = ?", b.ID).Update("draft", draft).Error)
+		}
+		name := dst.ref(named).String()
+		named.ObjectRef = &name
+		dst.discard(named)
+		require.NotContains(t, store.deletes, dst.ref(named))
+	}
+	name := dst.ref(unnamed).String()
+	unnamed.ObjectRef = &name
+	dst.discard(unnamed)
+	require.Contains(t, store.deletes, dst.ref(unnamed))
+}
+
+func TestBuildingUpstairsReferencesPostgres(t *testing.T) {
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	db := f.api.RDB.DB(f.ctx)
+	original := b.Draft
+	plan := twoFloors(t, string(original))
+	plan.Floors[0].Rooms[0].Area = nil
+	require.NoError(t, db.Model(b).Update("draft", datatypes.JSON(planBytes(t, plan))).Error)
+	_, err := f.api.DeleteArea(f.ctx, "west")
+	require.ErrorIs(t, err, ErrEntityInUse)
+	// The retention check builds its own floors from a one-floor draft.
+	require.NoError(t, db.Model(b).Update("draft", original).Error)
+
+	require.NoError(t, f.mgr.Database.WithContext(core.WithSystemContext(f.ctx)).AutoMigrate(&rdb.PurgedTenant{}))
+	store := &pictureStore{}
+	dst, err := f.api.PictureTarget(f.ctx, "hq", PictureStorage{Store: store, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
+	require.NoError(t, err)
+	// The target leaves the draft out. The checks start from it.
+	dst.building, err = f.api.BuildingByToken(f.ctx, "hq")
+	require.NoError(t, err)
+	checkUpstairsRetention(t, dst, store, db)
+	store.deletes = nil
+	checkPictureHistorySearch(t, dst, store, db)
+}
+
+// An upload waiting for its building must not hold the fence lock: another
+// tenant's purge plants its fence meanwhile.
+func TestBuildingPictureWaitLetsOtherPurgePostgres(t *testing.T) {
+	f := newPgFixture(t)
+	b := seedReadyBuilding(t, f.api, f.ctx, buildingDocumentForTest(t, f.api, f.ctx))
+	sys := f.mgr.Database.WithContext(core.WithSystemContext(f.ctx))
+	require.NoError(t, sys.AutoMigrate(&rdb.PurgedTenant{}))
+	dst, err := f.api.PictureTarget(f.ctx, "hq", PictureStorage{Store: &pictureStore{}, Backend: "filesystem", Instance: "inst", Deleted: func(string) bool { return false }})
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	other := f.tenant + "-other"
+	t.Cleanup(func() { _ = sys.Where("token = ?", other).Delete(&rdb.PurgedTenant{}).Error })
+	require.NoError(t, f.api.RDB.DB(f.ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := rdb.LockPinned[Building](tx, b.ID, "UPDATE"); err != nil {
+			return err
+		}
+		go func() {
+			_, err := dst.Save(pictureInput(), []byte("png"))
+			done <- err
+		}()
+		waitForRowWaiter(t, sys, done, "upload", backendPID(t, tx), "%buildings%FOR UPDATE%")
+		now := time.Now()
+		require.NoError(t, sys.Transaction(func(purge *gorm.DB) error {
+			if err := purge.Exec("SET LOCAL lock_timeout = '2s'").Error; err != nil {
+				return err
+			}
+			return purge.Create(&rdb.PurgedTenant{Token: other, Epoch: now, PlantedAt: now}).Error
+		}))
+		return nil
+	}))
+	require.NoError(t, <-done)
 }
 
 func TestRoomIndexPostgresAbort(t *testing.T) {

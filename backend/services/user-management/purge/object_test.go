@@ -5,8 +5,11 @@ package purge
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -283,6 +286,42 @@ func TestObjectsNoRowNamesAreErasedByThePrefixSweep(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, second.Clean())
 	assert.Zero(t, second.Rows, "the second pass finds nothing, so the purge can settle")
+}
+
+// SQL has already removed the picture row when the object pass runs. Its
+// former reference and an abandoned upload must both disappear on that pass.
+func TestObjectPurgeErasesBuildingPlansAndPreservesPrefixNeighbour(t *testing.T) {
+	ctx := t.Context()
+	store, err := blob.NewFilesystemStore(blob.Config{Backend: blob.BackendFilesystem, Directory: t.TempDir()}, "inst")
+	require.NoError(t, err)
+	put := func(tenant, token string) blob.Ref {
+		body := "floor plan"
+		id := fmt.Sprintf("%x-%s.png", sha256.Sum256([]byte(body)), token)
+		key := blob.Key{Tenant: tenant, Purpose: "building-plan", ID: id}
+		ref, err := store.Put(ctx, key, strings.NewReader(body), blob.PutOptions{ContentType: "image/png"})
+		require.NoError(t, err)
+		return ref
+	}
+	picture := put("acme", "ready")
+	orphan := put("acme", "expired")
+	neighbour := put("acme2", "ready")
+	objects := NewObject(store, &stubTenants{})
+
+	first, err := objects.Erase(ctx, "acme", time.Now())
+	require.NoError(t, err)
+	require.True(t, first.Clean())
+	require.EqualValues(t, 2, first.Rows)
+	for _, ref := range []blob.Ref{picture, orphan} {
+		_, err := store.Stat(ctx, ref)
+		require.ErrorIs(t, err, blob.ErrNotFound, "%s survived the sweep", ref)
+	}
+
+	again, err := objects.Erase(ctx, "acme", time.Now())
+	require.NoError(t, err)
+	require.True(t, again.Clean())
+	require.Zero(t, again.Rows)
+	_, err = store.Stat(ctx, neighbour)
+	require.NoError(t, err)
 }
 
 // TestALogoAndUnnamedObjectsAreBothErasedAndCountedOnce: the row-driven delete and the

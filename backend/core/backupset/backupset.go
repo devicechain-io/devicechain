@@ -78,7 +78,7 @@ var objectStore = Item{
 	Name:        ObjectStoreName,
 	Class:       durability.MustBackUp,
 	BackupClass: durability.BackupRequired,
-	Why:         "update artifact content and tenant branding images; the database holds only each object's size and digest",
+	Why:         "update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest",
 	Procedure: "Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after " +
 		"the database base backup it belongs with.",
 }
