@@ -22,6 +22,8 @@ LwM2M 和 Sparkplug B 设备不使用这些消息。它们的协议网关会将�
 | [`new-relationship-payload.schema.json`](pathname:///schema/device/new-relationship-payload.schema.json) | [`NewRelationship`](#new-relationship-payload) 事件的载荷 |
 | [`command-delivery.schema.json`](pathname:///schema/device/command-delivery.schema.json) | 平台下发给设备的[命令](#command-delivery) |
 | [`command-response.schema.json`](pathname:///schema/device/command-response.schema.json) | 设备回送的[响应](#command-response) |
+| [`command-pull.schema.json`](pathname:///schema/device/command-pull.schema.json) | 设备通过 [HTTP 命令拉取](../concepts/commands.md#http-command-pull)接收的命令 |
+| [`command-pull-response.schema.json`](pathname:///schema/device/command-pull-response.schema.json) | 设备通过 [HTTP 命令拉取通道](../concepts/commands.md#http-command-pull)发送的响应 |
 
 同一份列表（使用绝对 URL）位于 [`/schema/index.json`](pathname:///schema/index.json) 的 `deviceProtocol` 下。信封 Schema 通过相对 URL 引用各载荷 Schema，因此按 URL 加载它的校验器会自行解析这些引用。
 
@@ -158,7 +160,7 @@ Schema 表达不了的内容：
 
 #### Location {#location-payload}
 
-每个位置字段都是 JSON **字符串**，包括数值字段。每个值都必须能解析为其范围内的有限数值。
+每个位置字段都是 JSON **字符串**，包括数值字段。除 `verticalAccuracy` 外，每个值都必须能解析为其范围内的有限数值；`verticalAccuracy` 不满足时会被忽略。
 
 | 字段 | 类型 | 必填 | 含义 | 范围 |
 | --- | --- | --- | --- | --- |
@@ -167,6 +169,7 @@ Schema 表达不了的内容：
 | `entries[].longitude` | string | 是 | WGS84 十进制度 | −180 到 180 |
 | `entries[].elevation` | string | 否 | 高于 WGS84 **椭球面**的米数，而非高于平均海平面 | 绝对值 ≤ 99999999 |
 | `entries[].accuracy` | string | 否 | 水平精度，米 | 0 到 99999999 |
+| `entries[].verticalAccuracy` | string | 否 | `elevation` 的误差，米。只随最后已知位置保存，不进入位置历史 | 0 到 99999999；其他任何值视为未上报，定位点仍会保留 |
 | `entries[].speed` | string | 否 | 米每秒 | 0 到 99999999 |
 | `entries[].heading` | string | 否 | 自真北起顺时针的度数 | 0 到 360（不含 360）；359.99995 及以上会被拒绝 |
 | `entries[].occurredTime` | string，RFC 3339 | 否 | 该定位点的时刻 | |

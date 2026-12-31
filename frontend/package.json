@@ -26,7 +26,8 @@
     "esbuild": "^0.28.2"
   },
   "overrides": {
-    "minimatch": "^11.0.1",
+    "css-what": "^8.1.0",
+    "minimatch": "^11.0.25",
     "i18next-parser": {
       "broccoli-plugin": "^6.0.0"
     }

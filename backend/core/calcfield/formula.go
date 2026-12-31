@@ -95,6 +95,7 @@ type Formula struct {
 	// Both are nil for a formula that reads none, which is every formula that predates them.
 	constants         []string
 	requiredConstants []string
+	window            WindowAverage
 }
 
 // Compile parses, type-checks, allowlists and cost-gates a definition against e. It fails
@@ -156,11 +157,14 @@ func (e *Env) compile(def Definition, staticCeiling uint64) (*Formula, error) {
 		return nil, &CostError{Key: def.Key, EstimatedMax: est.Max, Ceiling: staticCeiling}
 	}
 	// No cel.CostLimit: the static gate above is the bound (see CostCeiling).
+	if w.windowCall != nil {
+		bindAverage(ast.NativeRep(), w.windowCall)
+	}
 	program, err := e.cel.Program(ast)
 	if err != nil {
 		return refuse(fmt.Errorf("build program: %w", err))
 	}
-	return &Formula{env: e, def: def, program: program, costMax: est.Max, inputs: walk.inputs,
+	return &Formula{env: e, def: def, program: program, costMax: est.Max, inputs: walk.inputs, window: walk.window,
 		required: walk.required, constants: walk.constants, requiredConstants: walk.reqConstant}, nil
 }
 
@@ -254,6 +258,13 @@ var errForeignSample = errors.New("calcfield: the sample belongs to a different 
 //     produces one);
 //   - a DOUBLE or INT result outside the definition's Min/Max → SkipRange.
 func (f *Formula) Eval(s *Sample) Result {
+	if _, ok := f.Window(); ok {
+		return Result{Skip: SkipEvalError, Err: errors.New("window averages are not available")}
+	}
+	return f.eval(s, s)
+}
+
+func (f *Formula) eval(s *Sample, inputs cel.Activation) Result {
 	if s.env != f.env {
 		return Result{Skip: SkipEvalError, Err: errForeignSample}
 	}
@@ -267,7 +278,7 @@ func (f *Formula) Eval(s *Sample) Result {
 			return Result{Skip: r}
 		}
 	}
-	out, _, err := f.program.Eval(s)
+	out, _, err := f.program.Eval(inputs)
 	if err != nil {
 		return Result{Skip: classify(err), Err: err}
 	}

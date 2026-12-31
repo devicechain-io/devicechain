@@ -212,6 +212,22 @@ const config: CodegenConfig = {
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string' },
     },
+    // Outcome intents (Preview): the publications and their reviews, read only by the lazy pages.
+    './src/gql/outcome-intents/': {
+      schema: '../../../backend/services/automation/graphql/schema.graphql',
+      documents: ['src/lib/api/outcome-intents.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    // What outcome intents run on devices, and their Stop: device-management answers these on its own.
+    './src/gql/outcome-runs/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/outcome-runs.ts', 'src/lib/api/outcome-equipment.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
     // The instance-scoped admin API (ADR-033), served by user-management at
     // /admin/graphql. Its own schema + client so the admin console's typed
     // operations never mix with the tenant-scoped user-management ones.

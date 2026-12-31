@@ -30,7 +30,8 @@ export type CalculatedMetricBackfillInput = {
    * The calculated metrics to fill. Omit to fill the metrics that are new in the version, those
    * its previous published version did not calculate; a version with none then needs them named.
    * A metric whose formula changed since an earlier version may be named, and is flagged in
-   * warnings.
+   * warnings. Naming a metric that uses a window average refuses the request. The default
+   * selection skips these metrics with a warning and requires at least one metric it can fill.
    */
   metricKeys?: Array<string> | null | undefined;
   /** The token of the device profile. */
@@ -323,6 +324,21 @@ export type CalculatedEventsQueryVariables = Exact<{
 
 export type CalculatedEventsQuery = { calculatedEvents: { computed: number, inputDecimalPlaces: number, samples: Array<{ occurredTime: string, eventId: string, value: string | null, skippedReason: string | null, inputs: Array<{ key: string, value: string }> }>, skipped: Array<{ reason: string, count: number }> } };
 
+export type CalculatedWindowEventsQueryVariables = Exact<{
+  deviceToken: string;
+  expression: string;
+  dataType: string;
+  inputs: Array<CalculatedInput> | CalculatedInput;
+  minValue?: number | null | undefined;
+  maxValue?: number | null | undefined;
+  constants?: Array<CalculatedConstant> | CalculatedConstant | null | undefined;
+  from: string;
+  to: string;
+}>;
+
+
+export type CalculatedWindowEventsQuery = { calculatedEvents: { computed: number, inputDecimalPlaces: number, windowEstimate: string | null, samples: Array<{ occurredTime: string, eventId: string, value: string | null, skippedReason: string | null, inputs: Array<{ key: string, value: string }> }>, skipped: Array<{ reason: string, count: number }> } };
+
 export type StartCalculatedMetricBackfillMutationVariables = Exact<{
   input: CalculatedMetricBackfillInput;
 }>;
@@ -570,6 +586,39 @@ export const CalculatedEventsDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<CalculatedEventsQuery, CalculatedEventsQueryVariables>;
+export const CalculatedWindowEventsDocument = new TypedDocumentString(`
+    query CalculatedWindowEvents($deviceToken: String!, $expression: String!, $dataType: String!, $inputs: [CalculatedInput!]!, $minValue: Float, $maxValue: Float, $constants: [CalculatedConstant!], $from: String!, $to: String!) {
+  calculatedEvents(
+    deviceToken: $deviceToken
+    expression: $expression
+    dataType: $dataType
+    inputs: $inputs
+    minValue: $minValue
+    maxValue: $maxValue
+    constants: $constants
+    from: $from
+    to: $to
+  ) {
+    samples {
+      occurredTime
+      eventId
+      inputs {
+        key
+        value
+      }
+      value
+      skippedReason
+    }
+    computed
+    skipped {
+      reason
+      count
+    }
+    inputDecimalPlaces
+    windowEstimate
+  }
+}
+    `) as unknown as TypedDocumentString<CalculatedWindowEventsQuery, CalculatedWindowEventsQueryVariables>;
 export const StartCalculatedMetricBackfillDocument = new TypedDocumentString(`
     mutation StartCalculatedMetricBackfill($input: CalculatedMetricBackfillInput!) {
   startCalculatedMetricBackfill(input: $input) {

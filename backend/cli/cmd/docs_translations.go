@@ -16,19 +16,21 @@ var referenceTranslations = []struct {
 	{rotateShort, "Vista previa. Rota una credencial del proveedor con el acceso suspendido", "预览。暂停登录并轮换提供方凭据"},
 	{rotateHelp, `Usa la versión instalada de dcctl y el plan y el depósito de claves originales.
 Elige trust, identity-db, fleet-db, adoption o signing con --credential.
-Proporciona los archivos de CA y de puntos de conexión, cambiando solo lo que vas a rotar.
+Proporciona todos los archivos actuales de CA y de valores fijados (*pins*), incluidos
+los del punto de conexión OIDC externo y la URL de retorno. Sustituye solo el material
+que vas a rotar.
 Para una contraseña de ejecución o el JSON de adopción usa --candidate-file o
 --candidate-secret. signing genera una clave sellada sin conexión.
-Se cierran ambas rutas y se detienen ambos servicios. Con --compromised se
-sustituye la clave de firma, se cierran las sesiones y se invalidan los permisos
-de las cuentas integradas. Revísalos antes de restituirlos. Para reintentar,
-usa la misma solicitud y los mismos archivos. Si Kubernetes creó una ruta o
+Se cierran ambas rutas y se detienen ambas cargas de trabajo. Con --compromised se
+sustituye la configuración de confianza de firma, se cierran todas las sesiones y
+se invalidan los permisos integrados. Revísalos antes de restituirlos. Para
+reintentar, usa la misma solicitud y los mismos datos de entrada. Si Kubernetes creó una ruta o
 un Secret preparado y dcctl no recibió la respuesta, puede ser necesaria una
 limpieza manual antes de reintentar. Si es una ruta, bloquea el tráfico
 externamente. Verifica el UID y la propiedad del objeto en la auditoría de la
 API antes de eliminarlo.
 Mientras ninguna credencial haya cambiado, --abort con la misma solicitud, plan
-y depósito, los archivos de CA y de puntos de conexión actuales y sin candidato
+y depósito, todos los archivos actuales de CA y de valores fijados (*pins*) y sin candidato
 elimina los Secrets preparados cuya creación se confirmó y reabre el acceso
 con las credenciales actuales.
 La solicitud queda usada. Una rotación comprometida no se puede abortar.
@@ -254,7 +256,7 @@ the registry.`,
 			"默认名单包含所有已注册的租户，包括已停用的租户。使用 `--tenant` 精确选择一个租户令牌。租户级别以读取名单时的分配为准。" +
 			"一行标记为 `complete=true`，表示 24 个小时事件汇总均已定稿。在所属小时汇总定稿后才存储的事件不会计入。" +
 			"因此，即使 `complete=true`，结果仍可能遗漏这些事件。\n\n" +
-			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都需要 `usage:read` 权限，并且必须返回所请求的每一天。\n\n" +
+			"使用 `--include-admissions ai,connectors`（预览版）可添加每日计数及其质量。选择 `ai` 统计已准入的推理调用，或选择 `connectors` 统计连接器尝试发送的次数。计数按回执写入时的 UTC 日期汇总，即使计数为零或事件汇总已完成，也始终表示下限（`LOWER_BOUND`）。每个所选服务都必须支持 `usage:read`，并返回所请求的每一天的数据。\n\n" +
 			"所有提供服务的 Pod 均完成升级后，可使用 `--include-dimensions` 在准入计数列（如有）之后追加 `registeredDevices` 和 `commandsAccepted`。" +
 			"CSV 字段为空或 JSON 值为 `null`，表示数据源没有该日已封存的数值。" +
 			"两个维度的覆盖范围相互独立，`complete=true` 不涉及这两个维度。\n\n" +
@@ -307,6 +309,27 @@ image count. An unstamped build reports none (not a release build).`,
 		chinese: "正式发行的构建在 `manifest:` 行中显示发行制品列表的摘要和镜像数量。" +
 			"未写入发行元数据的构建会显示 `none (not a release build)`。",
 	},
+	{"Preview. Check prerequisites and render each phase without changing anything", "Vista previa. Comprueba los requisitos previos y genera cada fase sin cambiar nada", "预览。检查前置条件并渲染每个阶段，不做任何更改"},
+	{"Preview. Correct console trust for this request only while both databases are empty and pending", "Vista previa. Corrige la confianza de la consola para esta solicitud, solo mientras ambas bases de datos están vacías y pendientes", "预览。仅当两个数据库均为空且处于待处理状态时，为本次请求更正控制台信任配置"},
+	{"Preview. Customer CA bundle for the issuer (PEM)", "Vista previa. Paquete de CA del cliente para el emisor (PEM)", "预览。客户提供的签发方 CA 证书包（PEM）"},
+	{"Preview. Escrow passphrase file", "Vista previa. Archivo con la frase de contraseña de custodia", "预览。密钥托管口令文件"},
+	{"Preview. Exact built-in incarnation from resolve", "Vista previa. Encarnación integrada exacta obtenida con resolve", "预览。resolve 返回的内置账号身份实例标识（需完全一致）"},
+	{"Preview. Exact configured issuer", "Vista previa. Emisor configurado exacto", "预览。已配置的签发方（需完全一致）"},
+	{"Preview. Exact principal or external subject", "Vista previa. Identidad principal o sujeto externo exacto", "预览。主体或外部 subject（需完全一致）"},
+	{"Preview. Exact provider email", "Vista previa. Correo exacto del proveedor", "预览。提供商账号的电子邮件地址（需完全一致）"},
+	{"Preview. File containing the session ID", "Vista previa. Archivo que contiene el ID de sesión", "预览。包含会话 ID 的文件"},
+	{"Preview. File with the one-time enrollment password", "Vista previa. Archivo con la contraseña de registro de un solo uso", "预览。包含一次性注册密码的文件"},
+	{"Preview. Fleet root-key escrow file", "Vista previa. Archivo de custodia de la clave raíz de Fleet", "预览。Fleet 根密钥托管文件"},
+	{"Preview. New private file for recovery codes (0600)", "Vista previa. Archivo privado nuevo para los códigos de recuperación (0600)", "预览。用于保存恢复码的新私有文件（0600）"},
+	{"Preview. New private file for the TOTP key (0600)", "Vista previa. Archivo privado nuevo para la clave TOTP (0600)", "预览。用于保存 TOTP 密钥的新私有文件（0600）"},
+	{"Preview. Path to the built-in issuer CA bundle", "Vista previa. Ruta al paquete de CA del emisor integrado", "预览。内置签发方 CA 证书包的路径"},
+	{"Preview. Path to the external OIDC endpoint and callback pins", "Vista previa. Ruta a los valores fijados (pins) del punto de conexión OIDC externo y de la URL de retorno", "预览。外部 OIDC 端点和回调地址固定值的路径"},
+	{"Preview. Path to the external issuer CA bundle", "Vista previa. Ruta al paquete de CA del emisor externo", "预览。外部签发方 CA 证书包的路径"},
+	{"Preview. Path to the independent console CA bundle", "Vista previa. Ruta al paquete de CA independiente de la consola", "预览。独立的控制台 CA 证书包的路径"},
+	{"Preview. Path to the public provider JSON plan", "Vista previa. Ruta al plan JSON público del proveedor", "预览。公开的提供商 JSON 计划的路径"},
+	{"Preview. Private temporary password file (0400 or 0600)", "Vista previa. Archivo privado con la contraseña temporal (0400 o 0600)", "预览。私有的临时密码文件（0400 或 0600）"},
+	{"Preview. Unique operation ID, reused only for a retry", "Vista previa. ID único de la operación; solo se reutiliza para reintentar", "预览。唯一的操作 ID，仅在重试时复用"},
+	{"Preview. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request or operations:approve", "Vista previa. inventory:read, usage:read, adoption:plan, adoption:accept, management:authorize, operations:request u operations:approve", "预览。inventory:read、usage:read、adoption:plan、adoption:accept、management:authorize、operations:request 或 operations:approve"},
 }
 
 func translateReferenceBody(locale, body string) (string, error) {

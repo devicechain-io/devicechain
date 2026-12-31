@@ -3,7 +3,7 @@
 
 // The width of a dropdown opened from a field (Combobox, MultiSelect): as wide as the field, never
 // narrower than 14rem (a narrow list cell's options would otherwise truncate to a few letters), and
-// never wider than the room the viewport has left, so a long option name is cut with an ellipsis
+// never wider than the room the viewport has left, so a long option name wraps within the list
 // instead of running off a phone screen.
 //
 // 🔴 The var() is load-bearing. Tailwind v4 compiles a bare custom property in brackets (`w-[--name]`) to the

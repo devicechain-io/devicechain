@@ -157,7 +157,7 @@ chart 另有自己的检查，如果检查失败，chart 会在任何 Pod 滚动
 
 - **自带的 Ingress 控制器不需要为这些路径添加任何规则。** 像往常一样路由到 Chart 创建的 Service 即可，外部无法访问令牌签发端点。
 - **令牌签发端点由凭据保护。** 共享的服务密钥（以恒定时间比较，未配置密钥的实例会拒绝签发）认证 `/auth/service-token`，区域自有凭据认证 `/auth/area-service-token`。内部端口让这两个端点远离公共网络；凭据则用于认证能够访问它们的调用方。
-- **Chart 不设置任何 nginx snippet 注解。** 配置 snippet 允许任何能写入 Ingress 对象的人注入 nginx 配置，而这里没有任何东西需要它。仍在运行 `ingress-nginx` 的集群上，它在本版本中仍接受 snippet，因为尚未升级的实例依赖它们；待没有实例再依赖时，后续版本会将其关闭。
+- **Chart 不设置任何 nginx snippet 注解。** 配置 snippet 允许任何能写入 Ingress 对象的人注入 nginx 配置，而这里没有任何东西需要它。在仍运行 `ingress-nginx` 的集群上，`dcctl install` 会关闭该控制器的 snippet；只要该控制器类的任何 Ingress 仍带有 `*-snippet` 注解，它就会拒绝继续。参见 [Ingress 与自带控制器](../deployment/bootstrap.md#ingress-controller)。
 - **网络策略进一步限制内部端口，但它只是纵深防御，且默认关闭。** 启用 `networkPolicy.enabled` 后，在网络插件强制执行策略的集群上，Chart 会将该端口限制为实例自身命名空间中的 Pod。`dcctl` 安装时该策略为关闭状态。
 - **外部令牌验证方改用公开的密钥集。** 授权服务器元数据中的 `jwks_uri` 指向 `/oauth/jwks`，在配置了签发者 URL 后，它提供相同的公钥。
 

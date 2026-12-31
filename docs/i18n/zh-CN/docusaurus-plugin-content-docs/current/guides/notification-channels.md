@@ -33,6 +33,8 @@ title: 配置通知渠道
 
 如果客户端逐字段绑定变量，未提供的变量会成为显式 `null`，**清除密钥**。声明 `bearer` 或 `header` 的 webhook 中，同样的 `null` 会让整个更新失败，即使本来只想重命名。请将整个请求作为单个变量发送，并省略 `secret` 键。
 
+如果渠道持有已存储凭据，更改渠道类型、SMTP 主机/端口/安全模式或 PagerDuty 区域时，也必须在同一请求中发送 `secret`。请重新提供凭据，或使用 `null` 清除凭据。省略该字段时，系统会在写入任何更改之前返回 `SECRET_RESUPPLY_REQUIRED`。
+
 ### 创建 SMTP 渠道 {#create-an-smtp-channel}
 
 ```graphql
@@ -63,6 +65,8 @@ webhook 渠道向 URL POST 渲染后的通知。创建方式相同，使用 `cha
 | `header` | 将密钥放入 `authHeader` 指定标头；设置 `authScheme` 时，在前面添加该方案和一个空格。例如 `"authHeader":"X-API-Key"` 发送原始令牌，`"authHeader":"Authorization","authScheme":"Token"` 发送 `Authorization: Token <secret>`。 | 必填 |
 
 只有 `header` 读取 `authHeader` 和 `authScheme`。`none` 或 `bearer` 时请省略，设置它们会被拒绝，而不是静默忽略。
+
+如果 webhook 持有已存储凭据，更改完整的 `url`、`auth`、`authHeader` 或 `authScheme` 时，必须在同一次更新中发送 `secret`。省略该字段时会返回 `SECRET_RESUPPLY_REQUIRED`。修改自定义请求头 `headers` 或链接基础 URL `linkBaseUrl` 会保留凭据。
 
 `auth` 与 `secret` 不一致的渠道保存时就会被拒绝，不等告警触发。包括缺少 `auth`、`bearer`/`header` 没有密钥，以及 `none` 带密钥。要让 `bearer` 渠道匿名，请在同一更新发送 `auth` 为 `none` 和 `secret: null`。只重命名、修改描述或禁用的更新不检查，因此总能关闭配置错误的渠道；启用时会检查。
 
@@ -375,5 +379,3 @@ query {
 5. **查看投递记录。** `notificationAttempts(criteria: {pageNumber: 1, pageSize: 20, alarmToken: "..."})` 列出该告警的每次尝试及其结果。`FAILED` 或 `REFUSED` 记录带有 `errorCode` 和服务提供方的 `errorMessage`；参见[投递记录](#delivery-ledger)。
 
 确认或解除告警会停止后续升级。状态行在通知历史旁记录 `acknowledgedAt`/`clearedAt`。如果告警解除后其条件再次出现，平台会重新打开同一个告警，其状态行也会为新周期重新开始：在该周期被确认或解除之前，升级会再次进行。
-
-如果渠道持有已存储凭据，更改渠道类型、webhook URL 或认证方式、SMTP 主机/端口/安全模式或 PagerDuty 区域时，必须在同一请求中发送 `secret`。省略时将返回 `SECRET_RESUPPLY_REQUIRED`，且不会写入任何更改。请重新提供凭据，或使用 `secret: null` 删除凭据。名称、自定义请求头和链接基础 URL 的编辑会保留凭据。

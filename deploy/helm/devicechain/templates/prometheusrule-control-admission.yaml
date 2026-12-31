@@ -48,9 +48,9 @@ spec:
             summary: "Control admission journal records are being dropped"
             description: "The evidence worker lost journal entries. Break down `control_admission_audit_dropped_total` by `stage` and `reason`. Check database errors for `write_failed`, sustained evidence volume for `queue_full`, and terminating replicas for `shutdown`."
             # runbook_summary_es: Se están descartando registros del diario de admisión de control
-            # runbook_description_es: El proceso de evidencias perdió entradas del registro. Desglosa `control_admission_audit_dropped_total` por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, revisa el volumen de observaciones. Para `shutdown`, revisa las réplicas que se están deteniendo.
+            # runbook_description_es: El proceso de evidencias perdió entradas del registro. Desglosa `control_admission_audit_dropped_total` por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, comprueba si el volumen de evidencias se mantiene alto. Para `shutdown`, revisa las réplicas que se están deteniendo.
             # runbook_summary_zh-CN: 控制准入日志记录正在被丢弃
-            # runbook_description_zh-CN: 证据处理进程丢失了日志条目。按 `stage` 和 `reason` 查看 `control_admission_audit_dropped_total`。`write_failed` 对应数据库写入失败，`queue_full` 对应观察量过高，`shutdown` 对应副本停止期间的丢失。
+            # runbook_description_zh-CN: 证据处理进程丢失了日志条目。按 `stage` 和 `reason` 查看 `control_admission_audit_dropped_total`。对于 `write_failed`，请检查数据库错误；对于 `queue_full`，请检查证据数据量是否持续过高；对于 `shutdown`，请检查正在停止的副本。
         - alert: CommandControlFloorStale
           expr: |
             (max (devicechain_commanddelivery_control_floor_pending{namespace="{{ $ns }}"}) > 0)

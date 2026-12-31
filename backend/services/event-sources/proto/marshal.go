@@ -146,14 +146,15 @@ func MarshalPayloadForLocationsEvent(payload *model.UnresolvedLocationsPayload, 
 	for _, entry := range payload.Entries {
 		nanos, text := marshalEntryTime(entry.OccurredTime, format)
 		pbentry := &PUnresolvedLocationEntry{
-			Latitude:     entry.Latitude,
-			Longitude:    entry.Longitude,
-			Elevation:    entry.Elevation,
-			Accuracy:     entry.Accuracy,
-			Speed:        entry.Speed,
-			Heading:      entry.Heading,
-			Occurred:     nanos,
-			OccurredTime: text,
+			Latitude:         entry.Latitude,
+			Longitude:        entry.Longitude,
+			Elevation:        entry.Elevation,
+			Accuracy:         entry.Accuracy,
+			VerticalAccuracy: entry.VerticalAccuracy,
+			Speed:            entry.Speed,
+			Heading:          entry.Heading,
+			Occurred:         nanos,
+			OccurredTime:     text,
 		}
 		pbpayload.Entries = append(pbpayload.Entries, pbentry)
 	}
@@ -274,13 +275,14 @@ func UnmarshalPayloadForLocationsEvent(encoded []byte) (*model.UnresolvedLocatio
 			return nil, terr
 		}
 		entry := model.UnresolvedLocationEntry{
-			Latitude:     pbentry.Latitude,
-			Longitude:    pbentry.Longitude,
-			Elevation:    pbentry.Elevation,
-			Accuracy:     pbentry.Accuracy,
-			Speed:        pbentry.Speed,
-			Heading:      pbentry.Heading,
-			OccurredTime: occurred,
+			Latitude:         pbentry.Latitude,
+			Longitude:        pbentry.Longitude,
+			Elevation:        pbentry.Elevation,
+			Accuracy:         pbentry.Accuracy,
+			VerticalAccuracy: pbentry.VerticalAccuracy,
+			Speed:            pbentry.Speed,
+			Heading:          pbentry.Heading,
+			OccurredTime:     occurred,
 		}
 		entries = append(entries, entry)
 	}

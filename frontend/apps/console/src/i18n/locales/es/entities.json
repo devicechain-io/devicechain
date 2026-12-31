@@ -401,6 +401,7 @@
   "notificationPolicyNoChannel": "(canal eliminado)",
   "notificationPolicyAnySeverity": "Cualquier severidad",
   "deviceProfileDecoderTab": "Decodificador",
+  "deviceProfileOutcomeTab": "Límites de resultado",
   "notificationChannelTitlePlural": "Canales de notificación",
   "notificationChannelListDescription": "Dónde se entregan las notificaciones de alarmas: correo, webhooks, Slack, Microsoft Teams y PagerDuty. Las políticas de notificación dirigen las alarmas a estos canales.",
   "notificationChannelNew": "Nuevo canal",

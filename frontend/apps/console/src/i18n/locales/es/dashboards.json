@@ -825,6 +825,7 @@
   "boardFromProfileSummaryCommands_one": "{{count}} botón de comando",
   "boardFromProfileSummaryCommands_other": "{{count}} botones de comando",
   "boardFromProfileMeasurementsLeftOut": "Se muestran {{shown}} de {{total}} mediciones. Añade el resto en el editor.",
+  "boardFromProfileHistoryOnlyLeftOut": "Se omiten porque por ahora solo funcionan con lecturas almacenadas (vista previa): {{keys}}.",
   "boardFromProfileCommandsLeftOut_one": "Se omitió {{count}} comando porque enviarlo desde un panel no es seguro (es disruptivo o se desconoce su impacto).",
   "boardFromProfileCommandsLeftOut_other": "Se omitieron {{count}} comandos porque enviarlos desde un panel no es seguro (son disruptivos o se desconoce su impacto).",
   "boardFromProfileNoDevice": "Este tipo aún no tiene dispositivos, así que el selector empieza sin selección.",

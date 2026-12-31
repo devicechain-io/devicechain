@@ -22,7 +22,8 @@ change that number for your tenant's tier, or turn them off. See
   in a single measurement, other **calculated** metrics of the same profile (see
   [Chaining calculated metrics](#chaining-calculated-metrics)), and optionally numbers the **device
   itself** carries, such as a calibration factor (see [Device constants](#device-constants)). It
-  never reads an earlier reading, another device, or the clock.
+  never reads an earlier reading, another device, or the clock. The one exception is a Preview
+  that works on stored readings only: see [Averages over a time window](#time-window-averages).
 - A **reading** (a sample) is every measurement one message carries for the same instant, however
   the device split them into entries. A device that sends one metric per entry, as Sparkplug and
   LwM2M devices do, still gets a formula over two of those metrics computed, as long as they share
@@ -133,7 +134,9 @@ refuses a profile when:
 - a calculated metric's Min is above its Max, it declares allowed values, or its data type is not
   Double, Integer or Boolean;
 - a key is declared twice;
-- the profile has more calculated metrics than your tenant's tier allows.
+- the profile has more calculated metrics than your tenant's tier allows;
+- a formula averages [over a time window](#time-window-averages), which is a Preview that cannot be
+  published yet.
 
 ## Calculated metrics in a rule preview
 
@@ -267,6 +270,49 @@ API (the console's device form does not edit metadata):
 - Each device has its own constants, so two devices of one type can have different values, and the
   same formula gives each its own result.
 
+### Averages over a time window (Preview) {#time-window-averages}
+
+:::note Preview
+You can write such a formula, save it as a draft and try it on stored readings. A profile with one
+**cannot be published yet**, so it does not run on arriving readings, and rules, alarms and live
+charts cannot use it. This may change in a minor release.
+:::
+
+`window.avg(temp, "15m")` is the average of `temp` over the 15 minutes up to and including the
+current reading. Every reading counts the same. A reading exactly 15 minutes old no longer counts:
+
+| Time | `temp` | `window.avg(temp, "15m")` |
+| --- | --- | --- |
+| 10:00 | 20 | 20 |
+| 10:05 | 40 | 30 |
+| 10:10 | 30 | 30 |
+| 10:15 | 50 | 40 |
+
+At 10:15 the reading from 10:00 has left the window, so the average is that of 40, 30 and 50.
+
+- The first argument is **one measured number** of the profile. For a key that is not a plain
+  identifier, write `window.avg(m["flow-rate"], "1h")`.
+- The second is a length in whole minutes or hours, from `"1m"` to `"24h"`.
+- You can calculate with the result, as in `temp - window.avg(temp, "1h")`. The result is a double.
+- A formula has at most one average and reads no [device constants](#device-constants) beside it.
+  No other calculated metric can read a metric that uses one. A profile has at most 8 different
+  windows.
+
+To try one, use [Try it on recent history](#trying-a-formula-on-recent-history). There is no
+hand-typed sample, because a single sample has no earlier readings. The panel reads up to one
+window before the range you chose, so the first points have their full average, and those readings
+count toward its limits. The averages are an **estimate**: readings are taken in the order they
+happened, and may include readings repaired later. The panel leaves out a point, without counting
+it as skipped, when:
+
+- the history it read does not cover the full window before it, as at the start of a 168-hour range;
+- the averaged metric is missing from that reading or has no valid value;
+- its window holds more than 1,024 readings. Use a shorter window for a device that reports often.
+
+A saved metric carries a **History only** badge in the Metrics list. **Create dashboard**
+and the rule suggestions leave it out, a [backfill](#backfilling-history) never fills it, and
+`dcctl product apply` [refuses to publish it](../guides/product-as-code.md#apply).
+
 ### Types
 
 A formula is checked against the metric's data type, and the checks are strict:
@@ -283,8 +329,9 @@ A formula is checked against the metric's data type, and the checks are strict:
 
 ### Not available
 
-Strings (except as the key in `m["key"]`), lists, maps, time and durations, randomness,
-comprehensions, regular expressions, and anything that looks outside the reading.
+Strings (except as the key in `m["key"]` and the length of a time window), lists, maps, time and
+durations, randomness, comprehensions, regular expressions, and anything else that looks outside
+the reading.
 
 ## When a formula produces no value
 

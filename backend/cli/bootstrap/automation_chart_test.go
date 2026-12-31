@@ -98,3 +98,76 @@ func TestAnInstanceWithoutAutomationRendersNothingOfIt(t *testing.T) {
 		t.Fatal("control: full renders nothing naming automation")
 	}
 }
+
+func TestOutcomePreviewBothDeployments(t *testing.T) {
+	const key = "DC_OUTCOME_INTENTS_PREVIEW"
+	st := automationChartState(t, "full")
+	check := func(want bool) {
+		t.Helper()
+		seen := map[string]bool{}
+		for _, d := range renderChartDocs(t, shippedChart(t), authoringValues(st)) {
+			if d["kind"] != "Deployment" {
+				continue
+			}
+			name := d["metadata"].(map[string]interface{})["name"].(string)
+			value, set := containerEnv(d)[key]
+			if set {
+				seen[name] = true
+			}
+			if set && (!want || value != "true" || (name != "automation" && name != "device-management")) {
+				t.Errorf("%s has %s=%v", name, key, value)
+			}
+		}
+		if want && (!seen["automation"] || !seen["device-management"]) {
+			t.Errorf("Preview reached %v", seen)
+		}
+	}
+	check(false)
+	st.ValuesOverlay = map[string]interface{}{
+		"outcomeIntentsPreview":  map[string]interface{}{"enabled": true},
+		"intentExecutionPreview": map[string]interface{}{"enabled": true},
+	}
+	check(true)
+	st.ValuesOverlay = map[string]interface{}{
+		"outcomeIntentsPreview": map[string]interface{}{"enabled": true},
+		"functionalAreas":       actingExtraEnv("true"),
+	}
+	check(true)
+}
+
+// actingExtraEnv sets acting intents the older way, which wins over the named value.
+func actingExtraEnv(value string) map[string]interface{} {
+	return map[string]interface{}{"device-management": map[string]interface{}{"extraEnv": []interface{}{
+		map[string]interface{}{"name": "DC_INTENT_EXECUTION_PREVIEW_ENABLED", "value": value},
+	}}}
+}
+
+func TestOutcomePreviewRequiresActing(t *testing.T) {
+	for name, overlay := range map[string]map[string]interface{}{
+		"unset": {},
+		"off":   {"intentExecutionPreview": map[string]interface{}{"enabled": false}},
+		"extraEnv wins": {
+			"intentExecutionPreview": map[string]interface{}{"enabled": true},
+			"functionalAreas":        actingExtraEnv("false"),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := automationChartState(t, "full")
+			overlay["outcomeIntentsPreview"] = map[string]interface{}{"enabled": true}
+			st.ValuesOverlay = overlay
+			_, err := memoizedClientSideRender(t.Context(), shippedChart(t), authoringValues(st))
+			if err == nil || !strings.Contains(err.Error(), "requires intentExecutionPreview.enabled") {
+				t.Fatalf("missing prerequisite: %v", err)
+			}
+		})
+	}
+}
+
+func TestOutcomePreviewValues(t *testing.T) {
+	for _, value := range []string{"true", "false", "'yes'"} {
+		_, err := LoadValuesOverlay([]string{writeOverlayFile(t, "preview.yaml", "outcomeIntentsPreview:\n  enabled: "+value+"\n")})
+		if (err != nil) != (value == "'yes'") {
+			t.Errorf("enabled=%s: %v", value, err)
+		}
+	}
+}

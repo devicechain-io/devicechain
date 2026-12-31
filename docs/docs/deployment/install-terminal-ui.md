@@ -127,7 +127,7 @@ focus and the first `WARN` row is selected, with any suggested fix visible.
 - While any check fails, **Continue is unavailable**, and there is no way past it on screen.
   `--skip-preflight` on the command line is still the only way to skip the checks.
 
-![The preflight screen with two failures: engine memory 6.0Gi, with its fix "give Docker >= 4 CPUs and >= 8Gi, or re-run install with --compact", and port 1883 in use. Continue is shown as unavailable.](/img/install-terminal-ui/preflight-fail.svg)
+![The preflight screen with two failures: engine memory 6.0Gi, with its fix "give Docker >= 7 CPUs and >= 8Gi, or re-run install with --compact", and port 1883 in use. Continue is shown as unavailable.](/img/install-terminal-ui/preflight-fail.svg)
 
 The fix is text for you to act on: the terminal UI never installs software, changes Docker's
 settings or stops a process for you. Fix the cause in another window, then choose **Recheck**.

@@ -79,6 +79,16 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    "The heat map is offered only where geoFenceKinds lists prisms, which an older release never does. While event-management still upgrades, servedAfterUpgrade recognises the older pod's refusal and the tab says it is available after the upgrade; nothing ran on the older pod.",
 	},
+	"frontend/apps/console/src/gql/event-management/graphql.ts#CalculatedWindowEvents": {
+		Probe:  "frontend/apps/console/src/lib/api/event-management.ts",
+		Symbol: "calculatedWindowEvents",
+		Why:    "Sent only for a formula with a time window, which an older pod cannot run at all. servedAfterUpgrade recognises its refusal and the panel says it is available after the upgrade. Every other formula sends CalculatedEvents, which the previous release serves.",
+	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#MetricDefinitions": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "HISTORY_ONLY_REFUSALS",
+		Why:    "An older pod does not serve historyOnly and refuses the document. listMetricDefinitions recognises exactly that refusal and lists the metrics again without it.",
+	},
 	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#Dashboards": {
 		Probe:          "frontend/apps/console/src/lib/api/dashboard-list.ts",
 		Symbol:         "listDashboards",
@@ -390,6 +400,76 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:            commandsSendSkew,
 		OnlyInputField: "BulkChangeCreateRequest.commandsSend",
 	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeIntents": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#CheckOutcomeIntent": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#PublishOutcomeIntent": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#RetireOutcomeIntent": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#DeclineOutcomeReview": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#PrepareOutcomeExecution": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#OutcomeReviewsWaiting": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
+		Symbol: "getOutcomeReviewsWaiting",
+		Why:    "An older pod does not serve waiting outcome reviews. getOutcomeReviewsWaiting recognises exactly that refusal and answers that it is served after the upgrade, so the inbox shows its other reviews.",
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeExecutions": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeStopTargets": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#StopOutcomeExecution": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-runs.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#ProfileOutcome": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#SetDeviceProfileOutcome": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#ClearDeviceProfileOutcome": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
+	"frontend/apps/console/src/gql/outcome-runs/graphql.ts#OutcomeDevice": {
+		Probe:  "frontend/apps/console/src/lib/api/outcome-equipment.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    outcomeSkew,
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.
@@ -400,6 +480,9 @@ func undefinedInputFields(fields string) []string {
 	}
 	return out
 }
+
+// outcomeSkew is why every operation of an outcome intent may meet an older pod.
+const outcomeSkew = "Outcome intents are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says that it is available after the upgrade; nothing ran on the older pod."
 
 const commandsSendSkew = "The console names commandsSend only for a commands.send change, which it offers only when the server reports that kind available on protocol 5. An older pod that still receives one refuses the request before it runs anything."
 

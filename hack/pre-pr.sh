@@ -73,7 +73,7 @@ index-helper-callers|data-access|go|^(backend|deploy)/.*\.go$|^backend/tools/rdb
 rejection-code-labels|data-access|go|^backend/services/command-delivery/|^backend/core/.*\.go$|^hack/check-rejection-code-labels\.sh$
 partial-update-guards|data-access|go|^backend/.*\.go$|\.(graphql|graphqls)$|^hack/check-partial-update-guards\.sh$
 core-repo-scanners|go (backend/core): core/test *_repo_test.go|go|^(backend|deploy)/.*\.go$|^backend/.*/go\.mod$|^go\.work$
-service-scanners|go (backend/services): repo-wide scan tests that live inside a service module|go|^backend/.*\.go$|^hack/pre-pr\.sh$
+service-scanners|go (backend/services, backend/core/backupset): repo-wide scan tests outside core/test|go|^backend/.*\.go$|^hack/pre-pr\.sh$
 mint-skew|self-tests: service-token ceiling release skew|go git-history|^backend/.*\.go$
 served-codes|go (backend/core): userclient lists every served refusal code|go|^backend/(core|services)/.*\.go$
 apiprobe|go (backend/tools/apiprobe): read/table sweep coverage|go|^backend/(core|services|fleet)/.*\.(go|graphql|graphqls)$|^backend/tools/apiprobe/
@@ -138,6 +138,14 @@ perf-wallclock|perf and integration inventory guards|python3 git|_test\.go$|^\.g
 stamped-selftest|self-tests: Stamped release workflow and jq self-test|python3 jq git|^hack/(stamped-candidate(-selftest)?\.py|stamped-candidate(-selftest)?\.sh|release-cli-candidate\.sh|upgrade-rig\.sh|lib/provider-console-receipt\.jq|lib/provider-console-evidence\.jq|lib/candidate-jobs\.jq|lib/upgrade-v20\.sh|instance-storage-rewrite-rig\.sh|bulk-change-f6l\.sh|intent-rig\.sh)$|^\.github/workflows/(ci|release)\.yml$|^backend/cli/internal/v118rig/testdata/
 pre-pr-coverage|self-tests: every CI guard runs here or is excluded with a reason|python3|^\.github/workflows/|^hack/(pre-pr\.sh|check-pre-pr-coverage\.py)$
 actionlint|actions: actionlint (with shellcheck)|actionlint|^\.github/workflows/
+f6m-plants|migrations: bulk-change planner source plants still match|python3|^backend/services/device-management/model/|^hack/f6[sm]-pg-controls\.py$
+bulk-roll-rig|self-tests: 100k snapshot bulk change roll self-test|go python3|^backend/services/device-management/model/|^backend/tools/drdrill/|^hack/(bulk-change-roll-rig\.sh|lib/bulk-change-roll|f6[sm]-pg-controls\.py)
+sharelink-rig|self-tests: sharelink-rig self-test (its source plants still apply)|jq git|^backend/services/dashboard-management/|^frontend/Dockerfile$|^hack/(sharelink-rig\.sh|lib/(bridge-oauth-enforced\.jq|rig-registry\.sh))$
+replay-rig|self-tests: replay-rig self-test (reads the event-management purge catalogue)|jq|^backend/tools/migrationdiff/purge_coverage_area_event_management_test\.go$|^hack/(replay-rig\.sh|lib/rig-registry\.sh)$
+unit-swap-rig|self-tests: unit-swap-rig self-test (its source plants still apply)|python3 jq git|^backend/core/unitswap/|^backend/services/(command-delivery|device-management|update-management)/(main\.go$|model/|graphql/)|^hack/(unit-swap-rig\.sh|lib/unit_swap\.py)$
+npm-api|api-compat: the npm packages export everything they exported at the last release|node git-history npm-deps|^frontend/(packages|api)/|^frontend/(package(-lock)?|tsconfig[^/]*)\.json$|^hack/(check-npm-api\.sh|api-baseline\.sh|api-report/)
+deploy-tests|go (deploy): go test ./...|go|^deploy/
+cli-documents|go (backend/cli): packages that hold their documents to the served schemas|go|^backend/services/[^/]+/graphql/[^/]*\.graphqls?$
 EOF
 )
 # The two regexes above are spelled out inline in the table, which is what is matched; the
@@ -157,7 +165,6 @@ check-govulncheck-coverage.py|reads DISCOVERED_MODULES, which CI's discover job 
 check-ko-base-used.sh|its --lint walks every tracked script and takes ~70s in Git Bash; CI runs it on Linux
 check-cli-compat.sh|dcctl command tree against the release baseline: builds two dcctl trees, ~80s in Git Bash; run it by hand when a dcctl command or flag changes
 check-schema-compat.sh|wire/topic/report schema compat against the release baseline: ~50s in Git Bash, takes a surface argument CI loops over; run it by hand when a wire contract changes
-check-npm-api.sh|needs frontend/node_modules (npm ci) and a built package surface; CI-only
 check-detected-license.sh|asks the GitHub API what license it detects on the default branch; needs network and a token
 check-image-pulls.sh|pulls images from registries; needs network and a container runtime
 check-ko-base-pin.sh|its liveness half needs a gh token and the bump workflow's state; offline it only reports SKIPPED
@@ -307,6 +314,11 @@ unmet() { # <needs...>; stdout is the skip reason, a hard prerequisite failure g
         fi ;;
       addlicense)
         find_addlicense || { echo "addlicense is not installed (go install github.com/google/addlicense@$(hack/check-license-headers.sh --version))"; return; } ;;
+      npm-deps)
+        command -v npm >/dev/null 2>&1 || { echo "npm is not on PATH"; return; }
+        [ -d frontend/node_modules ] || { echo "frontend/node_modules is missing (cd frontend && npm ci)"; return; }
+        [ -f hack/api-report/node_modules/typescript/package.json ] \
+          || { echo "hack/api-report/node_modules is missing (cd hack/api-report && npm ci)"; return; } ;;
       actionlint)
         if is_windows; then
           command -v docker >/dev/null 2>&1 || { echo "Docker with Linux containers is required for actionlint on Windows; CI runs this check"; return; }
@@ -385,7 +397,7 @@ run_core_repo_scanners() {
   (cd backend/core && go test -count=1 -timeout 15m -run "^($names)\$" ./test/)
 }
 
-# Repo-wide scan tests that live inside a service module: they walk other services' production Go
+# Repo-wide scan tests that live inside a service module or a core package: they walk other services' production Go
 # (a change in update-management can break command-delivery's actuation scan, as #4699 did), so the
 # module's own tests never select them. Run by NAME only; each must print --- PASS, so a rename, a
 # build tag or a -run filter that matches nothing fails here instead of passing with "no tests to
@@ -393,6 +405,7 @@ run_core_repo_scanners() {
 run_service_scanners() {
   local entry dir pkg names out name rc bad=0
   for entry in \
+    "backend/core|backupset|TestOnlyKnownFilesCreateJetStreamState" \
     "backend/services/command-delivery|model|TestEveryActuationPathConsultsControlClaims TestAO4EffectEntryPointCoverage TestUnknownCommandSendersNeedReview TestCommandHandoffSiteInventory" \
     "backend/services/event-sources|processor|TestNothingOutsideTheMarkWritesBrokerAsserted TestNothingOutsideTheMarkWritesTheGatewayOfAnEvent TestNothingOutsideTheIntegrationRouteWritesTheIntegrationMarks TestTheWorkspaceGuardSeesEveryFormOfWrite TestNothingOutsideTheIntegrationPathNamesTheIntegrationUplinkType TestTheIntegrationUplinkGuardSeesEachSpellingAndIgnoresAComment"; do
     IFS='|' read -r dir pkg names <<<"$entry"
@@ -664,6 +677,30 @@ run_stamped_selftest() {
   python3 -I hack/stamped-candidate-selftest.py
 }
 
+# Self-tests of rigs that need no cluster. Each holds text the rig plants in, or reads from, product
+# source, so an ordinary edit to that source turns it red.
+run_f6m_plants() { python3 hack/f6m-pg-controls.py --check-plants; }
+run_bulk_roll_rig() { bash hack/bulk-change-roll-rig.sh selftest; }
+run_sharelink_rig() { hack/sharelink-rig.sh selftest; }
+run_replay_rig() { hack/replay-rig.sh selftest; }
+run_unit_swap_rig() { hack/unit-swap-rig.sh selftest; }
+
+# The check reads the BUILT packages, so build them first, as CI does: a stale dist would pass.
+run_npm_api() {
+  npm run build:packages --prefix frontend
+  selftest_if_changed '^hack/api-report/' node --test hack/api-report/compat.test.mjs
+  selftest_if_changed '^hack/(check-npm-api\.sh|api-baseline\.sh|api-report/)' hack/check-npm-api.sh --self-test
+  hack/check-npm-api.sh
+}
+
+run_deploy_tests() { (cd deploy && go test -count=1 -timeout 9m ./...); }
+
+# The dcctl packages that read services' served schemas. A schema change does not select the
+# backend/cli module here, and these are the fast part of it (bootstrap needs an API server).
+run_cli_documents() {
+  (cd backend/cli && go test -count=1 -timeout 9m ./attr ./bulkchange ./cmd ./failedevents ./intent ./product)
+}
+
 run_pre_pr_coverage() {
   python3 -I hack/check-pre-pr-coverage.py --self-test
   python3 -I hack/check-pre-pr-coverage.py
@@ -931,7 +968,26 @@ main() {
 # with no import change, and a Go import change. The first two must not select go-mod-tidy, and
 # NONE may fall back to "cannot ask git", which would select every check.
 selection_test() {
-  local tmp repo bad=0 out
+  local tmp repo bad=0 out entry name path command
+  # Entries that nothing else would miss if they were dropped: the check is listed, a file it is
+  # about selects it, and its function still runs the command.
+  for entry in \
+    "f6m-plants|backend/services/device-management/model/api_fleet_operation_drive.go|f6m-pg-controls.py --check-plants" \
+    "bulk-roll-rig|backend/services/device-management/model/api_fleet_operation_drive.go|bulk-change-roll-rig.sh selftest" \
+    "f6s-build|backend/services/device-management/model/api_fleet_operation_drive.go|f6s-pg-controls.py --self-test" \
+    "sharelink-rig|backend/services/dashboard-management/model/share_links.go|sharelink-rig.sh selftest" \
+    "replay-rig|backend/tools/migrationdiff/purge_coverage_area_event_management_test.go|replay-rig.sh selftest" \
+    "unit-swap-rig|backend/core/unitswap/gate.go|unit-swap-rig.sh selftest" \
+    "npm-api|frontend/packages/client/src/index.ts|hack/check-npm-api.sh" \
+    "deploy-tests|deploy/helm/devicechain/values.yaml|go test -count=1 -timeout 9m ./..." \
+    "cli-documents|backend/services/device-management/graphql/schema.graphql|./bulkchange" \
+    "service-scanners|backend/services/event-processing/processor/x.go|TestOnlyKnownFilesCreateJetStreamState"; do
+    IFS='|' read -r name path command <<<"$entry"
+    if ! grep -qx -- "$name" <<<"$(check_names)"; then echo "selection-test: BAD  check $name is not listed"; bad=1
+    elif ! grep -Eq -- "$(check_regex "$name")" <<<"$path"; then echo "selection-test: BAD  $path does not select $name"; bad=1
+    elif ! grep -qF -- "$command" <<<"$(declare -f "run_${name//-/_}")"; then echo "selection-test: BAD  $name no longer runs: $command"; bad=1
+    else echo "selection-test: ok   $name is selected by $path"; fi
+  done
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand now: the path is fixed
   trap "rm -rf '$tmp'" EXIT
@@ -966,6 +1022,7 @@ selection_test() {
 self_test() {
   local tmp copy bad=0
   (cd backend/cli && go test -count=1 -timeout 1m ./internal/prepr)
+  (selection_test) || bad=1
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand now: the path is fixed
   trap "rm -rf '$tmp'" EXIT

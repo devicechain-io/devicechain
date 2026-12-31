@@ -214,6 +214,9 @@ then updates, then creates, so a key freed by a removal can be reused.
 - **Things that cannot change.** An integration's type, and whether a metric is measured or
   calculated, are fixed when it is created. A bundle that disagrees with the tenant on either is a
   blocker, and `apply` refuses the whole plan before writing anything.
+- **Averages over a time window (Preview).** A profile with a calculated metric that uses
+  `window.avg` cannot be published yet, so `plan` shows a blocker and `apply` refuses before writing
+  anything. `--no-publish` still saves the draft.
 
 ## Concurrent edits {#concurrency}
 

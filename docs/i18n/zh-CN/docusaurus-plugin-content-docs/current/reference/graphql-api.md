@@ -194,7 +194,7 @@ query {
 ```
 
 :::caution 深度回填的读数不会出现在 `bucketedMeasurements` 中
-**现在写入，但按设备控制的 `occurredTime` 标为 30 天前**的读数，
+**现在写入，但按设备控制的 `occurredTime` 计算，读数时间距写入时已超过 30 天**的读数，
 会由 `measurementEvents` 立即返回，而 `bucketedMeasurements` 要等到下一次清扫（通常在大约一小时内）后才会显示。
 这只影响缓冲超过一个月的设备，或时钟存在如此大偏差的设备。
 参见[回填读数和汇总](#backfilled-readings-and-the-rollup)。
@@ -205,7 +205,7 @@ query {
 `intervalSeconds` 为 60 的整倍数且没有锚点过滤的分桶查询，使用预聚合汇总，而非原始读数。
 汇总每分钟会更新**最近 30 天的窗口**。更早的数据在数据库创建时物化过一次，此后由每小时运行一次（重启后几分钟内也会运行）的清扫再次刷新：每次处理一个数据块的历史，范围从平台保留（或接受）的最早读数到该窗口。
 
-现在写入但标记为 30 天前的读数会立即存储，因此 `measurementEvents` 马上返回它，而 `bucketedMeasurements` 要等到下一次清扫（大约一小时内）才会显示，通常在大约一小时内。有三种情况会推迟：正在进行的计算指标回填会占用汇总，清扫每五分钟重试一次直到其空闲；事件存储连接池没有空闲连接的实例根本不运行清扫（服务在启动时会记录这一点），这类读数要等连接池扩大后才会出现；持续刷新失败的数据块会被跳过，并在逐渐加长的等待后重试，`devicechain_eventmanagement_calc_backfill_rollup_tail_windows_skipped_total{reason}` 会统计这些情况。标记在最近 30 天内的读数在一分钟内被纳入。标记为一年以前的读数在到达时就会被拒绝。
+现在写入但读数时间距写入时已超过 30 天的读数会立即存储，因此 `measurementEvents` 马上返回它，而 `bucketedMeasurements` 要等到下一次清扫后才会显示，通常在大约一小时内。有三种情况会推迟：正在进行的计算指标回填会占用汇总，清扫每五分钟重试一次直到其空闲；事件存储连接池没有空闲连接的实例根本不运行清扫（服务在启动时会记录这一点），这类读数要等连接池扩大后才会出现；持续刷新失败的数据块会被跳过，并在逐渐加长的等待后重试，`devicechain_eventmanagement_calc_backfill_rollup_tail_windows_skipped_total{reason}` 会统计这些情况。标记在最近 30 天内的读数在一分钟内被纳入。标记为一年以前的读数在到达时就会被拒绝。
 小于一分钟的间隔，以及按锚点限定的查询使用原始读数，不受影响。
 
 ## 探索 Schema {#exploring-the-schema}
@@ -802,7 +802,9 @@ mutation StepUp($refreshToken: String!, $code: String!) {
 }
 ```
 
-返回与 `refresh` 相同的 `AuthToken` 令牌对。保存两个替换令牌后重试操作，无需退出登录。会话标识符和纪元保持不变，`mfa_time` 更新；普通刷新不会更新因素验证时间。两个令牌必须属于同一用户名和租户。代理、服务、身份和刷新令牌不能授权此操作；OAuth 刷新令牌、已结束的会话和已轮换的纪元也会被拒绝。
+返回与 `refresh` 相同的 `AuthToken` 令牌对。保存两个替换令牌后重试操作，无需退出登录。会话标识符和纪元保持不变，`mfa_time` 更新；普通刷新不会更新因素验证时间。两个令牌必须属于同一用户名和租户。代理、服务、身份和刷新令牌不能授权此操作；OAuth 刷新令牌不能用于指定会话。已结束的会话和纪元已轮换的会话都会被拒绝。
+
+只接受 TOTP 验证码。恢复码会被拒绝，**既不校验，也不消耗**。验证码错误、被重放或因锁定而被拒绝时，都会返回 `invalid code`，并与登录共用同一套因素锁定机制。验证码错误后，刷新令牌仍可使用。每个请求只允许验证一次。单点登录会话返回 `STEP_UP_SSO`，未设置验证因素的账号返回 `MFA_NOT_ENROLLED`。控制台的审批对话框会在保持登录的情况下完成验证，并提示你重试。只有在该变更操作不可用时，才会提供重新登录的选项，包括服务器版本较旧、网络或存储故障、使用单点登录或尚未设置验证因素的情况。
 
 
 这些操作位于 user-management 端点。`mfaStatus`、`beginTotpEnrollment`、`confirmTotpEnrollment`、`regenerateRecoveryCodes` 和 `disableTotp` 以参数形式接收身份令牌（不放在 `Authorization` 头中），而不是租户令牌。`verifyMfa` 不接收令牌。租户平面的 `setTenantMfaRequired` 使用租户访问令牌，需要 `member:write`，且调用者不能带有范围限制。`resetIdentityMfa` 和管理 API 的 `setTenantMfaRequired` 位于管理 API，需要 `user:write`：
@@ -910,6 +912,8 @@ mutation StepUp($refreshToken: String!, $code: String!) {
 
 | 限制 | 数值 | 适用于 |
 | --- | --- | --- |
+| 审计执行者筛选条件 | 256 B | 租户平面 `AuditEventSearchCriteria` 和管理平面 `AdminAuditEventSearchCriteria` 中的 `actor`。 |
+| 仪表板名称搜索文本 | 256 B | `dashboards` 的 `DashboardSearchCriteria.name`，按去除首尾空白之前的 UTF-8 字节数计算。 |
 | 属性键 | 128 B | `setEntityAttribute` 的 `attrKey`。 |
 | 属性值 | 64 KiB | `setEntityAttribute` 的 `value`，无论声明的类型是什么。 |
 | 规则定义 | 256 KiB | 检测规则的 `definition`，创建和更新时均适用。 |
@@ -920,6 +924,7 @@ mutation StepUp($refreshToken: String!, $code: String!) {
 | 每次聚合的行数 | 50,000 | `bucketedMeasurements`：时间桶数乘以返回的测量名称数。指定 `name` 过滤时为一个名称；未指定时为符合该读取过滤条件的所有不同测量名称。 |
 | 每次查找的键数 | 1,000 | 传给 `…ByToken`、`…ByExternalId` 等批量查询的令牌、外部 ID 或告警令牌列表（设备状态、最新位置、命令、命令批次、通知渠道、策略和状态）。 |
 | JSON 输入大小 | 64 KiB | 以 JSON 形式发送的每个元数据、属性、配置、载荷或收件人值。命令的载荷和元数据会以 `PAYLOAD_TOO_LARGE` / `METADATA_TOO_LARGE` 拒绝（参见[发送命令](../guides/sending-commands.md)）。 |
+| 计算指标回填状态 | 5 项 | `calculatedMetricBackfills` 的 `statuses`，重复项也计入上限。超过上限的列表会在执行任何查询前被拒绝；通过检查的列表会去重。 |
 | 每条通知规则的收件人数 | 100 | 通知策略规则的 `recipients` 列表。 |
 | 每个通知策略的规则数 | 100 | 创建或更新策略时提供的一个 `rules` 列表。未提供 `rules` 的更新会保留已存储的规则集。 |
 | OAuth 客户端重定向 URI | 16 项，每项 2,048 B | `createOauthClient` 和 `updateOauthClient` 的 `redirectUris`。 |

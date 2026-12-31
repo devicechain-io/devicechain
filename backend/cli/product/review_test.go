@@ -80,6 +80,39 @@ func TestRepublishFinishesWhatAFailedPublishLeftBehind(t *testing.T) {
 	}
 }
 
+// A server that cannot publish a time-window average refuses the publish AFTER the draft was
+// written, and the retry then sees nothing to do. So the plan itself refuses, every time.
+func TestAWindowAverageIsRefusedBeforeAnyWriteUnlessDraftsOnly(t *testing.T) {
+	f, dir := seeded(t)
+	editBundle(t, dir, func(b *Bundle) {
+		b.Profiles[1].CalculatedMetrics[0].Expression = `window.avg(m["temp-c"], "15m")`
+	})
+	refused := func(when string) {
+		t.Helper()
+		before := f.writes
+		p := plan(t, f, dir, env(defaultEnv))
+		if text := planText(p); !strings.Contains(text, "blocked: ") || !strings.Contains(text, "m-temp-f") || !strings.Contains(text, "--no-publish") {
+			t.Fatalf("%s: the plan does not say what is refused and what to do:\n%s", when, text)
+		}
+		if err := p.Apply(context.Background(), &bytes.Buffer{}); err == nil || f.writes != before {
+			t.Fatalf("%s: apply wrote before refusing (%d writes): %v", when, f.writes-before, err)
+		}
+	}
+	refused("first apply")
+
+	o := env(defaultEnv)
+	o.NoPublish = true
+	version := f.profiles["thermostat"]["_active"].(map[string]any)["version"]
+	apply(t, f, dir, o)
+	if got := f.metrics["m-temp-f"]["expression"]; got != `window.avg(m["temp-c"], "15m")` {
+		t.Fatalf("--no-publish did not transfer the draft: %v", got)
+	}
+	if got := f.profiles["thermostat"]["_active"].(map[string]any)["version"]; got != version {
+		t.Fatalf("--no-publish published version %v", got)
+	}
+	refused("apply again, with the draft already in place")
+}
+
 func TestSwappingTwoDefinitionsKeysIsBlockedNotAnEndlessFailure(t *testing.T) {
 	f, dir := seeded(t)
 	editBundle(t, dir, func(b *Bundle) {

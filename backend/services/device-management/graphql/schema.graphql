@@ -624,6 +624,12 @@ type MetricDefinition implements Model & TokenReference & NamedEntity & Metadata
     Fixed when the metric is created.
     """
     calculated: Boolean!
+    """
+    Preview: may change in a minor release. True when the formula averages over a time window,
+    as `window.avg(temp, "15m")` does: it can be tried on a device's stored readings, but a
+    profile with it cannot be published yet. Null for a measured metric.
+    """
+    historyOnly: Boolean
 }
 
 """Fields for a new metric definition."""
@@ -992,7 +998,10 @@ type MetricFormulaTest {
     """
     Why the formula produces no value for the sample: missing_input, invalid_input,
     non_finite, div_zero, overflow, range, unstorable (a magnitude of 1e12 or more, which
-    measurements cannot be stored with) or eval_error. No value is ever substituted.
+    measurements cannot be stored with), eval_error or history_only. No value is ever
+    substituted. history_only (Preview: may change in a minor release) is an average over a
+    time window: a single sample has no earlier readings, so try it on a device's stored
+    readings instead.
     """
     skippedReason: String
     """

@@ -33,8 +33,9 @@ segundos y no diez minutos.
 - **OpenTofu 1.10 o posterior.** La comprobación previa verifica que `tofu` (o `terraform`) está
   instalado y rechaza una versión anterior a la 1.10, así que un binario antiguo detiene la
   ejecución antes de que se cree nada. `tofu version` muestra la tuya.
-- **Espacio para el clúster.** La comprobación previa avisa cuando Docker tiene menos de 4 CPU o
-  menos de 8 GiB de memoria, y necesita 40 GiB de disco libre para las imágenes y los volúmenes de
+- **Espacio para el clúster.** Docker necesita al menos 7 CPU para la instalación de tamaño
+  completo; con menos de 4 se rechaza. Con `--compact`, la comprobación previa avisa por debajo de 2.
+  También avisa cuando Docker tiene menos de 8 GiB de memoria, y necesita 40 GiB de disco libre para las imágenes y los volúmenes de
   base de datos. En Docker Desktop, ajústalo en **Settings → Resources**. El paso 1 instala con
   `--compact`, que reduce lo que pide cada pod para que la instancia quepa en un portátil.
 - No necesitas el comando `helm`. `dcctl` lleva el chart dentro y lo instala con la biblioteca Go de

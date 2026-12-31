@@ -221,6 +221,9 @@ eliminación pueda reutilizarse.
 - **Lo que no puede cambiar.** El tipo de una integración, y si una métrica es medida o calculada, se
   fijan al crearlos. Un paquete que discrepa del tenant en cualquiera de los dos es un bloqueo, y
   `apply` rechaza todo el plan antes de escribir nada.
+- **Promedios en una ventana de tiempo (Preview).** Un perfil con una métrica calculada que usa
+  `window.avg` todavía no se puede publicar, así que `plan` muestra un bloqueo y `apply` lo rechaza
+  antes de escribir nada. `--no-publish` sí guarda el borrador.
 
 ## Ediciones simultáneas {#concurrency}
 

@@ -790,7 +790,7 @@ UPDATE "event-management".calculated_backfills
 | `devicechain_devicestate_state_inflight` | 写入器持有事件，包括等待批提交。 |
 | `devicechain_devicestate_state_collect_full_total` | 未等满等待时间就达到 `projection.maxBatch` 的批次数。占 `state_batch_size` 观测的比例接近 100% 表示有积压。 |
 | `devicechain_devicestate_state_handoff_depth` | 写入器接收完一批时，交接通道中仍在等待的事件数。接近通道大小且批次已满，说明限制在写入器或数据库；接近 0 且很少满批是涓流，属正常。 |
-| `devicechain_devicestate_state_batch_conflict_retries_total` | 因事务冲突（死锁受害者或序列化失败）而丢失、并原样重新执行一次的批次数。两次都丢失的批次也计入 `state_batch_fallbacks_total`。通常为 0。 |
+| `devicechain_devicestate_state_batch_conflict_retries_total` | 因事务冲突（成为死锁受害者或发生序列化失败）而中止、随后原样重试一次的批次数。两次尝试都因冲突而中止的批次也计入 `state_batch_fallbacks_total`。通常为 0。 |
 
 `state_duration_seconds` 从写入器取得事件计到批提交，包括最多 `projection.lingerMillis` 的填批等待以及等待其他写入器接收完它那一批的时间。
 
@@ -798,7 +798,7 @@ UPDATE "event-management".calculated_backfills
 | --- | --- | --- |
 | `projection.writers` | `4` | 并行写入器，每个合并时一个连接，低于 `rdbConfiguration.maxOpenConnections`（默认 20）。 |
 | `projection.coalesceWindowMillis` | `0` | 在单个副本上跨批次合并同一租户、同一设备的多条事件的最长窗口，范围为 `0`–`500` 毫秒。设为 `150` 可启用短窗口，设为 `0` 则使用常规批处理。 |
-| `projection.deviceAffinity` | `off` | 启动时读取。请保持 `off`：v1.13 仍会拒绝以 `on` 提供服务，因为本版本不含按设备划分的写入器。从 v1.11 滚动升级期间请省略此键。 |
+| `projection.deviceAffinity` | `off` | 启动时读取。请保持 `off`：本版本仍会拒绝以 `on` 提供服务，因为其中不含按设备划分的写入器。 |
 | `projection.maxBatch` | `64` | 每个输入批次收集的最大投递数，范围为 `1`–`64`。设为 `1` 时每次收集一个投递。跨批次合并可处理来自多个输入批次的事件成员。 |
 | `projection.lingerMillis` | `10` | 不满批最大等待，上限 `1000`。各写入器轮流接收一批，因此等待以副本的全部速率填满同一批；已有等待事件时不等。`0` 直接合并已有内容。 |
 
@@ -812,7 +812,7 @@ UPDATE "event-management".calculated_backfills
 
 `device-state` 在最后一次投递仍无法应用的事件会被确认并丢弃，不在任何地方记录，因为实时状态可由事件历史重建。它在[消息结果](#message-results)中计为 `dropped`。计入一条即触发 `DeviceStateDroppingEvents`（warning），最后一条之后 15 分钟解除。每个被丢弃的事件都会让对应设备的连接状态、某项读数或最后位置保持过时，直到该设备有更新的事件到达；已存储的事件历史不受影响。常见原因是服务数据库拒绝或写入失败的时间超过重投窗口。检查数据库，并在 `device-state` 日志中查找 `Giving up on`，其中列出写入和设备。
 
-`ProjectionRelaySourceDataLoss`（critical）仅存在于开启了 device-state 亲和性的实例上（`projection.deviceAffinity`，默认关闭；v1.13 中尚不能提供服务，因此该告警在本版本中处于休眠状态）。当亲和性中继尚未写入检查点的已解析事件因保留策略或清除操作从源数据流中消失，且没有已记录的租户擦除能够解释时触发。中继会停止该源，而不是跳过从未投递的工作。检查源数据流的保留和存储上限，以及是否有操作清除了它。
+`ProjectionRelaySourceDataLoss`（critical）仅存在于开启了 device-state 亲和性的实例上（`projection.deviceAffinity`，默认关闭；本版本尚不能提供服务，因此该告警处于休眠状态）。当亲和性中继尚未写入检查点的已解析事件因保留策略或清除操作从源数据流中消失，且没有已记录的租户擦除能够解释时触发。中继会停止该源，而不是跳过从未投递的工作。检查源数据流的保留和存储上限，以及是否有操作清除了它。
 
 ## 复制 {#replication}
 
@@ -863,7 +863,7 @@ UPDATE "event-management".calculated_backfills
 - `inMemoryCache.credentialCacheMiB`：每 1,000 台出示凭据的设备 1.4。一个事件走其中一条路径，所以两者由不同的设备填满。
 - 服务的内存限制：2 × (3 × `perDeviceCacheMiB` + `credentialCacheMiB` + 36 + 60) MiB。36 是两个小缓存，60 是服务的其余部分。默认的 768Mi 就是默认上限下的这条规则。该规则把三个逐设备缓存都按写满计算，而在这些规模下只有按令牌缓存会满，所以偏保守。
 
-60,000 台按令牌解析的设备，将 `perDeviceCacheMiB` 设为 240，内存限制设为 1.7Gi。`DeviceLookupCacheTooSmall` 在某副本的缓存已满且在 15 分钟内淘汰超过 5% 的查找时触发；它表明设备群已超出该设置。按类型和租户的配置、分组范围缓存各 4,096 条或 4 MiB。满时移除最近最少使用条目；插入时也从该端移除过期条目，遇到首个未过期即停止。NATS 报告不存在的结果不缓存。
+60,000 台按令牌解析的设备，将 `perDeviceCacheMiB` 设为 240，内存限制设为 1.7Gi。当某个副本的缓存已满，且连续 15 分钟有超过 5% 的查找导致缓存条目被淘汰时，`DeviceLookupCacheTooSmall` 触发；它表明设备群已超出该设置。按类型和租户的配置、分组范围缓存各 4,096 条或 4 MiB。满时移除最近最少使用条目；插入时也从该端移除过期条目，遇到首个未过期即停止。NATS 报告不存在的结果不缓存。
 
 **变更同时到达所有副本，存活时间只兜底丢失的消息。** 使已缓存值失效的变更（设备更新或删除、关系增删、配置发布或回滚、分组成员变化、租户被清除）先从桶中移除该值，再通过 NATS 发送一条消息，使每个设备管理副本丢弃自己的副本。副本与 NATS 断开又重新连上时，会丢弃其持有的全部内容，因为可能漏收了消息。所以副本只有在连接期间丢失了消息（例如落后太多而未能收到）时，才会在短暂时刻之后继续提供旧值，而且只持续到时间用尽。变更发生时正在进行的读取若在变更之前读到并随后写入缓存，情况相同。消息数由 `cache_eviction_broadcasts_total` 统计。
 
@@ -881,7 +881,7 @@ UPDATE "event-management".calculated_backfills
 - **`devicechain_devicemanagement_kv_cache_request_duration_seconds{cache, op}`**：桶操作时长。读写半秒截止，移除五秒。内存命中不访问桶，所以 `op="get"` 只统计内存无法回答的查找。
 - **`devicechain_devicemanagement_kv_cache_local_lookups_total{cache, result}`**：内存回答 `hit` 或交给桶 `miss`。
 - **`devicechain_devicemanagement_kv_cache_local_evictions_total{cache, reason}`**：超时过期 `expired`、满容量 `capacity`、变更移除 `deleted`。
-- **`devicechain_devicemanagement_kv_cache_local_entries{cache}`**、**`devicechain_devicemanagement_kv_cache_local_bytes{cache}`**：副本内存条目和约字节数。过期条目直到查找发现、插入时从最少使用端清除，或需要空间才不再计入。
+- **`devicechain_devicemanagement_kv_cache_local_entries{cache}`**、**`devicechain_devicemanagement_kv_cache_local_bytes{cache}`**：副本内存条目和约字节数。过期条目仍计入统计，直到查找时发现它们、插入新条目时从最久未使用的一端将它们清除，或缓存需要腾出空间。
 - **`devicechain_devicemanagement_kv_cache_local_max_entries{cache}`**、**`devicechain_devicemanagement_kv_cache_local_max_bytes{cache}`**：开始驱逐前的条目和字节上限。
 
 未构建内存副本的缓存没有六项 `kv_cache_local_` 序列，目前设备管理所有缓存都有。

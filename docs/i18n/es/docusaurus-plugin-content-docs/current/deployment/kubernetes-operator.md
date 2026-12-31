@@ -314,7 +314,7 @@ requieren `spec.instance`; Upgrade y Teardown también requieren `spec.instanceU
 Bootstrap puede omitirlo porque su destino aún no existe. Todas requieren el `spec.enrollmentUID`
 actual. Una decisión terminal incluye `Decided=True` con su motivo en `status.conditions`.
 La fase, el motivo, el mensaje y la fecha de decisión terminales son inmutables; las condiciones
-pueden cambiar para mantener sus marcas de tiempo. La retirada solo elimina RBAC de ámbito de
+pueden cambiar de forma independiente para mantener sus marcas de tiempo. La retirada solo elimina RBAC de ámbito de
 clúster con `app.kubernetes.io/managed-by: dcctl-executor`, con una precondición de UID, e informa
 de los objetos que omite.
 

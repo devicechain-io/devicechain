@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import * as T from 'three';
+import { openViewport } from '../viewport3d/viewport.js';
 import { build } from './geometry.js';
 
 const palette = [0x50aedd, 0x32bca7, 0xedbc69, 0xf18852];
 
 export function mount(canvas, scene, dark, pins, hover, choose) {
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'low-power' });
-  if (!gl) throw new Error('WebGL2');
-  const renderer = new T.WebGLRenderer({ canvas, context: gl, alpha: true, antialias: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  const viewport = openViewport(canvas, draw, {
+    visible: (on) => canvas.parentElement?.toggleAttribute('data-hidden', !on),
+  });
+  const { renderer, invalidate } = viewport;
   const world = new T.Scene();
   world.add(new T.HemisphereLight(0xeff9ff, 0x8ba2b5, dark ? 1.02 : 1.38));
   function light(color, power, x, y, z) {
@@ -52,49 +53,14 @@ export function mount(canvas, scene, dark, pins, hover, choose) {
     pos = new T.Vector3();
   const ray = new T.Raycaster(),
     pointer = new T.Vector2();
-  let width = 0,
-    height = 0,
-    frame = 0,
-    visible = true,
-    disposed = false;
   let moving = false,
     focus = null,
     zoom = 1,
     rpm = 0,
     phase = 0,
-    previous = 0,
     drift = 0;
-  const ready = () => visible && !document.hidden && width > 0 && height > 0 && !disposed;
-  function invalidate() {
-    if (ready() && !frame) frame = requestAnimationFrame(draw);
-  }
-  function visibility() {
-    previous = 0;
-    if (!ready()) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-    } else invalidate();
-    canvas.parentElement?.toggleAttribute('data-hidden', !ready());
-  }
-  const intersection = new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting;
-    visibility();
-  });
-  intersection.observe(canvas);
-  document.addEventListener('visibilitychange', visibility);
-  const resize = new ResizeObserver(() => {
-    width = canvas.clientWidth;
-    height = canvas.clientHeight;
-    if (width && height) renderer.setSize(width, height, false);
-    visibility();
-  });
-  resize.observe(canvas);
 
-  function draw(time) {
-    frame = 0;
-    if (!ready()) return;
-    const dt = previous ? (time - previous) / 1000 : 0;
-    previous = time;
+  function draw(dt, width, height) {
     const targetZoom = focus ? (tower ? 1.74 : 1.58) : 1;
     const k = moving ? 1 - Math.exp(-dt * 6) : 1;
     aim.lerp(goal, k);
@@ -133,8 +99,7 @@ export function mount(canvas, scene, dark, pins, hover, choose) {
         span.style.top = (y < 50 || (!tower && width < 500 && pin.dataset.alarm === 'true') ? 17 : -47) + 'px';
       }
     });
-    if (moving && (rpm || flying || (!focus && drift < 1))) invalidate();
-    else previous = 0;
+    return moving && (rpm !== 0 || flying || (!focus && drift < 1));
   }
   function hit(e) {
     const rect = canvas.getBoundingClientRect();
@@ -202,26 +167,11 @@ export function mount(canvas, scene, dark, pins, hover, choose) {
       invalidate();
     },
     dispose() {
-      disposed = true;
-      cancelAnimationFrame(frame);
-      document.removeEventListener('visibilitychange', visibility);
-      intersection.disconnect();
-      resize.disconnect();
       canvas.removeEventListener('pointermove', pointed);
       canvas.removeEventListener('pointerleave', left);
       canvas.removeEventListener('click', clicked);
-      const resources = new Set([map]);
-      world.traverse((o) => {
-        if (o.isMesh) {
-          resources.add(o.geometry);
-          resources.add(o.material);
-        }
-      });
-      resources.forEach((r) => r.dispose());
       keyLight.shadow.dispose();
-      world.clear();
-      renderer.dispose();
-      if (!gl.isContextLost()) renderer.forceContextLoss();
+      viewport.dispose(world, [map]);
     },
   };
 }

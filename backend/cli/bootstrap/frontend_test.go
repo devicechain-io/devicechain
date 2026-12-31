@@ -1208,14 +1208,16 @@ func TestANewKindInstanceBesideBothControllersIsNotGivenAnUnusableURL(t *testing
 	if !st.GatewayNodePortOnly {
 		t.Fatal("the run did not record that the Gateway is not on the published ports")
 	}
-	got := strings.Join(addressReportLines(st), "\n")
-	if strings.Contains(got, "https://dev.local/") || !strings.Contains(got, "port-forward") || !strings.Contains(got, "-n traefik") ||
+	lines, consoleURL := addressReportLines(st)
+	got := strings.Join(lines, "\n")
+	if consoleURL != "" || strings.Contains(got, "https://dev.local/") || !strings.Contains(got, "port-forward") || !strings.Contains(got, "-n traefik") ||
 		!strings.Contains(got, "--context kind-devicechain") {
 		t.Errorf("report lines = %q", got)
 	}
 	// Control: once Traefik holds the ports the URLs are printed.
 	st.GatewayNodePortOnly = false
-	if got := strings.Join(addressReportLines(st), "\n"); !strings.Contains(got, "https://dev.local/") || strings.Contains(got, "port-forward") {
+	lines, consoleURL = addressReportLines(st)
+	if got := strings.Join(lines, "\n"); consoleURL != "https://dev.local/" || !strings.Contains(got, consoleURL) || strings.Contains(got, "port-forward") {
 		t.Errorf("report lines on a reachable instance = %q", got)
 	}
 	// And the case does not arise where nginx is absent.

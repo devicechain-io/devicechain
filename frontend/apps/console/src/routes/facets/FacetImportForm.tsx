@@ -434,7 +434,7 @@ export function FacetImportForm({ onDone }: { onDone: (message: string) => void 
                           <DataTableCell>
                             <span className="font-mono text-xs">{r.key || '—'}</span>
                           </DataTableCell>
-                          <DataTableCell className="max-w-48 truncate">{r.value || '—'}</DataTableCell>
+                          <DataTableCell long>{r.value || '—'}</DataTableCell>
                         </DataTableRow>
                       ))}
                     </DataTableBody>

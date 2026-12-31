@@ -257,7 +257,7 @@ Un fragmento de comandos tiene evidencias de admisión de control ausentes o des
 
 Se están descartando registros del diario de admisión de control
 
-**Qué significa y qué hacer.** El proceso de evidencias perdió entradas del registro. Desglosa `control_admission_audit_dropped_total` por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, revisa el volumen de observaciones. Para `shutdown`, revisa las réplicas que se están deteniendo.
+**Qué significa y qué hacer.** El proceso de evidencias perdió entradas del registro. Desglosa `control_admission_audit_dropped_total` por `stage` y `reason`. Para `write_failed`, revisa los errores de la base de datos. Para `queue_full`, comprueba si el volumen de evidencias se mantiene alto. Para `shutdown`, revisa las réplicas que se están deteniendo.
 
 ### ControlAdmissionEvidenceUnavailable {#controladmissionevidenceunavailable}
 
@@ -663,7 +663,7 @@ device-state is discarding events it could not apply to live device state
 
 Device-state affinity relay found missing source work on ‹value›
 
-**Qué significa y qué hacer.** Dormant in v1.13: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+**Qué significa y qué hacer.** Dormant: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
 
 ## `devicechain.edge`
 
@@ -1163,7 +1163,7 @@ Events are arriving faster than the event store persists them
 
 Un bloqueo de escritura de un inquilino está reteniendo eventos
 
-**Qué significa y qué hacer.** En los registros de event-management, busca tenant_token y fence_epoch si aparece. Comprueba si user-management puede verificar el estado del inquilino. Si está activo, comprueba que el registro y el almacén de eventos se hayan restaurado a puntos coherentes. Sigue la guía de recuperación y conserva el bloqueo mientras determinas qué decisión de borrado es válida. Evita reiniciar el consumidor. La retención de JetStream y los intentos de entrega restantes limitan la recuperación.
+**Qué significa y qué hacer.** event-management está reteniendo ‹value› eventos de inquilinos activos o cuyo ciclo de vida no se pudo verificar. Busca tenant_token y, si aparece, fence_epoch en el registro de conflictos. Comprueba la disponibilidad del registro de inquilinos y verifica que este y el almacén de eventos se hayan restaurado a puntos coherentes entre sí. Sigue la guía de recuperación y conserva el bloqueo mientras determinas qué decisión de borrado es válida. Evita reiniciar el consumidor. La retención de JetStream y los intentos de entrega restantes limitan la recuperación.
 
 ### EventStoreRefusingWrites {#eventstorerefusingwrites}
 

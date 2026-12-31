@@ -533,7 +533,7 @@ function OtherAttributesTable({
             <DataTableCell className="font-mono text-xs text-muted-foreground">
               {attr.valueType}
             </DataTableCell>
-            <DataTableCell className="max-w-xs truncate text-muted-foreground">
+            <DataTableCell long className="text-muted-foreground">
               {attr.value || '—'}
             </DataTableCell>
             <DataTableCell className="text-right">

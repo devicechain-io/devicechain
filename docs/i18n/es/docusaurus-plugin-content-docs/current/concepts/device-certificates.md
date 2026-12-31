@@ -130,20 +130,19 @@ La plataforma descarga y guarda la lista antes de que la llamada termine, y rech
 
 ## Restablecimiento y recuperación de certificados {#certificate-reset-and-recovery}
 
-Para volver a inscribir un dispositivo, conserve su registro. Revoque el certificado que va a
-retirar con `revokeDeviceCertificate` y ejecute `resetDeviceCertificates(deviceToken: ...)`
-con permiso `device:write`. Se eliminan las credenciales de certificado y se cierran las
-sesiones. Se conservan el token, el historial y el perfil de aprovisionamiento. El dispositivo
-puede volver a inscribirse con un certificado válido para la misma identidad. Si el
-certificado se fijó manualmente, agregue la nueva credencial al mismo dispositivo.
+Para volver a inscribir un dispositivo de forma rutinaria, conserva su registro. Antes de
+restablecerlo, revoca el certificado que vas a retirar con `revokeDeviceCertificate`.
+Después ejecuta la mutación GraphQL `resetDeviceCertificates(deviceToken: ...)` con el
+permiso `device:write`. Se eliminan las credenciales fijadas de certificado y se cierran
+las sesiones del dispositivo. Se conservan el token, la asignación, el historial y el
+perfil de aprovisionamiento. Si el dispositivo está reservado para un perfil de
+aprovisionamiento por certificado, puede volver a inscribirse con un certificado válido
+para la misma identidad. Si fijaste el certificado manualmente, agrega la nueva credencial
+al mismo dispositivo.
 
 Si se eliminó el registro, la [cuarentena del token](../user-guide/devices.md#reusing-a-deleted-device-token)
 también se aplica al registro automático con el mismo nombre común. Para autorizar una
-recuperación anticipada, consulte `deviceTokenQuarantine(token: ...) { deletionGeneration }`.
-Indique ese identificador y la huella SHA-256 del certificado final en
-`recoverDeletedCertificateToken`, o ejecute `dcctl device recover-token <token>` con
-`--deletion-generation <id> --certificate-fingerprint <sha256>`. La solicitud auditada permite un registro coincidente y sigue
-exigiendo el vaciado de la cola MQTT estricta y las comprobaciones del certificado.
+recuperación anticipada, consulta `deviceTokenQuarantine(token: ...) { deletionGeneration }`. Indica esa generación y la huella SHA-256 del certificado de hoja en `recoverDeletedCertificateToken`, o ejecuta `dcctl device recover-token <token>` con `--deletion-generation <id> --certificate-fingerprint <sha256>` y las opciones de inicio de sesión de la instancia y del tenant. Esta solicitud auditada permite un único registro coincidente y mantiene en vigor cualquier requisito de vaciado estricto de MQTT que se aplique. El certificado debe seguir superando las comprobaciones de confianza y revocación del perfil.
 
 ## Lo que no se admite {#not-supported}
 

@@ -3,10 +3,22 @@
 
 package main
 
+const buildingStorageOnly = "written only while the buildings Preview is on, which it is not on the probe's instance. The buildings " +
+	"tests write it with the switch on."
 const packagesPreviewOff = "The probe leaves DC_AUTOMATION_PACKAGES_PREVIEW off, so export, plan and apply are forbidden and no package receipt is written."
 
 var tableSweepExemptionsDeviceManagement = tableSweepArea{
 	exemptions: map[string]string{
+		"device-management.buildings":         buildingStorageOnly,
+		"device-management.building_versions": buildingStorageOnly,
+		"device-management.building_spaces":   buildingStorageOnly,
+		"device-management.room_fences":       buildingStorageOnly,
+		"device-management.placements":        buildingStorageOnly,
+		"device-management.building_pictures": buildingStorageOnly,
+
+		"device-management.building_picture_deletions": "The probe leaves Buildings Preview off, so it has no floor pictures " +
+			"to release and no pending object deletions.",
+
 		"device-management.fleet_operation_counters": "the trigger counts protocol-2 lines here for legacy operations, " +
 			"and snapshot verification uses the generation field. The probe posts protocol-1 config.set device lists, " +
 			"which have neither protocol-2 accounting nor a snapshot to verify.",

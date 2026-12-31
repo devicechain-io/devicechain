@@ -401,6 +401,7 @@
   "notificationPolicyNoChannel": "（渠道已移除）",
   "notificationPolicyAnySeverity": "任意严重程度",
   "deviceProfileDecoderTab": "解码器",
+  "deviceProfileOutcomeTab": "结果意图限制",
   "notificationChannelTitlePlural": "通知渠道",
   "notificationChannelListDescription": "告警通知的送达位置：电子邮件、Webhook、Slack、Microsoft Teams 和 PagerDuty。通知策略会将告警路由到这些渠道。",
   "notificationChannelNew": "新建渠道",

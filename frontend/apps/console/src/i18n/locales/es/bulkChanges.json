@@ -45,6 +45,7 @@
   "targetKind_SNAPSHOT": "Instantánea",
   "targetCount": "Destinos",
   "createdAt": "Fecha de creación",
+  "byIntent": "Una intención hizo este cambio. Lo inicia la propia intención, y no se puede iniciar ni reanudar a mano. Pausarlo o abortarlo también detiene la intención.",
   "initiator": "Creado por",
   "executor": "Estado del motor de ejecución",
   "executor_IDLE": "Inactivo",

@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 2,
+  "title": "Small cards",
+  "slots": {
+    "room": {
+      "type": "device",
+      "defaultBinding": {
+        "kind": "device",
+        "deviceToken": "gate-device-01"
+      }
+    }
+  },
+  "canvas": {
+    "breakpoints": {
+      "base": 0
+    },
+    "grid": {
+      "columns": 12,
+      "minCellSize": 56,
+      "gutter": 8,
+      "padding": 0
+    },
+    "sizing": "fill"
+  },
+  "widgets": [
+    {
+      "id": "sc-selector",
+      "type": "entity-selector",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 0,
+          "cols": 6,
+          "rows": 1
+        }
+      },
+      "options": {
+        "title": "Cold room",
+        "selectionTarget": "room"
+      }
+    },
+    {
+      "id": "sc-temperature",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 1,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "room",
+        "measurements": [
+          "temperature"
+        ]
+      },
+      "options": {
+        "title": "Temperature",
+        "unit": "Cel",
+        "precision": 1
+      }
+    },
+    {
+      "id": "sc-humidity",
+      "type": "latest-card",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 4,
+          "row": 1,
+          "cols": 4,
+          "rows": 2
+        }
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "room",
+        "measurements": [
+          "humidity"
+        ]
+      },
+      "options": {
+        "title": "Humidity",
+        "unit": "%",
+        "precision": 0
+      }
+    },
+    {
+      "id": "sc-chart",
+      "type": "timeseries-chart",
+      "layout": {
+        "base": {
+          "mode": "grid",
+          "col": 0,
+          "row": 3,
+          "cols": 12,
+          "rows": 4
+        }
+      },
+      "datasource": {
+        "kind": "slot",
+        "slot": "room",
+        "measurements": [
+          "temperature"
+        ]
+      },
+      "options": {
+        "title": "Temperature",
+        "unit": "Cel"
+      }
+    }
+  ]
+}

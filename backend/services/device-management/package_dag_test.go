@@ -38,6 +38,7 @@ import (
 var frozenPackages = []string{
 	".",
 	"automationreview",
+	"buildingpictures",
 	"config",
 	"contract",
 	"evidenceexport",
@@ -46,6 +47,7 @@ var frozenPackages = []string{
 	"graphql",
 	"internal/intentseam",
 	"internal/outcomeobserve",
+	"internal/roomindex",
 	"internal/selector",
 	"internal/shareaccess",
 	"internal/usageinventory",
@@ -94,6 +96,7 @@ var frozenPackageEdges = []string{
 	"internal/outcomeobserve -> model",
 	"internal/shareaccess -> model",
 	"model -> internal/intentseam",
+	"model -> internal/roomindex",
 	"model -> internal/selector",
 	"model -> model/identity",
 	"model -> packageclient",
@@ -107,6 +110,7 @@ var frozenPackageEdges = []string{
 	"revocationupload -> model",
 	"ruleverify -> model",
 	"ruleverify -> packageclient",
+	"schema -> internal/roomindex",
 	"test -> model",
 }
 
