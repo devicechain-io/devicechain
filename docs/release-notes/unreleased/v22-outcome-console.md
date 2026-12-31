@@ -8,6 +8,7 @@ section: whats-new
 - A new page, **Operate > Outcome intents**, lists the published outcome intents, where each one stands and how far its trial is. It offers Stop for everything that is started, also while the Preview is off.
 - Each outcome intent has a page of its own with its exact limits, what the trial decided and why, its versions, and what it ran on the device. It can be retired there.
 - Creating an outcome intent asks for a device and the wanted range. The rest comes from the limits on its device profile, and the result of the check is shown before anything is published.
+- Reviews of outcome intents wait in the approvals inbox, with the trial exactly as it was when the review was asked for. A bulk change made by an intent says so and cannot be started or resumed by hand.
 
 ## es
 
@@ -15,6 +16,7 @@ section: whats-new
 - Una página nueva, **Operar > Intenciones**, muestra las intenciones de resultado publicadas, en qué punto está cada una y cuánto lleva su prueba. Ofrece Detener para todo lo que está iniciado, también con la vista previa desactivada.
 - Cada intención de resultado tiene su propia página con sus límites exactos, lo que decidió la prueba y por qué, sus versiones y lo que ejecutó en el dispositivo. Desde ella se puede retirar.
 - Para crear una intención de resultado se piden un dispositivo y el rango deseado. Lo demás viene de los límites de su perfil de dispositivo, y el resultado de la comprobación se muestra antes de publicar nada.
+- Las revisiones de intenciones de resultado esperan en la bandeja de aprobaciones, con la prueba exactamente como estaba al pedir la revisión. Un cambio masivo hecho por una intención lo indica y no se puede iniciar ni reanudar a mano.
 
 ## zh-CN
 
@@ -22,3 +24,4 @@ section: whats-new
 - 新页面 **运维 > 结果意图** 列出已发布的结果意图、各自所处的阶段以及试运行进度，并可停止所有已启动的结果意图，预览功能关闭时也可以停止。
 - 每个结果意图都有自己的页面，显示其确切限制、试运行的决定及原因、各个版本以及在设备上的运行记录，并可在该页面停用。
 - 创建结果意图时只需选择设备和期望范围，其余内容来自其设备配置文件中的限制，发布之前会先显示检查结果。
+- 结果意图的审阅请求显示在审批收件箱中，并附上申请审阅时的试运行记录。由意图产生的批量更改会注明来源，无法手动启动或恢复。

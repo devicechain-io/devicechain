@@ -58,7 +58,9 @@ export function BulkChangeReview({ token }: { token: string }) {
   const supported = current?.targetKind === 'DEVICE_LIST' &&
     (current.kind === 'config.set' || ([OTA_KIND, COMMANDS_KIND].includes(current.kind) && grants(current.kind).read));
   const { operate } = grants(current?.kind);
-  const ready = supported && operate && current.dispatch === 'READY';
+  // An intent starts its own changes, and the server refuses to start or resume one by hand. It can still be stopped.
+  const byIntent = !!current?.initiator.startsWith('intent:');
+  const ready = supported && operate && !byIntent && current.dispatch === 'READY';
   const contract = change && <BulkChangeContract change={change} refresh={refresh}
     start={ready && <StartReady key={current.contractDigest} change={current} refresh={reload} action={action} />} />;
   const pacing = change?.holdCode === 'RATE_LIMIT';
@@ -105,7 +107,8 @@ export function BulkChangeReview({ token }: { token: string }) {
           {ready && contract}
           {action.feedback}
           {supported && access.stop && <ChangeControls key={String(operate)}
-            change={current} refresh={reload} action={action} operate={operate} />}
+            change={current} refresh={reload} action={action} operate={operate} byIntent={byIntent} />}
+          {current && byIntent && ['READY', 'RUNNING', 'PAUSED'].includes(current.dispatch) && <p className="text-sm text-muted-foreground">{t('byIntent')}</p>}
           {/* The inbox opens a change that has yet to start: it has no progress to show. */}
           {!embedded && <>
           <section className="space-y-2 rounded-md border p-4">

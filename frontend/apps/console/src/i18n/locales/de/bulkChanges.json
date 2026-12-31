@@ -45,6 +45,7 @@
   "targetKind_SNAPSHOT": "Momentaufnahme",
   "targetCount": "Ziele",
   "createdAt": "Erstellt am",
+  "byIntent": "Ein Intent hat diese Änderung angelegt. Er startet sie selbst, sie lässt sich nicht von Hand starten oder fortsetzen. Pausieren oder Abbrechen stoppt auch den Intent.",
   "initiator": "Erstellt von",
   "executor": "Zustand der Ausführungsengine",
   "executor_IDLE": "Inaktiv",
