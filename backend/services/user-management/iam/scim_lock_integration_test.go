@@ -839,21 +839,59 @@ func (g *granting) enabled(t *testing.T) (n int64) {
 	return n
 }
 
-// A deletion that fails after its first page of members leaves everything as it was.
-func TestScimPgDeletingAGroupIsAllOrNothing(t *testing.T) {
+// A deletion that fails after its first page of members has taken those out with their roles, and
+// the group stands. Deleting it again finishes.
+func TestScimPgDeletingALargeGroupGoesOnWhereItStopped(t *testing.T) {
 	g := newGranting(t)
 	ctx := context.Background()
-	const people = maxScimMembers + 20
-	g.crowd(t, people)
-	require.EqualValues(t, people+2, g.enabled(t))
+	g.crowd(t, maxScimMembers+20)
+	const people = maxScimMembers + 22
+	require.EqualValues(t, people, g.enabled(t))
 	require.NoError(t, g.db.Exec(`CREATE FUNCTION "user-management".stop_scim() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$`).Error)
 	require.NoError(t, g.db.Exec(`CREATE TRIGGER stop_scim BEFORE DELETE ON "user-management".iam_scim_groups FOR EACH ROW EXECUTE FUNCTION "user-management".stop_scim()`).Error)
 	require.ErrorContains(t, g.s.DeleteScimGroup(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version), "interrupted")
 	version, ids := g.members(t, g.ops)
-	require.Equal(t, g.ops.Version, version)
-	require.Len(t, ids, people+2)
-	require.EqualValues(t, people+2, g.enabled(t))
+	require.Equal(t, g.ops.Version+1, version)
+	require.Len(t, ids, people-maxScimMembers)
+	require.EqualValues(t, people-maxScimMembers, g.enabled(t))
 	require.NoError(t, g.db.Exec(`DROP TRIGGER stop_scim ON "user-management".iam_scim_groups`).Error)
-	require.NoError(t, g.s.DeleteScimGroup(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version))
+	require.ErrorIs(t, g.s.DeleteScimGroup(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version), ErrScimVersion)
+	require.NoError(t, g.s.DeleteScimGroup(ctx, g.sec, g.raw, g.ops.ID, version))
+	require.Zero(t, g.enabled(t))
+	_, err := g.s.ScimGroupByID(ctx, g.d, g.ops.ID)
+	require.ErrorIs(t, err, ErrScimNotFound)
+}
+
+// A sign-in waits for the page of a deletion that is being taken out, not for the deletion.
+func TestScimPgASignInWaitsForOnePageOfADeletion(t *testing.T) {
+	g := newGranting(t)
+	ctx := context.Background()
+	g.crowd(t, 3*maxScimMembers)
+	_, ids := g.members(t, g.ops)
+	// Somebody on the first page and somebody on the last are held, so the deletion stops twice.
+	person := func(id string) *ScimUser {
+		u, err := g.s.ScimUserByID(ctx, g.d, id)
+		require.NoError(t, err)
+		return u
+	}
+	hold := func(u *ScimUser) (release func()) {
+		tx := g.db.Begin()
+		require.NoError(t, tx.Error)
+		t.Cleanup(func() { tx.Rollback() })
+		require.NoError(t, tx.Exec(`SELECT 1 FROM "user-management".iam_identities WHERE id = ? FOR UPDATE`, u.IdentityID).Error)
+		return func() { require.NoError(t, tx.Commit().Error) }
+	}
+	first, last := hold(person(ids[0])), hold(person(ids[len(ids)-1]))
+	link, err := g.s.LinkBySubject(ctx, g.conn.ID, person(ids[1]).ExternalID)
+	require.NoError(t, err)
+	deleted := async(func() error { return g.s.DeleteScimGroup(ctx, g.sec, g.raw, g.ops.ID, g.ops.Version) })
+	requireWaiting(t, deleted, "the deletion")
+	signed := async(func() error { return g.s.SyncScimLogin(ctx, g.d.ID, link) })
+	requireWaiting(t, signed, "the sign-in")
+	first()
+	require.NoError(t, receive(t, signed))
+	requireWaiting(t, deleted, "the deletion")
+	last()
+	require.NoError(t, receive(t, deleted))
 	require.Zero(t, g.enabled(t))
 }

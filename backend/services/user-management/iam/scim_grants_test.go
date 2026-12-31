@@ -107,17 +107,20 @@ func TestScimSwitchIsolatesDirectory(t *testing.T) {
 	require.ErrorContains(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), "interrupted")
 	got, err := s.ScimGroupByID(ctx, d, g.ID)
 	require.NoError(t, err)
-	require.Equal(t, g.Version, got.Version)
-	require.EqualValues(t, len(ids), count(t, s, &scimGroupMember{}))
+	// The first page of members is gone with what the group gave them.
+	require.Equal(t, g.Version+1, got.Version)
+	require.EqualValues(t, 1, count(t, s, &scimGroupMember{}))
 	var live int64
 	require.NoError(t, db.Model(&Membership{}).Where("enabled = ?", true).Count(&live).Error)
-	require.EqualValues(t, len(ids), live)
+	require.EqualValues(t, 1, live)
 	require.NoError(t, db.Exec("DROP TRIGGER stop_delete").Error)
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), ErrScimVersion)
+	g = got
 	var token ScimToken
 	require.NoError(t, db.Where("directory_id = ?", d.ID).Take(&token).Error)
 	require.NoError(t, s.RevokeScimToken(ctx, d.ID, token.ID))
 	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), ErrScimDenied)
-	require.EqualValues(t, len(ids), count(t, s, &scimGroupMember{}))
+	require.EqualValues(t, 1, count(t, s, &scimGroupMember{}))
 	_, raw, err = s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
 	require.NoError(t, err)
 	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version))

@@ -4,11 +4,13 @@
 package iam
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -221,4 +223,54 @@ func otherScimUser(t *testing.T, s *Store, keys secrets.SecretStore) string {
 	u, _, err := s.CreateScimUser(ctx, keys, raw, ScimUserInput{ExternalID: "o", UserName: "o@other.example", Active: true})
 	require.NoError(t, err)
 	return u.ID
+}
+
+// fillScimGroup puts people into a group directly, as many as it takes many changes to add.
+func fillScimGroup(t *testing.T, s *Store, d *ScimDirectory, g *ScimGroup, people int) {
+	t.Helper()
+	db := s.sys(t.Context())
+	rows := make([]scimGroupMember, people)
+	for i := range rows {
+		id := ssoIdentity(t, s, fmt.Sprintf("crowd%d@example.com", i))
+		u := ScimUser{ID: uuid.NewString(), DirectoryID: d.ID, TenantId: d.TenantId, IdentityID: id.ID, Version: 1,
+			ScimUserInput: ScimUserInput{ExternalID: id.Email, UserName: id.Email, Active: true}}
+		require.NoError(t, db.Create(&u).Error)
+		rows[i] = scimGroupMember{g.ID, u.ID, d.ID, d.TenantId}
+	}
+	require.NoError(t, db.CreateInBatches(&rows, 100).Error)
+}
+
+// A replacement is one transaction, so it is refused where it would hold everybody else up for
+// long. Smaller steps and the deletion remain.
+func TestScimReplacingALargeGroupIsRefused(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, _ := scimWriter(t)
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, nil)
+	require.NoError(t, err)
+	fillScimGroup(t, s, d, g, maxScimReplace+1)
+	var one string
+	require.NoError(t, s.sys(ctx).Model(&scimGroupMember{}).Limit(1).Pluck("user_id", &one).Error)
+	replace := ScimMemberChanges{Replace: true, Add: []string{one}}
+	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, replace)
+	require.ErrorIs(t, err, ErrScimTooManyMembers)
+	require.ErrorContains(t, err, "delete the group")
+	require.EqualValues(t, maxScimReplace+1, count(t, s, &scimGroupMember{}))
+	g, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, ScimMemberChanges{Remove: []string{one}})
+	require.NoError(t, err)
+	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, replace)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count(t, s, &scimGroupMember{}))
+}
+
+// Every page of a deletion asks again whether the caller may.
+func TestScimADeletionStopsWhenTheTokenIsRevoked(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, _ := scimWriter(t)
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, nil)
+	require.NoError(t, err)
+	fillScimGroup(t, s, d, g, 2*maxScimMembers+1)
+	require.NoError(t, s.sys(ctx).Exec(`CREATE TRIGGER revoke AFTER UPDATE ON iam_scim_groups
+		BEGIN UPDATE iam_scim_tokens SET revoked_at = created_at; END`).Error)
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), ErrScimDenied)
+	require.EqualValues(t, maxScimMembers+1, count(t, s, &scimGroupMember{}))
 }

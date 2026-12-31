@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -21,9 +22,16 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-const maxScimMembers = 100
+const (
+	// maxScimMembers is how many people one change names, and one page of a deletion takes out.
+	maxScimMembers = 100
 
-var ErrScimTooManyMembers = errors.New("SCIM change names more than 100 members")
+	// maxScimReplace is the largest group whose members can be replaced. That is one transaction,
+	// and every sign-in through the connection waits for it.
+	maxScimReplace = 1000
+)
+
+var ErrScimTooManyMembers = errors.New("too many members for one SCIM change")
 
 type ScimGroupInput struct {
 	DisplayName string
@@ -264,17 +272,39 @@ func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, r
 	return s.ApplyScimGroupEdit(ctx, keys, raw, id, version, []ScimGroupOperation{{Rename: &name}})
 }
 
+// DeleteScimGroup takes the members out page by page, each page committed with the roles it takes
+// away, and the last page together with the group. So a group of one page goes at once, and nobody
+// waits for more than a page of a large one.
+//
+// A deletion that is cut off leaves a smaller group. That errs in the direction the caller asked
+// for, and deleting the group again goes on from there. version is what the caller read; each
+// further page goes on from what the page before it wrote, and asks again whether the caller may.
 func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64) error {
-	_, err := s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
-		if _, err := (ScimMemberChanges{Replace: true}).apply(ctx, tx, d, g); err != nil {
-			return false, err
+	for {
+		more := false
+		g, err := s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
+			db := tx.sys(ctx)
+			members := db.Where("group_id = ?", g.ID)
+			if _, err := tx.removeScimPage(ctx, d, g, members); err != nil {
+				return false, err
+			}
+			var left []string
+			if err := db.Model(&scimGroupMember{}).Where("group_id = ?", g.ID).Limit(1).Pluck("user_id", &left).Error; err != nil {
+				return false, err
+			}
+			if more = len(left) > 0; more {
+				return true, nil
+			}
+			return false, oneRow(scimGroups(db, d).Where("id = ?", id).Delete(g))
+		})
+		if err != nil || !more {
+			return err
 		}
-		return false, oneRow(scimGroups(tx.sys(ctx), d).Where("id = ?", id).Delete(g))
-	})
-	return err
+		version = g.Version
+	}
 }
 
-// Replacement and deletion drain pages in the same transaction as the group write.
+// removeScimPage takes out up to maxScimMembers of the members q selects.
 func (tx *Store) removeScimPage(ctx context.Context, d *ScimDirectory, g *ScimGroup, q *gorm.DB) (int64, error) {
 	var ids []string
 	err := q.Session(&gorm.Session{}).Model(&scimGroupMember{}).Order("user_id").Limit(maxScimMembers).Pluck("user_id", &ids).Error
@@ -316,6 +346,16 @@ func (c ScimMemberChanges) apply(ctx context.Context, tx *Store, d *ScimDirector
 	}
 	if slices.ContainsFunc(c.Add, func(id string) bool { return !known[id] }) {
 		return false, ErrScimInvalid
+	}
+	if c.Replace {
+		var held int64
+		if err := db.Model(&scimGroupMember{}).Where("group_id = ?", g.ID).Count(&held).Error; err != nil {
+			return false, err
+		}
+		if held > maxScimReplace {
+			return false, fmt.Errorf("%w: the members of a group of more than %d cannot be replaced; remove them in steps of at most %d, or delete the group",
+				ErrScimTooManyMembers, maxScimReplace, maxScimMembers)
+		}
 	}
 	var affected int64
 	if c.Replace || len(c.Remove) > 0 {
