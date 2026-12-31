@@ -33,10 +33,10 @@ describe('the tenant switch for the assistant', () => {
   it('says what leaves the tenant before and while it is turned on', async () => {
     mount();
     const box = await screen.findByRole('checkbox', { name: LABEL });
-    expect(screen.getByText(/The text of every question goes to this tenant's model provider\. The tenant's data does not/)).toBeTruthy();
+    expect(screen.getByText(/receives every question, including anything typed into it.*What the assistant looks up is never sent to it/)).toBeTruthy();
     fireEvent.click(box);
     const dialog = await screen.findByRole('dialog');
-    expect(dialog.textContent).toContain('The text of every question goes to');
+    expect(dialog.textContent).toContain('including anything typed into it');
     expect(h.set).not.toHaveBeenCalled();
     h.set.mockResolvedValue({});
     h.status.mockResolvedValue({ instanceEnabled: true, tenantEnabled: true });

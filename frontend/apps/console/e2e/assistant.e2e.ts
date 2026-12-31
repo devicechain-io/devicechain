@@ -86,7 +86,7 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
     page.on('console', (message) => { if (/cannot (be a descendant|contain)/.test(message.text())) nesting.push(message.text()); });
     const asked = await visit(page, baseURL!, { reply, theme, width });
     await ask(page, question);
-    await expect(panel(page).getByText({ limit: /100 a day/, waiting: 'Stop', cannot: /cannot answer/ }[reply as string] ?? /^Read \w/).first()).toBeVisible();
+    await expect(panel(page).getByText({ limit: /100 assistant questions a day/, waiting: 'Stop', cannot: /cannot answer/ }[reply as string] ?? /^Read \w/).first()).toBeVisible();
     // Everything the panel holds, not only what is in view.
     await page.setViewportSize({ width, height: 2400 });
     expect(await faults(page, '[role="dialog"]')).toEqual([]);

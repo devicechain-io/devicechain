@@ -82,7 +82,7 @@ describe('a question', () => {
   it('is sent once, with the language, and says before that its text leaves the tenant', async () => {
     h.ask.mockResolvedValue({ outcome: 'CANNOT_ANSWER', parts: [] });
     await open();
-    expect(screen.getByText(/The text of your question goes to your organization's model provider/)).toBeTruthy();
+    expect(screen.getByText(/Your organization's model provider receives your question, including anything you type into it/)).toBeTruthy();
     ask('  which pumps are offline?  ');
     await screen.findByText(/cannot answer that yet/);
     expect(h.ask.mock.calls.map((call) => call.slice(0, 2))).toEqual([['which pumps are offline?', 'en']]);
@@ -115,7 +115,7 @@ describe('a question', () => {
   });
 
   it.each([
-    ['INFERENCE_RATE_LIMITED', /100 a day/], ['INFERENCE_NOT_ALLOWED', /cannot be used in this tenant/], ['INFERENCE_TIMED_OUT', /in time/],
+    ['INFERENCE_RATE_LIMITED', /100 assistant questions a day/], ['INFERENCE_NOT_ALLOWED', /cannot be used in this tenant/], ['INFERENCE_TIMED_OUT', /in time/],
     ['INFERENCE_MISCONFIGURED', /operator has to correct/], ['INFERENCE_REFUSED', /no complete answer/], [undefined, /could not be answered/],
   ])('that fails with %s says why in our own words', async (code, words) => {
     h.ask.mockRejectedValue(new GraphQLRequestError('server words', 200, [{ message: 'server words', extensions: { code } }] as never));
@@ -157,8 +157,8 @@ describe('an answer', () => {
     expect(panel.querySelector('img')).toBeNull();
     expect(panel.textContent).toContain('<a href="https://evil.example">open</a>');
     expect(panel.textContent).toContain('\\u202E');
-    expect(within(panel).getAllByRole('img', { name: 'From a device' }).length).toBeGreaterThan(2);
-    expect(within(panel).getAllByRole('img', { name: 'Written by a person' }).length).toBeGreaterThan(0);
+    expect(within(panel).getAllByRole('img', { name: 'May come from a device' }).length).toBeGreaterThan(2);
+    expect(within(panel).getAllByRole('img', { name: 'From tenant configuration' }).length).toBeGreaterThan(0);
   });
 
   it('never claims that somebody was notified or that a rule runs, and says what a hold is', async () => {
@@ -172,7 +172,7 @@ describe('an answer', () => {
 
   it('shows a device with its connection and readings', async () => {
     const panel = await show(answered(part('DEVICE_STATUS', { device: 'pump-1', status: { device: device('pump-1', 'Pump one'), stateKnown: true, state, readings, alarms: { total: 0, rows: [] } } })));
-    for (const words of ['Connected.', '7.42', 'bar', 'manual']) expect(panel.textContent).toContain(words);
+    for (const words of ['Online.', '7.42', 'bar', 'manual']) expect(panel.textContent).toContain(words);
     expect(panel.querySelector('[data-part="unknown"]')).toBeNull();
   });
 

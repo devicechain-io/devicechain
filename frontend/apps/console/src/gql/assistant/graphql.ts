@@ -33,11 +33,11 @@ export type AssistantRead =
   /** (Preview: may change in a minor release.) The first 25 detection rules as drafted. */
   | 'DRAFT_RULES';
 
-/** (Preview: may change in a minor release.) Who wrote a text. */
+/** (Preview: may change in a minor release.) Where a text comes from. */
 export type AssistantTextSource =
-  /** (Preview: may change in a minor release.) A device sent it, or may have chosen it. */
+  /** (Preview: may change in a minor release.) It may come from a device. A person can have entered it too, such as the name of a device. */
   | 'DEVICE'
-  /** (Preview: may change in a minor release.) A person of the tenant wrote it. */
+  /** (Preview: may change in a minor release.) It comes from the tenant's configuration. */
   | 'OPERATOR';
 
 export type AskAssistantMutationVariables = Exact<{
