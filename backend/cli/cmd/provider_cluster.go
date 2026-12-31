@@ -17,7 +17,8 @@ const (
 	clusterAdd   = "Preview. Add a cluster or renew its read-only credential"
 	clusterDrop  = "Preview. Disconnect a cluster and revoke reader access"
 	clusterHelp  = `Run dcctl executor enroll on the remote cluster first.
-Use --claim for a legacy registration. The credential works for 90 days.
+Use --claim for a legacy registration. Fleet stops using the token after
+90 days. The cluster accepts it until its account is deleted there.
 Renew with add --renew, the current --generation and a fresh --request.
 After an interruption, repeat the same --request.`
 	removeHelp = `Omit --generation to see the current generation and state.
@@ -73,10 +74,12 @@ func init() {
 		{clusterAdd, "Vista previa. Añadir un clúster o renovar su credencial de solo lectura", "预览。添加集群或续订其只读凭据"},
 		{clusterDrop, "Vista previa. Desconectar un clúster y revocar el acceso de lectura", "预览。断开集群连接并撤销读取权限"},
 		{clusterHelp, `Ejecuta primero dcctl executor enroll en el clúster remoto.
-Usa --claim para un registro antiguo. La credencial dura 90 días.
+Usa --claim para un registro antiguo. Fleet deja de usar el token a los
+90 días. El clúster lo acepta hasta que se elimine allí su cuenta.
 Para renovarla, usa add --renew con la --generation actual y un --request nuevo.
 Tras una interrupción, repite el mismo --request.`, `先在远程集群上运行 dcctl executor enroll。
-使用 --claim 接管旧注册。凭据有效期为 90 天。
+使用 --claim 接管旧注册。Fleet 在 90 天后停止使用令牌。
+在该集群上删除对应账号之前，集群仍会接受该令牌。
 续订时使用 add --renew、当前的 --generation 和新的 --request。
 中断后请使用相同的 --request 重试。`},
 		{removeHelp, `Omite --generation para ver la generación y el estado actuales.

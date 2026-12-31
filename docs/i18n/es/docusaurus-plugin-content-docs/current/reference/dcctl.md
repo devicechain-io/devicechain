@@ -2755,7 +2755,8 @@ Vista previa. Añadir un clúster o renovar su credencial de solo lectura
 ### Synopsis
 
 Ejecuta primero dcctl executor enroll en el clúster remoto.
-Usa --claim para un registro antiguo. La credencial dura 90 días.
+Usa --claim para un registro antiguo. Fleet deja de usar el token a los
+90 días. El clúster lo acepta hasta que se elimine allí su cuenta.
 Para renovarla, usa add --renew con la --generation actual y un --request nuevo.
 Tras una interrupción, repite el mismo --request.
 

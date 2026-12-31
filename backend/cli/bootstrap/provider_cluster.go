@@ -253,7 +253,7 @@ func (x providerClusterRun) register(ctx context.Context, run *providerRun, out 
 	if g.ActivateCluster(ctx, q, reg.Generation) != nil {
 		return errors.New("activation unconfirmed, repeat the same request")
 	}
-	_, err = fmt.Fprintf(out, "Cluster %s active generation %s expires %s. The reader will report its first observation asynchronously.\n", b.ID, b.Generation, entry.Expires.UTC().Format(time.RFC3339))
+	_, err = fmt.Fprintf(out, "Cluster %s active generation %s expires %s. Fleet stops using the token then, but the cluster accepts it until its account is deleted. The reader will report its first observation asynchronously.\n", b.ID, b.Generation, entry.Expires.UTC().Format(time.RFC3339))
 	uid, live, generations, readErr := g.ClusterRegistration(ctx, b.ID)
 	if readErr != nil || uid != b.UID || live != (provider.Registration{Generation: b.Generation, State: "active"}) ||
 		x.retire(ctx, s, b, generations, b.Generation, out) != nil {

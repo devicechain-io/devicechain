@@ -40,7 +40,7 @@ Haz estos pasos una vez por clúster.
      --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west
    ```
 
-   El comando muestra una **generación** y la fecha en que termina el acceso. Guarda la generación. La necesitas para renovar o quitar el clúster. Si el comando se interrumpe, ejecútalo de nuevo con el mismo `--request`.
+   El comando muestra una **generación** y la fecha en que Fleet deja de usar su token. Guarda la generación. La necesitas para renovar o quitar el clúster. Si el comando se interrumpe, ejecútalo de nuevo con el mismo `--request`.
 
    La dirección del clúster en tu kubeconfig debe empezar por `https://`, tener su CA en el kubeconfig y ser accesible desde el clúster de gestión. En el clúster añadido, el comando crea una cuenta que puede leer la inscripción y listar las instancias, y nada más.
 
@@ -52,7 +52,7 @@ Si antes registraste un clúster a mano en la base de datos, detén el proceso q
 
 ### Renueva el acceso {#renew}
 
-El acceso a un clúster termina a los **90 días**. A partir de entonces sus instancias muestran **Desconectada**, sin efecto para los clientes ni los dispositivos. Renuévalo antes de esa fecha con un ID de solicitud nuevo:
+Fleet deja de usar el token de un clúster a los **90 días**. El propio clúster acepta el token hasta que se elimine allí su cuenta, y eso lo hacen la renovación y la retirada. Pasados los 90 días, sus instancias muestran **Desconectada**, sin efecto para los clientes ni los dispositivos. Renuévalo antes de esa fecha con un ID de solicitud nuevo:
 
 ```bash
 dcctl fleet-manager provider cluster add --kube-context <management-context> \

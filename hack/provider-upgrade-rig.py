@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Upgrade a provider console from the published v2.0.0 to a v2.1.0 built from this tree.
 
-  provider-upgrade-rig.py up | run | down
+  provider-upgrade-rig.py selftest | up | run | down
 
 `up` creates its own kind cluster and registry, installs a console with the published v2.0.0 dcctl
 and signs in. `run` upgrades it: first with a dcctl whose pair omits a migration (the planted
 defect, which must turn the verdict red and change nothing), then with the real one, killed part
-way and run again. `down` removes the cluster, the registry and the work directory.
+way and run again. `selftest` feeds the verdict on images offline. `down` removes the cluster, the registry and the work directory.
 
 Linux only. Needs docker, kind, kubectl, tofu, jq, openssl, go and ko. Set DC_PROVUP_WORK to a
 private directory that does not exist yet, and DC_PROVUP_SOURCE to the published linux/amd64
@@ -40,9 +40,10 @@ ADDED = {"rig-provider-identity": ("user_management_migrations", ["2027060100015
 MODULES = {"operator": ("backend/k8s", "./", {}), "user-management": ("backend/services/user-management", "./", {}),
            "fleet-provider": ("backend/fleet", "./provider/cmd/fleet-provider", {}),
            "dc-nats-server": ("backend/broker/dc-nats-server", "./", dict(GOWORK="off", GOFLAGS="-buildvcs=false"))}
-WORKLOADS = {"deployment/"+pc.IDENTITY: ["user-management"], "deployment/"+pc.PROVIDER: ["fleet-provider", "frontend"],
+# What the target runs. Its console pod has the provider twice: the server and the cluster reader.
+WORKLOADS = {"deployment/"+pc.IDENTITY: ["user-management"], "deployment/"+pc.PROVIDER: ["fleet-provider", "fleet-provider", "frontend"],
              "statefulset/"+pc.IDENTITY+"-nats": ["dc-nats-server"], "deployment/"+pc.OBSERVER: ["operator"]}
-work = Path(os.environ["DC_PROVUP_WORK"])
+work = Path(os.environ.get("DC_PROVUP_WORK", ""))
 results = []
 
 
@@ -245,9 +246,9 @@ def usage_readable():
     return len(rows) == 4 and all(r.endswith("|t") for r in rows), rows
 
 
-def judge(exit_status, s, before):
+def judge(exit_status, s, before, target=None):
     """The verdict on an upgrade: the names of what is wrong, none when it is complete."""
-    target = json.loads(Path("target.json").read_text())
+    target = target or json.loads(Path("target.json").read_text())
     def expect(repo):
         return f"{REGISTRY}/{repo}:{TARGET}@{target[repo]}"
     bad = [] if exit_status == 0 else ["dcctl exit status"]
@@ -403,6 +404,34 @@ def run():
     sys.exit(bool(failed))
 
 
+def selftest():
+    """The verdict on images, without a cluster: a correct rollout passes, and each wrong one names its workload."""
+    console, observer = "deployment/"+pc.PROVIDER, "deployment/"+pc.OBSERVER
+    target = {repo: "sha256:"+repo for repo in {*MODULES, "frontend"}}
+    def images(registry, tag):
+        def ref(repo):
+            return f"{registry}/{repo}:{tag}@{target[repo]}"
+        # As the chart renders it, written out here so that WORKLOADS cannot vouch for itself.
+        return {"deployment/"+pc.IDENTITY: [ref("user-management")], console: [ref("fleet-provider"), ref("fleet-provider"), ref("frontend")],
+                "statefulset/"+pc.IDENTITY+"-nats": [ref("dc-nats-server")], observer: [ref("operator")]}
+    before = dict(images=images(PUBLISHED, SOURCE), ledger={db: ["1"] for db in ADDED})
+    before["images"][console].pop(1)  # the published source has no reader
+    new = images(REGISTRY, TARGET)
+    new[observer] = before["images"][observer]
+    good = dict(version=TARGET, images=new, ready=True, public=[204, 200],
+                ledger={db: sorted(["1", *added]) for db, (_, added) in ADDED.items()})
+    check("S1 a correct rollout passes", judge(0, good, before, target) == [], judge(0, good, before, target))
+    old, wrong = before["images"][console], new[console]
+    for name, workload, planted in [
+            ("S2 a reader on the source image", console, [wrong[0], old[0], wrong[2]]),
+            ("S3 a missing reader", console, [wrong[0], wrong[2]]),
+            ("S4 a console still on the source", console, old),
+            ("S5 an observer that moved to the target", observer, images(REGISTRY, TARGET)[observer])]:
+        got = judge(0, dict(good, images={**new, workload: planted}), before, target)
+        check(name+" is refused", got == ["image of "+workload], got)
+    sys.exit(not all(ok for _, ok in results))
+
+
 def down():
     sh("kind", "delete", "cluster", "--name", CLUSTER, "--kubeconfig", os.environ["KUBECONFIG"])
     sp.run(["docker", "rm", "-fv", REGISTRY_NAME], stdout=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -412,6 +441,8 @@ def down():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["selftest"]:
+        selftest()
     pc.require(sys.platform == "linux" and work.is_absolute())
     os.umask(0o077)
     os.environ["KUBECONFIG"] = str(work/"kubeconfig")

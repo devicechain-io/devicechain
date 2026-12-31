@@ -40,7 +40,7 @@ Do these steps once for each cluster.
      --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west
    ```
 
-   The command prints a **generation** and the date on which the access ends. Keep the generation. You need it to renew or remove the cluster. If the command stops, run it again with the same `--request`.
+   The command prints a **generation** and the date on which Fleet stops using its token. Keep the generation. You need it to renew or remove the cluster. If the command stops, run it again with the same `--request`.
 
    The address of the cluster in your kubeconfig must start with `https://`, have its CA in the kubeconfig, and be reachable from the management cluster. On the added cluster, the command creates an account that can read the enrollment and list the instances, and nothing else.
 
@@ -52,7 +52,7 @@ If you registered a cluster in the database by hand before, stop the process tha
 
 ### Renew the access {#renew}
 
-The access to a cluster ends after **90 days**. After that its instances show **Disconnected**, and customers and devices are not affected. Renew it before that date with a new request ID:
+Fleet stops using the token of a cluster after **90 days**. The cluster itself accepts the token until its account is deleted there, which renewing and removing do. After the 90 days its instances show **Disconnected**, and customers and devices are not affected. Renew it before that date with a new request ID:
 
 ```bash
 dcctl fleet-manager provider cluster add --kube-context <management-context> \

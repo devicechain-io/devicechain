@@ -2753,7 +2753,8 @@ Preview. Add a cluster or renew its read-only credential
 ### Synopsis
 
 Run dcctl executor enroll on the remote cluster first.
-Use --claim for a legacy registration. The credential works for 90 days.
+Use --claim for a legacy registration. Fleet stops using the token after
+90 days. The cluster accepts it until its account is deleted there.
 Renew with add --renew, the current --generation and a fresh --request.
 After an interruption, repeat the same --request.
 

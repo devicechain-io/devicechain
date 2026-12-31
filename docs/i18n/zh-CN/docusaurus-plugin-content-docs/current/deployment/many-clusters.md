@@ -40,7 +40,7 @@ title: 多个集群中的租户（预览）
      --passphrase-file <passphrase-file> --remote-context <cluster-context> --cluster-id west
    ```
 
-   命令会输出一个**代次**（generation）和访问权限的截止日期。请保存代次，续订或移除集群时需要它。如果命令中断，请使用相同的 `--request` 再次运行。
+   命令会输出一个**代次**（generation）和 Fleet 停止使用其令牌的日期。请保存代次，续订或移除集群时需要它。如果命令中断，请使用相同的 `--request` 再次运行。
 
    kubeconfig 中该集群的地址必须以 `https://` 开头，kubeconfig 中必须包含其 CA，并且从管理集群可以访问该地址。命令会在所添加的集群上创建一个账号，它只能读取注册信息和列出实例，没有其他权限。
 
@@ -52,7 +52,7 @@ title: 多个集群中的租户（预览）
 
 ### 续订访问权限 {#renew}
 
-对集群的访问权限在 **90 天**后结束。此后其实例显示**已断开连接**，客户和设备不受影响。请在该日期之前使用新的请求 ID 续订：
+Fleet 在 **90 天**后停止使用集群的令牌。在该集群上删除对应账号之前，集群本身仍会接受该令牌，续订和移除都会删除该账号。90 天之后，其实例显示**已断开连接**，客户和设备不受影响。请在该日期之前使用新的请求 ID 续订：
 
 ```bash
 dcctl fleet-manager provider cluster add --kube-context <management-context> \
