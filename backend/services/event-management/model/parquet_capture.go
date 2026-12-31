@@ -25,13 +25,13 @@ import (
 // for, and no enrollment can change while it is in use. A lookup per reading instead has
 // cost up to a quarter of the insert throughput, even when nobody exports.
 var parquetBegin = fmt.Sprintf(`BEGIN
-  IF current_setting('transaction_isolation') <> 'read committed' THEN
+  IF pg_catalog.current_setting('transaction_isolation') OPERATOR(pg_catalog.<>) 'read committed' THEN
     RAISE EXCEPTION 'Parquet capture requires READ COMMITTED';
   END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock_shared(%d);
-  PERFORM nextval('"event-management".export_batch_seq');
-  PERFORM set_config('devicechain.parquet', CASE WHEN EXISTS (
-    SELECT FROM "event-management".parquet_exports WHERE enabled) THEN '*' ELSE '|' END, true);
+  PERFORM pg_catalog.nextval('"event-management".export_batch_seq'),
+    pg_catalog.set_config('devicechain.parquet', CASE WHEN EXISTS (
+      SELECT FROM "event-management".parquet_exports WHERE enabled) THEN '*' ELSE '|' END, true);
   RETURN NULL;
 END;`, parquetWriterKey)
 
@@ -49,21 +49,20 @@ func lockParquetWriters(tx *gorm.DB) error {
 // for an INSERT straight into a chunk: no marker would follow, so an exporting tenant's row
 // is refused.
 const parquetLookup = `DECLARE
-  known text := coalesce(current_setting('devicechain.parquet', true), '');
-  exporting boolean;
+  known pg_catalog.text := COALESCE(pg_catalog.current_setting('devicechain.parquet', true), '');
+  exporting pg_catalog.bool;
 BEGIN
   IF NEW.batch_id IS NOT NULL THEN
     RAISE EXCEPTION 'measurement_events.batch_id is set by the capture trigger, never by a writer'
       USING HINT = 'Load readings without the batch_id column.';
   END IF;
-  IF known <> '|' AND strpos(known, '|' || NEW.tenant_id || '|') = 0 THEN
-    exporting := EXISTS (SELECT FROM "event-management".parquet_exports
-                         WHERE tenant_id = NEW.tenant_id AND enabled);
-    IF known <> '' THEN
-      PERFORM set_config('devicechain.parquet', known || '|' || NEW.tenant_id || CASE WHEN exporting THEN '|+' ELSE '|-' END, true);
-    ELSIF exporting THEN
-      RAISE EXCEPTION 'Parquet capture was bypassed: insert into measurement_events, not into one of its chunks';
-    END IF;
+  exporting := EXISTS (SELECT FROM "event-management".parquet_exports e
+                       WHERE e.tenant_id OPERATOR(pg_catalog.=) NEW.tenant_id AND e.enabled);
+  IF known OPERATOR(pg_catalog.<>) '' THEN
+    known := pg_catalog.set_config('devicechain.parquet',
+      pg_catalog.concat(known, '|', NEW.tenant_id, CASE WHEN exporting THEN '|+' ELSE '|-' END), true);
+  ELSIF exporting THEN
+    RAISE EXCEPTION 'Parquet capture was bypassed: insert into measurement_events, not into one of its chunks';
   END IF;
   RETURN NEW;
 END;`
@@ -77,9 +76,12 @@ END;`
 
 const parquetMark = `BEGIN
   INSERT INTO "event-management".parquet_markers(tenant_id, export_id, batch_id, earliest, latest, count)
-  SELECT n.tenant_id, e.token, n.batch_id, min(n.occurred_time), max(n.occurred_time), count(*)
-  FROM inserted_rows n JOIN "event-management".parquet_exports e ON e.tenant_id = n.tenant_id AND e.enabled
-  WHERE n.batch_id IS NOT NULL GROUP BY n.tenant_id, e.token, n.batch_id;
+  SELECT b.tenant_id, e.token, b.batch_id, b.earliest, b.latest, b.count
+  FROM (SELECT tenant_id, batch_id, pg_catalog.min(occurred_time) AS earliest,
+               pg_catalog.max(occurred_time) AS latest, pg_catalog.count(*) AS count
+        FROM inserted_rows WHERE batch_id IS NOT NULL GROUP BY tenant_id, batch_id) b
+  JOIN "event-management".parquet_exports e
+    ON e.tenant_id OPERATOR(pg_catalog.=) b.tenant_id AND e.enabled;
   RETURN NULL;
 END;`
 
@@ -94,12 +96,12 @@ const (
 // def creates the trigger, spelled as pg_get_triggerdef answers it on every supported major,
 // so that the WHEN clause can be compared too. PostgreSQL fires row triggers by name.
 var parquetTriggers = []struct{ name, def, config, body string }{
-	{"parquet_begin", `BEFORE INSERT ON "event-management".measurement_events FOR EACH STATEMENT`, parquetPath, parquetBegin},
+	{"parquet_begin", `BEFORE INSERT ON "event-management".measurement_events FOR EACH STATEMENT`, "", parquetBegin},
 	{"parquet_lookup", `BEFORE INSERT ON "event-management".measurement_events FOR EACH ROW ` +
-		`WHEN (((new.batch_id IS NOT NULL) OR ((` + parquetKnown + ` IS DISTINCT FROM '|'::text) AND ` +
-		`(strpos(COALESCE(` + parquetKnown + `, ''::text), ` + parquetTenant + `'|'::text)) = 0))))`, parquetPath, parquetLookup},
+		`WHEN (((new.batch_id IS NOT NULL) OR (strpos(NULLIF(COALESCE(` + parquetKnown +
+		`, ''::text), '|'::text), ` + parquetTenant + `'|'::text)) = 0)))`, "", parquetLookup},
 	{"parquet_mark", `AFTER INSERT ON "event-management".measurement_events REFERENCING NEW TABLE AS inserted_rows FOR EACH STATEMENT ` +
-		`WHEN ((strpos(` + parquetKnown + `, '|+'::text) > 0))`, parquetPath, parquetMark},
+		`WHEN ((strpos(` + parquetKnown + `, '|+'::text) > 0))`, "", parquetMark},
 	{"parquet_stamp", `BEFORE INSERT ON "event-management".measurement_events FOR EACH ROW ` +
 		`WHEN ((strpos(` + parquetKnown + `, ` + parquetTenant + `'|+'::text)) > 0))`, "", parquetStamp},
 }
