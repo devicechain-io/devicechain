@@ -145,3 +145,14 @@ func TestEquipmentVersionShape(t *testing.T) {
 	_, _, err = readBuildingDocument([]byte(strings.TrimSuffix(string(doc), "}")+`,"pipes":[]}`), false)
 	require.NoError(t, err)
 }
+
+func TestBuildingV3DisabledDowngrade(t *testing.T) {
+	enableBuildingV3(t)
+	api, ctx, doc := buildingFixture(t)
+	b := seedReadyBuilding(t, api, ctx, bindingDoc(doc, bindingDevice(t, api, ctx, "motor"), bindingDevice(t, api, ctx, "meter")))
+	t.Setenv("DC_BUILDINGS_V3_WRITES", "false")
+	for _, lower := range []string{doc, string(planBytes(t, twoFloors(t, doc)))} {
+		_, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), lower)
+		require.ErrorIs(t, err, ErrBuildingConflict)
+	}
+}
