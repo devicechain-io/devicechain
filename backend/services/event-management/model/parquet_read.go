@@ -112,9 +112,15 @@ func (w MeasurementWindow) batches() []int64 {
 	return ids
 }
 
-// Halve keeps the original seek position valid. A tie at one microsecond
-// cannot be split further by time.
-func (w MeasurementWindow) Halve() (left, right MeasurementWindow, ok bool) {
+// Halve splits the unread suffix. Pass the same strict seek to the left
+// read (including ties at its start) and nil to the right read.
+func (w MeasurementWindow) Halve(after *MeasurementKey) (left, right MeasurementWindow, ok bool) {
+	if after != nil {
+		if after.OccurredTime.Before(w.Start) || !after.OccurredTime.Before(w.End) || len(after.PayloadID) == 0 {
+			return w, w, false
+		}
+		w.Start = after.OccurredTime
+	}
 	mid := w.Start.Add(w.End.Sub(w.Start) / 2).Truncate(time.Microsecond)
 	if !mid.After(w.Start) {
 		return w, w, false
