@@ -32,7 +32,7 @@ type AlarmRow = AssistantAlarms['rows'][number];
 export interface AckFlow {
   alarm: AlarmRow;
   requestId: string;
-  phase: 'checking' | 'checked' | 'refused' | 'failed' | 'changed' | 'closed' | 'sending' | 'notStored' | 'unsure' | 'receipt';
+  phase: 'checking' | 'checked' | 'refused' | 'failed' | 'changed' | 'closed' | 'sending' | 'notStored' | 'unsure' | 'receipt' | 'stale';
   /** What the person was shown, with the digest that a submission carries. */
   checked?: AckOutcome;
   /** An answer to the submission was lost: it may be stored, whatever a later try says. */
@@ -42,11 +42,11 @@ export interface AckFlow {
 }
 /** Whether a stored proposal still waits: open and in time. */
 const waits = ({ proposalState, expiresAt }: AckOutcome) => proposalState === 'PROPOSED' && !!expiresAt && !hasExpired(expiresAt);
-/** Kept when the dialog is closed. Everything else starts anew, also after a proposal that ended without the acknowledgement. */
+/** A failed refresh leaves the stored receipt intact. Only a definite end frees its request ID. */
 const kept = ({ phase, receipt }: AckFlow) => phase === 'sending' || phase === 'unsure' || phase === 'closed' ||
-  !!receipt && (waits(receipt) || receipt.proposalState === 'EXECUTED');
+  phase === 'stale' || !!receipt && waits(receipt);
 
-const Offers = createContext<{ flows: Conversation['acks']; offered: boolean; open: (alarm: AlarmRow) => void } | null>(null);
+const Offers = createContext<{ flows: Conversation['acks']; offered: boolean; open: (alarm: AlarmRow, prior?: AckFlow) => void } | null>(null);
 
 export function AckProposals({ conversation: { acks, setAcks }, children }: { conversation: Conversation; children: ReactNode }) {
   const { claims } = useAuth();
@@ -82,11 +82,15 @@ export function AckProposals({ conversation: { acks, setAcks }, children }: { co
     step(was, own);
     try {
       const receipt = await submitAlarmAck(own.alarm.token, own.requestId, was.checked.digest);
-      if (receipt.proposalState) step(own, { ...own, phase: 'receipt', receipt });
+      // A replay must identify the stored proposal. A refusal of this call cannot undo its receipt.
+      if (was.receipt && (receipt.status !== 'EXISTING' || receipt.proposalToken !== was.receipt.proposalToken ||
+        receipt.digest !== was.checked.digest || !receipt.proposalState)) step(own, { ...was, phase: 'stale' });
+      else if (receipt.proposalState) step(own, { ...own, phase: 'receipt', receipt });
       else step(own, receipt.status === 'REFUSED' ? { ...own, phase: 'refused', reasons: receipt.reasons } : { ...own, phase: 'unsure', unsure: true });
     } catch (error) {
       const fault = ackFault(error);
-      if (fault === 'changed') step(own, { ...own, phase: 'changed' });
+      if (was.receipt) step(own, { ...was, phase: 'stale' });
+      else if (fault === 'changed') step(own, { ...own, phase: 'changed' });
       // A refusal answers this try. It says nothing about an earlier one that may have been stored.
       else if (fault === 'unknown' || own.unsure) step(own, { ...own, phase: 'unsure', unsure: true });
       else step(own, { ...own, phase: fault === 'closed' ? 'closed' : 'notStored' });
@@ -97,7 +101,11 @@ export function AckProposals({ conversation: { acks, setAcks }, children }: { co
     setShown(null);
     if (flow && !kept(flow)) step(flow, null);
   };
-  const open = (alarm: AlarmRow) => { if (acks.has(alarm.token)) setShown(alarm.token); else void check(alarm); };
+  const open = (alarm: AlarmRow, prior?: AckFlow) => {
+    if (!prior) return void check(alarm);
+    setShown(alarm.token);
+    if (prior.receipt && prior.phase !== 'sending') void submit(prior);
+  };
 
   return (
     <Offers.Provider value={{ flows: acks, offered, open }}>
@@ -111,12 +119,17 @@ export function AckProposals({ conversation: { acks, setAcks }, children }: { co
 export function AckOffer({ alarm }: { alarm: AlarmRow }) {
   const { t } = useTranslation('assistant');
   const offers = useContext(Offers);
-  const flow = offers?.flows.get(alarm.token);
-  const started = flow?.phase === 'sending' || flow?.phase === 'unsure' || flow?.phase === 'receipt';
+  const prior = offers?.flows.get(alarm.token);
+  // Replay names the original proposal even after the alarm rises again. Only a confirmed
+  // receipt can give way to another occurrence. A lost submission still needs its own retry.
+  const raised = prior?.checked?.preview?.raisedTime;
+  const later = raised && alarm.raisedTime && Date.parse(alarm.raisedTime) > Date.parse(raised);
+  const flow = prior?.receipt && later ? undefined : prior;
+  const started = flow?.phase === 'sending' || flow?.phase === 'unsure' || !!flow?.receipt;
   if (!offers || !started && (!offers.offered || alarm.state !== 'ACTIVE' || alarm.acknowledged)) return null;
   return (
-    <Button type="button" variant="outline" size="sm" className="h-auto min-h-10 whitespace-normal py-1.5 text-start sm:min-h-9" onClick={() => offers.open(alarm)}>
-      <span>{t(!started ? 'ackOffer' : flow.phase === 'receipt' ? 'ackShow' : 'ackResume')}<span className="sr-only"> {alarm.token}</span></span>
+    <Button type="button" variant="outline" size="sm" className="h-auto min-h-10 whitespace-normal py-1.5 text-start sm:min-h-9" onClick={() => offers.open(alarm, flow)}>
+      <span>{t(!started ? 'ackOffer' : flow?.receipt ? 'ackShow' : 'ackResume')}<span className="sr-only"> {alarm.token}</span></span>
     </Button>
   );
 }
@@ -129,14 +142,15 @@ function AckDialog({ flow, close, check, submit }: { flow: AckFlow; close: () =>
   const views: Record<AckFlow['phase'], [note: ReactNode, action: ReactNode]> = {
     checking: [<div role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" />{t('ackChecking')}</div>, null],
     checked: [null, <Button type="button" onClick={submit}>{t('ackConfirm')}</Button>],
-    sending: [null, <Button type="button" loading>{t('ackConfirm')}</Button>],
+    sending: [null, <Button type="button" loading>{t(flow.receipt ? 'common:loading' : 'ackConfirm')}</Button>],
     refused: [<Refused reasons={flow.reasons ?? []} />, null],
     failed: [<Notice role="alert">{t('ackCheckFailed')}</Notice>, again],
     changed: [<Notice role="alert">{t('ackChanged')}</Notice>, again],
     closed: [<Notice role="alert">{t('ackClosed')}</Notice>, null],
     notStored: [<Notice role="alert">{t('ackNotStored')}</Notice>, retry],
     unsure: [<Notice role="alert" title={t('ackUnsure')}>{t('ackUnsureWhy')}</Notice>, retry],
-    receipt: [flow.receipt && <Receipt receipt={flow.receipt} />, null],
+    stale: [<Notice role="alert">{t('unknownWhy')} {t('ackProposal')} {flow.receipt?.proposalToken}</Notice>, retry],
+    receipt: [flow.receipt && <Receipt receipt={flow.receipt} again={again} />, null],
   };
   const [note, action] = views[phase];
   return (
@@ -194,7 +208,7 @@ function Refused({ reasons }: { reasons: string[] }) {
 }
 
 /** What is stored. It waits only while it is open and in time; anything else is named as it is. */
-function Receipt({ receipt }: { receipt: AckOutcome }) {
+function Receipt({ receipt, again }: { receipt: AckOutcome; again: ReactNode }) {
   const { t } = useTranslation('assistant');
   const expired = useExpired(receipt.expiresAt);
   const pending = receipt.proposalState === 'PROPOSED';
@@ -205,6 +219,7 @@ function Receipt({ receipt }: { receipt: AckOutcome }) {
       <p className="font-medium">{waiting ? t('ackWaiting') : t('ackState', { state: t(`approvals:${state}`) })}</p>
       {waiting && <p>{t('ackWaitingUntil', { time: formatDateTime(receipt.expiresAt) })}</p>}
       <p className="text-xs text-muted-foreground">{t('ackProposal')} <span className="font-mono wrap-anywhere">{receipt.proposalToken}</span></p>
+      {!waiting && again}
     </div>
   );
 }

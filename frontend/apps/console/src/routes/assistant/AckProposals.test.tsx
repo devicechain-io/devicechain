@@ -200,15 +200,87 @@ describe('the receipt', () => {
     await submitted(receipt({ expiresAt: new Date(Date.now() + 1500).toISOString() }));
     await within(dialog()).findByText('Waiting for approval');
     await within(dialog()).findByText('State of the proposal: Expired', {}, { timeout: 4000 });
+    expect(within(dialog()).getByRole('button', { name: 'Check again' })).toBeTruthy();
   });
 
-  it('is shown again instead of proposing a second time', async () => {
+  const closeReceipt = () => fireEvent.click(within(dialog()).getAllByRole('button', { name: 'Close' })[0]);
+  const show = () => fireEvent.click(screen.getByRole('button', { name: /^Show the proposal/ }));
+  async function stored() {
     await submitted();
     await within(dialog()).findByText('Waiting for approval');
-    fireEvent.click(within(dialog()).getAllByRole('button', { name: 'Close' })[0]);
-    fireEvent.click(screen.getByRole('button', { name: /^Show the proposal/ }));
+    closeReceipt();
+  }
+
+  it.each([
+    ['Rejected', { proposalState: 'REJECTED', expiresAt: null }],
+    ['Executed', { proposalState: 'EXECUTED', expiresAt: null }],
+    ['Expired', { proposalState: 'EXPIRED', expiresAt: null }],
+    ['Expired', { proposalState: 'PROPOSED', expiresAt: '2020-01-01T00:00:00Z' }],
+  ])('shows the replayed state %s and releases the receipt for a fresh check', async (state, more) => {
+    await stored();
+    h.propose.mockResolvedValueOnce(receipt({ status: 'EXISTING', ...more }));
+    show();
+    await within(dialog()).findByText(`State of the proposal: ${state}`);
+    expect(calls()[2]).toEqual(calls()[1]);
+    closeReceipt();
+    expect(offers()).toHaveLength(1);
+    fireEvent.click(offers()[0]);
+    await within(dialog()).findByRole('button', { name: 'Propose' });
+    expect(calls()[3]).toEqual({ alarmToken: 'a1', dryRun: true, requestId: expect.any(String) });
+    expect(calls()[3].requestId).not.toBe(calls()[1].requestId);
+  });
+
+  it('checks a later occurrence of the same token without reusing the first receipt', async () => {
+    await stored();
+    const raisedTime = '2026-12-30T10:12:00Z';
+    rows = [alarm('a1', { raisedTime })];
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'again?' } });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(screen.getAllByRole('heading', { name: 'Active alarms' })).toHaveLength(2));
+    h.propose.mockResolvedValueOnce(outcome({ preview: { ...outcome().preview, raisedTime }, digest: 'sha256:new' }));
+    expect(offers()).toHaveLength(1);
+    fireEvent.click(offers()[0]);
+    await within(dialog()).findByRole('button', { name: 'Propose' });
+    expect(calls()[2]).toEqual({ alarmToken: 'a1', dryRun: true, requestId: expect.any(String) });
+    expect(calls()[2].requestId).not.toBe(calls()[1].requestId);
+    press('Propose');
+    await within(dialog()).findByText('Waiting for approval');
+    expect(calls()[3]).toEqual({ ...calls()[2], dryRun: false, expectedDigest: 'sha256:new' });
+    closeReceipt();
+    // Clicking the older answer must not displace the more recent pending proposal.
+    expect(offers()).toHaveLength(0);
+  });
+
+  it('replays a pending proposal with the original request ID and digest', async () => {
+    await stored();
+    h.propose.mockResolvedValueOnce(receipt({ status: 'EXISTING' }));
+    show();
+    await within(dialog()).findByText('Waiting for approval');
     expect(dialog().textContent).toContain('prop-7');
-    expect(calls()).toHaveLength(2);
+    expect(calls()).toEqual([calls()[0], calls()[1], calls()[1]]);
+    expect(within(dialog()).queryByRole('button', { name: /Check again|Propose/ })).toBeNull();
+    closeReceipt();
+    expect(offers()).toHaveLength(0);
+  });
+
+  it.each([
+    ['lost reply', lost()], ['older pod', unserved()], ['conflict', refusal('CONFLICT')],
+    ['refusal without a receipt', outcome({ status: 'REFUSED', verdict: 'REFUSE', preview: null })],
+    ['different proposal', receipt({ status: 'EXISTING', proposalToken: 'prop-8', proposalState: 'REJECTED' })],
+    ['different digest', receipt({ status: 'EXISTING', digest: 'sha256:other', proposalState: 'EXECUTED' })],
+  ])('keeps the stored receipt and request ID after a %s', async (_, reply) => {
+    await stored();
+    if (reply instanceof Error) h.propose.mockRejectedValueOnce(reply);
+    else h.propose.mockResolvedValueOnce(reply);
+    show();
+    await within(dialog()).findByRole('alert');
+    expect(dialog().textContent).toContain('prop-7');
+    expect(within(dialog()).queryByText('Waiting for approval')).toBeNull();
+    closeReceipt();
+    h.propose.mockResolvedValueOnce(receipt({ status: 'EXISTING', proposalState: 'EXECUTED', expiresAt: null }));
+    show();
+    await within(dialog()).findByText('State of the proposal: Executed');
+    expect(calls().slice(2)).toEqual([calls()[1], calls()[1]]);
   });
 });
 
