@@ -57,8 +57,9 @@ func (s ParquetDestinations) allowed(target ParquetTarget) bool {
 		slices.Contains(s.Hosts, u.Host) && target.Region != "" && target.Bucket != ""
 }
 
-// Restore advances the generation while leaving the previous handle for
-// transactional retirement on rotation.
+func parquetPrefix(destinationID string) string { return "exports/" + destinationID + "/" }
+
+// Restore removes the secret and advances generation, leaving a stale handle.
 func (d ParquetDestination) credentialName() string {
 	return fmt.Sprintf("parquet/%s/%d", d.DestinationID, d.Generation)
 }
@@ -156,7 +157,7 @@ func (s ParquetDestinations) SaveDestination(incarnation time.Time, generation i
 			}
 			d = ParquetDestination{TenantId: tenant, Incarnation: epoch, ParquetTarget: target,
 				DestinationID: core.RandomHexToken() + core.RandomHexToken()}
-			d.Prefix = "exports/" + d.DestinationID + "/"
+			d.Prefix = parquetPrefix(d.DestinationID)
 		}
 		d.Generation = generation + 1
 		d.CredentialRef = d.credentialName()

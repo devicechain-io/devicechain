@@ -1401,7 +1401,7 @@ Parquet 积压可能导致数据丢失或存储空间不足
 
 Parquet 交付受阻
 
-**含义与处理方式.** 导出已挂起或延迟超过两小时。请检查目标、权限和重试状态后再恢复交付。
+**含义与处理方式.** 导出已挂起或延迟超过两小时。请检查目标及权限。若任务处于 HOLD，请排除故障后执行 RESUME。ABANDON 会放弃待发送的数据。
 
 ### ParquetPublishedLoss {#parquetpublishedloss}
 

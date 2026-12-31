@@ -74,17 +74,17 @@ Start with `index.files`. Follow `index.next` until it is `null`. Each page adds
 `next`. Each file has a relative `key`, a row count (`rows`), a size (`bytes`) and a digest (`sha256`).
 
 This Python example checks one V1 manifest from a trusted prefix. Use a Boto3 bucket object for
-`bucket`. Set `prefix` to the export folder including the final slash. Set `manifest_key` to a path
-such as `manifests/<runId>.manifest` relative to that folder.
+`bucket`. Set `prefix` to the export folder including the final slash. Use the complete `rootKey` from
+`parquetExport` or a published run as `manifest_key`.
 
 ```python
 import json
 from hashlib import sha256
 
-m = json.loads(bucket.Object(prefix + manifest_key).get()["Body"].read())
+m = json.loads(bucket.Object(manifest_key).get()["Body"].read())
 if (m["version"], m["schema"]) != (1, 1):
     raise ValueError("V1")
-if manifest_key != f"manifests/{m['runId']}.manifest":
+if manifest_key != prefix + f"manifests/{m['runId']}.manifest":
     raise ValueError(manifest_key)
 page = m["index"]
 files = []
@@ -113,8 +113,12 @@ have missing readings. The second result gives their count.
 
 ## Handle repeated readings {#duplicates}
 
-If a device sends a reading again after retention removed its stored copy, the export can contain
-it twice. Within one tenant, use the pair `(occurred_time, payload_id)` to count each reading once.
+If a device sends a reading again after retention removed its stored copy, the same export leaves it
+out and keeps the value it published first. To check this it reads the files it published earlier, so
+keep them where they are. If one is missing, delivery goes on hold.
+
+A new export does not know what an earlier one published. When you combine exports of one tenant, use
+the pair `(occurred_time, payload_id)` to count each reading once.
 
 ## Pause, resume or stop {#pause}
 
@@ -123,6 +127,14 @@ still exist. Retention can remove readings during a pause.
 
 Stop ends collection immediately. The export sends what remains and then closes. A new start
 uses a new folder. Readings stored between stop and the next start fall outside both exports.
+
+## Resolve a held run {#hold}
+
+If a run shows `HOLD`, check `holdReason`, the conflicting object and the source readings.
+Use the latest `expected` from `parquetExport` for each `setParquetExport` call.
+
+- After fixing the cause, use `RESUME` to retry the same run. This also works while an export is stopping. A persistent problem puts it back on hold.
+- To discard pending deliveries, use `ABANDON` in `ACTIVE`, `PAUSED` or `DRAINING`. Capture stops immediately. Published files and receipts stay. After a timeout, retry if the state is `RESTORE_HOLD`. Once closed, use `ENABLE` for new readings.
 
 ## Check for missing readings {#gaps}
 
@@ -139,13 +151,13 @@ A late reading may already be close to expiry when it arrives.
 For the first recovery bootstrap, use the `dcctl` from the release that supports Parquet export.
 Before the services start, `dcctl bootstrap` automatically puts every open export in
 `RESTORE_HOLD`, including paused and draining exports. This stops capture and delivery.
-Bootstrap also invalidates every saved destination credential and its last test result.
+Bootstrap also deletes every saved destination credential and invalidates its last test result.
 
 As a tenant administrator with `event:export`, review `parquetExport` and use its latest `expected`
 value for each change.
 
-1. For an export in `RESTORE_HOLD`, call `setParquetExport` with action `CONFIRM_RESTORE`.
-   Confirmation closes the export and abandons all pending deliveries. Files already written
+1. For an export in `RESTORE_HOLD`, call `setParquetExport` with action `ABANDON`.
+   This closes the export and abandons all pending deliveries. Files already written
    stay in the bucket and [published manifests](#files) remain valid. If the request times out,
    check the state and retry if it still says `RESTORE_HOLD`.
 2. To export again, re-enter the bucket credentials with `saveParquetDestination` and run

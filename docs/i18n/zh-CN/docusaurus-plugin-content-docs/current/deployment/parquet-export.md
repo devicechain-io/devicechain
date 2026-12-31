@@ -76,17 +76,17 @@ measurements/v1/day=YYYY-MM-DD/<runId>/<ordinal>-<sha256>.parquet
 每个文件条目都列出相对路径 `key`、行数 `rows`、大小 `bytes` 和校验值 `sha256`。
 
 以下 Python 示例检查可信前缀下的一份 V1 清单。将 `bucket` 设为 Boto3 的 Bucket 对象，
-将 `prefix` 设为以斜杠结尾的导出目录。将 `manifest_key` 设为相对于该目录的路径，
-例如 `manifests/<runId>.manifest`。
+将 `prefix` 设为以斜杠结尾的导出目录。将 `manifest_key` 设为
+`parquetExport` 或已发布任务返回的完整 `rootKey`。
 
 ```python
 import json
 from hashlib import sha256
 
-m = json.loads(bucket.Object(prefix + manifest_key).get()["Body"].read())
+m = json.loads(bucket.Object(manifest_key).get()["Body"].read())
 if (m["version"], m["schema"]) != (1, 1):
     raise ValueError("V1")
-if manifest_key != f"manifests/{m['runId']}.manifest":
+if manifest_key != prefix + f"manifests/{m['runId']}.manifest":
     raise ValueError(manifest_key)
 page = m["index"]
 files = []
@@ -115,8 +115,11 @@ print([prefix + f["key"] for f in files], int(m["missing"]))
 
 ## 处理重复读数 {#duplicates}
 
-如果保留策略已经清除了某条读数，而设备又重发了它，导出文件中就可能出现两份相同的读数。
-在同一租户内，用 `(occurred_time, payload_id)` 这对字段去重，确保每条读数只计一次。
+如果保留策略已经清除了某条读数，而设备又重发了它，同一次导出会跳过它，并保留最先发布的值。
+为此，导出需要读取之前发布的文件，因此请勿移动或删除这些文件。如果缺少某个文件，交付会挂起。
+
+新导出不知道之前的导出发布过什么。合并同一租户的多次导出时，请用 `(occurred_time, payload_id)`
+这对字段去重，确保每条读数只计一次。
 
 ## 暂停、恢复或停止导出 {#pause}
 
@@ -125,6 +128,13 @@ print([prefix + f["key"] for f in files], int(m["missing"]))
 
 停止导出后，系统立即停止收集，发完剩余的数据后关闭此次导出。再次启动时会使用新目录。
 从停止到重新启动之间存入的读数，两次导出都不会包含。
+
+## 处理挂起的任务 {#hold}
+
+如果任务处于 `HOLD`，请检查 `holdReason`、冲突的对象和源读数。每次调用 `setParquetExport` 时，都要使用 `parquetExport` 返回的最新 `expected`。
+
+- 排除故障后，用 `RESUME` 重试同一任务。导出正在停止时也可以这样做。若问题仍在，任务会再次挂起。
+- 如需放弃待发送的数据，可在 `ACTIVE`、`PAUSED` 或 `DRAINING` 状态下执行 `ABANDON`。系统立即停止收集，保留已发布的文件及回执。若请求超时且状态为 `RESTORE_HOLD`，请重试。关闭后可用 `ENABLE` 导出新读数。
 
 ## 检查缺失的读数 {#gaps}
 
@@ -139,13 +149,13 @@ print([prefix + f["key"] for f in files], int(m["missing"]))
 首次执行恢复引导时，运维人员必须使用支持 Parquet 导出的版本随附的 `dcctl`。
 服务启动前，`dcctl bootstrap` 会自动将所有尚未关闭的导出置于 `RESTORE_HOLD` 状态，
 包括已暂停和正在发送剩余读数的导出。此时系统停止为这些导出收集和发送读数。
-各目标已保存的凭据及其连接测试结果也会失效。
+系统还会删除各目标已保存的凭据，并使连接测试结果失效。
 
 作为拥有 `event:export` 权限的租户管理员，请查询 `parquetExport`，每次操作都使用最新的 `expected` 值。
 
-1. 如果导出状态为 `RESTORE_HOLD`，请调用 `setParquetExport`，将 `action` 设为 `CONFIRM_RESTORE`。
-   确认后，系统会关闭此次导出，放弃发送所有待发送的读数。已写入的文件会留在存储桶中，
-   [已发布的清单](#files)仍然有效。如果请求超时，请重新查询状态。若仍为 `RESTORE_HOLD`，请再次确认。
+1. 如果导出状态为 `RESTORE_HOLD`，请调用 `setParquetExport`，将 `action` 设为 `ABANDON`。
+   执行后，系统会关闭此次导出，放弃发送所有待发送的读数。已写入的文件会留在存储桶中，
+   [已发布的清单](#files)仍然有效。如果请求超时，请重新查询状态。若仍为 `RESTORE_HOLD`，请重试此操作。
 2. 如需再次导出，请用 `saveParquetDestination` 重新输入并保存存储桶凭据，然后调用
    `testParquetDestination` 测试连接。测试通过后，使用 `ENABLE` 启动新的导出。
    系统会使用新目录，只导出从此时起存入的读数。

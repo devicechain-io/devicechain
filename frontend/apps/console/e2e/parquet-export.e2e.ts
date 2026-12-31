@@ -17,6 +17,7 @@ const cases = {
   first: status({ state: 'NONE', schedule: null, target: null, runs: { nodes: [], nextCursor: null } }),
   ready: status({ state: 'NONE', schedule: null, runs: { nodes: [], nextCursor: null } }),
   active: status(),
+  held: status({ holdReason: 'CONFLICT' }),
   restored: status({ state: 'RESTORE_HOLD' }),
 };
 

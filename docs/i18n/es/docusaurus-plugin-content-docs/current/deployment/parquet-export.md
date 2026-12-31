@@ -84,16 +84,16 @@ y su suma de comprobación (`sha256`).
 
 Este ejemplo en Python verifica un manifiesto V1 de un prefijo de confianza. Usa un objeto de tipo
 Bucket de Boto3 como `bucket`. Asigna a `prefix` la carpeta de la exportación con la barra final.
-En `manifest_key` pon una ruta relativa a esa carpeta, como `manifests/<runId>.manifest`.
+Usa la clave completa `rootKey` de `parquetExport` o de un envío publicado como `manifest_key`.
 
 ```python
 import json
 from hashlib import sha256
 
-m = json.loads(bucket.Object(prefix + manifest_key).get()["Body"].read())
+m = json.loads(bucket.Object(manifest_key).get()["Body"].read())
 if (m["version"], m["schema"]) != (1, 1):
     raise ValueError("V1")
-if manifest_key != f"manifests/{m['runId']}.manifest":
+if manifest_key != prefix + f"manifests/{m['runId']}.manifest":
     raise ValueError(manifest_key)
 page = m["index"]
 files = []
@@ -123,8 +123,11 @@ Aunque estén todos los archivos, pueden faltar lecturas. El segundo resultado i
 ## Trata las lecturas repetidas {#duplicates}
 
 Si un dispositivo reenvía una lectura cuando la política de retención ya ha eliminado la copia
-guardada, la lectura puede aparecer dos veces. Dentro de cada inquilino, usa el par
-`(occurred_time, payload_id)` para contar cada lectura una sola vez.
+guardada, la misma exportación la omite y conserva el valor que publicó primero. Para comprobarlo lee
+los archivos que publicó antes, así que déjalos en su sitio. Si falta alguno, el envío queda retenido.
+
+Una exportación nueva no sabe qué publicó la anterior. Si combinas varias exportaciones de un mismo
+inquilino, usa el par `(occurred_time, payload_id)` para contar cada lectura una sola vez.
 
 ## Pausa, reanuda o detén la exportación {#pause}
 
@@ -134,6 +137,14 @@ pendientes que aún se conservan. La política de retención puede borrar lectur
 Al detener la exportación, dejas de recoger lecturas de inmediato. Se envía lo que queda y se
 cierra la exportación. Al empezar de nuevo se crea otra carpeta. Las lecturas guardadas entre
 la parada y el nuevo inicio quedan fuera de ambas exportaciones.
+
+## Resuelve un envío retenido {#hold}
+
+Si un envío está en `HOLD`, revisa `holdReason`, el objeto en conflicto y las lecturas originales.
+Usa el último valor de `expected` de `parquetExport` en cada llamada a `setParquetExport`.
+
+- Tras corregir la causa, usa `RESUME` para reintentar el mismo envío. También funciona mientras la exportación se está deteniendo. Si el problema persiste, volverá a quedar retenido.
+- Para descartar los envíos pendientes, usa `ABANDON` en `ACTIVE`, `PAUSED` o `DRAINING`. La captura cesa de inmediato. Se conservan los archivos publicados y sus comprobantes. Si se agota el tiempo, reintenta si el estado es `RESTORE_HOLD`. Al cerrarse, usa `ENABLE` para las nuevas lecturas.
 
 ## Comprueba si faltan lecturas {#gaps}
 
@@ -151,14 +162,14 @@ más larga que preveas. Una lectura tardía puede estar a punto de caducar cuand
 Para el primer arranque de recuperación, usa el `dcctl` de la versión que admite la exportación
 a Parquet. Antes de iniciar los servicios, `dcctl bootstrap` pone automáticamente en `RESTORE_HOLD`
 todas las exportaciones abiertas, incluidas las que estaban en pausa o terminando de enviar lecturas.
-Todas dejan de recoger y enviar lecturas. También se invalidan las credenciales guardadas de cada
-destino y el resultado de la prueba de conexión.
+Todas dejan de recoger y enviar lecturas. También se borran las credenciales guardadas de cada
+destino y se invalida la prueba de conexión.
 
 Como administrador del inquilino con el permiso `event:export`, consulta `parquetExport` y usa el
 valor más reciente de `expected` para cada cambio.
 
 1. Si la exportación está en `RESTORE_HOLD`, llama a `setParquetExport` con la acción
-   `CONFIRM_RESTORE`. Al confirmar, cierras la exportación y renuncias a enviar las lecturas
+   `ABANDON`. Así cierras la exportación y renuncias a enviar las lecturas
    pendientes. Los archivos ya escritos se quedan en el bucket y los
    [manifiestos publicados](#files) siguen siendo válidos. Si se agota el tiempo de espera,
    consulta el estado y vuelve a intentarlo si sigue en `RESTORE_HOLD`.

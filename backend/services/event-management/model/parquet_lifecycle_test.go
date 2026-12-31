@@ -103,10 +103,48 @@ func TestParquetPauseFencesOwner(t *testing.T) {
 	require.Greater(t, next.Epoch, old.Epoch)
 	require.NoError(t, c.Transition(next, ParquetRunHold, nil, "CONFLICT"))
 	changeDelivery(t, api, s, 3, ParquetPaused)
+	var held ParquetRun
+	require.NoError(t, s.DB.Where("run_id = ?", next.RunID).Take(&held).Error)
+	require.Equal(t, ParquetRunHold, held.State)
 	changeDelivery(t, api, s, 4, ParquetActive)
+	var resumed ParquetRun
+	require.NoError(t, s.DB.Where("run_id = ?", next.RunID).Take(&resumed).Error)
+	require.Equal(t, ParquetRunActive, resumed.State)
+	require.Nil(t, resumed.NextRetry)
 	run, err := c.Claim("two")
 	require.NoError(t, err)
-	require.Nil(t, run)
+	require.NotNil(t, run)
+	require.Equal(t, next.RunID, run.RunID)
+	require.Empty(t, run.ErrorClass)
+	require.ErrorIs(t, c.Renew(next), ErrParquetLeaseLost)
+	require.NoError(t, c.Transition(*run, ParquetRunHold, nil, "CONFLICT"))
+}
+
+func TestParquetRetryHeldRun(t *testing.T) {
+	for _, delivery := range []string{ParquetActive, ParquetDraining} {
+		t.Run(delivery, func(t *testing.T) {
+			api, s, _ := lifecycleDB(t)
+			e := changeDelivery(t, api, s, 0, ParquetActive)
+			c := ParquetClaims{DB: s.DB}
+			require.NoError(t, s.DB.Create(&ParquetMarker{TenantId: e.TenantId, ExportID: e.Token, BatchID: 1, Count: 1}).Error)
+			require.NoError(t, s.DB.Model(&ParquetJob{}).Where("export_id = ?", e.Token).Update("next_cycle", e.CoverageStart).Error)
+			run := firstClaim(t, c)
+			if delivery == ParquetDraining {
+				e = changeDelivery(t, api, s, 1, delivery)
+			}
+			retry := func() (ParquetExport, error) {
+				return api.SetParquetExport(s.DB.Statement.Context, e.Incarnation, e.Revision, true, ParquetOptions{Action: "RESUME"})
+			}
+			_, err := retry()
+			require.ErrorIs(t, err, ErrParquetState, "nothing is held")
+			require.NoError(t, c.Transition(run, ParquetRunHold, nil, "CONFLICT"))
+			got, err := retry()
+			require.NoError(t, err)
+			require.Equal(t, delivery, got.Delivery)
+			require.Equal(t, e.Enabled, got.Enabled)
+			require.Equal(t, run.RunID, firstClaim(t, c).RunID)
+		})
+	}
 }
 
 func stoppedExport(t *testing.T) (*Api, ParquetDestinations, ParquetExport) {

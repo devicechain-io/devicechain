@@ -43,6 +43,30 @@ func TestIntegrationParquetLifecycle(t *testing.T) {
 	firstClaim(t, ParquetClaims{DB: s.DB})
 }
 
+func TestIntegrationParquetAbandonBetweenPages(t *testing.T) {
+	api := newPostgresApi(t, freshInstance(t, "itabandon"))
+	db := systemDB(api.RDB)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	api.ParquetExportEnabled = true
+	probedDestination(t, db, "acme")
+	s := destinations(t, db, "acme")
+	ctx := s.DB.Statement.Context
+	e := changeDelivery(t, api, s, 0, ParquetActive)
+	_, err := api.CreateMeasurementEvent(ctx, parquetReading("acme", 1))
+	require.NoError(t, err)
+	require.NoError(t, s.DB.Model(&ParquetJob{}).Where("export_id = ?", e.Token).Update("next_cycle", e.CoverageStart).Error)
+	c := ParquetClaims{DB: s.DB}
+	pin := firstClaim(t, c)
+	require.NoError(t, c.Transition(pin, ParquetRunHold, nil, "CONFLICT"))
+	_, err = api.changeParquetPage(ctx, e.TenantId, e.Incarnation, e.Revision, ParquetClosed, "", ParquetOptions{Action: "ABANDON"})
+	require.NoError(t, err)
+	_, err = api.CreateMeasurementEvent(ctx, parquetReading("acme", 2))
+	require.NoError(t, err)
+	var markers []ParquetMarker
+	require.NoError(t, s.DB.Find(&markers).Error)
+	require.Len(t, markers, 1)
+}
+
 func TestIntegrationParquetAdminLocks(t *testing.T) {
 	api := newPostgresApi(t, freshInstance(t, "itparquetadmin"))
 	db := systemDB(api.RDB)

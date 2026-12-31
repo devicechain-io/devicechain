@@ -49,8 +49,6 @@ type ParquetOptions struct {
 	Paused   bool
 	Action   string
 	Reviewed int64 // destination generation reviewed on ENABLE
-
-	ConfirmRestore bool // explicitly abandon unsent work at the held revision
 }
 
 // SetParquetExport excludes a purge and other changes by the table lock, and inserts
@@ -67,7 +65,7 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 	if len(options) > 1 || (!enabled && option.Paused) {
 		return ParquetExport{}, ErrParquetState
 	}
-	if option.ConfirmRestore {
+	if option.Action == "ABANDON" {
 		if enabled {
 			return ParquetExport{}, ErrParquetState
 		}
@@ -98,7 +96,7 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 	}
 }
 
-// A large confirmation can outlive the request. Each committed page leaves
+// Cleanup may outlive an ABANDON request. Each committed page leaves
 // capture and delivery fenced. A retry rechecks the incarnation and revision
 // before continuing from the first remaining marker.
 func (a *Api) changeParquetPage(ctx context.Context, tenant string, incarnation time.Time, revision int64, delivery, schedule string, option ParquetOptions) (ParquetExport, error) {
@@ -138,7 +136,7 @@ func (a *Api) changeParquetPage(ctx context.Context, tenant string, incarnation 
 			return ErrParquetRevision
 		}
 		if option.Action == "ENABLE" && export.Delivery != ParquetClosed ||
-			option.Action == "RESUME" && export.Delivery != ParquetPaused {
+			option.Action == "RESUME" && export.Delivery == ParquetClosed {
 			return ErrParquetState
 		}
 		export.action = option.Action

@@ -1370,7 +1370,7 @@ extend type Query {
 type ParquetExport {
     """Preview: may change in a minor release. Whether the instance switch is enabled on this server."""
     available: Boolean!
-    """Preview: may change in a minor release. NONE, ACTIVE, PAUSED, DRAINING, CLOSED or RESTORE_HOLD."""
+    """Preview: may change in a minor release. NONE, ACTIVE, PAUSED, DRAINING, CLOSED or RESTORE_HOLD. Retry ABANDON in RESTORE_HOLD after a timeout."""
     state: String!
     """Preview: may change in a minor release. Opaque precondition for the reviewed export and destination."""
     expected: String!
@@ -1388,7 +1388,7 @@ type ParquetExport {
     target: ParquetTarget
     """Preview: may change in a minor release. UTC time of the most recent verified publication in this export."""
     lastPublishedAt: String
-    """Preview: may change in a minor release. Object key of that verified root."""
+    """Preview: may change in a minor release. Full bucket key of the last verified manifest, including the destination prefix and export folder."""
     rootKey: String
     """Preview: may change in a minor release. Lowercase hexadecimal SHA-256 of that verified root."""
     rootSHA256: String
@@ -1443,7 +1443,7 @@ type ParquetRun {
     missing: Float!
     """Preview: may change in a minor release. UTC settlement time."""
     finishedAt: String
-    """Preview: may change in a minor release. Verified root object key after settlement."""
+    """Preview: may change in a minor release. Full bucket key of the published manifest, including the destination prefix and export folder."""
     rootKey: String
     """Preview: may change in a minor release. Recorded source losses in batch order."""
     gaps(
@@ -1532,12 +1532,12 @@ enum ParquetAction {
     ENABLE
     """Preview: may change in a minor release. Suspend delivery while capturing readings."""
     PAUSE
-    """Preview: may change in a minor release. Continue paused delivery."""
+    """Preview: may change in a minor release. Resume paused delivery, or retry a held run at once in ACTIVE, PAUSED or DRAINING."""
     RESUME
-    """Preview: may change in a minor release. End coverage and drain pending readings."""
+    """Preview: may change in a minor release. End coverage and drain pending readings. A held run blocks draining until RESUME or ABANDON."""
     STOP
-    """Preview: may change in a minor release. Close an export held after a database restore. Unsent readings are given up; enable again to start a new export."""
-    CONFIRM_RESTORE
+    """Preview: may change in a minor release. Stop capture and discard pending work after restore or when a run is on HOLD in ACTIVE, PAUSED or DRAINING. Published files and receipts remain."""
+    ABANDON
 }
 
 """Preview: may change in a minor release. UTC publication cadence."""

@@ -146,11 +146,11 @@ spec:
           annotations:
             runbook_url: "https://docs.devicechain.io/deployment/alert-runbook#parquetdeliveryblocked"
             summary: "Parquet delivery is blocked"
-            description: "An export is on hold or more than two hours late. Check the destination, permissions and retry status before resuming delivery."
+            description: "An export is on hold or more than two hours late. Check the destination and permissions. For a held run, fix the cause and use RESUME. ABANDON discards pending work."
             # runbook_summary_es: La entrega de Parquet está bloqueada
-            # runbook_description_es: Una exportación está retenida o lleva más de dos horas de retraso. Comprueba el destino, los permisos y los reintentos antes de reanudar la entrega.
+            # runbook_description_es: Una exportación está retenida o lleva más de dos horas de retraso. Comprueba el destino y los permisos. Si hay un envío retenido, corrige la causa y usa RESUME. ABANDON descarta los envíos pendientes.
             # runbook_summary_zh-CN: Parquet 交付受阻
-            # runbook_description_zh-CN: 导出已挂起或延迟超过两小时。请检查目标、权限和重试状态后再恢复交付。
+            # runbook_description_zh-CN: 导出已挂起或延迟超过两小时。请检查目标及权限。若任务处于 HOLD，请排除故障后执行 RESUME。ABANDON 会放弃待发送的数据。
         - alert: ParquetBacklogAtRisk
           expr: >-
             max(devicechain_eventmanagement_parquet_retention_margin_seconds{namespace="{{ $ns }}"}) < 86400

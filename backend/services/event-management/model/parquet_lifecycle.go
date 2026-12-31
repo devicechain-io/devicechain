@@ -32,11 +32,40 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string, option Pa
 	if err := tx.Clauses(lock).Where("tenant_id = ?", e.TenantId).Find(&job).Error; err != nil {
 		return err
 	}
+	var held ParquetRun
+	abandon := delivery == ParquetClosed && option.Action == "ABANDON" && e.Delivery != ParquetRestoreHold
+	retry := delivery == ParquetActive && (e.Delivery == ParquetPaused ||
+		option.Action == "RESUME" && (e.Delivery == ParquetActive || e.Delivery == ParquetDraining))
+	if abandon || retry {
+		res := tx.Clauses(lock).Where("tenant_id = ? AND state = ?", e.TenantId, ParquetRunHold).Find(&held)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 1 || res.RowsAffected == 1 && !job.ownsRun(held) {
+			return ErrParquetState
+		}
+	}
 	switch {
 	case e.Delivery == ParquetClosed && !e.Enabled && delivery == ParquetActive && job.ExportID == "":
 		if err := e.enroll(tx, schedule, option); err != nil {
 			return err
 		}
+	case abandon:
+		if held.RunID == "" || job.ExportID == "" || !e.ownsJob(job) ||
+			(e.Delivery != ParquetActive && e.Delivery != ParquetPaused && e.Delivery != ParquetDraining) ||
+			e.Enabled != (e.Delivery != ParquetDraining) {
+			return ErrParquetState
+		}
+		// Commit the writer fence before cleanup. Preserve the reviewed revision
+		// through every page so a lost response can be retried.
+		e.Enabled, e.Delivery = false, ParquetRestoreHold
+		return tx.Model(e).Select("enabled", "delivery").Updates(e).Error
+	case retry && e.Delivery != ParquetPaused:
+		// Try a held run again. A running export keeps running, a stopped one keeps draining.
+		if held.RunID == "" || !e.ownsJob(job) {
+			return ErrParquetState
+		}
+		delivery = e.Delivery
 	case e.Delivery == ParquetRestoreHold:
 		if delivery != ParquetClosed || e.Enabled || job.ExportID == "" || !e.ownsJob(job) {
 			return ErrParquetState
@@ -65,6 +94,14 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string, option Pa
 	default:
 		return ErrParquetState
 	}
+	if retry && held.RunID != "" {
+		// HOLD released the lease. Keep the run, pinned evidence and membership.
+		if err := tx.Model(&held).Updates(map[string]any{
+			"state": ParquetRunActive, "next_retry": nil, "error_class": "",
+		}).Error; err != nil {
+			return err
+		}
+	}
 	e.Delivery = delivery
 	e.Revision++
 	if e.Revision == 1 {
@@ -87,7 +124,7 @@ func (job ParquetJob) ownsRun(run ParquetRun) bool {
 		run.Revision == job.Revision && run.DestinationID == job.DestinationID
 }
 
-// Bootstrap already stopped capture. Release the open slot only in the
+// Capture has stopped. Release the open slot only in the
 // transaction that closes the export. Published runs retain their receipts.
 func abandonParquetPage(tx *gorm.DB, job ParquetJob) (bool, error) {
 	var run ParquetRun
