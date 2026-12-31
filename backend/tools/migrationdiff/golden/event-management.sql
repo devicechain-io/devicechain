@@ -397,9 +397,7 @@ CREATE TABLE "event-management".parquet_run_markers (
  run_id text NOT NULL,
  found bigint DEFAULT 0 NOT NULL,
  new_rows bigint DEFAULT 0 NOT NULL,
- already_published bigint DEFAULT 0 NOT NULL,
- gap_reason text,
- confirmed_at timestamp with time zone
+ already_published bigint DEFAULT 0 NOT NULL
 );
 CREATE TABLE "event-management".parquet_runs (
  tenant_id character varying(128) NOT NULL,
@@ -433,7 +431,6 @@ CREATE TABLE "event-management".parquet_runs (
  new_rows bigint,
  already_published bigint,
  missing bigint,
- gap_summary bytea,
  CONSTRAINT parquet_runs_state CHECK ((state = ANY (ARRAY['ACTIVE'::text, 'HOLD'::text, 'PUBLISHED'::text])))
 );
 CREATE TABLE "event-management".purged_tenants (

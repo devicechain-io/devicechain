@@ -160,7 +160,10 @@ func (e *MeasurementTooLarge) Error() string {
 	return fmt.Sprintf("measurement %v/%x needs %d bytes", e.OccurredTime, e.PayloadID, e.Size)
 }
 
-var ErrMeasurementTimeout = errors.New("measurement page timed out")
+var (
+	ErrMeasurementTimeout = errors.New("measurement page timed out")
+	errMeasurementChanged = errors.New("measurement prefix changed in snapshot")
+)
 
 // Projected bytes: four 8-byte fields (time, event type, classifier, batch)
 // plus actual binary and UTF-8 lengths, including the exact decimal spelling.
@@ -246,7 +249,7 @@ func (api *Api) ReadMeasurementPage(ctx context.Context, w MeasurementWindow, af
 		}
 		slices.SortFunc(page, func(a, b ParquetMeasurement) int { return a.compare(b.MeasurementKey) })
 		if len(page) != len(batches) {
-			return errors.New("measurement prefix changed in snapshot")
+			return errMeasurementChanged
 		}
 		return nil
 	})

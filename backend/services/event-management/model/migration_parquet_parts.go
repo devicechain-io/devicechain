@@ -54,15 +54,12 @@ type parquetProgressSnapshot struct {
 	NewRows          *int64
 	AlreadyPublished *int64
 	Missing          *int64
-	GapSummary       []byte
 }
 
 type parquetResultSnapshot struct {
 	Found            int64 `gorm:"not null;default:0"`
 	NewRows          int64 `gorm:"not null;default:0"`
 	AlreadyPublished int64 `gorm:"not null;default:0"`
-	GapReason        *string
-	ConfirmedAt      *time.Time
 }
 
 func (parquetPartSnapshot) TableName(n schema.Namer) string     { return n.TableName("parquet_parts") }

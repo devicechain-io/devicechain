@@ -189,8 +189,7 @@ func (api *Api) confirmParquetGaps(ctx context.Context, deficits []ParquetMarker
 			page, err := api.ReadMeasurementPage(ctx, w, after, rdb.KeyBatchSize, 8<<20)
 			if err != nil {
 				var large *MeasurementTooLarge
-				// The reader reports a changed prefix with an untyped error.
-				if errors.As(err, &large) || err.Error() == "measurement prefix changed in snapshot" {
+				if errors.As(err, &large) || errors.Is(err, errMeasurementChanged) {
 					return ErrParquetBalanceConflict
 				}
 				return err

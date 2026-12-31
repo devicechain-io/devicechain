@@ -32,14 +32,11 @@ type ParquetProgress struct {
 	RootSHA256                         []byte `gorm:"column:root_sha256"`
 	RootLength, MarkerCount            int64
 	NewRows, AlreadyPublished, Missing int64
-	GapSummary                         []byte
 }
 
 type ParquetResult struct {
 	ParquetRunMarker                 `gorm:"embedded"`
 	Found, NewRows, AlreadyPublished int64
-	GapReason                        string
-	ConfirmedAt                      *time.Time
 }
 
 func (ParquetProgress) TableName(n schema.Namer) string { return n.TableName("parquet_runs") }
