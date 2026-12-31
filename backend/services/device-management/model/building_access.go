@@ -55,6 +55,14 @@ func BuildingsPreview() bool {
 	return on
 }
 
+func BuildingRoomFencesEnabled(getenv func(string) string) (bool, error) {
+	on, err := fleetPreviewEnabled(getenv, "DC_BUILDINGS_ROOM_FENCES")
+	if err != nil || !on {
+		return false, err
+	}
+	return BuildingsPreviewEnabled(getenv)
+}
+
 // ConfirmBuildingWrite requires both a settled lease and a fresh inventory.
 func (api *Api) ConfirmBuildingWrite(ctx context.Context) bool {
 	return api.snapshotScale.confirm(ctx)

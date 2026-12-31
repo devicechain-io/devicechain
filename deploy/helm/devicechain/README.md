@@ -733,6 +733,11 @@ generated from the schema; do not edit it by hand.
 | `outcomeIntentsPreview.enabled` | boolean | `false` | Enable outcome intents after upgrading automation and device-management. Requires acting intents. |
 | `areas3dPreview` | object | - | Preview opt-in for three-dimensional areas. |
 | `areas3dPreview.enabled` | boolean | `false` | Accept geofences with a height range. Turn it on in an upgrade of its own, after every service runs v2.1 or later. |
+| `buildingsPreview` | object | - | Preview opt-in for building models: floor plans, placed devices and floor pictures. |
+| `buildingsPreview.enabled` | boolean | `false` | Serve buildings and floor pictures. Needs fleetSnapshotScalePreview.enabled and the instance object store, which device-management then mounts too. Before you turn it off, delete the drafts you do not want, which also removes their pictures; to clean up later, turn it on again. |
+| `buildingsPreview.v2Writes` | boolean | `false` | Allow multi-floor plan writes. Requires buildingsPreview.enabled. Enable in a separate upgrade after every reader and recovery tool supports v2. |
+| `buildingsPreview.v3Writes` | boolean | `false` | Allow writes of plans with equipment. Requires buildingsPreview.v2Writes. Enable in a separate upgrade after every reader and recovery tool supports v3. |
+| `buildingsPreview.roomFences` | boolean | `false` | No effect yet: reserved for the use of rooms of a published plan in alarm rules. Requires buildingsPreview.v3Writes and zones3dPreview.enabled. Enable in a separate upgrade after every device-management and event-processing pod and every recovery tool runs a release that has it. |
 | `intentExecutionPreview` | object | - | Preview opt-in for intents that act on devices. |
 | `intentExecutionPreview.enabled` | boolean | `false` | Let approved intents change the reviewed devices, in tenants that also allow it. Turn it on in an upgrade of its own, after every device-management and automation pod runs v2.1 or later. If device-management's extraEnv already sets DC_INTENT_EXECUTION_PREVIEW_ENABLED, that entry takes precedence. |
 | `fleetMembershipPreview` | object | - | Preview opt-in for bulk changes of device group membership. |
