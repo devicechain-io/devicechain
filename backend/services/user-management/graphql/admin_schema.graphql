@@ -2826,7 +2826,8 @@ type Mutation {
     (Preview: may change in a minor release.) Deletes a SAML connection with everything
     it trusts. Works when SAML connections are switched off, too. Returns true if it was deleted
     and false if there was no such connection. Fails with the code SSO_ENFORCED_TENANT_STRANDED if
-    it is the last way into a tenant that requires single sign-on. Requires user:write.
+    it is the last way into a tenant that requires single sign-on. A SCIM directory of the
+    connection is deleted with it: its tokens, users and groups. Requires user:write.
     """
     deleteSamlConnection(
         """(Preview: may change in a minor release.) Token of the connection."""
@@ -2876,8 +2877,8 @@ type Mutation {
         claims: [IdpClaimRequirementInput!]!
     ): IdpConnection!
     """
-    Deletes a connection together with its tenants, domains, links, pending requests and sealed
-    client secret. Memberships it managed are disabled, not removed. Its sign-ins end at their next
+    Deletes a connection together with its tenants, domains, links, pending requests, sealed
+    client secret and SCIM directory. Memberships it managed are disabled, not removed. Its sign-ins end at their next
     exchange; an identity token already issued for an instance connection keeps working on the
     admin API until it expires (15 minutes by default). Deleting the last enabled connection
     serving a tenant that requires single sign-on is refused with the error code
@@ -2919,6 +2920,10 @@ type Mutation {
     and refuses to drop a tenant that requires single sign-on when this is the last enabled
     connection serving it, with the error code SSO_ENFORCED_TENANT_STRANDED. Requires user:write.
     Requires holding every authority the connection's default roles and group mappings grant.
+
+    A connection with a SCIM directory serves that directory's tenant only, and a second tenant is
+    refused. Dropping the tenant retires the directory: its tokens, users and groups are deleted
+    for good, and the access the connection gave in the tenant is switched off.
     """
     setIdpConnectionTenants(
         """Token of the connection."""

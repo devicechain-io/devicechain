@@ -721,6 +721,12 @@ spec:
             {{- if and (eq $area "user-management") (($root.Values.delegatedAlarmAckPreview | default dict).enabled) }}
             {{- $_ := set $typedEnv "DC_DELEGATED_ALARM_ACK_ENABLED" "true" }}
             {{- end }}
+            {{- if and (eq $area "user-management") $areaCfg.samlPreview }}
+            {{- $_ := set $typedEnv "DC_SAML_PREVIEW" "true" }}
+            {{- end }}
+            {{- if and (eq $area "user-management") $areaCfg.scimPreview }}
+            {{- $_ := set $typedEnv "DC_SCIM_PREVIEW" "true" }}
+            {{- end }}
             {{- if and (eq $area "dashboard-management") (($areaCfg.shareLinks | default dict).epoch) }}
             {{- $_ := set $typedEnv "DC_DASHBOARD_SHARE_LINK_EPOCH" $areaCfg.shareLinks.epoch }}
             {{- end }}

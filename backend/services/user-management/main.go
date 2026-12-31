@@ -454,6 +454,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// The single sign-on callback, one path per connection, on the same switch.
 	registerSsoHandlersIfEnabled()
 
+	// The SCIM address (Preview), only when the operator opts in.
+	if err := registerScimHandlerIfEnabled(secretStore, os.Getenv); err != nil {
+		return err
+	}
+
 	// The instance-scoped settings Service (ADR-042 P2). Shared between the
 	// data-plane resolver (which reads the branding.default setting as the cascade's
 	// default tier, ADR-038) and its own /settings/graphql handler.

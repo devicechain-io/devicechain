@@ -215,6 +215,9 @@ var tunableValues = []string{
 	// that names a resource without a scope. It is on the area and not in the instance document,
 	// which v1.17 pods mount and would not start on.
 	"functionalAreas.user-management.unscopedClientCredentials",
+	// Previews of single sign-on, off until the operator opts in.
+	"functionalAreas.user-management.samlPreview",
+	"functionalAreas.user-management.scimPreview",
 	// The profiler's switches: an off-by-default diagnostic that opens a loopback listener,
 	// reached only by port-forward. Its ADDRESS stays out: any non-loopback value exposes
 	// unauthenticated profiles to whatever can reach the pod, and nothing about a profiling

@@ -25,6 +25,10 @@ var typedSwitches = []struct {
 	{"functionalAreas.dashboard-management.shareLinks.epoch",
 		"functionalAreas: {dashboard-management: {shareLinks: {epoch: \"2\"}}}\n", "functionalAreas: {dashboard-management: {shareLinks: {epoch: \"\"}}}\n",
 		"DC_DASHBOARD_SHARE_LINK_EPOCH", "dashboard-management", "2"},
+	{"functionalAreas.user-management.samlPreview", "functionalAreas: {user-management: {samlPreview: true}}\n", "functionalAreas: {user-management: {samlPreview: false}}\n",
+		"DC_SAML_PREVIEW", "user-management", "true"},
+	{"functionalAreas.user-management.scimPreview", "functionalAreas: {user-management: {scimPreview: true}}\n", "functionalAreas: {user-management: {scimPreview: false}}\n",
+		"DC_SCIM_PREVIEW", "user-management", "true"},
 }
 
 // switchEnv maps each Deployment that sets name to the values it sets, duplicates included.

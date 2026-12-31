@@ -1224,6 +1224,14 @@
             "default": "observe",
             "description": "Bridge setting for v1.18 user-management pods. Set enforce and finish the v1.18 rollout before upgrading to v2.0. v2.0 pods always refuse resource-bound client_credentials requests without a scope with invalid_scope."
           },
+          "samlPreview": {
+            "type": "boolean",
+            "description": "user-management only. SAML connections (Preview), off by default. Turn it on in an upgrade of its own, after every user-management pod runs v2.3 or later. If extraEnv already sets DC_SAML_PREVIEW, that entry takes precedence."
+          },
+          "scimPreview": {
+            "type": "boolean",
+            "description": "user-management only. The SCIM address where an identity provider keeps a tenant's people and groups up to date (Preview), off by default. It needs the instance's public address. Turn it on in an upgrade of its own, after every user-management pod runs v2.3 or later. If extraEnv already sets DC_SCIM_PREVIEW, that entry takes precedence."
+          },
           "evidenceSpoolMiB": {
             "type": "integer",
             "minimum": 288,

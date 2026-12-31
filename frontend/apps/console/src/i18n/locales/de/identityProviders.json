@@ -179,7 +179,7 @@
   "strandedRefusal": "Dadurch blieben Mandanten, die Single Sign-On verlangen, ohne aktivierte Verbindung, die sie bedient, und ihre Mitglieder wären ausgesperrt: {{tenants}}. Verlangen Sie für diese Mandanten kein SSO mehr oder aktivieren Sie eine andere Verbindung, die sie bedient, und versuchen Sie es dann erneut.",
   "subjectChangedBadge": "Subject geändert",
   "subjectChangedHint": "Diese Identität ist auf dieser Verbindung bereits unter einem anderen Subject verknüpft, was typisch für eine wiederverwendete E-Mail-Adresse ist. Die Genehmigung wird abgelehnt, solange diese Verknüpfung besteht: Sind Sie sicher, dass es dieselbe Person ist, entfernen Sie zuerst die bestehende Verknüpfung; andernfalls lehnen Sie die Anfrage ab.",
-  "tenantsDescription": "Genau welche Mandanten Anmeldungen über diese Verbindung betreten können, und keine anderen.",
+  "tenantsDescription": "Genau welche Mandanten Anmeldungen über diese Verbindung betreten können, und keine anderen. Hat die Verbindung ein SCIM-Verzeichnis, löscht das Entfernen seines Mandanten dieses Verzeichnis mit seinen Token, Benutzern und Gruppen.",
   "tenantsSavedToast": "Mandanten gespeichert",
   "tenantsTab": "Mandanten",
   "tenantsTitle": "Bediente Mandanten",

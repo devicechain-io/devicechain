@@ -122,7 +122,7 @@ Conserva la dirección del cliente (`externalTrafficPolicy: Local` o protocolo p
 
 ### Conexiones SAML (Preview) {#saml-preview}
 
-Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se configuran mediante la API de administración y, como todo inicio de sesión único, necesitan la dirección pública de la instancia (véase [Despliegue](#deployment)). Se activan al asignar `true` a la variable de entorno `DC_SAML_PREVIEW` en user-management.
+Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se configuran mediante la API de administración y, como todo inicio de sesión único, necesitan la dirección pública de la instancia (véase [Despliegue](#deployment)). Se activan al asignar `true` a `functionalAreas.user-management.samlPreview` (véase [Ajustar una instancia](../deployment/tuning-an-instance.md)).
 
 :::caution Termina antes la actualización
 Activa las conexiones SAML solo cuando **todos** los pods de user-management ejecuten una versión que las incluya. Un pod de una versión anterior no puede iniciar la sesión de nadie a través de una conexión SAML, pero la muestra como una conexión OpenID Connect deshabilitada y permite que un administrador la cambie o la elimine. Cambiar allí sus inquilinos elimina sus certificados confirmados.
@@ -146,6 +146,16 @@ Qué debes saber al usar una:
 - **El acceso puede durar hasta unos 15 minutos después de retirarlo**, hasta que caduque el token de acceso ya emitido. Ningún token dura más que el final que el proveedor dio a su propia sesión.
 - **Un proxy propio debe dejar pasar la respuesta.** La respuesta del proveedor es un formulario que el navegador envía a `/api/user-management/sso/saml/<connection>/acs`. El ingress incluido la deja pasar; si otro proxy delante de él limita el cuerpo de las solicitudes, permite allí 512 KiB.
 - **La última vía de entrada está protegida.** Una conexión que es la única entrada a un inquilino que exige inicio de sesión único no se puede deshabilitar ni eliminar. Retirar su último certificado no se rechaza, porque retirar la confianza debe funcionar siempre; un superusuario todavía puede entrar en el inquilino con contraseña.
+
+### Directorios SCIM (Preview) {#scim-preview}
+
+Con SCIM, un proveedor mantiene al día en DeviceChain las personas y los grupos de un inquilino. Es una Preview y está desactivada de forma predeterminada. Como todo inicio de sesión único, necesita la dirección pública de la instancia, y se activa al asignar `true` a `functionalAreas.user-management.scimPreview`. Hazlo solo cuando **todos** los pods de user-management ejecuten una versión que la incluya.
+
+Un directorio pertenece a una conexión y a su único inquilino:
+
+- **Una conexión con un directorio no sirve a un segundo inquilino.** Añadirlo se rechaza. Usa otra conexión para otros inquilinos.
+- **Quitar el inquilino de la conexión retira el directorio.** Esto elimina el directorio con sus tokens, usuarios y grupos, y no se puede deshacer. El acceso que la conexión dio en ese inquilino se desactiva. Las cuentas de DeviceChain de las personas se conservan.
+- **El inquilino de una conexión SAML no se puede cambiar**, así que su directorio se retira eliminando la conexión.
 
 ### Alertas {#alerts}
 

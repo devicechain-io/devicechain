@@ -71,7 +71,7 @@ export const PUBLISHED_SDL: Readonly<Record<string, PublishedSchema>> = {
     plane: 'tenant',
   },
   'user-management/admin': {
-    path: 'published-sdl/user-management-admin.graphql?v=cd28f357a2af',
+    path: 'published-sdl/user-management-admin.graphql?v=bea1d41f9b7a',
     plane: 'identity',
   },
   'user-management/settings': {

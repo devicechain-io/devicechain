@@ -288,3 +288,32 @@ func TestScimAConnectionWithADirectoryServesItsTenantOnly(t *testing.T) {
 	}
 	require.NoError(t, set("acme", "other"))
 }
+
+// The tenant of a SAML connection is fixed, so its directory is retired with the connection.
+func TestScimDeletingAConnectionRetiresItsDirectory(t *testing.T) {
+	ctx := t.Context()
+	s, keys := newSsoFixture(t)
+	ssoTenant(t, s, "acme")
+	c := ssoConnection(t, s, "oidc", IdpKindTenant)
+	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
+	_, err := s.AddIdpDomain(ctx, c.ID, "example.com", "op")
+	require.NoError(t, err)
+	approveScimOidc(t, s, c)
+	d, err := s.CreateScimDirectory(ctx, c.ID)
+	require.NoError(t, err)
+	_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
+	require.NoError(t, err)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, ScimUserInput{ExternalID: "nia", UserName: "nia@example.com", Active: true})
+	require.NoError(t, err)
+	_, _, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
+
+	require.NoError(t, s.DeleteIdpConnection(ctx, keys, c))
+	for _, model := range []any{&ScimDirectory{}, &ScimToken{}, &ScimUser{}, &ScimGroup{}} {
+		require.Zero(t, count(t, s, model), "%T", model)
+	}
+	_, err = s.IdentityByID(ctx, u.IdentityID)
+	require.NoError(t, err, "the account stays")
+	_, err = s.AuthenticateScim(ctx, keys, raw)
+	require.ErrorIs(t, err, ErrScimDenied)
+}

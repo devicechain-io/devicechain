@@ -1592,6 +1592,11 @@ functionalAreas:
     # Set enforce on v1.18 and finish that rollout before upgrading to v2.0.
     # v2.0 always refuses resource-bound client_credentials requests without a scope.
     # unscopedClientCredentials: enforce
+    # SAML connections, and the SCIM address where a provider keeps a tenant's people and groups
+    # up to date. Both are Previews. Turn each on in an upgrade of its own, after every
+    # user-management pod runs v2.3 or later.
+    samlPreview: false
+    scimPreview: false
     # Tenant-purge coordinator. Deleting a tenant cuts its access immediately and
     # marks its row; this loop then erases its data across every store and removes
     # the row at completion. The token is permanently retired.

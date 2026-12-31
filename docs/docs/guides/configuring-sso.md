@@ -122,7 +122,7 @@ Preserve the client address (`externalTrafficPolicy: Local` or proxy protocol), 
 
 ### SAML connections (Preview) {#saml-preview}
 
-SAML connections are a Preview and off by default. They are set up through the administration API and, like all single sign-on, need the instance's public address (see [Deployment](#deployment)). Setting the environment variable `DC_SAML_PREVIEW` to `true` on user-management switches them on.
+SAML connections are a Preview and off by default. They are set up through the administration API and, like all single sign-on, need the instance's public address (see [Deployment](#deployment)). Setting `functionalAreas.user-management.samlPreview` to `true` switches them on (see [Tuning an instance](../deployment/tuning-an-instance.md)).
 
 :::caution Finish the upgrade first
 Switch SAML connections on only after **every** user-management pod runs a release that has them. A pod of an earlier release cannot sign anybody in through a SAML connection, but it lists it as a disabled OpenID Connect connection and lets an administrator change or delete it. Changing its tenants there removes its confirmed certificates.
@@ -146,6 +146,16 @@ What to know when you run one:
 - **Access can last up to about 15 minutes after it is removed**, until the access token that was already issued expires. No token lasts longer than the end the provider gave its own session.
 - **A proxy of your own must let the answer through.** The provider's answer is a form the browser posts to `/api/user-management/sso/saml/<connection>/acs`. The bundled ingress passes it on; if another proxy in front of it limits request bodies, allow 512 KiB there.
 - **The last way in is protected.** A connection that is the only way into a tenant that requires single sign-on cannot be disabled or deleted. Retiring its last certificate is not refused, because withdrawing trust must always work; a superuser can still sign in to the tenant with a password.
+
+### SCIM directories (Preview) {#scim-preview}
+
+With SCIM, a provider keeps the people and groups of one tenant up to date in DeviceChain. It is a Preview and off by default. Like all single sign-on it needs the instance's public address, and setting `functionalAreas.user-management.scimPreview` to `true` switches it on. Do that only after **every** user-management pod runs a release that has it.
+
+A directory belongs to one connection and its one tenant:
+
+- **A connection with a directory serves no second tenant.** Adding one is refused. Use another connection for other tenants.
+- **Removing the tenant from the connection retires the directory.** This deletes the directory with its tokens, users and groups, and it cannot be undone. The access the connection gave in that tenant is switched off. The people's DeviceChain accounts stay.
+- **The tenant of a SAML connection cannot be changed**, so its directory is retired by deleting the connection.
 
 ### Alerts {#alerts}
 

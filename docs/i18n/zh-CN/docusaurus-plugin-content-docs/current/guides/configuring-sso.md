@@ -122,7 +122,7 @@ user-management 的 `auth.issuerUrl` 必须是其 API 可从外部访问的地�
 
 ### SAML 连接（Preview） {#saml-preview}
 
-SAML 连接是 Preview 功能，默认关闭。SAML 连接通过管理 API 设置，并且与所有单点登录一样，需要实例的公开地址（见[部署](#deployment)）。在 user-management 上将环境变量 `DC_SAML_PREVIEW` 设为 `true` 即可开启。
+SAML 连接是 Preview 功能，默认关闭。SAML 连接通过管理 API 设置，并且与所有单点登录一样，需要实例的公开地址（见[部署](#deployment)）。将 `functionalAreas.user-management.samlPreview` 设为 `true` 即可开启（见[调优实例](../deployment/tuning-an-instance.md)）。
 
 :::caution 请先完成升级
 只有在**所有** user-management Pod 都运行包含 SAML 连接的版本之后，才能开启它。旧版本的 Pod 无法让任何人通过 SAML 连接登录，但会把它显示为已禁用的 OpenID Connect 连接，并允许管理员更改或删除它。在旧版本 Pod 上更改其租户会删除已确认的证书。
@@ -146,6 +146,16 @@ SAML 连接是 Preview 功能，默认关闭。SAML 连接通过管理 API 设�
 - **撤销访问权限后，访问最多可能还会持续约 15 分钟**，直到已签发的访问令牌过期。任何令牌的有效期都不会超过提供商为其自身会话设定的结束时间。
 - **自有代理必须放行应答。** 提供商的应答是浏览器提交到 `/api/user-management/sso/saml/<connection>/acs` 的表单。自带的 ingress 会放行它；如果其前面还有其他代理限制请求体大小，请在那里允许 512 KiB。
 - **最后的登录途径受到保护。** 如果某个连接是进入一个要求单点登录的租户的唯一途径，则不能禁用或删除它。停用它的最后一个证书不会被拒绝，因为撤销信任必须始终可行；超级用户仍可用密码进入该租户。
+
+### SCIM 目录（Preview） {#scim-preview}
+
+通过 SCIM，提供商可以在 DeviceChain 中持续更新一个租户的用户和组。这是 Preview 功能，默认关闭。与所有单点登录一样，它需要实例的公开地址；将 `functionalAreas.user-management.scimPreview` 设为 `true` 即可开启。只有在**所有** user-management Pod 都运行包含该功能的版本之后，才能开启它。
+
+一个目录属于一个连接及其唯一的租户：
+
+- **有目录的连接不能服务第二个租户。** 添加第二个租户会被拒绝。其他租户请使用另一个连接。
+- **从连接中移除该租户会停用目录。** 这会删除目录及其令牌、用户和组，且无法撤销。该连接在该租户中授予的访问权限会被关闭。这些用户的 DeviceChain 账户会保留。
+- **SAML 连接的租户不能更改**，因此要停用其目录，需要删除该连接。
 
 ### 告警 {#alerts}
 

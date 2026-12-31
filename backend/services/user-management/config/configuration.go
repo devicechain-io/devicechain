@@ -692,13 +692,26 @@ func validateIssuerUrl(raw string) error {
 // through a SAML connection, but it can still change or delete one.
 const SamlPreviewEnv = "DC_SAML_PREVIEW"
 
+// ScimPreviewEnv is this process's opt-in to the SCIM address, where a provider keeps a tenant's
+// people and groups up to date. An environment variable for the reason SamlPreviewEnv is one.
+const ScimPreviewEnv = "DC_SCIM_PREVIEW"
+
 // SamlPreviewEnabled reads the opt-in. A value it does not know is an error.
 func SamlPreviewEnabled(getenv func(string) string) (bool, error) {
-	switch getenv(SamlPreviewEnv) {
+	return previewEnabled(getenv, SamlPreviewEnv)
+}
+
+// ScimPreviewEnabled reads the opt-in. A value it does not know is an error.
+func ScimPreviewEnabled(getenv func(string) string) (bool, error) {
+	return previewEnabled(getenv, ScimPreviewEnv)
+}
+
+func previewEnabled(getenv func(string) string, name string) (bool, error) {
+	switch getenv(name) {
 	case "", "false":
 		return false, nil
 	case "true":
 		return true, nil
 	}
-	return false, fmt.Errorf("%s must be true or false", SamlPreviewEnv)
+	return false, fmt.Errorf("%s must be true or false", name)
 }
