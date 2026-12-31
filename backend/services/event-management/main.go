@@ -582,6 +582,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				failedEventRetentionDays = *lc.FailedEventRetentionDays
 			}
 			policy := model.DataLifecyclePolicy{
+				ParquetExportEnabled:     Api.ParquetExportEnabled,
 				ChunkIntervalHours:       lc.ChunkIntervalHours,
 				CompressAfterDays:        compressAfterDays,
 				RetentionDays:            lc.RetentionDays,

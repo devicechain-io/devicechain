@@ -10,7 +10,6 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/devicechain-io/dc-microservice/rolloutfence"
 	"gorm.io/gorm"
 )
 
@@ -35,35 +34,14 @@ type ParquetMarker struct {
 func (ParquetMarker) AuditExempt() bool { return true }
 
 var (
-	ErrParquetDisabled    = errors.New("Parquet export disabled")
-	ErrParquetWriterFloor = errors.New("Parquet batch writer floor required")
-	ErrParquetRevision    = errors.New("stale Parquet export revision or tenant incarnation")
+	ErrParquetDisabled = errors.New("Parquet export disabled")
+	ErrParquetCapture  = errors.New("Parquet capture triggers missing, disabled or outdated")
+	ErrParquetRevision = errors.New("stale Parquet export revision or tenant incarnation")
 )
 
-// Level one requires stamping even after a restart. Only the rollout coordinator
-// can raise this separate capability after draining every incompatible writer.
-// The replay protocol level says nothing about measurement batch capture.
-func (a *Api) requireParquetWriters(ctx context.Context) error {
-	if a.ParquetControl == nil || a.RDB.Microservice == nil {
-		return ErrParquetWriterFloor
-	}
-	ledger, err := rolloutfence.NewLedger(a.ParquetControl, a.RDB.Microservice.InstanceId, rolloutfence.DefaultHeartbeatLifetime)
-	if err != nil {
-		return err
-	}
-	reader := ledger.NewReader()
-	if err := reader.Refresh(ctx); err != nil {
-		return err
-	}
-	if !reader.Allows(map[string]int64{"event-management-parquet": 1}) {
-		return ErrParquetWriterFloor
-	}
-	return nil
-}
-
-// SetParquetExport compares the caller's tenant erasure epoch and revision
-// (zero for a first enrollment). Writers take the same key shared before
-// reading enrollment in a subsequent READ COMMITTED statement, even if absent.
+// SetParquetExport excludes a purge and other changes by the table lock, and inserts
+// by the lock the statement trigger shares. Writers read the committed state
+// after taking that lock, even when the INSERT started before enrollment.
 // Coverage starts at commit. The timestamp labels that boundary for display.
 // Only tagged membership can establish coverage of late or historical rows.
 func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revision int64, enabled bool) (ParquetExport, error) {
@@ -78,12 +56,14 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 	defer cancel()
 	var export ParquetExport
 	err := a.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		key := rdb.AdvisoryLockKey("event-management/export/tenant/" + tenant)
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", key).Error; err != nil {
+		if err := tx.Exec(`LOCK TABLE "event-management".parquet_exports IN SHARE ROW EXCLUSIVE MODE`).Error; err != nil {
+			return err
+		}
+		if err := lockParquetWriters(tx); err != nil {
 			return err
 		}
 		if enabled {
-			if err := a.requireParquetWriters(ctx); err != nil {
+			if err := requireParquetCapture(tx); err != nil {
 				return err
 			}
 		}
@@ -93,13 +73,6 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 		}
 		if revision != export.Revision || (result.RowsAffected != 0 && !export.Incarnation.Equal(incarnation)) {
 			return ErrParquetRevision
-		}
-		// A first enrollment has no row to lock against the purge's DELETE.
-		// Only this rare operation needs to exclude it across the epoch read.
-		if enabled && result.RowsAffected == 0 {
-			if err := tx.Exec(`LOCK TABLE "event-management".parquet_exports IN SHARE ROW EXCLUSIVE MODE NOWAIT`).Error; err != nil {
-				return err
-			}
 		}
 		epoch, err := usageTenantEpoch(tx, tenant)
 		if err != nil {

@@ -21,9 +21,6 @@ type Api struct {
 	RDB *rdb.RdbManager
 
 	ParquetExportEnabled bool
-	// ParquetControl reads the rollout floor in the instance's relational
-	// database. The rollout participant must supply it before enrollment.
-	ParquetControl *gorm.DB
 
 	UsageInventory usagefeed.Reader
 	UsageCommands  usagefeed.Reader

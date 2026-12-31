@@ -11,9 +11,9 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/tenantpurge"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestIntegrationParquetMigrationReplay(t *testing.T) {
@@ -46,22 +46,20 @@ func TestIntegrationParquetWriterBarrier(t *testing.T) {
 	api := newPostgresApi(t, instance)
 	api.ParquetExportEnabled = true
 	db := systemDB(api.RDB)
-	// A separate control store, using the rollout ledger's SQLite fixture.
-	api.ParquetControl = sqlitetest.OpenMemory(t, nil)
-	require.NoError(t, api.ParquetControl.Exec(`CREATE TABLE rollout_protocol_floors (instance text, area text, level integer)`).Error)
-	require.NoError(t, api.ParquetControl.Exec(`INSERT INTO rollout_protocol_floors VALUES (?, 'event-management-parquet', 1)`, instance).Error)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	observer := connectInstance(t, instance)
 	ctx := core.WithTenant(t.Context(), "acme")
 	writer := db.Begin()
 	require.NoError(t, writer.Error)
 	defer writer.Rollback()
-	key := rdb.AdvisoryLockKey("event-management/export/tenant/acme")
-	require.NoError(t, writer.Exec("SELECT pg_advisory_xact_lock_shared(?)", key).Error)
+	_, err := api.CreateMeasurementEvents(ctx, writer, []*MeasurementEventCreateRequest{parquetReading("acme", 1)})
+	require.NoError(t, err)
 	done := make(chan error, 1)
 	go func() {
 		_, err := api.SetParquetExport(ctx, time.Time{}, 0, true)
 		done <- err
 	}()
-	waitForLockWaiter(t, connectInstance(t, instance), time.Second)
+	waitForLockWaiter(t, observer, 2*time.Second)
 	var n int64
 	require.NoError(t, db.Model(&ParquetExport{}).Count(&n).Error)
 	require.Zero(t, n)
@@ -72,8 +70,24 @@ func TestIntegrationParquetWriterBarrier(t *testing.T) {
 	require.True(t, first.Enabled)
 	require.False(t, first.CoverageStart.IsZero())
 	require.EqualValues(t, 1, first.Revision)
-	_, err := api.SetParquetExport(ctx, first.Incarnation, 0, false)
+	_, err = api.SetParquetExport(ctx, first.Incarnation, 0, false)
 	require.ErrorIs(t, err, ErrParquetRevision)
+	// A waiting INSERT must see the committed change despite its older statement snapshot.
+	require.NoError(t, db.Exec(`UPDATE "event-management".parquet_exports SET enabled=false`).Error)
+	change := db.Begin()
+	defer change.Rollback()
+	require.NoError(t, lockParquetWriters(change))
+	require.NoError(t, change.Exec(`UPDATE "event-management".parquet_exports SET enabled=true`).Error)
+	request := parquetReading("acme", 2)
+	go func() {
+		_, err := api.CreateMeasurementEvent(ctx, request)
+		done <- err
+	}()
+	waitForLockWaiter(t, observer, 2*time.Second)
+	require.NoError(t, change.Commit().Error)
+	require.NoError(t, <-done)
+	require.NoError(t, db.Model(&ParquetMarker{}).Count(&n).Error)
+	require.EqualValues(t, 1, n)
 	off, err := api.SetParquetExport(ctx, first.Incarnation, first.Revision, false)
 	require.NoError(t, err)
 	require.False(t, off.Enabled)
@@ -82,4 +96,206 @@ func TestIntegrationParquetWriterBarrier(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, first.Token, next.Token)
 	require.EqualValues(t, 3, next.Revision)
+}
+
+func TestIntegrationParquetOpposingWriters(t *testing.T) {
+	instance := freshInstance(t, "itopposing")
+	api := newPostgresApi(t, instance)
+	observer := connectInstance(t, instance)
+	db := systemDB(api.RDB)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	api.ParquetExportEnabled = true
+	for _, tenant := range []string{"acme", "beta"} {
+		_, err := api.SetParquetExport(core.WithTenant(t.Context(), tenant), time.Time{}, 0, true)
+		require.NoError(t, err)
+	}
+	// Two open transactions cannot both create the chunk of a new day: make both days first.
+	for _, hour := range []int{0, 24} {
+		_, err := api.CreateMeasurementEvent(core.WithTenant(t.Context(), "other"), parquetReading("other", hour))
+		require.NoError(t, err)
+	}
+	// Both transactions have written one tenant before the enrollment update
+	// queues. Each must still be able to finish in the opposite order.
+	for i := range 10 {
+		left, right := db.Begin(), db.Begin()
+		defer left.Rollback()
+		defer right.Rollback()
+		insert := func(tx *gorm.DB, tenant string, hour int) error {
+			_, err := api.CreateMeasurementEvents(core.WithTenant(t.Context(), tenant), tx,
+				[]*MeasurementEventCreateRequest{parquetReading(tenant, i*4+hour)})
+			return err
+		}
+		require.NoError(t, insert(left, "acme", 0))
+		require.NoError(t, insert(right, "beta", 1))
+		done := make(chan error, 1)
+		go func() {
+			done <- db.Transaction(func(tx *gorm.DB) error {
+				if err := lockParquetWriters(tx); err != nil {
+					return err
+				}
+				return tx.Exec(`UPDATE "event-management".parquet_exports SET revision=revision+1`).Error
+			})
+		}()
+		waitForLockWaiter(t, observer, 2*time.Second)
+		require.NoError(t, insert(left, "beta", 2))
+		require.NoError(t, insert(right, "acme", 3))
+		require.NoError(t, left.Commit().Error)
+		require.NoError(t, right.Commit().Error)
+		require.NoError(t, <-done)
+	}
+	var n int64
+	require.NoError(t, db.Model(&ParquetMarker{}).Count(&n).Error)
+	require.EqualValues(t, 40, n)
+}
+
+// A sweep keeps its locks on the export tables for as long as it runs.
+func TestIntegrationParquetPurgeBesideInsert(t *testing.T) {
+	api := newPostgresApi(t, freshInstance(t, "itparquetsweep"))
+	db := systemDB(api.RDB)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	api.ParquetExportEnabled = true
+	for _, tenant := range []string{"acme", "gone"} {
+		_, err := api.SetParquetExport(core.WithTenant(t.Context(), tenant), time.Time{}, 0, true)
+		require.NoError(t, err)
+	}
+	sweep := db.Begin()
+	defer sweep.Rollback()
+	for _, table := range []string{"parquet_exports", "parquet_markers"} {
+		require.NoError(t, sweep.Exec(`DELETE FROM "event-management".`+table+` WHERE tenant_id='gone'`).Error)
+	}
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL lock_timeout='2s'").Error; err != nil {
+			return err
+		}
+		_, err := api.CreateMeasurementEvents(core.WithTenant(t.Context(), "acme"), tx,
+			[]*MeasurementEventCreateRequest{parquetReading("acme", 1)})
+		return err
+	})
+	require.NoError(t, err, "another tenant's insert waited for the sweep")
+}
+
+func parquetReading(tenant string, hour int) *MeasurementEventCreateRequest {
+	at := time.Date(2025, 1, 1, hour, 0, 0, 0, time.UTC)
+	return &MeasurementEventCreateRequest{Event: pgEvent(tenant, "d", "", at, "temp"),
+		EntryOccurredTime: at, Name: "temp", Value: f64(21)}
+}
+
+func TestIntegrationParquetInstallation(t *testing.T) {
+	api := newPostgresApi(t, freshInstance(t, "itcapture"))
+	db := systemDB(api.RDB)
+	ctx := core.WithTenant(t.Context(), "acme")
+	api.ParquetExportEnabled = true
+	enroll := func() error {
+		_, err := api.SetParquetExport(ctx, time.Time{}, 0, true)
+		return err
+	}
+	require.ErrorIs(t, enroll(), ErrParquetCapture)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	var before, after string
+	const version = `SELECT string_agg(t.xmin::text || ':' || p.xmin::text, ',' ORDER BY t.tgname)
+		FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
+		WHERE t.tgrelid='"event-management".measurement_events'::regclass AND t.tgname LIKE 'parquet_%'`
+	require.NoError(t, db.Raw(version).Scan(&before).Error)
+	require.NotEmpty(t, before)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	require.NoError(t, db.Raw(version).Scan(&after).Error)
+	require.Equal(t, before, after)
+	require.NoError(t, db.Exec(`ALTER TABLE "event-management".measurement_events DISABLE TRIGGER parquet_stamp`).Error)
+	require.ErrorIs(t, enroll(), ErrParquetCapture)
+	require.NoError(t, db.Exec(`ALTER TABLE "event-management".measurement_events ENABLE TRIGGER parquet_stamp`).Error)
+	require.NoError(t, db.Exec(`CREATE OR REPLACE FUNCTION "event-management".parquet_stamp()
+		RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`).Error)
+	require.ErrorIs(t, enroll(), ErrParquetCapture)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	require.NoError(t, enroll())
+	require.NoError(t, db.Exec(`ALTER TABLE "event-management".measurement_events ADD COLUMN later_field bigint`).Error)
+	require.NoError(t, requireParquetCapture(db))
+}
+
+func TestIntegrationParquetCapture(t *testing.T) {
+	api := newPostgresApi(t, freshInstance(t, "itstamp"))
+	db := systemDB(api.RDB)
+	ctx := core.WithTenant(t.Context(), "acme")
+	store := api.RDB.DB(ctx)
+	seed := parquetReading("acme", 0)
+	_, err := api.CreateMeasurementEvent(ctx, seed)
+	require.NoError(t, err)
+	compressAllBut(t, db, "measurement_events", 0)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	api.ParquetExportEnabled = true
+	first, err := api.SetParquetExport(ctx, time.Time{}, 0, true)
+	require.NoError(t, err)
+	beta, err := api.SetParquetExport(core.WithTenant(t.Context(), "beta"), time.Time{}, 0, true)
+	require.NoError(t, err)
+	api.ParquetExportEnabled = false
+	require.NoError(t, reconcileParquetCapture(db, false))
+
+	// Conflict with a compressed, pre-install row, then redeliver the entire statement.
+	requests := []*MeasurementEventCreateRequest{seed, parquetReading("acme", 1), parquetReading("acme", 2)}
+	for range 2 {
+		_, err = api.CreateMeasurementEvents(ctx, store, requests)
+		require.NoError(t, err)
+	}
+	var markers []ParquetMarker
+	require.NoError(t, store.Find(&markers).Error)
+	require.Len(t, markers, 1)
+	require.EqualValues(t, 2, markers[0].Count)
+	require.True(t, markers[0].Earliest.Equal(requests[1].EntryOccurredTime))
+	require.True(t, markers[0].Latest.Equal(requests[2].EntryOccurredTime))
+
+	parents, rows, err := BuildMeasurementRows([]*MeasurementEventCreateRequest{
+		parquetReading("acme", 3), parquetReading("acme", 24*60), parquetReading("acme", 24*120),
+	})
+	require.NoError(t, err)
+	require.NoError(t, api.CreateEventRows(rdb.WithPlainInsert(ctx), store, &EventRows{Parents: parents, Measurements: rows}))
+	require.NoError(t, store.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.SavePoint("before_insert").Error)
+		for _, hour := range []int{4, 5, 6} {
+			_, err := api.CreateMeasurementEvents(ctx, tx, []*MeasurementEventCreateRequest{parquetReading("acme", hour)})
+			require.NoError(t, err)
+			if hour == 4 {
+				require.NoError(t, tx.RollbackTo("before_insert").Error)
+			}
+		}
+		return nil
+	}))
+	_, derived, err := BuildMeasurementRows([]*MeasurementEventCreateRequest{parquetReading("acme", 7)})
+	require.NoError(t, err)
+	derived[0].EventId = seed.EventId
+	require.NoError(t, store.Transaction(func(tx *gorm.DB) error {
+		n, err := InsertDerivedMeasurementRows(tx, derived)
+		require.EqualValues(t, 1, n)
+		return err
+	}))
+
+	// The Go paths neither bind batch_id nor mix tenants within a statement.
+	require.NoError(t, db.Exec(`INSERT INTO "event-management".measurement_events
+		(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value,batch_id)
+		SELECT tenant,'\x01',decode(id,'hex'),'d',1,'2025-05-01 01:00Z','temp',1,-99
+		FROM (VALUES ('acme','41'),('beta','42'),('other','43'),('beta','44')) v(tenant,id)`).Error)
+	var bad int
+	require.NoError(t, db.Raw(`SELECT count(*) FROM "event-management".measurement_events
+		WHERE batch_id=-99 OR (tenant_id='other' AND batch_id IS NOT NULL)`).Scan(&bad).Error)
+	require.Zero(t, bad)
+	require.NoError(t, db.Exec(`SELECT compress_chunk(c, if_not_compressed=>true, recompress=>true)
+		FROM show_chunks('"event-management".measurement_events') c`).Error)
+	require.NoError(t, db.Raw(`WITH actual AS (
+		SELECT tenant_id,batch_id,count(*) n,min(occurred_time) lo,max(occurred_time) hi
+		FROM "event-management".measurement_events WHERE batch_id IS NOT NULL GROUP BY 1,2)
+		SELECT count(*) FROM actual FULL JOIN "event-management".parquet_markers m USING(tenant_id,batch_id)
+		WHERE n IS DISTINCT FROM m.count OR lo IS DISTINCT FROM earliest OR hi IS DISTINCT FROM latest`).Scan(&bad).Error)
+	require.Zero(t, bad)
+	require.NoError(t, db.Order("batch_id, tenant_id").Find(&markers).Error)
+	var counts []int64
+	for _, m := range markers {
+		if m.TenantId == "beta" {
+			require.Equal(t, beta.Token, m.ExportID)
+		} else {
+			require.Equal(t, "acme", m.TenantId)
+			require.Equal(t, first.Token, m.ExportID)
+		}
+		counts = append(counts, m.Count)
+	}
+	require.Equal(t, []int64{2, 3, 1, 1, 1, 1, 2}, counts)
+	require.Equal(t, markers[5].BatchID, markers[6].BatchID)
 }
