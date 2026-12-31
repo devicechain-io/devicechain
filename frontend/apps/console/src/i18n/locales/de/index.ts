@@ -46,6 +46,7 @@ import members from './members.json';
 import nav from './nav.json';
 import provisioning from './provisioning.json';
 import roles from './roles.json';
+import parquet from './parquet.json';
 import security from './security.json';
 import solutionSetup from './solutionSetup.json';
 import tenants from './tenants.json';
@@ -101,6 +102,7 @@ export default {
   nav,
   provisioning,
   roles,
+  parquet,
   security,
   solutionSetup,
   tenants,

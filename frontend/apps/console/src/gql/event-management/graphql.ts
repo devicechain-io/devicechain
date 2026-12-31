@@ -1,9 +1,9 @@
 /* eslint-disable */
-import { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 /** Internal type. DO NOT USE DIRECTLY. */
 type Exact<T extends { [key: string]: unknown }> = { [K in keyof T]: T[K] };
 /** Internal type. DO NOT USE DIRECTLY. */
 export type Incremental<T> = T | { [P in keyof T]?: P extends ' $fragmentName' | '__typename' ? T[P] : never };
+import { DocumentTypeDecoration } from '@graphql-typed-document-node/core';
 /** One device constant a draft calculated-metric formula reads as `device.name`. */
 export type CalculatedConstant = {
   /** The constant's name, as the formula spells it after `device.`. */
@@ -244,6 +244,44 @@ export type MeasurementAggregationCriteria = {
   startTime?: string | null | undefined;
 };
 
+/** Preview: may change in a minor release. Delivery change. */
+export type ParquetAction =
+  /** Preview: may change in a minor release. Close an export held after a database restore. Unsent readings are given up; enable again to start a new export. */
+  | 'CONFIRM_RESTORE'
+  /** Preview: may change in a minor release. Start coverage with the tested destination. */
+  | 'ENABLE'
+  /** Preview: may change in a minor release. Suspend delivery while capturing readings. */
+  | 'PAUSE'
+  /** Preview: may change in a minor release. Continue paused delivery. */
+  | 'RESUME'
+  /** Preview: may change in a minor release. End coverage and drain pending readings. */
+  | 'STOP';
+
+/** Preview: may change in a minor release. Write-only storage credentials. */
+export type ParquetCredentialInput = {
+  /** Preview: may change in a minor release. Access key identifier. */
+  accessKeyId: string;
+  /** Preview: may change in a minor release. Secret access key. */
+  secretAccessKey: string;
+};
+
+/** Preview: may change in a minor release. UTC publication cadence. */
+export type ParquetSchedule =
+  /** Preview: may change in a minor release. Every day. */
+  | 'DAILY'
+  /** Preview: may change in a minor release. Every hour. */
+  | 'HOURLY';
+
+/** Preview: may change in a minor release. Object storage destination. */
+export type ParquetTargetInput = {
+  /** Preview: may change in a minor release. Storage bucket. */
+  bucket: string;
+  /** Preview: may change in a minor release. Allowed HTTPS origin. */
+  endpoint: string;
+  /** Preview: may change in a minor release. Signing region. */
+  region: string;
+};
+
 /**
  * Preview. Where a local coordinate frame sits. Copy the numbers from a device-management LocalFrame or
  * one of its revisions.
@@ -445,6 +483,45 @@ export type LocalDwellGridQueryVariables = Exact<{
 
 
 export type LocalDwellGridQuery = { localDwellGrid: { creditedSeconds: number, coverage: number, cells: Array<{ x: number, y: number, deviceSeconds: number }>, excluded: { unsupported: number, longGap: number, invalidFix: number, outsideXY: number, outsideZ: number } } };
+
+export type ParquetAvailableQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type ParquetAvailableQuery = { parquetExport: { available: boolean } };
+
+export type ParquetExportQueryVariables = Exact<{
+  after?: string | null | undefined;
+  withGaps: boolean;
+  gapAfter?: string | null | undefined;
+}>;
+
+
+export type ParquetExportQuery = { parquetExport: { available: boolean, expected: string, state: string, schedule: string | null, target: { endpoint: string, region: string, bucket: string, credentialConfigured: boolean, tested: boolean } | null, runs: { nextCursor: string | null, nodes: Array<{ cycle: string, state: string, finishedAt: string | null, readings: number, published: number, missing: number, rootKey: string | null, gaps?: { nextCursor: string | null, nodes: Array<{ earliest: string, latest: string, expected: number, missing: number }> } }> } } };
+
+export type SaveParquetDestinationMutationVariables = Exact<{
+  expected: string;
+  target: ParquetTargetInput;
+  credential: ParquetCredentialInput;
+}>;
+
+
+export type SaveParquetDestinationMutation = { saveParquetDestination: { expected: string } };
+
+export type TestParquetDestinationMutationVariables = Exact<{
+  expected: string;
+}>;
+
+
+export type TestParquetDestinationMutation = { testParquetDestination: { result: string } };
+
+export type SetParquetExportMutationVariables = Exact<{
+  expected: string;
+  action: ParquetAction;
+  schedule?: ParquetSchedule | null | undefined;
+}>;
+
+
+export type SetParquetExportMutation = { setParquetExport: { expected: string } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -839,3 +916,73 @@ export const LocalDwellGridDocument = new TypedDocumentString(`
   }
 }
     `) as unknown as TypedDocumentString<LocalDwellGridQuery, LocalDwellGridQueryVariables>;
+export const ParquetAvailableDocument = new TypedDocumentString(`
+    query ParquetAvailable {
+  parquetExport {
+    available
+  }
+}
+    `) as unknown as TypedDocumentString<ParquetAvailableQuery, ParquetAvailableQueryVariables>;
+export const ParquetExportDocument = new TypedDocumentString(`
+    query ParquetExport($after: String, $withGaps: Boolean!, $gapAfter: String) {
+  parquetExport {
+    available
+    expected
+    state
+    schedule
+    target {
+      endpoint
+      region
+      bucket
+      credentialConfigured
+      tested
+    }
+    runs(first: 1, after: $after) {
+      nodes {
+        cycle
+        state
+        finishedAt
+        readings
+        published
+        missing
+        rootKey
+        gaps(after: $gapAfter) @include(if: $withGaps) {
+          nodes {
+            earliest
+            latest
+            expected
+            missing
+          }
+          nextCursor
+        }
+      }
+      nextCursor
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<ParquetExportQuery, ParquetExportQueryVariables>;
+export const SaveParquetDestinationDocument = new TypedDocumentString(`
+    mutation SaveParquetDestination($expected: String!, $target: ParquetTargetInput!, $credential: ParquetCredentialInput!) {
+  saveParquetDestination(
+    expected: $expected
+    target: $target
+    credential: $credential
+  ) {
+    expected
+  }
+}
+    `) as unknown as TypedDocumentString<SaveParquetDestinationMutation, SaveParquetDestinationMutationVariables>;
+export const TestParquetDestinationDocument = new TypedDocumentString(`
+    mutation TestParquetDestination($expected: String!) {
+  testParquetDestination(expected: $expected) {
+    result
+  }
+}
+    `) as unknown as TypedDocumentString<TestParquetDestinationMutation, TestParquetDestinationMutationVariables>;
+export const SetParquetExportDocument = new TypedDocumentString(`
+    mutation SetParquetExport($expected: String!, $action: ParquetAction!, $schedule: ParquetSchedule) {
+  setParquetExport(expected: $expected, action: $action, schedule: $schedule) {
+    expected
+  }
+}
+    `) as unknown as TypedDocumentString<SetParquetExportMutation, SetParquetExportMutationVariables>;
