@@ -46,40 +46,40 @@ El [**nivel de inquilino (tenant tier)**](./tenant-tiers.md) determina qué mode
 - El servidor **nunca infiere** un valor predeterminado. Una concesión no es un predeterminado, y no existe un indicador de "hacer predeterminado". Si un nivel no empaqueta ningún modelo, el inquilino **no tiene modelo**: sin menú, no hay modelo.
 - Una asignación que apunta **fuera** del menú vigente se resuelve en **NINGUNO**, nunca en una sustitución silenciosa.
 
-Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. Hay tres funciones de IA: la **redacción de reglas**; la **redacción de soluciones** (Preview), que rellena [Configurar una solución](../user-guide/setting-up-a-solution.md#describe) a partir de una descripción; y el [**asistente**](#assistant) (Preview). Un inquilino sin asignación para una función usa la predeterminada de su nivel. El mecanismo se generaliza a futuras funciones sin cambiar el contrato.
+Los usuarios **no** eligen un modelo por tarea. La elección de modelo es configuración del operador, establecida una vez por función en la configuración del inquilino, no un parámetro de ninguna solicitud. Hay tres funciones de IA: la **redacción de reglas**; la **redacción de soluciones** (Preview), que rellena [Configurar una solución](../user-guide/setting-up-a-solution.md#describe) a partir de una descripción; y el [**asistente**](#assistant) (vista previa). Un inquilino sin asignación para una función usa la predeterminada de su nivel. El mecanismo se generaliza a futuras funciones sin cambiar el contrato.
 
 ## En la consola {#where-it-lives-in-the-console}
 
 - **Puerta Describir** — en la superficie de autoría de reglas de detección del perfil de dispositivo, junto al constructor de formularios y el lienzo de automatización. Se ofrece al **crear** una regla nueva; una regla existente la editas en el formulario o en el lienzo. Escribe una descripción, revisa la regla redactada en el formulario y guárdala en el borrador del perfil. Se ejecuta cuando publicas el perfil.
-- **Asistente** (Preview) — el botón **Asistente** de la barra superior, una vez [activado](#assistant).
+- **Asistente** (vista previa) — el botón **Asistente** de la barra superior, una vez [activado](#assistant).
 - **Proveedores de IA** — `/admin/ai-providers` (plano de administración): registra proveedores, configura claves y prueba la conectividad.
 - **Empaquetado de IA** — la matriz de concesiones entre niveles que define qué modelos puede usar cada nivel.
 - **Modelo por inquilino** — se configura en la página de detalle del inquilino, por función, a partir del menú derivado del nivel.
 
-## El asistente (Preview) {#assistant}
+## El asistente (vista previa) {#assistant}
 
 El asistente responde preguntas sobre tu inquilino en un panel lateral de la consola, como *"¿qué alarmas están activas?"* o *"¿cómo está el dispositivo pump-1?"*. No cambia nada ni propone nada.
 
-**Qué puede consultar:** un dispositivo con su conexión, sus últimas lecturas y sus alarmas activas; dispositivos por una parte del nombre o por tipo; alarmas activas; y reglas de detección tal como están en borrador. Todavía no puede responder a "¿qué dispositivos están desconectados?", y no tiene historial, tendencias ni consejos. Cada pregunta es independiente.
+**Qué puede consultar:** un dispositivo con su conexión, sus últimas lecturas y sus alarmas activas; dispositivos por una parte del nombre o del ID, o por tipo; alarmas activas; y reglas de detección tal como están en borrador. Todavía no puede responder a "¿qué dispositivos están desconectados?", y no tiene historial, tendencias ni consejos. Cada pregunta es independiente.
 
-**Qué sale del inquilino:** el texto de la pregunta, el idioma de la consola y una descripción fija de lo que se puede consultar. El modelo solo elige qué consultar. Después la plataforma lo lee con tus propios permisos y te lo muestra. Ningún nombre de dispositivo, lectura, alarma o regla se envía al modelo, salvo que lo escribas en tu pregunta.
+**Qué sale del inquilino:** el proveedor del modelo recibe tu pregunta, incluido todo lo que escribas en ella, además del idioma de la consola e instrucciones fijas. Solo elige qué consultar; lo que la plataforma lee después con tus propios permisos nunca se le envía.
 
 **Cómo leer una respuesta:**
 
-- **Desconocido** significa que algo no se pudo leer, porque te falta el permiso o un servicio no respondió. Nunca significa "ninguno".
-- Un nombre, una lectura o una descripción lleva la marca **De un dispositivo** o **Escrito por una persona**. Se muestra como texto sin formato, y nada de su contenido se convierte en enlace.
+- **Desconocido.** significa que algo no se pudo leer, porque te falta el permiso o un servicio no respondió. Nunca significa "ninguno".
+- Un icono junto a un texto indica **Puede venir de un dispositivo** o **De la configuración del inquilino**. Ese texto se muestra sin formato, y nada de su contenido se convierte en enlace.
 - Una respuesta no dice si se avisó a alguien de una alarma ni si una regla se está ejecutando.
 
 **Para activarlo** hace falta todo esto:
 
-1. Un operador configura `consoleAssistantPreview.enabled` en la instancia.
-2. El inquilino tiene un modelo para el asistente, y un operador ha activado la IA externa para el inquilino.
+1. El servicio opcional `ai-inference` está desplegado, y un operador configura `consoleAssistantPreview.enabled` en la instancia.
+2. El inquilino tiene un modelo utilizable para el asistente, que puede ser el predeterminado de su nivel, y un operador ha activado la IA externa para el inquilino.
 3. Un administrador del inquilino con `ai:assistant-policy` activa **Los miembros pueden usar el asistente** en **Acceso → Seguridad de inicio de sesión**.
 4. El miembro tiene `ai:assistant` y acceso a todo el inquilino. Los miembros limitados a algunos clientes no pueden usarlo en esta versión.
 
 **Límites:** los miembros de un inquilino pueden hacer entre todos 100 preguntas al día, contadas desde las 00:00 UTC. Una pregunta cuenta en cuanto se acepta, aunque no llegue respuesta. La tasa por minuto del inquilino se comparte con la redacción de reglas y de soluciones.
 
-**Qué se conserva:** las preguntas y respuestas se quedan en la pestaña del navegador. Se borran al cerrar sesión, cambiar de inquilino, recargar la página o pasar 15 minutos sin usar el asistente. La plataforma conserva durante 30 días quién preguntó, cuándo y con qué resultado, y nunca la pregunta ni la respuesta. Lo que conserva tu proveedor del modelo depende de tu acuerdo con él.
+**Qué se conserva:** las preguntas y respuestas se quedan en la pestaña del navegador. Se borran al cerrar sesión, cambiar de inquilino, recargar la página o pasar 15 minutos sin usar el asistente. De cada pregunta aceptada, la plataforma intenta registrar quién preguntó, cuándo terminó y el resultado, nunca la pregunta ni la respuesta. Una limpieza cada hora elimina estos registros a los 30 días y los totales diarios del inquilino a los 35 días. Lo que conserva tu proveedor del modelo depende de tu acuerdo con él.
 
 ## Límites y fronteras {#limits-and-boundaries}
 
@@ -105,7 +105,7 @@ Esto es una decisión, no una carencia. Un cliente que necesite ejecutarse con s
   - La entidad de proveedor está diseñada para admitir otros tipos, pero estos se rechazan al escribir hasta que llegue su implementación, en lugar de aceptarse y quedar inertes.
 - **El ciclo de reparación está acotado.** Una candidata que el compilador rechaza se le devuelve al modelo, con el propio error del compilador, un número fijo y pequeño de veces. Si para entonces ninguna candidata compila, el borrador vuelve sin éxito, con los motivos del compilador y el último intento del modelo para que veas qué probó. El ciclo nunca relaja el compilador para que un borrador encaje.
 - **Cada llamada de inquilino está limitada del lado del servidor**: tamaño del prompt, longitud de la salida, tiempo de espera y una tasa de peticiones por inquilino. Ninguno de estos valores lo aporta quien llama, y ninguno es ilimitado.
-- **Una lista fija de funciones.** La redacción de reglas, la redacción de soluciones (Preview) y el asistente (Preview) son las tres únicas, y el servidor decide cuál usa cada llamada. Quien llama no puede elegir su propia función, porque elegir una función sería elegir un derecho de uso.
+- **Una lista fija de funciones.** La redacción de reglas, la redacción de soluciones (Preview) y el asistente (vista previa) son las tres únicas, y el servidor decide cuál usa cada llamada. Quien llama no puede elegir su propia función, porque elegir una función sería elegir un derecho de uso.
 
 ### Excepción: pruebas de conectividad de proveedores {#one-deliberate-exception-to-the-consent-gate}
 

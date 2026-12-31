@@ -102,7 +102,7 @@ var (
 	ConsoleAssistant = register(Function{
 		Token:       FunctionConsoleAssistant,
 		Name:        "Console assistant",
-		Description: "Preview: may change in a minor release. Plans which reads answer a question asked in the Console. The model receives the question, never the tenant's data, and it changes nothing. A tenant administrator must also turn the assistant on.",
+		Description: "Preview: may change in a minor release. Plans which reads answer a question asked in the Console. The model receives the question, the Console language and fixed instructions, never what is looked up, and it changes nothing. A tenant administrator must also turn the assistant on.",
 	})
 )
 

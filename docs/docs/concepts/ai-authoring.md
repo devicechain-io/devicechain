@@ -60,26 +60,26 @@ Users do **not** pick a model per task. Model choice is operator configuration, 
 
 The assistant answers questions about your tenant in a side panel of the console, such as *"which alarms are active?"* or *"how is the device pump-1?"*. It changes nothing and proposes nothing.
 
-**What it can look up:** one device with its connection, latest readings and active alarms; devices by a part of their name or by type; active alarms; and detection rules as drafted. It cannot yet answer "which devices are offline?", and it has no history, trends or advice. Each question stands alone.
+**What it can look up:** one device with its connection, latest readings and active alarms; devices by a part of their name or ID, or by type; active alarms; and detection rules as drafted. It cannot yet answer "which devices are offline?", and it has no history, trends or advice. Each question stands alone.
 
-**What leaves the tenant:** the text of the question, the language of the console and a fixed description of what can be looked up. The model only chooses what to look up. The platform then reads it with your own permissions and shows it to you. No device name, reading, alarm or rule is sent to the model unless you type it in your question.
+**What leaves the tenant:** the model provider receives your question, including anything you type into it, plus the console language and fixed instructions. It only chooses what to look up; what the platform then reads with your own permissions is never sent to it.
 
 **How to read an answer:**
 
-- **Unknown** means that something could not be read, because you lack the permission or a service did not answer. It never means "none".
-- A name, reading or description is marked **From a device** or **Written by a person**. It is shown as plain text, and nothing in it becomes a link.
+- **Unknown.** means that something could not be read, because you lack the permission or a service did not answer. It never means "none".
+- An icon beside a text says **May come from a device** or **From tenant configuration**. Such text is shown as plain text, and nothing in it becomes a link.
 - An answer does not say whether anybody was notified of an alarm or whether a rule runs.
 
 **Turning it on** takes all of these:
 
-1. An operator sets `consoleAssistantPreview.enabled` for the instance.
-2. The tenant has a model for the assistant, and an operator has turned on external AI for the tenant.
+1. The optional `ai-inference` service is deployed, and an operator sets `consoleAssistantPreview.enabled` for the instance.
+2. The tenant has a usable model for the assistant, which can be its tier's default, and an operator has turned on external AI for the tenant.
 3. A tenant administrator with `ai:assistant-policy` turns on **Members can use the assistant** under **Access → Sign-in security**.
 4. The member has `ai:assistant`, and access to the whole tenant. Members limited to some customers cannot use it in this version.
 
 **Limits:** the members of a tenant can together ask 100 questions a day, counted from 00:00 UTC. A question counts once it is accepted, even if no answer comes back. The tenant's rate per minute is shared with rule and solution drafting.
 
-**What is kept:** questions and answers stay in the browser tab. They are cleared when you sign out, change tenant, reload the page or do not use the assistant for 15 minutes. The platform keeps who asked, when and with what outcome for 30 days, and never the question or the answer. What your model provider keeps is up to your agreement with it.
+**What is kept:** questions and answers stay in the browser tab. They are cleared when you sign out, change tenant, reload the page or do not use the assistant for 15 minutes. For an accepted question the platform tries to record who asked, when it ended and the outcome, never the question or the answer. An hourly cleanup removes these records after 30 days and the tenant's daily totals after 35 days. What your model provider keeps is up to your agreement with it.
 
 ## Limits and boundaries {#limits-and-boundaries}
 

@@ -60,8 +60,9 @@ type InferenceResult {
 }
 
 """
-(Preview: may change in a minor release.) Whether the Console assistant can be used in the
-calling tenant. Both must be true.
+(Preview: may change in a minor release.) The two switches of the Console assistant for the
+calling tenant. Both must be on. They do not say whether external AI routing and a usable model are
+set, which a question also needs.
 """
 type AssistantStatus {
     """(Preview: may change in a minor release.) Whether the operator turned the assistant on for this instance."""
@@ -94,11 +95,11 @@ enum AssistantRead {
     DRAFT_RULES
 }
 
-"""(Preview: may change in a minor release.) Who wrote a text."""
+"""(Preview: may change in a minor release.) Where a text comes from."""
 enum AssistantTextSource {
-    """(Preview: may change in a minor release.) A device sent it, or may have chosen it."""
+    """(Preview: may change in a minor release.) It may come from a device. A person can have entered it too, such as the name of a device."""
     DEVICE
-    """(Preview: may change in a minor release.) A person of the tenant wrote it."""
+    """(Preview: may change in a minor release.) It comes from the tenant's configuration."""
     OPERATOR
 }
 
@@ -114,7 +115,7 @@ enum AssistantPublication {
 type AssistantText {
     """(Preview: may change in a minor release.) The text on one line. A longer one is cut and ends in an ellipsis."""
     value: String!
-    """(Preview: may change in a minor release.) Who wrote it."""
+    """(Preview: may change in a minor release.) Where it comes from."""
     source: AssistantTextSource!
 }
 
@@ -216,13 +217,13 @@ type AssistantDeviceStatus {
 
 """(Preview: may change in a minor release.) The connection state of a device."""
 type AssistantDeviceState {
-    """(Preview: may change in a minor release.) Whether the device counts as connected."""
+    """(Preview: may change in a minor release.) Whether the device counts as online: a transport reported it connected, or it sent data recently."""
     active: Boolean!
     """(Preview: may change in a minor release.) ASSERTED when a transport reported it, INFERRED when it follows from data arriving or not."""
     presenceSource: String!
-    """(Preview: may change in a minor release.) When it last connected, as an RFC 3339 timestamp."""
+    """(Preview: may change in a minor release.) When the platform last recorded it as active, as an RFC 3339 timestamp."""
     lastConnectTime: String
-    """(Preview: may change in a minor release.) When it last disconnected, as an RFC 3339 timestamp."""
+    """(Preview: may change in a minor release.) When the platform last recorded it as inactive, as an RFC 3339 timestamp."""
     lastDisconnectTime: String
     """(Preview: may change in a minor release.) When it was last active, as an RFC 3339 timestamp."""
     lastActivityTime: String
@@ -278,7 +279,7 @@ type AssistantDraftRule {
     name: AssistantText
     """(Preview: may change in a minor release.) Its description, or null."""
     description: AssistantText
-    """(Preview: may change in a minor release.) The rule as JSON, for reading."""
+    """(Preview: may change in a minor release.) A plain-text preview of the rule, for reading and not for parsing. One longer than 8192 characters is cut and ends in an ellipsis."""
     definition: AssistantText
     """(Preview: may change in a minor release.) Whether the draft has the rule switched on. It does not say that the rule runs."""
     enabledInDraft: Boolean!
@@ -299,9 +300,9 @@ type Query {
     # Non-sensitive service identity (the deployed functional area).
     aiInferenceInfo: ServiceInfo!
     """
-    (Preview: may change in a minor release.) Whether the Console assistant can be used in the
-    calling tenant. Only for a person signed in to the tenant. Requires ai:assistant or
-    ai:assistant-policy.
+    (Preview: may change in a minor release.) The two switches of the Console assistant for the
+    calling tenant. Only for a person signed in to the tenant. Requires access to the whole tenant,
+    and ai:assistant or ai:assistant-policy.
     """
     assistantStatus: AssistantStatus!
 }
@@ -341,26 +342,28 @@ type Mutation {
     ): InferenceResult!
     """
     (Preview: may change in a minor release.) Turns the Console assistant on or off for the calling
-    tenant. While it is on, the text of a question asked there is sent to the tenant's model
-    provider; the tenant's data is not. Turning it on fails when the instance does not offer the
+    tenant. While it is on, the tenant's model provider receives each question, including anything
+    typed into it, the language and fixed instructions. What the assistant looks up is never sent to
+    it. Turning it on fails when the instance does not offer the
     assistant. Turning it off takes effect on the next question. The external AI routing opt-in is
     separate and is also needed. Only for a person signed in to the tenant. Requires
-    ai:assistant-policy.
+    access to the whole tenant and ai:assistant-policy.
     """
     setAssistantEnabled(
         """(Preview: may change in a minor release.) Whether members may use the assistant."""
         enabled: Boolean!
     ): AssistantStatus!
     """
-    (Preview: may change in a minor release.) Asks the Console assistant one question. The text of
-    the question and the language go to the tenant's model provider, which picks what to read; what
-    is read goes only to the caller. It reads with the caller's own permissions and changes nothing.
+    (Preview: may change in a minor release.) Asks the Console assistant one question. The question,
+    including anything typed into it, the language and fixed instructions go to the tenant's model
+    provider, which picks what to read. What is read goes only to the caller. It reads with the caller's own permissions and changes nothing.
     The members of a tenant can together ask 100 questions per UTC day, and a question counts once
-    it is accepted, also when the model cannot be reached or no answer comes back. One question takes at most 30 seconds. It fails
+    it is accepted, also when the model cannot be reached or no answer comes back. The model call and
+    the lookups share a 30-second timeout. It fails
     when the instance or the tenant has not turned the assistant on, without the external AI
-    routing opt-in or a usable model, over the daily or rate limit, and on a timeout. Only for a
-    person signed in to the tenant whose access is not limited to some customers. Requires
-    ai:assistant.
+    routing opt-in or a usable model, over the daily limit or the rate limit shared
+    with drafting, and on a timeout. Only for a person signed in to the tenant. Requires access to
+    the whole tenant and ai:assistant.
     """
     askAssistant(
         """(Preview: may change in a minor release.) The question, at most 4096 bytes."""
