@@ -402,6 +402,7 @@ func (rp *ResolvedEventsProcessor) dropTenantBuffers(victim func(ruleID string) 
 		}
 		rp.pendingDets = kept
 	}
+	n += int64(rp.waiting.keep(func(i int) bool { return rp.waiting.msgs[i].tenant != tenant }))
 	for k := range rp.armRetries {
 		if k.tenant == tenant {
 			delete(rp.armRetries, k)

@@ -192,6 +192,9 @@ func TestMaxBytesCapIsDeclaredOnlyWhereIntended(t *testing.T) {
 			}
 			continue
 		}
+		if s.Suffix == CalculatedAverages {
+			continue // TestCalculatedAveragesContract pins the cap.
+		}
 		if got := MaxBytesCapFor(s.Suffix); got != 0 {
 			t.Errorf("stream %q declares a ceiling cap of %d; only the max-delivery capture should, "+
 				"since every other stream is meant to track its tier's ceiling", s.Suffix, got)
@@ -353,7 +356,7 @@ func TestDormantStreamsArePinned(t *testing.T) {
 // statement that no device writes to the stream.
 func TestPlatformAuthoredStreamsArePinned(t *testing.T) {
 	want := map[string]bool{
-		ResolvedEvents: true, DerivedEvents: true, DeviceAttribute: true, DeviceCommands: true,
+		ResolvedEvents: true, DerivedEvents: true, CalculatedAverages: true, DeviceAttribute: true, DeviceCommands: true,
 		DeviceDesired: true, GatewayDesired: true,
 		ConnectorDispatch: true, DetectionRulesPublished: true, DeviceRoster: true,
 		GeoFenceSetManifest: true, EntityDeleted: true, AlarmEvents: true, RaiseAlarm: true, FailedEvents: true,
@@ -381,6 +384,14 @@ func TestPlatformAuthoredStreamsArePinned(t *testing.T) {
 	}
 	if KindPlatformAuthored("command-response") || KindPlatformAuthored("no-such-kind") || !KindPlatformAuthored("notification") {
 		t.Error("KindPlatformAuthored must be true only where every stream of the kind is platform-authored")
+	}
+}
+
+func TestCalculatedAveragesContract(t *testing.T) {
+	s := bySuffix["calculated-averages"]
+	if s.Tier != Hot || s.Shape != ShapeTenant || s.MaxBytesCap != 1<<30 ||
+		s.DuplicateWindowSeconds != BrokerDefaultDuplicateWindowSeconds || MaxDeliveriesCaptured(s.Suffix) {
+		t.Fatalf("incorrect calculated averages contract: %+v", s)
 	}
 }
 
@@ -446,7 +457,7 @@ func TestOptionalStreamsArePinned(t *testing.T) {
 			got[s.Suffix] = SwitchFor(s.Suffix)
 		}
 	}
-	if want := map[string]string{GatewayDesired: "gatewayConfigPreview.enabled"}; !maps.Equal(got, want) {
+	if want := map[string]string{GatewayDesired: "gatewayConfigPreview.enabled", CalculatedAverages: "liveAveragesPreview.enabled"}; !maps.Equal(got, want) {
 		t.Fatalf("optional streams = %v, want %v", got, want)
 	}
 }

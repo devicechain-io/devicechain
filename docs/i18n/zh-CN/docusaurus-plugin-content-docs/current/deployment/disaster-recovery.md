@@ -346,6 +346,7 @@ dcctl secrets escrow show ~/backups/my-instance-rootkey.escrow
 | `integration-uplinks` | stream | transient | raw decoder input already accepted from an integration and not yet decoded; an in-flight buffer |
 | `resolved-events` | stream | transient | events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost |
 | `derived-events` | stream | transient | events derived by detection and not yet consumed; an in-flight buffer |
+| `calculated-averages` | stream | transient | in-flight averages awaiting persistence alongside the stored parent event |
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |

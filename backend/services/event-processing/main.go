@@ -379,6 +379,8 @@ func createNatsComponents(nmgr *messaging.NatsManager, peers *svcclient.Peers) e
 	ResolvedEventsProcessor.FenceSets = CurrentFenceSets
 	ResolvedEventsProcessor.VersionedFenceSets = FenceSets
 	ResolvedEventsProcessor.FenceManifests = FenceManifests
+	averageStream := processor.NewAverageStream(nmgr)
+	ResolvedEventsProcessor.AverageStream = averageStream
 	// The fact reconcile (ADR-044 decision 3 for the DETECT projections): the leader compares the
 	// rule, active-version, roster and attribute projections with device-management at the start
 	// of every term and every five minutes, and repairs what a lost fact left behind.
@@ -392,6 +394,7 @@ func createNatsComponents(nmgr *messaging.NatsManager, peers *svcclient.Peers) e
 			worker.RuleStore, worker.RosterStore, worker.ProfileActiveStore = DetectRuleStore, DeviceRosterStore, ProfileActiveStore
 			worker.AttributeStore = DeviceAttributeStore
 			worker.FenceSets, worker.VersionedFenceSets, worker.FenceManifests = CurrentFenceSets, FenceSets, FenceManifests
+			worker.AverageStream = averageStream
 			children = append(children, worker)
 		}
 		if err := ResolvedEventsProcessor.ConfigureGroupWorkers(nmgr, children...); err != nil {

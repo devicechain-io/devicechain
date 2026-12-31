@@ -67,6 +67,7 @@ same pair (Stream.Switch) and a test holds the two together.
 {{- define "devicechain.optionalStreams" -}}
   {{- $on := list -}}
   {{- range $stream, $key := dict
+      "calculated-averages" "liveAveragesPreview"
       "gateway-desired" "gatewayConfigPreview"
   -}}
     {{- if (index $.Values $key | default dict).enabled -}}{{- $on = append $on $stream -}}{{- end -}}
