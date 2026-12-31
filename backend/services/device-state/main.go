@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/storehold"
 	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/devicechain-io/dc-microservice/svcclient"
+	"github.com/nats-io/nats.go"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 )
@@ -177,6 +179,7 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	if err != nil {
 		return err
 	}
+	averages := averageReader(nmgr)
 
 	// The service's ONE producer, and this is the only place it can be built: the
 	// operator demotion mutation (ADR-067) publishes onto the shared inbound-events
@@ -202,6 +205,8 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 		// The inactivity sweep spans all tenants, so only group 0 runs it.
 		if group > 0 {
 			opts = append(opts, processor.WithoutInactivityMonitor())
+		} else if averages != nil {
+			opts = append(opts, processor.WithAverageReader(averages))
 		}
 		sp := newStateProcessor(reader, opts...)
 		if err := sp.Initialize(context.Background()); err != nil {
@@ -212,6 +217,11 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	// Every group writes through the same projection API. The recorder routes
 	// advisories from all resolved-events groups to this repair.
 	nmgr.RecoverFinal(streams.ResolvedEvents, StateProcessors[0].RecoverReading)
+	if averages != nil && streams.MaxDeliveriesCaptured(streams.CalculatedAverages) &&
+		streams.DeadLetterKindFor(streams.CalculatedAverages) != streams.NotLettered &&
+		!streams.ReplayCoveredBy(streams.CalculatedAverages, Microservice.FunctionalArea) {
+		nmgr.RecoverFinal(streams.CalculatedAverages, StateProcessors[0].RecoverReading)
+	}
 
 	// The device ownership-changed facts: a second, much quieter stream, consumed on its own
 	// so a backlog of events never delays a device leaving its old owner's view. How a fact
@@ -241,6 +251,28 @@ func createNatsComponents(nmgr *messaging.NatsManager) error {
 	DeletionProcessor = processor.NewDeletionProcessor(Microservice, deletions, Api, core.NewNoOpLifecycleCallbacks())
 	DeletionProcessor.Hold = storehold.New(Microservice, "device-deletion", storehold.RDBProbe(RdbManager))
 	return DeletionProcessor.Initialize(context.Background())
+}
+
+// Probe once per broker start. NewReader can provision a missing stream and
+// registers its durable for the recorder during component creation.
+func averageReader(nmgr *messaging.NatsManager) messaging.MessageReader {
+	if !streams.IsDeclared(streams.CalculatedAverages) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := nmgr.StreamFirstSequence(ctx, streams.CalculatedAverages); err != nil {
+		if !errors.Is(err, nats.ErrStreamNotFound) {
+			log.Warn().Err(err).Msg("Could not check optional averages stream")
+		}
+		return nil
+	}
+	reader, err := nmgr.NewReader(streams.CalculatedAverages)
+	if err != nil {
+		log.Warn().Err(err).Msg("Could not open optional averages reader")
+		return nil
+	}
+	return reader
 }
 
 // newOwnershipProcessor assembles the ownership consumer from this service's globals, with the

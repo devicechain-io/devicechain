@@ -511,6 +511,8 @@ const (
 	kindControlFact       = "control-fact"
 )
 
+const CalculatedAverages = "calculated-averages"
+
 // The subject suffixes. These are constants rather than fields read off All so a
 // call site can name a stream without a lookup, and so a rename is a compile
 // error at every reference.

@@ -10,6 +10,10 @@ import (
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/devicechain-io/dc-microservice/test/msgtest"
+	"github.com/stretchr/testify/require"
+	"io"
 	"testing"
 	"time"
 )
@@ -67,6 +71,74 @@ func loadProjectedMeasurement(t *testing.T, sp *StateProcessor, ctx context.Cont
 		t.Fatalf("load latest measurement %s/%s: %v", token, name, err)
 	}
 	return m
+}
+
+func averageMessage(t *testing.T, envelope, sample time.Time, value string) messaging.Message {
+	t.Helper()
+	encoded, err := resolvedevent.MarshalResolvedEvent(&resolvedevent.ResolvedEvent{
+		Source:            mqttTestSource,
+		SourceDeviceToken: "probe",
+		EventType:         eventtype.Measurement,
+		OccurredTime:      envelope,
+		ProcessedTime:     envelope,
+		AverageOf:         &resolvedevent.PAverageOf{EventId: []byte("0123456789abcdef0123456789abcdef"), StreamSeq: 9},
+		Payload: &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{
+			OccurredTime: sample,
+			Entries:      []resolvedevent.ResolvedMeasurementEntry{{Name: "avg", Value: value, Derived: true}},
+		}}},
+	})
+	require.NoError(t, err)
+	return messaging.Message{Subject: messaging.ScopedSubject("instance1", "tenant1", streams.CalculatedAverages), Value: encoded}
+}
+
+func TestIndependentAverageReaderProjectsAndAcknowledges(t *testing.T) {
+	sp := newLocationProcessor(t)
+	at := time.Unix(1700000000, 0).UTC()
+	ctx := core.WithTenant(context.Background(), "tenant1")
+	acked := make(chan struct{})
+	msg := averageMessage(t, at, at, "17").WithAckCallback(func() { close(acked) })
+	reader := &msgtest.MockMessageReader{}
+	reader.On("ReadMessage").Return(msg, nil).Once()
+	reader.On("ReadMessage").Return(messaging.Message{}, io.EOF)
+	WithAverageReader(reader)(sp)
+	WithoutInactivityMonitor()(sp)
+	sp.ResolvedEventsReader = eofStateReader{}
+	require.NoError(t, sp.Initialize(ctx))
+	require.NoError(t, sp.Start(ctx))
+	defer sp.Stop(ctx)
+	select {
+	case <-acked:
+		require.Equal(t, 17.0, loadProjectedMeasurement(t, sp, ctx, "probe", "avg").Value.Float64)
+		require.False(t, loadState(t, sp, ctx, "probe").LastActivityTime.Valid)
+	case <-time.After(5 * time.Second):
+		t.Fatal("average reader did not acknowledge")
+	}
+}
+
+func TestLateAverageCannotReplaceLatest(t *testing.T) {
+	sp := newLocationProcessor(t)
+	ctx := core.WithTenant(context.Background(), "tenant1")
+	at := time.Unix(1700000000, 0).UTC()
+	// The older sample arrives in a later envelope. A retry also keeps the first value.
+	sp.mergeOne(ctx, averageMessage(t, at, at, "22.5"))
+	sp.mergeOne(ctx, averageMessage(t, at.Add(time.Minute), at.Add(-time.Minute), "10"))
+	sp.mergeOne(ctx, averageMessage(t, at.Add(time.Hour), at, "12"))
+	got := loadProjectedMeasurement(t, sp, ctx, "probe", "avg")
+	require.Equal(t, 22.5, got.Value.Float64)
+	require.Equal(t, at, got.OccurredTime)
+}
+
+func TestAverageLeavesLastSeenAlone(t *testing.T) {
+	sp := newLocationProcessor(t)
+	ctx := core.WithTenant(context.Background(), "tenant1")
+	at := time.Unix(1700000000, 0).UTC()
+	sp.mergeOne(ctx, locationMessage(t, "probe", at, nil))
+	before := loadState(t, sp, ctx, "probe")
+	require.True(t, before.LastActivityTime.Valid)
+	later := at.Add(time.Minute)
+	sp.mergeOne(ctx, averageMessage(t, later, later, "20"))
+	require.Equal(t, 20.0, loadProjectedMeasurement(t, sp, ctx, "probe", "avg").Value.Float64)
+	require.Equal(t, before, loadState(t, sp, ctx, "probe"))
 }
 
 // Each key in a batch is projected at its own sample's instant.

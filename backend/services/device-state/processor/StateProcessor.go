@@ -15,10 +15,12 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/streams"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog/log"
 	"math/rand"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -86,6 +88,7 @@ func messageBacklog(writers, maxBatch int) int {
 type StateProcessor struct {
 	Microservice         *core.Microservice
 	ResolvedEventsReader messaging.MessageReader
+	averageReader        messaging.MessageReader
 	Api                  model.DeviceStateApi
 
 	// The merge loop's instrumentation (E13): per-message RED metrics, batch size and
@@ -278,6 +281,13 @@ type StateProcessorOption func(*StateProcessor)
 func WithoutInactivityMonitor() StateProcessorOption {
 	return func(sp *StateProcessor) {
 		sp.withoutInactivityMonitor = true
+	}
+}
+
+// WithAverageReader attaches the unsharded durable to just one processor.
+func WithAverageReader(reader messaging.MessageReader) StateProcessorOption {
+	return func(sp *StateProcessor) {
+		sp.averageReader = reader
 	}
 }
 
@@ -598,6 +608,11 @@ func (sp *StateProcessor) admitStarted(ctx context.Context, msg messaging.Messag
 		return pendingMerge{}, false
 	}
 
+	if strings.HasSuffix(msg.Subject, "."+streams.CalculatedAverages) != (event.AverageOf != nil) {
+		msg.Ack()
+		done(core.ResultInvalid)
+		return pendingMerge{}, false
+	}
 	update, err := ProjectionUpdateForEvent(tenant, event)
 	if err != nil {
 		log.Warn().Err(err).Str("correlation", msg.CorrelationID()).Msg(fmt.Sprintf("Skipping unmappable resolved event for device %s", event.SourceDeviceToken))
@@ -632,6 +647,22 @@ func ProjectionUpdateForEvent(tenant string, event *resolvedevent.ResolvedEvent)
 		Presence:    pt,
 		Identity: model.DeviceIdentity{ExternalId: event.ExternalId, Source: event.Source,
 			Owners: ownersOf(event)},
+	}
+	if ref := event.AverageOf; ref != nil {
+		payload, ok := event.Payload.(*resolvedevent.ResolvedMeasurementsPayload)
+		if !ok || event.EventType != eventtype.Measurement || len(ref.EventId) == 0 || ref.StreamSeq == 0 {
+			return model.ProjectionUpdate{}, errors.New("invalid average event")
+		}
+		for _, sample := range payload.Entries {
+			for _, reading := range sample.Entries {
+				if !reading.Derived {
+					return model.ProjectionUpdate{}, errors.New("non-derived average reading")
+				}
+			}
+		}
+		update.LatestOnly = true
+		update.Measurements = measurementInputs(event)
+		return update, nil
 	}
 	// A measurement event also advances the per-key latest-value projection, and a location
 	// event the last-known position — IN ADDITION TO the device state, not instead of it: a
@@ -965,6 +996,16 @@ func locationInputs(event *resolvedevent.ResolvedEvent) []model.LatestLocationIn
 
 // Lifecycle callback that runs startup logic.
 func (sp *StateProcessor) ExecuteStart(ctx context.Context) error {
+	if sp.averageReader != nil {
+		// A single independent writer: no shared handoff, batch, retry budget
+		// or process failure on exhaustion of the optional reader's pacer.
+		sp.readerWG.Go(func() {
+			messaging.RunConsumer(sp.procCtx, sp.averageReader, core.NewReadPacer(nil, streams.CalculatedAverages), func(msg messaging.Message) bool {
+				sp.mergeOne(sp.procCtx, msg)
+				return true
+			})
+		})
+	}
 	// Read loop for inbound resolved events. Runs under the cancelable context so
 	// ExecuteStop can stop it before the channel it feeds is closed.
 	sp.readerWG.Add(1)
