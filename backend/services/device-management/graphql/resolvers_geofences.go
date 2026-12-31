@@ -6,8 +6,10 @@ package graphql
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/devicechain-io/dc-device-management/model"
+	"github.com/devicechain-io/dc-microservice/auth"
 	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	gql "github.com/graph-gophers/graphql-go"
@@ -21,6 +23,51 @@ type GeoFenceResolver struct {
 	M model.GeoFence
 	S *SchemaResolver
 	C context.Context
+
+	owners func() (map[uint]*model.RoomOwner, error)
+}
+
+// Share a lazy lookup across siblings, including concurrent field aliases.
+func fenceRows(ctx context.Context, s *SchemaResolver, rows []*model.GeoFence) []*GeoFenceResolver {
+	owners := sync.OnceValues(func() (map[uint]*model.RoomOwner, error) {
+		ids := make([]uint, 0, len(rows))
+		for _, f := range rows {
+			if f.CanHaveRoomOwner() {
+				ids = append(ids, f.ID)
+			}
+		}
+		return s.GetApi(ctx).FenceRoomOwners(ctx, ids)
+	})
+	out := make([]*GeoFenceResolver, 0, len(rows))
+	for _, f := range rows {
+		out = append(out, &GeoFenceResolver{M: *f, S: s, C: ctx, owners: owners})
+	}
+	return out
+}
+
+type roomOwner struct{ m *model.RoomOwner }
+
+func (o *roomOwner) BuildingToken() string { return o.m.BuildingToken }
+func (o *roomOwner) BuildingName() string  { return o.m.BuildingName }
+func (o *roomOwner) RoomKey() string       { return o.m.RoomKey }
+func (o *roomOwner) RoomName() string      { return o.m.RoomName }
+func (o *roomOwner) FloorName() string     { return o.m.FloorName }
+
+func (r *GeoFenceResolver) RoomOwner(ctx context.Context) (*roomOwner, error) {
+	if authorizeBuilding(ctx, auth.DeviceRead) != nil || !r.M.CanHaveRoomOwner() {
+		return nil, nil
+	}
+	load := r.owners
+	if load == nil {
+		load = func() (map[uint]*model.RoomOwner, error) {
+			return r.S.GetApi(ctx).FenceRoomOwners(ctx, []uint{r.M.ID})
+		}
+	}
+	owners, err := load()
+	if err != nil || owners[r.M.ID] == nil {
+		return nil, err
+	}
+	return &roomOwner{owners[r.M.ID]}, nil
 }
 
 func (r *GeoFenceResolver) Id() gql.ID {
@@ -242,11 +289,11 @@ type GeoFenceSearchResultsResolver struct {
 }
 
 func (r *GeoFenceSearchResultsResolver) Results() []*GeoFenceResolver {
-	resolvers := make([]*GeoFenceResolver, 0)
-	for _, current := range r.M.Results {
-		resolvers = append(resolvers, &GeoFenceResolver{M: current, S: r.S, C: r.C})
+	rows := make([]*model.GeoFence, len(r.M.Results))
+	for i := range r.M.Results {
+		rows[i] = &r.M.Results[i]
 	}
-	return resolvers
+	return fenceRows(r.C, r.S, rows)
 }
 
 func (r *GeoFenceSearchResultsResolver) Pagination() *SearchResultsPaginationResolver {

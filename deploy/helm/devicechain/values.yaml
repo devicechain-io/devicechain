@@ -1350,7 +1350,6 @@ buildingsPreview:
   # Plans with equipment. Enable separately, after v2Writes and after every reader and recovery tool
   # supports equipment.
   v3Writes: false
-  # No effect yet: the parts that make it work follow.
   # Rooms in alarm rules: a room of a published plan gets a geofence that rules can raise alarms
   # with. Needs v3Writes and zones3dPreview.enabled. Enable separately, after every
   # device-management and event-processing pod, and every recovery tool, runs a release that has
