@@ -191,6 +191,9 @@ describe('the receipt', () => {
     await submitted(receipt(more));
     await within(dialog()).findByText(`State of the proposal: ${state}`);
     expect(screen.queryByText('Waiting for approval')).toBeNull();
+    // It ended without the acknowledgement, so the alarm can be proposed anew.
+    fireEvent.click(within(dialog()).getAllByRole('button', { name: 'Close' })[0]);
+    expect(offers()).toHaveLength(1);
   });
 
   it('stops waiting the moment it expires', async () => {

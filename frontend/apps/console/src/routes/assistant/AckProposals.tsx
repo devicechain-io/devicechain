@@ -14,7 +14,7 @@ import { Spinner } from '@/components/ui/spinner';
 import type { AssistantAlarms } from '@/lib/api/assistant';
 import { ackFault, checkAlarmAck, submitAlarmAck, type AckOutcome } from '@/lib/api/assistant-ack';
 import { formatDateTime, formatNumber } from '@/lib/format';
-import { useExpired } from '@/lib/hooks/use-expired';
+import { hasExpired, useExpired } from '@/lib/hooks/use-expired';
 import { newUuid } from '@/lib/uuid';
 import { AlarmSeverityBadge } from '@/routes/alarms/badges';
 import { refusalReasonKey } from '@/routes/approvals/shared';
@@ -40,8 +40,11 @@ export interface AckFlow {
   receipt?: AckOutcome;
   reasons?: string[];
 }
-/** Kept when the dialog is closed. Everything else starts anew. */
-const kept = ({ phase }: AckFlow) => phase === 'sending' || phase === 'unsure' || phase === 'receipt' || phase === 'closed';
+/** Whether a stored proposal still waits: open and in time. */
+const waits = ({ proposalState, expiresAt }: AckOutcome) => proposalState === 'PROPOSED' && !!expiresAt && !hasExpired(expiresAt);
+/** Kept when the dialog is closed. Everything else starts anew, also after a proposal that ended without the acknowledgement. */
+const kept = ({ phase, receipt }: AckFlow) => phase === 'sending' || phase === 'unsure' || phase === 'closed' ||
+  !!receipt && (waits(receipt) || receipt.proposalState === 'EXECUTED');
 
 const Offers = createContext<{ flows: Conversation['acks']; offered: boolean; open: (alarm: AlarmRow) => void } | null>(null);
 
@@ -109,7 +112,7 @@ export function AckOffer({ alarm }: { alarm: AlarmRow }) {
   const { t } = useTranslation('assistant');
   const offers = useContext(Offers);
   const flow = offers?.flows.get(alarm.token);
-  const started = !!flow && kept(flow) && flow.phase !== 'closed';
+  const started = flow?.phase === 'sending' || flow?.phase === 'unsure' || flow?.phase === 'receipt';
   if (!offers || !started && (!offers.offered || alarm.state !== 'ACTIVE' || alarm.acknowledged)) return null;
   return (
     <Button type="button" variant="outline" size="sm" className="h-auto min-h-10 whitespace-normal py-1.5 text-start sm:min-h-9" onClick={() => offers.open(alarm)}>
