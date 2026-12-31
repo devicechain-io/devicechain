@@ -384,7 +384,11 @@ func (r *sequenceReader) pause(ctx context.Context) error {
 
 // RangeStats is what the read established. It is complete once Read has returned io.EOF.
 func (r *sequenceReader) RangeStats() RangeStats {
-	return RangeStats{Present: r.present, Absent: r.absent, Incomplete: r.failed != nil}
+	stats := RangeStats{Present: r.present, Absent: r.absent, Incomplete: r.failed != nil}
+	if r.src != nil {
+		stats.Evicted = r.src.evicted
+	}
+	return stats
 }
 
 // Close releases nothing: a read by sequence leaves nothing on the broker.

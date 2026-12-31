@@ -74,7 +74,7 @@ func TestReplayOfARangeThatAgesOutEndsCleanly(t *testing.T) {
 	rd, _ := openReplayAt(t, rig, 1)
 	require.NoError(t, rig.mgr.js.PurgeStream(rig.stream, &nats.StreamPurgeRequest{Sequence: 201}))
 	require.Empty(t, drainRange(t, rd))
-	require.Equal(t, RangeStats{Absent: 200}, rangeStats(t, rd))
+	require.Equal(t, RangeStats{Absent: 200, Evicted: 200}, rangeStats(t, rd))
 }
 
 // A cancelled context ends a replay with io.EOF, as it always has (the caller's own context says
