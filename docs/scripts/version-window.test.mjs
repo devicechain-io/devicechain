@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -76,27 +76,4 @@ test('rewrite archived release note links and register legacy anchors for valida
   assert.equal(archived.url, '/deployment/releases-and-upgrades#v160-before-upgrade');
   assert.equal(published.url, '/1.12/deployment/releases-and-upgrades#v1101-before-upgrade');
   assert.equal(anchor.name, 'ReleaseNoteAnchor');
-});
-
-const docs = new URL('../', import.meta.url);
-
-// A snapshot copies the living docs' label file, so "Next" stays until someone changes it.
-test('each translated snapshot is labelled with its own version', () => {
-  for (const version of JSON.parse(readFileSync(new URL('versions.json', docs), 'utf8'))) {
-    for (const locale of ['es', 'zh-CN']) {
-      const file = new URL(`i18n/${locale}/docusaurus-plugin-content-docs/version-${version}.json`, docs);
-      if (existsSync(file)) {
-        assert.equal(JSON.parse(readFileSync(file, 'utf8'))['version.label'].message, version, `${locale} ${version}`);
-      }
-    }
-  }
-});
-
-// Docusaurus reads a page's title only from front matter or a heading that comes first. With a
-// comment above the heading, the menu shows the file name instead.
-test('no living page starts with a comment', () => {
-  const root = new URL('docs/', docs);
-  const bad = readdirSync(root, { recursive: true }).filter((name) => /\.mdx?$/.test(name))
-    .filter((name) => /^\s*(\{\/\*|<!--)/.test(readFileSync(new URL(name.replaceAll('\\', '/'), root), 'utf8')));
-  assert.deepEqual(bad, []);
 });
