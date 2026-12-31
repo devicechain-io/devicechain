@@ -213,6 +213,7 @@ type Manager struct {
 	// (defaultResourcePolicy), never "unchecked".
 	resources   *resourcePolicy
 	samlPreview bool
+	scimPreview bool
 	ssoLimiter  beginLimiter
 	// samlLimiter rations the SAML answers per source address (the shape beginSso uses).
 	samlLimiter beginLimiter

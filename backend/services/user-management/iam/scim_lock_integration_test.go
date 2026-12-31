@@ -940,3 +940,58 @@ func TestScimPgADirectoryAgainstASecondTenant(t *testing.T) {
 		require.ErrorIs(t, receive(t, attached), ErrScimDenied)
 	})
 }
+
+// A write in flight ends before the directory goes and is disabled with it; one that comes later
+// finds no directory. Nothing it gave outlives the deletion.
+func TestScimPgDeletingADirectoryAgainstAWrite(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*samlPg, *ScimDirectory, string) {
+		f := newSamlPg(t)
+		d := f.directory(t, f.conn)
+		_, err := f.s.AddIdpDomain(ctx, f.conn.ID, "crew.example", "op")
+		require.NoError(t, err)
+		_, raw, err := f.issue(d)
+		require.NoError(t, err)
+		r := Role{Token: "crew", Scope: ScopeTenant}
+		require.NoError(t, f.s.CreateRole(ctx, &r))
+		_, _, err = f.s.CreateScimGroup(ctx, f.sec, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, nil)
+		require.NoError(t, err)
+		require.NoError(t, f.s.ReplaceIdpRoleMappings(ctx, f.conn.ID, "acme", []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
+		require.NoError(t, f.s.SetScimGrants(ctx, d.ID, true))
+		return f, d, raw
+	}
+	join := func(f *samlPg, s *Store, raw string) error {
+		u, _, err := s.CreateScimUser(ctx, f.sec, raw, ScimUserInput{ExternalID: "nia", UserName: "nia@crew.example", Active: true})
+		if err != nil {
+			return err
+		}
+		_, _, err = s.CreateScimGroup(ctx, f.sec, raw, ScimGroupInput{ExternalID: "late", DisplayName: "late"}, []string{u.ID})
+		return err
+	}
+	drop := func(s *Store, f *samlPg) error { _, err := s.DeleteScimDirectory(ctx, f.conn.ID); return err }
+	given := func(t *testing.T, f *samlPg) (enabled int64) {
+		require.NoError(t, f.s.sys(ctx).Model(&Membership{}).Where("managed_by = ? AND enabled", f.conn.ID).Count(&enabled).Error)
+		return enabled
+	}
+	t.Run("write first", func(t *testing.T) {
+		f, _, raw := setup(t)
+		require.NoError(t, f.s.sys(ctx).Model(&IdpRoleMapping{}).Where("connection_id = ?", f.conn.ID).Update("group_value", "late").Error)
+		commit := f.hold(t, func(tx *Store) error { return join(f, tx, raw) })
+		dropped := async(func() error { return drop(f.s, f) })
+		requireWaiting(t, dropped, "the deletion")
+		require.NoError(t, commit())
+		require.NoError(t, receive(t, dropped))
+		require.EqualValues(t, 1, count(t, f.s, &Membership{}), "the write gave nothing, so this proves nothing")
+		require.Zero(t, given(t, f))
+		require.Zero(t, count(t, f.s, &ScimUser{}))
+	})
+	t.Run("deletion first", func(t *testing.T) {
+		f, _, raw := setup(t)
+		commit := f.hold(t, func(tx *Store) error { return drop(tx, f) })
+		written := async(func() error { return join(f, f.s, raw) })
+		requireWaiting(t, written, "the write")
+		require.NoError(t, commit())
+		require.ErrorIs(t, receive(t, written), ErrScimDenied)
+		require.Zero(t, count(t, f.s, &Membership{}))
+	})
+}

@@ -8,18 +8,16 @@ import (
 	"errors"
 
 	"github.com/devicechain-io/dc-microservice/secrets"
-	"github.com/devicechain-io/dc-user-management/config"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/devicechain-io/dc-user-management/scimhttp"
 )
 
-// registerScimHandlerIfEnabled serves the SCIM address when the operator opted in and the
-// instance has a public address, and registers nothing otherwise. A value of the switch nobody
-// can have meant stops the service.
-func registerScimHandlerIfEnabled(keys secrets.SecretStore, getenv func(string) string) error {
-	on, err := config.ScimPreviewEnabled(getenv)
-	if err != nil || !on || !Configuration.OAuthEnabled() {
-		return err
+// registerScimHandlerIfEnabled serves the SCIM address when the operator opted in
+// (configureScim) and the instance has a public address, and registers nothing otherwise.
+func registerScimHandlerIfEnabled(keys secrets.SecretStore) error {
+	if !IdentityManager.ScimPreview() || !Configuration.OAuthEnabled() {
+		return nil
 	}
 	trusted, err := Microservice.InstanceConfiguration.Infrastructure.Http.TrustedProxyPrefixes()
 	if err != nil {
@@ -27,8 +25,8 @@ func registerScimHandlerIfEnabled(keys secrets.SecretStore, getenv func(string) 
 	}
 	handler := scimhttp.New(scimStore{store: newIAMStore(), keys: keys}, Configuration.Auth.IssuerUrl, trusted)
 	// The bare address too: the mux would answer it with a redirect, which says SCIM is here.
-	Microservice.Mux().Handle("/scim/v2", handler)
-	Microservice.Mux().Handle("/scim/v2/", handler)
+	Microservice.Mux().Handle(identity.ScimPath, handler)
+	Microservice.Mux().Handle(identity.ScimPath+"/", handler)
 	return nil
 }
 

@@ -5,10 +5,12 @@ package identity
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
+	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-user-management/admin"
 	"github.com/devicechain-io/dc-user-management/iam"
 	"github.com/stretchr/testify/require"
@@ -70,6 +72,9 @@ type ServedSso struct {
 	ProviderURL string
 	// ClientID is the connection's client identifier.
 	ClientID string
+	// MigrateScim adds the SCIM tables; Journal is every audit row, as text.
+	MigrateScim func()
+	Journal     func() string
 }
 
 // NewServedSsoManager builds the single sign-on harness and a password superuser.
@@ -104,6 +109,15 @@ func NewServedSsoManager(t *testing.T) *ServedSso {
 		PublishEndSession: func(path string) { e.op.endSession = path },
 		ProviderURL:       e.op.url(),
 		ClientID:          ssoTestClientID,
+		MigrateScim:       func() { t.Helper(); migrateScim(t, e.sysDB()) },
+		Journal: func() string {
+			t.Helper()
+			var rows []rdb.AuditEvent
+			require.NoError(t, e.sysDB().Order("id").Find(&rows).Error)
+			out, err := json.Marshal(rows)
+			require.NoError(t, err)
+			return string(out)
+		},
 	}
 }
 

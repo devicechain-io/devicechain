@@ -1648,6 +1648,51 @@ type SamlCertificate {
 }
 
 """
+(Preview: may change in a minor release.) A connection's SCIM directory: the people and groups of the connection's one tenant, as the
+identity provider keeps them up to date.
+"""
+type ScimDirectory {
+    """(Preview: may change in a minor release.) Token of the connection it belongs to."""
+    connection: String!
+    """(Preview: may change in a minor release.) The tenant whose people and groups it holds."""
+    tenant: String!
+    """(Preview: may change in a minor release.) The address to enter at the provider. Null while the instance has no public address."""
+    endpoint: String
+    """(Preview: may change in a minor release.) Who decides the roles that the connection gives in the tenant: true for the directory's groups, false for the connection's sign-ins (a SAML sign-in gives none)."""
+    grantsFromScim: Boolean!
+    """(Preview: may change in a minor release.) How many people it holds, deactivated ones included."""
+    userCount: Int!
+    """(Preview: may change in a minor release.) How many groups it holds."""
+    groupCount: Int!
+    """(Preview: may change in a minor release.) Its tokens, the ones not revoked first, at most 50. When a token was last used is not recorded."""
+    tokens: [ScimToken!]!
+    """(Preview: may change in a minor release.) When it was created."""
+    createdAt: String
+}
+
+"""(Preview: may change in a minor release.) A token the provider writes a SCIM directory with. Its value is shown only by issueScimToken."""
+type ScimToken {
+    """(Preview: may change in a minor release.) Identifier of the token, for revokeScimToken. It is not the value."""
+    id: ID!
+    """(Preview: may change in a minor release.) When it was issued."""
+    createdAt: String
+    """(Preview: may change in a minor release.) Who issued it."""
+    createdBy: String!
+    """(Preview: may change in a minor release.) When it stops working."""
+    expiresAt: String
+    """(Preview: may change in a minor release.) When it was revoked, or null."""
+    revokedAt: String
+}
+
+"""(Preview: may change in a minor release.) A token just issued."""
+type IssuedScimToken {
+    """(Preview: may change in a minor release.) Identifier of the token, as scimDirectory lists it."""
+    id: ID!
+    """(Preview: may change in a minor release.) The value to enter at the provider. It is shown only this once and cannot be read again."""
+    value: String!
+}
+
+"""
 (Preview: may change in a minor release.) This instance as one SAML connection's provider
 has to know it. Each connection has its own.
 """
@@ -1973,6 +2018,15 @@ type Query {
     # List the OAuth 2.1 client registry (requires client:read).
     oauthClients: [AdminOAuthClient!]!
 
+    """
+    (Preview: may change in a minor release.) Returns the SCIM directory of a connection of either
+    protocol, or null if it has none or there is no such connection. Works when SCIM is switched
+    off, too. Requires user:read.
+    """
+    scimDirectory(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+    ): ScimDirectory
     """
     (Preview: may change in a minor release.) Lists the SAML connections. idpConnections
     lists only the OpenID Connect ones. Requires user:read.
@@ -2835,6 +2889,68 @@ type Mutation {
     ): Boolean!
 
     """
+    (Preview: may change in a minor release.) Gives a connection a SCIM directory and returns it. The
+    connection must be one people can sign in through, for exactly one tenant. Fails with the code
+    CONFLICT if it has a directory already. Nothing can write to it before issueScimToken, and its groups grant nothing before
+    setScimGrants. Fails with the code FEATURE_SWITCHED_OFF while SCIM is switched off. Requires
+    user:write. Requires holding every authority the connection grants.
+    """
+    createScimDirectory(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+    ): ScimDirectory!
+    """
+    (Preview: may change in a minor release.) Issues a token for the provider and returns its value,
+    only this once. At most two tokens of a directory work at the same time, so that one can
+    replace the other. Fails with the code FEATURE_SWITCHED_OFF while SCIM is switched off.
+    Requires user:write. Requires holding every authority the connection grants.
+    """
+    issueScimToken(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) For how many days it works, 1 to 365."""
+        expiresInDays: Int!
+    ): IssuedScimToken!
+    """
+    (Preview: may change in a minor release.) Revokes a token at once. Works when SCIM is switched off,
+    too. Returns true if it was revoked and false if the directory has no such token or it was
+    revoked before. Requires user:write.
+    """
+    revokeScimToken(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) Identifier of the SCIM token, as scimDirectory lists it."""
+        tokenId: ID!
+    ): Boolean!
+    """
+    (Preview: may change in a minor release.) Says who decides the roles that the connection gives in
+    the tenant: the directory's groups, or the connection's sign-ins. What the other side gave is
+    taken away first. Switching it on is refused while a group mapping has no group with that
+    external ID in the directory. If it is interrupted, repeat it. Fails with the code
+    FEATURE_SWITCHED_OFF while SCIM is switched off. Requires user:write. Requires holding every
+    authority the connection grants.
+    """
+    setScimGrants(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) True for the directory's groups, false for the sign-ins."""
+        enabled: Boolean!
+    ): ScimDirectory!
+    """
+    (Preview: may change in a minor release.) Deletes a connection's SCIM directory for good, with its
+    tokens, users and groups. If the directory's groups decided the roles, the access they gave in
+    the tenant is switched off, and on an OpenID Connect connection the sign-ins decide again. The
+    connection keeps its account links and everything it trusts. Works when SCIM is switched off, too. Returns true if
+    it was deleted and false if the connection has none. Requires user:write.
+    """
+    deleteScimDirectory(
+        """(Preview: may change in a minor release.) Token of the connection."""
+        token: String!
+        """(Preview: may change in a minor release.) The connection's token or its name, entered again as a confirmation. The deletion is refused if it is neither."""
+        confirm: String!
+    ): Boolean!
+
+    """
     Creates an identity provider connection and returns it. The connection starts disabled and
     its discovery document is fetched (through the egress guard) and held for approval; review it
     with idpConnection, then approveIdpDiscovery and updateIdpConnection to enable it. Fails if
@@ -2922,8 +3038,9 @@ type Mutation {
     Requires holding every authority the connection's default roles and group mappings grant.
 
     A connection with a SCIM directory serves that directory's tenant only, and a second tenant is
-    refused. Dropping the tenant retires the directory: its tokens, users and groups are deleted
-    for good, and the access the connection gave in the tenant is switched off.
+    refused. Dropping the tenant also deletes the directory for good, with its tokens, users and
+    groups, and switches off the access the connection gave in the tenant. To delete only the
+    directory, use deleteScimDirectory.
     """
     setIdpConnectionTenants(
         """Token of the connection."""

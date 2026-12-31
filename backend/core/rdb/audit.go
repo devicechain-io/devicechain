@@ -55,6 +55,10 @@ const (
 	// or is asked to trust. The label is the connection token, what was done, and the
 	// certificate's fingerprint or the sign-in address it was done to.
 	AuditOpSamlTrustChanged = "saml_trust_changed"
+	// AuditOpScimDirectoryChanged records an administrator changing who may write a connection's
+	// SCIM directory and what it decides. The label is the connection token and what was done; a
+	// token is named by its id, never by its value.
+	AuditOpScimDirectoryChanged = "scim_directory_changed"
 	// AuditOpIdentityProvisioned records a first single sign-on creating the identity it
 	// signed in as (just-in-time provisioning). The actor is the email the provider asserted.
 	AuditOpIdentityProvisioned = "identity_provisioned"

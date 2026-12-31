@@ -197,8 +197,8 @@ func (s *Store) IssueScimToken(ctx context.Context, keys secrets.SecretStore, di
 		if err := db.Model(&ScimToken{}).Where("directory_id = ? AND revoked_at IS NULL AND expires_at > ?", d.ID, now).Count(&live).Error; err != nil {
 			return err
 		}
-		if live >= 2 {
-			return ErrScimDenied
+		if live >= maxScimLiveTokens {
+			return ErrScimTokenLimit
 		}
 		token = ScimToken{DirectoryID: d.ID, TenantId: d.TenantId, Digest: digest, KeyID: keyID,
 			CreatedAt: now, ExpiresAt: now.Add(ttl), CreatedBy: by}

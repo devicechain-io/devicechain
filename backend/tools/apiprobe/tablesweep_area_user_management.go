@@ -5,7 +5,7 @@ package main
 
 var tableSweepExemptionsUserManagement = tableSweepArea{
 	exemptions: map[string]string{
-		"user-management.iam_scim_directories":                "SCIM has no served operations. The purge drill seeds both tenants.",
+		"user-management.iam_scim_directories":                "SCIM is a Preview the operator switches on with DC_SCIM_PREVIEW, which the probe's instance does not set. The purge drill seeds both tenants.",
 		"user-management.iam_scim_tokens":                     "SCIM tokens belong to the directories above. The purge drill seeds both tenants.",
 		"user-management.iam_scim_users":                      "SCIM users belong to the directories above. The purge drill seeds both tenants.",
 		"user-management.iam_scim_groups":                     "SCIM groups belong to the directories above. The purge drill seeds both tenants.",

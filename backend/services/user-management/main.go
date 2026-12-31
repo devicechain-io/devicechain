@@ -154,6 +154,16 @@ func configureSaml(manager *identity.Manager, getenv func(string) string) error 
 	return nil
 }
 
+// configureScim reads the instance's opt-in to SCIM directories (Preview, off by default).
+func configureScim(manager *identity.Manager, getenv func(string) string) error {
+	on, err := config.ScimPreviewEnabled(getenv)
+	if err != nil {
+		return err
+	}
+	manager.SetScimPreview(on)
+	return nil
+}
+
 // lifecycleCallbacks is the service's whole lifecycle wiring, as a function so a test can build
 // the Microservice production builds rather than restate which callback runs when.
 func lifecycleCallbacks() core.LifecycleCallbacks {
@@ -412,6 +422,9 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	if err := configureSaml(IdentityManager, os.Getenv); err != nil {
 		return err
 	}
+	if err := configureScim(IdentityManager, os.Getenv); err != nil {
+		return err
+	}
 	if err := IdentityManager.Initialize(ctx, refreshKV, codesKV); err != nil {
 		return explainSeedRefusal(err)
 	}
@@ -455,7 +468,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	registerSsoHandlersIfEnabled()
 
 	// The SCIM address (Preview), only when the operator opts in.
-	if err := registerScimHandlerIfEnabled(secretStore, os.Getenv); err != nil {
+	if err := registerScimHandlerIfEnabled(secretStore); err != nil {
 		return err
 	}
 

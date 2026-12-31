@@ -151,11 +151,20 @@ Qué debes saber al usar una:
 
 Con SCIM, un proveedor mantiene al día en DeviceChain las personas y los grupos de un inquilino. Es una Preview y está desactivada de forma predeterminada. Como todo inicio de sesión único, necesita la dirección pública de la instancia, y se activa al asignar `true` a `functionalAreas.user-management.scimPreview`. Hazlo solo cuando **todos** los pods de user-management ejecuten una versión que la incluya.
 
-Un directorio pertenece a una conexión y a su único inquilino:
+Un directorio pertenece a una conexión, OpenID Connect o SAML, y a su único inquilino. Se gestiona mediante la API de administración:
+
+1. `createScimDirectory` devuelve la dirección que hay que introducir en el proveedor.
+2. `issueScimToken` devuelve un token para el proveedor, válido de 1 a 365 días. Su valor se muestra una sola vez. Dos tokens pueden funcionar a la vez, así que emite el siguiente antes de que caduque el anterior, cámbialo en el proveedor y después revoca el antiguo.
+3. Cuando el proveedor haya enviado sus personas y grupos, `setScimGrants` hace que los grupos del directorio decidan los roles. Un grupo se asocia a una asignación de rol por su identificador externo. Hasta entonces, el directorio no da acceso a nadie.
+
+Qué debes saber al usar uno:
 
 - **Una conexión con un directorio no sirve a un segundo inquilino.** Añadirlo se rechaza. Usa otra conexión para otros inquilinos.
-- **Quitar el inquilino de la conexión retira el directorio.** Esto elimina el directorio con sus tokens, usuarios y grupos, y no se puede deshacer. El acceso que la conexión dio en ese inquilino se desactiva. Las cuentas de DeviceChain de las personas se conservan.
-- **El inquilino de una conexión SAML no se puede cambiar**, así que su directorio se retira eliminando la conexión.
+- **`revokeScimToken` detiene al proveedor de inmediato.** Lo que el directorio ya dio se mantiene.
+- **`deleteScimDirectory` elimina el directorio con sus tokens, usuarios y grupos**, y no se puede deshacer. Se confirma con el identificador o el nombre de la conexión. Si los grupos del directorio decidían los roles, el acceso que dieron se desactiva. La conexión conserva sus vínculos con cuentas y, en SAML, sus certificados. Las cuentas de DeviceChain de las personas se conservan.
+- **En una conexión OpenID Connect, después vuelven a decidir los roles los inicios de sesión.** Una persona a la que el proveedor todavía deja iniciar sesión puede recuperar el acceso, también si el directorio la había quitado.
+- **Quitar el inquilino de una conexión OpenID Connect, o eliminar una conexión, también elimina su directorio.**
+- **Revocar un token y eliminar un directorio funcionan también con SCIM desactivado**, así que siempre puedes cerrar el acceso.
 
 ### Alertas {#alerts}
 

@@ -13,15 +13,20 @@ import (
 	"gorm.io/gorm"
 )
 
+func migrateScim(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, schema.NewScimMigration().Migrate(db))
+	require.NoError(t, schema.NewScimGrantsMigration().Migrate(db))
+	require.NoError(t, schema.NewScimUserMigration().Migrate(db))
+	require.NoError(t, schema.NewScimGroupMigration().Migrate(db))
+	require.NoError(t, schema.NewScimLeaverMigration().Migrate(db))
+}
+
 func scimLogin(t *testing.T) (*ssoEnv, *iam.ScimDirectory, string, *iam.ScimUser) {
 	t.Helper()
 	ctx := t.Context()
 	e := newSsoEnv(t)
-	db := e.sysDB()
-	require.NoError(t, db.AutoMigrate(&iam.ScimDirectory{}, &iam.ScimToken{}))
-	require.NoError(t, schema.NewScimUserMigration().Migrate(db))
-	require.NoError(t, schema.NewScimGroupMigration().Migrate(db))
-	require.NoError(t, schema.NewScimLeaverMigration().Migrate(db))
+	migrateScim(t, e.sysDB())
 	e.tenantRole(t, "reader", "device:read")
 	e.tenantRole(t, "writer", "device:write")
 	e.jit(t, "acme-idp", true, "writer")
@@ -213,4 +218,18 @@ func TestScimDeleteAfterResolution(t *testing.T) {
 	require.True(t, deleted)
 	require.Empty(t, l.Code)
 	require.False(t, e.membership(t, newcomer, "acme").Enabled)
+}
+
+// Without the directory the connection's own rules decide again, for the people it held as well.
+func TestScimSignInsDecideAgainAfterTheDirectoryIsDeleted(t *testing.T) {
+	e, d, _, _ := scimLogin(t)
+	e.mapping(t, "acme-idp", "acme", "ops", "writer")
+	require.NoError(t, e.sysDB().Model(d).Update("grants_from_scim", true).Error)
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+	require.Nil(t, e.membership(t, newcomer, "acme"))
+	done, err := e.m.DeleteScimDirectory(t.Context(), "acme-idp", "acme-idp")
+	require.NoError(t, err)
+	require.True(t, done)
+	e.signInOK(t, "acme-idp", "nia", newcomer)
+	require.Equal(t, []string{"writer"}, roleTokensOf(e.membership(t, newcomer, "acme")))
 }

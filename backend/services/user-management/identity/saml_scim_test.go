@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/devicechain-io/dc-user-management/iam"
-	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,11 +24,7 @@ type samlDirectory struct {
 func newSamlDirectory(t *testing.T) *samlDirectory {
 	t.Helper()
 	e := &samlDirectory{samlEnv: newOpenSamlEnv(t)}
-	db := e.sysDB()
-	require.NoError(t, db.AutoMigrate(&iam.ScimDirectory{}, &iam.ScimToken{}))
-	require.NoError(t, schema.NewScimUserMigration().Migrate(db))
-	require.NoError(t, schema.NewScimGroupMigration().Migrate(db))
-	require.NoError(t, schema.NewScimLeaverMigration().Migrate(db))
+	migrateScim(t, e.sysDB())
 	conn := e.detail().Connection
 	_, err := e.store.AddIdpDomain(e.ctx, conn.ID, "crew.example", "op")
 	require.NoError(t, err)

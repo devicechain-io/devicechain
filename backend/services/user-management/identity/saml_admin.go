@@ -19,7 +19,7 @@ import (
 
 // ErrSamlOff refuses a change that would add SAML trust while the Preview is switched off.
 // Withdrawing trust is never refused for this reason.
-var ErrSamlOff = errors.New("SAML connections are not switched on for this instance")
+var ErrSamlOff error = &featureOffError{"SAML connections are not switched on for this instance"}
 
 // SetSamlPreview switches SAML connections on. Off, the default, none can be created and none
 // can gain trust.

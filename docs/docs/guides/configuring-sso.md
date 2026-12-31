@@ -151,11 +151,20 @@ What to know when you run one:
 
 With SCIM, a provider keeps the people and groups of one tenant up to date in DeviceChain. It is a Preview and off by default. Like all single sign-on it needs the instance's public address, and setting `functionalAreas.user-management.scimPreview` to `true` switches it on. Do that only after **every** user-management pod runs a release that has it.
 
-A directory belongs to one connection and its one tenant:
+A directory belongs to one connection, OpenID Connect or SAML, and to its one tenant. You run it through the administration API:
+
+1. `createScimDirectory` returns the address to enter at the provider.
+2. `issueScimToken` returns a token for the provider, for 1 to 365 days. Its value is shown only once. Two tokens can work at the same time, so issue the next one before the old one expires, change it at the provider, then revoke the old one.
+3. When the provider has sent its people and groups, `setScimGrants` lets the directory's groups decide the roles. A group is matched to a role mapping by its external ID. Before that, the directory gives nobody access.
+
+What to know when you run one:
 
 - **A connection with a directory serves no second tenant.** Adding one is refused. Use another connection for other tenants.
-- **Removing the tenant from the connection retires the directory.** This deletes the directory with its tokens, users and groups, and it cannot be undone. The access the connection gave in that tenant is switched off. The people's DeviceChain accounts stay.
-- **The tenant of a SAML connection cannot be changed**, so its directory is retired by deleting the connection.
+- **`revokeScimToken` stops the provider at once.** What the directory already gave stays.
+- **`deleteScimDirectory` deletes the directory with its tokens, users and groups**, and it cannot be undone. You confirm it with the ID or the name of the connection. If the directory's groups decided the roles, the access they gave is switched off. The connection keeps its account links and, for SAML, its certificates. The people's DeviceChain accounts stay.
+- **On an OpenID Connect connection, sign-ins decide the roles again after that.** A person the provider still lets sign in can get access back, also one the directory had removed.
+- **Removing the tenant from an OpenID Connect connection, or deleting a connection, deletes its directory too.**
+- **Revoking a token and deleting a directory also work while SCIM is switched off**, so you can always close access.
 
 ### Alerts {#alerts}
 

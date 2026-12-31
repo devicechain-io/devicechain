@@ -18,21 +18,23 @@ import (
 	"github.com/devicechain-io/dc-microservice/rdb/sqlitetest"
 	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/devicechain-io/dc-user-management/iam"
+	"github.com/devicechain-io/dc-user-management/identity"
 	"github.com/devicechain-io/dc-user-management/schema"
 	"github.com/stretchr/testify/require"
 )
 
 const scimIssuer = "https://iot.example.com/api/user-management"
 
-func scimSwitch(t *testing.T, value string) func(string) string {
-	return func(name string) string {
+func switchScim(t *testing.T, value string) {
+	t.Helper()
+	require.NoError(t, configureScim(IdentityManager, func(name string) string {
 		require.Equal(t, "DC_SCIM_PREVIEW", name, "the chart sets this name")
 		return value
-	}
+	}))
 }
 
 // The SCIM address is served on an instance that has a public address and opted in, on the
-// public side only. A value nobody can have meant stops the service, with or without an address.
+// public side only. A value nobody can have meant stops the service.
 func TestScimIsServedOnlyWhereItIsSwitchedOn(t *testing.T) {
 	paths := []string{"/scim/v2", "/scim/v2/", "/scim/v2/1/Users"}
 	for _, c := range []struct {
@@ -45,7 +47,8 @@ func TestScimIsServedOnlyWhereItIsSwitchedOn(t *testing.T) {
 		registerKeyHandlers()
 		registerOAuthHandlersIfEnabled()
 		registerSsoHandlersIfEnabled()
-		require.NoError(t, registerScimHandlerIfEnabled(nil, scimSwitch(t, c.value)))
+		switchScim(t, c.value)
+		require.NoError(t, registerScimHandlerIfEnabled(nil))
 		for _, path := range paths {
 			require.Equal(t, c.served, registeredPattern(ms, path) != "", "%+v %s", c, path)
 			w := httptest.NewRecorder()
@@ -55,11 +58,8 @@ func TestScimIsServedOnlyWhereItIsSwitchedOn(t *testing.T) {
 			require.Empty(t, pattern, path)
 		}
 	}
-	for _, issuer := range []string{scimIssuer, ""} {
-		for _, bad := range []string{"TRUE", "1", "yes"} {
-			newUserManagementForRoutes(t, issuer)
-			require.Error(t, registerScimHandlerIfEnabled(nil, scimSwitch(t, bad)), bad)
-		}
+	for _, bad := range []string{"TRUE", "1", "yes"} {
+		require.Error(t, configureScim(&identity.Manager{}, func(string) string { return bad }), bad)
 	}
 }
 
@@ -95,8 +95,10 @@ func TestScimAsksTheIdentityStore(t *testing.T) {
 	id, raw, err := store.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
 	require.NoError(t, err)
 
-	require.NoError(t, registerScimHandlerIfEnabled(keys, scimSwitch(t, "true")))
+	switchScim(t, "true")
+	require.NoError(t, registerScimHandlerIfEnabled(keys))
 	path := fmt.Sprintf("/scim/v2/%d/ServiceProviderConfig", d.ID)
+	require.Equal(t, scimIssuer+path, identity.ScimEndpoint(scimIssuer, d.ID)+"/ServiceProviderConfig", "what the operator is shown is what is served")
 	get := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		r.Header.Set("Authorization", "Bearer "+raw)
