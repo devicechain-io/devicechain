@@ -10,6 +10,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Combobox } from './combobox';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './dropdown-menu';
+import { Select, SelectItem } from './select';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -36,6 +38,39 @@ async function chooseInFirst() {
 }
 
 describe('focus after a popover closes', () => {
+  it.each(['menu', 'select'])('keeps the search field focused after choosing from a %s', async (kind) => {
+    render(<>
+      {kind === 'menu' ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger>Export</DropdownMenuTrigger>
+          <DropdownMenuContent><DropdownMenuItem>Copy JSON</DropdownMenuItem></DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <Select ariaLabel="Width" value="wide" onChange={vi.fn()}>
+          <SelectItem value="wide">Wide</SelectItem>
+          <SelectItem value="narrow">Narrow</SelectItem>
+        </Select>
+      )}
+      <Picker name="Next" />
+    </>);
+    const button = kind === 'menu' ? trigger('Export') : screen.getByRole('combobox');
+    fireEvent.pointerDown(button, { button: 0, pointerType: 'mouse' });
+    fireEvent.pointerUp(button, { pointerType: 'mouse' });
+    await settle();
+    if (kind === 'menu') {
+      fireEvent.click(screen.getByRole('menuitem'));
+    } else {
+      const option = screen.getByRole('option', { name: 'Narrow' });
+      fireEvent.pointerDown(option, { pointerType: 'mouse' });
+      fireEvent.pointerUp(option, { pointerType: 'mouse' });
+    }
+    fireEvent.click(trigger('Next'));
+    const search = screen.getByRole('textbox');
+    expect(document.activeElement).toBe(search);
+    await settle();
+    expect(document.activeElement).toBe(search);
+  });
+
   it('leaves the next popover open when it was opened before the focus came back', async () => {
     render(<><Picker name="First" /><Picker name="Second" /></>);
     await chooseInFirst();
