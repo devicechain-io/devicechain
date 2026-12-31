@@ -640,8 +640,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					stats := pool.Stats()
 					return stats.MaxOpenConnections > 0 && stats.InUse+config.PoolHeadroom >= stats.MaxOpenConnections
 				}
-				// Rollout supplies the operator-approved authorities. Empty denies all.
-				ParquetWorker = parquet.NewWorker(Microservice, Api, pressure, nil, vault)
+				ParquetWorker = parquet.NewWorker(Microservice, Api, pressure, Configuration.ParquetExport.Hosts, vault)
 				if err := ParquetWorker.Initialize(ctx); err != nil {
 					return err
 				}
