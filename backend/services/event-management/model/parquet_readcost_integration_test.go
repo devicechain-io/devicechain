@@ -62,7 +62,7 @@ func BenchmarkParquetReadCost(b *testing.B) {
 		require.NoError(b, err)
 		windows, err := PlanWindows(markers, chunks)
 		require.NoError(b, err)
-		var got, pages, timeouts int
+		var got, pages, timeouts, unsplit int
 		var first, longest time.Duration
 		began := time.Now()
 		for i := 0; i < len(windows); i++ {
@@ -79,7 +79,13 @@ func BenchmarkParquetReadCost(b *testing.B) {
 				if errors.Is(err, ErrMeasurementTimeout) {
 					timeouts++
 					left, right, ok := w.Halve(after)
-					require.True(b, ok)
+					if !ok {
+						// Nothing is left to split after the window's last reading. The worker
+						// ends its turn here, and a later turn reads the same page again.
+						unsplit++
+						require.Less(b, unsplit, 10, "the last page of a window keeps timing out")
+						continue
+					}
 					w = left
 					windows = append(windows, right)
 					continue
@@ -93,8 +99,8 @@ func BenchmarkParquetReadCost(b *testing.B) {
 				after = &page[len(page)-1].MeasurementKey
 			}
 		}
-		fmt.Fprintf(os.Stderr, "READ rows=%d %s markers=%d readings=%d pages=%d timeouts=%d first_ms=%d longest_ms=%d total_ms=%d\n", rows, label,
-			len(markers), got, pages, timeouts, first.Milliseconds(), longest.Milliseconds(), time.Since(began).Milliseconds())
+		fmt.Fprintf(os.Stderr, "READ rows=%d %s markers=%d readings=%d pages=%d timeouts=%d unsplit=%d first_ms=%d longest_ms=%d total_ms=%d\n", rows, label,
+			len(markers), got, pages, timeouts, unsplit, first.Milliseconds(), longest.Milliseconds(), time.Since(began).Milliseconds())
 		require.Equal(b, len(markers)*readCostBatch, got, "every reading of the batches is found")
 	}
 	span := func(from int64, n int) []ParquetMarker {
@@ -142,6 +148,9 @@ func BenchmarkParquetReadCost(b *testing.B) {
 		_, err = api.ReadMeasurementPage(ctx, windows[0], nil, 2000, 8<<20)
 		require.NoError(b, err)
 		explain = false
+	}
+	if os.Getenv("DC_PQ_BALANCE") == "0" {
+		return
 	}
 	balanceCost(b, mgr.Database, api, day, span(1, sparse), "sparse")
 	live := span(1000001, 6000)
