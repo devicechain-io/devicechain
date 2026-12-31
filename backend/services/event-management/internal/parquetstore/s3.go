@@ -19,6 +19,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/logging"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
@@ -202,7 +203,13 @@ func safe(err error) error {
 		case 401, 403:
 			return ErrAccess
 		case 404:
-			return ErrNotFound
+			// A missing bucket or a wrong endpoint also answers 404. Only a
+			// missing object may lead to a file being written off.
+			var api smithy.APIError
+			if errors.As(err, &api) && api.ErrorCode() == "NoSuchKey" {
+				return ErrNotFound
+			}
+			return ErrOther
 		case 412:
 			return ErrExists
 		case 429, 503:

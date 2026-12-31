@@ -111,6 +111,10 @@ func TestBoundedGet(t *testing.T) {
 	c := local(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bucket/export/missing":
+			http.Error(w, "<Error><Code>NoSuchKey</Code><Message>secret</Message></Error>", 404)
+		case "/bucket/export/nobucket":
+			http.Error(w, "<Error><Code>NoSuchBucket</Code><Message>secret</Message></Error>", 404)
+		case "/bucket/export/nowhere":
 			http.Error(w, "secret", 404)
 		case "/bucket/export/denied":
 			http.Error(w, "secret", 403)
@@ -122,7 +126,7 @@ func TestBoundedGet(t *testing.T) {
 	b, err := c.Get(t.Context(), key, 4)
 	require.NoError(t, err)
 	require.Equal(t, "data", string(b))
-	for k, want := range map[string]error{"missing": ErrNotFound, "denied": ErrAccess, "chunked": ErrTooLarge, "big": ErrTooLarge} {
+	for k, want := range map[string]error{"missing": ErrNotFound, "nobucket": ErrOther, "nowhere": ErrOther, "denied": ErrAccess, "chunked": ErrTooLarge, "big": ErrTooLarge} {
 		b, err = c.Get(t.Context(), "export/"+k, 3)
 		require.Equal(t, want, err)
 		require.Nil(t, b)
