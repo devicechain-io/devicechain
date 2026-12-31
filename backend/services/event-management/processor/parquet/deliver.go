@@ -98,6 +98,7 @@ func (t *Turn) Deliver(store objectStore, key string, length int64, digest []byt
 	var putErr error
 	err = t.transfer(length, 0, func(ctx context.Context) error {
 		_, putErr = store.PutNew(ctx, key, data, sum)
+		t.pod.metrics.recordWrite(length, putErr)
 		return nil
 	})
 	if err != nil {

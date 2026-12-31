@@ -1385,6 +1385,32 @@ Notification escalation and clear pickup passes are failing
 
 **含义与处理方式.** For 10 minutes, the notification scheduler has reported hard failures while re-paging alarms or delivering pending clear notifications. Clear notifications may be delayed even though escalation already stopped. Check notification-management logs for announcing pending clears failed, channel reachability and credentials, and database errors. Partial passes that deliver clears and leave a backlog for the next tick do not trigger this alert.
 
+## `devicechain.parquet`
+
+### ParquetBacklogAtRisk {#parquetbacklogatrisk}
+
+**严重程度:** `warning` · **规则组:** `devicechain.parquet`
+
+Parquet 积压可能导致数据丢失或存储空间不足
+
+**含义与处理方式.** 待导出的读数将在一天内到期，或未启用清理策略且导出标记已占用超过 1 GiB。请检查暂停的导出和可用空间。
+
+### ParquetDeliveryBlocked {#parquetdeliveryblocked}
+
+**严重程度:** `warning` · **规则组:** `devicechain.parquet`
+
+Parquet 交付受阻
+
+**含义与处理方式.** 导出已挂起或逾期。请检查目标、权限和重试状态后再恢复交付。
+
+### ParquetPublishedLoss {#parquetpublishedloss}
+
+**严重程度:** `warning` · **规则组:** `devicechain.parquet`
+
+Parquet 导出发布的数据不完整
+
+**含义与处理方式.** 发布时部分读数已缺失。请检查已发布的缺口记录，并将导出延迟与保留期限进行比较。
+
 ## `devicechain.payload-decoder`
 
 ### PayloadDecoderFailuresHigh {#payloaddecoderfailureshigh}
