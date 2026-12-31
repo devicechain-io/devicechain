@@ -82,6 +82,9 @@ const (
 )
 
 type EventManagementConfiguration struct {
+	// ParquetExportEnabled is the instance opt-in for Preview capture.
+	ParquetExportEnabled bool
+
 	TsdbConfiguration config.MicroserviceDatastoreConfiguration
 
 	// AnchorSweepIntervalSeconds is how often the reconciliation sweep (ADR-044
