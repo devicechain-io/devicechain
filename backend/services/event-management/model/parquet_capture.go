@@ -18,12 +18,20 @@ import (
 // enrollment committed while the INSERT waited. The shared lock lasts through commit.
 // It is an advisory lock, not one on parquet_exports: a tenant purge deletes from that
 // table inside a long sweep, and must not hold up the inserts of every other tenant.
+//
+// devicechain.parquet says for this INSERT which tenants export: '|' is nobody, and '*' is
+// followed by an entry per tenant met so far, '|a|+' for one that exports and '|b|-' for one
+// that does not. It is started after the lock, so it knows an enrollment the INSERT waited
+// for, and no enrollment can change while it is in use. A lookup per reading instead has
+// cost up to a quarter of the insert throughput, even when nobody exports.
 var parquetBegin = fmt.Sprintf(`BEGIN
   IF current_setting('transaction_isolation') <> 'read committed' THEN
     RAISE EXCEPTION 'Parquet capture requires READ COMMITTED';
   END IF;
   PERFORM pg_catalog.pg_advisory_xact_lock_shared(%d);
   PERFORM nextval('"event-management".export_batch_seq');
+  PERFORM set_config('devicechain.parquet', CASE WHEN EXISTS (
+    SELECT FROM "event-management".parquet_exports WHERE enabled) THEN '*' ELSE '|' END, true);
   RETURN NULL;
 END;`, parquetWriterKey)
 
@@ -35,12 +43,31 @@ func lockParquetWriters(tx *gorm.DB) error {
 	return tx.Exec("SELECT pg_advisory_xact_lock(?)", parquetWriterKey).Error
 }
 
-const parquetStamp = `BEGIN
+// parquetLookup runs for the first row of each tenant, and for a row whose batch_id the
+// caller supplied, which it erases. An empty setting means that parquet_begin did not run, as
+// for an INSERT straight into a chunk: no marker would follow, so an exporting tenant's row
+// is refused.
+const parquetLookup = `DECLARE
+  known text := coalesce(current_setting('devicechain.parquet', true), '');
+  exporting boolean;
+BEGIN
   NEW.batch_id := NULL;
-  IF EXISTS (SELECT FROM "event-management".parquet_exports
-             WHERE tenant_id = NEW.tenant_id AND enabled) THEN
-    NEW.batch_id := currval('"event-management".export_batch_seq');
+  IF known <> '|' AND strpos(known, '|' || NEW.tenant_id || '|') = 0 THEN
+    exporting := EXISTS (SELECT FROM "event-management".parquet_exports
+                         WHERE tenant_id = NEW.tenant_id AND enabled);
+    IF known <> '' THEN
+      PERFORM set_config('devicechain.parquet', known || '|' || NEW.tenant_id || CASE WHEN exporting THEN '|+' ELSE '|-' END, true);
+    ELSIF exporting THEN
+      RAISE EXCEPTION 'Parquet capture was bypassed: insert into measurement_events, not into one of its chunks';
+    END IF;
   END IF;
+  RETURN NEW;
+END;`
+
+// parquetStamp runs for every reading of an exporting tenant, after parquet_lookup by name.
+// It has no search_path setting, which costs more than all it does, and so names no operator.
+const parquetStamp = `BEGIN
+  NEW.batch_id := pg_catalog.currval('"event-management".export_batch_seq');
   RETURN NEW;
 END;`
 
@@ -54,28 +81,43 @@ END;`
 
 const parquetMeasurements = `"event-management"."measurement_events"`
 
-var parquetTriggers = []struct{ name, timing, clause, body string }{
-	{"parquet_begin", "BEFORE", "FOR EACH STATEMENT", parquetBegin},
-	{"parquet_stamp", "BEFORE", "FOR EACH ROW", parquetStamp},
-	{"parquet_mark", "AFTER", "REFERENCING NEW TABLE AS inserted_rows FOR EACH STATEMENT", parquetMark},
+const (
+	parquetKnown  = `current_setting('devicechain.parquet'::text, true)`
+	parquetTenant = `(('|'::text || (new.tenant_id)::text) || `
+	parquetPath   = `search_path=""`
+)
+
+// def creates the trigger, spelled as pg_get_triggerdef answers it on every supported major,
+// so that the WHEN clause can be compared too. PostgreSQL fires row triggers by name.
+var parquetTriggers = []struct{ name, def, config, body string }{
+	{"parquet_begin", `BEFORE INSERT ON "event-management".measurement_events FOR EACH STATEMENT`, parquetPath, parquetBegin},
+	{"parquet_lookup", `BEFORE INSERT ON "event-management".measurement_events FOR EACH ROW ` +
+		`WHEN (((new.batch_id IS NOT NULL) OR ((` + parquetKnown + ` IS DISTINCT FROM '|'::text) AND ` +
+		`(strpos(COALESCE(` + parquetKnown + `, ''::text), ` + parquetTenant + `'|'::text)) = 0))))`, parquetPath, parquetLookup},
+	{"parquet_mark", `AFTER INSERT ON "event-management".measurement_events REFERENCING NEW TABLE AS inserted_rows FOR EACH STATEMENT ` +
+		`WHEN ((strpos(` + parquetKnown + `, '|+'::text) > 0))`, parquetPath, parquetMark},
+	{"parquet_stamp", `BEFORE INSERT ON "event-management".measurement_events FOR EACH ROW ` +
+		`WHEN ((strpos(` + parquetKnown + `, ` + parquetTenant + `'|+'::text)) > 0))`, "", parquetStamp},
 }
 
-// Compare the actual bodies too, so a restart after a function change repairs
-// the installation. pg_trigger masks: INSERT=4, BEFORE=2, ROW=1.
+// Compare the actual definitions and bodies, so a restart after a change to either repairs
+// the installation.
 func requireParquetCapture(db *gorm.DB) error {
 	var ready bool
-	err := db.Raw(`SELECT count(*) = 3 AS ready
+	var args []any
+	for _, trigger := range parquetTriggers {
+		args = append(args, trigger.name, "CREATE TRIGGER "+trigger.name+" "+trigger.def, trigger.config, trigger.body)
+	}
+	err := db.Raw(`SELECT count(*) = 4 AS ready
 		FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
 		JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+		JOIN (VALUES (?,?,?,?), (?,?,?,?), (?,?,?,?), (?,?,?,?)) want(name, def, config, body) ON want.name=t.tgname
 		WHERE t.tgrelid='"event-management".measurement_events'::regclass
-		  AND t.tgenabled='O' AND t.tgqual IS NULL AND t.tgnargs=0 AND NOT t.tgisinternal
+		  AND t.tgenabled='O' AND t.tgnargs=0 AND NOT t.tgisinternal
 		  AND p.pronamespace='"event-management"'::regnamespace AND p.proname=t.tgname
 		  AND l.lanname='plpgsql' AND p.provolatile='v' AND NOT p.prosecdef
-		  AND p.proconfig=ARRAY['search_path=""']
-		  AND ((t.tgname='parquet_begin' AND t.tgtype=6 AND p.prosrc=?)
-		    OR (t.tgname='parquet_stamp' AND t.tgtype=7 AND p.prosrc=?)
-		    OR (t.tgname='parquet_mark' AND t.tgtype=4 AND t.tgnewtable='inserted_rows' AND p.prosrc=?))`,
-		parquetBegin, parquetStamp, parquetMark).Scan(&ready).Error
+		  AND coalesce(array_to_string(p.proconfig, ','), '')=want.config
+		  AND split_part(pg_catalog.pg_get_triggerdef(t.oid), ' EXECUTE FUNCTION ', 1)=want.def AND p.prosrc=want.body`, args...).Scan(&ready).Error
 	if err != nil {
 		return err
 	}
@@ -97,16 +139,18 @@ func reconcileParquetCapture(db *gorm.DB, enabled bool) error {
 		return err
 	}
 	// Serving pods own the schema, including the sequence. INVOKER needs no
-	// privilege elevation. Replace all three atomically between writers.
+	// privilege elevation. Replace all of them atomically between writers.
 	return rdb.AlterBusyTable(ctx, db, parquetMeasurements, func(tx *gorm.DB) error {
 		for _, trigger := range parquetTriggers {
-			fn := `"event-management".` + trigger.name + "()"
+			fn, config := `"event-management".`+trigger.name+"()", ""
+			if trigger.config != "" {
+				config = "SET search_path = ''"
+			}
 			for _, stmt := range []string{
 				"CREATE OR REPLACE FUNCTION " + fn + ` RETURNS trigger LANGUAGE plpgsql
-					VOLATILE SECURITY INVOKER SET search_path = '' AS $$` + trigger.body + "$$",
+					VOLATILE SECURITY INVOKER ` + config + ` AS $$` + trigger.body + "$$",
 				"DROP TRIGGER IF EXISTS " + trigger.name + " ON " + parquetMeasurements,
-				"CREATE TRIGGER " + trigger.name + " " + trigger.timing + " INSERT ON " + parquetMeasurements +
-					" " + trigger.clause + " EXECUTE FUNCTION " + fn,
+				"CREATE TRIGGER " + trigger.name + " " + trigger.def + " EXECUTE FUNCTION " + fn,
 			} {
 				if err := tx.Exec(stmt).Error; err != nil {
 					return err

@@ -6,6 +6,7 @@
 package model
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -219,6 +220,16 @@ func TestIntegrationParquetInstallation(t *testing.T) {
 		RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`).Error)
 	require.ErrorIs(t, enroll(), ErrParquetCapture)
 	require.NoError(t, reconcileParquetCapture(db, true))
+	// The right function behind a WHEN clause that skips every row captures nothing.
+	for _, stmt := range []string{
+		`DROP TRIGGER parquet_stamp ON "event-management".measurement_events`,
+		`CREATE TRIGGER parquet_stamp BEFORE INSERT ON "event-management".measurement_events FOR EACH ROW
+			WHEN (NEW.batch_id IS NOT NULL) EXECUTE FUNCTION "event-management".parquet_stamp()`,
+	} {
+		require.NoError(t, db.Exec(stmt).Error)
+	}
+	require.ErrorIs(t, enroll(), ErrParquetCapture)
+	require.NoError(t, reconcileParquetCapture(db, true))
 	require.NoError(t, enroll())
 	require.NoError(t, db.Exec(`ALTER TABLE "event-management".measurement_events ADD COLUMN later_field bigint`).Error)
 	require.NoError(t, requireParquetCapture(db))
@@ -312,4 +323,82 @@ func TestIntegrationParquetCapture(t *testing.T) {
 	}
 	require.Equal(t, []int64{2, 3, 1, 1, 1, 1, 2}, counts)
 	require.Equal(t, markers[5].BatchID, markers[6].BatchID)
+}
+
+// One statement with many tenants, few or all of them exporting: every reading of an exporting
+// tenant has its batch and marker, nobody else's has, and a batch_id from the caller is erased.
+func TestIntegrationParquetCaptureTenants(t *testing.T) {
+	api := newPostgresApi(t, freshInstance(t, "ittenants"))
+	db := systemDB(api.RDB)
+	require.NoError(t, reconcileParquetCapture(db, true))
+	enable := func(from, to int) {
+		t.Helper()
+		require.NoError(t, db.Exec(`INSERT INTO "event-management".parquet_exports
+			(tenant_id, token, enabled, coverage_start, revision, incarnation, delivery, generation)
+			SELECT 't' || i, 'x' || i, true, now(), 1, '0001-01-01 UTC', 'ACTIVE', 1 FROM generate_series(?::int, ?::int) i`, from, to).Error)
+	}
+	day := 0
+	check := func(exporting int, known string) {
+		t.Helper()
+		// t1 begins t10, t begins them all and 1 ends t1: none may match the other's entry.
+		for _, load := range []string{
+			`INSERT INTO "event-management".measurement_events
+				(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value,batch_id)`,
+			`COPY`,
+		} {
+			day++
+			require.NoError(t, db.Exec(`DELETE FROM "event-management".parquet_markers`).Error)
+			rows := fmt.Sprintf(`SELECT v, '\x01'::bytea, convert_to(v || '/%d/' || n, 'UTF8'), 'd', 1,
+				'2025-06-01 01:00Z'::timestamptz + %d * interval '1 day', 'temp', 1::float8, CASE WHEN v < 't3' THEN -99 END
+				FROM (SELECT 't' || i FROM generate_series(1, 70) i UNION ALL VALUES ('t'), ('1'), ('other')) s(v), generate_series(1, 2) n`, day, day)
+			require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+				if load == "COPY" {
+					file := fmt.Sprintf("/tmp/pq-list-%d-%d", time.Now().UnixNano(), day)
+					if err := tx.Exec("COPY (" + rows + ") TO '" + file + "'").Error; err != nil {
+						return err
+					}
+					load = `COPY "event-management".measurement_events
+						(tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value,batch_id) FROM '` + file + "'"
+					rows = ""
+				}
+				if err := tx.Exec(load + " " + rows).Error; err != nil {
+					return err
+				}
+				var set string
+				require.NoError(t, tx.Raw(`SELECT left(current_setting('devicechain.parquet', true), 1)`).Scan(&set).Error)
+				require.Equal(t, known, set)
+				return nil
+			}))
+			var got struct{ Stored, Tagged, Wrong, Unmarked, Markers int }
+			require.NoError(t, db.Raw(`SELECT count(*) AS stored, count(m.batch_id) AS tagged,
+				count(*) FILTER (WHERE (m.batch_id IS NOT NULL) <> (e.tenant_id IS NOT NULL) OR m.batch_id < 0) AS wrong,
+				count(*) FILTER (WHERE e.tenant_id IS NOT NULL AND k.count IS DISTINCT FROM 2) AS unmarked,
+				(SELECT count(*) FROM "event-management".parquet_markers) AS markers
+				FROM "event-management".measurement_events m
+				LEFT JOIN "event-management".parquet_exports e ON e.tenant_id = m.tenant_id AND e.enabled
+				LEFT JOIN "event-management".parquet_markers k ON k.tenant_id = m.tenant_id AND k.batch_id = m.batch_id
+				WHERE m.occurred_time = '2025-06-01 01:00Z'::timestamptz + ? * interval '1 day'`, day).Scan(&got).Error)
+			require.Equal(t, struct{ Stored, Tagged, Wrong, Unmarked, Markers int }{146, 2 * exporting, 0, 0, exporting}, got, load)
+		}
+	}
+	check(0, "|")
+	enable(1, 1)
+	check(1, "*")
+	enable(2, 70)
+	check(70, "*")
+
+	// Without the statement trigger an exporting tenant's reading is refused, not lost.
+	var chunk string
+	require.NoError(t, db.Raw(`SELECT c::text FROM show_chunks('"event-management".measurement_events') c LIMIT 1`).Scan(&chunk).Error)
+	direct := func(tenant string) error {
+		return db.Connection(func(tx *gorm.DB) error {
+			if err := tx.Exec("DISCARD ALL").Error; err != nil {
+				return err
+			}
+			return tx.Exec(`INSERT INTO `+chunk+` (tenant_id,event_id,payload_id,device_token,event_type,occurred_time,name,value)
+				SELECT ?, '\x01', '\x77', 'd', 1, min(occurred_time), 'temp', 1 FROM `+chunk, tenant).Error
+		})
+	}
+	require.ErrorContains(t, direct("t1"), "Parquet capture was bypassed")
+	require.NoError(t, direct("other"))
 }
