@@ -37,7 +37,7 @@ in with SSO**. If your account belongs to several tenants, the viewer asks you t
 Each choice shows the tenant name with the tenant ID below it. If two names match, use the IDs
 to tell them apart. A tenant without a name appears by its ID.
 
-<GuideShot id="dash-signin" alt="The /dash sign-in card with an Email field holding sam.rivera@widgetlab.example, an empty Password field, a Sign in button, a Sign in with SSO button, and EN English and ES Español language buttons." />
+<GuideShot id="dash-signin" alt="The /dash sign-in card with an Email field holding sam.rivera@widgetlab.example, an empty Password field, a Sign in button, a Sign in with SSO button, and language buttons for English, Español, Deutsch and Simplified Chinese." />
 
 The viewer keeps its session in the page's memory only. It does not share the console's session:
 being signed in to the console does not sign you in here, and signing out of one leaves the other
@@ -50,14 +50,12 @@ open. Choose one to open it. If your access is limited to some of the tenant's c
 of devices, the list holds the published dashboards shared with those customers or groups;
 otherwise it holds every published dashboard in the tenant. The list shows the first 200, and says so when there are more.
 
-{/* TODO(screenshot): dash-list, the Your dashboards list above the token field. */}
-
-Below the list, you can also open a dashboard by its **Dashboard token**, which you can copy from its
+Below the list, you can also open a dashboard by its **Dashboard ID**, which you can copy from its
 page in the console: type it and choose **Load published**. The viewer fetches the version that was
 last published. A dashboard that has never been published cannot be opened here; the viewer asks
 you to have an author publish it.
 
-<GuideShot id="dash-load" alt="The Load a dashboard page. The Dashboard token field holds wl-gallery, with the hint Fetches the version of this dashboard that was last published, and a Load published button. Below, under Or paste an exported definition, are a Definition (JSON) box, a Binding manifest (JSON, optional) box with a sample of its shape, and a Render button. The header has the language buttons and Sign out." />
+<GuideShot id="dash-load" alt="The Load a dashboard page. Your dashboards lists Widget Lab and Widget Lab — Stress, each with its description. The Dashboard ID field holds wl-gallery, with the hint Fetches the version of this dashboard that was last published, and a Load published button. Below, under Or paste an exported definition, are a Definition (JSON) box, a Binding manifest (JSON, optional) box with a sample of its shape, and a Render button. The header has the language buttons and Sign out." />
 
 The lower half takes a dashboard you exported from the console instead: paste the definition and,
 optionally, a binding manifest that points its slots at particular devices, then choose **Render**.
@@ -67,11 +65,11 @@ See [Exporting](/user-guide/dashboards#exporting) and, for binding manifests,
 ## The board
 
 The loaded board fills the page under a slim header. The header shows the dashboard's title, the
-time range and **Pause** (see [Time range and pause](#time-range-and-pause)) and a connection
-indicator, and offers the language switch, **Dark theme** (or **Light theme**), **Change**, which
+time range with **Custom range** and **Pause** (see [Time range and pause](#time-range-and-pause)), a connection
+indicator and the time of the last update. It has **Refresh data** and **Download board data**, and offers the language switch, **Dark theme** (or **Light theme**), **Change**, which
 returns to the load form, and **Sign out**.
 
-<GuideShot id="dash-view" alt="The Widget Lab board in the /dash viewer, light theme. The header shows Widget Lab, the time ranges 15m, 1h (selected), 6h, 24h and 7d, a Pause button, a Live indicator, and the buttons English, Español, Dark theme, Change and Sign out. Below: a title card, a temperature readout, a temperature gauge, an Active alarms count, an image, a line chart of temperature and humidity marked 15m, and a Latest values table." />
+<GuideShot id="dash-view" alt="The Widget Lab board in the /dash viewer, light theme. The header shows Widget Lab, the time ranges 15m, 1h (selected), 6h, 24h and 7d, Custom range, a Pause button, a Live indicator, when the board was last updated, Refresh data and Download board data, the language buttons, Dark theme, Change and Sign out. Below: a title card, a temperature readout, a temperature gauge, an Active alarms count, an image, a line chart of temperature and humidity marked 15m, and a Latest values table." />
 
 The widgets are live: values, charts and alarms update as data arrives. The connection indicator
 reads **Live** while the board's live connection is up; a device that is merely quiet does not change
@@ -182,7 +180,7 @@ There is no sign-out control in kiosk mode, so a wall display stays on its board
 time-range or pause controls either, but a board opened with `paused=1` still shows its **Paused**
 badge beside the connection indicator, so a frozen wall display says so.
 
-<GuideShot id="dash-kiosk" alt="The Widget Lab board in kiosk mode: no header, a Live indicator in the top left corner, a Fullscreen button in the top right corner, and the title card and the same live widgets below." />
+<GuideShot id="dash-kiosk" alt="The Widget Lab board in kiosk mode: no header. A Live indicator, the time of the last update, Refresh data and Download board data are in the top left corner, and a Fullscreen button is in the top right corner. Below are the title card and the same live widgets." />
 
 ### Play a dashboard broadcast {#broadcast-kiosk}
 

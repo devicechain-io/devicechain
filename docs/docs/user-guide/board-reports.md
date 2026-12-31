@@ -3,6 +3,8 @@ title: Board reports
 sidebar_position: 18.5
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Board reports {#board-reports}
 
 A **board report** is a published dashboard sent by email on a schedule: every Monday morning, on the first of the month, every day at the end of a shift. This chapter shows how to set one up, how to stop one you no longer want, and how to find out why somebody did not get it. Board reports are a preview and may change in a minor release.
@@ -30,15 +32,19 @@ Choose **Monitor → Board reports**. You see the reports you set up and the one
 | **Next sending** | The next time it is sent, in your own time zone. A dash means that nothing is planned. |
 | **Status** | **Active**, **Paused**, or **Must be saved again** (see [below](#renew)). **Stopped for you** means that you do not receive it. |
 
+<GuideShot id="board-reports-list" alt="The Board reports page with one report, Lobby climate, weekly, for the dashboard lobby-climate. It shows the owner's address, the schedule Monday at 07:00 (America/Chicago), the next sending and an Active badge, with a menu button at the end of the row. A New report button is at the top right." />
+
 ## Create a report {#create}
 
-1. Choose **New report** and give it a name and a token.
+1. Choose **New report** and give it a name and an ID.
 2. Pick the dashboard. Only published dashboards are offered, and each sending uses the version published at that time.
 3. Choose how often it repeats: **Daily**, **Weekly**, **Monthly**, or **Custom** for a cron expression. A report is sent at most once a day.
 4. Set the time and the time zone. A monthly report set to the 29th, 30th or 31st is not sent in a month without that day.
 5. Check the period covered: 1 day, 7 days or 31 days. Choosing **Daily**, **Weekly** or **Monthly** sets the matching one, and you can pick another.
 6. Pick the mail channel and the recipients, at most 20.
 7. Choose **Create report**, then **Send me a test** in the report's menu to see it as it will look. A test goes to you alone, at most five times an hour.
+
+<GuideShot id="board-report-new" alt="The New report drawer, filled in: Name Lobby climate, monthly, the ID made from it, the dashboard Lobby climate, Repeat set to Weekly, Time 7:00 AM, Weekdays Monday, a time zone, Period covered 7 days and the mail channel Facilities mail. Below are the recipient's address, a note that everybody on the list gets the same report, and a Create report button." />
 
 :::warning The recipients see what you may see
 The report is read with **your** rights at the time it is sent, and everybody on the list gets the same mail. Do not add somebody who should not see those readings.

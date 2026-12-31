@@ -2,6 +2,8 @@
 title: Geocercas
 ---
 
+import GuideShot from '@site/src/components/GuideShot';
+
 # Geocercas
 
 Una **geocerca** es un contorno con nombre sobre la superficie de la Tierra. Los dispositivos reportan dónde están, y las reglas de detección preguntan si una posición reportada está dentro de una geocerca. Las dos mitades cambian con el tiempo — *dónde estaba el dispositivo* y *cuál era la geocerca* —, así que una respuesta honesta depende de comparar la versión correcta de cada una.
@@ -117,9 +119,15 @@ Un marco local es un origen (latitud, longitud y altura sobre el elipsoide WGS84
 
 Cada cambio del origen o del rumbo añade una **revisión**, y las 200 más recientes siguen siendo legibles. Una caja conserva la revisión con la que se guardó, así que mover o eliminar un marco nunca mueve una geocerca en vigor. Al eliminar un marco se eliminan también sus revisiones, y no se rechaza porque haya una caja dibujada en él. Una versión posterior puede rechazarlo mientras otra cosa use el marco. Para llevar una caja a la posición actual del marco, cambia uno de sus números en la consola o vuelve a enviar su documento a través de GraphQL.
 
+<GuideShot id="local-frame-revisions" alt="La pestaña de revisiones del marco local Loading dock. Una tabla enumera dos ubicaciones, la más reciente primero, cada una con la fecha en que se guardó, su latitud, longitud, altura sobre el elipsoide y el rumbo del eje y. La revisión 2 cambió el rumbo de 0 a 12 grados." />
+
 ### Dibujar una caja {#box-fence}
 
-En una geocerca nueva, elige **Caja en un marco local**, selecciona el marco e introduce el centro, el rumbo y el tamaño. El contorno aparece en el mapa mientras escribes. A través de GraphQL, el tipo es `BOX_3D`:
+En una geocerca nueva, elige **Caja en un marco local**, selecciona el marco e introduce el centro, el rumbo y el tamaño. El contorno aparece en el mapa mientras escribes.
+
+<GuideShot id="geofences-new-box" alt="El panel Nueva geocerca con la opción de caja en un marco local seleccionada. El marco local es Loading dock. Los campos contienen el centro x, y y z en metros, el rumbo y la profundidad, la anchura y la altura de la caja. Un mapa debajo muestra el contorno de la caja sobre el terreno." />
+
+A través de GraphQL, el tipo es `BOX_3D`:
 
 ```json
 {

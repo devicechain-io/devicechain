@@ -110,7 +110,7 @@ had already reached devices and how many had already finished.
 
 A cancelled batch is stamped with when it was called off and how many commands that stopped.
 
-<GuideShot id="batch-detail-cancelled" alt="The detail page of the set-setpoint batch, batch-setpoint-cancelled, with Device list, Partial fan-out allowed and Cancelled — 2 stopped badges and a Retry… button. The Summary shows Resolved 2, Accepted 2, Refused 0, and the line: Called off on 10/14/2026, 3:01:33 PM, which stopped 2 commands still held by the platform." />
+<GuideShot id="batch-detail-cancelled" alt="The detail page of the set-setpoint batch, batch-setpoint-cancelled, with Device list, Partial fan-out allowed and Cancelled — 2 stopped badges and a Retry… button. The Summary shows Resolved 2, Accepted 2, Refused 0, and a line saying when it was called off, which stopped 2 commands still held by the platform." />
 
 The badge and the summary keep the first cancellation's time and count. If the platform still holds
 commands for a cancelled batch, the button reads **Cancel again**, and cancelling again stops what is
