@@ -42,7 +42,7 @@
   "clear": "Leeren",
   "connection": "Verbindung",
   "definition": "Definition anzeigen",
-  "description": "Beantwortet Fragen, indem er mit Ihren eigenen Berechtigungen nachsieht. Er ändert nichts.",
+  "description": "Beantwortet Fragen, indem er mit Ihren eigenen Berechtigungen nachsieht. Von sich aus ändert er nichts.",
   "deviceType": "Typ",
   "disclosure": "Der Modellanbieter Ihrer Organisation erhält Ihre Frage mit allem, was Sie darin eingeben, dazu die Sprache der Konsole und feste Anweisungen. Was der Assistent nachsieht, wird ihm nie gesendet. Fragen und Antworten bleiben in diesem Browser-Tab und werden nach 15 Minuten ohne Nutzung gelöscht.",
   "draft": "Entwurf",

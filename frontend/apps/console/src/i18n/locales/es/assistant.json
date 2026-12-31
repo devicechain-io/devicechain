@@ -42,7 +42,7 @@
   "clear": "Borrar",
   "connection": "Conexión",
   "definition": "Mostrar la definición",
-  "description": "Responde preguntas consultando datos con tus propios permisos. No cambia nada.",
+  "description": "Responde preguntas consultando datos con tus propios permisos. Por sí solo no cambia nada.",
   "deviceType": "Tipo",
   "disclosure": "El proveedor del modelo de tu organización recibe tu pregunta, incluido todo lo que escribas en ella, además del idioma de la consola e instrucciones fijas. Lo que consulta el asistente nunca se le envía. Las preguntas y respuestas se quedan en esta pestaña del navegador y se borran tras 15 minutos sin uso.",
   "draft": "Borrador",

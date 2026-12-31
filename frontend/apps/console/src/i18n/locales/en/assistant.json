@@ -42,7 +42,7 @@
   "clear": "Clear",
   "connection": "Connection",
   "definition": "Show the definition",
-  "description": "Answers questions by looking things up with your own permissions. It changes nothing.",
+  "description": "Answers questions by looking things up with your own permissions. It changes nothing by itself.",
   "deviceType": "Type",
   "disclosure": "Your organization's model provider receives your question, including anything you type into it, plus the Console language and fixed instructions. What the assistant looks up is never sent to it. Questions and answers stay in this browser tab and are cleared after 15 minutes without use.",
   "draft": "Draft",
