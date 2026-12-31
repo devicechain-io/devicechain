@@ -106,10 +106,22 @@ func lockBuildingPictures(tx *gorm.DB, buildingID uint, plan *buildingPlan) erro
 }
 
 // PublishBuilding consumes the edit timestamp so a replay cannot publish twice.
-func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string) (*BuildingVersion, error) {
+func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string, approvals ...ZoneConfirmation) (*BuildingVersion, error) {
+	if approvals != nil && !api.RoomFencesPreview() {
+		return nil, ErrFeatureOff
+	}
+	return api.publishBuilding(ctx, token, expectedUpdatedAt, expectedEpoch, publishedBy, approvals)
+}
+
+func (api *Api) publishBuilding(ctx context.Context, token, expectedUpdatedAt string, expectedEpoch int64, publishedBy string, approvals []ZoneConfirmation) (*BuildingVersion, error) {
 	if err := refuseScopedWrite(ctx); err != nil {
 		return nil, err
 	}
+	caps := geoFenceCapsNotNeeded()
+	if len(approvals) > 0 {
+		caps = api.geoFenceCaps(ctx)
+	}
+	var minted *GeoFenceSetVersion
 	var v BuildingVersion
 	var changes positionChanges
 	db := api.RDB.DB(ctx)
@@ -139,6 +151,11 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		if err != nil {
 			return err
 		}
+		write, set, err := api.publishRooms(tx, b, plan, approvals, caps)
+		if err != nil {
+			return err
+		}
+		minted = set
 		if err := lockPlanReferences(tx, b, plan); err != nil {
 			return err
 		}
@@ -155,11 +172,12 @@ func (api *Api) PublishBuilding(ctx context.Context, token, expectedUpdatedAt st
 		if err := rdb.UpdateIfUnmoved(tx, b, b.UpdatedAt, map[string]any{"published_version": v.Version}, ErrBuildingConflict); err != nil {
 			return err
 		}
-		return trimBuildingHistory(tx, &v)
+		return write.finish(tx, trimBuildingHistory(tx, &v))
 	}, readCommittedTx(db)...)
 	if err != nil {
 		return nil, err
 	}
+	api.announceMintedGeoFenceSet(ctx, minted)
 	changes.evict(api, ctx)
 	return &v, nil
 }
