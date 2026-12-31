@@ -7,8 +7,10 @@ package processor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,8 +40,8 @@ import (
 //	N  C without parquet_mark; S  C without parquet_stamp; L  C without parquet_lookup
 //	P  the planted defect: C plus a trigger that queues every reading twice
 //
-// A small letter is the same arm with a parquet_lookup that refuses a supplied batch_id
-// instead of erasing it.
+// A small letter is the same arm with the capture of another build, read from DC_PQ_OTHER.
+// That build writes the file when it runs this with DC_PQ_DUMP.
 //
 // DC_PQ_ARMS (default ABCCBA), DC_PQ_ROUNDS (2), DC_PQ_EVENTS (40000), DC_PQ_SHAPES as
 // writers:maxBatch:readings[,..]. Run with -benchtime=1x. Read the PQ lines.
@@ -66,12 +68,26 @@ func BenchmarkParquetCapture(b *testing.B) {
 	}
 	const me = `"event-management".measurement_events`
 	exporting := func(arm byte) bool { return strings.IndexByte("CMWPNSL", arm) >= 0 }
-	const erase = "NEW.batch_id := NULL;"
-	const refuse = `IF NEW.batch_id IS NOT NULL THEN
-    RAISE EXCEPTION 'measurement_events.batch_id is set by the capture trigger, never by a writer'
-      USING HINT = 'Load readings without batch_id, before any export is enabled.';
-  END IF;`
-	setup := func(arm byte, guard bool) {
+	// The capture functions and triggers as they are installed now, one statement each.
+	const parts = `FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+		WHERE t.tgrelid = '"event-management".measurement_events'::regclass AND t.tgname LIKE 'parquet_%'`
+	installed := func() (stmts []string) {
+		scan(&stmts, "SELECT pg_get_functiondef(p.oid) "+parts+" ORDER BY t.tgname")
+		var triggers []string
+		scan(&triggers, "SELECT pg_get_triggerdef(t.oid) "+parts+" ORDER BY t.tgname")
+		return append(stmts, triggers...)
+	}
+	var other []string
+	if path := env("DC_PQ_OTHER", ""); path != "" {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(data, &other)
+		}
+		if err != nil || len(other) != 8 {
+			b.Fatalf("%s: %d statements, %v", path, len(other), err)
+		}
+	}
+	setup := func(arm byte, swap bool) {
 		truncateEvents(b, mgr)
 		exec(`TRUNCATE "event-management".parquet_markers, "event-management".parquet_exports`)
 		exec("DROP TRIGGER IF EXISTS pq_planted ON " + me)
@@ -83,13 +99,16 @@ func BenchmarkParquetCapture(b *testing.B) {
 			model.DataLifecyclePolicy{ParquetExportEnabled: true, ChunkIntervalHours: 24, CompressAfterDays: 7}); err != nil {
 			b.Fatal(err)
 		}
-		if guard {
-			var def string
-			scan(&def, `SELECT pg_get_functiondef('"event-management".parquet_lookup'::regproc)`)
-			if strings.Count(def, erase) != 1 {
-				b.Fatal("parquet_lookup does not erase a supplied batch_id")
+		if swap {
+			for _, n := range []string{"parquet_begin", "parquet_lookup", "parquet_stamp", "parquet_mark"} {
+				exec("DROP TRIGGER " + n + " ON " + me)
 			}
-			exec(strings.Replace(def, erase, refuse, 1))
+			for _, stmt := range other {
+				exec(stmt)
+			}
+		}
+		if other != nil && arm != 'A' && slices.Equal(installed(), other) != swap {
+			b.Fatalf("arm %c: the other build's capture installed is %v, want %v", arm, !swap, swap)
 		}
 		for _, n := range map[byte][]string{'D': {"parquet_mark"}, 'N': {"parquet_mark"}, 'S': {"parquet_stamp"}, 'L': {"parquet_lookup"}, 'E': {"parquet_lookup", "parquet_stamp"}, 'F': {"parquet_mark", "parquet_lookup", "parquet_stamp"}}[arm] {
 			exec("DROP TRIGGER " + n + " ON " + me)
@@ -117,12 +136,17 @@ func BenchmarkParquetCapture(b *testing.B) {
 		if want := 4 - map[byte]int{'A': 4, 'D': 1, 'E': 2, 'F': 3, 'N': 1, 'S': 1, 'L': 1}[arm]; triggers != want {
 			b.Fatalf("arm %c has %d capture triggers", arm, triggers)
 		}
-		var guarded bool
-		scan(&guarded, `SELECT count(*) > 0 FROM pg_proc p JOIN pg_trigger t ON t.tgfoid = p.oid
-			WHERE t.tgrelid = ?::regclass AND t.tgname = 'parquet_lookup' AND p.prosrc LIKE '%never by a writer%'`, me)
-		if guarded != guard {
-			b.Fatalf("arm %c: guard is %v, want %v", arm, guarded, guard)
+	}
+	if path := env("DC_PQ_DUMP", ""); path != "" {
+		setup('B', false)
+		data, err := json.Marshal(installed())
+		if err == nil {
+			err = os.WriteFile(path, data, 0o644)
 		}
+		if err != nil {
+			b.Fatal(err)
+		}
+		return
 	}
 	unit, dt := "kph", "float"
 	base := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
