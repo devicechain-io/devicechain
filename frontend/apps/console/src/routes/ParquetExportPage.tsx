@@ -146,7 +146,7 @@ function Delivery({ status: { expected, state, target, schedule, holdReason }, w
     }
     await write(() => setExport({ expected, action, ...(action === 'ENABLE' && { schedule: cadence }) }), 'updated');
   };
-  return <SectionPanel title={t(state)} description={schedule ? t(schedule) : undefined}>
+  return <SectionPanel title={t(held ? 'RESTORE_HOLD' : state)} description={schedule ? t(schedule) : undefined}>
     <div className="flex flex-wrap items-center gap-3">
       {start && (target?.tested ? <>
         <SegmentedControl ariaLabel={t('schedule')} value={cadence} onValueChange={setCadence}
