@@ -56,6 +56,21 @@ func (g GrantOperator) ClusterRegistration(ctx context.Context, id string) (stri
 	return first.UID, Registration{first.Generation, first.State}, generations, nil
 }
 
+// ClusterRemoval names the request that removed the cluster, which alone can be
+// repeated. Its result has a generation of its own that no request accepts.
+func (g GrantOperator) ClusterRemoval(ctx context.Context, id string) (request, expected string, err error) {
+	var row struct{ Request, ExpectedGeneration string }
+	err = g.DB.WithContext(ctx).Raw(`SELECT r.request, r.expected_generation
+		FROM provider_clusters c JOIN provider_registrations r
+		ON r.project_id = c.project_id AND r.cluster_id = c.id AND r.generation = c.registration_generation
+		WHERE c.project_id = ? AND c.id = ? AND c.registration_state = 'removed' AND r.operation = 'remove'`,
+		g.Project, id).Scan(&row).Error
+	if err != nil || row.Request == "" {
+		return "", "", ErrRegistration
+	}
+	return row.Request, row.ExpectedGeneration, nil
+}
+
 // RegisterCluster commits intent before credential publication, or disables
 // immediately on remove. A finished replay reports history, not authority.
 func (g GrantOperator) RegisterCluster(ctx context.Context, q RegistrationRequest) (Registration, error) {

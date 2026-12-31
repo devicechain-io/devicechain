@@ -179,8 +179,7 @@ func (x providerClusterRun) register(ctx context.Context, run *providerRun, out 
 	if err != nil {
 		return errCustody
 	}
-	bundle, err := s.pinClusterSecret(ctx, readerSecret)
-	if err != nil {
+	if _, err = s.pinClusterSecret(ctx, readerSecret); err != nil {
 		return errCustody
 	}
 	if x.remote() != nil {
@@ -199,6 +198,20 @@ func (x providerClusterRun) register(ctx context.Context, run *providerRun, out 
 	q := provider.RegistrationRequest{
 		Request: o.Request, ClusterID: o.ClusterID, EnrollmentUID: string(e.UID),
 		Operation: o.Operation, ExpectedGeneration: o.ExpectedGeneration,
+	}
+	// An unfinished removal cannot be repeated once this add owns the generation,
+	// so finish it first. What the remote refuses is reported after activation.
+	uid, last, generations, err := g.ClusterRegistration(ctx, q.ClusterID)
+	if err == nil && last.State == "removed" && uid == q.EnrollmentUID {
+		old := readerBinding{g.Project, q.ClusterID, uid, last.Generation, last.Generation}
+		if old.unpublish(ctx, s, generations) != nil {
+			return errors.New("the entry of the removed registration is still in Secret " + readerSecret + ", nothing was added, repeat the same request")
+		}
+		_ = x.retire(ctx, s, old, generations, "", io.Discard)
+	}
+	bundle, err := s.pinClusterSecret(ctx, readerSecret)
+	if err != nil {
+		return errCustody
 	}
 	reg, err := g.RegisterCluster(ctx, q)
 	if err != nil {
@@ -241,11 +254,10 @@ func (x providerClusterRun) register(ctx context.Context, run *providerRun, out 
 		return errors.New("activation unconfirmed, repeat the same request")
 	}
 	_, err = fmt.Fprintf(out, "Cluster %s active generation %s expires %s. The reader will report its first observation asynchronously.\n", b.ID, b.Generation, entry.Expires.UTC().Format(time.RFC3339))
-	if q.Operation == "renew" {
-		reg.State = "active"
-		if x.cleanup(ctx, s, g, b, reg, out) != nil {
-			return errors.New("new credential works, old account revocation outstanding, repeat the same request")
-		}
+	uid, live, generations, readErr := g.ClusterRegistration(ctx, b.ID)
+	if readErr != nil || uid != b.UID || live != (provider.Registration{Generation: b.Generation, State: "active"}) ||
+		x.retire(ctx, s, b, generations, b.Generation, out) != nil {
+		return errors.New("new credential works, old account revocation outstanding, repeat the same request")
 	}
 	if err != nil {
 		return errors.New("could not report cluster activation, repeat the same request")
@@ -284,6 +296,13 @@ func (x providerClusterRun) remove(ctx context.Context, run *providerRun, out io
 	if current.State == "" {
 		return errors.New("legacy cluster, claim it first with cluster add --claim")
 	}
+	if o.ExpectedGeneration == "" && current.State == "removed" {
+		request, expected, err := g.ClusterRemoval(ctx, o.ClusterID)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("cluster %s is removed, to finish an open step repeat --request %s --generation %s", o.ClusterID, request, expected)
+	}
 	if o.ExpectedGeneration == "" {
 		return fmt.Errorf("cluster %s is %s, repeat with --generation %s to remove it", o.ClusterID, current.State, current.Generation)
 	}
@@ -293,9 +312,22 @@ func (x providerClusterRun) remove(ctx context.Context, run *providerRun, out io
 	if err != nil || reg.State != "removed" {
 		return provider.ErrRegistration
 	}
+	// A replayed receipt can predate a later add, which then owns the cluster.
+	again, live, generations, err := g.ClusterRegistration(ctx, q.ClusterID)
+	if err != nil || again != uid || live != reg {
+		return provider.ErrRegistration
+	}
 	b := readerBinding{g.Project, q.ClusterID, uid, reg.Generation, reg.Generation}
-	if err := x.cleanup(ctx, run.s, g, b, reg, out); err != nil {
-		return err
+	var open []string
+	if b.unpublish(ctx, run.s, generations) != nil {
+		open = append(open, "its entry in Secret "+readerSecret+" on the management cluster")
+	}
+	if x.retire(ctx, run.s, b, generations, "", out) != nil {
+		open = append(open, "its reader accounts on the remote cluster")
+	}
+	if len(open) != 0 {
+		return fmt.Errorf("cluster %s is removed and its inventory no longer changes, but still open: %s. Repeat the same request: --request %s --generation %s",
+			b.ID, strings.Join(open, " and "), o.Request, o.ExpectedGeneration)
 	}
 	if _, err := fmt.Fprintf(out, "Cluster %s removed. Kept inventory, adoptions and placement history.\n", b.ID); err != nil {
 		return errors.New("could not report removal, repeat the same request")
@@ -303,51 +335,76 @@ func (x providerClusterRun) remove(ctx context.Context, run *providerRun, out io
 	return nil
 }
 
-// A replayed receipt can predate a later add. Check the live generation
-// before touching either cluster, then retire every superseded account.
-func (x providerClusterRun) cleanup(ctx context.Context, s providerSecrets, g provider.GrantOperator, b readerBinding, reg provider.Registration, out io.Writer) error {
-	uid, live, generations, err := g.ClusterRegistration(ctx, b.ID)
-	if err != nil || uid != b.UID || live != reg || !slices.Contains(generations, reg.Generation) {
-		return provider.ErrRegistration
+// unpublish deletes the cluster's entry from the Secret that the reader mounts.
+func (b readerBinding) unpublish(ctx context.Context, s providerSecrets, generations []string) error {
+	bundle, err := s.pinClusterSecret(ctx, readerSecret)
+	if err != nil {
+		return errCustody
 	}
-	if reg.State == "removed" {
-		bundle, err := s.pinClusterSecret(ctx, readerSecret)
-		if err != nil {
-			return errCustody
-		}
-		if data, found := bundle.Data[b.ID]; found {
-			var old readerEntry
-			if json.Unmarshal(data, &old) != nil || !slices.Contains(generations, old.Generation) {
-				return errCustody
-			}
-			b.Intent, b.Generation = old.Generation, old.Generation
-			if s.writeReader(ctx, b, "", bundle.UID, bundle.ResourceVersion, nil) != nil {
-				return errCustody
-			}
-		}
+	data, found := bundle.Data[b.ID]
+	if !found {
+		return nil
+	}
+	var old readerEntry
+	if json.Unmarshal(data, &old) != nil || !slices.Contains(generations, old.Generation) {
+		return errCustody
+	}
+	b.Intent, b.Generation = old.Generation, old.Generation
+	return s.writeReader(ctx, b, "", bundle.UID, bundle.ResourceVersion, nil)
+}
+
+// retire revokes the accounts of every generation but keep, and prints what is
+// still open. The caller has checked that keep, or nothing, is the live one.
+func (x *providerClusterRun) retire(ctx context.Context, s providerSecrets, b readerBinding, generations []string, keep string, out io.Writer) error {
+	generations = slices.DeleteFunc(slices.Clone(generations), func(g string) bool { return g == keep })
+	if len(generations) == 0 {
+		return nil
 	}
 	remote, cancel := context.WithTimeout(ctx, readerTokenWait)
 	defer cancel()
-	unavailable := x.remote() != nil
-	var pending []string
-	for _, generation := range generations {
-		if reg.State == "active" && generation == reg.Generation {
-			continue
-		}
-		b.Intent, b.Generation = generation, generation
-		if unavailable || s.beforeWrite(remote) != nil || b.revoke(remote, x.admin) != nil {
-			pending = append(pending, b.name())
+	var left map[string]bool
+	err := errReaderOffline
+	if x.remote() == nil {
+		if err = b.enrollment(remote, x.admin); err == nil {
+			left, err = readerObjects(remote, x.admin)
 		}
 	}
-	if len(pending) == 0 {
+	open := map[error][]string{}
+	for _, generation := range generations {
+		b.Intent, b.Generation = generation, generation
+		each := err
+		if each == nil && left[b.name()] {
+			if each = s.beforeWrite(remote); each == nil {
+				each = b.revoke(remote, x.admin)
+			}
+		}
+		switch each {
+		case nil:
+		case errReaderOffline, errReaderEnrollment, errReaderOwnership:
+			open[each] = append(open[each], b.name())
+		default:
+			open[errReaderCleanup] = append(open[errReaderCleanup], b.name())
+		}
+	}
+	if len(open) == 0 {
 		return nil
 	}
-	if reg.State == "removed" {
-		name := x.o.RemoteContext
-		if !fleetNamespaceRE.MatchString(name) {
-			name = "'" + strings.ReplaceAll(name, "'", "'\"'\"'") + "'"
-		}
-		fmt.Fprintf(out, "Cluster %s is disconnected here. A read-only token stays valid there until its account is deleted. Check that the context names that cluster, then run:\nkubectl --context %s -n %s delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found %s\n", b.ID, name, executorNamespace, strings.Join(pending, " "))
+	name := x.o.RemoteContext
+	if !fleetNamespaceRE.MatchString(name) {
+		name = "'" + strings.ReplaceAll(name, "'", "'\"'\"'") + "'"
 	}
-	return errors.New("repeat the same request or run the printed command on the enrolled cluster")
+	fmt.Fprintf(out, "Cluster %s may still have reader accounts. A read-only token stays valid there until its account is deleted.\n", b.ID)
+	if names := open[errReaderOffline]; names != nil {
+		fmt.Fprintf(out, "The cluster did not answer. Repeat the request when it is back, or check that the context names that cluster, then run:\nkubectl --context %s -n %s delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found %s\n", name, executorNamespace, strings.Join(names, " "))
+	}
+	if names := open[errReaderEnrollment]; names != nil {
+		fmt.Fprintf(out, "The cluster behind context %s does not confirm enrollment %s. dcctl deleted nothing there. Check --remote-context. Not confirmed: %s\n", name, b.UID, strings.Join(names, " "))
+	}
+	if names := open[errReaderOwnership]; names != nil {
+		fmt.Fprintf(out, "A binding, role or account is not exactly as dcctl created it, or the cluster refused the request. dcctl left it in place. Inspect: %s\n", strings.Join(names, " "))
+	}
+	if names := open[errReaderCleanup]; names != nil {
+		fmt.Fprintf(out, "dcctl could not confirm its own lease or receipt, so it stopped. Not revoked: %s\n", strings.Join(names, " "))
+	}
+	return errReaderCleanup
 }

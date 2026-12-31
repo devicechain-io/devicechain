@@ -152,6 +152,47 @@ func TestInventoryNoUsage(t *testing.T) {
 	})
 }
 
+type replacedReader struct {
+	client.Reader
+	lists int
+}
+
+func (r *replacedReader) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	obj.SetUID("replacement")
+	obj.SetResourceVersion("1")
+	return nil
+}
+
+func (r *replacedReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	r.lists++
+	return nil
+}
+
+func TestInventoryStopsOnReplacedEnrollment(t *testing.T) {
+	db := inventoryDatabase(t)
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		reader, finished := &replacedReader{}, make(chan struct{})
+		go func() {
+			defer close(finished)
+			pollInventory(ctx, db, credential{Project: "first", ID: "east", UID: "uid", Generation: "old",
+				Expires: time.Now().Add(time.Hour), Reader: reader})
+		}()
+		time.Sleep(2 * pollInterval)
+		synctest.Wait()
+		select {
+		case <-finished:
+		default:
+			t.Error("the worker still polls a cluster that was enrolled again")
+		}
+		require.Zero(t, reader.lists, "the replacement's instances were listed")
+		var recorded bool
+		require.NoError(t, db.Raw("SELECT NOT connected AND checked_at IS NOT NULL FROM provider_clusters").Scan(&recorded).Error)
+		require.True(t, recorded)
+	})
+}
+
 func credentialFor(t *testing.T, s *httptest.Server) credential {
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})
 	data, err := clientcmd.Write(provider.ReaderConfig(s.URL, ca, t.Name()))

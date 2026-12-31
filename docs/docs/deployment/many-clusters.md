@@ -76,14 +76,16 @@ dcctl fleet-manager provider cluster remove --kube-context <management-context> 
   --generation <generation>
 ```
 
-Fleet stops reading the cluster at once. The inventory, the adoptions and the placement history stay. To read it again, add it with the same cluster ID.
+The inventory of the cluster stops changing at once. The reader stops asking the cluster when the changed Secret reaches its pod, which takes up to about two minutes. The account on the cluster can read until it is deleted. The inventory, the adoptions and the placement history stay. To read it again, add it with the same cluster ID. The add first finishes a removal that is still open, and tells you if an old account is left.
 
-**If the cluster cannot be reached**, it is still removed from Fleet, and the command ends with an error. The read-only token then stays valid on that cluster until its account is deleted there. Run the same command again when the cluster is back, or run the command that it prints:
+**If the cluster cannot be reached**, it is still removed from Fleet, and the command ends with an error. The read-only token then stays valid on that cluster until its account is deleted there. Run the same command again when the cluster is back, or check that the context names that cluster and run the command that it prints:
 
 ```bash
 kubectl --context <cluster-context> -n dc-executor-system \
   delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found <names>
 ```
+
+If the cluster answers but its enrollment or the account does not match, the command prints no such command. It says what did not match, and you check that first. If the error names an open step on the management cluster, run the same command again with the `--request` and `--generation` that it shows.
 
 ### The process that reads clusters {#reader}
 

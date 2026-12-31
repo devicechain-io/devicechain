@@ -145,7 +145,8 @@
         "clusterrole.rbac.authorization.k8s.io/dc-reader-one",
         "clusterrolebinding.rbac.authorization.k8s.io/dc-reader-one",
         "serviceaccount/dc-reader-one"
-      ]
+      ],
+      "lists": 2
     },
     "renewed": {
       "state": "active",
@@ -165,7 +166,8 @@
         "clusterrole.rbac.authorization.k8s.io/dc-reader-two",
         "clusterrolebinding.rbac.authorization.k8s.io/dc-reader-two",
         "serviceaccount/dc-reader-two"
-      ]
+      ],
+      "lists": 3
     },
     "removed": {
       "state": "removed",
@@ -179,7 +181,13 @@
         "rig-ordinary"
       ],
       "bundle": [],
-      "accounts": []
+      "accounts": [],
+      "lists": 0,
+      "atOnce": {
+        "state": "removed",
+        "bundle": [],
+        "accounts": []
+      }
     },
     "offline": {
       "refused": true,
@@ -188,6 +196,34 @@
         "clusterrolebinding.rbac.authorization.k8s.io/dc-reader-three",
         "serviceaccount/dc-reader-three"
       ],
+      "stranded": {
+        "state": "removed",
+        "generation": "gen-5",
+        "connected": false,
+        "checked": null,
+        "checkedBefore": null,
+        "observer": true,
+        "instances": [
+          "rig-managed",
+          "rig-ordinary"
+        ],
+        "bundle": [],
+        "accounts": [
+          "clusterrole.rbac.authorization.k8s.io/dc-reader-three",
+          "clusterrolebinding.rbac.authorization.k8s.io/dc-reader-three",
+          "serviceaccount/dc-reader-three"
+        ],
+        "lists": 0,
+        "atOnce": {
+          "state": "removed",
+          "bundle": [],
+          "accounts": [
+            "clusterrole.rbac.authorization.k8s.io/dc-reader-three",
+            "clusterrolebinding.rbac.authorization.k8s.io/dc-reader-three",
+            "serviceaccount/dc-reader-three"
+          ]
+        }
+      },
       "left": {
         "state": "removed",
         "generation": "gen-5",
@@ -200,7 +236,8 @@
           "rig-ordinary"
         ],
         "bundle": [],
-        "accounts": []
+        "accounts": [],
+        "lists": 0
       }
     }
   }

@@ -152,6 +152,25 @@ func TestReadClusterBindsInstancesOnlyToAnUnmovedEnrollment(t *testing.T) {
 	}
 }
 
+func TestReadPinnedClusterListsOnlyItsEnrollment(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		gets  []struct{ uid, rv string }
+		uid   string
+		lists int
+	}{
+		{"its own", steps("a", "1", "a", "1"), "a", 1},
+		{"replaced before the list", steps("b", "1", "b", "1"), "b", 0},
+		{"replaced during the list", steps("a", "1", "b", "1", "b", "1", "b", "1"), "b", 1},
+	} {
+		reader := &scriptedReader{gets: tc.gets}
+		enrollment, instances := ReadPinnedCluster(t.Context(), reader, "a")
+		require.EqualValues(t, tc.uid, enrollment.UID, tc.name)
+		require.Equal(t, tc.lists, reader.lists, tc.name)
+		require.Equal(t, tc.uid == "a", instances != nil, tc.name)
+	}
+}
+
 func TestInventoryNoDiscovery(t *testing.T) {
 	var paths []string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

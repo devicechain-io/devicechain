@@ -145,7 +145,7 @@ func pollInventory(ctx context.Context, db *gorm.DB, e credential) {
 		var instances *dc.InstanceList
 		if live.Err() == nil && at.Before(e.Expires) {
 			read, done := context.WithTimeout(live, pollInterval/2)
-			enrollment, instances = provider.ReadCluster(read, e.Reader)
+			enrollment, instances = provider.ReadPinnedCluster(read, e.Reader, e.UID)
 			done()
 		}
 		expired := !time.Now().Before(e.Expires) || live.Err() == context.DeadlineExceeded
@@ -166,6 +166,10 @@ func pollInventory(ctx context.Context, db *gorm.DB, e credential) {
 		if err != nil {
 			log.Print("recording fleet inventory failed")
 		} else if expired {
+			return
+		} else if enrollment != nil && string(enrollment.UID) != e.UID {
+			// The cluster was enrolled again. This credential must not read it.
+			log.Printf("stopped reading cluster %q: its enrollment was replaced", e.ID)
 			return
 		}
 		select {

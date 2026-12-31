@@ -851,11 +851,27 @@ def cluster_view():
                 bundle=sorted(bundle.get("data") or {}))
 
 
+def instance_lists():
+    # The database refuses a removed reader's writes, so only the API server can tell
+    # whether it still asks. Everything else on this cluster watches Instances.
+    return sum(float(line.rsplit(" ", 1)[1]) for line in k("get", "--raw", "/metrics").splitlines()
+               if line.startswith("apiserver_request_total{") and 'group="core.devicechain.io"' in line
+               and 'resource="instances"' in line and 'verb="LIST"' in line)
+
+
 def cluster_watch():
     # Two polls of the reader fit between the two views.
-    before = cluster_view()["checked"]
+    before, lists = cluster_view()["checked"], instance_lists()
     time.sleep(40)
-    return dict(cluster_view(), checkedBefore=before)
+    lists = instance_lists() - lists
+    return dict(cluster_view(), checkedBefore=before, lists=lists)
+
+
+def cluster_removed():
+    # The first view is what the command itself left. The kubelet then projects the changed Secret.
+    first = cluster_view()
+    time.sleep(120)
+    return dict(cluster_watch(), atOnce={key: first[key] for key in ("state", "bundle", "accounts")})
 
 
 def cluster_settled():
@@ -933,17 +949,19 @@ def clusters(v):
     cluster_settled()
     renewed = cluster_watch()
 
-    for _ in range(2):  # the repeated request must find nothing left to do
-        dc("cluster remove", "cluster-remove", *WHERE, "--generation", second)
-    removed = cluster_watch()
+    dc("cluster remove", "cluster-remove", *WHERE, "--generation", second)
+    removed = cluster_removed()  # judged before anything can repair it
+    dc("cluster remove", "cluster-remove", *WHERE, "--generation", second)
     third = generation(dc("cluster add", "cluster-again", *WHERE))
     gone = ["--remote-context", "gone", *WHERE[2:]]
     accounts = cluster_view()["accounts"]
     output = dc("cluster remove", "cluster-offline", *gone, "--generation", third, code=1)
     command = shlex.split(next(x for x in output.splitlines() if x.startswith("kubectl ")))
     require(command[:3] == ["kubectl", "--context", "gone"])
+    # The account still works and the pod reaches the cluster: only the reader itself can stop.
+    stranded = cluster_removed()
     k(*command[3:])
-    offline = dict(refused=True, accounts=accounts, left=cluster_watch())
+    offline = dict(refused=True, accounts=accounts, stranded=stranded, left=cluster_watch())
     dc("cluster remove", "cluster-offline", *WHERE, "--generation", third)
 
     evidence = dict(added=added, renewed=renewed, removed=removed, offline=offline)
@@ -951,9 +969,10 @@ def clusters(v):
     for label, bad in planted.items():
         # Repair every observation but one: the faulty one must fail the judge by itself.
         stale = dict(renewed, checked=bad["checked"], checkedBefore=bad["checkedBefore"])
+        silent = dict(renewed, lists=bad["lists"])
         other = "observer" if label == "owner-login" else "bundle"
         v.control(label, dict(evidence, renewed=bad), evidence,
-                  alone=[dict(evidence, renewed=one) for one in (stale, dict(renewed, **{other: bad[other]}))])
+                  alone=[dict(evidence, renewed=one) for one in (stale, silent, dict(renewed, **{other: bad[other]}))])
 
 
 def published(v):

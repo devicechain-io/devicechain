@@ -76,14 +76,16 @@ dcctl fleet-manager provider cluster remove --kube-context <management-context> 
   --generation <generation>
 ```
 
-Fleet deja de leer el clúster de inmediato. Se conservan el inventario, las adopciones y el historial de ubicaciones. Para volver a leerlo, añádelo con el mismo ID de clúster.
+El inventario del clúster deja de cambiar de inmediato. El lector deja de consultar el clúster cuando el Secret modificado llega a su pod, lo que tarda hasta unos dos minutos. La cuenta en el clúster puede leer hasta que se elimine. Se conservan el inventario, las adopciones y el historial de ubicaciones. Para volver a leerlo, añádelo con el mismo ID de clúster. Al añadirlo se termina primero una retirada pendiente, y el comando te avisa si queda una cuenta antigua.
 
-**Si no se puede acceder al clúster**, se quita igualmente de Fleet y el comando termina con un error. El token de solo lectura sigue siendo válido en ese clúster hasta que se elimine allí su cuenta. Repite el mismo comando cuando el clúster vuelva, o ejecuta el comando que se muestra:
+**Si no se puede acceder al clúster**, se quita igualmente de Fleet y el comando termina con un error. El token de solo lectura sigue siendo válido en ese clúster hasta que se elimine allí su cuenta. Repite el mismo comando cuando el clúster vuelva, o comprueba que el contexto corresponde a ese clúster y ejecuta el comando que se muestra:
 
 ```bash
 kubectl --context <cluster-context> -n dc-executor-system \
   delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found <names>
 ```
+
+Si el clúster responde pero su inscripción o la cuenta no coinciden, no se muestra ese comando. El mensaje indica qué no coincide, y debes comprobarlo primero. Si el error indica un paso pendiente en el clúster de gestión, repite el mismo comando con los valores de `--request` y `--generation` que muestra.
 
 ### El proceso que lee los clústeres {#reader}
 

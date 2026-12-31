@@ -335,9 +335,8 @@ export const chromium = { launch: async () => ({ close: async () => {}, newPage:
     def test_clusters(self):
         good = GOOD["clusters"]
         one, two = good["added"], good["renewed"]
-        stale = dict(two, checked=two["checkedBefore"])
-        watches = [one, dict(stale, observer=False), dict(stale, bundle=[]), two, good["removed"],
-                   good["offline"]["left"]]
+        stale = dict(two, checked=two["checkedBefore"], lists=0)
+        watches = [one, dict(stale, observer=False), dict(stale, bundle=[]), two, good["offline"]["left"]]
         calls, commands = [], []
 
         def dc(op, request, *args, code=0):
@@ -357,9 +356,22 @@ export const chromium = { launch: async () => ({ close: async () => {}, newPage:
             commands.append((args, data))
             return "fleet observer database unverified"
 
+        def removed():
+            # Taken after the first command and before its repetition or the printed one.
+            done = [c[1] for c in calls if c[0] == "cluster remove"]
+            ran = any("dc-reader-three" in args for args, _ in commands)
+            if done[-1] == "cluster-remove":
+                self.assertEqual(done.count("cluster-remove"), 1)
+                return good["removed"]
+            self.assertEqual((done.count("cluster-offline"), ran), (1, False))
+            return good["offline"]["stranded"]
+
         def run_clusters(rows):
+            calls.clear()
+            commands.clear()
             v = rig.Verdict()
-            with patch.object(rig, "cluster_watch", side_effect=rows), patch.object(rig, "dc", dc), \
+            with patch.object(rig, "cluster_watch", side_effect=rows), \
+                    patch.object(rig, "cluster_removed", removed), patch.object(rig, "dc", dc), \
                     patch.object(rig, "get", get), patch.object(rig, "k", k), patch.object(rig, "sql"), \
                     patch.object(rig, "run"), patch.object(rig, "remote_context"), patch.object(rig, "cluster_settled"), \
                     patch.object(rig, "restart_provider"), patch("time.sleep"), \

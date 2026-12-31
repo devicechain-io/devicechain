@@ -113,14 +113,19 @@ def reader_objects:
 def cluster_read:
   .state == "active" and .connected == true and (.generation | text)
   and (.checkedBefore | type) == "number" and (.checked | type) == "number" and .checked > .checkedBefore
+  and (.lists | type) == "number" and .lists > 0
   and .observer == true and .bundle == ["live"] and .instances == ["rig-managed", "rig-ordinary"]
   and (.accounts | reader_objects);
 # Removal clears the last observation, so any time at all is a write after it.
-def cluster_gone:
+def cluster_unread:
   .state == "removed" and .connected == false and .checkedBefore == null and .checked == null
-  and .bundle == [] and .accounts == [] and .instances == ["rig-managed", "rig-ordinary"];
+  and .lists == 0 and .bundle == [] and .instances == ["rig-managed", "rig-ordinary"];
+def cluster_gone: cluster_unread and .accounts == [];
 def clusters:
   (.added | cluster_read) and (.renewed | cluster_read)
   and .renewed.generation != .added.generation and .renewed.accounts != .added.accounts
-  and (.removed | cluster_gone)
-  and (.offline | .refused == true and (.accounts | reader_objects) and (.left | cluster_gone));
+  and (.removed | cluster_gone and .atOnce == {state: "removed", bundle: [], accounts: []})
+  and (.offline | .accounts as $kept | .refused == true and (.accounts | reader_objects)
+       and (.stranded | cluster_unread and .accounts == $kept
+            and .atOnce == {state: "removed", bundle: [], accounts: $kept})
+       and (.left | cluster_gone));

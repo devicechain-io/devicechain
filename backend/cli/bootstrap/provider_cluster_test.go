@@ -366,7 +366,7 @@ func TestClusterRemoveOffline(t *testing.T) {
 	bundle, err := x.k.CoreV1().Secrets("fleet").Get(t.Context(), readerSecret, meta.GetOptions{})
 	require.NoError(t, err)
 	require.NotContains(t, bundle.Data, cell.ID)
-	for _, part := range []string{"disconnected", "read-only token", "kubectl --context remote -n dc-executor-system delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found dc-reader-"} {
+	for _, part := range []string{"read-only token", "did not answer", "kubectl --context remote -n dc-executor-system delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found dc-reader-"} {
 		require.Contains(t, x.out.String(), part)
 	}
 	// One command clears all three kinds, because they share their name.
@@ -397,13 +397,6 @@ func TestClusterRemoveInterruptedWrites(t *testing.T) {
 		}
 		return false, nil, nil
 	})
-	require.Error(t, x.attempt())
-	var state string
-	require.NoError(t, x.db.Raw("SELECT registration_state FROM provider_clusters").Scan(&state).Error)
-	require.Equal(t, "removed", state)
-	block, x.stop = false, readerSecret
-	require.Error(t, x.attempt())
-	require.Empty(t, x.stop)
 	deletes := 0
 	x.admin = interceptor.NewClient(x.admin.(client.WithWatch), interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
@@ -412,9 +405,17 @@ func TestClusterRemoveInterruptedWrites(t *testing.T) {
 			return errors.New(x.leak)
 		},
 	})
+	// Neither side waits for the other: each attempt also deletes one object.
 	for i := 1; i <= 3; i++ {
 		require.Error(t, x.attempt())
 		require.Equal(t, i, deletes)
+		if i == 1 {
+			var state string
+			require.NoError(t, x.db.Raw("SELECT registration_state FROM provider_clusters").Scan(&state).Error)
+			require.Equal(t, "removed", state)
+			block, x.stop = false, readerSecret
+		}
+		require.Equal(t, i == 1, x.stop != "")
 	}
 	require.NoError(t, x.attempt())
 	bundle, err = api.Get(t.Context(), readerSecret, meta.GetOptions{})
@@ -437,7 +438,7 @@ func TestClusterRemoveForeignEntry(t *testing.T) {
 	_, err = api.Update(t.Context(), bundle, meta.UpdateOptions{})
 	require.NoError(t, err)
 	before := x.writes
-	require.ErrorIs(t, x.attempt(), errCustody)
+	require.ErrorContains(t, x.attempt(), "entry in Secret "+readerSecret)
 	require.Equal(t, before, x.writes)
 }
 
@@ -556,4 +557,163 @@ func TestClusterRegistrationScope(t *testing.T) {
 	g.Project = "other"
 	_, _, _, err = g.ClusterRegistration(t.Context(), cell.ID)
 	require.ErrorIs(t, err, provider.ErrRegistration)
+}
+
+func (x *clusterFixture) blockBundle() *bool {
+	block := true
+	x.k.PrependReactor("get", "secrets", func(a kt.Action) (bool, runtime.Object, error) {
+		if block && a.(kt.GetAction).GetName() == readerSecret {
+			return true, nil, errors.New(x.leak)
+		}
+		return false, nil, nil
+	})
+	return &block
+}
+
+func (x *clusterFixture) accounts() (names []string) {
+	list := &v1.ServiceAccountList{}
+	require.NoError(x.t, x.admin.List(x.t.Context(), list))
+	for _, o := range list.Items {
+		names = append(names, o.Name)
+	}
+	return names
+}
+
+func bindingOf(e provider.ReaderCredential) readerBinding {
+	return readerBinding{e.Project, e.ID, e.UID, e.Generation, e.Generation}
+}
+
+// The removal reached the database and nothing else. Its request can no longer
+// be repeated once the add owns the generation, so the add has to finish it.
+func TestClusterAddFinishesRemoval(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	old := bindingOf(x.entry())
+	x.remove()
+	admin := x.admin.(client.WithWatch)
+	block := x.blockBundle()
+	x.admin = interceptor.NewClient(admin, interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New(x.leak)
+		},
+	})
+	require.Error(t, x.attempt())
+	*block, x.admin = false, admin
+	require.Equal(t, old.Generation, x.entry().Generation)
+	require.Equal(t, []string{old.name()}, x.accounts())
+	x.o.Operation, x.o.Request, x.o.ExpectedGeneration = "add", "register-again", ""
+	require.NoError(t, x.attempt())
+	require.Equal(t, []string{bindingOf(x.entry()).name()}, x.accounts())
+	require.NotEqual(t, old.Generation, x.entry().Generation)
+}
+
+// The add goes on without the old account, and says so until it is gone.
+func TestClusterAddReportsOldAccount(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	old := bindingOf(x.entry())
+	x.remove()
+	role := &rbac.ClusterRole{}
+	require.NoError(t, x.admin.Get(t.Context(), client.ObjectKey{Name: old.name()}, role))
+	pin := role.Annotations
+	role.Annotations = nil
+	require.NoError(t, x.admin.Update(t.Context(), role))
+	require.ErrorContains(t, x.attempt(), "reader accounts")
+	x.o.Operation, x.o.Request, x.o.ExpectedGeneration = "add", "register-again", ""
+	for range 2 {
+		require.ErrorContains(t, x.attempt(), "old account revocation outstanding")
+		require.Contains(t, x.out.String(), " active generation "+x.entry().Generation)
+		require.Contains(t, x.out.String(), old.name())
+		require.NotContains(t, x.out.String(), bindingOf(x.entry()).name())
+	}
+	role.Annotations = pin
+	require.NoError(t, x.admin.Update(t.Context(), role))
+	require.NoError(t, x.attempt())
+	require.Equal(t, []string{bindingOf(x.entry()).name()}, x.accounts())
+}
+
+func TestClusterAddKeepsRemovalOnLocalFailure(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	x.remove()
+	block := x.blockBundle()
+	require.Error(t, x.attempt())
+	remove := x.o
+	*block = false
+	x.stop = readerSecret // the add deletes the entry and loses the reply
+	x.o.Operation, x.o.Request, x.o.ExpectedGeneration = "add", "register-again", ""
+	require.ErrorContains(t, x.attempt(), "nothing was added")
+	x.o = remove
+	require.NoError(t, x.attempt())
+}
+
+func TestClusterRemoveConflict(t *testing.T) {
+	for name, plant := range map[string]func(*clusterFixture, string){
+		"does not confirm enrollment": func(x *clusterFixture, _ string) {
+			e := &dc.ExecutorEnrollment{ObjectMeta: meta.ObjectMeta{Name: "cluster"}}
+			require.NoError(x.t, x.admin.Delete(x.t.Context(), e))
+			e = &dc.ExecutorEnrollment{ObjectMeta: meta.ObjectMeta{Name: "cluster"}}
+			require.NoError(x.t, x.admin.Create(x.t.Context(), e)) // under another UID
+		},
+		"left it in place": func(x *clusterFixture, name string) {
+			role := &rbac.ClusterRole{}
+			require.NoError(x.t, x.admin.Get(x.t.Context(), client.ObjectKey{Name: name}, role))
+			role.Annotations = nil
+			require.NoError(x.t, x.admin.Update(x.t.Context(), role))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newClusterFixture(t)
+			require.NoError(t, x.attempt())
+			account := bindingOf(x.entry()).name()
+			x.remove()
+			plant(x, account)
+			require.ErrorContains(t, x.attempt(), "reader accounts on the remote cluster")
+			require.Contains(t, x.out.String(), name)
+			require.Contains(t, x.out.String(), account)
+			require.NotContains(t, x.out.String(), "kubectl")
+			require.Equal(t, []string{account}, x.accounts())
+		})
+	}
+}
+
+func TestClusterRemoveLocalFailure(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	x.remove()
+	remove := x.o
+	retry := "--request remove-one --generation " + remove.ExpectedGeneration
+	block := x.blockBundle()
+	err := x.attempt()
+	require.ErrorContains(t, err, "is removed")
+	require.ErrorContains(t, err, "entry in Secret "+readerSecret)
+	require.NotContains(t, err.Error(), "reader accounts")
+	require.ErrorContains(t, err, retry)
+	require.Empty(t, x.accounts(), "the reachable cluster kept its account")
+	x.o.Request, x.o.ExpectedGeneration = "look", ""
+	require.ErrorContains(t, x.attempt(), retry)
+	*block, x.o = false, remove
+	require.NoError(t, x.attempt())
+}
+
+// Confirmed revocations cost a retry nothing, however many there are.
+func TestClusterRetireSkipsRevoked(t *testing.T) {
+	x := newClusterFixture(t)
+	require.NoError(t, x.attempt())
+	require.NoError(t, x.db.Exec("CREATE TABLE copied AS SELECT * FROM provider_registrations").Error)
+	for i := range 20 {
+		require.NoError(t, x.db.Exec("UPDATE copied SET request = ?, generation = ?", fmt.Sprintf("old-%d", i), fmt.Sprintf("0-old-%d", i)).Error)
+		require.NoError(t, x.db.Exec("INSERT INTO provider_registrations SELECT * FROM copied").Error)
+	}
+	x.remove()
+	calls := 0
+	x.admin = interceptor.NewClient(x.admin.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			calls++
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	require.NoError(t, x.attempt())
+	require.Equal(t, 5, calls) // the enrollment twice, and three objects of the live account
+	require.Empty(t, x.accounts())
 }

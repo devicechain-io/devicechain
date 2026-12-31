@@ -25,17 +25,22 @@ import (
 // readAttempts bounds how often one poll re-reads a cluster whose enrollment moves under it.
 const readAttempts = 2
 
-// ReadEnrolled runs read between two reads of the cluster's enrollment. It reports true only when
+// ReadEnrolled runs read between two reads of the cluster's enrollment. A pinned UID must match
+// before every read, or read does not run and the other enrollment is returned with false. It
+// reports true only when
 // the enrollment is the same object at the same resourceVersion on both sides, so that what read
 // saw is known to come from the cluster enrolled as that object. If it moved, all of it is
 // retried; if it keeps moving, the latest enrollment is returned with false. A failed read
 // returns the enrollment read before it, and an unreadable enrollment returns nil.
-func ReadEnrolled(ctx context.Context, reader client.Reader, read func() error) (*dcv1beta1.ExecutorEnrollment, bool) {
+func ReadEnrolled(ctx context.Context, reader client.Reader, pinned string, read func() error) (*dcv1beta1.ExecutorEnrollment, bool) {
 	var enrollment *dcv1beta1.ExecutorEnrollment
 	for range readAttempts {
 		before := &dcv1beta1.ExecutorEnrollment{}
 		if err := reader.Get(ctx, client.ObjectKey{Name: "cluster"}, before); err != nil {
 			return nil, false
+		}
+		if pinned != "" && string(before.UID) != pinned {
+			return before, false
 		}
 		if err := read(); err != nil {
 			return before, false
@@ -55,7 +60,7 @@ func ReadEnrolled(ctx context.Context, reader client.Reader, read func() error) 
 // VerifiedRead is ReadEnrolled for a reader of anything else on the cluster: it returns the
 // enrollment's UID if read ran under it and it is verified, and otherwise an empty one.
 func VerifiedRead(ctx context.Context, reader client.Reader, read func() error) string {
-	enrollment, held := ReadEnrolled(ctx, reader, read)
+	enrollment, held := ReadEnrolled(ctx, reader, "", read)
 	if uid, verified := enrollmentIdentity(enrollment); held && verified {
 		return uid
 	}
@@ -67,8 +72,14 @@ func VerifiedRead(ctx context.Context, reader client.Reader, read func() error) 
 // records that as a disconnected observation rather than stamping Instances with an enrollment
 // they were not listed under.
 func ReadCluster(ctx context.Context, reader client.Reader) (*dcv1beta1.ExecutorEnrollment, *dcv1beta1.InstanceList) {
+	return ReadPinnedCluster(ctx, reader, "")
+}
+
+// ReadPinnedCluster is ReadCluster for a credential that belongs to one enrollment. It lists no
+// Instances under any other.
+func ReadPinnedCluster(ctx context.Context, reader client.Reader, uid string) (*dcv1beta1.ExecutorEnrollment, *dcv1beta1.InstanceList) {
 	var instances *dcv1beta1.InstanceList
-	enrollment, held := ReadEnrolled(ctx, reader, func() error {
+	enrollment, held := ReadEnrolled(ctx, reader, uid, func() error {
 		instances = &dcv1beta1.InstanceList{}
 		return reader.List(ctx, instances)
 	})

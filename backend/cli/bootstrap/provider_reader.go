@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -37,7 +38,21 @@ const readerLifetime = 90 * 24 * time.Hour
 // The remote control plane fills in a token Secret after it is created.
 const readerTokenWait = 30 * time.Second
 
-var errReaderCleanup = errors.New("remote reader revocation unconfirmed, retry cleanup on the enrolled cluster")
+// A revocation that is not confirmed is one of these. Only an unreachable cluster
+// leaves the operator to delete by name: the other two did not pass verification.
+var (
+	errReaderCleanup    = errors.New("remote reader revocation unconfirmed, retry cleanup on the enrolled cluster")
+	errReaderOffline    = fmt.Errorf("%w: the cluster did not answer", errReaderCleanup)
+	errReaderEnrollment = fmt.Errorf("%w: enrollment not confirmed", errReaderCleanup)
+	errReaderOwnership  = fmt.Errorf("%w: object not confirmed", errReaderCleanup)
+)
+
+// An answer from the API server, even a refusal, is not an outage.
+func readerOffline(err error) bool {
+	var answer apierrors.APIStatus
+	return err != nil && (!errors.As(err, &answer) || apierrors.IsServiceUnavailable(err) ||
+		apierrors.IsServerTimeout(err) || apierrors.IsTimeout(err) || apierrors.IsTooManyRequests(err))
+}
 
 // Intent is a unique creation nonce retained for retries of this generation.
 // Removal uses the original binding, even after the database disables it.
@@ -91,13 +106,18 @@ func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remov
 			}
 			continue
 		}
+		if readerOffline(err) {
+			return errReaderOffline
+		}
 		uid, rv := live.GetUID(), live.GetResourceVersion()
 		if err != nil || uid == "" || rv == "" || live.GetDeletionTimestamp() != nil ||
 			!maps.Equal(live.GetAnnotations(), want.GetAnnotations()) || len(live.GetOwnerReferences()) != 0 || len(live.GetFinalizers()) != 0 {
 			return errCustody
 		}
 		if remove {
-			if err := admin.Delete(ctx, live, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil {
+			if err := admin.Delete(ctx, live, client.Preconditions{UID: &uid, ResourceVersion: &rv}); readerOffline(err) {
+				return errReaderOffline
+			} else if err != nil {
 				return errCustody
 			}
 		} else {
@@ -111,17 +131,62 @@ func (b readerBinding) reconcile(ctx context.Context, admin client.Client, remov
 	return nil
 }
 
-func (b readerBinding) enrolled(ctx context.Context, admin client.Client) bool {
+func (b readerBinding) enrollment(ctx context.Context, admin client.Client) error {
 	e := &dc.ExecutorEnrollment{}
-	return admin.Get(ctx, client.ObjectKey{Name: "cluster"}, e) == nil && b.UID != "" && string(e.UID) == b.UID && e.DeletionTimestamp == nil
+	err := admin.Get(ctx, client.ObjectKey{Name: "cluster"}, e)
+	if readerOffline(err) {
+		return errReaderOffline
+	}
+	if err != nil || b.UID == "" || string(e.UID) != b.UID || e.DeletionTimestamp != nil {
+		return errReaderEnrollment
+	}
+	return nil
+}
+
+func (b readerBinding) enrolled(ctx context.Context, admin client.Client) bool {
+	return b.enrollment(ctx, admin) == nil
+}
+
+// readerObjects names every reader object left on the cluster, in three requests
+// however many registrations were ever made. A name that is absent is revoked.
+func readerObjects(ctx context.Context, admin client.Client) (map[string]bool, error) {
+	accounts, roles, bindings := &v1.ServiceAccountList{}, &rbac.ClusterRoleList{}, &rbac.ClusterRoleBindingList{}
+	for _, err := range []error{
+		admin.List(ctx, bindings), admin.List(ctx, roles), admin.List(ctx, accounts, client.InNamespace(executorNamespace)),
+	} {
+		if readerOffline(err) {
+			return nil, errReaderOffline
+		}
+		if err != nil {
+			return nil, errReaderOwnership
+		}
+	}
+	names := map[string]bool{}
+	for _, o := range bindings.Items {
+		names[o.Name] = true
+	}
+	for _, o := range roles.Items {
+		names[o.Name] = true
+	}
+	for _, o := range accounts.Items {
+		names[o.Name] = true
+	}
+	return names, nil
 }
 
 // After local removal, remote failure leaves revocation outstanding.
 func (b readerBinding) revoke(ctx context.Context, admin client.Client) error {
-	if admin == nil || !b.enrolled(ctx, admin) || b.reconcile(ctx, admin, true) != nil {
-		return errReaderCleanup
+	if admin == nil {
+		return errReaderOffline
 	}
-	return nil
+	if err := b.enrollment(ctx, admin); err != nil {
+		return err
+	}
+	if err := b.reconcile(ctx, admin, true); err != nil && !errors.Is(err, errReaderOffline) {
+		return errReaderOwnership
+	} else {
+		return err
+	}
 }
 
 // token returns the account's own token Secret. The remote control plane deletes

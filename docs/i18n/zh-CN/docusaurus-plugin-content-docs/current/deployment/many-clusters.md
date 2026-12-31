@@ -76,14 +76,16 @@ dcctl fleet-manager provider cluster remove --kube-context <management-context> 
   --generation <generation>
 ```
 
-Fleet 会立即停止读取该集群。清单、纳管记录和放置历史都会保留。要再次读取它，请用相同的集群 ID 重新添加。
+该集群的清单会立即停止变化。更改后的 Secret 到达读取进程的 Pod 后（最多约两分钟），读取进程才停止访问该集群。该集群上的账号在被删除之前仍可读取。清单、纳管记录和放置历史都会保留。要再次读取它，请用相同的集群 ID 重新添加。添加时会先完成尚未结束的移除，如果仍有旧账号残留，命令会告诉你。
 
-**如果无法访问该集群**，它仍会从 Fleet 中移除，但命令以错误结束。在该集群上删除对应账号之前，只读令牌在那里仍然有效。请在集群恢复后再次运行同一命令，或运行它输出的命令：
+**如果无法访问该集群**，它仍会从 Fleet 中移除，但命令以错误结束。在该集群上删除对应账号之前，只读令牌在那里仍然有效。请在集群恢复后再次运行同一命令，或先确认上下文指向该集群，再运行它输出的命令：
 
 ```bash
 kubectl --context <cluster-context> -n dc-executor-system \
   delete clusterrolebinding,clusterrole,serviceaccount --ignore-not-found <names>
 ```
+
+如果集群有响应，但其登记或账号不匹配，则不会输出该命令。它会说明哪一项不匹配，请先检查。如果错误指出管理集群上仍有未完成的步骤，请使用它显示的 `--request` 和 `--generation` 再次运行同一命令。
 
 ### 读取集群的进程 {#reader}
 
