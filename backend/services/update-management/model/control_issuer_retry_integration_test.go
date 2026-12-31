@@ -6,14 +6,11 @@
 package model
 
 import (
-	"bytes"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
-	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -52,10 +49,7 @@ func TestCancelTicketLockWarningPostgres(t *testing.T) {
 	scope, err := api.issuers().capture(ctx)
 	require.NoError(t, err)
 	e.desired.sent = nil
-	var buf bytes.Buffer
-	previous := log.Logger
-	t.Cleanup(func() { log.Logger = previous })
-	log.Logger = zerolog.New(&buf)
+	logs := logSink.Capture(t)
 
 	refusals := 0
 	release := holdPurgedTenants(t, db, func(n int) { refusals = n })
@@ -64,8 +58,8 @@ func TestCancelTicketLockWarningPostgres(t *testing.T) {
 	require.True(t, rdb.IsLockNotAvailable(err), "got %v", err)
 	require.Equal(t, settleAttempts, refusals)
 	require.Empty(t, e.desired.sent)
-	require.Contains(t, buf.String(), `"level":"warn"`)
-	require.Contains(t, buf.String(), v.Assignment.Token)
+	require.Contains(t, logs.String(), `"level":"warn"`)
+	require.Contains(t, logs.String(), v.Assignment.Token)
 }
 
 func TestClaimsV20OTAPublishDuringPurgePostgres(t *testing.T) {
