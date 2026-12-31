@@ -161,7 +161,7 @@ function Delivery({ status: { expected, state, target, schedule, holdReason }, w
       {!held && state === 'PAUSED' && <Button onClick={() => change('RESUME')}>{t('RESUME')}</Button>}
       {!held && (state === 'ACTIVE' || state === 'PAUSED') &&
         <Button variant="outline" onClick={() => change('STOP')}>{t('STOP')}</Button>}
-      {state === 'RESTORE_HOLD' && <p>{t('abandonWarning')}</p>}
+      {state === 'RESTORE_HOLD' && <p>{t('cannotGoOn')} {t('abandonWarning')}</p>}
       {(held || state === 'RESTORE_HOLD') &&
         <Button variant="destructive" onClick={() => change('ABANDON')}>{t('ABANDON')}</Button>}
     </div>
@@ -194,7 +194,7 @@ function History({ status, back, next, gaps, requested }: {
       {details?.nodes.map((g, i) => <p key={i}>{t('gap', { from: formatDateTime(g.earliest),
         to: formatDateTime(g.latest), total: formatNumber(g.expected), missing: formatNumber(g.missing) })}</p>)}
       {root && more && <Button variant="outline" onClick={() => gaps({ root, after: more })}>{t('moreGaps')}</Button>}
-    </div> : <p>{t('empty')}</p>}
+    </div> : <p>{t(run ? 'unpublished' : 'empty')}</p>}
     <div className="mt-3 flex gap-2">
       {back && <Button variant="outline" onClick={back}>{t('previous')}</Button>}
       {nextCursor && <Button variant="outline" onClick={() => next(nextCursor)}>{t('next')}</Button>}

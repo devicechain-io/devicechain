@@ -163,6 +163,13 @@ it.each([
   ]);
 });
 
+it('says why the export cannot go on, and that its newest run is not published', async () => {
+  show({ state: 'RESTORE_HOLD', runs: { nodes: [{ cycle: '2026-12-01T00:00:00Z', state: 'FROZEN' }], nextCursor: 'older' } });
+  await screen.findByText(/restored from a backup, or giving up/);
+  screen.getByText('This run is not published yet.');
+  expect(screen.queryByText(t('empty'))).toBeNull();
+});
+
 it('pages runs and requests gaps only on demand', async () => {
   const run = { cycle: '2026-12-01T00:00:00Z', state: 'PUBLISHED', readings: 71, published: 69, missing: 2, rootKey: 'root' };
   show({ runs: { nodes: [run], nextCursor: 'older' } });
