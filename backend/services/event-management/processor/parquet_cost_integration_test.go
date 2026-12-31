@@ -38,6 +38,9 @@ import (
 //	O  50 other tenants exporting, the writing tenant not; X is the same with 100
 //	M  the writing tenant and 50 others exporting; W is the same with 100
 //	N  C without parquet_mark; S  C without parquet_stamp; L  C without parquet_lookup
+//	K  a floor, not a safe design: C with only nextval, an unconditional stamp and the marker
+//	   insert; no lock, no setting, no lookup, no join
+//	H  the lowest floor: one constant marker row per statement and nothing else
 //	P  the planted defect: C plus a trigger that queues every reading twice
 //
 // A small letter is the same arm with the capture of another build, read from DC_PQ_OTHER.
@@ -67,7 +70,7 @@ func BenchmarkParquetCapture(b *testing.B) {
 		}
 	}
 	const me = `"event-management".measurement_events`
-	exporting := func(arm byte) bool { return strings.IndexByte("CMWPNSL", arm) >= 0 }
+	exporting := func(arm byte) bool { return strings.IndexByte("CMWPNSLKH", arm) >= 0 }
 	// The capture functions and triggers as they are installed now, one statement each.
 	const parts = `FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
 		WHERE t.tgrelid = '"event-management".measurement_events'::regclass AND t.tgname LIKE 'parquet_%'`
@@ -131,9 +134,29 @@ func BenchmarkParquetCapture(b *testing.B) {
 			exec("CREATE TRIGGER pq_planted AFTER INSERT ON " + me +
 				` REFERENCING NEW TABLE AS fresh FOR EACH STATEMENT EXECUTE FUNCTION "event-management".pq_planted()`)
 		}
+		if arm == 'K' || arm == 'H' {
+			for _, n := range []string{"parquet_begin", "parquet_lookup", "parquet_stamp", "parquet_mark"} {
+				exec("DROP TRIGGER " + n + " ON " + me)
+			}
+			fn := func(name, body, trigger string) {
+				exec(`CREATE OR REPLACE FUNCTION "event-management".` + name + `() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN ` + body + ` END;$$`)
+				exec("CREATE TRIGGER " + name + " " + trigger + ` EXECUTE FUNCTION "event-management".` + name + "()")
+			}
+			const marker = `INSERT INTO "event-management".parquet_markers(tenant_id, export_id, batch_id, earliest, latest, count) `
+			if arm == 'K' {
+				fn("parquet_begin", `PERFORM nextval('"event-management".export_batch_seq'); RETURN NULL;`, "BEFORE INSERT ON "+me+" FOR EACH STATEMENT")
+				fn("parquet_stamp", `NEW.batch_id := currval('"event-management".export_batch_seq'); RETURN NEW;`, "BEFORE INSERT ON "+me+" FOR EACH ROW")
+				fn("parquet_mark", marker+`SELECT tenant_id, repeat('ab', 32), batch_id, min(occurred_time), max(occurred_time), count(*)
+					FROM inserted_rows GROUP BY tenant_id, batch_id; RETURN NULL;`,
+					"AFTER INSERT ON "+me+" REFERENCING NEW TABLE AS inserted_rows FOR EACH STATEMENT")
+			} else {
+				fn("parquet_mark", marker+`VALUES ('`+fenceCostTenant+`', repeat('ab', 32), nextval('"event-management".export_batch_seq'), now(), now(), 1); RETURN NULL;`,
+					"AFTER INSERT ON "+me+" FOR EACH STATEMENT")
+			}
+		}
 		var triggers int
 		scan(&triggers, "SELECT count(*) FROM pg_trigger WHERE tgrelid = ?::regclass AND NOT tgisinternal AND tgname LIKE 'parquet_%'", me)
-		if want := 4 - map[byte]int{'A': 4, 'D': 1, 'E': 2, 'F': 3, 'N': 1, 'S': 1, 'L': 1}[arm]; triggers != want {
+		if want := 4 - map[byte]int{'A': 4, 'D': 1, 'E': 2, 'F': 3, 'N': 1, 'S': 1, 'L': 1, 'K': 1, 'H': 3}[arm]; triggers != want {
 			b.Fatalf("arm %c has %d capture triggers", arm, triggers)
 		}
 	}
@@ -248,6 +271,13 @@ func BenchmarkParquetCapture(b *testing.B) {
 			if arm != 'N' {
 				want = total
 			}
+		}
+		if arm == 'H' { // its markers match no batch
+			if markers != int(commits1-commits0)+1 {
+				b.Fatalf("arm H wrote %d markers for %d commits", markers, commits1-commits0)
+			}
+			marked, want, bad = total, total, 0
+			wantTagged = 0
 		}
 		if stored != total || tagged != wantTagged || marked != want || bad != 0 && arm != 'N' {
 			b.Fatalf("arm %c stored=%d of %d tagged=%d want %d marked=%d want %d bad=%d", label, stored, total, tagged, wantTagged, marked, want, bad)
