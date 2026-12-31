@@ -207,6 +207,10 @@ func deleteEdgeEntity[T any](api *Api, ctx context.Context, etype entity.Type, m
 		// M(G), and Delete holds M(G) waiting G. Do not apply this to groups:
 		// their family must precede their row, after edge/attribute cleanup (#2920).
 		if etype == entity.TypeDevice {
+			parent, err := lockPlacementParent(tx, id)
+			if err != nil {
+				return err
+			}
 			if err := lockDeviceAttributes(ctx, tx, id); err != nil {
 				return err
 			}
@@ -214,6 +218,9 @@ func deleteEdgeEntity[T any](api *Api, ctx context.Context, etype entity.Type, m
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					return errEntityGoneBeforeDelete
 				}
+				return err
+			}
+			if err := deleteDevicePlacement(tx, id, parent); err != nil {
 				return err
 			}
 			// Prepare takes the same device row. Once it wins, leave the

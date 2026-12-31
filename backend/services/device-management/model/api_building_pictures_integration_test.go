@@ -93,7 +93,12 @@ func TestPictureRepairClientLeavesPostgres(t *testing.T) {
 	require.True(t, free())
 	store.onPut = func() {
 		leave()
-		require.Never(t, free, time.Second, 50*time.Millisecond, "a cleanup could take the picture while Put runs")
+		// One probe after the other: require.Never returns while a probe still runs, and that
+		// one could then hold the picture itself when the last check below asks for it.
+		for range 20 {
+			require.False(t, free(), "a cleanup could take the picture while Put runs")
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	again, err := dst.Save(pictureInput(), []byte("png"))
 	require.NoError(t, err)
