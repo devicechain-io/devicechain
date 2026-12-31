@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/streams"
 	graphql "github.com/graph-gophers/graphql-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,8 +83,11 @@ func TestMeasurementStreamSharedFeed(t *testing.T) {
 	var opens, decodes atomic.Int64
 	var upstreamCtx context.Context
 	oldOpen, oldDecode := measurementLiveOpener, measurementDecode
-	measurementLiveOpener = func(*messaging.NatsManager) messaging.LiveOpener {
+	measurementLiveOpener = func(_ *messaging.NatsManager, suffix string) messaging.LiveOpener {
 		return func(ctx context.Context, tenant string) (<-chan messaging.Message, error) {
+			if suffix == streams.CalculatedAverages {
+				return nil, fmt.Errorf("optional feed unavailable")
+			}
 			opens.Add(1)
 			upstreamCtx = ctx
 			require.Equal(t, "tenant1", tenant)

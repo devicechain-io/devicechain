@@ -74,6 +74,11 @@ func startStreamFixture(t *testing.T) *streamFixture {
 // anchor ("customer:acme"), carrying a single reading named name with value value.
 func (f *streamFixture) publishReading(t *testing.T, device, anchor, name, value string) {
 	t.Helper()
+	f.publishMeasurement(t, streams.ResolvedEvents, streamTenant, device, anchor, name, value, nil)
+}
+
+func (f *streamFixture) publishMeasurement(t *testing.T, suffix, tenant, device, anchor, name, value string, parent *resolvedevent.PAverageOf) {
+	t.Helper()
 	// An empty anchor is an UNASSIGNED device: the event carries no anchors at all.
 	var anchors []resolvedevent.ResolvedAnchor
 	if anchor != "" {
@@ -89,18 +94,82 @@ func (f *streamFixture) publishReading(t *testing.T, device, anchor, name, value
 		OccurredTime:      now,
 		ProcessedTime:     now,
 		EventType:         eventtype.Measurement,
+		AverageOf:         parent,
 		Payload: &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{
 			OccurredTime: now,
-			Entries:      []resolvedevent.ResolvedMeasurementEntry{{Name: name, Value: value}},
+			Entries:      []resolvedevent.ResolvedMeasurementEntry{{Name: name, Value: value, Derived: parent != nil}},
 		}}},
 	})
 	require.NoError(t, err)
-	subject := messaging.ScopedSubject(f.instance, streamTenant, streams.ResolvedEvents)
-	if messaging.IsPerDeviceSuffix(streams.ResolvedEvents) {
+	subject := messaging.ScopedSubject(f.instance, tenant, suffix)
+	if messaging.IsPerDeviceSuffix(suffix) {
 		subject += "." + device
 	}
 	require.NoError(t, f.nats.Conn().Publish(subject, encoded))
 	require.NoError(t, f.nats.Conn().Flush())
+}
+
+func TestLiveAverageOnceWithinCustomerScope(t *testing.T) {
+	f := startStreamFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	subscribe := func(anchors []string) <-chan *MeasurementEventResolver {
+		ch, err := (&SchemaResolver{}).MeasurementStream(f.streamCtx(ctx, anchors), struct {
+			DeviceToken  *string
+			DeviceTokens *[]string
+			Name         *string
+		}{})
+		require.NoError(t, err)
+		return ch
+	}
+	scoped, all := subscribe([]string{"customer:acme"}), subscribe(nil)
+	f.publishReading(t, "probe", "customer:acme", "raw", "5")
+	require.Equal(t, "raw", nextName(t, scoped))
+	require.Equal(t, "raw", nextName(t, all))
+
+	parent := &resolvedevent.PAverageOf{EventId: []byte("0123456789abcdef0123456789abcdef"), StreamSeq: 9}
+	const suffix = streams.CalculatedAverages
+	// The optional feed opens independently. Establish readiness for each
+	// subscriber on that subject before using delivery order as the scope oracle.
+	for _, ch := range []<-chan *MeasurementEventResolver{scoped, all} {
+		ready := false
+		deadline := time.After(5 * time.Second)
+		for !ready {
+			f.publishMeasurement(t, suffix, streamTenant, "probe", "customer:acme", "ready", "0", parent)
+			select {
+			case <-ch:
+				ready = true
+			case <-time.After(20 * time.Millisecond):
+			case <-deadline:
+				t.Fatal("average feed did not open")
+			}
+		}
+	}
+	read := func(ch <-chan *MeasurementEventResolver) *MeasurementEventResolver {
+		for {
+			select {
+			case got := <-ch:
+				require.NotNil(t, got)
+				if got.Name() != "ready" {
+					return got
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing average")
+			}
+		}
+	}
+	f.publishMeasurement(t, suffix, "other", "probe", "customer:acme", "other-tenant", "1", parent)
+	f.publishMeasurement(t, suffix, streamTenant, "probe", "customer:globex", "foreign", "2", parent)
+	f.publishMeasurement(t, suffix, streamTenant, "probe", "customer:acme", "avg", "20", parent)
+	f.publishMeasurement(t, suffix, streamTenant, "probe", "customer:acme", "sentinel", "22", parent)
+	require.Equal(t, "foreign", read(all).Name())
+	for _, ch := range []<-chan *MeasurementEventResolver{scoped, all} {
+		got := read(ch)
+		require.Equal(t, "avg", got.Name())
+		require.Equal(t, parent.EventId, got.M.EventId)
+		require.Equal(t, 20.0, got.M.Value.Float64)
+		require.Equal(t, "sentinel", nextName(t, ch))
+	}
 }
 
 // streamCtx is a request context for the stream resolver: tenant, verified access-token
