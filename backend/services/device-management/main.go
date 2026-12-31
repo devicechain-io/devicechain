@@ -620,7 +620,10 @@ func configureIntentPreviews(api *model.Api) error {
 	if api.IntentActing, err = config.IntentExecutionPreviewEnabled(os.Getenv); err != nil {
 		return err
 	}
-	api.OutcomePreview, err = outcome.PreviewEnabled()
+	if api.OutcomePreview, err = outcome.PreviewEnabled(); err != nil {
+		return err
+	}
+	api.LiveAverages, err = config.LiveAveragesPreviewEnabled(os.Getenv)
 	return err
 }
 

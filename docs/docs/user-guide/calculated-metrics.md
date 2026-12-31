@@ -22,8 +22,8 @@ change that number for your tenant's tier, or turn them off. See
   in a single measurement, other **calculated** metrics of the same profile (see
   [Chaining calculated metrics](#chaining-calculated-metrics)), and optionally numbers the **device
   itself** carries, such as a calibration factor (see [Device constants](#device-constants)). It
-  never reads an earlier reading, another device, or the clock. The one exception is a Preview
-  that works on stored readings only: see [Averages over a time window](#time-window-averages).
+  never reads an earlier reading, another device, or the clock. The one exception is a Preview:
+  see [Averages over a time window](#time-window-averages).
 - A **reading** (a sample) is every measurement one message carries for the same instant, however
   the device split them into entries. A device that sends one metric per entry, as Sparkplug and
   LwM2M devices do, still gets a formula over two of those metrics computed, as long as they share
@@ -135,15 +135,18 @@ refuses a profile when:
   Double, Integer or Boolean;
 - a key is declared twice;
 - the profile has more calculated metrics than your tenant's tier allows;
-- a formula averages [over a time window](#time-window-averages), which is a Preview that cannot be
-  published yet.
+- a formula averages [over a time window](#time-window-averages), and your operator has not turned
+  that Preview on.
 
 ## Calculated metrics in a rule preview
 
 When you preview a detection rule (**Preview against history**, on a rule form or on the automation
 canvas), the preview uses the profile's **draft** calculated metrics. Each replayed reading has its
 calculated metrics recomputed from its measured values with the draft's formulas, replacing the
-values stored when it arrived. A rule over a calculated metric you have just added or edited is
+values stored when it arrived. An [average over a time window](#time-window-averages) also reads the
+readings up to one window before the previewed time; where they are no longer stored, the average is
+left out and the result says so. A preview does not know how full your tenant's
+[limits](#once-it-is-published) were at the time, so it can show an average that was left out live. A rule over a calculated metric you have just added or edited is
 therefore previewed against the values that metric will have once you publish, and a calculated
 metric the draft no longer has gives the preview no value. Calculated metrics that read each other are recomputed in dependency
 order, as they are when a reading arrives. The preview says how many readings were
@@ -273,9 +276,10 @@ API (the console's device form does not edit metadata):
 ### Averages over a time window (Preview) {#time-window-averages}
 
 :::note Preview
-You can write such a formula, save it as a draft and try it on stored readings. A profile with one
-**cannot be published yet**, so it does not run on arriving readings, and rules, alarms and live
-charts cannot use it. This may change in a minor release.
+You can always write such a formula, save it as a draft and try it on stored readings. A profile with
+one can be published only after your operator turns on
+[`liveAveragesPreview.enabled`](../deployment/tuning-an-instance.md), which is off by default. This
+may change in a minor release.
 :::
 
 `window.avg(temp, "15m")` is the average of `temp` over the 15 minutes up to and including the
@@ -298,6 +302,36 @@ At 10:15 the reading from 10:00 has left the window, so the average is that of 4
   No other calculated metric can read a metric that uses one. A profile has at most 8 different
   windows.
 
+In the formula editor, **Average over time…** writes the call for you: choose the measured metric and
+the length, then **Insert**.
+
+#### Once it is published
+
+Each arriving reading gives a new average, stored next to it like any other calculated value, so
+charts, history, exports, latest values, rules and alarms can use it by its key.
+
+- **Alarms use a new average at once.** Charts, history and latest values can show it about 10
+  seconds later.
+- **It starts with the first reading after you publish.** Until a full length has passed, it averages
+  the readings that have arrived since. Changing the metric's unit, or replacing the device, also
+  starts a new average.
+- **A late reading**, older than the newest one of that metric, gets no average of its own. It counts
+  in the averages that follow and never changes a stored average or an alarm. A reading that arrives
+  a full length or more after it was taken gives no average, so an upload of old readings raises no
+  alarm on one.
+- **An average that would be wrong is left out.** If readings were lost, for example after a long
+  outage of the platform, there is no average until a full window of readings has arrived again.
+- **At most 1,024 readings in one window.** A device that reports more often than that gets no
+  average: for `"15m"`, that is about one reading every second. Use a shorter length.
+- **Each tenant has a limit too**: 262,144 readings and 32,768 windows (one device, metric and length)
+  in each processing partition. The formula editor shows how much your tenant uses, and how many
+  readings a limit left out.
+
+If your operator turns the Preview off again, the averages you already published keep running, but the
+next version with one is refused.
+
+#### Trying one on stored readings
+
 To try one, use [Try it on recent history](#trying-a-formula-on-recent-history). There is no
 hand-typed sample, because a single sample has no earlier readings. The panel reads up to one
 window before the range you chose, so the first points have their full average, and those readings
@@ -309,9 +343,9 @@ it as skipped, when:
 - the averaged metric is missing from that reading or has no valid value;
 - its window holds more than 1,024 readings. Use a shorter window for a device that reports often.
 
-A saved metric carries a **History only** badge in the Metrics list. **Create dashboard**
-and the rule suggestions leave it out, a [backfill](#backfilling-history) never fills it, and
-`dcctl product apply` [refuses to publish it](../guides/product-as-code.md#apply).
+A [backfill](#backfilling-history) never fills an average. While the Preview is off, a saved metric
+carries a **History only** badge in the Metrics list, **Create dashboard** and the rule suggestions
+leave it out, and `dcctl product apply` [refuses to publish it](../guides/product-as-code.md#apply).
 
 ### Types
 
