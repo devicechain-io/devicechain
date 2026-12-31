@@ -76,9 +76,7 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 		// and is recorded in a separate transaction, keeping the tail SQL-free and reading
 		// the erasure fence afresh. A refusal written here would reuse the earlier clear memo.
 		var targets []string
-		var payload struct {
-			Action AlarmProposalAction `json:"action"`
-		}
+		var payload alarmProposalPayload
 		var dependencies map[string]map[string]string
 		if err := json.Unmarshal(p.TargetSet, &targets); err != nil {
 			return err
@@ -132,10 +130,13 @@ func (api *Api) executeAlarmProposalAttempt(ctx context.Context, approver action
 				map[string]any{"decided_at": now, "decided_by": approver.Principal, "reasons": datatypes.JSON(raw)})
 		}
 
-		changed := len(raised) != len(targets) || len(byToken) != len(targets)
+		// Compare every locked row before the first effect. A legacy proposal
+		// has no occurrences and cannot prove which cycle was reviewed.
+		changed := len(payload.Occurrences) != len(targets) || len(raised) != len(targets) || len(byToken) != len(targets)
 		for _, token := range targets {
 			alarm := byToken[token]
-			if alarm == nil || raised[token] != alarm.RaisedTime.UTC().Format(time.RFC3339Nano) {
+			if alarm == nil || raised[token] != alarm.RaisedTime.UTC().Format(time.RFC3339Nano) ||
+				payload.Occurrences[token] != occurrenceOfAlarm(alarm) {
 				changed = true
 			}
 		}

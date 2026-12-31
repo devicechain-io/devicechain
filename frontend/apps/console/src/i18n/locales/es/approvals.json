@@ -40,7 +40,7 @@
   "result": "Resultado",
   "executedResult": "Acción ejecutada: {{action}} ({{count}} alarmas).",
   "refused": "Se ha denegado la acción. No se ha cambiado nada; no se ha reconocido ni cerrado ninguna alarma.",
-  "dependencyChanged": "Las alarmas han cambiado desde que se creó esta propuesta (DEPENDENCY_CHANGED). Revisa las alarmas y solicita una nueva propuesta si es necesario.",
+  "dependencyChanged": "Una alarma ya no está como cuando se creó esta propuesta (DEPENDENCY_CHANGED): se volvió a activar, se reconoció o se cerró, u otra regla también la activó o dejó de activarla. No se hizo nada. Revisa las alarmas y solicita una nueva propuesta si es necesario.",
   "refusalReason": "Una comprobación de ejecución ha denegado la acción: {{reason}}.",
   "actionsOffReason": "Las acciones de agentes están desactivadas ({{reason}}).",
   "suspendedReason": "El operador ha suspendido las acciones de agentes ({{reason}}).",
