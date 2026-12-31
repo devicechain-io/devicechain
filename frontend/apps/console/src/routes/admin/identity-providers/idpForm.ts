@@ -52,6 +52,12 @@ export function newCreateState(): IdpCreateState {
 // "letters, digits and hyphens" — the connection token appears in its callback address.
 const TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
 
+/** What is wrong with a connection's ID, or null. */
+export function idProblem(token: string): 'tokenRequiredError' | 'tokenInvalidError' | null {
+  if (token.trim() === '') return 'tokenRequiredError';
+  return TOKEN_RE.test(token.trim()) ? null : 'tokenInvalidError';
+}
+
 // Splits an operator-typed list on commas and whitespace, dropping blanks and repeats.
 export function splitList(text: string): string[] {
   const seen = new Set<string>();
@@ -92,8 +98,8 @@ export function checkCaBundle(text: string): IdpValidationKey | null {
 // validateCreate returns the i18n key of the first problem, or null when the form is
 // shaped well enough to send.
 export function validateCreate(s: IdpCreateState): IdpValidationKey | null {
-  if (s.token.trim() === '') return 'tokenRequiredError';
-  if (!TOKEN_RE.test(s.token.trim())) return 'tokenInvalidError';
+  const badId = idProblem(s.token);
+  if (badId) return badId;
   if (s.name.trim() === '') return 'nameRequiredError';
   if (s.issuer.trim() === '') return 'issuerRequiredError';
   if (!/^https:\/\//i.test(s.issuer.trim())) return 'issuerNotHttpsError';

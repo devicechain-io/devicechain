@@ -33,6 +33,11 @@ vi.mock('@/lib/api/identity-providers', () => ({
   listSsoLinkRequests: () => Promise.resolve([]),
 }));
 
+vi.mock('@/lib/api/saml-connections', () => ({
+  getSsoPreviews: () => Promise.resolve({ saml: false, scim: false }),
+  listSamlConnections: () => Promise.resolve([]),
+}));
+
 import App from '@/App';
 
 beforeEach(() => {
@@ -63,9 +68,9 @@ describe('the identity-providers routes', () => {
     expect(listIdpConnections).not.toHaveBeenCalled();
   });
 
-  it('guards the detail route the same way', async () => {
+  it.each(['acme-sso', 'saml/acme-saml'])('guards the detail route %s the same way', async (record) => {
     auth.value = { ...auth.value, isIdentityAuthenticated: true, superuser: false };
-    visit('/admin/identity-providers/acme-sso');
+    visit(`/admin/identity-providers/${record}`);
     expect(await screen.findByRole('button', { name: /^continue$/i })).toBeTruthy();
     expect(listIdpConnections).not.toHaveBeenCalled();
   });

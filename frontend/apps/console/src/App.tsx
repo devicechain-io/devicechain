@@ -85,6 +85,7 @@ const AdminNewRolePage = lazy(() => import('@/routes/admin/roles/NewRolePage'));
 const AdminRoleDetailPage = lazy(() => import('@/routes/admin/roles/RoleDetailPage'));
 const AdminSettingsPage = lazy(() => import('@/routes/admin/settings/SettingsPage'));
 const AdminIdentityProvidersPage = lazy(() => import('@/routes/admin/identity-providers/IdentityProvidersPage'));
+const AdminSamlConnectionPage = lazy(() => import('@/routes/admin/identity-providers/SamlConnectionPage'));
 const AdminIdentityProviderDetailPage = lazy(() => import('@/routes/admin/identity-providers/IdentityProviderDetailPage'));
 const MembersPage = lazy(() => import('@/routes/members/MembersPage'));
 const MemberPage = lazy(() => import('@/routes/members/MemberPage'));
@@ -235,6 +236,7 @@ export default function App() {
           <Route path="roles/new" element={<AdminNewRolePage />} />
           <Route path="roles/:scope/:token" element={<AdminRoleDetailPage />} />
           <Route path="identity-providers" element={<AdminIdentityProvidersPage />} />
+          <Route path="identity-providers/saml/:token" element={<AdminSamlConnectionPage />} />
           <Route path="identity-providers/:token" element={<AdminIdentityProviderDetailPage />} />
           <Route path="audit" element={<AdminAuditPage />} />
           {/* Instance-scoped AI provider config: an operator resource, so it lives

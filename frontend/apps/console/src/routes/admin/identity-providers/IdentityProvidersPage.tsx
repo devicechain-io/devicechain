@@ -35,6 +35,7 @@ import { useToast } from '@/components/ui/toast';
 import { StatusBadge, useReload } from '@/routes/common';
 import { IdpCreateForm } from './IdpCreateForm';
 import { LinkRequestsPanel } from './LinkRequestsPanel';
+import { SamlConnections } from './SamlConnections';
 import { needsReapproval } from './idpForm';
 import { identityProviderPath } from './paths';
 import '@/i18n/lazy/identityProviders';
@@ -114,6 +115,8 @@ export default function IdentityProvidersPage() {
             </DataTableBody>
           </DataTable>
         )}
+
+        <SamlConnections />
 
         <LinkRequestsPanel />
       </div>

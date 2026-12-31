@@ -57,6 +57,10 @@ vi.mock('@/lib/api/identity-providers', () => ({
   approveSsoLinkRequest: (...a: unknown[]) => api.approveSsoLinkRequest(...a),
   rejectSsoLinkRequest: (...a: unknown[]) => api.rejectSsoLinkRequest(...a),
 }));
+vi.mock('@/lib/api/saml-connections', () => ({
+  getSsoPreviews: () => Promise.resolve({ saml: false, scim: false }),
+  listSamlConnections: () => Promise.resolve([]),
+}));
 vi.mock('@/lib/api/admin', () => ({ listTenants: () => Promise.resolve([{ token: 'acme', name: 'Acme' }]) }));
 vi.mock('@/auth/AuthProvider', () => ({ useAuth: () => ({ isAuthenticated: false, isIdentityAuthenticated: true }) }));
 vi.mock('@/components/ui/toast', () => ({ useToast: () => ({ toast: api.toast }) }));

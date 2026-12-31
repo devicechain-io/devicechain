@@ -59,6 +59,81 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SsoPreviews": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "getSsoPreviews",
+		Why:    "An older pod serves neither SAML nor SCIM. getSsoPreviews recognises its refusal and answers that both are off, so the page offers neither.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SamlConnections": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "listSamlConnections",
+		Why:    "listSamlConnections recognises an older pod's refusal and returns no connections, so the OpenID Connect ones are listed as before.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SamlConnection": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SamlServiceProvider": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#CreateSamlConnection": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#ImportSamlMetadata": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#ApproveSamlEndpoint": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#ConfirmSamlCertificate": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SetSamlAuthnContexts": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#EnableSamlConnection": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#RetireSamlCertificate": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#DisableSamlConnection": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#AddSamlDomain": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#RemoveSamlDomain": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#DeleteSamlConnection": {
+		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
 	"frontend/apps/console/src/gql/automation-packages/graphql.ts#ExportAutomationPackage": {
 		Probe:  "frontend/apps/console/src/lib/api/automation-packages.ts",
 		Symbol: "packagesOffered",

@@ -14,74 +14,33 @@
 // before saving, so a bundle that does not verify the provider is refused with the reason
 // and the stored one is untouched.
 
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Upload } from 'lucide-react';
 import { setIdpCaBundle, type IdpCaCertificate, type IdpConnection } from '@/lib/api/identity-providers';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { ErrorBanner } from '@/components/ui/error-banner';
-import { FilePicker } from '@/components/ui/file-picker';
 import { SectionPanel } from '@/components/ui/section-panel';
-import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/components/ui/toast';
 import { errMessage } from '@/routes/common';
 import { CA_BUNDLE_MAX_BYTES, checkCaBundle } from './idpForm';
+import { TextFileInput } from './TextFileInput';
 import '@/i18n/lazy/identityProviders';
 
-// The textarea and the file chooser, one control: choosing a file puts its text in the box
-// so the operator sees exactly what will be sent.
-export function CaBundleInput({
-  value,
-  onChange,
-  disabled,
-}: {
-  value: string;
-  onChange: (text: string) => void;
-  disabled?: boolean;
-}) {
+export function CaBundleInput(props: { value: string; onChange: (text: string) => void; disabled?: boolean }) {
   const { t } = useTranslation('identityProviders');
-  const [fileError, setFileError] = useState<string | null>(null);
-  const id = useId();
-  const problem = checkCaBundle(value);
-
-  const pick = async (file: File) => {
-    setFileError(null);
-    if (file.size > CA_BUNDLE_MAX_BYTES) {
-      setFileError(t('caBundleTooLargeError'));
-      return;
-    }
-    try {
-      onChange(await file.text());
-    } catch {
-      setFileError(t('caBundleUnreadableError'));
-    }
-  };
-
+  const problem = checkCaBundle(props.value);
   return (
-    <div className="space-y-2">
-      <Textarea code
-        id={id}
-        aria-label={t('caBundleLabel')}
-        value={value}
-        rows={6}
-        spellCheck={false}
-        disabled={disabled}
-        placeholder={t('caBundlePlaceholder')}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      <div className="flex items-center gap-2">
-        <FilePicker onPick={(f) => void pick(f)} accept=".pem,.crt,.cer,.ca-bundle,text/plain" disabled={disabled}>
-          <Upload size={14} /> {t('caBundleChooseFile')}
-        </FilePicker>
-      </div>
-      {(fileError || problem) && (
-        <p role="alert" className="text-sm text-destructive">
-          {fileError ?? t(problem as string)}
-        </p>
-      )}
-    </div>
+    <TextFileInput
+      {...props}
+      label={t('caBundleLabel')}
+      placeholder={t('caBundlePlaceholder')}
+      accept=".pem,.crt,.cer,.ca-bundle,text/plain"
+      maxBytes={CA_BUNDLE_MAX_BYTES}
+      tooLarge={t('caBundleTooLargeError')}
+      problem={problem && t(problem)}
+    />
   );
 }
 

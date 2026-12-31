@@ -77,6 +77,23 @@ type Documents = {
     "\n  mutation ApproveIdpDiscovery($token: String!, $fingerprint: String!) {\n    approveIdpDiscovery(token: $token, fingerprint: $fingerprint) {\n      token\n    }\n  }\n": typeof types.ApproveIdpDiscoveryDocument,
     "\n  mutation ApproveSsoLinkRequest($id: ID!, $membershipDisposition: String) {\n    approveSsoLinkRequest(id: $id, membershipDisposition: $membershipDisposition)\n  }\n": typeof types.ApproveSsoLinkRequestDocument,
     "\n  mutation RejectSsoLinkRequest($id: ID!) {\n    rejectSsoLinkRequest(id: $id)\n  }\n": typeof types.RejectSsoLinkRequestDocument,
+    "\n  query SsoPreviews {\n    ssoPreviews {\n      saml\n      scim\n    }\n  }\n": typeof types.SsoPreviewsDocument,
+    "\n  query SamlConnections {\n    samlConnections {\n      token\n      name\n      tenant\n      entityId\n      enabled\n      domains {\n        domain\n      }\n    }\n  }\n": typeof types.SamlConnectionsDocument,
+    "\n  query SamlConnection($token: String!) {\n    samlConnection(token: $token) {\n      token\n      name\n      tenant\n      entityId\n      ssoUrl\n      ssoUrlApprovedBy\n      ssoUrlApprovedAt\n      pendingSsoUrl\n      trustRevision\n      enabled\n      authnContexts\n      domains {\n        domain\n        verifiedAt\n        verifiedBy\n      }\n      certificates {\n        fingerprintSha256\n        subject\n        notBefore\n        notAfter\n        state\n        trusted\n        stagedBy\n        stagedAt\n        confirmedBy\n        confirmedAt\n        retiredBy\n        retiredAt\n      }\n    }\n  }\n": typeof types.SamlConnectionDocument,
+    "\n  query SamlServiceProvider($token: String!) {\n    samlServiceProvider(token: $token) {\n      entityId\n      acsUrl\n      metadata\n    }\n  }\n": typeof types.SamlServiceProviderDocument,
+    "\n  mutation CreateSamlConnection($request: SamlConnectionCreateRequest!) {\n    createSamlConnection(request: $request) {\n      token\n    }\n  }\n": typeof types.CreateSamlConnectionDocument,
+    "\n  mutation ImportSamlMetadata($token: String!, $metadata: String!) {\n    importSamlMetadata(token: $token, metadata: $metadata) {\n      token\n    }\n  }\n": typeof types.ImportSamlMetadataDocument,
+    "\n  mutation ApproveSamlEndpoint($token: String!, $ssoUrl: String!, $trustRevision: Int!) {\n    approveSamlEndpoint(token: $token, ssoUrl: $ssoUrl, trustRevision: $trustRevision) {\n      token\n    }\n  }\n": typeof types.ApproveSamlEndpointDocument,
+    "\n  mutation ConfirmSamlCertificate($token: String!, $fingerprintSha256: String!, $trustRevision: Int!) {\n    confirmSamlCertificate(token: $token, fingerprintSha256: $fingerprintSha256, trustRevision: $trustRevision) {\n      token\n    }\n  }\n": typeof types.ConfirmSamlCertificateDocument,
+    "\n  mutation SetSamlAuthnContexts($token: String!, $authnContexts: [String!]!, $trustRevision: Int!) {\n    setSamlAuthnContexts(token: $token, authnContexts: $authnContexts, trustRevision: $trustRevision) {\n      token\n    }\n  }\n": typeof types.SetSamlAuthnContextsDocument,
+    "\n  mutation EnableSamlConnection($token: String!, $trustRevision: Int!) {\n    enableSamlConnection(token: $token, trustRevision: $trustRevision) {\n      token\n    }\n  }\n": typeof types.EnableSamlConnectionDocument,
+    "\n  mutation RetireSamlCertificate($token: String!, $fingerprintSha256: String!) {\n    retireSamlCertificate(token: $token, fingerprintSha256: $fingerprintSha256) {\n      token\n    }\n  }\n": typeof types.RetireSamlCertificateDocument,
+    "\n  mutation DisableSamlConnection($token: String!) {\n    disableSamlConnection(token: $token) {\n      token\n    }\n  }\n": typeof types.DisableSamlConnectionDocument,
+    "\n  mutation AddSamlDomain($token: String!, $domain: String!) {\n    addSamlDomain(token: $token, domain: $domain) {\n      token\n    }\n  }\n": typeof types.AddSamlDomainDocument,
+    "\n  mutation RemoveSamlDomain($token: String!, $domain: String!) {\n    removeSamlDomain(token: $token, domain: $domain) {\n      token\n    }\n  }\n": typeof types.RemoveSamlDomainDocument,
+    "\n  mutation DeleteSamlConnection($token: String!) {\n    deleteSamlConnection(token: $token)\n  }\n": typeof types.DeleteSamlConnectionDocument,
+    "\n  mutation LinkIdentity($email: String!, $connection: String!, $subject: String!) {\n    linkIdentity(email: $email, connection: $connection, subject: $subject)\n  }\n": typeof types.LinkIdentityDocument,
+    "\n  mutation UnlinkIdentity($email: String!, $connection: String!) {\n    unlinkIdentity(email: $email, connection: $connection)\n  }\n": typeof types.UnlinkIdentityDocument,
 };
 const documents: Documents = {
     "\n  query Identities {\n    identities {\n      id\n      email\n      firstName\n      lastName\n      enabled\n      systemRoles\n      # Whether the identity has two-factor authentication on (a password sign-in asks for a code).\n      mfaEnabled\n      memberships {\n        tenant\n        enabled\n        roles\n      }\n      createdAt\n      updatedAt\n    }\n  }\n": types.IdentitiesDocument,
@@ -141,6 +158,23 @@ const documents: Documents = {
     "\n  mutation ApproveIdpDiscovery($token: String!, $fingerprint: String!) {\n    approveIdpDiscovery(token: $token, fingerprint: $fingerprint) {\n      token\n    }\n  }\n": types.ApproveIdpDiscoveryDocument,
     "\n  mutation ApproveSsoLinkRequest($id: ID!, $membershipDisposition: String) {\n    approveSsoLinkRequest(id: $id, membershipDisposition: $membershipDisposition)\n  }\n": types.ApproveSsoLinkRequestDocument,
     "\n  mutation RejectSsoLinkRequest($id: ID!) {\n    rejectSsoLinkRequest(id: $id)\n  }\n": types.RejectSsoLinkRequestDocument,
+    "\n  query SsoPreviews {\n    ssoPreviews {\n      saml\n      scim\n    }\n  }\n": types.SsoPreviewsDocument,
+    "\n  query SamlConnections {\n    samlConnections {\n      token\n      name\n      tenant\n      entityId\n      enabled\n      domains {\n        domain\n      }\n    }\n  }\n": types.SamlConnectionsDocument,
+    "\n  query SamlConnection($token: String!) {\n    samlConnection(token: $token) {\n      token\n      name\n      tenant\n      entityId\n      ssoUrl\n      ssoUrlApprovedBy\n      ssoUrlApprovedAt\n      pendingSsoUrl\n      trustRevision\n      enabled\n      authnContexts\n      domains {\n        domain\n        verifiedAt\n        verifiedBy\n      }\n      certificates {\n        fingerprintSha256\n        subject\n        notBefore\n        notAfter\n        state\n        trusted\n        stagedBy\n        stagedAt\n        confirmedBy\n        confirmedAt\n        retiredBy\n        retiredAt\n      }\n    }\n  }\n": types.SamlConnectionDocument,
+    "\n  query SamlServiceProvider($token: String!) {\n    samlServiceProvider(token: $token) {\n      entityId\n      acsUrl\n      metadata\n    }\n  }\n": types.SamlServiceProviderDocument,
+    "\n  mutation CreateSamlConnection($request: SamlConnectionCreateRequest!) {\n    createSamlConnection(request: $request) {\n      token\n    }\n  }\n": types.CreateSamlConnectionDocument,
+    "\n  mutation ImportSamlMetadata($token: String!, $metadata: String!) {\n    importSamlMetadata(token: $token, metadata: $metadata) {\n      token\n    }\n  }\n": types.ImportSamlMetadataDocument,
+    "\n  mutation ApproveSamlEndpoint($token: String!, $ssoUrl: String!, $trustRevision: Int!) {\n    approveSamlEndpoint(token: $token, ssoUrl: $ssoUrl, trustRevision: $trustRevision) {\n      token\n    }\n  }\n": types.ApproveSamlEndpointDocument,
+    "\n  mutation ConfirmSamlCertificate($token: String!, $fingerprintSha256: String!, $trustRevision: Int!) {\n    confirmSamlCertificate(token: $token, fingerprintSha256: $fingerprintSha256, trustRevision: $trustRevision) {\n      token\n    }\n  }\n": types.ConfirmSamlCertificateDocument,
+    "\n  mutation SetSamlAuthnContexts($token: String!, $authnContexts: [String!]!, $trustRevision: Int!) {\n    setSamlAuthnContexts(token: $token, authnContexts: $authnContexts, trustRevision: $trustRevision) {\n      token\n    }\n  }\n": types.SetSamlAuthnContextsDocument,
+    "\n  mutation EnableSamlConnection($token: String!, $trustRevision: Int!) {\n    enableSamlConnection(token: $token, trustRevision: $trustRevision) {\n      token\n    }\n  }\n": types.EnableSamlConnectionDocument,
+    "\n  mutation RetireSamlCertificate($token: String!, $fingerprintSha256: String!) {\n    retireSamlCertificate(token: $token, fingerprintSha256: $fingerprintSha256) {\n      token\n    }\n  }\n": types.RetireSamlCertificateDocument,
+    "\n  mutation DisableSamlConnection($token: String!) {\n    disableSamlConnection(token: $token) {\n      token\n    }\n  }\n": types.DisableSamlConnectionDocument,
+    "\n  mutation AddSamlDomain($token: String!, $domain: String!) {\n    addSamlDomain(token: $token, domain: $domain) {\n      token\n    }\n  }\n": types.AddSamlDomainDocument,
+    "\n  mutation RemoveSamlDomain($token: String!, $domain: String!) {\n    removeSamlDomain(token: $token, domain: $domain) {\n      token\n    }\n  }\n": types.RemoveSamlDomainDocument,
+    "\n  mutation DeleteSamlConnection($token: String!) {\n    deleteSamlConnection(token: $token)\n  }\n": types.DeleteSamlConnectionDocument,
+    "\n  mutation LinkIdentity($email: String!, $connection: String!, $subject: String!) {\n    linkIdentity(email: $email, connection: $connection, subject: $subject)\n  }\n": types.LinkIdentityDocument,
+    "\n  mutation UnlinkIdentity($email: String!, $connection: String!) {\n    unlinkIdentity(email: $email, connection: $connection)\n  }\n": types.UnlinkIdentityDocument,
 };
 
 /**
@@ -391,6 +425,74 @@ export function graphql(source: "\n  mutation ApproveSsoLinkRequest($id: ID!, $m
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation RejectSsoLinkRequest($id: ID!) {\n    rejectSsoLinkRequest(id: $id)\n  }\n"): typeof import('./graphql').RejectSsoLinkRequestDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query SsoPreviews {\n    ssoPreviews {\n      saml\n      scim\n    }\n  }\n"): typeof import('./graphql').SsoPreviewsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query SamlConnections {\n    samlConnections {\n      token\n      name\n      tenant\n      entityId\n      enabled\n      domains {\n        domain\n      }\n    }\n  }\n"): typeof import('./graphql').SamlConnectionsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query SamlConnection($token: String!) {\n    samlConnection(token: $token) {\n      token\n      name\n      tenant\n      entityId\n      ssoUrl\n      ssoUrlApprovedBy\n      ssoUrlApprovedAt\n      pendingSsoUrl\n      trustRevision\n      enabled\n      authnContexts\n      domains {\n        domain\n        verifiedAt\n        verifiedBy\n      }\n      certificates {\n        fingerprintSha256\n        subject\n        notBefore\n        notAfter\n        state\n        trusted\n        stagedBy\n        stagedAt\n        confirmedBy\n        confirmedAt\n        retiredBy\n        retiredAt\n      }\n    }\n  }\n"): typeof import('./graphql').SamlConnectionDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  query SamlServiceProvider($token: String!) {\n    samlServiceProvider(token: $token) {\n      entityId\n      acsUrl\n      metadata\n    }\n  }\n"): typeof import('./graphql').SamlServiceProviderDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation CreateSamlConnection($request: SamlConnectionCreateRequest!) {\n    createSamlConnection(request: $request) {\n      token\n    }\n  }\n"): typeof import('./graphql').CreateSamlConnectionDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation ImportSamlMetadata($token: String!, $metadata: String!) {\n    importSamlMetadata(token: $token, metadata: $metadata) {\n      token\n    }\n  }\n"): typeof import('./graphql').ImportSamlMetadataDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation ApproveSamlEndpoint($token: String!, $ssoUrl: String!, $trustRevision: Int!) {\n    approveSamlEndpoint(token: $token, ssoUrl: $ssoUrl, trustRevision: $trustRevision) {\n      token\n    }\n  }\n"): typeof import('./graphql').ApproveSamlEndpointDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation ConfirmSamlCertificate($token: String!, $fingerprintSha256: String!, $trustRevision: Int!) {\n    confirmSamlCertificate(token: $token, fingerprintSha256: $fingerprintSha256, trustRevision: $trustRevision) {\n      token\n    }\n  }\n"): typeof import('./graphql').ConfirmSamlCertificateDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation SetSamlAuthnContexts($token: String!, $authnContexts: [String!]!, $trustRevision: Int!) {\n    setSamlAuthnContexts(token: $token, authnContexts: $authnContexts, trustRevision: $trustRevision) {\n      token\n    }\n  }\n"): typeof import('./graphql').SetSamlAuthnContextsDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation EnableSamlConnection($token: String!, $trustRevision: Int!) {\n    enableSamlConnection(token: $token, trustRevision: $trustRevision) {\n      token\n    }\n  }\n"): typeof import('./graphql').EnableSamlConnectionDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation RetireSamlCertificate($token: String!, $fingerprintSha256: String!) {\n    retireSamlCertificate(token: $token, fingerprintSha256: $fingerprintSha256) {\n      token\n    }\n  }\n"): typeof import('./graphql').RetireSamlCertificateDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation DisableSamlConnection($token: String!) {\n    disableSamlConnection(token: $token) {\n      token\n    }\n  }\n"): typeof import('./graphql').DisableSamlConnectionDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation AddSamlDomain($token: String!, $domain: String!) {\n    addSamlDomain(token: $token, domain: $domain) {\n      token\n    }\n  }\n"): typeof import('./graphql').AddSamlDomainDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation RemoveSamlDomain($token: String!, $domain: String!) {\n    removeSamlDomain(token: $token, domain: $domain) {\n      token\n    }\n  }\n"): typeof import('./graphql').RemoveSamlDomainDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation DeleteSamlConnection($token: String!) {\n    deleteSamlConnection(token: $token)\n  }\n"): typeof import('./graphql').DeleteSamlConnectionDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation LinkIdentity($email: String!, $connection: String!, $subject: String!) {\n    linkIdentity(email: $email, connection: $connection, subject: $subject)\n  }\n"): typeof import('./graphql').LinkIdentityDocument;
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation UnlinkIdentity($email: String!, $connection: String!) {\n    unlinkIdentity(email: $email, connection: $connection)\n  }\n"): typeof import('./graphql').UnlinkIdentityDocument;
 
 
 export function graphql(source: string) {

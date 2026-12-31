@@ -105,7 +105,21 @@ export function TenantsPanel({ connection: c, reading, onChanged }: PanelProps) 
   );
 }
 
-export function DomainsPanel({ connection: c, reading, onChanged }: PanelProps) {
+/** The domains of a connection of either protocol; `api` is how that protocol changes them. */
+export function DomainsPanel({
+  connection: c,
+  reading,
+  onChanged,
+  api = { add: addIdpDomain, remove: removeIdpDomain },
+  addDisabledReason = null,
+}: {
+  connection: Pick<IdpConnection, 'token' | 'domains'>;
+  reading: boolean;
+  onChanged: () => void;
+  api?: { add: typeof addIdpDomain; remove: typeof removeIdpDomain };
+  /** Why none can be added, while those there can still be removed. */
+  addDisabledReason?: string | null;
+}) {
   const { t } = useTranslation('identityProviders');
   const { toast } = useToast();
   const confirm = useConfirm();
@@ -119,7 +133,7 @@ export function DomainsPanel({ connection: c, reading, onChanged }: PanelProps) 
     if (value === '') return setError(t('domainRequiredError'));
     setBusy(true);
     try {
-      await addIdpDomain(c.token, value);
+      await api.add(c.token, value);
       setDomain('');
       toast(t('domainAddedToast', { domain: value }));
       onChanged();
@@ -144,7 +158,7 @@ export function DomainsPanel({ connection: c, reading, onChanged }: PanelProps) 
     setError(null);
     setBusy(true);
     try {
-      await removeIdpDomain(c.token, value);
+      await api.remove(c.token, value);
       toast(t('domainRemovedToast', { domain: value }));
       onChanged();
     } catch (err) {
@@ -201,7 +215,12 @@ export function DomainsPanel({ connection: c, reading, onChanged }: PanelProps) 
               />
             </FormField>
           </div>
-          <Button onClick={() => void add()} loading={busy} disabled={busy || reading}>
+          <Button
+            onClick={() => void add()}
+            loading={busy}
+            disabled={busy || reading || addDisabledReason != null}
+            disabledReason={addDisabledReason}
+          >
             <Plus size={16} /> {t('addDomainButton')}
           </Button>
         </div>

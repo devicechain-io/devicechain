@@ -355,6 +355,18 @@ export type IdpConnectionUpdateRequest = {
   scopes?: Array<string> | null | undefined;
 };
 
+/** (Preview: may change in a minor release.) Data to create a SAML connection. */
+export type SamlConnectionCreateRequest = {
+  /** (Preview: may change in a minor release.) The provider's SAML 2.0 metadata document, as XML text of up to 256 KiB describing one identity provider. */
+  metadata: string;
+  /** (Preview: may change in a minor release.) Display name. */
+  name: string;
+  /** (Preview: may change in a minor release.) Token of the one tenant the connection serves. It cannot be changed later. */
+  tenant: string;
+  /** (Preview: may change in a minor release.) Short unique token for the connection (letters, digits and hyphens). */
+  token: string;
+};
+
 /** Paging and an optional completion filter for listing tenant deletions. */
 export type TenantDeletionSearchCriteria = {
   /** True for deletions that have finished, false for those still in progress. Omit it for both. */
@@ -794,6 +806,135 @@ export type RejectSsoLinkRequestMutationVariables = Exact<{
 
 
 export type RejectSsoLinkRequestMutation = { rejectSsoLinkRequest: boolean };
+
+export type SsoPreviewsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type SsoPreviewsQuery = { ssoPreviews: { saml: boolean, scim: boolean } };
+
+export type SamlConnectionsQueryVariables = Exact<{ [key: string]: never; }>;
+
+
+export type SamlConnectionsQuery = { samlConnections: Array<{ token: string, name: string, tenant: string | null, entityId: string, enabled: boolean, domains: Array<{ domain: string }> }> };
+
+export type SamlConnectionQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type SamlConnectionQuery = { samlConnection: { token: string, name: string, tenant: string | null, entityId: string, ssoUrl: string | null, ssoUrlApprovedBy: string | null, ssoUrlApprovedAt: string | null, pendingSsoUrl: string | null, trustRevision: number, enabled: boolean, authnContexts: Array<string>, domains: Array<{ domain: string, verifiedAt: string, verifiedBy: string }>, certificates: Array<{ fingerprintSha256: string, subject: string, notBefore: string, notAfter: string, state: string, trusted: boolean, stagedBy: string, stagedAt: string | null, confirmedBy: string | null, confirmedAt: string | null, retiredBy: string | null, retiredAt: string | null }> } | null };
+
+export type SamlServiceProviderQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type SamlServiceProviderQuery = { samlServiceProvider: { entityId: string, acsUrl: string, metadata: string } | null };
+
+export type CreateSamlConnectionMutationVariables = Exact<{
+  request: SamlConnectionCreateRequest;
+}>;
+
+
+export type CreateSamlConnectionMutation = { createSamlConnection: { token: string } };
+
+export type ImportSamlMetadataMutationVariables = Exact<{
+  token: string;
+  metadata: string;
+}>;
+
+
+export type ImportSamlMetadataMutation = { importSamlMetadata: { token: string } };
+
+export type ApproveSamlEndpointMutationVariables = Exact<{
+  token: string;
+  ssoUrl: string;
+  trustRevision: number;
+}>;
+
+
+export type ApproveSamlEndpointMutation = { approveSamlEndpoint: { token: string } };
+
+export type ConfirmSamlCertificateMutationVariables = Exact<{
+  token: string;
+  fingerprintSha256: string;
+  trustRevision: number;
+}>;
+
+
+export type ConfirmSamlCertificateMutation = { confirmSamlCertificate: { token: string } };
+
+export type SetSamlAuthnContextsMutationVariables = Exact<{
+  token: string;
+  authnContexts: Array<string> | string;
+  trustRevision: number;
+}>;
+
+
+export type SetSamlAuthnContextsMutation = { setSamlAuthnContexts: { token: string } };
+
+export type EnableSamlConnectionMutationVariables = Exact<{
+  token: string;
+  trustRevision: number;
+}>;
+
+
+export type EnableSamlConnectionMutation = { enableSamlConnection: { token: string } };
+
+export type RetireSamlCertificateMutationVariables = Exact<{
+  token: string;
+  fingerprintSha256: string;
+}>;
+
+
+export type RetireSamlCertificateMutation = { retireSamlCertificate: { token: string } };
+
+export type DisableSamlConnectionMutationVariables = Exact<{
+  token: string;
+}>;
+
+
+export type DisableSamlConnectionMutation = { disableSamlConnection: { token: string } };
+
+export type AddSamlDomainMutationVariables = Exact<{
+  token: string;
+  domain: string;
+}>;
+
+
+export type AddSamlDomainMutation = { addSamlDomain: { token: string } };
+
+export type RemoveSamlDomainMutationVariables = Exact<{
+  token: string;
+  domain: string;
+}>;
+
+
+export type RemoveSamlDomainMutation = { removeSamlDomain: { token: string } };
+
+export type DeleteSamlConnectionMutationVariables = Exact<{
+  token: string;
+}>;
+
+
+export type DeleteSamlConnectionMutation = { deleteSamlConnection: boolean };
+
+export type LinkIdentityMutationVariables = Exact<{
+  email: string;
+  connection: string;
+  subject: string;
+}>;
+
+
+export type LinkIdentityMutation = { linkIdentity: boolean };
+
+export type UnlinkIdentityMutationVariables = Exact<{
+  email: string;
+  connection: string;
+}>;
+
+
+export type UnlinkIdentityMutation = { unlinkIdentity: boolean };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -1903,3 +2044,167 @@ export const RejectSsoLinkRequestDocument = new TypedDocumentString(`
   rejectSsoLinkRequest(id: $id)
 }
     `) as unknown as TypedDocumentString<RejectSsoLinkRequestMutation, RejectSsoLinkRequestMutationVariables>;
+export const SsoPreviewsDocument = new TypedDocumentString(`
+    query SsoPreviews {
+  ssoPreviews {
+    saml
+    scim
+  }
+}
+    `) as unknown as TypedDocumentString<SsoPreviewsQuery, SsoPreviewsQueryVariables>;
+export const SamlConnectionsDocument = new TypedDocumentString(`
+    query SamlConnections {
+  samlConnections {
+    token
+    name
+    tenant
+    entityId
+    enabled
+    domains {
+      domain
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<SamlConnectionsQuery, SamlConnectionsQueryVariables>;
+export const SamlConnectionDocument = new TypedDocumentString(`
+    query SamlConnection($token: String!) {
+  samlConnection(token: $token) {
+    token
+    name
+    tenant
+    entityId
+    ssoUrl
+    ssoUrlApprovedBy
+    ssoUrlApprovedAt
+    pendingSsoUrl
+    trustRevision
+    enabled
+    authnContexts
+    domains {
+      domain
+      verifiedAt
+      verifiedBy
+    }
+    certificates {
+      fingerprintSha256
+      subject
+      notBefore
+      notAfter
+      state
+      trusted
+      stagedBy
+      stagedAt
+      confirmedBy
+      confirmedAt
+      retiredBy
+      retiredAt
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<SamlConnectionQuery, SamlConnectionQueryVariables>;
+export const SamlServiceProviderDocument = new TypedDocumentString(`
+    query SamlServiceProvider($token: String!) {
+  samlServiceProvider(token: $token) {
+    entityId
+    acsUrl
+    metadata
+  }
+}
+    `) as unknown as TypedDocumentString<SamlServiceProviderQuery, SamlServiceProviderQueryVariables>;
+export const CreateSamlConnectionDocument = new TypedDocumentString(`
+    mutation CreateSamlConnection($request: SamlConnectionCreateRequest!) {
+  createSamlConnection(request: $request) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<CreateSamlConnectionMutation, CreateSamlConnectionMutationVariables>;
+export const ImportSamlMetadataDocument = new TypedDocumentString(`
+    mutation ImportSamlMetadata($token: String!, $metadata: String!) {
+  importSamlMetadata(token: $token, metadata: $metadata) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<ImportSamlMetadataMutation, ImportSamlMetadataMutationVariables>;
+export const ApproveSamlEndpointDocument = new TypedDocumentString(`
+    mutation ApproveSamlEndpoint($token: String!, $ssoUrl: String!, $trustRevision: Int!) {
+  approveSamlEndpoint(
+    token: $token
+    ssoUrl: $ssoUrl
+    trustRevision: $trustRevision
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<ApproveSamlEndpointMutation, ApproveSamlEndpointMutationVariables>;
+export const ConfirmSamlCertificateDocument = new TypedDocumentString(`
+    mutation ConfirmSamlCertificate($token: String!, $fingerprintSha256: String!, $trustRevision: Int!) {
+  confirmSamlCertificate(
+    token: $token
+    fingerprintSha256: $fingerprintSha256
+    trustRevision: $trustRevision
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<ConfirmSamlCertificateMutation, ConfirmSamlCertificateMutationVariables>;
+export const SetSamlAuthnContextsDocument = new TypedDocumentString(`
+    mutation SetSamlAuthnContexts($token: String!, $authnContexts: [String!]!, $trustRevision: Int!) {
+  setSamlAuthnContexts(
+    token: $token
+    authnContexts: $authnContexts
+    trustRevision: $trustRevision
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<SetSamlAuthnContextsMutation, SetSamlAuthnContextsMutationVariables>;
+export const EnableSamlConnectionDocument = new TypedDocumentString(`
+    mutation EnableSamlConnection($token: String!, $trustRevision: Int!) {
+  enableSamlConnection(token: $token, trustRevision: $trustRevision) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<EnableSamlConnectionMutation, EnableSamlConnectionMutationVariables>;
+export const RetireSamlCertificateDocument = new TypedDocumentString(`
+    mutation RetireSamlCertificate($token: String!, $fingerprintSha256: String!) {
+  retireSamlCertificate(token: $token, fingerprintSha256: $fingerprintSha256) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<RetireSamlCertificateMutation, RetireSamlCertificateMutationVariables>;
+export const DisableSamlConnectionDocument = new TypedDocumentString(`
+    mutation DisableSamlConnection($token: String!) {
+  disableSamlConnection(token: $token) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<DisableSamlConnectionMutation, DisableSamlConnectionMutationVariables>;
+export const AddSamlDomainDocument = new TypedDocumentString(`
+    mutation AddSamlDomain($token: String!, $domain: String!) {
+  addSamlDomain(token: $token, domain: $domain) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<AddSamlDomainMutation, AddSamlDomainMutationVariables>;
+export const RemoveSamlDomainDocument = new TypedDocumentString(`
+    mutation RemoveSamlDomain($token: String!, $domain: String!) {
+  removeSamlDomain(token: $token, domain: $domain) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<RemoveSamlDomainMutation, RemoveSamlDomainMutationVariables>;
+export const DeleteSamlConnectionDocument = new TypedDocumentString(`
+    mutation DeleteSamlConnection($token: String!) {
+  deleteSamlConnection(token: $token)
+}
+    `) as unknown as TypedDocumentString<DeleteSamlConnectionMutation, DeleteSamlConnectionMutationVariables>;
+export const LinkIdentityDocument = new TypedDocumentString(`
+    mutation LinkIdentity($email: String!, $connection: String!, $subject: String!) {
+  linkIdentity(email: $email, connection: $connection, subject: $subject)
+}
+    `) as unknown as TypedDocumentString<LinkIdentityMutation, LinkIdentityMutationVariables>;
+export const UnlinkIdentityDocument = new TypedDocumentString(`
+    mutation UnlinkIdentity($email: String!, $connection: String!) {
+  unlinkIdentity(email: $email, connection: $connection)
+}
+    `) as unknown as TypedDocumentString<UnlinkIdentityMutation, UnlinkIdentityMutationVariables>;
