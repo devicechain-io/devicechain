@@ -1246,7 +1246,8 @@ CREATE TABLE "user-management".iam_scim_users (
  active boolean NOT NULL,
  version bigint NOT NULL,
  created_at timestamp with time zone,
- updated_at timestamp with time zone
+ updated_at timestamp with time zone,
+ deleted_at timestamp with time zone
 );
 CREATE TABLE "user-management".iam_service_account_roles (
  service_account_id bigint NOT NULL,
