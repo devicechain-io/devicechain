@@ -133,14 +133,21 @@ func TestATurnEndsAtItsLimit(t *testing.T) {
 	defer close(stop)
 	rig.root.Reads = consoleread.NewAt(func(string) string { return slow.URL })
 	rig.reply = `{"steps":[{"read":"DEVICES"},{"read":"DEVICES"}]}`
-	asked := time.Now()
-	_, err := rig.root.answerQuestion(rig.as(t, "a-all"), assistantQuestion{"q", "en"}, 300*time.Millisecond)
-	require.ErrorIs(t, err, inference.ErrTimedOut)
-	require.Less(t, time.Since(asked), 10*time.Second, "a read outlived the turn")
+	asker, ended := rig.as(t, "a-all"), make(chan error, 1)
+	go func() {
+		_, err := rig.root.answerQuestion(asker, assistantQuestion{"q", "en"}, 300*time.Millisecond)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		require.ErrorIs(t, err, inference.ErrTimedOut)
+	case <-time.After(10 * time.Second):
+		t.Fatal("a read outlived the turn")
+	}
 
 	left, cancel := context.WithCancel(rig.as(t, "a-all"))
 	time.AfterFunc(200*time.Millisecond, cancel)
-	_, err = rig.root.answerQuestion(left, assistantQuestion{"q", "en"}, assistantTurnTimeout)
+	_, err := rig.root.answerQuestion(left, assistantQuestion{"q", "en"}, assistantTurnTimeout)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
