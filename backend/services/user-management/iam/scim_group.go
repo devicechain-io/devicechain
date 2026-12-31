@@ -127,7 +127,11 @@ func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, r
 			return result.Error
 		}
 		if result.RowsAffected == 1 {
-			_, err = ScimMemberChanges{Add: ids}.apply(db, d, &g)
+			add := ScimMemberChanges{Add: ids}
+			if err := add.lockUsers(db, d); err != nil {
+				return err
+			}
+			_, err := add.apply(db, d, &g)
 			return err
 		}
 		if len(ids) > maxScimMembers {
@@ -161,8 +165,10 @@ func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, r
 	return &g, nil
 }
 
+// editScimGroup holds the group through change. first, if given, takes the locks that come before
+// the group's.
 func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64,
-	change func(*gorm.DB, *ScimDirectory, *ScimGroup) (bool, error)) (*ScimGroup, error) {
+	first func(*gorm.DB, *ScimDirectory) error, change func(*gorm.DB, *ScimDirectory, *ScimGroup) (bool, error)) (*ScimGroup, error) {
 	var g ScimGroup
 	err := s.InTransaction(ctx, func(tx *Store) error {
 		d, err := tx.LockScim(ctx, keys, raw)
@@ -170,6 +176,11 @@ func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw
 			return err
 		}
 		db := tx.sys(ctx)
+		if first != nil {
+			if err := first(db, d); err != nil {
+				return err
+			}
+		}
 		if err := scimGroups(db, d).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&g).Error; err != nil {
 			return err
 		}
@@ -193,7 +204,7 @@ func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw
 }
 
 func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, name string) (*ScimGroup, error) {
-	return s.editScimGroup(ctx, keys, raw, id, version, func(db *gorm.DB, d *ScimDirectory, g *ScimGroup) (bool, error) {
+	return s.editScimGroup(ctx, keys, raw, id, version, nil, func(db *gorm.DB, d *ScimDirectory, g *ScimGroup) (bool, error) {
 		changed := g.DisplayName != name
 		g.DisplayName = name
 		if !g.ScimGroupInput.valid() {
@@ -204,7 +215,7 @@ func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, r
 }
 
 func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64) error {
-	_, err := s.editScimGroup(ctx, keys, raw, id, version, func(db *gorm.DB, d *ScimDirectory, g *ScimGroup) (bool, error) {
+	_, err := s.editScimGroup(ctx, keys, raw, id, version, nil, func(db *gorm.DB, d *ScimDirectory, g *ScimGroup) (bool, error) {
 		return false, oneRow(scimGroups(db, d).Where("id = ?", id).Delete(g))
 	})
 	return err
@@ -217,25 +228,32 @@ type ScimMemberChanges struct {
 }
 
 func (s *Store) ChangeScimGroupMembers(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, changes ScimMemberChanges) (*ScimGroup, error) {
-	return s.editScimGroup(ctx, keys, raw, id, version, changes.apply)
+	return s.editScimGroup(ctx, keys, raw, id, version, changes.lockUsers, changes.apply)
 }
 
-func (c ScimMemberChanges) apply(db *gorm.DB, d *ScimDirectory, g *ScimGroup) (bool, error) {
+// lockUsers checks the change and holds the users it names. They are locked BEFORE the group, as
+// deleting a user does, whose trigger advances the user's groups: in the other order the two
+// deadlock.
+func (c ScimMemberChanges) lockUsers(db *gorm.DB, d *ScimDirectory) error {
 	if len(c.Add)+len(c.Remove) > maxScimMembers {
-		return false, ErrScimTooManyMembers
+		return ErrScimTooManyMembers
 	}
 	ids := slices.Concat(c.Add, c.Remove)
 	slices.Sort(ids)
 	if (c.Replace && len(c.Remove) > 0) || len(slices.Compact(ids)) != len(ids) {
-		return false, ErrScimInvalid
+		return ErrScimInvalid
 	}
 	var users []ScimUser
 	if err := rdb.FindByKeys(scimUsers(db, d).Select("id").Clauses(clause.Locking{Strength: "KEY SHARE"}), &users, "id", ids); err != nil {
-		return false, err
+		return err
 	}
 	if len(users) != len(ids) {
-		return false, ErrScimInvalid
+		return ErrScimInvalid
 	}
+	return nil
+}
+
+func (c ScimMemberChanges) apply(db *gorm.DB, d *ScimDirectory, g *ScimGroup) (bool, error) {
 	var removed int64
 	if c.Replace || len(c.Remove) > 0 {
 		q := db.Where("group_id = ?", g.ID)

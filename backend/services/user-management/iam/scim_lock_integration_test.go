@@ -11,6 +11,7 @@ package iam
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -197,4 +198,116 @@ func TestScimPgCreateAgainstRemovingTheDomain(t *testing.T) {
 		require.ErrorIs(t, receive(t, created), ErrScimDomain)
 		require.Zero(t, count(t, f.s, &Identity{}))
 	})
+}
+
+// grouped is count users, each a member of both of two groups.
+func (f *samlPg) grouped(t *testing.T, count int) (raw string, users []*ScimUser, groups []*ScimGroup) {
+	t.Helper()
+	ctx := context.Background()
+	raw, in := f.provisioning(t)
+	var ids []string
+	for i := range count {
+		in.ExternalID, in.UserName = fmt.Sprint("person-", i), fmt.Sprintf("p%d@example.com", i)
+		u, err := f.s.CreateScimUser(ctx, f.sec, raw, in)
+		require.NoError(t, err)
+		users, ids = append(users, u), append(ids, u.ID)
+	}
+	for _, name := range []string{"Ops", "Field"} {
+		g, err := f.s.CreateScimGroup(ctx, f.sec, raw, ScimGroupInput{DisplayName: name}, ids)
+		require.NoError(t, err)
+		groups = append(groups, g)
+	}
+	return raw, users, groups
+}
+
+func (f *samlPg) members(t *testing.T, g *ScimGroup) (version int64, ids []string) {
+	t.Helper()
+	var now ScimGroup
+	require.NoError(t, f.db.Take(&now, "id = ?", g.ID).Error)
+	require.NoError(t, f.db.Model(&scimGroupMember{}).Where("group_id = ?", g.ID).Order("user_id").Pluck("user_id", &ids).Error)
+	return now.Version, ids
+}
+
+// Deleting a user locks the user and then, in its trigger, the user's groups. A change of the
+// members must take the same order: each side waits for the other, and neither is a deadlock.
+func TestScimPgMemberChangeAgainstDeletingTheUser(t *testing.T) {
+	ctx := context.Background()
+	type fixture struct {
+		*samlPg
+		raw   string
+		users []*ScimUser
+		g     *ScimGroup
+	}
+	setup := func(t *testing.T) *fixture {
+		f := newSamlPg(t)
+		raw, users, groups := f.grouped(t, 2)
+		return &fixture{f, raw, users, groups[0]}
+	}
+	drop := func(f *fixture, s *Store) error {
+		return s.sys(ctx).Unscoped().Where("id = ?", f.users[0].IdentityID).Delete(&Identity{}).Error
+	}
+	remove := func(f *fixture, s *Store) error {
+		_, err := s.ChangeScimGroupMembers(ctx, f.sec, f.raw, f.g.ID, f.g.Version, ScimMemberChanges{Remove: []string{f.users[0].ID}})
+		return err
+	}
+	t.Run("change first", func(t *testing.T) {
+		f := setup(t)
+		commit := f.hold(t, func(tx *Store) error { return remove(f, tx) })
+		dropped := async(func() error { return drop(f, f.s) })
+		requireWaiting(t, dropped, "the deletion")
+		require.NoError(t, commit())
+		require.NoError(t, receive(t, dropped))
+		version, ids := f.members(t, f.g)
+		require.Equal(t, []string{f.users[1].ID}, ids)
+		require.Equal(t, f.g.Version+1, version)
+	})
+	t.Run("deletion first", func(t *testing.T) {
+		f := setup(t)
+		commit := f.hold(t, func(tx *Store) error { return drop(f, tx) })
+		changed := async(func() error { return remove(f, f.s) })
+		requireWaiting(t, changed, "the change")
+		require.NoError(t, commit())
+		require.ErrorIs(t, receive(t, changed), ErrScimInvalid)
+		version, ids := f.members(t, f.g)
+		require.Equal(t, []string{f.users[1].ID}, ids)
+		require.Equal(t, f.g.Version+1, version, "the group did not notice that a member went")
+	})
+	// The deletion holds the user and is stopped before its trigger reaches the group.
+	t.Run("deletion half way", func(t *testing.T) {
+		f := setup(t)
+		blocker := f.db.Begin()
+		require.NoError(t, blocker.Error)
+		defer blocker.Rollback()
+		require.NoError(t, blocker.Exec(`SELECT 1 FROM "user-management".iam_scim_groups WHERE id = ? FOR UPDATE`, f.g.ID).Error)
+		dropped := async(func() error { return drop(f, f.s) })
+		requireWaiting(t, dropped, "the deletion")
+		changed := async(func() error { return remove(f, f.s) })
+		requireWaiting(t, changed, "the change")
+		require.NoError(t, blocker.Commit().Error)
+		require.NoError(t, receive(t, dropped))
+		require.ErrorIs(t, receive(t, changed), ErrScimInvalid)
+	})
+}
+
+// Users of the same groups that are deleted at once, however often, never deadlock.
+func TestScimPgUsersOfTheSameGroupsDeletedTogether(t *testing.T) {
+	f := newSamlPg(t)
+	const people = 12
+	_, users, groups := f.grouped(t, people)
+	start, results := make(chan struct{}), make(chan error, people)
+	for _, u := range users {
+		go func() {
+			<-start
+			results <- f.s.sys(context.Background()).Unscoped().Where("id = ?", u.IdentityID).Delete(&Identity{}).Error
+		}()
+	}
+	close(start)
+	for range people {
+		require.NoError(t, <-results)
+	}
+	for _, g := range groups {
+		version, ids := f.members(t, g)
+		require.Empty(t, ids)
+		require.Equal(t, g.Version+people, version)
+	}
 }
