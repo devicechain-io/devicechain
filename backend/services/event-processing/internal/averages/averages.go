@@ -36,7 +36,8 @@ type Limits struct {
 	TenantWindows, PartitionWindows int
 }
 
-// DefaultLimits is 4 MiB of readings for a tenant and 16 MiB for a partition.
+// DefaultLimits is 4 MiB of readings for a tenant and 16 MiB for a partition. A partition at
+// both of its limits saves about 30 MiB, the rest being the windows themselves.
 var DefaultLimits = Limits{
 	TenantReadings: 262_144, PartitionReadings: 1_048_576,
 	TenantWindows: 32_768, PartitionWindows: 131_072,

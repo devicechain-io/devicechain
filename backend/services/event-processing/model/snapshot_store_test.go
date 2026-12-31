@@ -429,8 +429,10 @@ func TestSnapshotStoreRefusedSaveLeavesTheFallFloors(t *testing.T) {
 }
 
 // The averages are written by the insert and by the update, and cleared by a Save without them.
-func TestSnapshotStoreAveragesRoundTrip(t *testing.T) {
-	store := newTestStore(t)
+func TestSnapshotStoreAveragesRoundTrip(t *testing.T) { averagesRoundTrip(t, newTestStore(t)) }
+
+func averagesRoundTrip(t *testing.T, store *SnapshotStore) {
+	t.Helper()
 	ctx := context.Background()
 	for i, want := range [][]byte{{1, 0, 2}, {1, 0, 3}, nil} {
 		if err := store.Save(ctx, &DetectSnapshot{PartitionId: "p", StreamSeq: int64(i), Watermark: time.Unix(int64(i), 0), Payload: []byte(`{}`), Averages: want}); err != nil {

@@ -210,7 +210,12 @@ func TestSnapshotLockReadOnPostgres(t *testing.T) {
 	}
 }
 
-// BenchmarkSnapshotSavePostgres times Save against a real server at three previous-payload
+// The migrated column takes, replaces and clears the averages on the real server.
+func TestSnapshotAveragesOnPostgres(t *testing.T) {
+	averagesRoundTrip(t, newPostgresSnapshotStore(t))
+}
+
+// BenchmarkSnapshotSavePostgres times Save against a real server at several previous-payload
 // sizes. The payload is random bytes so TOAST cannot compress it away; real engine state is
 // JSON and compresses, so these are an upper end for a given size. Over loopback, so the
 // transfer half of the cost is a floor of what a pod network pays.
@@ -222,7 +227,7 @@ func BenchmarkSnapshotSavePostgres(b *testing.B) {
 	for _, sz := range []struct {
 		name string
 		n    int
-	}{{"64KiB", 64 << 10}, {"1MiB", 1 << 20}, {"8MiB", 8 << 20}} {
+	}{{"64KiB", 64 << 10}, {"1MiB", 1 << 20}, {"4MiB", 4 << 20}, {"8MiB", 8 << 20}, {"16MiB", 16 << 20}, {"32MiB", 32 << 20}} {
 		b.Run(sz.name, func(b *testing.B) {
 			payload := make([]byte, sz.n)
 			rng.Read(payload)

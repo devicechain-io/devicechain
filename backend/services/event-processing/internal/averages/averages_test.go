@@ -6,6 +6,7 @@ package averages
 import (
 	"fmt"
 	"math/rand/v2"
+	goruntime "runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -354,4 +355,41 @@ func TestRestoreRefusesWhatItCannotTrust(t *testing.T) {
 	}
 	_, err = Restore(DefaultLimits, append(good, 0), 9)
 	require.Error(t, err)
+}
+
+// BenchmarkFullPartition reports what a partition at its limits costs: heap for each window,
+// bytes and time for each checkpoint, and the time of one message.
+func BenchmarkFullPartition(b *testing.B) {
+	for _, c := range []struct{ windows, readings int }{{131_072, 1}, {131_072, 8}, {10_000, 100}, {1024, 1024}} {
+		b.Run(fmt.Sprintf("%dx%d", c.windows, c.readings), func(b *testing.B) {
+			var before, after goruntime.MemStats
+			goruntime.GC()
+			goruntime.ReadMemStats(&before)
+			s := New(Limits{TenantReadings: 1 << 21, PartitionReadings: 1 << 21, TenantWindows: 1 << 21, PartitionWindows: 1 << 21}, false)
+			for r := range c.readings {
+				at := ten.Add(time.Duration(r) * 800 * time.Millisecond)
+				for w := range c.windows {
+					one(s, "acme", fmt.Sprint("device-", w), at, at, "21.375")
+				}
+			}
+			goruntime.GC()
+			goruntime.ReadMemStats(&after)
+			require.Equal(b, Usage{Readings: c.windows * c.readings, Windows: c.windows}, s.Usage("acme"))
+			b.Logf("heap: %d bytes for each window", (after.HeapAlloc-before.HeapAlloc)/uint64(c.windows))
+			b.Run("snapshot", func(b *testing.B) {
+				for b.Loop() {
+					data, err := s.Snapshot(1)
+					require.NoError(b, err)
+					b.ReportMetric(float64(len(data))/(1<<20), "MiB")
+				}
+			})
+			b.Run("message", func(b *testing.B) {
+				at, i := ten.Add(14*time.Minute), 0
+				for b.Loop() {
+					i++
+					one(s, "acme", fmt.Sprint("device-", i%c.windows), at.Add(time.Duration(i)), at, "21.375")
+				}
+			})
+		})
+	}
 }
