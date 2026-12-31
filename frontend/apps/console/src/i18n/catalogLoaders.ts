@@ -24,3 +24,16 @@ export const LOADERS: Record<string, () => Promise<CatalogModule | undefined>> =
   zh: () => import('./locales/zh-CN'),
   de: () => import('./locales/de'),
 };
+
+/**
+ * The texts of an area few people open, in a chunk of their own per locale. i18next is not told of
+ * these namespaces at the start (config.ts); their pages ask for them (lazyEnglish.ts, withTexts).
+ */
+export const DEFERRED: Record<string, Record<string, () => Promise<{ default: Record<string, string> } | undefined>>> = {
+  buildings: {
+    es: () => import('./locales/es/buildings.json'),
+    'zh-CN': () => import('./locales/zh-CN/buildings.json'),
+    zh: () => import('./locales/zh-CN/buildings.json'),
+    de: () => import('./locales/de/buildings.json'),
+  },
+};

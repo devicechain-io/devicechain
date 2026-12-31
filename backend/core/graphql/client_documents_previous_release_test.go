@@ -179,6 +179,11 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    outcomeSkew,
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#BuildingsOn": {
+		Probe:  "frontend/apps/console/src/lib/buildings-here.ts",
+		Symbol: "buildingsHere",
+		Why:    "It is the probe itself: a read with no tokens. A pod that refuses it answers unknown, and the Console offers no entry to buildings.",
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.
