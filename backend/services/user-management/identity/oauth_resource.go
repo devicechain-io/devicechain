@@ -108,6 +108,7 @@ func (c ResourceCheck) Refused() bool { return c.Verdict == auth.VerdictRejected
 // resourcePolicy holds the resource allowlist and OAuth resource metrics.
 type resourcePolicy struct {
 	deviceAudience string
+	userAudience   string
 	allow          *auth.ResourceAllowlist
 	metrics        *OAuthResourceMetrics
 	lim            *auth.WarnLimiter
@@ -120,6 +121,7 @@ func newResourcePolicy(cfg config.TokenAudienceConfiguration, metrics *OAuthReso
 	}
 	return &resourcePolicy{
 		deviceAudience: config.AreaResource(cfg.AreaBaseUrl, "device-management"),
+		userAudience:   config.AreaResource(cfg.AreaBaseUrl, "user-management"),
 		allow:          allow,
 		metrics:        metrics,
 		lim:            auth.NewWarnLimiter(nil),

@@ -55,8 +55,6 @@ const authCodeKind = "oauth"
 // it through sessionIdentity like every other credential exchange — so a code issued
 // just before a password reset, disable or delete cannot be redeemed after it.
 type AuthorizationCode struct {
-	ExpiresAt int64 `json:"exp,omitempty"` // Additional deadline for internal consent codes.
-
 	// Kind says what this record is. Every redeemer of a code-bucket record checks its kind
 	// FIRST, so a record written for another purpose -- a single sign-on login code -- is
 	// refused here even if it somehow reached this bucket, rather than being read as an

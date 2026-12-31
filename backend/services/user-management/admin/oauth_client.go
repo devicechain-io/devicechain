@@ -327,7 +327,7 @@ func validateClientScopesFor(scopes []string, actuation bool) error {
 	return nil
 }
 
-// EnsureConsoleAssistantClient provisions the in-process client on first consent.
+// EnsureConsoleAssistantClient provisions the in-process client on first use.
 // No redirect is registered and even the service discards the cleartext secret.
 // A registration from before the reservation must never be adopted as a browser client.
 func EnsureConsoleAssistantClient(ctx context.Context, store *iam.Store) error {
@@ -345,7 +345,7 @@ func EnsureConsoleAssistantClient(ctx context.Context, store *iam.Store) error {
 			if !rdb.IsUniqueViolation(err) {
 				return err
 			}
-			// A concurrent first consent on another replica won the insert.
+			// A concurrent first use on another replica won the insert.
 			c, err = store.OAuthClientByClientId(ctx, id)
 			if err != nil {
 				return err
