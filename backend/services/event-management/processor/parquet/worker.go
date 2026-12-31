@@ -199,27 +199,42 @@ func (x *export) resume(w *Worker) error {
 }
 
 func (x *export) loadMarkers() error {
-	var ids []int64
-	err := x.State(func(context.Context) error {
-		return x.runDB().Model(&model.ParquetRunMarker{}).Where("export_id = ?", x.pin.ExportID).Pluck("batch_id", &ids).Error
-	})
-	if err != nil {
-		return err
-	}
-	x.markers, err = rdb.LoadByKeyBatches(ids, func(batch []int64) ([]model.ParquetMarker, error) {
-		var markers []model.ParquetMarker
+	var loaded []model.ParquetMarker
+	var after *int64
+	for {
+		var ids []int64
 		err := x.State(func(context.Context) error {
-			q := x.DB.Where("tenant_id = ? AND export_id = ?", x.tenant, x.pin.ExportID)
-			return rdb.FindByKeys(q, &markers, "batch_id", batch)
+			return x.pin.BatchPage(x.DB, after).Pluck("batch_id", &ids).Error
 		})
-		return markers, err
-	})
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
+		err = rdb.ForEachKeyBatch(ids, func(batch []int64) error {
+			return x.State(func(context.Context) error {
+				var markers []model.ParquetMarker
+				q := x.DB.Where("tenant_id = ? AND export_id = ?", x.tenant, x.pin.ExportID)
+				if err := model.ParquetBatchKeys(q, batch).Order("batch_id").Find(&markers).Error; err != nil {
+					return err
+				}
+				if len(markers) != len(batch) {
+					return ErrHold
+				}
+				loaded = append(loaded, markers...)
+				return nil
+			})
+		})
+		if err != nil {
+			return err
+		}
+		if len(ids) < rdb.KeyBatchSize {
+			break
+		}
+		after = &ids[len(ids)-1]
 	}
-	if len(x.markers) != len(ids) || len(ids) == 0 {
+	if len(loaded) == 0 {
 		return ErrHold
 	}
+	x.markers = loaded
 	return nil
 }
 

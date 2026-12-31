@@ -32,10 +32,7 @@ func (c ParquetClaims) Settle(pin ParquetRun, key string, digest [sha256.Size]by
 			int64(len(root.RootBytes)) != length || sha256.Sum256(root.RootBytes) != digest {
 			return ErrParquetPart
 		}
-		if err := root.checkSettlement(tx, run.ExportID); err != nil {
-			return err
-		}
-		if err := root.retireMarkers(tx, run.ExportID); err != nil {
+		if err := root.settleMarkers(tx, *run); err != nil {
 			return err
 		}
 		return root.saveProgress(tx, map[string]any{
@@ -72,34 +69,35 @@ func (r ParquetProgress) matchesReceipt(key string, digest [sha256.Size]byte, le
 	return r.RootKey == key && r.RootLength == length && slices.Equal(r.RootSHA256, digest[:])
 }
 
-// Filter out every unbalanced batch before counting. The membership key
-// makes the join one-to-one. A surplus cannot offset another batch's loss.
-func (r ParquetProgress) checkSettlement(tx *gorm.DB, export string) error {
-	var totals struct {
-		Markers, Gaps, NewRows, AlreadyPublished, Missing int64
-	}
-	err := tx.Model(&ParquetRunMarker{}).
-		Joins(`JOIN parquet_markers m ON m.tenant_id = parquet_run_markers.tenant_id AND m.export_id = parquet_run_markers.export_id AND m.batch_id = parquet_run_markers.batch_id
-			LEFT JOIN parquet_gaps g ON g.tenant_id = parquet_run_markers.tenant_id AND g.run_id = parquet_run_markers.run_id AND g.batch_id = parquet_run_markers.batch_id`).
-		Where("parquet_run_markers.tenant_id = ? AND parquet_run_markers.run_id = ? AND parquet_run_markers.export_id = ? AND m.assigned", r.TenantId, r.RunID, export).
-		Where(`parquet_run_markers.new_rows >= 0 AND parquet_run_markers.already_published >= 0 AND parquet_run_markers.found <= m.count
-			AND parquet_run_markers.found - parquet_run_markers.new_rows = parquet_run_markers.already_published AND parquet_run_markers.found >= 0
-			AND ((g.batch_id IS NULL AND parquet_run_markers.found = m.count) OR
-				(g.reason = ? AND g.expected = m.count AND g.earliest = m.earliest AND g.latest = m.latest
-				AND g.new_rows = parquet_run_markers.new_rows AND g.already_published = parquet_run_markers.already_published
-				AND g.missing > 0 AND g.missing = m.count - parquet_run_markers.found))`, parquetSourceMissing).
-		Select(`COUNT(*) AS markers, COUNT(g.batch_id) AS gaps, SUM(parquet_run_markers.new_rows) AS new_rows,
-			SUM(parquet_run_markers.already_published) AS already_published, COALESCE(SUM(g.missing), 0) AS missing`).Scan(&totals).Error
+// Retire each checked page inside Settle's transaction. Any discrepancy,
+// including a short delete or a late lease loss, rolls back every page.
+func (r ParquetProgress) settleMarkers(tx *gorm.DB, pin ParquetRun) error {
+	var count, fresh, prior, missing int64
+	err := checkedParquetPages(tx, pin, nil, func(page parquetBalancePage) error {
+		for i, link := range page.results {
+			count++
+			fresh += link.NewRows
+			prior += link.AlreadyPublished
+			missing += page.markers[i].Count - link.Found
+			if fresh < 0 || prior < 0 || missing < 0 {
+				return ErrParquetBalanceConflict
+			}
+		}
+		q := tx.Where("tenant_id = ? AND export_id = ? AND assigned", pin.TenantId, pin.ExportID)
+		markers := ParquetBatchKeys(q, page.ids).Delete(&ParquetMarker{})
+		if markers.Error != nil {
+			return markers.Error
+		}
+		if markers.RowsAffected != int64(len(page.ids)) {
+			return ErrParquetBalanceConflict
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if totals.Markers != r.MarkerCount || totals.NewRows != r.NewRows ||
-		totals.AlreadyPublished != r.AlreadyPublished || totals.Missing != r.Missing {
+	if count != r.MarkerCount || fresh != r.NewRows || prior != r.AlreadyPublished || missing != r.Missing {
 		return ErrParquetBalanceConflict
-	}
-	var gaps int64
-	if err := tx.Model(&ParquetGap{}).Where("tenant_id = ? AND run_id = ?", r.TenantId, r.RunID).Count(&gaps).Error; err != nil {
-		return err
 	}
 	var parts struct{ Pending, DataRows int64 }
 	err = tx.Model(&ParquetPart{}).Where("tenant_id = ? AND run_id = ?", r.TenantId, r.RunID).
@@ -108,27 +106,14 @@ func (r ParquetProgress) checkSettlement(tx *gorm.DB, export string) error {
 	if err != nil {
 		return err
 	}
-	if gaps != totals.Gaps || parts.Pending != 0 || parts.DataRows != r.NewRows {
+	if parts.Pending != 0 || parts.DataRows != r.NewRows {
 		return ErrParquetBalanceConflict
 	}
-	return nil
-}
-
-// One tenant/export-scoped semi-join and one membership delete for any
-// run size. Count both effects before releasing the slot.
-func (r ParquetProgress) retireMarkers(tx *gorm.DB, export string) error {
-	ids := tx.Model(&ParquetRunMarker{}).Select("batch_id").
-		Where("tenant_id = ? AND export_id = ? AND run_id = ?", r.TenantId, export, r.RunID)
-	markers := tx.Where("tenant_id = ? AND export_id = ? AND assigned AND batch_id IN (?)", r.TenantId, export, ids).
-		Delete(&ParquetMarker{})
-	if markers.Error != nil {
-		return markers.Error
-	}
-	links := tx.Where("tenant_id = ? AND export_id = ? AND run_id = ?", r.TenantId, export, r.RunID).Delete(&ParquetRunMarker{})
+	links := tx.Where("tenant_id = ? AND export_id = ? AND run_id = ?", r.TenantId, pin.ExportID, r.RunID).Delete(&ParquetRunMarker{})
 	if links.Error != nil {
 		return links.Error
 	}
-	if markers.RowsAffected != r.MarkerCount || links.RowsAffected != r.MarkerCount {
+	if links.RowsAffected != r.MarkerCount {
 		return ErrParquetBalanceConflict
 	}
 	return nil
