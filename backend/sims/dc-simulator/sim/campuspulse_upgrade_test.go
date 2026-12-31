@@ -23,7 +23,8 @@ func TestCampuspulseAddsWhatIsNewToAnOlderTenant(t *testing.T) {
 	for _, d := range manifest.Expand(manifest.Seed) {
 		devices[d.Token] = d.Token != campusWaterMain
 	}
-	boards := map[string]string{CampusDashboardToken: "the board as it was"}
+	boards := map[string]string{CampusDashboardToken: "the board as it was", SitepulseDashboardToken: "old quarry"}
+	dashboards := append(manifest.Dashboards, NewSitepulse(1, Load{}).Manifest().Dashboards...)
 	var published, created []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -78,14 +79,19 @@ func TestCampuspulseAddsWhatIsNewToAnOlderTenant(t *testing.T) {
 	rt := &Runtime{Session: userclient.NewTenantSession(server.Client(), server.URL, "sim@example.invalid", "pw", "acme"), Endpoints: Endpoints{DeviceMgmtGraphQL: server.URL, DashboardMgmtGraphQL: server.URL}}
 
 	want := []string{campusWaterMain, CampusWaterBoardToken, CampusNightDeskToken}
-	for range 2 { // the second start creates nothing more
+	for start := range 2 {
+		// The second run starts with both dashboards present but predating the new widgets.
+		if start == 1 {
+			boards[CampusWaterBoardToken] = "old water board"
+			boards[SitepulseDashboardToken] = "old quarry"
+		}
 		published = nil
 		for _, d := range manifest.Expand(manifest.Seed) {
 			if err := ensureDevice(context.Background(), rt, d); err != nil {
 				t.Fatal(err)
 			}
 		}
-		for _, board := range manifest.Dashboards {
+		for _, board := range dashboards {
 			if err := ensureDashboard(context.Background(), rt, board); err != nil {
 				t.Fatal(err)
 			}
@@ -96,5 +102,25 @@ func TestCampuspulseAddsWhatIsNewToAnOlderTenant(t *testing.T) {
 		if !slices.Equal(created, want) {
 			t.Fatalf("created %v, want %v", created, want)
 		}
+	}
+}
+
+// The diagram needs tick amounts even on a campus that previously reported rates alone.
+func TestCampuspulsePublishesBuildingAmountsOnUpgrade(t *testing.T) {
+	m := NewCampuspulse(1, Load{}).Manifest()
+	current := profileByToken(t, m, campusMeterType+"-profile")
+	current.Token = fakeProfileToken // the fake engine checks the profile token on every rule-health read
+	old := current
+	old.Metrics = slices.DeleteFunc(slices.Clone(current.Metrics), func(metric MetricSpec) bool {
+		return metric.Key == campusWaterUsedKey
+	})
+	f, rt := newFakeProfileServer(t)
+	for _, profile := range []ProfileSpec{old, current, current} {
+		if err := ensureProfile(context.Background(), rt, profile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f.versionCount() != 2 {
+		t.Fatalf("want the original meters and one upgrade, got %d versions", f.versionCount())
 	}
 }

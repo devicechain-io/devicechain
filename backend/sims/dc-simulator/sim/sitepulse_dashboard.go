@@ -15,19 +15,12 @@ import (
 // 🔴 THE BOARD ASSUMES ~960 px OF WIDTH (half a 1920 screen, the other half being the 3D
 // window) AND 1080 px OF HEIGHT, AND IS DRAWN TO FIT THEM WITHOUT SCROLLING THE PAGE: every
 // widget ends at or above the fold (sitepulseFoldRows), the fleet table included. It is laid out
-// in SQUARE cells on the 12-column grid: at 960 px a cell is ~73 px, comfortably above the 56 px
-// minimum, so the board renders as authored there and every widget is inside the size its
-// descriptor declares, which the frontend layout lint enforces over the committed fixture. On a
-// full 1920 px screen the cells double and every widget only grows. From the top:
+// in square cells on a 15-column grid. At 960 px each cell is 56.5 px, just above the 56 px
+// minimum, and 16 rows fit beside the scene. The two maps have independent subjects.
 //
-//	rows 0-4    nine columns of KPIs: the alarm counts, the crusher lamp and the plant's peak
-//	            throughput (two rows), then its throughput now (with its trend) and on average,
-//	            and how many machines are low on fuel (three rows); beside them the Machine
-//	            selector and the engine gauge
-//	rows 5-7    the alarm table (a tab per kind of machine), the map (a marker click selects the
-//	            machine) and the tyre gauge
-//	rows 8-12   the fleet table (eight columns), and beside it the selected machine's engine
-//	            temperature history with its alarms and commands marked
+//	rows 0-4    plant and fleet KPIs beside the Machine selector and engine gauge
+//	rows 5-8    alarm table, site map (a marker click selects the machine) and tyre gauge
+//	rows 9-15   fleet table beside the selected engine's trend and one haul truck's trip
 //
 // 🔴 THE FLEET IS ONE TABLE, NOT A TANK PER MACHINE. The fleet-table widget draws one row per
 // device of the site anchor and one column per measurement, each cell that DEVICE's own latest
@@ -52,10 +45,8 @@ import (
 // sets `ageLagSeconds` instead: a cell shows its age only when its reading has fallen
 // sitepulseFleetAgeLagSeconds behind the newest reading in the table, which is a machine that
 // went quiet, in the live board and the replay alike, and the frame's footer carries the fleet's
-// own age. Even at one line (~25 px) the 19 rows need ~7 of the screen's 13 rows; the table gets
-// the last five, shows the first twelve at 960 px and scrolls the rest inside itself (one
-// page holds all 19). That is why the order is lowest fuel first: the rows in view are the ones
-// that need a person.
+// own age. The table gets the last seven rows and scrolls inside itself. The machines most
+// in need of attention come first.
 //
 // Payload is a COLUMN, not a chart of its own: a bar per hauler would repeat the table's figure
 // in a second place, spend rows on it, and show fewer machines than the column does. The wheeled
@@ -110,6 +101,9 @@ const (
 	sitepulseSlotSite    = "site"
 	sitepulseSlotPlant   = "plant"
 	sitepulseSlotMachine = "selectedMachine"
+	sitepulseSlotTruck   = "haulTruck"
+
+	sitepulseColumns = 15
 
 	// The window the board is laid out for.
 	sitepulseViewportWidth  = 960
@@ -117,10 +111,10 @@ const (
 
 	// The fold: the whole rows a 1080 px-tall window shows. A cell is the width left after the
 	// padding and the gutters, shared by the columns, and a row is as tall as a cell is wide, so
-	// a row PITCH (cell + gutter) is (width - padding + gutter) / columns: 968 / 12 = ~80.7 px
-	// at 960, and 1080 px holds 13 of them. Every widget must END at or above it. Integer
+	// a row PITCH (cell + gutter) is (width - padding + gutter) / columns: 968 / 15 = ~64.5 px
+	// at 960, and 1080 px holds 16 of them. Every widget must END at or above it. Integer
 	// arithmetic, rounded down: a row the window shows only part of is below the fold.
-	sitepulseFoldRows = (sitepulseViewportHeight - 2*dashboardGridPadding + dashboardGridGutter) * dashboardGridColumns /
+	sitepulseFoldRows = (sitepulseViewportHeight - 2*dashboardGridPadding + dashboardGridGutter) * sitepulseColumns /
 		(sitepulseViewportWidth - 2*dashboardGridPadding + dashboardGridGutter)
 
 	// The board's time range, the span its aggregate cards and charts cover until a viewer picks
@@ -129,43 +123,21 @@ const (
 	// header's range control is part of what this board is declared to carry.
 	sitepulseTimeRangeSeconds = 3600
 
-	// Rows. The KPIs lead in two bands across NINE columns. The first, two rows tall, holds the
-	// site's state at two columns a tile (the two alarm counts and the crusher lamp, each at its
-	// descriptor's minimum width) and the plant's PEAK throughput in the three columns that leaves.
-	// The second, THREE rows tall, holds three tiles of three columns: the plant's throughput now
-	// and on average, and the low-fuel count. Neither a stat card nor a fleet count can be
-	// narrower than three columns, and a fleet count cannot be shorter than three rows, so the
-	// count takes the tall band and the peak card the short one: no other arrangement keeps the
-	// fleet table its five rows. The peak is the figure that moves least, and at two rows (~150 px
-	// at 960) the fitted curve sets it at ~32 px, the size of the alarm counts beside it.
-	//
-	// The "now" and "average" cards keep the tall band because a stat card spends its height on
-	// more than a count does: a subject line, the reading's age and a caption under the figure,
-	// and at three rows they are the largest figures on the board, which is what the plant's
-	// output should be. The alarm counts carry no age and no caption, so two rows hold a figure
-	// that reads at a distance. A third row for the state band would cost the fleet table its
-	// fifth row, the difference between nine machines in view and seven.
-	//
-	// The remaining 3 columns carry the Machine selector and the engine gauge beside the KPIs,
-	// and the alarm table, the map and the tyre gauge share the three rows under them, so the
-	// fleet table has the five rows left to the fold.
+	// Leave three columns for the gauges and split the space beside the fleet
+	// between the selected machine's history and the fixed truck's playback.
 	sitepulseStateBandRows = 2
 	sitepulseFlowBandRows  = 3
 	sitepulseKPIRows       = sitepulseStateBandRows + sitepulseFlowBandRows
-	sitepulseKPITileCols   = 3
-	sitepulseStateTileCols = 2
+	sitepulseKPITileCols   = 4
+	sitepulseStateTileCols = 3
 	sitepulseKPIColumns    = 3 * sitepulseKPITileCols
-	sitepulseGaugeCols     = dashboardGridColumns - sitepulseKPIColumns
-	sitepulseMidRows       = 3
+	sitepulseGaugeCols     = sitepulseColumns - sitepulseKPIColumns
+	sitepulseMidRows       = 4
 	sitepulseFleetRow      = sitepulseKPIRows + sitepulseMidRows
 	sitepulseFleetRows     = sitepulseFoldRows - sitepulseFleetRow
-
-	// The fleet table gives up its right-hand columns (it stays five rows tall, so it shows as many
-	// machines) to the engine temperature history of the selected machine, with its alarms and
-	// commands marked on the line. Eight columns still hold the table's device name and four
-	// measurements as a table; at six it turns into one card per machine and shows three.
-	sitepulseFleetCols = 8
-	sitepulseTrendCols = dashboardGridColumns - sitepulseFleetCols
+	sitepulseFleetCols     = 9
+	sitepulseTrendCols     = sitepulseColumns - sitepulseFleetCols
+	sitepulseTrendRows     = 3
 
 	// The fleet table pages at 20 devices: the 18 machines and the crusher plant fit one page.
 	// A longer fleet pages.
@@ -228,10 +200,11 @@ func buildSitepulseDashboard(devices []DeviceInstance) (string, error) {
 	// truck reports both gauges' metrics, which a dozer (the overheating machine) does not: a dozer
 	// default would open on an empty tyre gauge. A fleet resized below that truck opens on the
 	// first haul truck instead.
-	defaultMachine, err := firstOfType(devices, SitepulseHaulerTypeToken)
+	truck, err := firstOfType(devices, SitepulseHaulerTypeToken)
 	if err != nil {
 		return "", err
 	}
+	defaultMachine := truck
 	for _, d := range devices {
 		if d.ExternalId == sitepulseLeakingMachine && d.DeviceTypeToken == SitepulseHaulerTypeToken {
 			defaultMachine = d
@@ -251,6 +224,9 @@ func buildSitepulseDashboard(devices []DeviceInstance) (string, error) {
 				},
 			},
 		},
+		// Both Unity and --play-devices drive this haul road. Keep playback on
+		// the first truck even when the operator selects a different machine.
+		sitepulseSlotTruck:   sitepulseDeviceSlot("Haul truck", truck, nil),
 		sitepulseSlotPlant:   sitepulseDeviceSlot("Crusher plant", plant, nil),
 		sitepulseSlotMachine: sitepulseDeviceSlot("Machine", defaultMachine, &dashboardScope{Parent: sitepulseSlotSite, Strategy: "manual"}),
 	}
@@ -281,7 +257,7 @@ func buildSitepulseDashboard(devices []DeviceInstance) (string, error) {
 	// An empty unit is no unit: omit the key rather than author a blank one.
 	delete(running.Options, "unit")
 
-	alarms := buildAlarmTableWidget("sp-alarms", box{0, 5, sitepulseKPIRows, sitepulseMidRows}, onSite, "Active alarms", sitepulseSlotMachine)
+	alarms := buildAlarmTableWidget("sp-alarms", box{0, 6, sitepulseKPIRows, sitepulseMidRows}, onSite, "Active alarms", sitepulseSlotMachine)
 	// ACTIVE only: this is an operator board, and a cleared row must not push a live
 	// critical off a 25-row page. The raise-then-clear story shows on the counts and cards.
 	alarms.Options["state"] = AlarmStateActiveWire
@@ -362,7 +338,7 @@ func buildSitepulseDashboard(devices []DeviceInstance) (string, error) {
 		"Low fuel", "attention", SitepulseFuelKey, lowFuel)
 
 	// A marker click selects the machine, as a table row or an alarm's originator does.
-	siteMap := buildMapWidget("sp-map", box{5, 4, sitepulseKPIRows, sitepulseMidRows},
+	siteMap := buildMapWidget("sp-map", box{6, 6, sitepulseKPIRows, sitepulseMidRows},
 		widgetSubject{Slot: sitepulseSlotSite, Measurements: []string{}, Location: "latest"}, "Machine positions")
 	siteMap.Options["selectionTarget"] = sitepulseSlotMachine
 
@@ -376,7 +352,7 @@ func buildSitepulseDashboard(devices []DeviceInstance) (string, error) {
 	// top of a tall empty tile. From sitepulseEngineTrendMin to the gauge's own top it sits in the
 	// lower half with the overheat edge and its band visible above it, so the distance to the alarm
 	// is what the eye reads. A reading outside the frame widens it, never falls off it.
-	trend := buildTimeSeriesChartWidget("sp-engine-trend", box{sitepulseFleetCols, sitepulseTrendCols, sitepulseFleetRow, sitepulseFleetRows},
+	trend := buildTimeSeriesChartWidget("sp-engine-trend", box{sitepulseFleetCols, sitepulseTrendCols, sitepulseFleetRow, sitepulseTrendRows},
 		onMachine(SitepulseEngineTempKey), "Engine temp history")
 	delete(trend.Options, "windowSeconds") // the board's range, as the stat cards
 	trend.Options["markAlarms"] = true
@@ -392,6 +368,7 @@ func buildSitepulseDashboard(devices []DeviceInstance) (string, error) {
 	trend.Options["max"] = sitepulseEngineTempGaugeMax
 	trend.Options["thresholds"] = []widgetThreshold{{Value: SitepulseOverheatThreshold, Level: SitepulseOverheatSeverity}}
 
+	tripBox := box{sitepulseFleetCols, sitepulseTrendCols, sitepulseFleetRow + sitepulseTrendRows, sitepulseFleetRows - sitepulseTrendRows}
 	widgets := []dashboardWidget{
 		buildAlarmCountWidget("sp-alarms-critical", stateTile(0), onSite, "Critical alarms", AlarmSeverityCriticalWire),
 		buildAlarmCountWidget("sp-alarms-major", stateTile(1), onSite, "Major alarms", AlarmSeverityMajorWire),
@@ -414,12 +391,15 @@ func buildSitepulseDashboard(devices []DeviceInstance) (string, error) {
 			dashboardThreshold{Value: SitepulseTyrePressureThreshold, Level: "normal"}),
 		fleet,
 		trend,
+		buildTripMapWidget("sp-trip", tripBox, sitepulseSlotTruck, "Haul truck route"),
 	}
 
+	canvas := widgetlabCanvas()
+	canvas.Grid.Columns = sitepulseColumns
 	def := dashboardDefinition{
 		SchemaVersion: dashboardSchemaVersion,
 		Title:         sitepulseDashboardName,
-		Canvas:        widgetlabCanvas(),
+		Canvas:        canvas,
 		Slots:         slots,
 		Widgets:       widgets,
 		TimeRange:     &dashboardTimeRange{DefaultSeconds: sitepulseTimeRangeSeconds},

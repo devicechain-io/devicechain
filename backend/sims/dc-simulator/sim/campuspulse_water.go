@@ -63,9 +63,23 @@ func campusFlowGauge(id string, b box, slot string) dashboardWidget {
 	return w
 }
 
+func campusWaterBalance(b box) dashboardWidget {
+	const main = "Water main"
+	entries := []map[string]any{{
+		"name": main, "deviceToken": campusWaterMain, "measurement": campusWaterUsedKey, "reads": "amount",
+	}}
+	for _, building := range campusBuildings() {
+		entries = append(entries, map[string]any{
+			"name": building.name, "parent": main, "deviceToken": building.token,
+			"measurement": campusWaterUsedKey, "reads": "amount",
+		})
+	}
+	return buildFlowDiagramWidget("water-balance", b, "Where the water went", "L", entries)
+}
+
 func buildCampusWaterBoard() (string, error) {
 	used := buildStatCardWidget("used", box{12, 6, 0, 4}, widgetSubject{Slot: campusMainSlot, Measurements: []string{campusWaterUsedKey}},
-		"Water used in one campus day (24 minutes)", campusWaterUsedKey, "sum", "L", 0, 0, nil)
+		"Water supplied in one campus day (24 minutes)", campusWaterUsedKey, "sum", "L", 0, 0, nil)
 	used.Options["sparkline"], used.Options["previousPeriodDelta"] = true, true
 	used.Options["deltaPolarity"], used.Options["bucketResolution"] = "lowerIsBetter", officepulseHourBucket
 	buildings := buildFleetTableWidget("buildings", box{12, 6, 4, 6},
@@ -90,7 +104,14 @@ func buildCampusWaterBoard() (string, error) {
 			campusSelectedSlot: campusDeviceSlot("Building", campusPool),
 			campusMainSlot:     campusDeviceSlot("Main water meter", campusWaterMain),
 		},
-		Widgets:   []dashboardWidget{campusSelects(campusWaterPlan(box{0, 12, 0, 6})), used, buildings, campusWaterByBuilding(box{0, 12, 6, 4})},
+		Widgets: []dashboardWidget{
+			campusSelects(campusWaterPlan(box{0, 12, 0, 6})), used, buildings, campusWaterByBuilding(box{0, 12, 6, 4}),
+			campusWaterBalance(box{0, 8, 10, 7}),
+			// Only the eight building meters belong to the campus area.
+			buildFleetHeatmapWidget("water-heat", box{8, 10, 10, 7},
+				widgetSubject{Slot: campusAreaSlot, Measurements: []string{campusWaterKey}},
+				"Water by building, through the day", campusWaterKey, "L/h"),
+		},
 		TimeRange: &dashboardTimeRange{DefaultSeconds: officepulseTimeRangeSeconds},
 		States: []dashboardState{{Id: campusBuildingState, Name: "Building", DeviceSlot: campusSelectedSlot, Widgets: []dashboardWidget{
 			hours, peak, campusFlowGauge("b-now", box{12, 6, 2, 4}, campusSelectedSlot),
