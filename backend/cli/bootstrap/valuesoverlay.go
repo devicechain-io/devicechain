@@ -149,6 +149,12 @@ var tunableValues = []string{
 	// Preview: fences with a height range may be saved. Off by default, because an event-processing
 	// pod before v2.1 cannot evaluate one.
 	"areas3dPreview.enabled",
+	// Preview: building models and floor pictures. Off by default. On, device-management also uses
+	// the instance object store, and the chart refuses it without fleetSnapshotScalePreview.
+	"buildingsPreview.enabled",
+	"buildingsPreview.v2Writes",
+	"buildingsPreview.v3Writes",
+	"buildingsPreview.roomFences",
 	// Preview: approved intents may change devices, in tenants that also allow it. Off by default.
 	"intentExecutionPreview.enabled",
 	// Preview: bulk changes of device group membership may run. Off by default.
@@ -168,6 +174,9 @@ var tunableValues = []string{
 	// Preview: a device's configuration may travel through its gateway. Off by default: every
 	// device-management pod must run a release that has it before the first gateway asks.
 	"gatewayConfigPreview.enabled",
+	// Preview: averages over a time window may be published. Off by default, and an upgrade that
+	// carries it on is refused while a pod before v2.2 runs (liveaverages.go).
+	liveAveragesValue,
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",

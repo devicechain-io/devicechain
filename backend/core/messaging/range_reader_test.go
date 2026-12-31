@@ -128,7 +128,7 @@ func TestRangeReaderBelowFirstSeqIsAbsent(t *testing.T) {
 	require.NoError(t, rig.mgr.js.PurgeStream(rig.stream, &nats.StreamPurgeRequest{Sequence: 21})) // evicts 1..20
 	rd := rig.open(t, 15, 25)
 	require.Equal(t, seqRange(21, 25), drainRange(t, rd))
-	require.Equal(t, RangeStats{Present: 5, Absent: 6}, rangeStats(t, rd))
+	require.Equal(t, RangeStats{Present: 5, Absent: 6, Evicted: 20}, rangeStats(t, rd))
 }
 
 func TestRangeReaderWideRangeCreatesNoConsumer(t *testing.T) {
@@ -151,7 +151,7 @@ func TestRangeReaderWideRangeEntirelyEvictedCountsItAbsent(t *testing.T) {
 	require.NoError(t, rig.mgr.js.PurgeStream(rig.stream, &nats.StreamPurgeRequest{Sequence: 311}))
 	rd := rig.open(t, 1, 300)
 	require.Empty(t, drainRange(t, rd))
-	require.Equal(t, RangeStats{Absent: 300}, rangeStats(t, rd))
+	require.Equal(t, RangeStats{Absent: 300, Evicted: 300}, rangeStats(t, rd))
 	require.Zero(t, rig.consumers(t))
 }
 
@@ -161,7 +161,7 @@ func TestRangeReaderWideRangePartlyEvictedStartsAtFirstSeq(t *testing.T) {
 	rd := rig.open(t, 1, 300)
 	got := drainRange(t, rd)
 	require.Equal(t, seqRange(101, 300), got)
-	require.Equal(t, RangeStats{Present: 200, Absent: 100}, rangeStats(t, rd))
+	require.Equal(t, RangeStats{Present: 200, Absent: 100, Evicted: 100}, rangeStats(t, rd))
 }
 
 func TestRangeReaderRefusesAnInvalidRange(t *testing.T) {

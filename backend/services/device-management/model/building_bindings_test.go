@@ -71,6 +71,17 @@ func TestBindingOtherTenant(t *testing.T) {
 	require.NotContains(t, err.Error(), "other")
 }
 
+func TestBindingPublishRechecksPipe(t *testing.T) {
+	enableBuildingV3(t)
+	api, ctx, doc := buildingFixture(t)
+	b := seedReadyBuilding(t, api, ctx, bindingDoc(doc, bindingDevice(t, api, ctx, "motor"), bindingDevice(t, api, ctx, "meter")))
+	ok, err := api.DeleteDevice(ctx, "meter")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(b), 0, "author")
+	requireBadBinding(t, err, "line")
+}
+
 func TestBindingReusedToken(t *testing.T) {
 	enableBuildingV3(t)
 	api, ctx, doc := buildingFixture(t)
@@ -112,6 +123,37 @@ func TestBindingPublishedAndRollback(t *testing.T) {
 	require.Contains(t, string(saved.Draft), `"rpm.avg"`)
 	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), 0, "author")
 	require.NoError(t, err)
+}
+
+func TestBindingQueryCount(t *testing.T) {
+	enableBuildingV3(t)
+	api, ctx, doc := buildingFixture(t)
+	var bodies []string
+	for i := range 100 {
+		key := fmt.Sprintf("pump%d", i)
+		id := bindingDevice(t, api, ctx, key)
+		bodies = append(bodies, strings.NewReplacer("motor", key, "p1", key, `"42"`, `"`+id+`"`).Replace(pumpBody))
+	}
+	raw := equipmentDoc(doc, bodies...)
+	counter := countQueries(t, api)
+	b := seedReadyBuilding(t, api, ctx, raw)
+	saved, err := api.SaveBuildingDraft(ctx, "hq", buildingStamp(b), raw)
+	require.NoError(t, err)
+	_, err = api.PublishBuilding(ctx, "hq", buildingStamp(saved), 0, "author")
+	require.NoError(t, err)
+	_, err = api.PublishedBuilding(ctx, "hq")
+	require.NoError(t, err)
+	current, err := api.BuildingByToken(ctx, "hq")
+	require.NoError(t, err)
+	_, err = api.RollbackBuilding(ctx, "hq", 1, buildingStamp(current))
+	require.NoError(t, err)
+	var queries int
+	for _, sql := range counter.taken() {
+		if strings.Contains(sql, "devices") && !strings.Contains(sql, "placements") {
+			queries++
+		}
+	}
+	require.Equal(t, 5, queries)
 }
 
 const unboundBinding = `"binding":{"metricKey":"","thresholds":[],"staleAfterSeconds":180,"onAt":1}`

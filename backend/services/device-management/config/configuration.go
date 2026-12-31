@@ -40,6 +40,19 @@ func IntentExecutionPreviewEnabled(getenv func(string) string) (bool, error) {
 	}
 }
 
+// LiveAveragesPreviewEnabled reads the switch for averages over a time window. Off by default.
+// event-processing reads the same one, for its usage view and rule previews.
+func LiveAveragesPreviewEnabled(getenv func(string) string) (bool, error) {
+	switch getenv("DC_LIVE_AVERAGES_PREVIEW") {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DC_LIVE_AVERAGES_PREVIEW must be true or false")
+	}
+}
+
 // Device authentication policy applied to inbound events (transport security,
 // ADR-014).
 const (

@@ -24,7 +24,7 @@ de tu instancia puede cambiar ese número para el nivel de tu inquilino, o desac
   métricas calculadas](#chaining-calculated-metrics)) y, opcionalmente, números que lleva el
   **propio dispositivo**, como un factor de calibración (consulta [Constantes del
   dispositivo](#device-constants)). Nunca lee una lectura anterior, otro dispositivo ni el reloj. La
-  única excepción es una vista previa que solo funciona con lecturas almacenadas: consulta
+  única excepción es una vista previa: consulta
   [Promedios en una ventana de tiempo](#time-window-averages).
 - Una **lectura** (una muestra) son todas las mediciones que un mensaje trae para el mismo instante,
   sin importar cómo las haya dividido el dispositivo en entradas. Un dispositivo que envía una
@@ -149,8 +149,8 @@ problemas a la vez. Se rechaza un perfil cuando:
   datos no es Double, Integer ni Boolean;
 - una clave está declarada dos veces;
 - el perfil tiene más métricas calculadas de las que permite el nivel de tu inquilino;
-- una fórmula calcula un promedio [en una ventana de tiempo](#time-window-averages), una vista previa
-  que todavía no se puede publicar.
+- una fórmula calcula un promedio [en una ventana de tiempo](#time-window-averages) y tu operador no
+  ha activado esa vista previa.
 
 ## Métricas calculadas en la vista previa de una regla
 
@@ -158,7 +158,10 @@ Cuando previsualizas una regla de detección (**Vista previa contra el historial
 de una regla o en el lienzo de automatización), la vista previa usa las métricas calculadas del
 **borrador** del perfil. A cada lectura reproducida se le recalculan sus métricas calculadas a partir
 de sus valores medidos con las fórmulas del borrador, que sustituyen a los valores almacenados
-cuando llegó. Por eso, una regla sobre una métrica calculada que acabas de añadir o editar se
+cuando llegó. Un [promedio en una ventana de tiempo](#time-window-averages) lee además las lecturas de
+hasta una ventana antes del periodo previsualizado; si ya no están almacenadas, el promedio se omite y
+el resultado lo indica. La vista previa no sabe lo cerca que estaba tu inquilino de sus
+[límites](#once-it-is-published), así que puede mostrar un promedio que en vivo se omitió. Por eso, una regla sobre una métrica calculada que acabas de añadir o editar se
 previsualiza con los valores que tendrá esa métrica cuando publiques, y una métrica calculada que el
 borrador ya no tiene no da ningún valor en la vista previa. La vista previa indica cuántas lecturas
 se recalcularon y cuántos resultados de fórmula no produjeron valor. Las métricas calculadas que se
@@ -294,10 +297,10 @@ metadatos del dispositivo como un número JSON con el mismo nombre, mediante el 
 ### Promedios en una ventana de tiempo (vista previa) {#time-window-averages}
 
 :::note Vista previa
-Puedes escribir una fórmula así, guardarla como borrador y probarla con lecturas almacenadas. Un
-perfil que la tenga **todavía no se puede publicar**, así que no se ejecuta con las lecturas que
-llegan, y las reglas, las alarmas y los gráficos en vivo no pueden usarla. Esto puede cambiar en una
-versión menor.
+Siempre puedes escribir una fórmula así, guardarla como borrador y probarla con lecturas almacenadas.
+Un perfil que la tenga solo se puede publicar después de que tu operador active
+[`liveAveragesPreview.enabled`](../deployment/tuning-an-instance.md), desactivado por defecto. Esto
+puede cambiar en una versión menor.
 :::
 
 `window.avg(temp, "15m")` es el promedio de `temp` en los 15 minutos que terminan en la lectura
@@ -322,6 +325,38 @@ A las 10:15 la lectura de las 10:00 ya salió de la ventana, así que el promedi
   junto a él. Ninguna otra métrica calculada puede leer una métrica que lo use. Un perfil tiene como
   máximo 8 ventanas distintas.
 
+En el editor de fórmulas, **Promedio en el tiempo…** escribe la llamada por ti: elige la métrica
+medida y la duración, y pulsa **Insertar**.
+
+#### Cuando está publicada {#once-it-is-published}
+
+Cada lectura que llega da un promedio nuevo, que se almacena junto a ella como cualquier otro valor
+calculado, así que los gráficos, el historial, las exportaciones, los últimos valores, las reglas y
+las alarmas pueden usarlo por su clave.
+
+- **Las alarmas usan el promedio nuevo de inmediato.** Los gráficos, el historial y los últimos
+  valores pueden mostrarlo unos 10 segundos después.
+- **Empieza con la primera lectura después de publicar.** Hasta que pasa una duración completa,
+  promedia las lecturas que han llegado desde entonces. Cambiar la unidad de la métrica o
+  sustituir el dispositivo también empieza un promedio nuevo.
+- **Una lectura tardía**, más antigua que la más reciente de esa métrica, no recibe promedio propio.
+  Cuenta en los promedios siguientes y nunca cambia un promedio almacenado ni una alarma. Una
+  lectura que llega una duración completa o más después de tomarse no da promedio, así que una carga
+  de lecturas antiguas no activa ninguna alarma sobre él.
+- **Un promedio que sería incorrecto se omite.** Si se perdieron lecturas, por ejemplo tras una
+  interrupción larga de la plataforma, no hay promedio hasta que llegue de nuevo una ventana completa
+  de lecturas.
+- **Como máximo 1024 lecturas en una ventana.** Un dispositivo que envía más a menudo no recibe
+  promedio: para `"15m"`, es aproximadamente una lectura por segundo. Usa una duración más corta.
+- **Cada inquilino también tiene un límite**: 262 144 lecturas y 32 768 ventanas (un dispositivo, una
+  métrica y una duración) en cada partición de procesamiento. El editor de fórmulas muestra cuánto usa
+  tu inquilino y cuántas lecturas se omitieron por un límite.
+
+Si tu operador vuelve a desactivar la vista previa, los promedios ya publicados siguen funcionando,
+pero se rechaza la siguiente versión que tenga uno.
+
+#### Probar una con lecturas almacenadas {#trying-one-on-stored-readings}
+
 Para probarla, usa «Probar con el historial reciente», como se explica en [Probar una fórmula con el
 historial reciente](#probar-una-fórmula-con-el-historial-reciente). No hay muestra escrita a mano,
 porque una sola muestra no tiene lecturas anteriores. El panel lee hasta una ventana antes del
@@ -336,9 +371,10 @@ como omitido, cuando:
 - su ventana contiene más de 1024 lecturas. Usa una ventana más corta para un dispositivo que envía
   lecturas con frecuencia.
 
-Una métrica guardada lleva la insignia **Solo historial** en la lista de métricas.
-**Crear panel** y las sugerencias de reglas la dejan fuera, un [relleno](#backfilling-history) nunca
-la rellena y `dcctl product apply` [rechaza publicarla](../guides/product-as-code.md#apply).
+Un [relleno](#backfilling-history) nunca rellena un promedio. Mientras la vista previa está
+desactivada, una métrica guardada lleva la insignia **Solo historial** en la lista de métricas,
+**Crear panel** y las sugerencias de reglas la dejan fuera, y `dcctl product apply`
+[rechaza publicarla](../guides/product-as-code.md#apply).
 
 ### Tipos {#types}
 

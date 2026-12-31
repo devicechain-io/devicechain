@@ -10,6 +10,8 @@
 // current definition format; the flow runs it through the SAME import pipeline as a pasted file
 // (parser, option validation, layout lint) before anything is saved, so nothing here is trusted.
 
+import { formatUnit } from '@devicechain/dashboards';
+
 export const SCHEMA_VERSION = 3;
 
 // Three rows of four cards. A profile can declare dozens of measurements (60 is real); a board of
@@ -154,7 +156,7 @@ export function generateBoard(input: BoardInput): GeneratedBoard {
   shown.forEach((m, i) => {
     const title = m.calculated ? `${m.key} (${labels.calculated})` : m.key;
     const options: Json = { title, measurement: m.key };
-    if (m.unit) options.unit = m.unit;
+    if (m.unit) options.unit = formatUnit(m.unit);
     if (m.dataType === 'INT') options.precision = 0;
     add(
       { id: `card-${i + 1}`, type: 'latest-card', title },
@@ -166,9 +168,9 @@ export function generateBoard(input: BoardInput): GeneratedBoard {
 
   const charts = planCharts(metrics);
   charts.forEach((c, i) => {
-    const title = `${labels.chart} (${c.unit ?? c.measurements[0]})`;
+    const title = `${labels.chart} (${c.unit ? formatUnit(c.unit) : c.measurements[0]})`;
     const options: Json = { title };
-    if (c.unit) options.unit = c.unit;
+    if (c.unit) options.unit = formatUnit(c.unit);
     add(
       { id: `chart-${i + 1}`, type: 'timeseries-chart', title },
       [(i % 2) * 6, row + Math.floor(i / 2) * 4, 6, 4],

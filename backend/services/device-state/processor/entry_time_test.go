@@ -10,6 +10,8 @@ import (
 	"github.com/devicechain-io/dc-microservice/eventtype"
 	"github.com/devicechain-io/dc-microservice/messaging"
 	"github.com/devicechain-io/dc-microservice/resolvedevent"
+	"github.com/devicechain-io/dc-microservice/streams"
+	"github.com/stretchr/testify/require"
 	"testing"
 	"time"
 )
@@ -67,6 +69,169 @@ func loadProjectedMeasurement(t *testing.T, sp *StateProcessor, ctx context.Cont
 		t.Fatalf("load latest measurement %s/%s: %v", token, name, err)
 	}
 	return m
+}
+
+func averageMessage(t *testing.T, envelope, sample time.Time, value string) messaging.Message {
+	t.Helper()
+	encoded, err := resolvedevent.MarshalResolvedEvent(&resolvedevent.ResolvedEvent{
+		Source:            mqttTestSource,
+		SourceDeviceToken: "probe",
+		DeviceIncarnation: 7,
+		EventType:         eventtype.Measurement,
+		OccurredTime:      envelope,
+		ProcessedTime:     envelope,
+		AverageOf:         &resolvedevent.PAverageOf{EventId: []byte("0123456789abcdef0123456789abcdef"), StreamSeq: 9},
+		Payload: &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{
+			OccurredTime: sample,
+			Entries:      []resolvedevent.ResolvedMeasurementEntry{{Name: "avg", Value: value, Derived: true}},
+		}}},
+	})
+	require.NoError(t, err)
+	return messaging.Message{Subject: messaging.ScopedSubject("instance1", "tenant1", streams.CalculatedAverages), Value: encoded}
+}
+
+func TestIndependentAverageReaderProjectsAndAcknowledges(t *testing.T) {
+	sp := newLocationProcessor(t)
+	at := time.Unix(1700000000, 0).UTC()
+	ctx := core.WithTenant(context.Background(), "tenant1")
+	acked := make(chan struct{})
+	msg := averageMessage(t, at, at, "17").WithAckCallback(func() { close(acked) })
+	WithAverages(oneAverage{t, msg})(sp)
+	WithoutInactivityMonitor()(sp)
+	sp.ResolvedEventsReader = eofStateReader{}
+	require.NoError(t, sp.Initialize(ctx))
+	require.NoError(t, sp.Start(ctx))
+	defer sp.Stop(ctx)
+	select {
+	case <-acked:
+		require.Equal(t, 17.0, loadProjectedMeasurement(t, sp, ctx, "probe", "avg").Value.Float64)
+		require.False(t, loadState(t, sp, ctx, "probe").LastActivityTime.Valid)
+	case <-time.After(5 * time.Second):
+		t.Fatal("average reader did not acknowledge")
+	}
+}
+
+// oneAverage hands over a single message, as the manager's optional consumer does.
+type oneAverage struct {
+	t   *testing.T
+	msg messaging.Message
+}
+
+func (o oneAverage) RunOptionalConsumer(_ context.Context, suffix string, handle func([]messaging.Message) []messaging.Message) {
+	require.Equal(o.t, streams.CalculatedAverages, suffix)
+	require.Empty(o.t, handle([]messaging.Message{o.msg}))
+}
+
+func TestLateAverageCannotReplaceLatest(t *testing.T) {
+	sp := newLocationProcessor(t)
+	ctx := core.WithTenant(context.Background(), "tenant1")
+	at := time.Unix(1700000000, 0).UTC()
+	// The older sample arrives in a later envelope. A retry also keeps the first value.
+	sp.mergeOne(ctx, averageMessage(t, at, at, "22.5"))
+	sp.mergeOne(ctx, averageMessage(t, at.Add(time.Minute), at.Add(-time.Minute), "10"))
+	sp.mergeOne(ctx, averageMessage(t, at.Add(time.Hour), at, "12"))
+	got := loadProjectedMeasurement(t, sp, ctx, "probe", "avg")
+	require.Equal(t, 22.5, got.Value.Float64)
+	require.Equal(t, at, got.OccurredTime)
+}
+
+func TestAverageLeavesLastSeenAlone(t *testing.T) {
+	sp := newLocationProcessor(t)
+	ctx := core.WithTenant(context.Background(), "tenant1")
+	at := time.Unix(1700000000, 0).UTC()
+	sp.mergeOne(ctx, ofIncarnation(t, locationMessage(t, "probe", at, nil), 7))
+	before := loadState(t, sp, ctx, "probe")
+	require.True(t, before.LastActivityTime.Valid)
+	later := at.Add(time.Minute)
+	sp.mergeOne(ctx, averageMessage(t, later, later, "20"))
+	require.Equal(t, 20.0, loadProjectedMeasurement(t, sp, ctx, "probe", "avg").Value.Float64)
+	require.Equal(t, before, loadState(t, sp, ctx, "probe"))
+}
+
+// ofIncarnation is msg from the device with that database id; 0 is an event of a release without them.
+func ofIncarnation(t *testing.T, msg messaging.Message, id uint64) messaging.Message {
+	t.Helper()
+	ev, err := resolvedevent.UnmarshalResolvedEvent(msg.Value)
+	require.NoError(t, err)
+	ev.DeviceIncarnation = id
+	msg.Value, err = resolvedevent.MarshalResolvedEvent(ev)
+	require.NoError(t, err)
+	return msg
+}
+
+// A token can be used again by another customer's device. An average may reach the projection before
+// that device's first report, so it waits, on any delivery, until the row is known to be its own.
+func TestAverageWaitsForItsDevicesRow(t *testing.T) {
+	at := time.Unix(1700000000, 0).UTC()
+	ctx := core.WithTenant(context.Background(), "tenant1")
+	for name, earlier := range map[string]uint64{"row without an incarnation": 0, "row of the previous device": 5} {
+		t.Run(name, func(t *testing.T) {
+			sp := newLocationProcessor(t)
+			sp.mergeOne(ctx, ofIncarnation(t, locationMessage(t, "probe", at, nil), earlier))
+			ack := &factAck{}
+			first := averageMessage(t, at.Add(time.Minute), at.Add(time.Minute), "20")
+			other := averageMessage(t, at, at, "3") // of a device with no row: not kept waiting by the first
+			ev, err := resolvedevent.UnmarshalResolvedEvent(other.Value)
+			require.NoError(t, err)
+			ev.SourceDeviceToken = "other"
+			other.Value, err = resolvedevent.MarshalResolvedEvent(ev)
+			require.NoError(t, err)
+			held := sp.mergeAverages(ctx, []messaging.Message{
+				messaging.NewConsumedMessage(first.Subject, first.Value, messaging.MaxDeliver, nil, ack), other})
+			require.Len(t, held, 1)
+			require.Zero(t, ack.acked)
+			require.Equal(t, 3.0, loadProjectedMeasurement(t, sp, ctx, "other", "avg").Value.Float64)
+			require.Empty(t, latestNames(t, sp, "probe"))
+
+			if earlier == 0 { // as the orphan sweep does
+				require.NoError(t, sp.Api.(*model.Api).RDB.DB(ctx).Model(&model.DeviceState{}).
+					Where("device_token = ?", "probe").UpdateColumn("incarnation", 7).Error)
+			} else {
+				sp.mergeOne(ctx, ofIncarnation(t, locationMessage(t, "probe", at.Add(time.Minute), nil), 7))
+			}
+			require.Empty(t, sp.mergeAverages(ctx, held))
+			require.Equal(t, 1, ack.acked)
+			require.Equal(t, 20.0, loadProjectedMeasurement(t, sp, ctx, "probe", "avg").Value.Float64)
+		})
+	}
+}
+
+func latestNames(t *testing.T, sp *StateProcessor, device string) (names []string) {
+	t.Helper()
+	require.NoError(t, sp.Api.(*model.Api).RDB.DB(core.WithTenant(context.Background(), "tenant1")).
+		Model(&model.LatestMeasurement{}).Where("device_token = ?", device).Pluck("name", &names).Error)
+	return names
+}
+
+// A lock that never comes free must not keep the process from stopping, nor use up the message.
+func TestAverageMergeEndsWithTheProcess(t *testing.T) {
+	sp := newLocationProcessor(t)
+	at := time.Unix(1700000000, 0).UTC()
+	ctx, cancel := context.WithCancel(context.Background())
+	blocked := &blockedMerges{DeviceStateApi: sp.Api, started: cancel}
+	sp.Api = blocked
+	msg, ack := averageMessage(t, at, at, "20"), &factAck{}
+	require.Empty(t, sp.mergeAverages(ctx, []messaging.Message{
+		messaging.NewConsumedMessage(msg.Subject, msg.Value, messaging.MaxDeliver, nil, ack)}))
+	require.Zero(t, ack.acked)
+	require.Equal(t, 1, blocked.calls, "a cancelled merge is not tried again")
+}
+
+// blockedMerges waits as PostgreSQL waits for a lock: until the statement's context ends.
+type blockedMerges struct {
+	model.DeviceStateApi
+	started func()
+	calls   int
+}
+
+func (b *blockedMerges) MergeProjectionBatch(ctx context.Context, _ []model.ProjectionUpdate) error {
+	b.calls++
+	b.started()
+	if ctx.Done() == nil {
+		return nil // nothing could ever end it: the test sees the acknowledgement
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // Each key in a batch is projected at its own sample's instant.

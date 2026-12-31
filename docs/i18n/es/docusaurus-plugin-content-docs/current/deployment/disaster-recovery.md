@@ -623,6 +623,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `integration-uplinks` | stream | transient | raw decoder input already accepted from an integration and not yet decoded; an in-flight buffer |
 | `resolved-events` | stream | transient | events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost |
 | `derived-events` | stream | transient | events derived by detection and not yet consumed; an in-flight buffer |
+| `calculated-averages` | stream | transient | in-flight averages awaiting persistence alongside the stored parent event |
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
@@ -671,7 +672,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
 
 Esta tabla se genera a partir de las declaraciones de la propia plataforma, así que lista lo que
@@ -724,8 +725,9 @@ Restaure la base de datos a la que pertenecen los objetos como se describe arrib
 
 ### El almacén de objetos {#object-store-backup}
 
-El almacén de objetos guarda el contenido de los artefactos de actualización y las imágenes de marca
-de los tenants. La base de datos guarda solo el tamaño y el resumen de cada objeto, así que una
+El almacén de objetos guarda el contenido de los artefactos de actualización, las imágenes de marca
+de los tenants y las imágenes de planta de los planos de edificios. Los planos en sí están en la
+base de datos. De cada objeto, la base de datos guarda solo el tamaño y el resumen, así que una
 restauración de la base de datos por sí sola devuelve un catálogo cuyo contenido puede faltar.
 
 - **Un volumen (el valor por defecto).** Haz una instantánea del volumen con las instantáneas de
@@ -733,9 +735,12 @@ restauración de la base de datos por sí sola devuelve un catálogo cuyo conten
   (`blobStorage.persistence.annotations` del chart la lleva hasta el claim).
 - **Un bucket compatible con S3.** El bucket es tuyo, así que la plataforma no lo copia. Activa el
   versionado y la replicación, o usa el servicio de copia de seguridad de tu proveedor.
-- **Haz la copia después de la copia base de la base de datos con la que va.** Los objetos se
-  escriben una sola vez, así que una copia más reciente que la base de datos contiene algunos
-  objetos que esta no conoce, lo cual no causa daño. Una copia más antigua que la base de datos deja
+- **Haz la copia después de la copia base de la base de datos con la que va.** En Edificios (vista previa),
+  suspende toda edición de edificios desde el punto de corte de la base de datos hasta que termine la
+  copia de objetos, porque la limpieza puede borrar una imagen de planta sustituida en un borrador
+  antes de que se copie. Si falta una imagen de planta tras la restauración, vuelve a subir el mismo
+  archivo al mismo edificio.
+  Una copia más antigua que la base de datos deja
   artefactos que la base de datos lista como disponibles sin contenido detrás. Un dispositivo al que
   se le envíe uno no puede descargarlo. Retira el artefacto y vuelve a declararlo con el mismo
   archivo; asigna de nuevo cualquier actualización que usara el retirado.

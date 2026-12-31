@@ -43,6 +43,7 @@ const config: CodegenConfig = {
         'src/lib/api/edge-agents.ts',
         'src/lib/api/integrations.ts',
         'src/lib/api/payload-decoder.ts',
+        'src/lib/api/buildings-on.ts',
       ],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
@@ -68,6 +69,13 @@ const config: CodegenConfig = {
     './src/gql/automation-packages/': {
       schema: '../../../backend/services/device-management/graphql/schema.graphql',
       documents: ['src/lib/api/automation-packages.ts'],
+      preset: 'client',
+      presetConfig: { fragmentMasking: false },
+      config: { documentMode: 'string', onlyOperationTypes: true },
+    },
+    './src/gql/buildings/': {
+      schema: '../../../backend/services/device-management/graphql/schema.graphql',
+      documents: ['src/lib/api/buildings.ts', 'src/lib/api/room-fences.ts', 'src/lib/api/reported-positions.ts'],
       preset: 'client',
       presetConfig: { fragmentMasking: false },
       config: { documentMode: 'string', onlyOperationTypes: true },

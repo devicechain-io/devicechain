@@ -5,6 +5,7 @@ package main
 
 var purgeCoverageEventProcessing = purgeCoverageArea{
 	seeds: []seededLocation{
+		{"event-processing.average_usage", `"event-processing".average_usage`, "tenant_id = ?", 2},
 		{"event-processing.device_rosters", `"event-processing".device_rosters`, "tenant = ?", 1},
 	},
 	exemptions: map[string]string{

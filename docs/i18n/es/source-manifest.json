@@ -103,8 +103,8 @@
       "translationSha256": "d5bd343edadd73150870463670d14d3215ec47b183e0dc76c14b672a29c9ac65"
     },
     "deployment/alert-runbook.md": {
-      "sourceSha256": "1ca8b64029d2f8924e95053c12424e7f09db805a0b0c92180ecb965047f145f0",
-      "translationSha256": "8ddff8328b64118f04e25b1f1d5286fd061272b7f74253f384bc2ddd374b76cb"
+      "sourceSha256": "97d810d4b1c692f2cd3dfcfeb37cbdc7ebb7d8572b9fe3feb063faec95da7be6",
+      "translationSha256": "895be24055830216ae784b7bac9efba56c959de242524723890cf3790d305fbc"
     },
     "deployment/automation-area.md": {
       "sourceSha256": "2c77f2760553886db296bd2d49572afd23dce56219575c39f738cddef5a90aa2",
@@ -131,8 +131,8 @@
       "translationSha256": "0fc8b7574fca456970fa8c57947794fbd0619b0a014ca5ec80c41260a819b5f7"
     },
     "deployment/disaster-recovery.md": {
-      "sourceSha256": "0ea64b77818162308cabbf09249e15d4ed068bce8eb20ec77e0a9a4a942e78aa",
-      "translationSha256": "8bf42baef5831d73db39b5979a55c331d5eaa1f81ce04bed748ee4aede35a371"
+      "sourceSha256": "02c662a1264ba1c323c8fd741d47bbbddd33e3e62b5940faa9147871d71fbc9f",
+      "translationSha256": "3da2bfc3fbe47de3215b0b408722b766d4a7384209ad38f4100d62e0cdec4f35"
     },
     "deployment/edge-services.md": {
       "sourceSha256": "f9f1b67f60dde49a491e3b2b6e45cef1fac9d6ca8993c50850aff7428a76e06c",
@@ -175,8 +175,8 @@
       "translationSha256": "41b8f04b8f012fd4d3c58ffeeb270ba053457bfaaa1cbb943955a6bba29c6a02"
     },
     "deployment/production-hardening.md": {
-      "sourceSha256": "40d658697b27f89ba4800916af7ebdea4cfa7c46d5978bf3630184feee9ea1f9",
-      "translationSha256": "4aa2db4575e71cc2e1616b8544632667513f10e50d29cf28857de4b2e653e366"
+      "sourceSha256": "5c6f6feed56b07cc9202ad1c0b5216560129655f826e38eb48f784f74f7951c3",
+      "translationSha256": "677bdfbd69f78b5b7af934fddefd1de752968f3b4d05b7a2009922446ba9b91e"
     },
     "deployment/releases-and-upgrades.md": {
       "sourceSha256": "ef2a7df463a4658a1ed93230280003b787fac0c52ced04f155fac10e07c19529",
@@ -395,8 +395,8 @@
       "translationSha256": "ba7d34e37baf281a11ec5704a9234f255edf1c221a81a77afff44d7729c51634"
     },
     "reference/graphql-api.md": {
-      "sourceSha256": "1b45942f856ab4d056f6f7e4e62fb998a023d0970b91af8605c23badc0f35a7a",
-      "translationSha256": "0fee8a923d2ac53e17bf6afb6ab3729c5f39e9814ed60d991ebe7f95802e536c"
+      "sourceSha256": "11d000e0f773001d0768ed1823e792bac16d23905c54c24c7590e61889430dad",
+      "translationSha256": "8a807404919c56f3c9935a203d7ffc1f01b8fec02de17499e75766287308a9b5"
     },
     "reference/install-events.md": {
       "sourceSha256": "75409a7fbc5bc367a1109f43e67a03b5f204073f09dbe537bddcd5487b428f88",

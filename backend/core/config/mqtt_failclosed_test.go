@@ -118,7 +118,9 @@ func TestWithMqttFailClosedOnTheDefaultReservationStillFitsTheVolume(t *testing.
 		n := c.Infrastructure.Nats
 		var reserved int64
 		for _, s := range streams.Suffixes() {
-			reserved += n.StreamMaxBytesFor(s)
+			if streams.SwitchFor(s) == "" { // a default install creates no optional stream
+				reserved += n.StreamMaxBytesFor(s)
+			}
 		}
 		reserved += n.MqttStoreReservation()
 		reserved += n.KvReservation()

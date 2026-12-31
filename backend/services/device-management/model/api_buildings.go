@@ -212,6 +212,14 @@ func (api *Api) SaveBuildingDraft(ctx context.Context, token, expectedUpdatedAt,
 	return api.editBuildingDraft(ctx, token, expectedUpdatedAt, plan)
 }
 
+// RefreshBuildingFrame takes only the live placement of the draft's original frame.
+func (api *Api) RefreshBuildingFrame(ctx context.Context, token, expectedUpdatedAt string) (*Building, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return nil, err
+	}
+	return api.editBuildingDraft(ctx, token, expectedUpdatedAt, nil)
+}
+
 func (api *Api) editBuildingDraft(ctx context.Context, token, expectedUpdatedAt string, plan *buildingPlan) (*Building, error) {
 	var saved Building
 	err := api.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -259,6 +267,39 @@ func (api *Api) editBuildingDraft(ctx context.Context, token, expectedUpdatedAt 
 		return nil, err
 	}
 	return &saved, nil
+}
+
+// DeleteBuilding releases a never-published draft, including when preview is off.
+func (api *Api) DeleteBuilding(ctx context.Context, token, expectedUpdatedAt string) (bool, error) {
+	if err := refuseScopedWrite(ctx); err != nil {
+		return false, err
+	}
+	deleted := false
+	db := api.RDB.DB(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		b, err := lockBuildingEdit(tx, token, expectedUpdatedAt)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if b.PublishedVersion != nil {
+			return ErrEntityInUse
+		}
+		if err := releaseBuildingPictures(tx, b, 0); err != nil {
+			return err
+		}
+		result := tx.Delete(b)
+		deleted = result.RowsAffected == 1
+		return result.Error
+	}, readCommittedTx(db)...)
+	if err == nil && api.BuildingPictureStorage.Store != nil {
+		ctx, cancel := context.WithTimeout(ctx, pictureCleanup)
+		defer cancel()
+		api.BuildingPictureStorage.drainPictures(db.WithContext(ctx))
+	}
+	return deleted && err == nil, err
 }
 
 // The caller holds the Area for UPDATE. A new statement after that lock

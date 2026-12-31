@@ -54,6 +54,7 @@ describe('OriginatorLink', () => {
 describe('formatAlarmValue', () => {
   it('appends the unit when there is one', () => {
     expect(formatAlarmValue(21.5, '°C')).toBe('21.5 °C');
+    expect(formatAlarmValue(21.5, 'Cel')).toBe('21.5 °C');
   });
   it('prints the bare value when there is no unit', () => {
     expect(formatAlarmValue(21.5)).toBe('21.5');

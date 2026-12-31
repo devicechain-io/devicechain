@@ -15,7 +15,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 登录后会进入主页。主页会按姓名问候你，并显示租户中有多少台 **Devices**（设备）。拥有 `state:read` 权限时，还会显示 **Online**（在线）和 **Offline**（离线）的设备数量；从未上报过数据的设备不计入这两项。拥有 `alarm:read` 权限时，会显示每种严重程度的活动告警数量。选择任一数字即可打开对应列表。
 
-数字下方依次是 **Active alarms**（活动告警）、**Recent disconnects**（近期断开连接）、**Dashboards**（仪表板）、**Bulk changes in progress**（进行中的批量更改）和 **Update rollouts**（更新发布）面板。你只会看到自己的角色有权读取的面板。
+数字下方依次是 **Active alarms**（活动告警）、**Recent disconnects**（近期断开连接）、**Dashboards**（仪表板）、**Bulk changes in progress**（进行中的批量变更）和 **Update rollouts**（更新发布）面板。你只会看到自己的角色有权读取的面板。
 
 <GuideShot id="console-home" alt="控制台主页。左侧是侧边栏。页眉显示 Home，右上角是租户标识“Acme Properties”。页面标题为“Welcome, Dana Okafor”。一行计数显示 13 台设备、12 台在线、0 台离线以及各严重程度的活动告警数。下方是 Active alarms、Recent disconnects、Dashboards、Bulk changes in progress 和 Update rollouts 面板。" />
 

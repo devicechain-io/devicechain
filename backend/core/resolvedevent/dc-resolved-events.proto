@@ -163,6 +163,10 @@ message PScopeMembership {
 	string recovery_source = 24;
 	// Authenticated physical generation. An explicit zero names the original unit.
 	optional uint64 unit_generation = 25;
+	// Definitions for event-processing when a sample carries the averaged metric.
+	repeated PWindowAverage averages = 26;
+	// Parent on the calculated-averages stream.
+	PAverageOf average_of = 27;
 }
 
 /**
@@ -327,4 +331,33 @@ message PFailureProvenance {
     // Device token, gateway device token, or integration id. Empty when no authenticated
     // principal identity is available.
     string principal_id = 7;
+}
+
+message PWindowAverage {
+	message Input {
+		string key = 1;
+		string data_type = 2;
+	}
+	message Constant {
+		string key = 1;
+		double value = 2;
+	}
+	string key = 1;
+	string expression = 2;
+	string data_type = 3;
+	uint64 classifier = 4;
+	optional string unit = 5;
+	optional double min = 6;
+	optional double max = 7;
+	// Unit of the measured metric named by window.avg, independent of the result unit.
+	optional string metric_unit = 8;
+	repeated Input inputs = 9;
+	repeated Constant constants = 10;
+	// How far ahead of its arrival a reading may be dated, when that is more than 300 seconds.
+	optional uint64 future_skew_seconds = 11;
+}
+
+message PAverageOf {
+	bytes event_id = 1;
+	uint64 stream_seq = 2;
 }

@@ -29,6 +29,7 @@ import {
 } from '@devicechain/widget-sdk';
 
 import { clampToRange, type Binding } from '../command-control-core';
+import { formatUnit } from '@devicechain/dashboards';
 import { ControlNotes, readOnlyId, TOUCH_TARGET_PX, type CommandSender } from '../command-control';
 import { Button } from '../controls/base';
 
@@ -82,7 +83,7 @@ export function StepperBody({
   scale: WidgetScale;
 }) {
   const range = binding.range!;
-  const unit = binding.param.unit;
+  const unit = formatUnit(binding.param.unit);
   const busy = sender.pending;
   const inert = !sender.canSend || busy;
   const rest = lastValue !== undefined ? clampToRange(range, lastValue) : range.min;

@@ -25,11 +25,10 @@ var dynamicCatalogUses = map[string][]string{
 	// reader through group_worker.go: either the stream the configuration names, which
 	// event-processing's main sets to resolved-events (main.go, Suffix:), or a group
 	// worker's replay source, which NewGroupReplaySource builds over resolved-events.
-	"event-processing/processor/group_worker.go#NewReplayReader":           {streams.ResolvedEvents},
-	"event-processing/processor/group_worker.go#NewRangeReader":            {streams.ResolvedEvents},
-	"event-processing/internal/preview/preview.go#NewReplayReaderFromTime": {streams.ResolvedEvents},
-	// The automation change review reads the same stream; the comparison resolver passes it.
-	"event-processing/internal/review/run.go#NewReplayReaderFromTime": {streams.ResolvedEvents},
+	"event-processing/processor/group_worker.go#NewReplayReader": {streams.ResolvedEvents},
+	"event-processing/processor/group_worker.go#NewRangeReader":  {streams.ResolvedEvents},
+	// Rule preview and the automation change review read history here; both pass resolved-events.
+	"event-processing/internal/replayinput/history.go#NewReplayReaderFromTime": {streams.ResolvedEvents},
 	// On a sharded install, preview and review read through a tenant's own group source,
 	// built over the same suffix those two callers pass (internal/replayinput/tenant.go).
 	"event-processing/internal/replayinput/tenant.go#NewReplayReader":         {streams.ResolvedEvents},

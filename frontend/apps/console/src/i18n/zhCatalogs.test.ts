@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import i18n, { i18nReady, SUPPORTED_LOCALES } from './config';
+import { DEFERRED } from './catalogLoaders';
 import zhCatalogs from './locales/zh-CN';
 
 const files = import.meta.glob('./locales/*/*.json', { eager: true }) as Record<
@@ -25,8 +26,9 @@ afterEach(async () => {
 
 describe('the zh-CN catalogs', () => {
   it('the index ships exactly the namespaces the locale declares, each wired to its own file', () => {
-    expect(Object.keys(zhCatalogs).sort()).toEqual([...(zh.namespaces ?? [])].sort());
-    for (const ns of zh.namespaces ?? []) {
+    const startup = (zh.namespaces ?? []).filter((ns) => !(ns in DEFERRED));
+    expect(Object.keys(zhCatalogs).sort()).toEqual([...startup].sort());
+    for (const ns of startup) {
       expect((zhCatalogs as Record<string, unknown>)[ns], `zh-CN/${ns} is wired to another file`).toEqual(
         bundle('zh-CN', ns),
       );

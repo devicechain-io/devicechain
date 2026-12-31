@@ -20,11 +20,16 @@ var errZoneAction = errors.New("prisms and corridors are alarm-only. Use only ra
 
 var zoneParser = sync.OnceValues(func() (*cel.Env, error) { return cel.NewEnv(ext.Bindings()) })
 
+type fenceReferences struct {
+	all     map[string]string // token to a rule that names it, including alarm-only rules
+	actions map[string]bool   // references subject to the alarm-only zone restriction
+}
+
 // Match the engine's when.cel and crossing gate. Parse CEL so escapes, comments,
 // negation and nested calls cannot hide a token. A computed argument can name
 // any fence, including one created after publication.
-func nonAlarmFences(rules []PublishedDetectionRule) (map[string]bool, error) {
-	refs := make(map[string]bool)
+func referencedFences(rules []PublishedDetectionRule, includeAlarms bool) (*fenceReferences, error) {
+	refs := &fenceReferences{all: make(map[string]string), actions: make(map[string]bool)}
 	for _, rule := range rules {
 		raw := []byte(rule.Definition)
 		var def struct {
@@ -38,11 +43,18 @@ func nonAlarmFences(rules []PublishedDetectionRule) (map[string]bool, error) {
 			continue
 		}
 		kinds, err := ruleaction.Kinds(raw)
-		if err == nil && !kinds.Unknown && len(kinds.Types) == 1 && kinds.Types["raiseAlarm"] {
+		alarmOnly := err == nil && !kinds.Unknown && len(kinds.Types) == 1 && kinds.Types["raiseAlarm"]
+		if alarmOnly && !includeAlarms {
 			continue
 		}
+		add := func(token string) {
+			refs.all[token] = rule.Token
+			if !alarmOnly {
+				refs.actions[token] = true
+			}
+		}
 		if def.Gate != "" {
-			refs[def.Gate] = true
+			add(def.Gate)
 		}
 		if def.When.CEL == "" {
 			continue
@@ -62,12 +74,12 @@ func nonAlarmFences(rules []PublishedDetectionRule) (map[string]bool, error) {
 			if len(args) == 1 && args[0].Kind() == ast.LiteralKind {
 				if token, ok := args[0].AsLiteral().Value().(string); ok {
 					if token != "*" {
-						refs[token] = true
+						add(token)
 					}
 					continue
 				}
 			}
-			refs["*"] = true // outside the token grammar
+			add("*") // outside the token grammar
 		}
 	}
 	return refs, nil
@@ -75,16 +87,22 @@ func nonAlarmFences(rules []PublishedDetectionRule) (map[string]bool, error) {
 
 // Publish and rollback hold active_rules even when zone writes are off.
 func checkZonePublication(tx *gorm.DB, rules []PublishedDetectionRule) error {
-	refs, err := nonAlarmFences(rules)
-	if err != nil || len(refs) == 0 {
+	refs, err := referencedFences(rules, true)
+	if err != nil {
 		return err
+	}
+	if err := checkRetiredRoomFences(tx, refs.all); err != nil {
+		return err
+	}
+	if len(refs.actions) == 0 {
+		return nil
 	}
 	var fences []GeoFence
 	if err := tx.Select("token", "geometry").Find(&fences).Error; err != nil {
 		return err
 	}
 	for i := range fences {
-		if (refs["*"] || refs[fences[i].Token]) && zoneKind(fences[i].Kind()) {
+		if (refs.actions["*"] || refs.actions[fences[i].Token]) && zoneKind(fences[i].Kind()) {
 			return errZoneAction
 		}
 	}
@@ -93,7 +111,7 @@ func checkZonePublication(tx *gorm.DB, rules []PublishedDetectionRule) error {
 
 // The same tenant lock excludes both activation paths even for a missing token.
 // Examine the active snapshots, never the editable drafts or superseded rules.
-func checkZoneToken(tx *gorm.DB, tenant, token string) error {
+func checkZoneToken(tx *gorm.DB, tenant, token string, retiring bool) error {
 	if err := lockTenantCreates(tx, tenant, "active_rules"); err != nil {
 		return err
 	}
@@ -121,11 +139,16 @@ func checkZoneToken(tx *gorm.DB, tenant, token string) error {
 			if err != nil {
 				return err
 			}
-			refs, err := nonAlarmFences(rules)
+			refs, err := referencedFences(rules, retiring)
 			if err != nil {
 				return err
 			}
-			if refs["*"] || refs[token] {
+			_, named := refs.all[token]
+			_, computed := refs.all["*"]
+			if retiring && (named || computed) {
+				return ErrEntityInUse
+			}
+			if refs.actions["*"] || refs.actions[token] {
 				return errZoneAction
 			}
 			last = row.ID

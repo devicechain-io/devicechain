@@ -661,9 +661,9 @@ device-state is discarding events it could not apply to live device state
 
 **严重程度:** `critical` · **规则组:** `devicechain.device-state`
 
-Device-state affinity relay found missing source work on ‹value›
+device-state 亲和性中继发现源流 ‹stream› 中有事件丢失
 
-**含义与处理方式.** Dormant: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+**含义与处理方式.** 此告警仅在启用了 device-state 亲和性的实例上存在。本版本中，启用该功能的实例无法提供服务，请保持 projection.deviceAffinity 关闭。启用亲和性时，此告警表示一条已解析的事件在中继记录处理进度之前，因保留策略或清空操作从源流中消失，且没有租户擦除记录可以解释这次丢失。为避免跳过尚未投递的事件，中继会停止读取该源流，因此 device-state 会停止更新该流上各设备的状态。请检查源流的保留策略和存储上限，并确认是否有人清空过该流。
 
 ## `devicechain.edge`
 
@@ -798,6 +798,14 @@ the table that remembers deleted entities is over 1 GiB
 **含义与处理方式.** 消息代理拒绝了失败事件重放所用的登录，因此重放会等待，不会写入任何事件。实时事件不受影响。请对该实例运行 dcctl upgrade（不带 --skip-infrastructure）以重新写入权限，或使用 --failed-event-replay=false 关闭重放。
 
 ## `devicechain.event-processing`
+
+### DetectAveragePartitionFull {#detectaveragepartitionfull}
+
+**严重程度:** `warning` · **规则组:** `devicechain.event-processing`
+
+A live average partition has reached its limit
+
+**含义与处理方式.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
 
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 
@@ -1299,7 +1307,7 @@ A consumer's unread backlog is near its stream's ceiling
 
 疑似 MQTT 捕获序列缺口
 
-**含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。滚动升级期间，告警同时使用 v1.12 Pod 的保守计数和 v1.13 Pod 已提交事件的下界。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
+**含义与处理方式.** 故障开放模式下的 MQTT 捕获计量在过去 15 分钟内检测到序列缺口。打开 Ingest 查看最新的时间范围和计量覆盖情况。检查捕获流的主节点和仲裁状态，并检查代理日志、CPU 和存储，排查反复选举或写入缓慢。
 
 ### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
 

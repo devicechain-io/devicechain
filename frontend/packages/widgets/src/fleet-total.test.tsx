@@ -75,6 +75,11 @@ const none = total({ sum: null, average: null, min: null, max: null, count: 0, u
 const strings = fleetTotalStrings('en');
 
 describe('a fleet total', () => {
+  it('displays a code from the server without changing the total', () => {
+    show(ready(total({ unit: 'Cel' })));
+    expect(readout()?.textContent).toBe('480°C');
+  });
+
   it('shows the total in the server\'s unit and says how many devices stand behind it, once', () => {
     show(ready(total({ coverage: { visibleMembers: 48, contributing: 48, stale: 0, missing: 0 } })));
     expect(readout()?.textContent).toBe('480L');

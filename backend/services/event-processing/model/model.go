@@ -58,6 +58,10 @@ type DetectSnapshot struct {
 	// or a device from the engine is made durable by the next Save, which writes both; and Reset
 	// deletes the row, so nothing that clears the checkpoint leaves this behind.
 	FallFloors []byte
+	// Averages is the readings of the time window averages (averages.Set.Snapshot), opaque here,
+	// with the stream position they belong to. NULL means no pod that knows the column has written
+	// this row. As with FallFloors, every Save writes it and Reset deletes it.
+	Averages []byte
 	// UpdatedAt is gorm-managed; it records when this partition last checkpointed.
 	UpdatedAt time.Time
 }

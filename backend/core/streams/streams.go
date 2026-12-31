@@ -532,6 +532,8 @@ const (
 	CommandResponses  = "command-responses"
 	ConnectorDispatch = "connector-dispatch"
 
+	CalculatedAverages = "calculated-averages"
+
 	// LpwanDownlinkEvents carries a network server's report about a downlink (a ChirpStack ack or
 	// txack) from the inbound integration route, which authenticated it, to the outbound-connectors
 	// adapter that holds the downlink's pending record and answers the command.
@@ -932,6 +934,28 @@ var All = []Stream{
 	// broker server per 1,000 detections/s.
 	{Suffix: DerivedEvents, BackupClass: durability.BackupCheckpoint, Durability: durability.Transient, DurabilityWhy: "events derived by detection and not yet consumed; an in-flight buffer", PlatformAuthored: true, Writers: []string{"event-processing"}, Readers: []Reader{{"event-processing", ReadDurable}, {"event-processing", ReadLive}}, Tier: Hot, DuplicateWindowSeconds: RestartDuplicateWindowSeconds,
 		DeadLetterKind: kindDetectionAction, Why: "DETECT output — scales with rule firings against device traffic"},
+
+	// One message per parent event with calculated averages, all derived entries together.
+	// DETECT stamps the parent event ID as Nats-Msg-Id and can replay it after a restart.
+	// At 1,200/s a restart window would cost about 250 MiB per server in IDs alone.
+	// Collapse short retries. Readers must tolerate later repeats by parent ID.
+	// Hot, because it follows the readings. 1 GiB holds about 25 minutes at that rate and an
+	// estimated 600 bytes each, so a restart of a reader leaves no hole in a chart. A reader
+	// further behind can lose averages to eviction independently of the parent event.
+	{Suffix: CalculatedAverages,
+		BackupClass:             durability.BackupCheckpoint,
+		Durability:              durability.Transient,
+		DurabilityWhy:           "in-flight averages awaiting persistence alongside the stored parent event",
+		Writers:                 []string{"event-processing"},
+		Readers:                 []Reader{{"device-state", ReadDurable}, {"event-management", ReadDurable}, {"event-management", ReadLive}},
+		Tier:                    Hot,
+		MaxBytesCap:             1 << 30,
+		Switch:                  "liveAveragesPreview.enabled",
+		DuplicateWindowSeconds:  BrokerDefaultDuplicateWindowSeconds,
+		PlatformAuthored:        true,
+		DeadLetterKind:          kindEvent,
+		MaxDeliveriesUncaptured: "keep the shared advisory subjects compatible with v2.1 while the new stream is idle",
+		Why:                     "optional window output, bounded separately from the per-event ingest path"},
 
 	// Emitted post-commit when a numeric platform-set attribute (ADR-012 scope
 	// SHARED/SERVER, DOUBLE/LONG) is upserted or deleted, so a DYNAMIC detection

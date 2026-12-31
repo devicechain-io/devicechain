@@ -583,6 +583,7 @@ outbound connector deliveries, and the object store. Everything else comes back 
 | `integration-uplinks` | stream | transient | raw decoder input already accepted from an integration and not yet decoded; an in-flight buffer |
 | `resolved-events` | stream | transient | events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost |
 | `derived-events` | stream | transient | events derived by detection and not yet consumed; an in-flight buffer |
+| `calculated-averages` | stream | transient | in-flight averages awaiting persistence alongside the stored parent event |
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
@@ -631,7 +632,7 @@ outbound connector deliveries, and the object store. Everything else comes back 
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
 
 This table is generated from the platform's own declarations, so it lists what the running services
@@ -684,7 +685,8 @@ Restore the database the objects belong with as described above, and freeze uplo
 
 ### The object store {#object-store-backup}
 
-The object store holds update artifact content and tenant branding images. The database holds only
+The object store holds update artifact content, tenant branding images and the floor pictures of
+building plans. The plans themselves are in the database. For an object, the database holds only
 each object's size and digest, so a database restore on its own brings back a catalogue whose
 contents may be missing.
 
@@ -693,9 +695,11 @@ contents may be missing.
   carries one onto the claim).
 - **An S3-compatible bucket.** The bucket is yours, so the platform does not copy it. Turn on
   versioning and replication, or use your provider's backup service.
-- **Take the copy after the database base backup it belongs with.** Objects are written once, so a
-  copy that is newer than the database holds a few objects the database does not know about, which
-  does no harm. A copy that is older than the database leaves artifacts the database lists as
+- **Take the copy after the database base backup it belongs with.** For Buildings (Preview),
+  pause all building edits from the database cutoff until the object copy finishes, because cleanup
+  can delete a floor picture replaced in a draft before the newer copy captures it. If a floor picture
+  is missing after a restore, upload the same file again to that building.
+  A copy that is older than the database leaves artifacts the database lists as
   available with no content behind them. A device that is sent one cannot download it. Retire the
   artifact and declare it again with the same file; assign again any update that used the retired one.
 

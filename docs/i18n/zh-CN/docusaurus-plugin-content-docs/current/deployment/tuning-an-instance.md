@@ -111,6 +111,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `consoleAssistantPreview.enabled` | 租户是否可以开启只读的控制台助手（预览），默认关闭。由租户管理员为本租户开启。请在所有 ai-inference 和 user-management Pod 都运行 v2.3 或更高版本后，通过一次独立升级启用 |
 | `consoleAssistantProposalsPreview.enabled` | 成员是否可以从助手的回答中提议确认告警，再由另一人批准（预览），默认关闭。在所有 user-management 和 device-management Pod 都运行包含该功能的版本之前，请保持关闭，之后通过一次独立升级启用。关闭时，助手仍可回答问题 |
 | `gatewayConfigPreview.enabled` | device-management 是否通过设备所分配的网关下发该设备的配置（预览），默认关闭。在所有 Pod 和所有参与的边缘代理都运行包含该功能的版本之前，请保持关闭。之后通过一次独立升级启用，再在边缘代理上设置 `childConfiguration`。启用后会新增 `gateway-desired` 流，它在每台持有副本的代理服务器上预留 128 MiB 的 JetStream 存储（使用 `--compact` 时为 16 MiB）：[容量表](./observability.md)中每秒 10,000 个事件的一行此时需要 23Gi。再次关闭后，该流及其预留会保留 |
+| `liveAveragesPreview.enabled` | 是否可以发布其计算指标按时间窗口求平均值的配置文件（预览），默认关闭。请在所有 Pod 都运行 v2.2 或更高版本后，通过一次单独的升级启用：只要仍有旧版本 Pod 在运行，或消息代理的存储卷容纳不下它新增的流（最多 1 GiB），`dcctl upgrade` 就会拒绝启用。关闭后会拒绝下一次发布；已发布的平均值继续运行，该流及其预留也会保留 |
 | `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
 | `eventSources.deviceHttps` | 供[带客户端证书的设备](../guides/device-x509.md#https)使用的 HTTPS 地址（预览）：开启它的 TLS Secret，以及其负载均衡器的注解和允许的来源范围。默认关闭 |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |
