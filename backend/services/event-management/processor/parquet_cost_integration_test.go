@@ -35,7 +35,11 @@ import (
 //	D  B without parquet_mark; E  B without the row triggers; F  parquet_begin alone
 //	O  50 other tenants exporting, the writing tenant not; X is the same with 100
 //	M  the writing tenant and 50 others exporting; W is the same with 100
+//	N  C without parquet_mark; S  C without parquet_stamp; L  C without parquet_lookup
 //	P  the planted defect: C plus a trigger that queues every reading twice
+//
+// A small letter is the same arm with a parquet_lookup that refuses a supplied batch_id
+// instead of erasing it.
 //
 // DC_PQ_ARMS (default ABCCBA), DC_PQ_ROUNDS (2), DC_PQ_EVENTS (40000), DC_PQ_SHAPES as
 // writers:maxBatch:readings[,..]. Run with -benchtime=1x. Read the PQ lines.
@@ -61,8 +65,13 @@ func BenchmarkParquetCapture(b *testing.B) {
 		}
 	}
 	const me = `"event-management".measurement_events`
-	exporting := func(arm byte) bool { return strings.IndexByte("CMWP", arm) >= 0 }
-	setup := func(arm byte) {
+	exporting := func(arm byte) bool { return strings.IndexByte("CMWPNSL", arm) >= 0 }
+	const erase = "NEW.batch_id := NULL;"
+	const refuse = `IF NEW.batch_id IS NOT NULL THEN
+    RAISE EXCEPTION 'measurement_events.batch_id is set by the capture trigger, never by a writer'
+      USING HINT = 'Load readings without batch_id, before any export is enabled.';
+  END IF;`
+	setup := func(arm byte, guard bool) {
 		truncateEvents(b, mgr)
 		exec(`TRUNCATE "event-management".parquet_markers, "event-management".parquet_exports`)
 		exec("DROP TRIGGER IF EXISTS pq_planted ON " + me)
@@ -74,7 +83,15 @@ func BenchmarkParquetCapture(b *testing.B) {
 			model.DataLifecyclePolicy{ParquetExportEnabled: true, ChunkIntervalHours: 24, CompressAfterDays: 7}); err != nil {
 			b.Fatal(err)
 		}
-		for _, n := range map[byte][]string{'D': {"parquet_mark"}, 'E': {"parquet_lookup", "parquet_stamp"}, 'F': {"parquet_mark", "parquet_lookup", "parquet_stamp"}}[arm] {
+		if guard {
+			var def string
+			scan(&def, `SELECT pg_get_functiondef('"event-management".parquet_lookup'::regproc)`)
+			if strings.Count(def, erase) != 1 {
+				b.Fatal("parquet_lookup does not erase a supplied batch_id")
+			}
+			exec(strings.Replace(def, erase, refuse, 1))
+		}
+		for _, n := range map[byte][]string{'D': {"parquet_mark"}, 'N': {"parquet_mark"}, 'S': {"parquet_stamp"}, 'L': {"parquet_lookup"}, 'E': {"parquet_lookup", "parquet_stamp"}, 'F': {"parquet_mark", "parquet_lookup", "parquet_stamp"}}[arm] {
 			exec("DROP TRIGGER " + n + " ON " + me)
 		}
 		if others := map[byte]int{'O': 50, 'M': 50, 'X': 100, 'W': 100}[arm]; others > 0 {
@@ -97,14 +114,21 @@ func BenchmarkParquetCapture(b *testing.B) {
 		}
 		var triggers int
 		scan(&triggers, "SELECT count(*) FROM pg_trigger WHERE tgrelid = ?::regclass AND NOT tgisinternal AND tgname LIKE 'parquet_%'", me)
-		if want := 4 - map[byte]int{'A': 4, 'D': 1, 'E': 2, 'F': 3}[arm]; triggers != want {
+		if want := 4 - map[byte]int{'A': 4, 'D': 1, 'E': 2, 'F': 3, 'N': 1, 'S': 1, 'L': 1}[arm]; triggers != want {
 			b.Fatalf("arm %c has %d capture triggers", arm, triggers)
+		}
+		var guarded bool
+		scan(&guarded, `SELECT count(*) > 0 FROM pg_proc p JOIN pg_trigger t ON t.tgfoid = p.oid
+			WHERE t.tgrelid = ?::regclass AND t.tgname = 'parquet_lookup' AND p.prosrc LIKE '%never by a writer%'`, me)
+		if guarded != guard {
+			b.Fatalf("arm %c: guard is %v, want %v", arm, guarded, guard)
 		}
 	}
 	unit, dt := "kph", "float"
 	base := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)
-	run := func(shape string, writers, batch, readings int, arm byte) {
-		setup(arm)
+	run := func(shape string, writers, batch, readings int, label byte) {
+		arm := label &^ 0x20 // the capital letter
+		setup(arm, label != arm)
 		reg := prometheus.NewRegistry()
 		ms := &core.Microservice{InstanceId: "bench", FunctionalArea: "event-management"}
 		ms.UseMetricsRegistry(reg)
@@ -174,12 +198,15 @@ func BenchmarkParquetCapture(b *testing.B) {
 			FROM `+me+` WHERE batch_id IS NOT NULL GROUP BY 1, 2)
 			SELECT count(*) FROM actual FULL JOIN "event-management".parquet_markers m USING (tenant_id, batch_id)
 			WHERE n IS DISTINCT FROM m.count OR lo IS DISTINCT FROM earliest OR hi IS DISTINCT FROM latest`)
-		want := 0
-		if exporting(arm) {
-			want = total
+		want, wantTagged := 0, 0
+		if exporting(arm) && arm != 'S' && arm != 'L' {
+			wantTagged = total
+			if arm != 'N' {
+				want = total
+			}
 		}
-		if stored != total || tagged != want || marked != want || bad != 0 {
-			b.Fatalf("arm %c stored=%d of %d tagged=%d marked=%d want %d bad=%d", arm, stored, total, tagged, marked, want, bad)
+		if stored != total || tagged != wantTagged || marked != want || bad != 0 && arm != 'N' {
+			b.Fatalf("arm %c stored=%d of %d tagged=%d want %d marked=%d want %d bad=%d", label, stored, total, tagged, wantTagged, marked, want, bad)
 		}
 		settle := 0.0
 		if want > 0 {
@@ -190,7 +217,7 @@ func BenchmarkParquetCapture(b *testing.B) {
 		}
 		n := float64(events * readings)
 		fmt.Fprintf(os.Stderr, "PQ shape=%s arm=%c readings_s=%.0f wal=%.2f commits=%d markers=%d settle_wal=%.2f elapsed=%.2f\n",
-			shape, arm, n/elapsed.Seconds(), wal/n, commits1-commits0, markers, settle/n, elapsed.Seconds())
+			shape, label, n/elapsed.Seconds(), wal/n, commits1-commits0, markers, settle/n, elapsed.Seconds())
 	}
 	var shapes [][3]int
 	for _, s := range strings.Split(env("DC_PQ_SHAPES", "10:23:1"), ",") {
