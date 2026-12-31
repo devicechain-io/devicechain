@@ -18,6 +18,14 @@ func partFixture(t *testing.T, db *gorm.DB) (ParquetClaims, ParquetRun, PartInpu
 	require.NoError(t, db.Model(&ParquetMarker{}).Where("tenant_id = ? AND batch_id = ?", "a", 1).Update("count", 2).Error)
 	r := firstClaim(t, c)
 	require.NoError(t, NewParquetPartsSchema().Migrate(db)) // old writer's run
+	// The claim above cached its plans for the narrower tables. Go on with new
+	// connections, as the new pods do.
+	pool, err := db.DB()
+	require.NoError(t, err)
+	if db.Dialector.Name() == "postgres" {
+		pool.SetMaxIdleConns(0)
+		pool.SetMaxIdleConns(2)
+	}
 	at := r.Cycle.Add(time.Second)
 	return c, r, PartInput{
 		Window: ChunkRange{at, at.Add(time.Minute)},
