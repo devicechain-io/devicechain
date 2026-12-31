@@ -4,7 +4,6 @@
 package graphql
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,8 +21,6 @@ import (
 	"github.com/devicechain-io/dc-microservice/callerread/callerreadtest"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -149,10 +146,7 @@ func TestATurnEndsAtItsLimit(t *testing.T) {
 
 // The question, the reply and what was read stay out of the log, whatever the outcome.
 func TestATurnLogsNoContent(t *testing.T) {
-	var logged bytes.Buffer
-	before := log.Logger
-	log.Logger = zerolog.New(&logged)
-	defer func() { log.Logger = before }()
+	logged := logSink.Capture(t)
 	rig := newTurnRig(t)
 	const question, stray = "is canary-question online?", "canary-reply"
 	for _, reply := range []string{
