@@ -15,12 +15,12 @@ import (
 // The expected values below are LITERALS, never read from the constants the board is
 // built from: a comparison to the constant that produced a value cannot fail.
 
-// sitepulseBoard decodes the scenario's one dashboard, failing loudly when there is
+// sitepulseBoard decodes the scenario's site dashboard, failing loudly when there is
 // none so every test below fails by VALUE on a tree without the board.
 func sitepulseBoard(t *testing.T, m SimManifest) dashboardDefinition {
 	t.Helper()
-	if len(m.Dashboards) != 1 {
-		t.Fatalf("sitepulse declares %d dashboards, want exactly 1 (sp-dashboard)", len(m.Dashboards))
+	if len(m.Dashboards) != 2 {
+		t.Fatalf("sitepulse declares %d dashboards, want 2 (sp-dashboard, sp-haul-truck)", len(m.Dashboards))
 	}
 	var def dashboardDefinition
 	if err := json.Unmarshal([]byte(m.Dashboards[0].Definition), &def); err != nil {
@@ -426,7 +426,11 @@ func TestSitepulseBoardCarriesNoCommandWidgetYet(t *testing.T) {
 }
 
 func TestSitepulseTripFollowsOneHaulTruck(t *testing.T) {
-	def := sitepulseBoard(t, sitepulseManifest(t))
+	var def dashboardDefinition
+	if err := json.Unmarshal([]byte(sitepulseManifest(t).Dashboards[1].Definition), &def); err != nil {
+		t.Fatal(err)
+	}
+	checkDemoGrid(t, def)
 	trip := widgetByID(t, def, "sp-trip")
 	ds := trip.Datasource
 	if trip.Type != "map" || trip.Options["tripPlayback"] != true || ds == nil ||
@@ -434,8 +438,8 @@ func TestSitepulseTripFollowsOneHaulTruck(t *testing.T) {
 		t.Fatalf("trip needs a location map with playback: %+v", trip)
 	}
 	slot := def.Slots[ds.Slot]
-	if slot.Type != "device" || slot.DefaultBinding == nil || slot.DefaultBinding.Kind != "device" || ds.Slot == "selectedMachine" {
-		t.Fatalf("trip needs its own device slot, got %s: %+v", ds.Slot, slot)
+	if slot.Type != "device" || slot.DefaultBinding == nil || slot.DefaultBinding.Kind != "device" {
+		t.Fatalf("trip needs a device slot, got %s: %+v", ds.Slot, slot)
 	}
 	p := newPlane(t)
 	for _, u := range p.units {
@@ -457,7 +461,9 @@ func TestSitepulseTripFollowsOneHaulTruck(t *testing.T) {
 }
 
 func TestSitepulseBoardTracksTheResizedFleet(t *testing.T) {
-	// A resized run keeps one fleet table and one trip, regardless of machine count.
+	// The table is bound to the anchor, not to a list of machines, so a resized run changes the
+	// rows it shows and nothing in the board: the same widgets, the same slots, no per-machine
+	// widget, and a definition far under the 1 MiB the service refuses at.
 	var first string
 	for _, devices := range []int{1, 3, 7, 18, 19, 250} {
 		s, err := NewSim("sitepulse", 1, Load{DeviceCount: devices})
@@ -488,18 +494,17 @@ func TestSitepulseBoardTracksTheResizedFleet(t *testing.T) {
 
 // Every widget ends at or above the fold of a 1080 px-tall window, so the whole board fits the
 // space beside the 3D window with nothing to scroll: the alarms, the KPIs, the map, the gauges
-// and the fleet table, with the trip controls in view.
+// and the fleet table. Whether the widgets overlap or leave the grid, and whether each is a size
+// it can be read at, is the frontend's to say: the parser refuses an overlap and the layout lint
+// checks the rest, over the committed fixture.
 func TestSitepulseBoardFitsOneScreen(t *testing.T) {
-	// 960 px across 15 columns with 8 px gutters gives 16 whole rows at 1080 px.
-	const foldRows = 16
+	// A LITERAL, not the constant the board is built from: 960 px across 12 columns with 8 px
+	// gutters is a row pitch of ~80.7 px, and 1080 px holds 13 whole rows.
+	const foldRows = 13
 	if sitepulseFoldRows != foldRows {
 		t.Errorf("premise: the board computes a fold of %d rows, want %d", sitepulseFoldRows, foldRows)
 	}
 	def := sitepulseBoard(t, sitepulseManifest(t))
-	checkDemoGrid(t, def)
-	if grid := def.Canvas.Grid; grid.Columns != 15 || grid.Gutter != 8 || grid.MinCellSize > 56 || grid.Padding != 0 {
-		t.Fatalf("grid no longer fits the 960 px viewport: %+v", grid)
-	}
 	lowest := 0
 	for _, w := range def.Widgets {
 		b := w.Layout["base"]
@@ -514,21 +519,23 @@ func TestSitepulseBoardFitsOneScreen(t *testing.T) {
 	}
 	// And the board spends the whole screen: the fleet table takes the rows the rest leave.
 	fleet := widgetByID(t, def, "sp-fleet").Layout["base"]
-	if fleet.Row+fleet.Rows != foldRows || fleet.Rows != 7 || fleet.Cols != 9 {
-		t.Errorf("fleet table = %+v, want nine columns over the last 7 rows (rows 9-15), beside the trends column", fleet)
+	if fleet.Row+fleet.Rows != foldRows || fleet.Rows != 5 || fleet.Cols != 8 {
+		t.Errorf("fleet table = %+v, want eight columns over the last 5 rows (rows 8-12), beside the trends column", fleet)
 	}
 	// The plant's throughput is the board's headline: its band is three rows, so the figure is
 	// fitted to a body that a subject line, an age footer and a caption leave room in.
 	for _, id := range []string{"sp-plant-throughput-now", "sp-plant-throughput-avg", "sp-low-fuel"} {
-		if b := widgetByID(t, def, id).Layout["base"]; b.Rows != 3 || b.Row != 2 || b.Cols != 4 {
-			t.Errorf("%s = %+v, want a 4x3 tile at row 2", id, b)
+		if b := widgetByID(t, def, id).Layout["base"]; b.Rows != 3 || b.Row != 2 || b.Cols != 3 {
+			t.Errorf("%s = %+v, want a 3x3 tile at row 2", id, b)
 		}
 	}
+	// The site's state band gives up a column per tile (two columns is the alarm count's and the
+	// lamp's minimum) so the peak card keeps a place on the board beside them, two rows tall.
 	for id, want := range map[string]dashboardPlacement{
-		"sp-alarms-critical":      {Col: 0, Cols: 3, Row: 0, Rows: 2},
-		"sp-alarms-major":         {Col: 3, Cols: 3, Row: 0, Rows: 2},
-		"sp-plant-running":        {Col: 6, Cols: 3, Row: 0, Rows: 2},
-		"sp-plant-throughput-max": {Col: 9, Cols: 3, Row: 0, Rows: 2},
+		"sp-alarms-critical":      {Col: 0, Cols: 2, Row: 0, Rows: 2},
+		"sp-alarms-major":         {Col: 2, Cols: 2, Row: 0, Rows: 2},
+		"sp-plant-running":        {Col: 4, Cols: 2, Row: 0, Rows: 2},
+		"sp-plant-throughput-max": {Col: 6, Cols: 3, Row: 0, Rows: 2},
 	} {
 		b := widgetByID(t, def, id).Layout["base"]
 		if b.Col != want.Col || b.Cols != want.Cols || b.Row != want.Row || b.Rows != want.Rows {
@@ -588,8 +595,8 @@ func TestSitepulseBoardCarriesTheEngineTrendChart(t *testing.T) {
 	if chart.Datasource == nil || chart.Datasource.Slot != "selectedMachine" || !equalStrings(chart.Datasource.Measurements, []string{SitepulseEngineTempKey}) {
 		t.Errorf("trend chart datasource = %+v, want the selected machine's engine temperature", chart.Datasource)
 	}
-	if b := chart.Layout["base"]; b.Row != 9 || b.Rows != 3 || b.Col != 9 || b.Cols != 6 {
-		t.Errorf("trend chart = %+v, want 6x3 at column 9, row 9", b)
+	if b := chart.Layout["base"]; b.Row != 8 || b.Rows != 5 || b.Col != 8 || b.Cols != 4 {
+		t.Errorf("trend chart = %+v, want 4x5 at column 8, row 8", b)
 	}
 	// A framed axis with the overheat edge on it: never from zero, which flattens the line along the
 	// top, and only the rule's own edge (a "normal from 0" entry would pull the axis to zero).

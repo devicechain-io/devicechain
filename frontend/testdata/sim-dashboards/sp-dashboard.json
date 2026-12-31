@@ -4,7 +4,7 @@
       "base": 0
     },
     "grid": {
-      "columns": 15,
+      "columns": 12,
       "gutter": 8,
       "minCellSize": 56,
       "padding": 0
@@ -13,14 +13,6 @@
   },
   "schemaVersion": 3,
   "slots": {
-    "haulTruck": {
-      "defaultBinding": {
-        "deviceToken": "sp-hauler-01",
-        "kind": "device"
-      },
-      "label": "Haul truck",
-      "type": "device"
-    },
     "plant": {
       "defaultBinding": {
         "deviceToken": "sp-plant-01",
@@ -69,7 +61,7 @@
       "layout": {
         "base": {
           "col": 0,
-          "cols": 3,
+          "cols": 2,
           "mode": "grid",
           "row": 0,
           "rows": 2
@@ -91,8 +83,8 @@
       "id": "sp-alarms-major",
       "layout": {
         "base": {
-          "col": 3,
-          "cols": 3,
+          "col": 2,
+          "cols": 2,
           "mode": "grid",
           "row": 0,
           "rows": 2
@@ -116,8 +108,8 @@
       "id": "sp-plant-running",
       "layout": {
         "base": {
-          "col": 6,
-          "cols": 3,
+          "col": 4,
+          "cols": 2,
           "mode": "grid",
           "row": 0,
           "rows": 2
@@ -143,7 +135,7 @@
       "layout": {
         "base": {
           "col": 0,
-          "cols": 4,
+          "cols": 3,
           "mode": "grid",
           "row": 2,
           "rows": 3
@@ -170,8 +162,8 @@
       "id": "sp-plant-throughput-avg",
       "layout": {
         "base": {
-          "col": 4,
-          "cols": 4,
+          "col": 3,
+          "cols": 3,
           "mode": "grid",
           "row": 2,
           "rows": 3
@@ -197,7 +189,7 @@
       "id": "sp-plant-throughput-max",
       "layout": {
         "base": {
-          "col": 9,
+          "col": 6,
           "cols": 3,
           "mode": "grid",
           "row": 0,
@@ -224,8 +216,8 @@
       "id": "sp-low-fuel",
       "layout": {
         "base": {
-          "col": 8,
-          "cols": 4,
+          "col": 6,
+          "cols": 3,
           "mode": "grid",
           "row": 2,
           "rows": 3
@@ -258,10 +250,10 @@
       "layout": {
         "base": {
           "col": 0,
-          "cols": 6,
+          "cols": 5,
           "mode": "grid",
           "row": 5,
-          "rows": 4
+          "rows": 3
         }
       },
       "options": {
@@ -301,11 +293,11 @@
       "id": "sp-map",
       "layout": {
         "base": {
-          "col": 6,
-          "cols": 6,
+          "col": 5,
+          "cols": 4,
           "mode": "grid",
           "row": 5,
-          "rows": 4
+          "rows": 3
         }
       },
       "options": {
@@ -318,7 +310,7 @@
       "id": "sp-machine-select",
       "layout": {
         "base": {
-          "col": 12,
+          "col": 9,
           "cols": 3,
           "mode": "grid",
           "row": 0,
@@ -342,7 +334,7 @@
       "id": "sp-engine-temp",
       "layout": {
         "base": {
-          "col": 12,
+          "col": 9,
           "cols": 3,
           "mode": "grid",
           "row": 1,
@@ -381,11 +373,11 @@
       "id": "sp-tyre",
       "layout": {
         "base": {
-          "col": 12,
+          "col": 9,
           "cols": 3,
           "mode": "grid",
           "row": 5,
-          "rows": 4
+          "rows": 3
         }
       },
       "options": {
@@ -423,10 +415,10 @@
       "layout": {
         "base": {
           "col": 0,
-          "cols": 9,
+          "cols": 8,
           "mode": "grid",
-          "row": 9,
-          "rows": 7
+          "row": 8,
+          "rows": 5
         }
       },
       "options": {
@@ -508,11 +500,11 @@
       "id": "sp-engine-trend",
       "layout": {
         "base": {
-          "col": 9,
-          "cols": 6,
+          "col": 8,
+          "cols": 4,
           "mode": "grid",
-          "row": 9,
-          "rows": 3
+          "row": 8,
+          "rows": 5
         }
       },
       "options": {
@@ -531,31 +523,6 @@
         "unit": "°C"
       },
       "type": "timeseries-chart"
-    },
-    {
-      "datasource": {
-        "kind": "slot",
-        "location": {
-          "series": "latest"
-        },
-        "measurements": [],
-        "slot": "haulTruck"
-      },
-      "id": "sp-trip",
-      "layout": {
-        "base": {
-          "col": 9,
-          "cols": 6,
-          "mode": "grid",
-          "row": 12,
-          "rows": 4
-        }
-      },
-      "options": {
-        "title": "Haul truck route",
-        "tripPlayback": true
-      },
-      "type": "map"
     }
   ]
 }

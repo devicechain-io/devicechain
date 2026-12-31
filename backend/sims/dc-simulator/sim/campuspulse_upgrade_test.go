@@ -78,7 +78,7 @@ func TestCampuspulseAddsWhatIsNewToAnOlderTenant(t *testing.T) {
 	t.Cleanup(server.Close)
 	rt := &Runtime{Session: userclient.NewTenantSession(server.Client(), server.URL, "sim@example.invalid", "pw", "acme"), Endpoints: Endpoints{DeviceMgmtGraphQL: server.URL, DashboardMgmtGraphQL: server.URL}}
 
-	want := []string{campusWaterMain, CampusWaterBoardToken, CampusNightDeskToken}
+	want := []string{campusWaterMain, CampusWaterBoardToken, CampusNightDeskToken, SitepulseTruckBoardToken}
 	for start := range 2 {
 		// The second run starts with both dashboards present but predating the new widgets.
 		if start == 1 {

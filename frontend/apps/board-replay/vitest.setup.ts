@@ -5,14 +5,6 @@
 // native localStorage global that shadows jsdom's; see apps/dashboard/vitest.setup.ts for
 // the longer account), plus the two browser APIs the real widgets call that jsdom lacks.
 
-import { vi } from 'vitest';
-
-// jsdom has no WebGL: every map on a board is drawn through the
-// widget's own fallback panel, the one it shows when the renderer cannot be loaded.
-vi.mock('maplibre-gl', () => {
-  throw new Error('jsdom: no WebGL for the map renderer');
-});
-
 class MemoryStorage implements Storage {
   private store = new Map<string, string>();
   get length(): number {

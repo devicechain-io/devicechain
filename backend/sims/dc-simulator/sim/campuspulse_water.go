@@ -97,7 +97,7 @@ func buildCampusWaterBoard() (string, error) {
 
 	canvas := campusWaterCanvas()
 	canvas.FullPage = true
-	return campusBoard(dashboardDefinition{
+	return marshalBoard(dashboardDefinition{
 		Title: "Alderbank Campus water", Canvas: canvas,
 		Slots: map[string]dashboardSlot{
 			campusAreaSlot:     harborAnchor("Alderbank Campus", "area", campusArea),
@@ -130,7 +130,7 @@ func buildCampusNightDesk() (string, error) {
 	demand := campusLine("library-demand", box{0, 18, 12, 4}, campusLibrarySlot, "Electricity into the library", campusLoadKey, "kW")
 	limit := campusBuildings()[0].limit // the library's
 	demand.Options["thresholds"] = []widgetThreshold{{Value: limit, Level: SeverityMajor, Label: "Agreed limit"}}
-	return campusBoard(dashboardDefinition{
+	return marshalBoard(dashboardDefinition{
 		Title: "Night desk", Canvas: campusWaterCanvas(),
 		Slots: map[string]dashboardSlot{
 			campusAreaSlot:    harborAnchor("Alderbank Campus", "area", campusArea),
@@ -152,7 +152,7 @@ func buildCampusNightDesk() (string, error) {
 	})
 }
 
-func campusBoard(def dashboardDefinition) (string, error) {
+func marshalBoard(def dashboardDefinition) (string, error) {
 	def.SchemaVersion = dashboardSchemaVersion
 	if len(def.States) > 0 {
 		def.SchemaVersion = dashboardStatesSchemaVersion
