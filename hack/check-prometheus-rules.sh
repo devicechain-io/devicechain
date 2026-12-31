@@ -1394,6 +1394,27 @@ expression. A failure here means a rule fires when it should not, or -- far wors
   fi
 done
 
+if grep -q 'alert: Parquet' "$work/rule-event-management.yaml"; then
+  fail "the default render carries Parquet alerts"
+fi
+pqwork="$work/parquet"
+mkdir -p "$pqwork"
+helm template dc "$chart" --set "instance.config.infrastructure.secrets.rootKey=$root_key" \
+  --set functionalAreas.event-management.parquetExport.enabled=true \
+  --set "functionalAreas.event-management.parquetExport.hosts={storage.example}" >"$pqwork/enabled.yaml" ||
+  fail "rendering the Parquet rules failed"
+extract_rules "$pqwork/enabled.yaml" "$pqwork" event-management >/dev/null ||
+  fail "missing event-management rules with Parquet enabled"
+python3 - "$pqwork/rule-event-management.yaml" "$pqwork/export.yaml" <<'PARQUET'
+import sys, yaml
+groups = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["groups"]
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    yaml.safe_dump({"groups": [g for g in groups if g["name"] == "devicechain.parquet"]}, f)
+PARQUET
+run_rule_tests parquet "$pqwork/test" "$pqwork/export.yaml" \
+  "$repo_root/hack/testdata/prometheus-rules-parquet-tests.yaml" ||
+  fail "Parquet alert tests failed"
+
 # ---------------------------------------------------------------------------
 # VOLUME-SNAPSHOT BASE BACKUPS. Everything above runs against the DEFAULT render,
 # where metrics.databaseBackupSnapshots is false -- so the snapshot rules are not in

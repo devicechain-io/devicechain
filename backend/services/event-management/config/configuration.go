@@ -82,8 +82,8 @@ const (
 )
 
 type EventManagementConfiguration struct {
-	// ParquetExportEnabled is the instance opt-in for Preview capture.
-	ParquetExportEnabled bool
+	// Pod-local only. Older pods strictly decode the shared configuration.
+	ParquetExport ParquetExportConfiguration `json:"-"`
 
 	TsdbConfiguration config.MicroserviceDatastoreConfiguration
 
@@ -406,5 +406,10 @@ func (c *EventManagementConfiguration) Validate() error {
 	if err := c.Persistence.Validate(c.TsdbConfiguration); err != nil {
 		return err
 	}
-	return c.CalculatedBackfill.Validate(c.TsdbConfiguration, c.Persistence)
+	if err := c.CalculatedBackfill.Validate(c.TsdbConfiguration, c.Persistence); err != nil {
+		return err
+	}
+	var err error
+	c.ParquetExport, err = parquetExportFromEnv()
+	return err
 }

@@ -320,6 +320,7 @@ const sidebars: SidebarsConfig = {
             'deployment/grafana-boards',
             'deployment/metrics-reference',
             'deployment/tuning-an-instance',
+            'deployment/parquet-export',
             'deployment/sizing',
             'deployment/detection-engine',
             'deployment/edge-services',

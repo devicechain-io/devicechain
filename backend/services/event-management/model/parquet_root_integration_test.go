@@ -7,6 +7,10 @@ package model
 
 import "testing"
 
+func TestIntegrationParquetRootRotation(t *testing.T) {
+	checkRootRotation(t, systemDB(newPostgresManager(t, freshInstance(t, "itrootrotate"))))
+}
+
 func TestIntegrationParquetRootReplay(t *testing.T) {
 	checkRootReplay(t, systemDB(newPostgresManager(t, freshInstance(t, "itroot"))))
 }

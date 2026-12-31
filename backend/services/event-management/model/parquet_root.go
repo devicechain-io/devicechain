@@ -80,7 +80,7 @@ func rootBatches(tx *gorm.DB, pin ParquetRun, r *pm.Run) error {
 	var used int64
 	for {
 		var links []ParquetResult
-		q := tx.Where("tenant_id = ? AND run_id = ? AND batch_id > ?", pin.TenantId, pin.RunID, after)
+		q := tx.Where("tenant_id = ? AND export_id = ? AND run_id = ? AND batch_id > ?", pin.TenantId, pin.ExportID, pin.RunID, after)
 		if err := q.Order("batch_id").Limit(rdb.KeyBatchSize).Find(&links).Error; err != nil {
 			return err
 		}

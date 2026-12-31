@@ -192,14 +192,25 @@ func TestDeliveryBoundedGet(t *testing.T) {
 	})
 }
 
+func TestDeliveryYieldBeforeRegeneration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, budget := range []int64{2 * frozenSize, 3*frozenSize - 1} {
+			s := delivery(t, absent)
+			s.turn.remaining = budget
+			require.ErrorIs(t, s.deliver(frozenBody, false, nil), ErrYield)
+			require.Equal(t, "G", s.calls)
+		}
+	})
+}
+
 func TestDeliveryYieldAtEachAttempt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for i, calls := range []string{"", "GR", "GRP"} {
+		for i, calls := range []string{"", "G", "G"} {
 			s := delivery(t, absent, reply{body: frozenBody})
 			s.turn.remaining = int64(i+1)*frozenSize - 1
 			require.ErrorIs(t, s.deliver(frozenBody, false, nil), ErrYield)
 			require.Equal(t, calls, s.calls)
-			require.Equal(t, i, s.turn.requests)
+			require.Equal(t, min(i, 1), s.turn.requests)
 		}
 	})
 }

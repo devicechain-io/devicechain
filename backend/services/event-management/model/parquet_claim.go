@@ -99,8 +99,7 @@ func (c ParquetClaims) locked(pin *ParquetRun, fn func(*gorm.DB, ParquetJob, *Pa
 		if err != nil {
 			return err
 		}
-		if run.RunID != "" && (run.ExportID != job.ExportID || !run.Incarnation.Equal(job.Incarnation) ||
-			run.Revision != job.Revision || run.DestinationID != job.DestinationID) {
+		if run.RunID != "" && !job.ownsRun(run) {
 			return ErrParquetLeaseLost
 		}
 		if pin != nil && (pin.State != ParquetRunActive || pin.TenantId != tenant || pin.RunID != run.RunID || pin.ExportID != job.ExportID ||
@@ -214,7 +213,7 @@ func (c ParquetClaims) pageInto(tx *gorm.DB, job ParquetJob, run *ParquetRun, no
 			return true, nil
 		}
 		var used int64
-		if err := tx.Model(&ParquetRunMarker{}).Where("tenant_id = ? AND run_id = ?", job.TenantId, run.RunID).Count(&used).Error; err != nil {
+		if err := tx.Model(&ParquetRunMarker{}).Where("tenant_id = ? AND export_id = ? AND run_id = ?", job.TenantId, job.ExportID, run.RunID).Count(&used).Error; err != nil {
 			return false, err
 		}
 		capacity -= int(used)

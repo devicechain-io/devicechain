@@ -93,6 +93,7 @@ var (
 	BackfillMetrics *backfill.Metrics
 	BackfillWorker  *backfill.Worker
 	ParquetWorker   *parquet.Worker
+	ParquetMetrics  *parquet.Metrics
 	// RollupTail keeps the measurement rollup's history older than its refresh policy's reach
 	// correct, for readings the platform accepted dated that far back. It runs whether or not the
 	// calculated-metric backfill does.
@@ -154,6 +155,9 @@ func buildMetrics() {
 	PersistMetrics = processor.NewPersistMetrics(Microservice)
 	BackfillMetrics = backfill.NewMetrics(Microservice)
 	FailedEventMetrics = processor.NewFailedEventMetrics(Microservice)
+	if Configuration.ParquetExport.Enabled {
+		ParquetMetrics = parquet.NewMetrics(Microservice, RdbManager, Configuration.Lifecycle.RetentionDays)
+	}
 }
 
 // newEventPersistenceProcessor assembles the persistence processor from this service's
@@ -560,7 +564,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			// from config: bucketed reads use the measurement_rollups continuous aggregate
 			// unless an operator disables it.
 			Api = model.NewApi(RdbManager)
-			Api.ParquetExportEnabled = Configuration.ParquetExportEnabled
+			Api.ParquetExportEnabled = Configuration.ParquetExport.Enabled
 			Api.RollupReadsDisabled = Configuration.Lifecycle.DisableRollupReads
 
 			// Reconcile the TimescaleDB data-lifecycle policies (ADR-026) now that the
@@ -585,7 +589,7 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 				failedEventRetentionDays = *lc.FailedEventRetentionDays
 			}
 			policy := model.DataLifecyclePolicy{
-				ParquetExportEnabled:     Api.ParquetExportEnabled,
+				ParquetExportEnabled:     Configuration.ParquetExport.Enabled,
 				ChunkIntervalHours:       lc.ChunkIntervalHours,
 				CompressAfterDays:        compressAfterDays,
 				RetentionDays:            lc.RetentionDays,
@@ -640,8 +644,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 					stats := pool.Stats()
 					return stats.MaxOpenConnections > 0 && stats.InUse+config.PoolHeadroom >= stats.MaxOpenConnections
 				}
-				// Rollout supplies the operator-approved authorities. Empty denies all.
-				ParquetWorker = parquet.NewWorker(Microservice, Api, pressure, nil, vault)
+				ParquetWorker = parquet.NewWorker(Microservice, Api, pressure, Configuration.ParquetExport.Hosts, vault)
+				ParquetWorker.SetMetrics(ParquetMetrics)
+				if err := ParquetMetrics.Initialize(ctx); err != nil {
+					return err
+				}
 				if err := ParquetWorker.Initialize(ctx); err != nil {
 					return err
 				}
@@ -676,7 +683,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Schema:                graphql.SchemaContent,
 			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			Resolver: func() interface{} {
-				return graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
+				r := graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
+				if ParquetWorker != nil {
+					r.Pressure = ParquetWorker.Pressure
+					r.Destinations, r.Probe = ParquetWorker.Destinations, ParquetWorker.Probe
+				}
+				return r
 			},
 			// Evaluated when the GraphQL manager is built, which is after the broker
 			// manager — so the live subscription resolvers (SubscribeLive) get a NATS
@@ -771,6 +783,9 @@ func afterMicroserviceStarted(ctx context.Context) error {
 	}
 
 	if ParquetWorker != nil {
+		if err := ParquetMetrics.Start(ctx); err != nil {
+			return err
+		}
 		if err := ParquetWorker.Start(ctx); err != nil {
 			return err
 		}
@@ -829,6 +844,9 @@ func beforeMicroserviceStopped(ctx context.Context) error {
 		}
 	}
 	if ParquetWorker != nil {
+		if err := ParquetMetrics.Stop(ctx); err != nil {
+			return err
+		}
 		if err := ParquetWorker.StopAndJoin(ctx); err != nil {
 			return err
 		}

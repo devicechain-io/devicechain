@@ -19,14 +19,14 @@ const (
 	ParquetDraining = "DRAINING"
 	ParquetClosed   = "CLOSED"
 
-	ParquetRestoreHold = "RESTORE_HOLD" // reserved for recovery
+	ParquetRestoreHold = "RESTORE_HOLD"
 )
 
 var ErrParquetState = errors.New("Parquet delivery change refused")
 
 // The export row serializes administrators. The job serializes membership,
 // leases and settlement. Its revision stays pinned until the job is deleted.
-func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string) error {
+func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string, option ParquetOptions) error {
 	lock := clause.Locking{Strength: "UPDATE"}
 	var job ParquetJob
 	if err := tx.Clauses(lock).Where("tenant_id = ?", e.TenantId).Find(&job).Error; err != nil {
@@ -34,11 +34,18 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string) error {
 	}
 	switch {
 	case e.Delivery == ParquetClosed && !e.Enabled && delivery == ParquetActive && job.ExportID == "":
-		if err := e.enroll(tx, schedule); err != nil {
+		if err := e.enroll(tx, schedule, option); err != nil {
+			return err
+		}
+	case e.Delivery == ParquetRestoreHold:
+		if delivery != ParquetClosed || e.Enabled || job.ExportID == "" || !e.ownsJob(job) {
+			return ErrParquetState
+		}
+		if more, err := abandonParquetPage(tx, job); err != nil || more {
 			return err
 		}
 	case e.Delivery == ParquetActive, e.Delivery == ParquetPaused:
-		if !e.Enabled || job.ExportID != e.Token || !job.Incarnation.Equal(e.Incarnation) || job.Revision != e.Generation {
+		if !e.Enabled || !e.ownsJob(job) {
 			return ErrParquetState
 		}
 		if delivery == e.Delivery || (delivery != ParquetActive && delivery != ParquetPaused && delivery != ParquetDraining) {
@@ -71,11 +78,62 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string) error {
 	return res.Error
 }
 
-func (e *ParquetExport) enroll(tx *gorm.DB, schedule string) error {
+func (e ParquetExport) ownsJob(job ParquetJob) bool {
+	return job.ExportID == e.Token && job.Incarnation.Equal(e.Incarnation) && job.Revision == e.Generation
+}
+
+func (job ParquetJob) ownsRun(run ParquetRun) bool {
+	return run.ExportID == job.ExportID && run.Incarnation.Equal(job.Incarnation) &&
+		run.Revision == job.Revision && run.DestinationID == job.DestinationID
+}
+
+// Bootstrap already stopped capture. Release the open slot only in the
+// transaction that closes the export. Published runs retain their receipts.
+func abandonParquetPage(tx *gorm.DB, job ParquetJob) (bool, error) {
+	var run ParquetRun
+	open := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("tenant_id = ? AND state <> ?", job.TenantId, ParquetRunPublished).Find(&run)
+	if open.Error != nil {
+		return false, open.Error
+	}
+	if open.RowsAffected != 0 {
+		if !job.ownsRun(run) {
+			return false, ErrParquetState
+		}
+		for _, row := range []any{&ParquetRunMarker{}, &ParquetGap{}} {
+			ids := tx.Model(row).Select("batch_id").Where("tenant_id = ? AND run_id = ?", job.TenantId, run.RunID).
+				Order("batch_id").Limit(rdb.KeyBatchSize)
+			res := tx.Where("tenant_id = ? AND run_id = ? AND batch_id IN (?)", job.TenantId, run.RunID, ids).Delete(row)
+			if res.Error != nil || res.RowsAffected == rdb.KeyBatchSize {
+				return true, res.Error
+			}
+		}
+		if err := tx.Where("tenant_id = ? AND run_id = ?", job.TenantId, run.RunID).Delete(&ParquetPart{}).Error; err != nil {
+			return false, err
+		}
+		if err := tx.Delete(&run).Error; err != nil {
+			return false, err
+		}
+	}
+	page := tx.Model(&ParquetMarker{}).Select("batch_id").
+		Where("tenant_id = ? AND export_id = ?", job.TenantId, job.ExportID).
+		Order("batch_id").Limit(rdb.KeyBatchSize)
+	removed := tx.Where("tenant_id = ? AND export_id = ? AND batch_id IN (?)", job.TenantId, job.ExportID, page).
+		Delete(&ParquetMarker{})
+	if removed.Error != nil || removed.RowsAffected == rdb.KeyBatchSize {
+		return true, removed.Error
+	}
+	return false, tx.Delete(&job).Error
+}
+
+func (e *ParquetExport) enroll(tx *gorm.DB, schedule string, option ParquetOptions) error {
 	var d ParquetDestination
 	res := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", e.TenantId).Find(&d)
 	if res.Error != nil {
 		return res.Error
+	}
+	if option.Action == "ENABLE" && d.Generation != option.Reviewed {
+		return ErrParquetRevision
 	}
 	if res.RowsAffected != 1 || !d.Incarnation.Equal(e.Incarnation) || d.DestinationID == "" ||
 		d.Generation <= 0 || d.ProbedGeneration != d.Generation {

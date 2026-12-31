@@ -1,0 +1,145 @@
+---
+title: Parquet 导出
+---
+
+# Parquet 导出
+
+Parquet 导出目前为预览版，默认关闭。它会将租户的测量数据发送到你自己的 S3 兼容存储桶。
+你可以选择每小时整点发送，也可以选择每天零点发送。两种计划都使用 UTC。
+
+租户启动导出后，系统会纳入此后存入的每一条测量数据。此前已存储的历史数据不在导出范围内。
+即使读数来自上个月，只要今天才存入，也会纳入导出。
+
+## 在实例上启用导出 {#enable}
+
+先将所有 event-management Pod 升级到支持 Parquet 的版本。这次升级时请省略新增的配置项。
+等所有 Pod 都升级完毕，再用以下[实例配置](./tuning-an-instance.md)单独升级一次。
+至少列出一个完整的 HTTPS 主机名。如果端点显式指定了端口，也要写上端口。
+
+```yaml
+functionalAreas:
+  event-management:
+    parquetExport:
+      enabled: true
+      hosts: [storage.example, storage.example:9443]
+```
+
+将 `enabled` 改回 `false` 后，所有 Pod 更新完毕时，系统就会停止发送文件。
+已保存的设置、凭据和历史记录都会保留。正在运行或已暂停的导出仍会在数据库中记录新读数。
+数据保留策略仍然生效。
+
+## 准备存储桶 {#bucket}
+
+租户管理员需要提供 HTTPS 端点、区域、存储桶、访问密钥 ID 和秘密访问密钥。
+使用运维人员允许的端点，例如 `https://storage.example:9443`。
+存储服务必须支持在路径中指定存储桶的 S3 请求。请将系统生成的前缀
+`exports/<destinationId>/` 留给 DeviceChain 专用。
+
+允许在此前缀下有条件地创建对象（`PutObject` 搭配 `If-None-Match: *`）、读取对象（`GetObject`）
+以及列出对象（`ListBucket`）。连接测试会在 `_probe/` 下创建一个对象并立即读取它。
+随后，测试会尝试再次有条件地写入不同内容。它会检查存储服务是否拒绝覆盖、读回的内容是否与原来一致，
+并确认对象出现在列表中。
+
+保存后，你无法再查看凭据。更换密钥时，请保留原来的端点、区域和存储桶。
+保存新的密钥对后重新测试。当前密钥必须通过测试才能启动导出。
+
+## 读取完整的导出文件 {#files}
+
+先读清单。**切勿用通配符匹配 Parquet 文件。** 导出完成前，部分文件可能已经可见。
+后续导出也可能向较早的 UTC 日期目录添加文件。
+
+在 `exports/<destinationId>/<exportId>/` 下可以看到以下路径。
+
+```text
+manifests/<runId>.manifest
+indexes/<runId>/<ordinal>-<sha256>
+measurements/v1/day=YYYY-MM-DD/<runId>/<ordinal>-<sha256>.parquet
+```
+
+目录日期取自 `occurred_time` 对应的 UTC 日期。每行是一条测量数据。
+
+| 列 | 类型 | 允许为空 |
+| --- | --- | --- |
+| `tenant_id`、`device_token`、`name` | UTF-8 | 否 |
+| `occurred_time` | UTC 时间戳，微秒精度 | 否 |
+| `payload_id`、`event_id` | 二进制 | 否 |
+| `event_type` | INT64 | 否 |
+| `value` | DECIMAL(20,8) | 是 |
+| `text_value`、`unit`、`data_type` | UTF-8 | 是 |
+| `classifier` | INT64 | 是 |
+
+列出 `manifests/` 下的所有对象，记得读取所有分页。每份 JSON 清单对应一次导出任务。
+核对 `exportId` 和 `incarnation`，确认它们属于你要读取的导出。
+每次导入时一并保存清单的对象键和 SHA-256，以便重试时跳过已导入的数据。
+
+先读取 `index.files`，再沿着 `index.next` 逐页读取，直到 `next` 为 `null`。每页都有自己的 `files` 和 `next`。
+每个文件条目都列出相对路径 `key`、行数 `rows`、大小 `bytes` 和校验值 `sha256`。
+
+以下 Python 示例检查可信前缀下的一份 V1 清单。将 `bucket` 设为 Boto3 的 Bucket 对象，
+将 `prefix` 设为以斜杠结尾的导出目录。将 `manifest_key` 设为相对于该目录的路径，
+例如 `manifests/<runId>.manifest`。
+
+```python
+import json
+from hashlib import sha256
+
+m = json.loads(bucket.Object(prefix + manifest_key).get()["Body"].read())
+if (m["version"], m["schema"]) != (1, 1):
+    raise ValueError("V1")
+if manifest_key != f"manifests/{m['runId']}.manifest":
+    raise ValueError(manifest_key)
+page = m["index"]
+files = []
+for i in range(1, int(m["pages"]) + 1):
+    files.extend(page["files"])
+    link = page["next"]
+    if int(link["ordinal"]) != i:
+        raise ValueError(link)
+    key = f"indexes/{m['runId']}/{i}-{link['sha256']}"
+    data = bucket.Object(prefix + key).get()["Body"].read()
+    if len(data) != int(link["bytes"]) or sha256(data).hexdigest() != link["sha256"]:
+        raise ValueError(key)
+    page = json.loads(data)
+files.extend(page["files"])
+if page["next"] is not None or len(files) != int(m["fileCount"]):
+    raise ValueError(manifest_key)
+for f in files:
+    data = bucket.Object(prefix + f["key"]).get()["Body"].read()
+    if len(data) != int(f["bytes"]) or sha256(data).hexdigest() != f["sha256"]:
+        raise ValueError(f["key"])
+print([prefix + f["key"] for f in files], int(m["missing"]))
+```
+
+只读取返回的列表中的文件。任何一项检查失败，就放弃本次导入。
+即使文件齐全，也可能有读数缺失。第二个结果给出缺失的读数总数。
+
+## 处理重复读数 {#duplicates}
+
+如果保留策略已经清除了某条读数，而设备又重发了它，导出文件中就可能出现两份相同的读数。
+在同一租户内，用 `(occurred_time, payload_id)` 这对字段去重，确保每条读数只计一次。
+
+## 暂停、恢复或停止导出 {#pause}
+
+暂停后，系统继续收集读数，暂停发送文件。恢复后，系统会发送仍然保留的待导出读数。
+暂停期间，保留策略可能会清除部分读数。
+
+停止导出后，系统立即停止收集，发完剩余的数据后关闭此次导出。再次启动时会使用新目录。
+从停止到重新启动之间存入的读数，两次导出都不会包含。
+
+## 检查缺失的读数 {#gaps}
+
+查看每份清单中的 `missing`。`gaps` 中每个非空条目先给出同一次写入的整组读数的最早和最晚时间，
+随后依次列出预期、新写入、已发布和缺失的读数数量。最后的代码 `1` 表示在数据源中已找不到这些读数。
+这个时间范围涵盖整组读数。你无法据此确定具体缺了哪些读数、它们的准确时间或缺失原因。
+
+保留期应长于导出间隔与预计最长中断或暂停时间之和。延迟到达的读数在存入时可能就快过期了。
+
+## 从备份恢复 {#restore}
+
+恢复期间，运维人员应暂停发送文件。确认恢复完成后，再启动新的导出。
+请完整转储并恢复数据库。切勿用普通插入操作将备份中的数据单独加载到运行中的数据库。
+这样做可能导致系统重复发送恢复的历史数据，或丢失已发送数据的记录。
+
+## 删除租户 {#delete}
+
+已写入的文件仍保存在客户的存储桶中。文件归客户所有，由客户决定何时删除。

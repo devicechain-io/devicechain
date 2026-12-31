@@ -1,0 +1,158 @@
+---
+title: Exportación a Parquet
+---
+
+# Exportación a Parquet
+
+La exportación a Parquet está en vista previa y viene desactivada. Envía las mediciones de tu
+inquilino a tu propio bucket compatible con S3. Elige entre cada hora en punto y una vez al día a
+medianoche. Ambos horarios usan UTC.
+
+La cobertura empieza cuando inicias la exportación de tu inquilino. Incluye cada medición que se
+guarde desde ese momento. El historial anterior queda fuera. Si hoy llega una lectura del mes
+pasado y se guarda, entra en la exportación.
+
+## Activa la exportación en la instancia {#enable}
+
+Primero actualiza todos los pods de event-management a una versión que admita Parquet. Omite los
+ajustes nuevos durante esa actualización. Haz una segunda actualización con estos
+[valores de la instancia](./tuning-an-instance.md). Indica al menos un nombre de host HTTPS exacto.
+Incluye el puerto si figura en la dirección del servicio.
+
+```yaml
+functionalAreas:
+  event-management:
+    parquetExport:
+      enabled: true
+      hosts: [storage.example, storage.example:9443]
+```
+
+Si vuelves a poner `enabled` en `false`, los envíos cesan al terminar la actualización.
+Se conservan los ajustes, las credenciales y el historial. Las exportaciones activas y en pausa
+siguen registrando nuevas lecturas en la base de datos. La política de retención sigue vigente.
+
+## Prepara el bucket {#bucket}
+
+Como administrador del inquilino, indica el endpoint HTTPS, la región, el bucket, el identificador
+de la clave de acceso y la clave secreta. Usa una dirección autorizada como
+`https://storage.example:9443`. El servicio debe admitir solicitudes S3 con el bucket en la ruta.
+Reserva el prefijo generado `exports/<destinationId>/` para DeviceChain.
+
+Permite la creación condicional (`PutObject` con `If-None-Match: *`) y la lectura (`GetObject`)
+bajo ese prefijo. Permite listar los objetos (`ListBucket`) dentro del prefijo. La prueba de
+conexión crea un objeto en `_probe/` y lo lee enseguida. Intenta sustituirlo con otra escritura
+condicional. Comprueba que el servicio la rechace, devuelva los bytes originales e incluya el objeto
+en el listado.
+
+Una vez guardada la credencial, ya no puedes consultarla. Para cambiarla, conserva el endpoint,
+la región y el bucket. Guarda el nuevo par de claves y repite la prueba. Para iniciar la
+exportación, la clave actual debe superar la prueba.
+
+## Lee una exportación completa {#files}
+
+Empieza por el manifiesto. **Nunca selecciones archivos Parquet con un patrón.** Un archivo puede
+aparecer antes de que termine la exportación. Una entrega posterior puede añadir archivos a un día
+anterior en UTC.
+
+Dentro de `exports/<destinationId>/<exportId>/` encontrarás estas rutas.
+
+```text
+manifests/<runId>.manifest
+indexes/<runId>/<ordinal>-<sha256>
+measurements/v1/day=YYYY-MM-DD/<runId>/<ordinal>-<sha256>.parquet
+```
+
+La fecha de la carpeta corresponde a `occurred_time` en UTC. Cada fila contiene una medición.
+
+| Columnas | Tipo | Admite nulos |
+| --- | --- | --- |
+| `tenant_id`, `device_token`, `name` | UTF-8 | No |
+| `occurred_time` | Marca de tiempo UTC en microsegundos | No |
+| `payload_id`, `event_id` | Binario | No |
+| `event_type` | INT64 | No |
+| `value` | DECIMAL(20,8) | Sí |
+| `text_value`, `unit`, `data_type` | UTF-8 | Sí |
+| `classifier` | INT64 | Sí |
+
+Recorre todas las páginas del listado de `manifests/`. Cada manifiesto JSON corresponde a una
+ejecución. Comprueba que `exportId` e `incarnation` coincidan con la exportación que buscas.
+Guarda la ruta del manifiesto y su SHA-256 junto con cada importación para evitar repetirla si reintentas.
+
+Empieza por `index.files`. Sigue `index.next` hasta que sea `null`. Cada página añade `files` y tiene
+su propio `next`. Cada archivo indica su ruta relativa (`key`), sus filas (`rows`), su tamaño (`bytes`)
+y su suma de comprobación (`sha256`).
+
+Este ejemplo en Python verifica un manifiesto V1 de un prefijo de confianza. Usa un objeto de tipo
+Bucket de Boto3 como `bucket`. Asigna a `prefix` la carpeta de la exportación con la barra final.
+En `manifest_key` pon una ruta relativa a esa carpeta, como `manifests/<runId>.manifest`.
+
+```python
+import json
+from hashlib import sha256
+
+m = json.loads(bucket.Object(prefix + manifest_key).get()["Body"].read())
+if (m["version"], m["schema"]) != (1, 1):
+    raise ValueError("V1")
+if manifest_key != f"manifests/{m['runId']}.manifest":
+    raise ValueError(manifest_key)
+page = m["index"]
+files = []
+for i in range(1, int(m["pages"]) + 1):
+    files.extend(page["files"])
+    link = page["next"]
+    if int(link["ordinal"]) != i:
+        raise ValueError(link)
+    key = f"indexes/{m['runId']}/{i}-{link['sha256']}"
+    data = bucket.Object(prefix + key).get()["Body"].read()
+    if len(data) != int(link["bytes"]) or sha256(data).hexdigest() != link["sha256"]:
+        raise ValueError(key)
+    page = json.loads(data)
+files.extend(page["files"])
+if page["next"] is not None or len(files) != int(m["fileCount"]):
+    raise ValueError(manifest_key)
+for f in files:
+    data = bucket.Object(prefix + f["key"]).get()["Body"].read()
+    if len(data) != int(f["bytes"]) or sha256(data).hexdigest() != f["sha256"]:
+        raise ValueError(f["key"])
+print([prefix + f["key"] for f in files], int(m["missing"]))
+```
+
+Lee solo los archivos de la lista resultante. Si falla alguna comprobación, descarta la ejecución.
+Aunque estén todos los archivos, pueden faltar lecturas. El segundo resultado indica cuántas faltan.
+
+## Trata las lecturas repetidas {#duplicates}
+
+Si un dispositivo reenvía una lectura cuando la política de retención ya ha eliminado la copia
+guardada, la lectura puede aparecer dos veces. Dentro de cada inquilino, usa el par
+`(occurred_time, payload_id)` para contar cada lectura una sola vez.
+
+## Pausa, reanuda o detén la exportación {#pause}
+
+La pausa suspende los envíos y sigue recogiendo lecturas. Al reanudar, se envían las lecturas
+pendientes que aún se conservan. La política de retención puede borrar lecturas durante la pausa.
+
+Al detener la exportación, dejas de recoger lecturas de inmediato. Se envía lo que queda y se
+cierra la exportación. Al empezar de nuevo se crea otra carpeta. Las lecturas guardadas entre
+la parada y el nuevo inicio quedan fuera de ambas exportaciones.
+
+## Comprueba si faltan lecturas {#gaps}
+
+Consulta `missing` en cada manifiesto. Cada entrada de `gaps` distinta de `null` indica la hora
+más temprana y la más tardía de un grupo de lecturas guardadas juntas. Siguen las cantidades
+previstas, recién escritas, ya publicadas y ausentes. El código final `1` indica que las lecturas
+ya no estaban en el origen. El intervalo abarca todo el grupo. No permite saber qué lecturas
+faltan, sus horas exactas ni por qué desaparecieron.
+
+Conserva las lecturas durante más tiempo que el intervalo entre envíos más la interrupción o pausa
+más larga que preveas. Una lectura tardía puede estar a punto de caducar cuando llega.
+
+## Restaura una copia de seguridad {#restore}
+
+Como operador, mantén los envíos en espera durante la recuperación. Confirma la restauración antes
+de permitir los envíos. Después inicia otra exportación. Haz un volcado completo y restáuralo.
+Nunca cargues solo los datos con inserciones normales en una base de datos en marcha. Podrías
+volver a enviar el historial restaurado o perder el registro de lo que ya se envió.
+
+## Elimina un inquilino {#delete}
+
+Los archivos ya escritos se quedan en el bucket del cliente. Le pertenecen y él decide cuándo borrarlos.
