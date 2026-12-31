@@ -26,7 +26,7 @@ var ErrParquetState = errors.New("Parquet delivery change refused")
 
 // The export row serializes administrators. The job serializes membership,
 // leases and settlement. Its revision stays pinned until the job is deleted.
-func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string) error {
+func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string, option ParquetOptions) error {
 	lock := clause.Locking{Strength: "UPDATE"}
 	var job ParquetJob
 	if err := tx.Clauses(lock).Where("tenant_id = ?", e.TenantId).Find(&job).Error; err != nil {
@@ -34,7 +34,7 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string) error {
 	}
 	switch {
 	case e.Delivery == ParquetClosed && !e.Enabled && delivery == ParquetActive && job.ExportID == "":
-		if err := e.enroll(tx, schedule); err != nil {
+		if err := e.enroll(tx, schedule, option); err != nil {
 			return err
 		}
 	case e.Delivery == ParquetActive, e.Delivery == ParquetPaused:
@@ -71,11 +71,14 @@ func (e *ParquetExport) change(tx *gorm.DB, delivery, schedule string) error {
 	return res.Error
 }
 
-func (e *ParquetExport) enroll(tx *gorm.DB, schedule string) error {
+func (e *ParquetExport) enroll(tx *gorm.DB, schedule string, option ParquetOptions) error {
 	var d ParquetDestination
 	res := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", e.TenantId).Find(&d)
 	if res.Error != nil {
 		return res.Error
+	}
+	if option.Action == "ENABLE" && d.Generation != option.Reviewed {
+		return ErrParquetRevision
 	}
 	if res.RowsAffected != 1 || !d.Incarnation.Equal(e.Incarnation) || d.DestinationID == "" ||
 		d.Generation <= 0 || d.ProbedGeneration != d.Generation {

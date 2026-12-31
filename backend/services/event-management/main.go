@@ -675,7 +675,12 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 			Schema:                graphql.SchemaContent,
 			SubscriptionAllowance: governance.SubscriptionAllowanceFromSeam(subscriptionPeer, subscriptionPeerErr),
 			Resolver: func() interface{} {
-				return graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
+				r := graphql.NewSchemaResolver(failedReplay, infra.Messaging.FailedEventReplay)
+				if ParquetWorker != nil {
+					r.Pressure = ParquetWorker.Pressure
+					r.Destinations, r.Probe = ParquetWorker.Destinations, ParquetWorker.Probe
+				}
+				return r
 			},
 			// Evaluated when the GraphQL manager is built, which is after the broker
 			// manager — so the live subscription resolvers (SubscribeLive) get a NATS

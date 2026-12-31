@@ -24,10 +24,12 @@ import (
 
 type Worker struct {
 	*core.PeriodicTask
-	api   *model.Api
-	pod   *Pod
-	open  func(model.ParquetDestinations, model.ParquetDestination) (objectStore, error)
-	store objectStore
+	api          *model.Api
+	pod          *Pod
+	Pressure     func() bool
+	Destinations model.ParquetDestinations
+	open         func(model.ParquetDestinations, model.ParquetDestination) (*parquetstore.Client, error)
+	store        objectStore
 }
 
 func NewWorker(ms *core.Microservice, api *model.Api, pressure func() bool, hosts []string, vault secrets.SecretStore) *Worker {
@@ -35,14 +37,16 @@ func NewWorker(ms *core.Microservice, api *model.Api, pressure func() bool, host
 		return nil
 	}
 	w := &Worker{api: api, pod: NewPod(pressure)}
-	w.open = func(s model.ParquetDestinations, d model.ParquetDestination) (objectStore, error) {
-		s.Store, s.Hosts = vault, hosts
+	w.Pressure = pressure
+	w.Destinations = model.ParquetDestinations{Store: vault, Hosts: hosts}
+	w.open = func(s model.ParquetDestinations, d model.ParquetDestination) (*parquetstore.Client, error) {
+		s.Store, s.Hosts = w.Destinations.Store, w.Destinations.Hosts
 		credential, err := s.Resolve(d)
 		if err != nil {
 			return nil, model.ErrDestination
 		}
 		defer clear(credential)
-		id, secret, ok := bytes.Cut(credential, []byte{0})
+		id, secret, ok := splitCredential(credential)
 		guard, err := egress.FromConfig(ms.InstanceConfiguration.Infrastructure.Egress)
 		if !ok || err != nil {
 			return nil, model.ErrDestination

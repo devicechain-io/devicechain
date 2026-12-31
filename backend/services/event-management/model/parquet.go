@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/core"
@@ -15,6 +16,7 @@ import (
 )
 
 type ParquetExport struct {
+	action        string
 	TenantId      string `gorm:"primaryKey;size:128"`
 	Token         string
 	Enabled       bool
@@ -45,6 +47,8 @@ var (
 type ParquetOptions struct {
 	Schedule string // used only on enrollment
 	Paused   bool
+	Action   string
+	Reviewed int64 // destination generation reviewed on ENABLE
 }
 
 // SetParquetExport excludes a purge and other changes by the table lock, and inserts
@@ -53,19 +57,21 @@ type ParquetOptions struct {
 // Coverage starts at commit. The timestamp labels that boundary for display.
 // Only tagged membership can establish coverage of late or historical rows.
 func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revision int64, enabled bool, options ...ParquetOptions) (ParquetExport, error) {
+	var option ParquetOptions
+	if len(options) == 1 {
+		option = options[0]
+	}
 	delivery, schedule := ParquetDraining, ParquetHourly
-	if len(options) > 1 || (!enabled && len(options) == 1 && options[0].Paused) {
+	if len(options) > 1 || (!enabled && option.Paused) {
 		return ParquetExport{}, ErrParquetState
 	}
 	if enabled {
 		delivery = ParquetActive
-		if len(options) == 1 {
-			if options[0].Schedule != "" {
-				schedule = options[0].Schedule
-			}
-			if options[0].Paused {
-				delivery = ParquetPaused
-			}
+		if option.Schedule != "" {
+			schedule = option.Schedule
+		}
+		if option.Paused {
+			delivery = ParquetPaused
 		}
 	}
 	tenant, ok := core.TenantFromContext(ctx)
@@ -79,6 +85,9 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 	defer cancel()
 	export := ParquetExport{TenantId: tenant, Incarnation: incarnation, Delivery: ParquetClosed}
 	err := a.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := parquetLockTimeout(tx); err != nil {
+			return err
+		}
 		// SQLite fixtures exercise the state transaction without the PostgreSQL triggers.
 		if tx.Dialector.Name() != "sqlite" {
 			if err := tx.Exec(`LOCK TABLE "event-management".parquet_exports IN SHARE ROW EXCLUSIVE MODE`).Error; err != nil {
@@ -109,10 +118,30 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 		if revision != export.Revision {
 			return ErrParquetRevision
 		}
-		return export.change(tx, delivery, schedule)
+		if option.Action == "ENABLE" && export.Delivery != ParquetClosed ||
+			option.Action == "RESUME" && export.Delivery != ParquetPaused {
+			return ErrParquetState
+		}
+		export.action = option.Action
+		return export.change(tx, delivery, schedule, option)
 	})
 	if err != nil && !errors.Is(err, ErrParquetRevision) && !errors.Is(err, ErrParquetState) {
 		return ParquetExport{}, err
 	}
 	return export, err
+}
+
+func parquetLockTimeout(tx *gorm.DB) error {
+	if tx.Dialector.Name() == "sqlite" {
+		return nil
+	}
+	return tx.Exec("SET LOCAL lock_timeout = '500ms'").Error
+}
+
+func (e ParquetExport) AuditLabel() string {
+	action := e.Delivery
+	if e.action != "" {
+		action = e.action
+	}
+	return fmt.Sprintf("%s revision=%d enrollment=%d", action, e.Revision, e.Generation)
 }

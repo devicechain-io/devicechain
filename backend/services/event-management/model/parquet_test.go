@@ -77,6 +77,7 @@ func TestParquetEnrollmentRequiresCapture(t *testing.T) {
 	api.ParquetExportEnabled = true
 	for _, installed := range []bool{false, true} {
 		mock.ExpectBegin()
+		mock.ExpectExec("SET LOCAL lock_timeout").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("LOCK TABLE .*parquet_exports IN SHARE ROW EXCLUSIVE MODE$").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("SELECT pg_advisory_xact_lock").WithArgs(parquetWriterKey).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery("pg_catalog.pg_trigger").WillReturnRows(sqlmock.NewRows([]string{"ready"}).AddRow(installed))

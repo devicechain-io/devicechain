@@ -160,3 +160,12 @@ func closeEmptyDrain(t *testing.T, c ParquetClaims) ParquetExport {
 	require.Equal(t, ParquetClosed, closed.Delivery)
 	return closed
 }
+
+func TestParquetEnableLocksReviewedGeneration(t *testing.T) {
+	api, s, d := lifecycleDB(t)
+	next, err := s.SaveDestination(d.Incarnation, d.Generation, target, []byte("replacement"))
+	require.NoError(t, err)
+	require.NoError(t, s.RecordProbe(next))
+	_, err = api.SetParquetExport(s.DB.Statement.Context, d.Incarnation, 0, true, ParquetOptions{Action: "ENABLE", Reviewed: d.Generation})
+	require.ErrorIs(t, err, ErrParquetRevision)
+}

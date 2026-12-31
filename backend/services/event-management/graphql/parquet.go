@@ -40,7 +40,7 @@ func (r *SchemaResolver) ParquetExport(ctx context.Context) (*parquetExport, err
 	api := r.GetApi(ctx)
 	s, err := api.ParquetStatus(ctx)
 	if err != nil {
-		return nil, err
+		return nil, parquetError(err)
 	}
 	return &parquetExport{api, s}, nil
 }
@@ -137,7 +137,7 @@ func (p *parquetExport) Runs(ctx context.Context, args parquetArgs) (*parquetRun
 	}
 	rows, cursor, err := p.api.ParquetRuns(ctx, p.s.Export, page)
 	if err != nil {
-		return nil, err
+		return nil, parquetError(err)
 	}
 	out := &parquetRuns{cursor: cursor}
 	for i := range rows {
@@ -186,7 +186,7 @@ func (n *parquetRun) Gaps(ctx context.Context, args parquetArgs) (*parquetGaps, 
 	}
 	rows, cursor, err := n.parent.api.ParquetGaps(ctx, n.parent.s.Export, n.r.RunID, page)
 	if err != nil {
-		return nil, err
+		return nil, parquetError(err)
 	}
 	out := &parquetGaps{cursor: cursor}
 	for i := range rows {
