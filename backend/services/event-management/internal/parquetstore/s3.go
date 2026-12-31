@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -66,7 +67,15 @@ func New(g *egress.Guard, endpoint, region, bucket, prefix, id, secret string) (
 		return nil, ErrOther
 	}
 	cfg, tr := awscfg.New(g, region, id, secret, u, MaxBytes)
-	tr.DisableKeepAlives = true // no transparent replay on a stale pooled connection
+	// One admission buys one fresh HTTP/1 connection. A pooled connection
+	// can replay a request and HTTP/2 can resubmit a refused stream.
+	tr.DisableKeepAlives = true
+	tr.Protocols = new(http.Protocols)
+	tr.Protocols.SetHTTP1(true)
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	cfg.Retryer = func() aws.Retryer { return aws.NopRetryer{} }
 	cfg.Logger = logging.Nop{}
 	cfg.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired

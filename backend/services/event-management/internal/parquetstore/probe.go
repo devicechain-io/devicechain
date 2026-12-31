@@ -22,30 +22,69 @@ const (
 	ProbeFailed    ProbeResult = "FAILED"
 )
 
-// Use a fresh reserved key per attempt. The second payload must differ
-// so a store that overwrites and still reports a conflict is caught too.
-func Probe(ctx context.Context, client *Client, prefix string) ProbeResult {
-	key := prefix + "_probe/" + core.RandomHexToken() + core.RandomHexToken()
-	data := []byte("probe")
-	if outcome, err := client.PutNew(ctx, key, data, sha256.Sum256(data)); err != nil || outcome != Stored {
+// Admission matches Turn.Attempt. Reserve one request and both payload bounds,
+// recheck the pinned destination generation and call send synchronously once
+// with the admitted context. On refusal return an error without sending.
+type Admission func(sendBytes, receiveBytes int64, send func(context.Context) error) error
+
+// Probe checks immediate visibility and conditional creation on a fresh
+// reserved key. Each operation needs its own admission, including both reads.
+func Probe(client *Client, prefix string, admit Admission) ProbeResult {
+	if admit == nil {
 		return ProbeFailed
 	}
-	other := []byte("again")
-	outcome, err := client.PutNew(ctx, key, other, sha256.Sum256(other))
+	key := prefix + "_probe/" + core.RandomHexToken() + core.RandomHexToken()
+	data := []byte("probe")
+	put := func(body []byte) (Outcome, error) {
+		var outcome Outcome
+		err := admit(int64(len(body)), 0, func(ctx context.Context) error {
+			var err error
+			outcome, err = client.PutNew(ctx, key, body, sha256.Sum256(body))
+			return err
+		})
+		return outcome, err
+	}
+	verify := func() ProbeResult {
+		var got []byte
+		size := int64(len(data))
+		err := admit(0, size, func(ctx context.Context) error {
+			var err error
+			got, err = client.Get(ctx, key, size)
+			return err
+		})
+		if err != nil {
+			return ProbeFailed
+		}
+		if !bytes.Equal(got, data) {
+			return ProbeMismatch
+		}
+		return ProbeOK
+	}
+
+	if outcome, err := put(data); err != nil || outcome != Stored {
+		return ProbeFailed
+	}
+	if result := verify(); result != ProbeOK {
+		return result
+	}
+	// A store may overwrite with the second payload yet report a conflict.
+	outcome, err := put([]byte("again"))
 	if outcome == Stored {
 		return ProbeOverwrite
 	}
 	if outcome != Exists || err != ErrExists {
 		return ProbeFailed
 	}
-	got, err := client.Get(ctx, key, int64(len(data)))
-	if err != nil {
-		return ProbeFailed
+	if result := verify(); result != ProbeOK {
+		return result
 	}
-	if !bytes.Equal(got, data) {
-		return ProbeMismatch
-	}
-	keys, _, err := client.List(ctx, key, "", 1)
+	// One key limits the count, but the XML page can fill the body cap.
+	var keys []string
+	err = admit(0, MaxBytes, func(ctx context.Context) error {
+		var err error
+		keys, _, err = client.List(ctx, key, "", 1)
+		return err
+	})
 	if err != nil {
 		return ProbeFailed
 	}
