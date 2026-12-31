@@ -1401,7 +1401,7 @@ Parquet backlog threatens retention or storage
 
 Parquet delivery is blocked
 
-**What it means and what to do.** An export is on hold or more than two hours late. Check the destination, permissions and retry status before resuming delivery.
+**What it means and what to do.** An export is on hold or more than two hours late. Check the destination and permissions. For a held run, fix the cause and use PAUSE then RESUME. If draining, ABANDON discards pending work.
 
 ### ParquetPublishedLoss {#parquetpublishedloss}
 

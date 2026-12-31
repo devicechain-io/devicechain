@@ -103,10 +103,21 @@ func TestParquetPauseFencesOwner(t *testing.T) {
 	require.Greater(t, next.Epoch, old.Epoch)
 	require.NoError(t, c.Transition(next, ParquetRunHold, nil, "CONFLICT"))
 	changeDelivery(t, api, s, 3, ParquetPaused)
+	var held ParquetRun
+	require.NoError(t, s.DB.Where("run_id = ?", next.RunID).Take(&held).Error)
+	require.Equal(t, ParquetRunHold, held.State)
 	changeDelivery(t, api, s, 4, ParquetActive)
+	var resumed ParquetRun
+	require.NoError(t, s.DB.Where("run_id = ?", next.RunID).Take(&resumed).Error)
+	require.Equal(t, ParquetRunActive, resumed.State)
+	require.Nil(t, resumed.NextRetry)
 	run, err := c.Claim("two")
 	require.NoError(t, err)
-	require.Nil(t, run)
+	require.NotNil(t, run)
+	require.Equal(t, next.RunID, run.RunID)
+	require.Empty(t, run.ErrorClass)
+	require.ErrorIs(t, c.Renew(next), ErrParquetLeaseLost)
+	require.NoError(t, c.Transition(*run, ParquetRunHold, nil, "CONFLICT"))
 }
 
 func stoppedExport(t *testing.T) (*Api, ParquetDestinations, ParquetExport) {
