@@ -12,7 +12,6 @@
 // While the Preview is switched off everything that adds trust is off and says why, and
 // everything that takes access away works.
 
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Power, PowerOff, Trash2 } from 'lucide-react';
@@ -36,17 +35,20 @@ import { Notice } from '@/components/ui/notice';
 import { PageShell } from '@/components/ui/page-shell';
 import { PendingPage } from '@/components/ui/pending-page';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useToast } from '@/components/ui/toast';
 import { recordName } from '@/lib/record-name';
 import { StatusBadge, useReload } from '@/routes/common';
-import { idpErrorMessage } from './idpError';
 import { IDENTITY_PROVIDERS_BASE } from './paths';
 import { AccountsPanel, AuthnContextsPanel, ProviderSetupPanel } from './SamlPanels';
 import { SAML_SWITCH } from './SamlConnections';
 import { samlMissing } from './samlForm';
 import { SamlTrustPanel } from './SamlTrustPanel';
+import { ScimPanel } from './ScimPanel';
 import { DomainsPanel } from './ServedPanels';
+import { useAction, type RunAction } from './useAction';
 import '@/i18n/lazy/identityProviders';
+
+// Kept out of the JSX so that the i18n lint rule does not read it as prose.
+const SAML = 'saml';
 
 export default function SamlConnectionPage() {
   const token = useParams<{ token: string }>().token ?? '';
@@ -65,7 +67,7 @@ export interface SamlPanelProps {
   connection: SamlConnection;
   locked: boolean;
   off: string | null;
-  run: (act: () => Promise<unknown>, done: string) => Promise<boolean>;
+  run: RunAction;
 }
 
 function Editor({ connection: c, on, query, onChanged }: {
@@ -75,31 +77,13 @@ function Editor({ connection: c, on, query, onChanged }: {
   onChanged: () => void;
 }) {
   const { t } = useTranslation('identityProviders');
-  const { toast } = useToast();
   const confirm = useConfirm();
   const navigate = useNavigate();
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { run, busy, error, dismiss } = useAction(onChanged);
   const locked = busy || query.loading;
   const off = on ? null : t('samlOff', { setting: SAML_SWITCH });
   const missing = samlMissing(c);
   const cannotEnable = off ?? (missing.length > 0 ? t('samlNotReady') : null);
-
-  const run: SamlPanelProps['run'] = async (act, done) => {
-    setError(null);
-    setBusy(true);
-    try {
-      await act();
-      toast(done);
-      return true;
-    } catch (err) {
-      setError(idpErrorMessage(err, t));
-      return false;
-    } finally {
-      setBusy(false);
-      onChanged();
-    }
-  };
 
   const disable = async () => {
     const question = { title: t('disableTitle'), description: t('disableDescription', { name: recordName(c) }), confirmLabel: t('disableButton') };
@@ -150,7 +134,7 @@ function Editor({ connection: c, on, query, onChanged }: {
       }
     >
       <div className="space-y-4">
-        {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
+        {error && <ErrorBanner message={error} onDismiss={dismiss} />}
         {off && <Notice title={t('samlOffTitle')}>{off}</Notice>}
         {c.tenant == null ? (
           <Notice tone="error">{t('samlTenantGoneDescription')}</Notice>
@@ -172,6 +156,7 @@ function Editor({ connection: c, on, query, onChanged }: {
             <TabsTrigger value="contexts">{t('samlContextsTab')}</TabsTrigger>
             <TabsTrigger value="domains">{t('domainsTab')}</TabsTrigger>
             <TabsTrigger value="accounts">{t('samlAccountsTab')}</TabsTrigger>
+            <TabsTrigger value="scim">{t('scimTab')}</TabsTrigger>
           </TabsList>
           <TabsContent value="setup" className="pt-4">
             <ProviderSetupPanel token={c.token} />
@@ -194,6 +179,9 @@ function Editor({ connection: c, on, query, onChanged }: {
           </TabsContent>
           <TabsContent value="accounts" className="pt-4">
             <AccountsPanel {...panel} />
+          </TabsContent>
+          <TabsContent value="scim" className="pt-4">
+            <ScimPanel protocol={SAML} connection={c} tenants={c.tenant == null ? [] : [c.tenant]} />
           </TabsContent>
         </Tabs>
       </div>

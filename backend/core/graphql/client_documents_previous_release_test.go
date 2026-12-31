@@ -59,6 +59,46 @@ type previousReleaseExemption struct {
 // previousReleaseExemptions are keyed "<document file>#<operation>", the document file
 // as the failure prints it.
 var previousReleaseExemptions = map[string]previousReleaseExemption{
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#ScimDirectory": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#CreateScimDirectory": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#IssueScimToken": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#RevokeScimToken": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SetScimGrants": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#DeleteScimDirectory": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SamlRoleMappings": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
+	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SetSamlRoleMappings": {
+		Probe:  "frontend/apps/console/src/lib/api/scim-directories.ts",
+		Symbol: "ssoRequest",
+		Why:    "An older pod serves no SCIM and no SAML operation. ssoRequest recognises that refusal and the page says it is available after the upgrade; nothing ran on the older pod.",
+	},
 	"frontend/apps/console/src/gql/user-management-admin/graphql.ts#SsoPreviews": {
 		Probe:  "frontend/apps/console/src/lib/api/saml-connections.ts",
 		Symbol: "getSsoPreviews",

@@ -162,7 +162,7 @@ const fieldResolver: GraphQLFieldResolver<FixtureRecord, FixtureContext> = (sour
   if (isScalarType(type)) {
     if (type.name === 'Boolean') {
       if (parentType.name === 'AdminTenant' && name === 'enabled') return index !== 2;
-      return /^(enabled|instanceEnabled|active|available|canRead|canWrite|allowed|superuser|configured)/i.test(name);
+      return /^(enabled|instanceEnabled|active|available|canRead|canWrite|allowed|superuser|configured|saml$|scim$)/i.test(name);
     }
     if (['Int', 'Float', 'Long'].includes(type.name)) {
       if (parentType.name === 'CommandBatch' && name === 'resolved') return 24;

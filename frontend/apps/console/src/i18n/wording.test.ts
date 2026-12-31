@@ -24,6 +24,7 @@ const SECRET_NAMES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\baccess tokens?\b/gi, 'the secret a device or an account presents'],
   [/\bbearer tokens?\b/gi, 'the secret an integration sender presents'],
   [/\bidentity tokens?\b/gi, 'the operator sign-in token'],
+  [/\bSCIM tokens?\b/gi, 'the secret an identity provider writes a directory with'],
   [/\bsession tokens?\b/gi, 'the secret of an open device connection'],
   [/\btoken endpoint\b/gi, 'the OAuth address that hands out access tokens'],
 ];

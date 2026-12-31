@@ -122,13 +122,13 @@ user-management 的 `auth.issuerUrl` 必须是其 API 可从外部访问的地�
 
 ### SAML 连接（Preview） {#saml-preview}
 
-SAML 连接是 Preview 功能，默认关闭。SAML 连接通过管理 API 设置，并且与所有单点登录一样，需要实例的公开地址（见[部署](#deployment)）。将 `functionalAreas.user-management.samlPreview` 设为 `true` 即可开启（见[调优实例](../deployment/tuning-an-instance.md)）。
+SAML 连接是 Preview 功能，默认关闭。SAML 连接可以在管理控制台的 **Identities → Identity providers** 下设置，也可以通过管理 API 设置，并且与所有单点登录一样，需要实例的公开地址（见[部署](#deployment)）。将 `functionalAreas.user-management.samlPreview` 设为 `true` 即可开启（见[调优实例](../deployment/tuning-an-instance.md)）。
 
 :::caution 请先完成升级
 只有在**所有** user-management Pod 都运行包含 SAML 连接的版本之后，才能开启它。旧版本的 Pod 无法让任何人通过 SAML 连接登录，但会把它显示为已禁用的 OpenID Connect 连接，并允许管理员更改或删除它。在旧版本 Pod 上更改其租户会删除已确认的证书。
 :::
 
-通过管理 API 准备一个连接：
+在管理控制台中选择 **New SAML connection**，然后依次完成该连接的各个选项卡：**Provider setup**、**Trust**、**Authentication**、**Domains** 和 **Accounts**。没有遗漏项时即可启用。通过管理 API 的相同步骤：
 
 1. 使用租户和提供商的元数据调用 `createSamlConnection`。元数据只是提议，其中的任何内容此时都不受信任。租户和提供商的实体 ID 之后不能更改。
 2. `samlServiceProvider` 返回需要在提供商处填写的内容。提供商必须以持久标识符作为主体，并对断言签名。
@@ -151,7 +151,7 @@ SAML 连接是 Preview 功能，默认关闭。SAML 连接通过管理 API 设�
 
 通过 SCIM，提供商可以在 DeviceChain 中持续更新一个租户的用户和组。这是 Preview 功能，默认关闭。与所有单点登录一样，它需要实例的公开地址；将 `functionalAreas.user-management.scimPreview` 设为 `true` 即可开启。只有在**所有** user-management Pod 都运行包含该功能的版本之后，才能开启它。
 
-一个目录属于一个连接（OpenID Connect 或 SAML）及其唯一的租户。目录通过管理 API 管理：
+一个目录属于一个连接（OpenID Connect 或 SAML）及其唯一的租户。可以在管理控制台中该连接的 **Directory (SCIM)** 选项卡上管理目录（组的角色也在那里），也可以通过管理 API 管理：
 
 1. `createScimDirectory` 返回需要在提供商处填写的地址。
 2. `issueScimToken` 为提供商返回一个令牌，有效期为 1 到 365 天。令牌的值只显示一次。两个令牌可以同时有效，因此请在旧令牌过期前签发新令牌，在提供商处更换，然后撤销旧令牌。

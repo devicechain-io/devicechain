@@ -355,6 +355,14 @@ export type IdpConnectionUpdateRequest = {
   scopes?: Array<string> | null | undefined;
 };
 
+/** One group-to-role mapping to set. */
+export type IdpRoleMappingInput = {
+  /** The group value in the provider's groups claim. */
+  group: string;
+  /** Token of a tenant role. System roles are refused. */
+  role: string;
+};
+
 /** (Preview: may change in a minor release.) Data to create a SAML connection. */
 export type SamlConnectionCreateRequest = {
   /** (Preview: may change in a minor release.) The provider's SAML 2.0 metadata document, as XML text of up to 256 KiB describing one identity provider. */
@@ -935,6 +943,85 @@ export type UnlinkIdentityMutationVariables = Exact<{
 
 
 export type UnlinkIdentityMutation = { unlinkIdentity: boolean };
+
+export type ScimDirectoryQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type ScimDirectoryQuery = { scimDirectory: { tenant: string, endpoint: string | null, grantsFromScim: boolean, userCount: number, groupCount: number, createdAt: string | null, tokens: Array<{ id: string, createdAt: string | null, createdBy: string, expiresAt: string | null, revokedAt: string | null }> } | null };
+
+export type CreateScimDirectoryMutationVariables = Exact<{
+  token: string;
+}>;
+
+
+export type CreateScimDirectoryMutation = { createScimDirectory: { tenant: string } };
+
+export type IssueScimTokenMutationVariables = Exact<{
+  token: string;
+  expiresInDays: number;
+}>;
+
+
+export type IssueScimTokenMutation = { issueScimToken: { value: string } };
+
+export type RevokeScimTokenMutationVariables = Exact<{
+  token: string;
+  tokenId: string | number;
+}>;
+
+
+export type RevokeScimTokenMutation = { revokeScimToken: boolean };
+
+export type SetScimGrantsMutationVariables = Exact<{
+  token: string;
+  enabled: boolean;
+}>;
+
+
+export type SetScimGrantsMutation = { setScimGrants: { tenant: string } };
+
+export type DeleteScimDirectoryMutationVariables = Exact<{
+  token: string;
+  confirm: string;
+}>;
+
+
+export type DeleteScimDirectoryMutation = { deleteScimDirectory: boolean };
+
+export type OidcRoleMappingsQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type OidcRoleMappingsQuery = { idpConnection: { roleMappings: Array<{ tenant: string, group: string, role: string, fullAuthority: boolean }> } | null };
+
+export type SamlRoleMappingsQueryVariables = Exact<{
+  token: string;
+}>;
+
+
+export type SamlRoleMappingsQuery = { samlConnection: { roleMappings: Array<{ tenant: string, group: string, role: string, fullAuthority: boolean }> } | null };
+
+export type SetOidcRoleMappingsMutationVariables = Exact<{
+  token: string;
+  tenant: string;
+  mappings: Array<IdpRoleMappingInput> | IdpRoleMappingInput;
+  acknowledgeFullAuthority?: boolean | null | undefined;
+}>;
+
+
+export type SetOidcRoleMappingsMutation = { setIdpRoleMappings: { token: string } };
+
+export type SetSamlRoleMappingsMutationVariables = Exact<{
+  token: string;
+  mappings: Array<IdpRoleMappingInput> | IdpRoleMappingInput;
+  acknowledgeFullAuthority?: boolean | null | undefined;
+}>;
+
+
+export type SetSamlRoleMappingsMutation = { setSamlRoleMappings: { token: string } };
 
 export class TypedDocumentString<TResult, TVariables>
   extends String
@@ -2208,3 +2295,100 @@ export const UnlinkIdentityDocument = new TypedDocumentString(`
   unlinkIdentity(email: $email, connection: $connection)
 }
     `) as unknown as TypedDocumentString<UnlinkIdentityMutation, UnlinkIdentityMutationVariables>;
+export const ScimDirectoryDocument = new TypedDocumentString(`
+    query ScimDirectory($token: String!) {
+  scimDirectory(token: $token) {
+    tenant
+    endpoint
+    grantsFromScim
+    userCount
+    groupCount
+    createdAt
+    tokens {
+      id
+      createdAt
+      createdBy
+      expiresAt
+      revokedAt
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<ScimDirectoryQuery, ScimDirectoryQueryVariables>;
+export const CreateScimDirectoryDocument = new TypedDocumentString(`
+    mutation CreateScimDirectory($token: String!) {
+  createScimDirectory(token: $token) {
+    tenant
+  }
+}
+    `) as unknown as TypedDocumentString<CreateScimDirectoryMutation, CreateScimDirectoryMutationVariables>;
+export const IssueScimTokenDocument = new TypedDocumentString(`
+    mutation IssueScimToken($token: String!, $expiresInDays: Int!) {
+  issueScimToken(token: $token, expiresInDays: $expiresInDays) {
+    value
+  }
+}
+    `) as unknown as TypedDocumentString<IssueScimTokenMutation, IssueScimTokenMutationVariables>;
+export const RevokeScimTokenDocument = new TypedDocumentString(`
+    mutation RevokeScimToken($token: String!, $tokenId: ID!) {
+  revokeScimToken(token: $token, tokenId: $tokenId)
+}
+    `) as unknown as TypedDocumentString<RevokeScimTokenMutation, RevokeScimTokenMutationVariables>;
+export const SetScimGrantsDocument = new TypedDocumentString(`
+    mutation SetScimGrants($token: String!, $enabled: Boolean!) {
+  setScimGrants(token: $token, enabled: $enabled) {
+    tenant
+  }
+}
+    `) as unknown as TypedDocumentString<SetScimGrantsMutation, SetScimGrantsMutationVariables>;
+export const DeleteScimDirectoryDocument = new TypedDocumentString(`
+    mutation DeleteScimDirectory($token: String!, $confirm: String!) {
+  deleteScimDirectory(token: $token, confirm: $confirm)
+}
+    `) as unknown as TypedDocumentString<DeleteScimDirectoryMutation, DeleteScimDirectoryMutationVariables>;
+export const OidcRoleMappingsDocument = new TypedDocumentString(`
+    query OidcRoleMappings($token: String!) {
+  idpConnection(token: $token) {
+    roleMappings {
+      tenant
+      group
+      role
+      fullAuthority
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<OidcRoleMappingsQuery, OidcRoleMappingsQueryVariables>;
+export const SamlRoleMappingsDocument = new TypedDocumentString(`
+    query SamlRoleMappings($token: String!) {
+  samlConnection(token: $token) {
+    roleMappings {
+      tenant
+      group
+      role
+      fullAuthority
+    }
+  }
+}
+    `) as unknown as TypedDocumentString<SamlRoleMappingsQuery, SamlRoleMappingsQueryVariables>;
+export const SetOidcRoleMappingsDocument = new TypedDocumentString(`
+    mutation SetOidcRoleMappings($token: String!, $tenant: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {
+  setIdpRoleMappings(
+    connection: $token
+    tenant: $tenant
+    mappings: $mappings
+    acknowledgeFullAuthority: $acknowledgeFullAuthority
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<SetOidcRoleMappingsMutation, SetOidcRoleMappingsMutationVariables>;
+export const SetSamlRoleMappingsDocument = new TypedDocumentString(`
+    mutation SetSamlRoleMappings($token: String!, $mappings: [IdpRoleMappingInput!]!, $acknowledgeFullAuthority: Boolean) {
+  setSamlRoleMappings(
+    token: $token
+    mappings: $mappings
+    acknowledgeFullAuthority: $acknowledgeFullAuthority
+  ) {
+    token
+  }
+}
+    `) as unknown as TypedDocumentString<SetSamlRoleMappingsMutation, SetSamlRoleMappingsMutationVariables>;

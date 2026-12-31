@@ -122,13 +122,13 @@ Conserva la dirección del cliente (`externalTrafficPolicy: Local` o protocolo p
 
 ### Conexiones SAML (Preview) {#saml-preview}
 
-Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se configuran mediante la API de administración y, como todo inicio de sesión único, necesitan la dirección pública de la instancia (véase [Despliegue](#deployment)). Se activan al asignar `true` a `functionalAreas.user-management.samlPreview` (véase [Ajustar una instancia](../deployment/tuning-an-instance.md)).
+Las conexiones SAML son una Preview y están desactivadas de forma predeterminada. Se configuran en la consola de administración, en **Identities → Identity providers**, o mediante la API de administración, y, como todo inicio de sesión único, necesitan la dirección pública de la instancia (véase [Despliegue](#deployment)). Se activan al asignar `true` a `functionalAreas.user-management.samlPreview` (véase [Ajustar una instancia](../deployment/tuning-an-instance.md)).
 
 :::caution Termina antes la actualización
 Activa las conexiones SAML solo cuando **todos** los pods de user-management ejecuten una versión que las incluya. Un pod de una versión anterior no puede iniciar la sesión de nadie a través de una conexión SAML, pero la muestra como una conexión OpenID Connect deshabilitada y permite que un administrador la cambie o la elimine. Cambiar allí sus inquilinos elimina sus certificados confirmados.
 :::
 
-Para preparar una conexión, en la API de administración:
+En la consola de administración elige **New SAML connection** y recorre las pestañas de la conexión: **Provider setup**, **Trust**, **Authentication**, **Domains** y **Accounts**. Habilítala cuando no falte nada. Los mismos pasos en la API de administración:
 
 1. `createSamlConnection` con el inquilino y los metadatos del proveedor. Los metadatos son solo una propuesta: todavía no se confía en nada de lo que contienen. El inquilino y el identificador de entidad del proveedor no se pueden cambiar después.
 2. `samlServiceProvider` devuelve lo que hay que introducir en el proveedor. El proveedor debe enviar un identificador persistente como sujeto y firmar la aserción.
@@ -151,7 +151,7 @@ Qué debes saber al usar una:
 
 Con SCIM, un proveedor mantiene al día en DeviceChain las personas y los grupos de un inquilino. Es una Preview y está desactivada de forma predeterminada. Como todo inicio de sesión único, necesita la dirección pública de la instancia, y se activa al asignar `true` a `functionalAreas.user-management.scimPreview`. Hazlo solo cuando **todos** los pods de user-management ejecuten una versión que la incluya.
 
-Un directorio pertenece a una conexión, OpenID Connect o SAML, y a su único inquilino. Se gestiona mediante la API de administración:
+Un directorio pertenece a una conexión, OpenID Connect o SAML, y a su único inquilino. Se gestiona en la pestaña **Directory (SCIM)** de la conexión en la consola de administración, que también tiene los roles de los grupos, o mediante la API de administración:
 
 1. `createScimDirectory` devuelve la dirección que hay que introducir en el proveedor.
 2. `issueScimToken` devuelve un token para el proveedor, válido de 1 a 365 días. Su valor se muestra una sola vez. Dos tokens pueden funcionar a la vez, así que emite el siguiente antes de que caduque el anterior, cámbialo en el proveedor y después revoca el antiguo.

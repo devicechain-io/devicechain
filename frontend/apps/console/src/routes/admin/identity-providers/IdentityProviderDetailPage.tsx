@@ -37,11 +37,15 @@ import { StatusBadge, useReload } from '@/routes/common';
 import { idpErrorMessage } from './idpError';
 import { DiscoveryPanel } from './DiscoveryPanel';
 import { DomainsPanel, TenantsPanel } from './ServedPanels';
+import { ScimPanel } from './ScimPanel';
 import { SettingsPanel } from './SettingsPanel';
 import { needsReapproval } from './idpForm';
 import { IDENTITY_PROVIDERS_BASE } from './paths';
 import '@/i18n/lazy/identityProviders';
 import { recordName } from '@/lib/record-name';
+
+// Kept out of the JSX so that the i18n lint rule does not read it as prose.
+const OIDC = 'oidc';
 
 export default function IdentityProviderDetailPage() {
   // The router hands the param over already decoded. Decoding it again turned a token
@@ -172,6 +176,7 @@ function Editor({
             <TabsTrigger value="settings">{t('settingsTab')}</TabsTrigger>
             <TabsTrigger value="tenants">{t('tenantsTab')}</TabsTrigger>
             <TabsTrigger value="domains">{t('domainsTab')}</TabsTrigger>
+            <TabsTrigger value="scim">{t('scimTab')}</TabsTrigger>
           </TabsList>
           <TabsContent value="discovery" className="pt-4">
             <DiscoveryPanel
@@ -190,6 +195,9 @@ function Editor({
           </TabsContent>
           <TabsContent value="domains" className="pt-4">
             <DomainsPanel key={contentKey} connection={c} reading={reading} onChanged={onChanged} />
+          </TabsContent>
+          <TabsContent value="scim" className="pt-4">
+            <ScimPanel protocol={OIDC} connection={c} tenants={c.kind === 'instance' ? [] : c.tenants} />
           </TabsContent>
         </Tabs>
       </div>

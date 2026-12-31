@@ -122,13 +122,13 @@ Preserve the client address (`externalTrafficPolicy: Local` or proxy protocol), 
 
 ### SAML connections (Preview) {#saml-preview}
 
-SAML connections are a Preview and off by default. They are set up through the administration API and, like all single sign-on, need the instance's public address (see [Deployment](#deployment)). Setting `functionalAreas.user-management.samlPreview` to `true` switches them on (see [Tuning an instance](../deployment/tuning-an-instance.md)).
+SAML connections are a Preview and off by default. They are set up in the Admin console under **Identities → Identity providers**, or through the administration API, and, like all single sign-on, need the instance's public address (see [Deployment](#deployment)). Setting `functionalAreas.user-management.samlPreview` to `true` switches them on (see [Tuning an instance](../deployment/tuning-an-instance.md)).
 
 :::caution Finish the upgrade first
 Switch SAML connections on only after **every** user-management pod runs a release that has them. A pod of an earlier release cannot sign anybody in through a SAML connection, but it lists it as a disabled OpenID Connect connection and lets an administrator change or delete it. Changing its tenants there removes its confirmed certificates.
 :::
 
-To prepare a connection, in the admin API:
+In the Admin console choose **New SAML connection**, then go through the tabs of the connection: **Provider setup**, **Trust**, **Authentication**, **Domains** and **Accounts**. Enable it when nothing is missing. The same steps in the admin API:
 
 1. `createSamlConnection` with the tenant and the provider's metadata. The metadata is only a proposal: nothing in it is trusted yet. The tenant and the provider's entity ID cannot be changed later.
 2. `samlServiceProvider` returns what to enter at the provider. The provider must send a persistent identifier as the subject and sign the assertion.
@@ -151,7 +151,7 @@ What to know when you run one:
 
 With SCIM, a provider keeps the people and groups of one tenant up to date in DeviceChain. It is a Preview and off by default. Like all single sign-on it needs the instance's public address, and setting `functionalAreas.user-management.scimPreview` to `true` switches it on. Do that only after **every** user-management pod runs a release that has it.
 
-A directory belongs to one connection, OpenID Connect or SAML, and to its one tenant. You run it through the administration API:
+A directory belongs to one connection, OpenID Connect or SAML, and to its one tenant. You run it on the **Directory (SCIM)** tab of the connection in the Admin console, which also has the roles of the groups, or through the administration API:
 
 1. `createScimDirectory` returns the address to enter at the provider.
 2. `issueScimToken` returns a token for the provider, for 1 to 365 days. Its value is shown only once. Two tokens can work at the same time, so issue the next one before the old one expires, change it at the provider, then revoke the old one.
