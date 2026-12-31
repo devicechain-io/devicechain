@@ -76,6 +76,31 @@ func (w *AverageWindow) Add(at time.Time, value float64) (float64, bool) {
 	return w.add(at, value, true)
 }
 
+// AddWithin is Add with no room for another reading when full is true: a reading that needs a
+// slot no expiring reading frees costs the oldest one, as at the window's own limit.
+func (w *AverageWindow) AddWithin(at time.Time, value float64, full bool) (float64, bool) {
+	limit := w.state.Limit
+	if full {
+		w.state.Limit = min(limit, max(len(w.samples), 1))
+	}
+	mean, emit := w.add(at, value, true)
+	w.state.Limit = limit
+	return mean, emit
+}
+
+// Len is the number of retained readings, and Newest the time of the last of them.
+func (w *AverageWindow) Len() int { return len(w.samples) }
+
+func (w *AverageWindow) Newest() time.Time {
+	if len(w.samples) == 0 {
+		return time.Time{}
+	}
+	return w.base.Add(w.samples[len(w.samples)-1].Offset)
+}
+
+// Counters is the window's state without its readings.
+func (w *AverageWindow) Counters() AverageState { return w.state }
+
 func (w *AverageWindow) add(at time.Time, value float64, deduplicate bool) (float64, bool) {
 	s := &w.state
 	var term big.Rat
@@ -235,9 +260,11 @@ func (w *AverageWindow) restore(limit int) (*AverageWindow, error) {
 		w.sum.Add(&w.sum, &term)
 	}
 	if s.LostThrough != nil {
-		lost := s.LostThrough.UTC()
+		// A late reading can be older than the loss: AddWithin takes readings again once there is
+		// room.
+		lost, newest := s.LostThrough.UTC(), w.Newest()
 		if len(w.samples) == 0 || s.OverLimit == 0 ||
-			lost.After(w.base) || w.base.Add(w.samples[len(w.samples)-1].Offset).Sub(lost) >= s.Length {
+			lost.After(newest) || newest.Sub(lost) >= s.Length {
 			return nil, errInvalidWindow
 		}
 		s.LostThrough = &lost

@@ -9,8 +9,8 @@ import (
 )
 
 // V1 is a fixed little-endian header followed by Count (offset ns, float64)
-// pairs. Store the oldest instant once. Loss is its distance back to the
-// newest missing instant plus one nanosecond, so zero means complete.
+// pairs. Store the oldest instant once. Loss is the distance from the
+// newest reading back to the newest missing one plus one nanosecond, so zero means complete.
 type averageHeader struct {
 	Version                 uint8
 	Limit, Count            uint16
@@ -34,7 +34,7 @@ func (w *AverageWindow) MarshalBinary() ([]byte, error) {
 		Seconds: w.base.Unix(), Nanos: int32(w.base.Nanosecond()),
 	}
 	if s.LostThrough != nil {
-		h.Loss = w.base.Sub(*s.LostThrough) + 1
+		h.Loss = w.Newest().Sub(*s.LostThrough) + 1
 	}
 	b := make([]byte, 0, binary.Size(h)+binary.Size(w.samples))
 	b, err := binary.Append(b, binary.LittleEndian, h)
@@ -66,7 +66,7 @@ func RestoreAverageWindow(data []byte, limit int) (*AverageWindow, error) {
 	w.state.Duplicates = h.Duplicates
 	w.state.Late, w.state.TooOld, w.state.OverLimit = h.Late, h.TooOld, h.OverLimit
 	if h.Loss != 0 {
-		lost := w.base.Add(1 - h.Loss)
+		lost := w.Newest().Add(1 - h.Loss)
 		w.state.LostThrough = &lost
 	}
 	return w.restore(limit)

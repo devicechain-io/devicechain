@@ -335,3 +335,28 @@ func FuzzRestoreAverageWindow(f *testing.F) {
 		}
 	})
 }
+
+// A full window that has to wait for room loses its oldest reading and never grows. When there
+// is room again a late reading may be older than the loss, and the window still restores.
+func TestAverageAddWithin(t *testing.T) {
+	w := NewAverageWindow(10 * time.Minute)
+	checkAverage(t, w, 0, 1, 1, true)
+	checkAverage(t, w, 4, 3, 2, true)
+	_, emit := w.AddWithin(time.Unix(5*60, 0), 5, true)
+	require.False(t, emit)
+	require.Equal(t, 2, w.Len())
+	_, emit = w.AddWithin(time.Unix(2*60, 0), 9, true)
+	require.False(t, emit)
+	require.Equal(t, 2, w.Len(), "a late reading older than all of them is the one lost")
+	checkAverage(t, w, 1, 7, 0, false)
+	require.Equal(t, 3, w.Len())
+	data, err := w.MarshalBinary()
+	require.NoError(t, err)
+	w, err = RestoreAverageWindow(data, MaxWindowSamples)
+	require.NoError(t, err)
+	require.Equal(t, time.Unix(2*60, 0).UTC(), *w.Snapshot().LostThrough)
+	checkAverage(t, w, 11, 8, 0, false)
+	mean, emit := w.AddWithin(time.Unix(14*60, 0), 11, true)
+	require.True(t, emit, "an expired reading made the room, and the loss has expired")
+	require.Equal(t, 8.0, mean)
+}

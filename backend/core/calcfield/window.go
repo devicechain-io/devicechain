@@ -57,13 +57,8 @@ func (f *Formula) EvalWindow(s *Sample, at time.Time, w *AverageWindow) (Result,
 	if !ok || s.env != f.env || w == nil || w.state.Length != avg.Length {
 		return Result{}, false
 	}
-	var value float64
-	switch v := s.vals[f.env.index[avg.Metric]].(type) {
-	case types.Int:
-		value = float64(v)
-	case types.Double:
-		value = float64(v)
-	default:
+	value, ok := f.WindowValue(s)
+	if !ok {
 		return Result{}, false
 	}
 	// History groups rows before calling. Equal readings can be distinct events.
@@ -72,6 +67,21 @@ func (f *Formula) EvalWindow(s *Sample, at time.Time, w *AverageWindow) (Result,
 		return Result{}, false
 	}
 	return f.EvalMean(s, mean), true
+}
+
+// WindowValue is the sample's reading of the averaged metric, if it carries a usable one.
+func (f *Formula) WindowValue(s *Sample) (float64, bool) {
+	avg, ok := f.Window()
+	if !ok || s.env != f.env {
+		return 0, false
+	}
+	switch v := s.vals[f.env.index[avg.Metric]].(type) {
+	case types.Int:
+		return float64(v), true
+	case types.Double:
+		return float64(v), true
+	}
+	return 0, false
 }
 
 // EvalMean evaluates with the mean emitted by Add. Call Add once per shared
