@@ -147,7 +147,7 @@ Automation review: device-management's `automationReviewPolicy`, `automationRevi
 (service-identity only; see [Automation Change Review](../concepts/automation-change-review.md));
 promotion: **in a later minor, after approvals move to a common approval model**.
 
-The `proposeAssistantAlarmAck` mutation on `user-management` is in Preview and off by default. With `dryRun: true` it checks one alarm without storing a proposal. Submission is unavailable.
+The `proposeAssistantAlarmAck` mutation on `user-management` is in Preview and off by default. With `dryRun: true` it checks one alarm without storing a proposal. Use `dryRun: false` with the same `requestId` and the preview digest as `expectedDigest` to submit for approval. After `OUTCOME_UNKNOWN` or a lost reply, repeat that submission unchanged to recover the receipt.
 
 **Delegated alarm acknowledgement (Preview).** The user-management queries `delegatedAlarmAckProposalAuthority` and
 `delegatedAlarmAckReviewAuthority` return null unless enabled. In device-management, proposers use

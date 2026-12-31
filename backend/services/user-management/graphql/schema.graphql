@@ -3,7 +3,7 @@
 
 """(Preview: may change in a minor release.) The check or stored receipt."""
 type AssistantAckOutcome {
-    """(Preview: may change in a minor release.) Request status."""
+    """(Preview: may change in a minor release.) DRY_RUN, PENDING_APPROVAL, REFUSED or EXISTING. EXISTING returns the original receipt."""
     status: String!
     """(Preview: may change in a minor release.) Policy verdict."""
     verdict: String!
@@ -1676,15 +1676,18 @@ Sign in, choose a tenant, refresh the session, sign out, edit the signed-in user
 their tenant's look and defaults, and manage the tenant's members, invitations and roles.
 """
 type Mutation {
-    """(Preview: may change in a minor release.) Check or propose one alarm acknowledgement."""
+    """
+    (Preview: may change in a minor release.) Check or submit one alarm acknowledgement for approval.
+    After OUTCOME_UNKNOWN or a lost reply, repeat the same submission to recover the receipt.
+    """
     proposeAssistantAlarmAck(
         """(Preview: may change in a minor release.) The selected alarm."""
         alarmToken: String!
-        """(Preview: may change in a minor release.) Reuse for the same submission."""
+        """(Preview: may change in a minor release.) Choose once on preview. Reuse on submission and every retry."""
         requestId: String!
-        """(Preview: may change in a minor release.) True checks without storing."""
+        """(Preview: may change in a minor release.) True checks without storing. False submits for approval."""
         dryRun: Boolean!
-        """(Preview: may change in a minor release.) Required on submission."""
+        """(Preview: may change in a minor release.) Omit on preview. Send the exact reviewed digest on submission and retries."""
         expectedDigest: String
     ): AssistantAckOutcome!
 

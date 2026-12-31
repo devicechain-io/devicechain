@@ -73,7 +73,7 @@ the request reaches that service's own `/graphql`. Every endpoint below is there
 
 `deviceCapabilityDiscovery(deviceToken:)` on `device-management` reads bindings from a device's active published profile version and requires unscoped `device:read`. When capability authoring is enabled, `setDeviceProfileCapabilityBindings` replaces the draft bindings using the current revision and requires unscoped `device:write`.
 
-The `proposeAssistantAlarmAck` mutation on `user-management` is in Preview and off by default. With `dryRun: true` it checks one alarm without storing a proposal. Submission is unavailable.
+The `proposeAssistantAlarmAck` mutation on `user-management` is in Preview and off by default. With `dryRun: true` it checks one alarm without storing a proposal. Use `dryRun: false` with the same `requestId` and the preview digest as `expectedDigest` to submit for approval. After `OUTCOME_UNKNOWN` or a lost reply, repeat that submission unchanged to recover the receipt.
 
 **Delegated alarm acknowledgement (Preview)** on `device-management` lets you propose acknowledgements for one customer. Use `previewDelegatedAlarmAck`, then pass the same input and returned digest to `submitDelegatedAlarmAck` with a unique request ID. Read your receipts with `delegatedAlarmAckReceipt` or `delegatedAlarmAckReceipts`. A different person uses `delegatedAlarmAckForReview`, then `approveDelegatedAlarmAck` or `rejectDelegatedAlarmAck`. Only approval acknowledges the alarms.
 

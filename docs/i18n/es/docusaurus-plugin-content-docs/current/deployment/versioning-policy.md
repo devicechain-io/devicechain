@@ -148,7 +148,7 @@ La revisión de automatizaciones: `automationReviewPolicy`, `automationReviewBre
 de event-processing (solo para la identidad de servicio; consulta [Revisión de cambios de automatización](../concepts/automation-change-review.md));
 promoción: **en una versión menor posterior, después de que las aprobaciones pasen a un modelo común de aprobación**.
 
-La mutación `proposeAssistantAlarmAck` de `user-management` está en Preview y desactivada por defecto. Con `dryRun: true` comprueba una alarma sin guardar una propuesta. El envío aún no está disponible.
+La mutación `proposeAssistantAlarmAck` de `user-management` está en Preview y desactivada por defecto. Con `dryRun: true` comprueba una alarma sin guardar una propuesta. Para solicitar la aprobación, usa `dryRun: false` con el mismo `requestId` y pasa el resumen de la vista previa en `expectedDigest`. Si recibes `OUTCOME_UNKNOWN` o se pierde la respuesta, repite el envío con los mismos datos para recuperar el comprobante.
 
 **Reconocimiento delegado de alarmas (Preview).** Las consultas `delegatedAlarmAckProposalAuthority` y
 `delegatedAlarmAckReviewAuthority` de user-management devuelven null a menos que estén habilitadas.

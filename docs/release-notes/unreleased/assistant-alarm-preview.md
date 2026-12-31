@@ -4,12 +4,12 @@ section: whats-new
 
 ## en
 
-- **Assistant alarm preview (Preview).** The user-management mutation `proposeAssistantAlarmAck` checks one acknowledgement with `dryRun: true`. It is off by default. Submission requests are refused and store no proposal.
+- **Assistant alarm acknowledgement (Preview).** The user-management mutation `proposeAssistantAlarmAck` is off by default. Preview one acknowledgement with `dryRun: true`, then submit for approval with `dryRun: false`, the same `requestId` and the reviewed digest in `expectedDigest`. After `OUTCOME_UNKNOWN` or a lost reply, repeat the same submission to recover the receipt.
 
 ## es
 
-- **Vista previa de alarmas del asistente (Preview).** La mutación `proposeAssistantAlarmAck` de user-management comprueba un reconocimiento con `dryRun: true`. Está desactivada por defecto. Se rechazan los envíos y no se guarda ninguna propuesta.
+- **Reconocimiento de alarmas del asistente (Preview).** La mutación `proposeAssistantAlarmAck` de user-management está desactivada por defecto. Revisa el reconocimiento de una alarma con `dryRun: true`. Para solicitar la aprobación, usa `dryRun: false` con el mismo `requestId` y pasa el resumen revisado en `expectedDigest`. Si recibes `OUTCOME_UNKNOWN` o se pierde la respuesta, repite el envío con los mismos datos para recuperar el comprobante.
 
 ## zh-CN
 
-- **助手告警预览（Preview）。** user-management 的 `proposeAssistantAlarmAck` 变更操作默认关闭。使用 `dryRun: true` 可检查单个告警的确认请求。提交请求会被拒绝，系统不会保存提案。
+- **助手告警确认（Preview）。** user-management 的 `proposeAssistantAlarmAck` 变更操作默认关闭。使用 `dryRun: true` 预览单个告警的确认请求。要提交审批，请使用 `dryRun: false`，沿用原来的 `requestId`，并将预览返回的摘要填入 `expectedDigest`。如果收到 `OUTCOME_UNKNOWN` 或响应丢失，请使用相同的参数再次提交，取回回执。
