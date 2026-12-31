@@ -6,6 +6,7 @@ package identity
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/devicechain-io/dc-microservice/auth"
 	"github.com/devicechain-io/dc-user-management/admin"
@@ -40,7 +41,7 @@ func (m *Manager) MintAssistantAccess(ctx context.Context, consoleToken string) 
 	issuer := m.issuer
 	m.mu.RUnlock()
 	audience := []string{policy.deviceAudience, policy.userAudience}
-	access, err := mintScopedAccess(issuer, g, audience, auth.ConsoleAssistantClientID)
+	access, err := mintScopedAccess(issuer, g, audience, auth.ConsoleAssistantClientID, auth.WithMaxTTL(time.Minute))
 	if err != nil {
 		return "", err
 	}
@@ -48,8 +49,8 @@ func (m *Manager) MintAssistantAccess(ctx context.Context, consoleToken string) 
 }
 
 // Ordinary OAuth can still issue an empty grant after a downgrade, and
-// act:alarms normally admits scoped members. The assistant requires both
-// unrestricted membership and the live proposal authority.
+// act:alarms normally admits scoped members. The assistant requires an
+// unrestricted member who still holds both assistant and alarm rights.
 func (m *Manager) assistantGrant(ctx context.Context, c *auth.Claims, epoch auth.SessionEpoch) (scopedGrant, error) {
 	var g scopedGrant
 	err := m.iam.ReadSnapshot(ctx, func(ctx context.Context) error {
@@ -62,7 +63,8 @@ func (m *Manager) assistantGrant(ctx context.Context, c *auth.Claims, epoch auth
 		if denial != nil {
 			return denial
 		}
-		if g.anchors.IsScoped() || !slices.Equal(g.accessCapped, []string{string(auth.AlarmPropose)}) {
+		if g.anchors.IsScoped() || !holdsAll(g.authorities, []auth.Authority{auth.AIAssistant}) ||
+			!slices.Equal(g.accessCapped, []string{string(auth.AlarmPropose)}) {
 			return auth.ErrForbidden
 		}
 		return nil

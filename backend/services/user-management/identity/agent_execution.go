@@ -415,7 +415,8 @@ func (m *Manager) proposerStanding(ctx context.Context, tenant string, req Execu
 	}
 	ceiling, _ := auth.ActScopeCeiling(scope)
 	derived := auth.DeriveProposalAuthorities(effectiveAuthorities(authorities, false), ceiling, false)
-	if !slices.Contains(derived, proposal) {
+	if !slices.Contains(derived, proposal) ||
+		(req.ProposerClient == auth.ConsoleAssistantClientID && !holdsAll(authorities, []auth.Authority{auth.AIAssistant})) {
 		return ReasonProposerLostAuthority, nil
 	}
 	return "", nil

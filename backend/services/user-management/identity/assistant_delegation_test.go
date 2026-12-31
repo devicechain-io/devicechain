@@ -22,7 +22,7 @@ func assistantPolicy() string {
 
 func delegationEnv(t *testing.T, rights ...string) (*agentEnv, string) {
 	t.Helper()
-	e := newAgentEnv(t, rights...)
+	e := newAgentEnv(t, append(rights, string(auth.AIAssistant))...)
 	require.NoError(t, e.m.SetTokenAudience(config.TokenAudienceConfiguration{AreaBaseUrl: assistantBase}, nil))
 	e.publish(t, assistantPolicy())
 	return e, consoleAccess(t, e, agentTenant, agentPerson, e.sidOf(t, agentPerson))
@@ -30,9 +30,89 @@ func delegationEnv(t *testing.T, rights ...string) (*agentEnv, string) {
 
 func consoleAccess(t *testing.T, e *agentEnv, tenant, email string, sid auth.SessionID) string {
 	t.Helper()
-	token, err := e.m.issuer.IssueTenantAccess(tenant, email, nil, []string{string(auth.AlarmWrite)}, false, "console", auth.WithSessionID(sid))
+	token, err := e.m.issuer.IssueTenantAccess(tenant, email, nil, []string{string(auth.AlarmWrite), string(auth.AIAssistant)}, false, "console", auth.WithSessionID(sid))
 	require.NoError(t, err)
 	return token.Token
+}
+
+func TestAssistantLostRightAtMint(t *testing.T) {
+	e, access := delegationEnv(t, string(auth.AlarmWrite))
+	ctx := t.Context()
+	_, err := e.m.MintAssistantAccess(ctx, access)
+	require.NoError(t, err)
+
+	e.replaceProposerRights(t, string(auth.AlarmWrite))
+	require.True(t, e.claimsOf(t, access).HasAuthority(auth.AIAssistant))
+	token, err := e.m.MintAssistantAccess(ctx, access)
+	require.ErrorIs(t, err, auth.ErrForbidden)
+	require.Empty(t, token)
+}
+
+func (e *agentEnv) replaceProposerRights(t *testing.T, rights ...string) {
+	t.Helper()
+	id, err := e.store.IdentityByEmail(t.Context(), agentPerson)
+	require.NoError(t, err)
+	role := id.Memberships[0].TenantRoles[0]
+	role.Authorities = rights
+	require.NoError(t, e.store.UpdateRole(t.Context(), &role))
+}
+
+func TestAssistantWildcardRole(t *testing.T) {
+	e, access := delegationEnv(t, string(auth.AlarmWrite))
+	e.replaceProposerRights(t, string(auth.AuthorityAll))
+	e.seedApprover(t, "boss@example.invalid", "approvers", string(auth.AlarmWrite))
+	token, err := e.m.MintAssistantAccess(t.Context(), access)
+	require.NoError(t, err)
+	c := e.claimsOf(t, token)
+	require.Equal(t, []string{string(auth.AlarmPropose)}, c.Authorities)
+	d, err := e.m.AgentExecutionDecision(t.Context(), personClaims("boss@example.invalid", string(auth.AlarmWrite)), ExecutionRequest{
+		Kind: agentpolicy.KindAlarmAck, TargetCount: 1, ProposerPrincipal: c.Username,
+		ProposerClient: c.ClientId, ProposerSid: string(c.SessionID),
+	})
+	require.NoError(t, err)
+	require.Equal(t, agentpolicy.VerdictApprove, d.Verdict, d.Reasons)
+}
+
+func TestAssistantAccessLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		configured, want time.Duration
+	}{
+		{"capped", auth.DefaultAccessTTL, time.Minute},
+		{"shorter", 30 * time.Second, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, access := delegationEnv(t, string(auth.AlarmWrite))
+			e.m.accessTTL = tc.configured
+			e.m.issuer = auth.NewIssuer(sharedMintSigningKey(t), "https://as.example.com", tc.configured, time.Hour)
+			token, err := e.m.MintAssistantAccess(t.Context(), access)
+			require.NoError(t, err)
+			c := e.claimsOf(t, token)
+			require.Equal(t, tc.want, c.ExpiresAt.Sub(c.IssuedAt.Time))
+
+			e.publish(t, openPolicyJS)
+			pair, err := e.grantAct(t, auth.ScopeActAlarms)
+			require.NoError(t, err)
+			other := e.claimsOf(t, pair.AccessToken)
+			require.Equal(t, tc.configured, other.ExpiresAt.Sub(other.IssuedAt.Time))
+		})
+	}
+}
+
+func TestAssistantDecisionOnlyAlarmAck(t *testing.T) {
+	e, access := delegationEnv(t, string(auth.AlarmWrite))
+	token, err := e.m.MintAssistantAccess(t.Context(), access)
+	require.NoError(t, err)
+	c := e.claimsOf(t, token)
+	for _, kind := range agentpolicy.Kinds {
+		if kind == agentpolicy.KindAlarmAck {
+			continue
+		}
+		t.Run(string(kind), func(t *testing.T) {
+			_, err := e.m.AgentActuationDecision(t.Context(), c, agentpolicy.Request{Kind: kind, TargetCount: 1, Client: agentClient})
+			require.ErrorIs(t, err, auth.ErrForbidden)
+		})
+	}
 }
 
 func TestAssistantPolicyRoundTrip(t *testing.T) {

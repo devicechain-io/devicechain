@@ -580,6 +580,7 @@ type scopedGrant struct {
 	epoch                     auth.SessionEpoch
 	sid                       auth.SessionID
 	roles                     []string
+	authorities               []string // Live role grants for admission only. Only the capped sets enter tokens.
 	accessCapped, refreshCaps []string
 	accessScope, refreshScope string
 	su                        bool
@@ -681,6 +682,7 @@ func (m *Manager) resolveScopedGrant(ctx context.Context, email string, epoch au
 	}
 	return scopedGrant{
 		email: email, tenant: tenant, epoch: auth.SessionEpoch(id.SessionEpoch), sid: sid, roles: roles,
+		authorities:  authorities,
 		accessCapped: accessCapped,
 		refreshCaps:  refreshCaps,
 		accessScope:  accessScope, refreshScope: refreshScope, su: su, anchors: anchors, amr: amr,
@@ -715,11 +717,12 @@ func (m *Manager) mintScoped(g scopedGrant, audience []string, clientID string) 
 }
 
 // mintScopedAccess is shared with one-shot delegations that must never start a refresh chain.
-func mintScopedAccess(issuer *auth.Issuer, g scopedGrant, audience []string, clientID string) (auth.IssuedToken, error) {
+func mintScopedAccess(issuer *auth.Issuer, g scopedGrant, audience []string, clientID string, extra ...auth.MintOption) (auth.IssuedToken, error) {
+	opts := append(accessMintOptions(g), extra...)
 	if g.anchors.IsScoped() && !g.su {
-		return issuer.IssueScopedOAuthAccess(g.tenant, g.email, g.roles, g.accessCapped, g.accessScope, audience, g.anchors, clientID, uuid.NewString(), accessMintOptions(g)...)
+		return issuer.IssueScopedOAuthAccess(g.tenant, g.email, g.roles, g.accessCapped, g.accessScope, audience, g.anchors, clientID, uuid.NewString(), opts...)
 	}
-	return issuer.IssueOAuthAccess(g.tenant, g.email, g.roles, g.accessCapped, g.accessScope, audience, g.su, clientID, uuid.NewString(), accessMintOptions(g)...)
+	return issuer.IssueOAuthAccess(g.tenant, g.email, g.roles, g.accessCapped, g.accessScope, audience, g.su, clientID, uuid.NewString(), opts...)
 }
 
 // accessMintOptions are the claims an OAuth ACCESS token carries beyond its scope: the sign-in's

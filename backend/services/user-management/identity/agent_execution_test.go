@@ -32,12 +32,36 @@ func assistantEnv(t *testing.T) *execEnv {
 	id, err := x.store.IdentityByEmail(ctx, agentPerson)
 	require.NoError(t, err)
 	require.NoError(t, x.store.RemoveMembership(ctx, &id.Memberships[0]))
-	_, err = x.store.AddMembership(ctx, id.ID, agentTenant, []iam.Role{*x.role})
+	assistant := iam.Role{Scope: iam.ScopeTenant, Token: "assistant", Authorities: []string{string(auth.AIAssistant)}}
+	require.NoError(t, x.store.CreateRole(ctx, &assistant))
+	_, err = x.store.AddMembership(ctx, id.ID, agentTenant, []iam.Role{*x.role, assistant})
 	require.NoError(t, err)
 	x.enrollFactor(t, agentPerson)
 	x.approverSids[agentPerson] = string(x.sidOf(t, agentPerson))
 	require.NotEqual(t, string(x.sid), x.approverSids[agentPerson])
 	return x
+}
+
+func TestAssistantLostRightAtExecution(t *testing.T) {
+	x := assistantEnv(t)
+	req := x.request("boss@example.invalid")
+	req.Kind = agentpolicy.KindAlarmAck
+	req.ProposerClient = auth.ConsoleAssistantClientID
+	require.Equal(t, agentpolicy.VerdictApprove, x.decide(t, req).Verdict)
+
+	id, err := x.store.IdentityByEmail(t.Context(), agentPerson)
+	require.NoError(t, err)
+	require.NoError(t, x.store.ReplaceMembershipRoles(t.Context(), &id.Memberships[0], []iam.Role{*x.role}))
+	x.assertStandingRefusal(t, req, ReasonProposerLostAuthority)
+}
+
+func TestOtherClientWithoutAssistantRight(t *testing.T) {
+	x := newExecEnv(t) // The proposer holds only alarm:write.
+	req := x.request("boss@example.invalid")
+	req.Kind = agentpolicy.KindAlarmAck
+	d := x.decide(t, req)
+	require.Equal(t, agentpolicy.VerdictApprove, d.Verdict, d.Reasons)
+	require.Equal(t, req.Approvers, d.ValidApprovers)
 }
 
 func TestAssistantReviewDisablesSelfConfirmation(t *testing.T) {
