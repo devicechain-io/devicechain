@@ -14,6 +14,7 @@ import (
 	"github.com/devicechain-io/dc-event-management/model"
 	"github.com/devicechain-io/dc-microservice/core"
 	"github.com/devicechain-io/dc-microservice/messaging"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -113,5 +114,39 @@ func TestAFallbackBatchThatCreatesAChunkOnPostgres(t *testing.T) {
 	}
 	if len(r.failures) != 0 {
 		t.Errorf("reported failures: %+v", r.failures)
+	}
+}
+
+func TestIntegrationParquetGroupedRetry(t *testing.T) {
+	r := newPgBatchRig(t, "embatchtest", 8)
+	r.api.ParquetExportEnabled = true
+	at := time.Now().UTC().Truncate(time.Hour)
+	var batch []pendingEvent
+	for i, token := range []string{"west", "east"} {
+		tenant := fmt.Sprintf("%s%d", token, time.Now().UnixNano())
+		ctx := core.WithTenant(t.Context(), tenant)
+		db := r.mgr.DB(ctx)
+		t.Cleanup(func() {
+			require.NoError(t, db.Where("tenant_id = ?", tenant).Delete(&model.ParquetMarker{}).Error)
+			require.NoError(t, db.Where("tenant_id = ?", tenant).Delete(&model.ParquetExport{}).Error)
+		})
+		require.NoError(t, db.Create(&model.ParquetExport{TenantId: tenant, Token: token, Enabled: true}).Error)
+		ev := batchEvent(i, false, at)
+		batch = append(batch, pendingEvent{ctx: ctx, tenant: tenant, event: &ev})
+	}
+	// A new tenant's plain insert succeeds before the second tenant's
+	// duplicate aborts that pass. Retry must leave exactly one marker each.
+	require.NoError(t, writeTracked(t, r.ep, batch[1:]))
+	require.NoError(t, writeTracked(t, r.ep, batch))
+	require.NoError(t, writeTracked(t, r.ep, batch))
+	for _, p := range batch {
+		db := r.mgr.DB(p.ctx)
+		var markers []model.ParquetMarker
+		require.NoError(t, db.Find(&markers).Error)
+		require.Len(t, markers, 1)
+		require.EqualValues(t, 3, markers[0].Count)
+		var n int64
+		require.NoError(t, db.Model(&model.MeasurementEvent{}).Where("batch_id = ?", markers[0].BatchID).Count(&n).Error)
+		require.EqualValues(t, 3, n)
 	}
 }

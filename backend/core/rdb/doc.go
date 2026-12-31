@@ -25,6 +25,13 @@
 // Not for: a model with a gorm.Valuer column or an UpdateAll upsert over an update-time column, which CreateChunked refuses with ErrRowWidthUnknown; chunk those by hand
 // Tags: bulk insert, create in batches, bind parameters
 //
+// Pattern: wrap a PostgreSQL column-array insert in a counting CTE
+// Use: ColumnTable.InsertReturningCount
+// Replaces: rewriting SQL in a global callback or duplicating the tenant and fence checks around an array insert
+// Example: backend/services/event-management/model/parquet_capture.go measurementColumns.InsertReturningCount
+// Not for: upserts or SQLite. Use Insert for an ordinary affected count.
+// Tags: insert returning, column arrays, atomic markers
+//
 // Pattern: read several statements that must agree, or a page together with its total
 // Use: RdbManager.ReadSnapshot, ReadSnapshotDB, RdbManager.FindPage, SnapshotOptions, SnapshotTimeoutForCaller
 // Replaces: db.Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}) built by hand, and a COUNT and a page run on separate connections, which can disagree

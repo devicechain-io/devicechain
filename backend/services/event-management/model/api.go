@@ -58,6 +58,7 @@ func NewApi(rdb *rdb.RdbManager) *Api {
 
 // Interface for event management API (used for mocking)
 type EventManagementApi interface {
+	CaptureMeasurements() bool
 	CreateLocationEvent(ctx context.Context, request *LocationEventCreateRequest) (*LocationEvent, error)
 	CreateMeasurementEvent(ctx context.Context, request *MeasurementEventCreateRequest) (*MeasurementEvent, error)
 	CreateAlertEvent(ctx context.Context, request *AlertEventCreateRequest) (*AlertEvent, error)
@@ -529,7 +530,7 @@ func (api *Api) CreateMeasurementEvents(ctx context.Context, db *gorm.DB, reques
 	if err := upsertParentEvents(ctx, db, parents); err != nil {
 		return nil, err
 	}
-	if err := insertPayloadRows(ctx, db, measurementColumns, created); err != nil {
+	if _, err := insertMeasurements(db.WithContext(ctx), created, api.ParquetExportEnabled); err != nil {
 		return nil, err
 	}
 	return created, nil
@@ -581,7 +582,7 @@ func (api *Api) CreateEventRows(ctx context.Context, db *gorm.DB, rows *EventRow
 		}
 	}
 	if len(rows.Measurements) > 0 {
-		if err := insertPayloadRows(ctx, db, measurementColumns, rows.Measurements); err != nil {
+		if _, err := insertMeasurements(db.WithContext(ctx), rows.Measurements, api.ParquetExportEnabled); err != nil {
 			return err
 		}
 	}

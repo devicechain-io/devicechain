@@ -339,7 +339,7 @@ func (r *jobRun) fillDevice(ctx context.Context, tx *gorm.DB, e RosterEntry, ev 
 		if r.w.hooks.beforeInsert != nil {
 			r.w.hooks.beforeInsert(ctx, rows)
 		}
-		n, err := model.InsertDerivedMeasurementRows(tx, rows)
+		n, err := model.InsertDerivedMeasurementRows(tx, rows, r.w.cfg.ParquetExportEnabled)
 		if err != nil {
 			return err
 		}

@@ -6,6 +6,12 @@ package rdbguard
 var rawAllowEventManagement = rawAreaAllowList{
 	sql: []siteEntry{
 		{
+			Path: "backend/services/event-management/model/parquet_capture.go", Func: "insertMeasurements", Count: 1,
+			Why: "ColumnTable validates tenant, placement and erasure before binding $1 from the context. " +
+				"Enrollment filters on $1 and the marker joins only the inserted tenant and batch from RETURNING. " +
+				"All identifiers and projections come from the checked measurement plan or constant text.",
+		},
+		{
 			Path: "backend/services/event-management/model/analytics.go", Func: "ReconcileAnalyticsSurface", Count: 2,
 			Why: "role catalog lookup and the grant/revoke statements that reconcile the analytics surface; " +
 				"the analytics views enforce their own tenant filter in SQL, and these statements read no rows",

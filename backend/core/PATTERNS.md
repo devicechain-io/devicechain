@@ -52,6 +52,7 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 | turn the text of a LONG, DOUBLE or BOOLEAN value into the spelling device-management stores and digests, refusing a value the type cannot hold exactly | `typedvalue.CanonicalLong`, `typedvalue.CanonicalDouble`, `typedvalue.CanonicalBool`, `typedvalue.RoundedLong` | `backend/core/typedvalue` |
 | update a loaded row without clobbering a concurrent edit | `rdb.UpdateIfUnmoved`, `rdb.UpdateLoaded`, `rdb.AdvancingFrom`, `rdb.RefuseIfMoved`, `rdb.NewStaleWriteError` | `backend/core/rdb` |
 | verify a serving pool against the migration ledger and runtime grants | `rdb.VerifyMigrationChain`, `rdb.VerifyRuntimePrivileges` | `backend/core/rdb` |
+| wrap a PostgreSQL column-array insert in a counting CTE | `rdb.ColumnTable.InsertReturningCount` | `backend/core/rdb` |
 | write to the Instance object from dcctl with a compare-and-set that survives the operator's own status writes | `bootstrap.retryInstanceCAS`, `bootstrap.instanceCAS`, `bootstrap.updateInstanceMetadata` | `backend/cli/bootstrap` |
 
 ## Patterns
@@ -238,6 +239,14 @@ explicit `Pattern-exempt:` marker, and the CI check `hack/check-shared-patterns.
 - **Example:** backend/services/device-management/model/ownership_outbox.go rdb.CreateChunked(tx.Clauses(clause.OnConflict{...}), &rows)
 - **Not for:** a model with a gorm.Valuer column or an UpdateAll upsert over an update-time column, which CreateChunked refuses with ErrRowWidthUnknown; chunk those by hand
 - **Tags:** bulk insert, create in batches, bind parameters
+
+### wrap a PostgreSQL column-array insert in a counting CTE
+
+- **Use:** `rdb.ColumnTable.InsertReturningCount` (`backend/core/rdb`)
+- **Replaces:** rewriting SQL in a global callback or duplicating the tenant and fence checks around an array insert
+- **Example:** backend/services/event-management/model/parquet_capture.go measurementColumns.InsertReturningCount
+- **Not for:** upserts or SQLite. Use Insert for an ordinary affected count.
+- **Tags:** insert returning, column arrays, atomic markers
 
 ### read several statements that must agree, or a page together with its total
 

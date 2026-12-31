@@ -332,6 +332,6 @@ func OldestActiveBackfillAge(db *gorm.DB, now time.Time) (time.Duration, error) 
 // did not already hold. It writes NO parent event (unlike the persist path): a backfilled row
 // attaches to an event that already exists, which is also why a caller cannot reach the event
 // anchors, the state tables or the stream through it.
-func InsertDerivedMeasurementRows(tx *gorm.DB, rows []*MeasurementEvent) (int64, error) {
-	return measurementColumns.Insert(tx, rows)
+func InsertDerivedMeasurementRows(tx *gorm.DB, rows []*MeasurementEvent, capture bool) (int64, error) {
+	return insertMeasurements(tx, rows, capture)
 }

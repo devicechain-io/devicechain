@@ -61,6 +61,10 @@ func (a *Api) requireParquetWriters(ctx context.Context) error {
 	return nil
 }
 
+func exportLockKey(tenant string) int64 {
+	return rdb.AdvisoryLockKey("event-management/export/tenant/" + tenant)
+}
+
 // SetParquetExport compares the caller's tenant erasure epoch and revision
 // (zero for a first enrollment). Writers take the same key shared before
 // reading enrollment in a subsequent READ COMMITTED statement, even if absent.
@@ -78,7 +82,7 @@ func (a *Api) SetParquetExport(ctx context.Context, incarnation time.Time, revis
 	defer cancel()
 	var export ParquetExport
 	err := a.RDB.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		key := rdb.AdvisoryLockKey("event-management/export/tenant/" + tenant)
+		key := exportLockKey(tenant)
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", key).Error; err != nil {
 			return err
 		}

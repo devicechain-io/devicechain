@@ -86,6 +86,21 @@ func groupedType(t eventtype.EventType) bool {
 	return t == eventtype.Location || t == eventtype.Measurement || t == eventtype.Alert
 }
 
+// Both batch paths take replay locks first. Lock the potential measurement
+// writers together before any parent insert, including the per-event fallback.
+func (ep *EventPersistenceWorker) lockExports(tx *gorm.DB, batch []pendingEvent) (*gorm.DB, error) {
+	if !ep.Api.CaptureMeasurements() {
+		return tx, nil
+	}
+	var tenants []string
+	for _, p := range batch {
+		if p.event.EventType == eventtype.Measurement {
+			tenants = append(tenants, p.tenant)
+		}
+	}
+	return model.LockParquetTenants(tx, tenants)
+}
+
 // writeEach writes batch on tx one message at a time, each statement bound to its own
 // message's context — the per-message path's statements, in batch order. It returns the
 // index of the message whose statement failed, with the error.
@@ -98,6 +113,10 @@ func (ep *EventPersistenceWorker) writeEach(tx *gorm.DB, batch []pendingEvent) (
 	}
 	if _, failedAt, err = replayedMessages(tx, lookups); err != nil {
 		return failedAt, err
+	}
+	tx, err = ep.lockExports(tx, batch)
+	if err != nil {
+		return -1, err
 	}
 	for i := range batch {
 		p := &batch[i]
@@ -165,6 +184,10 @@ func (ep *EventPersistenceWorker) writeGrouped(tx *gorm.DB, batch []pendingEvent
 	skipped, failedAt, err := replayedMessages(tx, lookups)
 	if err != nil {
 		return failedAt, err
+	}
+	tx, err = ep.lockExports(tx, batch)
+	if err != nil {
+		return -1, err
 	}
 	if len(skipped) > 0 {
 		return ep.writeArbitrated(tx, batch, receipts, skipped, groups, seq)

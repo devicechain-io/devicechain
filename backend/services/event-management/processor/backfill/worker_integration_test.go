@@ -66,6 +66,8 @@ func (r *rig) control(now time.Time) (counters, []row) {
 // count does not move.
 func TestIntegrationRerunWritesNothing(t *testing.T) {
 	r := newRig(t, "rerun")
+	r.cfg.ParquetExportEnabled = true
+	require.NoError(t, r.tdb().Create(&model.ParquetExport{TenantId: r.tenant, Token: "calc", Enabled: true}).Error)
 	now := time.Now().UTC()
 	r.twoDevices(now)
 	r.build()
@@ -74,6 +76,12 @@ func TestIntegrationRerunWritesNothing(t *testing.T) {
 	require.Equal(t, model.BackfillSucceeded, first.Status)
 	require.NotZero(t, first.Written)
 	before := r.derived("d-a", "d-b")
+	var marked int64
+	require.NoError(t, r.tdb().Model(&model.ParquetMarker{}).Select("sum(count)").Scan(&marked).Error)
+	require.EqualValues(t, first.Written, marked)
+	var tagged int64
+	require.NoError(t, r.tdb().Model(&model.MeasurementEvent{}).Where("batch_id IS NOT NULL").Count(&tagged).Error)
+	require.Equal(t, marked, tagged)
 
 	r.newJob("second", now.Add(-72*time.Hour), now)
 	second := r.runUntilDone("second")
@@ -743,7 +751,7 @@ func TestIntegrationALiveWriteRacingTheInsertCountsAsPresent(t *testing.T) {
 		}
 		// The first flush's rows are written by "live" on another connection, committed before
 		// the fill's insert runs.
-		n, err := model.InsertDerivedMeasurementRows(r.tdb(), rows)
+		n, err := model.InsertDerivedMeasurementRows(r.tdb(), rows, false)
 		require.NoError(t, err)
 		require.Equal(t, int64(len(rows)), n)
 		raced = n
@@ -776,7 +784,7 @@ func TestIntegrationAnOldIdDerivedRowIsNotDuplicated(t *testing.T) {
 	require.NoError(t, err)
 	_, rows, err := model.BuildMeasurementRows([]*model.MeasurementEventCreateRequest{old})
 	require.NoError(t, err)
-	n, err := model.InsertDerivedMeasurementRows(r.tdb(), rows)
+	n, err := model.InsertDerivedMeasurementRows(r.tdb(), rows, false)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
 

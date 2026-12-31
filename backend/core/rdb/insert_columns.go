@@ -415,6 +415,8 @@ type columnPlan[R any] struct {
 	// unnestPlain is the same statement without the ON CONFLICT clause, issued when the
 	// caller opted in with WithPlainInsert. Empty for an upsert, and for sqlite.
 	unnestPlain string
+	// The target and SELECT list of a Postgres insert for InsertReturningCount.
+	target, projection string
 	// unnestFresh is the upsert wrapped so it also names the rows it INSERTED (UpsertFresh).
 	// Empty unless the table is an upsert keyed on the tenant plus ONE text column, and for
 	// sqlite.
@@ -452,7 +454,7 @@ func (t *ColumnTable[R]) Insert(db *gorm.DB, rows []*R) (int64, error) {
 	if t.upsert != nil {
 		return 0, fmt.Errorf("%w: this table was built by NewColumnUpsert; call Upsert", ErrColumnarModel)
 	}
-	return t.write(db, rows, nil)
+	return t.write(db, rows, nil, nil)
 }
 
 // Upsert writes rows ON CONFLICT … DO UPDATE under the tenant in db's context, the way
@@ -472,7 +474,7 @@ func (t *ColumnTable[R]) Upsert(db *gorm.DB, rows []*R) (int64, error) {
 	if t.upsert == nil {
 		return 0, fmt.Errorf("%w: this table was built by NewColumnTable; call Insert", ErrColumnarModel)
 	}
-	return t.write(db, rows, nil)
+	return t.write(db, rows, nil, nil)
 }
 
 // sqliteFreshRead begins sqlite's read for UpsertFresh, so a statement counter can tell the
@@ -497,14 +499,26 @@ func (t *ColumnTable[R]) UpsertFresh(db *gorm.DB, rows []*R) (int64, []string, e
 		return 0, nil, fmt.Errorf("%w: this table was built by NewColumnTable; call Insert", ErrColumnarModel)
 	}
 	fresh := []string{}
-	n, err := t.write(db, rows, &fresh)
+	n, err := t.write(db, rows, &fresh, nil)
 	if err != nil {
 		return 0, nil, err
 	}
 	return n, fresh, nil
 }
 
-func (t *ColumnTable[R]) write(db *gorm.DB, rows []*R, fresh *[]string) (int64, error) {
+// InsertReturningCount keeps Insert's checks, bindings and transaction for a
+// Postgres INSERT wrapped in a data-modifying CTE. The caller executes its own
+// reviewed raw statement after the fence. It receives the quoted INSERT target
+// with columns, SELECT list ($1 is the tenant), conflict clause (empty for
+// WithPlainInsert) and bindings. Preserve the tenant binding on every effect.
+func (t *ColumnTable[R]) InsertReturningCount(db *gorm.DB, rows []*R, exec func(*gorm.DB, string, string, string, []any) (int64, error)) (int64, error) {
+	if t.upsert != nil || exec == nil || db.Dialector.Name() != "postgres" {
+		return 0, fmt.Errorf("%w: InsertReturningCount requires a Postgres insert and executor", ErrColumnarModel)
+	}
+	return t.write(db, rows, nil, exec)
+}
+
+func (t *ColumnTable[R]) write(db *gorm.DB, rows []*R, fresh *[]string, exec func(*gorm.DB, string, string, string, []any) (int64, error)) (int64, error) {
 	if db.Error != nil {
 		return 0, db.Error
 	}
@@ -561,7 +575,7 @@ func (t *ColumnTable[R]) write(db *gorm.DB, rows []*R, fresh *[]string) (int64, 
 				return 0, err
 			}
 		}
-		return t.exec(tx, plan, tenant, rows, arrays, fresh)
+		return t.exec(tx, plan, tenant, rows, arrays, fresh, exec)
 	}
 	session := db.Session(&gorm.Session{NewDB: true, Context: ctx})
 	if _, inTx := session.Statement.ConnPool.(gorm.TxCommitter); inTx {
@@ -607,7 +621,7 @@ func (t *ColumnTable[R]) arrays(plan *columnPlan[R], rows []*R) ([]any, error) {
 }
 
 // exec issues the statement(s) for rows on tx; arrays are the checked column arrays.
-func (t *ColumnTable[R]) exec(tx *gorm.DB, plan *columnPlan[R], tenant string, rows []*R, arrays []any, fresh *[]string) (int64, error) {
+func (t *ColumnTable[R]) exec(tx *gorm.DB, plan *columnPlan[R], tenant string, rows []*R, arrays []any, fresh *[]string, exec func(*gorm.DB, string, string, string, []any) (int64, error)) (int64, error) {
 	if plan.unnest != "" {
 		args := make([]any, 0, len(plan.cols)+1)
 		args = append(args, tenant)
@@ -618,6 +632,9 @@ func (t *ColumnTable[R]) exec(tx *gorm.DB, plan *columnPlan[R], tenant string, r
 		stmt := plan.unnest
 		if plan.unnestPlain != "" && plainInsert(tx.Statement.Context) {
 			stmt = plan.unnestPlain
+		}
+		if exec != nil {
+			return exec(tx, plan.target, plan.projection, strings.TrimPrefix(stmt, plan.unnestPlain), args)
 		}
 		res := tx.Exec(stmt, args...)
 		return res.RowsAffected, res.Error
@@ -977,7 +994,8 @@ func (t *ColumnTable[R]) build(db *gorm.DB, stmt *gorm.Statement) (*columnPlan[R
 				insert + " SELECT u.* FROM u WHERE " + sourceWhere + sourceOrder + tail
 		}
 		if up == nil {
-			p.unnestPlain = insert + " SELECT $1::text, " + strings.Join(unnests, ", ")
+			p.target, p.projection = insert, "$1::text, "+strings.Join(unnests, ", ")
+			p.unnestPlain = p.target + " SELECT " + p.projection
 		}
 		if p.freshKey >= 0 {
 			// xmax is 0 on a row version this statement inserted, and the updating

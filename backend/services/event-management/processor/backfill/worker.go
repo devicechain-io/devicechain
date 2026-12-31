@@ -72,6 +72,8 @@ const (
 
 // Config is what the operator and the lifecycle policy decide about the worker.
 type Config struct {
+	ParquetExportEnabled bool
+
 	// RowsPerSecond is the most rows read plus written in a second, across every job.
 	RowsPerSecond int
 	// ChunkInterval is the interval of the measurement hypertable's chunks, for the retention

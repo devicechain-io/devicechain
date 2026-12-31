@@ -35,6 +35,8 @@ type MockApi struct {
 	mock.Mock
 }
 
+func (api *MockApi) CaptureMeasurements() bool { return false }
+
 func (api *MockApi) CreateLocationEvent(ctx context.Context, request *emmodel.LocationEventCreateRequest) (*emmodel.LocationEvent, error) {
 	args := api.Mock.Called()
 	return args.Get(0).(*emmodel.LocationEvent), args.Error(1)

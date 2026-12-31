@@ -476,9 +476,10 @@ func wireBackfill(ctx context.Context, peers *svcclient.Peers) error {
 			"starting a backfill is refused as unavailable.")
 	}
 	BackfillWorker = backfill.NewWorker(Microservice, RdbManager, roster, backfill.Config{
-		RowsPerSecond: bc.RowsPerSecond,
-		ChunkInterval: time.Duration(Configuration.Lifecycle.ChunkIntervalHours) * time.Hour,
-		RetentionDays: Configuration.Lifecycle.RetentionDays,
+		ParquetExportEnabled: Api.ParquetExportEnabled,
+		RowsPerSecond:        bc.RowsPerSecond,
+		ChunkInterval:        time.Duration(Configuration.Lifecycle.ChunkIntervalHours) * time.Hour,
+		RetentionDays:        Configuration.Lifecycle.RetentionDays,
 	}, BackfillMetrics, core.NewNoOpLifecycleCallbacks())
 	return BackfillWorker.Initialize(ctx)
 }
