@@ -150,7 +150,10 @@ func (s *Store) CreateScimUser(ctx context.Context, keys secrets.SecretStore, ra
 			return nil, err
 		}
 		u := &ScimUser{ID: uuid.NewString(), DirectoryID: d.ID, TenantId: d.TenantId, IdentityID: id.ID, ScimUserInput: in, Version: 1}
-		if err := db.Create(u).Error; err != nil {
+		if err := db.Create(u).Error; conflict.Is(err) {
+			// An operator unlinked the subject, but its user is still here.
+			return nil, ErrScimConflict
+		} else if err != nil {
 			return nil, err
 		}
 		return u, nil

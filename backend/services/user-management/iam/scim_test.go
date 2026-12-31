@@ -141,3 +141,17 @@ func TestScimBearerNeverStoredOrLogged(t *testing.T) {
 	require.False(t, bytes.Contains(trace.Bytes(), []byte(secret)), "logged clear bearer")
 	require.NoError(t, err)
 }
+
+// Neither call says which tenant it is that is not there.
+func TestScimRefusalDoesNotNameTheTenant(t *testing.T) {
+	ctx := t.Context()
+	s, keys, d := scimFixture(t)
+	c, _ := samlConnectionFor(t, s, "second", "acme")
+	for _, gone := range []string{"enabled = false", "enabled = true, purge_state = 'purging'"} {
+		require.NoError(t, s.sys(ctx).Exec("UPDATE iam_tenants SET "+gone+" WHERE token = 'acme'").Error)
+		_, _, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "admin")
+		require.Equal(t, ErrScimDenied, err)
+		_, err = s.CreateScimDirectory(ctx, c.ID)
+		require.Equal(t, ErrScimDenied, err)
+	}
+}

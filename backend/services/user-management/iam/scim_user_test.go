@@ -182,3 +182,16 @@ func TestScimRevokedBeforeWrite(t *testing.T) {
 	require.Zero(t, count(t, s, &Identity{}))
 	require.Zero(t, count(t, s, &ScimUser{}))
 }
+
+func TestScimSubjectOfAnUnlinkedUserIsAConflict(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	_, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	require.NoError(t, s.sys(ctx).Where("connection_id = ?", d.ConnectionID).Delete(&IdentityLink{}).Error)
+	in.UserName = "b@example.com"
+	_, err = s.CreateScimUser(ctx, keys, raw, in)
+	require.Equal(t, ErrScimConflict, err)
+	require.EqualValues(t, 1, count(t, s, &ScimUser{}))
+	require.EqualValues(t, 1, count(t, s, &Identity{}), "the refused creation left an identity behind")
+}

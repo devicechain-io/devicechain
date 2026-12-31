@@ -16,6 +16,7 @@ import (
 	"github.com/devicechain-io/dc-microservice/credential"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"github.com/devicechain-io/dc-microservice/secrets"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -60,6 +61,10 @@ func (s *Store) scimTenant(ctx context.Context, connectionID uint) (string, uint
 		return "", 0, ErrScimDenied
 	}
 	id, err := holdLiveTenant(tx.Where("enabled = ?", true), served[0])
+	if errors.Is(err, ErrUnknownTenant) || errors.Is(err, gorm.ErrRecordNotFound) {
+		// The error names the tenant, which may not be the caller's.
+		return "", 0, ErrScimDenied
+	}
 	if err != nil {
 		return "", 0, err
 	}
