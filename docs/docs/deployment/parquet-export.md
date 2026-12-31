@@ -10,6 +10,23 @@ S3-compatible bucket. The schedule uses UTC. Choose delivery on the hour or dail
 Coverage starts when you start the tenant export. It includes every measurement stored from then on.
 Earlier history stays out. A late reading stored today counts even if it occurred last month.
 
+## What it costs to store readings {#write-cost}
+
+If you’ve never enabled export on the instance, writes have no extra cost. The first time you enable
+export, DeviceChain installs a database component that tracks readings for export. If you turn export
+off again, that component stays installed.
+
+We measured the impact on one machine without a replica. With export enabled on the instance,
+writes for a tenant that didn’t export were about 3–4% slower. With 50 other tenants exporting,
+they were about 6% slower.
+
+For a tenant that exported, writes were slowest when one connection wrote nonstop. They were
+about 9–12% slower. With the default of ten writers per replica, the slowdown stayed under 10%.
+At light load, each insert took about 0.3 ms longer. Throughput stayed the same.
+
+With batches, the database wrote up to about 6% more log data (WAL) per reading.
+With one reading per insert for an exporting tenant, it wrote about 39% more per reading.
+
 ## Enable export on the instance {#enable}
 
 First upgrade every event-management pod to a release that supports Parquet. Leave the new settings

@@ -12,6 +12,25 @@ La cobertura empieza cuando inicias la exportación de tu inquilino. Incluye cad
 guarde desde ese momento. El historial anterior queda fuera. Si hoy llega una lectura del mes
 pasado y se guarda, entra en la exportación.
 
+## Cuánto cuesta guardar las lecturas {#write-cost}
+
+Si nunca has activado la exportación en la instancia, no se instala nada en la base de datos
+para registrar las lecturas que se van a exportar. Guardarlas no tiene coste adicional.
+Si luego desactivas la exportación, el mecanismo de registro sigue instalado.
+
+Medimos el impacto en una sola máquina sin réplica. Con la exportación activa en la instancia,
+guardar las lecturas de un inquilino que no exportaba fue entre un 3 % y un 4 % más lento.
+Con otros 50 inquilinos exportando, fue cerca de un 6 % más lento.
+
+Para un inquilino que exportaba, el peor caso se dio con una sola conexión que escribía sin pausa.
+Las escrituras fueron entre un 9 % y un 12 % más lentas. Con la configuración predeterminada de
+diez tareas de escritura en paralelo por réplica, el rendimiento bajó menos del 10 %.
+Con poca carga, cada inserción tardó unos 0,3 ms más. Se mantuvo el número de lecturas por segundo.
+
+Con las escrituras por lotes, el volumen del registro de la base de datos (WAL) por lectura aumentó
+como máximo un 6 % aproximadamente. Cuando cada inserción incluía una sola lectura de un inquilino
+que exportaba, el aumento por lectura fue de cerca del 39 %.
+
 ## Activa la exportación en la instancia {#enable}
 
 Primero actualiza todos los pods de event-management a una versión que admita Parquet. Omite los
