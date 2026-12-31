@@ -154,10 +154,10 @@ describe('the Settings group', () => {
     cleanup();
     renderWith(['event:export'], '/parquet-export');
     await waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
-    expect(entry('Parquet export (Preview)')).toBeNull();
+    expect(entry('Parquet export')).toBeNull();
     cleanup();
     renderWith(['event:export'], '/parquet-export');
-    await screen.findByText('Parquet export (Preview)');
+    await screen.findByText('Parquet export');
   });
 
   it('shows every child to someone holding all three authorities', () => {

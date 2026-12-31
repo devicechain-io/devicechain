@@ -182,7 +182,7 @@ function History({ status, back, next, gaps, requested }: {
       <p>{formatDateTime(run.finishedAt ?? run.cycle)}</p>
       <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {runFields.map(key =>
-          <div key={key}><dt className="text-sm text-muted-foreground">{t(key)}</dt>
+          <div key={key} className={key === 'rootKey' ? 'col-span-full' : undefined}><dt className="text-sm text-muted-foreground">{t(key)}</dt>
             <dd className="wrap-anywhere">{key === 'rootKey' ? run.rootKey : formatNumber(run[key])}</dd></div>)}
       </dl>
       {requested && requested !== root && <p role="status">{t('changed')}</p>}
