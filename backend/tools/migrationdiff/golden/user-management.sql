@@ -179,6 +179,12 @@ ALTER TABLE ONLY "user-management".iam_scim_tokens
 ALTER TABLE ONLY "user-management".iam_scim_tokens
  ADD CONSTRAINT iam_scim_tokens_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_scim_tokens ALTER COLUMN id SET DEFAULT nextval('"user-management".iam_scim_tokens_id_seq'::regclass);
+ALTER TABLE ONLY "user-management".iam_scim_users
+ ADD CONSTRAINT fk_iam_scim_users_directory FOREIGN KEY (directory_id, tenant_id) REFERENCES "user-management".iam_scim_directories(id, tenant_id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_scim_users
+ ADD CONSTRAINT fk_iam_scim_users_identity FOREIGN KEY (identity_id) REFERENCES "user-management".iam_identities(id) ON DELETE CASCADE;
+ALTER TABLE ONLY "user-management".iam_scim_users
+ ADD CONSTRAINT iam_scim_users_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY "user-management".iam_service_account_roles
  ADD CONSTRAINT fk_iam_service_account_roles_role FOREIGN KEY (role_id) REFERENCES "user-management".iam_roles(id) ON DELETE CASCADE;
 ALTER TABLE ONLY "user-management".iam_service_account_roles
@@ -468,6 +474,7 @@ CREATE INDEX idx_iam_saml_certificates_tenant_id ON "user-management".iam_saml_c
 CREATE INDEX idx_iam_scim_directories_tenant_id ON "user-management".iam_scim_directories USING btree (tenant_id);
 CREATE INDEX idx_iam_scim_live ON "user-management".iam_scim_tokens USING btree (directory_id, revoked_at, expires_at);
 CREATE INDEX idx_iam_scim_tokens_tenant_id ON "user-management".iam_scim_tokens USING btree (tenant_id);
+CREATE INDEX idx_iam_scim_users_tenant_id ON "user-management".iam_scim_users USING btree (tenant_id);
 CREATE INDEX idx_iam_service_account_secrets_account ON "user-management".iam_service_account_secrets USING btree (service_account_id);
 CREATE INDEX idx_iam_tenant_purges_completed_at ON "user-management".iam_tenant_purges USING btree (completed_at);
 CREATE INDEX idx_iam_tenant_tiers_deleted_at ON "user-management".iam_tenant_tiers USING btree (deleted_at);
@@ -1190,6 +1197,19 @@ CREATE TABLE "user-management".iam_scim_tokens (
  revoked_at timestamp with time zone,
  created_by character varying(256) NOT NULL
 );
+CREATE TABLE "user-management".iam_scim_users (
+ id character varying(36) NOT NULL,
+ directory_id bigint NOT NULL,
+ tenant_id character varying(128) NOT NULL,
+ external_id character varying(512) NOT NULL,
+ identity_id bigint NOT NULL,
+ user_name character varying(256) NOT NULL,
+ display_name character varying(256) NOT NULL,
+ active boolean NOT NULL,
+ version bigint NOT NULL,
+ created_at timestamp with time zone,
+ updated_at timestamp with time zone
+);
 CREATE TABLE "user-management".iam_service_account_roles (
  service_account_id bigint NOT NULL,
  role_id bigint NOT NULL
@@ -1400,7 +1420,10 @@ CREATE UNIQUE INDEX idx_iam_saml_certificates_fingerprint ON "user-management".i
 CREATE UNIQUE INDEX idx_iam_saml_connections_pair ON "user-management".iam_saml_connections USING btree (connection_id, tenant_id);
 CREATE UNIQUE INDEX idx_iam_scim_directories_connection_id ON "user-management".iam_scim_directories USING btree (connection_id);
 CREATE UNIQUE INDEX idx_iam_scim_pair ON "user-management".iam_scim_directories USING btree (id, tenant_id);
+CREATE UNIQUE INDEX idx_iam_scim_subject ON "user-management".iam_scim_users USING btree (directory_id, external_id);
 CREATE UNIQUE INDEX idx_iam_scim_tokens_digest ON "user-management".iam_scim_tokens USING btree (digest);
+CREATE UNIQUE INDEX idx_iam_scim_users_identity_id ON "user-management".iam_scim_users USING btree (identity_id);
+CREATE UNIQUE INDEX idx_iam_scim_users_user_name ON "user-management".iam_scim_users USING btree (user_name);
 CREATE UNIQUE INDEX idx_iam_service_accounts_client_id ON "user-management".iam_service_accounts USING btree (client_id);
 CREATE UNIQUE INDEX idx_iam_service_accounts_tenant_token ON "user-management".iam_service_accounts USING btree (tenant_id, token);
 CREATE UNIQUE INDEX idx_iam_sso_link_requests_connection_subject ON "user-management".iam_sso_link_requests USING btree (connection_id, subject);
