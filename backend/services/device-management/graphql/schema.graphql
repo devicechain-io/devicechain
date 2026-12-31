@@ -7932,6 +7932,8 @@ type Query {
     buildingsByToken("""Building tokens.""" tokens: [String!]!): [Building!]!
     """Preview. Read the live plan. Requires tenant-wide device:read and location:installed:read for points."""
     publishedBuilding("""Building token.""" token: String!): BuildingPlan
+    """Preview: may change in a minor release. Published rooms and devices visible with device:read. Null when disabled or no room is visible."""
+    buildingView("""Preview. Building token.""" token: String!): BuildingView
     """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
     buildingDraft("""Building token.""" token: String!): BuildingDraft
     """Preview. Publication history, newest first. Requires tenant-wide device:read."""
@@ -11915,6 +11917,48 @@ type BuildingVersion {
     """Version number within this building.""" version: Int!
     """Publication time.""" publishedAt: String!
     """Sign-in name of the publisher.""" publishedBy: String!
+}
+
+"""Preview. The visible part of a published building."""
+type BuildingView {
+    """Preview. Building token.""" token: String!
+    """Preview. Building name.""" name: String!
+    """Preview. The published version. A member limited to some customers gets a value that changes only with the rooms they see.""" version: String!
+    """Preview. True when the caller lacks installed-position access, even when there are no devices.""" positionWithheld: Boolean!
+    """Preview. Visible floors from lowest to highest.""" floors: [BuildingViewFloor!]!
+}
+
+"""Preview. A floor with at least one visible room."""
+type BuildingViewFloor {
+    """Preview. Consecutive number starting at one among visible floors.""" number: Int!
+    """Preview. Visible rooms in key order.""" rooms: [BuildingViewRoom!]!
+}
+
+"""Preview. A room drawn independently of its neighbours."""
+type BuildingViewRoom {
+    """Preview. Room key within the building.""" key: String!
+    """Preview. Linked area token, null without a live link.""" areaToken: String
+    """Preview. Room-local corners in metres. Join the last to the first.""" outline: [BuildingViewCorner!]!
+    """Preview. Visible devices placed in this room.""" devices: [BuildingViewDevice!]!
+}
+
+"""Preview. A corner relative to this room's minimum x and y."""
+type BuildingViewCorner {
+    """Preview. Metres to the right.""" x: Float!
+    """Preview. Metres ahead.""" y: Float!
+}
+
+"""Preview. A visible device in a room."""
+type BuildingViewDevice {
+    """Preview. Current device token.""" token: String!
+    """Preview. Room-local point in metres. Null without location:installed:read or location:read.""" position: BuildingViewPosition
+}
+
+"""Preview. Position in the same frame as the room outline."""
+type BuildingViewPosition {
+    """Preview. Metres to the right.""" x: Float!
+    """Preview. Metres ahead.""" y: Float!
+    """Preview. Metres above this floor.""" z: Float!
 }
 
 """(Preview: may change in a minor release.) Published floors and current device placements at the same instant."""

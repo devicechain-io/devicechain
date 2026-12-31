@@ -65,6 +65,7 @@ func newSweepScopeFixture(t *testing.T) scopeFixture {
 // Type metadata is private even though the type's identity is public configuration.
 func (f scopeFixture) seedSweep(t *testing.T, probe string) {
 	t.Helper()
+	f.seedView(t, probe, "floor-globex")
 	ctx := f.operator()
 	private := datatypes.JSON(`{"note":"globex-private-note"}`)
 	for _, row := range []any{
