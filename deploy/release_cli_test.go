@@ -348,6 +348,15 @@ helm() { exit 1; }
 	t.Fatal("no chart packaging step")
 }
 
+func TestDocsVersionWindowCI(t *testing.T) {
+	for _, step := range releaseJobs(t, "ci")["docs"].Steps {
+		if step.If == "" && step.Run == "node --test docs/scripts/version-window.test.mjs" {
+			return
+		}
+	}
+	t.Fatal("docs CI must run the version window tests")
+}
+
 func TestCandidateRouting(t *testing.T) {
 	jobs := releaseJobs(t, "release")
 	// The release-tag script's valid and invalid inputs are replayed by

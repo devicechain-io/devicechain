@@ -82,7 +82,7 @@ de tokens, sea cual sea su perfil, así que toda instancia depende de su clave r
 puede iniciar sesión.
 
 La clave raíz se guarda en el Secret dedicado de Kubernetes `dci-<id>-root-key` y en la configuración
-anterior de la instancia durante la transición de v1.12. Ambos se guardan en **etcd**, y
+anterior de la instancia en todas las versiones actuales. Ambos se guardan en **etcd**, y
 ninguna copia de seguridad de bases de datos contiene etcd. Una copia de PostgreSQL archiva
 PostgreSQL; una copia de TimescaleDB cubre TimescaleDB. Ninguna contiene un solo byte de la clave.
 

@@ -6,11 +6,14 @@
 package model
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
 	"github.com/devicechain-io/dc-microservice/ota"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -39,6 +42,30 @@ func holdPurgedTenants(t *testing.T, db *gorm.DB, refused func(n int)) (release 
 	}))
 	t.Cleanup(func() { require.NoError(t, db.Callback().Raw().Remove("count-fence-refusals")) })
 	return release
+}
+
+func TestCancelTicketLockWarningPostgres(t *testing.T) {
+	e, api, _ := assignmentIssuerPG(t)
+	ctx, db := e.ctx(), e.mgr.DB(e.ctx())
+	v, err := api.AssignArtifact(ctx, "dev-0", "fw-2")
+	require.NoError(t, err)
+	scope, err := api.issuers().capture(ctx)
+	require.NoError(t, err)
+	e.desired.sent = nil
+	var buf bytes.Buffer
+	previous := log.Logger
+	t.Cleanup(func() { log.Logger = previous })
+	log.Logger = zerolog.New(&buf)
+
+	refusals := 0
+	release := holdPurgedTenants(t, db, func(n int) { refusals = n })
+	err = api.publishCancel(ctx, v.Assignment, v.Attempt.Token, scope)
+	release()
+	require.True(t, rdb.IsLockNotAvailable(err), "got %v", err)
+	require.Equal(t, settleAttempts, refusals)
+	require.Empty(t, e.desired.sent)
+	require.Contains(t, buf.String(), `"level":"warn"`)
+	require.Contains(t, buf.String(), v.Assignment.Token)
 }
 
 func TestClaimsV20OTAPublishDuringPurgePostgres(t *testing.T) {
