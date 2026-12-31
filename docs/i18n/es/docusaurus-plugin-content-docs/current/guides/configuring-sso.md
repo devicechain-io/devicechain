@@ -165,6 +165,12 @@ Qué debes saber al usar uno:
 - **En una conexión OpenID Connect, después vuelven a decidir los roles los inicios de sesión.** Una persona a la que el proveedor todavía deja iniciar sesión puede recuperar el acceso, también si el directorio la había quitado.
 - **Quitar el inquilino de una conexión OpenID Connect, o eliminar una conexión, también elimina su directorio.**
 - **Revocar un token y eliminar un directorio funcionan también con SCIM desactivado**, así que siempre puedes cerrar el acceso.
+- **Cuando el proveedor desactiva o elimina a una persona, el acceso que le dio la conexión se desactiva de inmediato.** Una membresía creada a mano por un operador permanece. Un token que ya tenga funciona hasta que caduca, 15 minutos por defecto.
+- **Un cambio en la asignación de roles llega a una persona en su siguiente inicio de sesión, o cuando el proveedor cambie a esa persona o uno de sus grupos.**
+- **`setScimGrants` recorre a las personas paso a paso.** Si se interrumpe, llámala de nuevo con el mismo valor.
+- **Para quitar a una sola persona, desactívala en el directorio del proveedor.** Eliminar a mano el vínculo de la cuenta no la quita del directorio.
+- **Tamaño de los grupos.** Una solicitud puede nombrar como máximo 100 miembros, también cuando los reemplaza a todos, y los miembros de un grupo que tiene más de 1.000 no se pueden reemplazar: ambos casos se rechazan con `413`, y el proveedor tiene que enviar cambios más pequeños. Un grupo grande se elimina por partes. Si se interrumpe, el proveedor puede volver a enviar la eliminación.
+- **Indica tus proxies.** El número de solicitudes desde una misma dirección está limitado, y quien lo supera recibe `429`. La dirección es la del llamante real solo cuando `infrastructure.http.trustedProxies` indica el ingress; consulta [Direcciones de cliente y proxies de confianza](../deployment/bootstrap.md#trusted-proxies). Sin ello, todos los llamantes comparten un mismo límite, y el servicio registra una advertencia al arrancar.
 
 ### Alertas {#alerts}
 

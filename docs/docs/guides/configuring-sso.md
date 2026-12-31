@@ -165,6 +165,12 @@ What to know when you run one:
 - **On an OpenID Connect connection, sign-ins decide the roles again after that.** A person the provider still lets sign in can get access back, also one the directory had removed.
 - **Removing the tenant from an OpenID Connect connection, or deleting a connection, deletes its directory too.**
 - **Revoking a token and deleting a directory also work while SCIM is switched off**, so you can always close access.
+- **When the provider deactivates or deletes a person, the access the connection gave them is switched off at once.** A membership an operator made by hand stays. A token they already hold works until it expires, 15 minutes by default.
+- **A changed role mapping reaches a person at their next sign-in, or when the provider next changes them or one of their groups.**
+- **`setScimGrants` works through the people step by step.** If it is interrupted, call it again with the same value.
+- **To take one person out, deactivate them in the provider's directory.** Removing the account link by hand does not take them out of the directory.
+- **Group sizes.** One request can name at most 100 members, also when it replaces all of them, and the members of a group that has more than 1,000 cannot be replaced: both are refused with `413`, and the provider has to send smaller changes. Deleting a large group happens in parts. If it is interrupted, the provider can send the deletion again.
+- **Name your proxies.** The number of requests from one address is limited, and a caller over the limit gets `429`. The address is the real caller's only when `infrastructure.http.trustedProxies` names the ingress; see [Client addresses and trusted proxies](../deployment/bootstrap.md#trusted-proxies). Without it all callers share one limit, and the service logs a warning at start.
 
 ### Alerts {#alerts}
 
