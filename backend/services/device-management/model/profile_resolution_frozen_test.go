@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -130,6 +131,10 @@ func TestAResolutionHandsOutNothingWritable(t *testing.T) {
 				// (TestConstantAccessorsHandOutCopies).
 				continue
 			}
+			if m.Name == "WindowAverages" {
+				// New definitions each call (TestWindowAveragesAreTheCallers).
+				continue
+			}
 			for o := 0; o < m.Type.NumOut(); o++ {
 				if out := m.Type.Out(o); !readOnly[out] && !copiesWhole(out) {
 					t.Errorf("%s.%s returns %s, which shares memory with the resolution", typ, m.Name, out)
@@ -146,6 +151,28 @@ func TestAResolutionHandsOutNothingWritable(t *testing.T) {
 		if name := ptr.Method(i).Name; !valueMethods[name] && name != "UnmarshalJSON" {
 			t.Errorf("(*ProfileResolution).%s has a pointer receiver: it could write to a shared resolution", name)
 		}
+	}
+}
+
+// TestWindowAveragesAreTheCallers: whatever a caller writes into the definitions it was handed
+// changes neither the resolution nor the next caller's.
+func TestWindowAveragesAreTheCallers(t *testing.T) {
+	text := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
+	number := sql.NullFloat64{Float64: 5, Valid: true}
+	r := NewProfileResolution(ProfileScope{ProfileVersionToken: "p@1"}, []*MetricDefinition{
+		{MetricKey: "temp", DataType: "DOUBLE", Unit: text("Cel")},
+		{MetricKey: "mean", DataType: "DOUBLE", Unit: text("Cel"), MinValue: number, MaxValue: number, Expression: text(`window.avg(temp, "15m")`)},
+	})
+	payload := &resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{{
+		Entries: []resolvedevent.ResolvedMeasurementEntry{{Name: "temp", Value: "1", Unit: new("Cel")}}}}}
+	first := r.WindowAverages(payload)
+	want := proto.Clone(first[0])
+	a := first[0]
+	*a.Unit, *a.MetricUnit, *a.Min, *a.Max = "x", "x", 1, 1
+	a.Key, a.Inputs[0].Key, a.Inputs[0].DataType = "x", "x", "x"
+	first[0] = nil
+	if got := r.WindowAverages(payload); len(got) != 1 || !proto.Equal(got[0], want) {
+		t.Fatalf("a caller's writes reached the resolution: %v, want %v", got, want)
 	}
 }
 

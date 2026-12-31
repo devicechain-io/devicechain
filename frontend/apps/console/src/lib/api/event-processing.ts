@@ -12,6 +12,7 @@ import { graphql } from '@/gql/event-processing';
 import { refusedAsUnserved, servedAfterUpgrade, unservedField } from './rolling-upgrade';
 import type {
   GateCrossingsQuery,
+  LiveAverageUsageQuery,
   RuleHealthQuery,
   DetectionStreamSubscription,
   CompileCanvasQuery,
@@ -304,6 +305,29 @@ const RULE_HEALTH = graphql(`
 export async function listRuleHealth(profileToken: string): Promise<RuleHealth[]> {
   const data = await gql('event-processing', RULE_HEALTH, { profileToken });
   return data.ruleHealth;
+}
+
+const LIVE_AVERAGE_USAGE = graphql(`
+  query LiveAverageUsage {
+    liveAverageUsage {
+      readings
+      readingsAllowed
+      windows
+      windowsAllowed
+      overLimit
+      noRoom
+    }
+  }
+`);
+
+/** What this tenant's averages over time hold; null while they are off or the service is older. */
+export async function liveAverageUsage(): Promise<LiveAverageUsageQuery['liveAverageUsage']> {
+  try {
+    return (await gql('event-processing', LIVE_AVERAGE_USAGE)).liveAverageUsage;
+  } catch (err) {
+    if (refusedAsUnserved(err, [unservedField('Query', 'liveAverageUsage')])) return null;
+    throw err;
+  }
 }
 
 // ── Gate crossings (Preview) ──────────────────────────────────────────────

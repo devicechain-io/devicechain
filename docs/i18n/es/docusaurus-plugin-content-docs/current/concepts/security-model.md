@@ -213,9 +213,10 @@ ingress. Nada en el borde es un control de seguridad:
   credencial propia de un área autentica `/auth/area-service-token`. El puerto interno mantiene ambos endpoints fuera
   de la red pública; la credencial es lo que autentica a quien logra alcanzarlos.
 - **El chart no establece ninguna anotación snippet de nginx.** Un snippet de configuración permite a quien pueda
-  escribir un objeto Ingress inyectar configuración de nginx, y aquí nada necesita uno. `ingress-nginx`, en un clúster que
-  aún lo ejecuta, sigue aceptando snippets en esta versión, porque las instancias que aún no se han actualizado
-  dependen de ellos; una versión posterior los desactivará cuando ninguna instancia los use.
+  escribir un objeto Ingress inyectar configuración de nginx, y aquí nada necesita uno. En un clúster que aún ejecuta
+  `ingress-nginx`, `dcctl install` desactiva los snippets en ese controlador, y se niega a continuar mientras algún
+  Ingress de su clase lleve una anotación `*-snippet`. Consulta
+  [Ingress y tu propio controlador](../deployment/bootstrap.md#ingress-controller).
 - **Una política de red restringe aún más el puerto interno, pero es defensa en profundidad y está desactivada por
   defecto.** Con `networkPolicy.enabled` el chart limita el puerto a los pods del namespace de la propia instancia, en
   un clúster cuyo plugin de red aplique políticas. Las instalaciones de `dcctl` se ejecutan con la política desactivada.

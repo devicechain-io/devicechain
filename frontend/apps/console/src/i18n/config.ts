@@ -18,7 +18,7 @@ import { initReactI18next } from 'react-i18next';
 import type { BackendModule } from 'i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 
-import { LOADERS } from './catalogLoaders';
+import { DEFERRED, LOADERS } from './catalogLoaders';
 
 import enCommon from './locales/en/common.json';
 import enLogin from './locales/en/login.json';
@@ -77,7 +77,7 @@ export const SUPPORTED_LOCALES: Locale[] = [
   { code: 'en', label: 'English', badge: 'EN' },
   { code: 'es', label: 'Español', badge: 'ES' },
   { code: 'de', label: 'Deutsch', badge: 'DE' },
-  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'approvalsInbox', 'assistant', 'audit', 'automationPackages', 'automationReview', 'basemap', 'boardReports', 'branding', 'browse', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'deviceSilence', 'devices', 'edgeAgents', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'outcomeIntents', 'provisioning', 'roles', 'security', 'solutionSetup', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions', 'zones'] },
+  { code: 'zh-CN', label: '简体中文', badge: 'ZH', namespaces: ['adminAudit', 'adminNav', 'adminSettings', 'aiPackaging', 'aiProviders', 'alarmMaintenance', 'alarms', 'approvals', 'approvalsInbox', 'assistant', 'audit', 'automationPackages', 'automationReview', 'basemap', 'boardReports', 'branding', 'browse', 'buildings', 'bulkChanges', 'commandBatches', 'common', 'connectors', 'consoleSearch', 'dashboards', 'deviceEsim', 'deviceProfiles', 'deviceSilence', 'devices', 'edgeAgents', 'entities', 'facets', 'home', 'identities', 'identityProviders', 'explorer', 'ingestFailures', 'integrations', 'locale', 'login', 'members', 'nav', 'outcomeIntents', 'provisioning', 'roles', 'security', 'solutionSetup', 'tenants', 'theme', 'tiers', 'trustAnchors', 'updateSigners', 'updates', 'userMenu', 'versions', 'zones'] },
 ];
 
 export const DEFAULT_LOCALE = 'en';
@@ -130,6 +130,7 @@ export const NAMESPACES = [
   'trustAnchors',
   'edgeAgents',
   'boardReports',
+  'buildings',
   'integrations',
   'commandBatches',
   'ingestFailures',
@@ -214,7 +215,8 @@ const lazyCatalogs: BackendModule = {
   type: 'backend',
   init() {},
   read(language, namespace, callback) {
-    const load = LOADERS[language];
+    const own = DEFERRED[namespace]?.[language];
+    const load = own ? () => own().then((m) => m && { default: { [namespace]: m.default } }) : LOADERS[language];
     if (!load) {
       callback(new Error(`no catalog for locale "${language}"`), null);
       return;
@@ -268,7 +270,7 @@ export const i18nReady = i18n
     // Fall a region variant back onto its base language ("es-MX" -> "es") rather
     // than straight to `en`, so a future regional catalog is reachable.
     nonExplicitSupportedLngs: true,
-    ns: NAMESPACES,
+    ns: NAMESPACES.filter((ns) => !(ns in DEFERRED)),
     defaultNS: 'common',
     // Keys are flat semantic identifiers, never a dotted tree — so `.` is a
     // literal key character, not a path separator. This MUST match

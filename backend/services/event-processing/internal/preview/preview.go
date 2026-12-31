@@ -161,8 +161,15 @@ type ConstantSource interface {
 type Option func(*options)
 
 type options struct {
+	published    *dmmodel.ProfileResolution
 	constants    map[string][]calcfield.Constant
 	appliedGuard bool
+}
+
+// WithPublishedProfile supplies the exact version for readings stored before
+// definitions travelled with them. Callers holding only a version token omit it.
+func WithPublishedProfile(r *dmmodel.ProfileResolution) Option {
+	return func(o *options) { o.published = r }
 }
 
 // WithAppliedGuard says whether the instance runs live DETECT's duplicate-event guard, which is
@@ -194,7 +201,7 @@ func WithDeviceConstants(byDevice map[string][]calcfield.Constant) Option {
 //
 // draft, when non-nil, is a draft profile's resolution whose calculated metrics replace the
 // stored ones on every replayed measurement event (see the package doc); nil previews the
-// values as stored.
+// values as stored and computes the averages defined on the readings.
 func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.RuleRegistry,
 	tenant, profileVersion string, tr TimeRange, lateness time.Duration, maxScan, maxRead int,
 	fences runtime.FenceSetSource, draft *dmmodel.ProfileResolution, opts ...Option) (Result, error) {
@@ -208,7 +215,7 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 	if maxRead <= 0 {
 		maxRead = DefaultMaxRead
 	}
-	engine := core.NewEngine(reg.Cores(), lateness)
+	var engine *core.Engine
 	// The fence-set resolver for this preview: one memoizing reader over the frozen snapshots,
 	// scoped to this tenant for its whole life, so no replayed event can reach another tenant's
 	// fences however it is stamped.
@@ -217,28 +224,34 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 	if manager, ok := opener.(*messaging.NatsManager); ok {
 		opener = replayinput.TenantPreview(ctx, manager, suffix)
 	}
-	reader, firstTime, err := opener.NewReplayReaderFromTime(suffix, tr.Start)
-	if err != nil {
-		return Result{}, err
-	}
-	defer reader.Close()
-
 	var res Result
-	// Aged-out: the window starts before the earliest retained event, so history is evicted below it.
-	// JetStream clamps the start to the first retained message; report the truncation rather than a
-	// misleadingly-empty preview (spec §7.3 — degrade, don't error/hang).
-	if !firstTime.IsZero() && tr.Start.Before(firstTime) {
-		addDegraded(&res.Degraded, "history before the earliest retained event is unavailable; previewing from the earliest retained event")
-	}
-
-	counts, stop, err := replayinput.Scan(ctx, reader, replayinput.Admission{
+	h := replayinput.History{Source: opener, Suffix: suffix, Admission: replayinput.Admission{
 		Tenant: tenant, AdmitVersion: func(v string) bool { return v == profileVersion },
 		Span: replayinput.TimeRange{Start: tr.Start, End: tr.End}, MaxScan: maxScan, MaxRead: maxRead, AppliedGuard: o.appliedGuard,
+	}}
+	if draft != nil {
+		h.Definitions = definitions(*draft)
+		h.Prepare = func(event *resolvedevent.ResolvedEvent, shown bool) *resolvedevent.ResolvedEvent {
+			stats := &res.Stats
+			if !shown {
+				stats = &Stats{}
+			}
+			return recalculated(event, *draft, o.constants[event.SourceDeviceToken], stats)
+		}
+	} else if o.published != nil && o.published.Scope().ProfileVersionToken == profileVersion {
+		h.Definitions = definitions(*o.published)
+		h.Prepare = func(event *resolvedevent.ResolvedEvent, _ bool) *resolvedevent.ResolvedEvent {
+			if p, ok := event.Payload.(*resolvedevent.ResolvedMeasurementsPayload); ok && len(event.Averages) == 0 {
+				event.Averages = o.published.WindowAverages(p)
+			}
+			return event
+		}
+	}
+	counts, stop, err := h.Replay(ctx, func() {
+		res = Result{}
+		engine = core.NewEngine(reg.Cores(), lateness)
 	}, func(msg messaging.Message, event *resolvedevent.ResolvedEvent, enveloped bool) {
 		occurred := event.OccurredTime
-		if draft != nil {
-			event = recalculated(event, *draft, o.constants[event.SourceDeviceToken], &res.Stats)
-		}
 		// nil attr: a preview resolves no device attributes, so every device previews as having none.
 		// A structured dynamic threshold therefore does not fire (its positive presence guard reads
 		// absent state as a non-match), while a raw-CEL leaf written with a fallback for a missing
@@ -266,6 +279,12 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 	})
 	if err != nil {
 		return Result{}, err
+	}
+	if counts.FirstTime.After(tr.Start) {
+		addDegraded(&res.Degraded, "history before the earliest retained event is unavailable; previewing from the earliest retained event")
+	}
+	if counts.AverageGap != "" {
+		addDegraded(&res.Degraded, counts.AverageGap)
 	}
 	res.Stats.EventsScanned = counts.Scanned
 	switch stop {
@@ -333,6 +352,20 @@ func Run(ctx context.Context, opener ReplayOpener, suffix string, reg *runtime.R
 	return res, nil
 }
 
+// Ask the resolver for all windows once, including those whose inputs
+// happen to be absent from the first message.
+func definitions(r dmmodel.ProfileResolution) []*resolvedevent.PWindowAverage {
+	if r.CalculatedCount() == 0 {
+		return nil
+	}
+	var sample resolvedevent.ResolvedMeasurementsEntry
+	for i := 0; i < r.MetricCount(); i++ {
+		metric := r.MetricAt(i)
+		sample.Entries = append(sample.Entries, resolvedevent.ResolvedMeasurementEntry{Name: metric.Key()})
+	}
+	return r.WindowAverages(&resolvedevent.ResolvedMeasurementsPayload{Entries: []resolvedevent.ResolvedMeasurementsEntry{sample}})
+}
+
 // recalculated returns event with its calculated values re-derived under draft, as a new event
 // value sharing nothing writable with the one decoded off the stream: the payload and every
 // sample's entry slice are new. A non-measurement event is returned as it is — no formula
@@ -345,7 +378,7 @@ func recalculated(event *resolvedevent.ResolvedEvent, draft dmmodel.ProfileResol
 	}
 	// A draft with no formulas changes only an event that carries a stored calculated value
 	// (it removes it); any other event is handed on as it is, and not counted.
-	if draft.CalculatedCount() == 0 && !carriesDerived(payload) {
+	if draft.CalculatedCount() == 0 && len(event.Averages) == 0 && !carriesDerived(payload) {
 		return event
 	}
 	obs := skipCounter{stats: stats}
@@ -358,7 +391,9 @@ func recalculated(event *resolvedevent.ResolvedEvent, draft dmmodel.ProfileResol
 	}
 	stats.RecalculatedSamples += len(samples)
 	cp := *event
-	cp.Payload = &resolvedevent.ResolvedMeasurementsPayload{Entries: samples}
+	updated := &resolvedevent.ResolvedMeasurementsPayload{Entries: samples}
+	cp.Payload = updated
+	cp.Averages = draft.WindowAverages(updated)
 	return &cp
 }
 

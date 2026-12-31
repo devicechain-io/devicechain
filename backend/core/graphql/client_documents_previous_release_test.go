@@ -79,62 +79,25 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    "The heat map is offered only where geoFenceKinds lists prisms, which an older release never does. While event-management still upgrades, servedAfterUpgrade recognises the older pod's refusal and the tab says it is available after the upgrade; nothing ran on the older pod.",
 	},
-	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#Dashboards": {
-		Probe:          "frontend/apps/console/src/lib/api/dashboard-list.ts",
-		Symbol:         "listDashboards",
-		Why:            "Only the lookup of pinned dashboards passes ids: getFavouriteRecords in lib/api/favourites.ts recognises an older pod's refusal of it, leaves those dashboards out and says they are available after the upgrade. Every other caller sends pageNumber, pageSize and name only.",
-		OnlyInputField: "DashboardSearchCriteria.ids",
+	"frontend/apps/console/src/gql/event-management/graphql.ts#CalculatedWindowEvents": {
+		Probe:  "frontend/apps/console/src/lib/api/event-management.ts",
+		Symbol: "calculatedWindowEvents",
+		Why:    "Sent only for a formula with a time window, which an older pod cannot run at all. servedAfterUpgrade recognises its refusal and the panel says it is available after the upgrade. Every other formula sends CalculatedEvents, which the previous release serves.",
 	},
-	"frontend/apps/console/src/gql/dashboard-management/graphql.ts#PublishedDashboard": {
-		Probe:  "frontend/apps/console/src/lib/api/dashboards.ts",
-		Symbol: "getPublishedDashboard",
-		Why:    "An older pod does not serve the id of a published dashboard and refuses the document. getPublishedDashboard recognises exactly that refusal and reads the board again without it, so the board opens; it only cannot be pinned.",
+	"frontend/apps/console/src/gql/device-management/graphql.ts#MetricDefinitions": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "HISTORY_ONLY_REFUSALS",
+		Why:    "An older pod does not serve historyOnly and refuses the document. listMetricDefinitions recognises exactly that refusal and lists the metrics again without it.",
 	},
-	"frontend/apps/console/src/gql/favourites/graphql.ts#MyFavourites": {
-		Probe:  "frontend/apps/console/src/lib/api/favourites.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Favourites are new in this release and an older pod serves neither operation. servedAfterUpgrade recognises that refusal and the list says it is available after the upgrade; nothing can be pinned until it was read.",
+	"frontend/apps/console/src/gql/device-management/graphql.ts#LiveAveragesEnabled": {
+		Probe:  "frontend/apps/console/src/lib/api/device-management.ts",
+		Symbol: "liveAveragesEnabled",
+		Why:    "An older pod publishes no averages. liveAveragesEnabled recognises its refusal and answers false, so the formula editor says that an average works on stored readings only.",
 	},
-	"frontend/apps/console/src/gql/favourites/graphql.ts#SetFavourite": {
-		Probe:  "frontend/apps/console/src/lib/api/favourites.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Favourites are new in this release and an older pod serves neither operation. servedAfterUpgrade recognises that refusal and the person is told that it is available after the upgrade; the pins stay as they were and nothing ran on the older pod.",
-	},
-	"frontend/apps/dashboard/src/queries.ts#Dashboards": {
-		Probe:          "frontend/apps/dashboard/src/load.ts",
-		Symbol:         "listOpenableDashboards",
-		Why:            "listOpenableDashboards constructs pagination-only criteria, so the viewer never sends ids to an older pod.",
-		OnlyInputField: "DashboardSearchCriteria.ids",
-	},
-	"frontend/apps/console/src/gql/approvals-inbox/graphql.ts#AutomationApprovalsWaiting": {
-		Probe:  "frontend/apps/console/src/lib/api/approvals-inbox.ts",
-		Symbol: "getAutomationApprovalsWaiting",
-		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
-	},
-	"frontend/apps/console/src/gql/automation/graphql.ts#IntentApprovalsWaiting": {
-		Probe:  "frontend/apps/console/src/lib/api/intent-approvals.ts",
-		Symbol: "getIntentApprovalsWaiting",
-		Why:    "Only the approvals inbox sends it, each area on its own. An older pod's refusal reads there as that area not having answered, never as nothing waiting; the other areas are listed as usual and the next poll asks again.",
-	},
-	"frontend/apps/console/src/gql/event-management/graphql.ts#FailedEventReplayAvailable": {
-		Probe:  "frontend/apps/console/src/lib/api/ingest-failures.ts",
-		Symbol: "getReplayAvailable",
-		Why:    "An older pod refuses the whole document because it does not serve failedEventReplayAvailable. getReplayAvailable recognises that refusal and answers no, so the page shows the failure list as before, without replay controls.",
-	},
-	"frontend/apps/console/src/gql/event-management/graphql.ts#FailedEventReplays": {
-		Probe:  "frontend/apps/console/src/lib/api/ingest-failures.ts",
-		Symbol: "listReplays",
-		Why:    "Sent only by the replay panel, which is rendered after a pod answered failedEventReplayAvailable with yes. If an older pod refuses this read during the upgrade, listReplays returns no jobs and the rest of the panel works.",
-	},
-	"frontend/apps/console/src/gql/approval-standing/graphql.ts#ApprovalStanding": {
-		Probe:  "frontend/apps/console/src/lib/api/approval-standing.ts",
-		Symbol: "getApprovalStanding",
-		Why:    "An older pod refuses the document because it does not serve canApproveKinds and mayConfirmOwn. getApprovalStanding recognises that refusal and asks for the two fields it does serve; the other two stay unknown, and unknown offers no approval.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#GeoFenceKinds": {
-		Probe:  "frontend/apps/console/src/lib/api/geofences.ts",
-		Symbol: "GEO_FENCE_KINDS_REFUSAL",
-		Why:    "An older pod does not serve geoFenceKinds. getGeoFenceKinds recognises exactly that refusal and answers the flat polygon, the only kind that pod stores, so the ordinary fence form works as before.",
+	"frontend/apps/console/src/gql/event-processing/graphql.ts#LiveAverageUsage": {
+		Probe:  "frontend/apps/console/src/lib/api/event-processing.ts",
+		Symbol: "liveAverageUsage",
+		Why:    "An older pod computes no averages. liveAverageUsage recognises its refusal and answers null, and the formula editor shows no usage.",
 	},
 	"frontend/apps/console/src/gql/device-management/graphql.ts#ReviewZone": {
 		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
@@ -150,245 +113,6 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Probe:  "frontend/apps/console/src/lib/api/zones.ts",
 		Symbol: "servedAfterUpgrade",
 		Why:    "Prisms and corridors are offered only where geoFenceKinds lists them, which an older pod never does. A request that still reaches one is refused whole, servedAfterUpgrade recognises that refusal and the page says they are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrames": {
-		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrameByToken": {
-		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#LocalFrameRevisions": {
-		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#CreateLocalFrame": {
-		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#UpdateLocalFrame": {
-		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#DeleteLocalFrame": {
-		Probe:  "frontend/apps/console/src/lib/api/local-frames.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "Local frames are new in this release and an older pod serves none of their operations. servedAfterUpgrade recognises that refusal and the page says local frames are available after the upgrade; nothing ran on the older pod.",
-	},
-	"frontend/apps/console/src/gql/event-processing/graphql.ts#GateCrossings": {
-		Probe:  "frontend/apps/console/src/lib/api/event-processing.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    "An older pod does not serve gateCrossings. servedAfterUpgrade recognises that refusal and the crossings tab says it is available after the upgrade.",
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollouts": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRollout": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#UpdateRolloutTargets": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/event-processing/graphql.ts#CompileSolution": {
-		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
-		Symbol: "setupNotServedYet",
-		Why:    "An older pod refuses the whole document because it does not serve compileSolution. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; the form is kept and nothing was created.",
-	},
-	"frontend/apps/console/src/gql/event-processing/graphql.ts#DraftSolutionFromText": {
-		Probe:  "frontend/apps/console/src/lib/api/solution-setup.ts",
-		Symbol: "setupNotServedYet",
-		Why:    "An older pod refuses the whole document because it does not serve draftSolutionFromText. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; the description is kept and the templates still work.",
-	},
-	"frontend/apps/console/src/gql/solution-devices/graphql.ts#StageSolutionDevices": {
-		Probe:  "frontend/apps/console/src/lib/api/solution-devices.ts",
-		Symbol: "STAGE_UNSERVED",
-		Why:    "An older pod refuses the whole document because it does not serve stageSolutionDevices. The page recognises that refusal with setupNotServedYet and says the upgrade has not finished; nothing was created, and sending the same request again after the upgrade creates it once.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#ApproveShownAgentProposal": {
-		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
-		Symbol: "SHOWN_UNSERVED",
-		Why:    "An older pod does not take what the page showed and refuses the document before it decides anything. approveDeviceProposal recognises exactly that refusal and sends ApproveAgentProposal, as the previous console does.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#BulkChangeProposal": {
-		Probe:  "frontend/apps/console/src/lib/api/change-proposals.ts",
-		Symbol: "BULK_UNSERVED",
-		Why:    "Sent only for a BULK_CHANGE proposal. An older pod refuses the document; orStillUpgrading recognises that and the page says the service is still upgrading, with no decision offered beside a missing plan.",
-	},
-	"frontend/apps/console/src/gql/automation/graphql.ts#IntentAgentProposals": {
-		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
-		Symbol: "INTENT_PROPOSALS_UNSERVED",
-		Why:    "An older automation pod serves no agent proposals and refuses the whole document. orStillUpgrading recognises exactly that refusal, so the tab says the service is still upgrading rather than reading as an empty inbox.",
-	},
-	"frontend/apps/console/src/gql/automation/graphql.ts#IntentAgentProposalDetail": {
-		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
-		Symbol: "INTENT_PROPOSALS_UNSERVED",
-		Why:    "An older automation pod serves no agent proposals and refuses the whole document. orStillUpgrading recognises exactly that refusal, so the page says the service is still upgrading.",
-	},
-	"frontend/apps/console/src/gql/automation/graphql.ts#ApproveIntentAgentProposal": {
-		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
-		Symbol: "INTENT_PROPOSALS_UNSERVED",
-		Why:    "An older automation pod serves no agent proposals and refuses the whole document. orStillUpgrading recognises exactly that refusal, so the person is told to approve again after the upgrade; nothing was approved on the old pod.",
-	},
-	"frontend/apps/console/src/gql/automation/graphql.ts#RejectIntentAgentProposal": {
-		Probe:  "frontend/apps/console/src/lib/api/intent-proposals.ts",
-		Symbol: "INTENT_PROPOSALS_UNSERVED",
-		Why:    "An older automation pod serves no agent proposals and refuses the whole document. orStillUpgrading recognises exactly that refusal, so the person is told to reject again after the upgrade; nothing was decided on the old pod.",
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#CreateUpdateRollout": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#StartUpdateRollout": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#PauseUpdateRollout": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#ResumeUpdateRollout": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#PromoteUpdateRollout": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#ResumeHaltedUpdateRollout": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#AbortUpdateRollout": {
-		Probe:  "frontend/apps/console/src/lib/api/update-management.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#DeviceUpdateAssignments": {
-		Probe:  "frontend/apps/console/src/lib/api/device-updates.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/apps/console/src/gql/update-management/graphql.ts#DeviceUpdateAssignmentsScoped": {
-		Probe:  "frontend/apps/console/src/lib/api/device-updates.ts",
-		Symbol: "gqlWithSchedule",
-		Why:    rolloutScheduleSkew,
-	},
-	"frontend/packages/dashboards/src/chart-notes.ts#DashboardChartNotes": {
-		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
-		Symbol: "NOTES_UNSERVED",
-		Why:    "An older pod refuses the whole document because it does not serve dashboardNotes. createChartNotes recognises that refusal and answers null, and the chart draws everything else and says that notes are not available until the server is updated.",
-	},
-	"frontend/packages/dashboards/src/chart-notes.ts#CreateDashboardChartNote": {
-		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
-		Symbol: "canCreate",
-		Why:    "An older pod does not serve createDashboardNote. CreateDashboardChartNote is sent only from the dialog behind Add note, which is offered only when dashboardNotes answered canCreate true, a field an older pod cannot answer. A pod that is still old when the write arrives refuses it, and the dialog keeps the text and says the change was not confirmed.",
-	},
-	"frontend/packages/dashboards/src/chart-notes.ts#UpdateDashboardChartNote": {
-		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
-		Symbol: "canEdit",
-		Why:    "An older pod does not serve updateDashboardNote. UpdateDashboardChartNote is sent only from the dialog behind a note whose canEdit was true, which an older pod cannot answer.",
-	},
-	"frontend/packages/dashboards/src/chart-notes.ts#DeleteDashboardChartNote": {
-		Probe:  "frontend/packages/dashboards/src/chart-notes.ts",
-		Symbol: "canDelete",
-		Why:    "An older pod does not serve deleteDashboardNote. DeleteDashboardChartNote is sent only from the dialog behind a note whose canDelete was true, which an older pod cannot answer.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#ProvisioningProfileRenewalKeyChange": {
-		Probe:  "frontend/apps/console/src/lib/api/provisioning.ts",
-		Symbol: "getRenewalKeyChange",
-		Why:    "An older pod refuses the whole document because it does not serve x509RenewalKeyChange. getRenewalKeyChange recognises that refusal and answers null, and the form then does not offer the setting; the profile itself is read by its own query.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#SetProvisioningProfileRenewal": {
-		Probe:          "frontend/apps/console/src/lib/api/provisioning.ts",
-		Symbol:         "getRenewalKeyChange",
-		Why:            "X509RenewalPolicyInput gained the optional allowKeyChange. The form sends it only after getRenewalKeyChange has read the setting, and only when it was changed; an older pod that still gets it refuses the save and changes nothing.",
-		OnlyInputField: "X509RenewalPolicyInput.allowKeyChange",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#EdgeAgents": {
-		Probe:  "frontend/apps/console/src/lib/api/edge-agents.ts",
-		Symbol: "listEdgeAgents",
-		Why:    "An older pod refuses the whole document because it does not serve edgeAgents. listEdgeAgents recognises that refusal and answers null, and the page says the platform is still being upgraded and asks again every 30 seconds.",
-	},
-	"frontend/apps/console/src/gql/device-management/graphql.ts#AgentProposals": {
-		Probe:  "frontend/apps/console/src/lib/api/agent-proposals.ts",
-		Symbol: "listAgentProposals",
-		Why:    "AgentProposalKind gained BULK_CHANGE, which this document could only carry as a filter. listAgentProposals refuses that filter and the inbox asks with none, so an older pod is never sent the value.",
-	},
-	"frontend/apps/console/src/gql/board-reports/graphql.ts#BoardReports": {
-		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
-		Symbol: "refusedAsUnserved",
-		Why:    "An older pod refuses the whole document because it does not serve boardReports. listBoardReports recognises that refusal and answers null, and the page says the platform is still being upgraded.",
-	},
-	"frontend/apps/console/src/gql/board-reports/graphql.ts#BoardReportRuns": {
-		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
-		Symbol: "listBoardReports",
-		Why:    boardReportSkew,
-	},
-	"frontend/apps/console/src/gql/board-reports/graphql.ts#SaveBoardReport": {
-		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
-		Symbol: "listBoardReports",
-		Why:    boardReportSkew,
-	},
-	"frontend/apps/console/src/gql/board-reports/graphql.ts#PauseBoardReport": {
-		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
-		Symbol: "listBoardReports",
-		Why:    boardReportSkew,
-	},
-	"frontend/apps/console/src/gql/board-reports/graphql.ts#DeleteBoardReport": {
-		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
-		Symbol: "listBoardReports",
-		Why:    boardReportSkew,
-	},
-	"frontend/apps/console/src/gql/board-reports/graphql.ts#SetBoardReportDelivery": {
-		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
-		Symbol: "listBoardReports",
-		Why:    boardReportSkew,
-	},
-	"frontend/apps/console/src/gql/board-reports/graphql.ts#TestBoardReport": {
-		Probe:  "frontend/apps/console/src/lib/api/board-reports.ts",
-		Symbol: "listBoardReports",
-		Why:    boardReportSkew,
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#BulkChangeCommandLines": {
-		Probe:  "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol: "OTA_UNSERVED_REFUSALS",
-		Why:    "Only a commands.send change, offered when the server reports protocol 5, sends the command references. An older pod refuses the document before running it, and the console says the lines are unavailable until the upgrade completes; other changes use their own query.",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanBulkChange": {
-		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol:         "planBulkChange",
-		Why:            commandsSendSkew,
-		OnlyInputField: "BulkChangeCreateRequest.commandsSend",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#PlanOTABulkChange": {
-		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol:         "planBulkChange",
-		Why:            commandsSendSkew,
-		OnlyInputField: "BulkChangeCreateRequest.commandsSend",
-	},
-	"frontend/apps/console/src/gql/bulk-changes/graphql.ts#CreateBulkChange": {
-		Probe:          "frontend/apps/console/src/lib/api/bulk-changes.ts",
-		Symbol:         "createBulkChange",
-		Why:            commandsSendSkew,
-		OnlyInputField: "BulkChangeCreateRequest.commandsSend",
 	},
 	"frontend/apps/console/src/gql/assistant/graphql.ts#AskAssistant": {
 		Probe:  "frontend/apps/console/src/lib/api/assistant.ts",
@@ -426,11 +150,6 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Why:    outcomeSkew,
 	},
 	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#DeclineOutcomeReview": {
-		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
-		Symbol: "servedAfterUpgrade",
-		Why:    outcomeSkew,
-	},
-	"frontend/apps/console/src/gql/outcome-intents/graphql.ts#PrepareOutcomeExecution": {
 		Probe:  "frontend/apps/console/src/lib/api/outcome-intents.ts",
 		Symbol: "servedAfterUpgrade",
 		Why:    outcomeSkew,
@@ -475,6 +194,91 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "servedAfterUpgrade",
 		Why:    outcomeSkew,
 	},
+	"frontend/apps/console/src/gql/device-management/graphql.ts#BuildingsOn": {
+		Probe:  "frontend/apps/console/src/lib/buildings-here.ts",
+		Symbol: "buildingsHere",
+		Why:    "It is the probe itself: a read with no tokens. A pod that refuses it answers unknown, and the Console offers no entry to buildings.",
+	},
+	"frontend/packages/dashboards/src/building.ts#DashboardBuildingView": {
+		Probe:  "frontend/packages/dashboards/src/building.ts",
+		Symbol: "NOT_SERVED",
+		Why:    "Sent only by a building widget, which no older board holds. readBuilding recognises an older pod's refusal of the field, and the widget says that the upgrade is not finished. It is a read, so nothing ran.",
+	},
+	"frontend/packages/dashboards/src/building.ts#DashboardBuildingsOn": {
+		Probe:  "frontend/packages/dashboards/src/building.ts",
+		Symbol: "readBuilding",
+		Why:    "A read, sent only after DashboardBuildingView was served and answered nothing. A pod that refuses it leaves the widget saying that the building is not available.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#CreateBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#SaveBuildingDraft": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RefreshBuildingFrame": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only after PreviewBuildingPublication said that the frame moved. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RollbackBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#DeleteBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PlaceDevice": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#UnplaceDevice": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingVersions": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read, sent only by the building editor, which opens after BuildingDraft was served.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#Buildings": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingDraft": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingByToken": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishedBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingView": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the building page of a member limited to some customers sends it. servedAfterUpgrade recognises an older pod's refusal and the page says it is available after the upgrade. It is a read, so nothing ran.",
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.
@@ -491,12 +295,6 @@ const outcomeSkew = "Outcome intents are new in this release and an older pod se
 
 // assistantSkew is why every operation of the Console assistant may meet an older pod.
 const assistantSkew = "The Console assistant is new in this release and an older pod serves none of its operations. servedAfterUpgrade recognises that refusal: the button stays hidden, and a question or a switch that meets such a pod says that it is available after the upgrade. Nothing ran on the older pod."
-
-const commandsSendSkew = "The console names commandsSend only for a commands.send change, which it offers only when the server reports that kind available on protocol 5. An older pod that still receives one refuses the request before it runs anything."
-
-const boardReportSkew = "The page offers this only after listBoardReports was answered by a service that serves board reports; the answer of an older pod is null and offers nothing. notification-management stops its old pod before it starts the new one, so no older pod can answer after that."
-
-const rolloutScheduleSkew = "gqlWithSchedule (lib/api/rollout-schedule-support.ts) recognises an older pod's refusal of the start time and maintenance window fields, which executed nothing, and sends the same operation without them: the pages then show no schedule. A new rollout that has a schedule is still refused by that pod, because its request carries input fields the pod does not define, so none is created without its window."
 
 // skewSchemas are the served schemas of one release, keyed "<area>/<file>" (the file's
 // base name under backend/services/<area>/graphql).

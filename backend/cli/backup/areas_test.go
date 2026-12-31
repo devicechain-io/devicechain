@@ -113,6 +113,14 @@ func TestProfileBackupAndRestore(t *testing.T) {
 			if !found {
 				t.Fatal("enabled capture missing")
 			}
+			// A backup taken before an optional stream was declared does not mention it.
+			gateway := messaging.StreamName("sample", streams.GatewayDesired)
+			if !slices.Contains(m.DisabledStreams, gateway) {
+				t.Fatalf("absent optional stream not attested: %+v", m)
+			}
+			editRestoreManifest(t, dir, func(m *Manifest) {
+				m.DisabledStreams = slices.DeleteFunc(m.DisabledStreams, func(name string) bool { return name == gateway })
+			})
 			p, err := PrepareRestore(dir, "sample", false)
 			if err != nil {
 				t.Fatal(err)
@@ -154,6 +162,22 @@ func TestProfileBackupAndRestore(t *testing.T) {
 				t.Fatalf("larger target accepted: %v", err)
 			}
 			js, _ := nc.JetStream()
+			// The feature is on at the target only: the empty stream holds nothing to lose.
+			if _, err := js.AddStream(&nats.StreamConfig{Name: gateway, Subjects: []string{"optional.gateway"}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Plan(ctx, nc, blobs, nil, areas); err != nil {
+				t.Fatalf("empty optional stream refused: %v", err)
+			}
+			if _, err := js.Publish("optional.gateway", nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.Plan(ctx, nc, blobs, nil, areas); err == nil {
+				t.Fatal("optional stream with messages accepted")
+			}
+			if err := js.DeleteStream(gateway); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := js.AddStream(&nats.StreamConfig{Name: dead, Subjects: []string{"leftover.connector"}, Storage: nats.FileStorage}); err != nil {
 				t.Fatal(err)
 			}

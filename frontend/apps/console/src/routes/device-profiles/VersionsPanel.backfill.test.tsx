@@ -34,7 +34,7 @@ function claims(authorities: string[], scopeAnchors: string[] = []): DecodedClai
   return { authorities, scopeAnchors } as unknown as DecodedClaims;
 }
 
-type Calc = { key: string; unit: string | null; newInVersion: boolean; changedSinceEarlier: boolean };
+type Calc = { key: string; unit: string | null; expression: string; newInVersion: boolean; changedSinceEarlier: boolean };
 
 function install(calculatedIn4: Calc[]) {
   const calls: { op: string; vars: Record<string, unknown> }[] = [];
@@ -64,9 +64,13 @@ function install(calculatedIn4: Calc[]) {
 }
 
 const ADDS = [
-  { key: 'power_kw', unit: 'kW', newInVersion: true, changedSinceEarlier: false },
-  { key: 'energy_kwh', unit: 'kWh', newInVersion: false, changedSinceEarlier: true },
+  { key: 'power_kw', unit: 'kW', expression: 'volts * amps / 1000.0', newInVersion: true, changedSinceEarlier: false },
+  { key: 'energy_kwh', unit: 'kWh', expression: 'pulses / 1000.0', newInVersion: false, changedSinceEarlier: true },
 ];
+
+const AVERAGE = {
+  key: 'volts_avg', unit: null, expression: 'window.avg(volts, "15m")', newInVersion: true, changedSinceEarlier: false,
+};
 
 async function publish() {
   render(<VersionsPanel profileToken="meter" activeVersion={3} deviceTypeCount={1} onChanged={() => {}} />);
@@ -115,6 +119,25 @@ describe('the backfill offer after a publish', () => {
     await waitFor(() => expect(calls.some((c) => c.op === 'CalculatedMetricPlan' && c.vars.version === 4)).toBe(true));
     await new Promise((r) => setTimeout(r, 50));
     expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing when the version adds only averages', async () => {
+    confirmMock.mockResolvedValue(true);
+    const calls = install([AVERAGE, ADDS[1]]);
+    await publish();
+    await waitFor(() => expect(calls.some((c) => c.op === 'CalculatedMetricPlan' && c.vars.version === 4)).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it('names only the others when the version adds an average too', async () => {
+    confirmMock.mockResolvedValue(false);
+    install([AVERAGE, ...ADDS]);
+    await publish();
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    const asked = confirmMock.mock.calls[0][0] as { description: string };
+    expect(asked.description).toContain('power_kw');
+    expect(asked.description).not.toContain('volts_avg');
   });
 
   it('never asks a customer-scoped caller, and does not look at the plan', async () => {

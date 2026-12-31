@@ -60,6 +60,10 @@ func seedTenantDeviceManagement(t *testing.T, db *gorm.DB, tenant string, base i
 	mustExec(t, db, `INSERT INTO "device-management".building_spaces
 		(tenant_id,building_id,created_at,version,floor_key,space_key,area_id)
 		VALUES (?,?,now(),1,'ground','hall',?)`, tenant, base, base+2)
+	mustExec(t, db, `INSERT INTO "device-management".geo_fences (id,tenant_id,token,geometry)
+		VALUES (?,?,'room-drill','{}')`, base, tenant)
+	mustExec(t, db, `INSERT INTO "device-management".room_fences (tenant_id,building_id,space_key,fence_id,token)
+		VALUES (?,?,'hall',?,'room-drill')`, tenant, base, base)
 	mustExec(t, db, `INSERT INTO "device-management".placements
 		(tenant_id,building_id,created_at,updated_at,device_id,device_token,floor_key,space_key,x_mm,y_mm,z_mm,updated_by)
 		VALUES (?,?,now(),now(),?,?,'ground','hall',0,0,0,'drill')`, tenant, base, base+3, tenant+"-dev")

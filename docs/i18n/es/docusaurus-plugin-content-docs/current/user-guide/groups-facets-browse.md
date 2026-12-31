@@ -134,7 +134,7 @@ A medida que defines condiciones, el panel **Coincidencias** muestra el **Select
 la consola, el número de miembros que coinciden y una muestra de ellos. El recuento se actualiza
 cuando dejas de escribir.
 
-<GuideShot id="browse-filter" alt="La pantalla Explorar con la familia Dispositivo seleccionada. En Ejes de facetas, Zone está en es rooftop y Floor se ignora. El panel Coincidencias muestra el selector attr zone igual a rooftop, 2 miembros coinciden, y lista bp-therm-002 y bp-therm-003, con el botón Guardar como grupo. Debajo, Grupos dinámicos guardados lista rooftop-units con la insignia dinámico, su selector y un botón Miembros." />
+<GuideShot id="browse-filter" alt="La pantalla Explorar con la familia Dispositivo seleccionada. En Facetas, Zone está en es rooftop y Floor se ignora. El panel Coincidencias muestra el selector attr zone igual a rooftop, 2 miembros coinciden, y lista Rooftop AHU 1 return air y Rooftop AHU 2 return air, cada uno con su ID debajo del nombre, con el botón Guardar como grupo. Debajo, Grupos dinámicos guardados lista Rooftop units con la insignia dinámico, su selector y un botón Miembros." />
 
 El selector se muestra tal como se guardará. Está escrito en CEL, el mismo lenguaje de expresiones que
 usan las reglas de detección.
@@ -145,7 +145,7 @@ Cuando el filtro coincide con lo que buscas, haz clic en **Guardar como grupo**.
 mostrar el selector y pide un **ID** (el botón de al lado genera uno) y un **Nombre** opcional. Haz
 clic en **Guardar grupo**.
 
-<GuideShot id="browse-save-group" alt="El panel Guardar como grupo dinámico, con el selector attr zone igual a offices, un campo ID con un botón para generarlo, un campo Nombre opcional y el botón Guardar grupo." />
+<GuideShot id="browse-save-group" alt="El panel Guardar como grupo dinámico, con el selector attr zone igual a offices, un campo Nombre opcional, un campo ID con un botón para generarlo y el botón Guardar grupo." />
 
 La plataforma vuelve a comprobar el selector al guardar y rechaza uno que no puede ejecutar de forma
 eficiente. Una vez guardado, el grupo aparece en **Grupos dinámicos guardados** de esa familia, con su

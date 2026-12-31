@@ -70,7 +70,7 @@ func draftWith(expr string) *dmmodel.ProfileResolution {
 		defs = append(defs, &dmmodel.MetricDefinition{Model: gorm.Model{ID: 2}, MetricKey: "heat", DataType: "DOUBLE",
 			Expression: sql.NullString{String: expr, Valid: true}})
 	}
-	if problems := dmmodel.CheckDraftCalculatedMetrics(defs); len(problems) > 0 {
+	if problems := dmmodel.CheckDraftCalculatedMetrics(defs, false); len(problems) > 0 {
 		panic(fmt.Sprint(problems))
 	}
 	r := dmmodel.NewProfileResolution(dmmodel.ProfileScope{}, defs)

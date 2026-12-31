@@ -21,7 +21,7 @@ un dispositivo. Los tipos de dispositivo se tratan en el
 
 Abre **Dispositivos** en la barra lateral y luego **Dispositivos** dentro de él.
 
-<GuideShot id="devices-list" alt="La página Dispositivos. Arriba a la derecha están los botones Exportar CSV, Importar, Creación masiva y Nuevo dispositivo. Debajo hay una tabla con las columnas Estado, Nombre, Tipo, Descripción y Creado. Doce filas muestran En línea y la primera, Boiler room thermostat, muestra un guion como estado. El tipo de todas las filas es Building Pulse Thermostat. El pie dice 'Mostrando 1–13 de 13 resultados' con los botones Anterior y Siguiente." />
+<GuideShot id="devices-list" alt="La página Dispositivos. Arriba a la derecha están los botones Exportar CSV, Importar, Creación masiva y Nuevo dispositivo. Debajo hay un campo de búsqueda, filtros de estado y de tipo de dispositivo y un botón para más filtros, y luego una tabla con las columnas Estado, Nombre, Tipo, Descripción, Aprovisionamiento y Creado. La primera fila, Boiler room thermostat, muestra un guion como estado; las siguientes muestran En línea. El tipo de todas las filas es Building Pulse Thermostat." />
 
 La lista muestra 20 dispositivos por página. Selecciona una fila para abrir la página de ese
 dispositivo. Las columnas son:
@@ -36,6 +36,7 @@ dispositivo. Las columnas son:
   dispositivo deshabilitado lleva el distintivo
   **Deshabilitado** junto a su nombre.
 - **Tipo**: el tipo de dispositivo, con los colores y el icono que se le dieron.
+- **Aprovisionamiento**: el perfil con el que el dispositivo se registró por sí mismo, si lo hizo.
 - **Descripción** y **Creado**.
 
 Cómo decide DeviceChain si un dispositivo está en línea se explica en
@@ -55,7 +56,7 @@ Cuando todas las réplicas de user-management se hayan actualizado, concede `dev
 
 Elige **Nuevo dispositivo**.
 
-<GuideShot id="devices-new" alt="El panel Nuevo dispositivo abierto sobre la lista. Tiene un selector Tipo de dispositivo, un campo ID con un botón para regenerarlo, un campo Nombre, un campo Descripción y un botón Crear dispositivo." />
+<GuideShot id="devices-new" alt="El panel Nuevo dispositivo abierto sobre la lista. Tiene un campo Nombre, un selector Tipo de dispositivo, un campo ID con un botón para regenerarlo, un campo Descripción, un selector del perfil de aprovisionamiento previsto sin elegir ninguno, una sección Alias con un botón para añadir uno y un botón Crear dispositivo." />
 
 1. Elige el **Tipo de dispositivo**.
 2. Escribe un **Nombre** y, si quieres, una **Descripción**.
@@ -265,8 +266,9 @@ eliminado, consulta [la recuperación de certificados](../concepts/device-certif
 
 Selecciona un dispositivo en la lista para abrir su página. La cabecera muestra el nombre del
 dispositivo, su ID (con un botón para copiarlo), su tipo y, si está deshabilitado, el
-distintivo **Deshabilitado**. A la derecha están **Deshabilitar** (o **Habilitar**) y
-**Eliminar**. Eliminar un dispositivo no se puede deshacer.
+distintivo **Deshabilitado**. También muestra si el dispositivo está en línea y desde cuándo, su último
+informe, y su cliente y su área. La estrella añade el dispositivo a tus favoritos. A la derecha están
+**Iniciar mantenimiento**, **Deshabilitar** (o **Habilitar**) y **Eliminar**. Eliminar un dispositivo no se puede deshacer.
 
 La página tiene seis pestañas. Una pestaña con varias secciones las muestra una debajo de otra: selecciona el título de una
 sección para abrirla o cerrarla. Una sección se carga al abrirla por primera vez y conserva lo que escribiste mientras está cerrada.
@@ -292,6 +294,8 @@ Abre un dispositivo con `device:read`. **Resumen** muestra su estado de conexió
 
 Al principio se muestran cuatro lecturas y hasta seis elementos de actividad reciente. Cada parte enlaza a su pestaña para ver más detalles. Con `alarm:read` puedes ver las alarmas activas. Con `alarm:write` también puedes elegir **Reconocer** en una alarma sin reconocer.
 
+<GuideShot id="device-detail-overview" alt="La pestaña Resumen de Lobby thermostat. Lecturas actuales muestra tarjetas de co2, humidity, setpoint y temperature, cada una con su valor, su antigüedad y una línea de tendencia de las últimas 6 horas. Al lado, Alarmas activas dice que no hay ninguna, y Tareas pendientes enumera una configuración pendiente de confirmación y una actualización de firmware en cola. Debajo están la Ubicación, Building 1, y la Actividad reciente con las últimas mediciones." />
+
 #### ¿Por qué no informa este dispositivo? {#device-silence}
 
 Mientras un dispositivo está sin conexión o nunca ha informado, **Resumen** empieza con **¿Por qué no informa este dispositivo?** Sigue una lectura desde el dispositivo hasta el valor guardado y se detiene en el primer problema, con un enlace al lugar donde se resuelve:
@@ -304,11 +308,13 @@ Mientras un dispositivo está sin conexión o nunca ha informado, **Resumen** em
 
 Un dispositivo conectado muestra la sección solo cuando lleva diez minutos sin que se guarde una lectura suya y sus eventos se rechazan. No la muestra un dispositivo que ha estado activo en los últimos diez minutos y nunca ha tenido una lectura guardada, como un rastreador que solo envía posiciones. Una credencial que falta o ha caducado es solo un posible motivo, porque quizá una integración envía por el dispositivo; por eso las comprobaciones siguientes también se hacen. Si la consola no puede hacer una comprobación, dice **Sin comprobar** y el motivo. Por ejemplo, un dispositivo detrás de una pasarela usa la credencial de la pasarela, y una conexión que no avisa de su final no se puede dar por perdida. Las comprobaciones de la credencial y de los eventos rechazados requieren `device:write`. Si no encuentra ningún problema en las comprobaciones que pudo hacer, nombra las que no pudo y ofrece **Reintentar** para las que fallaron. Entonces mira del lado del dispositivo: su alimentación, su red o la dirección a la que envía.
 
+<GuideShot id="device-silence" alt="La pestaña Resumen de Boiler room thermostat, que nunca ha enviado datos. La sección ¿Por qué no informa este dispositivo? enumera cinco comprobaciones: está habilitado, tiene una credencial válida, su conexión no se pudo comprobar, no se rechazó ningún evento suyo en las últimas 24 horas y sus claves de métrica no se pudieron comprobar. La conclusión propone revisar la alimentación, la red y la dirección a la que envía, y enlaza a cómo enviar datos." />
+
 ### Básico
 
 **Básico** contiene el tipo, el ID, el nombre y la descripción del dispositivo.
 
-<GuideShot id="device-detail-basic" alt="La página del dispositivo Lobby thermostat, ID bp-therm-001, de tipo Building Pulse Thermostat. Arriba a la derecha están los botones Deshabilitar y Eliminar. Las pestañas son Resumen, Lecturas y eventos, Alarmas, Comandos, Conexión y Detalles. En Detalles está abierta la sección Básico, con el Tipo de dispositivo, un campo ID atenuado con la nota 'El id del dispositivo; no se puede cambiar.', Nombre y Descripción, y un botón Guardar cambios." />
+<GuideShot id="device-detail-basic" alt="La página del dispositivo Lobby thermostat, ID bp-therm-001, de tipo Building Pulse Thermostat. La cabecera muestra que está En línea y desde cuándo, su último informe, su cliente y su área. Arriba a la derecha están una estrella rellena y los botones Iniciar mantenimiento, Deshabilitar y Eliminar. Las pestañas son Resumen, Lecturas y eventos, Alarmas, Comandos, Conexión y Detalles. En Detalles está abierta la sección Básico, con Nombre, el Tipo de dispositivo, un campo ID atenuado, Descripción, Alias y un botón Guardar cambios." />
 
 Puedes cambiar el tipo, el nombre y la descripción y elegir **Guardar cambios**. El ID no se
 puede cambiar.
@@ -358,7 +364,7 @@ Las facetas y Explorar tienen su propio capítulo.
 
 **Conectividad** muestra si el dispositivo está conectado y sus lecturas más recientes.
 
-<GuideShot id="device-detail-connectivity" alt="La sección Conectividad. La sección Conectividad muestra el distintivo En línea, el Origen de la presencia 'Inferido a partir de la actividad' y las filas Última conexión, Última actividad y Última desconexión, cuyas horas están ocultas en esta captura. La sección Últimas lecturas enumera las mediciones co2, humidity, setpoint y temperature, con sus valores y horas ocultos." />
+<GuideShot id="device-detail-connectivity" alt="La sección Conectividad. Muestra el distintivo En línea, el Origen de la presencia 'Inferido a partir de la actividad' y las filas Último informe de presencia, Última conexión, Última actividad y Última desconexión, cuyas horas están ocultas en esta captura. La Cronología de presencia dice que no se ha informado ninguna conexión ni desconexión de este dispositivo. Últimas lecturas enumera las mediciones co2, humidity, setpoint y temperature, con sus valores y horas ocultos." />
 
 - El distintivo dice **En línea**, **Desconectado** o **Fuera de línea**.
 - **Origen de la presencia** indica cómo se sabe. **Reportado por el transporte** significa que la
@@ -393,7 +399,7 @@ Las páginas se leen hasta el momento en que elegiste el intervalo, de modo que 
 desplazan las filas mientras paginas. Selecciona **Actualizar** para incluir los que llegaron
 después. Cambiar cualquier filtro vuelve a la primera página.
 
-<GuideShot id="device-detail-events" alt="La pestaña Lecturas y eventos: una tabla con las columnas Ocurrió, Tipo y Origen. Diez filas muestran el tipo Medición y el origen http1, con las horas ocultas en esta captura. Debajo se lee 'Mostrando los 10 eventos más recientes.'" />
+<GuideShot id="device-detail-events" alt="La pestaña Lecturas y eventos. Arriba están el intervalo de tiempo, con todo el historial seleccionado, y un botón para actualizar, después los tipos de evento, con todos seleccionados, y el filtro de la entidad a la que se registraron, sin restricción. Debajo, una tabla con las columnas Ocurrió, Tipo y Origen. Cada fila muestra el tipo Medición y el origen http1, con las horas ocultas en esta captura." />
 
 Cada fila muestra cuándo ocurrió el evento, su tipo (por ejemplo, una medición) y el origen por el
 que llegó. **Supervisión → Historial de eventos** busca de la misma forma en todos los
@@ -410,21 +416,20 @@ El enlace situado sobre la tabla abre la lista de alarmas del inquilino para las
 **Comandos** es donde envías un comando a este dispositivo concreto y sigues los comandos que ya
 se le enviaron.
 
-<GuideShot id="device-detail-commands" alt="La pestaña Comandos. Un selector Comando vacío, con la indicación de que ofrece los comandos que declara el perfil publicado del dispositivo, y un botón Emitir comando desactivado. Debajo, una tabla con las columnas En cola, Nombre, Estado y Resultado muestra un comando, set-setpoint, con el estado SENT y todavía sin resultado." />
+<GuideShot id="device-detail-commands" alt="La sección Comandos de la pestaña Comandos, con Configuración y Actualizaciones cerradas debajo. Un selector Comando vacío, con la indicación de que ofrece los comandos que declara el perfil publicado del dispositivo, y un botón Emitir comando desactivado. Debajo, una tabla con las columnas En cola, Nombre, Estado y Resultado muestra un comando, set-setpoint, con el estado Enviado y todavía sin resultado." />
 
 El selector **Comando** ofrece los comandos que declara el perfil del dispositivo. Elige uno y la
 consola muestra un formulario para sus parámetros.
 
-<GuideShot id="device-commands-parameter-form" alt="La pestaña Comandos con 'Set temperature setpoint (set-setpoint)' elegido. Aparecen dos campos de parámetro: setpoint, marcado como obligatorio, con la indicación 'Target temperature · in Cel · 10–30', y mode, un selector con la indicación 'Operating mode'. El botón Emitir comando ya está activado." />
+<GuideShot id="device-commands-parameter-form" alt="La sección Comandos con 'Set temperature setpoint (set-setpoint)' elegido. Aparecen dos campos de parámetro: setpoint, marcado como obligatorio, con la indicación 'Target temperature · in Cel · 10–30', y mode, un selector con la indicación 'Operating mode'. El botón Emitir comando ya está activado." />
 
 Rellena los parámetros y elige **Emitir comando**. El formulario comprueba cada valor con el
 perfil, por ejemplo el rango permitido, antes de enviar nada. Si el perfil no declara comandos,
 puedes escribir cualquier nombre de comando y, opcionalmente, una carga útil.
 
-La tabla de abajo enumera los comandos del dispositivo con su estado, como **QUEUED**, **SENT** o
-**SUCCESSFUL**, y el resultado que informó el dispositivo. Los estados se muestran en inglés,
-también en la consola en español. Un comando que aún no ha llegado al dispositivo (**QUEUED**,
-**HELD** o **PARKED**) tiene un botón **Cancelar**. Un comando ya enviado no se puede cancelar.
+La tabla de abajo enumera los comandos del dispositivo con su estado, como **En cola**, **Enviado** o
+**Exitoso**, y el resultado que informó el dispositivo. Un comando que aún no ha llegado al dispositivo
+(**En cola**, **Retenido** o **En espera**) tiene un botón **Cancelar**. Un comando ya enviado no se puede cancelar.
 
 Qué significa cada estado se explica en [Comandos](../concepts/commands.md#command-lifecycle), y
 [Enviar un comando](../guides/sending-commands.md) cubre cómo enviar uno y seguirlo. Para enviar un
@@ -435,7 +440,7 @@ comando a muchos dispositivos a la vez, usa un lote de comandos.
 **Configuración** muestra los ajustes que DeviceChain guarda para que el dispositivo los aplique,
 y si el dispositivo ya los aplicó.
 
-<GuideShot id="device-detail-configuration" alt="La sección Configuración. Un distintivo Pendiente y el texto de que la revisión #3 espera a aplicarse y el dispositivo no ha informado de ninguna revisión. Debajo están la Revisión deseada #3 con su resumen sha256, la Revisión informada 'Nunca ha informado' y guiones en Estado del informe, Informado y Última sincronización. Una tabla de Claves declaradas enumera setpoint (DOUBLE), schedule (STRING) y reportIntervalSeconds (LONG) con sus descripciones. 'Atributos compartidos no declarados' muestra floor y zone. Al final está el Documento deseado, una línea de JSON con schedule y setpoint." />
+<GuideShot id="device-detail-configuration" alt="La sección Configuración. Un distintivo Pendiente y el texto de que la revisión #3 espera a aplicarse y el dispositivo no ha informado de ninguna revisión. Debajo están la Revisión deseada #3 con su resumen sha256, la Revisión informada 'Nunca ha informado' y guiones en Estado del informe, Informado y Última sincronización. Una tabla de Claves declaradas enumera setpoint (DOUBLE), schedule (STRING) y reportIntervalSeconds (LONG) con sus descripciones. 'Atributos compartidos no declarados' muestra floor y zone. Siguen el Documento deseado, una línea de JSON con schedule y setpoint, el selector para copiar desde otro dispositivo y el historial de revisiones." />
 
 La configuración de un dispositivo es un pequeño documento construido a partir de sus atributos
 compartidos. Solo se incluyen las claves que declara su perfil. Cada cambio crea una nueva
@@ -489,13 +494,14 @@ actualizaciones. Se trata en el capítulo de actualizaciones remotas.
 
 **Credenciales** contiene lo que usa el dispositivo para demostrar quién es al conectarse.
 
-<GuideShot id="device-detail-credentials" alt="La sección Credenciales de Rooftop AHU 2 return air. Arriba, un formulario con un selector Tipo con el valor ACCESS_TOKEN, un campo Token de acceso con un botón Generar y un botón Agregar credencial. Debajo, una tabla enumera dos credenciales: MQTT_BASIC con el id rooftop-ahu-2 y la nota de que la contraseña está establecida y no se puede mostrar, habilitada, con los botones Establecer nueva contraseña y Eliminar; y ACCESS_TOKEN, cuyo id está oculto en esta captura, habilitada, con un botón Eliminar." />
+<GuideShot id="device-detail-credentials" alt="La sección Credenciales de Rooftop AHU 2 return air. Arriba, un formulario con un selector Tipo con el valor Token de acceso, un campo Token de acceso con un botón Generar y un botón Agregar credencial. Debajo, una tabla enumera dos credenciales, ambas habilitadas: Contraseña MQTT, con el id rooftop-ahu-2 y la nota de que la contraseña está establecida y no se puede mostrar, con los botones Establecer nueva contraseña y Eliminar; y Token de acceso, con la nota de que está establecido y no se puede mostrar, con botones para establecer uno nuevo y eliminarlo." />
 
 Hay tres tipos:
 
-- **ACCESS_TOKEN**: el dispositivo presenta un token. Pega el tuyo o elige **Generar**.
-- **MQTT_BASIC**: el dispositivo se conecta con un usuario y una contraseña.
-- **X509_CERTIFICATE**: el dispositivo presenta un certificado de cliente. Registras el certificado y nombras el ancla de confianza con la que debe encadenar (consulta [Aprovisionamiento y anclas de confianza](./provisioning-and-trust-anchors.md)).
+- **Token de acceso** (`ACCESS_TOKEN` en la API): el dispositivo presenta un token. Pega el tuyo o elige
+  **Generar**. **Establecer nuevo token** lo sustituye más adelante.
+- **Contraseña MQTT** (`MQTT_BASIC`): el dispositivo se conecta con un usuario y una contraseña.
+- **Certificado X.509** (`X509_CERTIFICATE`): el dispositivo presenta un certificado de cliente. Registras el certificado y nombras el ancla de confianza con la que debe encadenar (consulta [Aprovisionamiento y anclas de confianza](./provisioning-and-trust-anchors.md)).
 
 Elige el **Tipo**, rellena los campos y elige **Agregar credencial**. Un dispositivo puede tener
 más de una credencial. **Eliminar** quita una, y después el dispositivo ya no puede autenticarse
@@ -505,7 +511,7 @@ Una contraseña MQTT solo se muestra una vez: justo después de añadir la crede
 elegir **Establecer nueva contraseña** para cambiarla. La plataforma solo guarda un resumen de un
 solo sentido, así que nunca puede volver a mostrar la contraseña.
 
-<GuideShot id="device-credentials-shown-once" alt="La sección Credenciales con un recuadro destacado titulado 'Nueva contraseña establecida'. Pide copiarla ahora porque no se volverá a ver y la anterior ya no funciona; muestra el usuario rooftop-ahu-2 y la nueva contraseña con un botón para copiarla, y un botón Listo." />
+<GuideShot id="device-credentials-shown-once" alt="La sección Credenciales con un recuadro destacado titulado 'Nueva contraseña establecida'. Pide copiarla ahora porque no se volverá a ver y la anterior ya no funciona; muestra el usuario rooftop-ahu-2 y la nueva contraseña, oculta en esta captura, con un botón para copiarla, y un botón Listo." />
 
 Copia la contraseña, dásela al dispositivo y elige **Listo**. Cuando estableces una contraseña
 nueva, la anterior deja de funcionar en cuanto guardas.

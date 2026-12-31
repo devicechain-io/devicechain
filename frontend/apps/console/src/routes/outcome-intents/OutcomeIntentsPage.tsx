@@ -3,7 +3,9 @@
 
 import '@/i18n/lazy/outcomeIntents';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { Plus } from 'lucide-react';
 import { useAuth } from '@/auth/AuthProvider';
 import { Button } from '@/components/ui/button';
 import { DataTable, DataTableBody, DataTableCell, DataTableHead, DataTableHeaderCell, DataTableRow } from '@/components/ui/data-table';
@@ -35,9 +37,11 @@ export default function OutcomeIntentsPage() {
   const list = useQuery(() => access.read ? listOutcomeIntents({ after }) : Promise.resolve(null), [tick], [after, access.read]);
   const { runs, complete, refetch } = useRuns(access.runs, tick);
 
-  return <PageShell title={t('title')} description={t('description')} banner="devices">
+  return <PageShell title={t('title')} description={t('description')} banner="devices"
+    action={access.create && <Button asChild><Link to="new"><Plus />{t('create')}</Link></Button>}>
     <div className="space-y-4">
-      {access.stop && <StopPanel runs={runs?.lastRead} version={tick} linked={false} onStopped={reload} />}
+      {access.stop && <StopPanel runs={runs?.lastRead} version={tick} linked={access.read} onStopped={reload} />}
+      {access.superuser && <p className="text-sm text-muted-foreground">{t('superuserCreate')}</p>}
       {!access.read ? <p className="text-sm text-muted-foreground">{t('stopOnly')}</p> : <>
         {list.error && <ErrorState description={list.data ? t('staleRead', { reason: list.error }) : list.error} onRetry={list.refetch} />}
         {runs?.failure && <ErrorState description={t('runsFailed', { reason: runs.failure })} onRetry={refetch} />}
@@ -49,7 +53,7 @@ export default function OutcomeIntentsPage() {
             const own = runs?.rows.filter(run => run.token === row.token && run.version === row.version);
             return <DataTableRow key={`${row.token}@${row.version}`}>
               <DataTableCell>
-                <span className="font-medium">{row.token}</span>
+                <Link className="font-medium text-primary hover:underline" to={`${encodeURIComponent(row.token)}?version=${row.version}`}>{row.token}</Link>
                 <div className="text-xs text-muted-foreground">{t('version', { version: row.version })}</div>
               </DataTableCell>
               <DataTableCell className="whitespace-nowrap">{own && <StageBadge stage={stageOf(row, own, complete)} />}</DataTableCell>

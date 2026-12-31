@@ -15,7 +15,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 登录页先要求输入邮箱地址，之后才会要求其他信息。
 
-<GuideShot id="signin-identify" alt="控制台登录页。DeviceChain 徽标和“Sign in to the management console”下方是一张卡片，包含 Email 输入框、Continue 按钮和 Sign in with SSO 按钮。卡片下方有语言切换器，可选 English 和 Español。" />
+<GuideShot id="signin-identify" alt="控制台登录页。DeviceChain 徽标和“Sign in to the management console”下方是一张卡片，包含 Email 输入框、Continue 按钮和 Sign in with SSO 按钮。卡片下方有语言切换器，可选 English、Español、Deutsch 和简体中文。" />
 
 1. 输入邮箱地址，然后选择 **Continue**（继续）。
 2. 控制台会检查你的组织是否已为你的邮箱域名配置单点登录：
@@ -79,13 +79,14 @@ import GuideShot from '@site/src/components/GuideShot';
 
 你的姓名和邮箱地址位于侧边栏底部。选择它们即可打开用户菜单。
 
-<GuideShot id="user-menu" alt="控制台主页，左下角打开了用户菜单。菜单显示用户姓名和邮箱，一个带太阳、月亮和显示器图标的三选一主题控件，一个语言控件（已选 English，另有 Español），以及 Edit profile、Link single sign-on account 和 Sign out 三项。" />
+<GuideShot id="user-menu" alt="控制台主页，左下角打开了用户菜单。菜单显示用户姓名和邮箱，一个带太阳、月亮和显示器图标的三选一主题控件，一个包含 English、Español、Deutsch 和简体中文、已选 English 的语言控件，以及 Edit profile、Account security、Link single sign-on account 和 Sign out。" />
 
 在用户菜单中可以：
 
 - **更改主题。** 三个图标依次是 **Light**（浅色）、**Dark**（深色）和 **System**（跟随系统）。System 跟随你计算机的设置。
 - **更改语言**，与登录页相同。
 - **编辑个人资料**（见下文）。
+- **打开 Account security**（账号安全），开启[双重身份验证](#two-factor)。
 - **将账户关联到单点登录。** **Link single sign-on account**（关联单点登录账户）会把你现有的账户与组织的身份提供商关联起来，此后即可通过它登录。此操作需要最近一次密码登录，因此通过单点登录登录时不提供该选项。参见[关联](/concepts/single-sign-on#linking)。
 - **退出登录**，即 **Sign out**（退出登录）。退出登录后，下一次令牌刷新、租户选择或 API 会话状态检查都会发现该登录已结束，复制部署的实例同样如此。
 

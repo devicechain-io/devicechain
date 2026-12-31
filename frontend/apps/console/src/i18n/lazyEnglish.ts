@@ -22,3 +22,10 @@ import i18n from 'i18next';
 export function registerEnglish(namespace: string, catalog: Record<string, string>): void {
   i18n.addResourceBundle('en', namespace, catalog, true, true);
 }
+
+/**
+ * Loads a page together with the texts of a DEFERRED namespace (catalogLoaders.ts) in the language in
+ * use, so the page never shows English first. Texts that fail to load leave the page in English.
+ */
+export const withTexts = <T,>(namespace: string, page: () => Promise<T>): Promise<T> =>
+  Promise.all([page(), i18n.loadNamespaces(namespace)]).then(([loaded]) => loaded);

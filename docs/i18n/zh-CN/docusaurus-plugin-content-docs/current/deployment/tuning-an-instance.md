@@ -103,13 +103,14 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `intentExecutionPreview.enabled` | 是否允许已批准的意图更改设备（预览），默认关闭；租户管理员也必须允许，参见[允许一个已批准的意图执行](../guides/intents.md#acting-intents)。请在所有 device-management 和 automation Pod 都运行 v2.1 或更高版本后，通过一次独立升级启用 |
 | `fleetMembershipPreview.enabled` | 是否允许执行 `groups.membership` [批量变更](../guides/bulk-changes.md)（预览），默认关闭。请在所有 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
 | `delegatedAlarmAckPreview.enabled` | 是否允许客户的成员提出[告警确认](../reference/graphql-api.md)并由另一人批准（预览），默认关闭。请在所有 user-management 和 device-management Pod 都运行 v2.0 或更高版本后，通过一次独立升级启用 |
-| `outcomeIntentsPreview.enabled` | 结果意图（预览版）默认关闭。所有 automation 和 device-management Pod 都升级到 v2.2 或更高版本，且已启用可执行操作的意图后，才能开启。关闭后，有效许可会在大约五分钟内终止。请至少等待这段时间后再重新开启，否则已启动的结果意图可能会继续执行，而无需重新审核和启动。已发送的更改仍可能生效。 |
+| `outcomeIntentsPreview.enabled` | 结果意图（预览版）默认关闭。所有 automation 和 device-management Pod 都升级到 v2.2 或更高版本，且已启用可执行操作的意图后，才能开启。它们需要[自动化区域](./automation-area.md#enable)，并且每个租户还必须[允许审核](../guides/intents.md#intent-promotion-review)。关闭后，有效许可会在大约五分钟内终止。请至少等待这段时间后再重新开启，否则已启动的结果意图可能会继续执行，而无需重新审核和启动。已发送的更改仍可能生效。 |
 | `instance.config.infrastructure.messaging.envelopes.resolved`、`.inbound`、`.inboundLingerMillis` | 事件是否以信封形式写入，默认关闭 |
 | `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
 | `automationPackagesPreview.enabled` | 是否允许将已发布配置文件的告警规则导出为文件，并将该文件应用到另一个配置文件（预览），默认关闭。请在所有 Pod 都运行包含该功能的版本后启用 |
 | `consoleAssistantPreview.enabled` | 租户是否可以开启只读的控制台助手（预览），默认关闭。由租户管理员为本租户开启。请在所有 ai-inference 和 user-management Pod 都运行 v2.3 或更高版本后，通过一次独立升级启用 |
-| `gatewayConfigPreview.enabled` | device-management 是否通过设备所分配的网关下发该设备的配置（预览），默认关闭。在所有 Pod 和所有参与的边缘代理都运行包含该功能的版本之前，请保持关闭。之后通过一次独立升级启用，再在边缘代理上设置 `childConfiguration` |
+| `gatewayConfigPreview.enabled` | device-management 是否通过设备所分配的网关下发该设备的配置（预览），默认关闭。在所有 Pod 和所有参与的边缘代理都运行包含该功能的版本之前，请保持关闭。之后通过一次独立升级启用，再在边缘代理上设置 `childConfiguration`。启用后会新增 `gateway-desired` 流，它在每台持有副本的代理服务器上预留 128 MiB 的 JetStream 存储（使用 `--compact` 时为 16 MiB）：[容量表](./observability.md)中每秒 10,000 个事件的一行此时需要 23Gi。再次关闭后，该流及其预留会保留 |
+| `liveAveragesPreview.enabled` | 是否可以发布其计算指标按时间窗口求平均值的配置文件（预览），默认关闭。请在所有 Pod 都运行 v2.2 或更高版本后，通过一次单独的升级启用：只要仍有旧版本 Pod 在运行，或消息代理的存储卷容纳不下它新增的流（最多 1 GiB），`dcctl upgrade` 就会拒绝启用。关闭后会拒绝下一次发布；已发布的平均值继续运行，该流及其预留也会保留 |
 | `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
 | `eventSources.deviceHttps` | 供[带客户端证书的设备](../guides/device-x509.md#https)使用的 HTTPS 地址（预览）：开启它的 TLS Secret，以及其负载均衡器的注解和允许的来源范围。默认关闭 |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |

@@ -47,7 +47,9 @@ func leaseHolderDeployed(deployedAreas []string) bool {
 // because the alternative is that forgetting to annotate a new stream silently
 // removes it from the check.
 func streamIsDeployed(st streams.Stream, deployedAreas []string) bool {
-	if st.Dormant {
+	// An optional stream is absent while its feature is off, which this check cannot see. When it
+	// exists the instance prefix sweep checks its replicas, and its writer refuses to start without it.
+	if st.Dormant || st.Switch != "" {
 		return false
 	}
 	if len(deployedAreas) == 0 || len(st.Admins()) == 0 {

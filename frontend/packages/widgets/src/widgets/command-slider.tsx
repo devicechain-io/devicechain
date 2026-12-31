@@ -62,6 +62,7 @@ import {
   type CommandSender,
 } from '../command-control';
 import { Slider } from '../controls/slider';
+import { formatUnit } from '@devicechain/dashboards';
 
 type Bound = Extract<Binding, { ok: true }>;
 
@@ -153,7 +154,7 @@ export function CommandSlider({ widget, data, actions }: WidgetProps<CommandStre
         last={last}
         strings={sliderStrings}
         truncated={data.total > data.commands.length}
-        format={(v) => (typeof v === 'number' ? withUnit(v, binding.param.unit) : sliderStrings.noValue)}
+        format={(v) => (typeof v === 'number' ? withUnit(v, formatUnit(binding.param.unit)) : sliderStrings.noValue)}
         override={draft !== null
           ? (stepper ? sliderStrings.stepperUnsent : sliderStrings.unsent)
           : (sender.pending ? sliderStrings.sending : undefined)}
@@ -223,7 +224,7 @@ function SliderBody({
   scale: WidgetScale;
 }) {
   const range = binding.range!;
-  const unit = binding.param.unit;
+  const unit = formatUnit(binding.param.unit);
   // Read-only is `disabled`; in flight is only aria-disabled, so focus stays on the slider.
   const disabled = !sender.canSend;
   const busy = sender.pending;

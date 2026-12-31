@@ -28,9 +28,9 @@ import GuideShot from '@site/src/components/GuideShot';
 
 在侧边栏中选择 **Monitor → Dashboards**（仪表板）。
 
-<GuideShot id="dashboards-list" alt="Dashboards 页面，带有 Import dashboard 和 New dashboard 按钮。列出两个仪表板 Widget Lab — Stress 和 Widget Lab，每个都有描述、更新时间以及 Clone 和 Delete 操作。" />
+<GuideShot id="dashboards-list" alt="Dashboards 页面，带有 Import dashboard 和 New dashboard 按钮。列出两个仪表板 Widget Lab — Stress 和 Widget Lab，每个都有描述、更新时间以及 Share、Clone 和 Delete 操作。" />
 
-每一行显示仪表板的名称、描述和最近更新时间。选择某一行即可打开。**Clone**（克隆）会以新 ID 复制一份，**Delete**（删除）会在你确认后删除仪表板，删除无法撤销。
+每一行显示仪表板的名称、描述和最近更新时间。选择某一行即可打开。**Share**（共享）决定谁可以打开它，**Clone**（克隆）会以新 ID 复制一份，**Delete**（删除）会在你确认后删除仪表板，删除无法撤销。
 
 ## 创建仪表板 {#creating-a-dashboard}
 
@@ -95,7 +95,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 打开仪表板会以实时数据显示它。
 
-<GuideShot id="dashboard-view" alt="查看模式下的 Widget Lab 仪表板。页眉有时间范围 15m、1h（已选中）、6h、24h 和 7d，一个 Pause 按钮，一个 Live 指示器，以及 Preview、Export、History、Edit 和 Delete 按钮。组件包括标题标签、wl-sensor-01 温度的最新值卡片和仪表、wl-zone-01 的 Active alarms 计数、一张图片、标有 15m 的 Temperature and humidity 图表，以及列出 battery、humidity、pressure 和 temperature 的 Latest values 表。" />
+<GuideShot id="dashboard-view" alt="查看模式下的 Widget Lab 仪表板。页眉有时间范围 15m、1h（已选中）、6h、24h 和 7d，以及 Custom range、一个 Pause 按钮、一个 Live 指示器、显示 Container 的预览宽度选择器，以及 Preview、Export、History、Share、Edit 和 Delete 按钮。组件包括标题标签、wl-sensor-01 温度的最新值卡片和仪表、Zone 1 的 Active alarms 计数、一张图片、标有 15m 的 Temperature and humidity 图表，以及列出 battery、humidity、pressure 和 temperature 的 Latest values 表。" />
 
 顶部：
 
@@ -105,6 +105,8 @@ import GuideShot from '@site/src/components/GuideShot';
 - **Preview**（预览）用生成的数据替换实时数据（参见[用合成数据预览](#previewing-with-synthetic-data)）。
 - **Export**（导出）复制或下载仪表板（参见[导出](#exporting)）。
 - **History**（历史）打开版本历史（参见[版本](#versions)）。
+- **Share**（共享）决定谁可以打开仪表板。
+- 宽度列表（初始为 **Container**，容器）显示仪表板在较窄屏幕上的样子。
 - **Edit**（编辑）切换到编辑器。
 - **Delete** 删除仪表板。
 
@@ -130,7 +132,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 测试租户的 *Widget Lab* 仪表板包含每种内置组件各一个。页面再往下：
 
-<GuideShot id="dashboard-gauges" alt="wl-sensor-01 上的指示类组件：温度的线性仪表和温度计，刻度上标出了各自的阈值区间；按湿度百分比填充的 Tank level 液位仪表；显示电量的 Battery 图标；显示 Normal 的状态灯；信号格；显示 Off 的 Powered 灯；下方还有一个罗盘和两个进度环。" />
+<GuideShot id="dashboard-gauges" alt="wl-sensor-01 上的指示类组件：温度的线性仪表和温度计，刻度上标出了各自的阈值区间；按湿度百分比填充的 Tank level 液位仪表；显示电量的 Battery 图标；状态灯；信号格；Powered 灯；下方还有一个罗盘和两个进度环。" />
 
 线性仪表、液位仪表、电池、状态灯、信号格、罗盘和进度环各显示一台设备的一个测量值。阈值会在刻度上标出各自的区间，如上图中的线性仪表和温度计；读数落在正常区间以外的任何区间时，会显示该区间的颜色。
 
@@ -163,7 +165,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 当数据源提供显示名称时，组件副标题、告警表和对比图例会使用该名称。提示中会保留原始 ID 或键。数据源提供单位时，告警值会附带该单位。没有设备需要关注时，设备群计数会以中性色显示，例如 *0 / 8*。
 
-<GuideShot id="dashboard-fleet-table" alt="wl-zone-01 的 Sensors in the zone 车队表格：每台设备一行（wl-sensor-01 和 wl-sensor-03），列为按其排序的 Temperature (C)、Humidity (%) 和 Battery (%)，每个值都带有其时长。下方是一个较小的车队表格和一个 Temperature by sensor 柱状图。" />
+<GuideShot id="dashboard-fleet-table" alt="Zone 1 的 Sensors in the zone 车队表格：每台设备一行（wl-sensor-01 和 wl-sensor-03），列为按其排序的 Temperature (C)、Humidity (%) 和 Battery (%)，每个值都带有其时长。下方是一个较小的车队表格和一个 Temperature by sensor 柱状图。" />
 
 车队表格为设备组中的每台设备显示一行，为每个测量显示一列。点击列标题即可按该列排序。其设置见[配置组件](#configuring-a-widget)。
 
@@ -215,9 +217,9 @@ SCADA 符号是绑定到一台设备某个测量值的工艺符号，按该测�
 
 ## 在画布上编辑 {#editing-on-the-canvas}
 
-**Edit** 会把仪表板变成画布。按钮变为 **Undo**（撤销）、**Redo**（重做）、**Add widget**（添加组件）、**Paste**（粘贴）、**Preview**、**Export**、**History**、**Save**（保存）和 **Done**（完成），同时出现一个布局设置栏。
+**Edit** 会把仪表板变成画布。按钮变为 **Undo**（撤销）、**Redo**（重做）、**Add widget**（添加组件）、**Paste**（粘贴）、**Preview**、**Export**、**History**、**Broadcast show**（场景轮播）、**Share**、**Save**（保存）和 **Done**（完成），同时出现一个布局设置栏。
 
-<GuideShot id="dashboard-edit" alt="编辑模式下的 Widget Lab 仪表板。页眉显示 Live 指示器、Undo 和 Redo、Add widget、Paste、Preview、Export、History、不可用的 Save 和 Done。设置栏显示 Title Widget Lab、Columns 12、Min cell 56、Gutter 8、Padding 0、Size Fill area、Time range 1h 和 Density Comfortable。组件在画布上带有轮廓，各自显示最新读数。" />
+<GuideShot id="dashboard-edit" alt="编辑模式下的 Widget Lab 仪表板。页眉显示 Live 指示器、Undo 和 Redo、Add widget、Broadcast show、Paste、预览宽度选择器、Preview、Export、History、Share、不可用的 Save 和 Done。设置栏显示 Title Widget Lab、Columns 12、Min cell 56、Gutter 8、Padding 0、Size Fill area、Time range 1h、Density Comfortable、Palette Standard、Board look Flat、一个用于仪表板下载的复选框和 Page layout Standard page。下方是 States 按钮和 Breakpoint 选择器，再往下是画布，其中的组件各自显示最新读数。" />
 
 - **Title**（标题）是仪表板的名称。
 - **Columns**（列数）、**Min cell**（最小单元格）、**Gutter**（间隔）和 **Padding**（边距）设置组件吸附的网格。单元格是正方形，会拉伸以填满宽度；**Min cell** 是单元格允许的最小尺寸（像素）。**Gutter** 是单元格之间的间距，**Padding** 是仪表板四周的边距。
@@ -247,11 +249,11 @@ SCADA 符号是绑定到一台设备某个测量值的工艺符号，按该测�
 
 **Add widget** 会打开组件菜单，按各组件的用途分组。
 
-<GuideShot id="dashboard-add-widget" alt="编辑模式下打开的 Add widget 菜单，显示其 Telemetry 分组：Timeseries chart 6×4、Latest card 3×2、Gauge 3×3、Table 6×3、Linear gauge 4×3、Level gauge 3×4、Battery 3×2、Status light 2×2、Signal bars 2×2、Compass 4×4、Progress ring 3×3、Stat card 3×3、Bar chart 6×4、Pie chart 4×4 和 Fleet table 12×6。每个条目显示其 ID 和版本（例如 timeseries-chart · v1.0.0）以及以单元格计的尺寸。" />
+<GuideShot id="dashboard-add-widget" alt="编辑模式下打开的 Add widget 菜单，显示其 Telemetry 分组：Timeseries chart 6×4、Latest card 3×2、Gauge 3×3、Table 6×3、Linear gauge 4×3、Level gauge 3×4、Battery 3×2、Status light 2×2、Signal bars 2×2、Compass 4×4、Progress ring 3×3、Stat card 3×3、Fleet total 3×3 和 Bar chart 6×4。列表在下方继续。每个条目显示其 ID 和版本（例如 timeseries-chart · v1.0.0）以及以单元格计的尺寸。" />
 
 | 分组 | 组件 |
 |---|---|
-| Telemetry（遥测） | Timeseries chart（时序图表）、Latest card（最新值卡片）、Gauge（仪表）、Table（表格）、Linear gauge（线性仪表）、Level gauge（液位仪表）、Battery（电池）、Status light（状态灯）、Signal bars（信号格）、Compass（罗盘）、Progress ring（进度环）、Stat card（统计卡片）、Bar chart（柱状图）、Pie chart（饼图）、Fleet table（车队表格）、Fleet count（车队计数）、Device status（设备状态）、Online doughnut（在线环形图）、History table（历史表格）、Status grid（状态网格）、State timeline（状态时间线）、Scada symbol（SCADA 符号） |
+| Telemetry（遥测） | Timeseries chart（时序图表）、Latest card（最新值卡片）、Gauge（仪表）、Table（表格）、Linear gauge（线性仪表）、Level gauge（液位仪表）、Battery（电池）、Status light（状态灯）、Signal bars（信号格）、Compass（罗盘）、Progress ring（进度环）、Stat card（统计卡片）、Bar chart（柱状图）、Pie chart（饼图）、Fleet table（车队表格）、Fleet count（车队计数）、Fleet total（设备群总计）、Device status（设备状态）、Online doughnut（在线环形图）、History table（历史表格）、Status grid（状态网格）、State timeline（状态时间线）、Scada symbol（SCADA 符号） |
 | Static（静态） | Label（标签）、Image（图片） |
 | Alarms（告警） | Alarm table（告警表）、Alarm count（告警计数）、Alarm severity（告警严重级别） |
 | Control（控制） | Command button（命令按钮）、Command slider（命令滑块）、Command toggle（命令开关） |
@@ -277,6 +279,9 @@ SCADA 符号是绑定到一台设备某个测量值的工艺符号，按该测�
 - **Min**（最小值）和 **Max**（最大值）（时序图表）：数值轴的两端。留空时由图表自行选择范围，即使读数从未接近零，范围也会从零开始。设置它们可以框定真正重要的读数：92 °C 的发动机在 70 到 130 的轴上，位置正好能看到上方的过热线，而不是贴在图表顶部的一条平线。端点从不截断：超出端点的读数或阈值会让轴扩展以容纳它，因此绘制的内容不会落在图表之外。
 - **Mark alarms**（标记告警）和 **Mark commands**（标记命令）（时序图表）：默认均关闭。**Mark alarms** 会把图表所绑定设备的告警画在读数之上：从告警触发到告警清除（仍处于活动状态时延伸到右边缘）绘制一条淡色带，色带上沿有一条细条，并在触发处画一条线，颜色对应严重程度。没有自身严重程度的告警，以及告警清除处的那条线，使用中性色绘制，因为仪表板上的颜色只表示严重程度。**Mark commands** 会在每条命令发送给设备的时刻画一条中性色虚点线，标注命令名称，结果已知时还会标注结果（成功、失败、超时等）。悬停或轻触标记可以看到相同内容的文字说明。图表下方的 **Events in this range**（此范围内的事件）会展开所有标记的列表，可以用键盘访问。标记跟随仪表板的时间范围和暂停状态，并且只读取该图表自己的设备。时间范围可以是任意久远的过去。最多绘制最新的 30 个事件，图表会准确写明该范围内还有多少个未绘制（“N more not shown”，还有 N 个未显示）。告警清除后再次触发时，只从最近一次触发开始绘制，因为平台对每个告警只保存一条记录。**Alarms to mark**（要标记的告警，时序图表）决定绘制哪些告警。*Only this chart's measurements*（仅此图表的测量）是新图表的默认值：只绘制与图表所绘测量相关的告警，因此轮胎气压告警不会给发动机温度图表染色。与其他测量相关的告警，或平台无法关联到某个测量的告警，不会被绘制，而是列在图表下方的 **Other alarms on this device**（此设备上的其他告警）中。*Every alarm on the device*（设备上的所有告警）会全部绘制，与此选项出现之前保存的图表一致。回放录制内容时，如果录制中包含告警或命令，标记来自录制内容；没有的通道，图表会说明“不在此录制中”。
 - **Mark notes**（标记备注，时序图表）：默认关闭。绘制固定在此仪表板或该图表所绑定设备上的[备注](../concepts/dashboards.md#chart-notes)：时刻显示为一条虚线，时间段显示为两条虚线之间的淡色带。完整文字、时间和作者列在图表下方的 **Events in this range**（此范围内的事件）中，备注与其他事件共用最多绘制 30 个的上限。图表每分钟查找一次新备注。备注在控制台或 `/dash` 中查看仪表板时显示，编辑时不显示，公开链接上也从不显示。图表下方的 **Add note**（添加备注）会打开一个对话框，可填写文字、时刻或时间段（采用浏览器的时区），并选择备注针对整个仪表板还是仅针对此设备。只有可以编写备注时才会显示该按钮，需要 `alarm:write` 或 `dashboard:write`。你自己的备注在事件列表中带有 **Edit**（编辑）；可以编辑仪表板的人能删除任何备注。
+
+  <GuideShot id="dashboard-notes" alt="Lobby climate 仪表板。Temperature 图表标出两条备注：两条虚线之间的浅色区段表示前门敞开的时段，一条虚线表示更换空气滤网的时刻。图表下方是 Events in this range (2) 和 Add note 按钮。旁边是 Latest values 表。" />
+
 - **Statistic**（统计量，统计卡片）：显示跨度内的哪个数值：平均值（默认）、最小值、最大值、总和、读数个数，或最新读数。卡片会在数值下方写出统计量及其覆盖的跨度，例如“Maximum · 1h”。同一个 **Time span** 设置可以把卡片固定在自己的跨度上。卡片无法得出数值时（数据源无法计算聚合、读取失败，或跨度内没有读数），会说明原因，而不会显示一个它没能算出的数字。没有读数的跨度，其读数个数为 0。
 - **Show trend**（显示趋势，统计卡片）：默认关闭。开启后，卡片会在数值下方用一条细的中性色线绘制该测量在其跨度内的趋势，跨度图表的每个分桶对应一个点，所绘统计量即卡片显示的统计量（最新读数卡片绘制各分桶的平均值）。读数中的空缺在线上也是空缺，单个点绘制为一个圆点，没有读数的跨度则什么也不绘制。无论是否开启，数值都是同一个数字。
 - **Maximum reading age**（读数最长时效，设备群总计）：设备的最新读数最多可以有多旧（以秒计）才仍计入总计。更旧的读数会在数值下方的覆盖情况行中算作已过期。范围从 60 秒到一周，默认一小时。

@@ -31,6 +31,8 @@ const (
 	WriterPresence PublishWriter = "presence"
 	// WriterSparkplug is a sparkplug-ingest source.
 	WriterSparkplug PublishWriter = "sparkplug"
+	// WriterAverages is event-processing's writer of calculated averages.
+	WriterAverages PublishWriter = "averages"
 )
 
 // publishWriters is the whole vocabulary; a name outside it is refused at construction.
@@ -40,6 +42,7 @@ var publishWriters = map[PublishWriter]bool{
 	WriterExternalMqtt: true,
 	WriterPresence:     true,
 	WriterSparkplug:    true,
+	WriterAverages:     true,
 }
 
 // refuseUnknownWriter refuses a writer name outside the vocabulary, the empty name included,

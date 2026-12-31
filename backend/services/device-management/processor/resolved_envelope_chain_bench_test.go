@@ -103,7 +103,7 @@ func chainArm(b *testing.B, servers []*natsserver.Server, instance string, k, ra
 		events: 0, api: instantApi{}, authMode: config.AuthModeOptional,
 	})
 	if k > 1 {
-		rounds, err := p.nmgr.NewRoundPublisher(streams.ResolvedEvents)
+		rounds, err := p.nmgr.NewRoundPublisher(streams.ResolvedEvents, messaging.WriterResolution)
 		if err != nil {
 			b.Fatal(err)
 		}

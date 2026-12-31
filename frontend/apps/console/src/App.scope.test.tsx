@@ -94,7 +94,7 @@ const SCOPES = [['customer:acme'], ['group:north'], ['customer:acme', 'group:nor
 const cases = (paths: string[]) => SCOPES.flatMap((scope) => paths.map((path) => [path, scope] as [string, string[]]));
 
 describe('the route guard for a scoped member', () => {
-  it.each(cases(['/customers', '/members', '/roles/new', '/device-types', '/device-groups', '/audit', '/bulk-changes/rollout', '/outcome-intents']))(
+  it.each(cases(['/customers', '/members', '/roles/new', '/device-types', '/device-groups', '/audit', '/bulk-changes/rollout', '/outcome-intents', '/outcome-intents/room-201']))(
     'sends a scoped member home from %s (scope %j)',
     async (path, scope) => {
       visit(path, scope);

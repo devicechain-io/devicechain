@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -193,9 +194,24 @@ func TestOutcomeForeignDigestIsMissing(t *testing.T) {
 func TestOutcomeWithdrawalRetriesLostReply(t *testing.T) {
 	api, f, _, sender, _ := approvedOutcome(t)
 	ctx, digest := tenantCtx(tenantA), sender.got.ReviewDigest
-	sender.revokeErr = context.DeadlineExceeded
-	require.ErrorIs(t, api.RevokeOutcomeApproval(ctx, digest, person), context.DeadlineExceeded)
-	require.Equal(t, digest, sender.revoked)
+	for _, cause := range []error{
+		context.DeadlineExceeded, ErrSeamUnserved, &SeamError{Code: SeamBusy},
+		errors.New(`Post "http://device-management:8080/graphql": dial tcp 10.0.0.1:8080: connect: connection refused`),
+		errors.New("device-management refused revokeOutcomeOffer: OFFER_UNAVAILABLE"),
+	} {
+		sender.revoked, sender.revokeErr = "", cause
+		// The served call, which passes the withdrawn receipt on beside the refusal.
+		out, err := api.RevokeIntentApproval(ctx, "a", "outcome:"+digest, person)
+		refusal := wantCode(t, err, CodeWithdrawalUnconfirmed)
+		require.Equal(t, "the review is withdrawn here, but it is not confirmed that device-management stopped; repeat it", refusal.Message)
+		require.NotErrorIs(t, err, cause)
+		require.Equal(t, "REVOKED", out.State)
+		require.Equal(t, digest, sender.revoked)
+	}
+	seam := api.Seam
+	api.Seam = nil
+	wantCode(t, api.RevokeOutcomeApproval(ctx, digest, person), CodeWithdrawalUnconfirmed)
+	api.Seam = seam
 	first, err := api.OutcomeReview(ctx, digest)
 	require.NoError(t, err)
 	require.Equal(t, new(person), first.RevokedBy)

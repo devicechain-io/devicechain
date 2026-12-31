@@ -1324,7 +1324,9 @@ type Mutation {
         """The digest of the approved review."""
         approvalDigest: String!
     ): IntentExecutionTerms!
-    """Preview. Revokes a review and all of its rounds regardless of current journal retention. Requires a person with tenant-wide intent:write."""
+    """Preview. Revokes a review and all of its rounds regardless of current journal retention. Requires a person with tenant-wide intent:write.
+    When it is not confirmed that what acts under the review of an outcome intent has stopped, the review is withdrawn
+    and the call is refused WITHDRAWAL_UNCONFIRMED: repeat it."""
     revokeIntentApproval(
         """The intent's token."""
         token: String!

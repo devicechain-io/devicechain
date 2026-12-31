@@ -141,6 +141,8 @@ func TestMinIOObjectRestore(t *testing.T) {
 	for key, body := range sourceObjects {
 		putObject(t, admin, source, key, body, "application/octet-stream")
 	}
+	planKey, picture := buildingPlan(t)
+	putObject(t, admin, source, planKey, picture, "image/png")
 	putObject(t, admin, source, "sample/acme/branding/badge.png", "png bytes", "image/png")
 
 	seed, _ := restoreServer(t)
@@ -164,8 +166,11 @@ func TestMinIOObjectRestore(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v\n%s", err, progress.String())
 		}
-		if res != (ObjectRestore{Written: 4}) {
+		if res != (ObjectRestore{Written: 5}) {
 			t.Fatalf("result %+v", res)
+		}
+		if got, ct := getObject(t, admin, dest, planKey); got != picture || ct != "image/png" {
+			t.Fatalf("restored building plan differs or has wrong type %q", ct)
 		}
 		for key, body := range sourceObjects {
 			if got, _ := getObject(t, admin, dest, key); got != body {
@@ -179,7 +184,7 @@ func TestMinIOObjectRestore(t *testing.T) {
 
 	t.Run("a re-run writes nothing", func(t *testing.T) {
 		res, err := plan.ApplyObjects(context.Background(), export(dest), target, false, nil)
-		if err != nil || res != (ObjectRestore{Matched: 4}) {
+		if err != nil || res != (ObjectRestore{Matched: 5}) {
 			t.Fatalf("re-run %+v: %v", res, err)
 		}
 	})
@@ -213,7 +218,7 @@ func TestMinIOObjectRestore(t *testing.T) {
 			t.Fatalf("refused restore still wrote: %q", got)
 		}
 		res, err := plan.ApplyObjects(context.Background(), export(dest), target, true, nil)
-		if err != nil || res != (ObjectRestore{Written: 1, Matched: 3}) {
+		if err != nil || res != (ObjectRestore{Written: 1, Matched: 4}) {
 			t.Fatalf("overwrite %+v: %v", res, err)
 		}
 		if got, _ := getObject(t, admin, dest, "sample/acme/ota/firmware-1"); got != "firmware one" {

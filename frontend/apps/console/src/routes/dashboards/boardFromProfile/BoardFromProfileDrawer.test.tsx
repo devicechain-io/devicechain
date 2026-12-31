@@ -185,6 +185,22 @@ describe('BoardFromProfileDrawer', () => {
     expect(screen.getByText(/Built from the profile's draft/)).toBeTruthy();
   });
 
+  it('builds nothing on a draft metric that only works on stored readings, and names it', async () => {
+    vi.mocked(listDevices).mockResolvedValue(asReturn({ results: [] }));
+    vi.mocked(listMetricDefinitions).mockResolvedValue(
+      asReturn([draftMetric('temperature'), draftMetric('twice', { calculated: true, historyOnly: false }), draftMetric('mean', { calculated: true, historyOnly: true })]),
+    );
+    renderDrawer();
+    expect(await screen.findByText('2 measurement cards')).toBeTruthy();
+    expect(screen.getByText(/only work on stored readings so far \(Preview\): mean\./)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('token'), { target: { value: 'b' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create draft and open editor' }));
+    await waitFor(() => expect(createDashboard).toHaveBeenCalled());
+    const board = vi.mocked(createDashboard).mock.calls[0][0].definition ?? '';
+    expect(board).toContain('twice');
+    expect(board).not.toContain('mean');
+  });
+
   it('refuses a profile with no measurements, with no way to create', async () => {
     vi.mocked(listDevices).mockResolvedValue(asReturn({ results: [] }));
     vi.mocked(listMetricDefinitions).mockResolvedValue(asReturn([]));

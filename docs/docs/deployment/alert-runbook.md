@@ -663,7 +663,7 @@ device-state is discarding events it could not apply to live device state
 
 Device-state affinity relay found missing source work on ‹value›
 
-**What it means and what to do.** Dormant in v1.13: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
+**What it means and what to do.** Dormant: this alert exists only on an instance with device-state affinity on, which cannot serve in this release (keep projection.deviceAffinity off). Where it is on, a resolved event the affinity relay had not yet checkpointed disappeared from its source stream (retention or a purge removed it), and no recorded tenant erasure accounts for it. The relay stops that source rather than skip work it never delivered, so device-state stops advancing for the devices on it. Check the source stream's retention and storage limits and whether anything purged it.
 
 ## `devicechain.edge`
 
@@ -798,6 +798,14 @@ the failed-event replay resolver probe was denied
 **What it means and what to do.** The broker refuses the login that failed-event replay uses, so replays wait and none is written. Live events are not affected. Run dcctl upgrade for this instance without --skip-infrastructure, which writes the grants again, or switch replay off with --failed-event-replay=false.
 
 ## `devicechain.event-processing`
+
+### DetectAveragePartitionFull {#detectaveragepartitionfull}
+
+**Severity:** `warning` · **Rule group:** `devicechain.event-processing`
+
+A live average partition has reached its limit
+
+**What it means and what to do.** A live average partition has held its full allocation of readings or windows for five minutes. Some devices may receive no average. Check the resource label and devicechain_eventprocessing_detect_average_missed by reason. Reduce the reading rate or the number of active device windows on this partition, then check that usage drops below capacity.
 
 ### DetectCheckpointsStalledWithBacklog {#detectcheckpointsstalledwithbacklog}
 
@@ -1299,7 +1307,7 @@ Fail-open MQTT capture accounting is uncovered
 
 MQTT capture sequence gap suspected
 
-**What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. During the rolling upgrade, the alert accepts counts from v1.12 pods and committed incident lower bounds from v1.13 pods. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
+**What it means and what to do.** Fail-open MQTT capture accounting detected a conservative sequence shortfall in the last 15 minutes. Open Ingest for the latest timing range and accounting coverage. Check capture leadership and quorum, then check broker logs, CPU, and storage for repeated elections or slow writes.
 
 ### MqttCaptureGapUnestimated {#mqttcapturegapunestimated}
 

@@ -13,7 +13,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 ## 围栏列表 {#the-geofence-list}
 
-列表显示每个围栏的名称和 ID、角点数量和创建日期。点击某一行即可打开该围栏。
+列表显示每个围栏的名称和 ID、角点数量、高度限制和创建日期。点击某一行即可打开该围栏。
 
 <GuideShot id="geofences-list" alt="Geofences 列表，只有一个围栏 acme-campus，名称为 Acme campus perimeter，有 4 个角点。右上角有“New geofence”按钮。" />
 
@@ -23,9 +23,11 @@ import GuideShot from '@site/src/components/GuideShot';
 
 - **ID**：规则用来指代该围栏的标识符，例如在 `geo.inFence("acme-campus")` 中。旁边的按钮会按实例的模式生成一个。围栏创建后 ID 不可更改。
 - **Name**（名称）和 **Description**（描述）：自由文本，可随时修改。
+- **How to describe the fence**（围栏的描述方式），仅在启用局部坐标系时显示：**Draw on the map**（在地图上绘制），或 **Box in a local frame**（局部坐标系中的长方体，参见[长方体围栏](../concepts/geofencing.md#box-fence)）。
 - **Boundary**（边界）：在地图上绘制的形状。
+- **Limit by height**（按高度限制），可选：围栏覆盖的最低和最高高度。
 
-<GuideShot id="geofences-new" alt="New geofence 抽屉：ID、Name 和 Description 字段位于覆盖欧洲和非洲的 Boundary 地图上方。地图下方的计数器显示 0 of 511 corners，旁边有 Undo last point 和 Clear all points 按钮，以及一个折叠的 Basemap 区域。" />
+<GuideShot id="geofences-new" alt="New geofence 抽屉：Name、ID 和 Description 字段，Draw on the map（已选中）与 Box in a local frame 之间的选择，以及覆盖欧洲和非洲的 Boundary 地图。地图下方的计数器显示 0 of 511 corners，旁边有 Undo last point 和 Clear all points 按钮。再往下是 Limit by height 复选框和一个折叠的 Basemap 区域。" />
 
 绘制边界的步骤：
 
@@ -68,7 +70,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 **History**（历史）选项卡可显示此围栏在任一版本下的样子。使用 **Older**（更早）和 **Newer**（更新），或直接输入版本号。查看最新版本时会显示 **Current**（当前）。所选版本下存储的形状以实线绘制，围栏当前的形状则以虚线绘制在其后，便于比较。
 
-<GuideShot id="geofence-history" alt="Acme campus perimeter 围栏的 History 选项卡。Fence set version 控件显示 1，带有 Older 和 Newer 按钮以及 Current 标签。方形边界绘制在内置世界地图上，版本 1 为实线，当前形状为虚线，下方有图例。" />
+<GuideShot id="geofence-history" alt="Acme campus perimeter 围栏的 History 选项卡。Fence set version 控件显示 1，带有 Older 和 Newer 按钮以及 Current 标签。方形边界绘制在芝加哥市中心的街道地图上，版本 1 为实线，当前形状为虚线，下方有图例。" />
 
 History 地图使用与 Basic 标签页相同的底图（先用浏览器覆盖设置，再用租户底图，二者都没有时使用不带瓦片的内置世界地图），因此过去的形状不会显示在另一张地图上。
 

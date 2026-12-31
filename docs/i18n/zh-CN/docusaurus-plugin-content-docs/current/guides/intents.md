@@ -4,7 +4,7 @@ title: 读取和更改意图
 
 # 读取和更改意图
 
-使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。这些命令需要启用自动化区域。意图会观察并报告将会进行的更改。一项默认关闭的预览功能允许租户管理员让[一个已批准的意图执行](#acting-intents)。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
+使用 `dcctl intent list`、`get TOKEN` 和 `versions TOKEN` 读取意图，使用 `create`、`edit`、`publish`、`rollback`、`suspend`、`resume` 和 `retire` 更改意图。配置意图通过 GraphQL 和 `dcctl` 管理，仅限命令行（command line only）。结果意图（预览版）在控制台中有自己的页面：**运维 > 结果意图**。结果意图的试运行只计入设备以自身身份发送的读数，即设备使用自己的登录信息、证书或凭据登录平台后发送的读数；通过网关、集成、Sparkplug 或 LwM2M 到达的读数不计入，更换设备的物理单元之后，通过普通 MQTT 登录发送的读数也不计入。这些命令需要启用自动化区域。意图会观察并报告将会进行的更改。一项默认关闭的预览功能允许租户管理员让[一个已批准的意图执行](#acting-intents)。已发布的意图会被评估，其将会进行的更改以[状态、计划和影子报告](#shadow-evaluation)的形式提供。要运行它们所在的区域，参见[运行自动化区域](../deployment/automation-area.md)。
 
 ## 意图是什么，不是什么 {#what-an-intent-is}
 

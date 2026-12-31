@@ -6,10 +6,13 @@ package product
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/devicechain-io/dc-microservice/userclient"
 )
 
 // These tests pin the failure modes an independent review of the first cut found. Each one
@@ -77,6 +80,91 @@ func TestRepublishFinishesWhatAFailedPublishLeftBehind(t *testing.T) {
 	apply(t, f, dir, r)
 	if after := f.profiles["thermostat"]["_active"].(map[string]any)["version"]; after == before {
 		t.Fatal("--republish did not publish")
+	}
+}
+
+// A server that cannot publish a time-window average refuses the publish AFTER the draft was
+// written, and the retry then sees nothing to do. So the plan itself refuses, every time.
+func TestAWindowAverageIsRefusedBeforeAnyWriteUnlessDraftsOnly(t *testing.T) {
+	f, dir := seeded(t)
+	editBundle(t, dir, func(b *Bundle) {
+		b.Profiles[1].CalculatedMetrics[0].Expression = `window.avg(m["temp-c"], "15m")`
+	})
+	refused := func(when string) {
+		t.Helper()
+		before := f.writes
+		p := plan(t, f, dir, env(defaultEnv))
+		if text := planText(p); !strings.Contains(text, "blocked: ") || !strings.Contains(text, "m-temp-f") || !strings.Contains(text, "--no-publish") {
+			t.Fatalf("%s: the plan does not say what is refused and what to do:\n%s", when, text)
+		}
+		if err := p.Apply(context.Background(), &bytes.Buffer{}); err == nil || f.writes != before {
+			t.Fatalf("%s: apply wrote before refusing (%d writes): %v", when, f.writes-before, err)
+		}
+	}
+	refused("first apply")
+
+	o := env(defaultEnv)
+	o.NoPublish = true
+	version := f.profiles["thermostat"]["_active"].(map[string]any)["version"]
+	apply(t, f, dir, o)
+	if got := f.metrics["m-temp-f"]["expression"]; got != `window.avg(m["temp-c"], "15m")` {
+		t.Fatalf("--no-publish did not transfer the draft: %v", got)
+	}
+	if got := f.profiles["thermostat"]["_active"].(map[string]any)["version"]; got != version {
+		t.Fatalf("--no-publish published version %v", got)
+	}
+	refused("apply again, with the draft already in place")
+}
+
+// refusesAverages answers liveAveragesEnabled with err.
+type refusesAverages struct {
+	*fakeTenant
+	err error
+}
+
+func (r refusesAverages) Query(ctx context.Context, endpoint, query string, vars map[string]any, out any) error {
+	if strings.Contains(query, "liveAveragesEnabled") {
+		return r.err
+	}
+	return r.fakeTenant.Query(ctx, endpoint, query, vars, out)
+}
+
+// Only a plain yes from the instance lets the plan publish an average: an instance that does not
+// know the question, or answers null or no, is planned as one that would refuse.
+func TestAWindowAverageIsPublishedWhereTheInstanceSaysSo(t *testing.T) {
+	f, dir := seeded(t)
+	editBundle(t, dir, func(b *Bundle) {
+		b.Profiles[1].CalculatedMetrics[0].Expression = `window.avg(m["temp-c"], "15m")`
+	})
+	b, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := func(c Client) (bool, error) {
+		p, err := PlanBundle(context.Background(), c, ep(), b, env(defaultEnv))
+		return err == nil && strings.Contains(planText(p), "blocked: "), err
+	}
+	yes, no := true, false
+	for name, answer := range map[string]*bool{"null": nil, "no": &no} {
+		f.liveAverages = answer
+		if got, err := blocked(f); !got || err != nil {
+			t.Errorf("%s: blocked=%t, %v", name, got, err)
+		}
+	}
+	unserved := &userclient.GraphQLError{Messages: []string{`Cannot query field "liveAveragesEnabled" on type "Query".`}}
+	if got, err := blocked(refusesAverages{f, unserved}); !got || err != nil {
+		t.Errorf("an instance before the field: blocked=%t, %v", got, err)
+	}
+	if _, err := blocked(refusesAverages{f, errors.New("connection reset")}); err == nil {
+		t.Error("a failed read was taken for an answer")
+	}
+	f.liveAverages = &yes
+	if got, err := blocked(f); got || err != nil {
+		t.Fatalf("yes: blocked=%t, %v", got, err)
+	}
+	apply(t, f, dir, env(defaultEnv))
+	if last := f.log[len(f.log)-1]; !strings.HasPrefix(last, "ProductPublishProfile") {
+		t.Fatalf("the profile was not published: %v", f.log)
 	}
 }
 

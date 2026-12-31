@@ -76,11 +76,12 @@ Open an artifact to see its page. The header shows its name and version, its ID,
 its trust, state and kind. **Retire** withdraws the artifact from new use, after you confirm.
 Retiring cannot be undone.
 
-<GuideShot id="updates-artifact-signed" alt="The page of Thermostat firmware 2.4.0, with Signed, Available and FIRMWARE badges and a Retire button. The Details panel lists the component, version, size, media type, digest, declared and last-changed times, the compatible profile bp-thermostat-profile, and the recorded notes, source and uploadedBy entries. Below it, the Signatures and trust panel shows the Signed badge and one signature, from Acme release signing key." />
+<GuideShot id="updates-artifact-signed" alt="The page of Thermostat firmware 2.4.0, with Signed, Available and Firmware badges and a Retire button. The Details panel lists the component, version, size, media type, digest, declared and last-changed times, the compatible profile bp-thermostat-profile, and the recorded notes, source and uploader. Below it, the Signatures and trust panel shows the Signed badge and one signature, from Acme release signing key." />
 
 The **Details** panel lists what was declared, with the full digest behind the copy button. Any
-provenance recorded with the artifact, such as its notes and source, follows. Those entries are shown
-under the keys they were stored with, untranslated (for example **UPLOADEDBY**).
+provenance recorded with the artifact, such as its notes and source, follows. The console
+names the usual entries, such as **Notes**, **Source** and **Uploaded by**; any other entry is shown under
+the key it was stored with.
 
 An artifact still in the **Uploading** state has an **Upload content** panel. Choose the file declared
 for the artifact; the console checks its size and SHA-256 before sending anything, and refuses a file
@@ -122,7 +123,7 @@ allows: usually, an unverified artifact **cannot be assigned** to a device until
 instance can be set to allow it, which is meant for development only. If the console could not read
 the setting, the notice tells you to assume the artifact cannot be assigned.
 
-<GuideShot id="updates-artifact-unverified" alt="The page of Thermostat firmware 2.5.0-rc.1, with Unverified, Available and FIRMWARE badges. A notice reads: This artifact is unverified. This instance does not allow unverified artifacts to be assigned, so this one cannot be assigned to a device until it is signed. It links to the signing guide." />
+<GuideShot id="updates-artifact-unverified" alt="The page of Thermostat firmware 2.5.0-rc.1, with Unverified, Available and Firmware badges. A notice reads: This artifact is unverified. This instance does not allow unverified artifacts to be assigned, so this one cannot be assigned to a device until it is signed. It links to the signing guide." />
 
 ## Signers
 
@@ -170,7 +171,7 @@ Updates are assigned one device at a time, from the device's page. Open the devi
 **Updates** section of the **Commands** tab. It appears only when your instance runs the update service and you are allowed
 to read updates.
 
-<GuideShot id="updates-device-tab" alt="The Updates section of the Lobby thermostat device. Under Current update, Thermostat firmware 2.4.0 is Signed and QUEUED, with its component, attempt ID, progress Not reported, last report time, assigner, Needs reboot Yes, and the pinned signer Acme release signing key, ACTIVE. A Cancel update button follows. Below, the Assign an update section has an Artifact picker, a note that the device already has an update in progress, and a disabled Assign button." />
+<GuideShot id="updates-device-tab" alt="The Updates section of the Lobby thermostat device. Under Current update, Thermostat firmware 2.4.0 is Signed and Queued, with its component, attempt ID, progress Not reported, last report time, assigner, Needs reboot Yes, and the pinned signer Acme release signing key, Active. A Cancel update button follows. Below, the Assign an update section has an Artifact picker, a note that the device already has an update in progress, and a disabled Assign button, and then the start of the Assignment history." />
 
 The links at the top lead to the signing guide and to how signers work. **Refresh** reloads the section.
 
@@ -182,13 +183,13 @@ reported, who assigned it, and whether it needs a reboot. **Pinned signer** show
 device was sent with the update. If that signer is revoked later, the card says so: the update keeps
 the signature it was assigned with.
 
-The state badge follows what the device reports, from **QUEUED** through downloading, verifying,
-installing and rebooting, to **UPDATED**. The update reaches **UPDATED** only on evidence: the device
+The state badge follows what the device reports, from **Queued** through downloading, verifying,
+installing and rebooting, to **Updated**. The update reaches **Updated** only on evidence: the device
 reports the new version running. The full list of states is in
 [how an attempt progresses](/concepts/over-the-air-updates#states).
 
-**QUEUED** means the platform has created the update but the device has not reported anything about
-it yet. Progress reads **Not reported** until it does. In the screenshot, the update stays QUEUED
+**Queued** means the platform has created the update but the device has not reported anything about
+it yet. Progress reads **Not reported** until it does. In the screenshot, the update stays **Queued**
 because the simulated thermostat in this demo tenant never reports update progress. A real device
 that receives the assignment acknowledges it and moves it forward.
 
@@ -198,7 +199,7 @@ about it.
 
 ### Cancelling or abandoning an update
 
-- **Cancel update** is offered until installation begins. A **QUEUED** update is cancelled at once,
+- **Cancel update** is offered until installation begins. A **Queued** update is cancelled at once,
   and a new one can be assigned afterwards. Once the device has picked up the update, cancelling
   sends it a request to stop: the cancel completes only when the device confirms, and until then the
   card shows **Cancel pending**. Once installation has begun, the update can no longer be cancelled.
@@ -264,6 +265,8 @@ well as or instead of a fixed **Failure threshold**.
 The rollout's page then shows **Stages and safety gates**: each stage, where the rollout stands, and the
 button to continue. In the API a stage is a [cohort](../concepts/over-the-air-updates.md#stages).
 
+<GuideShot id="updates-rollout-new" alt="The New rollout drawer for Thermostat firmware 2.4.0 and the device group Rooftop units, with 10 devices updating at once. Under Stages, Roll out in stages is ticked. The first stage reaches 10 percent of the devices and waits for approval before the next one; the last stage is All remaining devices. Below are Add canary group and Add percentage buttons and the button that creates the rollout." />
+
 ### Setting when a rollout may work {#rollout-schedule}
 
 - **Start no earlier than** is a date and time in your local time. The rollout waits for it after you choose **Start**.
@@ -278,7 +281,7 @@ verified the image, even after closing. The schedule cannot be changed after the
 See [A start time and a maintenance window](../concepts/over-the-air-updates.md#rollout-windows) for the details, and for what a device must support.
 
 The rollout's page shows the **Schedule** and, while it waits, **Waiting until** beside its state. With device time zones, that wait
-is shown for each device in the **Devices** table instead. A device's own [Updates tab](#assigning-an-update-to-a-device) says when its window opens or closes.
+is shown for each device in the **Devices** table instead. A device's own [Updates section](#assigning-an-update-to-a-device) says when its window opens or closes.
 
 ### Controlling a rollout {#controlling-a-rollout}
 

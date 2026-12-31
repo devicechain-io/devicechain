@@ -201,6 +201,9 @@ function BoardFlow({
             <li>{t('boardFromProfileCommandsLeftOut', { count: summary.skippedCommands.length })}</li>
           )}
           {!loaded.defaultDevice && <li>{t('boardFromProfileNoDevice')}</li>}
+          {loaded.historyOnly.length > 0 && (
+            <li>{t('boardFromProfileHistoryOnlyLeftOut', { keys: loaded.historyOnly.join(', ') })}</li>
+          )}
           {loaded.basis === 'draft' && <li>{t('boardFromProfileBasisDraft')}</li>}
         </ul>
       </div>

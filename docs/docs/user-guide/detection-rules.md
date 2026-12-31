@@ -133,7 +133,7 @@ stays above 28 degrees for ten minutes*, and choose **Draft rule**. An AI model 
 the compiler checks it, and the draft opens in the form for you to review and save. Nothing is saved
 until you do.
 
-<GuideShot id="rule-describe" alt="The New detection rule drawer in Describe mode. A description has been typed into the text box and Draft rule has been pressed. A yellow notice below reads: NL rule drafting is not enabled on this deployment." />
+<GuideShot id="rule-describe" alt="The New detection rule drawer in Describe mode. A description has been typed into the text box and Draft rule has been pressed. A yellow notice below reads: Natural-language drafting is not available — no inference provider is enabled for this tenant." />
 
 Describe needs the instance's AI service, and the tenant must be allowed to use it. When it is not
 available, as on the instance in the screenshot, the drawer shows a notice and you can still use the
@@ -147,7 +147,7 @@ Before you publish a rule, you can see what it would have done. **Preview agains
 the profile's recorded telemetry through the rule and lists the alarms it would have raised and
 resolved. Nothing is published, and no alarm is created.
 
-<GuideShot id="rule-replay-preview" alt="The Preview against history panel under the canvas, with the Last 24h window selected. It reports 157 firings in the last 24 hours, 1620 events scanned and 75 ms, a notice that history before the earliest retained event is unavailable, and a list of RAISE and RESOLVE rows for thermostats bp-therm-003 to bp-therm-007 with their times." />
+<GuideShot id="rule-replay-preview" alt="The Preview against history panel under the canvas, with the Last 24h window selected. It reports the number of firings in the last 24 hours, the events scanned and the time taken, a notice that history before the earliest retained event is unavailable, and a list of RAISE and RESOLVE rows for the building's thermostats with their times." />
 
 1. Choose a window: **Last 1h**, **Last 6h** or **Last 24h**.
 2. Choose **Run preview**.
@@ -169,7 +169,7 @@ To check a rule against events you describe instead of history, including a rule
 
 The **Rule health** tab answers "is my rule working?" for the profile's active published version.
 
-<GuideShot id="rule-health" alt="The Rule health tab of the Building Pulse Thermostat Profile. A table lists the rule Building Pulse over-temperature with status Active, no last-fired time and 0 fires. Below, a Live detections section marked live reads: Waiting for detections… firings appear here as rules trigger." />
+<GuideShot id="rule-health" alt="The Rule health tab of the Building Pulse Thermostat Profile. A table lists the rules Early heat warning and Building Pulse over-temperature, both with status Active, when each last fired and how many times it has fired. Below is a Live detections section marked live, where firings appear as rules trigger." />
 
 - The table lists each enabled rule of the active published version with its **Status**, when it **Last fired** and
   how many times it **Fires**. The count is approximate: it is written asynchronously, so a crash, overload or a failed write can lose counts, and a replay can count a republished detection again. **Active** means the rule is running. **Compile error** means the

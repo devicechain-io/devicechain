@@ -595,7 +595,7 @@ Si crees que la clave raíz pudo quedar expuesta:
 Quien tenga un artefacto de depósito y su frase de contraseña tiene la clave raíz de esa instancia,
 así que guárdalos por separado.
 
-La rotación in situ está prevista para después de la primera versión estable.
+La rotación in situ de la clave raíz todavía no está disponible.
 
 ## Qué más se guarda fuera de las bases de datos {#other-state}
 
@@ -623,6 +623,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `integration-uplinks` | stream | transient | raw decoder input already accepted from an integration and not yet decoded; an in-flight buffer |
 | `resolved-events` | stream | transient | events resolved and not yet stored; the event store is the landing, so only the in-flight lag is lost |
 | `derived-events` | stream | transient | events derived by detection and not yet consumed; an in-flight buffer |
+| `calculated-averages` | stream | transient | in-flight averages awaiting persistence alongside the stored parent event |
 | `device-attribute` | stream | rebuildable | attribute changes are projected from the device store, which is restored from the database |
 | `device-commands` | stream | rebuildable | commands are re-dispatched from the command-delivery store by its sweep |
 | `device-desired` | stream | rebuildable | the current desired state is held in the database and sent to a device again on its next sync |
@@ -671,7 +672,7 @@ objetos. Todo lo demás se recupera por sí solo.
 | `$MQTT_qos2in` | gateway stream | transient | inbound QoS 2 handshake state, in flight |
 | `$MQTT_sess` | gateway stream | rebuildable | persistent MQTT sessions and their subscriptions; a device that subscribes on every connect recovers by itself, one that relies on the broker having remembered its subscriptions must be made to subscribe again |
 | `$MQTT_rmsgs` | gateway stream | rebuildable | retained messages; the platform publishes none itself, so each one is whatever a device or an integration retained and must publish again |
-| `object-store` | object store | must-back-up | update artifact content and tenant branding images; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
+| `object-store` | object store | must-back-up | update artifact content, tenant branding images and floor pictures of building plans; the database holds only each object's size and digest. Snapshot the volume, or turn on versioning and replication for the bucket, and take that copy after the database base backup it belongs with. |
 <!-- durability:end -->
 
 Esta tabla se genera a partir de las declaraciones de la propia plataforma, así que lista lo que
@@ -697,7 +698,7 @@ En un broker en clúster, `dcctl backup` reintenta las respuestas `500 failed to
 
 `backup inspect --verify` requiere `--verify` y no accede al clúster ni escribe. Valida el manifiesto y el tamaño y SHA-256 de cada snapshot listado; los errores devuelven un estado distinto de cero. El éxito solo demuestra que los bytes listados coinciden: no autentica el manifiesto, inspecciona el interior de los archivos nativos ni demuestra que el inventario esté completo o que el checkpoint sea coherente.
 
-`restore` requiere `--from` y exactamente una de `--plan` o `--apply`. `--plan` no cambia nada. `--apply --only object-store` restaura el almacén de objetos (abajo); **la restauración de streams es experimental y no tiene soporte en v1.13**: solo se ejecuta con `--only streams` y `DCCTL_EXPERIMENTAL_STREAM_RESTORE=1`, y el procedimiento de aplicación compatible es únicamente el del almacén de objetos. En cualquier otro caso se rechaza `--apply` sin `--only object-store`. `restore --plan` verifica los bytes locales, la identidad de instancia/tenant, la cobertura del inventario obligatorio y los metadatos utilizables antes de conectar; después lee el estado de streams y los bytes de objetos del destino e imprime acciones create/replace/skip sin aplicarlas. Los manifiestos antiguos sin identidad se pueden inspeccionar, pero no planificar. Se rechazan entradas preservadas ausentes, entradas desconocidas o políticas incorrectas. Solo se permite omitir `$MQTT_msgs` si se registra explícitamente en `absent_gateway_streams` y tampoco existe en el destino. En una instancia particionada el plan enumera cada stream de grupo, y una copia de seguridad solo se planifica en una instancia con la misma distribución de grupos (el mismo `count` y los mismos sufijos) cuyo broker no contenga ningún stream de grupo que esa distribución no declare. Una copia de seguridad de una instancia particionada tomada con un dcctl anterior no registra distribución ni contiene los streams de grupo, por lo que se rechaza para un destino particionado.
+`restore` requiere `--from` y exactamente una de `--plan` o `--apply`. `--plan` no cambia nada. `--apply --only object-store` restaura el almacén de objetos (abajo); **la restauración de streams es experimental y no tiene soporte**: solo se ejecuta con `--only streams` y `DCCTL_EXPERIMENTAL_STREAM_RESTORE=1`, y el procedimiento de aplicación compatible es únicamente el del almacén de objetos. En cualquier otro caso se rechaza `--apply` sin `--only object-store`. `restore --plan` verifica los bytes locales, la identidad de instancia/tenant, la cobertura del inventario obligatorio y los metadatos utilizables antes de conectar; después lee el estado de streams y los bytes de objetos del destino e imprime acciones create/replace/skip sin aplicarlas. Los manifiestos antiguos sin identidad se pueden inspeccionar, pero no planificar. Se rechazan entradas preservadas ausentes, entradas desconocidas o políticas incorrectas. Solo se permite omitir `$MQTT_msgs` si se registra explícitamente en `absent_gateway_streams` y tampoco existe en el destino. En una instancia particionada el plan enumera cada stream de grupo, y una copia de seguridad solo se planifica en una instancia con la misma distribución de grupos (el mismo `count` y los mismos sufijos) cuyo broker no contenga ningún stream de grupo que esa distribución no declare. Una copia de seguridad de una instancia particionada tomada con un dcctl anterior no registra distribución ni contiene los streams de grupo, por lo que se rechaza para un destino particionado.
 
 Para un stream de destino no vacío, se rechaza la ausencia de hora del último mensaje, una marca temporal más reciente, una secuencia superior o más mensajes. También se rechazan objetos adicionales o divergentes en el destino, incluido un backend distinto; los objetos coincidentes se omiten y un subconjunto idéntico puede completarse. El almacenamiento de destino ausente o ilegible es un error. Con `--plan`, `--force-foreign` permite una identidad de instancia o de inquilino distinta. Se mantienen las comprobaciones de cobertura y de riesgo de pérdida de datos. La opción no migra subjects, tenants, referencias de blobs ni backends. Detenga las escrituras en el destino al planificar; la salida es una observación, no un bloqueo ni una reserva para una aplicación posterior.
 
@@ -724,8 +725,9 @@ Restaure la base de datos a la que pertenecen los objetos como se describe arrib
 
 ### El almacén de objetos {#object-store-backup}
 
-El almacén de objetos guarda el contenido de los artefactos de actualización y las imágenes de marca
-de los tenants. La base de datos guarda solo el tamaño y el resumen de cada objeto, así que una
+El almacén de objetos guarda el contenido de los artefactos de actualización, las imágenes de marca
+de los tenants y las imágenes de planta de los planos de edificios. Los planos en sí están en la
+base de datos. De cada objeto, la base de datos guarda solo el tamaño y el resumen, así que una
 restauración de la base de datos por sí sola devuelve un catálogo cuyo contenido puede faltar.
 
 - **Un volumen (el valor por defecto).** Haz una instantánea del volumen con las instantáneas de
@@ -733,9 +735,12 @@ restauración de la base de datos por sí sola devuelve un catálogo cuyo conten
   (`blobStorage.persistence.annotations` del chart la lleva hasta el claim).
 - **Un bucket compatible con S3.** El bucket es tuyo, así que la plataforma no lo copia. Activa el
   versionado y la replicación, o usa el servicio de copia de seguridad de tu proveedor.
-- **Haz la copia después de la copia base de la base de datos con la que va.** Los objetos se
-  escriben una sola vez, así que una copia más reciente que la base de datos contiene algunos
-  objetos que esta no conoce, lo cual no causa daño. Una copia más antigua que la base de datos deja
+- **Haz la copia después de la copia base de la base de datos con la que va.** En Edificios (vista previa),
+  suspende toda edición de edificios desde el punto de corte de la base de datos hasta que termine la
+  copia de objetos, porque la limpieza puede borrar una imagen de planta sustituida en un borrador
+  antes de que se copie. Si falta una imagen de planta tras la restauración, vuelve a subir el mismo
+  archivo al mismo edificio.
+  Una copia más antigua que la base de datos deja
   artefactos que la base de datos lista como disponibles sin contenido detrás. Un dispositivo al que
   se le envíe uno no puede descargarlo. Retira el artefacto y vuelve a declararlo con el mismo
   archivo; asigna de nuevo cualquier actualización que usara el retirado.
