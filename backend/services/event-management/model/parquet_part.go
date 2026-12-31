@@ -112,9 +112,15 @@ func (r ParquetProgress) canRead(tx *gorm.DB, w ChunkRange, after *MeasurementKe
 		if w.Start.Before(r.WindowEnd) || len(r.Seek.PayloadID) != 0 {
 			return ErrParquetPart
 		}
-	} else if !r.WindowStart.Equal(w.Start) || w.End.After(r.WindowEnd) || after.compare(r.Seek) != 0 || !after.OccurredTime.Before(w.End) {
+	} else if len(r.Seek.PayloadID) == 0 || after.compare(r.Seek) != 0 ||
+		w.Start.Before(r.WindowStart) || w.Start.After(r.Seek.OccurredTime) ||
+		w.End.After(r.WindowEnd) || !r.Seek.OccurredTime.Before(w.End) {
 		return ErrParquetPart
 	}
+	return r.noFrozenPart(tx)
+}
+
+func (r ParquetProgress) noFrozenPart(tx *gorm.DB) error {
 	var pending ParquetPart
 	res := tx.Where("tenant_id = ? AND run_id = ? AND state = 'FROZEN'", r.TenantId, r.RunID).Limit(1).Find(&pending)
 	if res.RowsAffected != 0 {

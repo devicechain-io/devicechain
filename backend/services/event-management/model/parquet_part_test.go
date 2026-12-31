@@ -138,3 +138,25 @@ func TestParquetPartReplay(t *testing.T) {
 	require.Equal(t, "20270622000404", Migrations[migrationPosition(t, NewParquetPartsSchema().ID)].ID)
 	checkPartReplay(t, claimDB(t))
 }
+
+func TestParquetCheckpointSplitRemainder(t *testing.T) {
+	c, pin, in := partFixture(t, claimDB(t))
+	in.Last.OccurredTime = in.Window.Start.Add(45 * time.Second)
+	p, err := c.FreezePart(pin, in)
+	require.NoError(t, err)
+	require.NoError(t, c.CheckpointPart(pin, *p))
+	var r ParquetProgress
+	require.NoError(t, c.DB.Take(&r).Error)
+	w := MeasurementWindow{ChunkRange: in.Window}
+	left, right, ok := w.Halve(&r.Seek)
+	require.True(t, ok)
+	jump := left.ChunkRange
+	jump.Start = r.Seek.OccurredTime.Add(time.Microsecond)
+	require.ErrorIs(t, c.CheckpointEmpty(pin, jump, &r.Seek, false), ErrParquetPart)
+	wrong := MeasurementKey{r.Seek.OccurredTime, []byte{3}}
+	require.ErrorIs(t, c.CheckpointEmpty(pin, left.ChunkRange, &wrong, false), ErrParquetPart)
+	require.NoError(t, c.CheckpointEmpty(pin, left.ChunkRange, &r.Seek, false))
+	require.True(t, left.Start.Equal(in.Last.OccurredTime))
+	require.True(t, left.End.Equal(in.Last.OccurredTime.Add(7500*time.Millisecond)))
+	require.NoError(t, c.CheckpointEmpty(pin, right.ChunkRange, nil, true))
+}

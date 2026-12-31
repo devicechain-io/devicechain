@@ -24,9 +24,10 @@ func TestIntegrationParquetBalance(t *testing.T) {
 		(tenant_id, occurred_time, payload_id, event_id, device_token, event_type, name, value, batch_id)
 		VALUES ('a', ?, ?, ?, 'd', 1, 'x', 1, 1)`, at, []byte{1}, []byte{2}).Error)
 	pin := firstClaim(t, c)
-	counts := map[int64]ParquetBatchCounts{1: {NewRows: 1}}
+	balanceCounts(t, c, 1, 1, 0)
+	require.NoError(t, c.CheckpointEmpty(pin, ChunkRange{at, at.Add(time.Microsecond)}, nil, true))
 	for range 2 {
-		require.NoError(t, api.BalanceParquet(c.DB.Statement.Context, pin, counts))
+		require.NoError(t, api.BalanceParquet(c.DB.Statement.Context, pin))
 		require.NoError(t, NewParquetGapsSchema().Migrate(db))
 	}
 	require.Len(t, balanceGaps(t, c), 1)

@@ -6,6 +6,7 @@ package parquetstore
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"io"
 	"net/http"
@@ -23,14 +24,30 @@ const key = "export/day=1/part"
 
 func local(t *testing.T, serve http.HandlerFunc) *Client {
 	t.Helper()
-	srv := httptest.NewTLSServer(serve)
+	srv := httptest.NewUnstartedServer(serve)
+	srv.EnableHTTP2 = true
+	srv.TLS = &tls.Config{NextProtos: []string{"h2", "http/1.1"}}
+	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	g := egress.NewGuard([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
 	c, err := New(g, srv.URL, "us-east-1", "bucket", "export/", "explicit", "secret")
 	require.NoError(t, err)
-	c.tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	if c.tr.TLSClientConfig == nil {
+		c.tr.TLSClientConfig = &tls.Config{}
+	}
+	c.tr.TLSClientConfig.RootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 	t.Cleanup(c.tr.CloseIdleConnections)
 	return c
+}
+
+func TestStoreHTTP1Only(t *testing.T) {
+	c := local(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Proto != "HTTP/1.1" || r.TLS.NegotiatedProtocol != "http/1.1" {
+			t.Errorf("received %s with ALPN %q", r.Proto, r.TLS.NegotiatedProtocol)
+		}
+	})
+	_, err := c.PutNew(t.Context(), key, nil, sha256.Sum256(nil))
+	require.NoError(t, err)
 }
 
 func TestConditionalPut(t *testing.T) {
@@ -111,6 +128,10 @@ func TestBoundedGet(t *testing.T) {
 	c := local(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bucket/export/missing":
+			http.Error(w, "<Error><Code>NoSuchKey</Code><Message>secret</Message></Error>", 404)
+		case "/bucket/export/nobucket":
+			http.Error(w, "<Error><Code>NoSuchBucket</Code><Message>secret</Message></Error>", 404)
+		case "/bucket/export/nowhere":
 			http.Error(w, "secret", 404)
 		case "/bucket/export/denied":
 			http.Error(w, "secret", 403)
@@ -122,7 +143,7 @@ func TestBoundedGet(t *testing.T) {
 	b, err := c.Get(t.Context(), key, 4)
 	require.NoError(t, err)
 	require.Equal(t, "data", string(b))
-	for k, want := range map[string]error{"missing": ErrNotFound, "denied": ErrAccess, "chunked": ErrTooLarge, "big": ErrTooLarge} {
+	for k, want := range map[string]error{"missing": ErrNotFound, "nobucket": ErrOther, "nowhere": ErrOther, "denied": ErrAccess, "chunked": ErrTooLarge, "big": ErrTooLarge} {
 		b, err = c.Get(t.Context(), "export/"+k, 3)
 		require.Equal(t, want, err)
 		require.Nil(t, b)
