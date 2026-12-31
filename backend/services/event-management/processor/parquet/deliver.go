@@ -25,6 +25,36 @@ var (
 	ErrRegenerate = errors.New("Parquet regeneration failed")
 )
 
+func matchesObject(data []byte, length int64, sum [sha256.Size]byte) bool {
+	return int64(len(data)) == length && sha256.Sum256(data) == sum
+}
+
+func (t *Turn) verifiedGet(store objectStore, key string, length int64, digest []byte) ([]byte, error) {
+	if key == "" || length <= 0 || length > parquetstore.MaxBytes || len(digest) != sha256.Size {
+		return nil, ErrHold
+	}
+	sum := [sha256.Size]byte(digest)
+	if sum == [sha256.Size]byte{} {
+		return nil, ErrHold
+	}
+	var data []byte
+	err := t.transfer(0, length, func(ctx context.Context) error {
+		var err error
+		data, err = store.Get(ctx, key, length)
+		if err == parquetstore.ErrTooLarge {
+			return ErrHold
+		}
+		if err != nil {
+			return destinationClass(err)
+		}
+		if !matchesObject(data, length, sum) {
+			return ErrHold
+		}
+		return nil
+	})
+	return data, err
+}
+
 // Deliver reconciles one committed intent at its full, pinned destination key.
 // Call outside a checkout. Regenerate must release all SQL resources on return
 // and report sourceLost only for proven loss in the frozen range.
@@ -34,32 +64,10 @@ var (
 // Retry other classes later, starting with the same frozen intent.
 func (t *Turn) Deliver(store objectStore, key string, length int64, digest []byte,
 	regenerate func(context.Context) (data []byte, sourceLost bool, err error)) error {
-	if key == "" || length <= 0 || length > parquetstore.MaxBytes || len(digest) != sha256.Size {
-		return ErrHold
-	}
-	sum := [sha256.Size]byte(digest)
-	if sum == [sha256.Size]byte{} {
-		return ErrHold
-	}
-	matches := func(data []byte) bool {
-		return int64(len(data)) == length && sha256.Sum256(data) == sum
-	}
 	verify := func() error {
-		return t.transfer(0, length, func(ctx context.Context) error {
-			data, err := store.Get(ctx, key, length)
-			if err == parquetstore.ErrTooLarge {
-				return ErrHold
-			}
-			if err != nil {
-				return destinationClass(err)
-			}
-			if !matches(data) {
-				return ErrHold
-			}
-			return nil
-		})
+		_, err := t.verifiedGet(store, key, length, digest)
+		return err
 	}
-
 	if err := verify(); err != parquetstore.ErrNotFound {
 		return err
 	}
@@ -80,7 +88,8 @@ func (t *Turn) Deliver(store objectStore, key string, length int64, digest []byt
 	if lost {
 		return ErrSourceLost
 	}
-	if !matches(data) {
+	sum := [sha256.Size]byte(digest)
+	if !matchesObject(data, length, sum) {
 		return ErrHold
 	}
 

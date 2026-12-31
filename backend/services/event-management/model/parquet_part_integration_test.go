@@ -28,3 +28,9 @@ func TestIntegrationParquetPartOwners(t *testing.T) {
 func TestIntegrationParquetPartReplay(t *testing.T) {
 	checkPartReplay(t, systemDB(newPostgresManager(t, freshInstance(t, "itfreeze"))))
 }
+
+func TestIntegrationPublishedParts(t *testing.T) {
+	db := systemDB(newPostgresManager(t, freshInstance(t, "itreceipts")))
+	require.NoError(t, NewParquetReceiptsSchema().Migrate(db))
+	checkPublishedParts(t, db)
+}

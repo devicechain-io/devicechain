@@ -36,7 +36,8 @@ func seedTenantEventManagement(t *testing.T, db *gorm.DB, tenant string, base in
 	mustExec(t, db, `INSERT INTO "event-management".parquet_parts
 		(tenant_id, run_id, kind, ordinal, state, day, window_start, window_end, first_occurred_time, first_payload_id,
 		 last_occurred_time, last_payload_id, encoder_version, object_key, length, sha256, row_count)
-		VALUES (?, 'run', 'DATA', 1, 'FROZEN', now(), now(), now(), now(), '\x01', now(), '\x01', '1', 'k', 1, '\x01', 1)`, tenant)
+		VALUES (?, 'run', 'DATA', 1, 'FROZEN', now(), now(), now(), now(), '\x01', now(), '\x01', '1', 'k', 1, '\x01', 1),
+		       (?, 'run', 'DATA', 2, 'VERIFIED', now(), now(), now(), now(), '\x01', now(), '\x01', '1', 'k', 1, '\x01', 1)`, tenant, tenant)
 	mustExec(t, db, `INSERT INTO "event-management".parquet_run_markers
 		(tenant_id, export_id, batch_id, run_id) VALUES (?, 'drill', ?, 'run')`, tenant, base+1)
 	mustExec(t, db, `INSERT INTO "event-management".parquet_gaps
