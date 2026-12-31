@@ -91,7 +91,8 @@ for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (con
     await page.setViewportSize({ width, height: 2400 });
     expect(await faults(page, '[role="dialog"]')).toEqual([]);
     await shot(page, `answer-${reply}-${width}-${theme}`);
-    expect(asked).toEqual([{ variables: { question, locale: 'en' } }]);
+    // The waiting panel is drawn before the request leaves.
+    await expect.poll(() => asked).toEqual([{ variables: { question, locale: 'en' } }]);
     await expect(panel(page).getByText(/read_/)).toHaveCount(0);
     // Nobody's text becomes an element or an address.
     expect(await panel(page).locator('b').count()).toBe(0);
