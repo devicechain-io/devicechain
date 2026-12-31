@@ -248,7 +248,7 @@ func BenchmarkParquetCapture(b *testing.B) {
 				Us       float64
 			}
 			scan(&fns, `SELECT funcname, calls, 1000 * total_time / calls AS us FROM pg_stat_user_functions
-				WHERE schemaname = 'event-management' AND funcname LIKE 'parquet_%' ORDER BY funcname`)
+				WHERE schemaname = 'event-management' AND funcname LIKE 'parquet_%' AND calls > 0 ORDER BY funcname`)
 			for _, f := range fns {
 				fmt.Fprintf(os.Stderr, "FN shape=%s arm=%c fn=%s calls=%d us_per_call=%.2f\n", shape, label, f.Funcname, f.Calls, f.Us)
 			}
