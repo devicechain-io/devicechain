@@ -29,15 +29,19 @@ const answers = {
   hostile: { asked: long, answer: answered(part('DEVICES', { nameContains: long, devices: { total: 2, rows: [device('pump-2', hostile, hostile), { ...device('x', 'Odd'), token: '../admin?x=<b>' }] } }),
     part('DRAFT_RULE', { rules: { total: 1, rows: [rule('r1', { name: fromPerson(hostile), description: fromPerson(hostile), definition: fromPerson(`{"when":"${long}"}`) })] } }),
     part('DEVICE_STATUS', { device: 'pump-1', status: { ...status, readings: { total: 1, rows: [{ ...readings.rows[0], name: fromDevice(long), textValue: fromDevice(hostile) }] } } })) },
+  oddAlarm: { asked: 'Which alarms are active?', answer: answered(part('ACTIVE_ALARMS', { alarms: { total: 1, rows: [alarm(long.slice(0, 120), { key: fromDevice(hostile), device: long })] } })) },
   cannot: { asked: 'Which devices are offline?', answer: { outcome: 'CANNOT_ANSWER', parts: [] } },
 };
 type Reply = keyof typeof answers | 'limit' | 'waiting';
 
-interface Options { reply?: Reply; language?: string; theme?: string; width?: number; authorities?: string[]; tenantEnabled?: boolean; path?: string }
+// What the server says to a proposal: the check, then the submission. A string is a refusal's code, null no answer.
+type Said = object | string | null;
+interface Options { proposal?: Said[]; reply?: Reply; language?: string; theme?: string; width?: number; authorities?: string[]; tenantEnabled?: boolean; path?: string }
 
-async function visit(page: Page, baseURL: string, { reply = 'status', language = 'en', theme = 'light', width = 1440, tenantEnabled = true, path = '/devices',
+async function visit(page: Page, baseURL: string, { proposal = [], reply = 'status', language = 'en', theme = 'light', width = 1440, tenantEnabled = true, path = '/devices',
   authorities = ['ai:assistant', 'device:read', 'alarm:read', 'state:read', 'event:read'] }: Options) {
   const asked: { variables: unknown }[] = [];
+  const said = [...proposal];
   let enabled = tenantEnabled;
   await page.setViewportSize({ width, height: 900 });
   await page.clock.setFixedTime(NOW);
@@ -51,6 +55,13 @@ async function visit(page: Page, baseURL: string, { reply = 'status', language =
     if (operation === 'SetAssistantEnabled') {
       enabled = variables.enabled;
       return route.fulfill({ json: { data: { setAssistantEnabled: { instanceEnabled: true, tenantEnabled: enabled } } } });
+    }
+    if (operation === 'ProposeAssistantAlarmAck') {
+      asked.push({ variables });
+      const now = said.shift();
+      if (now === undefined) return;
+      if (now === null) return route.abort();
+      return route.fulfill({ json: typeof now === 'string' ? { data: null, errors: [{ message: 'server words', extensions: { code: now } }] } : { data: { proposeAssistantAlarmAck: now } } });
     }
     if (operation !== 'AskAssistant') return route.fallback();
     asked.push({ variables });
@@ -116,6 +127,46 @@ for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 7
   expect(await faults(page, '[role="dialog"]')).toEqual([]);
   await shot(page, `panel-${language}-${width}`);
 });
+
+const check = { status: 'DRY_RUN', verdict: 'APPROVE', reasons: [], digest: 'sha256:9f2c', requiredApprovals: 1, expiresAt: '2026-12-31T14:02:00Z', proposalToken: null, proposalState: null,
+  preview: { alarmToken: 'a1', deviceToken: 'pump-1', deviceName: 'Pump house 1', raisedTime: '2026-12-30T09:12:00Z', severity: 'MAJOR' } };
+const wordy = { ...check, preview: { ...check.preview, alarmToken: long.slice(0, 120), deviceName: hostile } };
+const stored = { ...check, status: 'PENDING_APPROVAL', proposalToken: 'agp_01jgc3v8', proposalState: 'PROPOSED', preview: null };
+const proposals: Record<string, { said: Said[]; confirm?: boolean; hostile?: boolean }> = {
+  checking: { said: [] }, checked: { said: [check] }, hostile: { said: [wordy], hostile: true },
+  refused: { said: [{ ...check, verdict: 'REFUSE', reasons: ['NO_PUBLISHED_POLICY'], preview: null }] }, off: { said: ['ASSISTANT_DISABLED'] },
+  waiting: { said: [check, stored], confirm: true }, lost: { said: [check, null], confirm: true }, changed: { said: [check, 'DEPENDENCY_CHANGED'], confirm: true },
+  expired: { said: [check, { ...stored, status: 'EXISTING', expiresAt: '2026-12-29T14:02:00Z' }], confirm: true },
+};
+// The offer is the last button of the panel's answer, and Propose the last of the dialog's row: both by place, for every language.
+const offer = (page: Page) => page.getByRole('dialog').getByRole('listitem').getByRole('button').first();
+const ackDialog = (page: Page) => page.locator('[role="dialog"]').last();
+for (const language of ['en', 'de', 'es', 'zh-CN']) for (const width of [1440, 400]) for (const theme of ['light', 'dark']) for (const [name, { said, confirm, hostile: odd }] of Object.entries(proposals)) {
+  if (theme === 'dark' && !process.env.ASSISTANT_SHOTS) continue;
+  test(`proposal ${name} ${language} ${width} ${theme}`, async ({ page, baseURL }) => {
+    const nesting: string[] = [];
+    page.on('console', (message) => { if (/cannot (be a descendant|contain)/.test(message.text())) nesting.push(message.text()); });
+    const sent = await visit(page, baseURL!, { proposal: said, reply: odd ? 'oddAlarm' : 'lists', language, theme, width, authorities: ['ai:assistant', 'device:read', 'alarm:read', 'alarm:write'] });
+    await ask(page, 'Which alarms are active?');
+    await expect(offer(page)).toBeVisible();
+    expect(await faults(page, '[role="dialog"]')).toEqual([]);
+    if (name === 'checked') await shot(page, `proposal-card-${language}-${width}-${theme}`);
+    expect(sent).toHaveLength(1);
+    await offer(page).click();
+    await expect(page.locator('[role="dialog"]')).toHaveCount(2);
+    if (name !== 'checking') await expect(ackDialog(page).locator('.animate-spin')).toHaveCount(0);
+    if (confirm) {
+      await ackDialog(page).locator('button:not(:has(.lucide-x))').last().click();
+      await expect(ackDialog(page).locator('[role="alert"], [role="status"]')).toBeVisible();
+      expect(sent[2].variables).toEqual({ ...(sent[1].variables as object), dryRun: false, expectedDigest: check.digest });
+    }
+    expect(await faults(page, '[role="dialog"]')).toEqual([]);
+    expect(await ackDialog(page).locator('b, a').count()).toBe(0);
+    await expect(ackDialog(page).getByText(/ack[A-Z]|server words/)).toHaveCount(0);
+    expect(nesting).toEqual([]);
+    await shot(page, `proposal-${name}-${language}-${width}-${theme}`);
+  });
+}
 
 test('the page beside the panel stays usable, and the panel keeps its questions while it is closed', async ({ page, baseURL }) => {
   await visit(page, baseURL!, {});

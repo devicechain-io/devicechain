@@ -102,7 +102,7 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
         <p className={assistant ? 'font-mono text-xs text-muted-foreground' : undefined}>{proposal.proposerClient}</p><p>{t('actingFor', { principal: proposal.proposerPrincipal })}</p>
         {(command || !proposal.clientAttested) && <Badge variant={proposal.clientAttested ? 'secondary' : 'warning'}>{t(proposal.clientAttested ? 'attested' : 'unverified')}</Badge>}
         {command && <p>{t('policyVersion')}: {proposal.policyVersion}</p>}
-        {!command && <><h3 className="mt-3 font-medium">{t('agentRationale')}</h3><UntrustedText value={proposal.rationale ?? ''} /></>}
+        {!command && (!assistant || proposal.rationale) && <><h3 className="mt-3 font-medium">{t('agentRationale')}</h3><UntrustedText value={proposal.rationale ?? ''} /></>}
       </SectionPanel>
       <SectionPanel title={t('decision')}><dl className={FACTS}>
         <dt>{t('state')}</dt><dd>{t(proposal.state)}</dd>

@@ -13,7 +13,7 @@
   "ackNoName": "Name nicht verfügbar",
   "ackNotStored": "Der Vorschlag konnte nicht gesendet werden. Es wurde nichts gespeichert.",
   "ackOffer": "Quittieren vorschlagen",
-  "ackOnlyProposes": "Das ist nur ein Vorschlag. Der Alarm wird erst quittiert, wenn eine andere Person ihn unter Genehmigungen genehmigt.",
+  "ackOnlyProposes": "Das ist nur ein Vorschlag. Der Alarm wird erst quittiert, wenn eine andere Person dem unter „Genehmigungen“ zustimmt.",
   "ackProposal": "Vorschlags-ID:",
   "ackRaised": "Ausgelöst",
   "ackReason": "Die Prüfung hat es abgelehnt: {{reason}}.",

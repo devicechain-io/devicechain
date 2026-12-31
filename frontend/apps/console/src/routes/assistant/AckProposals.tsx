@@ -124,7 +124,7 @@ function AckDialog({ flow, close, check, submit }: { flow: AckFlow; close: () =>
   const again = <Button type="button" onClick={check}>{t('ackCheckAgain')}</Button>;
   const retry = <Button type="button" onClick={submit}>{t('ackRetry')}</Button>;
   const views: Record<AckFlow['phase'], [note: ReactNode, action: ReactNode]> = {
-    checking: [<p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" />{t('ackChecking')}</p>, null],
+    checking: [<div role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner size="sm" />{t('ackChecking')}</div>, null],
     checked: [null, <Button type="button" onClick={submit}>{t('ackConfirm')}</Button>],
     sending: [null, <Button type="button" loading>{t('ackConfirm')}</Button>],
     refused: [<Refused reasons={flow.reasons ?? []} />, null],
