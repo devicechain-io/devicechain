@@ -90,6 +90,15 @@ func (r *SchemaResolver) MetricDefinitions(ctx context.Context, args struct {
 	}, nil
 }
 
+// LiveAveragesEnabled answers whether averages over a time window may be published here.
+func (r *SchemaResolver) LiveAveragesEnabled(ctx context.Context) (*bool, error) {
+	if err := auth.Authorize(ctx, auth.DeviceRead); err != nil {
+		return nil, err
+	}
+	on := r.GetApi(ctx).LiveAveragesOn()
+	return &on, nil
+}
+
 // TestMetricFormula compiles a calculated-metric formula against a profile's draft
 // measured metrics and evaluates it against a hand-typed sample, through the same code the
 // resolver will use. Nothing is stored. An authoring tool, so it is closed to a scoped

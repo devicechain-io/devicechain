@@ -196,6 +196,7 @@ func TestGraphQLSaysAWindowAverageIsHistoryOnly(t *testing.T) {
 			"deviceProfileToken": "meter", "metricKey": tc.key, "dataType": "DOUBLE", "expression": tc.expression}})
 		require.JSONEq(t, `{"createMetricDefinition":{"metricKey":"`+tc.key+`","historyOnly":`+tc.want+`}}`, string(data))
 	}
+	require.JSONEq(t, `{"liveAveragesEnabled":false}`, string(execProfileGql(t, ctx, `{ liveAveragesEnabled }`, nil)))
 	// Exactly what the previous release's Console asks for.
 	data := execProfileGql(t, ctx, `query {
 	  testMetricFormula(profileToken: "meter", expression: "window.avg(temp, \"15m\")", dataType: "DOUBLE",

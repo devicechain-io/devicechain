@@ -297,7 +297,17 @@ func precheckJetStreamReservation(ctx context.Context, st *State) error {
 		}
 		affinity = slices.Contains(areas, functionalarea.DeviceState)
 	}
-	return checkJetStreamReservationWithPreview(&doc.Infrastructure.Nats, mqtt5PreviewReservation(st), ceiling, source, maxStore == "", affinity)
+	nats, preview := &doc.Infrastructure.Nats, mqtt5PreviewReservation(st)
+	check := func(more int64) error {
+		return checkJetStreamReservationWithPreview(nats, preview+more, ceiling, source, maxStore == "", affinity)
+	}
+	if err := check(0); err != nil {
+		return err
+	}
+	if averages := liveAveragesReservation(st, nats); check(averages) != nil {
+		return liveAveragesNoRoom(averages, ceiling, source)
+	}
+	return nil
 }
 
 // operatorStatedValue reads the value an operator states for an instance-root variable, from

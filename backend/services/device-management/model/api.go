@@ -151,7 +151,12 @@ type Api struct {
 	IntentActing    bool
 	OutcomePreview  bool
 	OutcomeProfiles []string
-	OutcomeObserver func(context.Context, outcome.Batch) outcome.Answer
+	// LiveAverages is this process's opt-in to publishing averages over a time window. On its own
+	// it opens nothing: see liveAveragesComplete.
+	LiveAverages bool
+	// liveAveragesCompleteForTest lets a test of this package stand in for the finished feature.
+	liveAveragesCompleteForTest bool
+	OutcomeObserver             func(context.Context, outcome.Batch) outcome.Answer
 	// skipReviewGuardForOldPodTest is test-only: emulate previous-release writes so triggers can be tested.
 	skipReviewGuardForOldPodTest bool
 

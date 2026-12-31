@@ -208,6 +208,8 @@ type planner struct {
 	// holds a key under (profile, kind, key), across the whole tenant.
 	inBundle map[string]bool
 	keyAt    map[[3]string]string
+	// liveAverages is Live.LiveAverages.
+	liveAverages bool
 }
 
 func (pl *planner) add(ch Change, desc string, run func(ctx context.Context) error) {
@@ -256,11 +258,16 @@ func (pl *planner) sendRule(ctx context.Context, doc string, vars map[string]any
 	return pl.send(ctx, pl.ep.DeviceManagement, doc, retry)
 }
 
+// windowAverages are the profile's calculated metrics that average over a time window.
+func windowAverages(p Profile) []CalculatedMetric {
+	return slices.DeleteFunc(slices.Clone(p.CalculatedMetrics), func(m CalculatedMetric) bool { return !windowuse.In(m.Expression) })
+}
+
 // BuildPlan compares a bundle with a live read and returns what applying it would do. It
 // writes nothing. Resources the bundle does not carry are never touched; the exception is the
 // definitions UNDER a profile the bundle does carry, which converge to the bundle's.
 func BuildPlan(b *Bundle, l *Live, c Client, ep Endpoints, o Options) *Plan {
-	pl := &planner{c: c, ep: ep, o: o, p: &Plan{}, liveProfiles: l.Profiles}
+	pl := &planner{c: c, ep: ep, o: o, p: &Plan{}, liveProfiles: l.Profiles, liveAverages: l.LiveAverages}
 	// Connectors first: a rule's publish action may name one.
 	for _, d := range b.Connectors {
 		pl.connector(d, l.Connectors[d.Token])
@@ -880,8 +887,8 @@ func (pl *planner) profile(d Profile, live *LiveProfile, liveAt map[Kind]map[str
 	}
 	// Whether or not this run changed anything: the draft may already hold the formula from a
 	// run whose publish the server refused, and an empty plan would hide that.
-	for _, m := range d.CalculatedMetrics {
-		if windowuse.In(m.Expression) {
+	if !pl.liveAverages {
+		for _, m := range windowAverages(d) {
 			pl.block("profile %q: calculated metric %q averages over a time window (Preview), and a profile with such a metric cannot be published yet; run apply with --no-publish to save the draft", d.Token, m.Token)
 		}
 	}

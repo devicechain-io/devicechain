@@ -135,6 +135,11 @@ var qProfilesBeforeOutcome = strings.ReplaceAll(qProfiles, " outcome ", " ")
 // outcomeUnserved reports that the instance refused a profile read only because it does not
 // know the outcome field.
 func outcomeUnserved(err error) bool {
+	return fieldUnserved(err, `Cannot query field "outcome" on type "DeviceProfile`)
+}
+
+// fieldUnserved reports that every refusal in err starts with prefix.
+func fieldUnserved(err error, prefix string) bool {
 	var messages []string
 	var unsupported *userclient.UnsupportedFeatureError
 	var refused *userclient.GraphQLError
@@ -145,11 +150,29 @@ func outcomeUnserved(err error) bool {
 		messages = refused.Messages
 	}
 	for _, m := range messages {
-		if !strings.HasPrefix(m, `Cannot query field "outcome" on type "DeviceProfile`) {
+		if !strings.HasPrefix(m, prefix) {
 			return false
 		}
 	}
 	return len(messages) > 0
+}
+
+const qLiveAverages = `query ProductLiveAverages{liveAveragesEnabled}`
+
+// liveAverages reports whether the instance publishes averages over a time window. An instance
+// that does not know the question, or answers null, does not.
+func liveAverages(ctx context.Context, c Client, ep Endpoints) (bool, error) {
+	var out struct {
+		Enabled *bool `json:"liveAveragesEnabled"`
+	}
+	err := c.Query(ctx, ep.DeviceManagement, qLiveAverages, nil, &out)
+	if fieldUnserved(err, `Cannot query field "liveAveragesEnabled" on type "Query"`) {
+		return false, nil
+	}
+	if err != nil {
+		return false, areaErr("profiles", err)
+	}
+	return out.Enabled != nil && *out.Enabled, nil
 }
 
 // ---- the live snapshot -------------------------------------------------------------------
@@ -221,6 +244,9 @@ type Live struct {
 	DashboardTokens []string
 	// OutcomeUnserved is set when the instance serves no outcome limits on its profiles.
 	OutcomeUnserved bool
+	// LiveAverages is whether a profile with an average over a time window can be published. It is
+	// read only for a plan that would publish one.
+	LiveAverages bool
 	// Skipped lists kinds left out because the instance does not serve their area.
 	Skipped []string
 }

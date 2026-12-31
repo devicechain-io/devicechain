@@ -273,7 +273,8 @@ func definitionOf(m *MetricDefinition) (calcfield.Definition, error) {
 // count is checked by the caller against the ceiling) and 6, returning one line per
 // problem for the author. It returns every problem, not the first: an author fixing a
 // profile with three broken formulas should not need three publish attempts to find them.
-func (p *profileFormulas) problems() []string {
+// averages is whether a formula over a time window may be published (Api.LiveAveragesOn).
+func (p *profileFormulas) problems(averages bool) []string {
 	var out []string
 	for _, k := range p.duplicate {
 		out = append(out, fmt.Sprintf("metric key %q is declared more than once", k))
@@ -316,7 +317,7 @@ func (p *profileFormulas) problems() []string {
 	if err := calcfield.CheckProfileConstants(compiled); err != nil {
 		out = append(out, err.Error())
 	}
-	if !windowPublicationAvailable() {
+	if !averages {
 		for _, f := range compiled {
 			if _, ok := f.Window(); ok {
 				out = append(out, fmt.Sprintf("calculated metric %q averages over a time window (Preview), "+
@@ -327,9 +328,22 @@ func (p *profileFormulas) problems() []string {
 	return out
 }
 
-// Keep publication closed throughout the rolling upgrade. The rollout slice
-// replaces this decision once every consumer can handle the plan.
-func windowPublicationAvailable() bool { return false }
+// liveAveragesComplete says this release computes, stores and shows a published average over a
+// time window. While it is false no setting can publish one: DC_LIVE_AVERAGES_PREVIEW is read
+// and ignored. It becomes true in the change that completes the feature, and not before.
+const liveAveragesComplete = false
+
+// LiveAveragesPreviewEnabled reads the process switch. Off by default.
+func LiveAveragesPreviewEnabled(getenv func(string) string) (bool, error) {
+	return fleetPreviewEnabled(getenv, "DC_LIVE_AVERAGES_PREVIEW")
+}
+
+// LiveAveragesOn is whether a profile version with an average over a time window may be made
+// active here. Turning the switch off refuses the next publish or rollback; a version that is
+// already active keeps its averages.
+func (api *Api) LiveAveragesOn() bool {
+	return (liveAveragesComplete || api.liveAveragesCompleteForTest) && api.LiveAverages
+}
 
 // skipHistoryOnly is testMetricFormula's reason for a formula it cannot evaluate from one
 // typed sample. It is not one of calcfield's: no stored or arriving reading is skipped for it.
@@ -340,9 +354,13 @@ const historyOnlyWarning = "Preview: this average can be tried on a device's sto
 	"it cannot be published yet; you can save it as a draft"
 
 // HistoryOnly reports whether the metric's formula can be tried on stored readings but not
-// published by this release. It reads the text alone, so it answers for any draft.
-func (m *MetricDefinition) HistoryOnly() bool {
-	return m.Expression.Valid && !windowPublicationAvailable() && windowuse.In(m.Expression.String)
+// published here. It reads the text alone, so it answers for any draft.
+func (api *Api) HistoryOnly(m *MetricDefinition) bool {
+	return !api.LiveAveragesOn() && m.averagesOverWindow()
+}
+
+func (m *MetricDefinition) averagesOverWindow() bool {
+	return m.Expression.Valid && windowuse.In(m.Expression.String)
 }
 
 // checkCalculatedMetrics is the publish gate for calculated metrics (ADR-082, technical
@@ -362,18 +380,19 @@ func (api *Api) checkCalculatedMetrics(ctx context.Context, snapshot datatypes.J
 	if n := len(p.calculated); n > governance.MaxCalculatedMetricsPerProfile {
 		return &CalculatedMetricsCeilingError{Count: n, Ceiling: governance.MaxCalculatedMetricsPerProfile}
 	}
-	if problems := p.problems(); len(problems) > 0 {
+	if problems := p.problems(api.LiveAveragesOn()); len(problems) > 0 {
 		return &InvalidArgumentError{Msg: fmt.Sprintf("cannot publish device profile: %d calculated metric "+
 			"problem(s): %s", len(problems), strings.Join(problems, "; "))}
 	}
 	return api.checkCalculatedMetricsCeiling(ctx, len(p.calculated), actionPublishProfile)
 }
 
-// checkRollbackCalculatedMetrics holds a rollback to the tier ceiling, and ONLY the ceiling. A
-// rollback is the emergency revert, so it must not be blocked by compiler-rule drift in a
-// version that was valid when it was published (the resolver already degrades per metric); what
-// it must not do is reactivate more calculated metrics than the tier allows. A formula-free
-// target reads no ceiling.
+// checkRollbackCalculatedMetrics holds a rollback to the tier ceiling and to the averages switch,
+// and to nothing else. A rollback is the emergency revert, so it must not be blocked by
+// compiler-rule drift in a version that was valid when it was published (the resolver already
+// degrades per metric); what it must not do is reactivate more calculated metrics than the tier
+// allows, or an average over a time window where those are switched off. A formula-free target
+// reads no ceiling.
 func (api *Api) checkRollbackCalculatedMetrics(ctx context.Context, snapshot datatypes.JSON, token string, version int32) error {
 	snap, err := parseProfileSnapshot(snapshot)
 	if err != nil {
@@ -383,6 +402,10 @@ func (api *Api) checkRollbackCalculatedMetrics(ctx context.Context, snapshot dat
 	for _, m := range snap.Metrics {
 		if m.Expression.Valid {
 			n++
+		}
+		if api.HistoryOnly(m) {
+			return &InvalidArgumentError{Msg: fmt.Sprintf("cannot make version %d of device profile %q active: calculated "+
+				"metric %q averages over a time window (Preview), which is switched off on this instance", version, token, m.MetricKey)}
 		}
 	}
 	return api.checkCalculatedMetricsCeiling(ctx, n, fmt.Sprintf("make version %d of device profile %q active", version, token))
@@ -604,7 +627,7 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 		constants = append(constants, calcfield.ConstantFromString(v.Key, v.Value))
 	}
 	sample.UseConstants(constants)
-	if _, ok := f.Window(); ok && !windowPublicationAvailable() {
+	if _, ok := f.Window(); ok {
 		// One typed sample has no earlier readings to average, and its own value is not the average.
 		reason := skipHistoryOnly
 		result.SkippedReason = &reason
@@ -612,7 +635,10 @@ func (api *Api) TestMetricFormula(ctx context.Context, request *MetricFormulaTes
 		if err != nil {
 			return nil, err
 		}
-		result.Warnings = append(append([]string{historyOnlyWarning}, result.Warnings...), warnings...)
+		if !api.LiveAveragesOn() {
+			result.Warnings = append([]string{historyOnlyWarning}, result.Warnings...)
+		}
+		result.Warnings = append(result.Warnings, warnings...)
 		return result, nil
 	}
 	// Every metric up to the formula under test, in the order the resolver evaluates them, so
