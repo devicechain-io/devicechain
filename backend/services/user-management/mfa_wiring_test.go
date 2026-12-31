@@ -53,7 +53,7 @@ type rdbHandle = rdb.RdbManager
 func newMfaWiring(t *testing.T) *mfaWiring {
 	t.Helper()
 	db := putest.NewSQLiteDB(t, &iam.Identity{}, &iam.Role{}, &iam.Membership{}, &iam.MfaFactor{},
-		&iam.MfaSourceFailure{}, &iam.MfaRecoveryCode{}, &rdb.AuditEvent{}, &iam.IdentityLink{}, &iam.Invitation{}, &iam.IdpConnection{}, &iam.SsoLinkRequest{})
+		&iam.MfaSourceFailure{}, &iam.MfaRecoveryCode{}, &rdb.AuditEvent{}, &iam.IdentityLink{}, &iam.Invitation{}, &iam.IdpConnection{}, &iam.SsoLinkRequest{}, &iam.ScimUser{})
 	require.NoError(t, secrets.NewSecretStoreSchema().Migrate(db))
 	raw := bytes.Repeat([]byte{7}, 32)
 	store, err := secrets.NewFromConfig(context.Background(),

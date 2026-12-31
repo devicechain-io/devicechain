@@ -36,7 +36,7 @@ func newAdminEscalationEnv(t *testing.T) *adminEscalationEnv {
 	t.Helper()
 	db := putest.NewSQLiteDB(t, &iam.Role{}, &iam.Identity{}, &iam.Membership{}, &iam.Tenant{}, &iam.TenantTier{},
 		&iam.MfaFactor{}, &iam.MfaSourceFailure{}, &iam.MfaRecoveryCode{}, &iam.IdentityLink{}, &iam.IdpConnection{},
-		&iam.ScimDirectory{}, &iam.IdpConnectionTenant{}, &iam.IdpConnectionDomain{}, &iam.IdpRoleMapping{}, &iam.SsoLinkRequest{}, &iam.ServiceAccount{})
+		&iam.ScimDirectory{}, &iam.ScimUser{}, &iam.IdpConnectionTenant{}, &iam.IdpConnectionDomain{}, &iam.IdpRoleMapping{}, &iam.SsoLinkRequest{}, &iam.ServiceAccount{})
 	rdbm := &rdb.RdbManager{Database: db}
 	store := iam.NewStore(rdbm)
 	svc := admin.NewService(store, 0, 0, nil)
