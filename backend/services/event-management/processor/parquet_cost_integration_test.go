@@ -33,9 +33,8 @@ import (
 //	B  triggers installed by the service's own reconcile, no tenant exporting
 //	C  triggers installed, the writing tenant exporting
 //	D  B without parquet_mark; E  B without parquet_stamp; F  parquet_begin alone
-//	G  B with no search_path setting on parquet_stamp; H is the same with the tenant exporting
-//	J  the candidate: parquet_begin lists the exporting tenants once per statement and
-//	   parquet_stamp runs only for their rows; K is the same with the tenant exporting
+//	O  50 other tenants exporting, the writing tenant not; X is the same with 100, past the list
+//	M  the writing tenant and 50 others exporting; W is the same with 100, past the list
 //	P  the planted defect: C plus a trigger that copies every reading (the rejected queue)
 //
 // DC_PQ_ARMS (default ABCCBA), DC_PQ_ROUNDS (2), DC_PQ_EVENTS (40000), DC_PQ_SHAPES as
@@ -62,7 +61,7 @@ func BenchmarkParquetCapture(b *testing.B) {
 		}
 	}
 	const me = `"event-management".measurement_events`
-	exporting := func(arm byte) bool { return strings.IndexByte("CHKP", arm) >= 0 }
+	exporting := func(arm byte) bool { return strings.IndexByte("CMWP", arm) >= 0 }
 	setup := func(arm byte) {
 		truncateEvents(b, mgr)
 		exec(`TRUNCATE "event-management".parquet_markers, "event-management".parquet_exports`)
@@ -78,22 +77,10 @@ func BenchmarkParquetCapture(b *testing.B) {
 		for _, n := range map[byte][]string{'D': {"parquet_mark"}, 'E': {"parquet_stamp"}, 'F': {"parquet_mark", "parquet_stamp"}}[arm] {
 			exec("DROP TRIGGER " + n + " ON " + me)
 		}
-		switch arm {
-		case 'G', 'H':
-			exec(`ALTER FUNCTION "event-management".parquet_stamp() RESET search_path`)
-		case 'J', 'K':
-			var body string
-			scan(&body, `SELECT prosrc FROM pg_proc WHERE oid = '"event-management".parquet_begin()'::regprocedure`)
-			body = strings.Replace(body, "RETURN NULL;", `PERFORM pg_catalog.set_config('devicechain.parquet_tenants',
-				COALESCE((SELECT pg_catalog.array_agg(tenant_id)::text FROM "event-management".parquet_exports WHERE enabled), '{}'), true);
-				RETURN NULL;`, 1)
-			exec(`CREATE OR REPLACE FUNCTION "event-management".parquet_begin() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$` + body + "$$")
-			exec(`CREATE OR REPLACE FUNCTION "event-management".parquet_stamp() RETURNS trigger LANGUAGE plpgsql AS $$
-				BEGIN NEW.batch_id := pg_catalog.currval('"event-management".export_batch_seq'); RETURN NEW; END $$`)
-			exec("DROP TRIGGER parquet_stamp ON " + me)
-			exec("CREATE TRIGGER parquet_stamp BEFORE INSERT ON " + me + ` FOR EACH ROW
-				WHEN (NEW.tenant_id = ANY (current_setting('devicechain.parquet_tenants', true)::text[]))
-				EXECUTE FUNCTION "event-management".parquet_stamp()`)
+		if others := map[byte]int{'O': 50, 'M': 50, 'X': 100, 'W': 100}[arm]; others > 0 {
+			exec(`INSERT INTO "event-management".parquet_exports
+				(tenant_id, token, enabled, coverage_start, revision, incarnation, delivery, generation)
+				SELECT 'other-tenant-' || i, 'x' || i, true, now(), 1, '0001-01-01 UTC', 'ACTIVE', 1 FROM generate_series(1, ?::int) i`, others)
 		}
 		if exporting(arm) {
 			exec(`INSERT INTO "event-management".parquet_exports
