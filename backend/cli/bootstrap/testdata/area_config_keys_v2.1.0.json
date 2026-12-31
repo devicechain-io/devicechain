@@ -380,6 +380,7 @@
                 "elem": {
                   "fields": {
                     "autoRegister": {},
+                    "certificateSha256": {},
                     "deviceTypeToken": {},
                     "externalId": {},
                     "identity": {},

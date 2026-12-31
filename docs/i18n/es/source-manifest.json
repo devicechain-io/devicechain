@@ -391,8 +391,8 @@
       "translationSha256": "1f067ae83c034e1cb50e8df4238f54cbbc952733ee0f6916dab0b80d2a120c19"
     },
     "reference/device-protocol.md": {
-      "sourceSha256": "7e08d7a9106c10231d53112b2ffd5c7015994e297437bf428c10999b7cead8e2",
-      "translationSha256": "42cf112af651c37b97a2267b61e348c24c609baf1b36e9e508e53bfa7c1f8388"
+      "sourceSha256": "4d96b651fd0f0483ac6a377098338afec310706b5d28a5edfd2737bf72b29b6c",
+      "translationSha256": "ba7d34e37baf281a11ec5704a9234f255edf1c221a81a77afff44d7729c51634"
     },
     "reference/graphql-api.md": {
       "sourceSha256": "1b45942f856ab4d056f6f7e4e62fb998a023d0970b91af8605c23badc0f35a7a",
@@ -507,8 +507,8 @@
       "translationSha256": "afa369935991e53889e7841c6b548ce52647572572664b760bb32526d53f6bf9"
     },
     "user-guide/setting-up-a-solution.md": {
-      "sourceSha256": "05ee9cc313246f7a23e9b8226720d185e6de7a9982ab6c60ddb8a462628998b7",
-      "translationSha256": "f21aed8f8e85927733a58e5f51106b36295465722a48c8f0dc687ad677f2b6f9"
+      "sourceSha256": "0b15542fa4b3db72633bc153ffb2ce6c42a75538a66d545850ee643a39bac733",
+      "translationSha256": "999dc5925472b3aab4deaa7fefb4f20f0ba5b9254e4b3472ad6f3ca28cdec7c0"
     },
     "user-guide/signing-in.md": {
       "sourceSha256": "9520f045635b94c70e08dc1bc6617003f7c0e21a751551c4f56a0e61dafe4fd0",
