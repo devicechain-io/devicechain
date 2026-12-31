@@ -61,8 +61,7 @@ func TestParquetCaptureOff(t *testing.T) {
 // chunks in TestIntegrationParquetCapture.
 func TestParquetCaptureSQL(t *testing.T) {
 	require.Contains(t, parquetBegin, fmt.Sprintf("pg_advisory_xact_lock_shared(%d)", parquetWriterKey))
-	require.Contains(t, parquetLookup, "BEGIN\n  NEW.batch_id := NULL;")
-	require.NotContains(t, parquetLookup+parquetStamp, "IF NEW.batch_id")
+	require.Contains(t, parquetLookup, "BEGIN\n  IF NEW.batch_id IS NOT NULL THEN\n    RAISE EXCEPTION")
 	require.NotContains(t, parquetLookup+parquetStamp, "parquet_markers")
 	require.Contains(t, parquetMark, "FROM inserted_rows")
 	require.Contains(t, parquetMark, "count(*)")

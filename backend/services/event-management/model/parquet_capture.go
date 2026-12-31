@@ -44,14 +44,18 @@ func lockParquetWriters(tx *gorm.DB) error {
 }
 
 // parquetLookup runs for the first row of each tenant, and for a row whose batch_id the
-// caller supplied, which it erases. An empty setting means that parquet_begin did not run, as
+// caller supplied, which it refuses: such a row comes from a copy of another database, and
+// its batch would count as captured here. An empty setting means that parquet_begin did not run, as
 // for an INSERT straight into a chunk: no marker would follow, so an exporting tenant's row
 // is refused.
 const parquetLookup = `DECLARE
   known text := coalesce(current_setting('devicechain.parquet', true), '');
   exporting boolean;
 BEGIN
-  NEW.batch_id := NULL;
+  IF NEW.batch_id IS NOT NULL THEN
+    RAISE EXCEPTION 'measurement_events.batch_id is set by the capture trigger, never by a writer'
+      USING HINT = 'Load readings without the batch_id column.';
+  END IF;
   IF known <> '|' AND strpos(known, '|' || NEW.tenant_id || '|') = 0 THEN
     exporting := EXISTS (SELECT FROM "event-management".parquet_exports
                          WHERE tenant_id = NEW.tenant_id AND enabled);

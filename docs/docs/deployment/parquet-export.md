@@ -164,8 +164,36 @@ value for each change.
    `testParquetDestination`. Once the test succeeds, use `ENABLE` to start a new export.
    It writes to a new folder and covers only readings stored from that point on.
 
-Use a full dump and restore. Loading only data into a running database with ordinary inserts can
+Use a full dump and restore whenever you can. Loading only the data with ordinary inserts can
 resend history or lose the record of what was sent.
+
+If you can load only the readings:
+
+1. Make sure no Parquet export is open in the target database. Close an open one with `ABANDON`.
+2. Do not copy any `parquet_*` table.
+3. Copy `measurement_events` with a column list that leaves out `batch_id`. On an instance with
+   Parquet export switched on, rows that bring a `batch_id` are refused.
+
+   ```sql
+   COPY "event-management".measurement_events
+     (tenant_id, event_id, payload_id, device_token, event_type, occurred_time,
+      name, value, classifier, unit, data_type, text_value)
+   FROM STDIN;
+   ```
+
+4. Rebuild the one-minute rollup over the period you loaded, then the one-hour rollup, which is built
+   from it. `force` is needed because a normal refresh can skip a period that was refreshed before.
+   `<from>` and `<to>` must be full hours.
+
+   ```sql
+   CALL refresh_continuous_aggregate('"event-management".measurement_rollups',
+     '<from>', '<to>', force => true);
+   CALL refresh_continuous_aggregate('"event-management".measurement_rollups_1h',
+     '<from>', '<to>', force => true);
+   ```
+
+5. Save and test the destination, then use `ENABLE` to start a new export. It covers only readings
+   stored from that point on, not the history you loaded.
 
 ## Delete a tenant {#delete}
 
