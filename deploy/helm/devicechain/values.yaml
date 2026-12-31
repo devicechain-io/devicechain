@@ -2144,6 +2144,12 @@ functionalAreas:
       - name: http-ingest
         port: 8081
   event-management:
+    # Preview. Enable in a separate upgrade after every event-management pod
+    # runs a release with Parquet export. List exact HTTPS hosts, e.g.
+    # [storage.example, storage.example:9443]. No scheme, path or wildcard.
+    parquetExport:
+      enabled: false
+      hosts: []
     # CPU LIMIT raised from the 500m default, merged over the defaults like
     # device-management's (above) and by the same rule; the CPU request is
     # measuredRequests below. Measured unthrottled on kind it costs
