@@ -246,15 +246,15 @@ export type MeasurementAggregationCriteria = {
 
 /** Preview: may change in a minor release. Delivery change. */
 export type ParquetAction =
-  /** Preview: may change in a minor release. Close an export held after a database restore. Unsent readings are given up; enable again to start a new export. */
-  | 'CONFIRM_RESTORE'
+  /** Preview: may change in a minor release. Stop capture and discard pending work after restore or when a run is on HOLD in ACTIVE, PAUSED or DRAINING. Published files and receipts remain. */
+  | 'ABANDON'
   /** Preview: may change in a minor release. Start coverage with the tested destination. */
   | 'ENABLE'
   /** Preview: may change in a minor release. Suspend delivery while capturing readings. */
   | 'PAUSE'
-  /** Preview: may change in a minor release. Continue paused delivery. */
+  /** Preview: may change in a minor release. Resume paused delivery, or retry a held run at once in ACTIVE, PAUSED or DRAINING. */
   | 'RESUME'
-  /** Preview: may change in a minor release. End coverage and drain pending readings. */
+  /** Preview: may change in a minor release. End coverage and drain pending readings. A held run blocks draining until RESUME or ABANDON. */
   | 'STOP';
 
 /** Preview: may change in a minor release. Write-only storage credentials. */
@@ -496,7 +496,7 @@ export type ParquetExportQueryVariables = Exact<{
 }>;
 
 
-export type ParquetExportQuery = { parquetExport: { available: boolean, expected: string, state: string, schedule: string | null, target: { endpoint: string, region: string, bucket: string, credentialConfigured: boolean, tested: boolean } | null, runs: { nextCursor: string | null, nodes: Array<{ cycle: string, state: string, finishedAt: string | null, readings: number, published: number, missing: number, rootKey: string | null, gaps?: { nextCursor: string | null, nodes: Array<{ earliest: string, latest: string, expected: number, missing: number }> } }> } } };
+export type ParquetExportQuery = { parquetExport: { available: boolean, expected: string, state: string, schedule: string | null, holdReason: string | null, target: { endpoint: string, region: string, bucket: string, credentialConfigured: boolean, tested: boolean } | null, runs: { nextCursor: string | null, nodes: Array<{ cycle: string, state: string, finishedAt: string | null, readings: number, published: number, missing: number, rootKey: string | null, gaps?: { nextCursor: string | null, nodes: Array<{ earliest: string, latest: string, expected: number, missing: number }> } }> } } };
 
 export type SaveParquetDestinationMutationVariables = Exact<{
   expected: string;
@@ -930,6 +930,7 @@ export const ParquetExportDocument = new TypedDocumentString(`
     expected
     state
     schedule
+    holdReason
     target {
       endpoint
       region
