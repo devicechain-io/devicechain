@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/devicechain-io/dc-microservice/secrets"
 	"github.com/stretchr/testify/require"
 )
 
@@ -160,7 +161,6 @@ func TestScimOrderedGroupEdit(t *testing.T) {
 	require.Equal(t, g.DisplayName, got.DisplayName)
 	require.Equal(t, g.Version, got.Version)
 	require.Zero(t, count(t, s, &scimGroupMember{}))
-	require.ErrorIs(t, edit(add, replace, remove), ErrScimNoTarget)
 	require.ErrorIs(t, edit(slices.Repeat([]ScimGroupOperation{add}, 101)...), ErrScimTooManyMembers)
 	twice := ScimGroupOperation{Members: ScimMemberChanges{Add: []string{u.ID, u.ID}}}
 	require.NoError(t, edit(twice, rename, remove, replace, add))
@@ -170,6 +170,55 @@ func TestScimOrderedGroupEdit(t *testing.T) {
 	require.Equal(t, g.Version+1, got.Version)
 	require.EqualValues(t, 1, count(t, s, &scimGroupMember{}))
 	require.ErrorIs(t, edit(remove), ErrScimVersion)
-	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, got.Version, ScimMemberChanges{Remove: []string{"absent"}})
-	require.ErrorIs(t, err, ErrScimNoTarget)
+}
+
+// A provider repeats a removal whose answer it lost, and one that is refused holds up everything
+// after it. So removing somebody who is not there succeeds and changes nothing.
+func TestScimRemovingSomebodyWhoIsNotInTheGroup(t *testing.T) {
+	for name, grants := range map[string]bool{"groups only": false, "groups give roles": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			s, keys, raw, d, in := scimWriter(t)
+			u, _, err := s.CreateScimUser(ctx, keys, raw, in)
+			require.NoError(t, err)
+			foreign := otherScimUser(t, s, keys)
+			require.NoError(t, s.SetScimGrants(ctx, d.ID, grants))
+			g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+			require.NoError(t, err)
+			change := func(changes ScimMemberChanges, version int64, members int) {
+				t.Helper()
+				g, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, changes)
+				require.NoError(t, err)
+				require.Equal(t, version, g.Version)
+				require.EqualValues(t, members, count(t, s, &scimGroupMember{}))
+			}
+			change(ScimMemberChanges{Remove: []string{"unknown", foreign}}, 1, 1)
+			change(ScimMemberChanges{Remove: []string{"unknown", u.ID}}, 2, 0)
+			change(ScimMemberChanges{Remove: []string{u.ID}}, 2, 0)
+			change(ScimMemberChanges{Add: []string{u.ID}, Remove: []string{"unknown"}}, 3, 1)
+			for _, add := range []string{"unknown", foreign} {
+				_, err := s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, ScimMemberChanges{Add: []string{add}, Remove: []string{u.ID}})
+				require.ErrorIs(t, err, ErrScimInvalid)
+			}
+			require.EqualValues(t, 1, count(t, s, &scimGroupMember{}))
+		})
+	}
+}
+
+// otherScimUser is a person of another tenant's directory.
+func otherScimUser(t *testing.T, s *Store, keys secrets.SecretStore) string {
+	t.Helper()
+	ctx := t.Context()
+	ssoTenant(t, s, "other")
+	c, _ := samlConnectionFor(t, s, "other-idp", "other")
+	allowScimSaml(t, s, c.ID, "other")
+	_, err := s.AddIdpDomain(ctx, c.ID, "other.example", "op")
+	require.NoError(t, err)
+	d, err := s.CreateScimDirectory(ctx, c.ID)
+	require.NoError(t, err)
+	_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
+	require.NoError(t, err)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, ScimUserInput{ExternalID: "o", UserName: "o@other.example", Active: true})
+	require.NoError(t, err)
+	return u.ID
 }

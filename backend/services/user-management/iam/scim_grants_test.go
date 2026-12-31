@@ -209,3 +209,51 @@ func TestScimExternalIDOnly(t *testing.T) {
 	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
 	require.Zero(t, count(t, s, &Membership{}))
 }
+
+// Whoever disabled the connection first can still hand the roles back to it. Only the directory's
+// own work, and giving it the roles, need a connection people can sign in through.
+func TestScimGrantsAreHandedBackWithoutAUsableConnection(t *testing.T) {
+	ctx := t.Context()
+	s, keys := newSsoFixture(t)
+	ssoTenant(t, s, "acme")
+	c := ssoConnection(t, s, "oidc", IdpKindTenant)
+	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
+	_, err := s.AddIdpDomain(ctx, c.ID, "example.com", "op")
+	require.NoError(t, err)
+	approveScimOidc(t, s, c)
+	d, err := s.CreateScimDirectory(ctx, c.ID)
+	require.NoError(t, err)
+	_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
+	require.NoError(t, err)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, ScimUserInput{ExternalID: "user", UserName: "user@example.com", Active: true})
+	require.NoError(t, err)
+	r := Role{Token: "crew", Scope: ScopeTenant}
+	require.NoError(t, s.CreateRole(ctx, &r))
+	require.NoError(t, s.ReplaceIdpRoleMappings(ctx, c.ID, "acme", []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
+	_, _, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
+	link, err := s.LinkBySubject(ctx, c.ID, "user")
+	require.NoError(t, err)
+	granted := func() bool {
+		m, err := s.MembershipByIdentityTenant(ctx, u.IdentityID, "acme")
+		require.NoError(t, err)
+		return m.Enabled
+	}
+	for col, value := range map[string]any{"enabled": false, "discovery_approved_at": nil} {
+		approveScimOidc(t, s, c)
+		require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+		require.True(t, granted())
+		require.NoError(t, s.sys(ctx).Model(c).Update(col, value).Error)
+		require.ErrorIs(t, s.SetScimGrants(ctx, d.ID, true), ErrScimDenied, col)
+		require.ErrorIs(t, s.SyncScimLogin(ctx, d.ID, link), ErrScimDenied, col)
+		require.NoError(t, s.SetScimGrants(ctx, d.ID, false), col)
+		require.False(t, granted())
+		writer, err := s.ScimGrantDirectory(ctx, c.ID)
+		require.NoError(t, err)
+		require.Zero(t, writer)
+		require.ErrorIs(t, s.SetScimGrants(ctx, d.ID, true), ErrScimDenied, col)
+	}
+	// A tenant that is switched off is left alone, whichever way.
+	require.NoError(t, s.sys(ctx).Model(&Tenant{}).Where("token = ?", "acme").Update("enabled", false).Error)
+	require.ErrorIs(t, s.SetScimGrants(ctx, d.ID, false), ErrScimDenied)
+}

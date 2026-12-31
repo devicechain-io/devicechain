@@ -537,7 +537,7 @@ func TestScimPgGroupEditsSideBySide(t *testing.T) {
 				return err
 			}
 			_, err = g.s.ChangeScimGroupMembers(ctx, g.sec, g.raw, now.ID, now.Version, changes)
-			if errors.Is(err, ErrScimVersion) || errors.Is(err, ErrScimNoTarget) {
+			if errors.Is(err, ErrScimVersion) {
 				return nil
 			}
 			return err

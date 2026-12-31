@@ -75,6 +75,7 @@ func (s *Store) SyncScimLogin(ctx context.Context, directory uint, link *Identit
 // SetScimGrants is an operator action. Drain the previous writer's grants
 // before handing over. Each commit either retires up to maxScimMembers old
 // grants or reconciles one page. Repeating true rescans from the beginning.
+// Handing the grants back works on a disabled or unapproved connection too.
 func (s *Store) SetScimGrants(ctx context.Context, id uint, on bool) error {
 	var pinned ScimDirectory
 	if err := s.sys(ctx).Select("connection_id").First(&pinned, id).Error; err != nil {
@@ -87,7 +88,7 @@ func (s *Store) SetScimGrants(ctx context.Context, id uint, on bool) error {
 			if err := tx.LockIdpConnectionForUpdate(ctx, pinned.ConnectionID); err != nil {
 				return err
 			}
-			d, err := tx.lockScimDirectory(ctx, id, "UPDATE")
+			d, err := tx.lockScimDirectoryOf(ctx, id, "UPDATE", on)
 			if err != nil {
 				return err
 			}

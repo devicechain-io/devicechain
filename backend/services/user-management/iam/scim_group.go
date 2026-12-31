@@ -222,8 +222,6 @@ type ScimGroupOperation struct {
 	Members ScimMemberChanges
 }
 
-var ErrScimNoTarget = errors.New("SCIM member is not in the group")
-
 func (s *Store) ApplyScimGroupEdit(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, ops []ScimGroupOperation) (*ScimGroup, error) {
 	return s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
 		if len(ops) == 0 {
@@ -310,10 +308,13 @@ func (c ScimMemberChanges) apply(ctx context.Context, tx *Store, d *ScimDirector
 	if err := rdb.FindByKeys(scimUsers(db, d).Order("identity_id").Clauses(clause.Locking{Strength: "KEY SHARE"}), &users, "id", ids); err != nil {
 		return false, err
 	}
-	if len(users) != len(ids) {
-		if len(c.Add) == 0 && len(c.Remove) > 0 {
-			return false, ErrScimNoTarget
-		}
+	// Whoever is added must be here. Removing somebody who is not a member, or not even known,
+	// changes nothing: a provider repeats a removal whose answer it lost.
+	known := make(map[string]bool, len(users))
+	for _, u := range users {
+		known[u.ID] = true
+	}
+	if slices.ContainsFunc(c.Add, func(id string) bool { return !known[id] }) {
 		return false, ErrScimInvalid
 	}
 	var affected int64
@@ -341,9 +342,6 @@ func (c ScimMemberChanges) apply(ctx context.Context, tx *Store, d *ScimDirector
 				return false, result.Error
 			}
 			affected = result.RowsAffected
-			if !c.Replace && affected != int64(len(c.Remove)) {
-				return false, ErrScimNoTarget
-			}
 		}
 	}
 	rows := make([]scimGroupMember, len(c.Add))

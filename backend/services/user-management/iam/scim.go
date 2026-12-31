@@ -49,9 +49,14 @@ type ScimToken struct {
 
 func (ScimToken) TableName() string { return "iam_scim_tokens" }
 
+// scimTenant is the tenant of a connection people can sign in through.
+func (s *Store) scimTenant(ctx context.Context, connectionID uint) (string, uint, error) {
+	return s.scimTenantOf(ctx, connectionID, true)
+}
+
 // A connection's tenant set changes under the connection lock. Take that lock
 // before the tenant, then the directory and finally its tokens.
-func (s *Store) scimTenant(ctx context.Context, connectionID uint) (string, uint, error) {
+func (s *Store) scimTenantOf(ctx context.Context, connectionID uint, usable bool) (string, uint, error) {
 	tx := s.sys(ctx)
 	c, err := rdb.LockPinned[IdpConnection](tx, connectionID, "SHARE")
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -60,10 +65,12 @@ func (s *Store) scimTenant(ctx context.Context, connectionID uint) (string, uint
 	if err != nil || c.Kind != IdpKindTenant {
 		return "", 0, ErrScimDenied
 	}
-	if err := checkLoginConnection(tx, c); errors.Is(err, ErrConnectionUnusable) {
-		return "", 0, ErrScimDenied
-	} else if err != nil {
-		return "", 0, err
+	if usable {
+		if err := checkLoginConnection(tx, c); errors.Is(err, ErrConnectionUnusable) {
+			return "", 0, ErrScimDenied
+		} else if err != nil {
+			return "", 0, err
+		}
 	}
 	served, err := s.ConnectionTenants(ctx, connectionID)
 	if err != nil {
@@ -105,13 +112,19 @@ func (s *Store) CreateScimDirectory(ctx context.Context, connectionID uint) (*Sc
 	return &d, nil
 }
 
+// lockScimDirectory locks a directory whose connection people can sign in through.
 func (s *Store) lockScimDirectory(ctx context.Context, id uint, strength string) (*ScimDirectory, error) {
+	return s.lockScimDirectoryOf(ctx, id, strength, true)
+}
+
+// lockScimDirectoryOf with usable false is only for taking rights away.
+func (s *Store) lockScimDirectoryOf(ctx context.Context, id uint, strength string, usable bool) (*ScimDirectory, error) {
 	tx := s.sys(ctx)
 	var pinned ScimDirectory
 	if err := tx.Select("connection_id").First(&pinned, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
-	tenant, incarnation, err := s.scimTenant(ctx, pinned.ConnectionID)
+	tenant, incarnation, err := s.scimTenantOf(ctx, pinned.ConnectionID, usable)
 	if err != nil {
 		return nil, err
 	}
