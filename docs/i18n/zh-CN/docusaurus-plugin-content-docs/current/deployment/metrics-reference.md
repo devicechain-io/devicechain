@@ -147,6 +147,8 @@ title: 指标参考
 | `detect_derived_publish_stale_outcomes_total` | 因不属于当前检查点正在等待的任何发布而被拒绝的发布结果。除非出现问题，否则始终为零。 |
 | `detect_derived_events_published_total` | 已发布的派生信号事件。 |
 | `detect_derived_events_rejected_total{reason}` | 发布前被丢弃的检测，按原因区分（有界枚举）。 |
+| `detect_calculated_averages_total{outcome}` | 带时间窗口平均值的事件：已发布到历史和实时状态（`published`），或已丢弃：`no_stream` 表示计算平均值流不存在，`unreadable` 表示无法编码。无论哪种情况，规则都会使用这些平均值。 |
+| `detect_calculated_averages_early_checkpoints_total` | 因等待发布的平均值达到大小上限而提前执行的检查点次数。 |
 | `detect_events_applied_total` | 送入 DETECT 引擎的已解析事件。 |
 | `detect_fact_persist_retries_total` | 因非终态错误而失败的事实投影写入（规则、名册、属性、删除）的重试。该事实保持未确认，此消费者被阻塞在其后，直到某次重试提交。 |
 | `detect_fall_floors` | 保留的最近恢复时间：每条曾经恢复过的规则与设备组合一个，永不过期，使早于恢复时间的读数永远不会让规则在已清除的告警上保持触发。不计入活动键。 |

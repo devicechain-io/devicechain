@@ -755,6 +755,17 @@
         }
       }
     },
+    "liveAveragesPreview": {
+      "type": "object",
+      "description": "Preview opt-in for publishing averages over a time window.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Let people publish profiles whose calculated metrics average over a time window. Turn it on in an upgrade of its own, after every pod runs v2.2 or later. Turning it off refuses the next publish; averages that are already published keep running."
+        }
+      }
+    },
     "usageReports": {
       "type": "object",
       "description": "Preview. Publish the instance's sealed daily usage per tenant to ConfigMaps in its namespace, for a provider to collect.",

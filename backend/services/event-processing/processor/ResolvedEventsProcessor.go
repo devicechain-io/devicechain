@@ -370,6 +370,9 @@ type ResolvedEventsProcessor struct {
 	// fetched for a fact is already held when the next reconcile sweep asks about that version.
 	FenceManifests runtime.FenceManifestResolver
 
+	// AverageStream takes the time window averages for history and live state. Nil publishes none.
+	AverageStream *AverageStream
+
 	// DeviceManagement is the off-loop seam the fact reconcile (fact_reconcile.go) reads
 	// device-management's authoritative rules, roster and attributes — and user-management's
 	// tenant list — through, to repair the rule, active-version, roster and attribute projections
@@ -497,7 +500,9 @@ type ResolvedEventsProcessor struct {
 	engine detectcore.Detector
 	// averages holds the readings of the time window averages. It advances with the engine and is
 	// saved in the same row.
-	averages    averages.Set
+	averages averages.Set
+	// waiting is the averages to publish before the next checkpoint (average_publish.go).
+	waiting     waitingAverages
 	pendingAcks []messaging.Message
 	// pendingEvents is how many EVENTS the messages in pendingAcks carry (an event envelope
 	// carries many), and appliedEvents how many the last applyResolved took. The checkpoint
@@ -1792,9 +1797,15 @@ func (rp *ResolvedEventsProcessor) replayToHead() error {
 		if rp.applyResolved(msg) {
 			replayed += rp.appliedEvents
 		}
-		if replayed >= rp.cfg.CheckpointEvents && rp.clock.Now().Sub(rp.lastCheckpoint) >= rp.checkpointMinSpacing() {
+		full := rp.averagesFull()
+		if full || replayed >= rp.cfg.CheckpointEvents && rp.clock.Now().Sub(rp.lastCheckpoint) >= rp.checkpointMinSpacing() {
 			rp.checkpoint(rp.pctx())
 			replayed = 0
+			if full && rp.waiting.bytes >= maxWaitingAverages {
+				// Live, the broker stops handing out messages while none is acknowledged. A replay
+				// has no such bound, so it stops itself.
+				return errors.New("replay stopped: the calculated averages stream does not take new averages")
+			}
 		}
 	}
 	rp.checkpoint(rp.pctx()) // commit the final replay position
@@ -2096,7 +2107,7 @@ func (rp *ResolvedEventsProcessor) checkpointCountReached() bool {
 // checkpointDue gates count-triggered commits by snapshot cost, with an override
 // that releases buffered acknowledgements before the consumer exhausts its limit.
 func (rp *ResolvedEventsProcessor) checkpointDue() bool {
-	return len(rp.pendingAcks) >= ackPendingCheckpointOverride ||
+	return len(rp.pendingAcks) >= ackPendingCheckpointOverride || rp.averagesFull() ||
 		(rp.checkpointCountReached() && rp.clock.Now().Sub(rp.lastCheckpoint) >= rp.checkpointMinSpacing())
 }
 
@@ -2286,7 +2297,7 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 	}
 	// Time window averages come first: they are added to the event's samples, and a rule reads
 	// them there. applyResolved has already dropped a sequence that was applied before.
-	rp.averages.Apply(tenant, event, msg.AppendTime)
+	rp.bufferAverages(tenant, msg.StreamSeq, event, rp.averages.Apply(tenant, event, msg.AppendTime))
 	// Fan out: select the rules this event feeds (by tenant + profile version) and build one
 	// core event per applicable rule per sample it carries. The batch shares the message
 	// sequence — the single idempotency + checkpoint unit — so N same-seq events cannot each
@@ -3205,6 +3216,9 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 	defer rp.phases.enter(rp.phases.enter(phasePublish)) // hands the stopwatch back on every return below
 	pubCtx, pubCancel := context.WithTimeout(ctx, rp.checkpointTimeout())
 	publishErr := rp.publishPendingErr(pubCtx)
+	if publishErr == nil {
+		publishErr = rp.publishAverages(pubCtx)
+	}
 	pubCancel()
 	if publishErr != nil {
 		return false, fmt.Errorf("publish: %w", publishErr)

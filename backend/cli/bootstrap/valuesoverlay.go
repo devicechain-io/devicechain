@@ -162,6 +162,9 @@ var tunableValues = []string{
 	// Preview: a device's configuration may travel through its gateway. Off by default: every
 	// device-management pod must run a release that has it before the first gateway asks.
 	"gatewayConfigPreview.enabled",
+	// Preview: averages over a time window may be published. Off by default, and an upgrade that
+	// carries it on is refused while a pod before v2.2 runs (liveaverages.go).
+	liveAveragesValue,
 	// Preview: publish sealed daily usage for a provider. Off by default. On, event-management
 	// runs under a ServiceAccount that may only get and patch the usage ConfigMaps.
 	"usageReports",
