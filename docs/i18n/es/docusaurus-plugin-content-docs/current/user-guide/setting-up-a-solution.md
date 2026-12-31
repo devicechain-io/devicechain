@@ -98,6 +98,9 @@ y está desactivada hasta que un operador [la active](../deployment/tuning-an-in
 
 ### Exportar {#export}
 
+Necesitas permiso para leer dispositivos (`device:read`) en todo el inquilino. Sin él, la acción no se
+ofrece.
+
 1. Abre el perfil de dispositivo, después **Versiones**, y elige **Exportar reglas de alarma** junto
    a una versión publicada.
 2. Selecciona hasta ocho reglas. Si una regla no se puede exportar, se indica el motivo. Un archivo
@@ -111,7 +114,9 @@ y está desactivada hasta que un operador [la active](../deployment/tuning-an-in
 
 Necesitas permiso para leer y modificar dispositivos y para leer eventos (`device:read`,
 `device:write` y `event:read`) en todo el inquilino. El perfil de destino debe estar publicado y
-[exigir una revisión de cambios aprobada](../concepts/automation-change-review.md).
+[exigir una revisión de cambios aprobada](../concepts/automation-change-review.md). Además, su borrador debe
+coincidir con la versión activa ahora y no puede haber pendiente ningún cambio de su protección: antes
+publica o deshaz tus propios cambios.
 
 1. Abre **Dispositivos**, después **Configurar una solución** e **Importar desde un archivo**, y
    elige el archivo.
@@ -119,9 +124,9 @@ Necesitas permiso para leer y modificar dispositivos y para leer eventos (`devic
    archivo. Solo se rellena sola la que tiene la misma clave, el mismo tipo y la misma unidad. Las
    unidades nunca se convierten.
 3. **Comparar con este perfil** no cambia nada. Para cada alarma muestra el límite, el tiempo de
-   espera, la gravedad, cómo se comportó en la prueba y si es nueva, ya está presente o entra en
-   conflicto con una regla que ya tienes. La regla existente se muestra junto a la del archivo; una
-   importación nunca la cambia.
+   espera, la gravedad y si es nueva, ya está presente o entra en conflicto con una regla que ya tienes.
+   Una regla que nada bloquea muestra además cómo se comportó en la prueba; una bloqueada muestra el
+   motivo. La regla existente se muestra junto a la del archivo; una importación nunca la cambia.
 4. **Añadir al borrador** añade una regla. Se guarda habilitada, pero no hace nada hasta que se
    publique el borrador. A partir de entonces, sus alarmas pueden activar las
    [notificaciones](./notification-policies.md) propias del inquilino.
