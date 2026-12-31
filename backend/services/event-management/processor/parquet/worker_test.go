@@ -120,14 +120,14 @@ func published(t *testing.T, w *Worker, files int, rows, missing int64) {
 
 func TestWorkerTwoDays(t *testing.T) { published(t, fixture(t), 2, 2, 0) }
 
-func TestWorker1001Markers(t *testing.T) {
+func TestWorker2500Markers(t *testing.T) {
 	w := fixture(t)
 	db := w.api.RDB.DB(core.WithTenant(t.Context(), "t"))
 	var m model.ParquetMarker
 	require.NoError(t, db.Take(&m).Error)
 	m.Latest, m.Count = day, 1
 	var extra []model.ParquetMarker
-	for i := 2; i <= 1001; i++ {
+	for i := 2; i <= 2500; i++ {
 		m.BatchID = int64(i)
 		extra = append(extra, m)
 	}
@@ -136,7 +136,17 @@ func TestWorker1001Markers(t *testing.T) {
 		(tenant_id, occurred_time, payload_id, event_id, event_type, device_token, name, batch_id)
 		SELECT tenant_id, earliest, CAST(printf('%032d',batch_id) AS blob), zeroblob(32), 1, 'd', 'x', batch_id
 		FROM parquet_markers WHERE tenant_id = 't' AND batch_id > 1`).Error)
-	published(t, w, 2, 1002, 0)
+	reads := 0
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:bounds", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*[]model.ParquetMarker); ok {
+			reads++
+			require.Contains(t, tx.Statement.SQL.String(), "batch_id >= ?")
+			require.Contains(t, tx.Statement.SQL.String(), "batch_id <= ?")
+			require.LessOrEqual(t, tx.RowsAffected, int64(rdb.KeyBatchSize))
+		}
+	}))
+	published(t, w, 2, 2501, 0)
+	require.GreaterOrEqual(t, reads, 3)
 }
 
 func TestWorkerFreshPartSingleRead(t *testing.T) {

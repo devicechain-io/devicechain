@@ -58,10 +58,18 @@ func (api *Api) BalanceParquet(ctx context.Context, pin ParquetRun) error {
 	}
 }
 
+// ParquetBatchKeys restricts a query to a nonempty, ascending page. The
+// explicit range bounds the index scan even without column statistics.
+// The exact keys exclude interleaved batches inside that range.
+func ParquetBatchKeys(q *gorm.DB, ids []int64) *gorm.DB {
+	return q.Where("batch_id >= ? AND batch_id <= ? AND batch_id IN ?", ids[0], ids[len(ids)-1], ids)
+}
+
 type parquetBalancePage struct {
+	ids     []int64
 	results []ParquetResult
 	markers []ParquetMarker
-	saved   []ParquetGap
+	saved   map[int64]ParquetGap
 }
 
 // Membership is fixed, so a batch key suffices for an internal seek. Release
@@ -74,24 +82,44 @@ func (c ParquetClaims) loadBalancePage(pin ParquetRun, after *int64, page *parqu
 		if err := progress.noFrozenPart(tx); err != nil {
 			return err
 		}
-		q := tx.Where("tenant_id = ? AND export_id = ? AND run_id = ?", pin.TenantId, pin.ExportID, pin.RunID)
-		if after != nil {
-			q = q.Where("batch_id > ?", *after)
-		}
-		if err := q.Order("batch_id").Limit(rdb.KeyBatchSize).Find(&page.results).Error; err != nil || len(page.results) == 0 {
-			return err
-		}
-		ids := make([]int64, len(page.results))
-		for i, result := range page.results {
-			ids[i] = result.BatchID
-		}
-		markers := tx.Where("tenant_id = ? AND export_id = ?", pin.TenantId, pin.ExportID).Order("batch_id")
-		if err := rdb.FindByKeys(markers, &page.markers, "batch_id", ids); err != nil {
-			return err
-		}
-		gaps := tx.Where("tenant_id = ? AND run_id = ?", pin.TenantId, pin.RunID)
-		return rdb.FindByKeys(gaps, &page.saved, "batch_id", ids)
+		return page.load(tx, pin, after)
 	})
+}
+
+// BatchPage seeks within fixed run membership using the export's primary key.
+func (pin ParquetRun) BatchPage(tx *gorm.DB, after *int64) *gorm.DB {
+	q := tx.Where("tenant_id = ? AND export_id = ? AND run_id = ?", pin.TenantId, pin.ExportID, pin.RunID)
+	if after != nil {
+		q = q.Where("batch_id > ?", *after)
+	}
+	return q.Model(&ParquetResult{}).Order("batch_id").Limit(rdb.KeyBatchSize)
+}
+
+func (page *parquetBalancePage) load(tx *gorm.DB, pin ParquetRun, after *int64) error {
+	if err := pin.BatchPage(tx, after).Find(&page.results).Error; err != nil || len(page.results) == 0 {
+		return err
+	}
+	page.ids = make([]int64, len(page.results))
+	for i, result := range page.results {
+		page.ids[i] = result.BatchID
+	}
+	markers := tx.Where("tenant_id = ? AND export_id = ?", pin.TenantId, pin.ExportID)
+	if err := ParquetBatchKeys(markers, page.ids).Order("batch_id").Find(&page.markers).Error; err != nil {
+		return err
+	}
+	if len(page.markers) != len(page.results) {
+		return ErrParquetBalanceConflict
+	}
+	gaps := tx.Where("tenant_id = ? AND run_id = ?", pin.TenantId, pin.RunID)
+	var saved []ParquetGap
+	if err := ParquetBatchKeys(gaps, page.ids).Order("batch_id").Find(&saved).Error; err != nil {
+		return err
+	}
+	page.saved = make(map[int64]ParquetGap, len(saved))
+	for _, gap := range saved {
+		page.saved[gap.BatchID] = gap
+	}
+	return nil
 }
 
 func (api *Api) balanceMarkers(ctx context.Context, c ParquetClaims, pin ParquetRun) error {
@@ -101,13 +129,9 @@ func (api *Api) balanceMarkers(ctx context.Context, c ParquetClaims, pin Parquet
 		if err := c.loadBalancePage(pin, after, &page); err != nil {
 			return err
 		}
-		results, markers, saved := page.results, page.markers, page.saved
-		if len(markers) != len(results) || after == nil && len(results) == 0 {
+		results, markers := page.results, page.markers
+		if after == nil && len(results) == 0 {
 			return ErrParquetBalanceConflict
-		}
-		existing := make(map[int64]ParquetGap, len(saved))
-		for _, g := range saved {
-			existing[g.BatchID] = g
 		}
 		for i, m := range markers {
 			n := results[i]
@@ -117,7 +141,7 @@ func (api *Api) balanceMarkers(ctx context.Context, c ParquetClaims, pin Parquet
 				return ErrParquetBalanceConflict
 			}
 			missing := m.Count - n.Found
-			if g, ok := existing[m.BatchID]; ok {
+			if g, ok := page.saved[m.BatchID]; ok {
 				if g.Expected != m.Count || !g.Earliest.Equal(m.Earliest) || !g.Latest.Equal(m.Latest) ||
 					g.NewRows != n.NewRows || g.AlreadyPublished != n.AlreadyPublished ||
 					g.Missing != missing || missing == 0 || g.Reason != parquetSourceMissing {
