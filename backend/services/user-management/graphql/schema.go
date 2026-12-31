@@ -18,7 +18,9 @@ var SchemaContent string
 // context so the login/refresh resolvers can reach it.
 const ContextIdentityKey = gqlcore.ContextKey("identity")
 
-type SchemaResolver struct{}
+type SchemaResolver struct {
+	AssistantProposals *AssistantProposals
+}
 
 // getIdentityManager retrieves the identity Manager from context.
 func (r *SchemaResolver) getIdentityManager(ctx context.Context) *identity.Manager {

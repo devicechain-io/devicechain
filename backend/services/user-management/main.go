@@ -183,6 +183,10 @@ const envIdentityPassword = "DC_NATS_IDENTITY_PASSWORD"
 
 // Called after microservice has been initialized.
 func afterMicroserviceInitialized(ctx context.Context) error {
+	assistantEnabled, err := readAssistantProposals()
+	if err != nil {
+		return err
+	}
 	ceilingMode, err := readServiceTokenCeilingMode()
 	if err != nil {
 		return err
@@ -466,7 +470,11 @@ func afterMicroserviceInitialized(ctx context.Context) error {
 	// absent token is allowed through, see the auth handler).
 	Microservice.MarkReady(IdentityManager.Validator())
 
-	parsed := gqlcore.MustParseSchema(graphql.SchemaContent, &graphql.SchemaResolver{})
+	resolver := &graphql.SchemaResolver{}
+	if assistantEnabled {
+		resolver.AssistantProposals = graphql.NewAssistantProposals(IdentityManager.MintAssistantAccess)
+	}
+	parsed := gqlcore.MustParseSchema(graphql.SchemaContent, resolver)
 	GraphQLManager = gqlcore.NewGraphQLManager(Microservice, core.NewNoOpLifecycleCallbacks(), parsed,
 		providers, Microservice.Readiness)
 	if err := GraphQLManager.Initialize(ctx); err != nil {
@@ -893,6 +901,19 @@ func registerPublicKeys(mux *http.ServeMux, manager *identity.Manager) {
 // This setting lives in the user-management deployment environment so older pods
 // can continue to decode the shared instance configuration during upgrades.
 const envServiceTokenCeilingMode = "DC_SERVICE_TOKEN_CEILING_MODE"
+
+// Keep the held switch out of the shared configuration during rolling upgrades.
+func readAssistantProposals() (bool, error) {
+	const key = "DC_ASSISTANT_PROPOSALS"
+	value, present := os.LookupEnv(key)
+	if !present || value == "false" {
+		return false, nil
+	}
+	if value != "true" {
+		return false, fmt.Errorf("%s must be true or false", key)
+	}
+	return true, nil
+}
 
 func readServiceTokenCeilingMode() (identity.ServiceTokenCeilingMode, error) {
 	value, present := os.LookupEnv(envServiceTokenCeilingMode)

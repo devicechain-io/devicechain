@@ -13,6 +13,7 @@ import (
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/core"
+	"github.com/devicechain-io/dc-microservice/entity"
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
@@ -74,6 +75,9 @@ type AlarmProposalRequest struct {
 // AlarmProposalPreview is what the platform computed about one target alarm, now: never the
 // agent's account of it.
 type AlarmProposalPreview struct {
+	DeviceId     uint
+	RaisedTime   time.Time
+	Severity     string
 	AlarmToken   string
 	State        string
 	Acknowledged bool
@@ -176,7 +180,12 @@ func (api *Api) buildAlarmProposal(ctx context.Context, kind actiongate.Kind, ac
 		}
 		occurrences[t] = occurrenceOfAlarm(a)
 		raised[t] = occurrences[t].RaisedAt.Format(time.RFC3339Nano)
+		var deviceId uint
+		if a.OriginatorType == string(entity.TypeDevice) {
+			deviceId = a.OriginatorId
+		}
 		f.preview = append(f.preview, AlarmProposalPreview{
+			DeviceId: deviceId, RaisedTime: occurrences[t].RaisedAt, Severity: a.Severity,
 			AlarmToken: t, State: a.State, Acknowledged: a.Acknowledged,
 			HidesLiveCondition: action == AlarmProposalClear && a.State == string(AlarmStateActive),
 		})

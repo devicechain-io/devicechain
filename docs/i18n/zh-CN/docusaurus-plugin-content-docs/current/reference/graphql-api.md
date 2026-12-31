@@ -68,6 +68,8 @@ Ingress 将 `/api/<area>/graphql` 路由到各功能区服务，并移除前缀�
 
 `device-management` 上的 `deviceCapabilityDiscovery(deviceToken:)` 会从设备当前生效的已发布配置文件版本中读取能力绑定，需要不受范围限制的 `device:read`。启用能力编写后，`setDeviceProfileCapabilityBindings` 会基于当前修订版替换草稿绑定，需要不受范围限制的 `device:write`。
 
+`user-management` 的 `proposeAssistantAlarmAck` 变更操作处于预览阶段，默认关闭。使用 `dryRun: true` 可检查单个告警，不会保存提案。暂不支持提交。
+
 `device-management` 的**委派告警确认（Preview）**允许你为单个客户提议确认告警。先调用 `previewDelegatedAlarmAck`，再将相同的输入、返回的摘要和唯一的请求 ID 传给 `submitDelegatedAlarmAck`。使用 `delegatedAlarmAckReceipt` 或 `delegatedAlarmAckReceipts` 查看自己的回执。另一人通过 `delegatedAlarmAckForReview` 审核后，调用 `approveDelegatedAlarmAck` 或 `rejectDelegatedAlarmAck`。只有批准后才会确认告警。
 
 另有六个端点位于**独立的身份令牌平面**，而非租户平面，只授权给超级用户或运维人员：

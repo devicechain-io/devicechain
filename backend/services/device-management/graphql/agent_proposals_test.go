@@ -11,6 +11,7 @@ import (
 	"github.com/devicechain-io/dc-device-management/model"
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	gqlcore "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -49,6 +50,25 @@ func proposalCtx(t *testing.T) (context.Context, *model.Api) {
 	api.KillFeed.Beat(api.KillFeed.Now())
 	api.AgentDecider = approvingDecider{}
 	return ctx, api
+}
+
+func TestAssistantPreviewUsesReviewedOccurrence(t *testing.T) {
+	ctx, api := proposalCtx(t)
+	claims := agentToken()
+	claims.ClientId = auth.ConsoleAssistantClientID
+	const at = "2026-11-01T01:02:03.123456Z"
+	raised, err := time.Parse(time.RFC3339Nano, at)
+	require.NoError(t, err)
+	require.NoError(t, api.RDB.DB(ctx).Model(&model.Alarm{}).Where("token = ?", "alarm-02").
+		Updates(map[string]any{"raised_time": raised, "originator_id": 42, "severity": "MAJOR"}).Error)
+	schema := gqlcore.MustParseSchema(SchemaContent, &SchemaResolver{})
+	res := schema.Exec(auth.WithClaims(ctx, claims), `mutation {
+		proposeAlarmAction(input:{action:ACK, alarmTokens:["alarm-02"], requestId:"2020-01-01T00:00:00Z", dryRun:true}) {
+			preview { deviceId raisedTime severity }
+		}
+	}`, "", nil)
+	require.Empty(t, res.Errors)
+	require.JSONEq(t, `{"proposeAlarmAction":{"preview":[{"deviceId":"42","raisedTime":"2026-11-01T01:02:03.123456Z","severity":"MAJOR"}]}}`, string(res.Data))
 }
 
 func TestAssistantAlarmProposal(t *testing.T) {

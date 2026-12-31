@@ -5,12 +5,15 @@ package graphql
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/devicechain-io/dc-microservice/actiongate"
 	"github.com/devicechain-io/dc-microservice/auth"
+	util "github.com/devicechain-io/dc-microservice/graphql"
 	"github.com/devicechain-io/dc-microservice/rdb"
+	gql "github.com/graph-gophers/graphql-go"
 
 	"github.com/devicechain-io/dc-device-management/model"
 )
@@ -80,6 +83,19 @@ func (r *AgentProposalResolver) BulkChange() (*AgentBulkChangeResolver, error) {
 
 // AgentAlarmProposalPreviewResolver resolves AgentAlarmProposalPreview.
 type AgentAlarmProposalPreviewResolver struct{ M model.AlarmProposalPreview }
+
+func (r *AgentAlarmProposalPreviewResolver) DeviceId() *gql.ID {
+	if r.M.DeviceId == 0 {
+		return nil
+	}
+	id := gql.ID(fmt.Sprint(r.M.DeviceId))
+	return &id
+}
+
+func (r *AgentAlarmProposalPreviewResolver) RaisedTime() *string {
+	return util.FormatTime(r.M.RaisedTime)
+}
+func (r *AgentAlarmProposalPreviewResolver) Severity() *string { return &r.M.Severity }
 
 func (r *AgentAlarmProposalPreviewResolver) AlarmToken() string       { return r.M.AlarmToken }
 func (r *AgentAlarmProposalPreviewResolver) State() string            { return r.M.State }
