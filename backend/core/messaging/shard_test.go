@@ -256,7 +256,7 @@ func TestStreamShardingAllWriterPaths(t *testing.T) {
 					return await(func(done func(error)) { w.Submit(ctx, []Message{msg}, done) })
 				}
 			case "round":
-				w, err := m.NewRoundPublisher(streams.ResolvedEvents)
+				w, err := m.NewRoundPublisher(streams.ResolvedEvents, WriterResolution)
 				require.NoError(t, err)
 				publish = func(ctx context.Context, msg Message) error { _, err := w.Publish(ctx, msg); return err }
 			}
@@ -269,7 +269,7 @@ func TestStreamShardingAllWriterPaths(t *testing.T) {
 			n1Stored(t, m, streams.ResolvedEvents, 1)
 			n1Stored(t, m, "resolved-events-g1", 1)
 			// Round read-back must follow placement too; both streams have sequence 1.
-			rounds, err := m.NewRoundPublisher(streams.ResolvedEvents)
+			rounds, err := m.NewRoundPublisher(streams.ResolvedEvents, WriterResolution)
 			require.NoError(t, err)
 			stored, err := rounds.Get(context.Background(), "tenant-b", 1)
 			require.NoError(t, err)
@@ -284,7 +284,7 @@ func TestStreamShardingAllWriterPaths(t *testing.T) {
 func TestStreamShardingEnvelopesStayWithinOneTenantGroup(t *testing.T) {
 	m := n1Manager(t, true)
 	m.Microservice.FunctionalArea = "event-sources"
-	w, err := m.NewRoundPublisher(streams.InboundEvents)
+	w, err := m.NewRoundPublisher(streams.InboundEvents, WriterCapture)
 	require.NoError(t, err)
 	f := newTestFormer(t, FormerConfig{MaxMembers: 2})
 	now := time.Unix(1000, 0)

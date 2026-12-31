@@ -4,11 +4,14 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/devicechain-io/dc-microservice/rdb"
 	"gorm.io/gorm"
 )
+
+var ErrBuildingPictureUnavailable = errors.New("building picture is unavailable or has different dimensions")
 
 func lockBuildingEdit(tx *gorm.DB, token, expectedUpdatedAt string) (*Building, error) {
 	b, err := lockBuilding(tx, token)

@@ -68,6 +68,8 @@ type reconcileRun struct {
 	// allowShrink lets the reconcile lower a per-event stream's ceiling below what it holds,
 	// discarding its oldest messages at once. Off unless asked for: see messaging.shrinkRefusal.
 	allowShrink bool
+	// optional names the optional streams whose feature the instance has on (streams.Stream.Switch).
+	optional []string
 	// mqtt5 is the MQTT 5 Preview's activation, when the chart enabled it: its generation and the
 	// hook's MQTT5_OPS login, all three from the Secret only this Job mounts. Nil when off, and then
 	// nothing about the run differs from a build without the Preview.
@@ -164,8 +166,9 @@ func parseReconcile(args []string, lookupenv func(string) (string, bool)) (*reco
 	fs := flag.NewFlagSet("reconcile", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	r := &reconcileRun{}
-	var areas string
+	var areas, optional string
 	fs.StringVar(&areas, "areas", "", "comma-separated functional areas the installation deploys")
+	fs.StringVar(&optional, "optional-streams", "", "comma-separated optional streams to create, because the feature each one serves is on")
 	fs.StringVar(&r.configPath, "config", core.InstanceConfigPath, "the instance configuration document")
 	fs.DurationVar(&r.timeout, "timeout", 8*time.Minute, "how long the whole reconcile may take, including waiting for a retention migration to drain")
 	fs.BoolVar(&r.allowShrink, "allow-ceiling-shrink", false, "allow lowering the byte or message ceiling of inbound-events, resolved-events or the device capture stream below what it holds, which discards its oldest messages (including unread ones) at once")
@@ -176,11 +179,7 @@ func parseReconcile(args []string, lookupenv func(string) (string, bool)) (*reco
 	if r.instanceID == "" {
 		return nil, fmt.Errorf("%s is empty: the administrator reconciles one instance's streams and has to be told which", core.ENV_INSTANCE_ID)
 	}
-	for _, a := range strings.Split(areas, ",") {
-		if a = strings.TrimSpace(a); a != "" {
-			r.areas = append(r.areas, a)
-		}
-	}
+	r.areas, r.optional = splitNames(areas), splitNames(optional)
 	if len(r.areas) == 0 {
 		return nil, errors.New("--areas is empty: there is nothing to reconcile for an installation with no areas")
 	}
@@ -190,6 +189,17 @@ func parseReconcile(args []string, lookupenv func(string) (string, bool)) (*reco
 	}
 	r.mqtt5 = mqtt5
 	return r, nil
+}
+
+// splitNames reads a comma-separated list, leaving out empty entries.
+func splitNames(list string) []string {
+	var out []string
+	for _, name := range strings.Split(list, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func (r *reconcileRun) run(ctx context.Context, getenv func(string) string, out io.Writer) error {
@@ -207,6 +217,9 @@ func (r *reconcileRun) run(ctx context.Context, getenv func(string) string, out 
 	admin := messaging.NewBrokerAdmin(ms)
 	if r.allowShrink {
 		admin.AllowCeilingShrink()
+	}
+	if err := admin.EnableOptionalStreams(r.optional...); err != nil {
+		return err
 	}
 	if err := admin.ExecuteInitialize(ctx); err != nil {
 		return fmt.Errorf("connecting to the broker as the broker administrator: %w", err)
