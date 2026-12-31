@@ -4,6 +4,7 @@
 // Negative controls for check-structure-parity.mjs. Every failure case has a
 // counterweight that must PASS, so no case is satisfied by a check that always fails.
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
 import { cp, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -258,4 +259,27 @@ test('the real docs tree passes, and a planted missing anchor in a copy of it fa
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+const docsUrl = new URL('../', import.meta.url);
+
+// A snapshot copies the living docs' label file, so "Next" stays until someone changes it.
+test('each translated snapshot is labelled with its own version', () => {
+  for (const version of JSON.parse(fs.readFileSync(new URL('versions.json', docsUrl), 'utf8'))) {
+    for (const locale of ['es', 'zh-CN']) {
+      const file = new URL(`i18n/${locale}/docusaurus-plugin-content-docs/version-${version}.json`, docsUrl);
+      if (fs.existsSync(file)) {
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))['version.label'].message, version, `${locale} ${version}`);
+      }
+    }
+  }
+});
+
+// Docusaurus reads a page's title only from front matter or a heading that comes first. With a
+// comment above the heading, the menu shows the file name instead.
+test('no living page starts with a comment', () => {
+  const root = new URL('docs/', docsUrl);
+  const bad = fs.readdirSync(root, { recursive: true }).filter((name) => /\.mdx?$/.test(name))
+    .filter((name) => /^\s*(\{\/\*|<!--)/.test(fs.readFileSync(new URL(name.replaceAll('\\', '/'), root), 'utf8')));
+  assert.deepEqual(bad, []);
 });
