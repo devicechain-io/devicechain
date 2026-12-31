@@ -14,3 +14,5 @@ import (
 func TestAssistantAllowancePG(t *testing.T) { checkAllowance(t, testpg.Open(t)) }
 
 func TestAssistantRecordsPG(t *testing.T) { checkRecords(t, testpg.Open(t)) }
+
+func TestAssistantOptInPG(t *testing.T) { checkOptIn(t, testpg.Open(t)) }
