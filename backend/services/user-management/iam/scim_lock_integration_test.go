@@ -283,6 +283,21 @@ func memberChangeAgainstDeletingTheUser(t *testing.T, grants bool) {
 		require.Equal(t, []string{f.users[1].ID}, ids)
 		require.Equal(t, f.g.Version+1, version, "the group did not notice that a member went")
 	})
+	// The change holds the people and is stopped before the group.
+	t.Run("change half way", func(t *testing.T) {
+		f := setup(t)
+		blocker := f.db.Begin()
+		require.NoError(t, blocker.Error)
+		defer blocker.Rollback()
+		require.NoError(t, blocker.Exec(`SELECT 1 FROM "user-management".iam_scim_groups WHERE id = ? FOR UPDATE`, f.g.ID).Error)
+		changed := async(func() error { return remove(f, f.s) })
+		requireWaiting(t, changed, "the change")
+		dropped := async(func() error { return drop(f, f.s) })
+		requireWaiting(t, dropped, "the deletion")
+		require.NoError(t, blocker.Commit().Error)
+		require.NoError(t, receive(t, changed))
+		require.NoError(t, receive(t, dropped))
+	})
 	// The deletion holds the user and is stopped before its trigger reaches the group.
 	t.Run("deletion half way", func(t *testing.T) {
 		f := setup(t)
