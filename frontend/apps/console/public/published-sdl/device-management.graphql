@@ -6848,6 +6848,12 @@ input AgentAlarmProposalInput {
 
 """(Preview: may change in a minor release.) What the platform found about one alarm a proposal names, now."""
 type AgentAlarmProposalPreview {
+    """(Preview: may change in a minor release.) The originating device's ID, if the alarm came from a device."""
+    deviceId: ID
+    """(Preview: may change in a minor release.) When this occurrence was raised, in RFC 3339 format."""
+    raisedTime: String
+    """(Preview: may change in a minor release.) Severity when the platform reviewed this alarm."""
+    severity: String
     """(Preview: may change in a minor release.) The alarm's token."""
     alarmToken: String!
     """(Preview: may change in a minor release.) The alarm's state, ACTIVE or CLEARED."""
