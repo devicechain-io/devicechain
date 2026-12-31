@@ -4,6 +4,7 @@
 package streams
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
@@ -434,4 +435,18 @@ func TestUpdateManagementDurablyReadsEntityDeletions(t *testing.T) {
 		t.Fatal("update-management has no durable entity-deleted reader")
 	}
 	t.Fatal("entity-deleted stream is missing")
+}
+
+// Every optional stream reserves broker storage only while its feature is on. One that loses its
+// switch is charged to every instance at the next upgrade, so the set is pinned.
+func TestOptionalStreamsArePinned(t *testing.T) {
+	got := map[string]string{}
+	for _, s := range All {
+		if s.Switch != "" {
+			got[s.Suffix] = SwitchFor(s.Suffix)
+		}
+	}
+	if want := map[string]string{GatewayDesired: "gatewayConfigPreview.enabled"}; !maps.Equal(got, want) {
+		t.Fatalf("optional streams = %v, want %v", got, want)
+	}
 }

@@ -108,7 +108,7 @@ event-sources Pod 上设置 `EVENT_SOURCES_INGEST_METERING`。这不是 `instanc
 | `instance.config.infrastructure.tokenAudience.enforcement`、`.unscopedClientCredentials`、`.externalResources` | 令牌受众始终强制执行。enforcement 应未设置或为 `enforce`；`v1.4` 拒绝 `observe`。`externalResources` 列出平台外的资源服务器，另外两个键由 chart 派生和控制。 |
 | `instance.config.infrastructure.mcp.commandProposals` | 固定设置，默认关闭。启用代理命令提案（Preview）。请在版本滚动部署全部完成后，通过单独的一次升级启用：较早版本的 Pod 会拒绝此配置键。关闭时，command-delivery 拒绝命令提案和批准；拒绝提案、读取、过期清理及代理终止路径仍正常工作，且 MCP 仅在此设置开启时提供 `propose_command`。 |
 | `automationPackagesPreview.enabled` | 是否允许将已发布配置文件的告警规则导出为文件，并将该文件应用到另一个配置文件（预览），默认关闭。请在所有 Pod 都运行包含该功能的版本后启用 |
-| `gatewayConfigPreview.enabled` | device-management 是否通过设备所分配的网关下发该设备的配置（预览），默认关闭。在所有 Pod 和所有参与的边缘代理都运行包含该功能的版本之前，请保持关闭。之后通过一次独立升级启用，再在边缘代理上设置 `childConfiguration` |
+| `gatewayConfigPreview.enabled` | device-management 是否通过设备所分配的网关下发该设备的配置（预览），默认关闭。在所有 Pod 和所有参与的边缘代理都运行包含该功能的版本之前，请保持关闭。之后通过一次独立升级启用，再在边缘代理上设置 `childConfiguration`。启用后会新增 `gateway-desired` 流，它在每台持有副本的代理服务器上预留 128 MiB 的 JetStream 存储（使用 `--compact` 时为 16 MiB）：[容量表](./observability.md)中每秒 10,000 个事件的一行此时需要 23Gi。再次关闭后，该流及其预留会保留 |
 | `eventSources.ingestMetering` | 可选的带延迟补偿额度的摄取计量；参见 [Ingest metering](#ingest-metering)。默认值为 `legacy` |
 | `eventSources.deviceHttps` | 供[带客户端证书的设备](../guides/device-x509.md#https)使用的 HTTPS 地址（预览）：开启它的 TLS Secret，以及其负载均衡器的注解和允许的来源范围。默认关闭 |
 | `brokerAdmin.allowCeilingShrink` | 允许一次升级把某个流的上限降到其现有内容以下。仅在该次升级时设置，之后移除 |

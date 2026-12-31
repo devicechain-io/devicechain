@@ -151,7 +151,7 @@ func TestExpectationNamesEveryDeclaredStream(t *testing.T) {
 	exp := ReplicationExpectation("inst", 3, nil)
 	declared := 0
 	for _, s := range streams.All {
-		if !s.Dormant {
+		if !s.Dormant && s.Switch == "" {
 			declared++
 		}
 	}
@@ -164,10 +164,10 @@ func TestExpectationNamesEveryDeclaredStream(t *testing.T) {
 		named[s] = true
 	}
 	for _, s := range streams.All {
-		if s.Dormant {
+		if s.Dormant || s.Switch != "" {
 			if named[StreamName("inst", s.Suffix)] {
-				t.Errorf("dormant stream %q is required by the replication check, which would fail "+
-					"every install: nothing ensures it", s.Suffix)
+				t.Errorf("dormant or optional stream %q is required by the replication check, which would fail "+
+					"every install without it", s.Suffix)
 			}
 			continue
 		}
@@ -262,10 +262,10 @@ func TestUndeployedAreasStreamsAreNotRequired(t *testing.T) {
 	}
 	nonDormant := 0
 	for _, st := range streams.All {
-		if st.Dormant {
-			// Declared but ensured by no service: never required, whatever its areas.
+		if st.Dormant || st.Switch != "" {
+			// Ensured by no service, or only while a feature is on: never required, whatever its areas.
 			if required[StreamName("inst", st.Suffix)] {
-				t.Errorf("dormant stream %q is required present; nothing creates it", st.Suffix)
+				t.Errorf("dormant or optional stream %q is required present", st.Suffix)
 			}
 			continue
 		}
@@ -322,7 +322,7 @@ func TestEveryStreamDeclaresItsOwners(t *testing.T) {
 func TestNilAreasRequiresEveryStream(t *testing.T) {
 	want := 0
 	for _, s := range streams.All {
-		if !s.Dormant {
+		if !s.Dormant && s.Switch == "" {
 			want++
 		}
 	}
