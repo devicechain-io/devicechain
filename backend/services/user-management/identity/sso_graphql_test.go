@@ -359,6 +359,14 @@ func TestRoleMappingsOverTheWire(t *testing.T) {
 	require.Equal(t, "groups", out.GroupsClaim)
 	require.False(t, out.JitEnabled)
 
+	// A page says which list it replaces. One that has not seen the first save is refused.
+	const replace = `mutation($m:[IdpRoleMappingInput!]!,$was:[IdpRoleMappingInput!]){setIdpRoleMappings(connection:"acme-idp",tenant:"acme",mappings:$m,expectedMappings:$was){roleMappings{group}}}`
+	for _, was := range []any{[]any{}, mapping(" eng", "operator")} {
+		r = post(t, s.admin, replace, map[string]any{"m": mapping("ops", "operator"), "was": was}, su.IdentityToken, "", "")
+		require.Equal(t, "STALE_WRITE", r.code(t))
+	}
+	require.Empty(t, post(t, s.admin, replace, map[string]any{"m": mapping("eng", "operator"), "was": mapping("eng", "operator")}, su.IdentityToken, "", "").Errors)
+
 	var jit struct {
 		JitEnabled         bool
 		DefaultTenantRoles []string

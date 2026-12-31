@@ -999,7 +999,14 @@ func TestScimPgDeletingADirectoryAgainstAWrite(t *testing.T) {
 		_, _, err = s.CreateScimGroup(ctx, f.sec, raw, ScimGroupInput{ExternalID: "late", DisplayName: "late"}, []string{u.ID})
 		return err
 	}
-	drop := func(s *Store, f *samlPg) error { _, err := s.DeleteScimDirectory(ctx, f.conn.ID); return err }
+	drop := func(s *Store, f *samlPg) error {
+		var d ScimDirectory
+		if err := s.sys(ctx).Where("connection_id = ?", f.conn.ID).Take(&d).Error; err != nil {
+			return err
+		}
+		_, err := s.DeleteScimDirectory(ctx, f.conn.ID, d.ID)
+		return err
+	}
 	given := func(t *testing.T, f *samlPg) (enabled int64) {
 		require.NoError(t, f.s.sys(ctx).Model(&Membership{}).Where("managed_by = ? AND enabled", f.conn.ID).Count(&enabled).Error)
 		return enabled
@@ -1034,5 +1041,49 @@ func TestScimPgDeletingADirectoryAgainstAWrite(t *testing.T) {
 		require.NoError(t, commit())
 		require.ErrorIs(t, receive(t, written), ErrScimDenied)
 		require.Zero(t, count(t, f.s, &Membership{}))
+	})
+}
+
+// Two people decided about what they read. Whoever waits for the first compares after it, so the
+// second deletion does not take the directory the first person made meanwhile, and the second list
+// of mappings does not undo the first.
+func TestScimPgTheSecondOfTwoDecisionsIsStale(t *testing.T) {
+	ctx := context.Background()
+	t.Run("directory", func(t *testing.T) {
+		f := newSamlPg(t)
+		seen := f.directory(t, f.conn)
+		var next *ScimDirectory
+		commit := f.hold(t, func(tx *Store) error {
+			if _, err := tx.DeleteScimDirectory(ctx, f.conn.ID, seen.ID); err != nil {
+				return err
+			}
+			var err error
+			next, err = tx.CreateScimDirectory(ctx, f.conn.ID)
+			return err
+		})
+		second := async(func() error { _, err := f.s.DeleteScimDirectory(ctx, f.conn.ID, seen.ID); return err })
+		requireWaiting(t, second, "the second deletion")
+		require.NoError(t, commit())
+		require.ErrorIs(t, receive(t, second), ErrScimStale)
+		left, err := f.s.ScimDirectoryOf(ctx, f.conn.ID)
+		require.NoError(t, err)
+		require.Equal(t, next.ID, left.Directory.ID)
+	})
+	t.Run("mappings", func(t *testing.T) {
+		f := newSamlPg(t)
+		r := Role{Token: "crew", Scope: ScopeTenant}
+		require.NoError(t, f.s.CreateRole(ctx, &r))
+		set := func(s *Store, group string) error {
+			return s.ReplaceIdpRoleMappingsSeen(ctx, f.conn.ID, "acme", map[RoleMappingKey]bool{}, []IdpRoleMapping{{GroupValue: group, RoleID: r.ID}})
+		}
+		commit := f.hold(t, func(tx *Store) error { return set(tx, "first") })
+		second := async(func() error { return set(f.s, "second") })
+		requireWaiting(t, second, "the second list")
+		require.NoError(t, commit())
+		require.ErrorIs(t, receive(t, second), ErrRoleMappingsStale)
+		left, err := f.s.ListIdpRoleMappings(ctx, f.conn.ID)
+		require.NoError(t, err)
+		require.Len(t, left, 1)
+		require.Equal(t, "first", left[0].Mapping.GroupValue)
 	})
 }

@@ -479,7 +479,7 @@ func TestAdminMembershipAndIdpErrorsKeepTheirMessages(t *testing.T) {
 		{"tenant-idp", "absent", "tenant-admin"},
 		{"tenant-idp", "acme", "unknown"},
 	} {
-		_, want := e.mgr.SetIdpRoleMappings(ctx, tc.connection, tc.tenant, []identity.RoleMappingInput{{Group: "admins", Role: tc.role}}, false)
+		_, want := e.mgr.SetIdpRoleMappings(ctx, tc.connection, tc.tenant, []identity.RoleMappingInput{{Group: "admins", Role: tc.role}}, nil, false)
 		require.Error(t, want)
 		doc := fmt.Sprintf(`mutation { setIdpRoleMappings(connection:%q,tenant:%q,mappings:[{group:"admins",role:%q}]) { token } }`, tc.connection, tc.tenant, tc.role)
 		response := e.schema.Exec(e.ctx("helen"), doc, "", nil)

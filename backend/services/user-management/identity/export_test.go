@@ -74,6 +74,7 @@ type ServedSso struct {
 	ClientID string
 	// MigrateScim adds the SCIM tables; Journal is every audit row, as text.
 	MigrateScim func()
+	AddTenant   func(token string)
 	Journal     func() string
 }
 
@@ -109,6 +110,7 @@ func NewServedSsoManager(t *testing.T) *ServedSso {
 		PublishEndSession: func(path string) { e.op.endSession = path },
 		ProviderURL:       e.op.url(),
 		ClientID:          ssoTestClientID,
+		AddTenant:         func(token string) { t.Helper(); e.addTenant(t, token) },
 		MigrateScim:       func() { t.Helper(); migrateScim(t, e.sysDB()) },
 		Journal: func() string {
 			t.Helper()

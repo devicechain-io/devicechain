@@ -43,7 +43,7 @@ func (e *ssoEnv) mapping(t *testing.T, conn, tenant string, pairs ...string) {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		in = append(in, RoleMappingInput{Group: pairs[i], Role: pairs[i+1]})
 	}
-	_, err := e.m.SetIdpRoleMappings(context.Background(), conn, tenant, in, false)
+	_, err := e.m.SetIdpRoleMappings(context.Background(), conn, tenant, in, nil, false)
 	require.NoError(t, err)
 }
 
@@ -338,11 +338,11 @@ func TestFullAuthorityMappingRequiresAck(t *testing.T) {
 	ctx := context.Background()
 	e.tenantRole(t, "tenant-owner", "*")
 
-	_, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", []RoleMappingInput{{Group: "owners", Role: "tenant-owner"}}, false)
+	_, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", []RoleMappingInput{{Group: "owners", Role: "tenant-owner"}}, nil, false)
 	require.ErrorIs(t, err, ErrFullAuthorityNotAcknowledged)
 	require.Empty(t, e.mappingRows(t), "nothing was written")
 
-	d, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", []RoleMappingInput{{Group: "owners", Role: "tenant-owner"}}, true)
+	d, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", []RoleMappingInput{{Group: "owners", Role: "tenant-owner"}}, nil, true)
 	require.NoError(t, err)
 	require.Len(t, d.RoleMappings, 1)
 	require.True(t, d.RoleMappings[0].FullAuthority)
@@ -373,9 +373,9 @@ func TestSystemRoleNeverMapped(t *testing.T) {
 	require.NoError(t, e.store.EnsureRole(ctx, iam.ScopeSystem, "ops-admin", "Ops", []string{"tenant:write"}))
 
 	// By token: a system role is not in the tenant catalog, so the mapping names nothing.
-	_, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", []RoleMappingInput{{Group: "g", Role: iam.SuperuserRoleToken}}, true)
+	_, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", []RoleMappingInput{{Group: "g", Role: iam.SuperuserRoleToken}}, nil, true)
 	require.ErrorIs(t, err, ErrIdpInvalid)
-	_, err = e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", []RoleMappingInput{{Group: "g", Role: "ops-admin"}}, true)
+	_, err = e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", []RoleMappingInput{{Group: "g", Role: "ops-admin"}}, nil, true)
 	require.ErrorIs(t, err, ErrIdpInvalid)
 	_, err = e.m.SetIdpJit(ctx, "acme-idp", true, []string{"ops-admin"}, true)
 	require.ErrorIs(t, err, ErrIdpInvalid)
@@ -402,14 +402,14 @@ func TestMappingForAnUnservedTenantIsRefused(t *testing.T) {
 	e.addTenant(t, "beta")
 	e.tenantRole(t, "operator", "device:write")
 
-	_, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "beta", []RoleMappingInput{{Group: "g", Role: "operator"}}, false)
+	_, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "beta", []RoleMappingInput{{Group: "g", Role: "operator"}}, nil, false)
 	require.ErrorIs(t, err, ErrIdpInvalid, "the connection does not serve beta")
-	_, err = e.m.SetIdpRoleMappings(ctx, "acme-idp", "ghost", nil, false)
+	_, err = e.m.SetIdpRoleMappings(ctx, "acme-idp", "ghost", nil, nil, false)
 	require.ErrorIs(t, err, ErrIdpInvalid)
 
 	// An instance connection maps nothing at all.
 	e.addConnection(t, "ops-idp", iam.IdpKindInstance, "ops-corp.com")
-	_, err = e.m.SetIdpRoleMappings(ctx, "ops-idp", "acme", []RoleMappingInput{{Group: "g", Role: "operator"}}, false)
+	_, err = e.m.SetIdpRoleMappings(ctx, "ops-idp", "acme", []RoleMappingInput{{Group: "g", Role: "operator"}}, nil, false)
 	require.ErrorIs(t, err, ErrIdpInvalid)
 	require.Empty(t, e.mappingRows(t))
 
@@ -625,4 +625,40 @@ func TestProvisioningIsOneWrite(t *testing.T) {
 	require.Error(t, err)
 	_, err = e.store.IdentityByEmail(ctx, other)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound, "a refused link left an identity no account can reach")
+}
+
+// Two people read the same list. The second save says which list it replaces, and loses.
+func TestRoleMappingsAreReplacedOnlyAsTheyWereRead(t *testing.T) {
+	ctx := t.Context()
+	e := newSsoEnv(t)
+	for _, r := range []string{"operator", "viewer"} {
+		e.tenantRole(t, r, "device:read")
+	}
+	ops, admins := RoleMappingInput{Group: "ops", Role: "operator"}, RoleMappingInput{Group: " admins", Role: "viewer"}
+	set := func(expected *[]RoleMappingInput, to ...RoleMappingInput) ([]RoleMappingInput, error) {
+		_, err := e.m.SetIdpRoleMappings(ctx, "acme-idp", "acme", to, expected, false)
+		now, readErr := e.m.roleMappingDetails(ctx, e.reloadConn(t, "acme-idp").ID)
+		require.NoError(t, readErr)
+		return asInput(now), err
+	}
+	was := func(m ...RoleMappingInput) *[]RoleMappingInput { return &m }
+
+	_, err := set(was(), ops, admins)
+	require.NoError(t, err)
+	for name, stale := range map[string]*[]RoleMappingInput{
+		"the empty list": was(), "one of two": was(ops), "one more": was(ops, admins, RoleMappingInput{Group: "x", Role: "viewer"}),
+		"another role":              was(ops, RoleMappingInput{Group: " admins", Role: "operator"}),
+		"another spelling":          was(ops, RoleMappingInput{Group: "admins", Role: "viewer"}),
+		"one twice in place of two": was(ops, ops),
+	} {
+		now, err := set(stale)
+		require.ErrorIs(t, err, iam.ErrRoleMappingsStale, name)
+		require.ElementsMatch(t, []RoleMappingInput{ops, admins}, now, name)
+	}
+	now, err := set(was(admins, ops), ops)
+	require.NoError(t, err, "the order says nothing")
+	require.Equal(t, []RoleMappingInput{ops}, now)
+	now, err = set(nil)
+	require.NoError(t, err, "a client that does not know the argument")
+	require.Empty(t, now)
 }

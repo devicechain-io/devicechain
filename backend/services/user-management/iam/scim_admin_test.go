@@ -55,7 +55,10 @@ func TestScimDeletingADirectoryTakesWhatItGave(t *testing.T) {
 			// Neither a connection nobody can sign in through nor a disabled tenant stands in the way.
 			require.NoError(t, db.Model(&SamlConnection{}).Where("connection_id = ?", d.ConnectionID).Update("enabled", false).Error)
 			require.NoError(t, db.Model(&Tenant{}).Where("token = ?", "acme").Update("enabled", false).Error)
-			gone, err := s.DeleteScimDirectory(ctx, d.ConnectionID)
+			_, err = s.DeleteScimDirectory(ctx, d.ConnectionID, neighbour.ID)
+			require.ErrorIs(t, err, ErrScimStale)
+			require.Equal(t, true, enabled(given), "a refused deletion took access")
+			gone, err := s.DeleteScimDirectory(ctx, d.ConnectionID, d.ID)
 			require.NoError(t, err)
 			require.Equal(t, d.ID, gone.ID)
 			require.Equal(t, "acme", gone.TenantId)
@@ -75,7 +78,7 @@ func TestScimDeletingADirectoryTakesWhatItGave(t *testing.T) {
 			require.NoError(t, err, "the link stays")
 			require.EqualValues(t, 1, count(t, s, &SamlCertificate{}))
 
-			_, err = s.DeleteScimDirectory(ctx, d.ConnectionID)
+			_, err = s.DeleteScimDirectory(ctx, d.ConnectionID, d.ID)
 			require.ErrorIs(t, err, ErrScimNoDirectory)
 		})
 	}

@@ -522,28 +522,40 @@ type idpRoleMappingInput struct {
 	Role  string
 }
 
+// roleMappingsOf returns the mappings as the manager takes them, and their roles.
+func roleMappingsOf(args []idpRoleMappingInput) ([]identity.RoleMappingInput, []string) {
+	in := make([]identity.RoleMappingInput, 0, len(args))
+	tokens := make([]string, 0, len(args))
+	for _, m := range args {
+		in = append(in, identity.RoleMappingInput{Group: m.Group, Role: m.Role})
+		tokens = append(tokens, m.Role)
+	}
+	return in, tokens
+}
+
 // SetIdpRoleMappings replaces a connection's group mappings for a tenant (requires
 // user:write).
 func (r *AdminResolver) SetIdpRoleMappings(ctx context.Context, args struct {
 	Connection               string
 	Tenant                   string
 	Mappings                 []idpRoleMappingInput
+	ExpectedMappings         *[]idpRoleMappingInput
 	AcknowledgeFullAuthority *bool
 }) (*IdpConnectionResolver, error) {
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return nil, err
 	}
-	in := make([]identity.RoleMappingInput, 0, len(args.Mappings))
-	tokens := make([]string, 0, len(args.Mappings))
-	for _, m := range args.Mappings {
-		in = append(in, identity.RoleMappingInput{Group: m.Group, Role: m.Role})
-		tokens = append(tokens, m.Role)
+	in, tokens := roleMappingsOf(args.Mappings)
+	var expected *[]identity.RoleMappingInput
+	if args.ExpectedMappings != nil {
+		e, _ := roleMappingsOf(*args.ExpectedMappings)
+		expected = &e
 	}
 	if err := r.getAdminService(ctx).CheckAdminIdpRoleMappings(ctx, args.Connection, args.Tenant, tokens); err != nil {
 		return nil, err
 	}
 	ack := args.AcknowledgeFullAuthority != nil && *args.AcknowledgeFullAuthority
-	return wrapIdp(r.sso(ctx).SetIdpRoleMappings(ctx, args.Connection, args.Tenant, in, ack))
+	return wrapIdp(r.sso(ctx).SetIdpRoleMappings(ctx, args.Connection, args.Tenant, in, expected, ack))
 }
 
 // SetIdpJit sets just-in-time provisioning and the default tenant roles (requires

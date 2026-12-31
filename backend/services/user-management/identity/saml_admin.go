@@ -274,7 +274,7 @@ func (m *Manager) RemoveSamlDomain(ctx context.Context, token, domain string) (*
 
 // SetSamlRoleMappings replaces the roles the directory's groups grant in the connection's tenant.
 // Only a directory names groups to a SAML connection: those an assertion lists are not read.
-func (m *Manager) SetSamlRoleMappings(ctx context.Context, token string, mappings []RoleMappingInput, acknowledgeFullAuthority bool) (*iam.SamlDetail, error) {
+func (m *Manager) SetSamlRoleMappings(ctx context.Context, token string, mappings, expected []RoleMappingInput, acknowledgeFullAuthority bool) (*iam.SamlDetail, error) {
 	if err := m.samlWritable(); err != nil {
 		return nil, err
 	}
@@ -285,7 +285,7 @@ func (m *Manager) SetSamlRoleMappings(ctx context.Context, token string, mapping
 	if d.Settings == nil {
 		return nil, invalid("the connection's tenant is gone, so the connection can only be deleted")
 	}
-	if err := m.replaceRoleMappings(ctx, &d.Connection, d.Settings.TenantId, mappings, acknowledgeFullAuthority); err != nil {
+	if err := m.replaceRoleMappings(ctx, &d.Connection, d.Settings.TenantId, mappings, &expected, acknowledgeFullAuthority); err != nil {
 		return nil, err
 	}
 	return d, nil

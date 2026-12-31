@@ -198,14 +198,14 @@ func TestSamlRoleMappingsAreForItsOwnTenant(t *testing.T) {
 	require.NoError(t, e.store.EnsureRole(e.ctx, iam.ScopeTenant, "crew", "crew", []string{"device:read"}))
 	require.NoError(t, e.store.EnsureRole(e.ctx, iam.ScopeTenant, "owner", "owner", []string{"*"}))
 	require.NoError(t, e.store.EnsureRole(e.ctx, iam.ScopeSystem, "ops-system", "ops-system", []string{"user:read"}))
-	set := func(ack bool, mappings ...RoleMappingInput) error {
-		_, err := e.m.SetSamlRoleMappings(e.ctx, "acme-saml", mappings, ack)
-		return err
-	}
 	list := func() []IdpRoleMappingDetail {
 		out, err := e.m.SamlRoleMappings(e.ctx, e.detail().Connection.ID)
 		require.NoError(t, err)
 		return out
+	}
+	set := func(ack bool, mappings ...RoleMappingInput) error {
+		_, err := e.m.SetSamlRoleMappings(e.ctx, "acme-saml", mappings, asInput(list()), ack)
+		return err
 	}
 	require.NoError(t, set(false, RoleMappingInput{Group: "Ops", Role: "crew"}))
 	want := []IdpRoleMappingDetail{{Tenant: "acme", Group: "Ops", Role: "crew"}}
@@ -214,9 +214,12 @@ func TestSamlRoleMappingsAreForItsOwnTenant(t *testing.T) {
 	require.ErrorIs(t, set(true, RoleMappingInput{Group: "Ops", Role: "ops-system"}), ErrIdpInvalid)
 	require.ErrorIs(t, set(true, RoleMappingInput{Group: " ", Role: "crew"}), ErrIdpInvalid)
 	require.Equal(t, want, list(), "a refused change was kept")
-	_, err := e.m.SetSamlRoleMappings(e.ctx, "acme-idp", nil, false)
+	_, stale := e.m.SetSamlRoleMappings(e.ctx, "acme-saml", nil, nil, true)
+	require.ErrorIs(t, stale, iam.ErrRoleMappingsStale)
+	require.Equal(t, want, list(), "a list nobody read was replaced")
+	_, err := e.m.SetSamlRoleMappings(e.ctx, "acme-idp", nil, nil, false)
 	require.ErrorIs(t, err, ErrIdpNotFound)
-	_, err = e.m.SetIdpRoleMappings(e.ctx, "acme-saml", "acme", nil, false)
+	_, err = e.m.SetIdpRoleMappings(e.ctx, "acme-saml", "acme", nil, nil, false)
 	require.ErrorIs(t, err, ErrIdpNotOidc)
 	e.m.SetSamlPreview(false)
 	require.ErrorIs(t, set(false), ErrSamlOff)
@@ -225,4 +228,12 @@ func TestSamlRoleMappingsAreForItsOwnTenant(t *testing.T) {
 	require.True(t, list()[0].FullAuthority)
 	require.NoError(t, set(false))
 	require.Empty(t, list())
+}
+
+func asInput(in []IdpRoleMappingDetail) []RoleMappingInput {
+	out := make([]RoleMappingInput, 0, len(in))
+	for _, m := range in {
+		out = append(out, RoleMappingInput{Group: m.Group, Role: m.Role})
+	}
+	return out
 }

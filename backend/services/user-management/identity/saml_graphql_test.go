@@ -58,7 +58,7 @@ func TestSamlConnectionsOverTheWire(t *testing.T) {
 		"disableSamlConnection":  `mutation{disableSamlConnection(token:"acme-saml")` + samlFields + `}`,
 		"addSamlDomain":          `mutation{addSamlDomain(token:"acme-saml",domain:"crew.example")` + samlFields + `}`,
 		"removeSamlDomain":       `mutation{removeSamlDomain(token:"acme-saml",domain:"crew.example")` + samlFields + `}`,
-		"setSamlRoleMappings":    `mutation{setSamlRoleMappings(token:"acme-saml",mappings:[{group:"ops",role:"boss"}])` + samlFields + `}`,
+		"setSamlRoleMappings":    `mutation{setSamlRoleMappings(token:"acme-saml",mappings:[{group:"ops",role:"boss"}],expectedMappings:[])` + samlFields + `}`,
 		"deleteSamlConnection":   `mutation{deleteSamlConnection(token:"acme-saml")}`,
 	}
 	vars := map[string]any{"m": idp.Metadata(), "u": idp.SsoURL, "r": 1, "f": fp}
@@ -116,7 +116,8 @@ func TestSamlConnectionsOverTheWire(t *testing.T) {
 	require.Equal(t, "ESCALATION", post(t, s.admin, docs["setSamlRoleMappings"], vars, writer, "", "").code(t))
 	step("setSamlRoleMappings")
 	require.Equal(t, []struct{ Tenant, Group, Role string }{{"acme", "ops", "boss"}}, c.RoleMappings)
-	require.Equal(t, "ESCALATION", post(t, s.admin, `mutation{setSamlRoleMappings(token:"acme-saml",mappings:[]){token}}`, nil, writer, "", "").code(t), "taking it away")
+	require.Equal(t, "STALE_WRITE", post(t, s.admin, docs["setSamlRoleMappings"], vars, su, "", "").code(t), "from a page that has not seen the first")
+	require.Equal(t, "ESCALATION", post(t, s.admin, `mutation{setSamlRoleMappings(token:"acme-saml",mappings:[],expectedMappings:[{group:"ops",role:"boss"}]){token}}`, nil, writer, "", "").code(t), "taking it away")
 	step("addSamlDomain")
 	require.Equal(t, []struct{ Domain, VerifiedBy string }{{"crew.example", s.s.SuperuserEmail}}, c.Domains)
 	step("removeSamlDomain")

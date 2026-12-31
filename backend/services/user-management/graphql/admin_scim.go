@@ -25,6 +25,7 @@ func wrapScim(d *identity.ScimDirectoryDetail, err error) (*ScimDirectoryResolve
 	return &ScimDirectoryResolver{d: *d}, nil
 }
 
+func (r *ScimDirectoryResolver) Id() gql.ID           { return scimID(r.d.Directory.ID) }
 func (r *ScimDirectoryResolver) Connection() string   { return r.d.Connection }
 func (r *ScimDirectoryResolver) Tenant() string       { return r.d.Directory.TenantId }
 func (r *ScimDirectoryResolver) Endpoint() *string    { return optional(r.d.Endpoint) }
@@ -46,7 +47,7 @@ func (r *ScimDirectoryResolver) Tokens() []*ScimTokenResolver {
 // ScimTokenResolver resolves the ScimToken type.
 type ScimTokenResolver struct{ t iam.ScimToken }
 
-func (r *ScimTokenResolver) Id() gql.ID         { return scimTokenID(r.t.ID) }
+func (r *ScimTokenResolver) Id() gql.ID         { return scimID(r.t.ID) }
 func (r *ScimTokenResolver) CreatedAt() *string { return gqlcore.FormatTime(r.t.CreatedAt) }
 func (r *ScimTokenResolver) CreatedBy() string  { return r.t.CreatedBy }
 func (r *ScimTokenResolver) ExpiresAt() *string { return gqlcore.FormatTime(r.t.ExpiresAt) }
@@ -58,10 +59,19 @@ type IssuedScimTokenResolver struct {
 	value string
 }
 
-func (r *IssuedScimTokenResolver) Id() gql.ID    { return scimTokenID(r.id) }
+func (r *IssuedScimTokenResolver) Id() gql.ID    { return scimID(r.id) }
 func (r *IssuedScimTokenResolver) Value() string { return r.value }
 
-func scimTokenID(id uint) gql.ID { return gql.ID(strconv.FormatUint(uint64(id), 10)) }
+func scimID(id uint) gql.ID { return gql.ID(strconv.FormatUint(uint64(id), 10)) }
+
+// parseScimID is 0, which nothing has, for what was never an ID.
+func parseScimID(id gql.ID) uint {
+	n, err := strconv.ParseUint(string(id), 10, 63)
+	if err != nil {
+		return 0
+	}
+	return uint(n)
+}
 
 // SsoPreviewsResolver resolves the SsoPreviews type.
 type SsoPreviewsResolver struct{ saml, scim bool }
@@ -111,12 +121,13 @@ func (r *AdminResolver) CreateScimDirectory(ctx context.Context, args struct{ To
 // IssueScimToken returns a new token's value once (requires user:write and what the connection grants).
 func (r *AdminResolver) IssueScimToken(ctx context.Context, args struct {
 	Token         string
+	Directory     gql.ID
 	ExpiresInDays int32
 }) (*IssuedScimTokenResolver, error) {
 	if err := r.authorizeScim(ctx, args.Token); err != nil {
 		return nil, err
 	}
-	id, value, err := r.sso(ctx).IssueScimToken(ctx, args.Token, args.ExpiresInDays)
+	id, value, err := r.sso(ctx).IssueScimToken(ctx, args.Token, parseScimID(args.Directory), args.ExpiresInDays)
 	if err != nil {
 		return nil, err
 	}
@@ -125,13 +136,14 @@ func (r *AdminResolver) IssueScimToken(ctx context.Context, args struct {
 
 // SetScimGrants says who decides the roles (requires user:write and what the connection grants).
 func (r *AdminResolver) SetScimGrants(ctx context.Context, args struct {
-	Token   string
-	Enabled bool
+	Token     string
+	Directory gql.ID
+	Enabled   bool
 }) (*ScimDirectoryResolver, error) {
 	if err := r.authorizeScim(ctx, args.Token); err != nil {
 		return nil, err
 	}
-	return wrapScim(r.sso(ctx).SetScimGrants(ctx, args.Token, args.Enabled))
+	return wrapScim(r.sso(ctx).SetScimGrants(ctx, args.Token, parseScimID(args.Directory), args.Enabled))
 }
 
 // RevokeScimToken ends a token (requires user:write).
@@ -142,19 +154,19 @@ func (r *AdminResolver) RevokeScimToken(ctx context.Context, args struct {
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return false, err
 	}
-	id, err := strconv.ParseUint(string(args.TokenId), 10, 63)
-	if err != nil {
-		return false, nil
-	}
-	return r.sso(ctx).RevokeScimToken(ctx, args.Token, uint(id))
+	return r.sso(ctx).RevokeScimToken(ctx, args.Token, parseScimID(args.TokenId))
 }
 
 // DeleteScimDirectory deletes a connection's directory (requires user:write and what the connection
 // grants: like switching the grants off, it can hand the roles back to the sign-ins, also those of
 // people the directory had removed).
-func (r *AdminResolver) DeleteScimDirectory(ctx context.Context, args struct{ Token, Confirm string }) (bool, error) {
+func (r *AdminResolver) DeleteScimDirectory(ctx context.Context, args struct {
+	Token     string
+	Directory gql.ID
+	Confirm   string
+}) (bool, error) {
 	if err := r.authorizeScim(ctx, args.Token); err != nil {
 		return false, err
 	}
-	return r.sso(ctx).DeleteScimDirectory(ctx, args.Token, args.Confirm)
+	return r.sso(ctx).DeleteScimDirectory(ctx, args.Token, parseScimID(args.Directory), args.Confirm)
 }

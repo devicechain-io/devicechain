@@ -724,6 +724,18 @@ func lockMappingTenant(tx *gorm.DB, connectionID uint, tenant string) error {
 // replacing what was there, in one transaction. The tenant must be one the connection serves.
 // The mappings' ConnectionID and TenantId are set here, never taken from the caller.
 func (s *Store) ReplaceIdpRoleMappings(ctx context.Context, connectionID uint, tenant string, mappings []IdpRoleMapping) error {
+	return s.ReplaceIdpRoleMappingsSeen(ctx, connectionID, tenant, nil, mappings)
+}
+
+// RoleMappingKey is what one mapping says.
+type RoleMappingKey struct{ Group, Role string }
+
+// ErrRoleMappingsStale refuses to replace another set of mappings than the caller saw.
+var ErrRoleMappingsStale error = rdb.NewStaleWriteError("list of group mappings")
+
+// ReplaceIdpRoleMappingsSeen is ReplaceIdpRoleMappings for a caller that says which set it
+// replaces. A nil seen says nothing, and the last write wins.
+func (s *Store) ReplaceIdpRoleMappingsSeen(ctx context.Context, connectionID uint, tenant string, seen map[RoleMappingKey]bool, mappings []IdpRoleMapping) error {
 	return s.sys(ctx).Transaction(func(tx *gorm.DB) error {
 		// Serialize replacements on the served tenant, even when there are
 		// no mapping rows to lock. A waiting DELETE sees the prior commit.
@@ -733,6 +745,22 @@ func (s *Store) ReplaceIdpRoleMappings(ctx context.Context, connectionID uint, t
 		}
 		if err != nil {
 			return err
+		}
+		if seen != nil {
+			var now []RoleMappingKey
+			if err := tx.Model(&IdpRoleMapping{}).Joins("JOIN iam_roles ON iam_roles.id = iam_idp_role_mappings.role_id").
+				Where("iam_idp_role_mappings.connection_id = ? AND iam_idp_role_mappings.tenant_id = ?", connectionID, tenant).
+				Select(`iam_idp_role_mappings.group_value AS "group", iam_roles.token AS role`).Scan(&now).Error; err != nil {
+				return err
+			}
+			if len(now) != len(seen) {
+				return ErrRoleMappingsStale
+			}
+			for _, k := range now {
+				if !seen[k] {
+					return ErrRoleMappingsStale
+				}
+			}
 		}
 		if err := tx.Where("connection_id = ? AND tenant_id = ?", connectionID, tenant).
 			Delete(&IdpRoleMapping{}).Error; err != nil {

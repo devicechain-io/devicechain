@@ -222,19 +222,21 @@ func (m *Manager) roleMappingDetails(ctx context.Context, connID uint) ([]IdpRol
 // SetIdpRoleMappings replaces a tenant connection's group-to-role mappings for one tenant it
 // serves. Roles are tenant roles only: a system role token resolves to nothing in the tenant
 // scope and is refused, so no claim can grant one. A role carrying the super-authority needs
-// acknowledgeFullAuthority. The change takes effect at each person's next sign-in.
-func (m *Manager) SetIdpRoleMappings(ctx context.Context, token, tenant string, mappings []RoleMappingInput, acknowledgeFullAuthority bool) (*IdpConnectionDetail, error) {
+// acknowledgeFullAuthority. The change takes effect at each person's next sign-in. expected is what
+// the caller read before deciding: another list since then is iam.ErrRoleMappingsStale. Nil, from
+// a client that does not know the argument, lets the last write win.
+func (m *Manager) SetIdpRoleMappings(ctx context.Context, token, tenant string, mappings []RoleMappingInput, expected *[]RoleMappingInput, acknowledgeFullAuthority bool) (*IdpConnectionDetail, error) {
 	conn, err := m.loadConnection(ctx, token)
 	if err != nil {
 		return nil, err
 	}
-	if err := m.replaceRoleMappings(ctx, conn, tenant, mappings, acknowledgeFullAuthority); err != nil {
+	if err := m.replaceRoleMappings(ctx, conn, tenant, mappings, expected, acknowledgeFullAuthority); err != nil {
 		return nil, err
 	}
 	return m.IdpConnection(ctx, token)
 }
 
-func (m *Manager) replaceRoleMappings(ctx context.Context, conn *iam.IdpConnection, tenant string, mappings []RoleMappingInput, acknowledgeFullAuthority bool) error {
+func (m *Manager) replaceRoleMappings(ctx context.Context, conn *iam.IdpConnection, tenant string, mappings []RoleMappingInput, expected *[]RoleMappingInput, acknowledgeFullAuthority bool) error {
 	if conn.Kind != iam.IdpKindTenant {
 		return invalid("an instance connection never maps groups to roles")
 	}
@@ -270,7 +272,14 @@ func (m *Manager) replaceRoleMappings(ctx context.Context, conn *iam.IdpConnecti
 		seen[key] = struct{}{}
 		rows = append(rows, iam.IdpRoleMapping{GroupValue: mp.Group, RoleID: role.ID})
 	}
-	if err := m.iam.ReplaceIdpRoleMappings(ctx, conn.ID, tenant, rows); err != nil {
+	var read map[iam.RoleMappingKey]bool
+	if expected != nil {
+		read = make(map[iam.RoleMappingKey]bool, len(*expected))
+		for _, e := range *expected {
+			read[iam.RoleMappingKey{Group: e.Group, Role: e.Role}] = true
+		}
+	}
+	if err := m.iam.ReplaceIdpRoleMappingsSeen(ctx, conn.ID, tenant, read, rows); err != nil {
 		if errors.Is(err, iam.ErrTenantNotServed) {
 			return invalid("%v", err)
 		}

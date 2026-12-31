@@ -13,24 +13,24 @@ import (
 )
 
 type scimWire struct {
-	Connection, Tenant    string
-	Endpoint              *string
-	GrantsFromScim        bool
-	UserCount, GroupCount int
-	Tokens                []struct {
+	Id, Connection, Tenant string
+	Endpoint               *string
+	GrantsFromScim         bool
+	UserCount, GroupCount  int
+	Tokens                 []struct {
 		Id, CreatedBy, CreatedAt, ExpiresAt string
 		RevokedAt                           *string
 	}
 }
 
-const scimFields = `{connection tenant endpoint grantsFromScim userCount groupCount createdAt tokens{id createdBy createdAt expiresAt revokedAt}}`
+const scimFields = `{id connection tenant endpoint grantsFromScim userCount groupCount createdAt tokens{id createdBy createdAt expiresAt revokedAt}}`
 
 var scimDocs = map[string]string{
 	"createScimDirectory": `mutation($c:String!){createScimDirectory(token:$c)` + scimFields + `}`,
-	"issueScimToken":      `mutation($c:String!,$d:Int!){issueScimToken(token:$c,expiresInDays:$d){id value}}`,
-	"setScimGrants":       `mutation($c:String!,$on:Boolean!){setScimGrants(token:$c,enabled:$on)` + scimFields + `}`,
+	"issueScimToken":      `mutation($c:String!,$dir:ID!,$d:Int!){issueScimToken(token:$c,directory:$dir,expiresInDays:$d){id value}}`,
+	"setScimGrants":       `mutation($c:String!,$dir:ID!,$on:Boolean!){setScimGrants(token:$c,directory:$dir,enabled:$on)` + scimFields + `}`,
 	"revokeScimToken":     `mutation($c:String!,$id:ID!){revokeScimToken(token:$c,tokenId:$id)}`,
-	"deleteScimDirectory": `mutation($c:String!,$confirm:String!){deleteScimDirectory(token:$c,confirm:$confirm)}`,
+	"deleteScimDirectory": `mutation($c:String!,$dir:ID!,$confirm:String!){deleteScimDirectory(token:$c,directory:$dir,confirm:$confirm)}`,
 }
 
 const readScim = `query($c:String!){scimDirectory(token:$c)` + scimFields + `}`
@@ -56,7 +56,7 @@ func TestScimDirectoriesOverTheWire(t *testing.T) {
 		return signIn(email, "its-password")
 	}
 	su, reader, writer := signIn(s.s.SuperuserEmail, s.s.SuperuserPassword), operator("reader@example.com", "user-reader"), operator("writer@example.com", "user-writer")
-	vars := map[string]any{"c": s.s.Connection, "d": 90, "on": true, "id": "1", "confirm": s.s.Connection}
+	vars := map[string]any{"c": s.s.Connection, "d": 90, "on": true, "id": "1", "dir": "1", "confirm": s.s.Connection}
 	call := func(name, as string) wireReply { return post(t, s.admin, scimDocs[name], vars, as, "", "") }
 	read := func() *scimWire {
 		var d *scimWire
@@ -84,6 +84,7 @@ func TestScimDirectoriesOverTheWire(t *testing.T) {
 	var d scimWire
 	call("createScimDirectory", su).field(t, "createScimDirectory", &d)
 	require.Equal(t, "acme", d.Tenant)
+	vars["dir"] = d.Id
 	require.Equal(t, s.s.Connection, d.Connection)
 	require.Contains(t, *d.Endpoint, "/api/user-management/scim/v2/")
 	require.False(t, d.GrantsFromScim)
@@ -170,7 +171,9 @@ func TestScimDirectoryRefusalsAndTheNameAsConfirmation(t *testing.T) {
 	enable("true")
 	require.Empty(t, call(scimDocs["createScimDirectory"]).Errors)
 	require.Empty(t, call(`mutation($c:String!){updateIdpConnection(token:$c,request:{name:"Acme people"}){token}}`).Errors)
-	vars["confirm"] = "Acme people"
+	var d scimWire
+	call(readScim).field(t, "scimDirectory", &d)
+	vars["confirm"], vars["dir"] = "Acme people", d.Id
 	r := call(scimDocs["deleteScimDirectory"])
 	require.Empty(t, r.Errors)
 	require.JSONEq(t, `true`, string(r.Data["deleteScimDirectory"]))
@@ -178,4 +181,38 @@ func TestScimDirectoryRefusalsAndTheNameAsConfirmation(t *testing.T) {
 	vars["c"] = "nobody"
 	require.JSONEq(t, `null`, string(call(readScim).Data["scimDirectory"]))
 	require.Contains(t, call(scimDocs["deleteScimDirectory"]).failed(t), "not found")
+}
+
+// A page that still shows a directory acts on that one only. The one that took its place, here for
+// another tenant, is not touched, whatever the page asks for.
+func TestScimAStalePageDoesNotReachTheNextDirectory(t *testing.T) {
+	s := newSsoServed(t)
+	s.s.MigrateScim()
+	s.s.Manager.SetScimPreview(true)
+	var su struct{ IdentityToken string }
+	post(t, s.pub, loginSu, map[string]any{"e": s.s.SuperuserEmail, "p": s.s.SuperuserPassword}, "", "", "").field(t, "login", &su)
+	vars := map[string]any{"c": s.s.Connection, "d": 30, "on": true, "confirm": s.s.Connection}
+	call := func(doc string) wireReply { return post(t, s.admin, doc, vars, su.IdentityToken, "", "") }
+	create := func() (d scimWire) {
+		call(scimDocs["createScimDirectory"]).field(t, "createScimDirectory", &d)
+		vars["dir"] = d.Id
+		return d
+	}
+	s.s.AddTenant("beta")
+	seen := create()
+	require.Empty(t, call(scimDocs["deleteScimDirectory"]).Errors)
+	require.Empty(t, call(`mutation($c:String!){setIdpConnectionTenants(token:$c,tenants:["beta"]){token}}`).Errors)
+	next := create()
+	require.Equal(t, "beta", next.Tenant)
+	require.NotEqual(t, seen.Id, next.Id)
+	for _, dir := range []string{seen.Id, "", "-1", "x"} {
+		vars["dir"] = dir
+		for _, name := range []string{"issueScimToken", "setScimGrants", "deleteScimDirectory"} {
+			require.Equal(t, "STALE_WRITE", call(scimDocs[name]).code(t), "%s %q", name, dir)
+		}
+	}
+	var now scimWire
+	call(readScim).field(t, "scimDirectory", &now)
+	require.Equal(t, next, now)
+	require.NotContains(t, s.s.Journal(), "not finished")
 }

@@ -227,7 +227,7 @@ func TestScimSignInsDecideAgainAfterTheDirectoryIsDeleted(t *testing.T) {
 	require.NoError(t, e.sysDB().Model(d).Update("grants_from_scim", true).Error)
 	e.signInOK(t, "acme-idp", "nia", newcomer)
 	require.Nil(t, e.membership(t, newcomer, "acme"))
-	done, err := e.m.DeleteScimDirectory(t.Context(), "acme-idp", "acme-idp")
+	done, err := e.m.DeleteScimDirectory(t.Context(), "acme-idp", d.ID, "acme-idp")
 	require.NoError(t, err)
 	require.True(t, done)
 	e.signInOK(t, "acme-idp", "nia", newcomer)

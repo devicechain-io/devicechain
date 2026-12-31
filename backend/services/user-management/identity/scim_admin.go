@@ -89,12 +89,21 @@ func (m *Manager) ScimDirectory(ctx context.Context, token string) (*ScimDirecto
 	return &ScimDirectoryDetail{ScimDirectoryView: *v, Connection: c.Token, Endpoint: ScimEndpoint(m.issuerUrl, v.Directory.ID)}, nil
 }
 
-// openScim resolves a directory for an operation that opens access.
-func (m *Manager) openScim(ctx context.Context, token string) (*ScimDirectoryDetail, error) {
+// openScim resolves a directory for an operation that opens access. seen is the directory the
+// person decided about. The store then acts on that ID, which no other directory ever gets, so one
+// that is replaced after this check is not touched either.
+func (m *Manager) openScim(ctx context.Context, token string, seen uint) (*ScimDirectoryDetail, error) {
 	if err := m.scimWritable(); err != nil {
 		return nil, err
 	}
-	return m.ScimDirectory(ctx, token)
+	d, err := m.ScimDirectory(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if d.Directory.ID != seen {
+		return nil, iam.ErrScimStale
+	}
+	return d, nil
 }
 
 // scimRefusal says to an operator what the store says to nobody else.
@@ -139,8 +148,8 @@ func (m *Manager) CreateScimDirectory(ctx context.Context, token string) (*ScimD
 
 // IssueScimToken returns a new token's id and, this once, its value. The value is kept nowhere:
 // not in the database, the journal or the log.
-func (m *Manager) IssueScimToken(ctx context.Context, token string, days int32) (uint, string, error) {
-	d, err := m.openScim(ctx, token)
+func (m *Manager) IssueScimToken(ctx context.Context, token string, seen uint, days int32) (uint, string, error) {
+	d, err := m.openScim(ctx, token, seen)
 	if err != nil {
 		return 0, "", err
 	}
@@ -174,8 +183,8 @@ func (m *Manager) RevokeScimToken(ctx context.Context, token string, id uint) (b
 }
 
 // SetScimGrants says who decides the tenant's roles: the directory's groups, or the sign-ins.
-func (m *Manager) SetScimGrants(ctx context.Context, token string, on bool) (*ScimDirectoryDetail, error) {
-	d, err := m.openScim(ctx, token)
+func (m *Manager) SetScimGrants(ctx context.Context, token string, seen uint, on bool) (*ScimDirectoryDetail, error) {
+	d, err := m.openScim(ctx, token, seen)
 	if err != nil {
 		return nil, err
 	}
@@ -193,8 +202,8 @@ func (m *Manager) SetScimGrants(ctx context.Context, token string, on bool) (*Sc
 }
 
 // DeleteScimDirectory deletes a connection's directory for good. confirm is the connection's token
-// or its name, given again by the person.
-func (m *Manager) DeleteScimDirectory(ctx context.Context, token, confirm string) (bool, error) {
+// or its name, given again by the person, and seen the directory they decided about.
+func (m *Manager) DeleteScimDirectory(ctx context.Context, token string, seen uint, confirm string) (bool, error) {
 	c, err := m.scimConnection(ctx, token)
 	if err != nil {
 		return false, err
@@ -202,7 +211,7 @@ func (m *Manager) DeleteScimDirectory(ctx context.Context, token, confirm string
 	if confirm != c.Token && confirm != c.Name {
 		return false, invalid("to delete the SCIM directory, confirm with the ID or the name of its connection")
 	}
-	d, err := m.iam.DeleteScimDirectory(ctx, c.ID)
+	d, err := m.iam.DeleteScimDirectory(ctx, c.ID, seen)
 	if errors.Is(err, iam.ErrScimNoDirectory) || errors.Is(err, gorm.ErrRecordNotFound) {
 		return false, nil
 	}

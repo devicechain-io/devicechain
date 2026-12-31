@@ -1663,6 +1663,8 @@ type SsoPreviews {
 identity provider keeps them up to date.
 """
 type ScimDirectory {
+    """(Preview: may change in a minor release.) Identifier of the directory. One created later for the same connection has another."""
+    id: ID!
     """(Preview: may change in a minor release.) Token of the connection it belongs to."""
     connection: String!
     """(Preview: may change in a minor release.) The tenant whose people and groups it holds."""
@@ -2881,7 +2883,7 @@ type Mutation {
     (Preview: may change in a minor release.) Replaces the tenant roles that the groups of the
     tenant's directory grant, and returns the connection. A change takes effect for each person at
     the directory's next change to them or at their next sign-in. A role with full authority needs
-    acknowledgeFullAuthority. Requires user:write.
+    acknowledgeFullAuthority, and a directory's groups do not give it to anybody. Requires user:write.
     The caller must hold every authority the roles before and after the change grant.
     """
     setSamlRoleMappings(
@@ -2889,6 +2891,8 @@ type Mutation {
         token: String!
         """(Preview: may change in a minor release.) The complete list: a mapping that is not in it is removed."""
         mappings: [IdpRoleMappingInput!]!
+        """(Preview: may change in a minor release.) The list this one replaces, in any order, as it was last read. Fails with the code STALE_WRITE if the connection has another list by now."""
+        expectedMappings: [IdpRoleMappingInput!]!
         """(Preview: may change in a minor release.) Confirms that a role with full authority over the tenant may be granted by a group."""
         acknowledgeFullAuthority: Boolean
     ): SamlConnection!
@@ -2924,6 +2928,8 @@ type Mutation {
     issueScimToken(
         """(Preview: may change in a minor release.) Token of the connection."""
         token: String!
+        """(Preview: may change in a minor release.) Identifier of the directory this is meant for, as scimDirectory gives it. Fails with the code STALE_WRITE if the connection has another one by now."""
+        directory: ID!
         """(Preview: may change in a minor release.) For how many days it works, 1 to 365."""
         expiresInDays: Int!
     ): IssuedScimToken!
@@ -2949,6 +2955,8 @@ type Mutation {
     setScimGrants(
         """(Preview: may change in a minor release.) Token of the connection."""
         token: String!
+        """(Preview: may change in a minor release.) Identifier of the directory this is meant for, as scimDirectory gives it. Fails with the code STALE_WRITE if the connection has another one by now."""
+        directory: ID!
         """(Preview: may change in a minor release.) True for the directory's groups, false for the sign-ins."""
         enabled: Boolean!
     ): ScimDirectory!
@@ -2964,6 +2972,8 @@ type Mutation {
     deleteScimDirectory(
         """(Preview: may change in a minor release.) Token of the connection."""
         token: String!
+        """(Preview: may change in a minor release.) Identifier of the directory this is meant for, as scimDirectory gives it. Fails with the code STALE_WRITE if the connection has another one by now."""
+        directory: ID!
         """(Preview: may change in a minor release.) The connection's token or its name, entered again as a confirmation. The deletion is refused if it is neither."""
         confirm: String!
     ): Boolean!
@@ -3159,6 +3169,8 @@ type Mutation {
         tenant: String!
         """The complete new set of mappings for the tenant."""
         mappings: [IdpRoleMappingInput!]!
+        """The set this one replaces, in any order, as it was last read. If it is given and the connection has another set for the tenant by now, the call fails with the code STALE_WRITE. Without it the last write wins."""
+        expectedMappings: [IdpRoleMappingInput!]
         """Must be true to map a group to a role with full authority."""
         acknowledgeFullAuthority: Boolean
     ): IdpConnection!

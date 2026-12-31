@@ -313,17 +313,14 @@ func (r *AdminResolver) RemoveSamlDomain(ctx context.Context, args struct{ Token
 func (r *AdminResolver) SetSamlRoleMappings(ctx context.Context, args struct {
 	Token                    string
 	Mappings                 []idpRoleMappingInput
+	ExpectedMappings         []idpRoleMappingInput
 	AcknowledgeFullAuthority *bool
 }) (*SamlConnectionResolver, error) {
 	if err := auth.Authorize(ctx, auth.UserWrite); err != nil {
 		return nil, err
 	}
-	in := make([]identity.RoleMappingInput, 0, len(args.Mappings))
-	tokens := make([]string, 0, len(args.Mappings))
-	for _, m := range args.Mappings {
-		in = append(in, identity.RoleMappingInput{Group: m.Group, Role: m.Role})
-		tokens = append(tokens, m.Role)
-	}
+	in, tokens := roleMappingsOf(args.Mappings)
+	expected, _ := roleMappingsOf(args.ExpectedMappings)
 	d, err := r.sso(ctx).SamlConnection(ctx, args.Token)
 	if err != nil {
 		return nil, err
@@ -334,6 +331,6 @@ func (r *AdminResolver) SetSamlRoleMappings(ctx context.Context, args struct {
 		}
 	}
 	ack := args.AcknowledgeFullAuthority != nil && *args.AcknowledgeFullAuthority
-	d, err = r.sso(ctx).SetSamlRoleMappings(ctx, args.Token, in, ack)
+	d, err = r.sso(ctx).SetSamlRoleMappings(ctx, args.Token, in, expected, ack)
 	return r.wrapSaml(ctx, d, err)
 }

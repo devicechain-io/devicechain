@@ -21,6 +21,9 @@ const maxScimLiveTokens = 2
 var (
 	// ErrScimNoDirectory answers a connection that has no directory.
 	ErrScimNoDirectory = rdb.NewNotFound("this connection has no SCIM directory")
+	// ErrScimStale refuses to act on another directory than the one the caller saw. The directory of
+	// a connection can be deleted and created again, for another tenant as well.
+	ErrScimStale error = rdb.NewStaleWriteError("SCIM directory")
 	// ErrScimTokenLimit refuses a third live token.
 	ErrScimTokenLimit = fmt.Errorf("%w: a directory has at most %d tokens that work; revoke one first", ErrScimDenied, maxScimLiveTokens)
 )
@@ -67,7 +70,9 @@ func (s *Store) ScimDirectoryOf(ctx context.Context, connectionID uint) (*ScimDi
 //
 // A directory that does not decide the roles gave nothing: what its people have came from their
 // sign-ins, and stays.
-func (s *Store) DeleteScimDirectory(ctx context.Context, connectionID uint) (*ScimDirectory, error) {
+//
+// seen is the directory the caller means: if the connection has another by now, ErrScimStale.
+func (s *Store) DeleteScimDirectory(ctx context.Context, connectionID, seen uint) (*ScimDirectory, error) {
 	var d ScimDirectory
 	err := s.scimWrite(ctx, func(tx *Store) error {
 		// First, as every writer of the memberships and of the directory: one in flight ends
@@ -83,6 +88,9 @@ func (s *Store) DeleteScimDirectory(ctx context.Context, connectionID uint) (*Sc
 		}
 		if found.RowsAffected == 0 {
 			return ErrScimNoDirectory
+		}
+		if d.ID != seen {
+			return ErrScimStale
 		}
 		if d.GrantsFromScim {
 			if err := db.Model(&Membership{}).Where("managed_by = ? AND tenant_id = ?", connectionID, d.TenantId).
