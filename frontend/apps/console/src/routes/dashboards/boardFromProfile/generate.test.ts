@@ -77,6 +77,16 @@ const widgetsOf = (b: ReturnType<typeof generated>, type: string) =>
 const notesOf = (b: ReturnType<typeof generated>) => widgetsOf(b, 'label');
 
 describe('a small profile', () => {
+  it('formats profile codes only after grouping the chart series', () => {
+    const b = generated({ metrics: [metric('a', { unit: 'Cel' }), metric('b', { unit: '°C' })] });
+    expect(widgetsOf(b, 'latest-card')[0].options.unit).toBe('°C');
+    const charts = widgetsOf(b, 'timeseries-chart');
+    expect(charts).toHaveLength(2);
+    expect(charts[0].options.unit).toBe('°C');
+    expect(charts[0].options.title).toContain('(°C)');
+    expect(b.summary.charts.map((c) => c.unit)).toEqual(['Cel', '°C']);
+  });
+
   it('gets a board picker, a card per measurement with its unit, a chart and an alarm table', () => {
     const b = generated({ defaultDevice: 'boiler-1' });
     const def = assertValid(b.definition);

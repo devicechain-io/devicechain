@@ -9,7 +9,7 @@ import { useDeviceNavigation } from '../board-navigation';
 // table is read-only. Bound through the hub's alarm channel, so it renders identically
 // from live data or the synthetic preview source.
 
-import type { AlarmRow, AlarmTypeTab, WidgetActions } from '@devicechain/dashboards';
+import { formatUnit, type AlarmRow, type AlarmTypeTab, type WidgetActions } from '@devicechain/dashboards';
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 import {
@@ -471,7 +471,7 @@ export function AlarmTable({ widget, data, actions }: WidgetProps<AlarmStreamSta
                         <FlashValue
                           value={alarm.lastValue}
                           precision={precision}
-                          unit={alarm.unit ?? undefined}
+                          unit={formatUnit(alarm.unit) || undefined}
                           enabled={flash}
                           identity={alarm.token}
                         />

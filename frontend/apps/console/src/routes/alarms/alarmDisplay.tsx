@@ -5,6 +5,7 @@
 // alarm list and the alarms tab on a device.
 import { Link } from 'react-router-dom';
 import { formatValue } from '@devicechain/widget-sdk';
+import { formatUnit } from '@devicechain/dashboards';
 
 interface Originator {
   originatorType: string;
@@ -52,5 +53,5 @@ export function OriginatorLink({ alarm }: { alarm: Originator & { originatorName
  */
 export function formatAlarmValue(value: number | null | undefined, unit?: string | null): string {
   const text = formatValue(value);
-  return value == null || !unit ? text : `${text} ${unit}`;
+  return value == null || !unit ? text : `${text} ${formatUnit(unit)}`;
 }

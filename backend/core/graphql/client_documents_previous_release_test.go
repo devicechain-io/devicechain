@@ -194,6 +194,76 @@ var previousReleaseExemptions = map[string]previousReleaseExemption{
 		Symbol: "readBuilding",
 		Why:    "A read, sent only after DashboardBuildingView was served and answered nothing. A pod that refuses it leaves the widget saying that the building is not available.",
 	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#CreateBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#SaveBuildingDraft": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RefreshBuildingFrame": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only after PreviewBuildingPublication said that the frame moved. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#RollbackBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#DeleteBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PlaceDevice": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#UnplaceDevice": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Sent only by the building pages, after their reads were served. An older pod refuses the missing field before anything runs, and the page says the upgrade is not finished.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingVersions": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "A read, sent only by the building editor, which opens after BuildingDraft was served.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#Buildings": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingDraft": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingByToken": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#PublishedBuilding": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "refusedAsUnserved",
+		Why:    "Only the building pages send it. An older pod's refusal, recognised by exactly the missing field, reads there as an upgrade in progress. It is a read, so nothing ran.",
+	},
+	"frontend/apps/console/src/gql/buildings/graphql.ts#BuildingView": {
+		Probe:  "frontend/apps/console/src/lib/api/buildings.ts",
+		Symbol: "servedAfterUpgrade",
+		Why:    "Only the building page of a member limited to some customers sends it. servedAfterUpgrade recognises an older pod's refusal and the page says it is available after the upgrade. It is a read, so nothing ran.",
+	},
 }
 
 // undefinedInputFields is what the check reports for a release that lacks exactly fields.

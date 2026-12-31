@@ -15,8 +15,8 @@
 #       -> Cloud Run job, running AS the reaper SA, stock pinned Python, program text = reaper.py
 #         -> container.googleapis.com list + delete, in var.project only
 #
-# Identity: one KEYLESS service account, created outside this root by the maintainer, holding
-# roles/container.clusterAdmin on the sandbox project. This root grants it exactly one more thing:
+# Identity: the maintainer creates one keyless service account outside this root and grants it
+# permission to list and delete clusters in the sandbox project only. This root grants it
 # roles/run.invoker on THIS job (so the scheduler, acting as it, may start it). No key is ever
 # created; the job gets its token from the metadata server, the scheduler from its service agent.
 #

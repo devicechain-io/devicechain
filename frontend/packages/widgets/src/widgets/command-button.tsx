@@ -16,7 +16,7 @@
 // are opaque snapshots — and a since-removed command fails visibly at the delivery
 // boundary (the server validates device existence and JSON); it isn't silently wrong.
 
-import type { CommandParameter } from '@devicechain/dashboards';
+import { formatUnit, type CommandParameter } from '@devicechain/dashboards';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 
 import {
@@ -211,7 +211,7 @@ function ParamField({
   // Scope the input id to the widget so two command-buttons sharing a parameter name
   // don't produce duplicate DOM ids (which would misdirect a label click to the first).
   const labelId = `cmd-${widgetId}-${param.name}`;
-  const unit = param.unit ? ` (${param.unit})` : '';
+  const unit = param.unit ? ` (${formatUnit(param.unit)})` : '';
   return (
     <label htmlFor={labelId} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
       <span style={{ fontSize: fontVar('sm'), color: css('muted-foreground') }}>

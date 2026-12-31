@@ -4022,6 +4022,12 @@ export declare function formatSpan(span: {
 }): string;
 ```
 
+## `.:formatUnit`
+
+```ts
+export declare function formatUnit(code: string | null | undefined): string;
+```
+
 ## `.:generateWidgetId`
 
 ```ts

@@ -1971,6 +1971,8 @@ event is judged against, so replaying history gives the answer it gave at the ti
 boundary, creating or deleting a fence mints a new version; renaming a fence does not.
 """
 type GeoFence implements Model & TokenReference & NamedEntity & MetadataEntity {
+    """Preview: may change in a minor release. Published room that owns this fence. Null for an unbound fence or without tenant-wide building access."""
+    roomOwner: RoomFenceOwner
     """Server-assigned numeric identifier, as a string. Address a fence by its token instead where you can."""
     id: ID!
     """When the fence was created, as an RFC 3339 timestamp."""
@@ -7945,6 +7947,11 @@ type Query {
         """Preview. Devices to look up. More than 100 is refused with LIMIT_EXCEEDED."""
         deviceTokens: [String!]!
     ): [BuildingReportedPosition!]
+    """Preview: may change in a minor release. Review changed room prisms in confirmation order. Requires the same permissions as binding a room. The preview itself does not require a fresh second factor."""
+    previewBuildingPublication(
+        """Preview: may change in a minor release. Building token.""" token: String!
+        """Preview: may change in a minor release. Current draft revision.""" expectedUpdatedAt: String!
+    ): [RoomFenceChange!]!
     """Preview. Current draft JSON and its matching revision, without placements. Requires tenant-wide device:write."""
     buildingDraft("""Building token.""" token: String!): BuildingDraft
     """Preview. Publication history, newest first. Requires tenant-wide device:read."""
@@ -9824,11 +9831,16 @@ type Mutation {
         """Preview: may change in a minor release. Building token.""" token: String!
         """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
     ): Building!
+    """Preview: may change in a minor release. Make a published room usable in alarm rules. Requires a person with tenant-wide device:write, location:read and a recent second factor."""
+    bindRoomFence("""Preview: may change in a minor release. Room and approval.""" request: RoomFenceRequest!): GeoFence!
+    """Preview: may change in a minor release. Retire a room fence after removing rule references. Requires the same rights and second factor as binding."""
+    retireRoomFence("""Preview: may change in a minor release. Room and approval.""" request: RoomFenceRequest!): Boolean!
     """Preview: may change in a minor release. Publish the draft and reconcile placements. Requires a person with tenant-wide device:write and location:installed:read."""
     publishBuilding(
         """Preview: may change in a minor release. Building token.""" token: String!
         """Preview: may change in a minor release. Last observed draft revision.""" expectedUpdatedAt: String!
         """Preview: may change in a minor release. Current placement revision.""" expectedEpoch: ID!
+        """Preview: may change in a minor release. Approve every changed prism in previewBuildingPublication order with the same rights and second factor as binding.""" roomConfirmations: [ZoneConfirmation!]
     ): BuildingVersion!
     """Preview. Copy a publication into the draft. Requires a person with tenant-wide device:write."""
     rollbackBuilding(
@@ -11907,6 +11919,7 @@ type BuildingDraft {
     """Revision to echo on edits.""" updatedAt: String!
     """Whether a plan with several floors can be saved now.""" severalFloors: Boolean!
     """Whether a plan with equipment can be saved now.""" equipmentWrites: Boolean!
+    """Whether a room can be made usable in alarm rules now. It does not check the rights of the caller.""" roomRules: Boolean!
 }
 
 """Preview. A building in this tenant."""
@@ -12016,6 +12029,8 @@ enum BuildingReportedPositionStatus {
 
 """(Preview: may change in a minor release.) Published floors and current device placements at the same instant."""
 type BuildingPlan {
+    """Preview: may change in a minor release. Active room fences at publication read time. Requires tenant-wide device:read."""
+    roomFences: [RoomFence!]!
     """Building and revisions.""" building: Building!
     """Published ground floor.""" floor: BuildingFloor!
     """(Preview: may change in a minor release.) All published floors in document order. The floor with order zero is ground.""" floors: [BuildingFloor!]!
@@ -12023,6 +12038,43 @@ type BuildingPlan {
     """True when the caller cannot read installed positions, even on an empty floor.""" positionWithheld: Boolean!
     """(Preview: may change in a minor release.) Up to 200 bodies in document order. Empty before plan v3.""" equipment: [BuildingEquipment!]!
     """(Preview: may change in a minor release.) Up to 100 pipes in document order. Empty before plan v3.""" pipes: [BuildingPipe!]!
+}
+
+"""Preview: may change in a minor release. The building and published room that own a geofence."""
+type RoomFenceOwner {
+    """Preview: may change in a minor release. Building token.""" buildingToken: String!
+    """Preview: may change in a minor release. Building name.""" buildingName: String!
+    """Preview: may change in a minor release. Stable room key.""" roomKey: String!
+    """Preview: may change in a minor release. Published room name.""" roomName: String!
+    """Preview: may change in a minor release. Published floor name.""" floorName: String!
+}
+
+"""Preview: may change in a minor release. An alarm-only fence owned by a published room."""
+type RoomFence {
+    """Preview: may change in a minor release. Stable room key.""" roomKey: String!
+    """Preview: may change in a minor release. Current published label.""" roomName: String!
+    """Preview: may change in a minor release. Immutable token for geo.inFence.""" fenceToken: String!
+}
+
+"""Preview: may change in a minor release. A reviewed room in a specific publication."""
+input RoomFenceRequest {
+    """Preview: may change in a minor release. Building token.""" building: String!
+    """Preview: may change in a minor release. Published version number.""" version: Int!
+    """Preview: may change in a minor release. Published room key.""" roomKey: String!
+    """Preview: may change in a minor release. For binding, use reviewZone on the published prism with an empty fenceToken. For retirement, review the stored token and send an empty frameId."""
+    zoneConfirmation: ZoneConfirmation!
+}
+
+"""Preview: may change in a minor release. Replacement prism and the six ZoneConfirmation values to approve."""
+type RoomFenceChange {
+    """Preview: may change in a minor release. Room key in the draft.""" roomKey: String!
+    """Preview: may change in a minor release. Proposed canonical prism.""" geometry: String!
+    """Preview: may change in a minor release. Existing fence token.""" fenceToken: String!
+    """Preview: may change in a minor release. Digest of the proposed prism.""" geometryDigest: String!
+    """Preview: may change in a minor release. Local frame ID.""" frameId: String!
+    """Preview: may change in a minor release. Local frame token.""" frameToken: String!
+    """Preview: may change in a minor release. Placement revision.""" frameRevision: Int!
+    """Preview: may change in a minor release. Reviewed tenant fence-set version.""" fenceSetVersion: Int!
 }
 
 """Preview. Equipment on a published floor."""
