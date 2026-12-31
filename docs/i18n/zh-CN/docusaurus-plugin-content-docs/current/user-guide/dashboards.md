@@ -150,7 +150,7 @@ import GuideShot from '@site/src/components/GuideShot';
 
 热力图按名称顺序显示 20 台设备，可通过**最大行数**修改（最多 50）；有设备未显示时，会说明设备总数。每行单独读取一次历史数据，因此行数越多，加载越慢。无法读取历史数据的设备会在自己的行中说明。如果刷新失败，图中保留上次的数值，并说明读取时间。查看者需要 `event:read` 和 `device:read`。仅限部分客户的成员无法读取设备组，热力图会提示其没有访问权限；请为这类成员使用锚点或客户。公开链接无法显示设备群热力图，较旧版本的查看端会将其显示为不受支持的组件。
 
-<GuideShot id="dashboards-fleet-heat-map" alt="Alderbank Campus 的设备群热力图 Water by building, through the day：八栋建筑各占一行，每分钟一列，色标范围为 9 至 829 L/h。各行可见三个用水较多的时段，Pool 一行有一小段颜色明显更深的单元格。" />
+<GuideShot id="dashboards-fleet-heat-map" alt="Alderbank Campus 的设备群热力图 Water by building, through the day：八栋建筑各占一行，每分钟一列，色标以每小时升数为单位。三个用水高峰在所有行中显示为颜色较深的列，高峰之间是用水很少的时段。" />
 
 **相关性图表**以一个测量项对照另一个测量项绘制，例如流量对照压力。在组件设置中指定两个测量项，或在数据源中恰好选择两个：第一个为横轴，第二个为纵轴。图表下方的文字始终说明一个点的两个数值如何配对：
 

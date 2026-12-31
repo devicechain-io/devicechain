@@ -229,7 +229,7 @@ dispositivos, así que el mapa le indica que no tiene acceso; para esos miembros
 cliente. Un enlace público no puede mostrar un mapa de calor de la flota, y un visor de una versión anterior
 lo muestra como widget no compatible.
 
-<GuideShot id="dashboards-fleet-heat-map" alt="El mapa de calor de la flota Water by building, through the day de Alderbank Campus: una fila por cada uno de los ocho edificios y una columna por minuto, con una escala de color de 9 a 829 L/h. En las filas se ven tres periodos de más consumo, y la fila Pool tiene un breve tramo de celdas mucho más intensas." />
+<GuideShot id="dashboards-fleet-heat-map" alt="El mapa de calor de la flota Water by building, through the day de Alderbank Campus: una fila por cada uno de los ocho edificios y una columna por minuto, con una escala de color en litros por hora. Tres periodos de mucho consumo se ven como columnas más intensas en todas las filas, con tramos tranquilos entre ellos." />
 
 Un **gráfico de correlación** representa una medición frente a otra, por ejemplo el caudal frente a la
 presión. Indica las dos mediciones en los ajustes del widget, o selecciona exactamente dos en la fuente de

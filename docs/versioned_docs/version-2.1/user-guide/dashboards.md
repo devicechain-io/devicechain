@@ -240,7 +240,7 @@ limited to some customers cannot read a device group, so the map tells them they
 use an anchor or a customer for them. A public link cannot show a fleet heat map, and a viewer on an older release shows it as an
 unsupported widget.
 
-<GuideShot id="dashboards-fleet-heat-map" alt="The Water by building, through the day fleet heat map for Alderbank Campus: one row for each of eight buildings and one column a minute, with a color scale from 9 to 829 L/h. Three busier periods show across the rows, and the Pool row has a short run of much stronger cells." />
+<GuideShot id="dashboards-fleet-heat-map" alt="The Water by building, through the day fleet heat map for Alderbank Campus: one row for each of eight buildings and one column a minute, with a color scale in litres per hour. Three busy periods show as stronger columns across all the rows, with quiet stretches between them." />
 
 A **correlation chart** plots one measurement against another, such as flow against pressure. Set the
 two measurements in the widget's settings, or select exactly two on the data source: the first is
