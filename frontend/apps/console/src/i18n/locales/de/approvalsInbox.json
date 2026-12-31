@@ -24,6 +24,7 @@
   "scope_other": "{{count}} Ziele",
   "approvals": "{{done}} von {{required}} Genehmigungen",
   "proposedBy": "Vorgeschlagen von {{name}}",
+  "assistantClient": "Konsolenassistent",
   "proposedByClient": "Vorgeschlagen von {{client}} im Namen von {{name}}",
   "unverified": "Nicht verifizierter Client",
   "since": "Seit {{when}}",

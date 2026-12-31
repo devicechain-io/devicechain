@@ -20,7 +20,7 @@ import { ErrorState } from '@/components/ui/error-state';
 import { ErrorBanner } from '@/components/ui/error-banner';
 import { Digest, FACTS, ReviewFrame, useReviewChanged } from './ReviewFrame';
 import { UntrustedText } from './UntrustedText';
-import { leftToAnother, mayApproveKind } from './inbox/awaits';
+import { ASSISTANT_CLIENT, leftToAnother, mayApproveKind } from './inbox/awaits';
 import { ApprovalsGate, ProposalResult, StepUpPrompt, useApprovalAccess } from './shared';
 
 import { useProposalDecision } from './useProposalDecision';
@@ -56,7 +56,8 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
   // What the person's own agent proposed may be another's to approve; the server refuses it
   // (SELF_APPROVAL), so the button is disabled here with the reason shown.
   const left = !!proposal && leftToAnother(proposal, claims?.username, access.mayConfirmOwn);
-  const mayApprove = !standing || !left ? standing : access.mayConfirmOwn === null ? null : false;
+  const assistant = proposal?.proposerClient === ASSISTANT_CLIENT;
+  const mayApprove = !standing || !left ? standing : access.mayConfirmOwn === null && !assistant ? null : false;
   const selfApproval = left && !!standing && mayApprove === false;
   const expired = useExpired(proposal?.expiresAt);
   const { act, busy, canAct: ready, stepUp, rejecting, setRejecting, note, setNote, noteTooLong, info, mutationError } = useProposalDecision(area, token, decision, reload, change?.valuesSeen);
@@ -97,7 +98,8 @@ function Detail({ area, token }: { area: ProposalArea; token: string }) {
       </dl></SectionPanel>
       }
       <SectionPanel title={t('proposer')}>
-        <p>{proposal.proposerClient}</p><p>{t('actingFor', { principal: proposal.proposerPrincipal })}</p>
+        {assistant && <p>{t('approvalsInbox:assistantClient')}</p>}
+        <p className={assistant ? 'font-mono text-xs text-muted-foreground' : undefined}>{proposal.proposerClient}</p><p>{t('actingFor', { principal: proposal.proposerPrincipal })}</p>
         {(command || !proposal.clientAttested) && <Badge variant={proposal.clientAttested ? 'secondary' : 'warning'}>{t(proposal.clientAttested ? 'attested' : 'unverified')}</Badge>}
         {command && <p>{t('policyVersion')}: {proposal.policyVersion}</p>}
         {!command && <><h3 className="mt-3 font-medium">{t('agentRationale')}</h3><UntrustedText value={proposal.rationale ?? ''} /></>}

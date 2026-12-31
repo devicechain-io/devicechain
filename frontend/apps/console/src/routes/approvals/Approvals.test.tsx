@@ -656,6 +656,29 @@ describe('inbox and kill switch', () => {
   });
 });
 
+describe('a proposal made through the assistant', () => {
+  const asked = { ...proposal, kind: 'ALARM_ACK' as const, proposerPrincipal: 'ann', proposerClient: 'devicechain-console-assistant', clientAttested: true, requiredApprovals: 1, approvals: [] };
+  const button = () => screen.findByRole('button', { name: 'Approve' }) as Promise<HTMLButtonElement>;
+  // With the policy that lets a person confirm their own agent, and when it is not known whether it does.
+  it.each([true, null])('is never the proposer\'s to approve (own confirmation: %s)', async mayConfirmOwn => {
+    h.get.mockResolvedValue(asked);
+    h.access.mockResolvedValue({ instanceEnabled: true, canApprove: true, canApproveKinds: ['ALARM_ACK'], mayConfirmOwn });
+    show();
+    expect((await screen.findByRole('note')).textContent).toContain('another person must approve it');
+    expect((await button()).disabled).toBe(true);
+    expect(screen.getByText('Console assistant')).toBeTruthy();
+    expect(screen.getByText('devicechain-console-assistant')).toBeTruthy();
+    expect(screen.getByText('Acting for ann')).toBeTruthy();
+  });
+  it('can be approved by another eligible person', async () => {
+    h.get.mockResolvedValue({ ...asked, proposerPrincipal: 'bob' });
+    show();
+    await waitFor(async () => expect((await button()).disabled).toBe(false));
+    expect(screen.getByText('Acting for bob')).toBeTruthy();
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+});
+
 describe('approver inbox visibility', () => {
   it('loads proposals for an approver without agent:admin, without policy or kill switch', async () => {
     h.authorities = ['alarm:write', 'alarm:read'];
