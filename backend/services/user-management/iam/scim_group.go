@@ -129,8 +129,10 @@ func (s *Store) scimWrite(ctx context.Context, write func(tx *Store) error) erro
 	})
 }
 
-func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, raw string, in ScimGroupInput, ids []string) (*ScimGroup, error) {
+// CreateScimGroup returns created=false for an exact replay with an externalId.
+func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, raw string, in ScimGroupInput, ids []string) (*ScimGroup, bool, error) {
 	var g ScimGroup
+	var created bool
 	err := s.scimWrite(ctx, func(tx *Store) error {
 		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
@@ -145,7 +147,8 @@ func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, r
 		if result.Error != nil {
 			return result.Error
 		}
-		if result.RowsAffected == 1 {
+		created = result.RowsAffected == 1
+		if created {
 			_, err = ScimMemberChanges{Add: ids}.apply(ctx, tx, d, &g)
 			return err
 		}
@@ -175,9 +178,9 @@ func (s *Store) CreateScimGroup(ctx context.Context, keys secrets.SecretStore, r
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &g, nil
+	return &g, created, nil
 }
 
 func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64,
@@ -189,6 +192,7 @@ func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw
 			return err
 		}
 		db := tx.sys(ctx)
+		g = ScimGroup{}
 		if err := scimGroups(db, d).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&g).Error; err != nil {
 			return err
 		}
@@ -211,53 +215,68 @@ func (s *Store) editScimGroup(ctx context.Context, keys secrets.SecretStore, raw
 	return &g, nil
 }
 
-func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, name string) (*ScimGroup, error) {
+// ScimGroupOperation renames the group or changes its members. Replace with
+// an empty Add clears the group. Operations see all earlier changes in the edit.
+type ScimGroupOperation struct {
+	Rename  *string
+	Members ScimMemberChanges
+}
+
+var ErrScimNoTarget = errors.New("SCIM member is not in the group")
+
+func (s *Store) ApplyScimGroupEdit(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, ops []ScimGroupOperation) (*ScimGroup, error) {
 	return s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
-		old := g.DisplayName
-		changed := old != name
-		g.DisplayName = name
-		if !g.ScimGroupInput.valid() {
+		if len(ops) == 0 {
 			return false, ErrScimInvalid
 		}
-		if changed && g.ExternalID == "" {
-			var n int64
-			err := tx.sys(ctx).Model(&IdpRoleMapping{}).Where("connection_id = ? AND tenant_id = ? AND group_value IN ?",
-				d.ConnectionID, d.TenantId, []string{old, name}).Count(&n).Error
+		total := 0
+		for _, op := range ops {
+			total += len(op.Members.Add) + len(op.Members.Remove)
+			if total > maxScimMembers {
+				return false, ErrScimTooManyMembers
+			}
+		}
+		changed := false
+		for _, op := range ops {
+			members := op.Members.Replace || len(op.Members.Add)+len(op.Members.Remove) > 0
+			if members == (op.Rename != nil) {
+				return false, ErrScimInvalid
+			}
+			if op.Rename != nil {
+				changed = changed || g.DisplayName != *op.Rename
+				g.DisplayName = *op.Rename
+				if !g.ScimGroupInput.valid() {
+					return false, ErrScimInvalid
+				}
+				continue
+			}
+			op.Members.Add = slices.Compact(slices.Sorted(slices.Values(op.Members.Add)))
+			op.Members.Remove = slices.Compact(slices.Sorted(slices.Values(op.Members.Remove)))
+			applied, err := op.Members.apply(ctx, tx, d, g)
 			if err != nil {
 				return false, err
 			}
-			if n > 0 {
-				return false, ErrScimConflict
-			}
+			changed = changed || applied
 		}
 		return changed, nil
 	})
 }
 
-func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64) error {
-	for {
-		var more bool
-		g, err := s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
-			db := tx.sys(ctx)
-			more = false
-			if d.GrantsFromScim {
-				n, err := tx.removeScimPage(ctx, d, g, db.Where("group_id = ?", id))
-				more = n == maxScimMembers
-				if err != nil || more {
-					return more, err
-				}
-			}
-			return false, oneRow(scimGroups(db, d).Where("id = ?", id).Delete(g))
-		})
-		if err != nil || !more {
-			return err
-		}
-		version = g.Version
-	}
+func (s *Store) RenameScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, name string) (*ScimGroup, error) {
+	return s.ApplyScimGroupEdit(ctx, keys, raw, id, version, []ScimGroupOperation{{Rename: &name}})
 }
 
-// Deletion commits one page at a time. Replace drains the same pages
-// inside the atomic edit. The remaining edges are the durable cursor.
+func (s *Store) DeleteScimGroup(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64) error {
+	_, err := s.editScimGroup(ctx, keys, raw, id, version, func(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
+		if _, err := (ScimMemberChanges{Replace: true}).apply(ctx, tx, d, g); err != nil {
+			return false, err
+		}
+		return false, oneRow(scimGroups(tx.sys(ctx), d).Where("id = ?", id).Delete(g))
+	})
+	return err
+}
+
+// Replacement and deletion drain pages in the same transaction as the group write.
 func (tx *Store) removeScimPage(ctx context.Context, d *ScimDirectory, g *ScimGroup, q *gorm.DB) (int64, error) {
 	var ids []string
 	err := q.Session(&gorm.Session{}).Model(&scimGroupMember{}).Order("user_id").Limit(maxScimMembers).Pluck("user_id", &ids).Error
@@ -274,7 +293,7 @@ type ScimMemberChanges struct {
 }
 
 func (s *Store) ChangeScimGroupMembers(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64, changes ScimMemberChanges) (*ScimGroup, error) {
-	return s.editScimGroup(ctx, keys, raw, id, version, changes.apply)
+	return s.ApplyScimGroupEdit(ctx, keys, raw, id, version, []ScimGroupOperation{{Members: changes}})
 }
 
 func (c ScimMemberChanges) apply(ctx context.Context, tx *Store, d *ScimDirectory, g *ScimGroup) (bool, error) {
@@ -292,6 +311,9 @@ func (c ScimMemberChanges) apply(ctx context.Context, tx *Store, d *ScimDirector
 		return false, err
 	}
 	if len(users) != len(ids) {
+		if len(c.Add) == 0 && len(c.Remove) > 0 {
+			return false, ErrScimNoTarget
+		}
 		return false, ErrScimInvalid
 	}
 	var affected int64
@@ -319,6 +341,9 @@ func (c ScimMemberChanges) apply(ctx context.Context, tx *Store, d *ScimDirector
 				return false, result.Error
 			}
 			affected = result.RowsAffected
+			if !c.Replace && affected != int64(len(c.Remove)) {
+				return false, ErrScimNoTarget
+			}
 		}
 	}
 	rows := make([]scimGroupMember, len(c.Add))

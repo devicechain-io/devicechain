@@ -57,8 +57,13 @@ func (s *Store) scimTenant(ctx context.Context, connectionID uint) (string, uint
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", 0, err
 	}
-	if err != nil || c.Kind != IdpKindTenant || (c.Protocol != IdpProtocolOidc && c.Protocol != IdpProtocolSaml) {
+	if err != nil || c.Kind != IdpKindTenant {
 		return "", 0, ErrScimDenied
+	}
+	if err := checkLoginConnection(tx, c); errors.Is(err, ErrConnectionUnusable) {
+		return "", 0, ErrScimDenied
+	} else if err != nil {
+		return "", 0, err
 	}
 	served, err := s.ConnectionTenants(ctx, connectionID)
 	if err != nil {

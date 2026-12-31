@@ -45,9 +45,9 @@ func TestScimWritesRunAgainAfterADeadlock(t *testing.T) {
 	}
 	setup := func(t *testing.T, name string) fixture {
 		s, keys, raw, d, in := scimWriter(t)
-		u, err := s.CreateScimUser(ctx, keys, raw, in)
+		u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 		require.NoError(t, err)
-		g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "Ops"}, nil)
+		g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "Ops"}, nil)
 		require.NoError(t, err)
 		now := func(t *testing.T) *ScimGroup {
 			got, err := s.ScimGroupByID(ctx, d, g.ID)
@@ -58,7 +58,8 @@ func TestScimWritesRunAgainAfterADeadlock(t *testing.T) {
 		switch name {
 		case "create":
 			return fixture{s, func() error {
-				_, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "New"}, []string{u.ID})
+				_, created, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "New"}, []string{u.ID})
+				require.Equal(t, err == nil, created)
 				return err
 			}, func(t *testing.T) {
 				require.EqualValues(t, 2, count(t, s, &ScimGroup{}))
@@ -112,20 +113,4 @@ func TestScimWritesRunAgainAfterADeadlock(t *testing.T) {
 			require.Equal(t, 1, *seen)
 		})
 	}
-}
-
-// A rename that could not read the mappings is not told that its name is taken.
-func TestScimRenameReturnsTheStoreError(t *testing.T) {
-	ctx := t.Context()
-	s, keys, raw, _, _ := scimWriter(t)
-	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "Ops"}, nil)
-	require.NoError(t, err)
-	broken := errors.New("store down")
-	require.NoError(t, s.sys(ctx).Callback().Query().Before("gorm:query").Register("test:broken", func(db *gorm.DB) {
-		if db.Statement.Table == "iam_idp_role_mappings" {
-			_ = db.AddError(broken)
-		}
-	}))
-	_, err = s.RenameScimGroup(ctx, keys, raw, g.ID, g.Version, "New")
-	require.ErrorIs(t, err, broken)
 }

@@ -24,14 +24,13 @@ func scimLogin(t *testing.T) (*ssoEnv, *iam.ScimDirectory, string, *iam.ScimUser
 	require.NoError(t, schema.NewScimLeaverMigration().Migrate(db))
 	e.tenantRole(t, "reader", "device:read")
 	e.tenantRole(t, "writer", "device:write")
-	e.mapping(t, "acme-idp", "acme", "ext", "reader", "ops", "writer")
 	e.jit(t, "acme-idp", true, "writer")
 	e.idpGroups("ops")
 	d, err := e.store.CreateScimDirectory(ctx, e.reloadConn(t, "acme-idp").ID)
 	require.NoError(t, err)
 	_, raw, err := e.store.IssueScimToken(ctx, e.m.secrets, d.ID, time.Hour, "admin")
 	require.NoError(t, err)
-	u, err := e.store.CreateScimUser(ctx, e.m.secrets, raw, iam.ScimUserInput{ExternalID: "nia", UserName: newcomer, Active: true})
+	u, _, err := e.store.CreateScimUser(ctx, e.m.secrets, raw, iam.ScimUserInput{ExternalID: "nia", UserName: newcomer, Active: true})
 	require.NoError(t, err)
 	return e, d, raw, u
 }
@@ -39,11 +38,13 @@ func scimLogin(t *testing.T) (*ssoEnv, *iam.ScimDirectory, string, *iam.ScimUser
 func TestScimIgnoresAssertion(t *testing.T) {
 	e, d, raw, u := scimLogin(t)
 	ctx := t.Context()
-	_, err := e.store.CreateScimGroup(ctx, e.m.secrets, raw, iam.ScimGroupInput{ExternalID: "ext", DisplayName: "ops"}, []string{u.ID})
+	_, _, err := e.store.CreateScimGroup(ctx, e.m.secrets, raw, iam.ScimGroupInput{ExternalID: "ext", DisplayName: "ops"}, []string{u.ID})
 	require.NoError(t, err)
 	require.Nil(t, e.membership(t, newcomer, "acme"))
+	e.mapping(t, "acme-idp", "acme", "ops", "writer")
 	e.signInOK(t, "acme-idp", "nia", newcomer)
 	require.Equal(t, []string{"writer"}, roleTokensOf(e.membership(t, newcomer, "acme")))
+	e.mapping(t, "acme-idp", "acme", "ext", "reader")
 	require.NoError(t, e.store.SetScimGrants(t.Context(), d.ID, true))
 	require.Equal(t, []string{"reader"}, roleTokensOf(e.membership(t, newcomer, "acme")))
 	e.signInOK(t, "acme-idp", "nia", newcomer)
@@ -77,8 +78,9 @@ func TestScimFinalRoleDuringLogin(t *testing.T) {
 	e, d, raw, u := scimLogin(t)
 	ctx := t.Context()
 	require.NoError(t, e.store.SetScimGrants(t.Context(), d.ID, true))
-	g, err := e.store.CreateScimGroup(ctx, e.m.secrets, raw, iam.ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	g, _, err := e.store.CreateScimGroup(ctx, e.m.secrets, raw, iam.ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, []string{u.ID})
 	require.NoError(t, err)
+	e.mapping(t, "acme-idp", "acme", "ops", "writer")
 	got, _ := e.signInOK(t, "acme-idp", "nia", newcomer)
 	pair, err := e.m.SelectTenant(ctx, got.IdentityToken, "acme")
 	require.NoError(t, err)
@@ -107,8 +109,9 @@ func TestScimStoreFailureDuringLoginIsAServerError(t *testing.T) {
 	for _, table := range []string{"iam_scim_directories", "iam_scim_users", "iam_roles", "iam_idp_connections", "iam_idp_connection_tenants", "iam_tenants"} {
 		e, d, raw, u := scimLogin(t)
 		require.NoError(t, e.store.SetScimGrants(t.Context(), d.ID, true))
-		_, err := e.store.CreateScimGroup(t.Context(), e.m.secrets, raw, iam.ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+		_, _, err := e.store.CreateScimGroup(t.Context(), e.m.secrets, raw, iam.ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, []string{u.ID})
 		require.NoError(t, err)
+		e.mapping(t, "acme-idp", "acme", "ops", "writer")
 		armed := false
 		require.NoError(t, e.db().Callback().Query().Before("gorm:query").Register("test:broken", func(db *gorm.DB) {
 			_, open := db.Statement.ConnPool.(gorm.TxCommitter)
@@ -134,7 +137,7 @@ func TestScimDeleteDuringSignIn(t *testing.T) {
 	require.NoError(t, e.db().Callback().Query().After("gorm:query").Register("test:leaver", func(db *gorm.DB) {
 		if !deleted && db.Statement.Table == "iam_identity_links" {
 			deleted = true
-			require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID))
+			require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID, u.Version))
 		}
 	}))
 	got, err := e.m.CompleteSso(ctx, landing.Code, verifier)
@@ -149,7 +152,7 @@ func TestScimDeleteBeforeRedemption(t *testing.T) {
 	ctx := t.Context()
 	l, verifier, _, _ := e.signIn(t, "acme-idp", "nia", newcomer)
 	require.NotEmpty(t, l.Code)
-	require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID))
+	require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID, u.Version))
 	_, err := e.m.CompleteSso(ctx, l.Code, verifier)
 	require.ErrorIs(t, err, ErrSsoCodeInvalid)
 	// Neither turning off directory writes nor a changed address permits JIT reuse.
@@ -203,7 +206,7 @@ func TestScimDeleteAfterResolution(t *testing.T) {
 	require.NoError(t, e.db().Callback().Query().After("gorm:query").Register("test:resolved", func(db *gorm.DB) {
 		if !deleted && db.Statement.Table == "iam_identity_links" {
 			deleted = true
-			require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID))
+			require.NoError(t, e.store.DeleteScimUser(ctx, e.m.secrets, raw, u.ID, u.Version))
 		}
 	}))
 	l, _, _, _ := e.signIn(t, "acme-idp", "nia", newcomer)

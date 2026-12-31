@@ -17,12 +17,26 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+func allowScimSaml(t *testing.T, s *Store, id uint, tenant string) {
+	t.Helper()
+	db := s.sys(t.Context())
+	now := time.Now()
+	require.NoError(t, db.Model(&SamlConnection{ConnectionID: id}).Updates(map[string]any{
+		"enabled": true, "sso_url": "https://idp.example/sso", "sso_url_approved_at": now, "sso_url_approved_by": "op",
+	}).Error)
+	cert := SamlCertificate{ConnectionID: id, TenantId: tenant, Fingerprint: "f", KeyDigest: "k", Certificate: "c",
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), State: SamlCertificateActive,
+		StagedAt: now, StagedBy: "op", ConfirmedAt: &now, ConfirmedBy: "op"}
+	require.NoError(t, db.Create(&cert).Error)
+}
+
 func scimFixture(t *testing.T) (*Store, secrets.SecretStore, *ScimDirectory) {
 	t.Helper()
 	ctx := t.Context()
 	s, keys := newSsoFixture(t)
 	ssoTenant(t, s, "acme")
 	c, _ := samlConnectionFor(t, s, "acme-saml", "acme")
+	allowScimSaml(t, s, c.ID, "acme")
 	d, err := s.CreateScimDirectory(ctx, c.ID)
 	require.NoError(t, err)
 	return s, keys, d
@@ -76,6 +90,7 @@ func TestScimTenantReuse(t *testing.T) {
 	ssoTenant(t, s, "acme")
 	c := ssoConnection(t, s, "acme-idp", IdpKindTenant)
 	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
+	approveScimOidc(t, s, c)
 	d, err := s.CreateScimDirectory(ctx, c.ID)
 	require.NoError(t, err)
 	_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "admin")
@@ -93,6 +108,7 @@ func TestScimTenantBoundary(t *testing.T) {
 	ssoTenant(t, s, "other")
 	c := ssoConnection(t, s, "other-idp", IdpKindTenant)
 	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"acme", "other"}))
+	approveScimOidc(t, s, c)
 	_, err := s.CreateScimDirectory(ctx, c.ID)
 	require.Error(t, err)
 	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"other"}))
@@ -147,11 +163,38 @@ func TestScimRefusalDoesNotNameTheTenant(t *testing.T) {
 	ctx := t.Context()
 	s, keys, d := scimFixture(t)
 	c, _ := samlConnectionFor(t, s, "second", "acme")
+	allowScimSaml(t, s, c.ID, "acme")
 	for _, gone := range []string{"enabled = false", "enabled = true, purge_state = 'purging'"} {
 		require.NoError(t, s.sys(ctx).Exec("UPDATE iam_tenants SET "+gone+" WHERE token = 'acme'").Error)
 		_, _, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "admin")
 		require.Equal(t, ErrScimDenied, err)
 		_, err = s.CreateScimDirectory(ctx, c.ID)
 		require.Equal(t, ErrScimDenied, err)
+	}
+}
+
+func approveScimOidc(t *testing.T, s *Store, c *IdpConnection) {
+	t.Helper()
+	require.NoError(t, s.sys(t.Context()).Model(c).Updates(map[string]any{"enabled": true, "discovery_approved_at": time.Now()}).Error)
+}
+
+func TestScimDisabledOidc(t *testing.T) {
+	ctx := t.Context()
+	s, keys := newSsoFixture(t)
+	ssoTenant(t, s, "acme")
+	c := ssoConnection(t, s, "oidc", IdpKindTenant)
+	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
+	approveScimOidc(t, s, c)
+	d, err := s.CreateScimDirectory(ctx, c.ID)
+	require.NoError(t, err)
+	_, raw, err := s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
+	require.NoError(t, err)
+	for col, value := range map[string]any{"enabled": false, "discovery_approved_at": nil} {
+		approveScimOidc(t, s, c)
+		require.NoError(t, s.sys(ctx).Model(c).Update(col, value).Error)
+		_, err = s.AuthenticateScim(ctx, keys, raw)
+		require.ErrorIs(t, err, ErrScimDenied, col)
+		_, _, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, nil)
+		require.ErrorIs(t, err, ErrScimDenied, col)
 	}
 }

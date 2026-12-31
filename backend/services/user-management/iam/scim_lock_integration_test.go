@@ -22,6 +22,9 @@ import (
 
 func (f *samlPg) directory(t *testing.T, c *IdpConnection) *ScimDirectory {
 	t.Helper()
+	if c.Protocol == IdpProtocolSaml {
+		allowScimSaml(t, f.s, c.ID, "acme")
+	}
 	d, err := f.s.CreateScimDirectory(context.Background(), c.ID)
 	require.NoError(t, err)
 	return d
@@ -144,25 +147,31 @@ func TestScimPgCreationsTogetherMakeOneUser(t *testing.T) {
 	f := newSamlPg(t)
 	raw, in := f.provisioning(t)
 	type made struct {
-		u   *ScimUser
-		err error
+		u       *ScimUser
+		created bool
+		err     error
 	}
 	const creations = 5
 	start, results := make(chan struct{}), make(chan made, creations)
 	for range creations {
 		go func() {
 			<-start
-			u, err := f.s.CreateScimUser(context.Background(), f.sec, raw, in)
-			results <- made{u, err}
+			u, created, err := f.s.CreateScimUser(context.Background(), f.sec, raw, in)
+			results <- made{u, created, err}
 		}()
 	}
 	close(start)
+	created := 0
 	ids := map[string]bool{}
 	for range creations {
 		got := <-results
 		require.NoError(t, got.err)
+		if got.created {
+			created++
+		}
 		ids[got.u.ID] = true
 	}
+	require.Equal(t, 1, created)
 	require.Len(t, ids, 1)
 	require.EqualValues(t, 1, count(t, f.s, &ScimUser{}))
 	require.EqualValues(t, 1, count(t, f.s, &IdentityLink{}))
@@ -177,7 +186,7 @@ func TestScimPgCreateAgainstRemovingTheDomain(t *testing.T) {
 		return err
 	}
 	create := func(s *Store, f *samlPg, raw string, in ScimUserInput) error {
-		_, err := s.CreateScimUser(ctx, f.sec, raw, in)
+		_, _, err := s.CreateScimUser(ctx, f.sec, raw, in)
 		return err
 	}
 	t.Run("create first", func(t *testing.T) {
@@ -210,12 +219,12 @@ func (f *samlPg) grouped(t *testing.T, count int) (raw string, users []*ScimUser
 	var ids []string
 	for i := range count {
 		in.ExternalID, in.UserName = fmt.Sprint("person-", i), fmt.Sprintf("p%d@example.com", i)
-		u, err := f.s.CreateScimUser(ctx, f.sec, raw, in)
+		u, _, err := f.s.CreateScimUser(ctx, f.sec, raw, in)
 		require.NoError(t, err)
 		users, ids = append(users, u), append(ids, u.ID)
 	}
 	for _, name := range []string{"Ops", "Field"} {
-		g, err := f.s.CreateScimGroup(ctx, f.sec, raw, ScimGroupInput{DisplayName: name}, ids)
+		g, _, err := f.s.CreateScimGroup(ctx, f.sec, raw, ScimGroupInput{ExternalID: name, DisplayName: name}, ids)
 		require.NoError(t, err)
 		groups = append(groups, g)
 	}
@@ -457,7 +466,7 @@ func (g *granting) deactivate(s *Store) error {
 }
 
 func (g *granting) delete(s *Store) error {
-	return s.DeleteScimUser(context.Background(), g.sec, g.raw, g.users[0].ID)
+	return s.DeleteScimUser(context.Background(), g.sec, g.raw, g.users[0].ID, g.users[0].Version)
 }
 
 // A sign-in and whatever takes the person's roles away: in either order the second waits, and the
@@ -528,7 +537,7 @@ func TestScimPgGroupEditsSideBySide(t *testing.T) {
 				return err
 			}
 			_, err = g.s.ChangeScimGroupMembers(ctx, g.sec, g.raw, now.ID, now.Version, changes)
-			if errors.Is(err, ErrScimVersion) {
+			if errors.Is(err, ErrScimVersion) || errors.Is(err, ErrScimNoTarget) {
 				return nil
 			}
 			return err
@@ -543,7 +552,7 @@ func TestScimPgGroupEditsSideBySide(t *testing.T) {
 		func() error { return g.s.SetScimGrants(ctx, g.d.ID, true) },
 		func() error { return g.s.SyncScimLogin(ctx, g.d.ID, l) },
 		func() error {
-			other, err := g.s.CreateScimGroup(ctx, g.sec, g.raw, ScimGroupInput{DisplayName: uuid.NewString()}, both)
+			other, _, err := g.s.CreateScimGroup(ctx, g.sec, g.raw, ScimGroupInput{DisplayName: uuid.NewString()}, both)
 			if err != nil {
 				return err
 			}

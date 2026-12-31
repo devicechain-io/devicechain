@@ -807,6 +807,10 @@ func lockLoginConnection(tx *gorm.DB, connectionID uint) error {
 		}
 		return err
 	}
+	return checkLoginConnection(tx, conn)
+}
+
+func checkLoginConnection(tx *gorm.DB, conn *IdpConnection) error {
 	// Disabling a connection, or withdrawing its approval, writes this row, so under the
 	// shared lock what is read here is what stands until this commits.
 	switch conn.Protocol {
@@ -820,7 +824,7 @@ func lockLoginConnection(tx *gorm.DB, connectionID uint) error {
 		if err != nil {
 			return err
 		}
-		if d, err := readSamlDetail(tx, connectionID, now); err != nil {
+		if d, err := readSamlDetail(tx, conn.ID, now); err != nil {
 			return err
 		} else if d.on() {
 			return nil

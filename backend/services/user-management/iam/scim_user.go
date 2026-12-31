@@ -119,8 +119,11 @@ func (s *Store) writeScimUser(ctx context.Context, keys secrets.SecretStore, raw
 	return u, nil
 }
 
-func (s *Store) CreateScimUser(ctx context.Context, keys secrets.SecretStore, raw string, in ScimUserInput) (*ScimUser, error) {
-	return s.writeScimUser(ctx, keys, raw, in, func(tx *Store, d *ScimDirectory, in ScimUserInput) (*ScimUser, error) {
+// CreateScimUser returns created=false for an exact replay.
+func (s *Store) CreateScimUser(ctx context.Context, keys secrets.SecretStore, raw string, in ScimUserInput) (*ScimUser, bool, error) {
+	var created bool
+	user, err := s.writeScimUser(ctx, keys, raw, in, func(tx *Store, d *ScimDirectory, in ScimUserInput) (*ScimUser, error) {
+		created = false
 		db := tx.sys(ctx)
 		if !in.Active {
 			return nil, ErrScimUnsupported
@@ -169,8 +172,10 @@ func (s *Store) CreateScimUser(ctx context.Context, keys secrets.SecretStore, ra
 		} else if err != nil {
 			return nil, err
 		}
+		created = true
 		return u, nil
 	})
+	return user, created && err == nil, err
 }
 
 // UpdateScimUser takes the complete desired state. Only an explicit active
@@ -200,7 +205,7 @@ func (s *Store) UpdateScimUser(ctx context.Context, keys secrets.SecretStore, ra
 	})
 }
 
-func (s *Store) DeleteScimUser(ctx context.Context, keys secrets.SecretStore, raw, id string) error {
+func (s *Store) DeleteScimUser(ctx context.Context, keys secrets.SecretStore, raw, id string, version int64) error {
 	return s.scimWrite(ctx, func(tx *Store) error {
 		d, err := tx.lockScimGroupWriter(ctx, keys, raw)
 		if err != nil {
@@ -209,6 +214,9 @@ func (s *Store) DeleteScimUser(ctx context.Context, keys secrets.SecretStore, ra
 		u, err := findScimUser(scimUsers(tx.sys(ctx), d).Unscoped().Where("id = ?", id))
 		if err != nil || u.DeletedAt.Valid {
 			return err
+		}
+		if u.Version != version {
+			return ErrScimVersion
 		}
 		in := u.ScimUserInput
 		in.Active = false

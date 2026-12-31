@@ -37,14 +37,14 @@ func newSamlDirectory(t *testing.T) *samlDirectory {
 	require.NoError(t, err)
 	_, e.raw, err = e.store.IssueScimToken(e.ctx, e.m.secrets, e.d.ID, time.Hour, "op")
 	require.NoError(t, err)
-	e.u, err = e.store.CreateScimUser(e.ctx, e.m.secrets, e.raw, iam.ScimUserInput{ExternalID: "nia", UserName: "nia@crew.example", Active: true})
+	e.u, _, err = e.store.CreateScimUser(e.ctx, e.m.secrets, e.raw, iam.ScimUserInput{ExternalID: "nia", UserName: "nia@crew.example", Active: true})
 	require.NoError(t, err)
 	e.tenantRole(t, "reader", "device:read")
 	e.tenantRole(t, "writer", "device:write")
 	e.gives("reader")
-	require.NoError(t, e.store.SetScimGrants(e.ctx, e.d.ID, true))
-	e.group, err = e.store.CreateScimGroup(e.ctx, e.m.secrets, e.raw, iam.ScimGroupInput{DisplayName: "crew"}, []string{e.u.ID})
+	e.group, _, err = e.store.CreateScimGroup(e.ctx, e.m.secrets, e.raw, iam.ScimGroupInput{ExternalID: "crew", DisplayName: "crew"}, []string{e.u.ID})
 	require.NoError(t, err)
+	require.NoError(t, e.store.SetScimGrants(e.ctx, e.d.ID, true))
 	return e
 }
 
@@ -99,7 +99,9 @@ func TestADirectoryLeaverIsOutOfSaml(t *testing.T) {
 			_, err := e.store.UpdateScimUser(e.ctx, e.m.secrets, e.raw, e.u.ID, e.u.Version, in)
 			return err
 		},
-		"deleted": func(e *samlDirectory) error { return e.store.DeleteScimUser(e.ctx, e.m.secrets, e.raw, e.u.ID) },
+		"deleted": func(e *samlDirectory) error {
+			return e.store.DeleteScimUser(e.ctx, e.m.secrets, e.raw, e.u.ID, e.u.Version)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newSamlDirectory(t)

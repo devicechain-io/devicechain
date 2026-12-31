@@ -16,7 +16,7 @@ import (
 func TestScimPreservesManual(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	r := Role{Token: "crew", Scope: ScopeTenant}
 	require.NoError(t, s.CreateRole(ctx, &r))
@@ -31,13 +31,12 @@ func TestScimPreservesManual(t *testing.T) {
 		require.True(t, got.Enabled)
 		require.Empty(t, got.TenantRoles)
 	}
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
 	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
 	check()
-	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	g, err = s.RenameScimGroup(ctx, keys, raw, g.ID, g.Version, "new")
 	require.NoError(t, err)
-	check()
-	_, err = s.RenameScimGroup(ctx, keys, raw, g.ID, g.Version, "new")
-	require.ErrorIs(t, err, ErrScimConflict)
 	g, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, ScimMemberChanges{Replace: true})
 	require.NoError(t, err)
 	check()
@@ -48,7 +47,7 @@ func TestScimPreservesManual(t *testing.T) {
 func TestScimOnlyApprovedTenantRoles(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
 	for _, role := range []Role{
@@ -61,7 +60,7 @@ func TestScimOnlyApprovedTenantRoles(t *testing.T) {
 		if role.Token != "unmapped" {
 			require.NoError(t, s.ReplaceIdpRoleMappings(ctx, d.ConnectionID, d.TenantId, []IdpRoleMapping{{GroupValue: role.Token, RoleID: role.ID}}))
 		}
-		_, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: role.Token}, []string{u.ID})
+		_, _, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: role.Token, DisplayName: role.Token}, []string{u.ID})
 		require.NoError(t, err)
 		require.Zero(t, count(t, s, &Membership{}), role.Token)
 	}
@@ -70,10 +69,11 @@ func TestScimOnlyApprovedTenantRoles(t *testing.T) {
 func TestScimSwitchIsolatesDirectory(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	ssoTenant(t, s, "other")
 	c, _ := samlConnectionFor(t, s, "other-idp", "other")
+	allowScimSaml(t, s, c.ID, "other")
 	other, err := s.CreateScimDirectory(ctx, c.ID)
 	require.NoError(t, err)
 	// This empty directory must never even lock acme's only identity.
@@ -91,19 +91,36 @@ func TestScimSwitchIsolatesDirectory(t *testing.T) {
 	for i := range maxScimMembers {
 		in.ExternalID = fmt.Sprint(i)
 		in.UserName = in.ExternalID + "@example.com"
-		next, err := s.CreateScimUser(ctx, keys, raw, in)
+		next, _, err := s.CreateScimUser(ctx, keys, raw, in)
 		require.NoError(t, err)
 		ids = append(ids, next.ID)
 	}
-	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, ids[:maxScimMembers])
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, ids[:maxScimMembers])
 	require.NoError(t, err)
 	g, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, g.Version, ScimMemberChanges{Add: ids[maxScimMembers:]})
 	require.NoError(t, err)
 	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
 	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
 	require.EqualValues(t, len(ids), count(t, s, &Membership{}))
-	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version))
+	db := s.sys(ctx)
+	require.NoError(t, db.Exec("CREATE TRIGGER stop_delete BEFORE DELETE ON iam_scim_groups BEGIN SELECT RAISE(ABORT, 'interrupted'); END").Error)
+	require.ErrorContains(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), "interrupted")
+	got, err := s.ScimGroupByID(ctx, d, g.ID)
+	require.NoError(t, err)
+	require.Equal(t, g.Version, got.Version)
+	require.EqualValues(t, len(ids), count(t, s, &scimGroupMember{}))
 	var live int64
+	require.NoError(t, db.Model(&Membership{}).Where("enabled = ?", true).Count(&live).Error)
+	require.EqualValues(t, len(ids), live)
+	require.NoError(t, db.Exec("DROP TRIGGER stop_delete").Error)
+	var token ScimToken
+	require.NoError(t, db.Where("directory_id = ?", d.ID).Take(&token).Error)
+	require.NoError(t, s.RevokeScimToken(ctx, d.ID, token.ID))
+	require.ErrorIs(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version), ErrScimDenied)
+	require.EqualValues(t, len(ids), count(t, s, &scimGroupMember{}))
+	_, raw, err = s.IssueScimToken(ctx, keys, d.ID, time.Hour, "op")
+	require.NoError(t, err)
+	require.NoError(t, s.DeleteScimGroup(ctx, keys, raw, g.ID, g.Version))
 	require.NoError(t, s.sys(ctx).Model(&Membership{}).Where("enabled = ?", true).Count(&live).Error)
 	require.Zero(t, live)
 }
@@ -115,7 +132,7 @@ func TestScimReadsGroupsUnderLock(t *testing.T) {
 	c := ssoConnection(t, s, "oidc", IdpKindTenant)
 	require.NoError(t, s.ReplaceConnectionTenants(ctx, c, []string{"acme"}))
 	db := s.sys(ctx)
-	require.NoError(t, db.Model(c).Updates(map[string]any{"enabled": true, "discovery_approved_at": time.Now()}).Error)
+	approveScimOidc(t, s, c)
 	d, err := s.CreateScimDirectory(ctx, c.ID)
 	require.NoError(t, err)
 	id := ssoIdentity(t, s, "user@example.com")
@@ -147,28 +164,48 @@ func TestScimReadsGroupsUnderLock(t *testing.T) {
 func TestScimLoginFollowsTheSamlConnection(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
 	link, err := s.LinkBySubject(ctx, d.ConnectionID, u.ExternalID)
 	require.NoError(t, err)
 	db := s.sys(ctx)
-	set := func(cols map[string]any) {
-		require.NoError(t, db.Model(&SamlConnection{ConnectionID: d.ConnectionID}).Updates(cols).Error)
+	settings := db.Model(&SamlConnection{ConnectionID: d.ConnectionID})
+	denied := func() {
+		_, err := s.AuthenticateScim(ctx, keys, raw)
+		require.ErrorIs(t, err, ErrScimDenied)
 	}
-	require.ErrorIs(t, s.SyncScimLogin(ctx, d.ID, link), ErrScimDenied, "never switched on")
-	now := time.Now()
-	set(map[string]any{"enabled": true, "sso_url": "https://idp.example/sso", "sso_url_approved_at": now, "sso_url_approved_by": "op"})
-	require.ErrorIs(t, s.SyncScimLogin(ctx, d.ID, link), ErrScimDenied, "nothing is trusted")
-	cert := SamlCertificate{ConnectionID: d.ConnectionID, TenantId: d.TenantId, Fingerprint: "f", KeyDigest: "k", Certificate: "c",
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), State: SamlCertificateActive, StagedAt: now, StagedBy: "op", ConfirmedAt: &now, ConfirmedBy: "op"}
-	require.NoError(t, db.Create(&cert).Error)
-	require.NoError(t, s.SyncScimLogin(ctx, d.ID, link))
-	set(map[string]any{"enabled": false})
+	require.NoError(t, settings.Update("enabled", false).Error)
+	denied()
 	require.ErrorIs(t, s.SyncScimLogin(ctx, d.ID, link), ErrScimDenied, "switched off")
-
-	set(map[string]any{"enabled": true})
+	cert := db.Model(&SamlCertificate{}).Where("connection_id = ?", d.ConnectionID)
+	require.NoError(t, cert.Update("not_after", time.Now().Add(-time.Minute)).Error)
+	require.NoError(t, settings.Update("enabled", true).Error)
+	denied()
+	require.ErrorIs(t, s.SyncScimLogin(ctx, d.ID, link), ErrScimDenied, "nothing is trusted")
+	require.NoError(t, cert.Update("not_after", time.Now().Add(time.Hour)).Error)
+	require.NoError(t, s.SyncScimLogin(ctx, d.ID, link))
 	require.NoError(t, s.SetScimGrants(ctx, d.ID, false))
 	_, err = s.SyncManagedMembership(ctx, u.IdentityID, d.TenantId, d.ConnectionID, link.ID, nil)
 	require.ErrorIs(t, err, ErrConnectionUnusable, "a SAML assertion decided a membership")
+}
+
+func TestScimExternalIDOnly(t *testing.T) {
+	ctx := t.Context()
+	s, keys, raw, d, in := scimWriter(t)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
+	require.NoError(t, err)
+	r := Role{Token: "crew", Scope: ScopeTenant}
+	require.NoError(t, s.CreateRole(ctx, &r))
+	require.NoError(t, s.ReplaceIdpRoleMappings(ctx, d.ConnectionID, d.TenantId, []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
+	_, _, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	require.NoError(t, err)
+	require.ErrorContains(t, s.SetScimGrants(ctx, d.ID, true), "ops")
+	writer, err := s.ScimGrantDirectory(ctx, d.ConnectionID)
+	require.NoError(t, err)
+	require.Zero(t, writer)
+	_, _, err = s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "another"}, nil)
+	require.NoError(t, err)
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
+	require.Zero(t, count(t, s, &Membership{}))
 }

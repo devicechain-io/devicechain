@@ -24,13 +24,15 @@ func scimWriter(t *testing.T) (*Store, secrets.SecretStore, string, *ScimDirecto
 func TestScimCreateRetry(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, created, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	require.NotEmpty(t, u.ID)
 	require.NotEqual(t, u.UserName, u.ID)
+	require.True(t, created)
 	in.UserName = "a@example.com"
-	again, err := s.CreateScimUser(ctx, keys, raw, in)
+	again, created, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
+	require.False(t, created)
 	require.Equal(t, u.ID, again.ID)
 	require.EqualValues(t, 1, count(t, s, &ScimUser{}))
 	require.EqualValues(t, 1, count(t, s, &Identity{}))
@@ -42,7 +44,7 @@ func TestScimCreateRetry(t *testing.T) {
 	require.Equal(t, id.ID, link.IdentityID)
 	require.Equal(t, id.ID, u.IdentityID)
 	in.UserName = "other@example.com"
-	_, err = s.CreateScimUser(ctx, keys, raw, in)
+	_, _, err = s.CreateScimUser(ctx, keys, raw, in)
 	require.ErrorIs(t, err, ErrScimConflict)
 	require.NoError(t, s.sys(ctx).Where("connection_id = ?", d.ConnectionID).Delete(&IdpConnectionTenant{}).Error)
 	require.Zero(t, count(t, s, &ScimUser{}))
@@ -54,7 +56,7 @@ func TestScimAddressCollision(t *testing.T) {
 	ssoIdentity(t, s, "a@example.com")
 	before, err := s.IdentityByEmail(ctx, "a@example.com")
 	require.NoError(t, err)
-	_, err = s.CreateScimUser(ctx, keys, raw, in)
+	_, _, err = s.CreateScimUser(ctx, keys, raw, in)
 	require.ErrorIs(t, err, ErrScimCollision)
 	after, err := s.IdentityByEmail(ctx, before.Email)
 	require.NoError(t, err)
@@ -67,7 +69,7 @@ func TestScimAddressCollision(t *testing.T) {
 func TestScimRefusesDomain(t *testing.T) {
 	s, keys, raw, _, in := scimWriter(t)
 	in.UserName = "a@sub.example.com"
-	_, err := s.CreateScimUser(t.Context(), keys, raw, in)
+	_, _, err := s.CreateScimUser(t.Context(), keys, raw, in)
 	require.ErrorIs(t, err, ErrScimDomain)
 	require.Zero(t, count(t, s, &Identity{}))
 }
@@ -75,7 +77,7 @@ func TestScimRefusesDomain(t *testing.T) {
 func TestScimImmutableSubject(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	in.ExternalID = "sub"
 	_, err = s.UpdateScimUser(ctx, keys, raw, u.ID, u.Version, in)
@@ -88,7 +90,7 @@ func TestScimImmutableSubject(t *testing.T) {
 func TestScimStaleVersion(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	in.DisplayName = "New"
 	v, err := s.UpdateScimUser(ctx, keys, raw, u.ID, u.Version, in)
@@ -105,9 +107,10 @@ func TestScimStaleVersion(t *testing.T) {
 func TestScimDirectoryIsolation(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	c, _ := samlConnectionFor(t, s, "second", d.TenantId)
+	allowScimSaml(t, s, c.ID, d.TenantId)
 	b, err := s.CreateScimDirectory(ctx, c.ID)
 	require.NoError(t, err)
 	_, bearer, err := s.IssueScimToken(ctx, keys, b.ID, time.Hour, "admin")
@@ -129,7 +132,7 @@ func TestScimDirectoryIsolation(t *testing.T) {
 func TestScimRefusedChanges(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	got, err := s.ScimUserByUserName(ctx, d, in.UserName)
 	require.NoError(t, err)
@@ -148,7 +151,7 @@ func TestScimPage(t *testing.T) {
 	var ids []string
 	for _, name := range []string{"z", "a", "b"} {
 		in.ExternalID, in.UserName = name, name+"@example.com"
-		u, err := s.CreateScimUser(ctx, keys, raw, in)
+		u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 		require.NoError(t, err)
 		ids = append(ids, u.ID)
 	}
@@ -173,7 +176,7 @@ func TestScimRevokedBeforeWrite(t *testing.T) {
 	_, err = s.AuthenticateScim(ctx, keys, raw)
 	require.NoError(t, err)
 	require.NoError(t, s.RevokeScimToken(ctx, d.ID, id))
-	_, err = s.CreateScimUser(ctx, keys, raw, ScimUserInput{ExternalID: "x", UserName: "x@example.com", Active: true})
+	_, _, err = s.CreateScimUser(ctx, keys, raw, ScimUserInput{ExternalID: "x", UserName: "x@example.com", Active: true})
 	require.ErrorIs(t, err, ErrScimDenied)
 	require.Zero(t, count(t, s, &Identity{}))
 	require.Zero(t, count(t, s, &ScimUser{}))
@@ -182,11 +185,11 @@ func TestScimRevokedBeforeWrite(t *testing.T) {
 func TestScimSubjectOfAnUnlinkedUserIsAConflict(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	_, err := s.CreateScimUser(ctx, keys, raw, in)
+	_, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	require.NoError(t, s.sys(ctx).Where("connection_id = ?", d.ConnectionID).Delete(&IdentityLink{}).Error)
 	in.UserName = "b@example.com"
-	_, err = s.CreateScimUser(ctx, keys, raw, in)
+	_, _, err = s.CreateScimUser(ctx, keys, raw, in)
 	require.Equal(t, ErrScimConflict, err)
 	require.EqualValues(t, 1, count(t, s, &ScimUser{}))
 	require.EqualValues(t, 1, count(t, s, &Identity{}), "the refused creation left an identity behind")
@@ -195,12 +198,13 @@ func TestScimSubjectOfAnUnlinkedUserIsAConflict(t *testing.T) {
 func TestScimDeleteTwice(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	_, err = s.AddMembership(ctx, u.IdentityID, d.TenantId, nil)
 	require.NoError(t, err)
+	require.ErrorIs(t, s.DeleteScimUser(ctx, keys, raw, u.ID, u.Version+1), ErrScimVersion)
 	for range 2 {
-		require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID))
+		require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID, u.Version))
 		_, err = s.ScimUserByID(ctx, d, u.ID)
 		require.ErrorIs(t, err, ErrScimNotFound)
 		_, err = s.ScimUserByExternalID(ctx, d, in.ExternalID)
@@ -218,7 +222,7 @@ func TestScimDeleteTwice(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, mem.Enabled, "manual membership disabled")
 	in.UserName = "another@example.com"
-	_, err = s.CreateScimUser(ctx, keys, raw, in)
+	_, _, err = s.CreateScimUser(ctx, keys, raw, in)
 	require.ErrorIs(t, err, ErrScimConflict)
 	require.EqualValues(t, 1, count(t, s, &Identity{}))
 	require.ErrorIs(t, s.CreateIdentityLink(ctx, &IdentityLink{
@@ -229,14 +233,14 @@ func TestScimDeleteTwice(t *testing.T) {
 func TestScimLeaverGroups(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	r := Role{Token: "crew", Scope: ScopeTenant}
 	require.NoError(t, s.CreateRole(ctx, &r))
 	require.NoError(t, s.ReplaceIdpRoleMappings(ctx, d.ConnectionID, d.TenantId, []IdpRoleMapping{{GroupValue: "ops", RoleID: r.ID}}))
-	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
-	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{ExternalID: "ops", DisplayName: "ops"}, []string{u.ID})
 	require.NoError(t, err)
+	require.NoError(t, s.SetScimGrants(ctx, d.ID, true))
 	check := func(enabled bool) {
 		m, err := s.MembershipByIdentityTenant(ctx, u.IdentityID, d.TenantId)
 		require.NoError(t, err)
@@ -260,7 +264,7 @@ func TestScimLeaverGroups(t *testing.T) {
 	_, err = s.ChangeScimGroupMembers(ctx, keys, raw, g.ID, current.Version, ScimMemberChanges{Add: []string{on.ID}})
 	require.NoError(t, err)
 	check(true)
-	require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID))
+	require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID, on.Version))
 	check(false)
 	_, err = s.UpdateScimUser(ctx, keys, raw, u.ID, on.Version, u.ScimUserInput)
 	require.ErrorIs(t, err, ErrScimVersion)
@@ -287,7 +291,7 @@ func TestScimLeaverGroups(t *testing.T) {
 func TestScimLeaverRollbackAndIsolation(t *testing.T) {
 	ctx := t.Context()
 	s, keys, raw, d, in := scimWriter(t)
-	u, err := s.CreateScimUser(ctx, keys, raw, in)
+	u, _, err := s.CreateScimUser(ctx, keys, raw, in)
 	require.NoError(t, err)
 	other := ssoConnection(t, s, "other", IdpKindTenant)
 	require.NoError(t, s.ReplaceConnectionTenants(ctx, other, []string{d.TenantId}))
@@ -299,11 +303,11 @@ func TestScimLeaverRollbackAndIsolation(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, s.MarkMembershipsManagedBy(ctx, u.IdentityID, []string{d.TenantId}, other.ID))
-	g, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
+	g, _, err := s.CreateScimGroup(ctx, keys, raw, ScimGroupInput{DisplayName: "ops"}, []string{u.ID})
 	require.NoError(t, err)
 	db := s.sys(ctx)
 	require.NoError(t, db.Exec("CREATE TRIGGER refuse_unlink BEFORE DELETE ON iam_identity_links BEGIN SELECT RAISE(ABORT, 'refused'); END").Error)
-	require.ErrorContains(t, s.DeleteScimUser(ctx, keys, raw, u.ID), "refused")
+	require.ErrorContains(t, s.DeleteScimUser(ctx, keys, raw, u.ID, u.Version), "refused")
 	got, err := s.ScimUserByID(ctx, d, u.ID)
 	require.NoError(t, err)
 	require.True(t, got.Active)
@@ -311,7 +315,7 @@ func TestScimLeaverRollbackAndIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{u.ID}, ids)
 	require.NoError(t, db.Exec("DROP TRIGGER refuse_unlink").Error)
-	require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID))
+	require.NoError(t, s.DeleteScimUser(ctx, keys, raw, u.ID, u.Version))
 	stands, err := s.IdentityLinkStands(ctx, link.ID, u.IdentityID, other.ID)
 	require.NoError(t, err)
 	require.True(t, stands)
