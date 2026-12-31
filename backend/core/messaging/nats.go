@@ -178,6 +178,8 @@ type NatsManager struct {
 	// allowCeilingShrink lifts the refusal to lower a per-event stream's ceiling below what it
 	// holds (shrinkRefusal). Only the administrator reads it.
 	allowCeilingShrink bool
+	// optionalStreams is what EnableOptionalStreams set; only the administrator's reconcile reads it.
+	optionalStreams []string
 	// reconciled, when set, is told what each reconcile did (admin.go).
 	reconciled func(kind, name, action string)
 

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -224,9 +223,19 @@ func mainGroupStartup(t *testing.T, scenario string) {
 	}
 	js, err := nm.Conn().JetStream()
 	require.NoError(t, err)
-	publish := func(tenant, suffix string, raw []byte) {
-		_, err := js.Publish(messaging.ScopedSubject(instance, tenant, suffix), raw)
+	publish := func(tenant, suffix string, raw []byte) uint64 {
+		ack, err := js.Publish(messaging.ScopedSubject(instance, tenant, suffix), raw)
 		require.NoError(t, err)
+		return ack.Sequence
+	}
+	// Publish confirms storage, not consumption. Wait for the singleton reader to
+	// hand the fact to its owner before probing on an independent stream.
+	awaitFact := func(suffix string, seq uint64) {
+		durable := messaging.ReaderDurableName(instance, "event-processing", suffix)
+		require.Eventually(t, func() bool {
+			ci, err := js.ConsumerInfo(messaging.StreamName(instance, suffix), durable)
+			return err == nil && ci.AckFloor.Stream >= seq
+		}, 10*time.Second, 20*time.Millisecond, "%s did not acknowledge fact %d", durable, seq)
 	}
 	base := time.Now().UTC().Add(-time.Minute)
 	for _, tenant := range []string{"g0", "g1"} {
@@ -257,56 +266,69 @@ func mainGroupStartup(t *testing.T, scenario string) {
 	partitions := []string{singletonPartition, streams.ResolvedEvents + "-g1"}
 	type key struct{ Rule, Series string }
 	type snapshot struct{ Expected, Raised []key }
-	readSnapshot := func(g int) (snapshot, bool) {
-		var snap snapshot
-		row, ok, err := SnapshotStore.Load(context.Background(), partitions[g])
-		if err != nil || !ok || json.Unmarshal(row.Payload, &snap) != nil {
-			return snap, false
+	// The count trigger is cost-spaced even at CheckpointEvents=1. Keep a single
+	// probe in flight and check only the checkpoint covering its broker sequence.
+	// A fact ack means enqueued, so the loop can still select the probe first.
+	probeUntil := func(g int, tenant string, budget time.Duration, why string, event func(int) *resolvedevent.ResolvedEvent, matches func(snapshot) bool) {
+		t.Helper()
+		deadline := time.Now().Add(budget)
+		physical := messaging.GroupSuffix(streams.ResolvedEvents, g)
+		for attempt := 1; ; attempt++ {
+			raw, err := resolvedevent.MarshalResolvedEvent(event(attempt))
+			require.NoError(t, err)
+			seq := publish(tenant, physical, raw)
+			var row *model.DetectSnapshot
+			require.Eventually(t, func() bool {
+				current, ok, err := SnapshotStore.Load(t.Context(), partitions[g])
+				if err != nil || !ok || current.StreamSeq < int64(seq) {
+					return false
+				}
+				row = current
+				return true
+			}, time.Until(deadline), 100*time.Millisecond, "worker %d checkpoint %d: %s", g, seq, why)
+			var s snapshot
+			require.NoError(t, json.Unmarshal(row.Payload, &s))
+			// Check ALL serialized rule references, including retained timer generations.
+			require.NotContains(t, string(row.Payload), fmt.Sprintf("g%d/", 1-g))
+			if matches(s) {
+				return
+			}
+			require.True(t, time.Now().Before(deadline), "worker %d at %d: %s, got %+v", g, row.StreamSeq, why, s)
 		}
-		// Check ALL serialized rule references, including retained timer generations.
-		if strings.Contains(string(row.Payload), fmt.Sprintf("g%d/", 1-g)) {
-			return snap, false
-		}
-		return snap, true
+	}
+	// A profile-free probe advances the checkpoint without feeding any rule.
+	probe := func(int) *resolvedevent.ResolvedEvent {
+		return &resolvedevent.ResolvedEvent{Source: "mqtt", SourceDeviceToken: "probe", OccurredTime: base, ProcessedTime: base, EventType: eventtype.Measurement, Payload: &resolvedevent.ResolvedMeasurementsPayload{}}
 	}
 	for g := 0; g < 2; g++ {
-		require.Eventually(t, func() bool {
-			// A profile-free probe advances the checkpoint without feeding any rule.
-			// This observes the armer AFTER startup's replay/reconcile has completed.
-			raw, err := resolvedevent.MarshalResolvedEvent(&resolvedevent.ResolvedEvent{Source: "mqtt", SourceDeviceToken: "probe", OccurredTime: base, ProcessedTime: base, EventType: eventtype.Measurement, Payload: &resolvedevent.ResolvedMeasurementsPayload{}})
-			require.NoError(t, err)
-			publish(fmt.Sprintf("g%d", g), messaging.GroupSuffix(streams.ResolvedEvents, g), raw)
-			s, ok := readSnapshot(g)
-			return ok && len(s.Expected) == 2
-		}, 30*time.Second, 100*time.Millisecond, "worker %d must arm its own never-reported devices", g)
+		probeUntil(g, fmt.Sprintf("g%d", g), 30*time.Second, "must arm its own never-reported devices", probe, func(s snapshot) bool {
+			return len(s.Expected) == 2
+		})
 	}
 	// Live facts enter through main's singleton consumers and wake their owners.
 	for g, tenant := range []string{"g0", "g1"} {
 		raw, err := dmproto.MarshalDeviceAttributeEvent(&dmcontract.DeviceAttributeEvent{DeviceToken: "live", Scope: "SHARED", AttrKey: "limit", Value: 42, UpdatedAt: base.Add(time.Second)})
 		require.NoError(t, err)
-		publish(tenant, streams.DeviceAttribute, raw)
+		attrSeq := publish(tenant, streams.DeviceAttribute, raw)
 		raw, err = dmcontract.MarshalGeoFenceSetManifest(&dmcontract.GeoFenceSetManifest{Version: 2})
 		require.NoError(t, err)
-		publish(tenant, streams.GeoFenceSetManifest, raw)
-		// Repeated event probes avoid assuming channel selection order across facts.
+		fenceSeq := publish(tenant, streams.GeoFenceSetManifest, raw)
+		awaitFact(streams.DeviceAttribute, attrSeq)
+		awaitFact(streams.GeoFenceSetManifest, fenceSeq)
 		lon, lat := "0.5", "0.5"
-		seq := 0
-		require.Eventually(t, func() bool {
-			seq++
+		location := func(seq int) *resolvedevent.ResolvedEvent {
 			at := base.Add(time.Duration(seq+1) * time.Second)
-			raw, err := resolvedevent.MarshalResolvedEvent(&resolvedevent.ResolvedEvent{Source: "mqtt", SourceDeviceToken: "live", ProfileVersionToken: "p@1", OccurredTime: at, ProcessedTime: at, EventType: eventtype.Location, FenceSetVersion: 2, Payload: &resolvedevent.ResolvedLocationsPayload{Entries: []resolvedevent.ResolvedLocationEntry{{OccurredTime: at, Longitude: &lon, Latitude: &lat}}}})
-			require.NoError(t, err)
-			publish(tenant, messaging.GroupSuffix(streams.ResolvedEvents, g), raw)
-			s, ok := readSnapshot(g)
+			return &resolvedevent.ResolvedEvent{Source: "mqtt", SourceDeviceToken: "live", ProfileVersionToken: "p@1", OccurredTime: at, ProcessedTime: at, EventType: eventtype.Location, FenceSetVersion: 2, Payload: &resolvedevent.ResolvedLocationsPayload{Entries: []resolvedevent.ResolvedLocationEntry{{OccurredTime: at, Longitude: &lon, Latitude: &lat}}}}
+		}
+		probeUntil(g, tenant, 10*time.Second, "did not evaluate its routed attributes AND fences", location, func(s snapshot) bool {
 			for _, k := range s.Raised {
 				if k.Rule == tenant+"/p@1/views" && k.Series == "live" {
-					return ok
+					return true
 				}
 			}
 			return false
-		}, 10*time.Second, 100*time.Millisecond, "worker %d did not evaluate its routed attributes AND fences", g)
-		// The final probe may still be in flight when a preceding checkpoint proves
-		// the match. Settle that stream before introducing a cross-stream deletion.
+		})
+		// Settle the durable's acknowledgements before introducing a cross-stream deletion.
 		physical := messaging.GroupSuffix(streams.ResolvedEvents, g)
 		require.Eventually(t, func() bool {
 			ci, err := js.ConsumerInfo(messaging.StreamName(instance, physical), messaging.AckFloorDurableName(instance, "event-processing", physical))
@@ -314,19 +336,15 @@ func mainGroupStartup(t *testing.T, scenario string) {
 		}, 10*time.Second, 20*time.Millisecond, "worker %d resolved probes did not settle", g)
 		raw, err = entityevent.MarshalEntityDeletedEvent(&entityevent.EntityDeletedEvent{EntityType: entity.TypeDevice, EntityId: 1, EntityToken: "live", DeletedTime: base.Add(time.Hour)})
 		require.NoError(t, err)
-		publish(tenant, streams.EntityDeleted, raw)
-		require.Eventually(t, func() bool {
-			// The teardown changes engine state on the control plane, which no resolved event
-			// accompanies; a profile-free probe gives the worker a checkpoint to commit it in.
-			raw, err := resolvedevent.MarshalResolvedEvent(&resolvedevent.ResolvedEvent{Source: "mqtt", SourceDeviceToken: "probe", OccurredTime: base, ProcessedTime: base, EventType: eventtype.Measurement, Payload: &resolvedevent.ResolvedMeasurementsPayload{}})
-			require.NoError(t, err)
-			publish(tenant, physical, raw)
-			s, ok := readSnapshot(g)
-			if !ok || len(s.Raised) != 0 || len(s.Expected) != 1 {
+		deleteSeq := publish(tenant, streams.EntityDeleted, raw)
+		awaitFact(streams.EntityDeleted, deleteSeq)
+		// A control-plane deletion needs a resolved event to checkpoint its effect.
+		probeUntil(g, tenant, 10*time.Second, "did not erase its deleted device", probe, func(s snapshot) bool {
+			if len(s.Raised) != 0 || len(s.Expected) != 1 {
 				return false
 			}
 			return s.Expected[0].Rule == tenant+"/p@1/dead" && s.Expected[0].Series == "never"
-		}, 10*time.Second, 100*time.Millisecond, "worker %d did not erase its deleted device", g)
+		})
 	}
 	// The responder was constructed by real main after group assembly.
 	result, err := messaging.PurgeTenantDetect(context.Background(), nm.Conn(), instance, "g1", partitions)

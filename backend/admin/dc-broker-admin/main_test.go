@@ -151,3 +151,18 @@ func TestAnUnknownAreaIsRefusedByName(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), `"no-such-area" is not a platform functional area`)
 }
+
+// --optional-streams reaches the reconcile: the stream named is created, and none without it.
+func TestAnOptionalStreamIsCreatedWhenNamed(t *testing.T) {
+	path := instanceDocument(t, startBroker(t), false)
+	args := []string{"reconcile", "--config", path, "--areas", "device-management"}
+	e := env(map[string]string{"DC_INSTANCE_ID": "tinst"})
+	created := "created   stream " + messaging.StreamName("tinst", streams.GatewayDesired)
+
+	var off, on bytes.Buffer
+	require.NoError(t, run(t.Context(), args, e, &off))
+	require.NotContains(t, off.String(), created)
+	require.NoError(t, run(t.Context(), append(args, "--optional-streams", streams.GatewayDesired), e, &on))
+	require.Contains(t, on.String(), created)
+	require.ErrorContains(t, run(t.Context(), append(args, "--optional-streams", "no-such-stream"), e, &on), "not an optional stream")
+}

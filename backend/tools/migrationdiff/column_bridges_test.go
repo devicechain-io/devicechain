@@ -39,8 +39,11 @@ func TestDeviceStateColumnBridgeBackfillAndReplay(t *testing.T) {
 
 	require.NoError(t, migration.Migrate(tx))
 	// Replay the remainder of the chain before exercising the overlapping writers.
+	// The vertical accuracy change is left out: it opens its own transaction to bound its lock
+	// wait, and it touches only latest_locations, which these writers do not use.
+	accuracy := devicestate.NewLocationVerticalAccuracySchema().ID
 	for _, next := range devicestate.Migrations {
-		if next.ID > migration.ID {
+		if next.ID > migration.ID && next.ID != accuracy {
 			require.NoError(t, next.Migrate(tx))
 		}
 	}

@@ -88,6 +88,9 @@ spec:
           args:
             - reconcile
             - --areas={{ include "devicechain.enabledAreas" $root }}
+            {{- with include "devicechain.optionalStreams" $root }}
+            - --optional-streams={{ . }}
+            {{- end }}
             - --timeout={{ sub (int $admin.activeDeadlineSeconds) 30 }}s
             {{- if $admin.allowCeilingShrink }}
             - --allow-ceiling-shrink
