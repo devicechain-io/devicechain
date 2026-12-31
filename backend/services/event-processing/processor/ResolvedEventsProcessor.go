@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/devicechain-io/dc-event-processing/internal/averages"
 	detectcore "github.com/devicechain-io/dc-event-processing/internal/detect/core"
 	"github.com/devicechain-io/dc-event-processing/internal/geofence"
 	"github.com/devicechain-io/dc-event-processing/internal/rulehealth"
@@ -493,7 +494,10 @@ type ResolvedEventsProcessor struct {
 	// engine and the checkpoint bookkeeping below are owned exclusively by the
 	// startup goroutine (restore/replay) and then the live loop goroutine; nothing
 	// else reads or writes them.
-	engine      detectcore.Detector
+	engine detectcore.Detector
+	// averages holds the readings of the time window averages. It advances with the engine and is
+	// saved in the same row.
+	averages    averages.Set
 	pendingAcks []messaging.Message
 	// pendingEvents is how many EVENTS the messages in pendingAcks carry (an event envelope
 	// carries many), and appliedEvents how many the last applyResolved took. The checkpoint
@@ -1612,6 +1616,7 @@ func (rp *ResolvedEventsProcessor) restore(ctx context.Context) error {
 	}
 	if !ok {
 		rp.engine = rp.newDetector()
+		rp.averages = *averages.New(averages.DefaultLimits, false)
 		rp.restoredSeq = 0
 		rp.restoredWatermark = time.Time{}
 		rp.committedSeq = 0
@@ -1635,6 +1640,7 @@ func (rp *ResolvedEventsProcessor) restore(ctx context.Context) error {
 		return fmt.Errorf("restore engine from snapshot for partition %q: %w", rp.partitionID(), err)
 	}
 	rp.engine = engine
+	rp.averages = *rp.restoreAverages(snap)
 	// Take both axes from the ROW rather than the restored engine: the compare-and-swap
 	// must use what was actually read from the table, including database timestamp precision.
 	rp.restoredSeq = snap.StreamSeq
@@ -1699,15 +1705,22 @@ func (rp *ResolvedEventsProcessor) replayToHead() error {
 		observedWatermark := rp.restoredWatermark
 		rp.closeDetector()
 		rp.engine = rp.newDetector()
+		rp.averages = *averages.New(averages.DefaultLimits, true)
 		rp.dirty = false
 		rp.committedSeq = 0
-		// Clear the stale row (the deliberate backward move Save's monotonic guard
-		// refuses); live consumption then writes a fresh checkpoint from sequence 1. The
+		// Replace the stale row by an empty one (the deliberate backward move Save's monotonic
+		// guard refuses); live consumption then goes on from sequence 1. The row is kept, not
+		// deleted, because it says that readings were lost: the next owner may start before this
+		// one saves again, and must hold the averages back too. The
 		// sequence and watermark are from the row we RESTORED, captured before replacing
-		// the engine — the store refuses the delete if the row has moved since (see Reset), which
+		// the engine — the store refuses the write if the row has moved since (see Reset), which
 		// is what stops a replica that lost its term mid-build from clearing the checkpoint
 		// its successor is already committing to.
-		if err := rp.Store.Reset(rp.pctx(), rp.partitionID(), observed, observedWatermark); err != nil {
+		empty, err := rp.emptySnapshot()
+		if err != nil {
+			return fmt.Errorf("serialize the reset snapshot for partition %q: %w", rp.partitionID(), err)
+		}
+		if err := rp.Store.Reset(rp.pctx(), empty, observed, observedWatermark); err != nil {
 			return fmt.Errorf("reset stale snapshot for partition %q: %w", rp.partitionID(), err)
 		}
 		// The durable was created at the stale row's sequence plus one, past everything the new
@@ -1758,8 +1771,10 @@ func (rp *ResolvedEventsProcessor) replayToHead() error {
 		delivered = rp.committedSeq
 	}
 	replayed := 0
+	loseEvicted := rp.loseEvicted(reader)
 	for {
 		msg, err := reader.Read(rp.pctx())
+		loseEvicted()
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -2269,6 +2284,9 @@ func (rp *ResolvedEventsProcessor) applyEvent(msg messaging.Message, tenant stri
 	if rp.fenceView != nil {
 		fences = rp.fenceView.ForEvent(tenant, event)
 	}
+	// Time window averages come first: they are added to the event's samples, and a rule reads
+	// them there. applyResolved has already dropped a sequence that was applied before.
+	rp.averages.Apply(tenant, event, msg.AppendTime)
 	// Fan out: select the rules this event feeds (by tenant + profile version) and build one
 	// core event per applicable rule per sample it carries. The batch shares the message
 	// sequence — the single idempotency + checkpoint unit — so N same-seq events cannot each
@@ -3223,6 +3241,13 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 			rp.noteSnapshotFailure()
 			return false, fmt.Errorf("serialize fall floors: %w", err)
 		}
+		averaged, err := rp.averages.Snapshot(rp.engine.LastSeq())
+		if err != nil {
+			log.Error().Err(err).Msg("Failed to serialize the time window averages; deferring checkpoint")
+			rp.metrics.recordCheckpointFailure(checkpointStageSerialize)
+			rp.noteSnapshotFailure()
+			return false, fmt.Errorf("serialize time window averages: %w", err)
+		}
 		wm := rp.engine.Watermark()
 		snap := &model.DetectSnapshot{
 			PartitionId: rp.partitionID(),
@@ -3230,6 +3255,7 @@ func (rp *ResolvedEventsProcessor) runCheckpoint(ctx context.Context, force bool
 			Watermark:   wm,
 			Payload:     payload,
 			FallFloors:  floors,
+			Averages:    averaged,
 		}
 		// The lease can expire during the last publish or serialization, after
 		// the last admission check and before the acknowledgement guard.

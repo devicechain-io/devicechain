@@ -197,7 +197,7 @@ func TestResetRefusesToClearACheckpointThatHasMovedOn(t *testing.T) {
 		t.Fatalf("successor save: %v", err)
 	}
 
-	err := store.Reset(ctx, "singleton", 40, wm)
+	err := store.Reset(ctx, &DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, 40, wm)
 	if !errors.Is(err, ErrResetRaced) {
 		t.Fatalf("Reset against a row that has moved returned %v, want ErrResetRaced", err)
 	}
@@ -219,7 +219,7 @@ func TestResetRefusesToClearACheckpointThatHasMovedOn(t *testing.T) {
 // everything — which would turn the re-created/truncated-stream recovery into a permanent
 // term-build failure and a crash-looping pod.
 //
-// The row the caller actually read is still deleted, which is the whole reason Reset
+// The row the caller actually read is still replaced, which is the whole reason Reset
 // exists: a snapshot ahead of the stream head cannot be walked forward, and Save's
 // monotonic guard is precisely what stops it being overwritten.
 func TestResetClearsTheCheckpointItRead(t *testing.T) {
@@ -235,12 +235,10 @@ func TestResetClearsTheCheckpointItRead(t *testing.T) {
 		t.Fatalf("load observation: ok=%v err=%v", ok, err)
 	}
 	// Equal instants in different zones still match the database timestamp.
-	if err := store.Reset(ctx, "singleton", observed.StreamSeq, observed.Watermark.In(time.FixedZone("offset", 3600))); err != nil {
+	if err := store.Reset(ctx, &DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, observed.StreamSeq, observed.Watermark.In(time.FixedZone("offset", 3600))); err != nil {
 		t.Fatalf("Reset against the row it read: %v", err)
 	}
-	if _, ok, err := store.Load(ctx, "singleton"); err != nil || ok {
-		t.Fatalf("the stale row survived its own reset: ok=%v err=%v", ok, err)
-	}
+	wantEmptyRow(t, store, "singleton")
 }
 
 // An idle checkpoint can advance only the watermark. Reset must preserve that newer
@@ -261,7 +259,7 @@ func TestResetRefusesWatermarkAdvanceAtEqualSeq(t *testing.T) {
 	if err := store.Save(ctx, &DetectSnapshot{PartitionId: "singleton", StreamSeq: observed.StreamSeq, Watermark: ahead, Payload: payload}); err != nil {
 		t.Fatalf("advance watermark: %v", err)
 	}
-	if err := store.Reset(ctx, "singleton", observed.StreamSeq, observed.Watermark); !errors.Is(err, ErrResetRaced) {
+	if err := store.Reset(ctx, &DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, observed.StreamSeq, observed.Watermark); !errors.Is(err, ErrResetRaced) {
 		t.Errorf("Reset returned %v, want ErrResetRaced", err)
 	}
 	got, ok, err := store.Load(ctx, "singleton")
@@ -276,10 +274,20 @@ func TestResetRefusesWatermarkAdvanceAtEqualSeq(t *testing.T) {
 // A partition with no row at all resets cleanly rather than erroring: two replicas can
 // reach the same conclusion about the same truncated stream, and the second must not turn
 // a completed recovery into a term-build failure.
-func TestResetOfAnAbsentCheckpointIsANoOp(t *testing.T) {
+func TestResetOfAnAbsentCheckpointWritesTheEmptyOne(t *testing.T) {
 	store := newTestStore(t)
-	if err := store.Reset(context.Background(), "singleton", 0, time.Time{}); err != nil {
+	if err := store.Reset(context.Background(), &DetectSnapshot{PartitionId: "singleton", Payload: []byte("{}")}, 0, time.Time{}); err != nil {
 		t.Fatalf("Reset with no row present: %v", err)
+	}
+	wantEmptyRow(t, store, "singleton")
+}
+
+// wantEmptyRow checks that a reset left the row it was given, at sequence 0.
+func wantEmptyRow(t *testing.T, store *SnapshotStore, partition string) {
+	t.Helper()
+	got, ok, err := store.Load(context.Background(), partition)
+	if err != nil || !ok || got.StreamSeq != 0 || !got.Watermark.IsZero() || string(got.Payload) != "{}" {
+		t.Fatalf("after a reset: row=%+v ok=%v err=%v", got, ok, err)
 	}
 }
 
@@ -314,16 +322,14 @@ func TestSnapshotGuardsCompareEachPartitionOnlyAgainstItsOwnRow(t *testing.T) {
 	}
 
 	// Reset's compare-and-swap reads its own partition too: B's sequence is not A's.
-	if err := store.Reset(ctx, "a", 50, wm); !errors.Is(err, ErrResetRaced) {
+	if err := store.Reset(ctx, &DetectSnapshot{PartitionId: "a", Payload: []byte("{}")}, 50, wm); !errors.Is(err, ErrResetRaced) {
 		t.Fatalf("Reset(a, 50) returned %v, want ErrResetRaced: 50 is b's sequence, not a's", err)
 	}
-	if err := store.Reset(ctx, "b", 50, wm); err != nil {
+	if err := store.Reset(ctx, &DetectSnapshot{PartitionId: "b", Payload: []byte("{}")}, 50, wm); err != nil {
 		t.Fatalf("Reset(b, 50) against the row it read: %v", err)
 	}
 
-	if _, ok, err := store.Load(ctx, "b"); err != nil || ok {
-		t.Fatalf("b survived its own reset: ok=%v err=%v", ok, err)
-	}
+	wantEmptyRow(t, store, "b")
 	got, ok, err := store.Load(ctx, "a")
 	if err != nil || !ok {
 		t.Fatalf("a was removed by operations on b: ok=%v err=%v", ok, err)
@@ -424,6 +430,22 @@ func TestSnapshotStoreRefusedSaveLeavesTheFallFloors(t *testing.T) {
 		got, _, err := store.Load(ctx, "p")
 		if err != nil || !bytes.Equal(got.FallFloors, held) || string(got.Payload) != `{"lead":1}` {
 			t.Fatalf("%s: a refused write moved the row: payload %q floors %q err %v", name, got.Payload, got.FallFloors, err)
+		}
+	}
+}
+
+// The averages are written by the insert and by the update, and cleared by a Save without them.
+func TestSnapshotStoreAveragesRoundTrip(t *testing.T) { averagesRoundTrip(t, newTestStore(t)) }
+
+func averagesRoundTrip(t *testing.T, store *SnapshotStore) {
+	t.Helper()
+	ctx := context.Background()
+	for i, want := range [][]byte{{1, 0, 2}, {1, 0, 3}, nil} {
+		if err := store.Save(ctx, &DetectSnapshot{PartitionId: "p", StreamSeq: int64(i), Watermark: time.Unix(int64(i), 0), Payload: []byte(`{}`), Averages: want}); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := store.Load(ctx, "p"); err != nil || !bytes.Equal(got.Averages, want) || (got.Averages == nil) != (want == nil) {
+			t.Fatalf("save %d: averages %v, want %v, err %v", i, got.Averages, want, err)
 		}
 	}
 }
